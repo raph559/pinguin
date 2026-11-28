@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-28, build 45 (commit 48ea2c8).
+State on 2026-11-28, build 46 (commit 0a2b50e).
 
 ## Goal
 
@@ -27,8 +27,8 @@ FEX-Emu (installed by Steam itself) translates x86-64 to ARM64. The runtime is V
 
 | # | Blocker | Size | Confidence that it can be solved |
 |---|---------|------|----------------------------------|
-| 0 | `fex-compat-tool` runs `/usr/bin/printenv`, which the native root does not ship | Minutes | Certain |
-| 1 | FEX has never run inside Pinguin | Medium to test | Unknown |
+| 0 | `fex-compat-tool` runs `/usr/bin/printenv` (added in build 46) | Done | |
+| 1 | FEX inside Pinguin: runs a position-independent x86-64 program on the PC; not yet run on the iPhone (app button "FEX test") | Testing | Unknown on the iPhone |
 | 2 | FEX expects a PC Linux root with graphics drivers in `/usr/share/guestos/fex-mesa` (part of SteamOS) | Medium | Probable |
 | 3 | Programs that must load below 4 GiB cannot (see below) | Large | Plausible, unproven |
 | 4 | The runtime container needs namespaces and mounts, which Pinguin does not provide | Medium | Probable |
@@ -41,12 +41,15 @@ iOS reserves the low 4 GiB of every app's address space. Verified: Pinguin refus
 
 Not verified: FEX is understood to place guest memory at the guest's own addresses, so it could not load such a program unless FEX itself gained an address offset (as QEMU's user mode has with `guest_base`). 32-bit games need low addresses throughout. Windows games through Wine are expected to hit the same limit, because Windows programs expect memory below 4 GiB.
 
+## FEX findings
+
+On the PC, the FEX binary from Steam's FEX-Emu runs a static position-independent x86-64 program inside the layer after adding `personality`. FEX normally starts its helper `FEXServer` by forking without exec, which the layer cannot do: the helper has to be started first (the FEX test does).
+
 ## Plan
 
-1. Add `printenv` to the native root.
-2. Run a small position-independent x86-64 program through FEX inside Pinguin. This is the cheapest test of whether the path holds.
-3. If FEX runs, decide on the address offset and on graphics.
-4. If it does not, aim the engine at ARM64 Linux applications and games, which need no FEX.
+1. Run the FEX test on the iPhone.
+2. If FEX runs there, decide on the address offset and on graphics, and let the layer handle FEXServer's daemonizing fork.
+3. If it does not, aim the engine at ARM64 Linux applications and games, which need no FEX.
 
 ## Open problems in the engine and app
 
