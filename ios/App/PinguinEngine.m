@@ -2,17 +2,25 @@
 #include "Probe.h"
 #include "host_gl.h"
 #include "mdnative.h"
+#include "dispatch.h"
+#import "SteamInstaller.h"
+#include <arpa/inet.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <resolv.h>
 #include <archive.h>
 #include <archive_entry.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static NSString *const NativeRootStamp = @"NativeRoot.version";
 
 @implementation PinguinEngine {
+    NSString *_geometry;
+    dispatch_source_t _stats;
     dispatch_queue_t _queue;
     NSFileHandle *_logFile;
     void (^_line)(NSString *);
@@ -64,6 +72,11 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
     NSString *done = [NSString stringWithContentsOfURL:stamp encoding:NSUTF8StringEncoding error:NULL];
     if ([done isEqualToString:build] && [NSFileManager.defaultManager fileExistsAtPath:root.path]) return root;
     [self emit:@"unpacking the Linux root"];
+    // /home/deck survives a new build's unpack: it holds Steam's install, downloaded on the device.
+    NSURL *home = [root URLByAppendingPathComponent:@"home/deck" isDirectory:YES];
+    NSURL *kept = [[self supportDirectory] URLByAppendingPathComponent:@"home-deck.kept" isDirectory:YES];
+    if ([NSFileManager.defaultManager fileExistsAtPath:home.path] && ![NSFileManager.defaultManager fileExistsAtPath:kept.path])
+        [NSFileManager.defaultManager moveItemAtURL:home toURL:kept error:NULL];
     [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
     struct archive *in = archive_read_new();
@@ -93,6 +106,12 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
     }
     archive_read_free(in);
     archive_write_free(out);
+    if ([NSFileManager.defaultManager fileExistsAtPath:kept.path]) {
+        [NSFileManager.defaultManager removeItemAtURL:home error:NULL];
+        [NSFileManager.defaultManager createDirectoryAtURL:home.URLByDeletingLastPathComponent withIntermediateDirectories:YES
+                                                attributes:nil error:NULL];
+        [NSFileManager.defaultManager moveItemAtURL:kept toURL:home error:NULL];
+    }
     for (NSString *dir in @[@"tmp", @"home/deck", @"proc", @"dev/shm"])
         [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingPathComponent:dir]
                                 withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -135,7 +154,15 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
     for (NSUInteger i = 0; i < argv.count; i++) args[i] = argv[i].UTF8String;
     NSArray<NSString *> *base = @[@"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                   @"HOME=/home/deck", @"USER=deck", @"LANG=C.UTF-8", @"TERM=dumb"];
-    NSArray<NSString *> *all = [base arrayByAddingObjectsFromArray:extra];
+    // An override replaces the base entry with the same name: glibc's getenv returns the first match.
+    NSMutableArray<NSString *> *all = [NSMutableArray array];
+    for (NSString *entry in base) {
+        NSString *key = [[entry componentsSeparatedByString:@"="].firstObject stringByAppendingString:@"="];
+        BOOL replaced = NO;
+        for (NSString *override in extra) replaced |= [override hasPrefix:key];
+        if (!replaced) [all addObject:entry];
+    }
+    [all addObjectsFromArray:extra];
     const char **env = calloc(all.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < all.count; i++) env[i] = all[i].UTF8String;
     int devnull = open("/dev/null", O_RDONLY);
@@ -222,13 +249,14 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
         [self emitBuild];
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
         if (!root || (gl && ![self registerHostGL])) return;
+        [self writeResolver:root];
         for (NSString *stale in @[@"tmp/screen", @"tmp/.X0-lock", @"tmp/.X11-unix/X0"])
             [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingPathComponent:stale] error:NULL];
         [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingPathComponent:@"tmp/.X11-unix"]
                                 withIntermediateDirectories:YES attributes:nil error:NULL];
         [self emit:@"starting the X server"];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            int status = [self run:@[@"/opt/pinguin/Xtigervnc", @":0", @"-geometry", @"854x480", @"-depth", @"24",
+            int status = [self run:@[@"/opt/pinguin/Xtigervnc", @":0", @"-geometry", self->_geometry ?: @"854x480", @"-depth", @"24",
                                      @"-fp", @"built-ins", @"-SecurityTypes", @"None", @"-rfbport", @"-1",
                                      @"-rfbunixpath", @"/tmp/screen", @"-nolisten", @"tcp", @"-AlwaysShared",
                                      @"-nocursor", @"-desktop", @"Pinguin"]
@@ -253,10 +281,15 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
         NSArray<NSString *> *clientEnv = [@[@"DISPLAY=:0"] arrayByAddingObjectsFromArray:env];
         void (^runClient)(NSArray<NSString *> *) = ^(NSArray<NSString *> *client) {
-            [self emit:[@"running " stringByAppendingString:[client componentsJoinedByString:@" "]]];
-            int status = [self run:client root:root x18Raw:NO extraEnv:clientEnv];
-            [self emit:[NSString stringWithFormat:@"%@ exited with status %d", client.firstObject.lastPathComponent,
-                                                  status]];
+            // Steam's client exits with 42 to be started again (after its updater installed files), which Valve's
+            // steam.sh launcher does; the session starts the client directly, so it restarts it here.
+            for (int restarts = 0;; restarts++) {
+                [self emit:[@"running " stringByAppendingString:[client componentsJoinedByString:@" "]]];
+                int status = [self run:client root:root x18Raw:NO extraEnv:clientEnv];
+                [self emit:[NSString stringWithFormat:@"%@ exited with status %d", client.firstObject.lastPathComponent,
+                                                      status]];
+                if (!WIFEXITED(status) || WEXITSTATUS(status) != 42 || restarts == 5) break;
+            }
         };
         if (together) {
             for (NSUInteger i = 0; i < clients.count; i++) {
@@ -285,6 +318,99 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
                             @[@"/opt/pinguin/es2gears_x11"],
                             @[@"/usr/bin/xmessage", @"-center", @"Pinguin desktop: switch windows from the title bar."]]
                  together:YES env:@[@"LD_LIBRARY_PATH=/opt/pinguin/gl"] gl:YES line:line attach:attach];
+}
+
+// The guest resolves names with the servers iOS uses now (Wi-Fi, cellular or a VPN), public ones as a fallback.
+- (void)writeResolver:(NSURL *)root {
+    NSMutableString *text = [NSMutableString stringWithString:@"# written by Pinguin from the iOS resolver\n"];
+    struct __res_state state;
+    if (res_ninit(&state) == 0) {
+        union res_sockaddr_union servers[8];
+        int n = res_getservers(&state, servers, 8);
+        for (int i = 0; i < n; i++) {
+            char address[INET6_ADDRSTRLEN] = "";
+            if (servers[i].sin.sin_family == AF_INET) inet_ntop(AF_INET, &servers[i].sin.sin_addr, address, sizeof(address));
+            else if (servers[i].sin6.sin6_family == AF_INET6)
+                inet_ntop(AF_INET6, &servers[i].sin6.sin6_addr, address, sizeof(address));
+            if (*address) [text appendFormat:@"nameserver %s\n", address];
+        }
+        res_ndestroy(&state);
+    }
+    [text appendString:@"nameserver 1.1.1.1\nnameserver 8.8.8.8\n"];
+    [text writeToURL:[root URLByAppendingPathComponent:@"etc/resolv.conf"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
+- (NSURL *)steamDirectory:(NSURL *)root {
+    return [root URLByAppendingPathComponent:@"home/deck/.local/share/Steam" isDirectory:YES];
+}
+
+- (void)installSteamWithLine:(void (^)(NSString *))line done:(void (^)(NSString *))done {
+    _line = [line copy];
+    dispatch_async(_queue, ^{
+        NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"SteamInstall.log"];
+        [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
+        [self emitBuild];
+        NSURL *root = [self preparedRoot];
+        if (!root) { dispatch_async(dispatch_get_main_queue(), ^{ done(@"no Linux root"); }); return; }
+        NSURL *steam = [self steamDirectory:root];
+        [NSFileManager.defaultManager createDirectoryAtURL:steam withIntermediateDirectories:YES attributes:nil error:NULL];
+        // Steam's scripts reach the install through ~/.steam.
+        NSString *dot = [root.path stringByAppendingPathComponent:@"home/deck/.steam"];
+        [NSFileManager.defaultManager createDirectoryAtPath:dot withIntermediateDirectories:YES attributes:nil error:NULL];
+        for (NSString *name in @[@"steam", @"root"])
+            [NSFileManager.defaultManager createSymbolicLinkAtPath:[dot stringByAppendingPathComponent:name]
+                                               withDestinationPath:@"/home/deck/.local/share/Steam" error:NULL];
+        SteamInstaller *installer = [[SteamInstaller alloc] initWithSteamDirectory:steam];
+        dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+        __block NSString *error = nil;
+        [installer installWithLine:^(NSString *text) { [self emit:text]; } done:^(NSString *e) {
+            error = e;
+            dispatch_semaphore_signal(finished);
+        }];
+        dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
+        [self emit:error ? [@"FAIL steam install: " stringByAppendingString:error] : @"steam install finished"];
+        dispatch_async(dispatch_get_main_queue(), ^{ done(error); });
+    });
+}
+
+- (BOOL)steamInstalled {
+    NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
+    return [[[SteamInstaller alloc] initWithSteamDirectory:[self steamDirectory:root]] installedVersion] != nil;
+}
+
+// Every 10 s: the app's memory footprint (iOS ends apps over it without a log) and translator activity.
+- (void)startStats {
+    if (_stats) return;
+    _stats = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_timer(_stats, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), 10 * NSEC_PER_SEC, NSEC_PER_SEC);
+    dispatch_source_set_event_handler(_stats, ^{
+        task_vm_info_data_t info;
+        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+        long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS ?
+            (long long)info.phys_footprint : -1;
+        [self emit:[NSString stringWithFormat:@"stats: footprint %lld MB, blocks translated %llu, cache resets %llu, "
+                                              @"syscall exits %llu, lookup exits %llu",
+                                              footprint >> 20, md_stats.blocks_translated, md_stats.resets,
+                                              md_stats.syscall_exits, md_stats.lookup_exits]];
+    });
+    dispatch_resume(_stats);
+}
+
+- (void)startSteamWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    // Process exits with their program names: the client restarts helpers that fail.
+    setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    _geometry = @"1280x800";  // the Steam Deck's screen, which this client build targets
+    [self startStats];
+    NSString *steam = @"/home/deck/.local/share/Steam";
+    [self startX11Clients:@[@[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"no"],
+                            @[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
+                              @"-cef-ozone-platform=x11", @"-cef-disable-gpu"]]
+                 together:YES
+                      env:@[@"PATH=/opt/pinguin/steam-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                            @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
+                            [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/steamrtarm64:%@/steamrtarm64/panorama", steam, steam]]
+                       gl:NO line:line attach:attach];
 }
 
 - (void)startGearsWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {

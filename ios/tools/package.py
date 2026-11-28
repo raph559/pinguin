@@ -87,7 +87,7 @@ def compile_app(app):
     shell = [*sorted((IOS / "App").glob("*.m")), *sorted((IOS / "App").glob("*.c"))]
     subprocess.run([*ios_compiler(), "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit",
                     "-framework", "CoreGraphics", "-Wl,-rpath,@executable_path/Frameworks",
-                    "-I", IOS / "external/libarchive", "-larchive", "-lz",
+                    "-I", IOS / "external/libarchive", "-larchive", "-lz", "-lresolv",
                     "-I", REPO / "include", "-I", REPO / "core", "-I", REPO / "host", "-I", REPO / "gl",
                     "-Wno-missing-field-initializers", *shell, *engine, "-o", app / "Pinguin"], check=True)
 
@@ -144,7 +144,10 @@ def guest_root(app):
               "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
               "/opt/pinguin/gl/libEGL.so.1": gl / "libEGL.so.1", "/opt/pinguin/gl/libGLESv2.so.2": gl / "libGLESv2.so.2",
               "/opt/pinguin/es2gears_x11": mesa / "es2gears_x11.aarch64-linux-gnu",
-              "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu"}
+              "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu",
+              # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
+              "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
+              "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
     native_root(root, extras, app / "NativeRoot.tar", python=standalone_python())
 
 

@@ -442,6 +442,14 @@ SYS(mmap) {
     if (a5 & 4095) { if (f) md_file_unref(f); return -MD_EINVAL; }
     int64_t r = md_mm_map(p, a0, a1, (int)a2, flags, host_fd, a5);
     if (f && r >= 0 && (a2 & MD_PROT_EXEC)) md_mm_note_code((uint64_t)r, a1, a5, f->guest_path);
+    // Large requests that fail are worth a line: every guest process shares the host's address space (Chromium
+    // reserves gigabytes of it), and the failure otherwise only shows as the program's own out-of-memory error.
+    if (r < 0 && a1 >= (64u << 20)) {
+        int64_t mapped, peak;
+        md_mm_stats(&mapped, &peak);
+        md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) failed with %lld; %lld MiB mapped", p->pid,
+               (unsigned long long)(a1 >> 20), (int)a2, flags, (long long)r, (long long)(mapped >> 20));
+    }
     if (f) md_file_unref(f);
     return r;
 }

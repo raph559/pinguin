@@ -126,12 +126,23 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     _engine = [PinguinEngine new];
     _text = [NSMutableString string];
 
-    _buttons = @[[self button:@"Self-test" action:@selector(selfTest)], [self button:@"Mines" action:@selector(mines)],
-                 [self button:@"GL gears" action:@selector(gears)], [self button:@"Desktop" action:@selector(desktop)]];
-    UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:_buttons];
-    actions.axis = UILayoutConstraintAxisHorizontal;
-    actions.distribution = UIStackViewDistributionFillEqually;
+    NSArray<UIButton *> *tests = @[[self button:@"Self-test" action:@selector(selfTest)],
+                                   [self button:@"Mines" action:@selector(mines)],
+                                   [self button:@"GL gears" action:@selector(gears)],
+                                   [self button:@"Desktop" action:@selector(desktop)]];
+    NSArray<UIButton *> *steam = @[[self button:@"Install Steam" action:@selector(installSteam)],
+                                   [self button:@"Steam" action:@selector(steam)]];
+    _buttons = [tests arrayByAddingObjectsFromArray:steam];
+    UIStackView *actions = [[UIStackView alloc] init];
+    actions.axis = UILayoutConstraintAxisVertical;
     actions.spacing = 8;
+    for (NSArray<UIButton *> *row in @[tests, steam]) {
+        UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:row];
+        line.axis = UILayoutConstraintAxisHorizontal;
+        line.distribution = UIStackViewDistributionFillEqually;
+        line.spacing = 8;
+        [actions addArrangedSubview:line];
+    }
 
     _screen = [Screen new];
     _screen.contentMode = UIViewContentModeScaleAspectFit;
@@ -197,7 +208,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     __weak Home *weak = self;
     void (^line)(NSString *) = ^(NSString *text) { [weak append:text]; };
     void (^attach)(int) = ^(int fd) { [weak attachScreen:fd]; };
-    if (kind == 2) [_engine startDesktopWithLine:line attach:attach];
+    if (kind == 3) [_engine startSteamWithLine:line attach:attach];
+    else if (kind == 2) [_engine startDesktopWithLine:line attach:attach];
     else if (kind == 1) [_engine startGearsWithLine:line attach:attach];
     else [_engine startMinesWithLine:line attach:attach];
 }
@@ -205,6 +217,24 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)mines { [self startSession:0]; }
 - (void)gears { [self startSession:1]; }
 - (void)desktop { [self startSession:2]; }
+
+- (void)steam {
+    if (![_engine steamInstalled]) { [self append:@"Steam is not installed yet: tap Install Steam first."]; return; }
+    [self startSession:3];
+}
+
+// A download of about 650 MB: no guest code runs, so this needs no JIT, and Steam starts in a later launch.
+- (void)installSteam {
+    [self disableButtons];
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    [self append:@"Installing Steam (about 650 MB). Keep Pinguin open; the screen stays on."];
+    __weak Home *weak = self;
+    [_engine installSteamWithLine:^(NSString *text) { [weak append:text]; } done:^(NSString *error) {
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
+        [weak append:error ? [@"Steam install failed: " stringByAppendingString:error]
+                           : @"Steam is installed. Quit Pinguin, open it with JIT, then tap Steam."];
+    }];
+}
 
 - (void)dump {
     [self append:@"MD NATIVE dumping guest processes"];

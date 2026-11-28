@@ -11,6 +11,12 @@
 - (void)startDesktopWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Xtigervnc with es2_info and es2gears_x11 drawing through ANGLE (NativeSession.log).
 - (void)startGearsWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// Downloads and unpacks Valve's ARM64 Linux Steam client into the guest's home (SteamInstall.log). Runs no guest
+// code, so it does not use the launch's single JIT authorization.
+- (void)installSteamWithLine:(void (^)(NSString *line))line done:(void (^)(NSString *error))done;
+- (BOOL)steamInstalled;
+// Xtigervnc at 1280x800 with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).
+- (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Logs every guest process and thread with the syscall it is in (to the open log).
 - (void)dumpState;
 // Writes a line from the app shell to the open log.

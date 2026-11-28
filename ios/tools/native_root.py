@@ -9,14 +9,38 @@ import tarfile
 PROGRAMS = ["/usr/bin/bash", "/usr/bin/python3", "/usr/bin/grep", "/usr/bin/date", "/usr/bin/sh", "/usr/bin/dash",
             "/usr/bin/xkbcomp", "/opt/pinguin/Xtigervnc", "/opt/pinguin/xdemineur",
             # The desktop session: a window manager and small X tools.
-            "/usr/bin/matchbox-window-manager", "/usr/bin/xsetroot", "/usr/bin/xmessage", "/usr/bin/xdpyinfo"]
+            "/usr/bin/matchbox-window-manager", "/usr/bin/xsetroot", "/usr/bin/xmessage", "/usr/bin/xdpyinfo",
+            # Commands Steam's scripts run.
+            "/usr/bin/sed", "/usr/bin/awk", "/usr/bin/mawk", "/usr/bin/find", "/usr/bin/xargs", "/usr/bin/which",
+            "/usr/bin/taskset", "/usr/bin/getopt", "/usr/bin/tar", "/usr/bin/gzip", "/usr/bin/xz", "/usr/bin/ps",
+            "/usr/bin/pgrep", "/usr/bin/pidof", "/usr/bin/setsid", "/usr/bin/file", "/usr/bin/lsof"]
 COREUTILS = ["ls", "cat", "mkdir", "touch", "mv", "rm", "mkfifo", "sleep", "yes", "head", "readlink", "true",
-             "false", "echo"]
+             "false", "echo", "uname", "basename", "dirname", "cut", "tr", "wc", "sort", "uniq", "tail", "tee", "env",
+             "id", "whoami", "ln", "cp", "chmod", "stat", "df", "du", "expr", "printf", "realpath", "mktemp", "nproc",
+             "test", "[", "md5sum", "sha256sum", "timeout", "kill", "seq"]
 TREES = ["/usr/lib/cargo/bin/coreutils", "/usr/share/X11", "/usr/share/xkeyboard-config-2", "/var/lib/xkb",
          # Fonts for Xft/pango clients (DejaVu only: Noto is most of Ubuntu's 57 MiB), and matchbox's themes.
          "/etc/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/matchbox", "/usr/share/themes", "/etc/matchbox"]
 FILES = ["/etc/os-release", "/usr/lib/os-release", "/etc/passwd", "/etc/group", "/etc/ld.so.cache",
-         "/usr/lib/ld-linux-aarch64.so.1", "/lib", "/bin", "/sbin", "/lib64"]
+         "/usr/lib/ld-linux-aarch64.so.1", "/lib", "/bin", "/sbin", "/lib64", "/etc/nsswitch.conf", "/etc/hosts"]
+# Network trust for TLS clients (curl, NSS, Chromium). The app writes /etc/resolv.conf from iOS's resolver per run.
+TREES += ["/etc/ssl", "/usr/share/ca-certificates"]
+# System libraries the ARM64 Steam client (steamrtarm64, linuxarm64) loads from the root rather than ships; their own
+# dependencies follow. Steam itself is downloaded on the device. From DT_NEEDED of Valve's client build 1793740892.
+STEAM_LIBRARIES = ["libEGL.so.1", "libGL.so.1", "libICE.so.6", "libSDL2-2.0.so.0", "libSM.so.6", "libX11-xcb.so.1",
+                   "libX11.so.6", "libXcomposite.so.1", "libXdamage.so.1", "libXext.so.6", "libXfixes.so.3",
+                   "libXi.so.6", "libXinerama.so.1", "libXrandr.so.2", "libXrender.so.1", "libXtst.so.6",
+                   "libasound.so.2", "libasyncns.so.0", "libatk-1.0.so.0", "libatk-bridge-2.0.so.0", "libatspi.so.0",
+                   "libbrotlidec.so.1", "libbz2.so.1.0", "libcairo.so.2", "libcrypto.so.3", "libcups.so.2",
+                   "libdbus-1.so.3", "libdrm.so.2", "libexpat.so.1", "libfontconfig.so.1", "libfreetype.so.6",
+                   "libgbm.so.1", "libgcc_s.so.1", "libgdk_pixbuf-2.0.so.0", "libgio-2.0.so.0", "libglib-2.0.so.0",
+                   "libgobject-2.0.so.0", "libgtk-x11-2.0.so.0", "libibus-1.0.so.5", "libnm.so.0", "libnspr4.so",
+                   "libnss3.so", "libnssutil3.so", "libopenal.so.1", "libpango-1.0.so.0", "libpipewire-0.3.so.0",
+                   "libpulse.so.0", "libsmime3.so", "libsndfile.so.1", "libssh2.so.1", "libssl.so.3", "libstdc++.so.6",
+                   "libsystemd.so.0", "libudev.so.1", "libva.so.2", "libvdpau.so.1", "libxcb.so.1",
+                   "libxkbcommon.so.0", "libz.so.1", "libzstd.so.1",
+                   # NSS loads these with dlopen.
+                   "libsoftokn3.so", "libfreebl3.so", "libfreeblpriv3.so", "libnssckbi.so", "libnssdbm3.so"]
 PYTHON_SKIP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "pydoc_data", "__pycache__"}
 LIB_DIRS = ["/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/lib"]
 
@@ -147,13 +171,13 @@ def python_tree(tar, python):
 
 
 def native_root(root, extras, output, python=None):
-    """Writes output from the guest root directory plus extras, a map of guest path to host file. With `python`, a
+    """Writes output from the guest root directory plus extras, a map of guest path to host file or bytes. With `python`, a
     standalone CPython directory, that replaces the root's Python: iOS cannot load Ubuntu's, a fixed-address
     (ET_EXEC) program linked at 0x400000, inside the 4 GiB the host keeps unmapped."""
     with tarfile.open(output, "w", format=tarfile.GNU_FORMAT) as tar:
         if python:
             python_tree(tar, Path(python))
-        libraries = python_libraries(Path(python)) if python else ()
+        libraries = list(python_libraries(Path(python)) if python else ()) + STEAM_LIBRARIES
         for guest in collect(root, ubuntu_python=python is None, libraries=libraries):
             info = tar.gettarinfo(str(root / guest.lstrip("/")), arcname=guest.lstrip("/"))
             info.uid = info.gid = 1000
@@ -164,7 +188,7 @@ def native_root(root, extras, output, python=None):
             else:
                 tar.addfile(info)
         for arcname, source in extras.items():
-            data = Path(source).read_bytes()
+            data = source if isinstance(source, bytes) else Path(source).read_bytes()
             info = tarfile.TarInfo(arcname.lstrip("/"))
             info.size = len(data)
             info.mode = 0o755
