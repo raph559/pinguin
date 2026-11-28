@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-28, build 51 (commit 9bc5756).
+State on 2026-11-29, build 54 (commit 4b27bb9).
 
 ## Goal
 
@@ -12,7 +12,7 @@ Verified on an iPhone 16 Pro (iOS 27.2.1, LiveContainer with StikDebug JIT):
 
 - Valve's ARM64 Linux Steam client signs in, shows its interface, downloads and installs games.
 - Pressing Play runs Steam's launcher, which stops in the first compatibility tool (below).
-- FEX, as installed by Steam, runs x86-64 programs inside Pinguin: a static one, the Steam Linux Runtime's own `uname` with that runtime's loader and C library, and a small program of ours that starts a thread (app button "FEX test", build 51).
+- FEX, as installed by Steam, runs x86-64 programs inside Pinguin with the Steam Linux Runtime assembled on the phone: its `uname`, bash, a program started by bash and OpenSSL, and small programs of ours (app button "FEX test", build 54).
 - Memory use reaches about 3.5 GB before any game.
 - The Linux screen fills the display in landscape (build 45; not yet confirmed in detail).
 
@@ -30,7 +30,7 @@ FEX-Emu (installed by Steam itself) translates x86-64 to ARM64. The runtime is V
 |---|---------|------|----------------------------------|
 | 0 | `fex-compat-tool` runs `/usr/bin/printenv` (added in build 46) | Done | |
 | 1 | FEX inside Pinguin runs a position-independent x86-64 program with PC libraries (build 51, verified) | Done | |
-| 1b | Steam's runtime is stored unassembled: its links and some files must be put in place from its manifest | Small to medium | Probable |
+| 1b | Steam's runtime is stored unassembled; the app now builds it from its manifest (build 52, verified) | Done | |
 | 2 | FEX expects a PC Linux root with graphics drivers in `/usr/share/guestos/fex-mesa` (part of SteamOS) | Medium | Probable |
 | 3 | Programs that must load below 4 GiB cannot (see below) | Large | Plausible, unproven |
 | 4 | The runtime container needs namespaces and mounts, which Pinguin does not provide | Medium | Probable |
@@ -58,14 +58,14 @@ Build 52 assembles the whole runtime from its manifest into the FEX test's x86 r
 
 Build 52 also showed two gaps, fixed in build 53: a program could not start another, because FEX does so by running `/proc/self/exe`, which the layer could not execute; and iOS answers `EPERM` when asked whether a file in the app's data may be executed, so the layer now answers from the file's mode.
 
-On build 53 the second program starts and its FEX then fails while sizing the address space. Every guest process shares the host's address space, so it found its parent's x86 stack at the top and was told `ENOMEM`, where Linux says `EEXIST` for something in the way. Build 54 answers `EEXIST` (not yet run on the iPhone). The shared address space may surface again: a fixed mapping cannot replace another process's memory.
+On build 53 the second program started and its FEX then failed while sizing the address space. Every guest process shares the host's address space, so it found its parent's x86 stack at the top and was told `ENOMEM`, where Linux says `EEXIST` for something in the way. Build 54 answers `EEXIST`, and all six FEX checks pass on the iPhone. The shared address space may surface again: a fixed mapping cannot replace another process's memory, and a FEX started by another looks for its x86 stack below its parent's one page at a time (the check that starts a program from bash took 7.4 s, against 0.2 s for bash alone; that this search is the cause is not measured).
 
 Of the 237 programs in the runtime's `bin`, one loads at a fixed low address: `python3.13`.
 
 ## Plan
 
-1. Assemble the runtime from its manifest into a root of real directories, cloned files and inside links, so that any of its programs runs.
-2. Then decide on the address offset (blocker 3) and on graphics (blocker 5).
+1. Find out whether the low-address limit (blocker 3) can be worked around; it decides which games can ever run.
+2. Graphics (blocker 5).
 3. Let the layer handle FEXServer's daemonizing fork.
 
 Watch the address space: FEX alone reserved about 1 GiB for the hello program, and Steam's web helper already holds most of the roughly 64 GiB the iPhone leaves.
