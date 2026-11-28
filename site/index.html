@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pinguin | Native AArch64 Linux Execution Layer for iOS</title>
   <meta name="description" content="Run AArch64 Linux binaries directly on iPhone and iPad without a virtual machine. A64-to-A64 JIT translation, 180 Linux syscalls over Darwin, and OpenGL ES hostcalls.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2313263a'/%3E%3Crect x='9' y='4' width='4' height='4' rx='1' fill='%23f0a81c'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='2' width='12' height='12' rx='2' fill='%23b83b14'/%3E%3C/svg%3E">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Red+Hat+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
   <script>
     try {
@@ -22,28 +22,22 @@
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand" href="#top" aria-label="Pinguin home">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <span class="brand-name">pinguin</span>
-        <span class="brand-tag">aarch64-linux / darwin</span>
-      </a>
+    <div class="wrap topbar-inner">
+      <a class="wordmark" href="#top">pinguin</a>
 
-      <nav class="nav" id="primary-nav" aria-label="Primary">
+      <nav class="nav" aria-label="Primary">
         <a href="#architecture">Architecture</a>
         <a href="#status">Status</a>
         <a href="#syscalls">Syscalls</a>
-        <a href="#guide">Embed &amp; Build</a>
+        <a href="#guide">Embed and build</a>
+        <a href="https://github.com/raph559/pinguin">GitHub</a>
       </nav>
 
       <div class="topbar-actions">
-        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme" aria-pressed="false">
+        <button class="text-btn" id="theme-toggle" type="button" aria-pressed="false">
           <span class="theme-label">Dark</span>
         </button>
-        <a class="repo-link" href="https://github.com/raph559/pinguin">GitHub</a>
-        <button class="menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" aria-label="Toggle navigation menu">
-          Menu
-        </button>
+        <button class="text-btn menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav">Menu</button>
       </div>
     </div>
 
@@ -51,245 +45,240 @@
       <a href="#architecture">Architecture</a>
       <a href="#status">Status</a>
       <a href="#syscalls">Syscalls</a>
-      <a href="#guide">Embed &amp; Build</a>
-      <a href="https://github.com/raph559/pinguin">GitHub Repository</a>
+      <a href="#guide">Embed and build</a>
+      <a href="https://github.com/raph559/pinguin">GitHub</a>
     </nav>
   </header>
 
   <main id="main">
     <section id="top" class="hero">
-      <div class="container hero-grid">
-        <div class="hero-copy">
-          <p class="kicker">AArch64 binary translation + userspace Linux ABI</p>
-          <h1>Run ARM64 Linux binaries natively on iOS, without a virtual machine.</h1>
-          <p class="lead">
-            Pinguin copies guest AArch64 instructions nearly unchanged into dual-mapped JIT memory and runs them directly on Apple Silicon. It rewrites only the instructions Darwin cannot execute in place, and implements the Linux kernel interface over POSIX and Darwin primitives.
-          </p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="#guide">Build &amp; Embed</a>
-            <a class="btn btn-secondary" href="https://github.com/raph559/pinguin">Browse Source</a>
+      <div class="wrap">
+        <h1>Run ARM64 Linux binaries natively on iOS, without a virtual machine.</h1>
+
+        <div class="hero-sub">
+          <div>
+            <p class="lead">
+              Pinguin copies guest AArch64 instructions nearly unchanged into dual-mapped JIT memory and runs them directly on Apple Silicon. It rewrites only the instructions Darwin cannot execute in place, and implements the Linux kernel interface over POSIX and Darwin primitives.
+            </p>
+            <div class="hero-actions">
+              <a class="btn" href="#guide">Build and embed</a>
+              <a class="link-strong" href="https://github.com/raph559/pinguin">Browse the source</a>
+            </div>
           </div>
 
-          <dl class="facts-strip">
-            <div>
-              <dt>Core runtime</dt>
-              <dd>~8,300 LoC C11 &amp; A64</dd>
-            </div>
-            <div>
-              <dt>Linux ABI</dt>
-              <dd>180 syscalls + /proc</dd>
-            </div>
-            <div>
-              <dt>Graphics bridge</dt>
-              <dd>945 EGL / GLES calls</dd>
-            </div>
-            <div>
-              <dt>License</dt>
-              <dd>Apache-2.0</dd>
-            </div>
+          <dl class="facts">
+            <div><dt>Core runtime</dt><dd>~8,300 lines of C11 and A64</dd></div>
+            <div><dt>Linux ABI</dt><dd>180 syscalls + /proc</dd></div>
+            <div><dt>Graphics bridge</dt><dd>945 EGL / GLES calls</dd></div>
+            <div><dt>License</dt><dd>Apache-2.0</dd></div>
           </dl>
         </div>
 
-        <aside class="inspector" aria-label="AArch64 instruction rewrite inspector">
-          <div class="inspector-head">
-            <span class="inspector-title">Block Translator Inspector</span>
-            <span class="inspector-file">core/translate.c</span>
+        <figure class="xlate" aria-labelledby="xlate-caption">
+          <div class="xlate-cols" aria-hidden="true">
+            <span>Linux guest block</span>
+            <span>What runs on the iPhone</span>
           </div>
-          <div class="insn-tabs" role="tablist" aria-label="Guest instruction examples">
-            <button class="insn-tab is-active" role="tab" aria-selected="true" data-insn="svc" type="button">svc #0</button>
-            <button class="insn-tab" role="tab" aria-selected="false" data-insn="tpidr" type="button">tpidr_el0</button>
-            <button class="insn-tab" role="tab" aria-selected="false" data-insn="x18" type="button">x18 reg</button>
-            <button class="insn-tab" role="tab" aria-selected="false" data-insn="adrp" type="button">adrp</button>
-            <button class="insn-tab" role="tab" aria-selected="false" data-insn="blr" type="button">blr x9</button>
-            <button class="insn-tab" role="tab" aria-selected="false" data-insn="hostcall" type="button">hostcall</button>
+
+          <div class="xlate-rows" id="xlate-rows">
+            <button class="xrow is-rewrite" type="button" data-insn="adrp" aria-pressed="false">
+              <code class="g">adrp x1, 0x4000</code>
+              <code class="j">movz x1, #0x0000
+movk x1, #0x55a4, lsl #16
+movk x1, #0x0001, lsl #32</code>
+            </button>
+            <div class="xrow">
+              <code class="g">ldr  x0, [x1, #0x2a8]</code>
+              <code class="j">ldr  x0, [x1, #0x2a8]</code>
+            </div>
+            <button class="xrow is-rewrite" type="button" data-insn="tpidr" aria-pressed="false">
+              <code class="g">mrs  x2, tpidr_el0</code>
+              <code class="j">mrs  x16, tpidrro_el0
+and  x16, x16, #~7
+ldr  x16, [x16, #ctx_slot]
+ldr  x2,  [x16, #OFF_TPIDR]</code>
+            </button>
+            <div class="xrow">
+              <code class="g">add  x0, x0, x2</code>
+              <code class="j">add  x0, x0, x2</code>
+            </div>
+            <div class="xrow">
+              <code class="g">mov  x8, #64</code>
+              <code class="j">mov  x8, #64</code>
+            </div>
+            <button class="xrow is-rewrite" type="button" data-insn="svc" aria-pressed="true">
+              <code class="g">svc  #0</code>
+              <code class="j">stp  x16, x17, [sp, #-16]!
+adr  x16, rec_svc
+ldr  x17, [x16]
+br   x17</code>
+            </button>
+            <button class="xrow is-rewrite" type="button" data-insn="blr" aria-pressed="false">
+              <code class="g">blr  x9</code>
+              <code class="j">movz x30, #&lt;ret_pc&gt;
+mov  x16, x9
+b    md_lookup</code>
+            </button>
           </div>
-          <div class="inspector-body" id="inspector-panel" role="tabpanel">
-            <div class="code-pane">
-              <div class="pane-label">Guest AArch64 (Linux)</div>
-              <pre><code id="insn-guest"></code></pre>
-            </div>
-            <div class="conflict-note">
-              <span class="note-tag">Why Darwin needs a rewrite</span>
-              <p id="insn-why"></p>
-            </div>
-            <div class="code-pane">
-              <div class="pane-label">Emitted JIT Output (RX Cache)</div>
-              <pre><code id="insn-jit"></code></pre>
-            </div>
+
+          <div class="xlate-why" aria-live="polite">
+            <p class="why-title" id="why-title"></p>
+            <p id="why-text"></p>
           </div>
-        </aside>
+
+          <figcaption id="xlate-caption">
+            A simplified block from <code>core/translate.c</code>. Grey lines are copied as they are; gold lines are rewritten. Select one to see why Darwin needs it.
+          </figcaption>
+        </figure>
       </div>
     </section>
 
-    <section id="architecture" class="section section-alt">
-      <div class="container">
-        <div class="section-head">
+    <section id="architecture" class="band band-pipeline">
+      <div class="wrap">
+        <div class="head">
           <h2>Execution pipeline</h2>
           <p>Both guest and host are AArch64, so Pinguin avoids software CPU emulation. Guest text stays non-executable; every executed block comes from a 256 MiB dual-mapped translation cache.</p>
         </div>
 
-        <div class="pipeline" role="list" aria-label="Pinguin execution pipeline">
-          <div class="pipe-node" role="listitem">
-            <span class="pipe-step">01</span>
+        <ol class="line" aria-label="Pinguin execution pipeline">
+          <li class="stop">
             <strong>Linux ELF</strong>
             <span>AArch64 PIE / dynamic, 4 KiB segments</span>
-          </div>
-          <div class="pipe-arrow" aria-hidden="true"></div>
-          <div class="pipe-node" role="listitem">
-            <span class="pipe-step">02</span>
-            <strong>Loader &amp; VMA</strong>
+          </li>
+          <li class="stop">
+            <strong>Loader and VMA</strong>
             <span>4 KiB maps on 16 KiB hosts, code-write watch</span>
-          </div>
-          <div class="pipe-arrow" aria-hidden="true"></div>
-          <div class="pipe-node pipe-node-accent" role="listitem">
-            <span class="pipe-step">03</span>
-            <strong>A64 Block JIT</strong>
+          </li>
+          <li class="stop stop-jit">
+            <strong>A64 block JIT</strong>
             <span>Native A64 copy; rewrites SVC, x18, TPIDR, PC-rel; block chaining + 4096 lookup</span>
-          </div>
-          <div class="pipe-arrow pipe-arrow-fork" aria-hidden="true"></div>
-          <div class="pipe-branch" role="listitem">
-            <div class="pipe-node">
-              <span class="pipe-step">04a</span>
-              <strong>180 Linux Syscalls &amp; VFS</strong>
-              <span>fork, threads, futex, signals, epoll, AF_UNIX, SysV IPC, /proc &amp; /dev</span>
-            </div>
-            <div class="pipe-node">
-              <span class="pipe-step">04b</span>
-              <strong>Hostcall ABI (x8 = 0x4d44)</strong>
-              <span>945 EGL &amp; GLESv2/3 stubs to ANGLE on Metal (iOS) or Mesa (Linux)</span>
-            </div>
-          </div>
-        </div>
+          </li>
+          <li class="fork">
+            <ul>
+              <li class="stop">
+                <strong>180 Linux syscalls and VFS</strong>
+                <span>fork, threads, futex, signals, epoll, AF_UNIX, SysV IPC, /proc and /dev</span>
+              </li>
+              <li class="stop">
+                <strong>Hostcall ABI (x8 = 0x4d44)</strong>
+                <span>945 EGL and GLESv2/3 stubs to ANGLE on Metal (iOS) or Mesa (Linux)</span>
+              </li>
+            </ul>
+          </li>
+        </ol>
 
-        <div class="pillars">
-          <article class="pillar">
+        <div class="notes">
+          <article class="note">
             <h3>Dual-mapped JIT and iOS 26+ TXM</h3>
-            <p>
-              <code>host/host_darwin.c</code> maps the translation cache twice via <code>mach_vm_remap</code>: one writable view for the emitter and one executable view for the CPU. Under a debugger (such as StikDebug), <code>brk #0x69</code> authorizes the RX mapping under Apple's Trusted Execution Monitor.
-            </p>
+            <p><code>host/host_darwin.c</code> maps the translation cache twice via <code>mach_vm_remap</code>: one writable view for the emitter and one executable view for the CPU. Under a debugger (such as StikDebug), <code>brk #0x69</code> authorizes the RX mapping under Apple's Trusted Execution Monitor.</p>
           </article>
-
-          <article class="pillar">
+          <article class="note">
             <h3>4 KiB guest mappings on 16 KiB pages</h3>
-            <p>
-              Apple Silicon iOS uses 16 KiB hardware pages, while AArch64 Linux binaries assume 4 KiB alignment. Pinguin tracks guest VMAs at 4 KiB granularity and exposes <code>MD_NATIVE_PAGE_SIZE=16384</code> on Linux hosts so 16 KiB regressions are caught in unit tests.
-            </p>
+            <p>Apple Silicon iOS uses 16 KiB hardware pages, while AArch64 Linux binaries assume 4 KiB alignment. Pinguin tracks guest VMAs at 4 KiB granularity and exposes <code>MD_NATIVE_PAGE_SIZE=16384</code> on Linux hosts so 16 KiB regressions are caught in unit tests.</p>
           </article>
-
-          <article class="pillar">
+          <article class="note">
             <h3>In-process fork and Mach fault isolation</h3>
-            <p>
-              Because iOS blocks OS-level <code>fork()</code>, guest processes share one host process. On <code>fork</code>, the parent freezes until the child calls <code>execve</code> or exits (with opt-in copy-on-write via <code>MD_NATIVE_LAZY_FORK=1</code>). Hardware faults exit guest code without touching misaligned guest stacks, logging the faulting library and offset.
-            </p>
+            <p>Because iOS blocks OS-level <code>fork()</code>, guest processes share one host process. On <code>fork</code>, the parent freezes until the child calls <code>execve</code> or exits (with opt-in copy-on-write via <code>MD_NATIVE_LAZY_FORK=1</code>). Hardware faults exit guest code without touching misaligned guest stacks, logging the faulting library and offset.</p>
           </article>
-
-          <article class="pillar">
+          <article class="note">
             <h3>Zero-overhead context via TPIDRRO_EL0</h3>
-            <p>
-              Darwin reserves <code>x18</code> and <code>TPIDR_EL0</code>. Pinguin virtualizes both in a per-thread <code>md_ctx</code> struct reachable directly through a <code>pthread_key_t</code> slot off <code>TPIDRRO_EL0</code>, avoiding C calls on hot indirect-branch and TLS paths.
-            </p>
+            <p>Darwin reserves <code>x18</code> and <code>TPIDR_EL0</code>. Pinguin virtualizes both in a per-thread <code>md_ctx</code> struct reachable directly through a <code>pthread_key_t</code> slot off <code>TPIDRRO_EL0</code>, avoiding C calls on hot indirect-branch and TLS paths.</p>
           </article>
         </div>
       </div>
     </section>
 
-    <section id="status" class="section">
-      <div class="container">
-        <div class="section-head">
+    <section id="status" class="band">
+      <div class="wrap">
+        <div class="head">
           <h2>Bring-up status</h2>
           <p>Pinguin originated as the native engine inside Pinguin to run Steam's ARM64 Linux client on iPhone. Current validation state across device and Linux host:</p>
         </div>
 
-        <div class="table-wrap">
-          <table class="status-table">
-            <thead>
-              <tr>
-                <th>Workload / Target</th>
-                <th>Environment</th>
-                <th>State</th>
-                <th>Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td data-label="Workload"><strong>M1 self-test (bash, coreutils, fork, signals, files)</strong></td>
-                <td data-label="Environment">iPhone 16 Pro, iOS 27.2.1</td>
-                <td data-label="State"><span class="state state-pass">12 / 14 pass</span></td>
-                <td data-label="Details">Pipelines, command substitution, traps, subshells, file ops, and SIGSEGV/SIGPIPE delivery pass on hardware.</td>
-              </tr>
-              <tr>
-                <td data-label="Workload"><strong>Ubuntu <code>python3</code> (non-PIE <code>ET_EXEC</code>)</strong></td>
-                <td data-label="Environment">iPhone 16 Pro, iOS 27.2.1</td>
-                <td data-label="State"><span class="state state-blocked">Blocked</span></td>
-                <td data-label="Details">Ubuntu's binary requests fixed addresses inside iOS's reserved 4 GiB <code>__PAGEZERO</code> region and fails to map.</td>
-              </tr>
-              <tr>
-                <td data-label="Workload"><strong>X11 (<code>Xtigervnc</code> + X11 clients)</strong></td>
-                <td data-label="Environment">Linux AArch64 host (<code>qemu-user</code>)</td>
-                <td data-label="State"><span class="state state-host">Host verified</span></td>
-                <td data-label="Details"><code>Xtigervnc</code>, <code>xdemineur</code>, and <code>matchbox-window-manager</code> run concurrently inside one <code>mdlinux</code> process. Device validation pending.</td>
-              </tr>
-              <tr>
-                <td data-label="Workload"><strong>OpenGL ES 2.0-3.2 &amp; EGL</strong></td>
-                <td data-label="Environment">Linux AArch64 host (<code>qemu-user</code>)</td>
-                <td data-label="State"><span class="state state-host">Host verified</span></td>
-                <td data-label="Details">945 hostcall-forwarded functions tested with Mesa software renderer; targets ANGLE on Metal on iOS.</td>
-              </tr>
-              <tr>
-                <td data-label="Workload"><strong>Steam ARM64 Linux client</strong></td>
-                <td data-label="Environment">Linux AArch64 host (<code>qemu-user</code>)</td>
-                <td data-label="State"><span class="state state-wip">In progress</span></td>
-                <td data-label="Details">Self-updates and launches its Chromium web helper on the host test rig. Not yet validated on iPhone.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <table class="status">
+          <thead>
+            <tr>
+              <th scope="col">Workload</th>
+              <th scope="col">Where</th>
+              <th scope="col">State</th>
+              <th scope="col">Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">M1 self-test (bash, coreutils, fork, signals, files)</th>
+              <td data-label="Where">iPhone 16 Pro, iOS 27.2.1</td>
+              <td data-label="State"><span class="st st-pass">12 of 14 pass</span></td>
+              <td data-label="Details">Pipelines, command substitution, traps, subshells, file ops, and SIGSEGV/SIGPIPE delivery pass on hardware.</td>
+            </tr>
+            <tr>
+              <th scope="row">Ubuntu <code>python3</code> (non-PIE <code>ET_EXEC</code>)</th>
+              <td data-label="Where">iPhone 16 Pro, iOS 27.2.1</td>
+              <td data-label="State"><span class="st st-blocked">Blocked</span></td>
+              <td data-label="Details">Ubuntu's binary requests fixed addresses inside iOS's reserved 4 GiB <code>__PAGEZERO</code> region and fails to map.</td>
+            </tr>
+            <tr>
+              <th scope="row">X11 (<code>Xtigervnc</code> + X11 clients)</th>
+              <td data-label="Where">Linux AArch64 host (<code>qemu-user</code>)</td>
+              <td data-label="State"><span class="st st-host">Host verified</span></td>
+              <td data-label="Details"><code>Xtigervnc</code>, <code>xdemineur</code>, and <code>matchbox-window-manager</code> run concurrently inside one <code>mdlinux</code> process. Device validation pending.</td>
+            </tr>
+            <tr>
+              <th scope="row">OpenGL ES 2.0–3.2 and EGL</th>
+              <td data-label="Where">Linux AArch64 host (<code>qemu-user</code>)</td>
+              <td data-label="State"><span class="st st-host">Host verified</span></td>
+              <td data-label="Details">945 hostcall-forwarded functions tested with Mesa software renderer; targets ANGLE on Metal on iOS.</td>
+            </tr>
+            <tr>
+              <th scope="row">Steam ARM64 Linux client</th>
+              <td data-label="Where">Linux AArch64 host (<code>qemu-user</code>)</td>
+              <td data-label="State"><span class="st st-wip">In progress</span></td>
+              <td data-label="Details">Self-updates and launches its Chromium web helper on the host test rig. Not yet validated on iPhone.</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
-    <section id="syscalls" class="section section-alt">
-      <div class="container">
-        <div class="section-head">
-          <h2>Implemented Linux AArch64 syscalls</h2>
-          <p>Search or filter all 180 registered syscalls in <code>core/sys_*.c</code>. Unimplemented syscalls return <code>-ENOSYS</code> and can be traced with <code>MD_NATIVE_TRACE=1</code>.</p>
-        </div>
-
-        <div class="syscall-controls">
-          <div class="filter-bar" id="syscall-filters" role="group" aria-label="Filter syscalls by subsystem"></div>
-          <div class="search-wrap">
-            <label for="syscall-search" class="sr-only">Search syscalls by name or number</label>
-            <input id="syscall-search" type="search" placeholder="Search name or number, e.g. futex" autocomplete="off">
+    <section id="syscalls" class="band band-syscalls">
+      <div class="wrap">
+        <div class="head head-split">
+          <div>
+            <h2>Implemented Linux AArch64 syscalls</h2>
+            <p>All 180 registered syscalls in <code>core/sys_*.c</code>, grouped by source file. Unimplemented syscalls return <code>-ENOSYS</code> and can be traced with <code>MD_NATIVE_TRACE=1</code>.</p>
+          </div>
+          <div class="search">
+            <label for="syscall-search">Find a syscall</label>
+            <input id="syscall-search" type="search" placeholder="futex, 222, epoll" autocomplete="off" spellcheck="false">
             <span class="search-count" id="syscall-count" aria-live="polite"></span>
           </div>
         </div>
 
-        <div class="syscall-scroll" id="syscall-scroll">
-          <div class="syscall-grid" id="syscall-grid"></div>
-        </div>
-        <div class="syscall-empty" id="syscall-empty" hidden>
-          <p>No implemented syscalls match that filter. Check <code>docs/syscalls.md</code> or open a syscall request on GitHub.</p>
-          <button type="button" class="btn btn-secondary" id="syscall-reset">Reset filter</button>
+        <div class="index" id="syscall-index"></div>
+        <div class="index-empty" id="syscall-empty" hidden>
+          <p>Nothing matches that search. The full table is in <a href="https://github.com/raph559/pinguin/blob/main/docs/syscalls.md">docs/syscalls.md</a>, and missing syscalls can be requested on GitHub.</p>
+          <button type="button" class="text-btn" id="syscall-reset">Clear search</button>
         </div>
       </div>
     </section>
 
-    <section id="guide" class="section">
-      <div class="container">
-        <div class="section-head">
+    <section id="guide" class="band">
+      <div class="wrap">
+        <div class="head">
           <h2>Embed and build</h2>
           <p>Pinguin exposes a single C header (<code>include/mdnative.h</code>) with no external dependencies beyond <code>libpthread</code> and <code>libdl</code>.</p>
         </div>
 
-        <div class="guide-tabs" role="tablist" aria-label="Developer documentation tabs">
-          <button class="guide-tab is-active" role="tab" aria-selected="true" data-tab="embed" type="button">C Embedding API</button>
-          <button class="guide-tab" role="tab" aria-selected="false" data-tab="build" type="button">Build &amp; Test (Linux)</button>
-          <button class="guide-tab" role="tab" aria-selected="false" data-tab="gl" type="button">GLES / EGL Hostcalls</button>
-          <button class="guide-tab" role="tab" aria-selected="false" data-tab="env" type="button">Debug Env Vars</button>
+        <div class="tabs" role="tablist" aria-label="Developer documentation">
+          <button class="tab is-active" role="tab" aria-selected="true" aria-controls="guide-panel-embed" data-tab="embed" type="button">C embedding API</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="guide-panel-build" data-tab="build" type="button">Build and test (Linux)</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="guide-panel-gl" data-tab="gl" type="button">GLES / EGL hostcalls</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="guide-panel-env" data-tab="env" type="button">Debug variables</button>
         </div>
 
-        <div class="guide-panel" id="guide-panel-embed" role="tabpanel">
-          <div class="code-card">
-            <div class="code-card-head">
+        <div class="panel" id="guide-panel-embed" role="tabpanel">
+          <div class="code">
+            <div class="code-head">
               <span>include/mdnative.h</span>
               <button class="copy-btn" type="button" data-copy="code-embed">Copy</button>
             </div>
@@ -311,14 +300,12 @@ md_native_config cfg = {
 
 int wait_status = md_native_run(&amp;cfg);</code></pre>
           </div>
-          <p class="guide-note">
-            To talk to a guest server (such as <code>Xtigervnc</code> on <code>/tmp/screen</code>), call <code>md_native_connect_unix("/tmp/screen")</code> from another host thread. Call <code>md_native_dump()</code> to log every live guest thread and active syscall.
-          </p>
+          <p class="panel-note">To talk to a guest server (such as <code>Xtigervnc</code> on <code>/tmp/screen</code>), call <code>md_native_connect_unix("/tmp/screen")</code> from another host thread. Call <code>md_native_dump()</code> to log every live guest thread and active syscall.</p>
         </div>
 
-        <div class="guide-panel" id="guide-panel-build" role="tabpanel" hidden>
-          <div class="code-card">
-            <div class="code-card-head">
+        <div class="panel" id="guide-panel-build" role="tabpanel" hidden>
+          <div class="code">
+            <div class="code-head">
               <span>Linux host (x86_64 or ARM64, WSL2 supported)</span>
               <button class="copy-btn" type="button" data-copy="code-build">Copy</button>
             </div>
@@ -336,14 +323,12 @@ MD_NATIVE_PAGE_SIZE=16384 make check
 # Run the 62 Python integration tests
 cd tests &amp;&amp; python3 -m unittest discover -p 'test_native_*.py'</code></pre>
           </div>
-          <p class="guide-note">
-            Standalone unit tests only need <code>clang</code>, <code>lld</code>, <code>qemu-user-static</code>, and Debian/Ubuntu <code>libc6-dev-arm64-cross</code>. Integration tests require a guest rootfs at <code>$MD_ROOT</code>.
-          </p>
+          <p class="panel-note">Standalone unit tests only need <code>clang</code>, <code>lld</code>, <code>qemu-user-static</code>, and Debian/Ubuntu <code>libc6-dev-arm64-cross</code>. Integration tests require a guest rootfs at <code>$MD_ROOT</code>.</p>
         </div>
 
-        <div class="guide-panel" id="guide-panel-gl" role="tabpanel" hidden>
-          <div class="code-card">
-            <div class="code-card-head">
+        <div class="panel" id="guide-panel-gl" role="tabpanel" hidden>
+          <div class="code">
+            <div class="code-head">
               <span>Registering ANGLE / Mesa via md_gl_host_table</span>
               <button class="copy-btn" type="button" data-copy="code-gl">Copy</button>
             </div>
@@ -358,43 +343,28 @@ size_t count = 0;
 const md_native_hostcall *table = md_gl_host_table(egl, gles, &amp;count);
 md_native_set_hostcalls(table, count);</code></pre>
           </div>
-          <p class="guide-note">
-            Guest libraries <code>libEGL.so.1</code> and <code>libGLESv2.so.2</code> are generated from Khronos headers by <code>gl/gen.py</code>. Window surfaces map to host pbuffers and present to X11 windows via <code>XPutImage</code> on <code>eglSwapBuffers</code>.
-          </p>
+          <p class="panel-note">Guest libraries <code>libEGL.so.1</code> and <code>libGLESv2.so.2</code> are generated from Khronos headers by <code>gl/gen.py</code>. Window surfaces map to host pbuffers and present to X11 windows via <code>XPutImage</code> on <code>eglSwapBuffers</code>.</p>
         </div>
 
-        <div class="guide-panel" id="guide-panel-env" role="tabpanel" hidden>
-          <div class="table-wrap">
-            <table class="env-table">
-              <thead>
-                <tr>
-                  <th>Variable</th>
-                  <th>Behavior</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr><td><code>MD_NATIVE_PAGE_SIZE=16384</code></td><td>Simulates iOS 16 KiB host pages on a 4 KiB Linux test machine.</td></tr>
-                <tr><td><code>MD_NATIVE_TRACE=1</code></td><td>Logs guest syscalls and return values to <code>log_fd</code>.</td></tr>
-                <tr><td><code>MD_NATIVE_TRACE_ONLY</code></td><td>Filters syscall traces to selected syscall names.</td></tr>
-                <tr><td><code>MD_NATIVE_LOG_EXITS=1|all</code></td><td>Logs guest exits and signals (<code>all</code> includes clean exits).</td></tr>
-                <tr><td><code>MD_NATIVE_STATS=1</code></td><td>Prints JIT cache usage, block chains, resets, and mapped memory on exit.</td></tr>
-                <tr><td><code>MD_NATIVE_LAZY_FORK=1</code></td><td>Enables opt-in copy-on-write fork snapshots instead of freezing the parent.</td></tr>
-                <tr><td><code>MD_EMULATE_SEQPACKET=1</code></td><td>Forces Darwin's datagram-backed <code>SOCK_SEQPACKET</code> emulation on Linux.</td></tr>
-              </tbody>
-            </table>
-          </div>
+        <div class="panel" id="guide-panel-env" role="tabpanel" hidden>
+          <dl class="env">
+            <div><dt><code>MD_NATIVE_PAGE_SIZE=16384</code></dt><dd>Simulates iOS 16 KiB host pages on a 4 KiB Linux test machine.</dd></div>
+            <div><dt><code>MD_NATIVE_TRACE=1</code></dt><dd>Logs guest syscalls and return values to <code>log_fd</code>.</dd></div>
+            <div><dt><code>MD_NATIVE_TRACE_ONLY</code></dt><dd>Filters syscall traces to selected syscall names.</dd></div>
+            <div><dt><code>MD_NATIVE_LOG_EXITS=1|all</code></dt><dd>Logs guest exits and signals (<code>all</code> includes clean exits).</dd></div>
+            <div><dt><code>MD_NATIVE_STATS=1</code></dt><dd>Prints JIT cache usage, block chains, resets, and mapped memory on exit.</dd></div>
+            <div><dt><code>MD_NATIVE_LAZY_FORK=1</code></dt><dd>Enables opt-in copy-on-write fork snapshots instead of freezing the parent.</dd></div>
+            <div><dt><code>MD_EMULATE_SEQPACKET=1</code></dt><dd>Forces Darwin's datagram-backed <code>SOCK_SEQPACKET</code> emulation on Linux.</dd></div>
+          </dl>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <div class="container footer-inner">
-      <div class="footer-meta">
-        <strong>Pinguin</strong>
-        <p>Apache-2.0 License. Compatibility layer (not a security sandbox). Originally built as the native execution engine of Pinguin.</p>
-      </div>
-      <div class="footer-links">
+    <div class="wrap footer-inner">
+      <p><span class="wordmark wordmark-small">pinguin</span> Apache-2.0 License. Compatibility layer (not a security sandbox). Originally built as the native execution engine of Pinguin.</p>
+      <nav class="footer-links" aria-label="Project documents">
         <a href="https://github.com/raph559/pinguin">Repository</a>
         <a href="https://github.com/raph559/pinguin/blob/main/docs/architecture.md">Architecture</a>
         <a href="https://github.com/raph559/pinguin/blob/main/docs/syscalls.md">Syscalls</a>
@@ -402,7 +372,7 @@ md_native_set_hostcalls(table, count);</code></pre>
         <a href="https://github.com/raph559/pinguin/blob/main/CONTRIBUTING.md">Contributing</a>
         <a href="https://github.com/raph559/pinguin/blob/main/SECURITY.md">Security</a>
         <a href="https://github.com/raph559/pinguin/blob/main/LICENSE">License</a>
-      </div>
+      </nav>
     </div>
   </footer>
 
