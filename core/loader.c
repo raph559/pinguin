@@ -158,9 +158,12 @@ static int build_stack(struct md_proc *p, const image *exe, const image *interp,
     uint64_t random_at = at;
     int rfd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (rfd >= 0) { ssize_t ignored = read(rfd, (void *)(uintptr_t)random_at, 16); (void)ignored; close(rfd); }
+    // Guests are told 4 KiB pages whatever the host's: AArch64 Linux software is built for them, and glibc's loader
+    // rejects a library whose segments are only 4 KiB-congruent (Steam's libSDL3) when told 16 KiB. The guest map
+    // keeps 4 KiB granularity on 16 KiB hosts and copies file data a host page cannot map in place.
     uint64_t aux[][2] = {
         {MD_AT_PHDR, exe->phdr_addr}, {MD_AT_PHENT, sizeof(Elf64_Phdr)}, {MD_AT_PHNUM, exe->eh.e_phnum},
-        {MD_AT_PAGESZ, md_mm_page()}, {MD_AT_BASE, interp ? interp->base : 0}, {MD_AT_FLAGS, 0},
+        {MD_AT_PAGESZ, 4096}, {MD_AT_BASE, interp ? interp->base : 0}, {MD_AT_FLAGS, 0},
         {MD_AT_ENTRY, exe->base + exe->eh.e_entry}, {MD_AT_UID, 1000}, {MD_AT_EUID, 1000}, {MD_AT_GID, 1000},
         {MD_AT_EGID, 1000}, {MD_AT_HWCAP, md_host_hwcap()}, {MD_AT_HWCAP2, md_host_hwcap2()}, {MD_AT_CLKTCK, 100},
         {MD_AT_SECURE, 0}, {MD_AT_RANDOM, random_at}, {MD_AT_EXECFN, execfn_at}, {MD_AT_PLATFORM, platform},

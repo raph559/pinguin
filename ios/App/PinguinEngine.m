@@ -416,19 +416,46 @@ static BOOL engine_started;
 }
 
 // Every 10 s: the app's memory footprint (iOS ends apps over it without a log) and translator activity.
-- (void)startStats {
+// Every 10 s: how busy the guest is (syscalls and translated blocks per second, so a still screen is not mistaken
+// for a hang), the app's memory footprint (iOS ends apps over it without a log) and translator resets. With a
+// `follow` file (Steam's bootstrap_log.txt), its new lines are copied into the log as they appear.
+- (void)startStatsFollowing:(NSString *)follow {
     if (_stats) return;
+    __block uint64_t last_syscalls = md_stats.syscall_exits, last_blocks = md_stats.blocks_translated;
+    __block unsigned long long followed = 0;
+    __block BOOL started = NO;
     _stats = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-    dispatch_source_set_timer(_stats, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), 10 * NSEC_PER_SEC, NSEC_PER_SEC);
+    dispatch_source_set_timer(_stats, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), 2 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
+    __block unsigned tick = 0;
     dispatch_source_set_event_handler(_stats, ^{
+        if (follow) {
+            NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:follow];
+            unsigned long long size = [file seekToEndOfFile];
+            if (!started) { followed = size; started = YES; }  // only what this run writes
+            if (size < followed) followed = 0;                  // the file was started over
+            if (size > followed) {
+                [file seekToFileOffset:followed];
+                NSData *data = [file readDataOfLength:(NSUInteger)MIN(size - followed, 64 * 1024)];
+                followed += data.length;
+                NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+                for (NSString *entry in [text componentsSeparatedByString:@"\n"])
+                    if (entry.length && ![entry containsString:@"Set percent complete"])
+                        [self emit:[@"steam: " stringByAppendingString:entry]];
+            }
+            [file closeFile];
+        }
+        if (++tick % 5) return;
         task_vm_info_data_t info;
         mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
         long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS ?
             (long long)info.phys_footprint : -1;
-        [self emit:[NSString stringWithFormat:@"stats: footprint %lld MB, blocks translated %llu, cache resets %llu, "
-                                              @"syscall exits %llu, lookup exits %llu",
-                                              footprint >> 20, md_stats.blocks_translated, md_stats.resets,
-                                              md_stats.syscall_exits, md_stats.lookup_exits]];
+        uint64_t syscalls = md_stats.syscall_exits, blocks = md_stats.blocks_translated;
+        [self emit:[NSString stringWithFormat:@"busy: %llu syscalls/s, %llu new blocks/s; footprint %lld MB, "
+                                              @"cache resets %llu",
+                                              (syscalls - last_syscalls) / 10, (blocks - last_blocks) / 10,
+                                              footprint >> 20, md_stats.resets]];
+        last_syscalls = syscalls;
+        last_blocks = blocks;
     });
     dispatch_resume(_stats);
 }
@@ -437,8 +464,9 @@ static BOOL engine_started;
     // Process exits with their program names: the client restarts helpers that fail.
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     _geometry = @"1280x800";  // the Steam Deck's screen, which this client build targets
-    [self startStats];
     NSString *steam = @"/home/deck/.local/share/Steam";
+    NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
+    [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
     [self startX11Clients:@[@[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"no"],
                             @[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
                               @"-cef-ozone-platform=x11", @"-cef-disable-gpu"]]
