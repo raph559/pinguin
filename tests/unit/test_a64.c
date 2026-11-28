@@ -8,7 +8,7 @@ static const struct { uint32_t word; a64_kind kind; } kinds[] = {
     {0x54000041, A64_BCOND},     {0x35000046, A64_CBZ},       {0xb6080047, A64_TBZ},
     {0xd61f0200, A64_BR},        {0xd63f0100, A64_BLR},       {0xd65f03c0, A64_RET},
     {0x8b020020, A64_COPY},      {0xd5380000, A64_MRS_ID},    {0xd5380601, A64_MRS_ID},
-    {0xd53b0021, A64_COPY},      {0xd65f0bff, A64_RET},       {0xd73f0801, A64_BLR},
+    {0xd53b0021, A64_MRS_ID},    {0xd65f0bff, A64_RET},       {0xd73f0801, A64_BLR},  // CTR_EL0 traps on Darwin
     {0xd61f0a5f, A64_BR},        {0xd69f0bff, A64_UNDEFINED}, {0x18000061, A64_LDR_LIT},
     {0x98000061, A64_LDR_LIT},   {0xd8000040, A64_LDR_LIT},   {0x1c000022, A64_LDR_LIT},
     {0x5c000043, A64_LDR_LIT},   {0x371fffc2, A64_TBZ},       {0xb4000023, A64_CBZ},
