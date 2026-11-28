@@ -328,18 +328,18 @@ static BOOL engine_started;
     return nil;
 }
 
-// Runs one program under FEX and reports PASS when it ends with the expected wait status within two minutes. Returns
+// Runs one program under FEX and reports PASS when it ends with the expected wait status within `limit` seconds. Returns
 // NO when it had to be killed: that kills FEXServer too, so it has to be started again.
 - (BOOL)runFEX:(NSString *)name argv:(NSArray<NSString *> *)argv status:(int)expected root:(NSURL *)root
-           env:(NSArray<NSString *> *)env {
+           env:(NSArray<NSString *> *)env limit:(int)limit {
     [self emit:[NSString stringWithFormat:@"FEX test %@ started", name]];
     __block BOOL killed = NO;
     dispatch_block_t watchdog = dispatch_block_create(0, ^{
         killed = YES;
-        [self emit:@"FAIL FEX test: still running after 120 s, killing it"];
+        [self emit:[NSString stringWithFormat:@"FAIL FEX test: still running after %d s, killing it", limit]];
         md_native_kill_all();
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, limit * NSEC_PER_SEC),
                    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), watchdog);
     NSDate *start = NSDate.date;
     int status = [self run:argv root:root x18Raw:NO extraEnv:env];
@@ -402,7 +402,7 @@ static BOOL engine_started;
             startServer();
             NSString *emulator = [bin stringByAppendingString:@"/FEX"];
             BOOL alive = [self runFEX:@"1 (x86 without libraries)" argv:@[emulator, @"/opt/pinguin/x86hello"]
-                               status:7 << 8 root:root env:env];
+                               status:7 << 8 root:root env:env limit:120];
             // The rest are the runtime's own programs, or ours using its libraries: {name, wait status, arguments}.
             NSString *programs = [rootfs stringByAppendingString:@"/usr/bin/"];
             NSString *shell = [programs stringByAppendingString:@"bash"];
@@ -421,16 +421,28 @@ static BOOL engine_started;
                 if (!libraries) break;
                 if (!alive) startServer();
                 alive = [self runFEX:one[0] argv:[@[emulator] arrayByAddingObjectsFromArray:one[2]]
-                              status:[one[1] intValue] root:root env:env];
+                              status:[one[1] intValue] root:root env:env limit:120];
             }
             NSString *game = libraries ? [self prepareUnityGame:root] : nil;
             if (game) {
                 if (!alive) startServer();
                 // Without a display, the engine and its C# runtime still start. Still running after the time limit
-                // means it started: the game then waits in its menu.
+                // means it started: the game then waits in its menu. Activity every 10 s and three dumps of what each
+                // thread waits for tell a slow start from a stuck one.
+                [self startStatsFollowing:nil];
+                __block BOOL running = YES;
+                for (NSNumber *after in @[@30, @120, @210])
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, after.intValue * NSEC_PER_SEC),
+                                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                                       if (!running) return;
+                                       [self emit:[NSString stringWithFormat:@"dump at %@ s", after]];
+                                       [self dumpState];
+                                   });
                 [self runFEX:@"8 (your Unity game without graphics; stopped at the time limit if it runs)"
                         argv:@[emulator, game, @"-batchmode", @"-nographics", @"-logFile", @"-"] status:0 root:root
-                         env:[env arrayByAddingObject:@"LD_PRELOAD=/opt/pinguin/x86/no_map32.so"]];
+                         env:[env arrayByAddingObject:@"LD_PRELOAD=/opt/pinguin/x86/no_map32.so"] limit:240];
+                running = NO;
+                if (self->_stats) { dispatch_source_cancel(self->_stats); self->_stats = nil; }
             }
             md_native_kill_all();
             dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));

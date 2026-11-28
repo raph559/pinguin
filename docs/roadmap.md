@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 57 (commit e723b3e).
+State on 2026-11-29, build 58 (commit 648be52).
 
 ## Goal
 
@@ -50,6 +50,8 @@ Build 55 on the iPhone: iOS maps nothing below 4 GiB (`vm_allocate` and a fixed 
 Build 56 on the iPhone: x86's `MAP_32BIT` request is refused at once, and the game starts. Through the replacement launcher, `UnityPlayer.so` loads and begins starting Mono, then crashes on a null address 0.4 s in, right after two refused mappings below 2 GiB with execute permission: FEX's emulation of Mono's `MAP_32BIT` code memory. Build 57 preloads a small x86 library that drops the flag (`selftest/no_map32.c`); Mono runs with code anywhere on macOS, which has no such flag. Checked natively on a PC; not yet run on the iPhone. That this was the only cause of the crash is not verified.
 
 Build 57 on the iPhone: with that library preloaded, Mono starts, the game preloads `libsteam_api.so` and then stops without a word, until the 120 s limit kills it. Its last call was `futex(FUTEX_UNLOCK_PI)`, which is how glibc asks whether priority-inheritance locks exist; the layer answered `ENOSYS`. Build 58 adds those futex operations and `sched_get_priority_max`/`min` (tested on the PC; not yet run on the iPhone). That the missing lock was why it stopped is not verified.
+
+Build 58 on the iPhone: the game's engine starts. Unity 2020.3.1f1 initialises with its null graphics device, writes its preferences folder, finds no sound card and continues without sound, then logs `Begin MonoManager ReloadAssembly` (loading the game's C# code) and nothing more until the 120 s limit. Whether it is slow or stuck there is not known; build 59 records activity every 10 s, what each thread waits on, and allows 240 s.
 
 A general answer would be in the layer: back addresses below 4 GiB with memory elsewhere, translating them in system calls and in each instruction that faults on one. That is a large job, not started.
 
