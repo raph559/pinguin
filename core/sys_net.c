@@ -43,6 +43,8 @@ static void hashed(const char *kind, const void *name, size_t len, char out[104]
     snprintf(out, 104, "%s/%s%016llx", dir, kind, (unsigned long long)fnv1a(name, len));
 }
 
+void md_net_root_path(const char *root_path, const char *abs, char out[104]);
+
 int md_net_host_path(struct md_proc *p, const char *sun_path, size_t len, char out[104]) {
     if (len == 0) return -MD_EINVAL;
     if (sun_path[0] == '\0') { hashed("a", sun_path + 1, len - 1, out); return 0; }
@@ -53,9 +55,13 @@ int md_net_host_path(struct md_proc *p, const char *sun_path, size_t len, char o
     char abs[MD_PATH_MAX];
     int r = md_vfs_resolve(p, MD_AT_FDCWD, path, 0, abs);
     if (r) return r;
-    int written = snprintf(out, 104, "%s%s", p->root_path, abs);
-    if (written < 0 || written >= 104) hashed("p", abs, strlen(abs), out);
+    md_net_root_path(p->root_path, abs, out);
     return 0;
+}
+
+void md_net_root_path(const char *root_path, const char *abs, char out[104]) {
+    int written = snprintf(out, 104, "%s%s", root_path, abs);
+    if (written < 0 || written >= 104) hashed("p", abs, strlen(abs), out);
 }
 
 // ---- address conversion ----

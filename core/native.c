@@ -145,25 +145,32 @@ struct md_proc *md_proc_new(int log_fd) {
     return p;
 }
 
+static size_t init_jit_bytes;
+static int init_status;
+
+static void initialize_once(void) {
+    md_sys_init_all();
+    init_status = md_cache_init(init_jit_bytes ? init_jit_bytes : (size_t)256 << 20);
+    if (init_status) return;
+    md_fault_handler = fault;
+    md_wait_interrupted = md_wait_check;
+    md_after_exit = after_exit;
+    md_on_translated_page = md_watch_page;
+    md_code_readable = code_readable;
+    md_request_all_exits = request_all_exits;
+    md_on_process_exit = process_exit;
+    md_on_thread_exit = thread_exit;
+    md_proc_ended = proc_ended;
+    md_host_install_fault_handler();
+    signal(SIGPIPE, SIG_IGN);  // a guest write to a closed host pipe must fail with EPIPE, not end the app
+}
+
 int md_native_run(const md_native_config *cfg) {
-    static bool initialized;
-    if (!initialized) {
-        md_sys_init_all();
-        int r = md_cache_init(cfg->jit_bytes ? cfg->jit_bytes : (size_t)256 << 20);
-        if (r) return 127 << 8;
-        md_fault_handler = fault;
-        md_wait_interrupted = md_wait_check;
-        md_after_exit = after_exit;
-        md_on_translated_page = md_watch_page;
-        md_code_readable = code_readable;
-        md_request_all_exits = request_all_exits;
-        md_on_process_exit = process_exit;
-        md_on_thread_exit = thread_exit;
-        md_proc_ended = proc_ended;
-        md_host_install_fault_handler();
-        signal(SIGPIPE, SIG_IGN);  // a guest write to a closed host pipe must fail with EPIPE, not end the app
-        initialized = true;
-    }
+    // Several programs may start at once (an X server and its clients): initialize exactly once.
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    init_jit_bytes = cfg->jit_bytes;
+    pthread_once(&once, initialize_once);
+    if (init_status) return 127 << 8;
     if (md_x18_raw != (cfg->x18_raw != 0)) {
         md_cache_invalidate_all();
         md_x18_raw = cfg->x18_raw != 0;
@@ -221,4 +228,11 @@ void md_guest_fault(void *context, int sig, int code, uint64_t addr) {
     ctx->thread->fault_pending = sig;
     ctx->thread->fault_code = code;
     ctx->thread->fault_addr = addr;
+}
+
+void md_net_root_path(const char *root_path, const char *abs, char out[104]);
+
+void md_native_socket_path(const char *root, const char *guest_path, char out[104]) {
+    char real[MD_PATH_MAX];
+    md_net_root_path(realpath(root, real) ? real : root, guest_path, out);
 }

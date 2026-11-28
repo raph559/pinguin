@@ -14,3 +14,6 @@ typedef struct {
 
 // Runs the guest program and every process it starts; returns the first process's wait status.
 int md_native_run(const md_native_config *cfg);
+
+// Host path where a guest Unix socket bound at guest_path (canonical, no symlinks) can be reached.
+void md_native_socket_path(const char *root, const char *guest_path, char out[104]);
