@@ -3,11 +3,12 @@
 MD_SYSROOT ?= $(HOME)/.cache/pinguin-native/sysroot
 MD_QEMU ?= $(MD_SYSROOT)/usr/bin/qemu-aarch64-static
 MD_LD ?= $(MD_SYSROOT)/usr/lib/llvm-18/bin/ld.lld
+MD_KHR ?= $(HOME)/.cache/pinguin-native/khr/usr/include
 
 BUILD := build/linux
 CC := clang --target=aarch64-linux-gnu --sysroot=$(MD_SYSROOT)
 LDFLAGS := -fuse-ld=$(MD_LD)
-CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Icore -Ihost -I$(BUILD)
+CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Icore -Ihost -Igl -I$(BUILD)
 GUEST_CFLAGS := -static-pie -fPIE -nostdlib -ffreestanding -fno-stack-protector -O1
 
 CORE_C := $(wildcard core/*.c)
@@ -15,9 +16,10 @@ CORE_S := $(wildcard core/*_linux.S)
 LIB_OBJ := $(CORE_C:%.c=$(BUILD)/%.o) $(CORE_S:%.S=$(BUILD)/%.o) $(patsubst %.c,$(BUILD)/%.o,$(wildcard host/host_linux.c))
 UNIT_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(wildcard tests/unit/*.c))
 GUESTS := $(patsubst tests/guest/%.c,$(BUILD)/guest/%,$(wildcard tests/guest/*.c))
+GL_LIBS := $(BUILD)/gl/libGLESv2.so.2 $(BUILD)/gl/libEGL.so.1
 
-.PHONY: all check guests clean
-all: $(BUILD)/mdlinux $(BUILD)/unit guests
+.PHONY: all check guests gl clean
+all: $(BUILD)/mdlinux $(BUILD)/unit guests gl
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -27,8 +29,23 @@ $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/mdlinux: $(BUILD)/frontend/main_linux.o $(LIB_OBJ)
-	$(CC) $(LDFLAGS) -o $@ $^ -lpthread
+$(BUILD)/mdlinux: $(BUILD)/frontend/main_linux.o $(BUILD)/gl/host_gl.o $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
+
+$(BUILD)/gl/host_gl.o: gl/host_gl.c gl/host_gl.h gl/generated/gl_functions.h include/mdnative.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Igl -c $< -o $@
+
+# The guest GLES/EGL libraries that forward to the host (gl/gen.py writes gl/generated).
+$(BUILD)/gl/libGLESv2.so.2: gl/generated/gles_stubs.S
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -shared -nostdlib -Wl,-soname,libGLESv2.so.2 -o $@ $<
+
+$(BUILD)/gl/libEGL.so.1: gl/guest_egl.c gl/generated/egl_stubs.S gl/generated/gl_functions.h
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(MD_KHR) -Igl -shared 	    -Wl,-soname,libEGL.so.1 -o $@ gl/guest_egl.c gl/generated/egl_stubs.S -ldl -lpthread
+
+gl: $(GL_LIBS)
 
 $(BUILD)/unit: $(UNIT_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread

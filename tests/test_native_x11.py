@@ -1,4 +1,5 @@
 import ctypes as C
+import os
 import socket
 import subprocess
 import tempfile
@@ -22,15 +23,17 @@ for address in ('\\0/tmp/.X11-unix/X0', '/tmp/.X11-unix/X0'):
 """
 
 
-def mdlinux(programs, env=(), options=()):
-    """One mdlinux process running `programs` concurrently, as Pinguin does."""
-    command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(ROOT)]
+def mdlinux(programs, env=(), options=(), host_env=None, host_libs=None):
+    """One mdlinux process running `programs` concurrently, as Pinguin does. `host_libs` replaces the sysroot as
+    mdlinux's own library root, for host libraries that need their whole distribution (Mesa)."""
+    command = [QEMU, "-L", str(host_libs or SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(ROOT)]
     for item in env:
         command += ["--env", item]
     command += list(options) + ["--"]
     for i, argv in enumerate(programs):
         command += ([":::"] if i else []) + list(argv)
-    return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            env={**os.environ, **(host_env or {})})
 
 
 def tile_pixels(data, x, y):
