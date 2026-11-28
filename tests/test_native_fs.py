@@ -67,6 +67,18 @@ class FilesystemTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", script])
         self.assertEqual(result.stdout, b"self listed True\nfd listed True\ntasks True\nis dir True\nnlink True\n", result.stderr)
 
+    def test_reopen_proc_fd_read_only(self):
+        # Chromium makes read-only shared memory by reopening /proc/self/fd/N with O_RDONLY.
+        script = ("import fcntl, os\n"
+                  "fd = os.memfd_create('region')\n"
+                  "os.ftruncate(fd, 4096)\n"
+                  "os.write(fd, b'shared')\n"
+                  "ro = os.open(f'/proc/self/fd/{fd}', os.O_RDONLY)\n"
+                  "print(fcntl.fcntl(fd, fcntl.F_GETFL) & 3, fcntl.fcntl(ro, fcntl.F_GETFL) & 3)\n"
+                  "print(os.pread(ro, 6, 0).decode())\n")
+        result = run_guest(["/usr/bin/python3", "-c", script])
+        self.assertEqual(result.stdout, b"2 0\nshared\n", result.stderr)
+
     def test_relative_paths_and_cwd(self):
         result = run_guest(["/usr/bin/ls", "aarch64-linux-gnu/libc.so.6"], cwd="/usr/lib")
         self.assertEqual(result.stdout, b"aarch64-linux-gnu/libc.so.6\n", result.stderr)

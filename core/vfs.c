@@ -336,6 +336,16 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
         int fd = atoi(!strncmp(abs, "/dev/fd/", 8) ? abs + 8 : rest + 4);
         struct md_file *f = md_fd_get(p, fd);
         if (!f) return -MD_ENOENT;
+        // Linux opens the file again, with the access mode asked for; Chromium makes read-only shared memory so.
+        if (f->kind == MD_FILE_HOST && !f->object && f->host_fd >= 0) {
+            int copy = fcntl(f->host_fd, F_DUPFD_CLOEXEC, 0);
+            struct md_file *reopened = copy >= 0 ? md_file_host(copy, flags & ~MD_O_CLOEXEC, f->guest_path) : NULL;
+            if (reopened) reopened->host_mode = f->host_mode;
+            md_file_unref(f);
+            if (!reopened) { if (copy >= 0) close(copy); return -MD_ENOMEM; }
+            *out = reopened;
+            return 0;
+        }
         *out = f;
         return 0;
     }
