@@ -109,6 +109,7 @@ SYS(kill) {
     int pid = (int)a0, sig = (int)a1;
     if (sig < 0 || sig > MD_NSIG) return -MD_EINVAL;
     struct md_proc *self = PROC(ctx);
+    if (sig && getenv("MD_NATIVE_LOG_EXITS")) md_log(self, "pid %d sends signal %d to %d", self->pid, sig, pid);
     if (pid > 0) {
         struct md_proc *p = pid == self->pid ? self : md_procs_find(pid);
         if (!p || p->state == MD_PROC_ZOMBIE) return p ? 0 : -MD_ESRCH;

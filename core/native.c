@@ -101,6 +101,11 @@ extern void (*md_on_thread_exit)(md_ctx *ctx, int code);
 
 static void process_exit(md_ctx *ctx, int wait_status) {
     struct md_proc *p = ctx->thread->proc;
+    static int log_exits = -1;
+    if (log_exits < 0) log_exits = !getenv("MD_NATIVE_LOG_EXITS") ? 0 : !strcmp(getenv("MD_NATIVE_LOG_EXITS"), "all") ? 2 : 1;
+    if (log_exits == 2 || (log_exits && wait_status))
+        md_log(p, "pid %d (%s) exits with status 0x%x, pc 0x%llx", p->pid, p->exe, wait_status,
+               (unsigned long long)ctx->pc);
     pthread_mutex_lock(&p->lock);
     if (!p->exiting) p->exit_status = wait_status;
     __atomic_store_n(&p->exiting, 1, __ATOMIC_RELEASE);
