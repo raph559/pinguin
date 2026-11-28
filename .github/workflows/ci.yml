@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-unit-tests:
+    name: Build & Unit Tests (AArch64 Linux via qemu-user)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install AArch64 cross toolchain and qemu-user
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
+            make \
+            qemu-user-static \
+            libc6-arm64-cross \
+            libc6-dev-arm64-cross \
+            linux-libc-dev-arm64-cross \
+            libgcc-13-dev-arm64-cross \
+            libgcc-s1-arm64-cross \
+            libegl-dev \
+            libgles-dev
+
+      - name: Build mdlinux, unit tests, guest ELFs, and GL forwarding libraries
+        run: |
+          make all \
+            MD_SYSROOT=/ \
+            MD_LD=/usr/bin/ld.lld \
+            MD_QEMU=qemu-aarch64-static \
+            MD_KHR=/usr/include
+
+      - name: Run unit tests (4 KiB host pages)
+        run: |
+          make check \
+            MD_SYSROOT=/ \
+            MD_QEMU=qemu-aarch64-static
+
+      - name: Run unit tests (16 KiB iOS page simulation)
+        env:
+          MD_NATIVE_PAGE_SIZE: "16384"
+        run: |
+          make check \
+            MD_SYSROOT=/ \
+            MD_QEMU=qemu-aarch64-static

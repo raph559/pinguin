@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Architecture & Syscall Docs
+    url: https://github.com/raph559/pinguin/tree/main/docs
+    about: Check docs/architecture.md and docs/syscalls.md before filing an issue

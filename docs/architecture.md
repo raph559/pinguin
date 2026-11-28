@@ -1,0 +1,83 @@
+# Pinguin Architecture
+
+Pinguin runs AArch64 Linux programs directly on Apple Silicon iOS devices (and on an AArch64 Linux test host) without a hypervisor or full-system CPU emulator. Because both guest and host are AArch64, most guest instructions execute verbatim on the host CPU after being copied into JIT memory. Pinguin translates only the instructions whose semantics conflict with Darwin or iOS, and emulates the Linux kernel interface in userspace.
+
+## 1. Execution Model and Dynamic Binary Translation
+
+Guest code pages are mapped readable/writable (`PROT_READ` / `PROT_WRITE`, never `PROT_EXEC`) in the host address space. Execution always runs from a separate translation cache (`core/translate.c`, default 256 MiB).
+
+### Decoder (`core/a64.c`, `core/a64.h`)
+
+The translator decodes blocks of up to 128 instructions, stopping at control-flow boundaries. Every instruction is classified into one of 17 kinds:
+
+- **Copied verbatim (`A64_COPY`):** Arithmetic, SIMD/FP, loads/stores, atomics, and crypto instructions that do not touch `x18` or the PC.
+- **System calls (`A64_SVC`):** Rewritten to save guest state and exit to the C dispatcher (`core/dispatch.c`), which routes either to the Linux syscall table (`core/syscall.c`) or, when `x8 == 0x4d44`, to the hostcall bridge (`core/hostcall.c`).
+- **Thread pointer (`A64_MRS_TPIDR`, `A64_MSR_TPIDR`):** Linux stores TLS in `TPIDR_EL0`, while Darwin reserves `TPIDR_EL0` / `TPIDRRO_EL0` for its own libpthread TSD. Pinguin redirects guest `TPIDR_EL0` reads and writes to a dedicated field inside the per-thread `md_ctx` structure.
+- **EL1 CPU ID registers (`A64_MRS_ID`):** Trapped and answered via `md_host_idreg()` (`DCZID_EL0`, feature registers, etc.) so guest libraries do not fault on Darwin.
+- **Platform register `x18`:** Darwin reserves `x18` for the kernel/platform ABI; modifying it in userspace corrupts iOS state or gets clobbered on context switch. `a64_uses_x18()` detects any instruction naming `x18`, allocates a temporary scratch register not used by the instruction, loads the saved guest `x18` from `md_ctx`, executes the rewritten instruction, and writes `x18` back. (An `x18_raw` config option exists solely to probe host behavior.)
+- **PC-relative instructions (`A64_ADR`, `A64_ADRP`, `A64_LDR_LIT`):** Because translated code runs at a different virtual address from the original guest text, the translator materializes the original guest target address directly as constants.
+- **Control flow (`B`, `BL`, `B.cond`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, `BR`, `BLR`, `RET`):**
+  - Direct branches emit an exit stub that, on first execution, patches itself via `md_chain()` to branch straight to the target translated block.
+  - Indirect branches (`BR`, `BLR`, `RET`) probe a 4096-entry lock-free direct-mapped hash table (`md_lookup_table`) in assembly (`core/entry_darwin.S`, `core/entry_linux.S`) before falling back to C translation on a miss.
+
+### Self-Modifying Code and Cache Reset
+
+Translated guest pages are write-protected via `core/codewatch.c`. When a guest writes to a page that already has translated blocks (such as a JIT compiler or dynamic linker relocation), the host fault handler intercepts the write, calls `md_cache_invalidate_page()` to retire blocks from that page, restores write permission, and retries the store.
+
+When the 256 MiB translation cache fills up or open-addressed table load exceeds 50%, `safepoint_reset()` sets an atomic barrier, requests all guest threads to exit translated code at their next block boundary check (`md_request_all_exits`), waits until `md_in_guest == 0`, clears the cache, and resumes execution.
+
+## 2. Host Backends (`host/`)
+
+Platform specifics sit behind the narrow interface in `host/host.h`.
+
+### Darwin / iOS (`host/host_darwin.c`)
+
+- **Dual-mapped JIT memory:** Reserves anonymous memory with `mmap` and creates a second alias via `mach_vm_remap` so the translator writes to an `rw` view while the CPU executes from an `rx` view (`W^X` compliant).
+- **iOS 26+ TXM authorization:** When running under a debugger (`P_TRACED`), `prepare_jit_region()` executes `brk #0x69` with `(rx_addr, size)` in `x0, x1`, which StikDebug intercepts to authorize executable pages under Apple's Trusted Execution Monitor.
+- **Fast context lookup:** Creates a `pthread_key_t` once and indexes Darwin's TSD array directly from `TPIDRRO_EL0` (`md_host_ctx_offset = key * sizeof(void *)`), letting assembly trampolines locate `md_ctx` without a function call.
+- **Mach exception handling:** Per-thread Mach exception ports catch memory faults in guest code. If `md_fault_from_host()` resolves a code-write or copy-on-write fault, execution retries transparently. Otherwise, the exception handler redirects the host thread to an exit trampoline without touching the guest's stack pointer, avoiding fatal double-faults when a guest crashes with a misaligned `sp`.
+
+### Linux Test Host (`host/host_linux.c`)
+
+- Uses standard `mmap` + POSIX `SIGSEGV`/`SIGBUS` handlers on an alternate signal stack, reading `md_ctx` through `TPIDR_EL0`.
+- Supports `MD_NATIVE_PAGE_SIZE=16384` so tests on 4 KiB Linux machines exercise the exact 16 KiB host page logic used on iOS.
+
+## 3. ELF Loader and 4 KiB Guest Granularity (`core/loader.c`, `core/sys_mm.c`)
+
+iOS hardware uses 16 KiB pages, whereas AArch64 Linux binaries and glibc frequently map segments and `mmap` regions at 4 KiB boundaries. Pinguin tracks guest virtual memory areas (`struct md_mapping`) at 4 KiB granularity while managing underlying host pages at `md_host_page_size()`.
+
+The ELF loader supports static, static-PIE, and dynamically linked (`PT_INTERP`) AArch64 binaries, populating `AT_PHDR`, `AT_ENTRY`, `AT_PAGESZ`, `AT_HWCAP`, `AT_RANDOM`, and initial stack frames.
+
+**Known iOS constraint:** iOS reserves the low 4 GiB of virtual address space (`__PAGEZERO`). Position-independent executables (`ET_DYN`, standard on modern Debian/Ubuntu) load cleanly above 4 GiB, while legacy fixed-address executables (`ET_EXEC`, such as Ubuntu's `python3` binary) request addresses below 4 GiB and currently fail with `-ENOMEM`.
+
+## 4. Processes, Threads, and Signals (`core/procs.c`, `core/threads.c`, `core/signal.c`, `core/futex.c`)
+
+iOS forbids spawning child OS processes with `fork()`/`execve()`. Pinguin therefore hosts all Linux processes inside the single embedding host process:
+
+- **Threads:** Each Linux thread (`clone` / `clone3` with `CLONE_THREAD`) runs on a host `pthread` with its own `md_ctx`, guest stack, and signal mask. Linux futexes (`core/futex.c`) map onto Darwin/Linux wait primitives (`__ulock_wait` / `FUTEX_WAIT`).
+- **Processes (`fork` and `execve`):** On `fork`, the parent process's threads are frozen while the child runs in its memory until `execve` replaces the address space or the child exits (covering the dominant `fork + exec` pattern in shells and launchers). An opt-in copy-on-write snapshot mode (`MD_NATIVE_LAZY_FORK=1`) allows parent and child to diverge when needed. Deadlock detection (`md_proc_deadlock_check`) prevents a frozen parent / waiting child pair from hanging indefinitely.
+- **Signals:** Guest signal handlers (`rt_sigaction`), masks (`rt_sigprocmask`), alternate stacks (`sigaltstack`), and return frames (`rt_sigreturn`) are managed in userspace. Signals are checked at block exits and blocking syscall boundaries, and unrecoverable hardware faults convert into guest `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGTRAP` with faulting library and offset logging.
+
+## 5. Virtual Filesystem and `/proc` (`core/vfs.c`, `core/fdtable.c`, `core/sys_fs.c`)
+
+All guest paths are resolved relative to `cfg.root` using component-wise symlink resolution (`md_vfs_resolve`, guarding against loops and `..` escapes). Guest file descriptors live in a per-process `fdtable` separating regular host descriptors, in-process pipes (`core/pipe.c`), virtual `/proc` files, sockets, `epoll`, `eventfd`, `timerfd`, and `memfd` objects.
+
+Pinguin synthesizes `/dev` (`null`, `zero`, `urandom`, `random`, `tty`, `stdin`, `stdout`, `stderr`, `fd/*`) and `/proc` (`/proc/self/*`, `/proc/<pid>/{exe,cwd,fd,task,maps,stat,status,cmdline,environ,limits,mountinfo}`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`, `/proc/filesystems`, `/proc/sys/kernel/*`). Opening `/proc/self/fd/N` reopens the underlying host file with the requested access mode (required by Chromium shared memory).
+
+## 6. Hostcall Bridge and OpenGL ES / EGL Forwarding (`core/hostcall.c`, `gl/`)
+
+Guest code can invoke native host C functions registered via `md_native_set_hostcalls()`:
+
+```asm
+mov x16, #<index>
+mov x8, #0x4d44
+svc #0
+```
+
+`md_hostcall_frame()` marshals arguments from the Linux AArch64 AAPCS64 calling convention into either Darwin's packed-stack ABI (where narrow arguments `< 8` bytes pack tightly on the stack) or Linux's 8-byte-slot ABI, then invokes the target via `core/hostcall_darwin.S` or `core/hostcall_linux.S`.
+
+`gl/gen.py` parses Khronos EGL and GLES 2.0/3.0/3.1/3.2 headers and generates:
+- `gl/generated/gl_functions.h`: hostcall signatures for 945 EGL and GLES functions.
+- `gl/generated/gles_stubs.S` and `gl/generated/egl_stubs.S`: guest shared libraries (`libGLESv2.so.2`, `libEGL.so.1`) that trap into hostcalls.
+- `gl/guest_egl.c`: maps guest X11 window surfaces to host pbuffers and blits frames back via `XPutImage` on `eglSwapBuffers`.
+- `gl/host_gl.c`: resolves symbols from the host's EGL/GLES libraries (ANGLE on Metal on iOS; Mesa on the Linux test host).
