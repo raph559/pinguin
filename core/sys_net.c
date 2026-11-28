@@ -715,6 +715,37 @@ SYS(recvmsg) {
     return r;
 }
 
+// Linux struct mmsghdr: a msghdr followed by the byte count, padded to 64 bytes.
+struct linux_mmsghdr { struct linux_msghdr hdr; uint32_t len, pad; };
+_Static_assert(sizeof(struct linux_mmsghdr) == 64, "mmsghdr");
+
+SYS(sendmmsg) {
+    UNUSED_ARGS;
+    struct linux_mmsghdr *v = G(a1);
+    long sent = 0;
+    for (uint64_t i = 0; i < a2 && i < 1024; i++) {
+        long r = sys_sendmsg(ctx, a0, (uint64_t)(uintptr_t)&v[i].hdr, a3 | (i ? 0x40 : 0), 0, 0, 0);  // later: MSG_DONTWAIT
+        if (r < 0) return sent ? sent : r;
+        v[i].len = (uint32_t)r;
+        sent++;
+    }
+    return sent;
+}
+
+SYS(recvmmsg) {
+    UNUSED_ARGS;
+    struct linux_mmsghdr *v = G(a1);
+    long received = 0;
+    for (uint64_t i = 0; i < a2 && i < 1024; i++) {
+        long r = sys_recvmsg(ctx, a0, (uint64_t)(uintptr_t)&v[i].hdr, a3 | (i ? 0x40 : 0), 0, 0, 0);
+        if (r < 0) return received ? received : r;
+        v[i].len = (uint32_t)r;
+        received++;
+        if (a3 & 0x10000) break;  // MSG_WAITFORONE: return once one message arrived
+    }
+    return received;
+}
+
 SYS(shutdown) {
     UNUSED_ARGS;
     long r;
@@ -728,5 +759,5 @@ SYS(shutdown) {
 void md_sys_init_net(void) {
     REG(198, socket); REG(199, socketpair); REG(200, bind); REG(201, listen); REG(202, accept); REG(242, accept4);
     REG(203, connect); REG(204, getsockname); REG(205, getpeername); REG(206, sendto); REG(207, recvfrom);
-    REG(208, setsockopt); REG(209, getsockopt); REG(210, shutdown); REG(211, sendmsg); REG(212, recvmsg);
+    REG(208, setsockopt); REG(209, getsockopt); REG(210, shutdown); REG(211, sendmsg); REG(212, recvmsg); REG(269, sendmmsg); REG(243, recvmmsg);
 }

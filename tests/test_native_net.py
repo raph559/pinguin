@@ -52,6 +52,24 @@ class NetworkTests(unittest.TestCase):
         result = self.python(script)
         self.assertEqual(result.stdout, b"True\n", result.stderr)
 
+    def test_sendmmsg(self):
+        script = ("import ctypes, socket\n"
+                  "libc = ctypes.CDLL(None, use_errno=True)\n"
+                  "class iovec(ctypes.Structure): _fields_ = [('base', ctypes.c_void_p), ('len', ctypes.c_size_t)]\n"
+                  "class msghdr(ctypes.Structure): _fields_ = [('name', ctypes.c_void_p), ('namelen', ctypes.c_uint),"
+                  " ('iov', ctypes.POINTER(iovec)), ('iovlen', ctypes.c_size_t), ('control', ctypes.c_void_p),"
+                  " ('controllen', ctypes.c_size_t), ('flags', ctypes.c_int)]\n"
+                  "class mmsghdr(ctypes.Structure): _fields_ = [('hdr', msghdr), ('len', ctypes.c_uint)]\n"
+                  "a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)\n"
+                  "bufs = [ctypes.create_string_buffer(b'one', 3), ctypes.create_string_buffer(b'two!', 4)]\n"
+                  "iovs = [iovec(ctypes.cast(x, ctypes.c_void_p), len(x)) for x in bufs]\n"
+                  "msgs = (mmsghdr * 2)()\n"
+                  "for i in range(2): msgs[i].hdr.iov = ctypes.pointer(iovs[i]); msgs[i].hdr.iovlen = 1\n"
+                  "print(libc.sendmmsg(a.fileno(), msgs, 2, 0), msgs[0].len, msgs[1].len)\n"
+                  "print(b.recv(10).decode(), b.recv(10).decode())\n")
+        result = self.python(script)
+        self.assertEqual(result.stdout, b"2 3 4\none two!\n", result.stderr)
+
     def test_scm_rights_keeps_read_only(self):
         # Chromium checks the access mode of read-only shared memory it receives from another process.
         script = ("import fcntl, os, socket\n"
