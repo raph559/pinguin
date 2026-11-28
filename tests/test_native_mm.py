@@ -26,6 +26,18 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600)
         self.assertEqual(result.stdout, b"[0, 0, 0]\n", result.stderr)
 
+    def test_writes_into_a_code_page_from_several_threads(self):
+        # The thread that loses the race to unprotect a page holding code retries instead of getting SIGSEGV.
+        root = TempRoot()
+        try:
+            target = root.path / "writerace"
+            target.write_bytes((BUILD / "guest/writerace").read_bytes())
+            target.chmod(0o755)
+            result = run_guest(["/writerace"], root=root.path, timeout=300)
+        finally:
+            root.cleanup()
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+
     def test_self_modifying(self):
         root = TempRoot()
         try:

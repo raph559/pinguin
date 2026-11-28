@@ -7,78 +7,98 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 
-// Guest pages with translated code are kept read-only on the host; a write retires their translations.
-struct watched { uint64_t page; bool guest_writable; struct watched *next; };
-enum { BUCKETS = 4096 };
+// Guest pages with translated code are kept read-only on the host; a write retires their translations. The entry
+// stays after a write has opened the page: threads that faulted on it before it was opened must retry, not receive
+// the fault. Chromium's JavaScript engine writes code from several threads, and the loser of that race used to get
+// a fatal SIGSEGV (Steam's web helper crashed so after signing in).
+struct watched { uint64_t page; bool guest_writable, open; unsigned retries; struct watched *next; };
+enum { BUCKETS = 4096, MAX_RETRIES = 4096 };
 static struct watched *table[BUCKETS];
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // also orders the protection changes below
 
 static inline size_t bucket(uint64_t page) { return (page / md_mm_page()) & (BUCKETS - 1); }
 
+// Whether any guest page of this host page is writable: with 4 KiB guest pages on 16 KiB host pages the host page
+// carries the union of their protections.
 static bool page_writable(struct md_proc *p, uint64_t page) {
+    uint64_t end = page + md_mm_page();
     bool w = false;
     pthread_mutex_lock(&p->lock);
-    for (size_t i = 0; i < p->nmaps; i++) {
-        if (p->maps[i].start <= page && p->maps[i].end > page) { w = p->maps[i].prot & MD_PROT_WRITE; break; }
-    }
+    for (size_t i = 0; i < p->nmaps && !w; i++)
+        w = p->maps[i].start < end && p->maps[i].end > page && (p->maps[i].prot & MD_PROT_WRITE);
     pthread_mutex_unlock(&p->lock);
     return w;
+}
+
+// Caller holds lock.
+static struct watched **find(uint64_t page) {
+    struct watched **at = &table[bucket(page)];
+    while (*at && (*at)->page != page) at = &(*at)->next;
+    return at;
+}
+
+// Caller holds lock.
+static void protect(struct watched *w) {
+    if (w->guest_writable) mprotect((void *)(uintptr_t)w->page, md_mm_page(), PROT_READ);
+    w->open = false;
+    w->retries = 0;
 }
 
 void md_watch_page(uint64_t page) {
     md_ctx *ctx = md_current_ctx();
     bool writable = ctx ? page_writable(ctx->thread->proc, page) : false;
     pthread_mutex_lock(&lock);
-    for (struct watched *w = table[bucket(page)]; w; w = w->next) {
-        if (w->page == page) { pthread_mutex_unlock(&lock); return; }
-    }
-    struct watched *w = malloc(sizeof(*w));
+    struct watched **at = find(page), *w = *at;
     if (w) {
-        *w = (struct watched){page, writable, table[bucket(page)]};
-        table[bucket(page)] = w;
+        if (w->open) { w->guest_writable = writable; protect(w); }
+    } else if ((w = malloc(sizeof(*w)))) {
+        *w = (struct watched){.page = page, .guest_writable = writable};
+        *at = w;
+        protect(w);
     }
     pthread_mutex_unlock(&lock);
-    if (writable) mprotect((void *)(uintptr_t)page, md_mm_page(), PROT_READ);
-}
-
-static struct watched *take(uint64_t page, bool only_writable) {
-    pthread_mutex_lock(&lock);
-    for (struct watched **at = &table[bucket(page)]; *at; at = &(*at)->next) {
-        struct watched *w = *at;
-        if (w->page != page) continue;
-        if (only_writable && !w->guest_writable) break;
-        *at = w->next;
-        pthread_mutex_unlock(&lock);
-        return w;
-    }
-    pthread_mutex_unlock(&lock);
-    return NULL;
 }
 
 bool md_watch_write_fault(uint64_t addr) {
     uint64_t page = addr & ~(md_mm_page() - 1);
-    struct watched *w = take(page, true);
-    if (!w) return false;
-    free(w);
-    mprotect((void *)(uintptr_t)page, md_mm_page(), PROT_READ | PROT_WRITE);
-    md_cache_invalidate_page(page);
+    pthread_mutex_lock(&lock);
+    struct watched *w = *find(page);
+    // A bound on retries: a fault that keeps coming back on an opened page is not this one (an unaligned atomic,
+    // say), and the program gets it.
+    if (!w || !w->guest_writable || (w->open && ++w->retries > MAX_RETRIES)) {
+        pthread_mutex_unlock(&lock);
+        return false;
+    }
+    bool first = !w->open;
+    if (first) {
+        mprotect((void *)(uintptr_t)page, md_mm_page(), PROT_READ | PROT_WRITE);
+        w->open = true;
+    }
+    pthread_mutex_unlock(&lock);
+    if (first) md_cache_invalidate_page(page);
     return true;
 }
 
 void md_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_prot) {
     uint64_t pagesz = md_mm_page();
+    md_ctx *ctx = md_current_ctx();
     for (uint64_t page = start & ~(pagesz - 1); page < end; page += pagesz) {
-        if (removed) {
-            struct watched *w = take(page, false);
-            if (w) { free(w); md_cache_invalidate_page(page); }
-            continue;
-        }
         pthread_mutex_lock(&lock);
-        bool found = false;
-        for (struct watched *w = table[bucket(page)]; w; w = w->next) {
-            if (w->page == page) { w->guest_writable = new_prot & MD_PROT_WRITE; found = true; break; }
+        bool watched = *find(page) != NULL;
+        pthread_mutex_unlock(&lock);
+        if (!watched) continue;
+        bool writable = !removed && (ctx ? page_writable(ctx->thread->proc, page) : (new_prot & MD_PROT_WRITE) != 0);
+        pthread_mutex_lock(&lock);
+        struct watched **at = find(page), *w = *at;
+        if (w && removed) {
+            *at = w->next;
+            free(w);
+        } else if (w) {
+            // The protection just set may have made a watched page writable again.
+            w->guest_writable = writable;
+            protect(w);
         }
         pthread_mutex_unlock(&lock);
-        if (found && (new_prot & MD_PROT_WRITE)) mprotect((void *)(uintptr_t)page, pagesz, PROT_READ);
+        if (removed) md_cache_invalidate_page(page);
     }
 }
