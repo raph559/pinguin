@@ -161,9 +161,3 @@ void md_host_bind_ctx(void *ctx) {
 }
 
 void md_host_thread_exit(void) {}
-
-const char *md_host_socket_dir(void) {
-    static char dir[64];
-    if (!dir[0]) snprintf(dir, sizeof(dir), "/tmp/mds-%u", (unsigned)getuid());
-    return dir;
-}

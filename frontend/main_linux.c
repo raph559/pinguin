@@ -1,22 +1,108 @@
-// mdlinux --root DIR [--env K=V]... [--cwd DIR] -- PROGRAM ARGS...
+// mdlinux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] [--export-unix GUEST=HOST]...
+//         -- PROGRAM ARGS... [::: PROGRAM ARGS...]...
+// Programs after the first start once a guest socket is bound at the --wait-unix path, each on its own thread in
+// this process, as Pinguin runs an X server and its clients. --export-unix relays a host socket to a guest one.
 #include "mdnative.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static const char *root, *cwd;
+static const char *env[256];
+
+static int run(const char *const *argv) {
+    md_native_config cfg = {
+        .root = root, .argv = argv, .envp = env, .cwd = cwd, .stdio = {0, 1, 2}, .log_fd = 2, .jit_bytes = 0,
+        .x18_raw = getenv("MD_NATIVE_X18") && !strcmp(getenv("MD_NATIVE_X18"), "raw"),
+    };
+    return md_native_run(&cfg);
+}
+
+static void *run_thread(void *argv) {
+    run(argv);
+    return NULL;
+}
+
+static int connect_guest(const char *path, int attempts) {
+    for (int i = 0; i < attempts; i++) {
+        int fd = md_native_connect_unix(path);
+        if (fd >= 0) return fd;
+        usleep(100 * 1000);
+    }
+    return -1;
+}
+
+struct relay { int from, to; };
+
+static void *copy(void *arg) {
+    struct relay *r = arg;
+    char buffer[65536];
+    ssize_t n;
+    while ((n = read(r->from, buffer, sizeof(buffer))) > 0)
+        for (ssize_t off = 0; off < n;) {
+            ssize_t w = write(r->to, buffer + off, (size_t)(n - off));
+            if (w <= 0) { n = -1; break; }
+            off += w;
+        }
+    shutdown(r->to, SHUT_WR);
+    free(r);
+    return NULL;
+}
+
+static void start_copy(int from, int to) {
+    struct relay *r = malloc(sizeof(*r));
+    pthread_t t;
+    r->from = from;
+    r->to = to;
+    pthread_create(&t, NULL, copy, r);
+    pthread_detach(t);
+}
+
+static void *export(void *arg) {
+    char *spec = arg, *host = strchr(spec, '=');
+    *host++ = '\0';
+    int guest = connect_guest(spec, 1200);
+    if (guest < 0) { fprintf(stderr, "mdlinux: nothing listens at %s\n", spec); return NULL; }
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s", host);
+    unlink(host);
+    if (bind(listener, (struct sockaddr *)&address, sizeof(address)) || listen(listener, 8)) {
+        perror("mdlinux: export");
+        return NULL;
+    }
+    for (;;) {
+        int client = accept(listener, NULL, NULL);
+        if (client < 0) continue;
+        if (guest < 0) guest = connect_guest(spec, 1);
+        if (guest < 0) { close(client); continue; }
+        start_copy(client, guest);
+        start_copy(guest, dup(client));
+        guest = -1;
+    }
+}
 
 int main(int argc, char **argv) {
-    const char *root = NULL, *cwd = NULL;
-    const char *env[256];
-    int envc = 0, i = 1;
+    const char *wait_unix = NULL;
+    char *exports[16];
+    int envc = 0, nexports = 0, i = 1;
     for (; i < argc; i++) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
         else if (!strcmp(argv[i], "--cwd") && i + 1 < argc) cwd = argv[++i];
         else if (!strcmp(argv[i], "--env") && i + 1 < argc && envc < 250) env[envc++] = argv[++i];
+        else if (!strcmp(argv[i], "--wait-unix") && i + 1 < argc) wait_unix = argv[++i];
+        else if (!strcmp(argv[i], "--export-unix") && i + 1 < argc && nexports < 16 && strchr(argv[i + 1], '='))
+            exports[nexports++] = argv[++i];
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else break;
     }
     if (!root || i >= argc) {
-        fprintf(stderr, "usage: mdlinux --root DIR [--env K=V]... [--cwd DIR] -- PROGRAM ARGS...\n");
+        fprintf(stderr, "usage: mdlinux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] "
+                        "[--export-unix GUEST=HOST]... -- PROGRAM ARGS... [::: PROGRAM ARGS...]...\n");
         return 2;
     }
     static const char *const defaults[] = {"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -28,11 +114,33 @@ int main(int argc, char **argv) {
         if (!seen) env[envc++] = defaults[k];
     }
     env[envc] = NULL;
-    md_native_config cfg = {
-        .root = root, .argv = (const char *const *)&argv[i], .envp = env, .cwd = cwd,
-        .stdio = {0, 1, 2}, .log_fd = 2, .jit_bytes = 0, .x18_raw = getenv("MD_NATIVE_X18") && !strcmp(getenv("MD_NATIVE_X18"), "raw"),
-    };
-    int status = md_native_run(&cfg);
-    if (status & 0x7f) return 128 + (status & 0x7f);
-    return (status >> 8) & 0xff;
+    const char **programs[16];
+    int nprograms = 0;
+    programs[nprograms++] = (const char **)&argv[i];
+    for (int j = i; j < argc && nprograms < 16; j++)
+        if (!strcmp(argv[j], ":::")) {
+            argv[j] = NULL;
+            programs[nprograms++] = (const char **)&argv[j + 1];
+        }
+    for (int k = 0; k < nexports; k++) {
+        pthread_t t;
+        pthread_create(&t, NULL, export, exports[k]);
+        pthread_detach(t);
+    }
+    if (nprograms == 1) {
+        int status = run(programs[0]);
+        if (status & 0x7f) return 128 + (status & 0x7f);
+        return (status >> 8) & 0xff;
+    }
+    pthread_t first;
+    pthread_create(&first, NULL, run_thread, programs[0]);
+    if (wait_unix) {
+        int probe = connect_guest(wait_unix, 1200);
+        if (probe < 0) fprintf(stderr, "mdlinux: nothing listens at %s\n", wait_unix);
+        else close(probe);
+    }
+    pthread_t others[16];
+    for (int k = 1; k < nprograms; k++) pthread_create(&others[k], NULL, run_thread, programs[k]);
+    pthread_join(first, NULL);
+    return 0;
 }

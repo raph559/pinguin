@@ -37,8 +37,6 @@ extern const int md_host_ctx_register_ro;
 void md_host_install_fault_handler(void);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
-// Short host directory for Unix sockets whose guest paths do not fit in sun_path.
-const char *md_host_socket_dir(void);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.
 void md_host_thread_exit(void);
 // Makes ctx reachable through the thread register while this host thread runs guest code.

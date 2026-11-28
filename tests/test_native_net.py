@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import time
 import unittest
 
@@ -62,6 +63,25 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"connected\n", result.stderr)
         # The long path does not fit in sun_path: no host socket may land outside the root or the socket dir.
         self.assertFalse(os.path.exists("/" + "s" * 50))
+
+    def test_unix_names_need_no_host_socket_files(self):
+        # iOS container paths do not fit in sun_path: guest names live in the layer, not in host socket files.
+        socket_dir = Path(f"/tmp/mds-{os.getuid()}")
+        before = set(socket_dir.iterdir()) if socket_dir.exists() else set()
+        name = "/tmp/" + "e" * 40 + "/" + "t" * 50
+        script = (f"import os, socket\nos.makedirs('{os.path.dirname(name)}', exist_ok=True)\n"
+                  "for address in ('" + name + "', '\\0md-abstract-test'):\n"
+                  "    if not address.startswith('\\0') and os.path.exists(address): os.unlink(address)\n"
+                  "    s = socket.socket(socket.AF_UNIX)\n    s.bind(address)\n    s.listen(1)\n"
+                  "    c = socket.socket(socket.AF_UNIX)\n    c.connect(address)\n"
+                  "    a, _ = s.accept()\n    c.sendall(b'ok')\n    print(a.recv(2).decode())\n"
+                  "    s.close()\n"
+                  "os.unlink('" + name + "')\n"
+                  "s = socket.socket(socket.AF_UNIX)\ns.bind('" + name + "')\nprint('rebound')\n")
+        result = self.python(script)
+        self.assertEqual(result.stdout, b"ok\nok\nrebound\n", result.stderr)
+        after = set(socket_dir.iterdir()) if socket_dir.exists() else set()
+        self.assertEqual(after - before, set())
 
     def test_nonblocking_recv(self):
         script = ("import socket, fcntl, os\n"

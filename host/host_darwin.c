@@ -436,13 +436,3 @@ void md_host_thread_exit(void) {
     pthread_mutex_unlock(&bound_lock);
     mach_port_deallocate(mach_task_self(), self);
 }
-
-const char *md_host_socket_dir(void) {
-    static char dir[96];
-    if (!dir[0]) {
-        const char *tmp = getenv("TMPDIR");
-        if (!tmp || strlen(tmp) > 80) tmp = "/tmp/";
-        snprintf(dir, sizeof(dir), "%s%smds", tmp, tmp[strlen(tmp) - 1] == '/' ? "" : "/");
-    }
-    return dir;
-}

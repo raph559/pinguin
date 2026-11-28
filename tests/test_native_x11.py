@@ -1,7 +1,7 @@
 import ctypes as C
-import os
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -12,13 +12,25 @@ from native_helpers import BUILD, NATIVE, QEMU, ROOT, SYSROOT, build
 IOS = NATIVE.parent
 CALLBACK = C.CFUNCTYPE(None, C.c_void_p, C.c_uint, C.c_uint, C.c_void_p)
 WIDTH, HEIGHT = 854, 480
+# An X11 connection setup (little endian, protocol 11.0, no authorization), tried on both transports.
+PROBE = """import socket
+for address in ('\\0/tmp/.X11-unix/X0', '/tmp/.X11-unix/X0'):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(address)
+    s.sendall(b'l\\x00\\x0b\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00')
+    print('X11 setup', s.recv(1)[0], flush=True)
+"""
 
 
-def mdlinux(argv, env=()):
+def mdlinux(programs, env=(), options=()):
+    """One mdlinux process running `programs` concurrently, as Pinguin does."""
     command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(ROOT)]
     for item in env:
         command += ["--env", item]
-    return subprocess.Popen(command + ["--", *argv], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    command += list(options) + ["--"]
+    for i, argv in enumerate(programs):
+        command += ([":::"] if i else []) + list(argv)
+    return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
 def tile_pixels(data, x, y):
@@ -51,17 +63,23 @@ class X11Tests(unittest.TestCase):
             except FileNotFoundError:
                 pass
         (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
-        cls.server = mdlinux(["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24",
-                              "-fp", "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath",
-                              "/tmp/screen", "-nolisten", "tcp", "-AlwaysShared", "-nocursor"])
-        screen = ROOT / "tmp/screen"
+        exported = Path(tempfile.mkdtemp(prefix="md-x11-")) / "screen"
+        cls.session = mdlinux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp",
+              "-AlwaysShared", "-nocursor"],
+             ["/opt/pinguin/xdemineur", "-geometry", "24x14+135+50", "-m", "45"],
+             ["/usr/bin/python3", "-c", PROBE]],
+            env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0", "--export-unix", f"/tmp/screen={exported}"])
+        cls.output = []
+        threading.Thread(target=lambda: cls.output.extend(cls.session.stdout), daemon=True).start()
         deadline = time.monotonic() + 120
-        while not screen.is_socket():
-            if time.monotonic() > deadline or cls.server.poll() is not None:
-                raise RuntimeError("Xtigervnc did not start: " + cls.server.stdout.read().decode(errors="replace"))
+        while not exported.is_socket():
+            if time.monotonic() > deadline or cls.session.poll() is not None:
+                raise RuntimeError("Xtigervnc did not start: " + b"".join(cls.output).decode(errors="replace"))
             time.sleep(0.5)
         cls.sock = socket.socket(socket.AF_UNIX)
-        cls.sock.connect(str(screen))
+        cls.sock.connect(str(exported))
         cls.client = cls.rfb.md_rfb_new(cls.sock.fileno())
         cls.latest = None
         cls.frame_count = 0
@@ -79,17 +97,20 @@ class X11Tests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.terminate()
-        cls.server.wait(timeout=30)
+        cls.session.terminate()
+        cls.session.wait(timeout=30)
         cls.sock.close()
 
-    def get_frame(self, predicate, timeout=120, process=None):
+    def log(self):
+        return b"".join(self.output).decode(errors="replace")
+
+    def get_frame(self, predicate, timeout=120):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.latest and predicate(self.latest[2]):
                 return self.latest
-            if process is not None and process.poll() is not None:
-                self.fail("the X client exited: " + process.stdout.read().decode(errors="replace"))
+            if self.session.poll() is not None:
+                self.fail("the X session exited: " + self.log())
             time.sleep(0.5)
         self.fail(f"no matching frame after {self.frame_count} frames")
 
@@ -98,31 +119,18 @@ class X11Tests(unittest.TestCase):
         self.assertEqual((w, h), (WIDTH, HEIGHT))
 
     def test_xdpyinfo_abstract_and_path(self):
-        # An X11 connection setup (little endian, protocol 11.0, no authorization) on both transports.
-        setup = b"l\x00\x0b\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-        script = ("import socket\n"
-                  f"setup = {setup!r}\n"
-                  "for address in ('\\0/tmp/.X11-unix/X0', '/tmp/.X11-unix/X0'):\n"
-                  "    s = socket.socket(socket.AF_UNIX)\n"
-                  "    s.connect(address)\n"
-                  "    s.sendall(setup)\n"
-                  "    print(s.recv(1)[0])\n")
-        process = mdlinux(["/usr/bin/python3", "-c", script])
-        output = process.communicate(timeout=300)[0]
-        self.assertEqual(output.split()[-2:], [b"1", b"1"], output)
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline and self.log().count("X11 setup 1") < 2:
+            time.sleep(0.5)
+        self.assertEqual(self.log().count("X11 setup 1"), 2, self.log())
 
     def test_mines_flag(self):
-        mines = mdlinux(["/opt/pinguin/xdemineur", "-geometry", "24x14+135+50", "-m", "45"], env=["DISPLAY=:0"])
-        try:
-            _, _, game = self.get_frame(lambda d: covered_tile(d) is not None, timeout=600, process=mines)
-            x, y = covered_tile(game)
-            for mask in (4, 0):
-                self.rfb.md_rfb_pointer(self.client, x, y, mask)
-            self.rfb.md_rfb_pointer(self.client, 0, 0, 0)
-            self.get_frame(lambda d: tile_pixels(d, x, y).count(b"\x00\x00\xff") >= 3, timeout=120)
-        finally:
-            mines.terminate()
-            mines.wait(timeout=30)
+        _, _, game = self.get_frame(lambda d: covered_tile(d) is not None, timeout=600)
+        x, y = covered_tile(game)
+        for mask in (4, 0):
+            self.rfb.md_rfb_pointer(self.client, x, y, mask)
+        self.rfb.md_rfb_pointer(self.client, 0, 0, 0)
+        self.get_frame(lambda d: tile_pixels(d, x, y).count(b"\x00\x00\xff") >= 3, timeout=120)
 
 
 if __name__ == "__main__":

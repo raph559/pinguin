@@ -6,6 +6,10 @@
 enum md_file_kind { MD_FILE_HOST, MD_FILE_PIPE_READ, MD_FILE_PIPE_WRITE, MD_FILE_PROC, MD_FILE_OBJECT };
 
 struct md_pipe;
+struct md_unix_name;
+
+void md_net_release(struct md_unix_name *n);
+void md_net_unlinked(const char *guest_abs);
 
 struct md_file {
     atomic_int refs;
@@ -24,7 +28,7 @@ struct md_file {
     void *object;          // MD_FILE_OBJECT state (epoll, eventfd, ...)
     uint8_t sockname[112]; // guest AF_UNIX address a socket was bound to
     uint32_t sockname_len;
-    char *abstract_path;   // host file standing for an abstract socket name this socket bound
+    struct md_unix_name *unix_name;  // the guest AF_UNIX name this socket bound
     void (*object_free)(void *object);
 };
 

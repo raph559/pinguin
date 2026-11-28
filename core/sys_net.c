@@ -10,6 +10,8 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,40 +30,225 @@ long md_wait_writable(struct md_file *f);
 enum { L_AF_UNIX = 1, L_AF_INET = 2, L_AF_INET6 = 10, L_AF_NETLINK = 16 };
 enum { L_SOCK_CLOEXEC = 0x80000, L_SOCK_NONBLOCK = 0x800 };
 
-// ---- Unix socket paths: inside the guest root when short enough, else a hashed name in a short directory ----
+// ---- AF_UNIX names ----
+// Every guest process runs in this host process, so guest AF_UNIX names live in this table instead of in host
+// socket files: iOS container paths do not fit in sun_path. A bound stream socket's host fd is the read end of a
+// notifier pair holding one byte per connection that waits for accept. Each connection is a host socketpair.
 
-static uint64_t fnv1a(const void *data, size_t len) {
-    const uint8_t *p = data;
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (size_t i = 0; i < len; i++) { h ^= p[i]; h *= 0x100000001b3ull; }
-    return h;
+struct md_unix_name {
+    struct md_unix_name *next;
+    char key[MD_PATH_MAX + 1];  // '\0' + bytes for an abstract name, else the resolved guest path
+    size_t key_len;             // 0 once the path was unlinked
+    int type;                   // host SOCK_STREAM or SOCK_DGRAM
+    int notify;                 // stream: write end of the notifier
+    int dgram;                  // dgram: an end that sends to the bound socket
+    int *queue;                 // stream: host ends of connections waiting for accept
+    size_t count, cap;
+    uint8_t name[112];          // guest address, for getsockname on accepted sockets
+    uint32_t name_len;
+};
+
+static pthread_mutex_t names_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct md_unix_name *names;
+
+static struct md_unix_name *find_name_locked(const char *key, size_t len) {
+    for (struct md_unix_name *n = names; n; n = n->next)
+        if (n->key_len == len && !memcmp(n->key, key, len)) return n;
+    return NULL;
 }
 
-static void hashed(const char *kind, const void *name, size_t len, char out[104]) {
-    const char *dir = md_host_socket_dir();
-    mkdir(dir, 0700);
-    snprintf(out, 104, "%s/%s%016llx", dir, kind, (unsigned long long)fnv1a(name, len));
-}
-
-void md_net_root_path(const char *root_path, const char *abs, char out[104]);
-
-int md_net_host_path(struct md_proc *p, const char *sun_path, size_t len, char out[104]) {
-    if (len == 0) return -MD_EINVAL;
-    if (sun_path[0] == '\0') { hashed("a", sun_path + 1, len - 1, out); return 0; }
-    char path[MD_PATH_MAX];
-    size_t n = strnlen(sun_path, len);
-    memcpy(path, sun_path, n);
-    path[n] = '\0';
-    char abs[MD_PATH_MAX];
-    int r = md_vfs_resolve(p, MD_AT_FDCWD, path, 0, abs);
+static int unix_key(struct md_proc *p, const void *addr, uint32_t len, char key[MD_PATH_MAX + 1], size_t *key_len) {
+    if (len <= 2) return -MD_EINVAL;
+    const char *sun_path = (const char *)addr + 2;
+    size_t n = len - 2 > 108 ? 108 : len - 2;
+    if (sun_path[0] == '\0') {
+        memcpy(key, sun_path, n);
+        *key_len = n;
+        return 0;
+    }
+    char path[109];
+    size_t plen = strnlen(sun_path, n);
+    memcpy(path, sun_path, plen);
+    path[plen] = '\0';
+    int r = md_vfs_resolve(p, MD_AT_FDCWD, path, 0, key);
     if (r) return r;
-    md_net_root_path(p->root_path, abs, out);
+    *key_len = strlen(key);
     return 0;
 }
 
-void md_net_root_path(const char *root_path, const char *abs, char out[104]) {
-    int written = snprintf(out, 104, "%s%s", root_path, abs);
-    if (written < 0 || written >= 104) hashed("p", abs, strlen(abs), out);
+static void socket_host_flags(int fd, bool nonblock) {
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+    int fl = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, nonblock ? fl | O_NONBLOCK : fl & ~O_NONBLOCK);
+}
+
+// Puts `fd` in place of f's host socket, keeping the guest's flags.
+static void replace_host_fd(struct md_file *f, int fd) {
+    dup2(fd, f->host_fd);
+    close(fd);
+    socket_host_flags(f->host_fd, f->status_flags & MD_O_NONBLOCK);
+}
+
+static int host_type(int fd) {
+    int type = SOCK_STREAM;
+    socklen_t len = sizeof(type);
+    getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len);
+    return type;
+}
+
+void md_net_release(struct md_unix_name *n) {
+    pthread_mutex_lock(&names_lock);
+    for (struct md_unix_name **link = &names; *link; link = &(*link)->next)
+        if (*link == n) { *link = n->next; break; }
+    pthread_mutex_unlock(&names_lock);
+    if (n->notify >= 0) close(n->notify);
+    if (n->dgram >= 0) close(n->dgram);
+    for (size_t i = 0; i < n->count; i++) close(n->queue[i]);
+    free(n->queue);
+    free(n);
+}
+
+void md_net_unlinked(const char *abs) {
+    pthread_mutex_lock(&names_lock);
+    struct md_unix_name *n = find_name_locked(abs, strlen(abs));
+    if (n) n->key_len = 0;
+    pthread_mutex_unlock(&names_lock);
+}
+
+// Queues one end of a new connection for accept; the other end goes to *out.
+static long queue_connection_locked(struct md_unix_name *n, int *out) {
+    if (n->count == n->cap) {
+        size_t cap = n->cap ? 2 * n->cap : 16;
+        int *queue = realloc(n->queue, cap * sizeof(int));
+        if (!queue) return -MD_ENOMEM;
+        n->queue = queue;
+        n->cap = cap;
+    }
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return HOSTERR();
+    // The notifier is non-blocking: a full backlog refuses the connection.
+    if (write(n->notify, "c", 1) != 1) { close(pair[0]); close(pair[1]); return -MD_ECONNREFUSED; }
+    socket_host_flags(pair[1], false);
+    n->queue[n->count++] = pair[1];
+    *out = pair[0];
+    return 0;
+}
+
+static long unix_bind(md_ctx *ctx, struct md_file *f, const void *addr, uint32_t len) {
+    if (f->unix_name) return -MD_EINVAL;
+    struct md_unix_name *n = calloc(1, sizeof(*n));
+    if (!n) return -MD_ENOMEM;
+    long r = unix_key(PROC(ctx), addr, len, n->key, &n->key_len);
+    if (r) { free(n); return r; }
+    n->notify = n->dgram = -1;
+    n->type = host_type(f->host_fd) == SOCK_DGRAM ? SOCK_DGRAM : SOCK_STREAM;
+    n->name_len = len < sizeof(n->name) ? len : (uint32_t)sizeof(n->name);
+    memcpy(n->name, addr, n->name_len);
+    int pair[2];
+    pthread_mutex_lock(&names_lock);
+    if (find_name_locked(n->key, n->key_len)) r = -MD_EADDRINUSE;
+    else if (n->key[0] != '\0') {
+        // Linux leaves a file at a bound path, and bind fails while one exists.
+        int fd = openat(PROC(ctx)->root_fd, md_vfs_host_rel(n->key), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC,
+                        0777 & ~PROC(ctx)->umask);
+        if (fd < 0) r = errno == EEXIST ? -MD_EADDRINUSE : HOSTERR();
+        else close(fd);
+    }
+    if (!r && socketpair(AF_UNIX, n->type, 0, pair)) r = HOSTERR();
+    if (!r) {
+        if (n->type == SOCK_DGRAM) n->dgram = pair[1];
+        else n->notify = pair[1];
+        socket_host_flags(pair[1], true);
+        replace_host_fd(f, pair[0]);
+        n->next = names;
+        names = n;
+        f->unix_name = n;
+    }
+    pthread_mutex_unlock(&names_lock);
+    if (r) free(n);
+    return r;
+}
+
+static long unix_connect(md_ctx *ctx, struct md_file *f, const void *addr, uint32_t len) {
+    char key[MD_PATH_MAX + 1];
+    size_t key_len;
+    long r = unix_key(PROC(ctx), addr, len, key, &key_len);
+    if (r) return r;
+    bool dgram = host_type(f->host_fd) == SOCK_DGRAM;
+    int fd = -1;
+    pthread_mutex_lock(&names_lock);
+    struct md_unix_name *n = find_name_locked(key, key_len);
+    if (!n) r = key[0] && faccessat(PROC(ctx)->root_fd, md_vfs_host_rel(key), F_OK, 0) ? -MD_ENOENT : -MD_ECONNREFUSED;
+    else if ((n->type == SOCK_DGRAM) != dgram) r = -91;  // EPROTOTYPE
+    else if (dgram) r = (fd = dup(n->dgram)) < 0 ? HOSTERR() : 0;
+    else r = queue_connection_locked(n, &fd);
+    pthread_mutex_unlock(&names_lock);
+    if (!r) replace_host_fd(f, fd);
+    return r;
+}
+
+// A host fd that sends to the datagram socket bound at a guest address, or -1 with *r set.
+static int unix_dgram_target(md_ctx *ctx, const void *addr, uint32_t len, long *r) {
+    char key[MD_PATH_MAX + 1];
+    size_t key_len;
+    *r = unix_key(PROC(ctx), addr, len, key, &key_len);
+    if (*r) return -1;
+    pthread_mutex_lock(&names_lock);
+    struct md_unix_name *n = find_name_locked(key, key_len);
+    int fd = n && n->type == SOCK_DGRAM ? dup(n->dgram) : -1;
+    pthread_mutex_unlock(&names_lock);
+    if (fd < 0) *r = n ? -91 : -MD_ECONNREFUSED;
+    return fd;
+}
+
+static long install_socket(md_ctx *ctx, int fd, uint64_t flags);
+
+static long unix_accept(md_ctx *ctx, struct md_file *f, uint64_t addr, uint64_t lenp, uint64_t flags) {
+    struct md_unix_name *n = f->unix_name;
+    if (n->type == SOCK_DGRAM) return -MD_EOPNOTSUPP;
+    for (;;) {
+        long r = md_wait_readable(f);
+        if (r) return r;
+        char byte;
+        ssize_t got = recv(f->host_fd, &byte, 1, MSG_DONTWAIT);
+        if (got == 1) break;
+        if (got < 0 && errno != EAGAIN && errno != EINTR) return HOSTERR();
+        if (f->status_flags & MD_O_NONBLOCK) return -MD_EAGAIN;
+    }
+    pthread_mutex_lock(&names_lock);
+    int fd = n->count ? n->queue[0] : -1;
+    if (n->count) memmove(n->queue, n->queue + 1, --n->count * sizeof(int));
+    pthread_mutex_unlock(&names_lock);
+    if (fd < 0) return -MD_EAGAIN;
+    long r = install_socket(ctx, fd, flags);
+    if (r < 0) return r;
+    struct md_file *accepted = md_fd_get(PROC(ctx), (int)r);
+    if (accepted) {
+        memcpy(accepted->sockname, n->name, n->name_len);
+        accepted->sockname_len = n->name_len;
+        md_file_unref(accepted);
+    }
+    if (addr && lenp) {
+        uint32_t *plen = G(lenp);
+        if (*plen >= 2) *(uint16_t *)G(addr) = L_AF_UNIX;
+        *plen = 2;
+    }
+    return r;
+}
+
+int md_native_connect_unix(const char *guest_path) {
+    int fd = -1;
+    pthread_mutex_lock(&names_lock);
+    struct md_unix_name *n = find_name_locked(guest_path, strlen(guest_path));
+    long r = !n || n->type == SOCK_DGRAM ? -MD_ECONNREFUSED : queue_connection_locked(n, &fd);
+    pthread_mutex_unlock(&names_lock);
+    if (r) { errno = ECONNREFUSED; return -1; }
+    socket_host_flags(fd, false);
+    return fd;
 }
 
 // ---- address conversion ----
@@ -71,14 +258,6 @@ static int to_host(struct md_proc *p, const void *addr, uint32_t len, struct soc
     uint16_t family = *(const uint16_t *)addr;
     memset(out, 0, sizeof(*out));
     switch (family) {
-    case L_AF_UNIX: {
-        struct sockaddr_un *un = (struct sockaddr_un *)out;
-        un->sun_family = AF_UNIX;
-        int r = md_net_host_path(p, (const char *)addr + 2, len - 2, un->sun_path);
-        if (r) return r;
-        *out_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(un->sun_path) + 1);
-        break;
-    }
     case L_AF_INET: {
         if (len < 16) return -MD_EINVAL;
         struct sockaddr_in *in = (struct sockaddr_in *)out;
@@ -207,17 +386,17 @@ SYS(bind) {
     long r;
     struct md_file *f = sock(ctx, a0, &r);
     if (!f) return r;
-    struct sockaddr_storage addr;
-    socklen_t len;
-    r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
-    bool abstract = !r && *(const uint16_t *)G(a1) == L_AF_UNIX && a2 > 2 && ((const char *)G(a1))[2] == '\0';
-    // Abstract names have no file on Linux: the host file standing for one goes away with the socket.
-    if (abstract) unlink(((struct sockaddr_un *)&addr)->sun_path);
-    if (!r && bind(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
-    if (!r && abstract) f->abstract_path = strdup(((struct sockaddr_un *)&addr)->sun_path);
-    if (!r && *(const uint16_t *)G(a1) == L_AF_UNIX && a2 <= sizeof(f->sockname)) {
-        memcpy(f->sockname, G(a1), a2);
-        f->sockname_len = (uint32_t)a2;
+    if (a2 >= 2 && *(const uint16_t *)G(a1) == L_AF_UNIX) {
+        r = unix_bind(ctx, f, G(a1), (uint32_t)a2);
+        if (!r && a2 <= sizeof(f->sockname)) {
+            memcpy(f->sockname, G(a1), a2);
+            f->sockname_len = (uint32_t)a2;
+        }
+    } else {
+        struct sockaddr_storage addr;
+        socklen_t len;
+        r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
+        if (!r && bind(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
     }
     md_file_unref(f);
     return r;
@@ -228,7 +407,11 @@ SYS(listen) {
     long r;
     struct md_file *f = sock(ctx, a0, &r);
     if (!f) return r;
-    r = listen(f->host_fd, (int)a1) ? HOSTERR() : 0;
+    struct sockaddr_storage self;
+    socklen_t self_len = sizeof(self);
+    bool unix_socket = f->unix_name || (!getsockname(f->host_fd, (struct sockaddr *)&self, &self_len) &&
+                                        self.ss_family == AF_UNIX);
+    r = unix_socket ? 0 : listen(f->host_fd, (int)a1) ? HOSTERR() : 0;
     md_file_unref(f);
     return r;
 }
@@ -238,6 +421,11 @@ SYS(accept4) {
     long r;
     struct md_file *f = sock(ctx, a0, &r);
     if (!f) return r;
+    if (f->unix_name) {
+        r = unix_accept(ctx, f, a1, a2, a3);
+        md_file_unref(f);
+        return r;
+    }
     r = md_wait_readable(f);
     if (!r) {
         struct sockaddr_storage peer;
@@ -260,10 +448,14 @@ SYS(connect) {
     long r;
     struct md_file *f = sock(ctx, a0, &r);
     if (!f) return r;
-    struct sockaddr_storage addr;
-    socklen_t len;
-    r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
-    if (!r && connect(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
+    if (a2 >= 2 && *(const uint16_t *)G(a1) == L_AF_UNIX) {
+        r = unix_connect(ctx, f, G(a1), (uint32_t)a2);
+    } else {
+        struct sockaddr_storage addr;
+        socklen_t len;
+        r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
+        if (!r && connect(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
+    }
     md_file_unref(f);
     return r;
 }
@@ -374,11 +566,14 @@ SYS(sendto) {
     if (!r) {
         struct sockaddr_storage addr;
         socklen_t len = 0;
-        if (a4) r = to_host(PROC(ctx), G(a4), (uint32_t)a5, &addr, &len);
+        int target = f->host_fd;
+        if (a4 && a5 >= 2 && *(const uint16_t *)G(a4) == L_AF_UNIX) target = unix_dgram_target(ctx, G(a4), (uint32_t)a5, &r);
+        else if (a4) r = to_host(PROC(ctx), G(a4), (uint32_t)a5, &addr, &len);
         if (!r) {
-            r = sendto(f->host_fd, G(a1), (size_t)a2, host_msg_flags(a3), a4 ? (struct sockaddr *)&addr : NULL, len);
+            r = sendto(target, G(a1), (size_t)a2, host_msg_flags(a3), len ? (struct sockaddr *)&addr : NULL, len);
             if (r < 0) r = errno == EPIPE ? (md_signal_raise_thread(ctx, 13), -MD_EPIPE) : HOSTERR();
         }
+        if (target != f->host_fd && target >= 0) close(target);
     }
     md_file_unref(f);
     return r;
@@ -420,7 +615,10 @@ SYS(sendmsg) {
     for (size_t i = 0; i < n; i++) { iov[i].iov_base = G(src[2 * i]); iov[i].iov_len = (size_t)src[2 * i + 1]; }
     struct sockaddr_storage addr;
     socklen_t alen = 0;
-    if (m->name && m->namelen) r = to_host(PROC(ctx), G(m->name), m->namelen, &addr, &alen);
+    int target = f->host_fd;
+    if (m->name && m->namelen >= 2 && *(const uint16_t *)G(m->name) == L_AF_UNIX)
+        target = unix_dgram_target(ctx, G(m->name), m->namelen, &r);
+    else if (m->name && m->namelen) r = to_host(PROC(ctx), G(m->name), m->namelen, &addr, &alen);
     char control[CMSG_SPACE(sizeof(int) * 64)];
     size_t clen = 0;
     struct md_file *passed[64];
@@ -448,9 +646,10 @@ SYS(sendmsg) {
     if (!r && !(a2 & 0x40)) r = md_wait_writable(f);
     if (!r) {
         struct msghdr hm = {alen ? &addr : NULL, alen, iov, (int)n, clen ? control : NULL, (socklen_t)clen, 0};
-        r = sendmsg(f->host_fd, &hm, host_msg_flags(a2));
+        r = sendmsg(target, &hm, host_msg_flags(a2));
         if (r < 0) r = errno == EPIPE ? (md_signal_raise_thread(ctx, 13), -MD_EPIPE) : HOSTERR();
     }
+    if (target != f->host_fd && target >= 0) close(target);
     for (int i = 0; i < npassed; i++) md_file_unref(passed[i]);
     md_file_unref(f);
     return r;

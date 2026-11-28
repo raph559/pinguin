@@ -8,7 +8,6 @@
 #include "syscall.h"
 #include "vfs.h"
 
-int md_net_host_path(struct md_proc *p, const char *sun_path, size_t len, char out[104]);
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -552,14 +551,9 @@ SYS(unlinkat) {
     char abs[MD_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
-    if (!unlinkat(root_fd(ctx), md_vfs_host_rel(abs), (a2 & MD_AT_REMOVEDIR) ? AT_REMOVEDIR : 0)) return 0;
-    long e = HOSTERR();
-    // A socket whose path was too long for the host lives under a hashed name instead.
-    char host[104];
-    if (e == -MD_ENOENT && !(a2 & MD_AT_REMOVEDIR) && !md_net_host_path(PROC(ctx), abs, strlen(abs), host) &&
-        strncmp(host, PROC(ctx)->root_path, strlen(PROC(ctx)->root_path)) && !unlink(host))
-        return 0;
-    return e;
+    if (unlinkat(root_fd(ctx), md_vfs_host_rel(abs), (a2 & MD_AT_REMOVEDIR) ? AT_REMOVEDIR : 0)) return HOSTERR();
+    if (!(a2 & MD_AT_REMOVEDIR)) md_net_unlinked(abs);
+    return 0;
 }
 
 SYS(renameat2) {

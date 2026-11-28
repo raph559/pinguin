@@ -229,10 +229,3 @@ void md_guest_fault(void *context, int sig, int code, uint64_t addr) {
     ctx->thread->fault_code = code;
     ctx->thread->fault_addr = addr;
 }
-
-void md_net_root_path(const char *root_path, const char *abs, char out[104]);
-
-void md_native_socket_path(const char *root, const char *guest_path, char out[104]) {
-    char real[MD_PATH_MAX];
-    md_net_root_path(realpath(root, real) ? real : root, guest_path, out);
-}
