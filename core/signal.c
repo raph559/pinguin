@@ -184,9 +184,13 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         if (fault && t->fault_pending == sig) {
             char where[256] = "";
             if (!md_mm_describe_pc(ctx->pc, where, sizeof(where))) snprintf(where, sizeof(where), "%s", p->exe);
+            char around[192];
+            md_mm_describe_addr(p, t->fault_addr, around, sizeof(around));
             md_log(p, "pid %d tid %d: signal %d at pc 0x%llx (%s), address 0x%llx, code %d, lr 0x%llx", p->pid, t->tid,
                    sig, (unsigned long long)ctx->pc, where, (unsigned long long)t->fault_addr, t->fault_code,
                    (unsigned long long)ctx->x[30]);
+            md_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s", p->pid, t->tid, (unsigned long long)ctx->sp,
+                   (unsigned long long)ctx->x[29], around);
         }
         if (sig == MD_SIGKILL || act.handler == 0 || blocked_fault || (fault && act.handler == 1)) {
             if (!fault && act.handler == 0 && default_ignores(sig)) continue;

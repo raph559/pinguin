@@ -389,6 +389,29 @@ bool md_mm_describe_pc(uint64_t pc, char *out, size_t cap) {
     return found;
 }
 
+static void mapping_text(const struct md_mapping *m, char *out, size_t cap) {
+    if (!m) { snprintf(out, cap, "nothing"); return; }
+    snprintf(out, cap, "0x%llx-0x%llx %c%c%c", (unsigned long long)m->start, (unsigned long long)m->end,
+             m->prot & MD_PROT_READ ? 'r' : '-', m->prot & MD_PROT_WRITE ? 'w' : '-', m->prot & MD_PROT_EXEC ? 'x' : '-');
+}
+
+void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap) {
+    const struct md_mapping *below = NULL, *above = NULL;
+    pthread_mutex_lock(&p->lock);
+    for (size_t i = 0; i < p->nmaps; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (addr >= m->start && addr < m->end) { below = above = m; break; }
+        if (m->end <= addr && (!below || m->end > below->end)) below = m;
+        if (m->start > addr && (!above || m->start < above->start)) above = m;
+    }
+    char lo[64], hi[64];
+    mapping_text(below, lo, sizeof(lo));
+    mapping_text(above, hi, sizeof(hi));
+    if (below && below == above) snprintf(out, cap, "in %s", lo);
+    else snprintf(out, cap, "between %s and %s", lo, hi);
+    pthread_mutex_unlock(&p->lock);
+}
+
 SYS(mmap) {
     UNUSED_ARGS;
     struct md_proc *p = PROC(ctx);
