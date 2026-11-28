@@ -42,6 +42,8 @@ void md_host_raise_limits(char *out, size_t cap);
 void md_host_address_space(char *out, size_t cap);
 // Lists what holds the host address space: totals by kind of memory and the largest regions (where the host can tell).
 void md_host_address_map(char *out, size_t cap);
+// One past the highest address host mappings may use.
+uint64_t md_host_va_top(void);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.

@@ -2,6 +2,7 @@
 #include "codewatch.h"
 #include "fdtable.h"
 #include "host.h"
+#include "procs.h"
 #include "linux_abi.h"
 #include "mm.h"
 #include <stdio.h>
@@ -195,6 +196,32 @@ static bool page_free(uint64_t pg, uint64_t len) {
     return free_space;
 }
 
+// Large anonymous reservations are placed on a boundary of their own size (a power of two, at most 16 GiB).
+// Allocators such as Chromium's PartitionAlloc need pools aligned to their size: given an unaligned range they unmap
+// it and reserve twice the size to trim, which needs twice the free space. Every guest process shares the host's
+// address space, and on the iPhone about 64 GiB of it is left for guest memory.
+static void *place_aligned(uint64_t size, int hprot, int hflags) {
+    uint64_t align = 1ull << 30;
+    while (align * 2 <= size && align < (16ull << 30)) align *= 2;
+    void *first = mmap(NULL, size, hprot, hflags, -1, 0);
+    if (first == MAP_FAILED) return MAP_FAILED;
+    uint64_t got = (uint64_t)(uintptr_t)first;
+    if (!(got & (align - 1))) return first;
+    munmap(first, size);
+    // Aligned addresses upward from where the host put it, then from the bottom. Without MAP_FIXED an address is
+    // only a hint, so occupied ranges are never replaced.
+    uint64_t top = md_host_va_top(), from = (got + align - 1) & ~(align - 1);
+    for (int pass = 0; pass < 2; pass++) {
+        uint64_t c = pass ? align : from, stop = pass ? from : top;
+        for (int tries = 0; c + size <= stop && tries < 1024; c += align, tries++) {
+            void *at = mmap((void *)(uintptr_t)c, size, hprot, hflags, -1, 0);
+            if (at == (void *)(uintptr_t)c) return at;
+            if (at != MAP_FAILED) munmap(at, size);
+        }
+    }
+    return MAP_FAILED;
+}
+
 int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
     if (!len) return -MD_EINVAL;
     uint64_t page = md_mm_page();
@@ -267,9 +294,12 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     if (anon || copy) hflags |= MAP_ANONYMOUS;
     if (fixed) hflags |= MAP_FIXED;
     int hprot = host_prot(prot);
-    void *at = mmap(fixed ? (void *)(uintptr_t)start : NULL, size + (simulated && !fixed ? page : 0),
-                    copy ? PROT_READ | PROT_WRITE : hprot, hflags, anon || copy ? -1 : host_fd,
-                    anon || copy ? 0 : (off_t)(offset - head));
+    void *at = MAP_FAILED;
+    if (!fixed && anon && !simulated && size >= (1ull << 30)) at = place_aligned(size, hprot, hflags);
+    if (at == MAP_FAILED)
+        at = mmap(fixed ? (void *)(uintptr_t)start : NULL, size + (simulated && !fixed ? page : 0),
+                  copy ? PROT_READ | PROT_WRITE : hprot, hflags, anon || copy ? -1 : host_fd,
+                  anon || copy ? 0 : (off_t)(offset - head));
     if (at == MAP_FAILED) { int e = HOSTERR(); pthread_mutex_unlock(&p->lock); return e; }
     if (simulated && !fixed) {
         // Real hosts with large pages align every mapping to them.
@@ -452,6 +482,42 @@ void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap
     pthread_mutex_unlock(&p->lock);
 }
 
+struct mm_report { char *out; size_t cap, len; uint64_t buckets[5]; };
+
+static void report_proc(struct md_proc *p, void *arg) {
+    struct mm_report *r = arg;
+    uint64_t total = 0, biggest = 0;
+    size_t n = 0;
+    pthread_mutex_lock(&p->lock);
+    for (size_t i = 0; i < p->nmaps; i++) {
+        if (p->maps[i].inherited) continue;
+        uint64_t s = p->maps[i].end - p->maps[i].start;
+        total += s;
+        if (s > biggest) biggest = s;
+        n++;
+        r->buckets[s < (1u << 20) ? 0 : s < (16u << 20) ? 1 : s < (128u << 20) ? 2 : s < (1u << 30) ? 3 : 4] += s;
+    }
+    pthread_mutex_unlock(&p->lock);
+    if (total < (256ull << 20) || r->len >= r->cap) return;
+    const char *name = strrchr(p->exe, '/');
+    name = name ? name + 1 : p->exe;
+    r->len += (size_t)snprintf(r->out + r->len, r->cap - r->len, " %d %s %llu MiB in %zu (largest %llu MiB);", p->pid,
+                               name, (unsigned long long)(total >> 20), n, (unsigned long long)(biggest >> 20));
+    if (r->len > r->cap) r->len = r->cap;
+}
+
+// Guest processes holding 256 MiB or more, and all guest memory by mapping size.
+static void mm_report(char *out, size_t cap) {
+    struct mm_report r = {out, cap, 0, {0}};
+    out[0] = 0;
+    md_procs_for_each(report_proc, &r);
+    if (r.len < cap)
+        snprintf(out + r.len, cap - r.len, " by size: <1M %llu, <16M %llu, <128M %llu, <1G %llu, >=1G %llu MiB",
+                 (unsigned long long)(r.buckets[0] >> 20), (unsigned long long)(r.buckets[1] >> 20),
+                 (unsigned long long)(r.buckets[2] >> 20), (unsigned long long)(r.buckets[3] >> 20),
+                 (unsigned long long)(r.buckets[4] >> 20));
+}
+
 SYS(mmap) {
     UNUSED_ARGS;
     struct md_proc *p = PROC(ctx);
@@ -491,6 +557,8 @@ SYS(mmap) {
                 char map[768];
                 md_host_address_map(map, sizeof(map));
                 md_log(p, "host address space %s", map);
+                mm_report(map, sizeof(map));
+                md_log(p, "guest memory:%s", map);
             }
         }
     }

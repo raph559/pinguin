@@ -196,6 +196,8 @@ void md_host_address_space(char *out, size_t cap) {
 
 void md_host_address_map(char *out, size_t cap) { snprintf(out, cap, "see /proc/self/maps"); }
 
+uint64_t md_host_va_top(void) { return 1ull << 47; }
+
 void md_host_install_fault_handler(void) {
     struct sigaction sa = {0};
     sa.sa_sigaction = on_fault;

@@ -463,6 +463,15 @@ void md_host_address_space(char *out, size_t cap) {
              (unsigned long long)(gap >> 20), (unsigned long long)gap_at);
 }
 
+uint64_t md_host_va_top(void) {
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS &&
+        count >= TASK_VM_INFO_REV1_COUNT && vm.max_address)
+        return vm.max_address;
+    return 1ull << 39;
+}
+
 void md_host_address_map(char *out, size_t cap) {
     // Totals by the region's tag (VM_MEMORY_*: 0 is plain mmap, which guest memory uses) and the largest regions.
     static uint64_t by_tag[256];
