@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-28, build 46 (commit 0a2b50e).
+State on 2026-11-28, build 47 (commit 380863c).
 
 ## Goal
 
@@ -28,7 +28,7 @@ FEX-Emu (installed by Steam itself) translates x86-64 to ARM64. The runtime is V
 | # | Blocker | Size | Confidence that it can be solved |
 |---|---------|------|----------------------------------|
 | 0 | `fex-compat-tool` runs `/usr/bin/printenv` (added in build 46) | Done | |
-| 1 | FEX inside Pinguin: runs a position-independent x86-64 program on the PC; not yet run on the iPhone (app button "FEX test") | Testing | Unknown on the iPhone |
+| 1 | FEX inside Pinguin: a position-independent x86-64 program runs on the iPhone (app button "FEX test", build 47, verified) | Done | |
 | 2 | FEX expects a PC Linux root with graphics drivers in `/usr/share/guestos/fex-mesa` (part of SteamOS) | Medium | Probable |
 | 3 | Programs that must load below 4 GiB cannot (see below) | Large | Plausible, unproven |
 | 4 | The runtime container needs namespaces and mounts, which Pinguin does not provide | Medium | Probable |
@@ -43,13 +43,15 @@ Not verified: FEX is understood to place guest memory at the guest's own address
 
 ## FEX findings
 
-On the PC, the FEX binary from Steam's FEX-Emu runs a static position-independent x86-64 program inside the layer after adding `personality`. FEX normally starts its helper `FEXServer` by forking without exec, which the layer cannot do: the helper has to be started first (the FEX test does).
+The FEX binary from Steam's FEX-Emu runs a static position-independent x86-64 program inside the layer, on the PC and on the iPhone, after adding `personality` and holding the area past a program's break (iOS places mappings upward; FEX claims that page). FEX normally starts its helper `FEXServer` by forking without exec, which the layer cannot do: the helper has to be started first (the FEX test does).
 
 ## Plan
 
-1. Run the FEX test on the iPhone.
-2. If FEX runs there, decide on the address offset and on graphics, and let the layer handle FEXServer's daemonizing fork.
-3. If it does not, aim the engine at ARM64 Linux applications and games, which need no FEX.
+1. Run a dynamically linked x86-64 program through FEX, with x86 libraries from the Steam Linux Runtime or a PC root (blocker 2).
+2. Then decide on the address offset (blocker 3) and on graphics (blocker 5).
+3. Let the layer handle FEXServer's daemonizing fork.
+
+Watch the address space: FEX alone reserved about 1 GiB for the hello program, and Steam's web helper already holds most of the roughly 64 GiB the iPhone leaves.
 
 ## Open problems in the engine and app
 
