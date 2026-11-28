@@ -63,6 +63,37 @@ print('epoll', len(ep.poll(1)))
 """
 
 
+FORK_WITH_THREADS = """
+import os, threading
+lock = threading.Lock()
+count = 0
+stop = False
+def work():
+    global count
+    while not stop:
+        with lock:
+            count += 1
+workers = [threading.Thread(target=work) for _ in range(2)]
+for w in workers: w.start()
+for i in range(40):
+    pid = os.fork()
+    if pid == 0:
+        os._exit(7)
+    _, status = os.waitpid(pid, 0)
+    assert os.WEXITSTATUS(status) == 7
+stop = True
+for w in workers: w.join()
+print('forked with threads', count > 0)
+"""
+
+
+class ForkWithThreadsTests(unittest.TestCase):
+    def test_fork_while_other_threads_run(self):
+        # Model B runs the child in the parent's memory: the parent's other threads must not run meanwhile.
+        result = run_guest(["/usr/bin/python3", "-c", FORK_WITH_THREADS], timeout=300)
+        self.assertEqual(result.stdout, b"forked with threads True\n", result.stderr[-2000:])
+
+
 class EventfdTests(unittest.TestCase):
     def test_eventfd(self):
         result = run_guest(["/usr/bin/python3", "-c", EVENTFD], timeout=300)

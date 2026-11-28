@@ -91,6 +91,7 @@ static bool code_readable(uint64_t pc) {
 
 static void after_exit(md_ctx *ctx) {
     struct md_proc *p = ctx->thread->proc;
+    md_proc_park(ctx);
     if (__atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE)) { ctx->terminate = 1; return; }
     if (ctx->thread->pending || p->pending) md_signal_deliver_pending(ctx);
 }

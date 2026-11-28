@@ -55,6 +55,9 @@ struct md_proc {
     struct md_proc *children, *next_child;  // children list and sibling link, under the process table lock
     struct md_proc *frozen_parent;          // set while this fork child runs in its parent's memory
     bool released;                          // a frozen parent may resume
+    int freezing;                           // its other threads stop at their next safe point (fork, model B)
+    struct md_thread *freezer;              // the forking thread, which keeps running
+    int parked;                             // threads stopped for freezing
     struct md_snapshot *snapshot;           // the parent's writable memory while it is frozen
     size_t nsnapshot;
     bool runner_owned;  // md_native_run reads the process after it ends and frees it itself
@@ -81,6 +84,7 @@ struct md_thread {
     uint64_t suspend_saved_mask;
     bool waiting;           // inside an untimed wait in the layer
     int in_syscall;         // syscall number + 1 while a handler runs, for md_native_dump
+    bool parked;            // stopped while its process forks
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }

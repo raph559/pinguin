@@ -18,5 +18,8 @@ int md_wait_check(void);
 void md_wait_done(md_ctx *ctx);
 int md_proc_deadlock_check(md_ctx *ctx);
 void md_thread_running(int delta);
+// Stops the calling guest thread while another thread of its process forks. Called where the thread cannot be
+// changing guest memory: before it enters guest code and in every wait slice.
+void md_proc_park(md_ctx *ctx);
 // True while p or one of its ancestors runs in the memory of a parent frozen by fork.
 bool md_proc_borrows_parent(struct md_proc *p);

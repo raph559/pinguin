@@ -43,6 +43,7 @@ static uint64_t deliverable(md_ctx *ctx) {
 int md_signal_interrupt_check(void) {
     md_ctx *ctx = current_ctx;
     if (!ctx) return 0;
+    md_proc_park(ctx);
     if (__atomic_load_n(&ctx->thread->proc->exiting, __ATOMIC_ACQUIRE)) return -MD_EINTR;
     uint64_t pending = deliverable(ctx);
     // Signals whose action is to ignore them do not interrupt.

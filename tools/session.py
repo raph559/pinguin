@@ -79,7 +79,12 @@ def main():
         options=["--cwd", "/home/deck", "--wait-unix", "/tmp/.X11-unix/X0", "--export-unix", f"/tmp/screen={exported}"],
         host_env=host_env, host_libs=host_libs)
     log = open(args.out / "log.txt", "wb")
-    threading.Thread(target=lambda: [log.write(line) or log.flush() for line in session.stdout], daemon=True).start()
+    def copy_log():
+        for line in session.stdout:
+            log.write(line)
+            log.flush()
+
+    threading.Thread(target=copy_log, daemon=True).start()
     deadline = time.monotonic() + 120
     while not exported.is_socket():
         if time.monotonic() > deadline or session.poll() is not None:

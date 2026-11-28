@@ -87,6 +87,55 @@ void md_thread_running(int delta) { atomic_fetch_add(&running_threads, delta); }
 
 // ---- fork ----
 
+void md_proc_park(md_ctx *ctx) {
+    struct md_thread *t = ctx->thread;
+    struct md_proc *p = t->proc;
+    if (!__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE) || p->freezer == t) return;
+    pthread_mutex_lock(&p->lock);
+    if (p->freezing && p->freezer != t) {
+        t->parked = true;
+        p->parked++;
+        md_thread_running(-1);
+        pthread_cond_broadcast(&p->ended_cv);
+        while (p->freezing) pthread_cond_wait(&p->ended_cv, &p->lock);
+        md_thread_running(1);
+        p->parked--;
+        t->parked = false;
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+// The child of a fork runs in the parent's memory, which is restored afterwards: every other thread of the parent
+// must be stopped first, or its writes during the child's run would be lost or mixed with the child's.
+static void freeze_others(md_ctx *ctx) {
+    struct md_proc *p = ctx->thread->proc;
+    pthread_mutex_lock(&p->lock);
+    p->freezer = ctx->thread;
+    __atomic_store_n(&p->freezing, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&p->lock);
+    md_request_exits(p);
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 2;
+    pthread_mutex_lock(&p->lock);
+    while (p->parked < p->nthreads - 1) {
+        // Threads blocked in a host call that has no wait slices cannot park; go on without them.
+        if (pthread_cond_timedwait(&p->ended_cv, &p->lock, &until)) {
+            md_log(p, "fork: %d of %d other threads stopped", p->parked, p->nthreads - 1);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+static void thaw_others(struct md_proc *p) {
+    pthread_mutex_lock(&p->lock);
+    __atomic_store_n(&p->freezing, 0, __ATOMIC_RELEASE);
+    p->freezer = NULL;
+    pthread_cond_broadcast(&p->ended_cv);
+    pthread_mutex_unlock(&p->lock);
+}
+
 struct md_snapshot { uint64_t start; size_t len; void *copy; };
 
 static bool snapshot_parent(struct md_proc *p) {
@@ -134,10 +183,11 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
     struct md_proc *p = ctx->thread->proc;
     // vfork (CLONE_VM): the child shares memory and its writes are meant for the parent, so nothing is restored.
     bool shared_vm = flags & 0x100;
-    if (p->nthreads > 1) md_log(p, "fork from a process with %d threads: other threads keep running", p->nthreads);
-    if (!shared_vm && !snapshot_parent(p)) { restore_parent(p); return -MD_ENOMEM; }
+    bool frozen = !shared_vm && p->nthreads > 1;
+    if (frozen) freeze_others(ctx);
+    if (!shared_vm && !snapshot_parent(p)) { restore_parent(p); if (frozen) thaw_others(p); return -MD_ENOMEM; }
     struct md_proc *c = md_proc_new(p->log_fd);
-    if (!c) { restore_parent(p); return -MD_ENOMEM; }
+    if (!c) { restore_parent(p); if (frozen) thaw_others(p); return -MD_ENOMEM; }
     c->ppid = p->pid;
     c->pgid = p->pgid;
     c->sid = p->sid;
@@ -163,7 +213,7 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
     p->children = c;
     pthread_mutex_unlock(&table_lock);
     struct md_thread *t = md_thread_new(c, c->pid);
-    if (!t) return -MD_ENOMEM;
+    if (!t) { if (!shared_vm) restore_parent(p); if (frozen) thaw_others(p); return -MD_ENOMEM; }
     c->main_thread = t;
     memcpy(&t->ctx, ctx, sizeof(md_ctx));
     t->ctx.thread = t;
@@ -185,12 +235,14 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
         atomic_fetch_sub(&frozen_procs, 1);
         p->state = MD_PROC_RUNNING;
         if (!shared_vm) restore_parent(p);
+        if (frozen) thaw_others(p);
         return -MD_EAGAIN;
     }
     pthread_mutex_lock(&p->lock);
     while (!p->released) pthread_cond_wait(&p->ended_cv, &p->lock);
     pthread_mutex_unlock(&p->lock);
     if (!shared_vm) restore_parent(p);
+    if (frozen) thaw_others(p);
     p->state = MD_PROC_RUNNING;
     atomic_fetch_sub(&frozen_procs, 1);
     md_thread_running(1);
