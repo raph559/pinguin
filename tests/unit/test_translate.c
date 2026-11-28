@@ -234,6 +234,83 @@ MD_TEST(x18_branches) {
     MD_EXPECT_EQ(last_x0, 5);
 }
 
+// Real AArch64 hardware faults on a load or store through a misaligned sp, which guest code may leave (pixman's NEON
+// functions run with sp 8 bytes off). qemu-user does not check, so these tests inspect what the translator emits:
+// no added instruction may use sp as its base register.
+static unsigned sp_based_words;
+
+static void count_sp_based(uint32_t w) {
+    bool load_store = (w & 0x0a000000u) == 0x08000000u;
+    bool literal = (w & 0x3b000000u) == 0x18000000u;
+    if (load_store && !literal && ((w >> 5) & 31) == 31) sp_based_words++;
+}
+
+static void expect_no_sp_access(int *md_failed, const uint32_t *words, size_t count) {
+    md_cache_invalidate_all();
+    sp_based_words = 0;
+    md_translate_emit_hook = count_sp_based;
+    run(guest_code(words, count));
+    md_translate_emit_hook = NULL;
+    MD_EXPECT_EQ(sp_based_words, 0);
+}
+
+MD_TEST(emitted_code_never_uses_sp) {
+    setup();
+    static const uint32_t simd_literal[] = {
+        0x9c000081,  // ldr q1, +16
+        0xd51bd041,  // msr tpidr_el0, x1
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x11111111, 0x22222222, 0x33333333, 0x44444444,
+    };
+    expect_no_sp_access(md_failed, loop_sum, 7);
+    expect_no_sp_access(md_failed, simd_literal, 8);
+    static const uint32_t x18_and_calls[] = {
+        0x10000112,  // adr x18, f   (+32 -> words[8])
+        0xd2800000,  // mov x0, #0
+        0xd63f0240,  // blr x18
+        0xa93f4bf3,  // stp x19, x18, [sp, #-16]   (a guest access through sp, copied as is)
+        0xb4000052,  // cbz x18, +8
+        0xd2800020,  // mov x0, #1
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x91001400,  // f: add x0, x0, #5
+        0xd65f03c0,  // ret
+    };
+    // The copied guest stp is the one expected sp access: its rewrite (x18 -> scratch) keeps its own base.
+    md_cache_invalidate_all();
+    sp_based_words = 0;
+    md_translate_emit_hook = count_sp_based;
+    run(guest_code(x18_and_calls, 10));
+    md_translate_emit_hook = NULL;
+    MD_EXPECT_EQ(sp_based_words, 1);
+    md_cache_invalidate_all();
+}
+
+// Guest code that runs with sp 8 bytes off 16-byte alignment, as pixman's NEON functions do, across x18 use, a
+// call, a loop back edge (the check entry) and a syscall.
+MD_TEST(misaligned_sp) {
+    setup();
+    static const uint32_t words[] = {
+        0xd10023ff,  // sub sp, sp, #8
+        0xd2800072,  // mov x18, #3
+        0xd2800000,  // mov x0, #0
+        0x10000101,  // adr x1, f  (+32 -> words[11])
+        0xd2800142,  // mov x2, #10
+        0xd63f0020,  // L: blr x1
+        0xf1000442,  // subs x2, x2, #1
+        0x54ffffc1,  // b.ne L
+        0x910023ff,  // add sp, sp, #8
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x8b120000,  // f: add x0, x0, x18
+        0xd65f03c0,  // ret
+    };
+    md_ctx *ctx = run(guest_code(words, 13));
+    MD_EXPECT_EQ(last_x0, 30);
+    MD_EXPECT_EQ(ctx->sp, (uint64_t)(uintptr_t)&guest_stack[4096]);
+}
+
 MD_TEST(x18_raw_mode) {
     setup();
     static const uint32_t words[] = {

@@ -130,6 +130,7 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
         // Leave guest code through the common exit, as an exit stub would, reporting the fault.
         md_guest_fault((void *)(uintptr_t)thread_reg, sig == SIGBUS ? 7 : 11, info->si_code,
                        (uint64_t)(uintptr_t)info->si_addr);
+        md_guest_fault_host((void *)(uintptr_t)thread_reg, (uint64_t)info->si_code, pc);
         // The guest stack may be the cause of the fault: the registers an exit stub would push go into the context.
         uint64_t *regs = (uint64_t *)(uintptr_t)thread_reg;
         regs[0] = uc->uc_mcontext.regs[0];

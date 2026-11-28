@@ -234,4 +234,12 @@ void md_guest_fault(void *context, int sig, int code, uint64_t addr) {
     ctx->thread->fault_pending = sig;
     ctx->thread->fault_code = code;
     ctx->thread->fault_addr = addr;
+    ctx->thread->fault_host_code = 0;
+    ctx->thread->fault_host_pc = 0;
+}
+
+void md_guest_fault_host(void *context, uint64_t host_code, uint64_t host_pc) {
+    md_ctx *ctx = context;
+    ctx->thread->fault_host_code = host_code;
+    ctx->thread->fault_host_pc = host_pc;
 }

@@ -355,6 +355,7 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
     if (!ctx) return KERN_FAILURE;
     int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : req->code[0] == KERN_INVALID_ADDRESS ? 11 : 11;
     md_guest_fault(ctx, sig, req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1, addr);
+    md_guest_fault_host(ctx, (uint64_t)req->code[0], pc);
     // Leave guest code through the fault exit. The guest stack may be the cause of the fault (misaligned, out of
     // range), so the registers an exit stub would push go straight into the context.
     uint64_t *regs = ctx;

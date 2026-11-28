@@ -3,6 +3,7 @@
 #include "procs.h"
 #include "mm.h"
 #include "host.h"
+#include "translate.h"
 #include <stdatomic.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -191,6 +192,12 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
                    (unsigned long long)ctx->x[30]);
             md_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s", p->pid, t->tid, (unsigned long long)ctx->sp,
                    (unsigned long long)ctx->x[29], around);
+            if (t->fault_host_pc) {
+                // The logged pc is the block's first guest instruction; the host pc shows which word faulted.
+                uint64_t entry = md_cache_block_entry(t->fault_host_pc);
+                md_log(p, "pid %d tid %d: host exception code 0x%llx at block entry%+lld", p->pid, t->tid,
+                       (unsigned long long)t->fault_host_code, (long long)(t->fault_host_pc - entry));
+            }
         }
         if (sig == MD_SIGKILL || act.handler == 0 || blocked_fault || (fault && act.handler == 1)) {
             if (!fault && act.handler == 0 && default_ignores(sig)) continue;

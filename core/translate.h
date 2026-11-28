@@ -6,8 +6,11 @@
 int md_cache_init(size_t jit_bytes);
 
 // Returns the RX address of the block for guest_pc, translating it when needed.
-// The returned entry expects guest x16/x17 pushed on the guest stack (the dispatcher and lookup path).
+// The returned entry loads guest x16/x17 from the context (the dispatcher and lookup path).
 void *md_translate(uint64_t guest_pc);
+
+// Tests: called with every instruction word the translator emits (not exit records or literals).
+extern void (*md_translate_emit_hook)(uint32_t word);
 
 // Patches the exit at rec_rx to branch straight to the translated target; false when out of range.
 bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t generation);
@@ -27,6 +30,8 @@ void md_cache_invalidate_page(uint64_t page);
 bool md_cache_contains(uint64_t host_pc);
 // Guest pc of the block containing host_pc (its first instruction).
 uint64_t md_cache_guest_pc(uint64_t host_pc);
+// Entry (prologue) address of the block containing host_pc.
+uint64_t md_cache_block_entry(uint64_t host_pc);
 
 // Guest code pages already translated, for code-write detection.
 typedef void (*md_page_note_fn)(uint64_t guest_page);

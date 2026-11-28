@@ -26,7 +26,12 @@ static size_t block_order_len, block_order_cap;
 
 md_page_note_fn md_on_translated_page;
 
-enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 20, CHECK_WORDS = 7 };
+// A block is its check entry (CHECK_WORDS), its prologue (PROLOGUE_WORDS, the entry point), then the body. Guest
+// x16/x17 travel between blocks and the dispatcher in the context, never on the guest stack: guest code may run with a
+// misaligned sp (pixman's NEON functions do), and an access through a misaligned sp faults on real hardware.
+enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 20, CHECK_WORDS = 16, PROLOGUE_WORDS = 4 };
+
+void (*md_translate_emit_hook)(uint32_t word);
 
 static md_jit_region jit;
 static size_t used;
@@ -129,14 +134,17 @@ typedef struct {
     unsigned nstubs;
     uint32_t lookup_literals[MAX_BLOCK_INSNS + 1];
     unsigned nlookups;
-    uint64_t self_stub;  // exit used once the block is retired
-    uint64_t guest_pc;   // first guest instruction of the block
+    uint64_t self_stub;        // exit used once the block is retired
+    uint64_t self_stub_saved;  // the same exit past its spill, for callers that already saved x16/x17
+    uint64_t guest_pc;         // first guest instruction of the block
 } emitter;
 
+// Instructions go through put(); exit records and literals are data written in place.
 static inline void put(emitter *e, uint32_t w) {
     uint32_t *p = (uint32_t *)rw_of(e->start_rx) + e->n;
     *p = w;
     e->n++;
+    if (md_translate_emit_hook) md_translate_emit_hook(w);
 }
 
 static inline uint64_t here(emitter *e) { return e->start_rx + (uint64_t)e->n * 4; }
@@ -177,13 +185,43 @@ static unsigned pick(uint32_t mask, unsigned avoid) {
     return 15;
 }
 
+// Makes A the context pointer and saves guest A in the context at `slot`; B keeps its guest value. Every guest
+// register is live and sp may be misaligned, so A is freed without memory first: ADD/SUB (extended register) accept
+// sp, which swaps sp and A. Guest B is parked below the guest sp through A, a general register, so no access uses sp
+// as its base. Signals cannot land on the guest stack meanwhile: the host takes them on its own stacks.
+static void emit_free(emitter *e, unsigned a, unsigned b, unsigned slot) {
+    put(e, 0x8b2063ffu | (a << 16));                  // add sp, sp, xA       sp = S + a
+    put(e, 0xcb2063e0u | (a << 16) | a);              // sub xA, sp, xA       xA = S
+    put(e, 0xcb2063ffu | (a << 16));                  // sub sp, sp, xA       sp = a
+    put(e, 0xf81f8000u | (a << 5) | b);               // stur xB, [xA, #-8]   [S - 8] = b
+    put(e, 0x910003e0u | b);                          // mov xB, sp           xB = a
+    put(e, 0x9100001fu | (a << 5));                   // mov sp, xA           sp = S
+    emit_ctx(e, a);
+    put(e, str_x_imm(b, a, slot));
+    put(e, 0x910003e0u | b);                          // mov xB, sp
+    put(e, 0xf85f8000u | (b << 5) | b);               // ldur xB, [xB, #-8]   xB = b
+}
+
+// Saves guest x16/x17 in the context and leaves x16 holding the context pointer.
+static void emit_spill16(emitter *e) {
+    emit_free(e, 16, 17, CTX_X16);
+    put(e, str_x_imm(17, 16, CTX_X16 + 8));
+}
+
+// Block entry: guest x16/x17 come back from the context.
+static void emit_prologue(emitter *e) {
+    uint32_t start = e->n;
+    unsigned ctx_words = md_host_ctx_register_ro ? 3 : md_host_ctx_offset ? 2 : 1;
+    for (unsigned k = ctx_words + 1; k < PROLOGUE_WORDS; k++) put(e, 0xd503201fu);  // nop
+    emit_ctx(e, 17);
+    put(e, 0xa9400000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (17 << 5) | 16);  // ldp x16, x17, [x17, #x16]
+    if (e->n - start != PROLOGUE_WORDS) abort();
+}
+
 // Makes C the context pointer and S guest x18, with every other register and sp exact.
 static void x18_begin(emitter *e, unsigned s, unsigned c) {
-    put(e, 0xf81f0fe0u | c);  // str c, [sp, #-16]!
-    emit_ctx(e, c);
+    emit_free(e, c, s, CTX_TMP_C);
     put(e, str_x_imm(s, c, CTX_TMP_S));
-    put(e, 0xf84107e0u | s);  // ldr s, [sp], #16
-    put(e, str_x_imm(s, c, CTX_TMP_C));
     put(e, ldr_x_imm(s, c, CTX_X18));
 }
 
@@ -201,18 +239,20 @@ static void stub_ref(emitter *e, uint32_t reason, uint64_t pc) {
     put(e, 0x14000000u);  // patched below to branch to the stub
 }
 
+// Indirect branch: md_lookup takes the context in x16 and the guest target in the context's pc.
 static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
-    put(e, 0xa9bf47f0u);  // stp x16, x17, [sp, #-16]!
-    if (i->rn == 16) put(e, 0xf94003f1u);       // ldr x17, [sp]
-    else if (i->rn == 17) put(e, 0xf94007f1u);  // ldr x17, [sp, #8]
-    else if (i->rn == 18 && !md_x18_raw) { emit_ctx(e, 16); put(e, ldr_x_imm(17, 16, CTX_X18)); }
+    emit_spill16(e);
+    if (i->rn == 16) put(e, ldr_x_imm(17, 16, CTX_X16));
+    else if (i->rn == 17) put(e, ldr_x_imm(17, 16, CTX_X16 + 8));
+    else if (i->rn == 18 && !md_x18_raw) put(e, ldr_x_imm(17, 16, CTX_X18));
     else put(e, 0xaa0003f1u | ((uint32_t)i->rn << 16));  // mov x17, xn
     if (i->kind == A64_BLR) emit_mov(e, 30, pc + 4);
     if (i->auth) put(e, 0xdac143f1u);  // xpaci x17
+    put(e, str_x_imm(17, 16, CTX_PC));
     e->lookup_literals[e->nlookups++] = e->n;
-    put(e, 0x10000010u);  // adr x16, literal (patched)
-    put(e, 0xf9400210u);  // ldr x16, [x16]
-    put(e, 0xd61f0200u);  // br x16
+    put(e, 0x10000011u);  // adr x17, literal (patched)
+    put(e, 0xf9400231u);  // ldr x17, [x17]
+    put(e, 0xd61f0220u);  // br x17
 }
 
 // Conditional branch with its condition register already in place: cond word jumps 8 bytes ahead.
@@ -225,27 +265,32 @@ static void emit_cond_exits(emitter *e, uint32_t cond_word, uint64_t fall, uint6
 // The check entry precedes the prologue: backward chained branches enter here, so loops leave translated code
 // when the thread is asked to (signal delivery, exit_group, cache reset). Guest x16/x17 are live on entry.
 static void emit_check_entry(emitter *e) {
-    unsigned words = md_host_ctx_register_ro ? 7 : 5;
+    uint32_t start = e->n;
+    unsigned ctx_words = md_host_ctx_register_ro ? 3 : md_host_ctx_offset ? 2 : 1;
+    unsigned words = 6 + ctx_words + 4 + 3;  // emit_spill16, then the test and two branches
     for (unsigned k = words; k < CHECK_WORDS; k++) put(e, 0xd503201fu);  // nop
-    put(e, 0xa9bf47f0u);                                // stp x16, x17, [sp, #-16]!
-    emit_ctx(e, 16);
+    emit_spill16(e);
     put(e, 0xb9400000u | ((CTX_EXIT_REQUEST / 4) << 10) | (16 << 5) | 17);  // ldr w17, [x16, #exit_request]
     put(e, 0x34000000u | (2u << 5) | 17);               // cbz w17, prologue (two words ahead)
-    put(e, 0x14000000u);                                // b self stub (patched in finish_block)
+    put(e, 0x14000000u);                                // b self stub past its spill (patched in finish_block)
+    if (e->n - start != CHECK_WORDS) abort();
 }
 
 static void finish_block(emitter *e) {
-    // Stubs: stp x16,x17,[sp,#-16]! ; adr x16, rec ; ldr x17,[x16] ; br x17 ; rec (REC_SIZE bytes)
+    // Stubs: spill x16/x17 into the context (x16 = context) ; adr x17, rec ; str x17, [x16, #exit_rec] ;
+    // ldr x17, [x17] ; br x17 ; rec (REC_SIZE bytes, 8-byte aligned)
     for (unsigned k = 0; k < e->nstubs; k++) {
-        if (e->n & 1) put(e, 0xd503201fu);  // keep records 8-byte aligned
         uint64_t stub = here(e);
         bool has_site = e->stubs[k].site != UINT32_MAX;
         uint64_t site_rx = has_site ? e->start_rx + (uint64_t)e->stubs[k].site * 4 : 0;
         if (has_site) *((uint32_t *)rw_of(e->start_rx) + e->stubs[k].site) = b_to(site_rx, stub);
         else e->self_stub = stub;
-        put(e, 0xa9bf47f0u);
-        put(e, 0x10000070u);  // adr x16, rec (12 bytes ahead of this instruction)
-        put(e, 0xf9400211u);  // ldr x17, [x16]
+        emit_spill16(e);
+        if (!has_site) e->self_stub_saved = here(e);
+        if ((e->n + 4) & 1) put(e, 0xd503201fu);  // keep the record 8-byte aligned
+        put(e, 0x10000091u);  // adr x17, rec (16 bytes ahead of this instruction)
+        put(e, str_x_imm(17, 16, CTX_EXIT_REC));
+        put(e, 0xf9400231u);  // ldr x17, [x17]
         put(e, 0xd61f0220u);  // br x17
         uint64_t *rec = (uint64_t *)rw_of(here(e));
         rec[0] = (uint64_t)(uintptr_t)md_common_exit;
@@ -256,9 +301,9 @@ static void finish_block(emitter *e) {
         e->n += REC_SIZE / 4;
         (void)stub;
     }
-    // The check entry's last word exits through the self stub, past its push (x16/x17 are already pushed).
+    // The check entry's last word exits through the self stub, past its spill (x16/x17 are already saved).
     uint64_t check_b = e->start_rx + (CHECK_WORDS - 1) * 4;
-    *((uint32_t *)rw_of(e->start_rx) + CHECK_WORDS - 1) = b_to(check_b, e->self_stub + 4);
+    *((uint32_t *)rw_of(e->start_rx) + CHECK_WORDS - 1) = b_to(check_b, e->self_stub_saved);
     if (e->nlookups) {
         if (e->n & 1) put(e, 0xd503201fu);
         uint64_t lit = here(e);
@@ -268,7 +313,7 @@ static void finish_block(emitter *e) {
             uint64_t at = e->start_rx + (uint64_t)e->lookup_literals[k] * 4;
             int64_t off = (int64_t)(lit - at);
             uint32_t *w = (uint32_t *)rw_of(e->start_rx) + e->lookup_literals[k];
-            *w = 0x10000010u | (uint32_t)((off & 3) << 29) | (uint32_t)(((off >> 2) & 0x7ffff) << 5);
+            *w = 0x10000011u | (uint32_t)((off & 3) << 29) | (uint32_t)(((off >> 2) & 0x7ffff) << 5);
         }
     }
 }
@@ -305,12 +350,13 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         uint64_t addr = pc + (uint64_t)i.imm;
         if (i.prefetch) break;
         if (i.is_simd) {
-            unsigned c = 9;
-            put(e, 0xf81f0fe0u | c);
+            unsigned c = 9, b = 10;
+            emit_free(e, c, b, CTX_TMP_C);
             emit_mov(e, c, addr);
             uint32_t op = i.size == 4 ? 0xbd400000u : i.size == 8 ? 0xfd400000u : 0x3dc00000u;
             put(e, op | (c << 5) | i.rt);
-            put(e, 0xf84107e0u | c);
+            emit_ctx(e, c);
+            put(e, ldr_x_imm(c, c, CTX_TMP_C));
             break;
         }
         uint32_t op = i.signed_load ? 0xb9800000u : i.size == 4 ? 0xb9400000u : 0xf9400000u;
@@ -346,10 +392,10 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
             x18_end(e, s, c);
         } else {
             unsigned c = i.rt == 31 ? 9 : pick(1u << i.rt, 99);
-            put(e, 0xf81f0fe0u | c);
-            emit_ctx(e, c);
-            put(e, str_x_imm(i.rt, c, CTX_TPIDR));
-            put(e, 0xf84107e0u | c);
+            unsigned b = i.rt == 31 ? 10 : i.rt;
+            emit_free(e, c, b, CTX_TMP_C);
+            put(e, str_x_imm(i.rt, c, CTX_TPIDR));  // rt 31 stores xzr
+            put(e, ldr_x_imm(c, c, CTX_TMP_C));
         }
         break;
     case A64_B:
@@ -417,7 +463,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     e->start_rx = rx_now();
     e->guest_pc = guest_pc;
     emit_check_entry(e);
-    put(e, 0xa8c147f0u);  // prologue: ldp x16, x17, [sp], #16
+    emit_prologue(e);
     e->stubs[e->nstubs++] = (typeof(e->stubs[0])){UINT32_MAX, MD_EXIT_LOOKUP, guest_pc};
     uint64_t pc = guest_pc;
     bool end = false;
@@ -481,7 +527,7 @@ bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     bool ok = false;
     if (site) {
         // Backward branches go through the check entry, so a loop can be asked to leave.
-        uint64_t body = guest_target <= source ? entry - CHECK_WORDS * 4 : entry + 4;
+        uint64_t body = guest_target <= source ? entry - CHECK_WORDS * 4 : entry + PROLOGUE_WORDS * 4;
         int64_t off = (int64_t)(body - site);
         if (off > -(1ll << 27) && off < (1ll << 27)) {
             __atomic_store_n((uint32_t *)rw_of(site), b_to(site, body), __ATOMIC_RELEASE);
@@ -496,7 +542,7 @@ bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
 
 static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub) {
     // Chained jumps enter at the body: send them to the block's own exit so they retranslate.
-    uint64_t body = entry + 4;
+    uint64_t body = entry + PROLOGUE_WORDS * 4;
     __atomic_store_n((uint32_t *)rw_of(body), b_to(body, self_stub), __ATOMIC_RELEASE);
     md_host_jit_flush((void *)(uintptr_t)body, 4);
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
@@ -529,12 +575,20 @@ bool md_cache_contains(uint64_t host_pc) {
     return host_pc >= base && host_pc < base + jit.size;
 }
 
-uint64_t md_cache_guest_pc(uint64_t host_pc) {
+static size_t block_index(uint64_t host_pc) {
     // Called from the fault handler: no lock, a concurrent append only adds later blocks.
     size_t lo = 0, hi = block_order_len;
     while (lo + 1 < hi) {
         size_t mid = (lo + hi) / 2;
         if (block_order[mid].rx <= host_pc) lo = mid; else hi = mid;
     }
-    return block_order_len ? block_order[lo].guest_pc : 0;
+    return lo;
+}
+
+uint64_t md_cache_guest_pc(uint64_t host_pc) {
+    return block_order_len ? block_order[block_index(host_pc)].guest_pc : 0;
+}
+
+uint64_t md_cache_block_entry(uint64_t host_pc) {
+    return block_order_len ? block_order[block_index(host_pc)].rx : 0;
 }

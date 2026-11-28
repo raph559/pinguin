@@ -20,10 +20,8 @@ _md_enter:
     mov x2, sp
     str x2, [x0, #CTX_HOST_SP]
     str x1, [x0, #CTX_ENTRY]
-    // Translated block entries pop guest x16/x17 from the guest stack.
+    // Translated block entries load guest x16/x17 from the context; the guest stack is never touched.
     ldr x2, [x0, #CTX_SP]
-    ldp x3, x4, [x0, #CTX_X16]
-    stp x3, x4, [x2, #-16]!
     mov sp, x2
     ldr x2, [x0, #CTX_NZCV]
     msr nzcv, x2
@@ -73,15 +71,12 @@ _md_enter:
 
     .p2align 4
     .globl _md_common_exit
-// Reached from an exit stub: [sp] holds guest x16/x17, x16 points to the exit record, and for a
-// lookup miss x17 holds the guest target.
+// Reached from an exit stub or md_lookup: x16 is the context, which already holds guest x16/x17 and the exit
+// record; for a record whose pc is ~0 (a lookup miss) the context's pc is the guest target. The guest stack
+// may be misaligned, so nothing here uses it.
 _md_common_exit:
-    stp x0, x1, [sp, #-16]!
-    mrs x0, tpidrro_el0
-    and x0, x0, #0xfffffffffffffff8
-    adrp x1, _md_host_ctx_offset@PAGE
-    ldr x1, [x1, _md_host_ctx_offset@PAGEOFF]
-    ldr x0, [x0, x1]
+    stp x0, x1, [x16, #0]
+    mov x0, x16
     stp x2, x3, [x0, #16]
     stp x4, x5, [x0, #32]
     stp x6, x7, [x0, #48]
@@ -100,12 +95,10 @@ _md_common_exit:
     stp x25, x26, [x0, #200]
     stp x27, x28, [x0, #216]
     stp x29, x30, [x0, #232]
-    ldp x2, x3, [sp], #16
-    stp x2, x3, [x0, #0]
-    ldp x2, x3, [sp], #16
-    stp x2, x3, [x0, #CTX_X16]
     mov x2, sp
     str x2, [x0, #CTX_SP]
+    ldr x16, [x0, #CTX_EXIT_REC]
+    ldr x17, [x0, #CTX_PC]
 _md_saved_x0_sp:
     mrs x2, nzcv
     str x2, [x0, #CTX_NZCV]
@@ -179,29 +172,28 @@ _md_fault_exit:
 
     .p2align 4
     .globl _md_lookup
-// Indirect branch: x17 holds the guest target, [sp] guest x16/x17.
+// Indirect branch: x16 is the context, which holds guest x16/x17 and, as its pc, the guest target. A hit enters
+// the block's prologue, which reloads x16/x17.
 _md_lookup:
-    stp x0, x1, [sp, #-16]!
+    stp x0, x1, [x16, #0]
+    ldr x17, [x16, #CTX_PC]
     adrp x0, _md_lookup_table@PAGE
     add x0, x0, _md_lookup_table@PAGEOFF
     ubfx x1, x17, #2, #12
     add x0, x0, x1, lsl #4
-    ldp x1, x16, [x0]
+    ldp x1, x0, [x0]
     eor x1, x1, x17
     cbnz x1, 1f
     // A thread asked to leave translated code takes the miss path.
-    mrs x1, tpidrro_el0
-    and x1, x1, #0xfffffffffffffff8
-    adrp x0, _md_host_ctx_offset@PAGE
-    ldr x0, [x0, _md_host_ctx_offset@PAGEOFF]
-    ldr x1, [x1, x0]
-    ldr w1, [x1, #CTX_EXIT_REQUEST]
+    ldr w1, [x16, #CTX_EXIT_REQUEST]
     cbnz w1, 1f
-    ldp x0, x1, [sp], #16
-    br x16
+    mov x17, x0
+    ldp x0, x1, [x16, #0]
+    br x17
 1:
-    ldp x0, x1, [sp], #16
-    adrp x16, _md_lookup_miss_rec@PAGE
-    add x16, x16, _md_lookup_miss_rec@PAGEOFF
+    ldp x0, x1, [x16, #0]
+    adrp x17, _md_lookup_miss_rec@PAGE
+    add x17, x17, _md_lookup_miss_rec@PAGEOFF
+    str x17, [x16, #CTX_EXIT_REC]
     b _md_common_exit
 
