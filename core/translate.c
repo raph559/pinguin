@@ -486,6 +486,12 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
     }
 }
 
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
 static uint64_t translate_locked(uint64_t guest_pc) {
     uint64_t found = map_find(guest_pc);
     if (found) {
@@ -494,8 +500,12 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         fill_slot(guest_pc, found);
         return found;
     }
-    emitter *e = calloc(1, sizeof(*e));
-    if (!e) abort();
+    uint64_t began = now_ns();
+    emitter block, *e = &block;  // only the counters need clearing; the arrays are written before they are read
+    e->n = 0;
+    e->nstubs = 0;
+    e->nlookups = 0;
+    e->self_stub = e->self_stub_saved = 0;
     e->start_rx = rx_now();
     e->guest_pc = guest_pc;
     emit_check_entry(e);
@@ -516,7 +526,6 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     uint64_t entry = e->start_rx + CHECK_WORDS * 4, self_stub = e->self_stub;
     used += ((size_t)e->n * 4 + 15) & ~(size_t)15;
     md_host_jit_flush((void *)(uintptr_t)e->start_rx, (size_t)e->n * 4);
-    free(e);
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
     if (block_order_len == block_order_cap) {
@@ -529,6 +538,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         block_order[block_order_len].guest_pc = guest_pc;
         block_order_len++;
     }
+    uint64_t watching = now_ns();
     uint64_t page_mask = ~(uint64_t)(md_host_page_size() - 1);
     for (uint64_t page = guest_pc & page_mask; page <= ((pc - 4) & page_mask); page += md_host_page_size()) {
         struct page_block *b = malloc(sizeof(*b));
@@ -538,18 +548,16 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         }
         if (md_on_translated_page) md_on_translated_page(page);
     }
+    uint64_t done = now_ns();
+    atomic_fetch_add(&md_stats.watch_ns, done - watching);
+    atomic_fetch_add(&md_stats.emit_ns, done - began);
     return entry;
-}
-
-static uint64_t now_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
 void *md_translate(uint64_t guest_pc) {
     uint64_t started = now_ns();
     pthread_mutex_lock(&cache_lock);
+    atomic_fetch_add(&md_stats.lock_wait_ns, now_ns() - started);
     if (needs_reset_locked()) {
         if (used + BLOCK_RESERVE > jit.size) md_stats.resets_space++;
         else md_stats.resets_map++;
@@ -564,7 +572,9 @@ void *md_translate(uint64_t guest_pc) {
 }
 
 bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
+    uint64_t started = now_ns();
     pthread_mutex_lock(&cache_lock);
+    atomic_fetch_add(&md_stats.lock_wait_ns, now_ns() - started);
     // The record belongs to the generation the thread ran in; after a reset its memory holds other code.
     if (gen != generation || needs_reset_locked()) { pthread_mutex_unlock(&cache_lock); return false; }
     const uint64_t *rec = (const uint64_t *)(uintptr_t)rec_rx;

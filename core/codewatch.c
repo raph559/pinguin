@@ -24,8 +24,12 @@ static bool page_writable(struct md_proc *p, uint64_t page) {
     uint64_t end = page + md_mm_page();
     bool w = false;
     pthread_mutex_lock(&p->lock);
-    for (size_t i = 0; i < p->nmaps && !w; i++)
-        w = p->maps[i].start < end && p->maps[i].end > page && (p->maps[i].prot & MD_PROT_WRITE);
+    size_t lo = 0, hi = p->nmaps;  // the entries are sorted: the first one that ends above the page
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (p->maps[mid].end <= page) lo = mid + 1; else hi = mid;
+    }
+    for (size_t i = lo; i < p->nmaps && p->maps[i].start < end && !w; i++) w = p->maps[i].prot & MD_PROT_WRITE;
     pthread_mutex_unlock(&p->lock);
     return w;
 }
@@ -45,6 +49,12 @@ static void protect(struct watched *w) {
 }
 
 void md_watch_page(uint64_t page) {
+    // Most translated blocks come from a page already watched: nothing to look up or set then.
+    pthread_mutex_lock(&lock);
+    const struct watched *known = *find(page);
+    bool armed = known && !known->open;
+    pthread_mutex_unlock(&lock);
+    if (armed) return;
     md_ctx *ctx = md_current_ctx();
     bool writable = ctx ? page_writable(ctx->thread->proc, page) : false;
     pthread_mutex_lock(&lock);

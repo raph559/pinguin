@@ -426,6 +426,7 @@ static BOOL engine_started;
     __block uint64_t last_syscalls = md_stats.syscall_exits, last_blocks = md_stats.blocks_translated;
     __block uint64_t last_pages = md_stats.pages_invalidated, last_dropped = md_stats.blocks_invalidated;
     __block uint64_t last_translate = md_stats.translate_ns, last_cpu = 0, last_lookups = md_stats.lookup_exits;
+    __block uint64_t last_wait = md_stats.lock_wait_ns, last_emit = md_stats.emit_ns, last_watch = md_stats.watch_ns;
     struct rusage first;
     if (!getrusage(RUSAGE_SELF, &first))
         last_cpu = ((uint64_t)first.ru_utime.tv_sec + (uint64_t)first.ru_stime.tv_sec) * 1000000000u +
@@ -478,6 +479,16 @@ static BOOL engine_started;
         [self emit:[NSString stringWithFormat:@"cache: %llu MB used, %llu far chains, reserved in %llu ms",
                                               (uint64_t)md_cache_used() >> 20, md_stats.far_chains,
                                               md_stats.cache_init_ms]];
+        // Where translation time goes: waiting for the translator's lock, translating while holding it, and of
+        // that, write-protecting the source pages. A busy lock is what translating in parallel would help.
+        uint64_t wait = md_stats.lock_wait_ns, emit = md_stats.emit_ns, watch = md_stats.watch_ns;
+        [self emit:[NSString stringWithFormat:@"translator: lock wait %llu%%, translating %llu%% (watching pages "
+                                              @"%llu%%) of a core",
+                                              (wait - last_wait) / 100000000u, (emit - last_emit) / 100000000u,
+                                              (watch - last_watch) / 100000000u]];
+        last_wait = wait;
+        last_emit = emit;
+        last_watch = watch;
         last_lookups = lookups;
         last_cpu = cpu;
         last_translate = translate;

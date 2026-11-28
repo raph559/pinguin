@@ -229,23 +229,37 @@ static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
     return ok;
 }
 
-static void restore_parent(struct md_proc *p) {
-    // Pages holding translated code are write-protected. Open them first (retiring their translations), so the copy
-    // back does not fault: on iOS the fault handler then waited for lazy_lock, held here, and every later fault in
-    // the app queued behind it, which froze Steam.
-    uint64_t page = md_mm_page();
-    for (size_t i = 0; i < p->nsnapshot; i++) {
-        uint64_t s = p->snapshot[i].start & ~(page - 1);
-        uint64_t e = (p->snapshot[i].start + p->snapshot[i].len + page - 1) & ~(page - 1);
-        md_watch_range_changed(s, e, true, 0);
-        mprotect((void *)(uintptr_t)s, e - s, PROT_READ | PROT_WRITE);
+// Copies a saved range back, page by page, writing only the pages that changed. Writing all of them made every page
+// of the parent's writable memory dirty after each fork, file-backed data included, which counts against the app's
+// memory on iOS, and retired every translation made from them. A page that changed and holds translated code is
+// write-protected: it is opened first (retiring its translations), so the copy does not fault (on iOS the fault
+// handler then waited for lazy_lock, held by the caller, and every later fault in the app queued behind it, which
+// froze Steam).
+static uint64_t copy_back(const struct md_snapshot *s) {
+    uint64_t page = md_mm_page(), written = 0;
+    for (uint64_t at = s->start, n; at < s->start + s->len; at += n) {
+        uint64_t host = at & ~(page - 1);
+        n = host + page - at;
+        if (n > s->start + s->len - at) n = s->start + s->len - at;
+        const char *saved = (const char *)s->copy + (at - s->start);
+        if (!memcmp((const void *)(uintptr_t)at, saved, n)) continue;
+        md_watch_range_changed(host, host + page, true, 0);
+        mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
+        memcpy((void *)(uintptr_t)at, saved, n);
+        written += n;
     }
+    return written;
+}
+
+static void restore_parent(struct md_proc *p) {
+    uint64_t saved = 0, written = 0;
     pthread_mutex_lock(&lazy_lock);
     // Writable again first, so the saved pages can be copied back.
     for (size_t i = 0; i < nlazy; i++)
         if (lazy[i].owner == p) mprotect((void *)(uintptr_t)lazy[i].start, lazy[i].end - lazy[i].start, host_prot(lazy[i].prot));
     for (size_t i = 0; i < p->nsnapshot; i++) {
-        memcpy((void *)(uintptr_t)p->snapshot[i].start, p->snapshot[i].copy, p->snapshot[i].len);
+        saved += p->snapshot[i].len;
+        written += copy_back(&p->snapshot[i]);
         free(p->snapshot[i].copy);
     }
     size_t out = 0, nmine = 0;
@@ -256,6 +270,9 @@ static void restore_parent(struct md_proc *p) {
     }
     nlazy = out;
     pthread_mutex_unlock(&lazy_lock);
+    if (saved >= (64u << 20))
+        md_log(p, "pid %d: fork saved %llu MiB of the parent and wrote %llu MiB back", p->pid,
+               (unsigned long long)(saved >> 20), (unsigned long long)(written >> 20));
     // Pages with translated code go back to read-only for code watching.
     for (size_t i = 0; i < nmine; i++) md_watch_range_changed(mine[i].start, mine[i].end, false, mine[i].prot);
     free(mine);

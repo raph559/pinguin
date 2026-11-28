@@ -65,6 +65,9 @@ struct md_stats {
     _Atomic uint64_t translate_ns;  // time threads spent in md_translate, waiting for its lock included
     uint64_t far_chains;            // chains to blocks beyond a direct branch's reach (counted in chains too)
     uint64_t cache_init_ms;         // reserving the translation cache (on iOS, the debugger prepares its pages)
+    // Within translate_ns and chaining: waiting for the translator's lock, translating under it, and of that,
+    // write-protecting the source pages.
+    _Atomic uint64_t lock_wait_ns, emit_ns, watch_ns;
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;
