@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
@@ -407,6 +408,59 @@ static void report(const char *what, kern_return_t kr) {
     int n = snprintf(line, sizeof(line), "MD NATIVE %s failed: %s (%d)\n", what, mach_error_string(kr), kr);
     ssize_t ignored = write(2, line, (size_t)n);
     (void)ignored;
+}
+
+static void limit_text(const char *name, int which, char *out, size_t cap) {
+    struct rlimit r;
+    size_t n = strlen(out);
+    if (getrlimit(which, &r)) { snprintf(out + n, cap - n, "%s ?; ", name); return; }
+    if (r.rlim_cur != r.rlim_max) {
+        struct rlimit raised = {r.rlim_max, r.rlim_max};
+        if (!setrlimit(which, &raised)) r.rlim_cur = r.rlim_max;
+    }
+    if (r.rlim_cur == RLIM_INFINITY) snprintf(out + n, cap - n, "%s unlimited; ", name);
+    else snprintf(out + n, cap - n, "%s %llu MiB (hard %llu MiB); ", name, (unsigned long long)(r.rlim_cur >> 20),
+                  r.rlim_max == RLIM_INFINITY ? 0ull : (unsigned long long)(r.rlim_max >> 20));
+}
+
+void md_host_raise_limits(char *out, size_t cap) {
+    out[0] = 0;
+    limit_text("address space", RLIMIT_AS, out, cap);
+    limit_text("data", RLIMIT_DATA, out, cap);
+}
+
+extern kern_return_t mach_vm_region(vm_map_t task, mach_vm_address_t *address, mach_vm_size_t *size,
+                                    vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t *count,
+                                    mach_port_t *object_name);
+
+void md_host_address_space(char *out, size_t cap) {
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) != KERN_SUCCESS) {
+        snprintf(out, cap, "task_info failed");
+        return;
+    }
+    uint64_t top = count >= TASK_VM_INFO_REV1_COUNT ? vm.max_address : 0;
+    // The largest hole between regions, up to the highest address the task may use.
+    mach_vm_address_t at = 0, prev_end = 0;
+    uint64_t gap = 0, gap_at = 0, regions = 0;
+    for (;;) {
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n,
+                           &object) != KERN_SUCCESS)
+            break;
+        if (at > prev_end && at - prev_end > gap) { gap = at - prev_end; gap_at = prev_end; }
+        prev_end = at + size;
+        at += size;
+        regions++;
+    }
+    if (top > prev_end && top - prev_end > gap) { gap = top - prev_end; gap_at = prev_end; }
+    snprintf(out, cap, "host virtual size %llu MiB, top 0x%llx, %llu regions, largest free %llu MiB at 0x%llx",
+             (unsigned long long)(vm.virtual_size >> 20), (unsigned long long)top, (unsigned long long)regions,
+             (unsigned long long)(gap >> 20), (unsigned long long)gap_at);
 }
 
 void md_host_install_fault_handler(void) {

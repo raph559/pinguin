@@ -469,11 +469,24 @@ SYS(mmap) {
     if (f && r >= 0 && (a2 & MD_PROT_EXEC)) md_mm_note_code((uint64_t)r, a1, a5, f->guest_path);
     // Large requests that fail are worth a line: every guest process shares the host's address space (Chromium
     // reserves gigabytes of it), and the failure otherwise only shows as the program's own out-of-memory error.
-    if (r < 0 && a1 >= (64u << 20)) {
+    // Reservations of a gigabyte or more are logged with their caller, to see which code holds the address space.
+    if ((r < 0 && a1 >= (64u << 20)) || (r >= 0 && a1 >= (1ull << 30))) {
         int64_t mapped, peak;
         md_mm_stats(&mapped, &peak);
-        md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) failed with %lld; %lld MiB mapped", p->pid,
-               (unsigned long long)(a1 >> 20), (int)a2, flags, (long long)r, (long long)(mapped >> 20));
+        char caller[256] = "";
+        if (!md_mm_describe_pc(ctx->x[30], caller, sizeof(caller))) snprintf(caller, sizeof(caller), "%s", p->exe);
+        if (r >= 0)
+            md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s at 0x%llx; %lld MiB mapped", p->pid,
+                   (unsigned long long)(a1 >> 20), (int)a2, flags, caller, (unsigned long long)r,
+                   (long long)(mapped >> 20));
+        else {
+            char host[256], limits[256];
+            md_host_address_space(host, sizeof(host));
+            md_host_raise_limits(limits, sizeof(limits));
+            md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s failed with %lld; %lld MiB mapped; %s; %s",
+                   p->pid, (unsigned long long)(a1 >> 20), (int)a2, flags, caller, (long long)r,
+                   (long long)(mapped >> 20), host, limits);
+        }
     }
     if (f) md_file_unref(f);
     return r;

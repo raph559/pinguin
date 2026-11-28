@@ -7,9 +7,11 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <ucontext.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -154,6 +156,42 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
     ssize_t ignored = write(2, line, (size_t)n);
     (void)ignored;
     signal(sig, SIG_DFL);
+}
+
+static void limit_text(const char *name, int which, char *out, size_t cap) {
+    struct rlimit r;
+    size_t n = strlen(out);
+    if (getrlimit(which, &r)) { snprintf(out + n, cap - n, "%s ?; ", name); return; }
+    if (r.rlim_cur != r.rlim_max) {
+        struct rlimit raised = {r.rlim_max, r.rlim_max};
+        if (!setrlimit(which, &raised)) r.rlim_cur = r.rlim_max;
+    }
+    if (r.rlim_cur == RLIM_INFINITY) snprintf(out + n, cap - n, "%s unlimited; ", name);
+    else snprintf(out + n, cap - n, "%s %llu MiB (hard %llu MiB); ", name, (unsigned long long)(r.rlim_cur >> 20),
+                  r.rlim_max == RLIM_INFINITY ? 0ull : (unsigned long long)(r.rlim_max >> 20));
+}
+
+void md_host_raise_limits(char *out, size_t cap) {
+    out[0] = 0;
+    limit_text("address space", RLIMIT_AS, out, cap);
+    limit_text("data", RLIMIT_DATA, out, cap);
+}
+
+void md_host_address_space(char *out, size_t cap) {
+    // The largest hole between the mappings listed in /proc/self/maps.
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) { snprintf(out, cap, "no /proc/self/maps"); return; }
+    unsigned long long lo, hi, prev = 0, gap = 0, gap_at = 0, total = 0;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "%llx-%llx", &lo, &hi) != 2) continue;
+        if (lo > prev && lo - prev > gap) { gap = lo - prev; gap_at = prev; }
+        prev = hi;
+        total += hi - lo;
+    }
+    fclose(f);
+    snprintf(out, cap, "host virtual size %llu MiB, largest free %llu MiB at 0x%llx below the last mapping",
+             total >> 20, gap >> 20, gap_at);
 }
 
 void md_host_install_fault_handler(void) {

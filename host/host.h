@@ -35,6 +35,11 @@ extern const int md_host_ctx_register_ro;
 
 // Installs the handler that routes host faults to md_fault_from_host(); called once.
 void md_host_install_fault_handler(void);
+// Raises the soft address-space and data limits to their hard values; returns a line saying what they are.
+void md_host_raise_limits(char *out, size_t cap);
+// Describes the host address space for a failed large mapping: the process's virtual size, its highest usable
+// address and the largest free range (where the host can tell).
+void md_host_address_space(char *out, size_t cap);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.

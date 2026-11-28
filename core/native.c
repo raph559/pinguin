@@ -168,6 +168,8 @@ static void initialize_once(void) {
     md_on_thread_exit = thread_exit;
     md_proc_ended = proc_ended;
     md_host_install_fault_handler();
+    char limits[256];
+    md_host_raise_limits(limits, sizeof(limits));  // mmap failures describe the limits again
     signal(SIGPIPE, SIG_IGN);  // a guest write to a closed host pipe must fail with EPIPE, not end the app
 }
 
