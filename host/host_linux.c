@@ -198,6 +198,8 @@ void md_host_address_map(char *out, size_t cap) { snprintf(out, cap, "see /proc/
 
 uint64_t md_host_va_top(void) { return 1ull << 47; }
 
+void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg) { (void)line; (void)arg; }
+
 void md_host_install_fault_handler(void) {
     struct sigaction sa = {0};
     sa.sa_sigaction = on_fault;

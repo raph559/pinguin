@@ -230,6 +230,16 @@ static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
 }
 
 static void restore_parent(struct md_proc *p) {
+    // Pages holding translated code are write-protected. Open them first (retiring their translations), so the copy
+    // back does not fault: on iOS the fault handler then waited for lazy_lock, held here, and every later fault in
+    // the app queued behind it, which froze Steam.
+    uint64_t page = md_mm_page();
+    for (size_t i = 0; i < p->nsnapshot; i++) {
+        uint64_t s = p->snapshot[i].start & ~(page - 1);
+        uint64_t e = (p->snapshot[i].start + p->snapshot[i].len + page - 1) & ~(page - 1);
+        md_watch_range_changed(s, e, true, 0);
+        mprotect((void *)(uintptr_t)s, e - s, PROT_READ | PROT_WRITE);
+    }
     pthread_mutex_lock(&lazy_lock);
     // Writable again first, so the saved pages can be copied back.
     for (size_t i = 0; i < nlazy; i++)

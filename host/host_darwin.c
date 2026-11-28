@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -461,6 +462,54 @@ void md_host_address_space(char *out, size_t cap) {
     snprintf(out, cap, "host virtual size %llu MiB, top 0x%llx, %llu regions, largest free %llu MiB at 0x%llx",
              (unsigned long long)(vm.virtual_size >> 20), (unsigned long long)top, (unsigned long long)regions,
              (unsigned long long)(gap >> 20), (unsigned long long)gap_at);
+}
+
+static size_t describe_host(char *out, size_t cap, uint64_t pc) {
+    if (md_cache_contains(pc)) return (size_t)snprintf(out, cap, " translated");
+    Dl_info info;
+    if (!dladdr((void *)(uintptr_t)pc, &info) || !info.dli_fname)
+        return (size_t)snprintf(out, cap, " 0x%llx", (unsigned long long)pc);
+    const char *name = strrchr(info.dli_fname, '/');
+    return (size_t)snprintf(out, cap, " %s+0x%llx%s%s", name ? name + 1 : info.dli_fname,
+                            (unsigned long long)(pc - (uint64_t)(uintptr_t)info.dli_fbase), info.dli_sname ? ":" : "",
+                            info.dli_sname ? info.dli_sname : "");
+}
+
+extern kern_return_t mach_vm_read_overwrite(vm_map_t task, mach_vm_address_t address, mach_vm_size_t size,
+                                            mach_vm_address_t data, mach_vm_size_t *outsize);
+
+void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg) {
+    thread_act_array_t threads;
+    mach_msg_type_number_t count;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return;
+    thread_t self = mach_thread_self();
+    for (mach_msg_type_number_t i = 0; i < count; i++) {
+        arm_thread_state64_t st;
+        mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+        if (threads[i] != self &&
+            thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS) {
+            char text[900];
+            size_t len = (size_t)snprintf(text, sizeof(text), "host thread %u:", i);
+            uint64_t pc = __darwin_arm_thread_state64_get_pc(st), lr = __darwin_arm_thread_state64_get_lr(st);
+            uint64_t fp = __darwin_arm_thread_state64_get_fp(st);
+            len += describe_host(text + len, sizeof(text) - len, pc);
+            if (len < sizeof(text)) len += describe_host(text + len, sizeof(text) - len, lr);
+            for (int depth = 0; depth < 10 && fp && !(fp & 7) && len < sizeof(text); depth++) {
+                uint64_t frame[2];
+                mach_vm_size_t got = 0;
+                if (mach_vm_read_overwrite(mach_task_self(), fp, sizeof(frame), (mach_vm_address_t)(uintptr_t)frame,
+                                           &got) != KERN_SUCCESS || got != sizeof(frame))
+                    break;
+                len += describe_host(text + len, sizeof(text) - len, frame[1] & 0x0000ffffffffffffull);
+                if (frame[0] <= fp) break;
+                fp = frame[0];
+            }
+            line(text, arg);
+        }
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    mach_port_deallocate(mach_task_self(), self);
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(*threads));
 }
 
 uint64_t md_host_va_top(void) {

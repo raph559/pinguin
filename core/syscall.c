@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "host.h"
 #include "hostcall.h"
 #include "procs.h"
 #include "linux_abi.h"
@@ -8,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { MAX_SYSCALL = 512 };
@@ -120,7 +122,15 @@ long md_syscall(md_ctx *ctx) {
 
 static void dump_proc(struct md_proc *p, void *arg) {
     (void)arg;
-    pthread_mutex_lock(&p->lock);
+    // A stuck thread must not stop the dump: that thread is what it should show.
+    for (int tries = 0; pthread_mutex_trylock(&p->lock);) {
+        if (++tries == 200) {
+            md_log(p, "dump pid %d: its lock is held (deadlock?)", p->pid);
+            return;
+        }
+        struct timespec t = {0, 5000000};
+        nanosleep(&t, NULL);
+    }
     md_log(p, "dump pid %d ppid %d exiting %d running in parent %d", p->pid, p->ppid, p->exiting,
            p->frozen_parent ? p->frozen_parent->pid : 0);
     for (struct md_thread *t = p->threads; t; t = t->next) {
@@ -133,7 +143,17 @@ static void dump_proc(struct md_proc *p, void *arg) {
     pthread_mutex_unlock(&p->lock);
 }
 
+static void first_proc(struct md_proc *p, void *arg) {
+    struct md_proc **first = arg;
+    if (!*first) *first = p;
+}
+
+static void log_host_thread(const char *text, void *arg) { md_log(arg, "dump %s", text); }
+
 void md_native_dump(void) {
+    struct md_proc *first = NULL;
+    md_procs_for_each(first_proc, &first);
+    md_host_dump_threads(log_host_thread, first);
     md_procs_for_each(dump_proc, NULL);
 }
 

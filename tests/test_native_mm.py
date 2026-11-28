@@ -50,6 +50,26 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"flips True\nrestore 0\nall writable True True\ncovered True\nwritten\n",
                          result.stderr[-2000:])
 
+    def test_fork_restores_a_page_holding_translated_code(self):
+        # After a fork the parent's memory is copied back; a page holding translated code is write-protected, so the
+        # copy faults. Holding the fork lock meanwhile deadlocked the fault handler and froze Steam.
+        code = ("import ctypes, mmap, os\n"
+                # Private: Python's default anonymous mapping is shared, which a fork does not copy back.
+                "m = mmap.mmap(-1, 65536, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,\n"
+                "              prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)\n"
+                "m[:4] = (0xd65f03c0).to_bytes(4, 'little')\n"
+                "addr = ctypes.addressof(ctypes.c_char.from_buffer(m))\n"
+                "f = ctypes.CFUNCTYPE(None)(addr)\n"
+                "f()\n"
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    os._exit(0)\n"
+                "os.waitpid(pid, 0)\n"
+                "f()\n"
+                "print('done')\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=120)
+        self.assertEqual(result.stdout, b"done\n", result.stderr[-2000:])
+
     def test_writes_into_a_code_page_from_several_threads(self):
         # The thread that loses the race to unprotect a page holding code retries instead of getting SIGSEGV.
         root = TempRoot()
