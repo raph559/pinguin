@@ -146,6 +146,17 @@ def guest_root(app):
     # Position independent: iOS cannot load a program at a fixed low address.
     subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-pthread", "-o", x86dyn,
                     REPO / "selftest/x86dyn.c"], check=True)
+    x86map32, launcher, stub = BUILD / "x86map32", BUILD / "unity-launcher", BUILD / "unity-stub/UnityPlayer.so"
+    subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-o", x86map32, REPO / "selftest/x86map32.c"],
+                   check=True)
+    # Unity's own launcher, position independent, with the same libraries and $ORIGIN runpath (see unity_launcher.c);
+    # only libpthread is not listed, being part of libc since glibc 2.34.
+    stub.parent.mkdir(exist_ok=True)
+    subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-Wl,-soname,UnityPlayer.so", "-o", stub,
+                    REPO / "selftest/unity_player_stub.c"], check=True)
+    subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-o", launcher, REPO / "selftest/unity_launcher.c",
+                    "-L", stub.parent, "-l:UnityPlayer.so", "-Wl,-rpath,$ORIGIN", "-Wl,--no-as-needed", "-lm", "-lgcc_s",
+                    "-lpthread"], check=True)
     guests, gl = REPO / "build/linux/guest", REPO / "build/linux/gl"
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
@@ -157,6 +168,7 @@ def guest_root(app):
               # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
+              "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/unity-launcher": launcher,
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
     native_root(root, extras, app / "NativeRoot.tar", python=standalone_python())
 

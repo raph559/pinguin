@@ -208,6 +208,7 @@ static bool lazy_enabled(void) {
 }
 
 static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
+    int64_t began = now_ms();
     pthread_mutex_lock(&p->lock);
     pthread_mutex_lock(&lazy_lock);
     p->nsnapshot = 0;
@@ -226,6 +227,7 @@ static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
     }
     pthread_mutex_unlock(&lazy_lock);
     pthread_mutex_unlock(&p->lock);
+    p->snapshot_ms = now_ms() - began;
     return ok;
 }
 
@@ -253,6 +255,7 @@ static uint64_t copy_back(const struct md_snapshot *s) {
 
 static void restore_parent(struct md_proc *p) {
     uint64_t saved = 0, written = 0;
+    int64_t began = now_ms();
     pthread_mutex_lock(&lazy_lock);
     // Writable again first, so the saved pages can be copied back.
     for (size_t i = 0; i < nlazy; i++)
@@ -271,8 +274,9 @@ static void restore_parent(struct md_proc *p) {
     nlazy = out;
     pthread_mutex_unlock(&lazy_lock);
     if (saved >= (64u << 20))
-        md_log(p, "pid %d: fork saved %llu MiB of the parent and wrote %llu MiB back", p->pid,
-               (unsigned long long)(saved >> 20), (unsigned long long)(written >> 20));
+        md_log(p, "pid %d: fork saved %llu MiB of the parent in %lld ms and wrote %llu MiB back in %lld ms", p->pid,
+               (unsigned long long)(saved >> 20), (long long)p->snapshot_ms, (unsigned long long)(written >> 20),
+               (long long)(now_ms() - began));
     // Pages with translated code go back to read-only for code watching.
     for (size_t i = 0; i < nmine; i++) md_watch_range_changed(mine[i].start, mine[i].end, false, mine[i].prot);
     free(mine);

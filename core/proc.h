@@ -56,6 +56,8 @@ struct md_proc {
     int nthreads;
     int log_fd;
     int fault_reports;          // faults reported in the log so far (signal.c)
+    int undefined_reports;      // undefined instructions reported (native.c)
+    int large_refusals;         // refused large mappings reported (sys_mm.c)
     int exiting;                // set by exit_group: every thread stops at its next exit
     struct md_thread *main_thread;
     pthread_cond_t ended_cv;
@@ -68,6 +70,7 @@ struct md_proc {
     int parked;                             // threads stopped for freezing
     struct md_snapshot *snapshot;           // the parent's writable memory while it is frozen
     size_t nsnapshot, snapshot_cap;
+    int64_t snapshot_ms;        // how long the last fork took to save this memory
     bool runner_owned;  // md_native_run reads the process after it ends and frees it itself
     struct md_timer *real_timer;  // setitimer(ITIMER_REAL)
 };

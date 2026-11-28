@@ -289,6 +289,45 @@ static BOOL engine_started;
     return YES;
 }
 
+// A Unity game whose launcher iOS cannot load, set up beside it without changing it: a folder of links to the game's
+// files, with a position-independent launcher (selftest/unity_launcher.c) under the original's name, which is what
+// Unity finds its data by. Returns the launcher's guest path, or nil when no such game is installed.
+- (NSString *)prepareUnityGame:(NSURL *)root {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *common = @"/home/deck/.local/share/Steam/steamapps/common";
+    for (NSString *folder in [files contentsOfDirectoryAtPath:[root.path stringByAppendingString:common] error:nil]) {
+        NSString *game = [root.path stringByAppendingFormat:@"%@/%@", common, folder];
+        NSArray<NSString *> *entries = [files contentsOfDirectoryAtPath:game error:nil];
+        if (![entries containsObject:@"UnityPlayer.so"]) continue;
+        NSString *launcher = nil;
+        for (NSString *entry in entries)
+            if ([entry hasSuffix:@".x86_64"] &&
+                [entries containsObject:[entry.stringByDeletingPathExtension stringByAppendingString:@"_Data"]])
+                launcher = entry;
+        if (!launcher) continue;
+        NSString *scratch = [@"/home/deck/.pinguin-unity/" stringByAppendingString:folder];
+        NSString *dir = [root.path stringByAppendingString:scratch];
+        // Only links and the launcher made here; removing a link leaves its target.
+        [files removeItemAtPath:dir error:nil];
+        [files createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSError *error = nil;
+        for (NSString *entry in entries) {
+            if ([entry isEqualToString:launcher]) continue;
+            NSString *target = [NSString stringWithFormat:@"../../.local/share/Steam/steamapps/common/%@/%@", folder, entry];
+            [files createSymbolicLinkAtPath:[dir stringByAppendingPathComponent:entry] withDestinationPath:target
+                                      error:nil];
+        }
+        if (![files copyItemAtPath:[root.path stringByAppendingString:@"/opt/pinguin/unity-launcher"]
+                            toPath:[dir stringByAppendingPathComponent:launcher] error:&error]) {
+            [self emit:[NSString stringWithFormat:@"FAIL Unity game: %@", error.localizedDescription]];
+            return nil;
+        }
+        [self emit:[NSString stringWithFormat:@"Unity game set up: %@", folder]];
+        return [scratch stringByAppendingPathComponent:launcher];
+    }
+    return nil;
+}
+
 // Runs one program under FEX and reports PASS when it ends with the expected wait status within two minutes. Returns
 // NO when it had to be killed: that kills FEXServer too, so no later run can work.
 - (BOOL)runFEX:(NSString *)name argv:(NSArray<NSString *> *)argv status:(int)expected root:(NSURL *)root
@@ -338,6 +377,9 @@ static BOOL engine_started;
             setenv("MD_NATIVE_LOG_EXITS", "1", 1);
             setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
             [self checkFaultSignals:root];
+            char low[512];
+            pinguin_probe_low_memory(low, sizeof(low));
+            [self emit:@(low)];
             NSString *rootfs = @"/home/deck/.fexroot";
             BOOL libraries = [self prepareFEXRoot:root path:rootfs];
             NSArray<NSString *> *env = @[@"FEX_PORTABLE=1", @"FEX_SILENTLOG=0", @"FEX_OUTPUTLOG=stderr",
@@ -369,11 +411,20 @@ static BOOL engine_started;
                     @"m=$(uname -m); echo \"uname started by x86 bash says $m\"; [ \"$m\" = x86_64 ] && exit 7"]],
                 // Not the runtime's Python: it is the one program there that loads at a fixed low address, which iOS has not.
                 @[@"6 (the PC's OpenSSL, with its large libraries)", @0, @[[programs stringByAppendingString:@"openssl"], @"version"]],
+                @[@"7 (x86 asking for low memory)", @(7 << 8), @[@"/opt/pinguin/x86map32"]],
             ];
             for (NSArray *one in runs) {
                 if (!alive || !libraries) break;
                 alive = [self runFEX:one[0] argv:[@[emulator] arrayByAddingObjectsFromArray:one[2]]
                               status:[one[1] intValue] root:root env:env];
+            }
+            NSString *game = alive && libraries ? [self prepareUnityGame:root] : nil;
+            if (game) {
+                // Without a display, the engine and its C# runtime still start. Still running after the time limit
+                // means it started: the game then waits in its menu.
+                [self runFEX:@"8 (your Unity game without graphics; stopped at the time limit if it runs)"
+                        argv:@[emulator, game, @"-batchmode", @"-nographics", @"-logFile", @"-"] status:0 root:root
+                         env:env];
             }
             md_native_kill_all();
             dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));

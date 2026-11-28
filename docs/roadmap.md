@@ -41,7 +41,11 @@ FEX-Emu (installed by Steam itself) translates x86-64 to ARM64. The runtime is V
 
 iOS reserves the low 4 GiB of every app's address space. Verified: Pinguin refuses ARM64 programs linked at a fixed low address, and this game's executable is a fixed-address (non-PIE) x86-64 image loaded at `0x200000`.
 
-Not verified: FEX is understood to place guest memory at the guest's own addresses, so it could not load such a program unless FEX itself gained an address offset (as QEMU's user mode has with `guest_base`). 32-bit games need low addresses throughout. Windows games through Wine are expected to hit the same limit, because Windows programs expect memory below 4 GiB.
+FEX-2607 maps a fixed-address program at its linked address, with no offset and no option for one (its ELF loader and configuration; its memory layer was not read). So it cannot load such a program as is. 32-bit games need low addresses throughout. Windows games through Wine are expected to hit the same limit, because Windows programs expect memory below 4 GiB.
+
+For the first game the limit is narrow: its `x86_64` executable is Unity's launcher, 369 bytes of code that call `PlayerMain` in the position-independent `UnityPlayer.so`. Build 55's FEX test starts the game without graphics through a position-independent copy of that launcher (`selftest/unity_launcher.c`), from a folder of links beside the game, leaving the game's files unchanged. It also checks whether iOS maps anything below 4 GiB by any method, and what an x86 program asking for `MAP_32BIT` memory gets (the game's scripts run on Mono). Not yet run on the iPhone. This would cover Unity games of this launcher shape only.
+
+A general answer would be in the layer: back addresses below 4 GiB with memory elsewhere, translating them in system calls and in each instruction that faults on one. That is a large job, not started.
 
 ## FEX findings
 

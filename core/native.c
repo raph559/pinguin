@@ -49,8 +49,10 @@ static void fault(md_ctx *ctx, uint32_t reason) {
         md_signal_deliver_pending(ctx);
         return;
     }
-    md_log(p, "pid %d: undefined instruction 0x%08x at 0x%llx", p->pid, *(const uint32_t *)(uintptr_t)ctx->pc,
-           (unsigned long long)ctx->pc);
+    // FEX ends its guest's signal handlers with HLT, so these can come with every signal: report only a few.
+    if (__atomic_fetch_add(&p->undefined_reports, 1, __ATOMIC_RELAXED) < 4)
+        md_log(p, "pid %d: undefined instruction 0x%08x at 0x%llx", p->pid, *(const uint32_t *)(uintptr_t)ctx->pc,
+               (unsigned long long)ctx->pc);
     uint32_t w = *(const uint32_t *)(uintptr_t)ctx->pc;
     int sig = (w & 0xffe0001f) == 0xd4200000 ? MD_SIGTRAP : MD_SIGILL;
     ctx->thread->fault_pending = sig;

@@ -588,7 +588,11 @@ SYS(mmap) {
     // after a 15 MiB mapping failed, and nothing here said so.
     static atomic_int small_refusals;
     bool exhausted = r == -MD_ENOMEM && a1 < (64u << 20) && atomic_fetch_add(&small_refusals, 1) < 3;
-    if ((r < 0 && a1 >= (64u << 20)) || exhausted || (r >= 0 && a1 >= (1ull << 30))) {
+    // EEXIST only answers MAP_FIXED_NOREPLACE's question, which a program may ask thousands of times: FEX looks for its
+    // stack below another process's one page at a time, and a report for each made starting a program take 7 s.
+    bool refused = r < 0 && r != -MD_EEXIST && a1 >= (64u << 20) &&
+                   __atomic_fetch_add(&p->large_refusals, 1, __ATOMIC_RELAXED) < 40;
+    if (refused || exhausted || (r >= 0 && a1 >= (1ull << 30))) {
         int64_t mapped, peak;
         md_mm_stats(&mapped, &peak);
         char caller[256] = "";

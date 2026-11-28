@@ -62,7 +62,7 @@ static const struct { unsigned nr, arg; } path_syscalls[] = {
 static bool routine_failure(unsigned nr, long r) {
     if (r == -MD_EAGAIN || r == -MD_EINTR || r == -MD_ETIMEDOUT || r == -25 /* ENOTTY */) return true;
     if (r == -MD_ENOENT) return nr == 56 || nr == 437 || nr == 79 || nr == 48 || nr == 439 || nr == 78 || nr == 291 || nr == 35;
-    if (r == -MD_EEXIST) return nr == 34;
+    if (r == -MD_EEXIST) return nr == 34 || nr == 222;  // mkdirat; mmap asking with MAP_FIXED_NOREPLACE
     if (r == -MD_EINVAL) return nr == 78;  // readlinkat on a file that is not a link
     return false;
 }
