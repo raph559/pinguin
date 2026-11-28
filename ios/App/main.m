@@ -8,10 +8,12 @@
 @interface Screen : UIImageView <UIKeyInput>
 @property(nonatomic) MDRFB *rfb;
 @property(nonatomic, strong) dispatch_queue_t input;
+@property(nonatomic, copy) void (^log)(NSString *line);
 @end
 
 @implementation Screen {
     uint8_t _buttons;
+    unsigned _logged;
 }
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)hasText { return YES; }
@@ -41,7 +43,18 @@
     if (buttons && !_buttons && (x < 0 || x >= size.width || y < 0 || y >= size.height)) return;
     _buttons = buttons;
     uint16_t px = (uint16_t)MIN(MAX(x, 0), size.width - 1), py = (uint16_t)MIN(MAX(y, 0), size.height - 1);
-    dispatch_async(self.input, ^{ md_rfb_pointer(rfb, px, py, buttons); });
+    // The first presses and releases are logged, and every failed send, to tell lost input from a stuck server.
+    BOOL edge = buttons != 1 || touch.phase == UITouchPhaseBegan;
+    BOOL logThis = edge && _logged < 6;
+    if (logThis) _logged++;
+    void (^log)(NSString *) = self.log;
+    dispatch_async(self.input, ^{
+        int r = md_rfb_pointer(rfb, px, py, buttons);
+        if ((logThis || r) && log) {
+            NSString *line = [NSString stringWithFormat:@"MD NATIVE input: pointer %u,%u buttons %u -> %d", px, py, buttons, r];
+            dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
+        }
+    });
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self sendTouch:touches.anyObject buttons:1]; }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -69,6 +82,19 @@
 
 static void receive_frame(void *context, unsigned width, unsigned height, const uint8_t *bgra) {
     Screen *screen = (__bridge Screen *)context;
+    // A frame count every 5 seconds shows whether the X server keeps sending updates.
+    static unsigned frames, reported;
+    static double last;
+    double now = CFAbsoluteTimeGetCurrent();
+    frames++;
+    if (frames == 1 || now - last >= 5) {
+        NSString *line = [NSString stringWithFormat:@"MD NATIVE display: %u frames (%u since the last report), %ux%u",
+                                                    frames, frames - reported, width, height];
+        reported = frames;
+        last = now;
+        void (^log)(NSString *) = screen.log;
+        if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
+    }
     NSData *data = [NSData dataWithBytes:bgra length:(size_t)width * height * 4];
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
     CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
@@ -178,11 +204,33 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)mines { [self startSession:NO]; }
 - (void)gears { [self startSession:YES]; }
 
+- (void)dump {
+    [self append:@"MD NATIVE dumping guest processes"];
+    [_engine dumpState];
+}
+
+- (void)toggleKeyboard {
+    if (_screen.isFirstResponder) [_screen resignFirstResponder];
+    else [_screen becomeFirstResponder];
+}
+
 - (void)attachScreen:(int)fd {
     MDRFB *rfb = md_rfb_new(fd);
     if (!rfb) { close(fd); [self append:@"MD NATIVE FAIL display: out of memory"]; return; }
     _screen.rfb = rfb;
-    [_screen becomeFirstResponder];
+    __weak Home *weakSelf = self;
+    _screen.log = ^(NSString *line) {
+        Home *strong = weakSelf;
+        if (!strong) return;
+        [strong append:line];
+        [strong->_engine record:line];
+    };
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Dump" style:UIBarButtonItemStylePlain
+                                                                            target:self action:@selector(dump)];
+    // The keyboard only comes up on request: most sessions need only touches.
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"keyboard"] style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(toggleKeyboard)];
     Screen *screen = _screen;
     __weak Home *weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

@@ -9,4 +9,8 @@
 - (void)startMinesWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Xtigervnc with es2_info and es2gears_x11 drawing through ANGLE (NativeSession.log).
 - (void)startGearsWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// Logs every guest process and thread with the syscall it is in (to the open log).
+- (void)dumpState;
+// Writes a line from the app shell to the open log.
+- (void)record:(NSString *)line;
 @end

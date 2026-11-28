@@ -33,7 +33,7 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
 
 - (void)emit:(NSString *)text {
     NSString *line = [@"MD NATIVE " stringByAppendingString:text];
-    [_logFile writeData:[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
+    @synchronized(self) { [_logFile writeData:[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]]; }
     void (^sink)(NSString *) = _line;
     dispatch_async(dispatch_get_main_queue(), ^{ if (sink) sink(line); });
 }
@@ -42,6 +42,15 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
     NSBundle *bundle = NSBundle.mainBundle;
     [self emit:[NSString stringWithFormat:@"Pinguin %@ (%@)", [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                                           [bundle objectForInfoDictionaryKey:@"CFBundleVersion"]]];
+}
+
+- (void)dumpState {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ md_native_dump(); });
+}
+
+- (void)record:(NSString *)line {
+    NSString *text = [line hasPrefix:@"MD NATIVE "] ? line : [@"MD NATIVE " stringByAppendingString:line];
+    @synchronized(self) { [_logFile writeData:[[text stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]]; }
 }
 
 // Unpacks NativeRoot.tar from the bundle once per app build.
