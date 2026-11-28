@@ -18,6 +18,8 @@ void md_cache_invalidate_page(uint64_t page);
 
 // True when host_pc lies in translated code.
 bool md_cache_contains(uint64_t host_pc);
+// Guest pc of the block containing host_pc (its first instruction).
+uint64_t md_cache_guest_pc(uint64_t host_pc);
 
 // Guest code pages already translated, for code-write detection.
 typedef void (*md_page_note_fn)(uint64_t guest_page);

@@ -1,0 +1,334 @@
+#define _GNU_SOURCE
+#include "procs.h"
+#include "fdtable.h"
+#include "linux_abi.h"
+#include "loader.h"
+#include "md_signal.h"
+#include "mm.h"
+#include "threads.h"
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+// ---- process table ----
+
+enum { MAX_PROCS = 4096 };
+static struct md_proc *table[MAX_PROCS];
+static pthread_mutex_t table_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t table_changed = PTHREAD_COND_INITIALIZER;
+
+void md_procs_register(struct md_proc *p) {
+    pthread_mutex_lock(&table_lock);
+    for (int i = 0; i < MAX_PROCS; i++) if (!table[i]) { table[i] = p; break; }
+    pthread_mutex_unlock(&table_lock);
+}
+
+static void unregister(struct md_proc *p) {
+    pthread_mutex_lock(&table_lock);
+    for (int i = 0; i < MAX_PROCS; i++) if (table[i] == p) table[i] = NULL;
+    pthread_mutex_unlock(&table_lock);
+}
+
+struct md_proc *md_procs_find(int pid) {
+    pthread_mutex_lock(&table_lock);
+    struct md_proc *found = NULL;
+    for (int i = 0; i < MAX_PROCS; i++) if (table[i] && table[i]->pid == pid) { found = table[i]; break; }
+    pthread_mutex_unlock(&table_lock);
+    return found;
+}
+
+void md_procs_for_each(void (*fn)(struct md_proc *p, void *arg), void *arg) {
+    pthread_mutex_lock(&table_lock);
+    for (int i = 0; i < MAX_PROCS; i++) if (table[i] && table[i]->state != MD_PROC_ZOMBIE) fn(table[i], arg);
+    pthread_mutex_unlock(&table_lock);
+}
+
+// ---- deadlock accounting ----
+
+static atomic_int running_threads, waiting_threads, frozen_procs;
+
+
+static int64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+int md_proc_deadlock_check(md_ctx *ctx) {
+    struct md_thread *t = ctx->thread;
+    // Untimed waits in the layer can only be ended by another guest thread: when every running thread is in
+    // one, nothing can progress.
+    if (getenv("MD_NATIVE_DEBUG_WAIT")) md_log(t->proc, "wait check pid %d: waiting %d running %d frozen %d", t->proc->pid,
+                                              atomic_load(&waiting_threads), atomic_load(&running_threads), atomic_load(&frozen_procs));
+    if (atomic_load(&waiting_threads) < atomic_load(&running_threads)) { t->blocked_since = 0; return 0; }
+    if (!t->blocked_since) { t->blocked_since = now_ms(); return 0; }
+    if (now_ms() - t->blocked_since < 1000) return 0;
+    struct md_proc *p = t->proc, *frozen = p->parent;
+    while (frozen && frozen->state != MD_PROC_FROZEN) frozen = frozen->parent;
+    if (frozen) md_log(p, "fork deadlock: pid %d waits while pid %d is frozen", p->pid, frozen->pid);
+    else md_log(p, "deadlock: pid %d waits and no guest thread can run", p->pid);
+    t->blocked_since = 0;
+    return -MD_EDEADLK;
+}
+
+int md_wait_check(void) {
+    md_ctx *ctx = md_current_ctx();
+    if (!ctx) return 0;
+    struct md_thread *t = ctx->thread;
+    if (!t->waiting) { t->waiting = true; atomic_fetch_add(&waiting_threads, 1); }
+    int r = md_signal_interrupt_check();
+    return r ? r : md_proc_deadlock_check(ctx);
+}
+
+void md_wait_done(md_ctx *ctx) {
+    struct md_thread *t = ctx->thread;
+    if (t->waiting) { t->waiting = false; atomic_fetch_sub(&waiting_threads, 1); }
+    t->blocked_since = 0;
+}
+
+void md_thread_running(int delta) { atomic_fetch_add(&running_threads, delta); }
+
+// ---- fork ----
+
+struct md_snapshot { uint64_t start; size_t len; void *copy; };
+
+static bool snapshot_parent(struct md_proc *p) {
+    pthread_mutex_lock(&p->lock);
+    size_t n = 0;
+    for (size_t i = 0; i < p->nmaps; i++)
+        if ((p->maps[i].prot & MD_PROT_WRITE) && !(p->maps[i].flags & MD_MAP_SHARED)) n++;
+    p->snapshot = calloc(n ? n : 1, sizeof(struct md_snapshot));
+    p->nsnapshot = 0;
+    bool ok = p->snapshot != NULL;
+    for (size_t i = 0; ok && i < p->nmaps; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (!(m->prot & MD_PROT_WRITE) || (m->flags & MD_MAP_SHARED)) continue;
+        size_t len = m->end - m->start;
+        void *copy = malloc(len);
+        if (!copy) { ok = false; break; }
+        memcpy(copy, (void *)(uintptr_t)m->start, len);
+        p->snapshot[p->nsnapshot++] = (struct md_snapshot){m->start, len, copy};
+    }
+    pthread_mutex_unlock(&p->lock);
+    return ok;
+}
+
+static void restore_parent(struct md_proc *p) {
+    for (size_t i = 0; i < p->nsnapshot; i++) {
+        memcpy((void *)(uintptr_t)p->snapshot[i].start, p->snapshot[i].copy, p->snapshot[i].len);
+        free(p->snapshot[i].copy);
+    }
+    free(p->snapshot);
+    p->snapshot = NULL;
+    p->nsnapshot = 0;
+}
+
+static void release_parent(struct md_proc *child) {
+    struct md_proc *parent = child->frozen_parent;
+    if (!parent) return;
+    child->frozen_parent = NULL;
+    pthread_mutex_lock(&parent->lock);
+    parent->released = true;
+    pthread_cond_broadcast(&parent->ended_cv);
+    pthread_mutex_unlock(&parent->lock);
+}
+
+long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid) {
+    struct md_proc *p = ctx->thread->proc;
+    if (p->nthreads > 1) md_log(p, "fork from a process with %d threads: other threads keep running", p->nthreads);
+    if (!snapshot_parent(p)) { restore_parent(p); return -MD_ENOMEM; }
+    struct md_proc *c = md_proc_new(p->log_fd);
+    if (!c) { restore_parent(p); return -MD_ENOMEM; }
+    c->ppid = p->pid;
+    c->pgid = p->pgid;
+    c->sid = p->sid;
+    c->parent = p;
+    c->root_fd = fcntl(p->root_fd, F_DUPFD_CLOEXEC, 0);
+    memcpy(c->cwd, p->cwd, sizeof(c->cwd));
+    memcpy(c->exe, p->exe, sizeof(c->exe));
+    c->umask = p->umask;
+    md_fdtable_release(c->fds);
+    c->fds = md_fdtable_copy(p->fds);
+    pthread_mutex_lock(&p->lock);
+    memcpy(c->maps, p->maps, p->nmaps * sizeof(*p->maps));
+    c->nmaps = p->nmaps;
+    memcpy(c->actions, p->actions, sizeof(c->actions));
+    c->brk_start = p->brk_start;
+    c->brk_cur = p->brk_cur;
+    c->brk_end = p->brk_end;
+    c->next_child = p->children;
+    p->children = c;
+    pthread_mutex_unlock(&p->lock);
+    struct md_thread *t = md_thread_new(c, c->pid);
+    if (!t) return -MD_ENOMEM;
+    c->main_thread = t;
+    memcpy(&t->ctx, ctx, sizeof(md_ctx));
+    t->ctx.thread = t;
+    t->ctx.terminate = 0;
+    t->ctx.x[0] = 0;
+    t->sigmask = ctx->thread->sigmask;
+    if (flags & 0x01000000) *(int32_t *)(uintptr_t)child_tid = c->pid;  // CLONE_CHILD_SETTID
+    if (flags & 0x00200000) t->clear_child_tid = child_tid;               // CLONE_CHILD_CLEARTID
+    c->frozen_parent = p;
+    p->released = false;
+    p->state = MD_PROC_FROZEN;
+    atomic_fetch_add(&frozen_procs, 1);
+    md_procs_register(c);
+    md_thread_running(-1);  // the parent's thread stops counting while frozen
+    if (md_thread_start(t)) {
+        md_thread_running(1);
+        atomic_fetch_sub(&frozen_procs, 1);
+        p->state = MD_PROC_RUNNING;
+        restore_parent(p);
+        return -MD_EAGAIN;
+    }
+    pthread_mutex_lock(&p->lock);
+    while (!p->released) pthread_cond_wait(&p->ended_cv, &p->lock);
+    pthread_mutex_unlock(&p->lock);
+    restore_parent(p);
+    p->state = MD_PROC_RUNNING;
+    atomic_fetch_sub(&frozen_procs, 1);
+    md_thread_running(1);
+    return c->pid;
+}
+
+// ---- exec ----
+
+static char **copy_vector(char *const v[]) {
+    size_t n = 0;
+    while (v && v[n]) n++;
+    char **out = calloc(n + 1, sizeof(char *));
+    if (!out) return NULL;
+    for (size_t i = 0; i < n; i++) out[i] = strdup(v[i]);
+    return out;
+}
+
+static void free_vector(char **v) {
+    for (size_t i = 0; v && v[i]; i++) free(v[i]);
+    free(v);
+}
+
+long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *const envp[]) {
+    struct md_proc *p = ctx->thread->proc;
+    char *guest_path = strdup(path);
+    char **args = copy_vector(argv), **env = copy_vector(envp);
+    if (!guest_path || !args || !env) { free(guest_path); free_vector(args); free_vector(env); return -MD_ENOMEM; }
+    // A fork child runs in its parent's memory: leave that memory to the parent and load beside it.
+    pthread_mutex_lock(&p->lock);
+    struct md_mapping *old = malloc(p->nmaps * sizeof(*old) + 1);
+    size_t nold = p->nmaps;
+    if (old) memcpy(old, p->maps, nold * sizeof(*old));
+    pthread_mutex_unlock(&p->lock);
+    md_mm_forget_all(p);
+    uint64_t entry = 0, sp = 0;
+    long r = md_elf_load(p, guest_path, (const char *const *)args, (const char *const *)env, &entry, &sp);
+    if (r) {
+        // The old image is still intact: put its map back and fail the call.
+        pthread_mutex_lock(&p->lock);
+        size_t keep = p->nmaps;
+        struct md_mapping *loaded = malloc(keep * sizeof(*loaded) + 1);
+        if (loaded) memcpy(loaded, p->maps, keep * sizeof(*loaded));
+        if (old) memcpy(p->maps, old, nold * sizeof(*old));
+        p->nmaps = nold;
+        pthread_mutex_unlock(&p->lock);
+        for (size_t i = 0; loaded && i < keep; i++) md_mm_unmap(p, loaded[i].start, loaded[i].end - loaded[i].start);
+        free(loaded);
+    } else {
+        if (!p->frozen_parent && old) {
+            for (size_t i = 0; i < nold; i++) munmap((void *)(uintptr_t)old[i].start, old[i].end - old[i].start);
+        }
+        md_fdtable_close_on_exec(p->fds);
+        for (int sig = 1; sig <= MD_NSIG; sig++) {
+            if (p->actions[sig].handler > 1) p->actions[sig] = (struct md_linux_sigaction){0};
+        }
+        memset(ctx->x, 0, sizeof(ctx->x));
+        memset(ctx->v, 0, sizeof(ctx->v));
+        ctx->nzcv = 0;
+        ctx->tpidr = 0;
+        ctx->fpcr = 0;
+        ctx->fpsr = 0;
+        ctx->pc = entry;
+        ctx->sp = sp;
+        ctx->thread->altstack_sp = ctx->thread->altstack_size = 0;
+        release_parent(p);
+    }
+    free(old);
+    free(guest_path);
+    free_vector(args);
+    free_vector(env);
+    return r;
+}
+
+// ---- exit and wait ----
+
+void md_proc_on_ended(struct md_proc *p) {
+    release_parent(p);
+    md_fdtable_release(p->fds);
+    p->fds = md_fdtable_new();
+    struct md_proc *parent = p->parent;
+    pthread_mutex_lock(&table_lock);
+    p->state = MD_PROC_ZOMBIE;
+    // Children of an ended process are reaped by nobody: let them free themselves.
+    for (struct md_proc *c = p->children; c; c = c->next_child) c->parent = NULL;
+    pthread_cond_broadcast(&table_changed);
+    pthread_mutex_unlock(&table_lock);
+    if (parent) {
+        if (parent->actions[MD_SIGCHLD].handler > 1) md_signal_send(parent, MD_SIGCHLD, 1, p->pid);
+    }
+    pthread_mutex_lock(&p->lock);
+    p->ended = true;
+    pthread_cond_broadcast(&p->ended_cv);
+    pthread_mutex_unlock(&p->lock);
+    if (!parent && p->detached_when_orphan) unregister(p);
+}
+
+static bool matches(struct md_proc *self, struct md_proc *c, int pid) {
+    if (pid > 0) return c->pid == pid;
+    if (pid == 0) return c->pgid == self->pgid;
+    if (pid == -1) return true;
+    return c->pgid == -pid;
+}
+
+long md_proc_wait(md_ctx *ctx, int pid, int *status, int options, struct md_proc **reaped) {
+    struct md_proc *self = ctx->thread->proc;
+    const int nohang = 1, nowait = 0x01000000;
+    pthread_mutex_lock(&table_lock);
+    long result;
+    for (;;) {
+        bool any = false;
+        struct md_proc **at = &self->children, *found = NULL;
+        for (; *at; at = &(*at)->next_child) {
+            if (!matches(self, *at, pid)) continue;
+            any = true;
+            if ((*at)->state == MD_PROC_ZOMBIE) { found = *at; break; }
+        }
+        if (found) {
+            if (status) *status = found->exit_status;
+            result = found->pid;
+            if (reaped) *reaped = found;
+            if (!(options & nowait)) {
+                *at = found->next_child;
+                for (int i = 0; i < MAX_PROCS; i++) if (table[i] == found) table[i] = NULL;
+                close(found->root_fd);
+                if (!reaped) md_proc_free(found);
+            }
+            break;
+        }
+        if (!any) { result = -MD_ECHILD; break; }
+        if (options & nohang) { result = 0; break; }
+        pthread_mutex_unlock(&table_lock);
+        int r = md_wait_check();
+        pthread_mutex_lock(&table_lock);
+        if (r) { result = r; break; }
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 50 * 1000 * 1000;
+        if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+        pthread_cond_timedwait(&table_changed, &table_lock, &until);
+    }
+    pthread_mutex_unlock(&table_lock);
+    return result;
+}

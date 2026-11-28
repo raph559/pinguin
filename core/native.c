@@ -3,6 +3,7 @@
 #include "codewatch.h"
 #include "dispatch.h"
 #include "loader.h"
+#include "mm.h"
 #include "fdtable.h"
 #include "host.h"
 #include "linux_abi.h"
@@ -11,6 +12,7 @@
 #include "md_signal.h"
 #include "syscall.h"
 #include "threads.h"
+#include "procs.h"
 #include "translate.h"
 #include <fcntl.h>
 #include <stdio.h>
@@ -32,12 +34,43 @@ static void fault(md_ctx *ctx, uint32_t reason) {
         ctx->pc += 4;
         return;
     }
+    if (reason == MD_EXIT_BAD_PC) {
+        ctx->thread->fault_pending = MD_SIGSEGV;
+        ctx->thread->fault_code = 1;
+        ctx->thread->fault_addr = ctx->pc;
+        md_signal_raise_thread(ctx, MD_SIGSEGV);
+        md_signal_deliver_pending(ctx);
+        return;
+    }
+    if (reason == MD_EXIT_FAULT) {
+        md_signal_raise_thread(ctx, ctx->thread->fault_pending);
+        md_signal_deliver_pending(ctx);
+        return;
+    }
     md_log(p, "pid %d: undefined instruction 0x%08x at 0x%llx", p->pid, *(const uint32_t *)(uintptr_t)ctx->pc,
            (unsigned long long)ctx->pc);
     uint32_t w = *(const uint32_t *)(uintptr_t)ctx->pc;
     int sig = (w & 0xffe0001f) == 0xd4200000 ? MD_SIGTRAP : MD_SIGILL;
+    ctx->thread->fault_pending = sig;
+    ctx->thread->fault_code = sig == MD_SIGILL ? 1 : 1;
+    ctx->thread->fault_addr = ctx->pc;
     md_signal_raise_thread(ctx, sig);
     md_signal_deliver_pending(ctx);
+}
+
+static bool code_readable(uint64_t pc) {
+    md_ctx *ctx = md_current_ctx();
+    if (!ctx || (pc & 3)) return pc && !(pc & 3);
+    struct md_proc *p = ctx->thread->proc;
+    bool ok = false;
+    pthread_mutex_lock(&p->lock);
+    for (size_t i = 0; i < p->nmaps; i++) {
+        if (p->maps[i].start <= pc && pc < p->maps[i].end) { ok = p->maps[i].prot & (MD_PROT_READ | MD_PROT_EXEC); break; }
+    }
+    pthread_mutex_unlock(&p->lock);
+    // The layer's own trampolines live outside the guest map.
+    extern bool md_signal_owns_pc(uint64_t pc);
+    return ok || md_signal_owns_pc(pc);
 }
 
 static void after_exit(md_ctx *ctx) {
@@ -64,10 +97,16 @@ static void thread_exit(md_ctx *ctx, int code) {
 }
 
 static void proc_ended(struct md_proc *p) {
-    pthread_mutex_lock(&p->lock);
-    p->ended = true;
-    pthread_cond_broadcast(&p->ended_cv);
-    pthread_mutex_unlock(&p->lock);
+    md_proc_on_ended(p);
+}
+
+void md_proc_free(struct md_proc *p) {
+    md_fdtable_release(p->fds);
+    pthread_mutex_destroy(&p->lock);
+    pthread_cond_destroy(&p->ended_cv);
+    free(p->main_thread);
+    free(p->maps);
+    free(p);
 }
 
 struct md_proc *md_proc_new(int log_fd) {
@@ -96,9 +135,10 @@ int md_native_run(const md_native_config *cfg) {
         int r = md_cache_init(cfg->jit_bytes ? cfg->jit_bytes : (size_t)256 << 20);
         if (r) return 127 << 8;
         md_fault_handler = fault;
-        md_wait_interrupted = md_signal_interrupt_check;
+        md_wait_interrupted = md_wait_check;
         md_after_exit = after_exit;
         md_on_translated_page = md_watch_page;
+        md_code_readable = code_readable;
         md_on_process_exit = process_exit;
         md_on_thread_exit = thread_exit;
         md_proc_ended = proc_ended;
@@ -121,6 +161,7 @@ int md_native_run(const md_native_config *cfg) {
     struct md_thread *t = md_thread_new(p, p->pid);
     if (!t) return 127 << 8;
     p->main_thread = t;
+    md_procs_register(p);
     uint64_t entry = 0, sp = 0;
     int r = md_elf_load(p, cfg->argv[0], cfg->argv, cfg->envp, &entry, &sp);
     if (r) {
@@ -131,6 +172,7 @@ int md_native_run(const md_native_config *cfg) {
     t->ctx.sp = sp;
     md_signal_init_thread(&t->ctx);
     md_host_thread_init();
+    md_thread_running(1);
     md_run_thread(&t->ctx, md_syscall);
     md_thread_finished(t);
     pthread_mutex_lock(&p->lock);
@@ -141,4 +183,11 @@ int md_native_run(const md_native_config *cfg) {
 
 bool md_fault_from_host(uint64_t addr) {
     return md_watch_write_fault(addr);
+}
+
+void md_guest_fault(void *context, int sig, int code, uint64_t addr) {
+    md_ctx *ctx = context;
+    ctx->thread->fault_pending = sig;
+    ctx->thread->fault_code = code;
+    ctx->thread->fault_addr = addr;
 }

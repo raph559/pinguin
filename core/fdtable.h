@@ -18,6 +18,8 @@ struct md_file {
     size_t synthetic_len;
     uint64_t offset;       // MD_FILE_PROC read position
     DIR *dir;              // directory stream for getdents64, opened on first use
+    uint64_t fifo_dev, fifo_ino;
+    int fifo_end;          // 1 read, 2 write, 3 both, for FIFOs opened by the guest
 };
 
 struct md_fdtable {
@@ -42,3 +44,4 @@ int md_fd_install_at(struct md_proc *p, struct md_file *f, int fd, bool cloexec)
 // Returns a new reference, or NULL.
 struct md_file *md_fd_get(struct md_proc *p, int fd);
 int md_fd_close(struct md_proc *p, int fd);
+void md_fifo_release(uint64_t dev, uint64_t ino, int end);

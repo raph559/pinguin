@@ -20,6 +20,8 @@ void md_signal_raise_thread(md_ctx *ctx, int sig);
 int md_signal_send(struct md_proc *p, int sig, int code, int from_pid);
 // Delivers pending unblocked signals on return to guest code. Returns false when the thread must stop.
 bool md_signal_deliver_pending(md_ctx *ctx);
+// rt_sigreturn: restores the context saved by the last delivery.
+long md_signal_return(md_ctx *ctx);
 // Nonzero while the current guest thread has a deliverable signal: -MD_EINTR.
 int md_signal_interrupt_check(void);
 void md_signal_init_thread(md_ctx *ctx);

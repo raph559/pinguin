@@ -3,6 +3,7 @@
 #include "linux_abi.h"
 #include "md_signal.h"
 #include "proc.h"
+#include "procs.h"
 #include "syscall.h"
 #include "threads.h"
 #include <stdlib.h>
@@ -12,6 +13,7 @@ static void *thread_main(void *arg) {
     struct md_thread *t = arg;
     md_signal_init_thread(&t->ctx);
     md_host_thread_init();
+    md_thread_running(1);
     md_run_thread(&t->ctx, md_syscall);
     md_thread_finished(t);
     return NULL;
@@ -29,6 +31,7 @@ int md_thread_start(struct md_thread *t) {
 
 void md_thread_finished(struct md_thread *t) {
     struct md_proc *p = t->proc;
+    md_thread_running(-1);
     if (t->clear_child_tid) {
         __atomic_store_n((uint32_t *)(uintptr_t)t->clear_child_tid, 0, __ATOMIC_SEQ_CST);
         md_futex_wake(t->clear_child_tid, 1, ~0u);

@@ -1,6 +1,7 @@
 #include "futex.h"
 #include "linux_abi.h"
 #include "md_signal.h"
+#include "pipe.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <time.h>
@@ -59,7 +60,10 @@ int md_futex_wait(uint64_t addr, uint32_t expected, uint32_t bitset, int64_t dea
         }
         struct timespec until = {slice_end / 1000000000, slice_end % 1000000000};
         pthread_cond_timedwait(&w.cv, &b->lock, &until);
-        if (!w.woken && md_signal_interrupt_check()) { result = -MD_EINTR; break; }
+        if (!w.woken) {
+            int r = deadline_ns >= 0 ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
+            if (r) { result = r; break; }
+        }
     }
     if (!w.woken) unlink_waiter(b, &w);
     pthread_mutex_unlock(&b->lock);

@@ -2,6 +2,7 @@
 #include "md_signal.h"
 #include "syscall.h"
 #include <string.h>
+#include <time.h>
 
 #define G(p) ((void *)(uintptr_t)(p))
 
@@ -65,6 +66,27 @@ SYS(rt_sigpending) {
     return 0;
 }
 
+SYS(rt_sigreturn) {
+    UNUSED_ARGS;
+    return md_signal_return(ctx);
+}
+
+SYS(rt_sigsuspend) {
+    UNUSED_ARGS;
+    struct md_thread *t = ctx->thread;
+    uint64_t saved = t->sigmask;
+    t->sigmask = *(const uint64_t *)G(a0) & ~(MD_SIG_BIT(MD_SIGKILL) | MD_SIG_BIT(MD_SIGSTOP));
+    while (!md_signal_interrupt_check()) {
+        struct timespec pause = {0, 5 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    // Delivery runs the handler with the suspend mask and saves the caller's mask in the frame.
+    t->suspend_saved_mask = saved;
+    t->suspend_mask_active = true;
+    return -MD_EINTR;
+}
+
 void md_sys_init_signal(void) {
+    REG(139, rt_sigreturn); REG(133, rt_sigsuspend);
     REG(134, rt_sigaction); REG(135, rt_sigprocmask); REG(132, sigaltstack); REG(136, rt_sigpending);
 }

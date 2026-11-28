@@ -12,6 +12,11 @@ void md_lookup(void);
 struct md_lookup_entry { uint64_t guest_pc; uint64_t entry; };
 struct md_lookup_entry md_lookup_table[4096] __attribute__((aligned(16)));
 uint64_t md_lookup_miss_rec[4] = {0, MD_EXIT_LOOKUP, ~0ull, 0};
+uint64_t md_fault_rec[4] = {0, MD_EXIT_FAULT, ~0ull, 0};
+
+// Translated blocks in allocation order (increasing rx), to map a host pc back to its guest block.
+static struct { uint64_t rx, guest_pc; } *block_order;
+static size_t block_order_len, block_order_cap;
 
 md_page_note_fn md_on_translated_page;
 
@@ -40,6 +45,7 @@ int md_cache_init(size_t jit_bytes) {
     block_map = calloc((size_t)1 << MAP_BITS, sizeof(*block_map));
     if (!block_map) return -MD_ENOMEM;
     md_lookup_miss_rec[0] = (uint64_t)(uintptr_t)md_common_exit;
+    md_fault_rec[0] = (uint64_t)(uintptr_t)md_common_exit;
     used = 0;
     return 0;
 }
@@ -51,6 +57,7 @@ static void reset_locked(void) {
     }
     used = 0;
     block_count = 0;
+    block_order_len = 0;
     generation++;
     memset(block_map, 0, ((size_t)1 << MAP_BITS) * sizeof(*block_map));
     memset(md_lookup_table, 0, sizeof(md_lookup_table));
@@ -376,6 +383,16 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     free(e);
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
+    if (block_order_len == block_order_cap) {
+        size_t cap = block_order_cap ? block_order_cap * 2 : 4096;
+        void *grown = realloc(block_order, cap * sizeof(*block_order));
+        if (grown) { block_order = grown; block_order_cap = cap; }
+    }
+    if (block_order_len < block_order_cap) {
+        block_order[block_order_len].rx = entry;
+        block_order[block_order_len].guest_pc = guest_pc;
+        block_order_len++;
+    }
     uint64_t page_mask = ~(uint64_t)(md_host_page_size() - 1);
     for (uint64_t page = guest_pc & page_mask; page <= ((pc - 4) & page_mask); page += md_host_page_size()) {
         struct page_block *b = malloc(sizeof(*b));
@@ -446,4 +463,14 @@ void md_cache_invalidate_page(uint64_t page) {
 bool md_cache_contains(uint64_t host_pc) {
     uint64_t base = (uint64_t)(uintptr_t)jit.rx;
     return host_pc >= base && host_pc < base + jit.size;
+}
+
+uint64_t md_cache_guest_pc(uint64_t host_pc) {
+    // Called from the fault handler: no lock, a concurrent append only adds later blocks.
+    size_t lo = 0, hi = block_order_len;
+    while (lo + 1 < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (block_order[mid].rx <= host_pc) lo = mid; else hi = mid;
+    }
+    return block_order_len ? block_order[lo].guest_pc : 0;
 }

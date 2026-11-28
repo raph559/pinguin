@@ -47,6 +47,8 @@ typedef void (*md_fault_fn)(md_ctx *ctx, uint32_t reason);
 extern md_fault_fn md_fault_handler;
 // Called after every exit back to the dispatcher, for signal delivery.
 extern void (*md_after_exit)(md_ctx *ctx);
+// Checked before entering code at a pc the cache has not seen: a false result raises MD_EXIT_BAD_PC.
+extern _Bool (*md_code_readable)(uint64_t pc);
 
 uint32_t md_enter(md_ctx *ctx, void *rx_entry);
 

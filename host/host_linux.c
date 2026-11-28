@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <ucontext.h>
 #include <sys/auxv.h>
@@ -102,6 +103,9 @@ uint64_t md_host_idreg(uint32_t sysreg) {
 }
 
 bool md_cache_contains(uint64_t host_pc);
+uint64_t md_cache_guest_pc(uint64_t host_pc);
+extern uint64_t md_fault_rec[4];
+void md_common_exit(void);
 
 static void on_fault(int sig, siginfo_t *info, void *context) {
     ucontext_t *uc = context;
@@ -112,8 +116,27 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
     // Guest code runs with TPIDR_EL0 pointing at its context; the handler needs the host thread pointer.
     if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(((const uint64_t *)(uintptr_t)thread_reg)[CTX_HOST_TPIDR / 8]));
     bool handled = md_fault_from_host((uint64_t)(uintptr_t)info->si_addr);
+    if (!handled && in_guest) {
+        // Leave guest code through the common exit, as an exit stub would, reporting the fault.
+        md_guest_fault((void *)(uintptr_t)thread_reg, sig == SIGBUS ? 7 : 11, info->si_code,
+                       (uint64_t)(uintptr_t)info->si_addr);
+        uint64_t sp = uc->uc_mcontext.sp - 16;
+        ((uint64_t *)(uintptr_t)sp)[0] = uc->uc_mcontext.regs[16];
+        ((uint64_t *)(uintptr_t)sp)[1] = uc->uc_mcontext.regs[17];
+        uc->uc_mcontext.sp = sp;
+        uc->uc_mcontext.regs[16] = (uint64_t)(uintptr_t)md_fault_rec;
+        uc->uc_mcontext.regs[17] = md_cache_guest_pc(pc);
+        uc->uc_mcontext.pc = (uint64_t)(uintptr_t)md_common_exit;
+        handled = true;
+    }
     if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(thread_reg));
     if (handled) return;
+    char line[160];
+    int n = snprintf(line, sizeof(line), "MD NATIVE host fault %d at on_fault%+lld (lr on_fault%+lld), address 0x%llx\n", sig,
+                     (long long)(pc - (uint64_t)(uintptr_t)on_fault), (long long)(uc->uc_mcontext.regs[30] - (uint64_t)(uintptr_t)on_fault),
+                     (unsigned long long)(uintptr_t)info->si_addr);
+    ssize_t ignored = write(2, line, (size_t)n);
+    (void)ignored;
     signal(sig, SIG_DFL);
 }
 

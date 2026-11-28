@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "procs.h"
 #include "linux_abi.h"
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -46,7 +47,10 @@ long md_syscall(md_ctx *ctx) {
     if (md_trace_syscalls < 0) md_trace_syscalls = getenv("MD_NATIVE_TRACE") != NULL;
     if (nr < MAX_SYSCALL && handlers[nr]) {
         uint64_t a0 = ctx->x[0];
+        ctx->thread->orig_x0 = a0;
         long r = handlers[nr](ctx, ctx->x[0], ctx->x[1], ctx->x[2], ctx->x[3], ctx->x[4], ctx->x[5]);
+        ctx->thread->syscall_interrupted = r == -MD_EINTR && nr != 139 && nr != 133;
+        md_wait_done(ctx);
         if (md_trace_syscalls)
             md_log(ctx->thread->proc, "pid %d %s(0x%llx, 0x%llx, 0x%llx) = %ld", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2], r);
@@ -68,4 +72,5 @@ void md_sys_init_all(void) {
     md_sys_init_fs();
     md_sys_init_mm();
     md_sys_init_thread();
+    md_sys_init_proc();
 }

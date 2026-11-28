@@ -33,3 +33,5 @@
 #define MD_EXIT_UNDEFINED 3
 #define MD_EXIT_SIGNAL_CHECK 4
 #define MD_EXIT_SYSREG 5
+#define MD_EXIT_FAULT 6
+#define MD_EXIT_BAD_PC 7

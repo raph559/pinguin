@@ -39,3 +39,5 @@ void md_host_install_fault_handler(void);
 void md_host_thread_init(void);
 // Core entry for a host fault on addr; returns true when the faulting access may be retried.
 bool md_fault_from_host(uint64_t addr);
+// Records a fault in guest code that the layer did not handle, for delivery as SIGSEGV/SIGBUS.
+void md_guest_fault(void *ctx, int sig, int code, uint64_t addr);

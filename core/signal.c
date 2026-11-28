@@ -1,51 +1,188 @@
 #include "md_signal.h"
 #include "linux_abi.h"
+#include "procs.h"
 #include <stdatomic.h>
+#include <pthread.h>
+#include <string.h>
+
+static _Thread_local md_ctx *current_ctx;
+
+void md_signal_init_thread(md_ctx *ctx) { current_ctx = ctx; }
+md_ctx *md_current_ctx(void) { return current_ctx; }
 
 void md_signal_raise_thread(md_ctx *ctx, int sig) {
     __atomic_or_fetch(&ctx->thread->pending, MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
 }
 
 int md_signal_send(struct md_proc *p, int sig, int code, int from_pid) {
-    (void)code;
-    (void)from_pid;
     if (sig < 0 || sig > MD_NSIG) return -MD_EINVAL;
     if (sig == 0) return 0;
+    pthread_mutex_lock(&p->lock);
+    p->siginfo_code[sig] = code;
+    p->siginfo_pid[sig] = from_pid;
+    pthread_mutex_unlock(&p->lock);
     __atomic_or_fetch(&p->pending, MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
     return 0;
 }
 
-static _Thread_local md_ctx *current_ctx;
+static const uint64_t synchronous = MD_SIG_BIT(MD_SIGILL) | MD_SIG_BIT(MD_SIGTRAP) | MD_SIG_BIT(MD_SIGSEGV) |
+                                    MD_SIG_BIT(MD_SIGBUS) | MD_SIG_BIT(MD_SIGFPE);
 
-void md_signal_init_thread(md_ctx *ctx) {
-    current_ctx = ctx;
-}
-
-md_ctx *md_current_ctx(void) {
-    return current_ctx;
+static uint64_t deliverable(md_ctx *ctx) {
+    struct md_thread *t = ctx->thread;
+    uint64_t pending = t->pending | t->proc->pending;
+    // A blocked synchronous fault is still delivered (and fatal when it cannot be handled), as on Linux.
+    return pending & (~t->sigmask | synchronous);
 }
 
 int md_signal_interrupt_check(void) {
     md_ctx *ctx = current_ctx;
     if (!ctx) return 0;
     if (__atomic_load_n(&ctx->thread->proc->exiting, __ATOMIC_ACQUIRE)) return -MD_EINTR;
-    uint64_t pending = (ctx->thread->pending | ctx->thread->proc->pending) & ~ctx->thread->sigmask;
-    return pending ? -MD_EINTR : 0;
+    uint64_t pending = deliverable(ctx);
+    // Signals whose action is to ignore them do not interrupt.
+    for (int sig = 1; pending && sig <= MD_NSIG; sig++) {
+        if (!(pending & MD_SIG_BIT(sig))) continue;
+        uint64_t h = ctx->thread->proc->actions[sig].handler;
+        bool ignored = h == 1 || (h == 0 && (sig == MD_SIGCHLD || sig == MD_SIGCONT || sig == MD_SIGURG ||
+                                             sig == MD_SIGWINCH || sig == MD_SIGSTOP || sig == MD_SIGTSTP ||
+                                             sig == MD_SIGTTIN || sig == MD_SIGTTOU));
+        if (!ignored || (synchronous & MD_SIG_BIT(sig))) return -MD_EINTR;
+    }
+    return 0;
 }
 
-// Until handlers run, a pending fatal signal ends the process with its default action.
+// Linux AArch64 signal frame (arch/arm64/include/uapi/asm/sigcontext.h, ucontext.h).
+enum {
+    FRAME_INFO = 0, FRAME_UC = 128, UC_FLAGS = 0, UC_LINK = 8, UC_STACK = 16, UC_SIGMASK = 40, UC_MCONTEXT = 176,
+    MC_FAULT = 0, MC_REGS = 8, MC_SP = 256, MC_PC = 264, MC_PSTATE = 272, MC_RESERVED = 288,
+    FPSIMD_MAGIC = 0x46508001, FPSIMD_SIZE = 528, FRAME_SIZE = FRAME_UC + UC_MCONTEXT + MC_RESERVED + 4096,
+};
+
+static void terminate(md_ctx *ctx, int sig) {
+    struct md_proc *p = ctx->thread->proc;
+    bool core = sig == MD_SIGQUIT || sig == MD_SIGILL || sig == MD_SIGTRAP || sig == MD_SIGABRT ||
+                sig == MD_SIGBUS || sig == MD_SIGFPE || sig == MD_SIGSEGV || sig == 31;
+    pthread_mutex_lock(&p->lock);
+    if (!p->exiting) p->exit_status = sig | (core ? 0x80 : 0);
+    __atomic_store_n(&p->exiting, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&p->lock);
+    ctx->terminate = 1;
+}
+
+static bool default_ignores(int sig) {
+    return sig == MD_SIGCHLD || sig == MD_SIGCONT || sig == MD_SIGURG || sig == MD_SIGWINCH || sig == MD_SIGSTOP ||
+           sig == MD_SIGTSTP || sig == MD_SIGTTIN || sig == MD_SIGTTOU;
+}
+
+// Linux points handlers without SA_RESTORER at the vDSO's rt_sigreturn trampoline; there is no vDSO here.
+// Guest code is translated, so the trampoline only has to be readable.
+static const uint32_t sigreturn_code[2] __attribute__((aligned(16))) = {
+    0xd2801168,  // mov x8, #139
+    0xd4000001,  // svc #0
+};
+
+bool md_signal_owns_pc(uint64_t pc) {
+    uint64_t base = (uint64_t)(uintptr_t)sigreturn_code;
+    return pc >= base && pc < base + sizeof(sigreturn_code);
+}
+
+static void push_frame(md_ctx *ctx, int sig, const struct md_linux_sigaction *act) {
+    struct md_thread *t = ctx->thread;
+    struct md_proc *p = t->proc;
+    uint64_t sp = ctx->sp;
+    bool on_alt = t->altstack_size && sp > t->altstack_sp && sp <= t->altstack_sp + t->altstack_size;
+    if ((act->flags & MD_SA_ONSTACK) && t->altstack_size && !on_alt) sp = t->altstack_sp + t->altstack_size;
+    sp = (sp - FRAME_SIZE - 16) & ~15ull;
+    uint8_t *frame = (uint8_t *)(uintptr_t)sp;
+    memset(frame, 0, FRAME_SIZE);
+    int32_t *info = (int32_t *)(frame + FRAME_INFO);
+    info[0] = sig;
+    pthread_mutex_lock(&p->lock);
+    info[2] = t->fault_pending == sig ? t->fault_code : p->siginfo_code[sig];
+    info[4] = t->fault_pending == sig ? 0 : p->siginfo_pid[sig];
+    pthread_mutex_unlock(&p->lock);
+    info[5] = 1000;
+    if (t->fault_pending == sig) *(uint64_t *)(frame + FRAME_INFO + 16) = t->fault_addr;
+    uint8_t *uc = frame + FRAME_UC;
+    *(uint64_t *)(uc + UC_STACK) = t->altstack_sp;
+    *(int32_t *)(uc + UC_STACK + 8) = t->altstack_size ? (on_alt ? 1 : 0) : 2;
+    *(uint64_t *)(uc + UC_STACK + 16) = t->altstack_size;
+    *(uint64_t *)(uc + UC_SIGMASK) = t->suspend_mask_active ? t->suspend_saved_mask : t->sigmask;
+    t->suspend_mask_active = false;
+    uint8_t *mc = uc + UC_MCONTEXT;
+    *(uint64_t *)(mc + MC_FAULT) = t->fault_pending == sig ? t->fault_addr : 0;
+    memcpy(mc + MC_REGS, ctx->x, sizeof(ctx->x));
+    *(uint64_t *)(mc + MC_SP) = ctx->sp;
+    *(uint64_t *)(mc + MC_PC) = ctx->pc;
+    *(uint64_t *)(mc + MC_PSTATE) = ctx->nzcv;
+    uint8_t *fp = mc + MC_RESERVED;
+    *(uint32_t *)(fp + 0) = FPSIMD_MAGIC;
+    *(uint32_t *)(fp + 4) = FPSIMD_SIZE;
+    *(uint32_t *)(fp + 8) = ctx->fpsr;
+    *(uint32_t *)(fp + 12) = ctx->fpcr;
+    memcpy(fp + 16, ctx->v, sizeof(ctx->v));
+    t->fault_pending = 0;
+    ctx->x[0] = (uint64_t)sig;
+    ctx->x[1] = sp + FRAME_INFO;
+    ctx->x[2] = sp + FRAME_UC;
+    ctx->x[29] = sp + FRAME_SIZE;
+    ctx->x[30] = (act->flags & MD_SA_RESTORER) && act->restorer ? act->restorer : (uint64_t)(uintptr_t)sigreturn_code;
+    ctx->sp = sp;
+    ctx->pc = act->handler;
+    t->sigmask |= act->mask | ((act->flags & MD_SA_NODEFER) ? 0 : MD_SIG_BIT(sig));
+    t->sigmask &= ~(MD_SIG_BIT(MD_SIGKILL) | MD_SIG_BIT(MD_SIGSTOP));
+}
+
+long md_signal_return(md_ctx *ctx) {
+    struct md_thread *t = ctx->thread;
+    uint8_t *frame = (uint8_t *)(uintptr_t)ctx->sp;
+    uint8_t *uc = frame + FRAME_UC, *mc = uc + UC_MCONTEXT, *fp = mc + MC_RESERVED;
+    t->sigmask = *(uint64_t *)(uc + UC_SIGMASK) & ~(MD_SIG_BIT(MD_SIGKILL) | MD_SIG_BIT(MD_SIGSTOP));
+    memcpy(ctx->x, mc + MC_REGS, sizeof(ctx->x));
+    ctx->sp = *(uint64_t *)(mc + MC_SP);
+    ctx->pc = *(uint64_t *)(mc + MC_PC);
+    ctx->nzcv = *(uint64_t *)(mc + MC_PSTATE) & 0xf0000000u;
+    if (*(uint32_t *)fp == FPSIMD_MAGIC) {
+        ctx->fpsr = *(uint32_t *)(fp + 8);
+        ctx->fpcr = *(uint32_t *)(fp + 12);
+        memcpy(ctx->v, fp + 16, sizeof(ctx->v));
+    }
+    return (long)ctx->x[0];
+}
+
 bool md_signal_deliver_pending(md_ctx *ctx) {
-    const uint64_t synchronous = MD_SIG_BIT(MD_SIGILL) | MD_SIG_BIT(MD_SIGTRAP) | MD_SIG_BIT(MD_SIGSEGV) |
-                                 MD_SIG_BIT(MD_SIGBUS) | MD_SIG_BIT(MD_SIGFPE);
-    // A blocked synchronous fault still ends the process, as on Linux.
-    uint64_t pending = (ctx->thread->pending | ctx->thread->proc->pending) & (~ctx->thread->sigmask | synchronous);
-    for (int sig = 1; sig <= MD_NSIG; sig++) {
-        if (!(pending & MD_SIG_BIT(sig))) continue;
-        if ((synchronous & MD_SIG_BIT(sig)) || sig == MD_SIGPIPE || sig == MD_SIGABRT) {
-            ctx->thread->proc->exit_status = sig;
-            ctx->terminate = 1;
+    struct md_thread *t = ctx->thread;
+    struct md_proc *p = t->proc;
+    for (;;) {
+        uint64_t pending = deliverable(ctx);
+        if (!pending) {
+            if (t->suspend_mask_active) { t->sigmask = t->suspend_saved_mask; t->suspend_mask_active = false; }
+            return true;
+        }
+        int sig = __builtin_ctzll(pending) + 1;
+        // Synchronous faults first: they describe the current instruction.
+        uint64_t faults = pending & synchronous & t->pending;
+        if (faults) sig = __builtin_ctzll(faults) + 1;
+        if (t->pending & MD_SIG_BIT(sig)) __atomic_and_fetch(&t->pending, ~MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        else __atomic_and_fetch(&p->pending, ~MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        pthread_mutex_lock(&p->lock);
+        struct md_linux_sigaction act = p->actions[sig];
+        if (act.handler > 1 && (act.flags & MD_SA_RESETHAND)) p->actions[sig].handler = 0;
+        pthread_mutex_unlock(&p->lock);
+        bool fault = synchronous & MD_SIG_BIT(sig);
+        bool blocked_fault = fault && (t->sigmask & MD_SIG_BIT(sig));
+        if (sig == MD_SIGKILL || act.handler == 0 || blocked_fault || (fault && act.handler == 1)) {
+            if (!fault && act.handler == 0 && default_ignores(sig)) continue;
+            terminate(ctx, sig);
             return false;
         }
+        if (act.handler == 1) continue;
+        if (t->syscall_interrupted) {
+            t->syscall_interrupted = false;
+            if (act.flags & MD_SA_RESTART) { ctx->pc -= 4; ctx->x[0] = t->orig_x0; }
+        }
+        push_frame(ctx, sig, &act);
+        return true;
     }
-    return true;
 }

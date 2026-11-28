@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,82 @@ static int resolve(md_ctx *ctx, uint64_t dirfd, uint64_t path, int flags, char o
 
 static int root_fd(md_ctx *ctx) { return PROC(ctx)->root_fd; }
 
+// ---- FIFOs: a blocking open waits for the other end, counted across guest processes ----
+
+struct fifo_count { uint64_t dev, ino; int readers, writers; struct fifo_count *next; };
+static struct fifo_count *fifos;
+static pthread_mutex_t fifo_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct fifo_count *fifo_get_locked(uint64_t dev, uint64_t ino) {
+    for (struct fifo_count *f = fifos; f; f = f->next)
+        if (f->dev == dev && f->ino == ino) return f;
+    struct fifo_count *f = calloc(1, sizeof(*f));
+    if (!f) return NULL;
+    f->dev = dev;
+    f->ino = ino;
+    f->next = fifos;
+    fifos = f;
+    return f;
+}
+
+void md_fifo_release(uint64_t dev, uint64_t ino, int end) {
+    pthread_mutex_lock(&fifo_lock);
+    struct fifo_count *f = fifo_get_locked(dev, ino);
+    if (f) { if (end == 1) f->readers--; else f->writers--; }
+    pthread_mutex_unlock(&fifo_lock);
+}
+
+// Waits until the other end of the FIFO is open, then counts this end. A reader holds its host fd before it
+// is counted, and a writer opens its host fd before it is counted, so a released peer always finds the host
+// end it needs. Returns the end (1 read, 2 write, 3 both) or -errno.
+static long fifo_open(md_ctx *ctx, const struct stat *st, int flags, int (*open_host)(void *), void *arg) {
+    int access = flags & MD_O_ACCMODE;
+    int end = access == 0 ? 1 : access == 1 ? 2 : 3;
+    pthread_mutex_lock(&fifo_lock);
+    struct fifo_count *f = fifo_get_locked(st->st_dev, st->st_ino);
+    if (!f) { pthread_mutex_unlock(&fifo_lock); return -MD_ENOMEM; }
+    if (end == 1) f->readers++;
+    for (;;) {
+        bool ready = end == 3 || (flags & MD_O_NONBLOCK && end == 1) || (end == 1 ? f->writers > 0 : f->readers > 0);
+        if (ready) break;
+        if (end == 2 && (flags & MD_O_NONBLOCK)) { pthread_mutex_unlock(&fifo_lock); return -MD_ENXIO; }
+        pthread_mutex_unlock(&fifo_lock);
+        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        if (!r) { struct timespec pause = {0, 5 * 1000 * 1000}; nanosleep(&pause, NULL); }
+        pthread_mutex_lock(&fifo_lock);
+        if (r) {
+            if (end == 1) f->readers--;
+            pthread_mutex_unlock(&fifo_lock);
+            return r;
+        }
+    }
+    if (end != 1) {
+        pthread_mutex_unlock(&fifo_lock);
+        int r = open_host(arg);
+        pthread_mutex_lock(&fifo_lock);
+        if (r < 0) { pthread_mutex_unlock(&fifo_lock); return r; }
+        if (end & 1) f->readers++;
+        f->writers++;
+    }
+    pthread_mutex_unlock(&fifo_lock);
+    return end;
+}
+
+struct fifo_host { int dir; const char *rel; int flags; int fd; };
+
+static int fifo_host_open(void *arg) {
+    struct fifo_host *h = arg;
+    for (int attempt = 0; attempt < 200; attempt++) {
+        h->fd = openat(h->dir, h->rel, h->flags);
+        if (h->fd >= 0) return 0;
+        if (errno != ENXIO) break;
+        struct timespec pause = {0, 5 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    h->fd = HOSTERR();
+    return h->fd;
+}
+
 // ---- open / close ----
 
 SYS(openat) {
@@ -43,10 +120,28 @@ SYS(openat) {
         if (r == 0) return md_fd_install(p, f, 0, flags & MD_O_CLOEXEC);
     }
     int host_flags = md_host_open_flags(flags & ~(MD_O_CLOEXEC | MD_O_LARGEFILE | MD_O_NOATIME | MD_O_DIRECT)) | O_CLOEXEC;
-    int fd = openat(root_fd(ctx), md_vfs_host_rel(abs), host_flags, (mode_t)(a3 & 07777 & ~p->umask));
-    if (fd < 0) return HOSTERR();
+    struct stat st;
+    bool fifo = !fstatat(root_fd(ctx), md_vfs_host_rel(abs), &st, 0) && S_ISFIFO(st.st_mode);
+    int fifo_end = 0, fd = -1;
+    if (fifo) {
+        struct fifo_host h = {root_fd(ctx), md_vfs_host_rel(abs), host_flags | O_NONBLOCK, -1};
+        if ((flags & MD_O_ACCMODE) == 0 && fifo_host_open(&h) < 0) return h.fd;
+        long e = fifo_open(ctx, &st, flags, fifo_host_open, &h);
+        if (e < 0) { if (h.fd >= 0) close(h.fd); return e; }
+        fifo_end = (int)e;
+        fd = h.fd;
+        if (fd >= 0 && !(flags & MD_O_NONBLOCK)) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+    } else {
+        fd = openat(root_fd(ctx), md_vfs_host_rel(abs), host_flags, (mode_t)(a3 & 07777 & ~p->umask));
+    }
+    if (fd < 0) {
+        long e = HOSTERR();
+        if (fifo_end) md_fifo_release(st.st_dev, st.st_ino, fifo_end);
+        return e;
+    }
     f = md_file_host(fd, flags & ~(MD_O_CLOEXEC | MD_O_CREAT | MD_O_EXCL | MD_O_TRUNC | MD_O_NOCTTY), abs);
     if (!f) { close(fd); return -MD_ENOMEM; }
+    if (fifo_end) { f->fifo_dev = st.st_dev; f->fifo_ino = st.st_ino; f->fifo_end = fifo_end; }
     return md_fd_install(p, f, 0, flags & MD_O_CLOEXEC);
 }
 
@@ -397,6 +492,27 @@ SYS(mkdirat) {
     return mkdirat(root_fd(ctx), md_vfs_host_rel(abs), (mode_t)(a2 & 07777 & ~PROC(ctx)->umask)) ? HOSTERR() : 0;
 }
 
+SYS(mknodat) {
+    UNUSED_ARGS;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, 0, abs);
+    if (r) return r;
+    mode_t mode = (mode_t)(a2 & 07777 & ~PROC(ctx)->umask);
+    switch (a2 & S_IFMT) {
+    case S_IFIFO:
+        return mkfifoat(root_fd(ctx), md_vfs_host_rel(abs), mode) ? HOSTERR() : 0;
+    case 0:
+    case S_IFREG: {
+        int fd = openat(root_fd(ctx), md_vfs_host_rel(abs), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode);
+        if (fd < 0) return HOSTERR();
+        close(fd);
+        return 0;
+    }
+    default:
+        return -MD_EPERM;
+    }
+}
+
 SYS(unlinkat) {
     UNUSED_ARGS;
     char abs[MD_PATH_MAX];
@@ -698,7 +814,7 @@ SYS(ppoll) {
         }
         if (ready || past(deadline) || (a2 && !((struct md_linux_timespec *)G(a2))->tv_sec && !((struct md_linux_timespec *)G(a2))->tv_nsec))
             return ready;
-        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = a2 ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
         if (r) return r;
         struct timespec pause = {0, 2 * 1000 * 1000};
         nanosleep(&pause, NULL);
@@ -730,7 +846,7 @@ SYS(pselect6) {
         if (ex) memset(ex, 0, (size_t)(n + 7) / 8);
         const struct md_linux_timespec *t = G(a4);
         if (ready || past(deadline) || (t && !t->tv_sec && !t->tv_nsec)) return ready;
-        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = t ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
         if (r) return r;
         struct timespec pause = {0, 2 * 1000 * 1000};
         nanosleep(&pause, NULL);
@@ -784,7 +900,7 @@ void md_sys_init_fs(void) {
     REG(56, openat); REG(57, close); REG(63, read); REG(64, write); REG(65, readv); REG(66, writev);
     REG(67, pread64); REG(68, pwrite64); REG(62, lseek); REG(79, newfstatat); REG(80, fstat); REG(291, statx);
     REG(43, statfs); REG(44, fstatfs); REG(48, faccessat); REG(439, faccessat2); REG(78, readlinkat);
-    REG(17, getcwd); REG(49, chdir); REG(50, fchdir); REG(61, getdents64); REG(34, mkdirat); REG(35, unlinkat);
+    REG(17, getcwd); REG(49, chdir); REG(50, fchdir); REG(61, getdents64); REG(34, mkdirat); REG(33, mknodat); REG(35, unlinkat);
     REG(276, renameat2); REG(38, renameat); REG(36, symlinkat); REG(37, linkat); REG(46, ftruncate);
     REG(45, truncate); REG(52, fchmod); REG(53, fchmodat); REG(54, fchownat); REG(55, fchown);
     REG(88, utimensat); REG(166, umask); REG(23, dup); REG(24, dup3); REG(25, fcntl); REG(29, ioctl);

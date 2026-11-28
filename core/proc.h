@@ -5,6 +5,9 @@
 #include <stdint.h>
 
 enum { MD_MAX_FDS = 1024, MD_MAX_MAPS = 8192, MD_NSIG = 64, MD_PATH_MAX = 4096 };
+enum { MD_PROC_RUNNING = 0, MD_PROC_FROZEN = 1, MD_PROC_ZOMBIE = 2 };
+
+struct md_snapshot;
 
 struct md_mapping {
     uint64_t start, end;  // guest-visible range, page-rounded to the host page size
@@ -35,6 +38,7 @@ struct md_proc {
     uint64_t brk_start, brk_cur, brk_end;
     struct md_linux_sigaction actions[MD_NSIG + 1];
     uint64_t pending;           // process-directed signals
+    int siginfo_code[MD_NSIG + 1], siginfo_pid[MD_NSIG + 1];
     int exit_status;            // wait status once the process ended
     int state;
     struct md_proc *parent;
@@ -45,6 +49,12 @@ struct md_proc {
     struct md_thread *main_thread;
     pthread_cond_t ended_cv;
     bool ended;
+    struct md_proc *children, *next_child;  // children list and sibling link, under the process table lock
+    struct md_proc *frozen_parent;          // set while this fork child runs in its parent's memory
+    bool released;                          // a frozen parent may resume
+    struct md_snapshot *snapshot;           // the parent's writable memory while it is frozen
+    size_t nsnapshot;
+    bool detached_when_orphan;
 };
 
 struct md_thread {
@@ -58,9 +68,19 @@ struct md_thread {
     struct md_thread *next;
     pthread_t host;
     int exit_code;
+    int64_t blocked_since;  // ms, for deadlock detection
+    uint64_t orig_x0;       // x0 at syscall entry, to restart an interrupted syscall
+    bool syscall_interrupted;
+    int fault_pending, fault_code;  // synchronous fault being delivered
+    uint64_t fault_addr;
+    bool suspend_mask_active;  // rt_sigsuspend: the frame must save the caller's mask, not the suspend mask
+    uint64_t suspend_saved_mask;
+    bool waiting;           // inside an untimed wait in the layer
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }
 
 int md_next_pid(void);
+struct md_proc *md_proc_new(int log_fd);
+void md_proc_free(struct md_proc *p);
 void md_log(struct md_proc *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
