@@ -23,6 +23,8 @@
 int md_poll_file(struct md_proc *p, int fd, short events, bool *bad);
 bool md_fd_guest_only(struct md_proc *p, int fd);
 long md_wait_readable(struct md_file *f);
+int md_fd_host_pollable(struct md_proc *p, int fd);
+void md_poll_pause(struct pollfd *host, int count, bool *woke);
 
 // ---- eventfd: a counter in the layer. The file's host fd is the read end of a notifier pair that holds one byte
 // while the counter is nonzero, so poll, epoll and blocking waits treat it like any host fd. ----
@@ -196,7 +198,16 @@ static long epoll_wait_until(md_ctx *ctx, int epfd, struct linux_epoll_event *ou
     bool guest_only = true;
     pthread_mutex_lock(&e->lock);
     for (size_t i = 0; i < e->n; i++) if (!md_fd_guest_only(p, e->items[i].fd)) guest_only = false;
+    // The interest list is read once per call for the host pause below; changes from other threads are seen on
+    // the next 2 ms pass, as before.
+    struct pollfd host[64];
+    int nhost = 0;
+    for (size_t i = 0; i < e->n && nhost < 64; i++) {
+        int h = md_fd_host_pollable(p, e->items[i].fd);
+        if (h >= 0) host[nhost++] = (struct pollfd){h, (short)(e->items[i].events & (POLLIN | POLLOUT | POLLPRI)), 0};
+    }
     pthread_mutex_unlock(&e->lock);
+    bool woke = false;
     for (;;) {
         int n = 0;
         pthread_mutex_lock(&e->lock);
@@ -219,8 +230,7 @@ static long epoll_wait_until(md_ctx *ctx, int epfd, struct linux_epoll_event *ou
         if (timeout_ms >= 0 && waited >= timeout_ms) { result = 0; break; }
         int r = timeout_ms < 0 && guest_only && md_wait_interrupted ? md_wait_interrupted() : md_signal_interrupt_check();
         if (r) { result = r; break; }
-        struct timespec pause = {0, 2 * 1000 * 1000};
-        nanosleep(&pause, NULL);
+        md_poll_pause(host, nhost, &woke);
     }
     md_file_unref(f);
     return result;

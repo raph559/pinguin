@@ -915,6 +915,32 @@ int md_poll_file(struct md_proc *p, int fd, short events, bool *bad) {
     return r & (events | 0x8 | 0x10 | 0x20);
 }
 
+// The host fd behind a guest fd that host poll() can wait on, or -1 (in-layer pipes, /proc files, epoll objects).
+int md_fd_host_pollable(struct md_proc *p, int fd) {
+    struct md_file *f = md_fd_get(p, fd);
+    if (!f) return -1;
+    bool pollable = f->kind != MD_FILE_PIPE_READ && f->kind != MD_FILE_PIPE_WRITE && f->kind != MD_FILE_PROC &&
+                    f->kind != MD_FILE_OBJECT;
+    int host = pollable ? f->host_fd : -1;
+    md_file_unref(f);
+    return host;
+}
+
+// One pause of a polling wait: up to 2 ms, ended early when one of the host fds becomes ready, so a socket that
+// drains or fills is served at once instead of on the next 2 ms tick (a frame over the X or RFB socket takes
+// dozens of these waits). In-layer pipes and signals are checked again after each pause. After a wake-up that the
+// caller did not count as ready (a hang-up it did not ask for, say), the next pause is a plain sleep, so a host fd
+// stuck in that state cannot turn the wait into a spin.
+void md_poll_pause(struct pollfd *host, int count, bool *woke) {
+    if (count > 0 && !*woke) {
+        *woke = poll(host, (nfds_t)count, 2) > 0;
+        return;
+    }
+    *woke = false;
+    struct timespec pause = {0, 2 * 1000 * 1000};
+    nanosleep(&pause, NULL);
+}
+
 struct linux_pollfd { int32_t fd; int16_t events, revents; };
 
 static int64_t deadline_ns(const struct md_linux_timespec *t) {
@@ -938,6 +964,13 @@ SYS(ppoll) {
     int64_t deadline = deadline_ns(G(a2));
     bool guest_only = true;
     for (uint64_t i = 0; i < a1; i++) if (fds[i].fd >= 0 && !md_fd_guest_only(p, fds[i].fd)) guest_only = false;
+    struct pollfd host[64];
+    int nhost = 0;
+    for (uint64_t i = 0; i < a1 && nhost < 64; i++) {
+        int h = fds[i].fd >= 0 ? md_fd_host_pollable(p, fds[i].fd) : -1;
+        if (h >= 0) host[nhost++] = (struct pollfd){h, (short)(fds[i].events & (POLLIN | POLLOUT | POLLPRI)), 0};
+    }
+    bool woke = false;
     for (;;) {
         int ready = 0;
         for (uint64_t i = 0; i < a1; i++) {
@@ -949,8 +982,7 @@ SYS(ppoll) {
             return ready;
         int r = a2 || !guest_only ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
         if (r) return r;
-        struct timespec pause = {0, 2 * 1000 * 1000};
-        nanosleep(&pause, NULL);
+        md_poll_pause(host, nhost, &woke);
     }
 }
 
@@ -972,6 +1004,14 @@ SYS(pselect6) {
     // and programs retry with the same sets. Clearing not-ready bits before an interrupted return left xdemineur
     // selecting on nothing once a signal had come in before its X server's events.
     size_t bytes = (size_t)(n < 0 ? 0 : n > 1024 ? 1024 : n + 7) / 8;
+    struct pollfd host[64];
+    int nhost = 0;
+    for (int i = 0; i < n && i < 1024 && nhost < 64; i++) {
+        bool wi = want_in[i / 64] >> (i % 64) & 1, wo = want_out[i / 64] >> (i % 64) & 1;
+        int h = wi || wo ? md_fd_host_pollable(p, i) : -1;
+        if (h >= 0) host[nhost++] = (struct pollfd){h, (short)((wi ? POLLIN : 0) | (wo ? POLLOUT : 0)), 0};
+    }
+    bool woke = false;
     for (;;) {
         int ready = 0;
         uint64_t got_in[16] = {0}, got_out[16] = {0};
@@ -993,8 +1033,7 @@ SYS(pselect6) {
         }
         int r = t || !guest_only ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
         if (r) return r;
-        struct timespec pause = {0, 2 * 1000 * 1000};
-        nanosleep(&pause, NULL);
+        md_poll_pause(host, nhost, &woke);
     }
 }
 

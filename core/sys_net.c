@@ -130,6 +130,14 @@ static long queue_connection_locked(struct md_unix_name *n, int *out) {
     }
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return HOSTERR();
+    // Darwin's AF_UNIX stream buffers are a few KiB: a frame from an X client or the X server's RFB output (most of
+    // a megabyte) then needs dozens of waits for the reader. Larger buffers let each side move a frame in a few
+    // writes; Linux caps the request at its own maximum.
+    for (int i = 0; i < 2; i++) {
+        int size = 1 << 20;
+        setsockopt(pair[i], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+        setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    }
     // The notifier is non-blocking: a full backlog refuses the connection.
     if (write(n->notify, "c", 1) != 1) { close(pair[0]); close(pair[1]); return -MD_ECONNREFUSED; }
     socket_host_flags(pair[1], false);

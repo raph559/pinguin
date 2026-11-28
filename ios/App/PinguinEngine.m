@@ -257,10 +257,6 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
 }
 
 - (void)startMinesWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
-    // Mines does not react to input on the device: trace the socket I/O and waits of the session, epoll_pwait (22),
-    // read/write/readv/writev (63-66), pselect6/ppoll (72, 73), sendto/recvfrom (206, 207), sendmsg/recvmsg (211, 212).
-    // Read once, at the first guest syscall: one run per launch keeps it to this session.
-    setenv("MD_NATIVE_TRACE_ONLY", "22,63,64,65,66,72,73,206,207,211,212", 1);
     [self startX11Clients:@[@[@"/opt/pinguin/xdemineur", @"-geometry", @"24x14+135+50", @"-m", @"45"]] env:@[]
                        gl:NO line:line attach:attach];
 }
