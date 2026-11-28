@@ -85,6 +85,7 @@ struct md_thread {
     bool waiting;           // inside an untimed wait in the layer
     int in_syscall;         // syscall number + 1 while a handler runs, for md_native_dump
     bool parked;            // stopped while its process forks
+    uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }

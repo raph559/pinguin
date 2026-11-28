@@ -41,13 +41,31 @@ SYS(set_tid_address) {
     return ctx->thread->tid;
 }
 
-SYS(set_robust_list) { UNUSED_ARGS; return 0; }
+// The list is kept only to be read back (Steam checks it); a dying thread's robust futexes are not released.
+SYS(set_robust_list) {
+    UNUSED_ARGS;
+    if (a1 != 24) return -MD_EINVAL;
+    ctx->thread->robust_head = a0;
+    ctx->thread->robust_len = a1;
+    return 0;
+}
 
-// Robust futex lists are not kept: report an empty one.
 SYS(get_robust_list) {
     UNUSED_ARGS;
-    if (a1) *(uint64_t *)(uintptr_t)a1 = 0;
-    if (a2) *(uint64_t *)(uintptr_t)a2 = 24;
+    struct md_thread *t = ctx->thread;
+    if (a0 && (int)a0 != t->tid) {
+        struct md_proc *p = PROC(ctx);
+        pthread_mutex_lock(&p->lock);
+        for (t = p->threads; t && t->tid != (int)a0; t = t->next) {}
+        uint64_t head = t ? t->robust_head : 0, len = t ? t->robust_len : 0;
+        pthread_mutex_unlock(&p->lock);
+        if (!t) return -MD_ESRCH;
+        *(uint64_t *)(uintptr_t)a1 = head;
+        *(uint64_t *)(uintptr_t)a2 = len;
+        return 0;
+    }
+    *(uint64_t *)(uintptr_t)a1 = t->robust_head;
+    *(uint64_t *)(uintptr_t)a2 = t->robust_len ? t->robust_len : 24;
     return 0;
 }
 SYS(rseq) { UNUSED_ARGS; return -MD_ENOSYS; }

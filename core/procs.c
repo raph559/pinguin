@@ -228,6 +228,8 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
     if (stack) t->ctx.sp = stack;
     if (flags & 0x80000) t->ctx.tpidr = tls;  // CLONE_SETTLS
     t->sigmask = ctx->thread->sigmask;
+    t->robust_head = ctx->thread->robust_head;
+    t->robust_len = ctx->thread->robust_len;
     if (flags & 0x01000000) *(int32_t *)(uintptr_t)child_tid = c->pid;  // CLONE_CHILD_SETTID
     if (flags & 0x00200000) t->clear_child_tid = child_tid;               // CLONE_CHILD_CLEARTID
     c->frozen_parent = p;

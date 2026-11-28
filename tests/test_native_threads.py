@@ -128,6 +128,29 @@ class TimerfdTests(unittest.TestCase):
                           "disarmed True", "inotify True True", ""], result.stderr)
 
 
+ROBUST = """
+import ctypes, threading
+libc = ctypes.CDLL(None, use_errno=True)
+def head():
+    h, n = ctypes.c_void_p(), ctypes.c_size_t()
+    assert libc.syscall(100, 0, ctypes.byref(h), ctypes.byref(n)) == 0
+    return h.value, n.value
+main = head()
+print('main', main[0] is not None and main[0] != 0, main[1])
+other = []
+t = threading.Thread(target=lambda: other.append(head()))
+t.start(); t.join()
+print('threads differ', other[0][0] != main[0])
+"""
+
+
+class RobustListTests(unittest.TestCase):
+    def test_get_robust_list_returns_glibc_head(self):
+        # Steam aborts with "robust_list is corrupt" unless it reads back the head glibc registered.
+        result = run_guest(["/usr/bin/python3", "-c", ROBUST], timeout=300)
+        self.assertEqual(result.stdout, b"main True 24\nthreads differ True\n", result.stderr)
+
+
 class EventfdTests(unittest.TestCase):
     def test_eventfd(self):
         result = run_guest(["/usr/bin/python3", "-c", EVENTFD], timeout=300)
