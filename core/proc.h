@@ -30,6 +30,7 @@ struct md_fdtable;
 struct md_proc {
     int pid, ppid, pgid, sid;
     int root_fd;                // host directory fd of the guest root
+    char root_path[MD_PATH_MAX]; // host path of the guest root, for Unix socket addresses
     char cwd[MD_PATH_MAX];      // guest path
     char exe[MD_PATH_MAX];      // guest path of the running image
     uint32_t umask;

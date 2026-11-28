@@ -75,4 +75,5 @@ void md_sys_init_all(void) {
     md_sys_init_proc();
     md_sys_init_poll();
     md_sys_init_timer();
+    md_sys_init_net();
 }

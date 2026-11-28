@@ -135,75 +135,12 @@ SYS(epoll_pwait2) {
     return epoll_wait_until(ctx, (int)a0, G(a1), (int)a2, t ? t->tv_sec * 1000 + t->tv_nsec / 1000000 : -1);
 }
 
-// ---- local sockets and descriptor ranges ----
+// ---- descriptor ranges ----
 
-SYS(socketpair) {
-    UNUSED_ARGS;
-    if (a0 != 1) return -MD_EOPNOTSUPP;  // AF_UNIX only for now
-    int type = (int)a1 & 0xf;
-    int fds[2];
-    if (socketpair(AF_UNIX, type, 0, fds)) return HOSTERR();
-    bool cloexec = a1 & 0x80000, nonblock = a1 & 0x800;
-    int out[2];
-    for (int i = 0; i < 2; i++) {
-        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
-#ifdef SO_NOSIGPIPE
-        int yes = 1;
-        setsockopt(fds[i], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
-#endif
-        struct md_file *f = md_file_host(fds[i], 2 | (nonblock ? MD_O_NONBLOCK : 0), NULL);
-        if (!f) { close(fds[i]); return -MD_ENOMEM; }
-        if (nonblock) fcntl(fds[i], F_SETFL, O_NONBLOCK);
-        out[i] = md_fd_install(PROC(ctx), f, 0, cloexec);
-        if (out[i] < 0) return out[i];
-    }
-    int *dst = G(a3);
-    dst[0] = out[0];
-    dst[1] = out[1];
-    return 0;
-}
 
-SYS(shutdown) {
-    UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    long r = f->kind == MD_FILE_HOST ? (shutdown(f->host_fd, (int)a1) ? HOSTERR() : 0) : -MD_ENOTSOCK;
-    md_file_unref(f);
-    return r;
-}
 
-static int host_msg_flags(uint64_t l) {
-    int h = 0;
-    if (l & 0x2) h |= MSG_PEEK;
-    if (l & 0x40) h |= MSG_DONTWAIT;
-    if (l & 0x100) h |= MSG_WAITALL;
-    return h;
-}
 
-SYS(recvfrom) {
-    UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    long r;
-    if (f->kind != MD_FILE_HOST) r = -MD_ENOTSOCK;
-    else {
-        r = md_wait_readable(f);
-        if (!r) { r = recvfrom(f->host_fd, G(a1), (size_t)a2, host_msg_flags(a3), NULL, NULL); if (r < 0) r = HOSTERR(); }
-        if (r >= 0 && a5) *(uint32_t *)G(a5) = 0;
-    }
-    md_file_unref(f);
-    return r;
-}
 
-SYS(sendto) {
-    UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    long r = f->kind != MD_FILE_HOST ? -MD_ENOTSOCK : send(f->host_fd, G(a1), (size_t)a2, host_msg_flags(a3));
-    if (r < 0 && f->kind == MD_FILE_HOST) r = errno == EPIPE ? (md_signal_raise_thread(ctx, 13), -MD_EPIPE) : HOSTERR();
-    md_file_unref(f);
-    return r;
-}
 
 SYS(close_range) {
     UNUSED_ARGS;
@@ -223,5 +160,5 @@ SYS(close_range) {
 
 void md_sys_init_poll(void) {
     REG(20, epoll_create1); REG(21, epoll_ctl); REG(22, epoll_pwait); REG(441, epoll_pwait2);
-    REG(199, socketpair); REG(210, shutdown); REG(436, close_range); REG(207, recvfrom); REG(206, sendto);
+    REG(436, close_range);
 }

@@ -1,0 +1,75 @@
+import os
+import time
+import unittest
+
+from native_helpers import ROOT, bash, build, run_guest
+
+ECHO = """
+import socket, threading
+family = socket.{family}
+server = socket.socket(family, socket.SOCK_STREAM)
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind({address})
+server.listen(1)
+address = server.getsockname()
+def serve():
+    conn, _ = server.accept()
+    conn.sendall(conn.recv(16))
+    conn.close()
+threading.Thread(target=serve).start()
+client = socket.socket(family, socket.SOCK_STREAM)
+client.connect(address)
+client.sendall(b"ping")
+print(client.recv(16).decode())
+"""
+
+
+class NetworkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build()
+
+    def python(self, script, timeout=300):
+        return run_guest(["/usr/bin/python3", "-c", script], timeout=timeout)
+
+    def test_unix_echo(self):
+        result = self.python("import os\ntry: os.unlink('/tmp/s')\nexcept OSError: pass\n" +
+                             ECHO.format(family="AF_UNIX", address="'/tmp/s'"))
+        self.assertEqual(result.stdout, b"ping\n", result.stderr)
+
+    def test_tcp_echo(self):
+        result = self.python(ECHO.format(family="AF_INET", address="('127.0.0.1', 0)"))
+        self.assertEqual(result.stdout, b"ping\n", result.stderr)
+
+    def test_scm_rights(self):
+        script = ("import socket, os\n"
+                  "a, b = socket.socketpair()\n"
+                  "fd = os.open('/etc/os-release', os.O_RDONLY)\n"
+                  "socket.send_fds(a, [b'x'], [fd])\n"
+                  "msg, fds, flags, addr = socket.recv_fds(b, 1, 1)\n"
+                  "print(b'Ubuntu' in os.read(fds[0], 4096))\n")
+        result = self.python(script)
+        self.assertEqual(result.stdout, b"True\n", result.stderr)
+
+    def test_long_unix_path(self):
+        # Fits in Linux's 108-byte sun_path, but not once prefixed with the host path of the root.
+        name = "/tmp/" + "d" * 40 + "/" + "s" * 50
+        script = (f"import os, socket\nos.makedirs('{os.path.dirname(name)}', exist_ok=True)\n"
+                  f"s = socket.socket(socket.AF_UNIX)\ns.bind('{name}')\ns.listen(1)\n"
+                  f"c = socket.socket(socket.AF_UNIX)\nc.connect('{name}')\nprint('connected')\n")
+        result = self.python(script)
+        self.assertEqual(result.stdout, b"connected\n", result.stderr)
+        # The long path does not fit in sun_path: no host socket may land outside the root or the socket dir.
+        self.assertFalse(os.path.exists("/" + "s" * 50))
+
+    def test_kill_blocked_accept(self):
+        started = time.monotonic()
+        script = ("python3 -c \"import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); s.accept()\" & "
+                  "pid=$!; sleep 2; kill $pid; wait $pid; echo $?")
+        result = bash(script, timeout=120)
+        self.assertEqual(result.stdout, b"143\n", result.stderr)
+        self.assertLess(time.monotonic() - started, 60)
+
+
+if __name__ == "__main__":
+    unittest.main()

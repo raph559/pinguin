@@ -171,6 +171,7 @@ static long wait_host_fd(struct md_file *f, short events) {
 }
 
 long md_wait_readable(struct md_file *f) { return wait_host_fd(f, POLLIN); }
+long md_wait_writable(struct md_file *f) { return wait_host_fd(f, POLLOUT); }
 
 static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) {
     switch (f->kind) {

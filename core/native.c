@@ -172,6 +172,7 @@ int md_native_run(const md_native_config *cfg) {
     if (!p) return 127 << 8;
     p->ppid = 1;
     p->root_fd = open(cfg->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (!realpath(cfg->root, p->root_path)) snprintf(p->root_path, sizeof(p->root_path), "%s", cfg->root);
     if (p->root_fd < 0) { md_log(p, "cannot open guest root %s", cfg->root); return 127 << 8; }
     if (cfg->cwd) snprintf(p->cwd, sizeof(p->cwd), "%s", cfg->cwd);
     for (int i = 0; i < 3; i++) {

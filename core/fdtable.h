@@ -22,6 +22,8 @@ struct md_file {
     int fifo_end;          // 1 read, 2 write, 3 both, for FIFOs opened by the guest
     int host_mode;         // S_IFMT of the host fd once known, 0 before
     void *object;          // MD_FILE_OBJECT state (epoll, eventfd, ...)
+    uint8_t sockname[112]; // guest AF_UNIX address a socket was bound to
+    uint32_t sockname_len;
     void (*object_free)(void *object);
 };
 
