@@ -80,7 +80,8 @@ struct md_thread {
     bool syscall_interrupted;
     int fault_pending, fault_code;  // synchronous fault being delivered
     uint64_t fault_addr;
-    uint64_t fault_host_code, fault_host_pc;  // the host's exception code and faulting host pc, for crash logs
+    uint64_t fault_host_code, fault_host_pc;
+    uint64_t orig_x[3];  // a syscall's first arguments as it entered (MD_NATIVE_TRACE_ERRORS)  // the host's exception code and faulting host pc, for crash logs
     bool suspend_mask_active;  // rt_sigsuspend: the frame must save the caller's mask, not the suspend mask
     uint64_t suspend_saved_mask;
     bool waiting;           // inside an untimed wait in the layer

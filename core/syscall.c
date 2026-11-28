@@ -45,9 +45,39 @@ static const char *const known_names[] = {
 int md_trace_syscalls = -1;
 // MD_NATIVE_TRACE_ONLY=194,196 limits tracing to those syscall numbers.
 static bool trace_only[MAX_SYSCALL], trace_filtered;
+// MD_NATIVE_TRACE_ERRORS=1 logs failing syscalls (not the routine failures below), up to a limit.
+static bool trace_errors;
+static atomic_int error_lines;
+
+// Syscalls whose first or second argument is a path, for the error trace: {number, index of the path argument}.
+static const struct { unsigned nr, arg; } path_syscalls[] = {
+    {34, 1}, {35, 1}, {36, 0}, {37, 1}, {38, 1}, {48, 1}, {53, 1}, {56, 1}, {78, 1}, {79, 1}, {88, 1},
+    {276, 1}, {291, 1}, {439, 1},
+};
+
+// Failures programs meet all the time and handle: not worth a line.
+static bool routine_failure(unsigned nr, long r) {
+    if (r == -MD_EAGAIN || r == -MD_EINTR || r == -MD_ETIMEDOUT || r == -25 /* ENOTTY */) return true;
+    if (r == -MD_ENOENT) return nr == 56 || nr == 79 || nr == 48 || nr == 439 || nr == 78 || nr == 291 || nr == 35;
+    if (r == -MD_EEXIST) return nr == 34;
+    return false;
+}
+
+static void trace_error(md_ctx *ctx, unsigned nr, long r) {
+    if (atomic_fetch_add(&error_lines, 1) >= 3000) return;
+    const char *path = NULL;
+    if (r != -MD_EFAULT)
+        for (size_t i = 0; i < sizeof(path_syscalls) / sizeof(path_syscalls[0]); i++)
+            if (path_syscalls[i].nr == nr) path = (const char *)(uintptr_t)ctx->thread->orig_x[path_syscalls[i].arg];
+    md_log(ctx->thread->proc, "pid %d tid %d: %s(0x%llx, 0x%llx, 0x%llx) failed with %ld%s%.160s%s", ctx->thread->proc->pid,
+           ctx->thread->tid, names[nr] ? names[nr] : "?", (unsigned long long)ctx->thread->orig_x[0],
+           (unsigned long long)ctx->thread->orig_x[1], (unsigned long long)ctx->thread->orig_x[2], r,
+           path ? " (path \"" : "", path ? path : "", path ? "\")" : "");
+}
 
 static void init_trace(void) {
     md_trace_syscalls = getenv("MD_NATIVE_TRACE") ? atoi(getenv("MD_NATIVE_TRACE")) : 0;
+    trace_errors = getenv("MD_NATIVE_TRACE_ERRORS") && strcmp(getenv("MD_NATIVE_TRACE_ERRORS"), "0");
     const char *only = getenv("MD_NATIVE_TRACE_ONLY");
     for (char *end; only && *only; only = *end ? end + 1 : end) {
         long nr = strtol(only, &end, 10);
@@ -65,6 +95,7 @@ long md_syscall(md_ctx *ctx) {
         uint64_t a0 = ctx->x[0];
         bool traced = md_trace_syscalls && (!trace_filtered || trace_only[nr]);
         ctx->thread->orig_x0 = a0;
+        if (trace_errors) memcpy(ctx->thread->orig_x, ctx->x, sizeof(ctx->thread->orig_x));
         if (traced && md_trace_syscalls > 1)
             md_log(ctx->thread->proc, "pid %d enter %s(0x%llx, 0x%llx, 0x%llx)", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2]);
@@ -73,6 +104,7 @@ long md_syscall(md_ctx *ctx) {
         ctx->thread->in_syscall = 0;
         ctx->thread->syscall_interrupted = r == -MD_EINTR && nr != 139 && nr != 133;
         md_wait_done(ctx);
+        if (trace_errors && !traced && r < 0 && r >= -4095 && !routine_failure(nr, r)) trace_error(ctx, nr, r);
         if (traced)
             md_log(ctx->thread->proc, "pid %d %s(0x%llx, 0x%llx, 0x%llx) = %ld", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2], r);

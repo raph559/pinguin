@@ -463,6 +463,8 @@ static BOOL engine_started;
 - (void)startSteamWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     // Process exits with their program names: the client restarts helpers that fail.
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    // Every failing syscall (but routine ones) with its path: Steam's updater fails to unpack libcef.so on the phone.
+    setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
     _geometry = @"1280x800";  // the Steam Deck's screen, which this client build targets
     NSString *steam = @"/home/deck/.local/share/Steam";
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
