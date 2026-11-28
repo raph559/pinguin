@@ -1,0 +1,167 @@
+"""Build ios/build/Pinguin.ipa: the test app, the engine, its Linux root and ANGLE (EGL/GLES on Metal).
+
+Runs on Linux (or WSL) with an iOS SDK installed as a Swift SDK and an LLVM that knows it (swiftly's clang), after
+tools/host-toolchain.sh has prepared the guest root. The IPA is unsigned: LiveContainer signs it on install.
+"""
+
+from pathlib import Path
+import argparse
+import hashlib
+import json
+import os
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+from native_root import native_root
+
+IOS = Path(__file__).resolve().parents[1]
+REPO = IOS.parent
+BUILD = IOS / "build"
+CACHE = Path(os.environ.get("PINGUIN_CACHE", Path.home() / ".cache/pinguin-port"))
+NATIVE_CACHE = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin-native"))
+# ANGLE's EGL and GLESv2 frameworks are taken from UTM's release: only they are embedded, not UTM or QEMU.
+UTM_IPA = ("UTM-JIT.ipa", "https://github.com/utmapp/UTM/releases/download/v5.0.9-2/UTM.ipa",
+           "81a01267b5785e10e868e6ad8a471efa66e267fb8f189fd971c6511a48bcc0c5")
+
+
+def fetch(name, url, sha256):
+    target = CACHE / name
+    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == sha256:
+        return target
+    CACHE.mkdir(parents=True, exist_ok=True)
+    partial = target.with_suffix(".part")
+    subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error", "--output", partial, url], check=True)
+    if hashlib.sha256(partial.read_bytes()).hexdigest() != sha256:
+        partial.unlink()
+        raise RuntimeError(f"checksum mismatch for {name}")
+    partial.replace(target)
+    return target
+
+
+def apple_sdk():
+    if override := os.environ.get("IPHONEOS_SDK"):
+        return Path(override)
+    if platform.system() == "Darwin":
+        return Path(subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip())
+    candidates = []
+    for config in (Path.home() / ".swiftpm/swift-sdks").glob("*/swift-sdk.json"):
+        target = json.loads(config.read_text()).get("targetTriples", {}).get("arm64-apple-ios")
+        if target:
+            candidates.append(config.parent / target["sdkRootPath"])
+    if len(candidates) != 1:
+        raise RuntimeError("Set IPHONEOS_SDK to the installed iPhoneOS SDK directory.")
+    return candidates[0]
+
+
+def ios_compiler():
+    sdk = apple_sdk()
+    runtime = []
+    if platform.system() == "Darwin":
+        compiler = ["xcrun", "--sdk", "iphoneos", "clang"]
+    else:
+        bundled = next((p / "toolset/bin/ld64.lld" for p in sdk.parents if (p / "toolset/bin/ld64.lld").is_file()), None)
+        compiler = ["clang", f"--ld-path={bundled}", "-mlinker-version=1115.7"] if bundled else ["clang", "-fuse-ld=lld"]
+        for parent in sdk.parents:
+            runtimes = sorted(parent.glob("Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/*/lib/darwin/libclang_rt.ios.a"))
+            if runtimes:
+                runtime = runtimes[-1:]
+                break
+    return [*compiler, "-target", "arm64-apple-ios15.0", "-isysroot", sdk, "-Os",
+            "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *runtime]
+
+
+def compile_app(app):
+    engine = [*sorted((REPO / "core").glob("*.c")), *sorted((REPO / "core").glob("*_darwin.S")),
+              REPO / "host/host_darwin.c", REPO / "gl/host_gl.c"]
+    shell = [*sorted((IOS / "App").glob("*.m")), *sorted((IOS / "App").glob("*.c"))]
+    subprocess.run([*ios_compiler(), "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit",
+                    "-framework", "CoreGraphics", "-Wl,-rpath,@executable_path/Frameworks",
+                    "-I", IOS / "external/libarchive", "-larchive", "-lz",
+                    "-I", REPO / "include", "-I", REPO / "core", "-I", REPO / "host", "-I", REPO / "gl",
+                    "-Wno-missing-field-initializers", *shell, *engine, "-o", app / "Pinguin"], check=True)
+
+
+def embed_angle(app):
+    inspect = (["xcrun", "otool", "-L"] if platform.system() == "Darwin"
+               else ["llvm-objdump", "--macho", "--dylibs-used"])
+    root = "Payload/UTM.app/"
+    prefix = root + "Frameworks/"
+    todo, copied = ["EGL", "GLESv2"], set()
+    with zipfile.ZipFile(fetch(*UTM_IPA)) as distribution:
+        members = distribution.namelist()
+        while todo:
+            name = todo.pop()
+            if name in copied:
+                continue
+            copied.add(name)
+            folder = name + ".framework/"
+            for member in members:
+                if member.startswith(prefix + folder) and not member.endswith("/"):
+                    dest = app / "Frameworks" / member[len(prefix):]
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with distribution.open(member) as source, dest.open("wb") as out:
+                        shutil.copyfileobj(source, out)
+            executable = app / "Frameworks" / folder / name
+            executable.chmod(0o755)
+            loads = subprocess.check_output([*inspect, executable], text=True)
+            todo.extend(re.findall(r"@(?:rpath/|loader_path/\.\./|executable_path/Frameworks/)([^/\s]+)\.framework/", loads))
+        (app / "ANGLE-Licenses.plist").write_bytes(distribution.read(root + "Settings.bundle/License.plist"))
+    print(f"Embedded ANGLE: {', '.join(sorted(copied))}", flush=True)
+
+
+def guest_root(app):
+    env = NATIVE_CACHE / "env.sh"
+    if not env.exists():
+        raise RuntimeError("Run tools/host-toolchain.sh first: it prepares the guest root and the cross toolchain.")
+    subprocess.run(["bash", "-c", f". {env} && make -s -C {REPO} guests gl"], check=True)
+    root = Path(os.environ.get("MD_ROOT", NATIVE_CACHE / "root"))
+    guests, gl = REPO / "build/linux/guest", REPO / "build/linux/gl"
+    mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
+    extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
+              "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
+              "/opt/pinguin/gl/libEGL.so.1": gl / "libEGL.so.1", "/opt/pinguin/gl/libGLESv2.so.2": gl / "libGLESv2.so.2",
+              "/opt/pinguin/es2gears_x11": mesa / "es2gears_x11.aarch64-linux-gnu",
+              "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu"}
+    native_root(root, extras, app / "NativeRoot.tar")
+
+
+def package(version, build):
+    BUILD.mkdir(parents=True, exist_ok=True)
+    output = BUILD / f"Pinguin-{version}.ipa"
+    with tempfile.TemporaryDirectory(prefix="pinguin-ipa-") as tmp:
+        work = Path(tmp)
+        app = work / "Payload/Pinguin.app"
+        app.mkdir(parents=True)
+        compile_app(app)
+        embed_angle(app)
+        guest_root(app)
+        shutil.copyfile(REPO / "LICENSE", app / "LICENSE")
+        shutil.copyfile(IOS / "external/libarchive/COPYING", app / "libarchive-LICENSE")
+        with (IOS / "App/Info.plist").open("rb") as source:
+            info = plistlib.load(source)
+        info["CFBundleShortVersionString"], info["CFBundleVersion"] = version, build
+        (app / "Info.plist").write_bytes(plistlib.dumps(info))
+        partial = output.with_suffix(".part")
+        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
+            for path in sorted(app.rglob("*")):
+                if path.is_file():
+                    archive.write(path, path.relative_to(work))
+        partial.replace(output)
+    print(output)
+    return output
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    with (IOS / "App/Info.plist").open("rb") as source:
+        defaults = plistlib.load(source)
+    parser.add_argument("--version", default=defaults["CFBundleShortVersionString"])
+    parser.add_argument("--build", default=defaults["CFBundleVersion"],
+                        help="CFBundleVersion; raise it with every install, the app unpacks its root once per build")
+    options = parser.parse_args()
+    package(options.version, options.build)

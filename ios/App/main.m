@@ -1,0 +1,210 @@
+// Pinguin's iOS test shell: runs the engine's self-test and its X11 sessions (Mines, GL gears) and shows the
+// X server's screen through its RFB socket.
+#import <UIKit/UIKit.h>
+#import "PinguinEngine.h"
+#include "RFB.h"
+
+// The X server's screen. Touches become pointer events, typed text becomes key events.
+@interface Screen : UIImageView <UIKeyInput>
+@property(nonatomic) MDRFB *rfb;
+@property(nonatomic, strong) dispatch_queue_t input;
+@end
+
+@implementation Screen {
+    uint8_t _buttons;
+}
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (BOOL)hasText { return YES; }
+- (void)press:(uint32_t)keysym {
+    MDRFB *rfb = self.rfb;
+    if (!rfb) return;
+    dispatch_async(self.input, ^{ md_rfb_key(rfb, keysym, 1); md_rfb_key(rfb, keysym, 0); });
+}
+- (void)deleteBackward { [self press:0xff08]; }
+- (void)insertText:(NSString *)text {
+    NSData *data = [text dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
+    const uint32_t *chars = data.bytes;
+    for (NSUInteger i = 0; i < data.length / 4; i++) {
+        uint32_t c = chars[i];
+        [self press:c == '\n' || c == '\r' ? 0xff0d : c <= 255 ? c : 0x01000000 | c];
+    }
+}
+- (void)sendTouch:(UITouch *)touch buttons:(uint8_t)buttons {
+    MDRFB *rfb = self.rfb;
+    if (!self.image || !rfb) return;
+    CGSize size = self.image.size;
+    CGFloat scale = MIN(self.bounds.size.width / size.width, self.bounds.size.height / size.height);
+    if (scale <= 0) return;
+    CGPoint p = [touch locationInView:self];
+    CGFloat x = (p.x - (self.bounds.size.width - size.width * scale) / 2) / scale;
+    CGFloat y = (p.y - (self.bounds.size.height - size.height * scale) / 2) / scale;
+    if (buttons && !_buttons && (x < 0 || x >= size.width || y < 0 || y >= size.height)) return;
+    _buttons = buttons;
+    uint16_t px = (uint16_t)MIN(MAX(x, 0), size.width - 1), py = (uint16_t)MIN(MAX(y, 0), size.height - 1);
+    dispatch_async(self.input, ^{ md_rfb_pointer(rfb, px, py, buttons); });
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self sendTouch:touches.anyObject buttons:1]; }
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_buttons) [self sendTouch:touches.anyObject buttons:_buttons];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_buttons) [self sendTouch:touches.anyObject buttons:0];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesEnded:touches withEvent:event];
+}
+@end
+
+@interface Home : UIViewController
+@end
+
+@implementation Home {
+    PinguinEngine *_engine;
+    Screen *_screen;
+    UITextView *_log;
+    NSMutableString *_text;
+    NSArray<UIButton *> *_buttons;
+    BOOL _sessionStarted;
+}
+
+static void receive_frame(void *context, unsigned width, unsigned height, const uint8_t *bgra) {
+    Screen *screen = (__bridge Screen *)context;
+    NSData *data = [NSData dataWithBytes:bgra length:(size_t)width * height * 4];
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGImageRef image = CGImageCreate(width, height, 8, 32, width * 4, rgb,
+                                     kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, provider, NULL, false,
+                                     kCGRenderingIntentDefault);
+    if (image) {
+        UIImage *frame = [UIImage imageWithCGImage:image];
+        // Waiting for the main queue keeps frames from piling up while the view is suspended.
+        dispatch_sync(dispatch_get_main_queue(), ^{ screen.image = frame; });
+        CGImageRelease(image);
+    }
+    CGColorSpaceRelease(rgb);
+    CGDataProviderRelease(provider);
+}
+
+- (UIButton *)button:(NSString *)title action:(SEL)action {
+    UIButtonConfiguration *config = [UIButtonConfiguration filledButtonConfiguration];
+    config.title = title;
+    UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Pinguin";
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    _engine = [PinguinEngine new];
+    _text = [NSMutableString string];
+
+    _buttons = @[[self button:@"Self-test" action:@selector(selfTest)], [self button:@"Mines" action:@selector(mines)],
+                 [self button:@"GL gears" action:@selector(gears)]];
+    UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:_buttons];
+    actions.axis = UILayoutConstraintAxisHorizontal;
+    actions.distribution = UIStackViewDistributionFillEqually;
+    actions.spacing = 8;
+
+    _screen = [Screen new];
+    _screen.contentMode = UIViewContentModeScaleAspectFit;
+    _screen.backgroundColor = UIColor.blackColor;
+    _screen.userInteractionEnabled = YES;
+    _screen.input = dispatch_queue_create("pinguin.input", DISPATCH_QUEUE_SERIAL);
+
+    _log = [UITextView new];
+    _log.editable = NO;
+    _log.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    _log.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    _log.layer.cornerRadius = 8;
+
+    for (UIView *v in @[actions, _screen, _log]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view addSubview:v];
+    }
+    UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [actions.topAnchor constraintEqualToAnchor:g.topAnchor constant:8],
+        [actions.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],
+        [actions.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16],
+        [_screen.topAnchor constraintEqualToAnchor:actions.bottomAnchor constant:8],
+        [_screen.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+        [_screen.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+        [_screen.heightAnchor constraintEqualToAnchor:_screen.widthAnchor multiplier:480.0 / 854.0],
+        [_log.topAnchor constraintEqualToAnchor:_screen.bottomAnchor constant:8],
+        [_log.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:8],
+        [_log.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-8],
+        [_log.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-8],
+    ]];
+    NSBundle *bundle = NSBundle.mainBundle;
+    [self append:[NSString stringWithFormat:@"Pinguin %@ (%@). Open it with Launch with JIT in LiveContainer.",
+                                            [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
+                                            [bundle objectForInfoDictionaryKey:@"CFBundleVersion"]]];
+}
+
+- (void)append:(NSString *)line {
+    [_text appendString:line];
+    [_text appendString:@"\n"];
+    if (_text.length > 200000) [_text deleteCharactersInRange:NSMakeRange(0, _text.length - 150000)];
+    _log.text = _text;
+    [_log scrollRangeToVisible:NSMakeRange(_text.length, 0)];
+}
+
+- (void)selfTest {
+    __weak Home *weak = self;
+    [_engine runSelfTestWithLine:^(NSString *line) { [weak append:line]; }];
+}
+
+// One X session per launch: the X server keeps running until the app quits.
+- (void)startSession:(BOOL)gears {
+    if (_sessionStarted) { [self append:@"An X session is already running; quit Pinguin to start another."]; return; }
+    _sessionStarted = YES;
+    for (UIButton *b in _buttons) b.enabled = [b.configuration.title isEqualToString:@"Self-test"];
+    __weak Home *weak = self;
+    void (^line)(NSString *) = ^(NSString *text) { [weak append:text]; };
+    void (^attach)(int) = ^(int fd) { [weak attachScreen:fd]; };
+    if (gears) [_engine startGearsWithLine:line attach:attach];
+    else [_engine startMinesWithLine:line attach:attach];
+}
+
+- (void)mines { [self startSession:NO]; }
+- (void)gears { [self startSession:YES]; }
+
+- (void)attachScreen:(int)fd {
+    MDRFB *rfb = md_rfb_new(fd);
+    if (!rfb) { close(fd); [self append:@"MD NATIVE FAIL display: out of memory"]; return; }
+    _screen.rfb = rfb;
+    [_screen becomeFirstResponder];
+    Screen *screen = _screen;
+    __weak Home *weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char message[128] = "";
+        md_rfb_run(rfb, receive_frame, (__bridge void *)screen, message, sizeof(message));
+        NSString *line = [NSString stringWithFormat:@"MD NATIVE display closed: %s", message];
+        dispatch_async(dispatch_get_main_queue(), ^{ [weak append:line]; });
+    });
+}
+@end
+
+@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, strong) UIWindow *window;
+@end
+
+@implementation SceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:[Home new]];
+    [self.window makeKeyAndVisible];
+}
+@end
+
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation AppDelegate
+@end
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class)); }
+}

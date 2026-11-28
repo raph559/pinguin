@@ -1,0 +1,45 @@
+# Pinguin for iOS
+
+A small test app for running Pinguin on an iPhone or iPad. It runs the engine's self-test and two X11 sessions:
+
+- **Mines:** `Xtigervnc` with `xdemineur`.
+- **GL gears:** `es2_info` and `es2gears_x11` drawing through ANGLE on Metal.
+
+The X server's screen is shown through its RFB socket, so touches and typed text reach the session.
+
+The app contains:
+
+- the engine (`core/`, `host/host_darwin.c`, `gl/host_gl.c`);
+- a guest root (`NativeRoot.tar`, unpacked once per build);
+- ANGLE's `EGL` and `GLESv2` frameworks, taken from UTM's release. Nothing else from UTM is embedded.
+
+## Build
+
+The app builds on Linux or WSL. You need:
+
+- an iPhoneOS SDK installed as a Swift SDK (or `IPHONEOS_SDK` set to its directory);
+- swiftly's clang on `PATH`;
+- the guest root and cross toolchain from `tools/host-toolchain.sh`.
+
+```sh
+export PATH="$HOME/.local/share/swiftly/bin:$PATH"
+python3 ios/tools/package.py --version 0.1.0 --build 1
+```
+
+This writes `ios/build/Pinguin-<version>.ipa`. Raise `--build` with every install: the app unpacks its guest root only when the build number changes.
+
+## Run
+
+Pinguin needs JIT, which iOS grants only while a debugger is attached.
+
+1. Install the unsigned IPA into LiveContainer.
+2. Start it with **Launch with JIT**, using StikDebug, which also answers the engine's `brk #0x69` requests to make JIT pages executable.
+
+Logs go to `Application Support/Pinguin/` in the app's data container:
+
+- `NativeSelfTest.log` for the self-test;
+- `NativeSession.log` for the X sessions.
+
+Each log starts with the version and build that wrote it.
+
+Guest paths still use `/opt/pinguin`, the layout the host tests' root shares.
