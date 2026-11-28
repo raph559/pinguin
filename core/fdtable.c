@@ -49,7 +49,9 @@ void md_fdtable_close_on_exec(struct md_fdtable *t) {
 struct md_file *md_file_host(int host_fd, int status_flags, const char *guest_path) {
     struct md_file *f = calloc(1, sizeof(*f));
     if (!f) return NULL;
+    static _Atomic uint64_t next_serial = 1;
     atomic_init(&f->refs, 1);
+    f->serial = atomic_fetch_add(&next_serial, 1);
     f->kind = MD_FILE_HOST;
     f->host_fd = host_fd;
     f->status_flags = status_flags;

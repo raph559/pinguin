@@ -208,6 +208,24 @@ class EventfdTests(unittest.TestCase):
                          ["empty would block", "poll True", "read 7", "poll after read False", "semaphore 1 1",
                           "woken 9", "epoll 1", ""], result.stderr)
 
+    def test_epoll_forgets_closed_files(self):
+        # Steam closes a socket and registers the next one, which gets the same fd number: Linux drops the closed
+        # file's registration, so the add must not fail with EEXIST.
+        code = ("import os, select, socket\n"
+                "ep = select.epoll()\n"
+                "a, b = socket.socketpair()\n"
+                "ep.register(a.fileno(), select.EPOLLIN)\n"
+                "n = a.fileno(); a.close(); b.close()\n"
+                "c, d = socket.socketpair()\n"
+                "print('same fd', c.fileno() == n)\n"
+                "ep.register(c.fileno(), select.EPOLLIN)\n"
+                "d.send(b'x')\n"
+                "print('events', ep.poll(1))\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        lines = result.stdout.decode().split("\n")
+        self.assertEqual(lines[0], "same fd True", result.stderr)
+        self.assertRegex(lines[1], r"^events \[\(\d+, 1\)\]$", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

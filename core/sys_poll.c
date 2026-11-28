@@ -122,10 +122,28 @@ SYS(inotify_rm_watch) {
 
 // ---- epoll: an interest list polled in slices, so it works for in-layer pipes and host fds alike ----
 
-struct epoll_interest { int fd; uint32_t events; uint64_t data; };
+// Linux drops a registration when its file is closed; here the entry remembers which open file it was made for
+// (serial), and entries whose fd no longer holds that file are dropped. Steam closes sockets and adds new ones that
+// get the same fd number: keeping the old entry made EPOLL_CTL_ADD fail with EEXIST.
+struct epoll_interest { int fd; uint32_t events; uint64_t data; uint64_t serial; };
 struct md_epoll { pthread_mutex_t lock; struct epoll_interest *items; size_t n, cap; };
 struct linux_epoll_event { uint32_t events; uint32_t pad; uint64_t data; };
 _Static_assert(sizeof(struct linux_epoll_event) == 16, "AArch64 struct epoll_event is not packed");
+
+static uint64_t fd_serial(struct md_proc *p, int fd) {
+    struct md_file *f = md_fd_get(p, fd);
+    if (!f) return 0;
+    uint64_t s = f->serial;
+    md_file_unref(f);
+    return s;
+}
+
+// Caller holds e->lock.
+static void drop_closed(struct md_proc *p, struct md_epoll *e) {
+    for (size_t i = 0; i < e->n;)
+        if (fd_serial(p, e->items[i].fd) != e->items[i].serial) e->items[i] = e->items[--e->n];
+        else i++;
+}
 
 static void epoll_free(void *object) {
     struct md_epoll *e = object;
@@ -154,7 +172,10 @@ SYS(epoll_ctl) {
     struct md_epoll *e = f->object;
     const struct linux_epoll_event *ev = G(a3);
     long r = 0;
+    uint64_t serial = fd_serial(PROC(ctx), (int)a2);
+    if (!serial) { md_file_unref(f); return -MD_EBADF; }
     pthread_mutex_lock(&e->lock);
+    drop_closed(PROC(ctx), e);
     size_t at = e->n;
     for (size_t i = 0; i < e->n; i++) if (e->items[i].fd == (int)a2) at = i;
     switch (a1) {
@@ -167,7 +188,7 @@ SYS(epoll_ctl) {
             e->items = grown;
             e->cap = cap;
         }
-        e->items[e->n++] = (struct epoll_interest){(int)a2, ev->events, ev->data};
+        e->items[e->n++] = (struct epoll_interest){(int)a2, ev->events, ev->data, serial};
         break;
     case 2:  // EPOLL_CTL_DEL
         if (at == e->n) { r = -MD_ENOENT; break; }
@@ -197,6 +218,7 @@ static long epoll_wait_until(md_ctx *ctx, int epfd, struct linux_epoll_event *ou
     long result;
     bool guest_only = true;
     pthread_mutex_lock(&e->lock);
+    drop_closed(p, e);
     for (size_t i = 0; i < e->n; i++) if (!md_fd_guest_only(p, e->items[i].fd)) guest_only = false;
     // The interest list is read once per call for the host pause below; changes from other threads are seen on
     // the next 2 ms pass, as before.
