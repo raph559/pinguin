@@ -1,5 +1,6 @@
 #import "PinguinEngine.h"
 #include "Probe.h"
+#include "RuntimeRoot.h"
 #include "host_gl.h"
 #include "mdnative.h"
 #include "dispatch.h"
@@ -241,10 +242,8 @@ static BOOL engine_started;
     [self emit:[NSString stringWithFormat:@"%@ fault signals: status %d", status ? @"FAIL" : @"PASS", status]];
 }
 
-// The PC (x86-64) root FEX looks libraries up in. FEX opens files there without leaving the folder (openat2 with
-// RESOLVE_IN_ROOT), so its files are copies (APFS clones) and its links stay inside. Steam stores its Linux runtime
-// without its symbolic links (usr-mtree.txt.gz lists them): this holds only what the test programs need, the loader,
-// the C library and uname.
+// The PC (x86-64) root FEX looks libraries up in: Steam's Linux runtime, assembled from its manifest with cloned
+// files, which take no space (RuntimeRoot.c), and kept until Steam installs another version.
 - (BOOL)prepareFEXRoot:(NSURL *)root path:(NSString *)rootfs {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *runtime = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
@@ -258,38 +257,39 @@ static BOOL engine_started;
         return NO;
     }
     [self emit:[NSString stringWithFormat:@"x86 libraries from %@", platform]];
-    NSString *source = [root.path stringByAppendingFormat:@"%@/%@/files", runtime, platform];
     NSString *dir = [root.path stringByAppendingString:rootfs];
-    // Holds only what is made here; removing a link leaves its target.
+    NSString *stamp = [dir stringByAppendingPathComponent:@".assembled"];
+    if ([[NSString stringWithContentsOfFile:stamp encoding:NSUTF8StringEncoding error:NULL] isEqualToString:platform]) {
+        [self emit:@"x86 root: already assembled"];
+        return YES;
+    }
+    NSString *source = [root.path stringByAppendingFormat:@"%@/%@", runtime, platform];
+    // Built beside and renamed, so an interrupted run leaves no half root. Removing a link leaves its target.
+    NSString *fresh = [dir stringByAppendingString:@".new"];
+    [files removeItemAtPath:fresh error:nil];
     [files removeItemAtPath:dir error:nil];
-    for (NSString *sub in @[@"usr/lib/x86_64-linux-gnu", @"usr/bin", @"lib64"])
-        [files createDirectoryAtPath:[dir stringByAppendingPathComponent:sub] withIntermediateDirectories:YES
-                          attributes:nil error:nil];
-    BOOL complete = YES;
-    NSArray<NSString *> *copies = @[@"lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", @"lib/x86_64-linux-gnu/libc.so.6",
-                                    @"bin/uname"];
-    NSArray<NSArray<NSString *> *> *links = @[@[@"bin", @"usr/bin"], @[@"lib", @"usr/lib"],
-        @[@"lib64/ld-linux-x86-64.so.2", @"../usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"]];
-    for (NSString *file in copies) {
-        NSError *error = nil;
-        BOOL copied = [files copyItemAtPath:[source stringByAppendingPathComponent:file]
-                                     toPath:[dir stringByAppendingFormat:@"/usr/%@", file] error:&error];
-        [self emit:copied ? [NSString stringWithFormat:@"x86 root: usr/%@", file]
-                          : [NSString stringWithFormat:@"FAIL x86 root: usr/%@: %@", file, error.localizedDescription]];
-        complete &= copied;
+    runtime_counts counts;
+    char error[2048];
+    NSDate *start = NSDate.date;
+    if (runtime_root_assemble(source.fileSystemRepresentation, fresh.fileSystemRepresentation, &counts, error,
+                              sizeof(error))) {
+        [self emit:[NSString stringWithFormat:@"FAIL x86 root: %s", error]];
+        return NO;
     }
-    for (NSArray<NSString *> *link in links) {
-        NSError *error = nil;
-        if (![files createSymbolicLinkAtPath:[dir stringByAppendingPathComponent:link[0]] withDestinationPath:link[1]
-                                       error:&error]) {
-            [self emit:[NSString stringWithFormat:@"FAIL x86 root: link %@: %@", link[0], error.localizedDescription]];
-            complete = NO;
-        }
+    NSError *problem = nil;
+    if (![platform writeToFile:[fresh stringByAppendingPathComponent:@".assembled"] atomically:NO
+                      encoding:NSUTF8StringEncoding error:&problem] ||
+        ![files moveItemAtPath:fresh toPath:dir error:&problem]) {
+        [self emit:[NSString stringWithFormat:@"FAIL x86 root: %@", problem.localizedDescription]];
+        return NO;
     }
-    return complete;
+    [self emit:[NSString stringWithFormat:@"x86 root: assembled %u files (%u copied, the rest cloned), %u links, "
+                                          @"%u directories in %.1f s", counts.files, counts.copied, counts.links,
+                                          counts.directories, -start.timeIntervalSinceNow]];
+    return YES;
 }
 
-// Runs one program under FEX and reports PASS when it ends with the expected wait status within a minute. Returns
+// Runs one program under FEX and reports PASS when it ends with the expected wait status within two minutes. Returns
 // NO when it had to be killed: that kills FEXServer too, so no later run can work.
 - (BOOL)runFEX:(NSString *)name argv:(NSArray<NSString *> *)argv status:(int)expected root:(NSURL *)root
            env:(NSArray<NSString *> *)env {
@@ -297,10 +297,10 @@ static BOOL engine_started;
     __block BOOL killed = NO;
     dispatch_block_t watchdog = dispatch_block_create(0, ^{
         killed = YES;
-        [self emit:@"FAIL FEX test: still running after 60 s, killing it"];
+        [self emit:@"FAIL FEX test: still running after 120 s, killing it"];
         md_native_kill_all();
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC),
                    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), watchdog);
     NSDate *start = NSDate.date;
     int status = [self run:argv root:root x18Raw:NO extraEnv:env];
@@ -357,13 +357,25 @@ static BOOL engine_started;
             NSString *emulator = [bin stringByAppendingString:@"/FEX"];
             BOOL alive = [self runFEX:@"1 (x86 without libraries)" argv:@[emulator, @"/opt/pinguin/x86hello"]
                                status:7 << 8 root:root env:env];
-            if (alive && libraries)
-                alive = [self runFEX:@"2 (the PC's own uname)"
-                                argv:@[emulator, [rootfs stringByAppendingString:@"/usr/bin/uname"], @"-sm"] status:0
-                                root:root env:env];
-            if (alive && libraries)
-                [self runFEX:@"3 (x86 with libraries and a thread)" argv:@[emulator, @"/opt/pinguin/x86dyn"]
-                      status:7 << 8 root:root env:env];
+            // The rest are the runtime's own programs, or ours using its libraries: {name, wait status, arguments}.
+            NSString *programs = [rootfs stringByAppendingString:@"/usr/bin/"];
+            NSString *shell = [programs stringByAppendingString:@"bash"];
+            NSString *python = @"import json, platform, sys; m = platform.machine(); "
+                               @"print('x86 python', platform.python_version(), json.dumps(m)); sys.exit(7 if m == 'x86_64' else 1)";
+            NSArray<NSArray *> *runs = @[
+                @[@"2 (the PC's own uname)", @0, @[[programs stringByAppendingString:@"uname"], @"-sm"]],
+                @[@"3 (x86 with libraries and a thread)", @(7 << 8), @[@"/opt/pinguin/x86dyn"]],
+                @[@"4 (the PC's bash)", @(7 << 8), @[shell, @"-c",
+                    @"echo \"x86 bash $BASH_VERSION on $MACHTYPE\"; [[ $MACHTYPE == x86_64* ]] && exit 7"]],
+                @[@"5 (a program started by the PC's bash)", @(7 << 8), @[shell, @"-c",
+                    @"m=$(uname -m); echo \"uname started by x86 bash says $m\"; [ \"$m\" = x86_64 ] && exit 7"]],
+                @[@"6 (the PC's Python)", @(7 << 8), @[[programs stringByAppendingString:@"python3"], @"-c", python]],
+            ];
+            for (NSArray *one in runs) {
+                if (!alive || !libraries) break;
+                alive = [self runFEX:one[0] argv:[@[emulator] arrayByAddingObjectsFromArray:one[2]]
+                              status:[one[1] intValue] root:root env:env];
+            }
             md_native_kill_all();
             dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
         }

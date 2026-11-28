@@ -54,7 +54,7 @@ What FEX (FEX-2607) needed from the layer, each found on the iPhone or the PC:
 
 The Steam Linux Runtime on the phone is stored unassembled (verified against its manifest, `usr-mtree.txt.gz`): none of its 944 symbolic links exist, the loader's `lib64/ld-linux-x86-64.so.2` among them, and 608 files with names the store cannot hold sit under hashed directories. A program that needs a library through a link (`bash` needs `libtinfo.so.6`) requires the manifest to be applied first. It is believed, not verified, that Steam's own tools do this when a game starts.
 
-The FEX test's x86 root holds copies (APFS clones) of the loader, the C library and `uname`, with links that stay inside it.
+Build 52 assembles the whole runtime from its manifest into the FEX test's x86 root (`ios/App/RuntimeRoot.c`): real directories, APFS clones of the files and the links as listed. Verified on the PC against the phone's manifest (874 directories, 944 links, 6756 files); not yet run on the iPhone. The test then runs the runtime's `uname`, bash, a program started by bash, and Python.
 
 ## Plan
 
