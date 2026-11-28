@@ -45,6 +45,8 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys);
 // Called for exits other than syscalls and lookups; returns false to stop the thread.
 typedef void (*md_fault_fn)(md_ctx *ctx, uint32_t reason);
 extern md_fault_fn md_fault_handler;
+// Called after every exit back to the dispatcher, for signal delivery.
+extern void (*md_after_exit)(md_ctx *ctx);
 
 uint32_t md_enter(md_ctx *ctx, void *rx_entry);
 

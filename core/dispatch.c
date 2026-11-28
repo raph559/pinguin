@@ -4,6 +4,7 @@
 struct md_stats md_stats;
 int md_x18_raw;
 md_fault_fn md_fault_handler;
+void (*md_after_exit)(md_ctx *ctx);
 
 void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
     while (!ctx->terminate) {
@@ -24,5 +25,6 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             if (md_fault_handler) md_fault_handler(ctx, reason);
             else ctx->terminate = 1;
         }
+        if (md_after_exit && !ctx->terminate) md_after_exit(ctx);
     }
 }

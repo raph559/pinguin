@@ -1,0 +1,61 @@
+import os
+import unittest
+
+from native_helpers import BUILD, ROOT, TempRoot, build, run_guest
+
+
+class FilesystemTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build()
+
+    def test_ls_root(self):
+        result = run_guest(["/usr/bin/ls", "/"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = result.stdout.decode().split()
+        self.assertIn("bin", names)
+        self.assertIn("usr", names)
+
+    def test_cat_os_release(self):
+        result = run_guest(["/usr/bin/cat", "/etc/os-release"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Ubuntu", result.stdout)
+
+    def test_file_ops(self):
+        for argv in (["/usr/bin/rm", "-rf", "/tmp/t"], ["/usr/bin/mkdir", "/tmp/t"], ["/usr/bin/touch", "/tmp/t/a"],
+                     ["/usr/bin/mv", "/tmp/t/a", "/tmp/t/b"]):
+            result = run_guest(argv)
+            self.assertEqual(result.returncode, 0, (argv, result.stderr))
+        listing = run_guest(["/usr/bin/ls", "/tmp/t"])
+        self.assertEqual(listing.stdout, b"b\n", listing.stderr)
+        self.assertEqual(run_guest(["/usr/bin/rm", "-r", "/tmp/t"]).returncode, 0)
+        self.assertFalse((ROOT / "tmp/t").exists())
+
+    def test_symlink_escape(self):
+        root = TempRoot()
+        try:
+            lsdir = root.path / "lsdir"
+            lsdir.write_bytes((BUILD / "guest/lsdir").read_bytes())
+            lsdir.chmod(0o755)
+            (root.path / "etc").mkdir()
+            (root.path / "etc/inside-guest").write_text("x")
+            os.symlink("/../../../../etc", root.path / "evil")
+            result = run_guest(["/lsdir", "/evil"], root=root.path)
+        finally:
+            root.cleanup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"inside-guest\n")
+
+    def test_readlink_proc_exe(self):
+        # Like Linux, /proc/self/exe names the executed file with symlinks resolved.
+        expected = "/" + os.path.relpath(os.path.realpath(ROOT / "usr/bin/readlink"), os.path.realpath(ROOT))
+        result = run_guest(["/usr/bin/readlink", "/proc/self/exe"])
+        self.assertEqual(result.stdout, expected.encode() + b"\n", result.stderr)
+
+    def test_relative_paths_and_cwd(self):
+        result = run_guest(["/usr/bin/ls", "aarch64-linux-gnu/libc.so.6"], cwd="/usr/lib")
+        self.assertEqual(result.stdout, b"aarch64-linux-gnu/libc.so.6\n", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

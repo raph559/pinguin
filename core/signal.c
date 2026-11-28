@@ -33,7 +33,7 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
     const uint64_t synchronous = MD_SIG_BIT(MD_SIGILL) | MD_SIG_BIT(MD_SIGTRAP) | MD_SIG_BIT(MD_SIGSEGV) |
                                  MD_SIG_BIT(MD_SIGBUS) | MD_SIG_BIT(MD_SIGFPE);
     // A blocked synchronous fault still ends the process, as on Linux.
-    uint64_t pending = ctx->thread->pending & (~ctx->thread->sigmask | synchronous);
+    uint64_t pending = (ctx->thread->pending | ctx->thread->proc->pending) & (~ctx->thread->sigmask | synchronous);
     for (int sig = 1; sig <= MD_NSIG; sig++) {
         if (!(pending & MD_SIG_BIT(sig))) continue;
         if ((synchronous & MD_SIG_BIT(sig)) || sig == MD_SIGPIPE || sig == MD_SIGABRT) {

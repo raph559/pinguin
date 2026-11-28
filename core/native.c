@@ -38,6 +38,10 @@ static void fault(md_ctx *ctx, uint32_t reason) {
     md_signal_deliver_pending(ctx);
 }
 
+static void after_exit(md_ctx *ctx) {
+    if (ctx->thread->pending || ctx->thread->proc->pending) md_signal_deliver_pending(ctx);
+}
+
 struct md_proc *md_proc_new(int log_fd) {
     struct md_proc *p = calloc(1, sizeof(*p));
     if (!p) return NULL;
@@ -60,6 +64,7 @@ int md_native_run(const md_native_config *cfg) {
         if (r) return 127 << 8;
         md_fault_handler = fault;
         md_wait_interrupted = md_signal_interrupt_check;
+        md_after_exit = after_exit;
         initialized = true;
     }
     struct md_proc *p = md_proc_new(cfg->log_fd);

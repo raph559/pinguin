@@ -67,4 +67,5 @@ void md_sys_init_all(void) {
     md_sys_init_signal();
     md_sys_init_fs();
     md_sys_init_mm();
+    md_sys_init_thread();
 }
