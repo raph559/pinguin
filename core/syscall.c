@@ -67,7 +67,9 @@ long md_syscall(md_ctx *ctx) {
         if (traced && md_trace_syscalls > 1)
             md_log(ctx->thread->proc, "pid %d enter %s(0x%llx, 0x%llx, 0x%llx)", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2]);
+        ctx->thread->in_syscall = (int)nr + 1;
         long r = handlers[nr](ctx, ctx->x[0], ctx->x[1], ctx->x[2], ctx->x[3], ctx->x[4], ctx->x[5]);
+        ctx->thread->in_syscall = 0;
         ctx->thread->syscall_interrupted = r == -MD_EINTR && nr != 139 && nr != 133;
         md_wait_done(ctx);
         if (traced)
@@ -80,6 +82,25 @@ long md_syscall(md_ctx *ctx) {
         md_log(ctx->thread ? ctx->thread->proc : NULL, "unimplemented syscall %u %s", nr, name);
     }
     return -MD_ENOSYS;
+}
+
+static void dump_proc(struct md_proc *p, void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&p->lock);
+    md_log(p, "dump pid %d ppid %d exiting %d running in parent %d", p->pid, p->ppid, p->exiting,
+           p->frozen_parent ? p->frozen_parent->pid : 0);
+    for (struct md_thread *t = p->threads; t; t = t->next) {
+        int nr = t->in_syscall - 1;
+        md_log(p, "dump   tid %d %s%s(0x%llx, 0x%llx, 0x%llx) pc 0x%llx%s", t->tid, nr < 0 ? "running" : "in ",
+               nr < 0 ? "" : names[nr] ? names[nr] : "?", (unsigned long long)t->ctx.x[0],
+               (unsigned long long)t->ctx.x[1], (unsigned long long)t->ctx.x[2], (unsigned long long)t->ctx.pc,
+               t->waiting ? " (untimed wait)" : "");
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+void md_native_dump(void) {
+    md_procs_for_each(dump_proc, NULL);
 }
 
 void md_sys_init_all(void) {

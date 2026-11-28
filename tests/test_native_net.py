@@ -83,6 +83,15 @@ class NetworkTests(unittest.TestCase):
         after = set(socket_dir.iterdir()) if socket_dir.exists() else set()
         self.assertEqual(after - before, set())
 
+    def test_seqpacket_pair_keeps_boundaries(self):
+        # Forced emulation on the PC exercises the path iOS always takes.
+        script = ("import socket\n"
+                  "a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)\n"
+                  "a.send(b'first'); a.send(b'second message')\n"
+                  "print(b.recv(100).decode(), b.recv(100).decode())\n")
+        result = run_guest(["/usr/bin/python3", "-c", script], host_env={"MD_EMULATE_SEQPACKET": "1"})
+        self.assertEqual(result.stdout, b"first second message\n", result.stderr)
+
     def test_nonblocking_recv(self):
         script = ("import socket, fcntl, os\n"
                   "a, b = socket.socketpair()\n"

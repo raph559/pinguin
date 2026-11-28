@@ -7,6 +7,7 @@
 #include "host_gl.h"
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,13 @@
 #include <unistd.h>
 
 static const char *root, *cwd;
+
+// SIGUSR2 to mdlinux logs every guest thread and its syscall, to find what a hung program waits for.
+static void *dump_on_signal(void *arg) {
+    sigset_t *set = arg;
+    for (int sig; !sigwait(set, &sig);) md_native_dump();
+    return NULL;
+}
 
 static double test_mixed(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, uint32_t f, int64_t g, int8_t h,
                          int16_t i, float j, double k) {
@@ -139,6 +147,13 @@ int main(int argc, char **argv) {
             argv[j] = NULL;
             programs[nprograms++] = (const char **)&argv[j + 1];
         }
+    static sigset_t dump_set;
+    sigemptyset(&dump_set);
+    sigaddset(&dump_set, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &dump_set, NULL);
+    pthread_t dumper;
+    pthread_create(&dumper, NULL, dump_on_signal, &dump_set);
+    pthread_detach(dumper);
     if (getenv("MD_TEST_HOSTCALLS")) md_native_set_hostcalls(test_hostcalls, 2);
     if (getenv("MD_TEST_GL")) {
         char egl_path[4096], gles_path[4096];

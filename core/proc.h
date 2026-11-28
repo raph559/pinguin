@@ -80,6 +80,7 @@ struct md_thread {
     bool suspend_mask_active;  // rt_sigsuspend: the frame must save the caller's mask, not the suspend mask
     uint64_t suspend_saved_mask;
     bool waiting;           // inside an untimed wait in the layer
+    int in_syscall;         // syscall number + 1 while a handler runs, for md_native_dump
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }

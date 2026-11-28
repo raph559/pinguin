@@ -350,11 +350,25 @@ static int host_family(uint64_t family) {
     return family == L_AF_UNIX ? AF_UNIX : family == L_AF_INET ? AF_INET : family == L_AF_INET6 ? AF_INET6 : -1;
 }
 
+// Darwin has no AF_UNIX SOCK_SEQPACKET: a datagram socket keeps message boundaries, though not the end-of-file a
+// closed peer gives. MD_EMULATE_SEQPACKET=1 selects the same on a Linux host, for tests.
+static int host_type_of(int family, uint64_t guest_type) {
+    int type = (int)guest_type & 0xf;
+#ifdef __APPLE__
+    bool emulate = true;
+#else
+    static int env = -1;
+    if (env < 0) env = getenv("MD_EMULATE_SEQPACKET") != NULL;
+    bool emulate = env;
+#endif
+    return family == AF_UNIX && type == 5 && emulate ? SOCK_DGRAM : type;
+}
+
 SYS(socket) {
     UNUSED_ARGS;
     int family = host_family(a0);
     if (family < 0) return -MD_EAFNOSUPPORT;
-    int fd = socket(family, (int)a1 & 0xf, (int)a2);
+    int fd = socket(family, host_type_of(family, a1), (int)a2);
     if (fd < 0) return HOSTERR();
     return install_socket(ctx, fd, a1);
 }
@@ -363,7 +377,7 @@ SYS(socketpair) {
     UNUSED_ARGS;
     if (a0 != L_AF_UNIX) return -MD_EOPNOTSUPP;
     int fds[2];
-    if (socketpair(AF_UNIX, (int)a1 & 0xf, 0, fds)) return HOSTERR();
+    if (socketpair(AF_UNIX, host_type_of(AF_UNIX, a1), 0, fds)) return HOSTERR();
     long r0 = install_socket(ctx, fds[0], a1);
     if (r0 < 0) { close(fds[1]); return r0; }
     long r1 = install_socket(ctx, fds[1], a1);

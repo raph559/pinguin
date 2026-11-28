@@ -2,6 +2,7 @@
 #include "linux_abi.h"
 #include "md_signal.h"
 #include "syscall.h"
+#include <string.h>
 #include "threads.h"
 #include <time.h>
 
@@ -64,7 +65,22 @@ SYS(clone) {
     return md_clone_process ? md_clone_process(ctx, a0, a1, a2, a3, a4) : -MD_ENOSYS;
 }
 
+// clone3 takes a struct: the exit signal moves out of the flags and the stack comes as a base and a size.
+SYS(clone3) {
+    UNUSED_ARGS;
+    struct clone_args_l {
+        uint64_t flags, pidfd, child_tid, parent_tid, exit_signal, stack, stack_size, tls;
+    } args = {0};
+    if (a1 < 64) return -MD_EINVAL;
+    memcpy(&args, (const void *)(uintptr_t)a0, sizeof(args));
+    // CLONE_PIDFD, CLONE_INTO_CGROUP and set_tid are not supported; glibc falls back to clone.
+    if ((args.flags & 0x1000) || (args.flags >> 32) || (args.flags & 0xff) || args.exit_signal > 64) return -MD_ENOSYS;
+    uint64_t flags = args.flags | args.exit_signal;
+    uint64_t sp = args.stack ? args.stack + args.stack_size : 0;
+    return sys_clone(ctx, flags, sp, args.parent_tid, args.tls, args.child_tid, 0);
+}
+
 void md_sys_init_thread(void) {
-    REG(220, clone);
+    REG(220, clone); REG(435, clone3);
     REG(98, futex); REG(131, tgkill); REG(130, tkill);
 }
