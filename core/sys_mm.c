@@ -486,6 +486,12 @@ SYS(mmap) {
             md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s failed with %lld; %lld MiB mapped; %s; %s",
                    p->pid, (unsigned long long)(a1 >> 20), (int)a2, flags, caller, (long long)r,
                    (long long)(mapped >> 20), host, limits);
+            static atomic_int mapped_once;
+            if (!atomic_exchange(&mapped_once, 1)) {
+                char map[768];
+                md_host_address_map(map, sizeof(map));
+                md_log(p, "host address space %s", map);
+            }
         }
     }
     if (f) md_file_unref(f);

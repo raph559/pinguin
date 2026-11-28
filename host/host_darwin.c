@@ -463,6 +463,43 @@ void md_host_address_space(char *out, size_t cap) {
              (unsigned long long)(gap >> 20), (unsigned long long)gap_at);
 }
 
+void md_host_address_map(char *out, size_t cap) {
+    // Totals by the region's tag (VM_MEMORY_*: 0 is plain mmap, which guest memory uses) and the largest regions.
+    static uint64_t by_tag[256];
+    memset(by_tag, 0, sizeof(by_tag));
+    struct { uint64_t at, size; unsigned tag, prot; } big[6] = {{0}};
+    mach_vm_address_t at = 0;
+    for (;;) {
+        mach_vm_size_t size = 0;
+        vm_region_extended_info_data_t info;
+        mach_msg_type_number_t n = VM_REGION_EXTENDED_INFO_COUNT;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&info, &n,
+                           &object) != KERN_SUCCESS)
+            break;
+        by_tag[info.user_tag & 255] += size;
+        for (int i = 0; i < 6; i++)
+            if (size > big[i].size) {
+                memmove(&big[i + 1], &big[i], (size_t)(5 - i) * sizeof(big[0]));
+                big[i].at = at; big[i].size = size; big[i].tag = info.user_tag; big[i].prot = (unsigned)info.protection;
+                break;
+            }
+        at += size;
+    }
+    size_t len = (size_t)snprintf(out, cap, "by tag:");
+    for (int shown = 0; shown < 6 && len < cap; shown++) {
+        int best = -1;
+        for (int t = 0; t < 256; t++) if (by_tag[t] && (best < 0 || by_tag[t] > by_tag[best])) best = t;
+        if (best < 0) break;
+        len += (size_t)snprintf(out + len, cap - len, " %d=%llu MiB", best, (unsigned long long)(by_tag[best] >> 20));
+        by_tag[best] = 0;
+    }
+    for (int i = 0; i < 6 && big[i].size && len < cap; i++)
+        len += (size_t)snprintf(out + len, cap - len, "%s0x%llx %llu MiB tag %u prot %u", i ? ", " : "; largest: ",
+                                (unsigned long long)big[i].at, (unsigned long long)(big[i].size >> 20), big[i].tag,
+                                big[i].prot);
+}
+
 void md_host_install_fault_handler(void) {
     if (exception_port != MACH_PORT_NULL) return;
     report("mach_port_allocate", mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &exception_port));

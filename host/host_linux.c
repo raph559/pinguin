@@ -194,6 +194,8 @@ void md_host_address_space(char *out, size_t cap) {
              total >> 20, gap >> 20, gap_at);
 }
 
+void md_host_address_map(char *out, size_t cap) { snprintf(out, cap, "see /proc/self/maps"); }
+
 void md_host_install_fault_handler(void) {
     struct sigaction sa = {0};
     sa.sa_sigaction = on_fault;
