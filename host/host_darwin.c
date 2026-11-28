@@ -261,6 +261,11 @@ uint64_t md_host_idreg(uint32_t sysreg) {
     uint64_t caps = md_host_hwcap(), caps2 = md_host_hwcap2();
     switch (sysreg) {
     case 0xc000: return 0x610f0000;                                     // MIDR_EL1: Apple
+    case 0xd807: {                                                      // DCZID_EL0 is readable at EL0
+        uint64_t v;
+        __asm__ volatile("mrs %0, dczid_el0" : "=r"(v));
+        return v;
+    }
     case 0xc005: return 0x80000000;                                     // MPIDR_EL1
     case 0xc020: return 0x1100000011111ull | (1ull << 48);              // ID_AA64PFR0_EL1: EL0-3 AArch64, FP16, DIT
     case 0xc030: {                                                      // ID_AA64ISAR0_EL1

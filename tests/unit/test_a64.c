@@ -13,6 +13,7 @@ static const struct { uint32_t word; a64_kind kind; } kinds[] = {
     {0x98000061, A64_LDR_LIT},   {0xd8000040, A64_LDR_LIT},   {0x1c000022, A64_LDR_LIT},
     {0x5c000043, A64_LDR_LIT},   {0x371fffc2, A64_TBZ},       {0xb4000023, A64_CBZ},
     {0x54ffff80, A64_BCOND},     {0xd65f0240, A64_RET},       {0x00000000, A64_UNDEFINED},
+    {0xd53b00e1, A64_MRS_ID},
 };
 
 MD_TEST(a64_kinds) {

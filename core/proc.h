@@ -59,7 +59,7 @@ struct md_proc {
     struct md_thread *freezer;              // the forking thread, which keeps running
     int parked;                             // threads stopped for freezing
     struct md_snapshot *snapshot;           // the parent's writable memory while it is frozen
-    size_t nsnapshot;
+    size_t nsnapshot, snapshot_cap;
     bool runner_owned;  // md_native_run reads the process after it ends and frees it itself
     struct md_timer *real_timer;  // setitimer(ITIMER_REAL)
 };

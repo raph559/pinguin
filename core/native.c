@@ -221,7 +221,7 @@ int md_native_run(const md_native_config *cfg) {
 }
 
 bool md_fault_from_host(uint64_t addr) {
-    return md_watch_write_fault(addr);
+    return md_snapshot_fault(addr) || md_watch_write_fault(addr);
 }
 
 void md_guest_fault(void *context, int sig, int code, uint64_t addr) {

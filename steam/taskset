@@ -1,0 +1,19 @@
+#!/bin/bash
+# Staged as taskset in a PATH directory used only by the Steam client on the native Linux layer.
+# Valve starts its web helper as `taskset MASK .../steamwebhelper ...`. Chromium's zygote forks renderers without
+# exec, and the native layer runs a fork child in its parent's memory until it execs, so the helper must launch
+# each child with exec (--no-zygote). The GPU process runs in the browser process, which saves a process launch.
+set -u
+if [ "$#" -ge 2 ] && [[ "$1" =~ ^(0[xX])?[0-9a-fA-F]+$ ]] && [[ "$2" == */steamwebhelper ]]; then
+  shift
+  args=("$@")
+  end=${#args[@]}
+  for ((i = 1; i < ${#args[@]}; i++)); do
+    if [[ "${args[i]}" == -- ]]; then end=$i; break; fi
+  done
+  flags=(--no-zygote --no-sandbox --in-process-gpu)
+  [ -n "${MD_WEBHELPER_FLAGS:-}" ] && read -r -a extra <<<"$MD_WEBHELPER_FLAGS" && flags+=("${extra[@]}")
+  printf '== steam: native WebHelper Chromium flags: %s\n' "${flags[*]}" >&2
+  exec "${args[@]:0:end}" "${flags[@]}" "${args[@]:end}"
+fi
+exec /usr/bin/taskset "$@"

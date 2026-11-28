@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "procs.h"
+#include "codewatch.h"
 #include "fdtable.h"
 #include "linux_abi.h"
 #include "loader.h"
@@ -142,37 +143,113 @@ static void thaw_others(struct md_proc *p) {
     pthread_mutex_unlock(&p->lock);
 }
 
-struct md_snapshot { uint64_t start; size_t len; void *copy; };
+// The fork child runs in the parent's memory, which must look unchanged once the child execs or exits. The forking
+// thread's stack and small mappings are copied at fork. Larger ones turn read-only, and the first write to each page
+// saves it (md_snapshot_fault), so a fork costs what the child touches, not the parent's size. Host system calls
+// that write into a read-only page fail with EFAULT instead of faulting, which is why the stack is copied eagerly.
 
-static bool snapshot_parent(struct md_proc *p) {
+struct md_snapshot { uint64_t start; size_t len; void *copy; };
+struct lazy_region { uint64_t start, end; int prot; struct md_proc *owner; };
+
+enum { EAGER_LIMIT = 64 * 1024, MAX_LAZY = 4096 };
+static pthread_mutex_t lazy_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct lazy_region lazy[MAX_LAZY];
+static size_t nlazy;
+
+static bool add_saved_locked(struct md_proc *p, uint64_t start, size_t len) {
+    if (p->nsnapshot == p->snapshot_cap) {
+        size_t cap = p->snapshot_cap ? p->snapshot_cap * 2 : 64;
+        struct md_snapshot *grown = realloc(p->snapshot, cap * sizeof(*grown));
+        if (!grown) return false;
+        p->snapshot = grown;
+        p->snapshot_cap = cap;
+    }
+    void *copy = malloc(len);
+    if (!copy) return false;
+    memcpy(copy, (void *)(uintptr_t)start, len);
+    p->snapshot[p->nsnapshot++] = (struct md_snapshot){start, len, copy};
+    return true;
+}
+
+static int host_prot(int prot) {
+    return (prot & MD_PROT_READ ? PROT_READ : 0) | (prot & MD_PROT_WRITE ? PROT_WRITE : 0) |
+           (prot & MD_PROT_EXEC ? PROT_EXEC : 0);
+}
+
+bool md_snapshot_fault(uint64_t addr) {
+    uint64_t page_size = md_mm_page(), page = addr & ~(page_size - 1);
+    pthread_mutex_lock(&lazy_lock);
+    struct lazy_region *r = NULL;
+    for (size_t i = 0; i < nlazy && !r; i++)
+        if (lazy[i].start <= addr && addr < lazy[i].end) r = &lazy[i];
+    if (!r) { pthread_mutex_unlock(&lazy_lock); return false; }
+    struct md_proc *p = r->owner;
+    bool saved = false;
+    for (size_t i = 0; i < p->nsnapshot && !saved; i++)
+        saved = p->snapshot[i].start <= page && page < p->snapshot[i].start + p->snapshot[i].len;
+    if (saved) { pthread_mutex_unlock(&lazy_lock); return false; }  // another reason, such as a watched code page
+    // A page that cannot be saved must not become writable: the fault then reaches the guest as SIGSEGV.
+    if (!add_saved_locked(p, page, page_size)) { pthread_mutex_unlock(&lazy_lock); return false; }
+    mprotect((void *)(uintptr_t)page, page_size, host_prot(r->prot));
+    pthread_mutex_unlock(&lazy_lock);
+    // A page with translated code stays read-only for code watching, which takes over the next write.
+    md_watch_range_changed(page, page + page_size, false, r->prot);
+    return true;
+}
+
+// Opt-in until it is validated on the device: under qemu-user, which runs the PC tests, a helper of qemu itself
+// crashes on the write-protected pages.
+static bool lazy_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) enabled = getenv("MD_NATIVE_LAZY_FORK") && !strcmp(getenv("MD_NATIVE_LAZY_FORK"), "1");
+    return enabled;
+}
+
+static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
     pthread_mutex_lock(&p->lock);
-    size_t n = 0;
-    for (size_t i = 0; i < p->nmaps; i++)
-        if ((p->maps[i].prot & MD_PROT_WRITE) && !(p->maps[i].flags & MD_MAP_SHARED)) n++;
-    p->snapshot = calloc(n ? n : 1, sizeof(struct md_snapshot));
+    pthread_mutex_lock(&lazy_lock);
     p->nsnapshot = 0;
-    bool ok = p->snapshot != NULL;
+    bool ok = true;
     for (size_t i = 0; ok && i < p->nmaps; i++) {
         const struct md_mapping *m = &p->maps[i];
         if (!(m->prot & MD_PROT_WRITE) || (m->flags & MD_MAP_SHARED)) continue;
         size_t len = m->end - m->start;
-        void *copy = malloc(len);
-        if (!copy) { ok = false; break; }
-        memcpy(copy, (void *)(uintptr_t)m->start, len);
-        p->snapshot[p->nsnapshot++] = (struct md_snapshot){m->start, len, copy};
+        bool stack = m->start <= sp && sp < m->end;
+        if (!lazy_enabled() || stack || len <= EAGER_LIMIT || nlazy == MAX_LAZY) {
+            ok = add_saved_locked(p, m->start, len);
+            continue;
+        }
+        lazy[nlazy++] = (struct lazy_region){m->start, m->end, m->prot, p};
+        mprotect((void *)(uintptr_t)m->start, len, host_prot(m->prot & ~MD_PROT_WRITE));
     }
+    pthread_mutex_unlock(&lazy_lock);
     pthread_mutex_unlock(&p->lock);
     return ok;
 }
 
 static void restore_parent(struct md_proc *p) {
+    pthread_mutex_lock(&lazy_lock);
+    // Writable again first, so the saved pages can be copied back.
+    for (size_t i = 0; i < nlazy; i++)
+        if (lazy[i].owner == p) mprotect((void *)(uintptr_t)lazy[i].start, lazy[i].end - lazy[i].start, host_prot(lazy[i].prot));
     for (size_t i = 0; i < p->nsnapshot; i++) {
         memcpy((void *)(uintptr_t)p->snapshot[i].start, p->snapshot[i].copy, p->snapshot[i].len);
         free(p->snapshot[i].copy);
     }
+    size_t out = 0, nmine = 0;
+    struct lazy_region *mine = malloc(nlazy * sizeof(*mine) + 1);
+    for (size_t i = 0; i < nlazy; i++) {
+        if (lazy[i].owner != p) lazy[out++] = lazy[i];
+        else if (mine) mine[nmine++] = lazy[i];
+    }
+    nlazy = out;
+    pthread_mutex_unlock(&lazy_lock);
+    // Pages with translated code go back to read-only for code watching.
+    for (size_t i = 0; i < nmine; i++) md_watch_range_changed(mine[i].start, mine[i].end, false, mine[i].prot);
+    free(mine);
     free(p->snapshot);
     p->snapshot = NULL;
-    p->nsnapshot = 0;
+    p->nsnapshot = p->snapshot_cap = 0;
 }
 
 static void release_parent(struct md_proc *child) {
@@ -191,7 +268,12 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
     bool shared_vm = flags & 0x100;
     bool frozen = !shared_vm && p->nthreads > 1;
     if (frozen) freeze_others(ctx);
-    if (!shared_vm && !snapshot_parent(p)) { restore_parent(p); if (frozen) thaw_others(p); return -MD_ENOMEM; }
+    if (!shared_vm && !snapshot_parent(p, ctx->sp)) {
+        md_log(p, "fork: not enough memory to save the parent's memory");
+        restore_parent(p);
+        if (frozen) thaw_others(p);
+        return -MD_ENOMEM;
+    }
     struct md_proc *c = md_proc_new(p->log_fd);
     if (!c) { restore_parent(p); if (frozen) thaw_others(p); return -MD_ENOMEM; }
     c->ppid = p->pid;

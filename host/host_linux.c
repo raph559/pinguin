@@ -98,6 +98,9 @@ uint64_t md_host_idreg(uint32_t sysreg) {
     case 0xc031: return READ_ID(id_aa64isar1_el1);
     case 0xc038: return READ_ID(id_aa64mmfr0_el1);
     case 0xc039: return READ_ID(id_aa64mmfr1_el1);
+    // DCZID_EL0 with DZP set: qemu-user, which runs the PC tests, crashes when its DC ZVA helper meets a page the
+    // layer write-protects, so glibc must not use DC ZVA there.
+    case 0xd807: return 0x14;
     default: return 0;
     }
 }

@@ -21,5 +21,7 @@ void md_thread_running(int delta);
 // Stops the calling guest thread while another thread of its process forks. Called where the thread cannot be
 // changing guest memory: before it enters guest code and in every wait slice.
 void md_proc_park(md_ctx *ctx);
+// Saves and unprotects a page of a forking parent's memory on its first write; false if addr is not such a page.
+bool md_snapshot_fault(uint64_t addr);
 // True while p or one of its ancestors runs in the memory of a parent frozen by fork.
 bool md_proc_borrows_parent(struct md_proc *p);

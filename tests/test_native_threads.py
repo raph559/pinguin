@@ -162,6 +162,29 @@ os.unlink(path)
 """
 
 
+FORK_LARGE_HEAP = """
+import os, time
+big = bytearray(b'\\x01') * (96 << 20)
+start = time.monotonic()
+for i in range(20):
+    pid = os.fork()
+    if pid == 0:
+        big[0] = 2; big[len(big) // 2] = 3; big[-1] = 4
+        os._exit(0)
+    os.waitpid(pid, 0)
+print('unchanged', big[0], big[len(big) // 2], big[-1])
+print('forks took', round(time.monotonic() - start, 1), flush=True)
+"""
+
+
+class ForkLargeHeapTests(unittest.TestCase):
+    def test_child_writes_to_large_heap_are_undone(self):
+        result = run_guest(["/usr/bin/python3", "-c", FORK_LARGE_HEAP], timeout=600)
+        lines = result.stdout.decode().splitlines()
+        self.assertEqual(lines[:1], ["unchanged 1 1 1"], result.stderr)
+        print(lines[1:])
+
+
 class SharedFutexTests(unittest.TestCase):
     def test_wake_through_another_mapping(self):
         # The waker is a separate PIE program: Ubuntu's python3 is not PIE, so two cannot share one address space.
