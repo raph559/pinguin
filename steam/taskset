@@ -14,6 +14,17 @@ if [ "$#" -ge 2 ] && [[ "$1" =~ ^(0[xX])?[0-9a-fA-F]+$ ]] && [[ "$2" == */steamw
   flags=(--no-zygote --no-sandbox --in-process-gpu)
   [ -n "${MD_WEBHELPER_FLAGS:-}" ] && read -r -a extra <<<"$MD_WEBHELPER_FLAGS" && flags+=("${extra[@]}")
   printf '== steam: native WebHelper Chromium flags: %s\n' "${flags[*]}" >&2
-  exec "${args[@]:0:end}" "${flags[@]}" "${args[@]:end}"
+  # The helper runs as this script's child instead of replacing it. Steam accepts its web UI's connection only
+  # from a process that is not its own direct child (a direct child holding the socket counts as a leaked fd) and
+  # that descends from the process it launched. Normally steam-runtime-launcher-service is that parent; this
+  # layer has none, so Steam starts the helper itself. Signals Steam sends this script are passed on.
+  "${args[@]:0:end}" "${flags[@]}" "${args[@]:end}" &
+  helper=$!
+  for sig in TERM INT HUP QUIT USR1 USR2; do trap "kill -$sig $helper 2>/dev/null" "$sig"; done
+  while :; do
+    wait "$helper"
+    status=$?
+    kill -0 "$helper" 2>/dev/null || exit "$status"
+  done
 fi
 exec /usr/bin/taskset "$@"
