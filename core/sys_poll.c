@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <pthread.h>
+#include <stdbool.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -20,6 +23,82 @@
 int md_poll_file(struct md_proc *p, int fd, short events, bool *bad);
 bool md_fd_guest_only(struct md_proc *p, int fd);
 long md_wait_readable(struct md_file *f);
+
+// ---- eventfd: a counter in the layer. The file's host fd is the read end of a notifier pair that holds one byte
+// while the counter is nonzero, so poll, epoll and blocking waits treat it like any host fd. ----
+
+struct md_eventfd { pthread_mutex_t lock; uint64_t counter; bool semaphore; int notify; };
+
+static void eventfd_free(void *object) {
+    struct md_eventfd *e = object;
+    close(e->notify);
+    pthread_mutex_destroy(&e->lock);
+    free(e);
+}
+
+bool md_eventfd_is(const struct md_file *f) { return f->object_free == eventfd_free; }
+
+long md_eventfd_read(struct md_file *f, void *buf, size_t len) {
+    if (len < 8) return -MD_EINVAL;
+    struct md_eventfd *e = f->object;
+    for (;;) {
+        pthread_mutex_lock(&e->lock);
+        if (e->counter) {
+            uint64_t value = e->semaphore ? 1 : e->counter;
+            e->counter -= value;
+            if (!e->counter) {
+                char byte;
+                recv(f->host_fd, &byte, 1, MSG_DONTWAIT);
+            }
+            pthread_mutex_unlock(&e->lock);
+            memcpy(buf, &value, 8);
+            return 8;
+        }
+        pthread_mutex_unlock(&e->lock);
+        if (f->status_flags & MD_O_NONBLOCK) return -MD_EAGAIN;
+        long w = md_wait_readable(f);
+        if (w) return w;
+    }
+}
+
+long md_eventfd_write(struct md_file *f, const void *buf, size_t len) {
+    if (len < 8) return -MD_EINVAL;
+    uint64_t value;
+    memcpy(&value, buf, 8);
+    if (value == UINT64_MAX) return -MD_EINVAL;
+    struct md_eventfd *e = f->object;
+    pthread_mutex_lock(&e->lock);
+    long r = 8;
+    if (e->counter > UINT64_MAX - 1 - value) r = -MD_EAGAIN;
+    else if (value) {
+        if (!e->counter) send(e->notify, "e", 1, MSG_DONTWAIT);
+        e->counter += value;
+    }
+    pthread_mutex_unlock(&e->lock);
+    return r;
+}
+
+SYS(eventfd2) {
+    UNUSED_ARGS;
+    int pair[2];
+    struct md_eventfd *e = calloc(1, sizeof(*e));
+    if (!e) return -MD_ENOMEM;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) { free(e); return HOSTERR(); }
+    fcntl(pair[0], F_SETFD, FD_CLOEXEC);
+    fcntl(pair[1], F_SETFD, FD_CLOEXEC);
+    pthread_mutex_init(&e->lock, NULL);
+    e->counter = (uint32_t)a0;
+    e->semaphore = a1 & 1;  // EFD_SEMAPHORE
+    e->notify = pair[1];
+    if (e->counter) send(e->notify, "e", 1, MSG_DONTWAIT);
+    bool nonblock = a1 & MD_O_NONBLOCK;
+    struct md_file *f = md_file_host(pair[0], 2 | (nonblock ? MD_O_NONBLOCK : 0), NULL);
+    if (!f) { close(pair[0]); eventfd_free(e); return -MD_ENOMEM; }
+    f->host_mode = S_IFSOCK;
+    f->object = e;
+    f->object_free = eventfd_free;
+    return md_fd_install(PROC(ctx), f, 0, a1 & MD_O_CLOEXEC);
+}
 
 // ---- epoll: an interest list polled in slices, so it works for in-layer pipes and host fds alike ----
 
@@ -164,6 +243,6 @@ SYS(close_range) {
 }
 
 void md_sys_init_poll(void) {
-    REG(20, epoll_create1); REG(21, epoll_ctl); REG(22, epoll_pwait); REG(441, epoll_pwait2);
+    REG(19, eventfd2); REG(20, epoll_create1); REG(21, epoll_ctl); REG(22, epoll_pwait); REG(441, epoll_pwait2);
     REG(436, close_range);
 }

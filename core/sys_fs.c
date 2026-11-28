@@ -174,9 +174,14 @@ static long wait_host_fd(struct md_file *f, short events) {
 long md_wait_readable(struct md_file *f) { return wait_host_fd(f, POLLIN); }
 long md_wait_writable(struct md_file *f) { return wait_host_fd(f, POLLOUT); }
 
+bool md_eventfd_is(const struct md_file *f);
+long md_eventfd_read(struct md_file *f, void *buf, size_t len);
+long md_eventfd_write(struct md_file *f, const void *buf, size_t len);
+
 static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) {
     switch (f->kind) {
     case MD_FILE_HOST: {
+        if (md_eventfd_is(f)) return md_eventfd_read(f, buf, len);
         long w = wait_host_fd(f, POLLIN);
         if (w) return w;
         for (;;) {
@@ -202,6 +207,7 @@ static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) 
 static ssize_t file_write(md_ctx *ctx, struct md_file *f, const void *buf, size_t len) {
     switch (f->kind) {
     case MD_FILE_HOST: {
+        if (md_eventfd_is(f)) return md_eventfd_write(f, buf, len);
         long w = wait_host_fd(f, POLLOUT);
         if (w) return w;
         for (;;) {

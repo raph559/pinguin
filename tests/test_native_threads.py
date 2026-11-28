@@ -39,5 +39,37 @@ class ThreadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 5, result.stderr)
 
 
+EVENTFD = """
+import os, select, threading, time
+fd = os.eventfd(0, os.EFD_NONBLOCK)
+try:
+    os.eventfd_read(fd)
+except BlockingIOError:
+    print('empty would block')
+os.eventfd_write(fd, 3)
+os.eventfd_write(fd, 4)
+print('poll', bool(select.select([fd], [], [], 0)[0]))
+print('read', os.eventfd_read(fd))
+print('poll after read', bool(select.select([fd], [], [], 0)[0]))
+sem = os.eventfd(2, os.EFD_SEMAPHORE)
+print('semaphore', os.eventfd_read(sem), os.eventfd_read(sem))
+blocking = os.eventfd(0)
+threading.Thread(target=lambda: (time.sleep(0.5), os.eventfd_write(blocking, 9))).start()
+print('woken', os.eventfd_read(blocking))
+ep = select.epoll()
+ep.register(fd, select.EPOLLIN)
+os.eventfd_write(fd, 1)
+print('epoll', len(ep.poll(1)))
+"""
+
+
+class EventfdTests(unittest.TestCase):
+    def test_eventfd(self):
+        result = run_guest(["/usr/bin/python3", "-c", EVENTFD], timeout=300)
+        self.assertEqual(result.stdout.decode().split("\n"),
+                         ["empty would block", "poll True", "read 7", "poll after read False", "semaphore 1 1",
+                          "woken 9", "epoll 1", ""], result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
