@@ -27,6 +27,12 @@ class SignalTests(unittest.TestCase):
         result = bash("/opt/pinguin/segv; echo $?")
         self.assertEqual(result.stdout, b"139\n", result.stderr)
 
+    def test_crash_log_lists_the_callers(self):
+        # A fatal fault logs the chain of return addresses from the frame records, to place crashes in big programs.
+        result = bash("/usr/bin/python3 -c 'import ctypes; ctypes.string_at(0)'; echo $?", timeout=300)
+        self.assertEqual(result.stdout, b"139\n", result.stderr)
+        self.assertRegex(result.stderr.decode(), r"called from .*_ctypes[^ ]*\.so\+0x[0-9a-f]+", result.stderr)
+
     def test_sigpipe(self):
         result = bash("yes | head -n 1", timeout=120)
         self.assertEqual(result.stdout, b"y\n", result.stderr)

@@ -506,15 +506,25 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     return entry;
 }
 
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
 void *md_translate(uint64_t guest_pc) {
+    uint64_t started = now_ns();
     pthread_mutex_lock(&cache_lock);
     if (needs_reset_locked()) {
+        if (used + BLOCK_RESERVE > jit.size) md_stats.resets_space++;
+        else md_stats.resets_map++;
         pthread_mutex_unlock(&cache_lock);
         safepoint_reset();
         pthread_mutex_lock(&cache_lock);
     }
     uint64_t entry = translate_locked(guest_pc);
     pthread_mutex_unlock(&cache_lock);
+    atomic_fetch_add(&md_stats.translate_ns, now_ns() - started);
     return (void *)(uintptr_t)entry;
 }
 
@@ -561,13 +571,15 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub)
 
 void md_cache_invalidate_page(uint64_t page) {
     pthread_mutex_lock(&cache_lock);
+    uint64_t retired = 0;
     for (struct page_block **at = &page_index[page_bucket(page)]; *at;) {
         struct page_block *b = *at;
         if (b->page != page) { at = &b->next; continue; }
         *at = b->next;
-        if (map_find(b->guest_pc) == b->entry) retire_locked(b->guest_pc, b->entry, b->self_stub);
+        if (map_find(b->guest_pc) == b->entry) { retire_locked(b->guest_pc, b->entry, b->self_stub); retired++; }
         free(b);
     }
+    if (retired) { md_stats.pages_invalidated++; md_stats.blocks_invalidated += retired; }
     pthread_mutex_unlock(&cache_lock);
 }
 

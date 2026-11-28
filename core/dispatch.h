@@ -57,6 +57,12 @@ extern _Bool (*md_code_readable)(uint64_t pc);
 
 uint32_t md_enter(md_ctx *ctx, void *rx_entry);
 
-struct md_stats { uint64_t lookup_exits, syscall_exits, blocks_translated, chains, resets; };
+// resets_space and resets_map split resets by cause (translation cache full, block map full); the invalidation
+// counts are pages whose translations a guest write or unmap discarded, and the blocks discarded with them.
+struct md_stats {
+    uint64_t lookup_exits, syscall_exits, blocks_translated, chains, resets;
+    uint64_t resets_space, resets_map, pages_invalidated, blocks_invalidated;
+    _Atomic uint64_t translate_ns;  // time threads spent in md_translate, waiting for its lock included
+};
 extern struct md_stats md_stats;
 extern int md_x18_raw;

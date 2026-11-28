@@ -11,6 +11,7 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
@@ -422,6 +423,12 @@ static BOOL engine_started;
 - (void)startStatsFollowing:(NSString *)follow {
     if (_stats) return;
     __block uint64_t last_syscalls = md_stats.syscall_exits, last_blocks = md_stats.blocks_translated;
+    __block uint64_t last_pages = md_stats.pages_invalidated, last_dropped = md_stats.blocks_invalidated;
+    __block uint64_t last_translate = md_stats.translate_ns, last_cpu = 0, last_lookups = md_stats.lookup_exits;
+    struct rusage first;
+    if (!getrusage(RUSAGE_SELF, &first))
+        last_cpu = ((uint64_t)first.ru_utime.tv_sec + (uint64_t)first.ru_stime.tv_sec) * 1000000000u +
+                   ((uint64_t)first.ru_utime.tv_usec + (uint64_t)first.ru_stime.tv_usec) * 1000u;
     __block unsigned long long followed = 0;
     __block BOOL started = NO;
     _stats = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
@@ -450,12 +457,36 @@ static BOOL engine_started;
         long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS ?
             (long long)info.phys_footprint : -1;
         uint64_t syscalls = md_stats.syscall_exits, blocks = md_stats.blocks_translated;
-        [self emit:[NSString stringWithFormat:@"busy: %llu syscalls/s, %llu new blocks/s; footprint %lld MB, "
-                                              @"cache resets %llu",
+        uint64_t pages = md_stats.pages_invalidated, dropped = md_stats.blocks_invalidated;
+        // CPU time of the whole app (all cores) against the time spent translating: whether the translator or
+        // the translated code itself is what keeps the phone busy.
+        uint64_t translate = md_stats.translate_ns, cpu = last_cpu;
+        struct rusage use;
+        if (!getrusage(RUSAGE_SELF, &use))
+            cpu = ((uint64_t)use.ru_utime.tv_sec + (uint64_t)use.ru_stime.tv_sec) * 1000000000u +
+                  ((uint64_t)use.ru_utime.tv_usec + (uint64_t)use.ru_stime.tv_usec) * 1000u;
+        // Lookups are indirect branches and returns that missed the 4096-entry table and left translated code.
+        uint64_t lookups = md_stats.lookup_exits;
+        [self emit:[NSString stringWithFormat:@"cpu: %llu%% of a core, translating %llu%% of a core; "
+                                              @"%llu dispatcher lookups/s",
+                                              (cpu - last_cpu) / 100000000u, (translate - last_translate) / 100000000u,
+                                              (lookups - last_lookups) / 10]];
+        last_lookups = lookups;
+        last_cpu = cpu;
+        last_translate = translate;
+        // Invalidations are guest writes to (or unmaps of) pages that hold translated code: each one discards
+        // those translations, which are made again when the code runs.
+        [self emit:[NSString stringWithFormat:@"busy: %llu syscalls/s, %llu new blocks/s, %llu code pages/s "
+                                              @"invalidated (%llu blocks/s); footprint %lld MB, cache resets %llu "
+                                              @"(%llu full, %llu map)",
                                               (syscalls - last_syscalls) / 10, (blocks - last_blocks) / 10,
-                                              footprint >> 20, md_stats.resets]];
+                                              (pages - last_pages) / 10, (dropped - last_dropped) / 10,
+                                              footprint >> 20, md_stats.resets, md_stats.resets_space,
+                                              md_stats.resets_map]];
         last_syscalls = syscalls;
         last_blocks = blocks;
+        last_pages = pages;
+        last_dropped = dropped;
     });
     dispatch_resume(_stats);
 }
@@ -477,10 +508,9 @@ static BOOL engine_started;
                             @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
                             // Chromium in one process: every guest process shares the app's address space, and each
                             // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
-                            // --jitless: V8 interprets JavaScript instead of generating machine code. Every new
-                            // piece of guest code costs a translation, and V8's compilers produce it continuously
-                            // (thousands of new blocks a second with Steam's UI open).
-                            @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --js-flags=--jitless",
+                            // V8 keeps its JIT: --jitless (build 30) took the sign-in window from 2 min 42 s
+                            // to 4 min 46 s after Steam started.
+                            @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1",
                             // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
                             // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
                             @"MALLOC_ARENA_MAX=2",

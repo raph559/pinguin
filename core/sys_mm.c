@@ -149,6 +149,15 @@ static bool owned(struct md_proc *p, uint64_t start, uint64_t end) {
     return at >= end;
 }
 
+bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len) {
+    bool ok = false;
+    pthread_mutex_lock(&p->lock);
+    for (size_t i = 0; i < p->nmaps && !ok; i++)
+        ok = p->maps[i].start <= addr && addr + len <= p->maps[i].end && (p->maps[i].prot & MD_PROT_READ);
+    pthread_mutex_unlock(&p->lock);
+    return ok;
+}
+
 static bool any_overlap(struct md_proc *p, uint64_t start, uint64_t end) {
     for (size_t i = 0; i < p->nmaps; i++)
         if (p->maps[i].start < end && p->maps[i].end > start) return true;

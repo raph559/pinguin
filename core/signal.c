@@ -192,6 +192,24 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
                    (unsigned long long)ctx->x[30]);
             md_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s", p->pid, t->tid, (unsigned long long)ctx->sp,
                    (unsigned long long)ctx->x[29], around);
+            // The callers, from the frame records x29 links (each holds the caller's x29 and return address).
+            char frames[800];
+            size_t n = 0;
+            frames[0] = 0;
+            uint64_t fp = ctx->x[29];
+            for (int i = 0; i < 16 && fp && !(fp & 7) && md_mm_readable(p, fp, 16) && n < sizeof(frames); i++) {
+                uint64_t next = ((const uint64_t *)(uintptr_t)fp)[0];
+                // Return addresses signed with pointer authentication carry the signature in their top bits.
+                uint64_t ret = ((const uint64_t *)(uintptr_t)fp)[1] & 0x0000ffffffffffffull;
+                char caller[192];
+                if (!md_mm_describe_pc(ret, caller, sizeof(caller)))
+                    snprintf(caller, sizeof(caller), "0x%llx", (unsigned long long)ret);
+                const char *name = strrchr(caller, '/');
+                n += (size_t)snprintf(frames + n, sizeof(frames) - n, " %s", name ? name + 1 : caller);
+                if (next <= fp) break;
+                fp = next;
+            }
+            if (n) md_log(p, "pid %d tid %d: called from%s", p->pid, t->tid, frames);
             if (t->fault_host_pc) {
                 // The logged pc is the block's first guest instruction; the host pc shows which word faulted.
                 uint64_t entry = md_cache_block_entry(t->fault_host_pc);
