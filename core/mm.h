@@ -22,8 +22,6 @@ uint64_t md_mm_page(void);
 void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end);
 // Unmaps everything the process owns (not memory borrowed from a frozen parent) and empties its map.
 void md_mm_release_own(struct md_proc *p);
-// Frees the large-reservation slots p holds that none of its mappings use any more.
-void md_mm_release_slots(struct md_proc *p);
 void md_mm_stats(int64_t *mapped, int64_t *peak);
 // Names the executable file mapping that holds pc ("path+offset"), for crash logs.
 bool md_mm_describe_pc(uint64_t pc, char *out, size_t cap);
