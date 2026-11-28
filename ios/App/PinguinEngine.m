@@ -427,11 +427,11 @@ static BOOL engine_started;
             if (game) {
                 if (!alive) startServer();
                 // Without a display, the engine and its C# runtime still start. Still running after the time limit
-                // means it started: the game then waits in its menu. Activity every 10 s and three dumps of what each
-                // thread waits for tell a slow start from a stuck one.
+                // means it started: the game then waits in its menu. Activity every 10 s and two dumps of what each
+                // thread waits for tell a slow start from a stuck one: waiting longer told nothing more.
                 [self startStatsFollowing:nil];
                 __block BOOL running = YES;
-                for (NSNumber *after in @[@30, @120, @210])
+                for (NSNumber *after in @[@20, @40])
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, after.intValue * NSEC_PER_SEC),
                                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                                        if (!running) return;
@@ -440,7 +440,7 @@ static BOOL engine_started;
                                    });
                 [self runFEX:@"8 (your Unity game without graphics; stopped at the time limit if it runs)"
                         argv:@[emulator, game, @"-batchmode", @"-nographics", @"-logFile", @"-"] status:0 root:root
-                         env:[env arrayByAddingObject:@"LD_PRELOAD=/opt/pinguin/x86/no_map32.so"] limit:240];
+                         env:[env arrayByAddingObject:@"LD_PRELOAD=/opt/pinguin/x86/no_map32.so"] limit:45];
                 running = NO;
                 if (self->_stats) { dispatch_source_cancel(self->_stats); self->_stats = nil; }
             }
