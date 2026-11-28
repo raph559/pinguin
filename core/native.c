@@ -10,6 +10,7 @@
 #include "proc.h"
 #include "md_signal.h"
 #include "syscall.h"
+#include "threads.h"
 #include "translate.h"
 #include <fcntl.h>
 #include <stdio.h>
@@ -40,7 +41,33 @@ static void fault(md_ctx *ctx, uint32_t reason) {
 }
 
 static void after_exit(md_ctx *ctx) {
-    if (ctx->thread->pending || ctx->thread->proc->pending) md_signal_deliver_pending(ctx);
+    struct md_proc *p = ctx->thread->proc;
+    if (__atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE)) { ctx->terminate = 1; return; }
+    if (ctx->thread->pending || p->pending) md_signal_deliver_pending(ctx);
+}
+
+extern void (*md_on_process_exit)(md_ctx *ctx, int wait_status);
+extern void (*md_on_thread_exit)(md_ctx *ctx, int code);
+
+static void process_exit(md_ctx *ctx, int wait_status) {
+    struct md_proc *p = ctx->thread->proc;
+    pthread_mutex_lock(&p->lock);
+    if (!p->exiting) p->exit_status = wait_status;
+    __atomic_store_n(&p->exiting, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&p->lock);
+    ctx->terminate = 1;
+}
+
+static void thread_exit(md_ctx *ctx, int code) {
+    ctx->thread->exit_code = code;
+    ctx->terminate = 1;
+}
+
+static void proc_ended(struct md_proc *p) {
+    pthread_mutex_lock(&p->lock);
+    p->ended = true;
+    pthread_cond_broadcast(&p->ended_cv);
+    pthread_mutex_unlock(&p->lock);
 }
 
 struct md_proc *md_proc_new(int log_fd) {
@@ -54,6 +81,7 @@ struct md_proc *md_proc_new(int log_fd) {
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&p->lock, &attr);
     pthread_mutexattr_destroy(&attr);
+    pthread_cond_init(&p->ended_cv, NULL);
     p->pid = p->pgid = p->sid = md_next_pid();
     p->umask = 022;
     p->log_fd = log_fd;
@@ -71,6 +99,9 @@ int md_native_run(const md_native_config *cfg) {
         md_wait_interrupted = md_signal_interrupt_check;
         md_after_exit = after_exit;
         md_on_translated_page = md_watch_page;
+        md_on_process_exit = process_exit;
+        md_on_thread_exit = thread_exit;
+        md_proc_ended = proc_ended;
         md_host_install_fault_handler();
         initialized = true;
     }
@@ -87,13 +118,9 @@ int md_native_run(const md_native_config *cfg) {
         struct md_file *f = md_file_host(fd, i == 0 ? 0 : 1, NULL);
         if (f) md_fd_install_at(p, f, i, false);
     }
-    struct md_thread *t = calloc(1, sizeof(*t));
+    struct md_thread *t = md_thread_new(p, p->pid);
     if (!t) return 127 << 8;
-    t->proc = p;
-    t->tid = p->pid;
-    t->ctx.thread = t;
-    p->threads = t;
-    p->nthreads = 1;
+    p->main_thread = t;
     uint64_t entry = 0, sp = 0;
     int r = md_elf_load(p, cfg->argv[0], cfg->argv, cfg->envp, &entry, &sp);
     if (r) {
@@ -105,6 +132,10 @@ int md_native_run(const md_native_config *cfg) {
     md_signal_init_thread(&t->ctx);
     md_host_thread_init();
     md_run_thread(&t->ctx, md_syscall);
+    md_thread_finished(t);
+    pthread_mutex_lock(&p->lock);
+    while (!p->ended) pthread_cond_wait(&p->ended_cv, &p->lock);
+    pthread_mutex_unlock(&p->lock);
     return p->exit_status;
 }
 

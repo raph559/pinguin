@@ -28,6 +28,7 @@ md_ctx *md_current_ctx(void) {
 int md_signal_interrupt_check(void) {
     md_ctx *ctx = current_ctx;
     if (!ctx) return 0;
+    if (__atomic_load_n(&ctx->thread->proc->exiting, __ATOMIC_ACQUIRE)) return -MD_EINTR;
     uint64_t pending = (ctx->thread->pending | ctx->thread->proc->pending) & ~ctx->thread->sigmask;
     return pending ? -MD_EINTR : 0;
 }

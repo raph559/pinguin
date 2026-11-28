@@ -2,6 +2,7 @@
 #include "linux_abi.h"
 #include "md_signal.h"
 #include "syscall.h"
+#include "threads.h"
 #include <time.h>
 
 #define G(p) ((void *)(uintptr_t)(p))
@@ -54,6 +55,16 @@ SYS(tgkill) {
 
 SYS(tkill) { return sys_tgkill(ctx, (uint64_t)PROC(ctx)->pid, a0, a1, a3, a4, a5); }
 
+long (*md_clone_process)(md_ctx *ctx, uint64_t flags, uint64_t stack, uint64_t parent_tid, uint64_t tls,
+                         uint64_t child_tid);
+
+SYS(clone) {
+    UNUSED_ARGS;
+    if (a0 & 0x10000) return md_clone_thread(ctx, a0, a1, a2, a3, a4);  // CLONE_THREAD
+    return md_clone_process ? md_clone_process(ctx, a0, a1, a2, a3, a4) : -MD_ENOSYS;
+}
+
 void md_sys_init_thread(void) {
+    REG(220, clone);
     REG(98, futex); REG(131, tgkill); REG(130, tkill);
 }

@@ -41,6 +41,10 @@ struct md_proc {
     struct md_thread *threads;  // linked through md_thread.next
     int nthreads;
     int log_fd;
+    int exiting;                // set by exit_group: every thread stops at its next exit
+    struct md_thread *main_thread;
+    pthread_cond_t ended_cv;
+    bool ended;
 };
 
 struct md_thread {
@@ -53,6 +57,7 @@ struct md_thread {
     uint64_t altstack_sp, altstack_size;
     struct md_thread *next;
     pthread_t host;
+    int exit_code;
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }
