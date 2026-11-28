@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 55 (commit 275cb76).
+State on 2026-11-29, build 56 (commit d1115cb).
 
 ## Goal
 
@@ -45,7 +45,9 @@ FEX-2607 maps a fixed-address program at its linked address, with no offset and 
 
 For the first game the limit is narrow: its `x86_64` executable is Unity's launcher, 369 bytes of code that call `PlayerMain` in the position-independent `UnityPlayer.so`. Build 55's FEX test starts the game without graphics through a position-independent copy of that launcher (`selftest/unity_launcher.c`), from a folder of links beside the game, leaving the game's files unchanged. It also checks whether iOS maps anything below 4 GiB by any method, and what an x86 program asking for `MAP_32BIT` memory gets (the game's scripts run on Mono). This would cover Unity games of this launcher shape only.
 
-Build 55 on the iPhone: iOS maps nothing below 4 GiB (`vm_allocate` and a fixed `mmap` are refused at every address tried; the first region starts above 4 GiB). The `MAP_32BIT` check froze: since build 54 the layer answered `EEXIST` in that range, and FEX looks for low memory one page at a time while told so. Build 56 answers `ENOMEM` there, which ends FEX's search at once (not yet run on the iPhone); the freeze also skipped the game check.
+Build 55 on the iPhone: iOS maps nothing below 4 GiB (`vm_allocate` and a fixed `mmap` are refused at every address tried; the first region starts above 4 GiB). The `MAP_32BIT` check froze: since build 54 the layer answered `EEXIST` in that range, and FEX looks for low memory one page at a time while told so. Build 56 answers `ENOMEM` there, which ends FEX's search at once; the freeze also skipped the game check.
+
+Build 56 on the iPhone: x86's `MAP_32BIT` request is refused at once, and the game starts. Through the replacement launcher, `UnityPlayer.so` loads and begins starting Mono, then crashes on a null address 0.4 s in, right after two refused mappings below 2 GiB with execute permission: FEX's emulation of Mono's `MAP_32BIT` code memory. Build 57 preloads a small x86 library that drops the flag (`selftest/no_map32.c`); Mono runs with code anywhere on macOS, which has no such flag. Checked natively on a PC; not yet run on the iPhone. That this was the only cause of the crash is not verified.
 
 A general answer would be in the layer: back addresses below 4 GiB with memory elsewhere, translating them in system calls and in each instruction that faults on one. That is a large job, not started.
 

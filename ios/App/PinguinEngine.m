@@ -430,7 +430,7 @@ static BOOL engine_started;
                 // means it started: the game then waits in its menu.
                 [self runFEX:@"8 (your Unity game without graphics; stopped at the time limit if it runs)"
                         argv:@[emulator, game, @"-batchmode", @"-nographics", @"-logFile", @"-"] status:0 root:root
-                         env:env];
+                         env:[env arrayByAddingObject:@"LD_PRELOAD=/opt/pinguin/x86/no_map32.so"]];
             }
             md_native_kill_all();
             dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));

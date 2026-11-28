@@ -157,6 +157,10 @@ def guest_root(app):
     subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-o", launcher, REPO / "selftest/unity_launcher.c",
                     "-L", stub.parent, "-l:UnityPlayer.so", "-Wl,-rpath,$ORIGIN", "-Wl,--no-as-needed", "-lm", "-lgcc_s",
                     "-lpthread"], check=True)
+    # Preloaded into the game, so Mono's code needs no memory below 2 GiB (selftest/no_map32.c).
+    no_map32 = BUILD / "no_map32.so"
+    subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-O2", "-o", no_map32, REPO / "selftest/no_map32.c"],
+                   check=True)
     guests, gl = REPO / "build/linux/guest", REPO / "build/linux/gl"
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
@@ -169,6 +173,7 @@ def guest_root(app):
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
               "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/unity-launcher": launcher,
+              "/opt/pinguin/x86/no_map32.so": no_map32,
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
     native_root(root, extras, app / "NativeRoot.tar", python=standalone_python())
 
