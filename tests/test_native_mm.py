@@ -50,6 +50,36 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"flips True\nrestore 0\nall writable True True\ncovered True\nwritten\n",
                          result.stderr[-2000:])
 
+    def test_madvise_dontneed_gives_private_memory_back(self):
+        # Released memory reads as zero, even if made inaccessible first; shared memory keeps its contents; a part
+        # of a larger host page is zeroed alone.
+        code = ("import ctypes, mmap\n"
+                "l = ctypes.CDLL(None)\n"
+                "l.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]\n"
+                "def at(m):\n"
+                "    return ctypes.addressof(ctypes.c_char.from_buffer(m))\n"
+                "N = 1 << 20\n"
+                "m = mmap.mmap(-1, N, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)\n"
+                "m[:] = b'x' * N\n"
+                "m.madvise(mmap.MADV_DONTNEED)\n"
+                "print('zero', m[:] == bytes(N))\n"
+                "m[:] = b'y' * N\n"
+                "m.madvise(mmap.MADV_DONTNEED, 4096 * 3, 4096)\n"
+                "print('one page', m[4096 * 3:4096 * 4] == bytes(4096), m[:4096 * 3] == b'y' * 12288,"
+                " m[4096 * 4:] == b'y' * (N - 16384))\n"
+                "a = at(m)\n"
+                "l.mprotect(a, N, 0)\n"
+                "m.madvise(mmap.MADV_DONTNEED)\n"
+                "l.mprotect(a, N, 3)\n"
+                "print('inaccessible first', m[:] == bytes(N))\n"
+                "s = mmap.mmap(-1, N, flags=mmap.MAP_SHARED | mmap.MAP_ANONYMOUS)\n"
+                "s[:] = b'z' * N\n"
+                "s.madvise(mmap.MADV_DONTNEED)\n"
+                "print('shared kept', s[:] == b'z' * N)\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        self.assertEqual(result.stdout, b"zero True\none page True True True\ninaccessible first True\n"
+                                        b"shared kept True\n", result.stderr[-2000:])
+
     def test_extended_attributes_and_landlock(self):
         code = ("import ctypes, errno, os\n"
                 "open('/tmp/md-xattr', 'w').close()\n"

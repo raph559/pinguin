@@ -640,19 +640,54 @@ SYS(mremap) {
     return fresh;
 }
 
+// Zeroes [lo, hi), which lies within one host page that other memory shares (4 KiB guest pages on 16 KiB host
+// pages). The page is made writable first, so this never faults while the process lock is held.
+static void zero_part(struct md_proc *p, uint64_t lo, uint64_t hi) {
+    if (lo >= hi) return;
+    uint64_t pg = down(lo);
+    mprotect((void *)(uintptr_t)pg, md_mm_page(), PROT_READ | PROT_WRITE);
+    memset((void *)(uintptr_t)lo, 0, hi - lo);
+    apply_page_prot(p, pg);
+}
+
+// MADV_DONTNEED and MADV_FREE give private anonymous memory back: it reads as zero afterwards. Whole host pages are
+// replaced by fresh ones, which releases them. Writing zeros instead (as before) made every page Chromium or glibc
+// returned count against the app's memory, and skipped memory that had been made inaccessible first. Other advice is
+// only a hint; shared and file-backed memory keeps its contents.
 SYS(madvise) {
     UNUSED_ARGS;
-    if (a2 == 4) {  // MADV_DONTNEED: private anonymous pages read back as zero
-        struct md_proc *p = PROC(ctx);
-        uint64_t start = a0, end = a0 + a1;
-        pthread_mutex_lock(&p->lock);
-        for (size_t i = 0; i < p->nmaps; i++) {
-            struct md_mapping *m = &p->maps[i];
-            uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
-            if (s < e && (m->prot & MD_PROT_WRITE) && (m->flags & MD_MAP_ANONYMOUS)) memset((void *)(uintptr_t)s, 0, e - s);
+    if (a2 != 4 && a2 != 8) return 0;
+    if (a0 & 4095) return -MD_EINVAL;
+    struct md_proc *p = PROC(ctx);
+    uint64_t start = a0, end = up4(a0 + a1), lo = 0, hi = 0;
+    pthread_mutex_lock(&p->lock);
+    for (size_t i = 0; i < p->nmaps; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (m->end <= start || m->start >= end) continue;
+        if (m->inherited || (m->flags & MD_MAP_SHARED) || !(m->flags & MD_MAP_ANONYMOUS)) continue;
+        uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
+        uint64_t whole = up(s), whole_end = down(e);
+        if (whole < whole_end) {
+            if (mmap((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot),
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
+                int err = HOSTERR();
+                pthread_mutex_unlock(&p->lock);
+                return err;
+            }
+            zero_part(p, s, whole);
+            zero_part(p, whole_end, e);
+        } else if (whole == whole_end) {
+            zero_part(p, s, whole);
+            zero_part(p, whole, e);
+        } else {
+            zero_part(p, s, e);
         }
-        pthread_mutex_unlock(&p->lock);
+        if (!hi || s < lo) lo = s;
+        if (e > hi) hi = e;
     }
+    pthread_mutex_unlock(&p->lock);
+    // The contents changed: translations of them are stale, and their write protection is gone.
+    if (hi) md_watch_range_changed(lo, hi, true, 0);
     return 0;
 }
 
