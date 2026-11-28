@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define HOSTERR() (-md_host_errno_to_linux(errno))
@@ -276,6 +277,30 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         if (aligned > raw) munmap(at, aligned - raw);
         if (aligned + size < raw + size + page) munmap((void *)(uintptr_t)(aligned + size), raw + page - aligned);
         at = (void *)(uintptr_t)aligned;
+    }
+    if (!anon && !copy && !shared) {
+        // A host page that reaches the end of the file is plain memory filled from the file instead: on Darwin a
+        // write or read past EOF in a file-backed page faults ("pagein error"), and with 4 KiB guest pages on 16 KiB
+        // host pages the loader zero-fills a segment's tail (or maps its .bss) inside such a page.
+        struct stat st;
+        uint64_t base_off = offset - head;
+        if (!fstat(host_fd, &st) && base_off + size > (uint64_t)st.st_size) {
+            uint64_t valid = (uint64_t)st.st_size > base_off ? (uint64_t)st.st_size - base_off : 0;
+            uint64_t whole = valid & ~(page - 1);  // host pages lying wholly within the file stay file-backed
+            char *tail = (char *)at + whole;
+            if (mmap(tail, size - whole, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
+                int e = HOSTERR();
+                munmap(at, size);
+                pthread_mutex_unlock(&p->lock);
+                return e;
+            }
+            for (uint64_t done = 0; whole + done < valid;) {
+                ssize_t n = pread(host_fd, tail + done, valid - whole - done, (off_t)(base_off + whole + done));
+                if (n <= 0) break;
+                done += (uint64_t)n;
+            }
+            if (hprot != (PROT_READ | PROT_WRITE)) mprotect(tail, size - whole, hprot);
+        }
     }
     if (copy) {
         uint64_t want = len + head;
