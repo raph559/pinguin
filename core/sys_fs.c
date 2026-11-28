@@ -742,11 +742,31 @@ SYS(fcntl) {
     case F_GETPIPE_SZ_L:
         r = 65536;
         break;
+    case 1034:  // F_GET_SEALS: seals are accepted and not enforced
+        r = 0;
+        break;
     default:
         r = -MD_EINVAL;
     }
     md_file_unref(f);
     return r;
+}
+
+// An anonymous file: an unlinked host temporary file, which supports ftruncate and shared mappings.
+SYS(memfd_create) {
+    UNUSED_ARGS;
+    const char *tmp = getenv("TMPDIR");
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/md-memfd-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    int fd = mkstemp(path);
+    if (fd < 0) return HOSTERR();
+    unlink(path);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    char guest_path[300];
+    snprintf(guest_path, sizeof(guest_path), "/memfd:%.250s (deleted)", (const char *)G(a0));
+    struct md_file *f = md_file_host(fd, 2, guest_path);
+    if (!f) { close(fd); return -MD_ENOMEM; }
+    return md_fd_install(PROC(ctx), f, 0, a1 & 1);  // MFD_CLOEXEC
 }
 
 enum { TCGETS_L = 0x5401, TIOCGWINSZ_L = 0x5413, TIOCGPGRP_L = 0x540f, TIOCSPGRP_L = 0x5410, FIONREAD_L = 0x541b,
@@ -966,5 +986,5 @@ void md_sys_init_fs(void) {
     REG(45, truncate); REG(52, fchmod); REG(53, fchmodat); REG(54, fchownat); REG(55, fchown);
     REG(88, utimensat); REG(166, umask); REG(23, dup); REG(24, dup3); REG(25, fcntl); REG(29, ioctl);
     REG(59, pipe2); REG(73, ppoll); REG(72, pselect6); REG(82, fsync); REG(83, fsync); REG(81, sync);
-    REG(223, fadvise64); REG(47, fallocate); REG(71, sendfile); REG(285, copy_file_range);
+    REG(223, fadvise64); REG(47, fallocate); REG(71, sendfile); REG(285, copy_file_range); REG(279, memfd_create);
 }

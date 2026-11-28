@@ -18,6 +18,7 @@ void md_sys_init_proc(void);
 void md_sys_init_poll(void);
 void md_sys_init_timer(void);
 void md_sys_init_net(void);
+void md_sys_init_ipc(void);
 
 #define SYS(name) static long sys_##name(md_ctx *ctx, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, \
                                         uint64_t a4, uint64_t a5)

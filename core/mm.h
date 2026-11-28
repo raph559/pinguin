@@ -12,6 +12,9 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len);
 int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot);
 // Records a range mapped by other means (the loader's stack, the guest image).
 void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags);
+// Records memory the process uses but does not own (a SysV shared memory segment): fork snapshots skip it when
+// flags has MD_MAP_SHARED, and unmapping it only forgets it.
+void md_mm_record_borrowed(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags);
 // Forgets mappings without unmapping them (fork children that exec over memory owned by the parent).
 void md_mm_forget_all(struct md_proc *p);
 uint64_t md_mm_page(void);

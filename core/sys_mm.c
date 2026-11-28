@@ -90,6 +90,17 @@ void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int
     pthread_mutex_unlock(&p->lock);
 }
 
+void md_mm_record_borrowed(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
+    pthread_mutex_lock(&p->lock);
+    insert_range(p, down(start), up(end), prot, flags);
+    for (size_t i = 0; i < p->nmaps; i++)
+        if (p->maps[i].start == down(start)) {
+            p->maps[i].inherited = true;
+            account(-(int64_t)(up(end) - down(start)));
+        }
+    pthread_mutex_unlock(&p->lock);
+}
+
 void md_mm_forget_all(struct md_proc *p) {
     pthread_mutex_lock(&p->lock);
     for (size_t i = 0; i < p->nmaps; i++)
