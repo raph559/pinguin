@@ -65,6 +65,8 @@ int md_proc_deadlock_check(md_ctx *ctx) {
         t->blocked_since = 0;
         return 0;
     }
+    // An armed timer will raise a signal that ends the wait.
+    if (!in_frozen_parent && md_timer_armed(t->proc)) { t->blocked_since = 0; return 0; }
     if (!t->blocked_since) { t->blocked_since = now_ms(); return 0; }
     if (now_ms() - t->blocked_since < (in_frozen_parent ? 2000 : 1000)) return 0;
     struct md_proc *p = t->proc, *frozen = p->parent;

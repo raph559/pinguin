@@ -94,6 +94,15 @@ static struct md_timer *new_timer(struct md_proc *p, int signo, int tid, bool re
     return t;
 }
 
+bool md_timer_armed(struct md_proc *p) {
+    bool armed = false;
+    pthread_mutex_lock(&timers_lock);
+    for (int i = 0; i < MAX_TIMERS && !armed; i++)
+        if (timers[i] && timers[i]->proc == p && !timers[i]->deleted && timers[i]->signo) armed = timers[i]->next_ns != 0;
+    pthread_mutex_unlock(&timers_lock);
+    return armed;
+}
+
 static struct md_timer *find(struct md_proc *p, int id) {
     if (id < 0 || id >= MAX_TIMERS) return NULL;
     pthread_mutex_lock(&timers_lock);

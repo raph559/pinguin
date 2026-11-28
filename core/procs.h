@@ -17,6 +17,8 @@ int md_wait_check(void);
 // Called after every syscall to leave the waiting state.
 void md_wait_done(md_ctx *ctx);
 int md_proc_deadlock_check(md_ctx *ctx);
+// True while one of p's timers (setitimer, timer_create) is armed to raise a signal.
+bool md_timer_armed(struct md_proc *p);
 void md_thread_running(int delta);
 // Stops the calling guest thread while another thread of its process forks. Called where the thread cannot be
 // changing guest memory: before it enters guest code and in every wait slice.

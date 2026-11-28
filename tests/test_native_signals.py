@@ -40,9 +40,9 @@ class SignalTests(unittest.TestCase):
             "libc = ctypes.CDLL(None, use_errno=True)\n"
             "r, w = os.pipe()\n"
             "signal.signal(signal.SIGALRM, lambda s, f: None)\n"
-            "signal.setitimer(signal.ITIMER_REAL, 0.3)\n"
             "fds = (ctypes.c_ulong * 16)()\n"
             "fds[r // 64] |= 1 << (r % 64)\n"
+            "signal.setitimer(signal.ITIMER_REAL, 0.5, 0.5)\n"
             "n = libc.syscall(72, r + 1, ctypes.byref(fds), None, None, None, None)\n"
             "print(n, ctypes.get_errno(), bool(fds[r // 64] >> (r % 64) & 1))\n")
         result = bash(f"python3 -c '{script}'", timeout=300)
