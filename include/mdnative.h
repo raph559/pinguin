@@ -22,6 +22,10 @@ int md_native_connect_unix(const char *guest_path);
 // Logs every guest process and thread, with the syscall each one is in.
 void md_native_dump(void);
 
+// Sends SIGKILL to every guest process. Each md_native_run then returns as its process ends, so a host can end a
+// session and start another in the same process.
+void md_native_kill_all(void);
+
 // A host function guest code can call; `sig` is described in core/hostcall.h.
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;
 // Guest code reaches calls[i] with `mov x16, #i; mov x8, #0x4d44; svc #0`. The table must stay valid.

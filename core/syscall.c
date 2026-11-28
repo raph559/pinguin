@@ -2,6 +2,7 @@
 #include "hostcall.h"
 #include "procs.h"
 #include "linux_abi.h"
+#include "md_signal.h"
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -101,6 +102,15 @@ static void dump_proc(struct md_proc *p, void *arg) {
 
 void md_native_dump(void) {
     md_procs_for_each(dump_proc, NULL);
+}
+
+static void kill_proc(struct md_proc *p, void *arg) {
+    (void)arg;
+    md_signal_send(p, MD_SIGKILL, 0, 0);
+}
+
+void md_native_kill_all(void) {
+    md_procs_for_each(kill_proc, NULL);
 }
 
 void md_sys_init_all(void) {

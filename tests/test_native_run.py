@@ -52,5 +52,36 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
 
 
+class KillAllTests(unittest.TestCase):
+    """md_native_kill_all (SIGUSR1 to mdlinux) ends every guest process, including ones blocked in waits, so an app
+    can stop a session and start another in the same process."""
+
+    @classmethod
+    def setUpClass(cls):
+        build()
+
+    def test_kill_all_ends_blocked_processes(self):
+        import os, signal, subprocess, time
+        from native_helpers import QEMU, ROOT, SYSROOT
+        # A shell blocked reading its pipe while a child sleeps and another waits in a FIFO open.
+        script = "sleep 600 & mkfifo /tmp/md-kill-fifo 2>/dev/null; cat /tmp/md-kill-fifo & read line; echo never"
+        command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(ROOT),
+                   "--", "/usr/bin/bash", "-c", script]
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            time.sleep(15)
+            self.assertIsNone(process.poll(), "the session ended before the kill")
+            started = time.monotonic()
+            process.send_signal(signal.SIGUSR1)
+            out, err = process.communicate(timeout=60)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            (ROOT / "tmp/md-kill-fifo").unlink(missing_ok=True)
+        self.assertLess(time.monotonic() - started, 60)
+        self.assertNotIn(b"never", out)
+        self.assertEqual(process.returncode, 128 + 9, err.decode(errors="replace")[-2000:])
+
+
 if __name__ == "__main__":
     unittest.main()

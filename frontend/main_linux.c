@@ -18,10 +18,14 @@
 
 static const char *root, *cwd;
 
-// SIGUSR2 to mdlinux logs every guest thread and its syscall, to find what a hung program waits for.
+// SIGUSR2 to mdlinux logs every guest thread and its syscall, to find what a hung program waits for. SIGUSR1 kills
+// every guest process, as an embedding app's stop button does.
 static void *dump_on_signal(void *arg) {
     sigset_t *set = arg;
-    for (int sig; !sigwait(set, &sig);) md_native_dump();
+    for (int sig; !sigwait(set, &sig);) {
+        if (sig == SIGUSR1) md_native_kill_all();
+        else md_native_dump();
+    }
     return NULL;
 }
 
@@ -150,6 +154,7 @@ int main(int argc, char **argv) {
     static sigset_t dump_set;
     sigemptyset(&dump_set);
     sigaddset(&dump_set, SIGUSR2);
+    sigaddset(&dump_set, SIGUSR1);
     pthread_sigmask(SIG_BLOCK, &dump_set, NULL);
     pthread_t dumper;
     pthread_create(&dumper, NULL, dump_on_signal, &dump_set);

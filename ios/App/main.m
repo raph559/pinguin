@@ -190,21 +190,42 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 
 - (void)selfTest {
     [self disableButtons];
-    [self append:@"Quit and reopen Pinguin (with JIT) to run something else after the self-test."];
     __weak Home *weak = self;
-    [_engine runSelfTestWithLine:^(NSString *line) { [weak append:line]; }];
+    [_engine runSelfTestWithLine:^(NSString *line) { [weak append:line]; } done:^{ [weak enableButtons]; }];
 }
 
-// One run per launch: the X server keeps running until the app quits, and the self-test switches the engine's
-// x18 mode for its probe, which must not happen under a running session.
+// One thing at a time: a session runs until Stop, then anything can start again in the same launch.
 - (void)disableButtons {
     for (UIButton *b in _buttons) b.enabled = NO;
 }
 
+- (void)enableButtons {
+    for (UIButton *b in _buttons) b.enabled = YES;
+}
+
+- (void)stop {
+    self.navigationItem.leftBarButtonItems = nil;
+    self.navigationItem.rightBarButtonItem = nil;
+    [_screen resignFirstResponder];
+    [self append:@"Stopping the session..."];
+    __weak Home *weak = self;
+    [_engine stopWithDone:^{
+        Home *view = weak;
+        if (!view) return;
+        view->_sessionStarted = NO;
+        view->_screen.image = nil;
+        [view enableButtons];
+    }];
+}
+
 - (void)startSession:(int)kind {
-    if (_sessionStarted) { [self append:@"An X session is already running; quit Pinguin to start another."]; return; }
+    if (_sessionStarted) { [self append:@"A session is already running: tap Stop first."]; return; }
     _sessionStarted = YES;
     [self disableButtons];
+    // Stop and Dump are there from the start, so a session that never shows its screen can still be ended.
+    self.navigationItem.leftBarButtonItems = @[
+        [[UIBarButtonItem alloc] initWithTitle:@"Stop" style:UIBarButtonItemStyleDone target:self action:@selector(stop)],
+        [[UIBarButtonItem alloc] initWithTitle:@"Dump" style:UIBarButtonItemStylePlain target:self action:@selector(dump)]];
     __weak Home *weak = self;
     void (^line)(NSString *) = ^(NSString *text) { [weak append:text]; };
     void (^attach)(int) = ^(int fd) { [weak attachScreen:fd]; };
@@ -223,7 +244,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     [self startSession:3];
 }
 
-// A download of about 650 MB: no guest code runs, so this needs no JIT, and Steam starts in a later launch.
+// A download of about 650 MB: no guest code runs, so this needs no JIT (Steam then needs a launch with JIT).
 - (void)installSteam {
     [self disableButtons];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
@@ -232,7 +253,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     [_engine installSteamWithLine:^(NSString *text) { [weak append:text]; } done:^(NSString *error) {
         UIApplication.sharedApplication.idleTimerDisabled = NO;
         [weak append:error ? [@"Steam install failed: " stringByAppendingString:error]
-                           : @"Steam is installed. Quit Pinguin, open it with JIT, then tap Steam."];
+                           : @"Steam is installed: tap Steam (Pinguin must have been opened with Launch with JIT)."];
+        [weak enableButtons];
     }];
 }
 
@@ -257,8 +279,6 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [strong append:line];
         [strong->_engine record:line];
     };
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Dump" style:UIBarButtonItemStylePlain
-                                                                            target:self action:@selector(dump)];
     // The keyboard only comes up on request: most sessions need only touches.
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"keyboard"] style:UIBarButtonItemStylePlain
@@ -269,7 +289,12 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         char message[128] = "";
         md_rfb_run(rfb, receive_frame, (__bridge void *)screen, message, sizeof(message));
         NSString *line = [NSString stringWithFormat:@"MD NATIVE display closed: %s", message];
-        dispatch_async(dispatch_get_main_queue(), ^{ [weak append:line]; });
+        // Input stops going to this connection before it is freed.
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            if (screen.rfb == rfb) screen.rfb = NULL;
+            [weak append:line];
+        });
+        dispatch_async(screen.input, ^{ close(rfb->fd); md_rfb_free(rfb); });
     });
 }
 @end

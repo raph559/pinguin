@@ -18,8 +18,14 @@
 
 static NSString *const NativeRootStamp = @"NativeRoot.version";
 
+// Set once guest code has run: the JIT region is authorized for the rest of the launch, though the debugger that
+// authorized it has detached (StikDebug's script answers one brk #0x69).
+static BOOL engine_started;
+
 @implementation PinguinEngine {
     NSString *_geometry;
+    _Atomic int _running;          // md_native_run calls in progress
+    _Atomic unsigned _generation;  // bumped by stop: clients of an older session do not start
     dispatch_source_t _stats;
     dispatch_queue_t _queue;
     NSFileHandle *_logFile;
@@ -120,6 +126,7 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
 }
 
 - (BOOL)jitAttached {
+    if (engine_started) return YES;
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
     struct kinfo_proc info = {0};
     size_t size = sizeof(info);
@@ -170,7 +177,10 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
         .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = "/home/deck",
         .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = 256u << 20, .x18_raw = raw,
     };
+    engine_started = YES;
+    _running++;
     int status = md_native_run(&cfg);
+    _running--;
     close(out[1]);
     close(devnull);
     dispatch_semaphore_wait(drained, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
@@ -179,8 +189,9 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
     return status;
 }
 
-- (void)runSelfTestWithLine:(void (^)(NSString *))line {
+- (void)runSelfTestWithLine:(void (^)(NSString *))line done:(void (^)(void))done {
     _line = [line copy];
+    void (^finished)(void) = [done copy];
     dispatch_async(_queue, ^{
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeSelfTest.log"];
         [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
@@ -191,6 +202,7 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
             [self emit:@"self-test finished"];
             [self->_logFile closeFile];
             self->_logFile = nil;
+            dispatch_async(dispatch_get_main_queue(), finished);
             return;
         }
         NSURL *root = [self preparedRoot];
@@ -209,6 +221,24 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
         [self emit:@"self-test finished"];
         [self->_logFile closeFile];
         self->_logFile = nil;
+        dispatch_async(dispatch_get_main_queue(), finished);
+    });
+}
+
+// Ends the session: every guest process gets SIGKILL until none runs (clients a session starts later are skipped).
+- (void)stopWithDone:(void (^)(void))done {
+    _generation++;
+    if (_stats) { dispatch_source_cancel(_stats); _stats = nil; }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDate *start = NSDate.date;
+        while (self->_running > 0 && -start.timeIntervalSinceNow < 30) {
+            md_native_kill_all();
+            usleep(200 * 1000);
+        }
+        [self emit:self->_running ? @"FAIL stop: guest processes still running after 30 s"
+                                  : [NSString stringWithFormat:@"session stopped after %.1f s", -start.timeIntervalSinceNow]];
+        self->_geometry = nil;
+        dispatch_async(dispatch_get_main_queue(), done);
     });
 }
 
@@ -242,6 +272,7 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
 - (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients together:(BOOL)together env:(NSArray<NSString *> *)env
                      gl:(BOOL)gl line:(void (^)(NSString *))line attach:(void (^)(int))attach {
     _line = [line copy];
+    unsigned session = _generation;  // a stop bumps it: this session then starts nothing more
     dispatch_async(_queue, ^{
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeSession.log"];
         [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
@@ -250,12 +281,14 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
         if (!root || (gl && ![self registerHostGL])) return;
         [self writeResolver:root];
+        if (self->_generation != session) return;  // stopped while the root was being prepared
         for (NSString *stale in @[@"tmp/screen", @"tmp/.X0-lock", @"tmp/.X11-unix/X0"])
             [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingPathComponent:stale] error:NULL];
         [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingPathComponent:@"tmp/.X11-unix"]
                                 withIntermediateDirectories:YES attributes:nil error:NULL];
         [self emit:@"starting the X server"];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            if (self->_generation != session) return;  // stopped while the root was being prepared
             int status = [self run:@[@"/opt/pinguin/Xtigervnc", @":0", @"-geometry", self->_geometry ?: @"854x480", @"-depth", @"24",
                                      @"-fp", @"built-ins", @"-SecurityTypes", @"None", @"-rfbport", @"-1",
                                      @"-rfbunixpath", @"/tmp/screen", @"-nolisten", @"tcp", @"-AlwaysShared",
@@ -278,9 +311,12 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
             if (x11 < 0) usleep(100 * 1000);
         }
         if (x11 >= 0) close(x11);
+        if (self->_generation != session) { close(fd); return; }
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
         NSArray<NSString *> *clientEnv = [@[@"DISPLAY=:0"] arrayByAddingObjectsFromArray:env];
+        unsigned generation = session;
         void (^runClient)(NSArray<NSString *> *) = ^(NSArray<NSString *> *client) {
+            if (self->_generation != generation) return;  // stopped before this client started
             // Steam's client exits with 42 to be started again (after its updater installed files), which Valve's
             // steam.sh launcher does; the session starts the client directly, so it restarts it here.
             for (int restarts = 0;; restarts++) {
@@ -288,7 +324,7 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
                 int status = [self run:client root:root x18Raw:NO extraEnv:clientEnv];
                 [self emit:[NSString stringWithFormat:@"%@ exited with status %d", client.firstObject.lastPathComponent,
                                                       status]];
-                if (!WIFEXITED(status) || WEXITSTATUS(status) != 42 || restarts == 5) break;
+                if (!WIFEXITED(status) || WEXITSTATUS(status) != 42 || restarts == 5 || self->_generation != generation) break;
             }
         };
         if (together) {
