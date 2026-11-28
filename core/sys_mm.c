@@ -42,6 +42,8 @@ void md_mm_stats(int64_t *mapped, int64_t *peak) {
     *peak = atomic_load(&mapped_peak);
 }
 
+static void forget_code(uint64_t start, uint64_t end);
+
 // ---- map bookkeeping (caller holds p->lock) ----
 
 static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
@@ -113,6 +115,7 @@ void md_mm_forget_all(struct md_proc *p) {
 void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end) {
     (void)p;
     munmap((void *)(uintptr_t)down(start), up(end) - down(start));
+    forget_code(start, end);
     md_watch_range_changed(start, end, true, 0);
 }
 
@@ -311,6 +314,7 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
     if (edge_first && !apply_page_prot(p, start) && first_owned) munmap((void *)(uintptr_t)start, page);
     if (edge_last && !apply_page_prot(p, end - page) && last_owned) munmap((void *)(uintptr_t)(end - page), page);
     pthread_mutex_unlock(&p->lock);
+    forget_code(lo, hi);
     md_watch_range_changed(lo, hi, true, 0);
     return 0;
 }
@@ -364,13 +368,24 @@ static struct code_file code_files[4096];
 static size_t code_files_next;
 static pthread_mutex_t code_files_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void note_code_file(uint64_t start, uint64_t len, uint64_t offset, const char *path) {
+void md_mm_note_code(uint64_t start, uint64_t len, uint64_t offset, const char *path) {
     pthread_mutex_lock(&code_files_lock);
     struct code_file *c = &code_files[code_files_next++ % 4096];
     c->start = start;
     c->end = start + len;
     c->offset = offset;
     snprintf(c->path, sizeof(c->path), "%s", path ? path : "?");
+    pthread_mutex_unlock(&code_files_lock);
+}
+
+// Unmapped code no longer names its range: a later image or JIT buffer there must not be reported as the old file.
+static void forget_code(uint64_t start, uint64_t end) {
+    pthread_mutex_lock(&code_files_lock);
+    size_t n = code_files_next < 4096 ? code_files_next : 4096;
+    for (size_t k = 0; k < n; k++) {
+        struct code_file *c = &code_files[k];
+        if (c->start < end && c->end > start) c->end = c->start;
+    }
     pthread_mutex_unlock(&code_files_lock);
 }
 
@@ -426,7 +441,7 @@ SYS(mmap) {
     }
     if (a5 & 4095) { if (f) md_file_unref(f); return -MD_EINVAL; }
     int64_t r = md_mm_map(p, a0, a1, (int)a2, flags, host_fd, a5);
-    if (f && r >= 0 && (a2 & MD_PROT_EXEC)) note_code_file((uint64_t)r, a1, a5, f->guest_path);
+    if (f && r >= 0 && (a2 & MD_PROT_EXEC)) md_mm_note_code((uint64_t)r, a1, a5, f->guest_path);
     if (f) md_file_unref(f);
     return r;
 }

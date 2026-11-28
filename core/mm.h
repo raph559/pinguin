@@ -25,5 +25,7 @@ void md_mm_release_own(struct md_proc *p);
 void md_mm_stats(int64_t *mapped, int64_t *peak);
 // Names the executable file mapping that holds pc ("path+offset"), for crash logs.
 bool md_mm_describe_pc(uint64_t pc, char *out, size_t cap);
+// Records an executable file mapping (guest path, file offset of start) for md_mm_describe_pc.
+void md_mm_note_code(uint64_t start, uint64_t len, uint64_t offset, const char *path);
 // Names the guest mapping holding addr, or the mappings on either side of it, for crash logs.
 void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap);
