@@ -115,6 +115,7 @@ bool md_cache_contains(uint64_t host_pc);
 uint64_t md_cache_guest_pc(uint64_t host_pc);
 extern uint64_t md_fault_rec[4];
 void md_common_exit(void);
+void md_fault_exit(void);
 
 static void on_fault(int sig, siginfo_t *info, void *context) {
     ucontext_t *uc = context;
@@ -129,13 +130,17 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
         // Leave guest code through the common exit, as an exit stub would, reporting the fault.
         md_guest_fault((void *)(uintptr_t)thread_reg, sig == SIGBUS ? 7 : 11, info->si_code,
                        (uint64_t)(uintptr_t)info->si_addr);
-        uint64_t sp = uc->uc_mcontext.sp - 16;
-        ((uint64_t *)(uintptr_t)sp)[0] = uc->uc_mcontext.regs[16];
-        ((uint64_t *)(uintptr_t)sp)[1] = uc->uc_mcontext.regs[17];
-        uc->uc_mcontext.sp = sp;
+        // The guest stack may be the cause of the fault: the registers an exit stub would push go into the context.
+        uint64_t *regs = (uint64_t *)(uintptr_t)thread_reg;
+        regs[0] = uc->uc_mcontext.regs[0];
+        regs[1] = uc->uc_mcontext.regs[1];
+        regs[16] = uc->uc_mcontext.regs[16];
+        regs[17] = uc->uc_mcontext.regs[17];
+        *(uint64_t *)(uintptr_t)(thread_reg + CTX_SP) = uc->uc_mcontext.sp;
+        uc->uc_mcontext.regs[0] = thread_reg;
         uc->uc_mcontext.regs[16] = (uint64_t)(uintptr_t)md_fault_rec;
         uc->uc_mcontext.regs[17] = md_cache_guest_pc(pc);
-        uc->uc_mcontext.pc = (uint64_t)(uintptr_t)md_common_exit;
+        uc->uc_mcontext.pc = (uint64_t)(uintptr_t)md_fault_exit;
         handled = true;
     }
     if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(thread_reg));

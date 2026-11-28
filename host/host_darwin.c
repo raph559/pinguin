@@ -332,6 +332,7 @@ bool md_cache_contains(uint64_t host_pc);
 uint64_t md_cache_guest_pc(uint64_t host_pc);
 extern uint64_t md_fault_rec[4];
 void md_common_exit(void);
+void md_fault_exit(void);
 
 static mach_port_t exception_port = MACH_PORT_NULL;
 static struct { mach_port_t thread; void *ctx; } bound[1024];
@@ -354,14 +355,18 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
     if (!ctx) return KERN_FAILURE;
     int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : req->code[0] == KERN_INVALID_ADDRESS ? 11 : 11;
     md_guest_fault(ctx, sig, req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1, addr);
-    // Leave guest code through the common exit, as an exit stub would.
-    uint64_t sp = __darwin_arm_thread_state64_get_sp(*state) - 16;
-    ((uint64_t *)(uintptr_t)sp)[0] = state->__x[16];
-    ((uint64_t *)(uintptr_t)sp)[1] = state->__x[17];
-    __darwin_arm_thread_state64_set_sp(*state, sp);
+    // Leave guest code through the fault exit. The guest stack may be the cause of the fault (misaligned, out of
+    // range), so the registers an exit stub would push go straight into the context.
+    uint64_t *regs = ctx;
+    regs[0] = state->__x[0];
+    regs[1] = state->__x[1];
+    regs[16] = state->__x[16];
+    regs[17] = state->__x[17];
+    *(uint64_t *)((char *)ctx + CTX_SP) = __darwin_arm_thread_state64_get_sp(*state);
+    state->__x[0] = (uint64_t)(uintptr_t)ctx;
     state->__x[16] = (uint64_t)(uintptr_t)md_fault_rec;
     state->__x[17] = md_cache_guest_pc(pc);
-    __darwin_arm_thread_state64_set_pc_fptr(*state, (void *)md_common_exit);
+    __darwin_arm_thread_state64_set_pc_fptr(*state, (void *)md_fault_exit);
     return KERN_SUCCESS;
 }
 

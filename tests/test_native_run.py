@@ -19,6 +19,17 @@ class RunTests(unittest.TestCase):
             root.cleanup()
         self.assertEqual(result.stdout, b"HOSTCALL ok\n", result.stderr)
 
+    def test_fault_with_bad_stack_kills_only_the_guest(self):
+        root = TempRoot()
+        try:
+            target = root.path / "badstack"
+            target.write_bytes((BUILD / "guest/badstack").read_bytes())
+            target.chmod(0o755)
+            result = run_guest(["/badstack"], root=root.path)
+        finally:
+            root.cleanup()
+        self.assertEqual(result.returncode, 128 + 11, result.stderr)
+
     def test_static_hello(self):
         root = TempRoot()
         try:

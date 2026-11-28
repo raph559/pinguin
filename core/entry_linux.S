@@ -108,6 +108,7 @@ md_common_exit:
     stp x2, x3, [x0, #CTX_X16]
     mov x2, sp
     str x2, [x0, #CTX_SP]
+md_saved_x0_sp:
     mrs x2, nzcv
     str x2, [x0, #CTX_NZCV]
     mrs x2, fpcr
@@ -155,6 +156,31 @@ md_common_exit:
     ldp x29, x30, [sp], #160
     ret
     .size md_common_exit, . - md_common_exit
+
+    .p2align 4
+    .globl md_fault_exit
+// Reached from the fault handler, which leaves the guest stack alone: it may be misaligned. x0 is the
+// context, which already holds guest x0, x1, x16, x17 and sp; x16 points to the exit record.
+md_fault_exit:
+    stp x2, x3, [x0, #16]
+    stp x4, x5, [x0, #32]
+    stp x6, x7, [x0, #48]
+    stp x8, x9, [x0, #64]
+    stp x10, x11, [x0, #80]
+    stp x12, x13, [x0, #96]
+    stp x14, x15, [x0, #112]
+    adrp x2, md_x18_raw
+    ldr w2, [x2, :lo12:md_x18_raw]
+    cbz w2, 2f
+    str x18, [x0, #CTX_X18]
+2:
+    stp x19, x20, [x0, #152]
+    stp x21, x22, [x0, #168]
+    stp x23, x24, [x0, #184]
+    stp x25, x26, [x0, #200]
+    stp x27, x28, [x0, #216]
+    stp x29, x30, [x0, #232]
+    b md_saved_x0_sp
 
     .p2align 4
     .globl md_lookup
