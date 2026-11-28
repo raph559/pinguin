@@ -38,6 +38,17 @@ class RobustnessTests(unittest.TestCase):
         values = stats(result)
         self.assertLess(int(values.get("lookups", "999999999")), 4 * int(values.get("blocks", "1")), result.stderr)
 
+    def test_chains_beyond_branch_reach(self):
+        # Blocks more than 128 MiB apart cannot be joined by a direct branch. A tiny range sends every chain the far
+        # way, through the exit stub's record; before, each such exit went back to the dispatcher every time.
+        code = "import json; [json.dumps({'a': [i, str(i)]}) for i in range(50000)]; print(sum(range(10**6)))"
+        result = run_guest(["/usr/bin/python3", "-c", code],
+                           host_env={"MD_NATIVE_STATS": "1", "MD_NATIVE_BRANCH_RANGE": "0"}, timeout=900)
+        self.assertEqual(result.stdout, b"499999500000\n", result.stderr)
+        values = stats(result)
+        self.assertGreater(int(values.get("far_chains", "0")), 1000, result.stderr)
+        self.assertLess(int(values.get("lookups", "999999999")), 4 * int(values.get("blocks", "1")), result.stderr)
+
     def test_subprocess_from_python(self):
         script = "import subprocess; print(subprocess.run(['/usr/bin/echo', 'x'], capture_output=True).stdout.decode().strip())"
         result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)

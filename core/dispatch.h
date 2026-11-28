@@ -63,6 +63,8 @@ struct md_stats {
     uint64_t lookup_exits, syscall_exits, blocks_translated, chains, resets;
     uint64_t resets_space, resets_map, pages_invalidated, blocks_invalidated;
     _Atomic uint64_t translate_ns;  // time threads spent in md_translate, waiting for its lock included
+    uint64_t far_chains;            // chains to blocks beyond a direct branch's reach (counted in chains too)
+    uint64_t cache_init_ms;         // reserving the translation cache (on iOS, the debugger prepares its pages)
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

@@ -15,6 +15,8 @@ extern void (*md_translate_emit_hook)(uint32_t word);
 // Patches the exit at rec_rx to branch straight to the translated target; false when out of range.
 bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t generation);
 uint64_t md_cache_generation(void);
+// Bytes of the translation cache in use.
+size_t md_cache_used(void);
 
 // Threads in translated code (the dispatcher counts them) and the reset barrier they wait on.
 #include <stdatomic.h>

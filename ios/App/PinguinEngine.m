@@ -3,6 +3,7 @@
 #include "host_gl.h"
 #include "mdnative.h"
 #include "dispatch.h"
+#include "translate.h"
 #import "SteamInstaller.h"
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -176,7 +177,7 @@ static BOOL engine_started;
     int devnull = open("/dev/null", O_RDONLY);
     md_native_config cfg = {
         .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = "/home/deck",
-        .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = 256u << 20, .x18_raw = raw,
+        .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = 384u << 20, .x18_raw = raw,
     };
     engine_started = YES;
     _running++;
@@ -471,6 +472,11 @@ static BOOL engine_started;
                                               @"%llu dispatcher lookups/s",
                                               (cpu - last_cpu) / 100000000u, (translate - last_translate) / 100000000u,
                                               (lookups - last_lookups) / 10]];
+        // The translation cache: how full it is, the chains made through records because their target was out of a
+        // direct branch's reach, and how long reserving it took (the debugger prepares its pages then).
+        [self emit:[NSString stringWithFormat:@"cache: %llu MB used, %llu far chains, reserved in %llu ms",
+                                              (uint64_t)md_cache_used() >> 20, md_stats.far_chains,
+                                              md_stats.cache_init_ms]];
         last_lookups = lookups;
         last_cpu = cpu;
         last_translate = translate;

@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -156,7 +157,11 @@ static int init_status;
 
 static void initialize_once(void) {
     md_sys_init_all();
+    struct timespec before, after;
+    clock_gettime(CLOCK_MONOTONIC, &before);
     init_status = md_cache_init(init_jit_bytes ? init_jit_bytes : (size_t)256 << 20);
+    clock_gettime(CLOCK_MONOTONIC, &after);
+    md_stats.cache_init_ms = (uint64_t)((after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000);
     if (init_status) return;
     md_fault_handler = fault;
     md_wait_interrupted = md_wait_check;
@@ -221,9 +226,11 @@ int md_native_run(const md_native_config *cfg) {
     if (getenv("MD_NATIVE_STATS")) {
         int64_t mapped, peak;
         md_mm_stats(&mapped, &peak);
-        md_log(p, "stats mapped_mib=%lld mapped_peak_mib=%lld pipe_peak_kib=%lld blocks=%llu lookups=%llu",
+        md_log(p, "stats mapped_mib=%lld mapped_peak_mib=%lld pipe_peak_kib=%lld blocks=%llu lookups=%llu "
+                  "far_chains=%llu cache_bytes=%llu",
                (long long)(mapped >> 20), (long long)(peak >> 20), (long long)(md_pipe_peak_bytes() >> 10),
-               (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.lookup_exits);
+               (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.lookup_exits,
+               (unsigned long long)md_stats.far_chains, (unsigned long long)md_cache_used());
     }
     return p->exit_status;
 }

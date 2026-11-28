@@ -43,6 +43,10 @@ enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 21, CHECK_WO
 
 void (*md_translate_emit_hook)(uint32_t word);
 
+// How far a patched direct branch may reach (B: +-128 MiB). MD_NATIVE_BRANCH_RANGE lowers it so tests send
+// chains the far way.
+static int64_t branch_range = 1ll << 27;
+
 static md_jit_region jit;
 static size_t used;
 static uint64_t generation;
@@ -67,6 +71,8 @@ int md_cache_init(size_t jit_bytes) {
     if (!block_map) return -MD_ENOMEM;
     md_lookup_miss_rec[0] = (uint64_t)(uintptr_t)md_common_exit;
     md_fault_rec[0] = (uint64_t)(uintptr_t)md_common_exit;
+    const char *range = getenv("MD_NATIVE_BRANCH_RANGE");
+    if (range) branch_range = strtoll(range, NULL, 0);
     used = 0;
     return 0;
 }
@@ -107,6 +113,10 @@ static void safepoint_reset(void) {
 
 void md_cache_invalidate_all(void) {
     safepoint_reset();
+}
+
+size_t md_cache_used(void) {
+    return __atomic_load_n(&used, __ATOMIC_RELAXED);
 }
 
 uint64_t md_cache_generation(void) {
@@ -557,14 +567,22 @@ bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     bool ok = false;
     if (site) {
         // Backward branches go through the check entry, so a loop can be asked to leave.
-        uint64_t body = guest_target <= source ? entry - CHECK_WORDS * 4 : entry + PROLOGUE_WORDS * 4;
+        bool backward = guest_target <= source;
+        uint64_t body = backward ? entry - CHECK_WORDS * 4 : entry + PROLOGUE_WORDS * 4;
         int64_t off = (int64_t)(body - site);
-        if (off > -(1ll << 27) && off < (1ll << 27)) {
+        if (off > -branch_range && off < branch_range) {
             __atomic_store_n((uint32_t *)rw_of(site), b_to(site, body), __ATOMIC_RELEASE);
             md_host_jit_flush((void *)(uintptr_t)site, 4);
-            md_stats.chains++;
-            ok = true;
+        } else {
+            // Too far for B. The exit stub (already spilling x16/x17, leaving x16 = context) jumps to its record's
+            // first word, md_common_exit: point that at the target instead. Forward chains enter the prologue;
+            // backward ones the check entry past its own spill (its last three words), keeping loops interruptible.
+            // Before this, such exits went through the dispatcher and took the cache lock every single time.
+            __atomic_store_n((uint64_t *)rw_of(rec_rx), backward ? entry - 3 * 4 : entry, __ATOMIC_RELEASE);
+            md_stats.far_chains++;
         }
+        md_stats.chains++;
+        ok = true;
     }
     pthread_mutex_unlock(&cache_lock);
     return ok;
