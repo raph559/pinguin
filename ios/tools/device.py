@@ -13,6 +13,7 @@ LiveContainer once. Starting it closes LiveContainer and whatever runs in it.
 
 import argparse
 import asyncio
+import json
 import os
 import plistlib
 import posixpath
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 from pymobiledevice3.lockdown import create_using_mobdev2
@@ -34,6 +36,10 @@ APP_FOLDER = "io.github.raph559.pinguin.app"
 APP = "/Documents/Applications/" + APP_FOLDER
 # Files LiveContainer keeps in the app beside the IPA's own.
 LIVECONTAINER_FILES = {"LCAppInfo.plist", "LCAppIconLight.png"}
+# The built-in Linux system is most of the app and rarely changes: what was copied is remembered here, and the copy
+# kept while it still matches. LiveContainer never rewrites it, unlike the binaries it signs.
+KEPT = "NativeRoot.tar"
+RECORD = "/Documents/.pinguin-installed.json"
 TESTS = {"fextest": ("NativeFEXTest.log", "FEX test finished"), "selftest": ("NativeSelfTest.log", "self-test finished")}
 PIECE = 128 * 1024
 DEBUGGER = "com.apple.internal.dt.remote.debugproxy"
@@ -91,6 +97,57 @@ def support_directory(info):
     return f"/Documents/Data/Application/{info['LCDataUUID']}/Library/Application Support/Pinguin"
 
 
+def checksum(local):
+    crc = 0
+    with local.open("rb") as source:
+        while chunk := source.read(1 << 20):
+            crc = zlib.crc32(chunk, crc)
+    return f"{crc:08x}"
+
+
+def part_of(remote, local):
+    """Where `local` is copied before taking its place: named after its contents, so a retry can go on with it."""
+    return f"{remote}.part-{checksum(local)}"
+
+
+async def record_of(files, remote, local):
+    """What identifies the copy of `local` now on the phone."""
+    st = await files.stat(remote)
+    return {"crc": checksum(local), "size": int(st["st_size"]), "modified": str(st.get("st_mtime"))}
+
+
+async def unchanged(files, remote, local):
+    if not await files.exists(RECORD) or not await files.exists(remote):
+        return False
+    kept = json.loads(await files.get_file_contents(RECORD))
+    return kept == await record_of(files, remote, local)
+
+
+async def copy(files, local, remote, part):
+    """Copies in pieces, going on from what an interrupted attempt left: Wi-Fi drops cut long copies."""
+    size = local.stat().st_size
+    have = int((await files.stat(part))["st_size"]) if await files.exists(part) else 0
+    if have > size:
+        await files.rm_single(part, force=True)
+        have = 0
+    handle = await files.fopen(part, "a" if have else "w")
+    try:
+        with local.open("rb") as source:
+            source.seek(have)
+            while chunk := source.read(1 << 20):
+                await files.fwrite(handle, chunk)
+                have += len(chunk)
+                if size > 32 << 20 and have % (32 << 20) < len(chunk):
+                    print(f"    {have >> 20} of {size >> 20} MiB", flush=True)
+    finally:
+        await files.fclose(handle)
+    if int((await files.stat(part))["st_size"]) != size:
+        await files.rm_single(part, force=True)
+        raise OSError(f"{remote} arrived incomplete")
+    await files.rm_single(remote, force=True)  # a new file, never a rewrite of one that is mapped
+    await files.rename(part, remote)
+
+
 async def install(files, unpacked, keep):
     data, info = await app_info(files)
     keep.write_bytes(data)
@@ -99,16 +156,21 @@ async def install(files, unpacked, keep):
     fmt = plistlib.FMT_BINARY if data.startswith(b"bplist") else plistlib.FMT_XML
     await files.set_file_contents(APP + "/LCAppInfo.plist", plistlib.dumps(info, fmt=fmt))
     wanted = {APP + "/" + p.relative_to(unpacked).as_posix(): p for p in unpacked.rglob("*") if p.is_file()}
+    parts = {remote: part_of(remote, local) for remote, local in wanted.items()}
+    done = set(parts.values())
     for path in await walk(files, APP):
-        if path not in wanted and posixpath.relpath(path, APP) not in LIVECONTAINER_FILES:
+        if path not in wanted and path not in done and posixpath.relpath(path, APP) not in LIVECONTAINER_FILES:
             await files.rm_single(path, force=True)
     for remote, local in sorted(wanted.items()):
-        print(f"  {posixpath.relpath(remote, APP)} ({local.stat().st_size >> 10} KiB)", flush=True)
+        name = posixpath.relpath(remote, APP)
+        if name == KEPT and await unchanged(files, remote, local):
+            print(f"  {name}: unchanged, kept", flush=True)
+            continue
+        print(f"  {name} ({local.stat().st_size >> 10} KiB)", flush=True)
         await files.makedirs(posixpath.dirname(remote))
-        await files.rm_single(remote, force=True)  # a new file, never a rewrite of one that is mapped
-        await files.push(str(local), remote, progress_bar=False)
-        if int((await files.stat(remote))["st_size"]) != local.stat().st_size:
-            raise OSError(f"{remote} arrived incomplete")
+        await copy(files, local, remote, parts[remote])
+        if name == KEPT:
+            await files.set_file_contents(RECORD, json.dumps(await record_of(files, remote, local)).encode())
 
 
 async def read(files, path, offset, length):
