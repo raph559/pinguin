@@ -189,7 +189,9 @@ md_lookup:
     ldr x17, [x16, #CTX_PC]
     adrp x0, md_lookup_table
     add x0, x0, :lo12:md_lookup_table
-    ubfx x1, x17, #2, #12
+    // Slot (((pc ^ pc >> 16) >> 2) & 0xffff), as lookup_slot() in translate.c computes it.
+    eor x1, x17, x17, lsr #16
+    ubfx x1, x1, #2, #16
     add x0, x0, x1, lsl #4
     ldp x1, x0, [x0]
     eor x1, x1, x17

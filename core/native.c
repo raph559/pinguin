@@ -221,8 +221,9 @@ int md_native_run(const md_native_config *cfg) {
     if (getenv("MD_NATIVE_STATS")) {
         int64_t mapped, peak;
         md_mm_stats(&mapped, &peak);
-        md_log(p, "stats mapped_mib=%lld mapped_peak_mib=%lld pipe_peak_kib=%lld", (long long)(mapped >> 20),
-               (long long)(peak >> 20), (long long)(md_pipe_peak_bytes() >> 10));
+        md_log(p, "stats mapped_mib=%lld mapped_peak_mib=%lld pipe_peak_kib=%lld blocks=%llu lookups=%llu",
+               (long long)(mapped >> 20), (long long)(peak >> 20), (long long)(md_pipe_peak_bytes() >> 10),
+               (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.lookup_exits);
     }
     return p->exit_status;
 }

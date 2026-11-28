@@ -12,7 +12,15 @@ void md_common_exit(void);
 void md_lookup(void);
 
 struct md_lookup_entry { uint64_t guest_pc; uint64_t entry; };
-struct md_lookup_entry md_lookup_table[4096] __attribute__((aligned(16)));
+// Indirect branches and returns probe this table in md_lookup (entry_*.S); a miss leaves translated code through
+// the dispatcher, which saves every register. It used to have 4096 slots indexed by pc bits 2-13, the offset within
+// 16 KiB: code at the same offset in different pages shared a slot, and Steam's web helper missed 1 to 3 million
+// times a second. The slot now mixes in the higher bits, and there are 65536.
+enum { LOOKUP_BITS = 16 };
+struct md_lookup_entry md_lookup_table[1 << LOOKUP_BITS] __attribute__((aligned(16)));
+static inline struct md_lookup_entry *lookup_slot(uint64_t pc) {
+    return &md_lookup_table[((pc ^ (pc >> 16)) >> 2) & ((1u << LOOKUP_BITS) - 1)];
+}
 uint64_t md_lookup_miss_rec[REC_SIZE / 8] = {0, MD_EXIT_LOOKUP, ~0ull, 0, 0};
 uint64_t md_fault_rec[REC_SIZE / 8] = {0, MD_EXIT_FAULT, ~0ull, 0, 0};
 
@@ -29,7 +37,9 @@ md_page_note_fn md_on_translated_page;
 // A block is its check entry (CHECK_WORDS), its prologue (PROLOGUE_WORDS, the entry point), then the body. Guest
 // x16/x17 travel between blocks and the dispatcher in the context, never on the guest stack: guest code may run with a
 // misaligned sp (pixman's NEON functions do), and an access through a misaligned sp faults on real hardware.
-enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 20, CHECK_WORDS = 16, PROLOGUE_WORDS = 4 };
+// MAP_BITS: the block map is reset when half full; Steam filled 2^20 slots about four times a session while the
+// translation cache never filled, and each reset translates everything again.
+enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 21, CHECK_WORDS = 16, PROLOGUE_WORDS = 4 };
 
 void (*md_translate_emit_hook)(uint32_t word);
 
@@ -103,6 +113,13 @@ uint64_t md_cache_generation(void) {
     return __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
 }
 
+static void fill_slot(uint64_t pc, uint64_t entry) {
+    struct md_lookup_entry *slot = lookup_slot(pc);
+    __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot->entry, entry, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot->guest_pc, pc, __ATOMIC_RELEASE);
+}
+
 static uint64_t map_find(uint64_t pc) {
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     for (size_t i = (pc >> 2) & mask;; i = (i + 1) & mask) {
@@ -119,10 +136,7 @@ static void map_insert(uint64_t pc, uint64_t entry) {
     block_map[i].guest_pc = pc;
     block_map[i].entry = entry;
     block_count++;
-    struct md_lookup_entry *slot = &md_lookup_table[(pc >> 2) & 4095];
-    __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&slot->entry, entry, __ATOMIC_RELEASE);
-    __atomic_store_n(&slot->guest_pc, pc, __ATOMIC_RELEASE);
+    fill_slot(pc, entry);
 }
 
 // ---- emitter ----
@@ -458,7 +472,12 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
 
 static uint64_t translate_locked(uint64_t guest_pc) {
     uint64_t found = map_find(guest_pc);
-    if (found) return found;
+    if (found) {
+        // A lookup miss for a block already translated: its slot was taken by another block. Taking it back keeps
+        // the hot one of the two in the table; before, the loser of a collision left translated code on every call.
+        fill_slot(guest_pc, found);
+        return found;
+    }
     emitter *e = calloc(1, sizeof(*e));
     if (!e) abort();
     e->start_rx = rx_now();
@@ -565,7 +584,7 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub)
             break;
         }
     }
-    struct md_lookup_entry *slot = &md_lookup_table[(guest_pc >> 2) & 4095];
+    struct md_lookup_entry *slot = lookup_slot(guest_pc);
     if (__atomic_load_n(&slot->entry, __ATOMIC_ACQUIRE) == entry) __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
 }
 

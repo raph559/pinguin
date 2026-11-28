@@ -29,6 +29,15 @@ class RobustnessTests(unittest.TestCase):
         self.assertLess(int(stats(result).get("mapped_peak_mib", "99999")), 2048, result.stderr)
         self.assertLess(int(stats(result).get("mapped_mib", "99999")), 256, result.stderr)
 
+    def test_returns_stay_in_translated_code(self):
+        # Returns and indirect calls hit md_lookup's table; a block that lost its slot used to miss on every call,
+        # 4.5 million dispatcher exits here (about 100 per translated block), and the table is now refilled.
+        code = "import json; [json.dumps({'a': [i, str(i)]}) for i in range(50000)]; print(1)"
+        result = run_guest(["/usr/bin/python3", "-c", code], host_env={"MD_NATIVE_STATS": "1"}, timeout=900)
+        self.assertEqual(result.stdout, b"1\n", result.stderr)
+        values = stats(result)
+        self.assertLess(int(values.get("lookups", "999999999")), 4 * int(values.get("blocks", "1")), result.stderr)
+
     def test_subprocess_from_python(self):
         script = "import subprocess; print(subprocess.run(['/usr/bin/echo', 'x'], capture_output=True).stdout.decode().strip())"
         result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
