@@ -63,9 +63,13 @@ PYTHON_TREE_SKIP = ("bin/idle", "bin/pip", "bin/pydoc", "lib/libpython", "includ
                     "lib/itcl", "lib/tcl", "lib/tk", "lib/thread", "lib/sqlite", "lib/python3.14/config-")
 
 
-def collect(root, ubuntu_python=True):
+def collect(root, ubuntu_python=True, libraries=()):
+    """Guest paths to take from root: the programs, files and trees above, every library they need, and the
+    `libraries` (DT_NEEDED names of programs that come from elsewhere)."""
     programs = [x for x in PROGRAMS if ubuntu_python or not x.startswith("/usr/bin/python3")]
     wanted, queue = set(), list(programs + FILES + [f"/usr/bin/{name}" for name in COREUTILS])
+    for name in libraries:
+        queue += [f"{d}/{name}" for d in LIB_DIRS if (root / d.lstrip("/") / name).exists()][:1]
     for tree in TREES:
         for dirpath, dirnames, names in os.walk(root / tree.lstrip("/")):
             queue += [guest_of(root, Path(dirpath) / n) for n in names + dirnames]
@@ -98,13 +102,30 @@ def collect(root, ubuntu_python=True):
     return sorted(wanted)
 
 
-def python_tree(tar, python):
-    """Adds a standalone CPython (its `python` directory) at /opt/python, and points /usr/bin/python3 at it."""
+def python_files(python):
+    """The files of a standalone CPython directory that the guest keeps."""
     for path in sorted(python.rglob("*")):
         rel = path.relative_to(python).as_posix()
         parts = rel.split("/")
         if rel.startswith(PYTHON_TREE_SKIP) or any(p in PYTHON_SKIP - {"__pycache__"} for p in parts) or "_tkinter" in parts[-1]:
             continue
+        yield path, rel
+
+
+def python_libraries(python):
+    """Libraries the kept CPython files need from the system (glibc's libpthread/libdl/libutil/librt stubs among
+    them), excluding the ones it ships."""
+    own = {path.name for path, _ in python_files(python)}
+    names = set()
+    for path, _ in python_files(python):
+        if path.is_file() and not path.is_symlink():
+            names.update(needed(path))
+    return sorted(names - own)
+
+
+def python_tree(tar, python):
+    """Adds a standalone CPython (its `python` directory) at /opt/python, and points /usr/bin/python3 at it."""
+    for path, rel in python_files(python):
         info = tar.gettarinfo(str(path), arcname="opt/python/" + rel)
         info.uid = info.gid = 1000
         info.uname = info.gname = "deck"
@@ -128,7 +149,8 @@ def native_root(root, extras, output, python=None):
     with tarfile.open(output, "w", format=tarfile.GNU_FORMAT) as tar:
         if python:
             python_tree(tar, Path(python))
-        for guest in collect(root, ubuntu_python=python is None):
+        libraries = python_libraries(Path(python)) if python else ()
+        for guest in collect(root, ubuntu_python=python is None, libraries=libraries):
             info = tar.gettarinfo(str(root / guest.lstrip("/")), arcname=guest.lstrip("/"))
             info.uid = info.gid = 1000
             info.uname = info.gname = "deck"
