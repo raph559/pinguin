@@ -3,6 +3,8 @@
 #include "fdtable.h"
 #include "host.h"
 #include "linux_abi.h"
+#include "procs.h"
+#include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -224,6 +226,67 @@ static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
     return strdup(buf);
 }
 
+// ---- synthesized directories: names separated by newlines ----
+
+struct name_list { char *buf; size_t len, cap; };
+
+static void add_name(struct name_list *l, const char *name) {
+    size_t n = strlen(name) + 1;
+    if (l->len + n > l->cap) {
+        size_t cap = l->cap ? l->cap * 2 + n : 4096 + n;
+        char *grown = realloc(l->buf, cap);
+        if (!grown) return;
+        l->buf = grown;
+        l->cap = cap;
+    }
+    memcpy(l->buf + l->len, name, n - 1);
+    l->buf[l->len + n - 1] = '\n';
+    l->len += n;
+}
+
+static void add_pid(struct md_proc *q, void *arg) {
+    char name[16];
+    snprintf(name, sizeof(name), "%d", q->pid);
+    add_name(arg, name);
+}
+
+static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
+    struct name_list l = {0};
+    const char *rest = "";
+    long pid = !strncmp(abs, "/proc/", 6) ? self_pid(abs, &rest, p) : -1;
+    char name[16];
+    if (!strcmp(abs, "/proc")) {
+        static const char *const fixed[] = {"self", "thread-self", "cpuinfo", "meminfo", "stat", "uptime", "loadavg",
+                                            "mounts", "filesystems", "sys"};
+        for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
+        md_procs_for_each(add_pid, &l);
+    } else if (pid >= 0 && !*rest) {
+        static const char *const fixed[] = {"exe", "cwd", "fd", "task", "maps", "stat", "status", "cmdline",
+                                            "environ", "limits", "mountinfo"};
+        for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
+    } else if (pid >= 0 && !strcmp(rest, "/task")) {
+        pthread_mutex_lock(&p->lock);
+        for (struct md_thread *t = p->threads; t; t = t->next) {
+            snprintf(name, sizeof(name), "%d", t->tid);
+            add_name(&l, name);
+        }
+        pthread_mutex_unlock(&p->lock);
+    } else if (pid >= 0 && !strcmp(rest, "/fd")) {
+        pthread_mutex_lock(&p->fds->lock);
+        for (int fd = 0; fd < MD_MAX_FDS; fd++) {
+            if (!p->fds->files[fd]) continue;
+            snprintf(name, sizeof(name), "%d", fd);
+            add_name(&l, name);
+        }
+        pthread_mutex_unlock(&p->fds->lock);
+    } else {
+        return NULL;
+    }
+    if (!l.buf) l.buf = strdup("");
+    *len = l.len;
+    return l.buf;
+}
+
 int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_t len, bool *handled) {
     *handled = false;
     if (!is_virtual_dir(abs)) return 0;
@@ -285,11 +348,14 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
     }
     if (!is_virtual_dir(abs)) return 1;
     size_t len = 0;
+    bool dir = false;
     char *content = synthesize(p, abs, &len);
+    if (!content) { content = list_dir(p, abs, &len); dir = content != NULL; }
     if (!content) return -MD_ENOENT;
     struct md_file *f = md_file_host(-1, flags & ~MD_O_CLOEXEC, abs);
     if (!f) { free(content); return -MD_ENOMEM; }
     f->kind = MD_FILE_PROC;
+    f->synthetic_dir = dir;
     f->synthetic = content;
     f->synthetic_len = len;
     *out = f;
@@ -318,7 +384,8 @@ int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat
         return 0;
     }
     const char *rest = "";
-    if (!strcmp(abs, "/proc") || (self_pid(abs, &rest, p) >= 0 && (!*rest || !strcmp(rest, "/fd")))) {
+    if (!strcmp(abs, "/proc") || (self_pid(abs, &rest, p) >= 0 && (!*rest || !strcmp(rest, "/fd") ||
+                                                                    !strcmp(rest, "/task")))) {
         st->st_mode = S_IFDIR | 0555;
         st->st_nlink = 2;
         return 0;

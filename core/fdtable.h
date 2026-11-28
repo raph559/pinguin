@@ -20,6 +20,7 @@ struct md_file {
     char *guest_path;      // path it was opened with, for /proc/self/fd and fchdir
     char *synthetic;       // MD_FILE_PROC content
     size_t synthetic_len;
+    bool synthetic_dir;    // synthetic holds directory entry names, one per line
     uint64_t offset;       // MD_FILE_PROC read position
     DIR *dir;              // directory stream for getdents64, opened on first use
     uint64_t fifo_dev, fifo_ino;

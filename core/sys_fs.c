@@ -345,7 +345,7 @@ static long stat_path(md_ctx *ctx, int dirfd, uint64_t path, int at_flags, struc
             else md_host_stat_to_linux(&st, out);
         } else {
             memset(out, 0, sizeof(*out));
-            out->st_mode = f->kind == MD_FILE_PROC ? S_IFREG | 0444 : S_IFIFO | 0600;
+            out->st_mode = f->kind == MD_FILE_PROC ? (f->synthetic_dir ? S_IFDIR | 0555 : S_IFREG | 0444) : S_IFIFO | 0600;
             out->st_nlink = 1;
             out->st_uid = out->st_gid = 1000;
             out->st_blksize = 4096;
@@ -490,6 +490,32 @@ SYS(getdents64) {
     UNUSED_ARGS;
     struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
     if (!f) return -MD_EBADF;
+    if (f->kind == MD_FILE_PROC && f->synthetic_dir) {
+        char *out = G(a1);
+        size_t used = 0;
+        while (f->offset < f->synthetic_len) {
+            const char *name = f->synthetic + f->offset;
+            const char *end = memchr(name, '\n', f->synthetic_len - f->offset);
+            size_t name_len = end ? (size_t)(end - name) : f->synthetic_len - f->offset;
+            size_t reclen = (offsetof(struct linux_dirent64, name) + name_len + 1 + 7) & ~(size_t)7;
+            if (used + reclen > a2) {
+                if (!used) { md_file_unref(f); return -MD_EINVAL; }
+                break;
+            }
+            struct linux_dirent64 *e = (struct linux_dirent64 *)(out + used);
+            e->ino = f->offset + 1;
+            e->off = (int64_t)(f->offset + name_len + 1);
+            e->reclen = (uint16_t)reclen;
+            e->type = name[0] >= '0' && name[0] <= '9' ? (!strncmp(f->guest_path ? f->guest_path : "", "/proc", 5) &&
+                       strstr(f->guest_path ? f->guest_path : "", "/fd") ? 10 : 4) : 0;
+            memcpy(e->name, name, name_len);
+            e->name[name_len] = '\0';
+            used += reclen;
+            f->offset += name_len + 1;
+        }
+        md_file_unref(f);
+        return (long)used;
+    }
     if (f->kind != MD_FILE_HOST) { md_file_unref(f); return -MD_ENOTDIR; }
     if (!f->dir) {
         int dup_fd = dup(f->host_fd);

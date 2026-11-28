@@ -52,6 +52,20 @@ class FilesystemTests(unittest.TestCase):
         result = run_guest(["/usr/bin/readlink", "/proc/self/exe"])
         self.assertEqual(result.stdout, expected.encode() + b"\n", result.stderr)
 
+    def test_proc_directories_list(self):
+        script = ("import os, threading, time\n"
+                  "ev = threading.Event()\n"
+                  "t = threading.Thread(target=ev.wait); t.start()\n"
+                  "pids = [n for n in os.listdir('/proc') if n.isdigit()]\n"
+                  "print('self listed', str(os.getpid()) in pids)\n"
+                  "fd = os.open('/etc/os-release', os.O_RDONLY)\n"
+                  "print('fd listed', str(fd) in os.listdir('/proc/self/fd'))\n"
+                  "print('tasks', len(os.listdir('/proc/self/task')) >= 2)\n"
+                  "print('is dir', os.path.isdir('/proc/self/task'))\n"
+                  "ev.set(); t.join()\n")
+        result = run_guest(["/usr/bin/python3", "-c", script])
+        self.assertEqual(result.stdout, b"self listed True\nfd listed True\ntasks True\nis dir True\n", result.stderr)
+
     def test_relative_paths_and_cwd(self):
         result = run_guest(["/usr/bin/ls", "aarch64-linux-gnu/libc.so.6"], cwd="/usr/lib")
         self.assertEqual(result.stdout, b"aarch64-linux-gnu/libc.so.6\n", result.stderr)
