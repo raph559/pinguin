@@ -201,7 +201,7 @@ static BOOL safe_name(NSString *name) {
     if (failure) return failure;
     line([NSString stringWithFormat:@"Steam packages ready after %.0f s; unpacking", -start.timeIntervalSinceNow]);
 
-    char why[256];
+    char why[1024];  // libarchive's messages carry the full destination path
     for (NSDictionary *part in parts) {
         NSURL *package = [_packages URLByAppendingPathComponent:part[@"name"]];
         NSURL *zip = package;

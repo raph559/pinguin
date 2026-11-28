@@ -42,7 +42,8 @@ STEAM_LIBRARIES = ["libEGL.so.1", "libGL.so.1", "libICE.so.6", "libSDL2-2.0.so.0
                    # NSS loads these with dlopen.
                    "libsoftokn3.so", "libfreebl3.so", "libfreeblpriv3.so", "libnssckbi.so", "libnssdbm3.so"]
 PYTHON_SKIP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "pydoc_data", "__pycache__"}
-LIB_DIRS = ["/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/lib"]
+# The last one is libpulse's RUNPATH: libpulsecommon lives there (Steam's steamui.so loads libpulse).
+LIB_DIRS = ["/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/lib", "/usr/lib/aarch64-linux-gnu/pulseaudio"]
 
 
 def needed(path):

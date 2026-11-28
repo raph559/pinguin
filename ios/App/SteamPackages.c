@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <zlib.h>
 
@@ -102,7 +103,11 @@ static int safe_path(const char *path, int depth) {
     return 1;
 }
 
-int pinguin_steam_extract(const char *zip, const char *dest, char *error, size_t capacity) {
+int pinguin_steam_extract(const char *zip, const char *destination, char *error, size_t capacity) {
+    // libarchive refuses to extract through a symbolic link anywhere in the path, and iOS app data lives under /var,
+    // a link to /private/var: entries are named from the directory's real path.
+    char dest[PATH_MAX];
+    if (!realpath(destination, dest)) { snprintf(error, capacity, "cannot resolve %s", destination); return -1; }
     struct archive *in = archive_read_new(), *out = archive_write_disk_new();
     struct archive_entry *entry = NULL;
     int result = -1, status;
