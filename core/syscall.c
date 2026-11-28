@@ -99,6 +99,7 @@ long md_syscall(md_ctx *ctx) {
         uint64_t a0 = ctx->x[0];
         bool traced = md_trace_syscalls && (!trace_filtered || trace_only[nr]);
         ctx->thread->orig_x0 = a0;
+        ctx->thread->restart_always = false;
         if (trace_errors) memcpy(ctx->thread->orig_x, ctx->x, sizeof(ctx->thread->orig_x));
         if (traced && md_trace_syscalls > 1)
             md_log(ctx->thread->proc, "pid %d enter %s(0x%llx, 0x%llx, 0x%llx)", ctx->thread->proc->pid, names[nr],

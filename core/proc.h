@@ -89,6 +89,7 @@ struct md_thread {
     int64_t blocked_since;  // ms, for deadlock detection
     uint64_t orig_x0;       // x0 at syscall entry, to restart an interrupted syscall
     bool syscall_interrupted;
+    bool restart_always;    // restart it even under a handler without SA_RESTART
     int fault_pending, fault_code;  // synchronous fault being delivered
     uint64_t fault_addr;
     uint64_t fault_host_code, fault_host_pc;

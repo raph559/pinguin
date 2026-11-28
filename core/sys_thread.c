@@ -9,6 +9,7 @@
 #define G(p) ((void *)(uintptr_t)(p))
 
 enum { FUTEX_WAIT = 0, FUTEX_WAKE = 1, FUTEX_REQUEUE = 3, FUTEX_CMP_REQUEUE = 4, FUTEX_WAKE_OP = 5,
+       FUTEX_LOCK_PI = 6, FUTEX_UNLOCK_PI = 7, FUTEX_TRYLOCK_PI = 8, FUTEX_LOCK_PI2 = 13,
        FUTEX_WAIT_BITSET = 9, FUTEX_WAKE_BITSET = 10, FUTEX_PRIVATE = 128, FUTEX_CLOCK_REALTIME = 256 };
 
 SYS(futex) {
@@ -28,6 +29,17 @@ SYS(futex) {
     }
     case FUTEX_WAIT_BITSET:
         return md_futex_wait(a0, (uint32_t)a2, (uint32_t)a5, t ? t->tv_sec * 1000000000 + t->tv_nsec : -1, realtime);
+    case FUTEX_LOCK_PI:  // its deadline is on the realtime clock, LOCK_PI2's on the one the flag names
+    case FUTEX_LOCK_PI2: {
+        int64_t deadline = t ? t->tv_sec * 1000000000 + t->tv_nsec : -1;
+        int r = md_futex_lock_pi(a0, (uint32_t)ctx->thread->tid, false, deadline, op == FUTEX_LOCK_PI || realtime);
+        if (r == -MD_EINTR) ctx->thread->restart_always = true;  // Linux restarts these whatever the handler says
+        return r;
+    }
+    case FUTEX_TRYLOCK_PI:
+        return md_futex_lock_pi(a0, (uint32_t)ctx->thread->tid, true, -1, false);
+    case FUTEX_UNLOCK_PI:
+        return md_futex_unlock_pi(a0, (uint32_t)ctx->thread->tid);
     case FUTEX_WAKE:
         return md_futex_wake(a0, (int)a2, ~0u);
     case FUTEX_WAKE_BITSET:

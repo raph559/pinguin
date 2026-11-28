@@ -231,6 +231,9 @@ SYS(sched_setaffinity) { UNUSED_ARGS; return 0; }
 SYS(sched_getparam) { UNUSED_ARGS; *(int *)G(a1) = 0; return 0; }
 SYS(sched_getscheduler) { UNUSED_ARGS; return 0; }
 SYS(sched_setscheduler) { UNUSED_ARGS; return 0; }
+// SCHED_FIFO and SCHED_RR span 1 to 99; the other policies have no priorities.
+SYS(sched_get_priority_max) { UNUSED_ARGS; return a0 == 1 || a0 == 2 ? 99 : 0; }
+SYS(sched_get_priority_min) { UNUSED_ARGS; return a0 == 1 || a0 == 2 ? 1 : 0; }
 SYS(getpriority) { UNUSED_ARGS; return 20; }
 SYS(setpriority) { UNUSED_ARGS; return 0; }
 
@@ -293,6 +296,7 @@ void md_sys_init_misc(void) {
     REG(164, setrlimit); REG(113, clock_gettime); REG(114, clock_getres); REG(169, gettimeofday);
     REG(101, nanosleep); REG(115, clock_nanosleep); REG(124, sched_yield); REG(123, sched_getaffinity);
     REG(122, sched_setaffinity); REG(121, sched_getparam); REG(120, sched_getscheduler);
-    REG(119, sched_setscheduler); REG(141, getpriority); REG(140, setpriority); REG(179, sysinfo);
+    REG(119, sched_setscheduler); REG(125, sched_get_priority_max); REG(126, sched_get_priority_min);
+    REG(141, getpriority); REG(140, setpriority); REG(179, sysinfo);
     REG(167, prctl); REG(153, times); REG(165, getrusage); REG(168, getcpu);
 }

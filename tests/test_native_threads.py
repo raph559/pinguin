@@ -89,6 +89,54 @@ print('forked with threads', count > 0)
 """
 
 
+class PriorityInheritanceTests(unittest.TestCase):
+    def test_priority_inheritance_mutex_and_priority_calls(self):
+        # Mono makes its locks priority-inheriting; without the futex operations the Unity game stopped at the first.
+        script = """
+import ctypes, os, signal, threading, time
+libc = ctypes.CDLL(None)
+attr, mutex = ctypes.create_string_buffer(64), ctypes.create_string_buffer(64)
+libc.pthread_mutexattr_init(attr)
+libc.pthread_mutexattr_setprotocol(attr, 1)  # PTHREAD_PRIO_INHERIT
+print('init', libc.pthread_mutex_init(mutex, attr), flush=True)
+count = 0
+def work():
+    global count
+    for _ in range(100):
+        libc.pthread_mutex_lock(mutex)
+        seen = count
+        time.sleep(0)
+        count = seen + 1
+        libc.pthread_mutex_unlock(mutex)
+threads = [threading.Thread(target=work) for _ in range(4)]
+for t in threads: t.start()
+for t in threads: t.join()
+print('count', count, flush=True)
+# A handler without SA_RESTART interrupts the waiting thread: Linux restarts the lock all the same.
+signal.signal(signal.SIGUSR1, lambda *a: None)
+libc.pthread_mutex_lock(mutex)
+got = []
+waiter = threading.Thread(target=lambda: got.append((libc.pthread_mutex_lock(mutex), libc.pthread_mutex_unlock(mutex))))
+waiter.start()
+time.sleep(0.5)
+signal.pthread_kill(waiter.ident, signal.SIGUSR1)
+time.sleep(0.5)
+libc.pthread_mutex_unlock(mutex)
+waiter.join()
+print('after signal', got, flush=True)
+print(os.sched_get_priority_max(os.SCHED_FIFO), os.sched_get_priority_min(os.SCHED_RR),
+      os.sched_get_priority_max(os.SCHED_OTHER))
+"""
+        path = ROOT / "tmp/pi.py"
+        path.write_text(script)
+        try:
+            result = run_guest(["/usr/bin/python3", "/tmp/pi.py"], timeout=600)
+        finally:
+            path.unlink()
+        self.assertEqual(result.stdout.decode().splitlines(),
+                         ["init 0", "count 400", "after signal [(0, 0)]", "99 1 0"], result.stderr)
+
+
 class ForkWithThreadsTests(unittest.TestCase):
     def test_fork_while_other_threads_run(self):
         # Model B runs the child in the parent's memory: the parent's other threads must not run meanwhile.

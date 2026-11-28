@@ -238,7 +238,7 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         if (act.handler == 1) continue;
         if (t->syscall_interrupted) {
             t->syscall_interrupted = false;
-            if (act.flags & MD_SA_RESTART) { ctx->pc -= 4; ctx->x[0] = t->orig_x0; }
+            if (act.flags & MD_SA_RESTART || t->restart_always) { ctx->pc -= 4; ctx->x[0] = t->orig_x0; }
         }
         push_frame(ctx, sig, &act);
         return true;

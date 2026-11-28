@@ -171,3 +171,44 @@ int md_futex_wake_op(uint64_t addr, int count, uint64_t addr2, int count2, uint3
     unlock_two(a, b);
     return n;
 }
+
+// Priority-inheritance futexes: the word holds the owner's thread id, and a waiters bit that sends its unlock here.
+// Priorities are not inherited.
+enum { PI_OWNER_DIED = 0x40000000, PI_TID = 0x3fffffff };
+static const uint32_t pi_waiters = 0x80000000u;
+
+static bool has_waiters(uint64_t addr) {
+    struct bucket *b = bucket_of(addr);
+    pthread_mutex_lock(&b->lock);
+    bool found = false;
+    for (struct waiter *w = b->head; w && !found; w = w->next) found = w->addr == addr;
+    pthread_mutex_unlock(&b->lock);
+    return found;
+}
+
+int md_futex_lock_pi(uint64_t addr, uint32_t tid, bool try_only, int64_t deadline_ns, bool realtime) {
+    uint32_t *word = (uint32_t *)(uintptr_t)addr;
+    for (;;) {
+        uint32_t value = __atomic_load_n(word, __ATOMIC_SEQ_CST);
+        if (!(value & PI_TID)) {
+            uint32_t mine = tid | (value & PI_OWNER_DIED) | (has_waiters(addr) ? pi_waiters : 0);
+            if (__atomic_compare_exchange_n(word, &value, mine, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return 0;
+            continue;
+        }
+        if ((value & PI_TID) == tid) return -MD_EDEADLK;
+        if (try_only) return -MD_EAGAIN;
+        if (!(value & pi_waiters) && !__atomic_compare_exchange_n(word, &value, value | pi_waiters, false,
+                                                                 __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            continue;
+        int r = md_futex_wait(addr, value | pi_waiters, ~0u, deadline_ns, realtime);
+        if (r && r != -MD_EAGAIN) return r;
+    }
+}
+
+int md_futex_unlock_pi(uint64_t addr, uint32_t tid) {
+    uint32_t *word = (uint32_t *)(uintptr_t)addr;
+    if ((__atomic_load_n(word, __ATOMIC_SEQ_CST) & PI_TID) != tid) return -MD_EPERM;  // glibc probes support so
+    __atomic_store_n(word, 0, __ATOMIC_SEQ_CST);
+    md_futex_wake(addr, 1, ~0u);  // the woken waiter takes it, keeping the waiters bit while others wait
+    return 0;
+}
