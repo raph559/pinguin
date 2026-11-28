@@ -86,7 +86,7 @@ def compile_app(app):
               REPO / "host/host_darwin.c", REPO / "gl/host_gl.c"]
     shell = [*sorted((IOS / "App").glob("*.m")), *sorted((IOS / "App").glob("*.c"))]
     subprocess.run([*ios_compiler(), "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit",
-                    "-framework", "CoreGraphics", "-Wl,-rpath,@executable_path/Frameworks",
+                    "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "QuartzCore", "-Wl,-rpath,@executable_path/Frameworks",
                     "-I", IOS / "external/libarchive", "-larchive", "-lz", "-lresolv",
                     "-I", REPO / "include", "-I", REPO / "core", "-I", REPO / "host", "-I", REPO / "gl",
                     "-Wno-missing-field-initializers", *shell, *engine, "-o", app / "Pinguin"], check=True)

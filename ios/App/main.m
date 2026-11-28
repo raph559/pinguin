@@ -1,19 +1,102 @@
 // Pinguin's iOS test shell: runs the engine's self-test and its X11 sessions (Mines, GL gears) and shows the
 // X server's screen through its RFB socket.
 #import <UIKit/UIKit.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #import "PinguinEngine.h"
 #include "RFB.h"
+#include <stdatomic.h>
 
-// The X server's screen. Touches become pointer events, typed text becomes key events.
-@interface Screen : UIImageView <UIKeyInput>
+// The X server's screen, drawn with Metal. A frame is copied into one texture, the GPU copies that into the layer's
+// drawable, and iOS shows it: at most one frame is in flight, and frames that arrive meanwhile are dropped, so
+// nothing queues in the app or in the system's render server whatever the X server's rate (the previous UIImage per
+// frame piled up at 1280x800 until backboardd aborted). Touches become pointer events, typed text key events.
+@interface Screen : UIView <UIKeyInput>
 @property(nonatomic) MDRFB *rfb;
 @property(nonatomic, strong) dispatch_queue_t input;
 @property(nonatomic, copy) void (^log)(NSString *line);
+@property(atomic) CGSize frameSize;  // the X screen's size in pixels, (0, 0) before the first frame
+// Called on the RFB thread for each frame; returns NO when the frame was dropped.
+- (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height;
+- (void)clear;
 @end
 
 @implementation Screen {
     uint8_t _buttons;
     unsigned _logged;
+    id<MTLDevice> _device;
+    id<MTLCommandQueue> _commands;
+    id<MTLTexture> _texture;
+    atomic_bool _inFlight;
+}
+
++ (Class)layerClass { return CAMetalLayer.class; }
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        _device = MTLCreateSystemDefaultDevice();
+        _commands = [_device newCommandQueue];
+        CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+        layer.device = _device;
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.framebufferOnly = NO;  // the drawable is a blit destination
+        layer.opaque = YES;          // RFB's fourth byte is padding, not alpha
+        layer.contentsGravity = kCAGravityResizeAspect;
+        layer.allowsNextDrawableTimeout = YES;
+        layer.maximumDrawableCount = 3;
+    }
+    return self;
+}
+
+- (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height {
+    if (!_device || atomic_exchange(&_inFlight, true)) return NO;
+    CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+    if (!_texture || _texture.width != width || _texture.height != height) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                     width:width height:height
+                                                                                 mipmapped:NO];
+        d.storageMode = MTLStorageModeShared;
+        d.usage = MTLTextureUsageShaderRead;
+        _texture = [_device newTextureWithDescriptor:d];
+        CGSize size = CGSizeMake(width, height);
+        self.frameSize = size;
+        dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = size; });
+        atomic_store(&_inFlight, false);
+        return NO;  // the drawables get the new size first
+    }
+    // The texture is free: the previous frame's copy completed before _inFlight was cleared.
+    [_texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:bgra bytesPerRow:width * 4];
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    if (!drawable || drawable.texture.width != width || drawable.texture.height != height) {
+        atomic_store(&_inFlight, false);
+        return NO;
+    }
+    id<MTLCommandBuffer> buffer = [_commands commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+    [blit copyFromTexture:_texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    [buffer presentDrawable:drawable];
+    atomic_bool *flag = &_inFlight;
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) { atomic_store(flag, false); }];
+    [buffer commit];
+    return YES;
+}
+
+- (void)clear {
+    CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    if (!drawable) return;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = drawable.texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> buffer = [_commands commandBuffer];
+    [[buffer renderCommandEncoderWithDescriptor:pass] endEncoding];
+    [buffer presentDrawable:drawable];
+    [buffer commit];
 }
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)hasText { return YES; }
@@ -33,8 +116,8 @@
 }
 - (void)sendTouch:(UITouch *)touch buttons:(uint8_t)buttons {
     MDRFB *rfb = self.rfb;
-    if (!self.image || !rfb) return;
-    CGSize size = self.image.size;
+    CGSize size = self.frameSize;
+    if (!size.width || !rfb) return;
     CGFloat scale = MIN(self.bounds.size.width / size.width, self.bounds.size.height / size.height);
     if (scale <= 0) return;
     CGPoint p = [touch locationInView:self];
@@ -82,33 +165,24 @@
 
 static void receive_frame(void *context, unsigned width, unsigned height, const uint8_t *bgra) {
     Screen *screen = (__bridge Screen *)context;
-    // A frame count every 5 seconds shows whether the X server keeps sending updates.
-    static unsigned frames, reported;
+    static unsigned frames, shown, reported_frames, reported_shown;
     static double last;
-    double now = CFAbsoluteTimeGetCurrent();
     frames++;
+    if ([screen showFrame:bgra width:width height:height]) shown++;
+    // Every 5 seconds: frames received from the X server and frames shown, per second.
+    double now = CFAbsoluteTimeGetCurrent();
     if (frames == 1 || now - last >= 5) {
-        NSString *line = [NSString stringWithFormat:@"MD NATIVE display: %u frames (%u since the last report), %ux%u",
-                                                    frames, frames - reported, width, height];
-        reported = frames;
+        double seconds = frames == 1 ? 1 : now - last;
+        NSString *line = [NSString stringWithFormat:@"MD NATIVE display: %.1f frames/s received, %.1f shown, %ux%u "
+                                                    @"(%u received, %u shown in all)",
+                                                    (frames - reported_frames) / seconds, (shown - reported_shown) / seconds,
+                                                    width, height, frames, shown];
+        reported_frames = frames;
+        reported_shown = shown;
         last = now;
         void (^log)(NSString *) = screen.log;
         if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
     }
-    NSData *data = [NSData dataWithBytes:bgra length:(size_t)width * height * 4];
-    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-    CGImageRef image = CGImageCreate(width, height, 8, 32, width * 4, rgb,
-                                     kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, provider, NULL, false,
-                                     kCGRenderingIntentDefault);
-    if (image) {
-        UIImage *frame = [UIImage imageWithCGImage:image];
-        // Waiting for the main queue keeps frames from piling up while the view is suspended.
-        dispatch_sync(dispatch_get_main_queue(), ^{ screen.image = frame; });
-        CGImageRelease(image);
-    }
-    CGColorSpaceRelease(rgb);
-    CGDataProviderRelease(provider);
 }
 
 - (UIButton *)button:(NSString *)title action:(SEL)action {
@@ -145,7 +219,6 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     }
 
     _screen = [Screen new];
-    _screen.contentMode = UIViewContentModeScaleAspectFit;
     _screen.backgroundColor = UIColor.blackColor;
     _screen.userInteractionEnabled = YES;
     _screen.input = dispatch_queue_create("pinguin.input", DISPATCH_QUEUE_SERIAL);
@@ -213,7 +286,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         Home *view = weak;
         if (!view) return;
         view->_sessionStarted = NO;
-        view->_screen.image = nil;
+        [view->_screen clear];
         [view enableButtons];
     }];
 }
