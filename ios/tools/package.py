@@ -18,7 +18,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from native_root import native_root
+from native_root import native_extras, native_root
 
 IOS = Path(__file__).resolve().parents[1]
 REPO = IOS.parent
@@ -175,7 +175,8 @@ def guest_root(app):
               "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/unity-launcher": launcher,
               "/opt/pinguin/x86/no_map32.so": no_map32,
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
-    native_root(root, extras, app / "NativeRoot.tar", python=standalone_python())
+    native_root(root, app / "NativeRoot.tar", python=standalone_python())
+    native_extras(extras, app / "NativeExtras.tar")
 
 
 def package(version, build):

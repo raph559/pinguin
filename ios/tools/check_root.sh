@@ -10,7 +10,9 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 make -s -C "$here" build/linux/mdlinux
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-unzip -q -p "$ipa" Payload/Pinguin.app/NativeRoot.tar | tar -xf - -C "$work"
+for archive in NativeRoot.tar NativeExtras.tar; do
+    unzip -q -p "$ipa" "Payload/Pinguin.app/$archive" | tar -xf - -C "$work"
+done
 mkdir -p "$work/tmp" "$work/home/deck" "$work/proc" "$work/dev/shm"
 out=$(MD_NATIVE_PAGE_SIZE=$page timeout 900 "$MD_QEMU" -L "$MD_SYSROOT/usr/aarch64-linux-gnu" "$here/build/linux/mdlinux" \
       --root "$work" --cwd /home/deck -- /usr/bin/bash /opt/pinguin/m1-selftest.sh 2>&1 | sed 's/^MD NATIVE //')

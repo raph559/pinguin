@@ -360,10 +360,17 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     int hprot = host_prot(prot);
     void *at = MAP_FAILED;
     if (!fixed && anon && !simulated && size >= (1ull << 30)) at = place_aligned(size, hprot, hflags);
-    if (at == MAP_FAILED)
-        at = mmap(fixed ? (void *)(uintptr_t)start : NULL, size + (simulated && !fixed ? page : 0),
-                  copy ? PROT_READ | PROT_WRITE : hprot, hflags, anon || copy ? -1 : host_fd,
-                  anon || copy ? 0 : (off_t)(offset - head));
+    // Linux uses a preferred address when it can: Mono asks near its own code, which it needs within 1 GiB. Only
+    // small requests: large ones are placed by their size.
+    bool preferred = !fixed && !simulated && addr && size < (256u << 20) && addr + size <= md_host_va_top();
+    if (at == MAP_FAILED) {
+        int wanted = copy ? PROT_READ | PROT_WRITE : hprot, file = anon || copy ? -1 : host_fd;
+        off_t from = anon || copy ? 0 : (off_t)(offset - head);
+        void *hint = fixed ? (void *)(uintptr_t)start : preferred ? (void *)(uintptr_t)down(addr) : NULL;
+        size_t length = size + (simulated && !fixed ? page : 0);
+        at = mmap(hint, length, wanted, hflags, file, from);
+        if (at == MAP_FAILED && preferred) at = mmap(NULL, length, wanted, hflags, file, from);
+    }
     if (at == MAP_FAILED) { int e = HOSTERR(); pthread_mutex_unlock(&p->lock); return e; }
     if (simulated && !fixed) {
         // Real hosts with large pages align every mapping to them.

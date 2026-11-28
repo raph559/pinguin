@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 59 (commit 0f1fbac).
+State on 2026-11-29, build 60 (commit bd0008a).
 
 ## Goal
 
@@ -53,7 +53,9 @@ Build 57 on the iPhone: with that library preloaded, Mono starts, the game prelo
 
 Build 58 on the iPhone: the game's engine starts. Unity 2020.3.1f1 initialises with its null graphics device, writes its preferences folder, finds no sound card and continues without sound, then logs `Begin MonoManager ReloadAssembly` (loading the game's C# code) and nothing more until the 120 s limit. Whether it is slow or stuck there is not known; build 59 records activity every 10 s, what each thread waits on, and allows 240 s.
 
-Build 59's activity reports showed it stuck, not slow: 3 to 5% of a core, no new code, and the main thread in `rt_sigsuspend`. The cause found in the code: `tgkill`, which `pthread_kill` uses, sent its signal to the whole process, so another thread could take the pause meant for one, as Mono's garbage collector does to each thread (that this was what the game waited on is not verified). Build 60 delivers it to the named thread (tested on the PC; not yet run on the iPhone).
+Build 59's activity reports showed it stuck, not slow: 3 to 5% of a core, no new code, and the main thread in `rt_sigsuspend`. The cause found in the code: `tgkill`, which `pthread_kill` uses, sent its signal to the whole process, so another thread could take the pause meant for one, as Mono's garbage collector does to each thread (that this was what the game waited on is not verified). Build 60 delivers it to the named thread.
+
+Build 60 on the iPhone: the game's C# assemblies load (`Completed reload, in 1.123 seconds`), then Mono stops on `(((guint64)(addr)) >> 32) == 0` in `tramp-amd64.c`. Mono's Linux build expects its code below 4 GiB (`MONO_ARCH_NOMAP32BIT` is only defined elsewhere), so dropping `MAP_32BIT` was not enough. It fails where calls between its code pieces do not fit a 32-bit displacement (`mono_arch_patch_callsite`, Unity's `unity-2020.3-mbe` source). Build 61 places that code within 512 MiB of Mono itself and the layer uses a preferred address for small mappings, as Linux does (tested on the PC; not yet run on the iPhone). Other parts of Mono may still assume low addresses.
 
 A general answer would be in the layer: back addresses below 4 GiB with memory elsewhere, translating them in system calls and in each instruction that faults on one. That is a large job, not started.
 

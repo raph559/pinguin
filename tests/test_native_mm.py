@@ -26,6 +26,15 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600)
         self.assertEqual(result.stdout, b"[0, 0, 0]\n", result.stderr)
 
+    def test_a_free_preferred_address_is_used(self):
+        # Mono, which cannot have memory below 4 GiB on iOS, needs its code within 1 GiB of itself and asks near there.
+        code = ("import ctypes; l = ctypes.CDLL(None); l.mmap.restype = ctypes.c_void_p; "
+                "l.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]; "
+                "base = l.mmap(None, 65536, 3, 0x22, -1, 0); want = (base + (1 << 30)) & ~0xffff; "
+                "print(l.mmap(want, 65536, 3, 0x22, -1, 0) == want)")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600)
+        self.assertEqual(result.stdout, b"True\n", result.stderr)
+
     def test_a_place_held_by_another_process_is_taken(self):
         # Every guest process shares the host's address space. FEX sizes it by asking for its top page and takes
         # EEXIST to mean the page is there: a FEX started by another found its parent's stack and got ENOMEM.

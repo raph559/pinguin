@@ -77,24 +77,7 @@ static BOOL engine_started;
     @synchronized(self) { [_logFile writeData:[[text stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]]; }
 }
 
-// Unpacks NativeRoot.tar from the bundle once per app build.
-- (NSURL *)preparedRoot {
-    NSBundle *bundle = NSBundle.mainBundle;
-    NSURL *archiveURL = [bundle URLForResource:@"NativeRoot" withExtension:@"tar"];
-    if (!archiveURL) { [self emit:@"FAIL root: NativeRoot.tar is missing from the app"]; return nil; }
-    NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
-    NSURL *stamp = [[self supportDirectory] URLByAppendingPathComponent:NativeRootStamp];
-    NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"";
-    NSString *done = [NSString stringWithContentsOfURL:stamp encoding:NSUTF8StringEncoding error:NULL];
-    if ([done isEqualToString:build] && [NSFileManager.defaultManager fileExistsAtPath:root.path]) return root;
-    [self emit:@"unpacking the Linux root"];
-    // /home/deck survives a new build's unpack: it holds Steam's install, downloaded on the device.
-    NSURL *home = [root URLByAppendingPathComponent:@"home/deck" isDirectory:YES];
-    NSURL *kept = [[self supportDirectory] URLByAppendingPathComponent:@"home-deck.kept" isDirectory:YES];
-    if ([NSFileManager.defaultManager fileExistsAtPath:home.path] && ![NSFileManager.defaultManager fileExistsAtPath:kept.path])
-        [NSFileManager.defaultManager moveItemAtURL:home toURL:kept error:NULL];
-    [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
-    [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
+- (BOOL)unpack:(NSURL *)archiveURL into:(NSURL *)root {
     struct archive *in = archive_read_new();
     archive_read_support_format_tar(in);
     struct archive *out = archive_write_disk_new();
@@ -122,6 +105,31 @@ static BOOL engine_started;
     }
     archive_read_free(in);
     archive_write_free(out);
+    return ok;
+}
+
+// Unpacks NativeRoot.tar and NativeExtras.tar from the bundle once per app build.
+- (NSURL *)preparedRoot {
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSURL *archiveURL = [bundle URLForResource:@"NativeRoot" withExtension:@"tar"];
+    if (!archiveURL) { [self emit:@"FAIL root: NativeRoot.tar is missing from the app"]; return nil; }
+    NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
+    NSURL *stamp = [[self supportDirectory] URLByAppendingPathComponent:NativeRootStamp];
+    NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"";
+    NSString *done = [NSString stringWithContentsOfURL:stamp encoding:NSUTF8StringEncoding error:NULL];
+    if ([done isEqualToString:build] && [NSFileManager.defaultManager fileExistsAtPath:root.path]) return root;
+    [self emit:@"unpacking the Linux root"];
+    // /home/deck survives a new build's unpack: it holds Steam's install, downloaded on the device.
+    NSURL *home = [root URLByAppendingPathComponent:@"home/deck" isDirectory:YES];
+    NSURL *kept = [[self supportDirectory] URLByAppendingPathComponent:@"home-deck.kept" isDirectory:YES];
+    if ([NSFileManager.defaultManager fileExistsAtPath:home.path] && ![NSFileManager.defaultManager fileExistsAtPath:kept.path])
+        [NSFileManager.defaultManager moveItemAtURL:home toURL:kept error:NULL];
+    [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
+    [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
+    // The guest root, then what Pinguin builds (NativeExtras.tar), which changes with most builds.
+    BOOL ok = [self unpack:archiveURL into:root];
+    NSURL *extras = [bundle URLForResource:@"NativeExtras" withExtension:@"tar"];
+    ok = ok && extras && [self unpack:extras into:root];
     if ([NSFileManager.defaultManager fileExistsAtPath:kept.path]) {
         [NSFileManager.defaultManager removeItemAtURL:home error:NULL];
         [NSFileManager.defaultManager createDirectoryAtURL:home.URLByDeletingLastPathComponent withIntermediateDirectories:YES

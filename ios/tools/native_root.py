@@ -1,4 +1,5 @@
-"""Build NativeRoot.tar: the guest programs the self-test and the X sessions run, with their libraries."""
+"""Build NativeRoot.tar, the guest programs the self-test and the X sessions run with their libraries, and
+NativeExtras.tar, what Pinguin itself builds, unpacked over it."""
 
 from pathlib import Path
 import io
@@ -178,8 +179,22 @@ def python_tree(tar, python):
         tar.addfile(link)
 
 
-def native_root(root, extras, output, python=None):
-    """Writes output from the guest root directory plus extras, a map of guest path to host file or bytes. With `python`, a
+def native_extras(extras, output):
+    """Writes output from extras, a map of guest path to host file or bytes, all executable."""
+    with tarfile.open(output, "w", format=tarfile.GNU_FORMAT) as tar:
+        for arcname, source in extras.items():
+            data = source if isinstance(source, bytes) else Path(source).read_bytes()
+            info = tarfile.TarInfo(arcname.lstrip("/"))
+            info.size = len(data)
+            info.mode = 0o755
+            info.uid = info.gid = 1000
+            tar.addfile(info, io.BytesIO(data))
+    return output
+
+
+def native_root(root, output, python=None):
+    """Writes output from the guest root directory. It changes only when that root or Python does, so an install to
+    the phone can keep it (ios/tools/device.py). With `python`, a
     standalone CPython directory, that replaces the root's Python: iOS cannot load Ubuntu's, a fixed-address
     (ET_EXEC) program linked at 0x400000, inside the 4 GiB the host keeps unmapped."""
     with tarfile.open(output, "w", format=tarfile.GNU_FORMAT) as tar:
@@ -195,11 +210,4 @@ def native_root(root, extras, output, python=None):
                     tar.addfile(info, f)
             else:
                 tar.addfile(info)
-        for arcname, source in extras.items():
-            data = source if isinstance(source, bytes) else Path(source).read_bytes()
-            info = tarfile.TarInfo(arcname.lstrip("/"))
-            info.size = len(data)
-            info.mode = 0o755
-            info.uid = info.gid = 1000
-            tar.addfile(info, io.BytesIO(data))
     return output
