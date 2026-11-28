@@ -161,6 +161,7 @@
     NSMutableString *_text;
     NSArray<UIButton *> *_buttons;
     BOOL _sessionStarted;
+    BOOL _logPending;
 }
 
 static void receive_frame(void *context, unsigned width, unsigned height, const uint8_t *bgra) {
@@ -253,12 +254,19 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                             [bundle objectForInfoDictionaryKey:@"CFBundleVersion"]]];
 }
 
+// Lines are shown at most 4 times a second and the view keeps the last 30000 characters: replacing a long text on
+// every line (thousands a second with the error trace) crashed CoreGraphics' glyph drawing. The log files keep all.
 - (void)append:(NSString *)line {
     [_text appendString:line];
     [_text appendString:@"\n"];
-    if (_text.length > 200000) [_text deleteCharactersInRange:NSMakeRange(0, _text.length - 150000)];
-    _log.text = _text;
-    [_log scrollRangeToVisible:NSMakeRange(_text.length, 0)];
+    if (_text.length > 40000) [_text deleteCharactersInRange:NSMakeRange(0, _text.length - 30000)];
+    if (_logPending) return;
+    _logPending = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+        self->_logPending = NO;
+        self->_log.text = self->_text;
+        [self->_log scrollRangeToVisible:NSMakeRange(self->_text.length, 0)];
+    });
 }
 
 - (void)selfTest {

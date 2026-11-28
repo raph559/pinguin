@@ -96,6 +96,7 @@ uint64_t md_host_idreg(uint32_t sysreg) {
     switch (sysreg) {
     case 0xc000: return READ_ID(midr_el1);
     case 0xc005: return READ_ID(mpidr_el1);
+    case 0xd801: return READ_ID(ctr_el0);
     case 0xc006: return READ_ID(revidr_el1);
     case 0xc020: return READ_ID(id_aa64pfr0_el1);
     case 0xc021: return READ_ID(id_aa64pfr1_el1);

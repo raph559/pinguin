@@ -81,7 +81,8 @@ a64_insn a64_decode(uint32_t w) {
         i.sysreg = bits(w, 20, 5);
         if (i.sysreg == 0xde82) {  // op0=3 op1=3 CRn=13 CRm=0 op2=2: TPIDR_EL0
             i.kind = read ? A64_MRS_TPIDR : A64_MSR_TPIDR;
-        } else if (read && ((w & 0xfffff000) == 0xd5380000 || i.sysreg == 0xd807)) {  // ID registers, DCZID_EL0
+        } else if (read && ((w & 0xfffff000) == 0xd5380000 || i.sysreg == 0xd807 || i.sysreg == 0xd801)) {
+            // ID registers, DCZID_EL0, CTR_EL0 (Darwin traps EL0 reads of CTR_EL0; libgcc's __clear_cache reads it)
             i.kind = A64_MRS_ID;
         }
     }

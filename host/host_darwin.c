@@ -266,6 +266,9 @@ uint64_t md_host_idreg(uint32_t sysreg) {
         __asm__ volatile("mrs %0, dczid_el0" : "=r"(v));
         return v;
     }
+    // CTR_EL0: 64-byte lines (IminLine = DminLine = CWG = ERG = 4), PIPT, and IDC = DIC = 1: guest code runs from the
+    // translation cache, so its cache maintenance before running written code is not needed.
+    case 0xd801: return 0xb444c004;
     case 0xc005: return 0x80000000;                                     // MPIDR_EL1
     case 0xc020: return 0x1100000011111ull | (1ull << 48);              // ID_AA64PFR0_EL1: EL0-3 AArch64, FP16, DIT
     case 0xc030: {                                                      // ID_AA64ISAR0_EL1

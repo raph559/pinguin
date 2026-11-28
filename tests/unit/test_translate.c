@@ -101,6 +101,27 @@ MD_TEST(adrp_ldr_literal) {
     MD_EXPECT_EQ(ctx->x[4], (uint64_t)(uintptr_t)&code[12]);
 }
 
+// CTR_EL0 traps at EL0 on Darwin (libgcc's __clear_cache reads it after writing code): the translator must emulate
+// it rather than copy the instruction.
+static bool saw_ctr_read;
+static void spot_ctr_read(uint32_t w) { if ((w & 0xffffffe0u) == 0xd53b0020u) saw_ctr_read = true; }
+
+MD_TEST(ctr_el0_is_emulated) {
+    setup();
+    static const uint32_t words[] = {
+        0xd53b0020,  // mrs x0, ctr_el0
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    md_cache_invalidate_all();
+    saw_ctr_read = false;
+    md_translate_emit_hook = spot_ctr_read;
+    run(guest_code(words, 3));
+    md_translate_emit_hook = NULL;
+    MD_EXPECT(!saw_ctr_read);
+    MD_EXPECT(last_x0 != 0);
+}
+
 MD_TEST(adrp_page) {
     setup();
     static const uint32_t words[] = {
