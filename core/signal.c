@@ -21,6 +21,10 @@ void md_signal_init_thread(md_ctx *ctx) {
     current_ctx = ctx;
 }
 
+md_ctx *md_current_ctx(void) {
+    return current_ctx;
+}
+
 int md_signal_interrupt_check(void) {
     md_ctx *ctx = current_ctx;
     if (!ctx) return 0;

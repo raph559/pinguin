@@ -13,6 +13,11 @@ void *md_translate(uint64_t guest_pc);
 bool md_chain(uint64_t rec_rx, uint64_t guest_target);
 
 void md_cache_invalidate_all(void);
+// Retires every block translated from the guest page; threads running them finish and then retranslate.
+void md_cache_invalidate_page(uint64_t page);
+
+// True when host_pc lies in translated code.
+bool md_cache_contains(uint64_t host_pc);
 
 // Guest code pages already translated, for code-write detection.
 typedef void (*md_page_note_fn)(uint64_t guest_page);

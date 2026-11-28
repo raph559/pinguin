@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "mdnative.h"
+#include "codewatch.h"
 #include "dispatch.h"
 #include "loader.h"
 #include "fdtable.h"
@@ -48,7 +49,11 @@ struct md_proc *md_proc_new(int log_fd) {
     p->maps = calloc(MD_MAX_MAPS, sizeof(*p->maps));
     p->fds = md_fdtable_new();
     if (!p->maps || !p->fds) { free(p->maps); free(p); return NULL; }
-    pthread_mutex_init(&p->lock, NULL);
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&p->lock, &attr);
+    pthread_mutexattr_destroy(&attr);
     p->pid = p->pgid = p->sid = md_next_pid();
     p->umask = 022;
     p->log_fd = log_fd;
@@ -65,6 +70,8 @@ int md_native_run(const md_native_config *cfg) {
         md_fault_handler = fault;
         md_wait_interrupted = md_signal_interrupt_check;
         md_after_exit = after_exit;
+        md_on_translated_page = md_watch_page;
+        md_host_install_fault_handler();
         initialized = true;
     }
     struct md_proc *p = md_proc_new(cfg->log_fd);
@@ -96,6 +103,11 @@ int md_native_run(const md_native_config *cfg) {
     t->ctx.pc = entry;
     t->ctx.sp = sp;
     md_signal_init_thread(&t->ctx);
+    md_host_thread_init();
     md_run_thread(&t->ctx, md_syscall);
     return p->exit_status;
+}
+
+bool md_fault_from_host(uint64_t addr) {
+    return md_watch_write_fault(addr);
 }

@@ -33,5 +33,9 @@ extern const size_t md_host_ctx_offset;
 // 1 when the translator reads TPIDRRO_EL0 (Darwin), 0 when it reads TPIDR_EL0 (Linux).
 extern const int md_host_ctx_register_ro;
 
-// Installs the handler that routes guest faults to md_fault_from_host(); called once.
+// Installs the handler that routes host faults to md_fault_from_host(); called once.
 void md_host_install_fault_handler(void);
+// Per-thread setup (signal stack) for host threads that run guest code.
+void md_host_thread_init(void);
+// Core entry for a host fault on addr; returns true when the faulting access may be retried.
+bool md_fault_from_host(uint64_t addr);

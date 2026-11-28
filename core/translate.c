@@ -24,6 +24,13 @@ static struct md_lookup_entry *block_map;  // open addressing, guest pc -> entry
 static size_t block_count;
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// Blocks translated from each guest page, so that a write to the page can retire them.
+struct page_block { uint64_t page, guest_pc, entry, self_stub; struct page_block *next; };
+enum { PAGE_BUCKETS = 1 << 16 };
+static struct page_block *page_index[PAGE_BUCKETS];
+static inline size_t page_bucket(uint64_t page) { return (page >> 12) & (PAGE_BUCKETS - 1); }
+#define TOMBSTONE 1ull
+
 static inline uint8_t *rw_of(uint64_t rx) { return (uint8_t *)jit.rw + (rx - (uint64_t)(uintptr_t)jit.rx); }
 static inline uint64_t rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + used; }
 
@@ -38,6 +45,10 @@ int md_cache_init(size_t jit_bytes) {
 }
 
 static void reset_locked(void) {
+    for (size_t i = 0; i < PAGE_BUCKETS; i++) {
+        for (struct page_block *b = page_index[i], *next; b; b = next) { next = b->next; free(b); }
+        page_index[i] = NULL;
+    }
     used = 0;
     block_count = 0;
     generation++;
@@ -62,7 +73,7 @@ static uint64_t map_find(uint64_t pc) {
 static void map_insert(uint64_t pc, uint64_t entry) {
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     size_t i = (pc >> 2) & mask;
-    while (block_map[i].guest_pc && block_map[i].guest_pc != pc) i = (i + 1) & mask;
+    while (block_map[i].guest_pc && block_map[i].guest_pc != TOMBSTONE && block_map[i].guest_pc != pc) i = (i + 1) & mask;
     block_map[i].guest_pc = pc;
     block_map[i].entry = entry;
     block_count++;
@@ -81,6 +92,7 @@ typedef struct {
     unsigned nstubs;
     uint32_t lookup_literals[MAX_BLOCK_INSNS + 1];
     unsigned nlookups;
+    uint64_t self_stub;  // exit used once the block is retired
 } emitter;
 
 static inline void put(emitter *e, uint32_t w) {
@@ -171,9 +183,10 @@ static void finish_block(emitter *e) {
     for (unsigned k = 0; k < e->nstubs; k++) {
         if (e->n & 1) put(e, 0xd503201fu);  // keep records 8-byte aligned
         uint64_t stub = here(e);
-        uint32_t *site = (uint32_t *)rw_of(e->start_rx) + e->stubs[k].site;
-        uint64_t site_rx = e->start_rx + (uint64_t)e->stubs[k].site * 4;
-        *site = b_to(site_rx, stub);
+        bool has_site = e->stubs[k].site != UINT32_MAX;
+        uint64_t site_rx = has_site ? e->start_rx + (uint64_t)e->stubs[k].site * 4 : 0;
+        if (has_site) *((uint32_t *)rw_of(e->start_rx) + e->stubs[k].site) = b_to(site_rx, stub);
+        else e->self_stub = stub;
         put(e, 0xa9bf47f0u);
         put(e, 0x10000070u);  // adr x16, rec (12 bytes ahead of this instruction)
         put(e, 0xf9400211u);  // ldr x17, [x16]
@@ -344,6 +357,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     if (!e) abort();
     e->start_rx = rx_now();
     put(e, 0xa8c147f0u);  // ldp x16, x17, [sp], #16
+    e->stubs[e->nstubs++] = (typeof(e->stubs[0])){UINT32_MAX, MD_EXIT_LOOKUP, guest_pc};
     uint64_t pc = guest_pc;
     bool end = false;
     for (unsigned count = 0; !end; count++) {
@@ -356,16 +370,20 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         pc += 4;
     }
     finish_block(e);
-    uint64_t entry = e->start_rx;
+    uint64_t entry = e->start_rx, self_stub = e->self_stub;
     used += ((size_t)e->n * 4 + 15) & ~(size_t)15;
     md_host_jit_flush((void *)(uintptr_t)entry, (size_t)e->n * 4);
     free(e);
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
-    if (md_on_translated_page) {
-        md_on_translated_page(guest_pc & ~(uint64_t)(md_host_page_size() - 1));
-        if (((pc - 4) ^ guest_pc) & ~(uint64_t)(md_host_page_size() - 1))
-            md_on_translated_page((pc - 4) & ~(uint64_t)(md_host_page_size() - 1));
+    uint64_t page_mask = ~(uint64_t)(md_host_page_size() - 1);
+    for (uint64_t page = guest_pc & page_mask; page <= ((pc - 4) & page_mask); page += md_host_page_size()) {
+        struct page_block *b = malloc(sizeof(*b));
+        if (b) {
+            *b = (struct page_block){page, guest_pc, entry, self_stub, page_index[page_bucket(page)]};
+            page_index[page_bucket(page)] = b;
+        }
+        if (md_on_translated_page) md_on_translated_page(page);
     }
     return entry;
 }
@@ -395,4 +413,37 @@ bool md_chain(uint64_t rec_rx, uint64_t guest_target) {
     }
     pthread_mutex_unlock(&cache_lock);
     return ok;
+}
+
+static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub) {
+    // Chained jumps enter at the body: send them to the block's own exit so they retranslate.
+    uint64_t body = entry + 4;
+    __atomic_store_n((uint32_t *)rw_of(body), b_to(body, self_stub), __ATOMIC_RELEASE);
+    md_host_jit_flush((void *)(uintptr_t)body, 4);
+    size_t mask = ((size_t)1 << MAP_BITS) - 1;
+    for (size_t i = (guest_pc >> 2) & mask; block_map[i].guest_pc; i = (i + 1) & mask) {
+        if (block_map[i].guest_pc == guest_pc && block_map[i].entry == entry) {
+            block_map[i].guest_pc = TOMBSTONE;
+            break;
+        }
+    }
+    struct md_lookup_entry *slot = &md_lookup_table[(guest_pc >> 2) & 4095];
+    if (__atomic_load_n(&slot->entry, __ATOMIC_ACQUIRE) == entry) __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
+}
+
+void md_cache_invalidate_page(uint64_t page) {
+    pthread_mutex_lock(&cache_lock);
+    for (struct page_block **at = &page_index[page_bucket(page)]; *at;) {
+        struct page_block *b = *at;
+        if (b->page != page) { at = &b->next; continue; }
+        *at = b->next;
+        if (map_find(b->guest_pc) == b->entry) retire_locked(b->guest_pc, b->entry, b->self_stub);
+        free(b);
+    }
+    pthread_mutex_unlock(&cache_lock);
+}
+
+bool md_cache_contains(uint64_t host_pc) {
+    uint64_t base = (uint64_t)(uintptr_t)jit.rx;
+    return host_pc >= base && host_pc < base + jit.size;
 }

@@ -23,3 +23,5 @@ bool md_signal_deliver_pending(md_ctx *ctx);
 // Nonzero while the current guest thread has a deliverable signal: -MD_EINTR.
 int md_signal_interrupt_check(void);
 void md_signal_init_thread(md_ctx *ctx);
+// Guest context of the calling host thread, or NULL.
+md_ctx *md_current_ctx(void);

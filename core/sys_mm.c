@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "codewatch.h"
 #include "fdtable.h"
 #include "host.h"
 #include "linux_abi.h"
@@ -134,6 +135,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     uint64_t base = (uint64_t)(uintptr_t)at;
     insert_range(p, base, base + size, prot, flags);
     pthread_mutex_unlock(&p->lock);
+    if (fixed) md_watch_range_changed(base, base + size, true, prot);
     return (int64_t)(base + head);
 }
 
@@ -149,6 +151,7 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
     }
     remove_range(p, start, end);
     pthread_mutex_unlock(&p->lock);
+    md_watch_range_changed(start, end, true, 0);
     return 0;
 }
 
@@ -172,6 +175,7 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     }
     for (size_t i = 0; i < n; i++) insert_range(p, pieces[i].start, pieces[i].end, prot, pieces[i].flags);
     pthread_mutex_unlock(&p->lock);
+    md_watch_range_changed(start, end, false, prot);
     return 0;
 }
 

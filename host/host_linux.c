@@ -1,8 +1,12 @@
 #define _GNU_SOURCE
 #include "host.h"
+#include "ctx_layout.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <ucontext.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/sysmacros.h>
@@ -95,4 +99,36 @@ uint64_t md_host_idreg(uint32_t sysreg) {
     case 0xc039: return READ_ID(id_aa64mmfr1_el1);
     default: return 0;
     }
+}
+
+bool md_cache_contains(uint64_t host_pc);
+
+static void on_fault(int sig, siginfo_t *info, void *context) {
+    ucontext_t *uc = context;
+    uint64_t pc = uc->uc_mcontext.pc;
+    uint64_t thread_reg;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(thread_reg));
+    bool in_guest = md_cache_contains(pc);
+    // Guest code runs with TPIDR_EL0 pointing at its context; the handler needs the host thread pointer.
+    if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(((const uint64_t *)(uintptr_t)thread_reg)[CTX_HOST_TPIDR / 8]));
+    bool handled = md_fault_from_host((uint64_t)(uintptr_t)info->si_addr);
+    if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(thread_reg));
+    if (handled) return;
+    signal(sig, SIG_DFL);
+}
+
+void md_host_install_fault_handler(void) {
+    struct sigaction sa = {0};
+    sa.sa_sigaction = on_fault;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+
+void md_host_thread_init(void) {
+    stack_t ss = {0};
+    ss.ss_size = 256 * 1024;
+    ss.ss_sp = malloc(ss.ss_size);
+    if (ss.ss_sp) sigaltstack(&ss, NULL);
 }
