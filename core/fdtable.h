@@ -1,0 +1,44 @@
+#pragma once
+#include "proc.h"
+#include <dirent.h>
+#include <stdatomic.h>
+
+enum md_file_kind { MD_FILE_HOST, MD_FILE_PIPE_READ, MD_FILE_PIPE_WRITE, MD_FILE_PROC };
+
+struct md_pipe;
+
+struct md_file {
+    atomic_int refs;
+    enum md_file_kind kind;
+    int host_fd;           // MD_FILE_HOST
+    int status_flags;      // Linux O_* status flags (O_APPEND, O_NONBLOCK, access mode)
+    struct md_pipe *pipe;  // pipe ends
+    char *guest_path;      // path it was opened with, for /proc/self/fd and fchdir
+    char *synthetic;       // MD_FILE_PROC content
+    size_t synthetic_len;
+    uint64_t offset;       // MD_FILE_PROC read position
+    DIR *dir;              // directory stream for getdents64, opened on first use
+};
+
+struct md_fdtable {
+    pthread_mutex_t lock;
+    struct md_file *files[MD_MAX_FDS];
+    uint8_t cloexec[MD_MAX_FDS];
+};
+
+struct md_fdtable *md_fdtable_new(void);
+struct md_fdtable *md_fdtable_copy(struct md_fdtable *t);
+void md_fdtable_release(struct md_fdtable *t);
+void md_fdtable_close_on_exec(struct md_fdtable *t);
+
+struct md_file *md_file_host(int host_fd, int status_flags, const char *guest_path);
+void md_file_ref(struct md_file *f);
+void md_file_unref(struct md_file *f);
+
+// Installs f at the lowest free fd >= min; takes over the caller's reference. Returns fd or -MD_EMFILE.
+int md_fd_install(struct md_proc *p, struct md_file *f, int min, bool cloexec);
+// Installs f at exactly fd, closing what was there. Takes over the reference.
+int md_fd_install_at(struct md_proc *p, struct md_file *f, int fd, bool cloexec);
+// Returns a new reference, or NULL.
+struct md_file *md_fd_get(struct md_proc *p, int fd);
+int md_fd_close(struct md_proc *p, int fd);

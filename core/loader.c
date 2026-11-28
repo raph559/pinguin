@@ -1,0 +1,242 @@
+#define _GNU_SOURCE
+#include "loader.h"
+#include "host.h"
+#include "linux_abi.h"
+#include "mm.h"
+#include "vfs.h"
+#include "elf_types.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define HOSTERR() (-md_host_errno_to_linux(errno))
+
+typedef struct {
+    Elf64_Ehdr eh;
+    Elf64_Phdr ph[64];
+    uint64_t base, load_end, phdr_addr;
+    char interp[MD_PATH_MAX];
+} image;
+
+static int open_guest(struct md_proc *p, const char *path, char abs[MD_PATH_MAX]) {
+    int r = md_vfs_resolve(p, MD_AT_FDCWD, path, MD_FOLLOW_LAST, abs);
+    if (r) return r;
+    int fd = openat(p->root_fd, md_vfs_host_rel(abs), O_RDONLY | O_CLOEXEC);
+    return fd < 0 ? HOSTERR() : fd;
+}
+
+static int read_headers(int fd, image *im) {
+    if (pread(fd, &im->eh, sizeof(im->eh), 0) != (ssize_t)sizeof(im->eh)) return -MD_ENOEXEC;
+    if (memcmp(im->eh.e_ident, ELFMAG, SELFMAG) || im->eh.e_ident[EI_CLASS] != ELFCLASS64 ||
+        im->eh.e_machine != EM_AARCH64 || (im->eh.e_type != ET_EXEC && im->eh.e_type != ET_DYN))
+        return -MD_ENOEXEC;
+    if (im->eh.e_phnum > 64 || im->eh.e_phentsize != sizeof(Elf64_Phdr)) return -MD_ENOEXEC;
+    size_t len = (size_t)im->eh.e_phnum * sizeof(Elf64_Phdr);
+    if (pread(fd, im->ph, len, (off_t)im->eh.e_phoff) != (ssize_t)len) return -MD_ENOEXEC;
+    im->interp[0] = '\0';
+    for (int i = 0; i < im->eh.e_phnum; i++) {
+        if (im->ph[i].p_type != PT_INTERP) continue;
+        size_t n = im->ph[i].p_filesz < sizeof(im->interp) - 1 ? im->ph[i].p_filesz : sizeof(im->interp) - 1;
+        if (pread(fd, im->interp, n, (off_t)im->ph[i].p_offset) != (ssize_t)n) return -MD_ENOEXEC;
+        im->interp[n] = '\0';
+    }
+    return 0;
+}
+
+static int prot_of(uint32_t flags) {
+    return (flags & PF_R ? MD_PROT_READ : 0) | (flags & PF_W ? MD_PROT_WRITE : 0) | (flags & PF_X ? MD_PROT_EXEC : 0);
+}
+
+static int map_image(struct md_proc *p, int fd, image *im) {
+    uint64_t page = md_mm_page();
+    uint64_t lo = ~0ull, hi = 0;
+    for (int i = 0; i < im->eh.e_phnum; i++) {
+        const Elf64_Phdr *ph = &im->ph[i];
+        if (ph->p_type != PT_LOAD) continue;
+        if (ph->p_vaddr < lo) lo = ph->p_vaddr;
+        if (ph->p_vaddr + ph->p_memsz > hi) hi = ph->p_vaddr + ph->p_memsz;
+    }
+    if (lo == ~0ull) return -MD_ENOEXEC;
+    lo &= ~(page - 1);
+    hi = (hi + page - 1) & ~(page - 1);
+    uint64_t base = 0;
+    if (im->eh.e_type == ET_DYN) {
+        void *res = mmap(NULL, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (res == MAP_FAILED) return -MD_ENOMEM;
+        base = (uint64_t)(uintptr_t)res - lo;
+    } else {
+        void *res = mmap((void *)(uintptr_t)lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        if (res == MAP_FAILED) return -MD_ENOMEM;
+    }
+    md_mm_record(p, base + lo, base + hi, 0, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS);
+    im->phdr_addr = 0;
+    for (int i = 0; i < im->eh.e_phnum; i++) {
+        const Elf64_Phdr *ph = &im->ph[i];
+        if (ph->p_type == PT_PHDR) im->phdr_addr = base + ph->p_vaddr;
+        if (ph->p_type != PT_LOAD) continue;
+        if (ph->p_offset <= im->eh.e_phoff && im->eh.e_phoff < ph->p_offset + ph->p_filesz && !im->phdr_addr)
+            im->phdr_addr = base + ph->p_vaddr + (im->eh.e_phoff - ph->p_offset);
+        int prot = prot_of(ph->p_flags);
+        uint64_t seg = base + ph->p_vaddr;
+        uint64_t map_at = seg & ~4095ull;
+        uint64_t head = seg - map_at;
+        if (ph->p_filesz) {
+            int64_t r = md_mm_map(p, map_at, ph->p_filesz + head, prot | MD_PROT_WRITE, MD_MAP_PRIVATE | MD_MAP_FIXED, fd,
+                                  ph->p_offset - head);
+            if (r < 0) return (int)r;
+        }
+        uint64_t file_end = seg + ph->p_filesz, mem_end = seg + ph->p_memsz;
+        if (mem_end > file_end) {
+            uint64_t zero_end = (file_end + page - 1) & ~(page - 1);
+            if (ph->p_filesz && zero_end > file_end)
+                memset((void *)(uintptr_t)file_end, 0, (zero_end < mem_end ? zero_end : mem_end) - file_end);
+            uint64_t anon = ph->p_filesz ? zero_end : (seg & ~(page - 1));
+            if (mem_end > anon) {
+                int64_t r = md_mm_map(p, anon, mem_end - anon, prot | MD_PROT_WRITE,
+                                      MD_MAP_PRIVATE | MD_MAP_ANONYMOUS | MD_MAP_FIXED, -1, 0);
+                if (r < 0) return (int)r;
+            }
+        }
+        if (!(prot & MD_PROT_WRITE)) md_mm_protect(p, map_at, (mem_end - map_at), prot);
+    }
+    im->base = base;
+    im->load_end = base + hi;
+    return 0;
+}
+
+static int load_script(struct md_proc *p, int fd, const char *path, const char *const *argv,
+                       const char *const *envp, uint64_t *entry, uint64_t *sp, int depth) ;
+
+static int load(struct md_proc *p, const char *path, const char *const *argv, const char *const *envp,
+                uint64_t *entry, uint64_t *sp, int depth);
+
+static size_t count(const char *const *v) {
+    size_t n = 0;
+    while (v && v[n]) n++;
+    return n;
+}
+
+static int build_stack(struct md_proc *p, const image *exe, const image *interp, const char *execfn,
+                       const char *const *argv, const char *const *envp, uint64_t *sp_out) {
+    const uint64_t size = 8ull << 20;
+    int64_t base = md_mm_map(p, 0, size, MD_PROT_READ | MD_PROT_WRITE, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS | MD_MAP_STACK, -1, 0);
+    if (base < 0) return (int)base;
+    uint64_t top = (uint64_t)base + size;
+    size_t argc = count(argv), envc = count(envp);
+    // Strings at the top of the stack.
+    uint64_t at = top;
+    uint64_t *argp = calloc(argc + 1, sizeof(uint64_t)), *envpp = calloc(envc + 1, sizeof(uint64_t));
+    if (!argp || !envpp) { free(argp); free(envpp); return -MD_ENOMEM; }
+#define PUSH_STR(s) ({ size_t _n = strlen(s) + 1; at -= _n; memcpy((void *)(uintptr_t)at, (s), _n); at; })
+    uint64_t execfn_at = PUSH_STR(execfn);
+    for (size_t i = 0; i < envc; i++) envpp[i] = PUSH_STR(envp[i]);
+    for (size_t i = 0; i < argc; i++) argp[i] = PUSH_STR(argv[i]);
+    uint64_t platform = PUSH_STR("aarch64");
+#undef PUSH_STR
+    at &= ~15ull;
+    at -= 16;
+    uint64_t random_at = at;
+    int rfd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (rfd >= 0) { ssize_t ignored = read(rfd, (void *)(uintptr_t)random_at, 16); (void)ignored; close(rfd); }
+    uint64_t aux[][2] = {
+        {MD_AT_PHDR, exe->phdr_addr}, {MD_AT_PHENT, sizeof(Elf64_Phdr)}, {MD_AT_PHNUM, exe->eh.e_phnum},
+        {MD_AT_PAGESZ, md_mm_page()}, {MD_AT_BASE, interp ? interp->base : 0}, {MD_AT_FLAGS, 0},
+        {MD_AT_ENTRY, exe->base + exe->eh.e_entry}, {MD_AT_UID, 1000}, {MD_AT_EUID, 1000}, {MD_AT_GID, 1000},
+        {MD_AT_EGID, 1000}, {MD_AT_HWCAP, md_host_hwcap()}, {MD_AT_HWCAP2, md_host_hwcap2()}, {MD_AT_CLKTCK, 100},
+        {MD_AT_SECURE, 0}, {MD_AT_RANDOM, random_at}, {MD_AT_EXECFN, execfn_at}, {MD_AT_PLATFORM, platform},
+        {MD_AT_MINSIGSTKSZ, 5120}, {MD_AT_NULL, 0},
+    };
+    size_t words = 1 + argc + 1 + envc + 1 + sizeof(aux) / sizeof(uint64_t);
+    at -= words * 8;
+    at &= ~15ull;
+    uint64_t *w = (uint64_t *)(uintptr_t)at;
+    *w++ = argc;
+    for (size_t i = 0; i < argc; i++) *w++ = argp[i];
+    *w++ = 0;
+    for (size_t i = 0; i < envc; i++) *w++ = envpp[i];
+    *w++ = 0;
+    memcpy(w, aux, sizeof(aux));
+    free(argp);
+    free(envpp);
+    *sp_out = at;
+    return 0;
+}
+
+static int load(struct md_proc *p, const char *path, const char *const *argv, const char *const *envp,
+                uint64_t *entry, uint64_t *sp, int depth) {
+    char abs[MD_PATH_MAX];
+    int fd = open_guest(p, path, abs);
+    if (fd < 0) return fd;
+    char magic[2] = {0};
+    if (pread(fd, magic, 2, 0) == 2 && magic[0] == '#' && magic[1] == '!') {
+        int r = depth < 4 ? load_script(p, fd, abs, argv, envp, entry, sp, depth) : -MD_ELOOP;
+        close(fd);
+        return r;
+    }
+    image *exe = calloc(1, sizeof(*exe)), *interp = calloc(1, sizeof(*interp));
+    int r = !exe || !interp ? -MD_ENOMEM : read_headers(fd, exe);
+    if (!r) r = map_image(p, fd, exe);
+    close(fd);
+    bool has_interp = !r && exe->interp[0];
+    if (has_interp) {
+        char iabs[MD_PATH_MAX];
+        int ifd = open_guest(p, exe->interp, iabs);
+        if (ifd < 0) r = ifd;
+        else {
+            r = read_headers(ifd, interp);
+            if (!r) r = map_image(p, ifd, interp);
+            close(ifd);
+        }
+    }
+    if (!r) {
+        snprintf(p->exe, sizeof(p->exe), "%s", abs);
+        p->brk_start = p->brk_cur = p->brk_end = exe->load_end;
+        r = build_stack(p, exe, has_interp ? interp : NULL, path, argv, envp, sp);
+        *entry = has_interp ? interp->base + interp->eh.e_entry : exe->base + exe->eh.e_entry;
+    }
+    free(exe);
+    free(interp);
+    return r;
+}
+
+static int load_script(struct md_proc *p, int fd, const char *path, const char *const *argv,
+                       const char *const *envp, uint64_t *entry, uint64_t *sp, int depth) {
+    char line[256];
+    ssize_t n = pread(fd, line, sizeof(line) - 1, 0);
+    if (n < 3) return -MD_ENOEXEC;
+    line[n] = '\0';
+    char *nl = strchr(line, '\n');
+    if (nl) *nl = '\0';
+    char *interp = line + 2;
+    while (*interp == ' ' || *interp == '\t') interp++;
+    char *arg = interp;
+    while (*arg && *arg != ' ' && *arg != '\t') arg++;
+    if (*arg) {
+        *arg++ = '\0';
+        while (*arg == ' ' || *arg == '\t') arg++;
+        char *end = arg + strlen(arg);
+        while (end > arg && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) *--end = '\0';
+    }
+    if (!*interp) return -MD_ENOEXEC;
+    size_t argc = count(argv);
+    const char **nargv = calloc(argc + 4, sizeof(char *));
+    if (!nargv) return -MD_ENOMEM;
+    size_t k = 0;
+    nargv[k++] = interp;
+    if (*arg) nargv[k++] = arg;
+    nargv[k++] = path;
+    for (size_t i = 1; i < argc; i++) nargv[k++] = argv[i];
+    nargv[k] = NULL;
+    int r = load(p, interp, nargv, envp, entry, sp, depth + 1);
+    free(nargv);
+    return r;
+}
+
+int md_elf_load(struct md_proc *p, const char *guest_path, const char *const *argv, const char *const *envp,
+                uint64_t *entry, uint64_t *sp) {
+    return load(p, guest_path, argv, envp, entry, sp, 0);
+}

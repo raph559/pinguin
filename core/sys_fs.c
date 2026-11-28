@@ -1,0 +1,793 @@
+#define _GNU_SOURCE
+#include "fdtable.h"
+#include "host.h"
+#include "linux_abi.h"
+#include "pipe.h"
+#include "md_signal.h"
+#include "syscall.h"
+#include "vfs.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+#define HOSTERR() (-md_host_errno_to_linux(errno))
+#define G(p) ((void *)(uintptr_t)(p))
+
+static int resolve(md_ctx *ctx, uint64_t dirfd, uint64_t path, int flags, char out[MD_PATH_MAX]) {
+    return md_vfs_resolve(PROC(ctx), (int)dirfd, (const char *)G(path), flags, out);
+}
+
+static int root_fd(md_ctx *ctx) { return PROC(ctx)->root_fd; }
+
+// ---- open / close ----
+
+SYS(openat) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    int flags = (int)a2;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (flags & MD_O_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    if (r) return r;
+    struct md_file *f = NULL;
+    if (md_vfs_is_special(abs)) {
+        r = md_vfs_open_special(p, abs, flags, &f);
+        if (r < 0) return r;
+        if (r == 0) return md_fd_install(p, f, 0, flags & MD_O_CLOEXEC);
+    }
+    int host_flags = md_host_open_flags(flags & ~(MD_O_CLOEXEC | MD_O_LARGEFILE | MD_O_NOATIME | MD_O_DIRECT)) | O_CLOEXEC;
+    int fd = openat(root_fd(ctx), md_vfs_host_rel(abs), host_flags, (mode_t)(a3 & 07777 & ~p->umask));
+    if (fd < 0) return HOSTERR();
+    f = md_file_host(fd, flags & ~(MD_O_CLOEXEC | MD_O_CREAT | MD_O_EXCL | MD_O_TRUNC | MD_O_NOCTTY), abs);
+    if (!f) { close(fd); return -MD_ENOMEM; }
+    return md_fd_install(p, f, 0, flags & MD_O_CLOEXEC);
+}
+
+SYS(close) {
+    UNUSED_ARGS;
+    return md_fd_close(PROC(ctx), (int)a0);
+}
+
+// ---- read / write ----
+
+static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) {
+    switch (f->kind) {
+    case MD_FILE_HOST: {
+        for (;;) {
+            ssize_t n = read(f->host_fd, buf, len);
+            if (n >= 0) return n;
+            if (errno != EINTR) return HOSTERR();
+        }
+    }
+    case MD_FILE_PIPE_READ:
+        return md_pipe_read(f->pipe, buf, len, f->status_flags & MD_O_NONBLOCK);
+    case MD_FILE_PROC: {
+        if (f->offset >= f->synthetic_len) return 0;
+        size_t n = f->synthetic_len - f->offset < len ? f->synthetic_len - f->offset : len;
+        memcpy(buf, f->synthetic + f->offset, n);
+        f->offset += n;
+        return (ssize_t)n;
+    }
+    default:
+        return -MD_EBADF;
+    }
+}
+
+static ssize_t file_write(md_ctx *ctx, struct md_file *f, const void *buf, size_t len) {
+    switch (f->kind) {
+    case MD_FILE_HOST: {
+        for (;;) {
+            ssize_t n = write(f->host_fd, buf, len);
+            if (n >= 0) return n;
+            if (errno == EPIPE) { md_signal_raise_thread(ctx, 13); return -MD_EPIPE; }
+            if (errno != EINTR) return HOSTERR();
+        }
+    }
+    case MD_FILE_PIPE_WRITE: {
+        ssize_t n = md_pipe_write(f->pipe, buf, len);
+        if (n == -MD_EPIPE) md_signal_raise_thread(ctx, 13);
+        return n;
+    }
+    default:
+        return -MD_EBADF;
+    }
+}
+
+SYS(read) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    ssize_t n = file_read(ctx, f, G(a1), (size_t)a2);
+    md_file_unref(f);
+    return n;
+}
+
+SYS(write) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    ssize_t n = file_write(ctx, f, G(a1), (size_t)a2);
+    md_file_unref(f);
+    return n;
+}
+
+struct linux_iovec { uint64_t base, len; };
+
+SYS(readv) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    const struct linux_iovec *iov = G(a1);
+    ssize_t total = 0;
+    for (uint64_t i = 0; i < a2; i++) {
+        if (!iov[i].len) continue;
+        ssize_t n = file_read(ctx, f, G(iov[i].base), (size_t)iov[i].len);
+        if (n < 0) { if (!total) total = n; break; }
+        total += n;
+        if ((uint64_t)n < iov[i].len) break;
+    }
+    md_file_unref(f);
+    return total;
+}
+
+SYS(writev) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    const struct linux_iovec *iov = G(a1);
+    ssize_t total = 0;
+    for (uint64_t i = 0; i < a2; i++) {
+        if (!iov[i].len) continue;
+        ssize_t n = file_write(ctx, f, G(iov[i].base), (size_t)iov[i].len);
+        if (n < 0) { if (!total) total = n; break; }
+        total += n;
+        if ((uint64_t)n < iov[i].len) break;
+    }
+    md_file_unref(f);
+    return total;
+}
+
+SYS(pread64) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    ssize_t n;
+    if (f->kind == MD_FILE_HOST) n = pread(f->host_fd, G(a1), (size_t)a2, (off_t)a3);
+    else { md_file_unref(f); return -MD_ESPIPE; }
+    if (n < 0) n = HOSTERR();
+    md_file_unref(f);
+    return n;
+}
+
+SYS(pwrite64) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    ssize_t n;
+    if (f->kind == MD_FILE_HOST) n = pwrite(f->host_fd, G(a1), (size_t)a2, (off_t)a3);
+    else { md_file_unref(f); return -MD_ESPIPE; }
+    if (n < 0) n = HOSTERR();
+    md_file_unref(f);
+    return n;
+}
+
+SYS(lseek) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    long r;
+    if (f->kind == MD_FILE_HOST) {
+        r = lseek(f->host_fd, (off_t)a1, (int)a2);
+        if (r < 0) r = HOSTERR();
+        if (r == 0 && f->dir) rewinddir(f->dir);
+    } else if (f->kind == MD_FILE_PROC) {
+        int64_t base = a2 == 0 ? 0 : a2 == 1 ? (int64_t)f->offset : (int64_t)f->synthetic_len;
+        int64_t pos = base + (int64_t)a1;
+        r = pos < 0 ? -MD_EINVAL : (long)(f->offset = (uint64_t)pos);
+    } else {
+        r = -MD_ESPIPE;
+    }
+    md_file_unref(f);
+    return r;
+}
+
+// ---- stat ----
+
+static long stat_path(md_ctx *ctx, int dirfd, uint64_t path, int at_flags, struct md_linux_stat *out) {
+    struct md_proc *p = PROC(ctx);
+    const char *s = G(path);
+    struct stat st;
+    if ((at_flags & MD_AT_EMPTY_PATH) && s && !*s) {
+        struct md_file *f = md_fd_get(p, dirfd);
+        if (!f) return -MD_EBADF;
+        long r = 0;
+        if (f->kind == MD_FILE_HOST) {
+            if (fstat(f->host_fd, &st)) r = HOSTERR();
+            else md_host_stat_to_linux(&st, out);
+        } else {
+            memset(out, 0, sizeof(*out));
+            out->st_mode = f->kind == MD_FILE_PROC ? S_IFREG | 0444 : S_IFIFO | 0600;
+            out->st_nlink = 1;
+            out->st_uid = out->st_gid = 1000;
+            out->st_blksize = 4096;
+            out->st_ino = (uint64_t)(uintptr_t)f;
+        }
+        md_file_unref(f);
+        return r;
+    }
+    char abs[MD_PATH_MAX];
+    int r = md_vfs_resolve(p, dirfd, s, (at_flags & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    if (r) return r;
+    bool handled;
+    r = md_vfs_stat_special(p, abs, out, &handled);
+    if (handled) return r;
+    if (!strncmp(abs, "/dev/", 5)) {
+        if (stat(abs, &st) == 0) { md_host_stat_to_linux(&st, out); return 0; }
+    }
+    if (fstatat(p->root_fd, md_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW)) return HOSTERR();
+    md_host_stat_to_linux(&st, out);
+    return 0;
+}
+
+SYS(newfstatat) {
+    UNUSED_ARGS;
+    return stat_path(ctx, (int)a0, a1, (int)a3, G(a2));
+}
+
+SYS(fstat) {
+    UNUSED_ARGS;
+    return stat_path(ctx, (int)a0, (uint64_t)(uintptr_t)"", MD_AT_EMPTY_PATH, G(a1));
+}
+
+SYS(statx) {
+    UNUSED_ARGS;
+    struct md_linux_stat st;
+    long r = stat_path(ctx, (int)a0, a1, (int)a2, &st);
+    if (r) return r;
+    struct md_linux_statx *x = G(a4);
+    memset(x, 0, sizeof(*x));
+    x->stx_mask = 0x7ff;
+    x->stx_blksize = (uint32_t)st.st_blksize;
+    x->stx_nlink = st.st_nlink;
+    x->stx_uid = st.st_uid;
+    x->stx_gid = st.st_gid;
+    x->stx_mode = (uint16_t)st.st_mode;
+    x->stx_ino = st.st_ino;
+    x->stx_size = (uint64_t)st.st_size;
+    x->stx_blocks = (uint64_t)st.st_blocks;
+    x->stx_atime = (struct md_linux_statx_timestamp){st.st_atim.tv_sec, (uint32_t)st.st_atim.tv_nsec, 0};
+    x->stx_mtime = (struct md_linux_statx_timestamp){st.st_mtim.tv_sec, (uint32_t)st.st_mtim.tv_nsec, 0};
+    x->stx_ctime = (struct md_linux_statx_timestamp){st.st_ctim.tv_sec, (uint32_t)st.st_ctim.tv_nsec, 0};
+    x->stx_btime = x->stx_mtime;
+    x->stx_dev_major = (uint32_t)(st.st_dev >> 8);
+    x->stx_dev_minor = (uint32_t)(st.st_dev & 0xff);
+    return 0;
+}
+
+struct linux_statfs { int64_t type, bsize, blocks, bfree, bavail, files, ffree; int32_t fsid[2]; int64_t namelen, frsize, flags, spare[4]; };
+
+static long fill_statfs(struct linux_statfs *s) {
+    memset(s, 0, sizeof(*s));
+    s->type = 0xef53;
+    s->bsize = s->frsize = 4096;
+    s->blocks = 16 * 1024 * 1024;
+    s->bfree = s->bavail = 8 * 1024 * 1024;
+    s->files = 1 << 20;
+    s->ffree = 1 << 19;
+    s->namelen = 255;
+    return 0;
+}
+
+SYS(statfs) { UNUSED_ARGS; return fill_statfs(G(a1)); }
+SYS(fstatfs) { UNUSED_ARGS; return fill_statfs(G(a1)); }
+
+SYS(faccessat2) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (a3 & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    if (r) return r;
+    bool handled;
+    struct md_linux_stat st;
+    r = md_vfs_stat_special(p, abs, &st, &handled);
+    if (handled) return r;
+    if (!strncmp(abs, "/dev/", 5)) return access(abs, (int)a2) ? HOSTERR() : 0;
+    return faccessat(p->root_fd, md_vfs_host_rel(abs), (int)a2, 0) ? HOSTERR() : 0;
+}
+
+SYS(faccessat) { return sys_faccessat2(ctx, a0, a1, a2, 0, a4, a5); }
+
+SYS(readlinkat) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, 0, abs);
+    if (r) return r;
+    bool handled;
+    r = md_vfs_readlink_special(p, abs, G(a2), (size_t)a3, &handled);
+    if (handled) return r;
+    ssize_t n = readlinkat(p->root_fd, md_vfs_host_rel(abs), G(a2), (size_t)a3);
+    return n < 0 ? HOSTERR() : n;
+}
+
+// ---- directories ----
+
+SYS(getcwd) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    size_t n = strlen(p->cwd) + 1;
+    if (n > a1) return -MD_ERANGE;
+    memcpy(G(a0), p->cwd, n);
+    return (long)n;
+}
+
+static long change_dir(struct md_proc *p, const char *abs) {
+    struct stat st;
+    if (fstatat(p->root_fd, md_vfs_host_rel(abs), &st, 0)) return HOSTERR();
+    if (!S_ISDIR(st.st_mode)) return -MD_ENOTDIR;
+    snprintf(p->cwd, sizeof(p->cwd), "%s", abs);
+    return 0;
+}
+
+SYS(chdir) {
+    UNUSED_ARGS;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, (uint64_t)(int64_t)MD_AT_FDCWD, a0, MD_FOLLOW_LAST, abs);
+    return r ? r : change_dir(PROC(ctx), abs);
+}
+
+SYS(fchdir) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    long r = f->guest_path ? change_dir(PROC(ctx), f->guest_path) : -MD_ENOTDIR;
+    md_file_unref(f);
+    return r;
+}
+
+struct linux_dirent64 { uint64_t ino; int64_t off; uint16_t reclen; uint8_t type; char name[]; };
+
+SYS(getdents64) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    if (f->kind != MD_FILE_HOST) { md_file_unref(f); return -MD_ENOTDIR; }
+    if (!f->dir) {
+        int dup_fd = dup(f->host_fd);
+        f->dir = dup_fd >= 0 ? fdopendir(dup_fd) : NULL;
+        if (!f->dir) { long e = HOSTERR(); if (dup_fd >= 0) close(dup_fd); md_file_unref(f); return e; }
+    }
+    char *out = G(a1);
+    size_t used = 0;
+    for (;;) {
+        long pos = telldir(f->dir);
+        struct dirent *d = readdir(f->dir);
+        if (!d) break;
+        size_t name_len = strlen(d->d_name);
+        size_t reclen = (offsetof(struct linux_dirent64, name) + name_len + 1 + 7) & ~(size_t)7;
+        if (used + reclen > a2) {
+            seekdir(f->dir, pos);
+            if (!used) { md_file_unref(f); return -MD_EINVAL; }
+            break;
+        }
+        struct linux_dirent64 *e = (struct linux_dirent64 *)(out + used);
+        e->ino = d->d_ino;
+        e->off = telldir(f->dir);
+        e->reclen = (uint16_t)reclen;
+        e->type = d->d_type;
+        memcpy(e->name, d->d_name, name_len + 1);
+        used += reclen;
+    }
+    md_file_unref(f);
+    return (long)used;
+}
+
+SYS(mkdirat) {
+    UNUSED_ARGS;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, 0, abs);
+    if (r) return r;
+    return mkdirat(root_fd(ctx), md_vfs_host_rel(abs), (mode_t)(a2 & 07777 & ~PROC(ctx)->umask)) ? HOSTERR() : 0;
+}
+
+SYS(unlinkat) {
+    UNUSED_ARGS;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, 0, abs);
+    if (r) return r;
+    return unlinkat(root_fd(ctx), md_vfs_host_rel(abs), (a2 & MD_AT_REMOVEDIR) ? AT_REMOVEDIR : 0) ? HOSTERR() : 0;
+}
+
+SYS(renameat2) {
+    UNUSED_ARGS;
+    if (a4) return -MD_EINVAL;
+    char from[MD_PATH_MAX], to[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, 0, from);
+    if (!r) r = resolve(ctx, a2, a3, 0, to);
+    if (r) return r;
+    return renameat(root_fd(ctx), md_vfs_host_rel(from), root_fd(ctx), md_vfs_host_rel(to)) ? HOSTERR() : 0;
+}
+
+SYS(renameat) { return sys_renameat2(ctx, a0, a1, a2, a3, 0, a5); }
+
+SYS(symlinkat) {
+    UNUSED_ARGS;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a1, a2, 0, abs);
+    if (r) return r;
+    return symlinkat(G(a0), root_fd(ctx), md_vfs_host_rel(abs)) ? HOSTERR() : 0;
+}
+
+SYS(linkat) {
+    UNUSED_ARGS;
+    char from[MD_PATH_MAX], to[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (a4 & MD_AT_SYMLINK_FOLLOW) ? MD_FOLLOW_LAST : 0, from);
+    if (!r) r = resolve(ctx, a2, a3, 0, to);
+    if (r) return r;
+    return linkat(root_fd(ctx), md_vfs_host_rel(from), root_fd(ctx), md_vfs_host_rel(to), 0) ? HOSTERR() : 0;
+}
+
+SYS(ftruncate) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    long r = f->kind == MD_FILE_HOST ? (ftruncate(f->host_fd, (off_t)a1) ? HOSTERR() : 0) : -MD_EINVAL;
+    md_file_unref(f);
+    return r;
+}
+
+SYS(truncate) {
+    UNUSED_ARGS;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, (uint64_t)(int64_t)MD_AT_FDCWD, a0, MD_FOLLOW_LAST, abs);
+    if (r) return r;
+    int fd = openat(root_fd(ctx), md_vfs_host_rel(abs), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return HOSTERR();
+    r = ftruncate(fd, (off_t)a1) ? HOSTERR() : 0;
+    close(fd);
+    return r;
+}
+
+SYS(fchmod) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    long r = f->kind == MD_FILE_HOST ? (fchmod(f->host_fd, (mode_t)(a1 & 07777)) ? HOSTERR() : 0) : 0;
+    md_file_unref(f);
+    return r;
+}
+
+SYS(fchmodat) {
+    UNUSED_ARGS;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, MD_FOLLOW_LAST, abs);
+    if (r) return r;
+    return fchmodat(root_fd(ctx), md_vfs_host_rel(abs), (mode_t)(a2 & 07777), 0) ? HOSTERR() : 0;
+}
+
+SYS(fchownat) {
+    UNUSED_ARGS;
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (a4 & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    if (r) return r;
+    struct stat st;
+    return fstatat(root_fd(ctx), md_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW) ? HOSTERR() : 0;
+}
+
+SYS(fchown) { UNUSED_ARGS; struct md_file *f = md_fd_get(PROC(ctx), (int)a0); if (!f) return -MD_EBADF; md_file_unref(f); return 0; }
+
+SYS(utimensat) {
+    UNUSED_ARGS;
+    const struct md_linux_timespec *t = G(a2);
+    struct timespec ts[2];
+    if (t) {
+        for (int i = 0; i < 2; i++) {
+            ts[i].tv_sec = t[i].tv_sec;
+            ts[i].tv_nsec = t[i].tv_nsec == 0x3fffffff ? UTIME_NOW : t[i].tv_nsec == 0x3ffffffe ? UTIME_OMIT : t[i].tv_nsec;
+        }
+    }
+    if (!a1) {
+        struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+        if (!f) return -MD_EBADF;
+        long r = f->kind == MD_FILE_HOST ? (futimens(f->host_fd, t ? ts : NULL) ? HOSTERR() : 0) : 0;
+        md_file_unref(f);
+        return r;
+    }
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (a3 & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    if (r) return r;
+    return utimensat(root_fd(ctx), md_vfs_host_rel(abs), t ? ts : NULL, AT_SYMLINK_NOFOLLOW) ? HOSTERR() : 0;
+}
+
+SYS(umask) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    uint32_t old = p->umask;
+    p->umask = (uint32_t)a0 & 0777;
+    return old;
+}
+
+// ---- descriptors ----
+
+SYS(dup) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    return md_fd_install(PROC(ctx), f, 0, false);
+}
+
+SYS(dup3) {
+    UNUSED_ARGS;
+    if (a0 == a1) return -MD_EINVAL;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    return md_fd_install_at(PROC(ctx), f, (int)a1, a2 & MD_O_CLOEXEC);
+}
+
+enum { F_DUPFD_L = 0, F_GETFD_L = 1, F_SETFD_L = 2, F_GETFL_L = 3, F_SETFL_L = 4, F_GETLK_L = 5, F_SETLK_L = 6,
+       F_SETLKW_L = 7, F_DUPFD_CLOEXEC_L = 1030, F_GETPIPE_SZ_L = 1032, F_ADD_SEALS_L = 1033, F_OFD_SETLK_L = 37,
+       F_OFD_SETLKW_L = 38, F_OFD_GETLK_L = 36 };
+
+SYS(fcntl) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    int fd = (int)a0;
+    struct md_file *f = md_fd_get(p, fd);
+    if (!f) return -MD_EBADF;
+    long r = 0;
+    switch ((int)a1) {
+    case F_DUPFD_L:
+    case F_DUPFD_CLOEXEC_L:
+        return md_fd_install(p, f, (int)a2, a1 == F_DUPFD_CLOEXEC_L);
+    case F_GETFD_L:
+        pthread_mutex_lock(&p->fds->lock);
+        r = p->fds->cloexec[fd] ? 1 : 0;
+        pthread_mutex_unlock(&p->fds->lock);
+        break;
+    case F_SETFD_L:
+        pthread_mutex_lock(&p->fds->lock);
+        p->fds->cloexec[fd] = a2 & 1;
+        pthread_mutex_unlock(&p->fds->lock);
+        break;
+    case F_GETFL_L:
+        r = f->status_flags;
+        break;
+    case F_SETFL_L: {
+        int keep = MD_O_APPEND | MD_O_NONBLOCK;
+        f->status_flags = (f->status_flags & ~keep) | ((int)a2 & keep);
+        if (f->kind == MD_FILE_HOST && f->host_fd >= 0) {
+            int host = fcntl(f->host_fd, F_GETFL);
+            host = (a2 & MD_O_APPEND) ? host | O_APPEND : host & ~O_APPEND;
+            fcntl(f->host_fd, F_SETFL, host);
+        }
+        break;
+    }
+    case F_GETLK_L:
+    case F_OFD_GETLK_L: {
+        int16_t *type = G(a2);
+        *type = 2;  // F_UNLCK
+        break;
+    }
+    case F_SETLK_L:
+    case F_SETLKW_L:
+    case F_OFD_SETLK_L:
+    case F_OFD_SETLKW_L:
+    case F_ADD_SEALS_L:
+        break;
+    case F_GETPIPE_SZ_L:
+        r = 65536;
+        break;
+    default:
+        r = -MD_EINVAL;
+    }
+    md_file_unref(f);
+    return r;
+}
+
+enum { TCGETS_L = 0x5401, TIOCGWINSZ_L = 0x5413, TIOCGPGRP_L = 0x540f, TIOCSPGRP_L = 0x5410, FIONREAD_L = 0x541b,
+       FIONBIO_L = 0x5421, FIOCLEX_L = 0x5451, FIONCLEX_L = 0x5450 };
+
+SYS(ioctl) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    struct md_file *f = md_fd_get(p, (int)a0);
+    if (!f) return -MD_EBADF;
+    long r = -MD_ENOTTY;
+    switch ((unsigned)a1) {
+    case FIONREAD_L:
+        if (f->kind == MD_FILE_PIPE_READ) { *(int *)G(a2) = (int)md_pipe_available(f->pipe); r = 0; }
+        else if (f->kind == MD_FILE_HOST) {
+            struct stat st;
+            off_t pos = lseek(f->host_fd, 0, SEEK_CUR);
+            if (!fstat(f->host_fd, &st) && pos >= 0) { *(int *)G(a2) = (int)(st.st_size - pos); r = 0; }
+        }
+        break;
+    case FIONBIO_L:
+        if (*(int *)G(a2)) f->status_flags |= MD_O_NONBLOCK; else f->status_flags &= ~MD_O_NONBLOCK;
+        r = 0;
+        break;
+    case FIOCLEX_L:
+    case FIONCLEX_L:
+        pthread_mutex_lock(&p->fds->lock);
+        p->fds->cloexec[(int)a0] = a1 == FIOCLEX_L;
+        pthread_mutex_unlock(&p->fds->lock);
+        r = 0;
+        break;
+    default:
+        break;
+    }
+    md_file_unref(f);
+    return r;
+}
+
+SYS(pipe2) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    struct md_pipe *pipe = md_pipe_new();
+    if (!pipe) return -MD_ENOMEM;
+    struct md_file *r = md_file_host(-1, MD_O_ACCMODE & 0, NULL), *w = md_file_host(-1, 1, NULL);
+    if (!r || !w) return -MD_ENOMEM;
+    r->kind = MD_FILE_PIPE_READ;
+    w->kind = MD_FILE_PIPE_WRITE;
+    r->pipe = w->pipe = pipe;
+    r->status_flags |= (int)a1 & MD_O_NONBLOCK;
+    w->status_flags |= (int)a1 & MD_O_NONBLOCK;
+    int rfd = md_fd_install(p, r, 0, a1 & MD_O_CLOEXEC);
+    if (rfd < 0) { md_file_unref(w); return rfd; }
+    int wfd = md_fd_install(p, w, 0, a1 & MD_O_CLOEXEC);
+    if (wfd < 0) { md_fd_close(p, rfd); return wfd; }
+    int *fds = G(a0);
+    fds[0] = rfd;
+    fds[1] = wfd;
+    return 0;
+}
+
+// ---- polling ----
+
+static int poll_one(struct md_proc *p, int fd, short events, bool *bad) {
+    struct md_file *f = md_fd_get(p, fd);
+    *bad = !f;
+    if (!f) return 0x20;  // POLLNVAL
+    int r = 0;
+    if (f->kind == MD_FILE_PIPE_READ || f->kind == MD_FILE_PIPE_WRITE) {
+        r = md_pipe_poll(f->pipe, f->kind == MD_FILE_PIPE_WRITE);
+    } else if (f->kind == MD_FILE_PROC) {
+        r = 1 | 4;
+    } else {
+        struct pollfd pfd = {f->host_fd, (short)(events & (POLLIN | POLLOUT | POLLPRI)), 0};
+        if (poll(&pfd, 1, 0) > 0) r = pfd.revents;
+    }
+    md_file_unref(f);
+    return r & (events | 0x8 | 0x10 | 0x20);
+}
+
+struct linux_pollfd { int32_t fd; int16_t events, revents; };
+
+static int64_t deadline_ns(const struct md_linux_timespec *t) {
+    if (!t) return -1;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec + t->tv_sec * 1000000000 + t->tv_nsec;
+}
+
+static bool past(int64_t deadline) {
+    if (deadline < 0) return false;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec >= deadline;
+}
+
+SYS(ppoll) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    struct linux_pollfd *fds = G(a0);
+    int64_t deadline = deadline_ns(G(a2));
+    for (;;) {
+        int ready = 0;
+        for (uint64_t i = 0; i < a1; i++) {
+            bool bad;
+            fds[i].revents = fds[i].fd < 0 ? 0 : (int16_t)poll_one(p, fds[i].fd, fds[i].events, &bad);
+            if (fds[i].revents) ready++;
+        }
+        if (ready || past(deadline) || (a2 && !((struct md_linux_timespec *)G(a2))->tv_sec && !((struct md_linux_timespec *)G(a2))->tv_nsec))
+            return ready;
+        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        if (r) return r;
+        struct timespec pause = {0, 2 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+}
+
+SYS(pselect6) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    int n = (int)a0;
+    uint64_t *in = G(a1), *out = G(a2), *ex = G(a3);
+    uint64_t want_in[16] = {0}, want_out[16] = {0};
+    for (int i = 0; i < n && i < 1024; i++) {
+        if (in && (in[i / 64] >> (i % 64) & 1)) want_in[i / 64] |= 1ull << (i % 64);
+        if (out && (out[i / 64] >> (i % 64) & 1)) want_out[i / 64] |= 1ull << (i % 64);
+    }
+    int64_t deadline = deadline_ns(G(a4));
+    for (;;) {
+        int ready = 0;
+        for (int i = 0; i < n && i < 1024; i++) {
+            bool bad;
+            bool wi = want_in[i / 64] >> (i % 64) & 1, wo = want_out[i / 64] >> (i % 64) & 1;
+            if (!wi && !wo) continue;
+            int ev = poll_one(p, i, (short)((wi ? 1 : 0) | (wo ? 4 : 0)), &bad);
+            if (bad) return -MD_EBADF;
+            if (wi && in) { if (ev & (1 | 0x10)) { in[i / 64] |= 1ull << (i % 64); ready++; } else in[i / 64] &= ~(1ull << (i % 64)); }
+            if (wo && out) { if (ev & 4) { out[i / 64] |= 1ull << (i % 64); ready++; } else out[i / 64] &= ~(1ull << (i % 64)); }
+        }
+        if (ex) memset(ex, 0, (size_t)(n + 7) / 8);
+        const struct md_linux_timespec *t = G(a4);
+        if (ready || past(deadline) || (t && !t->tv_sec && !t->tv_nsec)) return ready;
+        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        if (r) return r;
+        struct timespec pause = {0, 2 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+}
+
+SYS(fsync) { UNUSED_ARGS; return 0; }
+SYS(sync) { UNUSED_ARGS; return 0; }
+
+SYS(fadvise64) { UNUSED_ARGS; return 0; }
+
+SYS(fallocate) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    long r = 0;
+    if (f->kind == MD_FILE_HOST && !a1) {
+        struct stat st;
+        if (!fstat(f->host_fd, &st) && st.st_size < (off_t)(a2 + a3)) r = ftruncate(f->host_fd, (off_t)(a2 + a3)) ? HOSTERR() : 0;
+    }
+    md_file_unref(f);
+    return r;
+}
+
+SYS(sendfile) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    struct md_file *in = md_fd_get(p, (int)a1);
+    struct md_file *out = md_fd_get(p, (int)a0);
+    long total = 0;
+    if (!in || !out) total = -MD_EBADF;
+    char buf[65536];
+    int64_t *offset = G(a2);
+    while (total >= 0 && (uint64_t)total < a3) {
+        size_t want = a3 - (uint64_t)total < sizeof(buf) ? a3 - (uint64_t)total : sizeof(buf);
+        ssize_t n = offset && in->kind == MD_FILE_HOST ? pread(in->host_fd, buf, want, (off_t)*offset) : file_read(ctx, in, buf, want);
+        if (n <= 0) { if (n < 0 && !total) total = n < 0 && offset ? HOSTERR() : n; break; }
+        if (offset) *offset += n;
+        ssize_t w = file_write(ctx, out, buf, (size_t)n);
+        if (w < 0) { if (!total) total = w; break; }
+        total += w;
+    }
+    if (in) md_file_unref(in);
+    if (out) md_file_unref(out);
+    return total;
+}
+
+SYS(copy_file_range) { UNUSED_ARGS; return -MD_EXDEV; }
+
+void md_sys_init_fs(void) {
+    REG(56, openat); REG(57, close); REG(63, read); REG(64, write); REG(65, readv); REG(66, writev);
+    REG(67, pread64); REG(68, pwrite64); REG(62, lseek); REG(79, newfstatat); REG(80, fstat); REG(291, statx);
+    REG(43, statfs); REG(44, fstatfs); REG(48, faccessat); REG(439, faccessat2); REG(78, readlinkat);
+    REG(17, getcwd); REG(49, chdir); REG(50, fchdir); REG(61, getdents64); REG(34, mkdirat); REG(35, unlinkat);
+    REG(276, renameat2); REG(38, renameat); REG(36, symlinkat); REG(37, linkat); REG(46, ftruncate);
+    REG(45, truncate); REG(52, fchmod); REG(53, fchmodat); REG(54, fchownat); REG(55, fchown);
+    REG(88, utimensat); REG(166, umask); REG(23, dup); REG(24, dup3); REG(25, fcntl); REG(29, ioctl);
+    REG(59, pipe2); REG(73, ppoll); REG(72, pselect6); REG(82, fsync); REG(83, fsync); REG(81, sync);
+    REG(223, fadvise64); REG(47, fallocate); REG(71, sendfile); REG(285, copy_file_range);
+}

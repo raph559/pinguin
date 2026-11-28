@@ -1,0 +1,324 @@
+#define _GNU_SOURCE
+#include "vfs.h"
+#include "fdtable.h"
+#include "host.h"
+#include "linux_abi.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define HOSTERR() (-md_host_errno_to_linux(errno))
+
+const char *md_vfs_host_rel(const char *guest_abs) {
+    while (*guest_abs == '/') guest_abs++;
+    return *guest_abs ? guest_abs : ".";
+}
+
+typedef struct { char *part[512]; int n; } path_stack;
+
+static int split_into(const char *path, char *storage, char **parts, int max) {
+    int n = 0;
+    strcpy(storage, path);
+    for (char *save = NULL, *tok = strtok_r(storage, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
+        if (n == max) return -MD_ENAMETOOLONG;
+        parts[n++] = tok;
+    }
+    return n;
+}
+
+static void join(const path_stack *st, int count, char out[MD_PATH_MAX]) {
+    size_t len = 0;
+    out[0] = '\0';
+    for (int i = 0; i < count; i++) {
+        size_t k = strlen(st->part[i]);
+        if (len + k + 2 >= MD_PATH_MAX) break;
+        out[len++] = '/';
+        memcpy(out + len, st->part[i], k);
+        len += k;
+        out[len] = '\0';
+    }
+    if (!len) strcpy(out, "/");
+}
+
+static bool is_virtual_dir(const char *abs) {
+    return !strncmp(abs, "/proc", 5) && (abs[5] == '\0' || abs[5] == '/');
+}
+
+int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, char out[MD_PATH_MAX]) {
+    if (!path) return -MD_EFAULT;
+    if (strlen(path) >= MD_PATH_MAX) return -MD_ENAMETOOLONG;
+    char base[MD_PATH_MAX];
+    if (path[0] == '/') {
+        strcpy(base, "/");
+    } else if (dirfd == MD_AT_FDCWD) {
+        snprintf(base, sizeof(base), "%s", p->cwd);
+    } else {
+        struct md_file *f = md_fd_get(p, dirfd);
+        if (!f) return -MD_EBADF;
+        if (!f->guest_path) { md_file_unref(f); return -MD_ENOTDIR; }
+        snprintf(base, sizeof(base), "%s", f->guest_path);
+        md_file_unref(f);
+    }
+    static __thread char work[MD_PATH_MAX * 2], link_buf[MD_PATH_MAX];
+    char base_store[MD_PATH_MAX], rel_store[MD_PATH_MAX];
+    path_stack st = {0};
+    char *queue[1024];
+    int qn = 0;
+    // Queue holds remaining components; st holds resolved components (pointers into stable storage).
+    char *names_storage = malloc((size_t)MD_PATH_MAX * 48);
+    if (!names_storage) return -MD_ENOMEM;
+    size_t names_used = 0;
+#define KEEP(s) ({ size_t _l = strlen(s) + 1; char *_d = names_storage + names_used; \
+                   if (names_used + _l > (size_t)MD_PATH_MAX * 48) { free(names_storage); return -MD_ENAMETOOLONG; } \
+                   memcpy(_d, s, _l); names_used += _l; _d; })
+    char *bparts[512];
+    int bn = split_into(base, base_store, bparts, 512);
+    if (bn < 0) { free(names_storage); return bn; }
+    for (int i = 0; i < bn; i++) st.part[st.n++] = KEEP(bparts[i]);
+    char *rparts[512];
+    int rn = split_into(path, rel_store, rparts, 512);
+    if (rn < 0) { free(names_storage); return rn; }
+    for (int i = 0; i < rn; i++) queue[qn++] = KEEP(rparts[i]);
+    int head = 0, links = 0;
+    bool trailing_slash = path[0] && path[strlen(path) - 1] == '/';
+    while (head < qn) {
+        char *c = queue[head++];
+        if (!strcmp(c, ".")) continue;
+        if (!strcmp(c, "..")) { if (st.n) st.n--; continue; }
+        bool last = head == qn;
+        st.part[st.n++] = c;
+        if (st.n >= 511) { free(names_storage); return -MD_ENAMETOOLONG; }
+        if (last && !(flags & MD_FOLLOW_LAST) && !trailing_slash) break;
+        join(&st, st.n, work);
+        if (is_virtual_dir(work)) continue;
+        struct stat s;
+        if (fstatat(p->root_fd, md_vfs_host_rel(work), &s, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno == ENOENT && last) break;
+            int err = HOSTERR();
+            free(names_storage);
+            return err;
+        }
+        if (S_ISLNK(s.st_mode)) {
+            if (++links > 40) { free(names_storage); return -MD_ELOOP; }
+            ssize_t n = readlinkat(p->root_fd, md_vfs_host_rel(work), link_buf, sizeof(link_buf) - 1);
+            if (n < 0) { int err = HOSTERR(); free(names_storage); return err; }
+            link_buf[n] = '\0';
+            st.n--;
+            if (link_buf[0] == '/') st.n = 0;
+            char tmp[MD_PATH_MAX];
+            char *lparts[512];
+            int ln = split_into(link_buf, tmp, lparts, 512);
+            if (ln < 0 || qn - head + ln > 1000) { free(names_storage); return -MD_ENAMETOOLONG; }
+            // Replace the consumed prefix with the link's components.
+            char *rest[1024];
+            int rcount = 0;
+            for (int i = head; i < qn; i++) rest[rcount++] = queue[i];
+            qn = 0;
+            for (int i = 0; i < ln; i++) queue[qn++] = KEEP(lparts[i]);
+            for (int i = 0; i < rcount; i++) queue[qn++] = rest[i];
+            head = 0;
+            continue;
+        }
+        if (!last && !S_ISDIR(s.st_mode)) { free(names_storage); return -MD_ENOTDIR; }
+    }
+    join(&st, st.n, out);
+    free(names_storage);
+#undef KEEP
+    return 0;
+}
+
+// ---- /proc and /dev ----
+
+static long self_pid(const char *abs, const char **rest, struct md_proc *p) {
+    if (!strncmp(abs, "/proc/self", 10) && (abs[10] == '/' || !abs[10])) { *rest = abs + 10; return p->pid; }
+    if (!strncmp(abs, "/proc/thread-self", 17)) { *rest = abs + 17; return p->pid; }
+    char *end;
+    long pid = strtol(abs + 6, &end, 10);
+    if (end != abs + 6 && (*end == '/' || !*end)) { *rest = end; return pid; }
+    return -1;
+}
+
+bool md_vfs_is_special(const char *abs) {
+    return is_virtual_dir(abs) || !strncmp(abs, "/dev/", 5);
+}
+
+static char *format_maps(struct md_proc *p, size_t *len) {
+    size_t cap = 4096 + p->nmaps * 80, n = 0;
+    char *out = malloc(cap);
+    if (!out) return NULL;
+    pthread_mutex_lock(&p->lock);
+    for (size_t i = 0; i < p->nmaps && n + 100 < cap; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        n += (size_t)snprintf(out + n, cap - n, "%012llx-%012llx %c%c%cp 00000000 00:00 0\n",
+                              (unsigned long long)m->start, (unsigned long long)m->end, m->prot & 1 ? 'r' : '-',
+                              m->prot & 2 ? 'w' : '-', m->prot & 4 ? 'x' : '-');
+    }
+    pthread_mutex_unlock(&p->lock);
+    *len = n;
+    return out;
+}
+
+static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
+    char buf[4096];
+    const char *rest = "";
+    long pid = !strncmp(abs, "/proc/", 6) ? self_pid(abs, &rest, p) : -1;
+    if (pid >= 0) {
+        if (!strcmp(rest, "/maps")) return format_maps(p, len);
+        if (!strcmp(rest, "/stat")) {
+            snprintf(buf, sizeof(buf), "%ld (%s) R %d %d %d 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0\n", pid,
+                     strrchr(p->exe, '/') ? strrchr(p->exe, '/') + 1 : p->exe, p->ppid, p->pgid, p->sid);
+        } else if (!strcmp(rest, "/status")) {
+            snprintf(buf, sizeof(buf), "Name:\t%s\nState:\tR (running)\nTgid:\t%ld\nPid:\t%ld\nPPid:\t%d\n"
+                     "Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nThreads:\t%d\n"
+                     "VmRSS:\t65536 kB\nCpus_allowed_list:\t0-%ld\n",
+                     strrchr(p->exe, '/') ? strrchr(p->exe, '/') + 1 : p->exe, pid, pid, p->ppid, p->nthreads,
+                     sysconf(_SC_NPROCESSORS_ONLN) - 1);
+        } else if (!strcmp(rest, "/cmdline") || !strcmp(rest, "/environ")) {
+            buf[0] = '\0';
+        } else if (!strcmp(rest, "/limits")) {
+            snprintf(buf, sizeof(buf), "Limit                     Soft Limit           Hard Limit           Units\n"
+                     "Max open files            1024                 1024                 files\n");
+        } else {
+            return NULL;
+        }
+    } else if (!strcmp(abs, "/proc/cpuinfo")) {
+        size_t n = 0;
+        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        for (long i = 0; i < cpus && n + 300 < sizeof(buf); i++)
+            n += (size_t)snprintf(buf + n, sizeof(buf) - n,
+                                  "processor\t: %ld\nBogoMIPS\t: 48.00\nFeatures\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 "
+                                  "atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 asimddp sha512 asimdfhm "
+                                  "dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint\nCPU implementer\t: 0x61\n"
+                                  "CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x000\nCPU revision\t: 0\n\n", i);
+    } else if (!strcmp(abs, "/proc/meminfo")) {
+        snprintf(buf, sizeof(buf), "MemTotal:        4194304 kB\nMemFree:         2097152 kB\n"
+                 "MemAvailable:    2097152 kB\nBuffers:               0 kB\nCached:                0 kB\n"
+                 "SwapTotal:             0 kB\nSwapFree:              0 kB\n");
+    } else if (!strcmp(abs, "/proc/sys/kernel/osrelease")) {
+        snprintf(buf, sizeof(buf), "6.6.0-pinguin\n");
+    } else if (!strcmp(abs, "/proc/sys/kernel/pid_max")) {
+        snprintf(buf, sizeof(buf), "4194304\n");
+    } else if (!strcmp(abs, "/proc/sys/vm/overcommit_memory")) {
+        snprintf(buf, sizeof(buf), "0\n");
+    } else if (!strcmp(abs, "/proc/loadavg")) {
+        snprintf(buf, sizeof(buf), "0.00 0.00 0.00 1/1 1\n");
+    } else if (!strcmp(abs, "/proc/uptime")) {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        snprintf(buf, sizeof(buf), "%lld.%02ld 0.00\n", (long long)t.tv_sec, t.tv_nsec / 10000000);
+    } else if (!strcmp(abs, "/proc/filesystems")) {
+        snprintf(buf, sizeof(buf), "nodev\tproc\n\text4\n");
+    } else if (!strcmp(abs, "/proc/self/mountinfo") || !strcmp(abs, "/proc/mounts")) {
+        snprintf(buf, sizeof(buf), "1 1 0:1 / / rw - ext4 root rw\n");
+    } else {
+        return NULL;
+    }
+    *len = strlen(buf);
+    return strdup(buf);
+}
+
+int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_t len, bool *handled) {
+    *handled = false;
+    if (!is_virtual_dir(abs)) return 0;
+    const char *rest = "";
+    long pid = self_pid(abs, &rest, p);
+    if (pid < 0) {
+        if (!strcmp(abs, "/proc/self") || !strcmp(abs, "/proc/thread-self")) {
+            *handled = true;
+            return snprintf(out, len, "%d", p->pid);
+        }
+        return 0;
+    }
+    const char *target = NULL;
+    char tmp[MD_PATH_MAX];
+    if (!strcmp(rest, "/exe")) target = p->exe;
+    else if (!strcmp(rest, "/cwd")) target = p->cwd;
+    else if (!strcmp(rest, "/root")) target = "/";
+    else if (!strncmp(rest, "/fd/", 4)) {
+        struct md_file *f = md_fd_get(p, atoi(rest + 4));
+        *handled = true;
+        if (!f) return -MD_ENOENT;
+        if (f->guest_path) snprintf(tmp, sizeof(tmp), "%s", f->guest_path);
+        else snprintf(tmp, sizeof(tmp), "pipe:[%lu]", (unsigned long)(uintptr_t)f->pipe & 0xffffff);
+        md_file_unref(f);
+        target = tmp;
+    }
+    if (!target) return 0;
+    *handled = true;
+    size_t n = strlen(target);
+    if (n > len) n = len;
+    memcpy(out, target, n);
+    return (int)n;
+}
+
+int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md_file **out) {
+    static const char *const devices[] = {"/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty"};
+    for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
+        if (strcmp(abs, devices[i])) continue;
+        const char *host = i == 3 ? "/dev/urandom" : i == 4 ? "/dev/null" : devices[i];
+        int fd = open(host, md_host_open_flags(flags & (MD_O_ACCMODE | MD_O_CLOEXEC)) | O_CLOEXEC);
+        if (fd < 0) return HOSTERR();
+        *out = md_file_host(fd, flags & ~MD_O_CLOEXEC, abs);
+        return *out ? 0 : -MD_ENOMEM;
+    }
+    const char *rest = "";
+    if (!strncmp(abs, "/dev/fd/", 8) || (!strncmp(abs, "/proc/", 6) && self_pid(abs, &rest, p) >= 0 && !strncmp(rest, "/fd/", 4))) {
+        int fd = atoi(!strncmp(abs, "/dev/fd/", 8) ? abs + 8 : rest + 4);
+        struct md_file *f = md_fd_get(p, fd);
+        if (!f) return -MD_ENOENT;
+        *out = f;
+        return 0;
+    }
+    if (!strcmp(abs, "/dev/stdin") || !strcmp(abs, "/dev/stdout") || !strcmp(abs, "/dev/stderr")) {
+        int fd = abs[5] == 'i' ? 0 : abs[8] == 'o' ? 1 : 2;
+        struct md_file *f = md_fd_get(p, fd);
+        if (!f) return -MD_ENOENT;
+        *out = f;
+        return 0;
+    }
+    if (!is_virtual_dir(abs)) return 1;
+    size_t len = 0;
+    char *content = synthesize(p, abs, &len);
+    if (!content) return -MD_ENOENT;
+    struct md_file *f = md_file_host(-1, flags & ~MD_O_CLOEXEC, abs);
+    if (!f) { free(content); return -MD_ENOMEM; }
+    f->kind = MD_FILE_PROC;
+    f->synthetic = content;
+    f->synthetic_len = len;
+    *out = f;
+    return 0;
+}
+
+int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat *st, bool *handled) {
+    *handled = false;
+    if (!is_virtual_dir(abs)) return 0;
+    *handled = true;
+    memset(st, 0, sizeof(*st));
+    st->st_nlink = 1;
+    st->st_uid = st->st_gid = 1000;
+    st->st_blksize = 4096;
+    char link[MD_PATH_MAX];
+    bool is_link;
+    if (md_vfs_readlink_special(p, abs, link, sizeof(link), &is_link) >= 0 && is_link) {
+        st->st_mode = S_IFLNK | 0777;
+        return 0;
+    }
+    size_t len;
+    char *content = synthesize(p, abs, &len);
+    if (content) {
+        free(content);
+        st->st_mode = S_IFREG | 0444;
+        return 0;
+    }
+    const char *rest = "";
+    if (!strcmp(abs, "/proc") || (self_pid(abs, &rest, p) >= 0 && (!*rest || !strcmp(rest, "/fd")))) {
+        st->st_mode = S_IFDIR | 0555;
+        st->st_nlink = 2;
+        return 0;
+    }
+    return -MD_ENOENT;
+}

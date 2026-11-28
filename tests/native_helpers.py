@@ -1,0 +1,54 @@
+"""Runs guest programs through mdlinux under qemu-user for the native layer's integration tests."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+NATIVE = Path(__file__).resolve().parents[1]
+BUILD = NATIVE / "build/linux"
+ROOT = Path(os.environ.get("MD_ROOT", Path.home() / ".cache/pinguin-native/root"))
+SYSROOT = Path(os.environ.get("MD_SYSROOT", Path.home() / ".cache/pinguin-native/sysroot"))
+QEMU = os.environ.get("MD_QEMU", str(SYSROOT / "usr/bin/qemu-aarch64-static"))
+
+
+def build():
+    subprocess.run(["make", "-s", "-C", str(NATIVE), "all"], check=True)
+
+
+def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None):
+    """Returns the CompletedProcess of `argv` run inside the guest root."""
+    command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(root)]
+    for item in env:
+        command += ["--env", item]
+    if cwd:
+        command += ["--cwd", cwd]
+    command += ["--", *argv]
+    return subprocess.run(command, input=stdin, capture_output=True, timeout=timeout)
+
+
+def bash(script, **kwargs):
+    return run_guest(["/usr/bin/bash", "-c", script], **kwargs)
+
+
+class TempRoot:
+    """A small guest root holding copies of selected files from the full root."""
+
+    def __init__(self):
+        self.path = Path(tempfile.mkdtemp(prefix="md-root-"))
+
+    def copy_from_root(self, guest_path):
+        source = ROOT / guest_path.lstrip("/")
+        target = self.path / guest_path.lstrip("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_symlink():
+            target.symlink_to(os.readlink(source))
+        elif source.is_dir():
+            shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
+        else:
+            shutil.copy2(source, target)
+        return target
+
+    def cleanup(self):
+        shutil.rmtree(self.path, ignore_errors=True)

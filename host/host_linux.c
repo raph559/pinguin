@@ -78,3 +78,21 @@ uint64_t md_host_hwcap(void) {
 uint64_t md_host_hwcap2(void) {
     return getauxval(AT_HWCAP2);
 }
+
+#define READ_ID(name) ({ uint64_t _v; __asm__ volatile("mrs %0, " #name : "=r"(_v)); _v; })
+
+uint64_t md_host_idreg(uint32_t sysreg) {
+    switch (sysreg) {
+    case 0xc000: return READ_ID(midr_el1);
+    case 0xc005: return READ_ID(mpidr_el1);
+    case 0xc006: return READ_ID(revidr_el1);
+    case 0xc020: return READ_ID(id_aa64pfr0_el1);
+    case 0xc021: return READ_ID(id_aa64pfr1_el1);
+    case 0xc028: return READ_ID(id_aa64dfr0_el1);
+    case 0xc030: return READ_ID(id_aa64isar0_el1);
+    case 0xc031: return READ_ID(id_aa64isar1_el1);
+    case 0xc038: return READ_ID(id_aa64mmfr0_el1);
+    case 0xc039: return READ_ID(id_aa64mmfr1_el1);
+    default: return 0;
+    }
+}

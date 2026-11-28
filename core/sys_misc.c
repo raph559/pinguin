@@ -1,0 +1,257 @@
+#define _GNU_SOURCE
+#include "host.h"
+#include "linux_abi.h"
+#include "proc.h"
+#include "md_signal.h"
+#include "syscall.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#define G(p) ((void *)(uintptr_t)(p))
+
+void (*md_on_process_exit)(md_ctx *ctx, int wait_status);
+
+SYS(exit_group) {
+    UNUSED_ARGS;
+    if (md_on_process_exit) md_on_process_exit(ctx, ((int)a0 & 0xff) << 8);
+    else { ctx->thread->proc->exit_status = ((int)a0 & 0xff) << 8; ctx->terminate = 1; }
+    return 0;
+}
+
+void (*md_on_thread_exit)(md_ctx *ctx, int code);
+
+SYS(exit) {
+    UNUSED_ARGS;
+    if (md_on_thread_exit) md_on_thread_exit(ctx, (int)a0);
+    else return sys_exit_group(ctx, a0, a1, a2, a3, a4, a5);
+    return 0;
+}
+
+SYS(set_tid_address) {
+    UNUSED_ARGS;
+    ctx->thread->clear_child_tid = a0;
+    return ctx->thread->tid;
+}
+
+SYS(set_robust_list) { UNUSED_ARGS; return 0; }
+SYS(rseq) { UNUSED_ARGS; return -MD_ENOSYS; }
+SYS(membarrier) { UNUSED_ARGS; return a0 == 0 ? 0 : 0; }
+
+struct linux_utsname { char sysname[65], nodename[65], release[65], version[65], machine[65], domainname[65]; };
+
+SYS(uname) {
+    UNUSED_ARGS;
+    struct linux_utsname *u = G(a0);
+    memset(u, 0, sizeof(*u));
+    strcpy(u->sysname, "Linux");
+    strcpy(u->nodename, "pinguin");
+    strcpy(u->release, "6.6.0-pinguin");
+    strcpy(u->version, "#1 SMP PREEMPT");
+    strcpy(u->machine, "aarch64");
+    strcpy(u->domainname, "(none)");
+    return 0;
+}
+
+SYS(getrandom) {
+    UNUSED_ARGS;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -MD_EIO;
+    ssize_t n = read(fd, G(a0), (size_t)a1);
+    close(fd);
+    return n < 0 ? -MD_EIO : n;
+}
+
+SYS(getuid) { UNUSED_ARGS; return 1000; }
+SYS(getresuid) { UNUSED_ARGS; uint32_t *r = G(a0), *e = G(a1), *s = G(a2); *r = *e = *s = 1000; return 0; }
+SYS(setid) { UNUSED_ARGS; return 0; }
+SYS(getgroups) { UNUSED_ARGS; if (a0 >= 1) *(uint32_t *)G(a1) = 1000; return 1; }
+
+SYS(getpid) { UNUSED_ARGS; return PROC(ctx)->pid; }
+SYS(getppid) { UNUSED_ARGS; return PROC(ctx)->ppid; }
+SYS(gettid) { UNUSED_ARGS; return ctx->thread->tid; }
+
+struct linux_rlimit { uint64_t cur, max; };
+
+static void rlimit_of(int resource, struct linux_rlimit *out) {
+    const uint64_t inf = ~0ull;
+    switch (resource) {
+    case 3: *out = (struct linux_rlimit){8 << 20, inf}; break;    // RLIMIT_STACK
+    case 7: *out = (struct linux_rlimit){1024, 1024}; break;      // RLIMIT_NOFILE
+    case 6: *out = (struct linux_rlimit){4096, 4096}; break;      // RLIMIT_NPROC
+    case 4: *out = (struct linux_rlimit){0, inf}; break;          // RLIMIT_CORE
+    default: *out = (struct linux_rlimit){inf, inf};
+    }
+}
+
+SYS(prlimit64) {
+    UNUSED_ARGS;
+    if (a3) rlimit_of((int)a1, G(a3));
+    return 0;
+}
+
+SYS(getrlimit) { UNUSED_ARGS; rlimit_of((int)a0, G(a1)); return 0; }
+SYS(setrlimit) { UNUSED_ARGS; return 0; }
+
+static clockid_t host_clock(uint64_t id) {
+    switch (id) {
+    case 0: return CLOCK_REALTIME;
+    case 1: case 4: case 7: return CLOCK_MONOTONIC;  // monotonic, monotonic raw, boottime
+    case 5: return CLOCK_REALTIME;                   // realtime coarse
+    case 6: return CLOCK_MONOTONIC;                  // monotonic coarse
+    case 2: return CLOCK_PROCESS_CPUTIME_ID;
+    case 3: return CLOCK_THREAD_CPUTIME_ID;
+    default: return (clockid_t)-1;
+    }
+}
+
+SYS(clock_gettime) {
+    UNUSED_ARGS;
+    clockid_t c = host_clock(a0);
+    if (c == (clockid_t)-1) return -MD_EINVAL;
+    struct timespec t;
+    clock_gettime(c, &t);
+    struct md_linux_timespec *out = G(a1);
+    out->tv_sec = t.tv_sec;
+    out->tv_nsec = t.tv_nsec;
+    return 0;
+}
+
+SYS(clock_getres) {
+    UNUSED_ARGS;
+    if (a1) { struct md_linux_timespec *out = G(a1); out->tv_sec = 0; out->tv_nsec = 1; }
+    return 0;
+}
+
+SYS(gettimeofday) {
+    UNUSED_ARGS;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    if (a0) { int64_t *out = G(a0); out[0] = tv.tv_sec; out[1] = tv.tv_usec; }
+    return 0;
+}
+
+static long sleep_until(int64_t deadline_ns, bool absolute_realtime, struct md_linux_timespec *remaining) {
+    for (;;) {
+        struct timespec now;
+        clock_gettime(absolute_realtime ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
+        int64_t left = deadline_ns - ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
+        if (left <= 0) return 0;
+        if (md_signal_interrupt_check()) {
+            if (remaining) { remaining->tv_sec = left / 1000000000; remaining->tv_nsec = left % 1000000000; }
+            return -MD_EINTR;
+        }
+        int64_t slice = left < 20 * 1000 * 1000 ? left : 20 * 1000 * 1000;
+        struct timespec pause = {0, (long)slice};
+        nanosleep(&pause, NULL);
+    }
+}
+
+static int64_t now_ns(bool realtime) {
+    struct timespec t;
+    clock_gettime(realtime ? CLOCK_REALTIME : CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+SYS(nanosleep) {
+    UNUSED_ARGS;
+    const struct md_linux_timespec *req = G(a0);
+    if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return -MD_EINVAL;
+    return sleep_until(now_ns(false) + req->tv_sec * 1000000000 + req->tv_nsec, false, G(a1));
+}
+
+SYS(clock_nanosleep) {
+    UNUSED_ARGS;
+    const struct md_linux_timespec *req = G(a2);
+    bool absolute = a1 & 1;
+    bool realtime = a0 == 0 || a0 == 5;
+    int64_t target = req->tv_sec * 1000000000 + req->tv_nsec;
+    return sleep_until(absolute ? target : now_ns(realtime) + target, realtime, absolute ? NULL : G(a3));
+}
+
+SYS(sched_yield) { UNUSED_ARGS; sched_yield(); return 0; }
+
+SYS(sched_getaffinity) {
+    UNUSED_ARGS;
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus < 1) cpus = 1;
+    size_t bytes = a1 < 128 ? (size_t)a1 : 128;
+    memset(G(a2), 0, bytes);
+    for (long i = 0; i < cpus && (size_t)i < bytes * 8; i++) ((uint8_t *)G(a2))[i / 8] |= (uint8_t)(1 << (i % 8));
+    return (long)(bytes < 8 ? bytes : 8);
+}
+
+SYS(sched_setaffinity) { UNUSED_ARGS; return 0; }
+SYS(sched_getparam) { UNUSED_ARGS; *(int *)G(a1) = 0; return 0; }
+SYS(sched_getscheduler) { UNUSED_ARGS; return 0; }
+SYS(sched_setscheduler) { UNUSED_ARGS; return 0; }
+SYS(getpriority) { UNUSED_ARGS; return 20; }
+SYS(setpriority) { UNUSED_ARGS; return 0; }
+
+struct linux_sysinfo { int64_t uptime; uint64_t loads[3], totalram, freeram, sharedram, bufferram, totalswap, freeswap;
+                       uint16_t procs, pad; uint32_t pad2; uint64_t totalhigh, freehigh; uint32_t mem_unit; char f[4]; };
+
+SYS(sysinfo) {
+    UNUSED_ARGS;
+    struct linux_sysinfo *s = G(a0);
+    memset(s, 0, sizeof(*s));
+    s->uptime = now_ns(false) / 1000000000;
+    s->totalram = 4ull << 30;
+    s->freeram = 2ull << 30;
+    s->procs = 1;
+    s->mem_unit = 1;
+    return 0;
+}
+
+SYS(prctl) {
+    UNUSED_ARGS;
+    switch (a0) {
+    case 15: return 0;  // PR_SET_NAME
+    case 16: strcpy(G(a1), "pinguin"); return 0;  // PR_GET_NAME
+    case 1: case 36: case 38: case 4: case 22: case 0x59616d61: return 0;  // pdeathsig, child subreaper, no_new_privs, dumpable, seccomp, ptracer
+    case 3: return 1;  // PR_GET_DUMPABLE
+    default: return -MD_EINVAL;
+    }
+}
+
+SYS(times) {
+    UNUSED_ARGS;
+    if (a0) memset(G(a0), 0, 32);
+    return (long)(now_ns(false) / 10000000);
+}
+
+SYS(getrusage) {
+    UNUSED_ARGS;
+    memset(G(a1), 0, 144);
+    return 0;
+}
+
+SYS(getcpu) {
+    UNUSED_ARGS;
+    if (a0) *(uint32_t *)G(a0) = 0;
+    if (a1) *(uint32_t *)G(a1) = 0;
+    return 0;
+}
+
+void md_sys_init_misc(void) {
+    REG(94, exit_group); REG(93, exit); REG(96, set_tid_address); REG(99, set_robust_list); REG(293, rseq);
+    REG(283, membarrier); REG(160, uname); REG(278, getrandom);
+    md_sys_register(174, "getuid", sys_getuid); md_sys_register(175, "geteuid", sys_getuid);
+    md_sys_register(176, "getgid", sys_getuid); md_sys_register(177, "getegid", sys_getuid);
+    md_sys_register(148, "getresuid", sys_getresuid); md_sys_register(150, "getresgid", sys_getresuid);
+    for (unsigned nr = 143; nr <= 152; nr++) if (nr != 148 && nr != 150) md_sys_register(nr, "setid", sys_setid);
+    REG(158, getgroups); md_sys_register(159, "setgroups", sys_setid);
+    REG(172, getpid); REG(173, getppid); REG(178, gettid); REG(261, prlimit64); REG(163, getrlimit);
+    REG(164, setrlimit); REG(113, clock_gettime); REG(114, clock_getres); REG(169, gettimeofday);
+    REG(101, nanosleep); REG(115, clock_nanosleep); REG(124, sched_yield); REG(123, sched_getaffinity);
+    REG(122, sched_setaffinity); REG(121, sched_getparam); REG(120, sched_getscheduler);
+    REG(119, sched_setscheduler); REG(141, getpriority); REG(140, setpriority); REG(179, sysinfo);
+    REG(167, prctl); REG(153, times); REG(165, getrusage); REG(168, getcpu);
+}

@@ -25,6 +25,8 @@ int md_host_wake(_Atomic uint32_t *addr, int count);
 
 uint64_t md_host_hwcap(void);
 uint64_t md_host_hwcap2(void);
+// Value of an EL1 ID register the guest reads with MRS; sysreg is op0:op1:CRn:CRm:op2 (16 bits).
+uint64_t md_host_idreg(uint32_t sysreg);
 
 // While guest code runs, [thread register + md_host_ctx_offset] holds the guest context pointer.
 extern const size_t md_host_ctx_offset;
