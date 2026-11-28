@@ -968,20 +968,29 @@ SYS(pselect6) {
     bool guest_only = true;
     for (int i = 0; i < n && i < 1024; i++)
         if (((want_in[i / 64] | want_out[i / 64]) >> (i % 64) & 1) && !md_fd_guest_only(p, i)) guest_only = false;
+    // The guest's sets are written only when the call succeeds: on EINTR (or EBADF) Linux leaves them unchanged,
+    // and programs retry with the same sets. Clearing not-ready bits before an interrupted return left xdemineur
+    // selecting on nothing once a signal had come in before its X server's events.
+    size_t bytes = (size_t)(n < 0 ? 0 : n > 1024 ? 1024 : n + 7) / 8;
     for (;;) {
         int ready = 0;
+        uint64_t got_in[16] = {0}, got_out[16] = {0};
         for (int i = 0; i < n && i < 1024; i++) {
             bool bad;
             bool wi = want_in[i / 64] >> (i % 64) & 1, wo = want_out[i / 64] >> (i % 64) & 1;
             if (!wi && !wo) continue;
             int ev = md_poll_file(p, i, (short)((wi ? 1 : 0) | (wo ? 4 : 0)), &bad);
             if (bad) return -MD_EBADF;
-            if (wi && in) { if (ev & (1 | 0x10)) { in[i / 64] |= 1ull << (i % 64); ready++; } else in[i / 64] &= ~(1ull << (i % 64)); }
-            if (wo && out) { if (ev & 4) { out[i / 64] |= 1ull << (i % 64); ready++; } else out[i / 64] &= ~(1ull << (i % 64)); }
+            if (wi && in && (ev & (1 | 0x10))) { got_in[i / 64] |= 1ull << (i % 64); ready++; }
+            if (wo && out && (ev & 4)) { got_out[i / 64] |= 1ull << (i % 64); ready++; }
         }
-        if (ex) memset(ex, 0, (size_t)(n + 7) / 8);
         const struct md_linux_timespec *t = G(a4);
-        if (ready || past(deadline) || (t && !t->tv_sec && !t->tv_nsec)) return ready;
+        if (ready || past(deadline) || (t && !t->tv_sec && !t->tv_nsec)) {
+            if (in) memcpy(in, got_in, bytes);
+            if (out) memcpy(out, got_out, bytes);
+            if (ex) memset(ex, 0, bytes);
+            return ready;
+        }
         int r = t || !guest_only ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
         if (r) return r;
         struct timespec pause = {0, 2 * 1000 * 1000};

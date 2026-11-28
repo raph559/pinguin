@@ -32,6 +32,22 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"y\n", result.stderr)
         self.assertEqual(result.returncode, 0)
 
+    def test_interrupted_pselect_keeps_its_sets(self):
+        # Linux leaves the fd sets alone when pselect6 fails with EINTR; programs such as xdemineur call it again
+        # with the same sets.
+        script = (
+            "import ctypes, os, signal\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "r, w = os.pipe()\n"
+            "signal.signal(signal.SIGALRM, lambda s, f: None)\n"
+            "signal.setitimer(signal.ITIMER_REAL, 0.3)\n"
+            "fds = (ctypes.c_ulong * 16)()\n"
+            "fds[r // 64] |= 1 << (r % 64)\n"
+            "n = libc.syscall(72, r + 1, ctypes.byref(fds), None, None, None, None)\n"
+            "print(n, ctypes.get_errno(), bool(fds[r // 64] >> (r % 64) & 1))\n")
+        result = bash(f"python3 -c '{script}'", timeout=300)
+        self.assertEqual(result.stdout, b"-1 4 True\n", result.stderr)
+
     def test_python_signal_handler(self):
         script = "import os, signal\nsignal.signal(signal.SIGUSR1, lambda s, f: print('handled', s))\nos.kill(os.getpid(), signal.SIGUSR1)\nprint('done')"
         result = bash(f"python3 -c \"{script}\"", timeout=300)
