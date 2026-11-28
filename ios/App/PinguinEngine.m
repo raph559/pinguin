@@ -477,7 +477,10 @@ static BOOL engine_started;
                             @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
                             // Chromium in one process: every guest process shares the app's address space, and each
                             // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
-                            @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1",
+                            // --jitless: V8 interprets JavaScript instead of generating machine code. Every new
+                            // piece of guest code costs a translation, and V8's compilers produce it continuously
+                            // (thousands of new blocks a second with Steam's UI open).
+                            @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --js-flags=--jitless",
                             // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
                             // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
                             @"MALLOC_ARENA_MAX=2",
