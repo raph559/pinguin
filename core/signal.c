@@ -190,8 +190,8 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
             md_log(p, "pid %d tid %d: signal %d at pc 0x%llx (%s), address 0x%llx, code %d, lr 0x%llx", p->pid, t->tid,
                    sig, (unsigned long long)ctx->pc, where, (unsigned long long)t->fault_addr, t->fault_code,
                    (unsigned long long)ctx->x[30]);
-            md_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s", p->pid, t->tid, (unsigned long long)ctx->sp,
-                   (unsigned long long)ctx->x[29], around);
+            md_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s; %zu regions", p->pid, t->tid,
+                   (unsigned long long)ctx->sp, (unsigned long long)ctx->x[29], around, p->nmaps);
             // The callers, from the frame records x29 links (each holds the caller's x29 and return address).
             char frames[800];
             size_t n = 0;

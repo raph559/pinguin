@@ -4,7 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { MD_MAX_FDS = 1024, MD_MAX_MAPS = 8192, MD_NSIG = 64, MD_PATH_MAX = 4096 };
+// MD_MAX_MAPS: Linux's default vm.max_map_count. Chromium's allocator splits its memory into thousands of regions.
+// The table is calloc'd, so unused entries cost address space only.
+enum { MD_MAX_FDS = 1024, MD_MAX_MAPS = 65536, MD_NSIG = 64, MD_PATH_MAX = 4096 };
 enum { MD_PROC_RUNNING = 0, MD_PROC_FROZEN = 1, MD_PROC_ZOMBIE = 2 };
 
 struct md_snapshot;

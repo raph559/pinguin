@@ -48,6 +48,13 @@ static void forget_code(uint64_t start, uint64_t end);
 
 // ---- map bookkeeping (caller holds p->lock) ----
 
+// The table is full: say so once, rather than lose track of memory silently.
+static void map_table_full(struct md_proc *p) {
+    static atomic_bool said;
+    if (!atomic_exchange(&said, true))
+        md_log(p, "pid %d: the memory region table is full (%zu entries)", p->pid, p->nmaps);
+}
+
 static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
     size_t out = 0;
     struct md_mapping split = {0};
@@ -71,6 +78,7 @@ static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
         else if (m.end > end) { m.start = end; p->maps[out++] = m; }
     }
     p->nmaps = out;
+    if (have_split && p->nmaps >= MD_MAX_MAPS) map_table_full(p);
     if (have_split && p->nmaps < MD_MAX_MAPS) {
         size_t k = p->nmaps;
         while (k > 0 && p->maps[k - 1].start > split.start) { p->maps[k] = p->maps[k - 1]; k--; }
@@ -79,9 +87,44 @@ static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
     }
 }
 
+// Splits the entry that strictly contains addr into two that meet there.
+static bool split_at(struct md_proc *p, uint64_t addr) {
+    size_t lo = 0, hi = p->nmaps;
+    while (lo < hi) {  // the last entry starting below addr
+        size_t mid = (lo + hi) / 2;
+        if (p->maps[mid].start < addr) lo = mid + 1; else hi = mid;
+    }
+    if (!lo || p->maps[lo - 1].end <= addr) return true;
+    if (p->nmaps >= MD_MAX_MAPS) { map_table_full(p); return false; }
+    memmove(&p->maps[lo + 1], &p->maps[lo], (p->nmaps - lo) * sizeof(*p->maps));
+    p->maps[lo] = p->maps[lo - 1];
+    p->maps[lo].start = addr;
+    p->maps[lo - 1].end = addr;
+    p->nmaps++;
+    return true;
+}
+
+// Merges neighbouring entries that say the same thing, around [start, end), as Linux merges its VMAs.
+static void coalesce(struct md_proc *p, uint64_t start, uint64_t end) {
+    size_t i = 0;
+    while (i < p->nmaps && p->maps[i].end < start) i++;
+    size_t out = i;
+    if (i >= p->nmaps) return;
+    for (i++; i < p->nmaps; i++) {
+        struct md_mapping *a = &p->maps[out];
+        const struct md_mapping *b = &p->maps[i];
+        if (a->start <= end && a->end == b->start && a->prot == b->prot && a->flags == b->flags &&
+            a->inherited == b->inherited && a->code_translated == b->code_translated)
+            a->end = b->end;
+        else
+            p->maps[++out] = *b;
+    }
+    p->nmaps = out + 1;
+}
+
 static void insert_range(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
     remove_range(p, start, end);
-    if (p->nmaps >= MD_MAX_MAPS) return;
+    if (p->nmaps >= MD_MAX_MAPS) { map_table_full(p); return; }
     size_t k = p->nmaps;
     while (k > 0 && p->maps[k - 1].start > start) { p->maps[k] = p->maps[k - 1]; k--; }
     p->maps[k] = (struct md_mapping){start, end, prot, flags, false, false};
@@ -351,6 +394,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     uint64_t base = (uint64_t)(uintptr_t)at;
     if (!fixed) { lo = base; hi = base + up4(len); }
     insert_range(p, lo, hi, prot, flags);
+    coalesce(p, lo, hi);
     pthread_mutex_unlock(&p->lock);
     if (fixed) md_watch_range_changed(lo, hi, true, prot);
     return (int64_t)(base + head);
@@ -390,26 +434,10 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     pthread_mutex_lock(&p->lock);
     if (!owned(p, lo, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
     bool inherited = overlaps_inherited(p, start, end);
-    // Keep each overlapping mapping's flags; update prot over the range.
-    struct md_mapping pieces[64];
-    size_t n = 0;
-    for (size_t i = 0; i < p->nmaps && n < 64; i++) {
-        struct md_mapping m = p->maps[i];
-        if (m.end <= lo || m.start >= hi) continue;
-        pieces[n++] = (struct md_mapping){m.start > lo ? m.start : lo, m.end < hi ? m.end : hi, prot, m.flags,
-                                          false, m.inherited};
-    }
-    for (size_t i = 0; i < n; i++) {
-        insert_range(p, pieces[i].start, pieces[i].end, prot, pieces[i].flags);
-        if (pieces[i].inherited) {
-            // Keep the parent's ownership of the range: the child only records its own view of the protection.
-            for (size_t k = 0; k < p->nmaps; k++)
-                if (p->maps[k].start == pieces[i].start && p->maps[k].end == pieces[i].end) {
-                    p->maps[k].inherited = true;
-                    account(-(int64_t)(pieces[i].end - pieces[i].start));
-                }
-        }
-    }
+    // Every entry of the range takes the new protection, keeping its flags and whose memory it is.
+    if (!split_at(p, lo) || !split_at(p, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+    for (size_t i = 0; i < p->nmaps && p->maps[i].start < hi; i++)
+        if (p->maps[i].start >= lo && p->maps[i].end <= hi) p->maps[i].prot = prot;
     if (!inherited) {
         uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
         if (in_s < in_e && mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot))) {
@@ -421,6 +449,7 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
         if (hi != end && end - page != start) apply_page_prot(p, end - page);
         else if (hi != end && lo == start) apply_page_prot(p, start);
     }
+    coalesce(p, lo, hi);
     pthread_mutex_unlock(&p->lock);
     md_watch_range_changed(lo, hi, false, prot);
     return 0;
