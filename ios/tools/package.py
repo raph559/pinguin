@@ -138,6 +138,10 @@ def guest_root(app):
         raise RuntimeError("Run tools/host-toolchain.sh first: it prepares the guest root and the cross toolchain.")
     subprocess.run(["bash", "-c", f". {env} && make -s -C {REPO} guests gl"], check=True)
     root = Path(os.environ.get("MD_ROOT", NATIVE_CACHE / "root"))
+    # The x86-64 program the app's FEX test runs through the FEX-Emu that Steam installs.
+    x86hello = BUILD / "x86hello"
+    subprocess.run(["x86_64-linux-gnu-gcc", "-static-pie", "-fPIE", "-nostdlib", "-ffreestanding",
+                    "-fno-stack-protector", "-O1", "-o", x86hello, REPO / "selftest/x86hello.c"], check=True)
     guests, gl = REPO / "build/linux/guest", REPO / "build/linux/gl"
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
@@ -147,6 +151,7 @@ def guest_root(app):
               "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu",
               # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
+              "/opt/pinguin/x86hello": x86hello,
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
     native_root(root, extras, app / "NativeRoot.tar", python=standalone_python())
 

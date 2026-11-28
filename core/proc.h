@@ -36,6 +36,7 @@ struct md_proc {
     char cwd[MD_PATH_MAX];      // guest path
     char exe[MD_PATH_MAX];      // guest path of the running image
     uint32_t umask;
+    uint32_t persona;           // personality(2): kept and reported; nothing behaves differently
     struct md_fdtable *fds;
     struct md_mapping *maps;
     size_t nmaps;

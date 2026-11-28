@@ -22,6 +22,8 @@
 @property(nonatomic, copy) NSString *steamGeometry;
 // Xtigervnc (at steamGeometry) with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// Runs a small x86-64 program through the FEX-Emu that Steam installed, inside the guest root (NativeFEXTest.log).
+- (void)runFEXTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
 // Logs every guest process and thread with the syscall it is in (to the open log).
 - (void)dumpState;
 // Writes a line from the app shell to the open log.

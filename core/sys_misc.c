@@ -99,6 +99,15 @@ SYS(getrandom) {
 // sandbox guest programs from each other or from the guest root, and programs that probe for it carry on without.
 SYS(landlock) { UNUSED_ARGS; return -MD_EOPNOTSUPP; }
 
+// FEX-Emu asks which persona it runs as before starting a program. 0xffffffff only queries.
+SYS(personality) {
+    UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    uint32_t old = p->persona;
+    if ((uint32_t)a0 != 0xffffffffu) p->persona = (uint32_t)a0;
+    return old;
+}
+
 SYS(getuid) { UNUSED_ARGS; return 1000; }
 SYS(getresuid) { UNUSED_ARGS; uint32_t *r = G(a0), *e = G(a1), *s = G(a2); *r = *e = *s = 1000; return 0; }
 SYS(setid) { UNUSED_ARGS; return 0; }
@@ -271,6 +280,7 @@ SYS(getcpu) {
 }
 
 void md_sys_init_misc(void) {
+    REG(92, personality);
     REG(444, landlock); REG(445, landlock); REG(446, landlock);
     REG(94, exit_group); REG(93, exit); REG(96, set_tid_address); REG(99, set_robust_list); REG(100, get_robust_list); REG(293, rseq);
     REG(283, membarrier); REG(160, uname); REG(278, getrandom);

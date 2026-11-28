@@ -227,6 +227,57 @@ static BOOL engine_started;
     });
 }
 
+// FEX connects to a helper, FEXServer, that it would start itself by forking without exec, which the layer cannot
+// do; the test starts the helper first and runs FEX once the helper's socket exists.
+- (void)runFEXTestWithLine:(void (^)(NSString *))line done:(void (^)(void))done {
+    _line = [line copy];
+    void (^finished)(void) = [done copy];
+    dispatch_async(_queue, ^{
+        NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeFEXTest.log"];
+        [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
+        [self emitBuild];
+        [self emit:@"FEX test started"];
+        NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
+        NSString *fex = @"/home/deck/.local/share/Steam/steamapps/common/FEX-Emu";
+        NSString *bin = [fex stringByAppendingString:@"/usr/bin"];
+        if (root && ![NSFileManager.defaultManager
+                        fileExistsAtPath:[root.path stringByAppendingString:[bin stringByAppendingString:@"/FEX"]]]) {
+            [self emit:@"FAIL FEX test: FEX-Emu is not installed (Steam installs it with the first PC game)"];
+            root = nil;
+        }
+        if (root) {
+            NSString *server = [bin stringByAppendingString:@"/fex-emu/Server"];
+            [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingString:server] error:nil];
+            NSArray<NSString *> *env = @[@"FEX_PORTABLE=1", @"MD_NATIVE_LOG_EXITS=1",
+                                         [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", fex]];
+            dispatch_group_t helper = dispatch_group_create();
+            dispatch_group_async(helper, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                [self run:@[[bin stringByAppendingString:@"/FEXServer"], @"-f", @"-p", @"60"] root:root x18Raw:NO
+                    extraEnv:env];
+            });
+            NSString *socket = [root.path stringByAppendingString:
+                                   [server stringByAppendingString:@"/1000.FEXServer.Socket"]];
+            NSDate *start = NSDate.date;
+            while (![NSFileManager.defaultManager fileExistsAtPath:socket] && -start.timeIntervalSinceNow < 60)
+                usleep(100 * 1000);
+            [self emit:[NSString stringWithFormat:@"FEXServer ready after %.1f s", -start.timeIntervalSinceNow]];
+            start = NSDate.date;
+            int status = [self run:@[[bin stringByAppendingString:@"/FEX"], @"/opt/pinguin/x86hello"] root:root
+                            x18Raw:NO extraEnv:env];
+            [self emit:[NSString stringWithFormat:@"%@ FEX test: status %d (expected exit 7) after %.1f s",
+                                                  status == 7 << 8 ? @"PASS" : @"FAIL", status,
+                                                  -start.timeIntervalSinceNow]];
+            md_native_kill_all();
+            dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+        }
+        [self emit:@"FEX test finished"];
+        [self->_logFile closeFile];
+        self->_logFile = nil;
+        dispatch_async(dispatch_get_main_queue(), finished);
+    });
+}
+
 // Ends the session: every guest process gets SIGKILL until none runs (clients a session starts later are skipped).
 - (void)stopWithDone:(void (^)(void))done {
     _generation++;

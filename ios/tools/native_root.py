@@ -16,7 +16,7 @@ PROGRAMS = ["/usr/bin/bash", "/usr/bin/python3", "/usr/bin/grep", "/usr/bin/date
             "/usr/bin/pgrep", "/usr/bin/pidof", "/usr/bin/setsid", "/usr/bin/file", "/usr/bin/lsof"]
 COREUTILS = ["ls", "cat", "mkdir", "touch", "mv", "rm", "mkfifo", "sleep", "yes", "head", "readlink", "true",
              "false", "echo", "uname", "basename", "dirname", "cut", "tr", "wc", "sort", "uniq", "tail", "tee", "env",
-             "id", "whoami", "ln", "cp", "chmod", "stat", "df", "du", "expr", "printf", "realpath", "mktemp", "nproc",
+             "id", "printenv", "whoami", "ln", "cp", "chmod", "stat", "df", "du", "expr", "printf", "realpath", "mktemp", "nproc",
              "test", "[", "md5sum", "sha256sum", "timeout", "kill", "seq"]
 TREES = ["/usr/lib/cargo/bin/coreutils", "/usr/share/X11", "/usr/share/xkeyboard-config-2", "/var/lib/xkb",
          # Fonts for Xft/pango clients (DejaVu only: Noto is most of Ubuntu's 57 MiB), and matchbox's themes.

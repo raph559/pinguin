@@ -97,6 +97,15 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"zero True\none page True True True\ninaccessible first True\n"
                                         b"shared kept True\n", result.stderr[-2000:])
 
+    def test_personality(self):
+        # FEX-Emu queries it before starting a program and gave up when it was missing.
+        code = ("import ctypes\n"
+                "l = ctypes.CDLL(None)\n"
+                "l.personality.argtypes = [ctypes.c_ulong]\n"
+                "print(l.personality(0xffffffff), l.personality(0x0040000), l.personality(0xffffffff))\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        self.assertEqual(result.stdout, b"0 0 262144\n", result.stderr[-2000:])
+
     def test_extended_attributes_and_landlock(self):
         code = ("import ctypes, errno, os\n"
                 "open('/tmp/md-xattr', 'w').close()\n"

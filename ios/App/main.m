@@ -210,7 +210,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                    [self button:@"GL gears" action:@selector(gears)],
                                    [self button:@"Desktop" action:@selector(desktop)]];
     NSArray<UIButton *> *steam = @[[self button:@"Install Steam" action:@selector(installSteam)],
-                                   [self button:@"Steam" action:@selector(steam)]];
+                                   [self button:@"Steam" action:@selector(steam)],
+                                   [self button:@"FEX test" action:@selector(fexTest)]];
     _buttons = [tests arrayByAddingObjectsFromArray:steam];
     UIStackView *actions = [[UIStackView alloc] init];
     actions.axis = UILayoutConstraintAxisVertical;
@@ -331,6 +332,13 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     [self disableButtons];
     __weak Home *weak = self;
     [_engine runSelfTestWithLine:^(NSString *line) { [weak append:line]; } done:^{ [weak enableButtons]; }];
+}
+
+- (void)fexTest {
+    if (_sessionStarted) { [self append:@"A session is already running: tap Stop first."]; return; }
+    [self disableButtons];
+    __weak Home *weak = self;
+    [_engine runFEXTestWithLine:^(NSString *line) { [weak append:line]; } done:^{ [weak enableButtons]; }];
 }
 
 // One thing at a time: a session runs until Stop, then anything can start again in the same launch.
