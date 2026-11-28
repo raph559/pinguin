@@ -112,7 +112,7 @@ void md_mm_forget_all(struct md_proc *p) {
 
 void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end) {
     (void)p;
-    munmap((void *)(uintptr_t)start, end - start);
+    munmap((void *)(uintptr_t)down(start), up(end) - down(start));
     md_watch_range_changed(start, end, true, 0);
 }
 
@@ -151,6 +151,45 @@ static bool any_overlap(struct md_proc *p, uint64_t start, uint64_t end) {
 }
 
 // ---- operations ----
+// The guest map has Linux's 4 KiB granularity while host pages can be larger (16 KiB on iOS). A host page can
+// then hold several guest ranges, as ELF images whose segments share a page do: its memory is never replaced while
+// another range still uses it, and its host protection is the union of theirs.
+
+static inline uint64_t up4(uint64_t v) { return (v + 4095) & ~4095ull; }
+
+static bool overlaps(const struct md_mapping *m, uint64_t s, uint64_t e) {
+    return s < e && m->start < e && m->end > s;
+}
+
+// Whether a mapping holds part of the host page [ps, pe) outside [lo, hi).
+static bool page_keeps_other(struct md_proc *p, uint64_t ps, uint64_t pe, uint64_t lo, uint64_t hi) {
+    uint64_t a_end = pe < lo ? pe : lo, b_start = ps > hi ? ps : hi;
+    for (size_t i = 0; i < p->nmaps; i++)
+        if (overlaps(&p->maps[i], ps, a_end) || overlaps(&p->maps[i], b_start, pe)) return true;
+    return false;
+}
+
+// Sets one host page's protection to the union of the guest ranges it holds; false if it holds none.
+static bool apply_page_prot(struct md_proc *p, uint64_t pg) {
+    uint64_t page = md_mm_page();
+    int h = 0;
+    bool any = false, inherited = false;
+    for (size_t i = 0; i < p->nmaps; i++) {
+        if (!overlaps(&p->maps[i], pg, pg + page)) continue;
+        any = true;
+        h |= host_prot(p->maps[i].prot);
+        inherited |= p->maps[i].inherited;
+    }
+    if (any && !inherited) mprotect((void *)(uintptr_t)pg, page, h);
+    return any;
+}
+
+static bool page_free(uint64_t pg, uint64_t len) {
+    void *probe = mmap((void *)(uintptr_t)pg, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool free_space = probe == (void *)(uintptr_t)pg;
+    if (probe != MAP_FAILED) munmap(probe, len);
+    return free_space;
+}
 
 int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
     if (!len) return -MD_EINVAL;
@@ -160,13 +199,16 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     uint64_t head = fixed ? addr - down(addr) : 0;
     uint64_t start = fixed ? down(addr) : 0;
     uint64_t size = up(len + head);
+    uint64_t lo = addr, hi = up4(addr + len);
     bool anon = flags & MD_MAP_ANONYMOUS;
     bool shared = flags & MD_MAP_SHARED;
-    // A host mapping needs the file offset congruent with the address modulo the host page.
-    bool copy = !anon && ((offset - head) & (page - 1));
+    // A host mapping needs the file offset congruent with the address modulo the host page. A simulated large
+    // page (MD_NATIVE_PAGE_SIZE) copies file data too: past the end of a file, the real smaller pages fault.
+    bool simulated = page != (uint64_t)getpagesize();
+    bool copy = !anon && (((offset - head) & (page - 1)) || (simulated && !shared));
     if (copy && shared) return -MD_EINVAL;
     pthread_mutex_lock(&p->lock);
-    if ((flags & MD_MAP_FIXED_NOREPLACE) && any_overlap(p, start, start + size)) {
+    if ((flags & MD_MAP_FIXED_NOREPLACE) && any_overlap(p, lo, hi)) {
         pthread_mutex_unlock(&p->lock);
         return -MD_EEXIST;
     }
@@ -175,20 +217,63 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         pthread_mutex_unlock(&p->lock);
         return -MD_ENOMEM;
     }
-    if (fixed && !owned(p, start, start + size) && any_overlap(p, start, start + size) == false) {
+    if (fixed && !owned(p, lo, hi)) {
         // Fixed mappings may only land in address space the guest already owns or that is free.
-        void *probe = mmap((void *)(uintptr_t)start, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        bool free_space = probe == (void *)(uintptr_t)start;
-        if (probe != MAP_FAILED && !free_space) munmap(probe, size);
-        if (!free_space) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+        bool ok = true;
+        if (!any_overlap(p, start, start + size)) ok = page_free(start, size);
+        else
+            for (uint64_t pg = start; ok && pg < start + size; pg += page) {
+                bool used = false;
+                for (size_t i = 0; i < p->nmaps && !used; i++) used = overlaps(&p->maps[i], pg, pg + page);
+                if (!used) ok = page_free(pg, page);
+            }
+        if (!ok) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+    }
+    uint64_t end = start + size;
+    bool keep_first = fixed && lo != start && page_keeps_other(p, start, start + page, lo, hi);
+    bool keep_last = fixed && hi != end && page_keeps_other(p, end - page, end, lo, hi);
+    if (keep_first || keep_last) {
+        if (shared) { pthread_mutex_unlock(&p->lock); return -MD_EINVAL; }
+        // Edge host pages that other ranges still use keep their memory: the new bytes are written in place.
+        uint64_t in_s = keep_first ? start + page : start, in_e = keep_last ? end - page : end;
+        if (in_s < in_e &&
+            mmap((void *)(uintptr_t)in_s, in_e - in_s, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+                 -1, 0) == MAP_FAILED) {
+            int e = HOSTERR();
+            pthread_mutex_unlock(&p->lock);
+            return e;
+        }
+        if (keep_first) mprotect((void *)(uintptr_t)start, page, PROT_READ | PROT_WRITE);
+        if (keep_last) mprotect((void *)(uintptr_t)(end - page), page, PROT_READ | PROT_WRITE);
+        memset((void *)(uintptr_t)lo, 0, hi - lo);
+        for (uint64_t done = 0; !anon && done < len;) {
+            ssize_t n = pread(host_fd, (char *)(uintptr_t)lo + done, len - done, (off_t)(offset + done));
+            if (n <= 0) break;
+            done += (uint64_t)n;
+        }
+        insert_range(p, lo, hi, prot, flags);
+        if (in_s < in_e) mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot));
+        if (keep_first) apply_page_prot(p, start);
+        if (keep_last) apply_page_prot(p, end - page);
+        pthread_mutex_unlock(&p->lock);
+        md_watch_range_changed(lo, hi, true, prot);
+        return (int64_t)lo;
     }
     int hflags = shared ? MAP_SHARED : MAP_PRIVATE;
     if (anon || copy) hflags |= MAP_ANONYMOUS;
     if (fixed) hflags |= MAP_FIXED;
     int hprot = host_prot(prot);
-    void *at = mmap(fixed ? (void *)(uintptr_t)start : NULL, size, copy ? PROT_READ | PROT_WRITE : hprot, hflags,
-                    anon || copy ? -1 : host_fd, anon || copy ? 0 : (off_t)(offset - head));
+    void *at = mmap(fixed ? (void *)(uintptr_t)start : NULL, size + (simulated && !fixed ? page : 0),
+                    copy ? PROT_READ | PROT_WRITE : hprot, hflags, anon || copy ? -1 : host_fd,
+                    anon || copy ? 0 : (off_t)(offset - head));
     if (at == MAP_FAILED) { int e = HOSTERR(); pthread_mutex_unlock(&p->lock); return e; }
+    if (simulated && !fixed) {
+        // Real hosts with large pages align every mapping to them.
+        uint64_t raw = (uint64_t)(uintptr_t)at, aligned = (raw + page - 1) & ~(page - 1);
+        if (aligned > raw) munmap(at, aligned - raw);
+        if (aligned + size < raw + size + page) munmap((void *)(uintptr_t)(aligned + size), raw + page - aligned);
+        at = (void *)(uintptr_t)aligned;
+    }
     if (copy) {
         uint64_t want = len + head;
         ssize_t n = pread(host_fd, at, want - head, (off_t)offset);
@@ -197,47 +282,53 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         if (hprot != (PROT_READ | PROT_WRITE)) mprotect(at, size, hprot);
     }
     uint64_t base = (uint64_t)(uintptr_t)at;
-    insert_range(p, base, base + size, prot, flags);
+    if (!fixed) { lo = base; hi = base + up4(len); }
+    insert_range(p, lo, hi, prot, flags);
     pthread_mutex_unlock(&p->lock);
-    if (fixed) md_watch_range_changed(base, base + size, true, prot);
+    if (fixed) md_watch_range_changed(lo, hi, true, prot);
     return (int64_t)(base + head);
 }
 
 int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
     if (addr & 4095) return -MD_EINVAL;
-    uint64_t start = down(addr), end = up(addr + len);
+    uint64_t page = md_mm_page();
+    uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
     pthread_mutex_lock(&p->lock);
-    // Only release host pages the guest owns: the rest of the address space belongs to the layer, and
-    // inherited ranges belong to a frozen parent.
-    for (size_t i = 0; i < p->nmaps; i++) {
-        uint64_t s = p->maps[i].start > start ? p->maps[i].start : start;
-        uint64_t e = p->maps[i].end < end ? p->maps[i].end : end;
-        if (s < e && !p->maps[i].inherited) munmap((void *)(uintptr_t)s, e - s);
+    // Host pages wholly inside the range lose every guest range: release the ones the guest owns. The rest of the
+    // address space belongs to the layer, and inherited ranges belong to a frozen parent.
+    uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
+    for (size_t i = 0; i < p->nmaps && in_s < in_e; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (m->inherited || !overlaps(m, in_s, in_e)) continue;
+        uint64_t s = down(m->start > in_s ? m->start : in_s), e = up(m->end < in_e ? m->end : in_e);
+        if (!overlaps_inherited(p, s, e)) munmap((void *)(uintptr_t)s, e - s);
     }
-    remove_range(p, start, end);
+    bool edge_first = lo != start, edge_last = hi != end && !(edge_first && end - page == start);
+    bool first_owned = edge_first && !overlaps_inherited(p, start, start + page);
+    bool last_owned = edge_last && !overlaps_inherited(p, end - page, end);
+    remove_range(p, lo, hi);
+    // Edge host pages stay while another range uses them.
+    if (edge_first && !apply_page_prot(p, start) && first_owned) munmap((void *)(uintptr_t)start, page);
+    if (edge_last && !apply_page_prot(p, end - page) && last_owned) munmap((void *)(uintptr_t)(end - page), page);
     pthread_mutex_unlock(&p->lock);
-    md_watch_range_changed(start, end, true, 0);
+    md_watch_range_changed(lo, hi, true, 0);
     return 0;
 }
 
 int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     if (addr & 4095) return -MD_EINVAL;
-    uint64_t start = down(addr), end = up(addr + len);
+    uint64_t page = md_mm_page();
+    uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
     pthread_mutex_lock(&p->lock);
-    if (!owned(p, start, end)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+    if (!owned(p, lo, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
     bool inherited = overlaps_inherited(p, start, end);
-    if (!inherited && mprotect((void *)(uintptr_t)start, end - start, host_prot(prot))) {
-        int e = HOSTERR();
-        pthread_mutex_unlock(&p->lock);
-        return e;
-    }
     // Keep each overlapping mapping's flags; update prot over the range.
     struct md_mapping pieces[64];
     size_t n = 0;
     for (size_t i = 0; i < p->nmaps && n < 64; i++) {
         struct md_mapping m = p->maps[i];
-        if (m.end <= start || m.start >= end) continue;
-        pieces[n++] = (struct md_mapping){m.start > start ? m.start : start, m.end < end ? m.end : end, prot, m.flags,
+        if (m.end <= lo || m.start >= hi) continue;
+        pieces[n++] = (struct md_mapping){m.start > lo ? m.start : lo, m.end < hi ? m.end : hi, prot, m.flags,
                                           false, m.inherited};
     }
     for (size_t i = 0; i < n; i++) {
@@ -251,8 +342,19 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
                 }
         }
     }
+    if (!inherited) {
+        uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
+        if (in_s < in_e && mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot))) {
+            int e = HOSTERR();
+            pthread_mutex_unlock(&p->lock);
+            return e;
+        }
+        if (lo != start) apply_page_prot(p, start);
+        if (hi != end && end - page != start) apply_page_prot(p, end - page);
+        else if (hi != end && lo == start) apply_page_prot(p, start);
+    }
     pthread_mutex_unlock(&p->lock);
-    md_watch_range_changed(start, end, false, prot);
+    md_watch_range_changed(lo, hi, false, prot);
     return 0;
 }
 

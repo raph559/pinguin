@@ -65,9 +65,13 @@ static int map_image(struct md_proc *p, int fd, image *im) {
     hi = (hi + page - 1) & ~(page - 1);
     uint64_t base = 0;
     if (im->eh.e_type == ET_DYN) {
-        void *res = mmap(NULL, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        // Aligned to the page size the guest is told (AT_PAGESZ), which the host may not give by itself.
+        void *res = mmap(NULL, hi - lo + page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (res == MAP_FAILED) return -MD_ENOMEM;
-        base = (uint64_t)(uintptr_t)res - lo;
+        uint64_t raw = (uint64_t)(uintptr_t)res, aligned = (raw + page - 1) & ~(page - 1);
+        if (aligned > raw) munmap(res, aligned - raw);
+        if (aligned + (hi - lo) < raw + hi - lo + page) munmap((void *)(uintptr_t)(aligned + hi - lo), raw + page - aligned);
+        base = aligned - lo;
     } else {
         // A fixed-address image needs exactly its range free: never map over what is already there.
         void *res = mmap((void *)(uintptr_t)lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -97,10 +101,12 @@ static int map_image(struct md_proc *p, int fd, image *im) {
         }
         uint64_t file_end = seg + ph->p_filesz, mem_end = seg + ph->p_memsz;
         if (mem_end > file_end) {
-            uint64_t zero_end = (file_end + page - 1) & ~(page - 1);
+            // Guest pages are 4 KiB whatever the host's: the file part covers up to its 4 KiB boundary, so the
+            // zero-filled part starts there and no byte of the segment stays outside the map.
+            uint64_t zero_end = (file_end + 4095) & ~4095ull;
             if (ph->p_filesz && zero_end > file_end)
                 memset((void *)(uintptr_t)file_end, 0, (zero_end < mem_end ? zero_end : mem_end) - file_end);
-            uint64_t anon = ph->p_filesz ? zero_end : (seg & ~(page - 1));
+            uint64_t anon = ph->p_filesz ? zero_end : (seg & ~4095ull);
             if (mem_end > anon) {
                 int64_t r = md_mm_map(p, anon, mem_end - anon, prot | MD_PROT_WRITE,
                                       MD_MAP_PRIVATE | MD_MAP_ANONYMOUS | MD_MAP_FIXED, -1, 0);
@@ -202,7 +208,8 @@ static int load(struct md_proc *p, const char *path, const char *const *argv, co
     }
     if (!r) {
         snprintf(p->exe, sizeof(p->exe), "%s", abs);
-        p->brk_start = p->brk_cur = p->brk_end = exe->load_end;
+        // The kernel starts brk on a page boundary; glibc's malloc asserts it.
+        p->brk_start = p->brk_cur = p->brk_end = (exe->load_end + md_mm_page() - 1) & ~(md_mm_page() - 1);
         r = build_stack(p, exe, has_interp ? interp : NULL, path, argv, envp, sp);
         *entry = has_interp ? interp->base + interp->eh.e_entry : exe->base + exe->eh.e_entry;
     }

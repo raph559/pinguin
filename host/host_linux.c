@@ -29,8 +29,14 @@ void md_host_jit_flush(void *rx, size_t len) {
     __builtin___clear_cache((char *)rx, (char *)rx + len);
 }
 
+// MD_NATIVE_PAGE_SIZE=16384 makes the layer round and report pages as on iOS, to reproduce its behavior here.
 size_t md_host_page_size(void) {
-    return (size_t)sysconf(_SC_PAGESIZE);
+    static size_t size;
+    if (!size) {
+        const char *forced = getenv("MD_NATIVE_PAGE_SIZE");
+        size = forced ? (size_t)strtoul(forced, NULL, 0) : (size_t)sysconf(_SC_PAGESIZE);
+    }
+    return size;
 }
 
 int md_host_errno_to_linux(int host_errno) {
