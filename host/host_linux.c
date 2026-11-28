@@ -1,0 +1,80 @@
+#define _GNU_SOURCE
+#include "host.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/sysmacros.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+const size_t md_host_ctx_offset = 0;
+const int md_host_ctx_register_ro = 0;
+
+int md_host_jit_reserve(size_t size, md_jit_region *out) {
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return -md_host_errno_to_linux(errno);
+    out->rw = out->rx = p;
+    out->size = size;
+    return 0;
+}
+
+void md_host_jit_flush(void *rx, size_t len) {
+    __builtin___clear_cache((char *)rx, (char *)rx + len);
+}
+
+size_t md_host_page_size(void) {
+    return (size_t)sysconf(_SC_PAGESIZE);
+}
+
+int md_host_errno_to_linux(int host_errno) {
+    return host_errno;
+}
+
+int md_host_open_flags(int linux_flags) {
+    return linux_flags;
+}
+
+void md_host_stat_to_linux(const struct stat *s, struct md_linux_stat *out) {
+    *out = (struct md_linux_stat){
+        .st_dev = s->st_dev, .st_ino = s->st_ino, .st_mode = s->st_mode, .st_nlink = (uint32_t)s->st_nlink,
+        .st_uid = s->st_uid, .st_gid = s->st_gid, .st_rdev = s->st_rdev, .st_size = s->st_size,
+        .st_blksize = (int32_t)s->st_blksize, .st_blocks = s->st_blocks,
+        .st_atim = {s->st_atim.tv_sec, s->st_atim.tv_nsec},
+        .st_mtim = {s->st_mtim.tv_sec, s->st_mtim.tv_nsec},
+        .st_ctim = {s->st_ctim.tv_sec, s->st_ctim.tv_nsec},
+    };
+}
+
+void md_host_stat_to_statx(const struct stat *s, struct md_linux_statx *out) {
+    *out = (struct md_linux_statx){
+        .stx_mask = 0x7ff, .stx_blksize = (uint32_t)s->st_blksize, .stx_nlink = (uint32_t)s->st_nlink,
+        .stx_uid = s->st_uid, .stx_gid = s->st_gid, .stx_mode = (uint16_t)s->st_mode, .stx_ino = s->st_ino,
+        .stx_size = (uint64_t)s->st_size, .stx_blocks = (uint64_t)s->st_blocks,
+        .stx_atime = {s->st_atim.tv_sec, (uint32_t)s->st_atim.tv_nsec},
+        .stx_btime = {s->st_mtim.tv_sec, (uint32_t)s->st_mtim.tv_nsec},
+        .stx_ctime = {s->st_ctim.tv_sec, (uint32_t)s->st_ctim.tv_nsec},
+        .stx_mtime = {s->st_mtim.tv_sec, (uint32_t)s->st_mtim.tv_nsec},
+        .stx_rdev_major = major(s->st_rdev), .stx_rdev_minor = minor(s->st_rdev),
+        .stx_dev_major = major(s->st_dev), .stx_dev_minor = minor(s->st_dev),
+    };
+}
+
+int md_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespec *timeout) {
+    long r = syscall(SYS_futex, addr, FUTEX_WAIT_PRIVATE, expected, timeout, NULL, 0);
+    return r == 0 ? 0 : -md_host_errno_to_linux(errno);
+}
+
+int md_host_wake(_Atomic uint32_t *addr, int count) {
+    long r = syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, count, NULL, NULL, 0);
+    return r < 0 ? -md_host_errno_to_linux(errno) : (int)r;
+}
+
+uint64_t md_host_hwcap(void) {
+    return getauxval(AT_HWCAP) & ~MD_HWCAP_CPUID;
+}
+
+uint64_t md_host_hwcap2(void) {
+    return getauxval(AT_HWCAP2);
+}

@@ -7,7 +7,7 @@ MD_LD ?= $(MD_SYSROOT)/usr/lib/llvm-18/bin/ld.lld
 BUILD := build/linux
 CC := clang --target=aarch64-linux-gnu --sysroot=$(MD_SYSROOT)
 LDFLAGS := -fuse-ld=$(MD_LD)
-CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Iinclude -Icore -Ihost -I$(BUILD)
+CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Icore -Ihost -I$(BUILD)
 GUEST_CFLAGS := -static -nostdlib -ffreestanding -fno-stack-protector -O1
 
 CORE_C := $(wildcard core/*.c)

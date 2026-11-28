@@ -1,0 +1,35 @@
+#pragma once
+// Host backend interface. host_linux.c serves the build host's tests, host_darwin.c the app.
+#include "linux_abi.h"
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/stat.h>
+#include <time.h>
+
+typedef struct { void *rw; void *rx; size_t size; } md_jit_region;
+
+int md_host_jit_reserve(size_t size, md_jit_region *out);
+void md_host_jit_flush(void *rx, size_t len);
+size_t md_host_page_size(void);
+
+int md_host_errno_to_linux(int host_errno);
+int md_host_open_flags(int linux_flags);
+void md_host_stat_to_linux(const struct stat *host, struct md_linux_stat *out);
+void md_host_stat_to_statx(const struct stat *host, struct md_linux_statx *out);
+
+// Waits while *addr == expected; returns 0, or -MD_ETIMEDOUT / -MD_EAGAIN / -MD_EINTR.
+int md_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespec *timeout);
+int md_host_wake(_Atomic uint32_t *addr, int count);
+
+uint64_t md_host_hwcap(void);
+uint64_t md_host_hwcap2(void);
+
+// While guest code runs, [thread register + md_host_ctx_offset] holds the guest context pointer.
+extern const size_t md_host_ctx_offset;
+// 1 when the translator reads TPIDRRO_EL0 (Darwin), 0 when it reads TPIDR_EL0 (Linux).
+extern const int md_host_ctx_register_ro;
+
+// Installs the handler that routes guest faults to md_fault_from_host(); called once.
+void md_host_install_fault_handler(void);
