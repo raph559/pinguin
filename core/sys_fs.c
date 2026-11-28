@@ -18,6 +18,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -405,20 +406,25 @@ SYS(statx) {
 
 struct linux_statfs { int64_t type, bsize, blocks, bfree, bavail, files, ffree; int32_t fsid[2]; int64_t namelen, frsize, flags, spare[4]; };
 
-static long fill_statfs(struct linux_statfs *s) {
+// The real size and free space of the disk the guest root is on: a made-up 32 GiB free let Steam plan installs that
+// would fill the phone. Reported as ext4, which is what programs expect of a Linux root.
+static long fill_statfs(struct md_proc *p, struct linux_statfs *s) {
+    struct statvfs host;
+    if (fstatvfs(p->root_fd, &host)) return HOSTERR();
     memset(s, 0, sizeof(*s));
     s->type = 0xef53;
-    s->bsize = s->frsize = 4096;
-    s->blocks = 16 * 1024 * 1024;
-    s->bfree = s->bavail = 8 * 1024 * 1024;
-    s->files = 1 << 20;
-    s->ffree = 1 << 19;
+    s->bsize = s->frsize = host.f_frsize ? host.f_frsize : 4096;
+    s->blocks = host.f_blocks;
+    s->bfree = host.f_bfree;
+    s->bavail = host.f_bavail;
+    s->files = host.f_files;
+    s->ffree = host.f_ffree;
     s->namelen = 255;
     return 0;
 }
 
-SYS(statfs) { UNUSED_ARGS; return fill_statfs(G(a1)); }
-SYS(fstatfs) { UNUSED_ARGS; return fill_statfs(G(a1)); }
+SYS(statfs) { UNUSED_ARGS; return fill_statfs(PROC(ctx), G(a1)); }
+SYS(fstatfs) { UNUSED_ARGS; return fill_statfs(PROC(ctx), G(a1)); }
 
 SYS(faccessat2) {
     UNUSED_ARGS;
@@ -587,7 +593,15 @@ SYS(unlinkat) {
     char abs[MD_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
-    if (unlinkat(root_fd(ctx), md_vfs_host_rel(abs), (a2 & MD_AT_REMOVEDIR) ? AT_REMOVEDIR : 0)) return HOSTERR();
+    if (unlinkat(root_fd(ctx), md_vfs_host_rel(abs), (a2 & MD_AT_REMOVEDIR) ? AT_REMOVEDIR : 0)) {
+        // Darwin answers EPERM for unlinking a directory where Linux answers EISDIR, which programs (Steam's file
+        // code) take as "remove it as a directory".
+        struct stat st;
+        if (errno == EPERM && !(a2 & MD_AT_REMOVEDIR) &&
+            !fstatat(root_fd(ctx), md_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode))
+            return -MD_EISDIR;
+        return HOSTERR();
+    }
     if (!(a2 & MD_AT_REMOVEDIR)) md_net_unlinked(abs);
     return 0;
 }

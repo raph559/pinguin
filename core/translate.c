@@ -65,6 +65,8 @@ static inline uint8_t *rw_of(uint64_t rx) { return (uint8_t *)jit.rw + (rx - (ui
 static inline uint64_t rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + used; }
 
 int md_cache_init(size_t jit_bytes) {
+    const char *kib = getenv("MD_NATIVE_JIT_KB");  // a small cache makes tests reset it often
+    if (kib && strtoull(kib, NULL, 0)) jit_bytes = (size_t)strtoull(kib, NULL, 0) << 10;
     int r = md_host_jit_reserve(jit_bytes, &jit);
     if (r) return r;
     block_map = calloc((size_t)1 << MAP_BITS, sizeof(*block_map));
@@ -129,28 +131,41 @@ uint64_t md_cache_generation(void) {
     return __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
 }
 
+// Writers may run without the translator's lock: one claims the slot (BUSY matches no guest pc, so md_lookup
+// misses meanwhile) and the others leave it, which only means a later miss fills it.
+#define BUSY 1ull
 static void fill_slot(uint64_t pc, uint64_t entry) {
     struct md_lookup_entry *slot = lookup_slot(pc);
-    __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
+    uint64_t old = __atomic_load_n(&slot->guest_pc, __ATOMIC_RELAXED);
+    if (old == BUSY || (old == pc && __atomic_load_n(&slot->entry, __ATOMIC_RELAXED) == entry)) return;
+    if (!__atomic_compare_exchange_n(&slot->guest_pc, &old, BUSY, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
     __atomic_store_n(&slot->entry, entry, __ATOMIC_RELEASE);
     __atomic_store_n(&slot->guest_pc, pc, __ATOMIC_RELEASE);
 }
 
+// Safe without the lock: a slot only goes from empty to one block's pc (its entry written first) and later to
+// TOMBSTONE, and is reused only after a reset, which no reader overlaps.
 static uint64_t map_find(uint64_t pc) {
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     for (size_t i = (pc >> 2) & mask;; i = (i + 1) & mask) {
-        if (block_map[i].guest_pc == pc) return block_map[i].entry;
-        if (!block_map[i].guest_pc) return 0;
+        uint64_t at = __atomic_load_n(&block_map[i].guest_pc, __ATOMIC_ACQUIRE);
+        if (at == pc) return __atomic_load_n(&block_map[i].entry, __ATOMIC_RELAXED);
+        if (!at) return 0;
     }
+}
+
+void *md_cache_lookup(uint64_t guest_pc) {
+    uint64_t entry = map_find(guest_pc);
+    if (entry) fill_slot(guest_pc, entry);
+    return (void *)(uintptr_t)entry;
 }
 
 static void map_insert(uint64_t pc, uint64_t entry) {
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     size_t i = (pc >> 2) & mask;
-    while (block_map[i].guest_pc && block_map[i].guest_pc != TOMBSTONE && block_map[i].guest_pc != pc) i = (i + 1) & mask;
-    if (block_map[i].guest_pc == TOMBSTONE) tombstones--;
-    block_map[i].guest_pc = pc;
-    block_map[i].entry = entry;
+    while (block_map[i].guest_pc && block_map[i].guest_pc != pc) i = (i + 1) & mask;  // tombstones stay until a reset
+    __atomic_store_n(&block_map[i].entry, entry, __ATOMIC_RELAXED);
+    __atomic_store_n(&block_map[i].guest_pc, pc, __ATOMIC_RELEASE);
     block_count++;
     fill_slot(pc, entry);
 }
@@ -612,7 +627,7 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub)
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     for (size_t i = (guest_pc >> 2) & mask; block_map[i].guest_pc; i = (i + 1) & mask) {
         if (block_map[i].guest_pc == guest_pc && block_map[i].entry == entry) {
-            block_map[i].guest_pc = TOMBSTONE;
+            __atomic_store_n(&block_map[i].guest_pc, TOMBSTONE, __ATOMIC_RELEASE);
             block_count--;
             tombstones++;
             break;

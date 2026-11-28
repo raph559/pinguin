@@ -1,5 +1,6 @@
 #include "dispatch.h"
 #include "translate.h"
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <time.h>
 
@@ -21,15 +22,25 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             else ctx->terminate = 1;
             continue;
         }
-        void *entry = md_translate(ctx->pc);
-        while (atomic_load(&md_barrier)) {
-            struct timespec t = {0, 1000000};
-            nanosleep(&t, NULL);
-            entry = NULL;
-        }
-        if (!entry) continue;  // the cache was reset while waiting: translate again
-        ctx->cache_gen = md_cache_generation();
+        // Counted before looking the block up, so that a reset (which waits for this count to reach zero) cannot
+        // reuse the cache during the lookup or between it and the entry. Most lookups find their block, without the
+        // translator's lock: every thread used to take it here, hundreds of thousands of times a second.
         atomic_fetch_add(&md_in_guest, 1);
+        if (atomic_load(&md_barrier)) {
+            atomic_fetch_sub(&md_in_guest, 1);
+            while (atomic_load(&md_barrier)) {
+                struct timespec t = {0, 1000000};
+                nanosleep(&t, NULL);
+            }
+            continue;
+        }
+        void *entry = md_cache_lookup(ctx->pc);
+        if (!entry) {
+            atomic_fetch_sub(&md_in_guest, 1);
+            md_translate(ctx->pc);  // under the lock; it resets the cache when full
+            continue;               // and the next lookup finds it, unless it was retired meanwhile
+        }
+        ctx->cache_gen = md_cache_generation();
         uint32_t reason = md_enter(ctx, entry);
         atomic_fetch_sub(&md_in_guest, 1);
         switch (reason) {

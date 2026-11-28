@@ -15,6 +15,9 @@ extern void (*md_translate_emit_hook)(uint32_t word);
 // Patches the exit at rec_rx to branch straight to the translated target; false when out of range.
 bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t generation);
 uint64_t md_cache_generation(void);
+// The translated entry for guest_pc, or NULL, without the translator's lock; also refills md_lookup's slot. The
+// caller must be counted in md_in_guest, so that no reset runs meanwhile.
+void *md_cache_lookup(uint64_t guest_pc);
 // Bytes of the translation cache in use.
 size_t md_cache_used(void);
 // The translation cache's executable and writable mappings (the same memory).

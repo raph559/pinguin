@@ -1,7 +1,7 @@
 import os
 import unittest
 
-from native_helpers import BUILD, TempRoot, build, run_guest
+from native_helpers import BUILD, ROOT, TempRoot, build, run_guest
 
 
 class MemoryTests(unittest.TestCase):
@@ -49,6 +49,23 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=900)
         self.assertEqual(result.stdout, b"flips True\nrestore 0\nall writable True True\ncovered True\nwritten\n",
                          result.stderr[-2000:])
+
+    def test_statvfs_reports_the_disk_and_unlinking_a_directory(self):
+        # Steam plans installs with this: a made-up free space let it plan ones that would fill the phone.
+        code = ("import errno, os\n"
+                "s = os.statvfs('/')\n"
+                "print(s.f_bavail * s.f_frsize)\n"
+                "os.makedirs('/tmp/md-dir', exist_ok=True)\n"
+                "try:\n"
+                "    os.unlink('/tmp/md-dir')\n"
+                "except OSError as e:\n"
+                "    print(errno.errorcode[e.errno])\n"
+                "os.rmdir('/tmp/md-dir')\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        lines = result.stdout.decode().split("\n")
+        host = os.statvfs(ROOT)
+        self.assertAlmostEqual(int(lines[0]), host.f_bavail * host.f_frsize, delta=2 << 30, msg=result.stderr[-2000:])
+        self.assertEqual(lines[1], "EISDIR", result.stderr[-2000:])
 
     def test_madvise_dontneed_gives_private_memory_back(self):
         # Released memory reads as zero, even if made inaccessible first; shared memory keeps its contents; a part
