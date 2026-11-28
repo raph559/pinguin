@@ -4,6 +4,7 @@
 // this process, as Pinguin runs an X server and its clients. --export-unix relays a host socket to a guest one.
 #include "mdnative.h"
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,19 @@
 #include <unistd.h>
 
 static const char *root, *cwd;
+
+static double test_mixed(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, uint32_t f, int64_t g, int8_t h,
+                         int16_t i, float j, double k) {
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + (double)f * 6 + (double)g * 7 + h * 8 + i * 9 + j * 10 + k * 11;
+}
+
+static float test_halve(float x) { return x / 2; }
+
+// Registered when MD_TEST_HOSTCALLS is set, for tests/guest/hostcall.c.
+static const md_native_hostcall test_hostcalls[] = {
+    {(const void *)test_mixed, "dcbhHiulchfd"},
+    {(const void *)test_halve, "ff"},
+};
 static const char *env[256];
 
 static int run(const char *const *argv) {
@@ -122,6 +136,7 @@ int main(int argc, char **argv) {
             argv[j] = NULL;
             programs[nprograms++] = (const char **)&argv[j + 1];
         }
+    if (getenv("MD_TEST_HOSTCALLS")) md_native_set_hostcalls(test_hostcalls, 2);
     for (int k = 0; k < nexports; k++) {
         pthread_t t;
         pthread_create(&t, NULL, export, exports[k]);

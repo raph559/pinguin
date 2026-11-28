@@ -8,6 +8,17 @@ class RunTests(unittest.TestCase):
     def setUpClass(cls):
         build()
 
+    def test_hostcall(self):
+        root = TempRoot()
+        try:
+            target = root.path / "hostcall"
+            target.write_bytes((BUILD / "guest/hostcall").read_bytes())
+            target.chmod(0o755)
+            result = run_guest(["/hostcall"], root=root.path, host_env={"MD_TEST_HOSTCALLS": "1"})
+        finally:
+            root.cleanup()
+        self.assertEqual(result.stdout, b"HOSTCALL ok\n", result.stderr)
+
     def test_static_hello(self):
         root = TempRoot()
         try:

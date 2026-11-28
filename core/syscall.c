@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "hostcall.h"
 #include "procs.h"
 #include "linux_abi.h"
 #include <stdarg.h>
@@ -44,6 +45,7 @@ int md_trace_syscalls = -1;
 
 long md_syscall(md_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
+    if (nr == MD_SYS_HOSTCALL) return md_hostcall(ctx);
     if (md_trace_syscalls < 0) md_trace_syscalls = getenv("MD_NATIVE_TRACE") ? atoi(getenv("MD_NATIVE_TRACE")) : 0;
     if (nr < MAX_SYSCALL && handlers[nr]) {
         uint64_t a0 = ctx->x[0];
