@@ -10,7 +10,6 @@ from pathlib import Path
 
 from native_helpers import BUILD, NATIVE, QEMU, ROOT, SYSROOT, build
 
-IOS = NATIVE.parent
 CALLBACK = C.CFUNCTYPE(None, C.c_void_p, C.c_uint, C.c_uint, C.c_void_p)
 WIDTH, HEIGHT = 854, 480
 # An X11 connection setup (little endian, protocol 11.0, no authorization), tried on both transports.
@@ -55,7 +54,7 @@ class X11Tests(unittest.TestCase):
     def setUpClass(cls):
         build()
         library = BUILD / "librfb-host.so"
-        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(IOS / "App/RFB.c"), "-o", str(library)], check=True)
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/App/RFB.c"), "-o", str(library)], check=True)
         cls.rfb = C.CDLL(str(library))
         cls.rfb.md_rfb_new.argtypes, cls.rfb.md_rfb_new.restype = [C.c_int], C.c_void_p
         cls.rfb.md_rfb_pointer.argtypes = [C.c_void_p, C.c_uint16, C.c_uint16, C.c_uint8]

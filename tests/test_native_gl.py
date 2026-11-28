@@ -12,7 +12,6 @@ from pathlib import Path
 from native_helpers import BUILD, NATIVE, ROOT, build
 from test_native_x11 import CALLBACK, HEIGHT, WIDTH, mdlinux
 
-IOS = NATIVE.parent
 LIBS = ROOT / "usr/lib/aarch64-linux-gnu"
 ES2GEARS = Path.home() / ".cache/pinguin-native/x11-debs/mesa-utils-bin/usr/bin/es2gears_x11.aarch64-linux-gnu"
 
@@ -36,7 +35,7 @@ class GLTests(unittest.TestCase):
             shutil.copy2(BUILD / "gl" / lib, ROOT / "opt/pinguin/gl" / lib)
         shutil.copy2(ES2GEARS, ROOT / "opt/pinguin/es2gears_x11")
         library = BUILD / "librfb-host.so"
-        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(IOS / "App/RFB.c"), "-o", str(library)], check=True)
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/App/RFB.c"), "-o", str(library)], check=True)
         cls.rfb = C.CDLL(str(library))
         cls.rfb.md_rfb_new.argtypes, cls.rfb.md_rfb_new.restype = [C.c_int], C.c_void_p
         cls.rfb.md_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
