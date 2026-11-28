@@ -58,12 +58,18 @@ def guest_of(root, host):
     return "/" + str(host.relative_to(root))
 
 
-def collect(root):
-    wanted, queue = set(), list(PROGRAMS + FILES + [f"/usr/bin/{name}" for name in COREUTILS])
+# Parts of the standalone CPython the guest does not need.
+PYTHON_TREE_SKIP = ("bin/idle", "bin/pip", "bin/pydoc", "lib/libpython", "include/", "share/", "lib/pkgconfig/", "lib/libtcl", "lib/libtk",
+                    "lib/itcl", "lib/tcl", "lib/tk", "lib/thread", "lib/sqlite", "lib/python3.14/config-")
+
+
+def collect(root, ubuntu_python=True):
+    programs = [x for x in PROGRAMS if ubuntu_python or not x.startswith("/usr/bin/python3")]
+    wanted, queue = set(), list(programs + FILES + [f"/usr/bin/{name}" for name in COREUTILS])
     for tree in TREES:
         for dirpath, dirnames, names in os.walk(root / tree.lstrip("/")):
             queue += [guest_of(root, Path(dirpath) / n) for n in names + dirnames]
-    for lib in sorted((root / "usr/lib").glob("python3.*")):
+    for lib in sorted((root / "usr/lib").glob("python3.*")) if ubuntu_python else []:
         for dirpath, dirnames, names in os.walk(lib):
             dirnames[:] = [d for d in dirnames if d not in PYTHON_SKIP]
             queue += [guest_of(root, Path(dirpath) / n) for n in names]
@@ -92,10 +98,37 @@ def collect(root):
     return sorted(wanted)
 
 
-def native_root(root, extras, output):
-    """Writes output from the guest root directory plus extras, a map of guest path to host file."""
+def python_tree(tar, python):
+    """Adds a standalone CPython (its `python` directory) at /opt/python, and points /usr/bin/python3 at it."""
+    for path in sorted(python.rglob("*")):
+        rel = path.relative_to(python).as_posix()
+        parts = rel.split("/")
+        if rel.startswith(PYTHON_TREE_SKIP) or any(p in PYTHON_SKIP - {"__pycache__"} for p in parts) or "_tkinter" in parts[-1]:
+            continue
+        info = tar.gettarinfo(str(path), arcname="opt/python/" + rel)
+        info.uid = info.gid = 1000
+        info.uname = info.gname = "deck"
+        if info.isfile():
+            with open(path, "rb") as f:
+                tar.addfile(info, f)
+        else:
+            tar.addfile(info)
+    for name in ("usr/bin/python3", "usr/bin/python3.14"):
+        link = tarfile.TarInfo(name)
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/opt/python/bin/python3.14"
+        link.uid = link.gid = 1000
+        tar.addfile(link)
+
+
+def native_root(root, extras, output, python=None):
+    """Writes output from the guest root directory plus extras, a map of guest path to host file. With `python`, a
+    standalone CPython directory, that replaces the root's Python: iOS cannot load Ubuntu's, a fixed-address
+    (ET_EXEC) program linked at 0x400000, inside the 4 GiB the host keeps unmapped."""
     with tarfile.open(output, "w", format=tarfile.GNU_FORMAT) as tar:
-        for guest in collect(root):
+        if python:
+            python_tree(tar, Path(python))
+        for guest in collect(root, ubuntu_python=python is None):
             info = tar.gettarinfo(str(root / guest.lstrip("/")), arcname=guest.lstrip("/"))
             info.uid = info.gid = 1000
             info.uname = info.gname = "deck"

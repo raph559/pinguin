@@ -14,6 +14,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import zipfile
 
@@ -27,6 +28,11 @@ NATIVE_CACHE = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/ping
 # ANGLE's EGL and GLESv2 frameworks are taken from UTM's release: only they are embedded, not UTM or QEMU.
 UTM_IPA = ("UTM-JIT.ipa", "https://github.com/utmapp/UTM/releases/download/v5.0.9-2/UTM.ipa",
            "81a01267b5785e10e868e6ad8a471efa66e267fb8f189fd971c6511a48bcc0c5")
+# A position-independent CPython for the guest: Ubuntu's python3 is linked at a fixed address iOS keeps unmapped.
+PYTHON = ("cpython-3.14.10+20261124-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/"
+          "cpython-3.14.10%2B20261124-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "2f5df923b202f9054b665c4b4c6ee3fc08bf1ec46cc640bb68ec52aecc658d30")
 
 
 def fetch(name, url, sha256):
@@ -114,6 +120,18 @@ def embed_angle(app):
     print(f"Embedded ANGLE: {', '.join(sorted(copied))}", flush=True)
 
 
+def standalone_python():
+    """Unpacks the pinned CPython build once, in its own directory, and returns its `python` directory."""
+    archive = fetch(*PYTHON)
+    target = CACHE / ("python-" + PYTHON[2][:16])
+    if not (target / "python/bin/python3.14").is_file():
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True)
+        with tarfile.open(archive) as tar:
+            tar.extractall(target, filter="data")
+    return target / "python"
+
+
 def guest_root(app):
     env = NATIVE_CACHE / "env.sh"
     if not env.exists():
@@ -127,7 +145,7 @@ def guest_root(app):
               "/opt/pinguin/gl/libEGL.so.1": gl / "libEGL.so.1", "/opt/pinguin/gl/libGLESv2.so.2": gl / "libGLESv2.so.2",
               "/opt/pinguin/es2gears_x11": mesa / "es2gears_x11.aarch64-linux-gnu",
               "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu"}
-    native_root(root, extras, app / "NativeRoot.tar")
+    native_root(root, extras, app / "NativeRoot.tar", python=standalone_python())
 
 
 def package(version, build):

@@ -78,7 +78,8 @@ static int map_image(struct md_proc *p, int fd, image *im) {
         if (res == MAP_FAILED) return -MD_ENOMEM;
         if (res != (void *)(uintptr_t)lo) {
             munmap(res, hi - lo);
-            md_log(p, "cannot place a fixed-address image at 0x%llx", (unsigned long long)lo);
+            md_log(p, "cannot place a fixed-address (non-PIE) image at 0x%llx: the host keeps that range; this program "
+                  "needs a position-independent build", (unsigned long long)lo);
             return -MD_ENOMEM;
         }
     }
