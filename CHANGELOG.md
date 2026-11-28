@@ -19,4 +19,4 @@ All notable changes to Pinguin are documented in this file.
 
 ### Tooling and Repository
 - Standalone extraction from Pinguin into the `pinguin` repository under the Apache-2.0 license.
-- Documentation (`docs/architecture.md`, `docs/syscalls.md`, `docs/embedding.md`), GitHub Actions CI, issue/PR templates, and GitHub Pages site (`site/`).
+- Documentation (`docs/architecture.md`, `docs/syscalls.md`, `docs/embedding.md`), GitHub Actions CI, issue/PR templates, and project site source (`site/`, not published).
