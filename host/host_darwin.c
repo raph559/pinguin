@@ -1,0 +1,409 @@
+// Darwin (iOS) backend: debugger-authorized JIT memory, TSD-based context register, Mach exception handling
+// for code-write and guest faults, and Darwin-to-Linux constant translation.
+#include "host.h"
+#include "ctx_layout.h"
+#include <TargetConditionals.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+
+extern kern_return_t mach_vm_remap(vm_map_t target_task, mach_vm_address_t *target_address, mach_vm_size_t size,
+                                   mach_vm_offset_t mask, int flags, vm_map_t src_task, mach_vm_address_t src_address,
+                                   boolean_t copy, vm_prot_t *cur_protection, vm_prot_t *max_protection,
+                                   vm_inherit_t inheritance);
+
+size_t md_host_ctx_offset;
+const int md_host_ctx_register_ro = 1;
+static pthread_key_t ctx_key;
+static pthread_once_t key_once = PTHREAD_ONCE_INIT;
+
+static void make_key(void) {
+    pthread_key_create(&ctx_key, NULL);
+    // Darwin's TSD array starts at TPIDRRO_EL0 (low 3 bits masked); a key indexes it directly.
+    md_host_ctx_offset = (size_t)ctx_key * sizeof(void *);
+}
+
+void md_host_bind_ctx(void *ctx) {
+    pthread_once(&key_once, make_key);
+    pthread_setspecific(ctx_key, ctx);
+}
+
+// ---- JIT memory, as UTM's QEMU allocates it under a debugger on iOS 26 and later ----
+
+static int debugger_attached(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info;
+    size_t size = sizeof(info);
+    info.kp_proc.p_flag = 0;
+    if (sysctl(mib, 4, &info, &size, NULL, 0) == -1) return 0;
+    return (info.kp_proc.p_flag & P_TRACED) != 0;
+}
+
+static void prepare_jit_region(mach_vm_address_t addr, size_t len) {
+    // StikDebug's script answers this breakpoint by authorizing the region's executable pages (TXM).
+    __asm__ volatile("mov x0, %0\n mov x1, %1\n brk #0x69" : : "r"(addr), "r"(len) : "x0", "x1");
+}
+
+int md_host_jit_reserve(size_t size, md_jit_region *out) {
+    pthread_once(&key_once, make_key);
+    int first_prot = PROT_READ | PROT_WRITE;
+    if (__builtin_available(iOS 26, *)) first_prot = PROT_READ | PROT_EXEC;
+    void *rw = mmap(NULL, size, first_prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (rw == MAP_FAILED) return -md_host_errno_to_linux(errno);
+    mach_vm_address_t rx = 0;
+    vm_prot_t cur, max;
+    kern_return_t kr = mach_vm_remap(mach_task_self(), &rx, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                                     (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) { munmap(rw, size); return -MD_ENOMEM; }
+    if (mprotect((void *)(uintptr_t)rx, size, PROT_READ | PROT_EXEC)) {
+        munmap((void *)(uintptr_t)rx, size);
+        munmap(rw, size);
+        return -MD_EACCES;
+    }
+    if (__builtin_available(iOS 26, *)) {
+        if (debugger_attached()) prepare_jit_region(rx, size);
+        if (mprotect(rw, size, PROT_READ | PROT_WRITE)) {
+            munmap((void *)(uintptr_t)rx, size);
+            munmap(rw, size);
+            return -MD_EACCES;
+        }
+    }
+    out->rw = rw;
+    out->rx = (void *)(uintptr_t)rx;
+    out->size = size;
+    return 0;
+}
+
+void md_host_jit_flush(void *rx, size_t len) {
+    sys_icache_invalidate(rx, len);
+}
+
+size_t md_host_page_size(void) {
+    return (size_t)getpagesize();
+}
+
+// ---- constants ----
+
+int md_host_errno_to_linux(int e) {
+    switch (e) {
+    case EAGAIN: return MD_EAGAIN;
+    case EDEADLK: return MD_EDEADLK;
+    case ENAMETOOLONG: return MD_ENAMETOOLONG;
+    case ENOTEMPTY: return MD_ENOTEMPTY;
+    case ELOOP: return MD_ELOOP;
+    case ENOSYS: return MD_ENOSYS;
+    case ETIMEDOUT: return MD_ETIMEDOUT;
+    case ECONNREFUSED: return MD_ECONNREFUSED;
+    case EINPROGRESS: return MD_EINPROGRESS;
+    case EALREADY: return MD_EALREADY;
+    case ENOTSOCK: return MD_ENOTSOCK;
+    case EADDRINUSE: return MD_EADDRINUSE;
+    case ECONNRESET: return MD_ECONNRESET;
+    case ENOBUFS: return MD_ENOBUFS;
+    case EISCONN: return MD_EISCONN;
+    case ENOTCONN: return MD_ENOTCONN;
+    case EOVERFLOW: return MD_EOVERFLOW;
+    case ENODATA: return MD_ENODATA;
+    case ETIME: return MD_ETIME;
+    case EOPNOTSUPP: return MD_EOPNOTSUPP;
+    case ENOTSUP: return MD_EOPNOTSUPP;
+    case EDESTADDRREQ: return 89;
+    case EMSGSIZE: return 90;
+    case EPROTOTYPE: return 91;
+    case ENOPROTOOPT: return 92;
+    case EPROTONOSUPPORT: return 93;
+    case EAFNOSUPPORT: return 97;
+    case EADDRNOTAVAIL: return 99;
+    case ENETDOWN: return 100;
+    case ENETUNREACH: return 101;
+    case ECONNABORTED: return 103;
+    case EHOSTUNREACH: return 113;
+    case ESTALE: return 116;
+    case EDQUOT: return 122;
+    case EILSEQ: return 84;
+    case ECANCELED: return 125;
+    default: return e <= 34 ? e : MD_EIO;  // 1..34 agree between Darwin and Linux
+    }
+}
+
+int md_host_open_flags(int l) {
+    int h = l & MD_O_ACCMODE;
+    if (l & MD_O_CREAT) h |= O_CREAT;
+    if (l & MD_O_EXCL) h |= O_EXCL;
+    if (l & MD_O_NOCTTY) h |= O_NOCTTY;
+    if (l & MD_O_TRUNC) h |= O_TRUNC;
+    if (l & MD_O_APPEND) h |= O_APPEND;
+    if (l & MD_O_NONBLOCK) h |= O_NONBLOCK;
+    if (l & MD_O_DIRECTORY) h |= O_DIRECTORY;
+    if (l & MD_O_NOFOLLOW) h |= O_NOFOLLOW;
+    if (l & MD_O_CLOEXEC) h |= O_CLOEXEC;
+    if ((l & MD_O_SYNC) == MD_O_SYNC) h |= O_SYNC;
+    else if (l & MD_O_DSYNC) h |= O_DSYNC;
+    return h;
+}
+
+void md_host_stat_to_linux(const struct stat *s, struct md_linux_stat *out) {
+    *out = (struct md_linux_stat){
+        .st_dev = (uint64_t)s->st_dev, .st_ino = s->st_ino, .st_mode = s->st_mode, .st_nlink = s->st_nlink,
+        .st_uid = s->st_uid, .st_gid = s->st_gid, .st_rdev = (uint64_t)s->st_rdev, .st_size = s->st_size,
+        .st_blksize = s->st_blksize, .st_blocks = s->st_blocks,
+        .st_atim = {s->st_atimespec.tv_sec, s->st_atimespec.tv_nsec},
+        .st_mtim = {s->st_mtimespec.tv_sec, s->st_mtimespec.tv_nsec},
+        .st_ctim = {s->st_ctimespec.tv_sec, s->st_ctimespec.tv_nsec},
+    };
+}
+
+void md_host_stat_to_statx(const struct stat *s, struct md_linux_statx *out) {
+    struct md_linux_stat st;
+    md_host_stat_to_linux(s, &st);
+    *out = (struct md_linux_statx){
+        .stx_mask = 0x7ff, .stx_blksize = (uint32_t)st.st_blksize, .stx_nlink = st.st_nlink, .stx_uid = st.st_uid,
+        .stx_gid = st.st_gid, .stx_mode = (uint16_t)st.st_mode, .stx_ino = st.st_ino, .stx_size = (uint64_t)st.st_size,
+        .stx_blocks = (uint64_t)st.st_blocks,
+        .stx_atime = {st.st_atim.tv_sec, (uint32_t)st.st_atim.tv_nsec, 0},
+        .stx_btime = {s->st_birthtimespec.tv_sec, (uint32_t)s->st_birthtimespec.tv_nsec, 0},
+        .stx_ctime = {st.st_ctim.tv_sec, (uint32_t)st.st_ctim.tv_nsec, 0},
+        .stx_mtime = {st.st_mtim.tv_sec, (uint32_t)st.st_mtim.tv_nsec, 0},
+    };
+}
+
+// ---- waiting (tests only; guest futexes use the core's queues) ----
+
+static pthread_mutex_t wait_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wait_cond = PTHREAD_COND_INITIALIZER;
+
+int md_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespec *timeout) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    if (timeout) {
+        until.tv_sec += timeout->tv_sec;
+        until.tv_nsec += timeout->tv_nsec;
+        if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+    }
+    pthread_mutex_lock(&wait_lock);
+    int r = 0;
+    while (atomic_load(addr) == expected) {
+        if (timeout) {
+            if (pthread_cond_timedwait(&wait_cond, &wait_lock, &until) == ETIMEDOUT) { r = -MD_ETIMEDOUT; break; }
+        } else {
+            pthread_cond_wait(&wait_cond, &wait_lock);
+        }
+    }
+    pthread_mutex_unlock(&wait_lock);
+    return r;
+}
+
+int md_host_wake(_Atomic uint32_t *addr, int count) {
+    (void)addr;
+    pthread_mutex_lock(&wait_lock);
+    pthread_cond_broadcast(&wait_cond);
+    pthread_mutex_unlock(&wait_lock);
+    return count;
+}
+
+// ---- CPU features ----
+
+static bool feature(const char *name) {
+    int value = 0;
+    size_t len = sizeof(value);
+    return sysctlbyname(name, &value, &len, NULL, 0) == 0 && value;
+}
+
+uint64_t md_host_hwcap(void) {
+    uint64_t h = (1ull << 0) | (1ull << 1);  // FP, ASIMD
+    if (feature("hw.optional.arm.FEAT_AES")) h |= 1ull << 3;
+    if (feature("hw.optional.arm.FEAT_PMULL")) h |= 1ull << 4;
+    if (feature("hw.optional.arm.FEAT_SHA1")) h |= 1ull << 5;
+    if (feature("hw.optional.arm.FEAT_SHA256")) h |= 1ull << 6;
+    if (feature("hw.optional.armv8_crc32")) h |= 1ull << 7;
+    if (feature("hw.optional.arm.FEAT_LSE")) h |= 1ull << 8;
+    if (feature("hw.optional.arm.FEAT_FP16")) h |= (1ull << 9) | (1ull << 10);
+    if (feature("hw.optional.arm.FEAT_RDM")) h |= 1ull << 12;
+    if (feature("hw.optional.arm.FEAT_JSCVT")) h |= 1ull << 13;
+    if (feature("hw.optional.arm.FEAT_FCMA")) h |= 1ull << 14;
+    if (feature("hw.optional.arm.FEAT_LRCPC")) h |= 1ull << 15;
+    if (feature("hw.optional.arm.FEAT_DPB")) h |= 1ull << 16;
+    if (feature("hw.optional.arm.FEAT_SHA3")) h |= 1ull << 17;
+    if (feature("hw.optional.arm.FEAT_DotProd")) h |= 1ull << 20;
+    if (feature("hw.optional.arm.FEAT_SHA512")) h |= 1ull << 21;
+    if (feature("hw.optional.arm.FEAT_FHM")) h |= 1ull << 23;
+    if (feature("hw.optional.arm.FEAT_DIT")) h |= 1ull << 24;
+    if (feature("hw.optional.arm.FEAT_LSE2")) h |= 1ull << 25;
+    if (feature("hw.optional.arm.FEAT_LRCPC2")) h |= 1ull << 26;
+    if (feature("hw.optional.arm.FEAT_FlagM")) h |= 1ull << 27;
+    if (feature("hw.optional.arm.FEAT_SSBS")) h |= 1ull << 28;
+    if (feature("hw.optional.arm.FEAT_SB")) h |= 1ull << 29;
+    return h;
+}
+
+uint64_t md_host_hwcap2(void) {
+    uint64_t h = 0;
+    if (feature("hw.optional.arm.FEAT_DPB2")) h |= 1ull << 0;
+    if (feature("hw.optional.arm.FEAT_FlagM2")) h |= 1ull << 7;
+    if (feature("hw.optional.arm.FEAT_FRINTTS")) h |= 1ull << 8;
+    if (feature("hw.optional.arm.FEAT_I8MM")) h |= 1ull << 13;
+    if (feature("hw.optional.arm.FEAT_BF16")) h |= 1ull << 14;
+    return h;
+}
+
+uint64_t md_host_idreg(uint32_t sysreg) {
+    // Values built from the features above; EL1 registers trap at EL0 on Darwin.
+    uint64_t caps = md_host_hwcap(), caps2 = md_host_hwcap2();
+    switch (sysreg) {
+    case 0xc000: return 0x610f0000;                                     // MIDR_EL1: Apple
+    case 0xc005: return 0x80000000;                                     // MPIDR_EL1
+    case 0xc020: return 0x1100000011111ull | (1ull << 48);              // ID_AA64PFR0_EL1: EL0-3 AArch64, FP16, DIT
+    case 0xc030: {                                                      // ID_AA64ISAR0_EL1
+        uint64_t v = 0;
+        if (caps & (1ull << 4)) v |= 2ull << 4; else if (caps & (1ull << 3)) v |= 1ull << 4;
+        if (caps & (1ull << 5)) v |= 1ull << 8;
+        if (caps & (1ull << 21)) v |= 2ull << 12; else if (caps & (1ull << 6)) v |= 1ull << 12;
+        if (caps & (1ull << 7)) v |= 1ull << 16;
+        if (caps & (1ull << 8)) v |= 2ull << 20;
+        if (caps & (1ull << 12)) v |= 1ull << 28;
+        if (caps & (1ull << 17)) v |= 1ull << 32;
+        if (caps & (1ull << 20)) v |= 1ull << 44;
+        if (caps & (1ull << 23)) v |= 1ull << 48;
+        if (caps2 & (1ull << 7)) v |= 2ull << 52; else if (caps & (1ull << 27)) v |= 1ull << 52;
+        return v;
+    }
+    case 0xc031: {                                                      // ID_AA64ISAR1_EL1
+        uint64_t v = 0;
+        if (caps2 & 1) v |= 2; else if (caps & (1ull << 16)) v |= 1;
+        if (caps & (1ull << 13)) v |= 1ull << 12;
+        if (caps & (1ull << 14)) v |= 1ull << 16;
+        if (caps & (1ull << 26)) v |= 2ull << 20; else if (caps & (1ull << 15)) v |= 1ull << 20;
+        if (caps2 & (1ull << 8)) v |= 1ull << 32;
+        if (caps & (1ull << 29)) v |= 1ull << 36;
+        if (caps2 & (1ull << 14)) v |= 1ull << 44;
+        if (caps2 & (1ull << 13)) v |= 1ull << 52;
+        return v;
+    }
+    default: return 0;
+    }
+}
+
+// ---- faults through Mach exceptions ----
+// Thread-level exception ports take precedence over the task-level ports a debugger installs, so guest faults
+// reach the layer even while StikDebug is attached.
+
+#pragma pack(4)
+typedef struct {
+    mach_msg_header_t head;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t thread;
+    mach_msg_port_descriptor_t task;
+    NDR_record_t ndr;
+    exception_type_t exception;
+    mach_msg_type_number_t code_count;
+    int64_t code[2];
+    int flavor;
+    mach_msg_type_number_t state_count;
+    natural_t state[614];
+    char trailer[64];
+} exc_request;
+
+typedef struct {
+    mach_msg_header_t head;
+    NDR_record_t ndr;
+    kern_return_t ret;
+    int flavor;
+    mach_msg_type_number_t state_count;
+    natural_t state[614];
+} exc_reply;
+#pragma pack()
+
+bool md_cache_contains(uint64_t host_pc);
+uint64_t md_cache_guest_pc(uint64_t host_pc);
+extern uint64_t md_fault_rec[4];
+void md_common_exit(void);
+
+static mach_port_t exception_port = MACH_PORT_NULL;
+static struct { mach_port_t thread; void *ctx; } bound[1024];
+static pthread_mutex_t bound_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void *ctx_of_thread(mach_port_t thread) {
+    void *ctx = NULL;
+    pthread_mutex_lock(&bound_lock);
+    for (int i = 0; i < 1024; i++) if (bound[i].thread == thread) { ctx = bound[i].ctx; break; }
+    pthread_mutex_unlock(&bound_lock);
+    return ctx;
+}
+
+static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
+    uint64_t pc = __darwin_arm_thread_state64_get_pc(*state);
+    uint64_t addr = req->code_count > 1 ? (uint64_t)req->code[1] : pc;
+    if (req->exception == EXC_BAD_ACCESS && md_fault_from_host(addr)) return KERN_SUCCESS;
+    if (!md_cache_contains(pc)) return KERN_FAILURE;
+    void *ctx = ctx_of_thread(req->thread.name);
+    if (!ctx) return KERN_FAILURE;
+    int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : req->code[0] == KERN_INVALID_ADDRESS ? 11 : 11;
+    md_guest_fault(ctx, sig, req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1, addr);
+    // Leave guest code through the common exit, as an exit stub would.
+    uint64_t sp = __darwin_arm_thread_state64_get_sp(*state) - 16;
+    ((uint64_t *)(uintptr_t)sp)[0] = state->__x[16];
+    ((uint64_t *)(uintptr_t)sp)[1] = state->__x[17];
+    __darwin_arm_thread_state64_set_sp(*state, sp);
+    state->__x[16] = (uint64_t)(uintptr_t)md_fault_rec;
+    state->__x[17] = md_cache_guest_pc(pc);
+    __darwin_arm_thread_state64_set_pc_fptr(*state, (void *)md_common_exit);
+    return KERN_SUCCESS;
+}
+
+static void *exception_server(void *unused) {
+    (void)unused;
+    for (;;) {
+        exc_request req;
+        if (mach_msg(&req.head, MACH_RCV_MSG | MACH_RCV_LARGE, 0, sizeof(req), exception_port, MACH_MSG_TIMEOUT_NONE,
+                     MACH_PORT_NULL) != MACH_MSG_SUCCESS)
+            continue;
+        exc_reply reply = {0};
+        reply.head.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(req.head.msgh_bits), 0);
+        reply.head.msgh_remote_port = req.head.msgh_remote_port;
+        reply.head.msgh_size = sizeof(reply);
+        reply.head.msgh_id = req.head.msgh_id + 100;
+        reply.ndr = NDR_record;
+        reply.flavor = req.flavor;
+        reply.state_count = req.state_count;
+        memcpy(reply.state, req.state, req.state_count * sizeof(natural_t));
+        reply.ret = req.flavor == ARM_THREAD_STATE64 ? handle(&req, (arm_thread_state64_t *)(void *)reply.state)
+                                                      : KERN_FAILURE;
+        mach_msg(&reply.head, MACH_SEND_MSG, reply.head.msgh_size, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
+                 MACH_PORT_NULL);
+        mach_port_deallocate(mach_task_self(), req.thread.name);
+        mach_port_deallocate(mach_task_self(), req.task.name);
+    }
+    return NULL;
+}
+
+void md_host_install_fault_handler(void) {
+    if (exception_port != MACH_PORT_NULL) return;
+    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &exception_port);
+    mach_port_insert_right(mach_task_self(), exception_port, exception_port, MACH_MSG_TYPE_MAKE_SEND);
+    pthread_t server;
+    pthread_create(&server, NULL, exception_server, NULL);
+    pthread_detach(server);
+}
+
+void md_host_thread_init(void) {
+    mach_port_t self = mach_thread_self();
+    thread_set_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION, exception_port,
+                               (exception_behavior_t)(EXCEPTION_STATE_IDENTITY | MACH_EXCEPTION_CODES),
+                               ARM_THREAD_STATE64);
+    void *ctx = pthread_getspecific(ctx_key);
+    pthread_mutex_lock(&bound_lock);
+    int slot = -1;
+    for (int i = 0; i < 1024; i++) {
+        if (bound[i].thread == self) { slot = i; break; }
+        if (slot < 0 && !bound[i].thread) slot = i;
+    }
+    if (slot >= 0) { bound[slot].thread = self; bound[slot].ctx = ctx; }
+    pthread_mutex_unlock(&bound_lock);
+}

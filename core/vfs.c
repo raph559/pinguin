@@ -97,7 +97,10 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
         if (is_virtual_dir(work)) continue;
         struct stat s;
         if (fstatat(p->root_fd, md_vfs_host_rel(work), &s, AT_SYMLINK_NOFOLLOW) != 0) {
-            if (errno == ENOENT && last) break;
+            if (errno == ENOENT && (last || !strcmp(work, "/dev"))) {
+                if (last) break;
+                continue;  // the device files are synthesized even when the root has no /dev
+            }
             int err = HOSTERR();
             free(names_storage);
             return err;

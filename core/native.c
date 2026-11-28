@@ -145,6 +145,10 @@ int md_native_run(const md_native_config *cfg) {
         md_host_install_fault_handler();
         initialized = true;
     }
+    if (md_x18_raw != (cfg->x18_raw != 0)) {
+        md_cache_invalidate_all();
+        md_x18_raw = cfg->x18_raw != 0;
+    }
     struct md_proc *p = md_proc_new(cfg->log_fd);
     if (!p) return 127 << 8;
     p->ppid = 1;

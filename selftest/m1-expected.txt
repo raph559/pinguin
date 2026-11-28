@@ -1,0 +1,14 @@
+PASS echo
+PASS arithmetic
+PASS pipeline
+PASS command_substitution
+PASS subshell_exit
+PASS ls_root
+PASS os_release
+PASS file_ops
+PASS python_sum
+PASS python_threads
+PASS trap
+PASS background_wait
+PASS segfault_status
+PASS sigpipe

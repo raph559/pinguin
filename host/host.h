@@ -29,14 +29,16 @@ uint64_t md_host_hwcap2(void);
 uint64_t md_host_idreg(uint32_t sysreg);
 
 // While guest code runs, [thread register + md_host_ctx_offset] holds the guest context pointer.
-extern const size_t md_host_ctx_offset;
+extern size_t md_host_ctx_offset;
 // 1 when the translator reads TPIDRRO_EL0 (Darwin), 0 when it reads TPIDR_EL0 (Linux).
 extern const int md_host_ctx_register_ro;
 
 // Installs the handler that routes host faults to md_fault_from_host(); called once.
 void md_host_install_fault_handler(void);
-// Per-thread setup (signal stack) for host threads that run guest code.
+// Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
+// Makes ctx reachable through the thread register while this host thread runs guest code.
+void md_host_bind_ctx(void *ctx);
 // Core entry for a host fault on addr; returns true when the faulting access may be retried.
 bool md_fault_from_host(uint64_t addr);
 // Records a fault in guest code that the layer did not handle, for delivery as SIGSEGV/SIGBUS.

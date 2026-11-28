@@ -14,7 +14,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-const size_t md_host_ctx_offset = 0;
+size_t md_host_ctx_offset = 0;
 const int md_host_ctx_register_ro = 0;
 
 int md_host_jit_reserve(size_t size, md_jit_region *out) {
@@ -154,4 +154,8 @@ void md_host_thread_init(void) {
     ss.ss_size = 256 * 1024;
     ss.ss_sp = malloc(ss.ss_size);
     if (ss.ss_sp) sigaltstack(&ss, NULL);
+}
+
+void md_host_bind_ctx(void *ctx) {
+    (void)ctx;  // md_enter sets TPIDR_EL0 itself
 }

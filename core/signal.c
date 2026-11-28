@@ -1,13 +1,17 @@
 #include "md_signal.h"
 #include "linux_abi.h"
 #include "procs.h"
+#include "host.h"
 #include <stdatomic.h>
 #include <pthread.h>
 #include <string.h>
 
 static _Thread_local md_ctx *current_ctx;
 
-void md_signal_init_thread(md_ctx *ctx) { current_ctx = ctx; }
+void md_signal_init_thread(md_ctx *ctx) {
+    current_ctx = ctx;
+    md_host_bind_ctx(ctx);
+}
 md_ctx *md_current_ctx(void) { return current_ctx; }
 
 void md_signal_raise_thread(md_ctx *ctx, int sig) {

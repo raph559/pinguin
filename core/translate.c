@@ -127,8 +127,14 @@ static inline uint32_t b_to(uint64_t from, uint64_t to) { return 0x14000000u | (
 
 // Loads the guest context pointer into reg.
 static void emit_ctx(emitter *e, unsigned reg) {
-    put(e, (md_host_ctx_register_ro ? 0xd53bd060u : 0xd53bd040u) | reg);
-    if (md_host_ctx_register_ro || md_host_ctx_offset) put(e, ldr_x_imm(reg, reg, (unsigned)md_host_ctx_offset));
+    if (md_host_ctx_register_ro) {
+        put(e, 0xd53bd060u | reg);                          // mrs reg, tpidrro_el0
+        put(e, 0x927df000u | (reg << 5) | reg);              // and reg, reg, #~7 (Darwin keeps the CPU number in the low bits)
+        put(e, ldr_x_imm(reg, reg, (unsigned)md_host_ctx_offset));
+    } else {
+        put(e, 0xd53bd040u | reg);                          // mrs reg, tpidr_el0
+        if (md_host_ctx_offset) put(e, ldr_x_imm(reg, reg, (unsigned)md_host_ctx_offset));
+    }
 }
 
 // Picks a register in x0..x15 that the mask does not name.

@@ -500,7 +500,13 @@ SYS(mknodat) {
     mode_t mode = (mode_t)(a2 & 07777 & ~PROC(ctx)->umask);
     switch (a2 & S_IFMT) {
     case S_IFIFO:
+#ifdef __APPLE__
+        if (__builtin_available(iOS 16.0, macOS 13.0, *))
+            return mkfifoat(root_fd(ctx), md_vfs_host_rel(abs), mode) ? HOSTERR() : 0;
+        return -MD_EPERM;
+#else
         return mkfifoat(root_fd(ctx), md_vfs_host_rel(abs), mode) ? HOSTERR() : 0;
+#endif
     case 0:
     case S_IFREG: {
         int fd = openat(root_fd(ctx), md_vfs_host_rel(abs), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode);

@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
     env[envc] = NULL;
     md_native_config cfg = {
         .root = root, .argv = (const char *const *)&argv[i], .envp = env, .cwd = cwd,
-        .stdio = {0, 1, 2}, .log_fd = 2, .jit_bytes = 0,
+        .stdio = {0, 1, 2}, .log_fd = 2, .jit_bytes = 0, .x18_raw = getenv("MD_NATIVE_X18") && !strcmp(getenv("MD_NATIVE_X18"), "raw"),
     };
     int status = md_native_run(&cfg);
     if (status & 0x7f) return 128 + (status & 0x7f);
