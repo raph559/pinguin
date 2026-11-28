@@ -50,13 +50,15 @@ The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 
 
 | Workload | Where | Result |
 | --- | --- | --- |
-| M1 self-test: `bash`, coreutils, pipelines, `fork`, signals, files | iPhone 16 Pro, iOS 27.2.1 | 12 of 14 checks pass |
-| Ubuntu `python3` (non-PIE `ET_EXEC`) | iPhone 16 Pro, iOS 27.2.1 | Blocked: its fixed addresses fall inside iOS's reserved 4 GiB `__PAGEZERO` |
+| M1 self-test: `bash`, coreutils, Python, pipelines, `fork`, signals, files | iPhone 16 Pro, iOS 27.2.1 | 14 of 14 checks pass |
+| Python 3.14 (position-independent build, as the iOS app ships it) | iPhone 16 Pro, iOS 27.2.1 | Working |
+| X11: `Xtigervnc` and `xdemineur`, played by touch over RFB | iPhone 16 Pro, iOS 27.2.1 | Working |
+| OpenGL ES and EGL: `es2gears_x11` on ANGLE (Metal, Apple A18 Pro GPU) | iPhone 16 Pro, iOS 27.2.1 | Working, about 60 screen updates per second |
 | X11: `Xtigervnc`, `xdemineur`, `matchbox-window-manager` in one `mdlinux` | Linux test host | Working |
 | OpenGL ES 2.0 to 3.2 and EGL, 945 forwarded calls | Linux test host (Mesa) | Working |
 | Steam ARM64 client: self-update and `steamwebhelper` start | Linux test host | Partial |
 
-X11, GLES/EGL and Steam have not been validated on iPhone yet.
+Ubuntu's own `python3` is a fixed-address (`ET_EXEC`) program that iOS cannot load: its addresses fall inside the 4 GiB the host keeps unmapped. [ios/](ios/README.md) ships a position-independent CPython instead. Steam has not been run on iPhone yet.
 
 ## Build and test
 
