@@ -7,6 +7,8 @@
 #include "md_signal.h"
 #include "syscall.h"
 #include "vfs.h"
+
+int md_net_host_path(struct md_proc *p, const char *sun_path, size_t len, char out[104]);
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -550,7 +552,14 @@ SYS(unlinkat) {
     char abs[MD_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
-    return unlinkat(root_fd(ctx), md_vfs_host_rel(abs), (a2 & MD_AT_REMOVEDIR) ? AT_REMOVEDIR : 0) ? HOSTERR() : 0;
+    if (!unlinkat(root_fd(ctx), md_vfs_host_rel(abs), (a2 & MD_AT_REMOVEDIR) ? AT_REMOVEDIR : 0)) return 0;
+    long e = HOSTERR();
+    // A socket whose path was too long for the host lives under a hashed name instead.
+    char host[104];
+    if (e == -MD_ENOENT && !(a2 & MD_AT_REMOVEDIR) && !md_net_host_path(PROC(ctx), abs, strlen(abs), host) &&
+        strncmp(host, PROC(ctx)->root_path, strlen(PROC(ctx)->root_path)) && !unlink(host))
+        return 0;
+    return e;
 }
 
 SYS(renameat2) {
@@ -713,6 +722,7 @@ SYS(fcntl) {
         if (f->kind == MD_FILE_HOST && f->host_fd >= 0) {
             int host = fcntl(f->host_fd, F_GETFL);
             host = (a2 & MD_O_APPEND) ? host | O_APPEND : host & ~O_APPEND;
+            host = (a2 & MD_O_NONBLOCK) ? host | O_NONBLOCK : host & ~O_NONBLOCK;
             fcntl(f->host_fd, F_SETFL, host);
         }
         break;
@@ -759,6 +769,10 @@ SYS(ioctl) {
         break;
     case FIONBIO_L:
         if (*(int *)G(a2)) f->status_flags |= MD_O_NONBLOCK; else f->status_flags &= ~MD_O_NONBLOCK;
+        if (f->kind == MD_FILE_HOST && f->host_fd >= 0) {
+            int host = fcntl(f->host_fd, F_GETFL);
+            fcntl(f->host_fd, F_SETFL, *(int *)G(a2) ? host | O_NONBLOCK : host & ~O_NONBLOCK);
+        }
         r = 0;
         break;
     case FIOCLEX_L:
@@ -799,6 +813,16 @@ SYS(pipe2) {
 
 // ---- polling ----
 
+// True when only other guest threads can make fd ready: in-layer pipes and guest FIFOs, not host sockets or
+// terminals. Waits on such fds alone take part in deadlock detection.
+bool md_fd_guest_only(struct md_proc *p, int fd) {
+    struct md_file *f = md_fd_get(p, fd);
+    if (!f) return true;
+    bool only = f->kind == MD_FILE_PIPE_READ || f->kind == MD_FILE_PIPE_WRITE || f->fifo_end;
+    md_file_unref(f);
+    return only;
+}
+
 int md_poll_file(struct md_proc *p, int fd, short events, bool *bad) {
     struct md_file *f = md_fd_get(p, fd);
     *bad = !f;
@@ -837,6 +861,8 @@ SYS(ppoll) {
     struct md_proc *p = PROC(ctx);
     struct linux_pollfd *fds = G(a0);
     int64_t deadline = deadline_ns(G(a2));
+    bool guest_only = true;
+    for (uint64_t i = 0; i < a1; i++) if (fds[i].fd >= 0 && !md_fd_guest_only(p, fds[i].fd)) guest_only = false;
     for (;;) {
         int ready = 0;
         for (uint64_t i = 0; i < a1; i++) {
@@ -846,7 +872,7 @@ SYS(ppoll) {
         }
         if (ready || past(deadline) || (a2 && !((struct md_linux_timespec *)G(a2))->tv_sec && !((struct md_linux_timespec *)G(a2))->tv_nsec))
             return ready;
-        int r = a2 ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = a2 || !guest_only ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
         if (r) return r;
         struct timespec pause = {0, 2 * 1000 * 1000};
         nanosleep(&pause, NULL);
@@ -864,6 +890,9 @@ SYS(pselect6) {
         if (out && (out[i / 64] >> (i % 64) & 1)) want_out[i / 64] |= 1ull << (i % 64);
     }
     int64_t deadline = deadline_ns(G(a4));
+    bool guest_only = true;
+    for (int i = 0; i < n && i < 1024; i++)
+        if (((want_in[i / 64] | want_out[i / 64]) >> (i % 64) & 1) && !md_fd_guest_only(p, i)) guest_only = false;
     for (;;) {
         int ready = 0;
         for (int i = 0; i < n && i < 1024; i++) {
@@ -878,7 +907,7 @@ SYS(pselect6) {
         if (ex) memset(ex, 0, (size_t)(n + 7) / 8);
         const struct md_linux_timespec *t = G(a4);
         if (ready || past(deadline) || (t && !t->tv_sec && !t->tv_nsec)) return ready;
-        int r = t ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = t || !guest_only ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
         if (r) return r;
         struct timespec pause = {0, 2 * 1000 * 1000};
         nanosleep(&pause, NULL);

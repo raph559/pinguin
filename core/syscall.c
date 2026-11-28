@@ -44,10 +44,13 @@ int md_trace_syscalls = -1;
 
 long md_syscall(md_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
-    if (md_trace_syscalls < 0) md_trace_syscalls = getenv("MD_NATIVE_TRACE") != NULL;
+    if (md_trace_syscalls < 0) md_trace_syscalls = getenv("MD_NATIVE_TRACE") ? atoi(getenv("MD_NATIVE_TRACE")) : 0;
     if (nr < MAX_SYSCALL && handlers[nr]) {
         uint64_t a0 = ctx->x[0];
         ctx->thread->orig_x0 = a0;
+        if (md_trace_syscalls > 1)
+            md_log(ctx->thread->proc, "pid %d enter %s(0x%llx, 0x%llx, 0x%llx)", ctx->thread->proc->pid, names[nr],
+                   (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2]);
         long r = handlers[nr](ctx, ctx->x[0], ctx->x[1], ctx->x[2], ctx->x[3], ctx->x[4], ctx->x[5]);
         ctx->thread->syscall_interrupted = r == -MD_EINTR && nr != 139 && nr != 133;
         md_wait_done(ctx);

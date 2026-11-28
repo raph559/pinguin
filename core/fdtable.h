@@ -24,6 +24,7 @@ struct md_file {
     void *object;          // MD_FILE_OBJECT state (epoll, eventfd, ...)
     uint8_t sockname[112]; // guest AF_UNIX address a socket was bound to
     uint32_t sockname_len;
+    char *abstract_path;   // host file standing for an abstract socket name this socket bound
     void (*object_free)(void *object);
 };
 

@@ -55,12 +55,21 @@ class NetworkTests(unittest.TestCase):
         # Fits in Linux's 108-byte sun_path, but not once prefixed with the host path of the root.
         name = "/tmp/" + "d" * 40 + "/" + "s" * 50
         script = (f"import os, socket\nos.makedirs('{os.path.dirname(name)}', exist_ok=True)\n"
+                  f"try:\n    os.unlink('{name}')\nexcept FileNotFoundError:\n    pass\n"
                   f"s = socket.socket(socket.AF_UNIX)\ns.bind('{name}')\ns.listen(1)\n"
                   f"c = socket.socket(socket.AF_UNIX)\nc.connect('{name}')\nprint('connected')\n")
         result = self.python(script)
         self.assertEqual(result.stdout, b"connected\n", result.stderr)
         # The long path does not fit in sun_path: no host socket may land outside the root or the socket dir.
         self.assertFalse(os.path.exists("/" + "s" * 50))
+
+    def test_nonblocking_recv(self):
+        script = ("import socket, fcntl, os\n"
+                  "a, b = socket.socketpair()\n"
+                  "fcntl.fcntl(b.fileno(), fcntl.F_SETFL, fcntl.fcntl(b.fileno(), fcntl.F_GETFL) | os.O_NONBLOCK)\n"
+                  "try:\n    b.recv(1)\nexcept BlockingIOError:\n    print('would block')\n")
+        result = self.python(script, timeout=120)
+        self.assertEqual(result.stdout, b"would block\n", result.stderr)
 
     def test_kill_blocked_accept(self):
         started = time.monotonic()

@@ -29,6 +29,22 @@ if [ ! -e "$base/root/.complete" ]; then
     touch "$base/root/.complete"
 fi
 
+# The X server, Mines and Mesa's tools, placed as ios/tools/mkguest.sh places them in the QEMU guest.
+if [ ! -e "$base/root/opt/pinguin/.x11-complete" ]; then
+    debs="$base/x11-debs"
+    rm -rf "$debs"
+    mkdir -p "$debs" "$base/root/opt/pinguin"
+    for pkg in display mines mesa-utils-bin; do dpkg-deb -x "$port_cache/$pkg.deb" "$debs/$pkg"; done
+    for pkg in matchbox-window-manager libmatchbox1 libpangoxft-1.0-0 libstartup-notification0 libxcb-util1                neverball neverball-data neverball-common libopenhmd0 libhidapi-libusb0 libsdl2-ttf-2.0-0 libvorbisfile3; do
+        [ -f "$port_cache/$pkg.deb" ] && dpkg-deb -x "$port_cache/$pkg.deb" "$base/root"
+    done
+    install -m 755 "$debs/display/usr/bin/Xtigervnc" "$base/root/opt/pinguin/Xtigervnc"
+    install -m 755 "$debs/mines/usr/games/xdemineur" "$base/root/opt/pinguin/xdemineur"
+    install -m 755 "$debs/mesa-utils-bin/usr/bin/glxinfo.aarch64-linux-gnu" "$base/root/opt/pinguin/glxinfo"
+    install -m 755 "$debs/mesa-utils-bin/usr/bin/glxgears.aarch64-linux-gnu" "$base/root/opt/pinguin/glxgears"
+    touch "$base/root/opt/pinguin/.x11-complete"
+fi
+
 qemu=$(find "$base/sysroot/usr/bin" -name 'qemu-aarch64-static' -o -name 'qemu-aarch64' | head -n 1)
 lld=$(find "$base/sysroot/usr" -path '*/bin/ld.lld' | head -n 1)
 cat >"$base/env.sh" <<EOF

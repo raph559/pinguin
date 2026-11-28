@@ -204,7 +204,11 @@ SYS(bind) {
     struct sockaddr_storage addr;
     socklen_t len;
     r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
+    bool abstract = !r && *(const uint16_t *)G(a1) == L_AF_UNIX && a2 > 2 && ((const char *)G(a1))[2] == '\0';
+    // Abstract names have no file on Linux: the host file standing for one goes away with the socket.
+    if (abstract) unlink(((struct sockaddr_un *)&addr)->sun_path);
     if (!r && bind(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
+    if (!r && abstract) f->abstract_path = strdup(((struct sockaddr_un *)&addr)->sun_path);
     if (!r && *(const uint16_t *)G(a1) == L_AF_UNIX && a2 <= sizeof(f->sockname)) {
         memcpy(f->sockname, G(a1), a2);
         f->sockname_len = (uint32_t)a2;

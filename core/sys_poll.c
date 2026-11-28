@@ -18,6 +18,7 @@
 #define HOSTERR() (-md_host_errno_to_linux(errno))
 
 int md_poll_file(struct md_proc *p, int fd, short events, bool *bad);
+bool md_fd_guest_only(struct md_proc *p, int fd);
 long md_wait_readable(struct md_file *f);
 
 // ---- epoll: an interest list polled in slices, so it works for in-layer pipes and host fds alike ----
@@ -95,6 +96,10 @@ static long epoll_wait_until(md_ctx *ctx, int epfd, struct linux_epoll_event *ou
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
     long result;
+    bool guest_only = true;
+    pthread_mutex_lock(&e->lock);
+    for (size_t i = 0; i < e->n; i++) if (!md_fd_guest_only(p, e->items[i].fd)) guest_only = false;
+    pthread_mutex_unlock(&e->lock);
     for (;;) {
         int n = 0;
         pthread_mutex_lock(&e->lock);
@@ -115,7 +120,7 @@ static long epoll_wait_until(md_ctx *ctx, int epfd, struct linux_epoll_event *ou
         clock_gettime(CLOCK_MONOTONIC, &now);
         int64_t waited = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
         if (timeout_ms >= 0 && waited >= timeout_ms) { result = 0; break; }
-        int r = timeout_ms < 0 && md_wait_interrupted ? md_wait_interrupted() : md_signal_interrupt_check();
+        int r = timeout_ms < 0 && guest_only && md_wait_interrupted ? md_wait_interrupted() : md_signal_interrupt_check();
         if (r) { result = r; break; }
         struct timespec pause = {0, 2 * 1000 * 1000};
         nanosleep(&pause, NULL);
