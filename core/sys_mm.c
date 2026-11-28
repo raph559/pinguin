@@ -4,6 +4,7 @@
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
+#include <stdio.h>
 #include "syscall.h"
 #include <errno.h>
 #include <stdatomic.h>
@@ -255,6 +256,37 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     return 0;
 }
 
+// Executable file mappings, newest last, so crash logs can name the library and offset of a pc.
+struct code_file { uint64_t start, end, offset; char path[200]; };
+static struct code_file code_files[4096];
+static size_t code_files_next;
+static pthread_mutex_t code_files_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void note_code_file(uint64_t start, uint64_t len, uint64_t offset, const char *path) {
+    pthread_mutex_lock(&code_files_lock);
+    struct code_file *c = &code_files[code_files_next++ % 4096];
+    c->start = start;
+    c->end = start + len;
+    c->offset = offset;
+    snprintf(c->path, sizeof(c->path), "%s", path ? path : "?");
+    pthread_mutex_unlock(&code_files_lock);
+}
+
+bool md_mm_describe_pc(uint64_t pc, char *out, size_t cap) {
+    bool found = false;
+    pthread_mutex_lock(&code_files_lock);
+    size_t n = code_files_next < 4096 ? code_files_next : 4096;
+    for (size_t k = 0; k < n && !found; k++) {
+        struct code_file *c = &code_files[(code_files_next - 1 - k) % 4096];
+        if (pc >= c->start && pc < c->end) {
+            snprintf(out, cap, "%s+0x%llx", c->path, (unsigned long long)(pc - c->start + c->offset));
+            found = true;
+        }
+    }
+    pthread_mutex_unlock(&code_files_lock);
+    return found;
+}
+
 SYS(mmap) {
     UNUSED_ARGS;
     struct md_proc *p = PROC(ctx);
@@ -269,6 +301,7 @@ SYS(mmap) {
     }
     if (a5 & 4095) { if (f) md_file_unref(f); return -MD_EINVAL; }
     int64_t r = md_mm_map(p, a0, a1, (int)a2, flags, host_fd, a5);
+    if (f && r >= 0 && (a2 & MD_PROT_EXEC)) note_code_file((uint64_t)r, a1, a5, f->guest_path);
     if (f) md_file_unref(f);
     return r;
 }

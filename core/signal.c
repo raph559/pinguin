@@ -1,9 +1,11 @@
 #include "md_signal.h"
 #include "linux_abi.h"
 #include "procs.h"
+#include "mm.h"
 #include "host.h"
 #include <stdatomic.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <string.h>
 
 static _Thread_local md_ctx *current_ctx;
@@ -179,9 +181,13 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         bool fault = synchronous & MD_SIG_BIT(sig);
         bool blocked_fault = fault && (t->sigmask & MD_SIG_BIT(sig));
         // A crash is otherwise only visible as a crash handler's minidump attempt.
-        if (fault && t->fault_pending == sig)
-            md_log(p, "pid %d tid %d: signal %d at pc 0x%llx, address 0x%llx, code %d", p->pid, t->tid, sig,
-                   (unsigned long long)ctx->pc, (unsigned long long)t->fault_addr, t->fault_code);
+        if (fault && t->fault_pending == sig) {
+            char where[256] = "";
+            if (!md_mm_describe_pc(ctx->pc, where, sizeof(where))) snprintf(where, sizeof(where), "%s", p->exe);
+            md_log(p, "pid %d tid %d: signal %d at pc 0x%llx (%s), address 0x%llx, code %d, lr 0x%llx", p->pid, t->tid,
+                   sig, (unsigned long long)ctx->pc, where, (unsigned long long)t->fault_addr, t->fault_code,
+                   (unsigned long long)ctx->x[30]);
+        }
         if (sig == MD_SIGKILL || act.handler == 0 || blocked_fault || (fault && act.handler == 1)) {
             if (!fault && act.handler == 0 && default_ignores(sig)) continue;
             terminate(ctx, sig);
