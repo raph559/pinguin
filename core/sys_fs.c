@@ -110,12 +110,10 @@ static int fifo_host_open(void *arg) {
 
 // ---- open / close ----
 
-SYS(openat) {
-    UNUSED_ARGS;
+static long open_path(md_ctx *ctx, uint64_t dirfd, uint64_t path, int flags, uint64_t mode, int vfs_flags) {
     struct md_proc *p = PROC(ctx);
-    int flags = (int)a2;
     char abs[MD_PATH_MAX];
-    int r = resolve(ctx, a0, a1, (flags & MD_O_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    int r = resolve(ctx, dirfd, path, vfs_flags | ((flags & MD_O_NOFOLLOW) ? 0 : MD_FOLLOW_LAST), abs);
     if (r) return r;
     struct md_file *f = NULL;
     if (md_vfs_is_special(abs)) {
@@ -136,7 +134,7 @@ SYS(openat) {
         fd = h.fd;
         if (fd >= 0 && !(flags & MD_O_NONBLOCK)) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
     } else {
-        fd = openat(root_fd(ctx), md_vfs_host_rel(abs), host_flags, (mode_t)(a3 & 07777 & ~p->umask));
+        fd = openat(root_fd(ctx), md_vfs_host_rel(abs), host_flags, (mode_t)(mode & 07777 & ~p->umask));
     }
     if (fd < 0) {
         long e = HOSTERR();
@@ -147,6 +145,30 @@ SYS(openat) {
     if (!f) { close(fd); return -MD_ENOMEM; }
     if (fifo_end) { f->fifo_dev = st.st_dev; f->fifo_ino = st.st_ino; f->fifo_end = fifo_end; }
     return md_fd_install(p, f, 0, flags & MD_O_CLOEXEC);
+}
+
+SYS(openat) {
+    UNUSED_ARGS;
+    return open_path(ctx, a0, a1, (int)a2, a3, 0);
+}
+
+// FEX opens the files of its x86 root with RESOLVE_IN_ROOT and, without this call, looked outside that root. The
+// other resolve flags answer as a kernel without openat2 does, so programs fall back as they did.
+SYS(openat2) {
+    UNUSED_ARGS;
+    enum { RESOLVE_IN_ROOT = 0x10, HOW_SIZE = 24, HOW_MAX = 4096 };
+    if (a3 < HOW_SIZE) return -MD_EINVAL;
+    if (a3 > HOW_MAX) return -MD_E2BIG;
+    const uint8_t *bytes = G(a2);
+    if (!bytes) return -MD_EFAULT;
+    for (uint64_t i = HOW_SIZE; i < a3; i++)
+        if (bytes[i]) return -MD_E2BIG;
+    uint64_t how[3];  // flags, mode, resolve
+    memcpy(how, bytes, sizeof(how));
+    if (how[2] & ~(uint64_t)RESOLVE_IN_ROOT) return -MD_ENOSYS;
+    if (how[0] >> 32 || how[1] & ~07777ull) return -MD_EINVAL;
+    if (how[1] && !(how[0] & MD_O_CREAT) && (how[0] & MD_O_TMPFILE) != MD_O_TMPFILE) return -MD_EINVAL;
+    return open_path(ctx, a0, a1, (int)how[0], how[1], how[2] & RESOLVE_IN_ROOT ? MD_IN_ROOT : 0);
 }
 
 SYS(close) {
@@ -1202,7 +1224,7 @@ void md_sys_init_fs(void) {
     REG(5, setxattr); REG(6, lsetxattr); REG(7, fsetxattr); REG(8, getxattr); REG(9, lgetxattr);
     REG(10, fgetxattr); REG(11, listxattr); REG(12, llistxattr); REG(13, flistxattr); REG(14, removexattr);
     REG(15, lremovexattr); REG(16, fremovexattr);
-    REG(56, openat); REG(57, close); REG(63, read); REG(64, write); REG(65, readv); REG(66, writev);
+    REG(56, openat); REG(437, openat2); REG(57, close); REG(63, read); REG(64, write); REG(65, readv); REG(66, writev);
     REG(67, pread64); REG(68, pwrite64); REG(62, lseek); REG(79, newfstatat); REG(80, fstat); REG(291, statx);
     REG(43, statfs); REG(44, fstatfs); REG(48, faccessat); REG(439, faccessat2); REG(78, readlinkat);
     REG(17, getcwd); REG(49, chdir); REG(50, fchdir); REG(61, getdents64); REG(34, mkdirat); REG(33, mknodat); REG(35, unlinkat);

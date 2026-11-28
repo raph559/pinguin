@@ -1,4 +1,5 @@
 import os
+import shutil
 import unittest
 
 from native_helpers import BUILD, ROOT, TempRoot, build, run_guest
@@ -78,6 +79,39 @@ class FilesystemTests(unittest.TestCase):
                   "print(os.pread(ro, 6, 0).decode())\n")
         result = run_guest(["/usr/bin/python3", "-c", script])
         self.assertEqual(result.stdout, b"2 0\nshared\n", result.stderr)
+
+    def test_openat2_in_root(self):
+        # FEX opens every file of its x86 root this way: absolute links and ".." stay inside the given directory.
+        base = ROOT / "tmp/openat2"
+        shutil.rmtree(base, ignore_errors=True)
+        (base / "root/etc").mkdir(parents=True)
+        (base / "root/lib").mkdir()
+        (base / "root/etc/name").write_text("inside")
+        (base / "root/name").write_text("clamped")
+        (base / "name").write_text("outside")
+        os.symlink("/etc/name", base / "root/lib/absolute")
+        os.symlink("../../name", base / "root/lib/up")
+        script = """
+import ctypes, os, struct
+libc = ctypes.CDLL(None, use_errno=True)
+def openat2(d, path, resolve):
+    how = ctypes.create_string_buffer(struct.pack('QQQ', 0, 0, resolve))
+    fd = libc.syscall(437, d, path.encode(), how, 24)
+    return 'errno %d' % ctypes.get_errno() if fd < 0 else os.read(fd, 64).decode()
+d = os.open('/tmp/openat2/root', os.O_PATH | os.O_DIRECTORY)
+for path in ('etc/name', '/etc/name', 'lib/absolute', 'lib/up', '../../name', 'lib/missing'):
+    print(path, openat2(d, path, 0x10))
+print('plain', openat2(d, 'lib/up', 0))
+print('beneath', openat2(d, 'etc/name', 0x08))
+"""
+        try:
+            result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+        self.assertEqual(result.stdout.decode().splitlines(),
+                         ["etc/name inside", "/etc/name inside", "lib/absolute inside", "lib/up clamped",
+                          "../../name clamped", "lib/missing errno 2", "plain outside", "beneath errno 38"],
+                         result.stderr)
 
     def test_relative_paths_and_cwd(self):
         result = run_guest(["/usr/bin/ls", "aarch64-linux-gnu/libc.so.6"], cwd="/usr/lib")

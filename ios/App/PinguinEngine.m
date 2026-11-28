@@ -234,9 +234,10 @@ static BOOL engine_started;
     [self emit:[NSString stringWithFormat:@"%@ fault signals: status %d", status ? @"FAIL" : @"PASS", status]];
 }
 
-// The PC (x86-64) root FEX looks libraries up in, made of links into the Linux runtime Steam downloads with PC games.
-// Steam stores that runtime without its symbolic links (usr-mtree.txt.gz lists them), and these links only add the
-// loader's: a program whose libraries are found by a file's own name works, others need the whole list applied.
+// The PC (x86-64) root FEX looks libraries up in. FEX opens files there without leaving the folder (openat2 with
+// RESOLVE_IN_ROOT), so its files are copies (APFS clones) and its links stay inside. Steam stores its Linux runtime
+// without its symbolic links (usr-mtree.txt.gz lists them): this holds only what the test programs need, the loader,
+// the C library and uname.
 - (BOOL)prepareFEXRoot:(NSURL *)root path:(NSString *)rootfs {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *runtime = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
@@ -250,26 +251,33 @@ static BOOL engine_started;
         return NO;
     }
     [self emit:[NSString stringWithFormat:@"x86 libraries from %@", platform]];
+    NSString *source = [root.path stringByAppendingFormat:@"%@/%@/files", runtime, platform];
     NSString *dir = [root.path stringByAppendingString:rootfs];
-    // Holds only the links made here; removing a link leaves its target.
+    // Holds only what is made here; removing a link leaves its target.
     [files removeItemAtPath:dir error:nil];
-    [files createDirectoryAtPath:[dir stringByAppendingPathComponent:@"lib64"] withIntermediateDirectories:YES
-                      attributes:nil error:nil];
-    NSString *usr = [NSString stringWithFormat:@"../.local/share/Steam/steamapps/common/SteamLinuxRuntime_4/%@/files",
-                                               platform];
-    NSArray<NSArray<NSString *> *> *links = @[@[@"usr", usr], @[@"bin", @"usr/bin"], @[@"lib", @"usr/lib"],
+    for (NSString *sub in @[@"usr/lib/x86_64-linux-gnu", @"usr/bin", @"lib64"])
+        [files createDirectoryAtPath:[dir stringByAppendingPathComponent:sub] withIntermediateDirectories:YES
+                          attributes:nil error:nil];
+    BOOL complete = YES;
+    NSArray<NSString *> *copies = @[@"lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", @"lib/x86_64-linux-gnu/libc.so.6",
+                                    @"bin/uname"];
+    NSArray<NSArray<NSString *> *> *links = @[@[@"bin", @"usr/bin"], @[@"lib", @"usr/lib"],
         @[@"lib64/ld-linux-x86-64.so.2", @"../usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"]];
+    for (NSString *file in copies) {
+        NSError *error = nil;
+        BOOL copied = [files copyItemAtPath:[source stringByAppendingPathComponent:file]
+                                     toPath:[dir stringByAppendingFormat:@"/usr/%@", file] error:&error];
+        [self emit:copied ? [NSString stringWithFormat:@"x86 root: usr/%@", file]
+                          : [NSString stringWithFormat:@"FAIL x86 root: usr/%@: %@", file, error.localizedDescription]];
+        complete &= copied;
+    }
     for (NSArray<NSString *> *link in links) {
         NSError *error = nil;
         if (![files createSymbolicLinkAtPath:[dir stringByAppendingPathComponent:link[0]] withDestinationPath:link[1]
-                                       error:&error])
+                                       error:&error]) {
             [self emit:[NSString stringWithFormat:@"FAIL x86 root: link %@: %@", link[0], error.localizedDescription]];
-    }
-    BOOL complete = YES;
-    for (NSString *path in @[@"/lib64/ld-linux-x86-64.so.2", @"/lib/x86_64-linux-gnu/libc.so.6", @"/usr/bin/uname"]) {
-        BOOL found = [files fileExistsAtPath:[dir stringByAppendingString:path]];
-        [self emit:[NSString stringWithFormat:@"%@ x86 root: %@", found ? @"found" : @"FAIL missing", path]];
-        complete &= found;
+            complete = NO;
+        }
     }
     return complete;
 }

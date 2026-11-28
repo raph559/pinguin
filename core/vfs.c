@@ -57,7 +57,8 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
     if (!path) return -MD_EFAULT;
     if (strlen(path) >= MD_PATH_MAX) return -MD_ENAMETOOLONG;
     char base[MD_PATH_MAX];
-    if (path[0] == '/') {
+    bool in_root = flags & MD_IN_ROOT;
+    if (path[0] == '/' && !in_root) {
         strcpy(base, "/");
     } else if (dirfd == MD_AT_FDCWD) {
         snprintf(base, sizeof(base), "%s", p->cwd);
@@ -84,6 +85,7 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
     int bn = split_into(base, base_store, bparts, 512);
     if (bn < 0) { free(names_storage); return bn; }
     for (int i = 0; i < bn; i++) st.part[st.n++] = KEEP(bparts[i]);
+    int floor = in_root ? bn : 0;  // components that ".." and absolute links do not leave
     char *rparts[512];
     int rn = split_into(path, rel_store, rparts, 512);
     if (rn < 0) { free(names_storage); return rn; }
@@ -93,7 +95,7 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
     while (head < qn) {
         char *c = queue[head++];
         if (!strcmp(c, ".")) continue;
-        if (!strcmp(c, "..")) { if (st.n) st.n--; continue; }
+        if (!strcmp(c, "..")) { if (st.n > floor) st.n--; continue; }
         bool last = head == qn;
         st.part[st.n++] = c;
         if (st.n >= 511) { free(names_storage); return -MD_ENAMETOOLONG; }
@@ -116,7 +118,7 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
             if (n < 0) { int err = HOSTERR(); free(names_storage); return err; }
             link_buf[n] = '\0';
             st.n--;
-            if (link_buf[0] == '/') st.n = 0;
+            if (link_buf[0] == '/') st.n = floor;
             char tmp[MD_PATH_MAX];
             char *lparts[512];
             int ln = split_into(link_buf, tmp, lparts, 512);

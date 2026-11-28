@@ -42,7 +42,7 @@ static const char *const known_names[] = {
     [17] = "getcwd", [23] = "dup", [24] = "dup3", [25] = "fcntl", [29] = "ioctl", [43] = "statfs",
     [44] = "fstatfs", [56] = "openat", [57] = "close", [59] = "pipe2", [61] = "getdents64", [63] = "read",
     [64] = "write", [72] = "pselect6", [73] = "ppoll", [98] = "futex", [198] = "socket", [220] = "clone",
-    [221] = "execve", [222] = "mmap", [260] = "wait4", [435] = "clone3",
+    [221] = "execve", [222] = "mmap", [260] = "wait4", [435] = "clone3", [437] = "openat2",
 };
 
 int md_trace_syscalls = -1;
@@ -55,13 +55,13 @@ static atomic_int error_lines;
 // Syscalls whose first or second argument is a path, for the error trace: {number, index of the path argument}.
 static const struct { unsigned nr, arg; } path_syscalls[] = {
     {34, 1}, {35, 1}, {36, 0}, {37, 1}, {38, 1}, {48, 1}, {53, 1}, {56, 1}, {78, 1}, {79, 1}, {88, 1},
-    {276, 1}, {291, 1}, {439, 1},
+    {276, 1}, {291, 1}, {437, 1}, {439, 1},
 };
 
 // Failures programs meet all the time and handle: not worth a line.
 static bool routine_failure(unsigned nr, long r) {
     if (r == -MD_EAGAIN || r == -MD_EINTR || r == -MD_ETIMEDOUT || r == -25 /* ENOTTY */) return true;
-    if (r == -MD_ENOENT) return nr == 56 || nr == 79 || nr == 48 || nr == 439 || nr == 78 || nr == 291 || nr == 35;
+    if (r == -MD_ENOENT) return nr == 56 || nr == 437 || nr == 79 || nr == 48 || nr == 439 || nr == 78 || nr == 291 || nr == 35;
     if (r == -MD_EEXIST) return nr == 34;
     if (r == -MD_EINVAL) return nr == 78;  // readlinkat on a file that is not a link
     return false;

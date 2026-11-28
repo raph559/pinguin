@@ -3,7 +3,9 @@
 #include "proc.h"
 #include <stdbool.h>
 
-enum { MD_FOLLOW_LAST = 1 };
+// MD_IN_ROOT: dirfd is the root of the walk, as with openat2's RESOLVE_IN_ROOT: absolute paths and links start
+// there and ".." does not climb above it.
+enum { MD_FOLLOW_LAST = 1, MD_IN_ROOT = 2 };
 
 // Resolves a guest path against dirfd (MD_AT_FDCWD or an open directory) into a canonical guest absolute
 // path with every symlink expanded, except a final symlink when MD_FOLLOW_LAST is clear.
