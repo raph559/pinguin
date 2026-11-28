@@ -25,6 +25,10 @@ FILES = ["/etc/os-release", "/usr/lib/os-release", "/etc/passwd", "/etc/group", 
          "/usr/lib/ld-linux-aarch64.so.1", "/lib", "/bin", "/sbin", "/lib64", "/etc/nsswitch.conf", "/etc/hosts"]
 # Network trust for TLS clients (curl, NSS, Chromium). The app writes /etc/resolv.conf from iOS's resolver per run.
 TREES += ["/etc/ssl", "/usr/share/ca-certificates"]
+# Mesa's DRI loader and its software driver names (the rest of dri/ are hardware drivers); the collector follows
+# libdril_dri.so to libgallium and LLVM.
+FILES += ["/usr/lib/aarch64-linux-gnu/dri/swrast_dri.so", "/usr/lib/aarch64-linux-gnu/dri/kms_swrast_dri.so",
+          "/usr/lib/aarch64-linux-gnu/dri/libdril_dri.so", "/usr/share/glvnd", "/usr/share/drirc.d"]
 # System libraries the ARM64 Steam client (steamrtarm64, linuxarm64) loads from the root rather than ships; their own
 # dependencies follow. Steam itself is downloaded on the device. From DT_NEEDED of Valve's client build 1793740892.
 STEAM_LIBRARIES = ["libEGL.so.1", "libGL.so.1", "libICE.so.6", "libSDL2-2.0.so.0", "libSM.so.6", "libX11-xcb.so.1",
@@ -39,6 +43,9 @@ STEAM_LIBRARIES = ["libEGL.so.1", "libGL.so.1", "libICE.so.6", "libSDL2-2.0.so.0
                    "libpulse.so.0", "libsmime3.so", "libsndfile.so.1", "libssh2.so.1", "libssl.so.3", "libstdc++.so.6",
                    "libsystemd.so.0", "libudev.so.1", "libva.so.2", "libvdpau.so.1", "libxcb.so.1",
                    "libxkbcommon.so.0", "libz.so.1", "libzstd.so.1",
+                   # GLX through Mesa's software renderer: Steam's client asserts without a GLX visual, and the X server
+                   # loads the same DRI driver for its GLX extension.
+                   "libGLX.so.0", "libGLX_mesa.so.0", "libGLdispatch.so.0",
                    # NSS loads these with dlopen.
                    "libsoftokn3.so", "libfreebl3.so", "libfreeblpriv3.so", "libnssckbi.so", "libnssdbm3.so"]
 PYTHON_SKIP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "pydoc_data", "__pycache__"}
