@@ -42,6 +42,14 @@ SYS(set_tid_address) {
 }
 
 SYS(set_robust_list) { UNUSED_ARGS; return 0; }
+
+// Robust futex lists are not kept: report an empty one.
+SYS(get_robust_list) {
+    UNUSED_ARGS;
+    if (a1) *(uint64_t *)(uintptr_t)a1 = 0;
+    if (a2) *(uint64_t *)(uintptr_t)a2 = 24;
+    return 0;
+}
 SYS(rseq) { UNUSED_ARGS; return -MD_ENOSYS; }
 SYS(membarrier) { UNUSED_ARGS; return a0 == 0 ? 0 : 0; }
 
@@ -241,7 +249,7 @@ SYS(getcpu) {
 }
 
 void md_sys_init_misc(void) {
-    REG(94, exit_group); REG(93, exit); REG(96, set_tid_address); REG(99, set_robust_list); REG(293, rseq);
+    REG(94, exit_group); REG(93, exit); REG(96, set_tid_address); REG(99, set_robust_list); REG(100, get_robust_list); REG(293, rseq);
     REG(283, membarrier); REG(160, uname); REG(278, getrandom);
     md_sys_register(174, "getuid", sys_getuid); md_sys_register(175, "geteuid", sys_getuid);
     md_sys_register(176, "getgid", sys_getuid); md_sys_register(177, "getegid", sys_getuid);

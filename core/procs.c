@@ -57,9 +57,15 @@ int md_proc_deadlock_check(md_ctx *ctx) {
     // one, nothing can progress.
     if (getenv("MD_NATIVE_DEBUG_WAIT")) md_log(t->proc, "wait check pid %d: waiting %d running %d frozen %d", t->proc->pid,
                                               atomic_load(&waiting_threads), atomic_load(&running_threads), atomic_load(&frozen_procs));
-    if (atomic_load(&waiting_threads) < atomic_load(&running_threads)) { t->blocked_since = 0; return 0; }
+    // A fork child still running in its frozen parent's memory cannot be woken by that parent, which is the usual
+    // party it waits for (crash handlers wait for a byte from the process they dump).
+    bool in_frozen_parent = t->proc->frozen_parent != NULL;
+    if (!in_frozen_parent && atomic_load(&waiting_threads) < atomic_load(&running_threads)) {
+        t->blocked_since = 0;
+        return 0;
+    }
     if (!t->blocked_since) { t->blocked_since = now_ms(); return 0; }
-    if (now_ms() - t->blocked_since < 1000) return 0;
+    if (now_ms() - t->blocked_since < (in_frozen_parent ? 2000 : 1000)) return 0;
     struct md_proc *p = t->proc, *frozen = p->parent;
     while (frozen && frozen->state != MD_PROC_FROZEN) frozen = frozen->parent;
     if (frozen) md_log(p, "fork deadlock: pid %d waits while pid %d is frozen", p->pid, frozen->pid);

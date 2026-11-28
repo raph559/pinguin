@@ -178,6 +178,10 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         pthread_mutex_unlock(&p->lock);
         bool fault = synchronous & MD_SIG_BIT(sig);
         bool blocked_fault = fault && (t->sigmask & MD_SIG_BIT(sig));
+        // A crash is otherwise only visible as a crash handler's minidump attempt.
+        if (fault && t->fault_pending == sig)
+            md_log(p, "pid %d tid %d: signal %d at pc 0x%llx, address 0x%llx, code %d", p->pid, t->tid, sig,
+                   (unsigned long long)ctx->pc, (unsigned long long)t->fault_addr, t->fault_code);
         if (sig == MD_SIGKILL || act.handler == 0 || blocked_fault || (fault && act.handler == 1)) {
             if (!fault && act.handler == 0 && default_ignores(sig)) continue;
             terminate(ctx, sig);
