@@ -207,6 +207,13 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
 // Starts the X server, connects the display, then runs each client in order (DISPLAY=:0 plus `env`).
 - (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients env:(NSArray<NSString *> *)env gl:(BOOL)gl
                    line:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    [self startX11Clients:clients together:NO env:env gl:gl line:line attach:attach];
+}
+
+// `together`: the first client starts alone (a window manager), the others a second later and side by side;
+// otherwise each client runs after the previous one exits.
+- (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients together:(BOOL)together env:(NSArray<NSString *> *)env
+                     gl:(BOOL)gl line:(void (^)(NSString *))line attach:(void (^)(int))attach {
     _line = [line copy];
     dispatch_async(_queue, ^{
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeSession.log"];
@@ -245,13 +252,22 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
         if (x11 >= 0) close(x11);
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
         NSArray<NSString *> *clientEnv = [@[@"DISPLAY=:0"] arrayByAddingObjectsFromArray:env];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            for (NSArray<NSString *> *client in clients) {
-                [self emit:[@"running " stringByAppendingString:[client componentsJoinedByString:@" "]]];
-                int status = [self run:client root:root x18Raw:NO extraEnv:clientEnv];
-                [self emit:[NSString stringWithFormat:@"%@ exited with status %d", client.firstObject.lastPathComponent,
-                                                      status]];
+        void (^runClient)(NSArray<NSString *> *) = ^(NSArray<NSString *> *client) {
+            [self emit:[@"running " stringByAppendingString:[client componentsJoinedByString:@" "]]];
+            int status = [self run:client root:root x18Raw:NO extraEnv:clientEnv];
+            [self emit:[NSString stringWithFormat:@"%@ exited with status %d", client.firstObject.lastPathComponent,
+                                                  status]];
+        };
+        if (together) {
+            for (NSUInteger i = 0; i < clients.count; i++) {
+                dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i ? 1.5 : 0) * NSEC_PER_SEC);
+                NSArray<NSString *> *client = clients[i];
+                dispatch_after(when, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ runClient(client); });
             }
+            return;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            for (NSArray<NSString *> *client in clients) runClient(client);
         });
     });
 }
@@ -259,6 +275,16 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
 - (void)startMinesWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startX11Clients:@[@[@"/opt/pinguin/xdemineur", @"-geometry", @"24x14+135+50", @"-m", @"45"]] env:@[]
                        gl:NO line:line attach:attach];
+}
+
+- (void)startDesktopWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    // matchbox shows one window at a time, full screen; its title bar menu switches between them.
+    [self startX11Clients:@[@[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"yes"],
+                            @[@"/usr/bin/xsetroot", @"-solid", @"#24303c"],
+                            @[@"/opt/pinguin/xdemineur", @"-m", @"45"],
+                            @[@"/opt/pinguin/es2gears_x11"],
+                            @[@"/usr/bin/xmessage", @"-center", @"Pinguin desktop: switch windows from the title bar."]]
+                 together:YES env:@[@"LD_LIBRARY_PATH=/opt/pinguin/gl"] gl:YES line:line attach:attach];
 }
 
 - (void)startGearsWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {

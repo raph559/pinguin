@@ -7,10 +7,14 @@ import struct
 import tarfile
 
 PROGRAMS = ["/usr/bin/bash", "/usr/bin/python3", "/usr/bin/grep", "/usr/bin/date", "/usr/bin/sh", "/usr/bin/dash",
-            "/usr/bin/xkbcomp", "/opt/pinguin/Xtigervnc", "/opt/pinguin/xdemineur"]
+            "/usr/bin/xkbcomp", "/opt/pinguin/Xtigervnc", "/opt/pinguin/xdemineur",
+            # The desktop session: a window manager and small X tools.
+            "/usr/bin/matchbox-window-manager", "/usr/bin/xsetroot", "/usr/bin/xmessage", "/usr/bin/xdpyinfo"]
 COREUTILS = ["ls", "cat", "mkdir", "touch", "mv", "rm", "mkfifo", "sleep", "yes", "head", "readlink", "true",
              "false", "echo"]
-TREES = ["/usr/lib/cargo/bin/coreutils", "/usr/share/X11", "/usr/share/xkeyboard-config-2", "/var/lib/xkb"]
+TREES = ["/usr/lib/cargo/bin/coreutils", "/usr/share/X11", "/usr/share/xkeyboard-config-2", "/var/lib/xkb",
+         # Fonts for Xft/pango clients (DejaVu only: Noto is most of Ubuntu's 57 MiB), and matchbox's themes.
+         "/etc/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/matchbox", "/usr/share/themes", "/etc/matchbox"]
 FILES = ["/etc/os-release", "/usr/lib/os-release", "/etc/passwd", "/etc/group", "/etc/ld.so.cache",
          "/usr/lib/ld-linux-aarch64.so.1", "/lib", "/bin", "/sbin", "/lib64"]
 PYTHON_SKIP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "pydoc_data", "__pycache__"}

@@ -127,7 +127,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     _text = [NSMutableString string];
 
     _buttons = @[[self button:@"Self-test" action:@selector(selfTest)], [self button:@"Mines" action:@selector(mines)],
-                 [self button:@"GL gears" action:@selector(gears)]];
+                 [self button:@"GL gears" action:@selector(gears)], [self button:@"Desktop" action:@selector(desktop)]];
     UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:_buttons];
     actions.axis = UILayoutConstraintAxisHorizontal;
     actions.distribution = UIStackViewDistributionFillEqually;
@@ -190,19 +190,21 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     for (UIButton *b in _buttons) b.enabled = NO;
 }
 
-- (void)startSession:(BOOL)gears {
+- (void)startSession:(int)kind {
     if (_sessionStarted) { [self append:@"An X session is already running; quit Pinguin to start another."]; return; }
     _sessionStarted = YES;
     [self disableButtons];
     __weak Home *weak = self;
     void (^line)(NSString *) = ^(NSString *text) { [weak append:text]; };
     void (^attach)(int) = ^(int fd) { [weak attachScreen:fd]; };
-    if (gears) [_engine startGearsWithLine:line attach:attach];
+    if (kind == 2) [_engine startDesktopWithLine:line attach:attach];
+    else if (kind == 1) [_engine startGearsWithLine:line attach:attach];
     else [_engine startMinesWithLine:line attach:attach];
 }
 
-- (void)mines { [self startSession:NO]; }
-- (void)gears { [self startSession:YES]; }
+- (void)mines { [self startSession:0]; }
+- (void)gears { [self startSession:1]; }
+- (void)desktop { [self startSession:2]; }
 
 - (void)dump {
     [self append:@"MD NATIVE dumping guest processes"];
