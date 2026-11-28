@@ -475,6 +475,9 @@ static BOOL engine_started;
                  together:YES
                       env:@[@"PATH=/opt/pinguin/steam-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                             @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
+                            // Chromium in one process: every guest process shares the app's address space, and each
+                            // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
+                            @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1",
                             [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/steamrtarm64:%@/steamrtarm64/panorama", steam, steam]]
                        gl:NO line:line attach:attach];
 }
