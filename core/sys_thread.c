@@ -59,11 +59,7 @@ SYS(tgkill) {
     UNUSED_ARGS;
     struct md_proc *p = PROC(ctx);
     if ((int)a0 != p->pid) return -MD_ESRCH;
-    int sig = (int)a2;
-    if (sig < 0 || sig > MD_NSIG) return -MD_EINVAL;
-    if (sig && (int)a1 == ctx->thread->tid) md_signal_raise_thread(ctx, sig);
-    else if (sig) md_signal_send(p, sig, -6, p->pid);
-    return 0;
+    return md_signal_send_thread(p, (int)a1, (int)a2, -6, p->pid);  // SI_TKILL
 }
 
 SYS(tkill) { return sys_tgkill(ctx, (uint64_t)PROC(ctx)->pid, a0, a1, a3, a4, a5); }

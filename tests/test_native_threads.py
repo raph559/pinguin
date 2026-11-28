@@ -89,6 +89,39 @@ print('forked with threads', count > 0)
 """
 
 
+class ThreadSignalTests(unittest.TestCase):
+    def test_a_signal_for_a_thread_reaches_that_thread(self):
+        # A Mono game's garbage collector pauses each thread with a signal: sent to the process instead, another
+        # thread took it and the game stopped while loading.
+        script = """
+import signal, threading, time
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+got, ready = {}, threading.Event()
+def named():
+    ready.wait()
+    got['named'] = signal.sigtimedwait({signal.SIGUSR1}, 1) is not None
+def other():
+    got['other'] = signal.sigtimedwait({signal.SIGUSR1}, 1) is not None
+first = threading.Thread(target=named)
+first.start()
+second = threading.Thread(target=other)
+second.start()
+time.sleep(0.3)
+signal.pthread_kill(first.ident, signal.SIGUSR1)
+second.join()
+ready.set()
+first.join()
+print(sorted(got.items()))
+"""
+        path = ROOT / "tmp/tgkill.py"
+        path.write_text(script)
+        try:
+            result = run_guest(["/usr/bin/python3", "/tmp/tgkill.py"], timeout=600)
+        finally:
+            path.unlink()
+        self.assertEqual(result.stdout.decode().strip(), "[('named', True), ('other', False)]", result.stderr)
+
+
 class PriorityInheritanceTests(unittest.TestCase):
     def test_priority_inheritance_mutex_and_priority_calls(self):
         # Mono makes its locks priority-inheriting; without the futex operations the Unity game stopped at the first.

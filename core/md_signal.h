@@ -18,6 +18,8 @@ enum { MD_SA_NOCLDSTOP = 1, MD_SA_NOCLDWAIT = 2, MD_SA_SIGINFO = 4, MD_SA_RESTOR
 void md_signal_raise_thread(md_ctx *ctx, int sig);
 // Sends a signal to a process; picks a thread that does not block it. Returns 0 or -errno.
 int md_signal_send(struct md_proc *p, int sig, int code, int from_pid);
+// The same for one thread of p; ESRCH when it has no thread tid.
+int md_signal_send_thread(struct md_proc *p, int tid, int sig, int code, int from_pid);
 // Delivers pending unblocked signals on return to guest code. Returns false when the thread must stop.
 bool md_signal_deliver_pending(md_ctx *ctx);
 // rt_sigreturn: restores the context saved by the last delivery.

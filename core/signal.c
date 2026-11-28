@@ -33,6 +33,24 @@ int md_signal_send(struct md_proc *p, int sig, int code, int from_pid) {
     return 0;
 }
 
+// A signal for one thread (tgkill, which pthread_kill uses) stays pending for that thread alone. Sent to the process
+// instead, another thread could take it: a Mono game's garbage collector, which pauses each thread with one, stopped.
+int md_signal_send_thread(struct md_proc *p, int tid, int sig, int code, int from_pid) {
+    if (sig < 0 || sig > MD_NSIG) return -MD_EINVAL;
+    pthread_mutex_lock(&p->lock);
+    struct md_thread *t = p->threads;
+    while (t && t->tid != tid) t = t->next;
+    if (t && sig) {
+        p->siginfo_code[sig] = code;
+        p->siginfo_pid[sig] = from_pid;
+        __atomic_or_fetch(&t->pending, MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    }
+    pthread_mutex_unlock(&p->lock);
+    if (!t) return -MD_ESRCH;
+    if (sig) md_request_exits(p);  // the thread notices it in translated code or in its wait
+    return 0;
+}
+
 static const uint64_t synchronous = MD_SIG_BIT(MD_SIGILL) | MD_SIG_BIT(MD_SIGTRAP) | MD_SIG_BIT(MD_SIGSEGV) |
                                     MD_SIG_BIT(MD_SIGBUS) | MD_SIG_BIT(MD_SIGFPE);
 

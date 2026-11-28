@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 58 (commit 648be52).
+State on 2026-11-29, build 59 (commit 0f1fbac).
 
 ## Goal
 
@@ -52,6 +52,8 @@ Build 56 on the iPhone: x86's `MAP_32BIT` request is refused at once, and the ga
 Build 57 on the iPhone: with that library preloaded, Mono starts, the game preloads `libsteam_api.so` and then stops without a word, until the 120 s limit kills it. Its last call was `futex(FUTEX_UNLOCK_PI)`, which is how glibc asks whether priority-inheritance locks exist; the layer answered `ENOSYS`. Build 58 adds those futex operations and `sched_get_priority_max`/`min` (tested on the PC; not yet run on the iPhone). That the missing lock was why it stopped is not verified.
 
 Build 58 on the iPhone: the game's engine starts. Unity 2020.3.1f1 initialises with its null graphics device, writes its preferences folder, finds no sound card and continues without sound, then logs `Begin MonoManager ReloadAssembly` (loading the game's C# code) and nothing more until the 120 s limit. Whether it is slow or stuck there is not known; build 59 records activity every 10 s, what each thread waits on, and allows 240 s.
+
+Build 59's activity reports showed it stuck, not slow: 3 to 5% of a core, no new code, and the main thread in `rt_sigsuspend`. The cause found in the code: `tgkill`, which `pthread_kill` uses, sent its signal to the whole process, so another thread could take the pause meant for one, as Mono's garbage collector does to each thread (that this was what the game waited on is not verified). Build 60 delivers it to the named thread (tested on the PC; not yet run on the iPhone).
 
 A general answer would be in the layer: back addresses below 4 GiB with memory elsewhere, translating them in system calls and in each instruction that faults on one. That is a large job, not started.
 
