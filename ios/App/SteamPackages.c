@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <zlib.h>
 
 struct vzip_stream {
@@ -108,8 +109,9 @@ int pinguin_steam_extract(const char *zip, const char *dest, char *error, size_t
     snprintf(error, capacity, "cannot open the package");
     if (!in || !out || archive_read_support_format_zip(in) != ARCHIVE_OK ||
         archive_read_open_filename(in, zip, 128 * 1024) != ARCHIVE_OK) goto finish;
+    // Entries get their full destination path below (after safe_path), so absolute paths are expected here.
     archive_write_disk_set_options(out, ARCHIVE_EXTRACT_PERM | ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_SECURE_NODOTDOT |
-                                            ARCHIVE_EXTRACT_SECURE_SYMLINKS | ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS);
+                                            ARCHIVE_EXTRACT_SECURE_SYMLINKS);
     while ((status = archive_read_next_header(in, &entry)) == ARCHIVE_OK) {
         const char *path = archive_entry_pathname(entry);
         if (!safe_path(path, 0)) { snprintf(error, capacity, "unsafe path in package: %s", path ? path : "?"); goto finish; }
@@ -127,16 +129,21 @@ int pinguin_steam_extract(const char *zip, const char *dest, char *error, size_t
         int allowed = (type == AE_IFREG || type == AE_IFDIR || (type == AE_IFLNK && safe_path(link, depth))) &&
                       !archive_entry_hardlink(entry);
         archive_entry_set_pathname(entry, full);
-        free(full);
-        if (!allowed) { snprintf(error, capacity, "unsupported entry in package"); goto finish; }
-        if (archive_write_header(out, entry) != ARCHIVE_OK) goto finish;
+        if (!allowed) { free(full); snprintf(error, capacity, "unsupported entry in package"); goto finish; }
+        if (archive_write_header(out, entry) != ARCHIVE_OK) { free(full); goto finish; }
         const void *block;
         size_t size;
         la_int64_t offset;
-        int r;
-        while ((r = archive_read_data_block(in, &block, &size, &offset)) == ARCHIVE_OK)
-            if (archive_write_data_block(out, block, size, offset) != ARCHIVE_OK) goto finish;
-        if (r != ARCHIVE_EOF || archive_write_finish_entry(out) != ARCHIVE_OK) goto finish;
+        int r, executable = 0;
+        while ((r = archive_read_data_block(in, &block, &size, &offset)) == ARCHIVE_OK) {
+            // Valve's zips are MS-DOS archives without Unix modes (0666): programs and scripts, recognised by their
+            // first bytes, are made executable as Steam's updater does.
+            if (offset == 0 && size >= 4 && (!memcmp(block, "\177ELF", 4) || !memcmp(block, "#!", 2))) executable = 1;
+            if (archive_write_data_block(out, block, size, offset) != ARCHIVE_OK) { free(full); goto finish; }
+        }
+        if (r != ARCHIVE_EOF || archive_write_finish_entry(out) != ARCHIVE_OK) { free(full); goto finish; }
+        if (executable && type == AE_IFREG) chmod(full, 0755);
+        free(full);
     }
     if (status == ARCHIVE_EOF) result = 0;
 finish:
