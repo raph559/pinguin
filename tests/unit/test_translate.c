@@ -1,0 +1,254 @@
+#include "mdtest.h"
+#include "dispatch.h"
+#include "translate.h"
+#include <sched.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint64_t last_nr, last_x0, calls;
+static bool yield_in_syscall;
+
+static long record_syscall(md_ctx *ctx) {
+    last_nr = ctx->x[8];
+    last_x0 = ctx->x[0];
+    calls++;
+    if (yield_in_syscall)
+        for (int i = 0; i < 1000; i++) sched_yield();
+    if (ctx->x[8] == 93) ctx->terminate = 1;
+    return (long)ctx->x[0];
+}
+
+// Guest code lives in an ordinary heap buffer: in the single address space guest addresses are host addresses.
+static uint32_t *guest_code(const uint32_t *words, size_t count) {
+    uint32_t *code = aligned_alloc(4096, 4096);
+    memset(code, 0, 4096);
+    memcpy(code, words, count * 4);
+    return code;
+}
+
+static uint64_t guest_stack[4096] __attribute__((aligned(16)));
+
+static md_ctx *run(const uint32_t *code) {
+    static md_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.pc = (uint64_t)(uintptr_t)code;
+    ctx.sp = (uint64_t)(uintptr_t)&guest_stack[4096];
+    calls = 0;
+    md_run_thread(&ctx, record_syscall);
+    return &ctx;
+}
+
+static void setup_cache(int *md_failed) {
+    static bool ready;
+    if (!ready) MD_EXPECT_EQ(md_cache_init(16 << 20), 0);
+    ready = true;
+}
+#define setup() setup_cache(md_failed)
+
+static const uint32_t loop_sum[] = {
+    0xd2800000,  // mov x0, #0
+    0xd2800c81,  // mov x1, #100
+    0x8b010000,  // L: add x0, x0, x1
+    0xf1000421,  // subs x1, x1, #1
+    0x54ffffc1,  // b.ne L
+    0xd2800ba8,  // mov x8, #93
+    0xd4000001,  // svc #0
+};
+
+MD_TEST(loop_sum) {
+    setup();
+    uint32_t *code = guest_code(loop_sum, 7);
+    run(code);
+    MD_EXPECT_EQ(last_nr, 93);
+    MD_EXPECT_EQ(last_x0, 5050);
+}
+
+MD_TEST(call_ret) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800140,  // mov x0, #10
+        0x94000003,  // bl f
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x91000400,  // f: add x0, x0, #1
+        0xd65f03c0,  // ret
+    };
+    uint32_t *code = guest_code(words, 6);
+    md_ctx *ctx = run(code);
+    MD_EXPECT_EQ(last_x0, 11);
+    MD_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[2]);
+}
+
+MD_TEST(adrp_ldr_literal) {
+    setup();
+    static const uint32_t words[] = {
+        0x58000100,  // ldr x0, lit64       (+32)
+        0x9c000121,  // ldr q1, lit128      (+36: words[10])
+        0x4e083c22,  // mov x2, v1.d[0]
+        0x4e183c23,  // mov x3, v1.d[1]
+        0x10000104,  // adr x4, +32         (&words[12])
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x00000000,
+        0x89abcdef, 0x01234567,              // [8] lit64
+        0x11111111, 0x22222222, 0x33333333, 0x44444444,  // [10] lit128
+    };
+    uint32_t *code = guest_code(words, 14);
+    md_ctx *ctx = run(code);
+    MD_EXPECT_EQ(ctx->x[0], 0x0123456789abcdefull);
+    MD_EXPECT_EQ(ctx->x[2], 0x2222222211111111ull);
+    MD_EXPECT_EQ(ctx->x[3], 0x4444444433333333ull);
+    MD_EXPECT_EQ(ctx->x[4], (uint64_t)(uintptr_t)&code[12]);
+}
+
+MD_TEST(adrp_page) {
+    setup();
+    static const uint32_t words[] = {
+        0xb0000000,  // adrp x0, #0x1000
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    uint32_t *code = guest_code(words, 3);
+    md_ctx *ctx = run(code);
+    MD_EXPECT_EQ(ctx->x[0], ((uint64_t)(uintptr_t)code & ~0xfffull) + 0x1000);
+}
+
+static uint64_t host_tpidr(void) {
+    uint64_t v;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(v));
+    return v;
+}
+
+MD_TEST(tpidr_roundtrip) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2824681,  // mov x1, #0x1234
+        0xd51bd041,  // msr tpidr_el0, x1
+        0xd53bd042,  // mrs x2, tpidr_el0
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    uint64_t before = host_tpidr();
+    uint32_t *code = guest_code(words, 5);
+    md_ctx *ctx = run(code);
+    MD_EXPECT_EQ(ctx->x[2], 0x1234);
+    MD_EXPECT_EQ(ctx->tpidr, 0x1234);
+    MD_EXPECT_EQ(host_tpidr(), before);
+}
+
+MD_TEST(x18_preserved) {
+    setup();
+    static const uint32_t words[] = {
+        0xd28000f2,  // mov x18, #7
+        0xd2800028,  // mov x8, #1
+        0xd4000001,  // svc #0
+        0x91000240,  // add x0, x18, #0
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    uint32_t *code = guest_code(words, 6);
+    yield_in_syscall = true;
+    run(code);
+    yield_in_syscall = false;
+    MD_EXPECT_EQ(last_x0, 7);
+}
+
+MD_TEST(x18_with_sp) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800552,  // mov x18, #42
+        0xf81f0ff2,  // str x18, [sp, #-16]!
+        0xd2800012,  // mov x18, #0
+        0xf84107f2,  // ldr x18, [sp], #16
+        0x91000240,  // add x0, x18, #0
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    uint32_t *code = guest_code(words, 7);
+    md_ctx *ctx = run(code);
+    MD_EXPECT_EQ(last_x0, 42);
+    MD_EXPECT_EQ(ctx->sp, (uint64_t)(uintptr_t)&guest_stack[4096]);
+}
+
+MD_TEST(flags_survive_exits) {
+    setup();
+    static const uint32_t words[] = {
+        0xf100001f,  // cmp x0, #0        (Z set)
+        0xd2800028,  // mov x8, #1
+        0xd4000001,  // svc #0
+        0x9a9f17e0,  // cset x0, eq
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    uint32_t *code = guest_code(words, 6);
+    run(code);
+    MD_EXPECT_EQ(last_x0, 1);
+}
+
+MD_TEST(chaining) {
+    setup();
+    uint32_t *code = guest_code(loop_sum, 7);
+    run(code);
+    uint64_t before = md_stats.lookup_exits;
+    run(code);
+    MD_EXPECT_EQ(md_stats.lookup_exits - before, 0);
+    MD_EXPECT_EQ(last_x0, 5050);
+}
+
+MD_TEST(indirect_calls) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800000,  // mov x0, #0
+        0x10000101,  // adr x1, f  (+32 -> words[9])
+        0xd2800142,  // mov x2, #10
+        0xd63f0020,  // L: blr x1
+        0xf1000442,  // subs x2, x2, #1
+        0x54ffffc1,  // b.ne L
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x00000000,
+        0x91000800,  // f: add x0, x0, #2
+        0xd65f03c0,  // ret
+    };
+    uint32_t *code = guest_code(words, 11);
+    run(code);
+    MD_EXPECT_EQ(last_x0, 20);
+}
+
+MD_TEST(x18_branches) {
+    setup();
+    static const uint32_t words[] = {
+        0x10000112,  // adr x18, f   (+32 -> words[8])
+        0xd2800000,  // mov x0, #0
+        0xd63f0240,  // blr x18
+        0xd2800012,  // mov x18, #0
+        0xb4000052,  // cbz x18, +8
+        0xd2800020,  // mov x0, #1   (skipped)
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x91001400,  // f: add x0, x0, #5
+        0xd65f03c0,  // ret
+    };
+    uint32_t *code = guest_code(words, 10);
+    run(code);
+    MD_EXPECT_EQ(last_x0, 5);
+}
+
+MD_TEST(x18_raw_mode) {
+    setup();
+    static const uint32_t words[] = {
+        0xd28000f2,  // mov x18, #7
+        0xd2800028,  // mov x8, #1
+        0xd4000001,  // svc #0
+        0x91000240,  // add x0, x18, #0
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    md_cache_invalidate_all();
+    md_x18_raw = 1;
+    uint32_t *code = guest_code(words, 6);
+    run(code);
+    md_x18_raw = 0;
+    md_cache_invalidate_all();
+    MD_EXPECT_EQ(last_x0, 7);
+}

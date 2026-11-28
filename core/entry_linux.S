@@ -1,0 +1,181 @@
+// Entry to and exit from translated guest code, Linux backend: TPIDR_EL0 holds the guest context
+// pointer while guest code runs, and the host's thread pointer is saved in the context.
+#include "ctx_layout.h"
+
+    .text
+    .p2align 4
+    .globl md_enter
+    .type md_enter, %function
+// uint32_t md_enter(md_ctx *ctx, void *rx_entry)
+md_enter:
+    stp x29, x30, [sp, #-160]!
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    mov x2, sp
+    str x2, [x0, #CTX_HOST_SP]
+    str x1, [x0, #CTX_ENTRY]
+    mrs x2, tpidr_el0
+    str x2, [x0, #CTX_HOST_TPIDR]
+    msr tpidr_el0, x0
+    // Translated block entries pop guest x16/x17 from the guest stack.
+    ldr x2, [x0, #CTX_SP]
+    ldp x3, x4, [x0, #CTX_X16]
+    stp x3, x4, [x2, #-16]!
+    mov sp, x2
+    ldr x2, [x0, #CTX_NZCV]
+    msr nzcv, x2
+    ldr w2, [x0, #CTX_FPCR]
+    msr fpcr, x2
+    ldr w2, [x0, #CTX_FPSR]
+    msr fpsr, x2
+    add x2, x0, #CTX_V
+    ldp q0, q1, [x2, #0]
+    ldp q2, q3, [x2, #32]
+    ldp q4, q5, [x2, #64]
+    ldp q6, q7, [x2, #96]
+    ldp q8, q9, [x2, #128]
+    ldp q10, q11, [x2, #160]
+    ldp q12, q13, [x2, #192]
+    ldp q14, q15, [x2, #224]
+    ldp q16, q17, [x2, #256]
+    ldp q18, q19, [x2, #288]
+    ldp q20, q21, [x2, #320]
+    ldp q22, q23, [x2, #352]
+    ldp q24, q25, [x2, #384]
+    ldp q26, q27, [x2, #416]
+    ldp q28, q29, [x2, #448]
+    ldp q30, q31, [x2, #480]
+    adrp x2, md_x18_raw
+    ldr w2, [x2, :lo12:md_x18_raw]
+    cbz w2, 1f
+    ldr x18, [x0, #CTX_X18]
+1:
+    ldp x2, x3, [x0, #16]
+    ldp x4, x5, [x0, #32]
+    ldp x6, x7, [x0, #48]
+    ldp x8, x9, [x0, #64]
+    ldp x10, x11, [x0, #80]
+    ldp x12, x13, [x0, #96]
+    ldp x14, x15, [x0, #112]
+    ldp x19, x20, [x0, #152]
+    ldp x21, x22, [x0, #168]
+    ldp x23, x24, [x0, #184]
+    ldp x25, x26, [x0, #200]
+    ldp x27, x28, [x0, #216]
+    ldp x29, x30, [x0, #232]
+    ldr x1, [x0, #8]
+    ldr x16, [x0, #CTX_ENTRY]
+    ldr x0, [x0, #0]
+    br x16
+    .size md_enter, . - md_enter
+
+    .p2align 4
+    .globl md_common_exit
+    .type md_common_exit, %function
+// Reached from an exit stub: [sp] holds guest x16/x17, x16 points to the exit record, and for a
+// lookup miss x17 holds the guest target.
+md_common_exit:
+    stp x0, x1, [sp, #-16]!
+    mrs x0, tpidr_el0
+    stp x2, x3, [x0, #16]
+    stp x4, x5, [x0, #32]
+    stp x6, x7, [x0, #48]
+    stp x8, x9, [x0, #64]
+    stp x10, x11, [x0, #80]
+    stp x12, x13, [x0, #96]
+    stp x14, x15, [x0, #112]
+    adrp x2, md_x18_raw
+    ldr w2, [x2, :lo12:md_x18_raw]
+    cbz w2, 1f
+    str x18, [x0, #CTX_X18]
+1:
+    stp x19, x20, [x0, #152]
+    stp x21, x22, [x0, #168]
+    stp x23, x24, [x0, #184]
+    stp x25, x26, [x0, #200]
+    stp x27, x28, [x0, #216]
+    stp x29, x30, [x0, #232]
+    ldp x2, x3, [sp], #16
+    stp x2, x3, [x0, #0]
+    ldp x2, x3, [sp], #16
+    stp x2, x3, [x0, #CTX_X16]
+    mov x2, sp
+    str x2, [x0, #CTX_SP]
+    mrs x2, nzcv
+    str x2, [x0, #CTX_NZCV]
+    mrs x2, fpcr
+    str w2, [x0, #CTX_FPCR]
+    mrs x2, fpsr
+    str w2, [x0, #CTX_FPSR]
+    add x2, x0, #CTX_V
+    stp q0, q1, [x2, #0]
+    stp q2, q3, [x2, #32]
+    stp q4, q5, [x2, #64]
+    stp q6, q7, [x2, #96]
+    stp q8, q9, [x2, #128]
+    stp q10, q11, [x2, #160]
+    stp q12, q13, [x2, #192]
+    stp q14, q15, [x2, #224]
+    stp q16, q17, [x2, #256]
+    stp q18, q19, [x2, #288]
+    stp q20, q21, [x2, #320]
+    stp q22, q23, [x2, #352]
+    stp q24, q25, [x2, #384]
+    stp q26, q27, [x2, #416]
+    stp q28, q29, [x2, #448]
+    stp q30, q31, [x2, #480]
+    ldr x2, [x16, #REC_REASON]
+    str w2, [x0, #CTX_EXIT_REASON]
+    ldr x3, [x16, #REC_PC]
+    cmn x3, #1
+    csel x3, x17, x3, eq
+    str x3, [x0, #CTX_PC]
+    str x16, [x0, #CTX_EXIT_REC]
+    ldr x2, [x0, #CTX_HOST_TPIDR]
+    msr tpidr_el0, x2
+    ldr x2, [x0, #CTX_HOST_SP]
+    mov sp, x2
+    ldr w0, [x0, #CTX_EXIT_REASON]
+    ldp x19, x20, [sp, #16]
+    ldp x21, x22, [sp, #32]
+    ldp x23, x24, [sp, #48]
+    ldp x25, x26, [sp, #64]
+    ldp x27, x28, [sp, #80]
+    ldp d8, d9, [sp, #96]
+    ldp d10, d11, [sp, #112]
+    ldp d12, d13, [sp, #128]
+    ldp d14, d15, [sp, #144]
+    ldp x29, x30, [sp], #160
+    ret
+    .size md_common_exit, . - md_common_exit
+
+    .p2align 4
+    .globl md_lookup
+    .type md_lookup, %function
+// Indirect branch: x17 holds the guest target, [sp] guest x16/x17.
+md_lookup:
+    stp x0, x1, [sp, #-16]!
+    adrp x0, md_lookup_table
+    add x0, x0, :lo12:md_lookup_table
+    ubfx x1, x17, #2, #12
+    add x0, x0, x1, lsl #4
+    ldp x1, x16, [x0]
+    eor x1, x1, x17
+    cbnz x1, 1f
+    ldp x0, x1, [sp], #16
+    br x16
+1:
+    ldp x0, x1, [sp], #16
+    adrp x16, md_lookup_miss_rec
+    add x16, x16, :lo12:md_lookup_miss_rec
+    b md_common_exit
+    .size md_lookup, . - md_lookup
+
+    .section .note.GNU-stack, "", %progbits

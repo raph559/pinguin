@@ -1,0 +1,19 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+int md_cache_init(size_t jit_bytes);
+
+// Returns the RX address of the block for guest_pc, translating it when needed.
+// The returned entry expects guest x16/x17 pushed on the guest stack (the dispatcher and lookup path).
+void *md_translate(uint64_t guest_pc);
+
+// Patches the exit at rec_rx to branch straight to the translated target; false when out of range.
+bool md_chain(uint64_t rec_rx, uint64_t guest_target);
+
+void md_cache_invalidate_all(void);
+
+// Guest code pages already translated, for code-write detection.
+typedef void (*md_page_note_fn)(uint64_t guest_page);
+extern md_page_note_fn md_on_translated_page;

@@ -1,0 +1,53 @@
+#pragma once
+#include "ctx_layout.h"
+#include <stddef.h>
+#include <stdint.h>
+
+struct md_thread;
+
+typedef struct md_ctx {
+    uint64_t x[31];  // x[18] holds guest x18 unless the raw x18 mode is on
+    uint64_t sp, pc, nzcv, tpidr;
+    uint64_t entry;
+    __uint128_t v[32];
+    uint32_t fpcr, fpsr;
+    uint32_t exit_reason;
+    uint32_t terminate;
+    uint64_t exit_rec;
+    uint64_t host_sp, host_tpidr;
+    uint64_t tmp_s, tmp_c;
+    struct md_thread *thread;
+} __attribute__((aligned(16))) md_ctx;
+
+_Static_assert(offsetof(md_ctx, x[16]) == CTX_X16, "ctx x16");
+_Static_assert(offsetof(md_ctx, sp) == CTX_SP, "ctx sp");
+_Static_assert(offsetof(md_ctx, pc) == CTX_PC, "ctx pc");
+_Static_assert(offsetof(md_ctx, nzcv) == CTX_NZCV, "ctx nzcv");
+_Static_assert(offsetof(md_ctx, tpidr) == CTX_TPIDR, "ctx tpidr");
+_Static_assert(offsetof(md_ctx, entry) == CTX_ENTRY, "ctx entry");
+_Static_assert(offsetof(md_ctx, v) == CTX_V, "ctx v");
+_Static_assert(offsetof(md_ctx, fpcr) == CTX_FPCR, "ctx fpcr");
+_Static_assert(offsetof(md_ctx, exit_reason) == CTX_EXIT_REASON, "ctx exit_reason");
+_Static_assert(offsetof(md_ctx, terminate) == CTX_TERMINATE, "ctx terminate");
+_Static_assert(offsetof(md_ctx, exit_rec) == CTX_EXIT_REC, "ctx exit_rec");
+_Static_assert(offsetof(md_ctx, host_sp) == CTX_HOST_SP, "ctx host_sp");
+_Static_assert(offsetof(md_ctx, host_tpidr) == CTX_HOST_TPIDR, "ctx host_tpidr");
+_Static_assert(offsetof(md_ctx, tmp_s) == CTX_TMP_S, "ctx tmp_s");
+_Static_assert(offsetof(md_ctx, tmp_c) == CTX_TMP_C, "ctx tmp_c");
+_Static_assert(offsetof(md_ctx, thread) == CTX_THREAD, "ctx thread");
+_Static_assert(sizeof(md_ctx) == CTX_SIZE, "ctx size");
+
+typedef long (*md_syscall_fn)(md_ctx *);
+
+// Runs guest code from ctx->pc until a syscall handler sets ctx->terminate.
+void md_run_thread(md_ctx *ctx, md_syscall_fn sys);
+
+// Called for exits other than syscalls and lookups; returns false to stop the thread.
+typedef void (*md_fault_fn)(md_ctx *ctx, uint32_t reason);
+extern md_fault_fn md_fault_handler;
+
+uint32_t md_enter(md_ctx *ctx, void *rx_entry);
+
+struct md_stats { uint64_t lookup_exits, syscall_exits, blocks_translated, chains; };
+extern struct md_stats md_stats;
+extern int md_x18_raw;
