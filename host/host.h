@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <time.h>
 
 typedef struct { void *rw; void *rx; size_t size; } md_jit_region;
@@ -42,6 +43,12 @@ void md_host_raise_limits(char *out, size_t cap);
 void md_host_address_space(char *out, size_t cap);
 // Lists what holds the host address space: totals by kind of memory and the largest regions (where the host can tell).
 void md_host_address_map(char *out, size_t cap);
+// Extended attributes of a host file, by path (a final symlink is not followed) or, with path NULL, by fd. Results
+// are the system calls': a length or 0, or -1 with errno.
+ssize_t md_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size);
+int md_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags);
+ssize_t md_host_listxattr(const char *path, int fd, char *list, size_t size);
+int md_host_removexattr(const char *path, int fd, const char *name);
 // Reports every host thread's position and callers (where the host can tell), one line each, for a deadlock inside
 // the layer: addresses are given as image+offset, to be symbolized against the build.
 void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg);

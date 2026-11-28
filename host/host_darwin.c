@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 extern kern_return_t mach_vm_remap(vm_map_t target_task, mach_vm_address_t *target_address, mach_vm_size_t size,
@@ -116,6 +117,7 @@ int md_host_errno_to_linux(int e) {
     case ENOTCONN: return MD_ENOTCONN;
     case EOVERFLOW: return MD_EOVERFLOW;
     case ENODATA: return MD_ENODATA;
+    case ENOATTR: return MD_ENODATA;  // a missing extended attribute
     case ETIME: return MD_ETIME;
     case EOPNOTSUPP: return MD_EOPNOTSUPP;
     case ENOTSUP: return MD_EOPNOTSUPP;
@@ -535,6 +537,24 @@ void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, u
         if (dirty) fn(at, size, dirty, info.user_tag, info.external_pager != 0, arg);
         at += size;
     }
+}
+
+ssize_t md_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size) {
+    return path ? getxattr(path, name, value, size, 0, XATTR_NOFOLLOW) : fgetxattr(fd, name, value, size, 0, 0);
+}
+
+int md_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags) {
+    int flags = (linux_flags & 1 ? XATTR_CREATE : 0) | (linux_flags & 2 ? XATTR_REPLACE : 0);
+    return path ? setxattr(path, name, value, size, 0, flags | XATTR_NOFOLLOW)
+                : fsetxattr(fd, name, value, size, 0, flags);
+}
+
+ssize_t md_host_listxattr(const char *path, int fd, char *list, size_t size) {
+    return path ? listxattr(path, list, size, XATTR_NOFOLLOW) : flistxattr(fd, list, size, 0);
+}
+
+int md_host_removexattr(const char *path, int fd, const char *name) {
+    return path ? removexattr(path, name, XATTR_NOFOLLOW) : fremovexattr(fd, name, 0);
 }
 
 uint64_t md_host_va_top(void) {

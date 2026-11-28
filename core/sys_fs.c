@@ -1080,7 +1080,114 @@ SYS(sendfile) {
 
 SYS(copy_file_range) { UNUSED_ARGS; return -MD_EXDEV; }
 
+// ---- extended attributes ----
+
+// Where a call acts: a host path inside the guest root (symlinks already resolved within it) or a descriptor's host
+// fd. The /proc and /dev files the layer makes up have no attributes.
+struct xattr_target {
+    char path[2 * MD_PATH_MAX];
+    struct md_file *file;
+    bool virtual_file, by_fd;
+};
+
+static long xattr_open(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, struct xattr_target *t) {
+    struct md_proc *p = PROC(ctx);
+    t->file = NULL;
+    t->by_fd = by_fd;
+    t->virtual_file = false;
+    if (by_fd) {
+        t->file = md_fd_get(p, (int)where);
+        if (!t->file) return -MD_EBADF;
+        t->virtual_file = t->file->kind != MD_FILE_HOST || t->file->host_fd < 0 || t->file->object;
+        return 0;
+    }
+    char abs[MD_PATH_MAX];
+    int r = resolve(ctx, (uint64_t)MD_AT_FDCWD, where, follow ? MD_FOLLOW_LAST : 0, abs);
+    if (r) return r;
+    t->virtual_file = md_vfs_is_special(abs);
+    snprintf(t->path, sizeof(t->path), "%s/%s", p->root_path, md_vfs_host_rel(abs));
+    return 0;
+}
+
+static const char *xattr_path(const struct xattr_target *t) { return t->by_fd ? NULL : t->path; }
+static int xattr_fd(const struct xattr_target *t) { return t->by_fd ? t->file->host_fd : -1; }
+
+static long xattr_done(struct xattr_target *t, long r) {
+    if (t->file) md_file_unref(t->file);
+    return r;
+}
+
+// The namespaces Linux knows; the host's own attributes (com.apple.*) stay out of the guest's sight.
+static bool linux_xattr_name(const char *name) {
+    return !strncmp(name, "user.", 5) || !strncmp(name, "trusted.", 8) || !strncmp(name, "security.", 9) ||
+           !strncmp(name, "system.", 7);
+}
+
+static long xattr_get(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name, void *value, size_t size) {
+    struct xattr_target t;
+    long r = xattr_open(ctx, where, by_fd, follow, &t);
+    if (r) return r;
+    if (!linux_xattr_name(name)) return xattr_done(&t, -MD_EOPNOTSUPP);
+    if (t.virtual_file) return xattr_done(&t, -MD_ENODATA);
+    ssize_t n = md_host_getxattr(xattr_path(&t), xattr_fd(&t), name, size ? value : NULL, size);
+    return xattr_done(&t, n < 0 ? HOSTERR() : n);
+}
+
+static long xattr_set(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name, const void *value,
+                      size_t size, int flags) {
+    struct xattr_target t;
+    long r = xattr_open(ctx, where, by_fd, follow, &t);
+    if (r) return r;
+    if (!linux_xattr_name(name) || t.virtual_file) return xattr_done(&t, -MD_EOPNOTSUPP);
+    return xattr_done(&t, md_host_setxattr(xattr_path(&t), xattr_fd(&t), name, value, size, flags) ? HOSTERR() : 0);
+}
+
+static long xattr_list(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, char *out, size_t size) {
+    struct xattr_target t;
+    long r = xattr_open(ctx, where, by_fd, follow, &t);
+    if (r) return r;
+    if (t.virtual_file) return xattr_done(&t, 0);
+    char all[4096];
+    ssize_t n = md_host_listxattr(xattr_path(&t), xattr_fd(&t), all, sizeof(all));
+    if (n < 0) return xattr_done(&t, HOSTERR());
+    size_t len = 0;
+    for (ssize_t at = 0; at < n; at += (ssize_t)strlen(all + at) + 1) {
+        if (!linux_xattr_name(all + at)) continue;
+        size_t k = strlen(all + at) + 1;
+        if (size) {
+            if (len + k > size) return xattr_done(&t, -MD_ERANGE);
+            memcpy(out + len, all + at, k);
+        }
+        len += k;
+    }
+    return xattr_done(&t, (long)len);
+}
+
+static long xattr_remove(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name) {
+    struct xattr_target t;
+    long r = xattr_open(ctx, where, by_fd, follow, &t);
+    if (r) return r;
+    if (!linux_xattr_name(name) || t.virtual_file) return xattr_done(&t, -MD_EOPNOTSUPP);
+    return xattr_done(&t, md_host_removexattr(xattr_path(&t), xattr_fd(&t), name) ? HOSTERR() : 0);
+}
+
+SYS(setxattr) { UNUSED_ARGS; return xattr_set(ctx, a0, false, true, G(a1), G(a2), (size_t)a3, (int)a4); }
+SYS(lsetxattr) { UNUSED_ARGS; return xattr_set(ctx, a0, false, false, G(a1), G(a2), (size_t)a3, (int)a4); }
+SYS(fsetxattr) { UNUSED_ARGS; return xattr_set(ctx, a0, true, true, G(a1), G(a2), (size_t)a3, (int)a4); }
+SYS(getxattr) { UNUSED_ARGS; return xattr_get(ctx, a0, false, true, G(a1), G(a2), (size_t)a3); }
+SYS(lgetxattr) { UNUSED_ARGS; return xattr_get(ctx, a0, false, false, G(a1), G(a2), (size_t)a3); }
+SYS(fgetxattr) { UNUSED_ARGS; return xattr_get(ctx, a0, true, true, G(a1), G(a2), (size_t)a3); }
+SYS(listxattr) { UNUSED_ARGS; return xattr_list(ctx, a0, false, true, G(a1), (size_t)a2); }
+SYS(llistxattr) { UNUSED_ARGS; return xattr_list(ctx, a0, false, false, G(a1), (size_t)a2); }
+SYS(flistxattr) { UNUSED_ARGS; return xattr_list(ctx, a0, true, true, G(a1), (size_t)a2); }
+SYS(removexattr) { UNUSED_ARGS; return xattr_remove(ctx, a0, false, true, G(a1)); }
+SYS(lremovexattr) { UNUSED_ARGS; return xattr_remove(ctx, a0, false, false, G(a1)); }
+SYS(fremovexattr) { UNUSED_ARGS; return xattr_remove(ctx, a0, true, true, G(a1)); }
+
 void md_sys_init_fs(void) {
+    REG(5, setxattr); REG(6, lsetxattr); REG(7, fsetxattr); REG(8, getxattr); REG(9, lgetxattr);
+    REG(10, fgetxattr); REG(11, listxattr); REG(12, llistxattr); REG(13, flistxattr); REG(14, removexattr);
+    REG(15, lremovexattr); REG(16, fremovexattr);
     REG(56, openat); REG(57, close); REG(63, read); REG(64, write); REG(65, readv); REG(66, writev);
     REG(67, pread64); REG(68, pwrite64); REG(62, lseek); REG(79, newfstatat); REG(80, fstat); REG(291, statx);
     REG(43, statfs); REG(44, fstatfs); REG(48, faccessat); REG(439, faccessat2); REG(78, readlinkat);

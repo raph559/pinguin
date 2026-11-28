@@ -50,6 +50,36 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"flips True\nrestore 0\nall writable True True\ncovered True\nwritten\n",
                          result.stderr[-2000:])
 
+    def test_extended_attributes_and_landlock(self):
+        code = ("import ctypes, errno, os\n"
+                "open('/tmp/md-xattr', 'w').close()\n"
+                "if os.path.islink('/tmp/md-xattr-link'):\n"
+                "    os.remove('/tmp/md-xattr-link')\n"
+                "os.symlink('md-xattr', '/tmp/md-xattr-link')\n"
+                "def err(f, *a, **k):\n"
+                "    try:\n"
+                "        f(*a, **k)\n"
+                "    except OSError as e:\n"
+                "        return errno.errorcode[e.errno]\n"
+                "print('missing', err(os.getxattr, '/tmp/md-xattr', 'user.no'))\n"
+                "print('nofile', err(os.getxattr, '/tmp/md-no-such-file', 'user.no'))\n"
+                "os.setxattr('/tmp/md-xattr', 'user.md', b'value')\n"
+                "print('get', os.getxattr('/tmp/md-xattr-link', 'user.md'), 'list', os.listxattr('/tmp/md-xattr'))\n"
+                "print('link itself', os.listxattr('/tmp/md-xattr-link', follow_symlinks=False))\n"
+                "fd = os.open('/tmp/md-xattr', os.O_RDONLY)\n"
+                "print('fd', os.getxattr(fd, 'user.md'))\n"
+                "os.removexattr(fd, 'user.md')\n"
+                "print('removed', os.listxattr('/tmp/md-xattr'))\n"
+                "l = ctypes.CDLL(None, use_errno=True)\n"
+                "r = l.syscall(444, None, 0, 1)\n"
+                "print('landlock', r, ctypes.get_errno() == errno.EOPNOTSUPP)\n"
+                "os.remove('/tmp/md-xattr'); os.remove('/tmp/md-xattr-link')\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        self.assertEqual(result.stdout.decode().split("\n"),
+                         ["missing ENODATA", "nofile ENOENT", "get b'value' list ['user.md']", "link itself []",
+                          "fd b'value'", "removed []", "landlock -1 True", ""], result.stderr[-2000:])
+        self.assertNotIn(b"unimplemented", result.stderr)
+
     def test_fork_restores_a_page_holding_translated_code(self):
         # After a fork the parent's memory is copied back; a page holding translated code is write-protected, so the
         # copy faults. Holding the fork lock meanwhile deadlocked the fault handler and froze Steam.

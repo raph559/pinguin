@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/sysmacros.h>
+#include <sys/xattr.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -195,6 +196,22 @@ void md_host_address_space(char *out, size_t cap) {
 }
 
 void md_host_address_map(char *out, size_t cap) { snprintf(out, cap, "see /proc/self/maps"); }
+
+ssize_t md_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size) {
+    return path ? lgetxattr(path, name, value, size) : fgetxattr(fd, name, value, size);
+}
+
+int md_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags) {
+    return path ? lsetxattr(path, name, value, size, linux_flags) : fsetxattr(fd, name, value, size, linux_flags);
+}
+
+ssize_t md_host_listxattr(const char *path, int fd, char *list, size_t size) {
+    return path ? llistxattr(path, list, size) : flistxattr(fd, list, size);
+}
+
+int md_host_removexattr(const char *path, int fd, const char *name) {
+    return path ? lremovexattr(path, name) : fremovexattr(fd, name);
+}
 
 uint64_t md_host_va_top(void) { return 1ull << 47; }
 
