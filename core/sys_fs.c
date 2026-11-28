@@ -358,7 +358,7 @@ static long stat_path(md_ctx *ctx, int dirfd, uint64_t path, int at_flags, struc
     int r = md_vfs_resolve(p, dirfd, s, (at_flags & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
     if (r) return r;
     bool handled;
-    r = md_vfs_stat_special(p, abs, out, &handled);
+    r = md_vfs_stat_special(p, abs, out, !(at_flags & MD_AT_SYMLINK_NOFOLLOW), &handled);
     if (handled) return r;
     if (!strncmp(abs, "/dev/", 5)) {
         if (stat(abs, &st) == 0) { md_host_stat_to_linux(&st, out); return 0; }
@@ -428,7 +428,7 @@ SYS(faccessat2) {
     if (r) return r;
     bool handled;
     struct md_linux_stat st;
-    r = md_vfs_stat_special(p, abs, &st, &handled);
+    r = md_vfs_stat_special(p, abs, &st, !(a3 & MD_AT_SYMLINK_NOFOLLOW), &handled);
     if (handled) return r;
     if (!strncmp(abs, "/dev/", 5)) return access(abs, (int)a2) ? HOSTERR() : 0;
     return faccessat(p->root_fd, md_vfs_host_rel(abs), (int)a2, 0) ? HOSTERR() : 0;

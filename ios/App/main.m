@@ -257,6 +257,9 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 // Lines are shown at most 4 times a second and the view keeps the last 30000 characters: replacing a long text on
 // every line (thousands a second with the error trace) crashed CoreGraphics' glyph drawing. The log files keep all.
 - (void)append:(NSString *)line {
+    // The failed-call trace (MD_NATIVE_TRACE_ERRORS) is for the session log: most of it is programs probing for
+    // features, and on screen it hid everything else.
+    if ([line rangeOfString:@") failed with -"].location != NSNotFound) return;
     [_text appendString:line];
     [_text appendString:@"\n"];
     if (_text.length > 40000) [_text deleteCharactersInRange:NSMakeRange(0, _text.length - 30000)];

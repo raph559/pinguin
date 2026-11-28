@@ -208,6 +208,30 @@ class EventfdTests(unittest.TestCase):
                          ["empty would block", "poll True", "read 7", "poll after read False", "semaphore 1 1",
                           "woken 9", "epoll 1", ""], result.stderr)
 
+    def test_lsof_finds_the_process_behind_a_local_connection(self):
+        # Steam accepts its web UI's connection only after lsof names the process on the other end; lsof reads
+        # /proc/net/tcp and matches socket:[inode] links under /proc/<pid>/fd of every process.
+        # The client is in the same process here: the test root's Python is not position-independent, so a second
+        # one cannot start beside it. lsof still reads this process's /proc from its own.
+        code = ("import os, socket, subprocess\n"
+                "srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(1)\n"
+                "cli = socket.create_connection(srv.getsockname())\n"
+                "conn, peer = srv.accept()\n"
+                "port = cli.getsockname()[1]\n"
+                "out = subprocess.run(['/usr/bin/lsof', '-P', '-F', 'upnR', '-i', 'TCP@127.0.0.1:%d' % port],"
+                " capture_output=True, text=True)\n"
+                "fields = out.stdout.split()\n"
+                "print('pid', 'p%d' % os.getpid() in fields)\n"
+                "print('uid', 'u1000' in fields)\n"
+                "print('ppid', 'R%d' % os.getppid() in fields)\n"
+                "print('connection', any(f.split('->')[0].endswith(':%d' % port) and f.endswith(':%d' % srv.getsockname()[1])"
+                " for f in fields if f.startswith('n')))\n"
+                "print(repr(out.stdout), repr(out.stderr[:300]))\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        lines = result.stdout.decode().split("\n")
+        self.assertEqual(lines[:4], ["pid True", "uid True", "ppid True", "connection True"],
+                         result.stdout.decode() + result.stderr.decode()[-2000:])
+
     def test_epoll_forgets_closed_files(self):
         # Steam closes a socket and registers the next one, which gets the same fd number: Linux drops the closed
         # file's registration, so the add must not fail with EEXIST.

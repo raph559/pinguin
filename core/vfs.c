@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -147,6 +150,103 @@ static long self_pid(const char *abs, const char **rest, struct md_proc *p) {
     return -1;
 }
 
+// The process a /proc/<pid> path names: the caller, another live guest process, or NULL.
+static struct md_proc *proc_of(struct md_proc *p, long pid) {
+    if (pid < 0) return NULL;
+    if (pid == p->pid) return p;
+    struct md_proc *q = md_procs_find((int)pid);
+    return q && q->state != MD_PROC_ZOMBIE ? q : NULL;
+}
+
+static bool is_socket(struct md_file *f) {
+    struct stat s;
+    return f->kind == MD_FILE_HOST && f->host_fd >= 0 && !fstat(f->host_fd, &s) && S_ISSOCK(s.st_mode);
+}
+
+// ---- /proc/net/tcp and tcp6: the guest's TCP sockets, with their open file's serial as the inode ----
+
+struct tcp_list { char *buf; size_t len, cap; bool v6; int row; uint64_t *seen; size_t nseen, capseen; };
+
+static void tcp_append(struct tcp_list *l, const char *text) {
+    size_t n = strlen(text);
+    if (l->len + n + 1 > l->cap) {
+        size_t cap = (l->cap + n + 1) * 2;
+        char *grown = realloc(l->buf, cap);
+        if (!grown) return;
+        l->buf = grown;
+        l->cap = cap;
+    }
+    memcpy(l->buf + l->len, text, n + 1);
+    l->len += n;
+}
+
+static void tcp_address(char *out, size_t cap, const struct sockaddr_storage *a) {
+    // Linux prints each 32-bit word of the address as the host reads it, then the port in hex.
+    if (a->ss_family == AF_INET) {
+        const struct sockaddr_in *in = (const void *)a;
+        snprintf(out, cap, "%08X:%04X", (unsigned)in->sin_addr.s_addr, ntohs(in->sin_port));
+    } else {
+        const struct sockaddr_in6 *in6 = (const void *)a;
+        uint32_t w[4];
+        memcpy(w, &in6->sin6_addr, sizeof(w));
+        snprintf(out, cap, "%08X%08X%08X%08X:%04X", w[0], w[1], w[2], w[3], ntohs(in6->sin6_port));
+    }
+}
+
+static void tcp_add_file(struct tcp_list *l, struct md_file *f) {
+    if (!is_socket(f)) return;
+    for (size_t i = 0; i < l->nseen; i++) if (l->seen[i] == f->serial) return;  // shared after fork or dup
+    int type = 0;
+    socklen_t tl = sizeof(type);
+    if (getsockopt(f->host_fd, SOL_SOCKET, SO_TYPE, &type, &tl) || type != SOCK_STREAM) return;
+    struct sockaddr_storage local = {0}, remote = {0};
+    socklen_t ll = sizeof(local), rl = sizeof(remote);
+    if (getsockname(f->host_fd, (struct sockaddr *)&local, &ll)) return;
+    if (local.ss_family != (l->v6 ? AF_INET6 : AF_INET)) return;
+    int state = 0x07;  // CLOSE
+    if (!getpeername(f->host_fd, (struct sockaddr *)&remote, &rl)) state = 0x01;  // ESTABLISHED
+    else {
+        int listening = 0;
+        socklen_t al = sizeof(listening);
+        if (!getsockopt(f->host_fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &al) && listening) state = 0x0A;  // LISTEN
+        memset(&remote, 0, sizeof(remote));
+        remote.ss_family = local.ss_family;
+    }
+    if (l->nseen == l->capseen) {
+        size_t cap = l->capseen ? l->capseen * 2 : 64;
+        uint64_t *grown = realloc(l->seen, cap * sizeof(*grown));
+        if (!grown) return;
+        l->seen = grown;
+        l->capseen = cap;
+    }
+    l->seen[l->nseen++] = f->serial;
+    char la[64], ra[64], row[256];
+    tcp_address(la, sizeof(la), &local);
+    tcp_address(ra, sizeof(ra), &remote);
+    snprintf(row, sizeof(row), "%4d: %s %s %02X 00000000:00000000 00:00000000 00000000  1000        0 %llu 1 "
+             "0000000000000000 20 4 30 10 -1\n", l->row++, la, ra, state, (unsigned long long)f->serial);
+    tcp_append(l, row);
+}
+
+static void tcp_add_proc(struct md_proc *q, void *arg) {
+    if (q->state == MD_PROC_ZOMBIE || !q->fds) return;
+    pthread_mutex_lock(&q->fds->lock);
+    for (int fd = 0; fd < MD_MAX_FDS; fd++) if (q->fds->files[fd]) tcp_add_file(arg, q->fds->files[fd]);
+    pthread_mutex_unlock(&q->fds->lock);
+}
+
+static char *format_tcp(bool v6, size_t *len) {
+    struct tcp_list l = {.v6 = v6};
+    tcp_append(&l, v6 ? "  sl  local_address                         remote_address                        st tx_queue "
+                        "rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                      : "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout "
+                        "inode\n");
+    md_procs_for_each(tcp_add_proc, &l);
+    free(l.seen);
+    *len = l.len;
+    return l.buf;
+}
+
 bool md_vfs_is_special(const char *abs) {
     return is_virtual_dir(abs) || !strncmp(abs, "/dev/", 5);
 }
@@ -171,17 +271,22 @@ static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
     char buf[4096];
     const char *rest = "";
     long pid = !strncmp(abs, "/proc/", 6) ? self_pid(abs, &rest, p) : -1;
+    if (!strcmp(abs, "/proc/net/tcp") || (pid >= 0 && !strcmp(rest, "/net/tcp"))) return format_tcp(false, len);
+    if (!strcmp(abs, "/proc/net/tcp6") || (pid >= 0 && !strcmp(rest, "/net/tcp6"))) return format_tcp(true, len);
     if (pid >= 0) {
-        if (!strcmp(rest, "/maps")) return format_maps(p, len);
+        // Files under /proc/<pid> describe that process (lsof reads other processes' stat and fd links).
+        struct md_proc *q = proc_of(p, pid);
+        if (!q) return NULL;
+        const char *comm = strrchr(q->exe, '/') ? strrchr(q->exe, '/') + 1 : q->exe;
+        if (!strcmp(rest, "/maps")) return format_maps(q, len);
         if (!strcmp(rest, "/stat")) {
-            snprintf(buf, sizeof(buf), "%ld (%s) R %d %d %d 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0\n", pid,
-                     strrchr(p->exe, '/') ? strrchr(p->exe, '/') + 1 : p->exe, p->ppid, p->pgid, p->sid);
+            snprintf(buf, sizeof(buf), "%ld (%.15s) R %d %d %d 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0\n", pid,
+                     comm, q->ppid, q->pgid, q->sid);
         } else if (!strcmp(rest, "/status")) {
-            snprintf(buf, sizeof(buf), "Name:\t%s\nState:\tR (running)\nTgid:\t%ld\nPid:\t%ld\nPPid:\t%d\n"
+            snprintf(buf, sizeof(buf), "Name:\t%.15s\nState:\tR (running)\nTgid:\t%ld\nPid:\t%ld\nPPid:\t%d\n"
                      "Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nThreads:\t%d\n"
                      "VmRSS:\t65536 kB\nCpus_allowed_list:\t0-%ld\n",
-                     strrchr(p->exe, '/') ? strrchr(p->exe, '/') + 1 : p->exe, pid, pid, p->ppid, p->nthreads,
-                     sysconf(_SC_NPROCESSORS_ONLN) - 1);
+                     comm, pid, pid, q->ppid, q->nthreads, sysconf(_SC_NPROCESSORS_ONLN) - 1);
         } else if (!strcmp(rest, "/cmdline") || !strcmp(rest, "/environ")) {
             buf[0] = '\0';
         } else if (!strcmp(rest, "/limits")) {
@@ -257,28 +362,35 @@ static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
     char name[16];
     if (!strcmp(abs, "/proc")) {
         static const char *const fixed[] = {"self", "thread-self", "cpuinfo", "meminfo", "stat", "uptime", "loadavg",
-                                            "mounts", "filesystems", "sys"};
+                                            "mounts", "filesystems", "sys", "net"};
         for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
         md_procs_for_each(add_pid, &l);
+    } else if (!strcmp(abs, "/proc/net")) {
+        add_name(&l, "tcp");
+        add_name(&l, "tcp6");
+    } else if (pid >= 0 && !proc_of(p, pid)) {
+        return NULL;
     } else if (pid >= 0 && !*rest) {
         static const char *const fixed[] = {"exe", "cwd", "fd", "task", "maps", "stat", "status", "cmdline",
                                             "environ", "limits", "mountinfo"};
         for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
     } else if (pid >= 0 && !strcmp(rest, "/task")) {
-        pthread_mutex_lock(&p->lock);
-        for (struct md_thread *t = p->threads; t; t = t->next) {
+        struct md_proc *q = proc_of(p, pid);
+        pthread_mutex_lock(&q->lock);
+        for (struct md_thread *t = q->threads; t; t = t->next) {
             snprintf(name, sizeof(name), "%d", t->tid);
             add_name(&l, name);
         }
-        pthread_mutex_unlock(&p->lock);
+        pthread_mutex_unlock(&q->lock);
     } else if (pid >= 0 && !strcmp(rest, "/fd")) {
-        pthread_mutex_lock(&p->fds->lock);
+        struct md_proc *q = proc_of(p, pid);
+        pthread_mutex_lock(&q->fds->lock);
         for (int fd = 0; fd < MD_MAX_FDS; fd++) {
-            if (!p->fds->files[fd]) continue;
+            if (!q->fds->files[fd]) continue;
             snprintf(name, sizeof(name), "%d", fd);
             add_name(&l, name);
         }
-        pthread_mutex_unlock(&p->fds->lock);
+        pthread_mutex_unlock(&q->fds->lock);
     } else {
         return NULL;
     }
@@ -299,17 +411,28 @@ int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_
         }
         return 0;
     }
+    struct md_proc *q = proc_of(p, pid);
+    if (!q) {
+        if (!strcmp(rest, "/exe") || !strcmp(rest, "/cwd") || !strcmp(rest, "/root") || !strncmp(rest, "/fd/", 4)) {
+            *handled = true;
+            return -MD_ENOENT;
+        }
+        return 0;
+    }
     const char *target = NULL;
     char tmp[MD_PATH_MAX];
-    if (!strcmp(rest, "/exe")) target = p->exe;
-    else if (!strcmp(rest, "/cwd")) target = p->cwd;
+    if (!strcmp(rest, "/exe")) target = q->exe;
+    else if (!strcmp(rest, "/cwd")) target = q->cwd;
     else if (!strcmp(rest, "/root")) target = "/";
     else if (!strncmp(rest, "/fd/", 4)) {
-        struct md_file *f = md_fd_get(p, atoi(rest + 4));
+        struct md_file *f = md_fd_get(q, atoi(rest + 4));
         *handled = true;
         if (!f) return -MD_ENOENT;
+        // As Linux names them: lsof finds a socket's process by matching socket:[inode] with /proc/net/tcp.
         if (f->guest_path) snprintf(tmp, sizeof(tmp), "%s", f->guest_path);
-        else snprintf(tmp, sizeof(tmp), "pipe:[%lu]", (unsigned long)(uintptr_t)f->pipe & 0xffffff);
+        else if (is_socket(f)) snprintf(tmp, sizeof(tmp), "socket:[%llu]", (unsigned long long)f->serial);
+        else if (f->kind == MD_FILE_OBJECT) snprintf(tmp, sizeof(tmp), "anon_inode:[%llu]", (unsigned long long)f->serial);
+        else snprintf(tmp, sizeof(tmp), "pipe:[%llu]", (unsigned long long)f->serial);
         md_file_unref(f);
         target = tmp;
     }
@@ -334,7 +457,9 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
     const char *rest = "";
     if (!strncmp(abs, "/dev/fd/", 8) || (!strncmp(abs, "/proc/", 6) && self_pid(abs, &rest, p) >= 0 && !strncmp(rest, "/fd/", 4))) {
         int fd = atoi(!strncmp(abs, "/dev/fd/", 8) ? abs + 8 : rest + 4);
-        struct md_file *f = md_fd_get(p, fd);
+        struct md_proc *q = !strncmp(abs, "/dev/fd/", 8) ? p : proc_of(p, self_pid(abs, &rest, p));
+        if (!q) return -MD_ENOENT;
+        struct md_file *f = md_fd_get(q, fd);
         if (!f) return -MD_ENOENT;
         // Linux opens the file again, with the access mode asked for; Chromium makes read-only shared memory so.
         if (f->kind == MD_FILE_HOST && !f->object && f->host_fd >= 0) {
@@ -382,7 +507,7 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
     return 0;
 }
 
-int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat *st, bool *handled) {
+int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat *st, bool follow, bool *handled) {
     *handled = false;
     if (!is_virtual_dir(abs)) return 0;
     *handled = true;
@@ -390,6 +515,23 @@ int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat
     st->st_nlink = 1;
     st->st_uid = st->st_gid = 1000;
     st->st_blksize = 4096;
+    const char *rest = "";
+    long pid = self_pid(abs, &rest, p);
+    struct md_proc *q = proc_of(p, pid);
+    if (pid >= 0 && !q) return -MD_ENOENT;
+    if (follow && q && !strncmp(rest, "/fd/", 4)) {
+        // The file a descriptor link refers to; sockets, pipes and epoll/eventfd files carry their serial as the
+        // inode, matching the socket:[inode] link text and /proc/net/tcp.
+        struct md_file *f = md_fd_get(q, atoi(rest + 4));
+        if (!f) return -MD_ENOENT;
+        struct stat hs;
+        bool sockish = is_socket(f) || !f->guest_path;
+        if (f->kind == MD_FILE_HOST && f->host_fd >= 0 && !fstat(f->host_fd, &hs)) md_host_stat_to_linux(&hs, st);
+        else st->st_mode = f->kind == MD_FILE_OBJECT ? S_IFREG | 0600 : S_IFIFO | 0600;
+        if (sockish) st->st_ino = f->serial;
+        md_file_unref(f);
+        return 0;
+    }
     char link[MD_PATH_MAX];
     bool is_link;
     if (md_vfs_readlink_special(p, abs, link, sizeof(link), &is_link) >= 0 && is_link) {
@@ -403,12 +545,11 @@ int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat
         st->st_mode = S_IFREG | 0444;
         return 0;
     }
-    const char *rest = "";
-    if (!strcmp(abs, "/proc") || (self_pid(abs, &rest, p) >= 0 && (!*rest || !strcmp(rest, "/fd") ||
-                                                                    !strcmp(rest, "/task")))) {
+    if (!strcmp(abs, "/proc") || !strcmp(abs, "/proc/net") ||
+        (q && (!*rest || !strcmp(rest, "/fd") || !strcmp(rest, "/task") || !strcmp(rest, "/net")))) {
         st->st_mode = S_IFDIR | 0555;
         // Chromium counts threads by the link count of /proc/self/task: two plus one per thread.
-        st->st_nlink = !strcmp(rest, "/task") ? 2 + (uint32_t)p->nthreads : 2;
+        st->st_nlink = q && !strcmp(rest, "/task") ? 2 + (uint32_t)q->nthreads : 2;
         return 0;
     }
     return -MD_ENOENT;
