@@ -56,7 +56,9 @@ The Steam Linux Runtime on the phone is stored unassembled (verified against its
 
 Build 52 assembles the whole runtime from its manifest into the FEX test's x86 root (`ios/App/RuntimeRoot.c`): real directories, APFS clones of the files and the links as listed. Verified on the iPhone: 874 directories, 944 links and 6756 files, all cloned, in 1.9 s, and the runtime's bash runs from it.
 
-Build 52 also showed two gaps, fixed in build 53 (not yet run on the iPhone): a program could not start another, because FEX does so by running `/proc/self/exe`, which the layer could not execute; and iOS answers `EPERM` when asked whether a file in the app's data may be executed, so the layer now answers from the file's mode.
+Build 52 also showed two gaps, fixed in build 53: a program could not start another, because FEX does so by running `/proc/self/exe`, which the layer could not execute; and iOS answers `EPERM` when asked whether a file in the app's data may be executed, so the layer now answers from the file's mode.
+
+On build 53 the second program starts and its FEX then fails while sizing the address space. Every guest process shares the host's address space, so it found its parent's x86 stack at the top and was told `ENOMEM`, where Linux says `EEXIST` for something in the way. Build 54 answers `EEXIST` (not yet run on the iPhone). The shared address space may surface again: a fixed mapping cannot replace another process's memory.
 
 Of the 237 programs in the runtime's `bin`, one loads at a fixed low address: `python3.13`.
 

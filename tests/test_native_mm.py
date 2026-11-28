@@ -26,6 +26,17 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600)
         self.assertEqual(result.stdout, b"[0, 0, 0]\n", result.stderr)
 
+    def test_a_place_held_by_another_process_is_taken(self):
+        # Every guest process shares the host's address space. FEX sizes it by asking for its top page and takes
+        # EEXIST to mean the page is there: a FEX started by another found its parent's stack and got ENOMEM.
+        target = ROOT / "opt/pinguin/heldaddr"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "guest/heldaddr").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(["/opt/pinguin/heldaddr"])
+        self.assertEqual(result.stdout.strip(), b"taken no-memory", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_many_protection_changes_keep_the_map_complete(self):
         # Chromium's allocator flips protections page by page. The table held 8192 entries, never merged neighbours,
         # dropped entries silently when full and updated only 64 of them per call: Steam's web helper then wrote to

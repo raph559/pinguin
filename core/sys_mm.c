@@ -313,7 +313,14 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
                 for (size_t i = 0; i < p->nmaps && !used; i++) used = overlaps(&p->maps[i], pg, pg + page);
                 if (!used) ok = page_free(pg, page);
             }
-        if (!ok) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+        if (!ok) {
+            pthread_mutex_unlock(&p->lock);
+            // Linux answers EEXIST when MAP_FIXED_NOREPLACE finds something there, which here can be another guest
+            // process's memory: FEX sizes the address space by asking for its top page. Past the address space,
+            // ENOMEM as past Linux's.
+            bool taken = (flags & MD_MAP_FIXED_NOREPLACE) && start + size > start && start + size <= md_host_va_top();
+            return taken ? -MD_EEXIST : -MD_ENOMEM;
+        }
     }
     uint64_t end = start + size;
     bool keep_first = fixed && lo != start && page_keeps_other(p, start, start + page, lo, hi);
