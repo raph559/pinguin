@@ -12,6 +12,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -545,6 +546,52 @@ SYS(setsockopt) {
     return r;
 }
 
+// Linux struct tcp_info up to tcpi_total_retrans; later fields stay zero. Times are in microseconds.
+struct linux_tcp_info {
+    uint8_t state, ca_state, retransmits, probes, backoff, options, wscale, app_limited;
+    uint32_t rto, ato, snd_mss, rcv_mss, unacked, sacked, lost, retrans, fackets;
+    uint32_t last_data_sent, last_ack_sent, last_data_recv, last_ack_recv;
+    uint32_t pmtu, rcv_ssthresh, rtt, rttvar, snd_ssthresh, snd_cwnd, advmss, reordering, rcv_rtt, rcv_space;
+    uint32_t total_retrans;
+    uint8_t rest[128];
+};
+_Static_assert(offsetof(struct linux_tcp_info, total_retrans) == 100, "tcp_info layout");
+
+// TCP_INFO: Steam measures its servers' round trip with it before connecting (PingWebSocketCM), and treated every
+// server as unreachable when the option was refused.
+static long tcp_info(int host_fd, void *out, uint32_t *plen) {
+#ifdef __linux__
+    socklen_t len = *plen;
+    if (getsockopt(host_fd, IPPROTO_TCP, TCP_INFO, out, &len)) return HOSTERR();
+    *plen = len;
+    return 0;
+#else
+    struct tcp_connection_info c;
+    socklen_t len = sizeof(c);
+    if (getsockopt(host_fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &c, &len)) return HOSTERR();
+    // Darwin's TCPS_* states, in order, as Linux numbers them.
+    static const uint8_t states[] = {7, 10, 2, 3, 1, 8, 4, 11, 9, 5, 6};
+    struct linux_tcp_info t;
+    memset(&t, 0, sizeof(t));
+    t.state = c.tcpi_state < sizeof(states) ? states[c.tcpi_state] : 7;
+    t.options = (uint8_t)c.tcpi_options;
+    t.wscale = (uint8_t)((c.tcpi_snd_wscale & 15) | (c.tcpi_rcv_wscale & 15) << 4);
+    t.rto = c.tcpi_rto * 1000;
+    t.snd_mss = t.rcv_mss = t.advmss = c.tcpi_maxseg;
+    t.snd_ssthresh = c.tcpi_snd_ssthresh;
+    t.snd_cwnd = c.tcpi_maxseg ? c.tcpi_snd_cwnd / c.tcpi_maxseg : c.tcpi_snd_cwnd;  // Linux counts segments
+    t.rtt = c.tcpi_srtt * 1000;
+    t.rttvar = c.tcpi_rttvar * 1000;
+    t.rcv_space = c.tcpi_rcv_wnd;
+    t.total_retrans = (uint32_t)c.tcpi_txretransmitpackets;
+    t.pmtu = 1500;
+    uint32_t n = *plen < sizeof(t) ? *plen : (uint32_t)sizeof(t);
+    memcpy(out, &t, n);
+    *plen = n;
+    return 0;
+#endif
+}
+
 SYS(getsockopt) {
     UNUSED_ARGS;
     long r;
@@ -552,7 +599,9 @@ SYS(getsockopt) {
     if (!f) return r;
     uint32_t *plen = G(a4);
     int hl, hn;
-    if (a1 == 1 && a2 == 17) {  // SO_PEERCRED
+    if (a1 == 6 && a2 == 11) {  // TCP_INFO
+        r = tcp_info(f->host_fd, G(a3), plen);
+    } else if (a1 == 1 && a2 == 17) {  // SO_PEERCRED
         int32_t cred[3] = {PROC(ctx)->pid, 1000, 1000};
         memcpy(G(a3), cred, *plen < 12 ? *plen : 12);
         *plen = 12;

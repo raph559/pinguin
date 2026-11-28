@@ -232,6 +232,18 @@ class EventfdTests(unittest.TestCase):
         self.assertEqual(lines[:4], ["pid True", "uid True", "ppid True", "connection True"],
                          result.stdout.decode() + result.stderr.decode()[-2000:])
 
+    def test_tcp_info_reports_an_established_connection(self):
+        # Steam measures its servers' round trip with TCP_INFO and gave up on every server when it was refused.
+        code = ("import socket\n"
+                "srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(1)\n"
+                "cli = socket.create_connection(srv.getsockname())\n"
+                "info = cli.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 104)\n"
+                "print('state', info[0])\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        # Only the state is checked: on Linux the host's answer is passed through, and qemu-user (which runs these
+        # tests on x86) returns TCP_INFO as a 4-byte integer. On Darwin the layer builds the whole structure.
+        self.assertEqual(result.stdout, b"state 1\n", result.stderr)
+
     def test_epoll_forgets_closed_files(self):
         # Steam closes a socket and registers the next one, which gets the same fd number: Linux drops the closed
         # file's registration, so the add must not fail with EEXIST.
