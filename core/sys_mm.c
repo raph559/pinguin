@@ -46,6 +46,90 @@ void md_mm_stats(int64_t *mapped, int64_t *peak) {
 
 static void forget_code(uint64_t start, uint64_t end);
 
+// ---- large reservations ----
+
+// Address space given to a large reservation stays with the layer. Every guest process shares the host's address
+// space, of which the iPhone leaves about 64 GiB, and Chromium needs aligned ranges of 16 and 32 GiB: after Steam's
+// web helper crashed, other allocations had taken 126 MiB of its 32 GiB range, so every restart failed. A slot that
+// is unmapped or whose process ends is kept as an inaccessible reservation and serves the next request that fits;
+// free slots are returned to the host only when a request cannot be placed otherwise.
+enum { MAX_SLOTS = 32 };
+#define SLOT_MIN (4ull << 30)
+static struct slot { uint64_t start, size; int pid; } slots[MAX_SLOTS];  // size 0: unused entry; pid 0: free slot
+static pthread_mutex_t slots_lock = PTHREAD_MUTEX_INITIALIZER;           // taken after a process's lock
+
+static bool reserve_again(uint64_t start, uint64_t end) {
+    return mmap((void *)(uintptr_t)start, end - start, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) !=
+           MAP_FAILED;
+}
+
+// Returns [start, end) to the host, except the parts inside slots, which stay reserved.
+static void release_host(uint64_t start, uint64_t end) {
+    pthread_mutex_lock(&slots_lock);
+    while (start < end) {
+        uint64_t next = end;
+        bool inside = false;
+        for (int i = 0; i < MAX_SLOTS; i++) {
+            const struct slot *s = &slots[i];
+            if (!s->size) continue;
+            if (s->start <= start && start < s->start + s->size) {
+                inside = true;
+                next = s->start + s->size < end ? s->start + s->size : end;
+                break;
+            }
+            if (s->start > start && s->start < next) next = s->start;
+        }
+        if (!inside || !reserve_again(start, next)) munmap((void *)(uintptr_t)start, next - start);
+        start = next;
+    }
+    pthread_mutex_unlock(&slots_lock);
+}
+
+// The smallest free slot that holds `size` bytes at its start with the given alignment, now pid's; or 0.
+static uint64_t take_slot(uint64_t size, uint64_t align, int pid) {
+    pthread_mutex_lock(&slots_lock);
+    struct slot *best = NULL;
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        struct slot *s = &slots[i];
+        if (s->size >= size && !s->pid && !(s->start & (align - 1)) && (!best || s->size < best->size)) best = s;
+    }
+    if (best) best->pid = pid;
+    uint64_t at = best ? best->start : 0;
+    pthread_mutex_unlock(&slots_lock);
+    return at;
+}
+
+static void add_slot(uint64_t start, uint64_t size, int pid) {
+    pthread_mutex_lock(&slots_lock);
+    for (int i = 0; i < MAX_SLOTS; i++)
+        if (!slots[i].size) { slots[i] = (struct slot){start, size, pid}; break; }
+    pthread_mutex_unlock(&slots_lock);
+}
+
+static bool in_own_slot(int pid, uint64_t start, uint64_t end) {
+    pthread_mutex_lock(&slots_lock);
+    bool in = false;
+    for (int i = 0; i < MAX_SLOTS && !in; i++)
+        in = slots[i].size && slots[i].pid == pid && slots[i].start <= start && end <= slots[i].start + slots[i].size;
+    pthread_mutex_unlock(&slots_lock);
+    return in;
+}
+
+// Gives free slots overlapping [start, end) back to the host; returns whether there were any.
+static bool drop_free_slots(uint64_t start, uint64_t end) {
+    bool any = false;
+    pthread_mutex_lock(&slots_lock);
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        struct slot *s = &slots[i];
+        if (!s->size || s->pid || s->start >= end || s->start + s->size <= start) continue;
+        munmap((void *)(uintptr_t)s->start, s->size);
+        s->size = 0;
+        any = true;
+    }
+    pthread_mutex_unlock(&slots_lock);
+    return any;
+}
+
 // ---- map bookkeeping (caller holds p->lock) ----
 
 static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
@@ -114,9 +198,29 @@ void md_mm_forget_all(struct md_proc *p) {
     pthread_mutex_unlock(&p->lock);
 }
 
+// Caller holds p->lock.
+static void release_slots_locked(struct md_proc *p) {
+    pthread_mutex_lock(&slots_lock);
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        struct slot *s = &slots[i];
+        if (!s->size || s->pid != p->pid) continue;
+        bool used = false;
+        for (size_t k = 0; k < p->nmaps && !used; k++)
+            used = !p->maps[k].inherited && p->maps[k].start < s->start + s->size && p->maps[k].end > s->start;
+        if (!used) s->pid = 0;
+    }
+    pthread_mutex_unlock(&slots_lock);
+}
+
+void md_mm_release_slots(struct md_proc *p) {
+    pthread_mutex_lock(&p->lock);
+    release_slots_locked(p);
+    pthread_mutex_unlock(&p->lock);
+}
+
 void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end) {
     (void)p;
-    munmap((void *)(uintptr_t)down(start), up(end) - down(start));
+    release_host(down(start), up(end));
     forget_code(start, end);
     md_watch_range_changed(start, end, true, 0);
 }
@@ -131,6 +235,7 @@ void md_mm_release_own(struct md_proc *p) {
     for (size_t i = 0; copy && i < n; i++)
         if (!copy[i].inherited) md_mm_release_range(p, copy[i].start, copy[i].end);
     free(copy);
+    md_mm_release_slots(p);
 }
 
 static bool overlaps_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
@@ -209,9 +314,14 @@ static bool page_free(uint64_t pg, uint64_t len) {
 // Allocators such as Chromium's PartitionAlloc need pools aligned to their size: given an unaligned range they unmap
 // it and reserve twice the size to trim, which needs twice the free space. Every guest process shares the host's
 // address space, and on the iPhone about 64 GiB of it is left for guest memory.
-static void *place_aligned(uint64_t size, int hprot, int hflags) {
+static uint64_t alignment_for(uint64_t size) {
     uint64_t align = 1ull << 30;
     while (align * 2 <= size && align < (16ull << 30)) align *= 2;
+    return align;
+}
+
+static void *place_aligned(uint64_t size, int hprot, int hflags) {
+    uint64_t align = alignment_for(size);
     void *first = mmap(NULL, size, hprot, hflags, -1, 0);
     if (first == MAP_FAILED) return MAP_FAILED;
     uint64_t got = (uint64_t)(uintptr_t)first;
@@ -257,8 +367,9 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         pthread_mutex_unlock(&p->lock);
         return -MD_ENOMEM;
     }
-    if (fixed && !owned(p, lo, hi)) {
+    if (fixed && !owned(p, lo, hi) && !in_own_slot(p->pid, start, start + size)) {
         // Fixed mappings may only land in address space the guest already owns or that is free.
+        drop_free_slots(start, start + size);
         bool ok = true;
         if (!any_overlap(p, start, start + size)) ok = page_free(start, size);
         else
@@ -304,12 +415,24 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     if (fixed) hflags |= MAP_FIXED;
     int hprot = host_prot(prot);
     void *at = MAP_FAILED;
-    if (!fixed && anon && !simulated && size >= (1ull << 30)) at = place_aligned(size, hprot, hflags);
+    bool large = !fixed && anon && !simulated && size >= (1ull << 30), slotted = false;
+    if (large) {
+        uint64_t align = alignment_for(size);
+        uint64_t slot = size >= SLOT_MIN ? take_slot(size, align, p->pid) : 0;
+        if (slot) at = mmap((void *)(uintptr_t)slot, size, hprot, hflags | MAP_FIXED, -1, 0);
+        slotted = at != MAP_FAILED;
+        if (at == MAP_FAILED) at = place_aligned(size, hprot, hflags);
+        if (at == MAP_FAILED && drop_free_slots(0, UINT64_MAX)) at = place_aligned(size, hprot, hflags);
+    }
     if (at == MAP_FAILED)
         at = mmap(fixed ? (void *)(uintptr_t)start : NULL, size + (simulated && !fixed ? page : 0),
                   copy ? PROT_READ | PROT_WRITE : hprot, hflags, anon || copy ? -1 : host_fd,
                   anon || copy ? 0 : (off_t)(offset - head));
+    if (at == MAP_FAILED && !fixed && drop_free_slots(0, UINT64_MAX))
+        at = mmap(NULL, size + (simulated ? page : 0), copy ? PROT_READ | PROT_WRITE : hprot, hflags,
+                  anon || copy ? -1 : host_fd, anon || copy ? 0 : (off_t)(offset - head));
     if (at == MAP_FAILED) { int e = HOSTERR(); pthread_mutex_unlock(&p->lock); return e; }
+    if (large && !slotted && size >= SLOT_MIN) add_slot((uint64_t)(uintptr_t)at, size, p->pid);
     if (simulated && !fixed) {
         // Real hosts with large pages align every mapping to them.
         uint64_t raw = (uint64_t)(uintptr_t)at, aligned = (raw + page - 1) & ~(page - 1);
@@ -368,15 +491,16 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
         const struct md_mapping *m = &p->maps[i];
         if (m->inherited || !overlaps(m, in_s, in_e)) continue;
         uint64_t s = down(m->start > in_s ? m->start : in_s), e = up(m->end < in_e ? m->end : in_e);
-        if (!overlaps_inherited(p, s, e)) munmap((void *)(uintptr_t)s, e - s);
+        if (!overlaps_inherited(p, s, e)) release_host(s, e);
     }
     bool edge_first = lo != start, edge_last = hi != end && !(edge_first && end - page == start);
     bool first_owned = edge_first && !overlaps_inherited(p, start, start + page);
     bool last_owned = edge_last && !overlaps_inherited(p, end - page, end);
     remove_range(p, lo, hi);
     // Edge host pages stay while another range uses them.
-    if (edge_first && !apply_page_prot(p, start) && first_owned) munmap((void *)(uintptr_t)start, page);
-    if (edge_last && !apply_page_prot(p, end - page) && last_owned) munmap((void *)(uintptr_t)(end - page), page);
+    if (edge_first && !apply_page_prot(p, start) && first_owned) release_host(start, start + page);
+    if (edge_last && !apply_page_prot(p, end - page) && last_owned) release_host(end - page, end);
+    release_slots_locked(p);
     pthread_mutex_unlock(&p->lock);
     forget_code(lo, hi);
     md_watch_range_changed(lo, hi, true, 0);

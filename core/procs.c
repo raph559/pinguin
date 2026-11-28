@@ -386,6 +386,7 @@ long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *con
         // The old image goes, except the parent's memory a fork child was only borrowing.
         for (size_t i = 0; old && i < nold; i++)
             if (!old[i].inherited) md_mm_release_range(p, old[i].start, old[i].end);
+        md_mm_release_slots(p);
         ctx->thread->clear_child_tid = 0;  // Linux drops it at exec: the address belonged to the old image
         md_fdtable_close_on_exec(p->fds);
         for (int sig = 1; sig <= MD_NSIG; sig++) {
