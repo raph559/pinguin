@@ -47,6 +47,13 @@ static BOOL engine_started;
     return dir;
 }
 
+- (NSString *)takeAutorun {
+    NSURL *url = [[self supportDirectory] URLByAppendingPathComponent:@"autorun"];
+    NSString *name = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:NULL];
+    [NSFileManager.defaultManager removeItemAtURL:url error:NULL];
+    return [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
 - (void)emit:(NSString *)text {
     NSString *line = [@"MD NATIVE " stringByAppendingString:text];
     @synchronized(self) { [_logFile writeData:[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]]; }

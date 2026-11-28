@@ -280,6 +280,14 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                             [bundle objectForInfoDictionaryKey:@"CFBundleVersion"]]];
 }
 
+// ios/tools/device.py names a test to run as the app opens, so trying a build needs no taps here.
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    NSString *test = [_engine takeAutorun];
+    if ([test isEqualToString:@"fextest"]) [self fexTest];
+    else if ([test isEqualToString:@"selftest"]) [self selfTest];
+}
+
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     BOOL full = _sessionStarted && _screen.rfb && self.view.bounds.size.width > self.view.bounds.size.height;
