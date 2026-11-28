@@ -76,6 +76,9 @@ static void terminate(md_ctx *ctx, int sig) {
     if (!p->exiting) p->exit_status = sig | (core ? 0x80 : 0);
     __atomic_store_n(&p->exiting, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&p->lock);
+    // The other threads must leave translated code to see it: one spinning without system calls never did, and the
+    // process stayed hung after the crash.
+    md_request_exits(p);
     ctx->terminate = 1;
 }
 

@@ -147,6 +147,17 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=120)
         self.assertEqual(result.stdout, b"done\n", result.stderr[-2000:])
 
+    def test_a_fault_ends_a_process_with_a_spinning_thread(self):
+        root = TempRoot()
+        try:
+            target = root.path / "threadcrash"
+            target.write_bytes((BUILD / "guest/threadcrash").read_bytes())
+            target.chmod(0o755)
+            result = run_guest(["/threadcrash"], root=root.path, timeout=60)
+        finally:
+            root.cleanup()
+        self.assertEqual(result.returncode, 139, result.stderr[-2000:])
+
     def test_writes_into_a_code_page_from_several_threads(self):
         # The thread that loses the race to unprotect a page holding code retries instead of getting SIGSEGV.
         root = TempRoot()
