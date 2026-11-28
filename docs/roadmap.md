@@ -45,9 +45,13 @@ Not verified: FEX is understood to place guest memory at the guest's own address
 
 The FEX binary from Steam's FEX-Emu runs a static position-independent x86-64 program inside the layer, on the PC and on the iPhone, after adding `personality` and holding the area past a program's break (iOS places mappings upward; FEX claims that page). FEX normally starts its helper `FEXServer` by forking without exec, which the layer cannot do: the helper has to be started first (the FEX test does).
 
+The Steam Linux Runtime on the phone is stored unassembled (verified against its manifest, `usr-mtree.txt.gz`): none of its 944 symbolic links exist, the loader's `lib64/ld-linux-x86-64.so.2` among them, and 608 files with names the store cannot hold sit under hashed directories. Any program that needs a library through a link (`bash` needs `libtinfo.so.6`) requires the manifest to be applied first. It is believed, not verified, that Steam's own tools do this when a game starts.
+
+Build 48's FEX test runs, through a minimal root of links, the static program, the runtime's own `uname` and a small program with a thread. Both libraries-using programs need only the loader and the C library, and run natively on a PC with exactly the files pulled from the phone. Not yet run on the iPhone.
+
 ## Plan
 
-1. Run a dynamically linked x86-64 program through FEX, with x86 libraries from the Steam Linux Runtime or a PC root (blocker 2).
+1. Run a dynamically linked x86-64 program through FEX, with x86 libraries from the Steam Linux Runtime (build 48, waiting for the iPhone run). Then apply the runtime's manifest so that any of its programs runs.
 2. Then decide on the address offset (blocker 3) and on graphics (blocker 5).
 3. Let the layer handle FEXServer's daemonizing fork.
 

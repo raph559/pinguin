@@ -227,6 +227,64 @@ static BOOL engine_started;
     });
 }
 
+// The PC (x86-64) root FEX looks libraries up in, made of links into the Linux runtime Steam downloads with PC games.
+// Steam stores that runtime without its symbolic links (usr-mtree.txt.gz lists them), and these links only add the
+// loader's: a program whose libraries are found by a file's own name works, others need the whole list applied.
+- (BOOL)prepareFEXRoot:(NSURL *)root path:(NSString *)rootfs {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *runtime = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
+    NSString *platform = nil;
+    for (NSString *name in [files contentsOfDirectoryAtPath:[root.path stringByAppendingString:runtime] error:nil])
+        if ([name hasPrefix:@"steamrt4_platform_"] &&
+            (!platform || [name compare:platform options:NSNumericSearch] == NSOrderedDescending))
+            platform = name;
+    if (!platform) {
+        [self emit:@"FAIL x86 root: Steam's Linux runtime is not installed (it comes with the first PC game)"];
+        return NO;
+    }
+    [self emit:[NSString stringWithFormat:@"x86 libraries from %@", platform]];
+    NSString *dir = [root.path stringByAppendingString:rootfs];
+    // Holds only the links made here; removing a link leaves its target.
+    [files removeItemAtPath:dir error:nil];
+    [files createDirectoryAtPath:[dir stringByAppendingPathComponent:@"lib64"] withIntermediateDirectories:YES
+                      attributes:nil error:nil];
+    NSString *usr = [NSString stringWithFormat:@"../.local/share/Steam/steamapps/common/SteamLinuxRuntime_4/%@/files",
+                                               platform];
+    NSArray<NSArray<NSString *> *> *links = @[@[@"usr", usr], @[@"bin", @"usr/bin"], @[@"lib", @"usr/lib"],
+        @[@"lib64/ld-linux-x86-64.so.2", @"../usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"]];
+    for (NSArray<NSString *> *link in links) {
+        NSError *error = nil;
+        if (![files createSymbolicLinkAtPath:[dir stringByAppendingPathComponent:link[0]] withDestinationPath:link[1]
+                                       error:&error])
+            [self emit:[NSString stringWithFormat:@"FAIL x86 root: link %@: %@", link[0], error.localizedDescription]];
+    }
+    BOOL complete = YES;
+    for (NSString *path in @[@"/lib64/ld-linux-x86-64.so.2", @"/lib/x86_64-linux-gnu/libc.so.6", @"/usr/bin/uname"]) {
+        BOOL found = [files fileExistsAtPath:[dir stringByAppendingString:path]];
+        [self emit:[NSString stringWithFormat:@"%@ x86 root: %@", found ? @"found" : @"FAIL missing", path]];
+        complete &= found;
+    }
+    return complete;
+}
+
+// Runs one program under FEX and reports PASS when it ends with the expected wait status within a minute.
+- (void)runFEX:(NSString *)name argv:(NSArray<NSString *> *)argv status:(int)expected root:(NSURL *)root
+           env:(NSArray<NSString *> *)env {
+    [self emit:[NSString stringWithFormat:@"FEX test %@ started", name]];
+    dispatch_block_t watchdog = dispatch_block_create(0, ^{
+        [self emit:@"FAIL FEX test: still running after 60 s, killing it"];
+        md_native_kill_all();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), watchdog);
+    NSDate *start = NSDate.date;
+    int status = [self run:argv root:root x18Raw:NO extraEnv:env];
+    dispatch_block_cancel(watchdog);
+    [self emit:[NSString stringWithFormat:@"%@ FEX test %@: status %d (expected %d) after %.1f s",
+                                          status == expected ? @"PASS" : @"FAIL", name, status, expected,
+                                          -start.timeIntervalSinceNow]];
+}
+
 // FEX connects to a helper, FEXServer, that it would start itself by forking without exec, which the layer cannot
 // do; the test starts the helper first and runs FEX once the helper's socket exists.
 - (void)runFEXTestWithLine:(void (^)(NSString *))line done:(void (^)(void))done {
@@ -249,7 +307,13 @@ static BOOL engine_started;
         if (root) {
             NSString *server = [bin stringByAppendingString:@"/fex-emu/Server"];
             [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingString:server] error:nil];
-            NSArray<NSString *> *env = @[@"FEX_PORTABLE=1", @"MD_NATIVE_LOG_EXITS=1",
+            // The engine reads these from the app's own environment, once per launch.
+            setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+            setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
+            NSString *rootfs = @"/home/deck/.fexroot";
+            BOOL libraries = [self prepareFEXRoot:root path:rootfs];
+            NSArray<NSString *> *env = @[@"FEX_PORTABLE=1", @"FEX_SILENTLOG=0", @"FEX_OUTPUTLOG=stderr",
+                                         [@"FEX_ROOTFS=" stringByAppendingString:rootfs],
                                          [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", fex]];
             dispatch_group_t helper = dispatch_group_create();
             dispatch_group_async(helper, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -262,12 +326,16 @@ static BOOL engine_started;
             while (![NSFileManager.defaultManager fileExistsAtPath:socket] && -start.timeIntervalSinceNow < 60)
                 usleep(100 * 1000);
             [self emit:[NSString stringWithFormat:@"FEXServer ready after %.1f s", -start.timeIntervalSinceNow]];
-            start = NSDate.date;
-            int status = [self run:@[[bin stringByAppendingString:@"/FEX"], @"/opt/pinguin/x86hello"] root:root
-                            x18Raw:NO extraEnv:env];
-            [self emit:[NSString stringWithFormat:@"%@ FEX test: status %d (expected exit 7) after %.1f s",
-                                                  status == 7 << 8 ? @"PASS" : @"FAIL", status,
-                                                  -start.timeIntervalSinceNow]];
+            NSString *emulator = [bin stringByAppendingString:@"/FEX"];
+            [self runFEX:@"1 (x86 without libraries)" argv:@[emulator, @"/opt/pinguin/x86hello"] status:7 << 8
+                    root:root env:env];
+            if (libraries) {
+                [self runFEX:@"2 (the PC's own uname)"
+                        argv:@[emulator, [rootfs stringByAppendingString:@"/usr/bin/uname"], @"-sm"] status:0 root:root
+                         env:env];
+                [self runFEX:@"3 (x86 with libraries and a thread)" argv:@[emulator, @"/opt/pinguin/x86dyn"]
+                      status:7 << 8 root:root env:env];
+            }
             md_native_kill_all();
             dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
         }
