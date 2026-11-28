@@ -509,12 +509,33 @@ static BOOL engine_started;
     dispatch_resume(_stats);
 }
 
+// Steam's launch script links ~/.steam/sdk* to the matching folders; this session starts the client directly, so
+// game launches found no ~/.steam/sdkarm64/steam-launch-wrapper and exited with "command not found".
+- (void)linkSteamSDKs:(NSString *)root {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *dot = [root stringByAppendingPathComponent:@"home/deck/.steam"];
+    [files createDirectoryAtPath:dot withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *links = @{@"sdkarm64" : @"linuxarm64", @"sdk64" : @"linux64", @"sdk32" : @"linux32"};
+    for (NSString *name in links) {
+        NSString *folder = links[name];
+        BOOL isDirectory = NO;
+        NSString *inRoot = [NSString stringWithFormat:@"%@/home/deck/.local/share/Steam/%@", root, folder];
+        if (![files fileExistsAtPath:inRoot isDirectory:&isDirectory] || !isDirectory) continue;
+        NSString *link = [dot stringByAppendingPathComponent:name];
+        if ([files attributesOfItemAtPath:link error:nil]) continue;
+        [files createSymbolicLinkAtPath:link
+                    withDestinationPath:[@"/home/deck/.local/share/Steam/" stringByAppendingString:folder]
+                                  error:nil];
+    }
+}
+
 - (void)startSteamWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     // Process exits with their program names: the client restarts helpers that fail.
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
-    _geometry = @"1280x800";  // the Steam Deck's screen, which this client build targets
+    _geometry = self.steamGeometry ?: @"1280x800";  // the Steam Deck's screen, which this client build targets
     NSString *steam = @"/home/deck/.local/share/Steam";
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
+    [self linkSteamSDKs:root.path];
     [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
     [self startX11Clients:@[@[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"no"],
                             @[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",

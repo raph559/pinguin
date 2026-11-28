@@ -18,7 +18,9 @@
 // code, so it does not use the launch's single JIT authorization.
 - (void)installSteamWithLine:(void (^)(NSString *line))line done:(void (^)(NSString *error))done;
 - (BOOL)steamInstalled;
-// Xtigervnc at 1280x800 with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).
+// The X screen size Steam gets, "WIDTHxHEIGHT"; nil for the Steam Deck's 1280x800.
+@property(nonatomic, copy) NSString *steamGeometry;
+// Xtigervnc (at steamGeometry) with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Logs every guest process and thread with the syscall it is in (to the open log).
 - (void)dumpState;

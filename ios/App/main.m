@@ -162,6 +162,10 @@
     NSArray<UIButton *> *_buttons;
     BOOL _sessionStarted;
     BOOL _logPending;
+    UIStackView *_actions;
+    NSArray<NSLayoutConstraint *> *_normalLayout, *_fullLayout;
+    UIButton *_keyboardButton;
+    BOOL _fullScreen;
 }
 
 static void receive_frame(void *context, unsigned width, unsigned height, const uint8_t *bgra) {
@@ -234,8 +238,28 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [self.view addSubview:v];
     }
+    _actions = actions;
+    // In landscape with a session running, the Linux screen takes the whole display; this button shows the keyboard.
+    UIButtonConfiguration *keys = [UIButtonConfiguration grayButtonConfiguration];
+    keys.image = [UIImage systemImageNamed:@"keyboard"];
+    _keyboardButton = [UIButton buttonWithConfiguration:keys primaryAction:nil];
+    [_keyboardButton addTarget:self action:@selector(toggleKeyboard) forControlEvents:UIControlEventTouchUpInside];
+    _keyboardButton.alpha = 0.6;
+    _keyboardButton.hidden = YES;
+    _keyboardButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_keyboardButton];
     UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    _fullLayout = @[
+        [_screen.topAnchor constraintEqualToAnchor:g.topAnchor],
+        [_screen.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+        [_screen.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+        [_screen.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],
+    ];
     [NSLayoutConstraint activateConstraints:@[
+        [_keyboardButton.topAnchor constraintEqualToAnchor:g.topAnchor constant:4],
+        [_keyboardButton.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-4],
+    ]];
+    _normalLayout = @[
         [actions.topAnchor constraintEqualToAnchor:g.topAnchor constant:8],
         [actions.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],
         [actions.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16],
@@ -247,11 +271,42 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [_log.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:8],
         [_log.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-8],
         [_log.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-8],
-    ]];
+    ];
+    [NSLayoutConstraint activateConstraints:_normalLayout];
     NSBundle *bundle = NSBundle.mainBundle;
     [self append:[NSString stringWithFormat:@"Pinguin %@ (%@). Open it with Launch with JIT in LiveContainer.",
                                             [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                                             [bundle objectForInfoDictionaryKey:@"CFBundleVersion"]]];
+}
+
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    BOOL full = _sessionStarted && _screen.rfb && self.view.bounds.size.width > self.view.bounds.size.height;
+    if (full == _fullScreen) return;
+    _fullScreen = full;
+    [NSLayoutConstraint deactivateConstraints:full ? _normalLayout : _fullLayout];
+    [NSLayoutConstraint activateConstraints:full ? _fullLayout : _normalLayout];
+    _actions.hidden = _log.hidden = full;
+    _keyboardButton.hidden = !full;
+    self.view.backgroundColor = full ? UIColor.blackColor : UIColor.systemBackgroundColor;
+    [self.navigationController setNavigationBarHidden:full animated:NO];
+    [self setNeedsStatusBarAppearanceUpdate];
+    [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+}
+
+- (BOOL)prefersStatusBarHidden { return _fullScreen; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return _fullScreen; }
+
+// Steam's X screen in the phone's landscape shape and 600 pixels high (its windows' minimum), so its interface is
+// drawn as large as possible.
+- (NSString *)steamGeometry {
+    CGSize size = self.view.window.bounds.size;
+    UIEdgeInsets insets = self.view.window.safeAreaInsets;
+    CGFloat longSide = MAX(size.width, size.height), shortSide = MIN(size.width, size.height);
+    CGFloat side = MAX(insets.top, MAX(insets.left, insets.right));  // landscape side insets match the portrait top
+    CGFloat aspect = shortSide > 21 ? (longSide - 2 * side) / (shortSide - 21) : 1.6;
+    unsigned width = ((unsigned)(600 * aspect) + 7) & ~7u;
+    return [NSString stringWithFormat:@"%ux600", MIN(MAX(width, 1024u), 1600u)];
 }
 
 // Lines are shown at most 4 times a second and the view keeps the last 30000 characters: replacing a long text on
@@ -297,6 +352,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         Home *view = weak;
         if (!view) return;
         view->_sessionStarted = NO;
+        [view.view setNeedsLayout];
         [view->_screen clear];
         [view enableButtons];
     }];
@@ -313,6 +369,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     __weak Home *weak = self;
     void (^line)(NSString *) = ^(NSString *text) { [weak append:text]; };
     void (^attach)(int) = ^(int fd) { [weak attachScreen:fd]; };
+    if (kind == 3) _engine.steamGeometry = [self steamGeometry];
     if (kind == 3) [_engine startSteamWithLine:line attach:attach];
     else if (kind == 2) [_engine startDesktopWithLine:line attach:attach];
     else if (kind == 1) [_engine startGearsWithLine:line attach:attach];
@@ -356,6 +413,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     MDRFB *rfb = md_rfb_new(fd);
     if (!rfb) { close(fd); [self append:@"MD NATIVE FAIL display: out of memory"]; return; }
     _screen.rfb = rfb;
+    [self.view setNeedsLayout];
     __weak Home *weakSelf = self;
     _screen.log = ^(NSString *line) {
         Home *strong = weakSelf;
