@@ -387,7 +387,8 @@ int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat
     if (!strcmp(abs, "/proc") || (self_pid(abs, &rest, p) >= 0 && (!*rest || !strcmp(rest, "/fd") ||
                                                                     !strcmp(rest, "/task")))) {
         st->st_mode = S_IFDIR | 0555;
-        st->st_nlink = 2;
+        // Chromium counts threads by the link count of /proc/self/task: two plus one per thread.
+        st->st_nlink = !strcmp(rest, "/task") ? 2 + (uint32_t)p->nthreads : 2;
         return 0;
     }
     return -MD_ENOENT;

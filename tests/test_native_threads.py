@@ -1,6 +1,8 @@
 import unittest
 
-from native_helpers import build, run_guest
+import shutil
+
+from native_helpers import BUILD, ROOT, build, run_guest
 
 LOCK_SCRIPT = """
 import threading
@@ -142,6 +144,31 @@ t = threading.Thread(target=lambda: other.append(head()))
 t.start(); t.join()
 print('threads differ', other[0][0] != main[0])
 """
+
+
+SHARED_FUTEX = """
+import ctypes, mmap, os, subprocess, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+path = '/dev/shm/md-futex-test'
+with open(path, 'wb') as f: f.write(bytes(4096))
+m = mmap.mmap(os.open(path, os.O_RDWR), 4096)
+addr = ctypes.addressof(ctypes.c_char.from_buffer(m))
+child = subprocess.Popen(['/tmp/futexwake'])
+start = time.monotonic()
+libc.syscall(98, ctypes.c_void_p(addr), 0, 0, None)
+child.wait()
+print('woken', time.monotonic() - start < 20, m[0])
+os.unlink(path)
+"""
+
+
+class SharedFutexTests(unittest.TestCase):
+    def test_wake_through_another_mapping(self):
+        # The waker is a separate PIE program: Ubuntu's python3 is not PIE, so two cannot share one address space.
+        (ROOT / "dev/shm").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BUILD / "guest/futexwake", ROOT / "tmp/futexwake")
+        result = run_guest(["/usr/bin/python3", "-c", SHARED_FUTEX], timeout=300)
+        self.assertEqual(result.stdout, b"woken True 1\n", result.stderr)
 
 
 class RobustListTests(unittest.TestCase):

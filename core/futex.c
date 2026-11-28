@@ -67,6 +67,9 @@ int md_futex_wait(uint64_t addr, uint32_t expected, uint32_t bitset, int64_t dea
             int r = md_signal_interrupt_check();
             pthread_mutex_lock(&b->lock);
             if (r && !w.woken) { result = r; break; }
+            // Waiters are keyed by address, but two processes can map one shared page at different addresses: a
+            // changed value ends the wait as a spurious wakeup would, which every futex user already handles.
+            if (!w.woken && __atomic_load_n((uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST) != expected) break;
         }
     }
     if (!w.woken) unlink_waiter(b, &w);
