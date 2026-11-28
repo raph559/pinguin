@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "translate.h"
 #include "host.h"
 #include "hostcall.h"
 #include "procs.h"
@@ -149,6 +150,105 @@ static void first_proc(struct md_proc *p, void *arg) {
 }
 
 static void log_host_thread(const char *text, void *arg) { md_log(arg, "dump %s", text); }
+
+// ---- memory report ----
+
+enum { REPORT_PROCS = 24 };
+struct range { uint64_t start, end; int owner; };
+struct report {
+    struct range *ranges;
+    size_t n, cap;
+    struct { int pid; char name[32]; uint64_t anon, file; } procs[REPORT_PROCS];
+    int nprocs;
+    uint64_t cache_rx, cache_rw, cache_size, cache, guest_other, malloc_bytes, stacks, other, total;
+};
+
+static void collect_ranges(struct md_proc *p, void *arg) {
+    struct report *r = arg;
+    if (pthread_mutex_trylock(&p->lock)) return;
+    int owner = -1;
+    if (r->nprocs < REPORT_PROCS) {
+        owner = r->nprocs++;
+        const char *slash = strrchr(p->exe, '/');
+        r->procs[owner].pid = p->pid;
+        snprintf(r->procs[owner].name, sizeof(r->procs[owner].name), "%s", slash ? slash + 1 : p->exe);
+    }
+    for (size_t i = 0; i < p->nmaps; i++) {
+        if (p->maps[i].inherited) continue;
+        if (r->n == r->cap) {
+            size_t cap = r->cap ? r->cap * 2 : 4096;
+            struct range *grown = realloc(r->ranges, cap * sizeof(*grown));
+            if (!grown) break;
+            r->ranges = grown;
+            r->cap = cap;
+        }
+        r->ranges[r->n++] = (struct range){p->maps[i].start, p->maps[i].end, owner};
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+static int by_start(const void *a, const void *b) {
+    const struct range *x = a, *y = b;
+    return x->start < y->start ? -1 : x->start > y->start;
+}
+
+static void count_region(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg) {
+    struct report *r = arg;
+    // The cache's two mappings are one memory: count the executable one.
+    if (start < r->cache_rw + r->cache_size && start + size > r->cache_rw) return;
+    r->total += dirty;
+    if (start < r->cache_rx + r->cache_size && start + size > r->cache_rx) { r->cache += dirty; return; }
+    size_t lo = 0, hi = r->n;
+    while (lo < hi) {  // the last guest range starting at or below the region
+        size_t mid = (lo + hi) / 2;
+        if (r->ranges[mid].start <= start) lo = mid + 1; else hi = mid;
+    }
+    const struct range *g = lo && r->ranges[lo - 1].end > start ? &r->ranges[lo - 1] : NULL;
+    if (g) {
+        if (g->owner < 0) r->guest_other += dirty;
+        else if (file) r->procs[g->owner].file += dirty;
+        else r->procs[g->owner].anon += dirty;
+    } else if (tag >= 1 && tag <= 12) {  // VM_MEMORY_MALLOC*
+        r->malloc_bytes += dirty;
+    } else if (tag == 30) {  // VM_MEMORY_STACK
+        r->stacks += dirty;
+    } else {
+        r->other += dirty;
+    }
+}
+
+void md_native_memory_report(void) {
+    struct report *r = calloc(1, sizeof(*r));
+    if (!r) return;
+    struct md_proc *first = NULL;
+    md_procs_for_each(first_proc, &first);
+    size_t cache_size;
+    md_cache_mappings(&r->cache_rx, &r->cache_rw, &cache_size);
+    r->cache_size = cache_size;
+    md_procs_for_each(collect_ranges, r);
+    qsort(r->ranges, r->n, sizeof(*r->ranges), by_start);
+    md_host_regions(count_region, r);
+    if (r->total) {
+        char line[900];
+        size_t len = (size_t)snprintf(line, sizeof(line),
+            "memory: %llu MB written or compressed: translation cache %llu, host malloc %llu, stacks %llu, "
+            "other %llu; guest",
+            (unsigned long long)(r->total >> 20), (unsigned long long)(r->cache >> 20),
+            (unsigned long long)(r->malloc_bytes >> 20), (unsigned long long)(r->stacks >> 20),
+            (unsigned long long)(r->other >> 20));
+        for (int i = 0; i < r->nprocs && len < sizeof(line); i++) {
+            if (r->procs[i].anon + r->procs[i].file < (8u << 20)) continue;
+            len += (size_t)snprintf(line + len, sizeof(line) - len, " %s(%d) %llu+%llu file,", r->procs[i].name,
+                                    r->procs[i].pid, (unsigned long long)(r->procs[i].anon >> 20),
+                                    (unsigned long long)(r->procs[i].file >> 20));
+        }
+        if (len < sizeof(line) && r->guest_other)
+            snprintf(line + len, sizeof(line) - len, " others %llu", (unsigned long long)(r->guest_other >> 20));
+        md_log(first, "%s", line);
+    }
+    free(r->ranges);
+    free(r);
+}
 
 void md_native_dump(void) {
     struct md_proc *first = NULL;

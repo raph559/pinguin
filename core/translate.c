@@ -115,6 +115,12 @@ void md_cache_invalidate_all(void) {
     safepoint_reset();
 }
 
+void md_cache_mappings(uint64_t *rx, uint64_t *rw, size_t *size) {
+    *rx = (uint64_t)(uintptr_t)jit.rx;
+    *rw = (uint64_t)(uintptr_t)jit.rw;
+    *size = jit.size;
+}
+
 size_t md_cache_used(void) {
     return __atomic_load_n(&used, __ATOMIC_RELAXED);
 }

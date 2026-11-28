@@ -17,6 +17,8 @@ bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t generation);
 uint64_t md_cache_generation(void);
 // Bytes of the translation cache in use.
 size_t md_cache_used(void);
+// The translation cache's executable and writable mappings (the same memory).
+void md_cache_mappings(uint64_t *rx, uint64_t *rw, size_t *size);
 
 // Threads in translated code (the dispatcher counts them) and the reset barrier they wait on.
 #include <stdatomic.h>

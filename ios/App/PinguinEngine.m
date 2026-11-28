@@ -61,7 +61,7 @@ static BOOL engine_started;
 }
 
 - (void)dumpState {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ md_native_dump(); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ md_native_memory_report(); md_native_dump(); });
 }
 
 - (void)record:(NSString *)line {
@@ -453,6 +453,7 @@ static BOOL engine_started;
             [file closeFile];
         }
         if (++tick % 5) return;
+        if (tick % 30 == 0) md_native_memory_report();  // every minute
         task_vm_info_data_t info;
         mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
         long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS ?

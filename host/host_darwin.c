@@ -512,6 +512,31 @@ void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg) 
     vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(*threads));
 }
 
+extern kern_return_t mach_vm_region_recurse(vm_map_t task, mach_vm_address_t *address, mach_vm_size_t *size,
+                                            natural_t *depth, vm_region_recurse_info_t info,
+                                            mach_msg_type_number_t *count);
+
+void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
+                     void *arg) {
+    mach_vm_address_t at = 0;
+    natural_t depth = 0;
+    for (;;) {
+        mach_vm_size_t size = 0;
+        vm_region_submap_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (mach_vm_region_recurse(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&info, &count) !=
+            KERN_SUCCESS)
+            break;
+        if (info.is_submap) {
+            depth++;
+            continue;
+        }
+        uint64_t dirty = ((uint64_t)info.pages_dirtied + info.pages_swapped_out) * (uint64_t)getpagesize();
+        if (dirty) fn(at, size, dirty, info.user_tag, info.external_pager != 0, arg);
+        at += size;
+    }
+}
+
 uint64_t md_host_va_top(void) {
     task_vm_info_data_t vm;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;

@@ -200,6 +200,12 @@ uint64_t md_host_va_top(void) { return 1ull << 47; }
 
 void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg) { (void)line; (void)arg; }
 
+void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
+                     void *arg) {
+    (void)fn;
+    (void)arg;
+}
+
 void md_host_install_fault_handler(void) {
     struct sigaction sa = {0};
     sa.sa_sigaction = on_fault;

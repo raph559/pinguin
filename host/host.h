@@ -45,6 +45,10 @@ void md_host_address_map(char *out, size_t cap);
 // Reports every host thread's position and callers (where the host can tell), one line each, for a deadlock inside
 // the layer: addresses are given as image+offset, to be symbolized against the build.
 void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg);
+// Calls fn for each region of the host address space with its written-or-compressed bytes, its kind (VM tag on
+// Darwin) and whether a file backs it. Nothing where the host cannot tell.
+void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
+                     void *arg);
 // One past the highest address host mappings may use.
 uint64_t md_host_va_top(void);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
