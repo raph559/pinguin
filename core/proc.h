@@ -6,6 +6,7 @@
 
 // MD_MAX_MAPS: Linux's default vm.max_map_count. Chromium's allocator splits its memory into thousands of regions.
 // The table is calloc'd, so unused entries cost address space only.
+#define MD_BRK_ROOM (64u << 10)
 enum { MD_MAX_FDS = 1024, MD_MAX_MAPS = 65536, MD_NSIG = 64, MD_PATH_MAX = 4096 };
 enum { MD_PROC_RUNNING = 0, MD_PROC_FROZEN = 1, MD_PROC_ZOMBIE = 2 };
 
@@ -42,6 +43,9 @@ struct md_proc {
     size_t nmaps;
     pthread_mutex_t lock;
     uint64_t brk_start, brk_cur, brk_end;
+    // [brk_start, brk_start + MD_BRK_ROOM) is held free after the program image (see map_image), and is this
+    // process's to release (a fork child only borrows its parent's).
+    bool brk_room;
     struct md_linux_sigaction actions[MD_NSIG + 1];
     uint64_t pending;           // process-directed signals
     int siginfo_code[MD_NSIG + 1], siginfo_pid[MD_NSIG + 1];

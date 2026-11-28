@@ -398,6 +398,9 @@ long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *con
     pthread_mutex_unlock(&p->lock);
     md_mm_forget_all(p);
     uint64_t entry = 0, sp = 0;
+    uint64_t old_brk = p->brk_start;
+    bool old_room = p->brk_room;
+    p->brk_room = false;
     long r = md_elf_load(p, guest_path, (const char *const *)args, (const char *const *)env, &entry, &sp);
     if (r) {
         // The old image is still intact: put its map back and fail the call.
@@ -407,11 +410,14 @@ long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *con
         if (loaded) memcpy(loaded, p->maps, keep * sizeof(*loaded));
         if (old) memcpy(p->maps, old, nold * sizeof(*old));
         p->nmaps = nold;
+        p->brk_start = old_brk;
+        p->brk_room = old_room;
         pthread_mutex_unlock(&p->lock);
         for (size_t i = 0; loaded && i < keep; i++) md_mm_unmap(p, loaded[i].start, loaded[i].end - loaded[i].start);
         free(loaded);
     } else {
         // The old image goes, except the parent's memory a fork child was only borrowing.
+        if (old_room) munmap((void *)(uintptr_t)old_brk, MD_BRK_ROOM);
         for (size_t i = 0; old && i < nold; i++)
             if (!old[i].inherited) md_mm_release_range(p, old[i].start, old[i].end);
         ctx->thread->clear_child_tid = 0;  // Linux drops it at exec: the address belonged to the old image

@@ -97,6 +97,17 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"zero True\none page True True True\ninaccessible first True\n"
                                         b"shared kept True\n", result.stderr[-2000:])
 
+    def test_the_page_after_the_program_break_is_free(self):
+        # FEX-Emu claims it at startup; iOS had put another mapping there, and FEX stopped with
+        # "Couldn't allocate page after SBRK".
+        code = ("import ctypes\n"
+                "l = ctypes.CDLL(None); l.sbrk.restype = l.mmap.restype = ctypes.c_void_p\n"
+                "l.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]\n"
+                "end = l.sbrk(0)\n"
+                "print(l.mmap(end, 4096, 0, 0x100022, -1, 0) == end)\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        self.assertEqual(result.stdout, b"True\n", result.stderr[-2000:])
+
     def test_personality(self):
         # FEX-Emu queries it before starting a program and gave up when it was missing.
         code = ("import ctypes\n"

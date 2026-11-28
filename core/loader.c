@@ -51,7 +51,7 @@ static int prot_of(uint32_t flags) {
     return (flags & PF_R ? MD_PROT_READ : 0) | (flags & PF_W ? MD_PROT_WRITE : 0) | (flags & PF_X ? MD_PROT_EXEC : 0);
 }
 
-static int map_image(struct md_proc *p, int fd, image *im, const char *path) {
+static int map_image(struct md_proc *p, int fd, image *im, const char *path, uint64_t room) {
     uint64_t page = md_mm_page();
     uint64_t lo = ~0ull, hi = 0;
     for (int i = 0; i < im->eh.e_phnum; i++) {
@@ -66,12 +66,17 @@ static int map_image(struct md_proc *p, int fd, image *im, const char *path) {
     uint64_t base = 0;
     if (im->eh.e_type == ET_DYN) {
         // Aligned to the page size the guest is told (AT_PAGESZ), which the host may not give by itself.
-        void *res = mmap(NULL, hi - lo + page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        // For the program itself, `room` bytes after the image are held too (and stay unrecorded, so the guest sees
+        // them free): Linux keeps the area past a program's break clear, and FEX-Emu claims it at startup and gave up
+        // on iOS, which places the next mapping right there.
+        void *res = mmap(NULL, hi - lo + room + page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (res == MAP_FAILED) return -MD_ENOMEM;
         uint64_t raw = (uint64_t)(uintptr_t)res, aligned = (raw + page - 1) & ~(page - 1);
+        uint64_t end = aligned + (hi - lo) + room;
         if (aligned > raw) munmap(res, aligned - raw);
-        if (aligned + (hi - lo) < raw + hi - lo + page) munmap((void *)(uintptr_t)(aligned + hi - lo), raw + page - aligned);
+        if (end < raw + hi - lo + room + page) munmap((void *)(uintptr_t)end, raw + hi - lo + room + page - end);
         base = aligned - lo;
+        if (room) p->brk_room = true;
     } else {
         // A fixed-address image needs exactly its range free: never map over what is already there.
         void *res = mmap((void *)(uintptr_t)lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -198,7 +203,7 @@ static int load(struct md_proc *p, const char *path, const char *const *argv, co
     }
     image *exe = calloc(1, sizeof(*exe)), *interp = calloc(1, sizeof(*interp));
     int r = !exe || !interp ? -MD_ENOMEM : read_headers(fd, exe);
-    if (!r) r = map_image(p, fd, exe, abs);
+    if (!r) r = map_image(p, fd, exe, abs, MD_BRK_ROOM);
     close(fd);
     bool has_interp = !r && exe->interp[0];
     if (has_interp) {
@@ -207,7 +212,7 @@ static int load(struct md_proc *p, const char *path, const char *const *argv, co
         if (ifd < 0) r = ifd;
         else {
             r = read_headers(ifd, interp);
-            if (!r) r = map_image(p, ifd, interp, iabs);
+            if (!r) r = map_image(p, ifd, interp, iabs, 0);
             close(ifd);
         }
     }

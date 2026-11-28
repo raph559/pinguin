@@ -174,6 +174,8 @@ void md_mm_release_own(struct md_proc *p) {
     for (size_t i = 0; copy && i < n; i++)
         if (!copy[i].inherited) md_mm_release_range(p, copy[i].start, copy[i].end);
     free(copy);
+    if (p->brk_room) munmap((void *)(uintptr_t)p->brk_start, MD_BRK_ROOM);
+    p->brk_room = false;
 }
 
 static bool overlaps_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
@@ -300,7 +302,8 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         pthread_mutex_unlock(&p->lock);
         return -MD_ENOMEM;
     }
-    if (fixed && !owned(p, lo, hi)) {
+    bool in_brk_room = fixed && p->brk_room && start >= p->brk_start && start + size <= p->brk_start + MD_BRK_ROOM;
+    if (fixed && !in_brk_room && !owned(p, lo, hi)) {
         // Fixed mappings may only land in address space the guest already owns or that is free.
         bool ok = true;
         if (!any_overlap(p, start, start + size)) ok = page_free(start, size);
