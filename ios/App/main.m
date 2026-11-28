@@ -152,15 +152,22 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 }
 
 - (void)selfTest {
+    [self disableButtons];
+    [self append:@"Quit and reopen Pinguin (with JIT) to run something else after the self-test."];
     __weak Home *weak = self;
     [_engine runSelfTestWithLine:^(NSString *line) { [weak append:line]; }];
 }
 
-// One X session per launch: the X server keeps running until the app quits.
+// One run per launch: the X server keeps running until the app quits, and the self-test switches the engine's
+// x18 mode for its probe, which must not happen under a running session.
+- (void)disableButtons {
+    for (UIButton *b in _buttons) b.enabled = NO;
+}
+
 - (void)startSession:(BOOL)gears {
     if (_sessionStarted) { [self append:@"An X session is already running; quit Pinguin to start another."]; return; }
     _sessionStarted = YES;
-    for (UIButton *b in _buttons) b.enabled = [b.configuration.title isEqualToString:@"Self-test"];
+    [self disableButtons];
     __weak Home *weak = self;
     void (^line)(NSString *) = ^(NSString *text) { [weak append:text]; };
     void (^attach)(int) = ^(int fd) { [weak attachScreen:fd]; };

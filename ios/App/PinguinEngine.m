@@ -151,9 +151,6 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
         [self emitBuild];
         [self emit:@"self-test started"];
-        char probe[256];
-        pinguin_probe_tpidr(probe, sizeof(probe));
-        [self emit:@(probe)];
         if (![self jitAttached]) {
             [self emit:@"self-test finished"];
             [self->_logFile closeFile];
@@ -169,6 +166,10 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
             status = [self run:@[@"/opt/pinguin/x18probe"] root:root x18Raw:YES];
             [self emit:[NSString stringWithFormat:@"x18 probe exited with status %d", status]];
         }
+        // Last, so a misbehaving register write cannot take the results above with it.
+        char probe[256];
+        pinguin_probe_tpidr(probe, sizeof(probe));
+        [self emit:@(probe)];
         [self emit:@"self-test finished"];
         [self->_logFile closeFile];
         self->_logFile = nil;

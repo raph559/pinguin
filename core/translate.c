@@ -188,7 +188,8 @@ static unsigned pick(uint32_t mask, unsigned avoid) {
 // Makes A the context pointer and saves guest A in the context at `slot`; B keeps its guest value. Every guest
 // register is live and sp may be misaligned, so A is freed without memory first: ADD/SUB (extended register) accept
 // sp, which swaps sp and A. Guest B is parked below the guest sp through A, a general register, so no access uses sp
-// as its base. Signals cannot land on the guest stack meanwhile: the host takes them on its own stacks.
+// as its base. While sp holds a guest value, no host signal frame lands on it: the layer only handles synchronous
+// faults, on an alternate signal stack (Linux) or a Mach exception thread (Darwin), and ignores SIGPIPE.
 static void emit_free(emitter *e, unsigned a, unsigned b, unsigned slot) {
     put(e, 0x8b2063ffu | (a << 16));                  // add sp, sp, xA       sp = S + a
     put(e, 0xcb2063e0u | (a << 16) | a);              // sub xA, sp, xA       xA = S
