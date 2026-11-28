@@ -6,6 +6,7 @@
 #include "mm.h"
 #include "syscall.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -25,6 +26,21 @@ static int host_prot(int prot) {
     return h;
 }
 
+// ---- statistics ----
+
+static _Atomic int64_t mapped_bytes, mapped_peak;
+
+static void account(int64_t delta) {
+    int64_t now = atomic_fetch_add(&mapped_bytes, delta) + delta;
+    int64_t peak = atomic_load(&mapped_peak);
+    while (now > peak && !atomic_compare_exchange_weak(&mapped_peak, &peak, now)) {}
+}
+
+void md_mm_stats(int64_t *mapped, int64_t *peak) {
+    *mapped = atomic_load(&mapped_bytes);
+    *peak = atomic_load(&mapped_peak);
+}
+
 // ---- map bookkeeping (caller holds p->lock) ----
 
 static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
@@ -34,6 +50,10 @@ static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
     for (size_t i = 0; i < p->nmaps; i++) {
         struct md_mapping m = p->maps[i];
         if (m.end <= start || m.start >= end) { p->maps[out++] = m; continue; }
+        if (!m.inherited) {
+            uint64_t s0 = m.start > start ? m.start : start, e0 = m.end < end ? m.end : end;
+            account(-(int64_t)(e0 - s0));
+        }
         if (m.start < start && m.end > end) {
             split = m;
             split.start = end;
@@ -59,8 +79,9 @@ static void insert_range(struct md_proc *p, uint64_t start, uint64_t end, int pr
     if (p->nmaps >= MD_MAX_MAPS) return;
     size_t k = p->nmaps;
     while (k > 0 && p->maps[k - 1].start > start) { p->maps[k] = p->maps[k - 1]; k--; }
-    p->maps[k] = (struct md_mapping){start, end, prot, flags, false};
+    p->maps[k] = (struct md_mapping){start, end, prot, flags, false, false};
     p->nmaps++;
+    account((int64_t)(end - start));
 }
 
 void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
@@ -71,8 +92,34 @@ void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int
 
 void md_mm_forget_all(struct md_proc *p) {
     pthread_mutex_lock(&p->lock);
+    for (size_t i = 0; i < p->nmaps; i++)
+        if (!p->maps[i].inherited) account(-(int64_t)(p->maps[i].end - p->maps[i].start));
     p->nmaps = 0;
     pthread_mutex_unlock(&p->lock);
+}
+
+void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end) {
+    (void)p;
+    munmap((void *)(uintptr_t)start, end - start);
+    md_watch_range_changed(start, end, true, 0);
+}
+
+void md_mm_release_own(struct md_proc *p) {
+    pthread_mutex_lock(&p->lock);
+    size_t n = p->nmaps;
+    struct md_mapping *copy = malloc(n * sizeof(*copy) + 1);
+    if (copy) memcpy(copy, p->maps, n * sizeof(*copy));
+    pthread_mutex_unlock(&p->lock);
+    md_mm_forget_all(p);
+    for (size_t i = 0; copy && i < n; i++)
+        if (!copy[i].inherited) md_mm_release_range(p, copy[i].start, copy[i].end);
+    free(copy);
+}
+
+static bool overlaps_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
+    for (size_t i = 0; i < p->nmaps; i++)
+        if (p->maps[i].inherited && p->maps[i].start < end && p->maps[i].end > start) return true;
+    return false;
 }
 
 static bool owned(struct md_proc *p, uint64_t start, uint64_t end) {
@@ -111,6 +158,11 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         pthread_mutex_unlock(&p->lock);
         return -MD_EEXIST;
     }
+    if (fixed && overlaps_inherited(p, start, start + size)) {
+        // The range is the frozen parent's memory: replacing it would destroy the parent's data.
+        pthread_mutex_unlock(&p->lock);
+        return -MD_ENOMEM;
+    }
     if (fixed && !owned(p, start, start + size) && any_overlap(p, start, start + size) == false) {
         // Fixed mappings may only land in address space the guest already owns or that is free.
         void *probe = mmap((void *)(uintptr_t)start, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -143,11 +195,12 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
     if (addr & 4095) return -MD_EINVAL;
     uint64_t start = down(addr), end = up(addr + len);
     pthread_mutex_lock(&p->lock);
-    // Only release host pages the guest owns: the rest of the address space belongs to the layer.
+    // Only release host pages the guest owns: the rest of the address space belongs to the layer, and
+    // inherited ranges belong to a frozen parent.
     for (size_t i = 0; i < p->nmaps; i++) {
         uint64_t s = p->maps[i].start > start ? p->maps[i].start : start;
         uint64_t e = p->maps[i].end < end ? p->maps[i].end : end;
-        if (s < e) munmap((void *)(uintptr_t)s, e - s);
+        if (s < e && !p->maps[i].inherited) munmap((void *)(uintptr_t)s, e - s);
     }
     remove_range(p, start, end);
     pthread_mutex_unlock(&p->lock);
@@ -160,7 +213,8 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     uint64_t start = down(addr), end = up(addr + len);
     pthread_mutex_lock(&p->lock);
     if (!owned(p, start, end)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
-    if (mprotect((void *)(uintptr_t)start, end - start, host_prot(prot))) {
+    bool inherited = overlaps_inherited(p, start, end);
+    if (!inherited && mprotect((void *)(uintptr_t)start, end - start, host_prot(prot))) {
         int e = HOSTERR();
         pthread_mutex_unlock(&p->lock);
         return e;
@@ -171,9 +225,20 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     for (size_t i = 0; i < p->nmaps && n < 64; i++) {
         struct md_mapping m = p->maps[i];
         if (m.end <= start || m.start >= end) continue;
-        pieces[n++] = (struct md_mapping){m.start > start ? m.start : start, m.end < end ? m.end : end, prot, m.flags, false};
+        pieces[n++] = (struct md_mapping){m.start > start ? m.start : start, m.end < end ? m.end : end, prot, m.flags,
+                                          false, m.inherited};
     }
-    for (size_t i = 0; i < n; i++) insert_range(p, pieces[i].start, pieces[i].end, prot, pieces[i].flags);
+    for (size_t i = 0; i < n; i++) {
+        insert_range(p, pieces[i].start, pieces[i].end, prot, pieces[i].flags);
+        if (pieces[i].inherited) {
+            // Keep the parent's ownership of the range: the child only records its own view of the protection.
+            for (size_t k = 0; k < p->nmaps; k++)
+                if (p->maps[k].start == pieces[i].start && p->maps[k].end == pieces[i].end) {
+                    p->maps[k].inherited = true;
+                    account(-(int64_t)(pieces[i].end - pieces[i].start));
+                }
+        }
+    }
     pthread_mutex_unlock(&p->lock);
     md_watch_range_changed(start, end, false, prot);
     return 0;

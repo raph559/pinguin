@@ -1,12 +1,18 @@
 #include "pipe.h"
 #include "linux_abi.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 int (*md_wait_interrupted)(void);
+
+enum { PIPE_CAPACITY = 64 * 1024, PIPE_ATOMIC = 4096 };
+static _Atomic int64_t peak_bytes;
+
+int64_t md_pipe_peak_bytes(void) { return peak_bytes; }
 
 struct md_pipe {
     pthread_mutex_t lock;
@@ -56,23 +62,49 @@ ssize_t md_pipe_read(struct md_pipe *p, void *buf, size_t len, bool nonblock) {
     return (ssize_t)n;
 }
 
-ssize_t md_pipe_write(struct md_pipe *p, const void *buf, size_t len) {
-    pthread_mutex_lock(&p->lock);
-    if (p->readers == 0) { pthread_mutex_unlock(&p->lock); return -MD_EPIPE; }
+static bool append_locked(struct md_pipe *p, const void *buf, size_t len) {
     if (p->start + p->len + len > p->cap) {
         if (p->start) { memmove(p->data, p->data + p->start, p->len); p->start = 0; }
         if (p->len + len > p->cap) {
             size_t cap = p->cap ? p->cap : 65536;
             while (cap < p->len + len) cap *= 2;
             char *grown = realloc(p->data, cap);
-            if (!grown) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+            if (!grown) return false;
             p->data = grown;
             p->cap = cap;
         }
     }
     memcpy(p->data + p->start + p->len, buf, len);
     p->len += len;
-    pthread_cond_broadcast(&p->changed);
+    int64_t peak = atomic_load(&peak_bytes);
+    while ((int64_t)p->len > peak && !atomic_compare_exchange_weak(&peak_bytes, &peak, (int64_t)p->len)) {}
+    return true;
+}
+
+ssize_t md_pipe_write(struct md_pipe *p, const void *buf, size_t len, bool bounded, bool nonblock) {
+    const char *at = buf;
+    size_t done = 0;
+    pthread_mutex_lock(&p->lock);
+    while (done < len) {
+        if (p->readers == 0) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -MD_EPIPE; }
+        size_t room = !bounded ? len - done : p->len < PIPE_CAPACITY ? PIPE_CAPACITY - p->len : 0;
+        size_t want = len - done;
+        // Writes up to PIPE_BUF are atomic: they wait for room for all of it.
+        bool fits = want <= PIPE_ATOMIC ? room >= want : room > 0;
+        if (fits) {
+            size_t n = want < room ? want : room;
+            if (!append_locked(p, at + done, n)) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -MD_ENOMEM; }
+            done += n;
+            pthread_cond_broadcast(&p->changed);
+            continue;
+        }
+        if (nonblock) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -MD_EAGAIN; }
+        pthread_mutex_unlock(&p->lock);
+        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        if (r) return done ? (ssize_t)done : r;
+        pthread_mutex_lock(&p->lock);
+        if (p->len >= PIPE_CAPACITY) timed_wait(p);
+    }
     pthread_mutex_unlock(&p->lock);
     return (ssize_t)len;
 }

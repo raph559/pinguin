@@ -12,12 +12,8 @@ extern long (*md_clone_process)(md_ctx *ctx, uint64_t flags, uint64_t stack, uin
 
 static long clone_process(md_ctx *ctx, uint64_t flags, uint64_t stack, uint64_t parent_tid, uint64_t tls,
                           uint64_t child_tid) {
-    // A vfork child with its own stack still runs in the parent's memory, which the freeze already provides.
-    if (flags & 0x100) md_log(ctx->thread->proc, "clone with CLONE_VM but without CLONE_THREAD: handled as fork");
-    long pid = md_proc_fork(ctx, flags, child_tid);
+    long pid = md_proc_fork(ctx, flags, child_tid, stack, tls);
     if (pid > 0 && (flags & 0x00100000)) *(int32_t *)G(parent_tid) = (int32_t)pid;  // CLONE_PARENT_SETTID
-    (void)stack;
-    (void)tls;
     return pid;
 }
 

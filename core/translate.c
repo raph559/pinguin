@@ -3,6 +3,8 @@
 #include "dispatch.h"
 #include "host.h"
 #include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,8 +13,12 @@ void md_lookup(void);
 
 struct md_lookup_entry { uint64_t guest_pc; uint64_t entry; };
 struct md_lookup_entry md_lookup_table[4096] __attribute__((aligned(16)));
-uint64_t md_lookup_miss_rec[4] = {0, MD_EXIT_LOOKUP, ~0ull, 0};
-uint64_t md_fault_rec[4] = {0, MD_EXIT_FAULT, ~0ull, 0};
+uint64_t md_lookup_miss_rec[REC_SIZE / 8] = {0, MD_EXIT_LOOKUP, ~0ull, 0, 0};
+uint64_t md_fault_rec[REC_SIZE / 8] = {0, MD_EXIT_FAULT, ~0ull, 0, 0};
+
+// Safepoint for full resets: threads count themselves while in translated code and wait at the barrier.
+atomic_int md_in_guest, md_barrier;
+void (*md_request_all_exits)(void);
 
 // Translated blocks in allocation order (increasing rx), to map a host pc back to its guest block.
 static struct { uint64_t rx, guest_pc; } *block_order;
@@ -20,13 +26,13 @@ static size_t block_order_len, block_order_cap;
 
 md_page_note_fn md_on_translated_page;
 
-enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 20 };
+enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 20, CHECK_WORDS = 7 };
 
 static md_jit_region jit;
 static size_t used;
 static uint64_t generation;
 static struct md_lookup_entry *block_map;  // open addressing, guest pc -> entry
-static size_t block_count;
+static size_t block_count, tombstones;
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Blocks translated from each guest page, so that a write to the page can retire them.
@@ -57,16 +63,39 @@ static void reset_locked(void) {
     }
     used = 0;
     block_count = 0;
+    tombstones = 0;
     block_order_len = 0;
+    md_stats.resets++;
     generation++;
     memset(block_map, 0, ((size_t)1 << MAP_BITS) * sizeof(*block_map));
     memset(md_lookup_table, 0, sizeof(md_lookup_table));
 }
 
-void md_cache_invalidate_all(void) {
+static bool needs_reset_locked(void) {
+    return used + BLOCK_RESERVE > jit.size || (block_count + tombstones) * 2 > ((size_t)1 << MAP_BITS);
+}
+
+// Resets the cache once no thread runs translated code: every thread leaves at its next check and parks.
+static void safepoint_reset(void) {
+    int expected = 0;
+    if (!atomic_compare_exchange_strong(&md_barrier, &expected, 1)) {
+        while (atomic_load(&md_barrier)) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); }
+        return;
+    }
+    if (md_request_all_exits) md_request_all_exits();
+    while (atomic_load(&md_in_guest) > 0) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); }
     pthread_mutex_lock(&cache_lock);
     reset_locked();
     pthread_mutex_unlock(&cache_lock);
+    atomic_store(&md_barrier, 0);
+}
+
+void md_cache_invalidate_all(void) {
+    safepoint_reset();
+}
+
+uint64_t md_cache_generation(void) {
+    return __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
 }
 
 static uint64_t map_find(uint64_t pc) {
@@ -81,6 +110,7 @@ static void map_insert(uint64_t pc, uint64_t entry) {
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     size_t i = (pc >> 2) & mask;
     while (block_map[i].guest_pc && block_map[i].guest_pc != TOMBSTONE && block_map[i].guest_pc != pc) i = (i + 1) & mask;
+    if (block_map[i].guest_pc == TOMBSTONE) tombstones--;
     block_map[i].guest_pc = pc;
     block_map[i].entry = entry;
     block_count++;
@@ -100,6 +130,7 @@ typedef struct {
     uint32_t lookup_literals[MAX_BLOCK_INSNS + 1];
     unsigned nlookups;
     uint64_t self_stub;  // exit used once the block is retired
+    uint64_t guest_pc;   // first guest instruction of the block
 } emitter;
 
 static inline void put(emitter *e, uint32_t w) {
@@ -191,8 +222,20 @@ static void emit_cond_exits(emitter *e, uint32_t cond_word, uint64_t fall, uint6
     stub_ref(e, MD_EXIT_LOOKUP, taken);
 }
 
+// The check entry precedes the prologue: backward chained branches enter here, so loops leave translated code
+// when the thread is asked to (signal delivery, exit_group, cache reset). Guest x16/x17 are live on entry.
+static void emit_check_entry(emitter *e) {
+    unsigned words = md_host_ctx_register_ro ? 7 : 5;
+    for (unsigned k = words; k < CHECK_WORDS; k++) put(e, 0xd503201fu);  // nop
+    put(e, 0xa9bf47f0u);                                // stp x16, x17, [sp, #-16]!
+    emit_ctx(e, 16);
+    put(e, 0xb9400000u | ((CTX_EXIT_REQUEST / 4) << 10) | (16 << 5) | 17);  // ldr w17, [x16, #exit_request]
+    put(e, 0x34000000u | (2u << 5) | 17);               // cbz w17, prologue (two words ahead)
+    put(e, 0x14000000u);                                // b self stub (patched in finish_block)
+}
+
 static void finish_block(emitter *e) {
-    // Stubs: stp x16,x17,[sp,#-16]! ; adr x16, rec ; ldr x17,[x16] ; br x17 ; rec (32 bytes)
+    // Stubs: stp x16,x17,[sp,#-16]! ; adr x16, rec ; ldr x17,[x16] ; br x17 ; rec (REC_SIZE bytes)
     for (unsigned k = 0; k < e->nstubs; k++) {
         if (e->n & 1) put(e, 0xd503201fu);  // keep records 8-byte aligned
         uint64_t stub = here(e);
@@ -209,9 +252,13 @@ static void finish_block(emitter *e) {
         rec[1] = e->stubs[k].reason;
         rec[2] = e->stubs[k].pc;
         rec[3] = e->stubs[k].reason == MD_EXIT_LOOKUP ? site_rx : 0;
+        rec[4] = e->guest_pc;
         e->n += REC_SIZE / 4;
         (void)stub;
     }
+    // The check entry's last word exits through the self stub, past its push (x16/x17 are already pushed).
+    uint64_t check_b = e->start_rx + (CHECK_WORDS - 1) * 4;
+    *((uint32_t *)rw_of(e->start_rx) + CHECK_WORDS - 1) = b_to(check_b, e->self_stub + 4);
     if (e->nlookups) {
         if (e->n & 1) put(e, 0xd503201fu);
         uint64_t lit = here(e);
@@ -365,11 +412,12 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
 static uint64_t translate_locked(uint64_t guest_pc) {
     uint64_t found = map_find(guest_pc);
     if (found) return found;
-    if (used + BLOCK_RESERVE > jit.size) reset_locked();
     emitter *e = calloc(1, sizeof(*e));
     if (!e) abort();
     e->start_rx = rx_now();
-    put(e, 0xa8c147f0u);  // ldp x16, x17, [sp], #16
+    e->guest_pc = guest_pc;
+    emit_check_entry(e);
+    put(e, 0xa8c147f0u);  // prologue: ldp x16, x17, [sp], #16
     e->stubs[e->nstubs++] = (typeof(e->stubs[0])){UINT32_MAX, MD_EXIT_LOOKUP, guest_pc};
     uint64_t pc = guest_pc;
     bool end = false;
@@ -383,9 +431,9 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         pc += 4;
     }
     finish_block(e);
-    uint64_t entry = e->start_rx, self_stub = e->self_stub;
+    uint64_t entry = e->start_rx + CHECK_WORDS * 4, self_stub = e->self_stub;
     used += ((size_t)e->n * 4 + 15) & ~(size_t)15;
-    md_host_jit_flush((void *)(uintptr_t)entry, (size_t)e->n * 4);
+    md_host_jit_flush((void *)(uintptr_t)e->start_rx, (size_t)e->n * 4);
     free(e);
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
@@ -413,19 +461,27 @@ static uint64_t translate_locked(uint64_t guest_pc) {
 
 void *md_translate(uint64_t guest_pc) {
     pthread_mutex_lock(&cache_lock);
+    if (needs_reset_locked()) {
+        pthread_mutex_unlock(&cache_lock);
+        safepoint_reset();
+        pthread_mutex_lock(&cache_lock);
+    }
     uint64_t entry = translate_locked(guest_pc);
     pthread_mutex_unlock(&cache_lock);
     return (void *)(uintptr_t)entry;
 }
 
-bool md_chain(uint64_t rec_rx, uint64_t guest_target) {
+bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     pthread_mutex_lock(&cache_lock);
-    uint64_t gen = generation;
-    uint64_t site = ((const uint64_t *)(uintptr_t)rec_rx)[3];
+    // The record belongs to the generation the thread ran in; after a reset its memory holds other code.
+    if (gen != generation || needs_reset_locked()) { pthread_mutex_unlock(&cache_lock); return false; }
+    const uint64_t *rec = (const uint64_t *)(uintptr_t)rec_rx;
+    uint64_t site = rec[3], source = rec[4];
     uint64_t entry = translate_locked(guest_target);
     bool ok = false;
-    if (gen == generation && site) {
-        uint64_t body = entry + 4;
+    if (site) {
+        // Backward branches go through the check entry, so a loop can be asked to leave.
+        uint64_t body = guest_target <= source ? entry - CHECK_WORDS * 4 : entry + 4;
         int64_t off = (int64_t)(body - site);
         if (off > -(1ll << 27) && off < (1ll << 27)) {
             __atomic_store_n((uint32_t *)rw_of(site), b_to(site, body), __ATOMIC_RELEASE);
@@ -447,6 +503,8 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub)
     for (size_t i = (guest_pc >> 2) & mask; block_map[i].guest_pc; i = (i + 1) & mask) {
         if (block_map[i].guest_pc == guest_pc && block_map[i].entry == entry) {
             block_map[i].guest_pc = TOMBSTONE;
+            block_count--;
+            tombstones++;
             break;
         }
     }

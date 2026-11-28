@@ -1,6 +1,7 @@
 #include "dispatch.h"
 #include "translate.h"
 #include <stdbool.h>
+#include <time.h>
 
 struct md_stats md_stats;
 int md_x18_raw;
@@ -10,13 +11,27 @@ bool (*md_code_readable)(uint64_t pc);
 
 void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
     while (!ctx->terminate) {
+        // A request to leave translated code is served here: deliver what it was for before going back in.
+        if (__atomic_exchange_n(&ctx->exit_request, 0, __ATOMIC_ACQ_REL) && md_after_exit) {
+            md_after_exit(ctx);
+            if (ctx->terminate) break;
+        }
         if (md_code_readable && !md_code_readable(ctx->pc)) {
             if (md_fault_handler) md_fault_handler(ctx, MD_EXIT_BAD_PC);
             else ctx->terminate = 1;
             continue;
         }
         void *entry = md_translate(ctx->pc);
+        while (atomic_load(&md_barrier)) {
+            struct timespec t = {0, 1000000};
+            nanosleep(&t, NULL);
+            entry = NULL;
+        }
+        if (!entry) continue;  // the cache was reset while waiting: translate again
+        ctx->cache_gen = md_cache_generation();
+        atomic_fetch_add(&md_in_guest, 1);
         uint32_t reason = md_enter(ctx, entry);
+        atomic_fetch_sub(&md_in_guest, 1);
         switch (reason) {
         case MD_EXIT_SYSCALL:
             md_stats.syscall_exits++;
@@ -25,7 +40,7 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
         case MD_EXIT_LOOKUP: {
             md_stats.lookup_exits++;
             const uint64_t *rec = (const uint64_t *)(uintptr_t)ctx->exit_rec;
-            if (rec[3]) md_chain(ctx->exit_rec, ctx->pc);
+            if (ctx->cache_gen == md_cache_generation() && rec[3]) md_chain(ctx->exit_rec, ctx->pc, ctx->cache_gen);
             break;
         }
         default:

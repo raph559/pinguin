@@ -19,14 +19,18 @@
 #define CTX_TMP_S 840
 #define CTX_TMP_C 848
 #define CTX_THREAD 856
-#define CTX_SIZE 864
+#define CTX_EXIT_REQUEST 864
+#define CTX_CACHE_GEN 872
+#define CTX_SIZE 880
 
-// Exit record written next to each exit stub: [0] handler, [8] reason, [16] guest pc, [24] patch site (rx).
+// Exit record written next to each exit stub: [0] handler, [8] reason, [16] guest pc, [24] patch site (rx),
+// [32] guest pc of the block that owns the stub.
 #define REC_HANDLER 0
 #define REC_REASON 8
 #define REC_PC 16
 #define REC_PATCH 24
-#define REC_SIZE 32
+#define REC_SOURCE 32
+#define REC_SIZE 40
 
 #define MD_EXIT_SYSCALL 1
 #define MD_EXIT_LOOKUP 2

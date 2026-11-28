@@ -66,6 +66,7 @@ void md_file_unref(struct md_file *f) {
     if (f->kind == MD_FILE_HOST && f->host_fd >= 0) close(f->host_fd);
     if (f->kind == MD_FILE_PIPE_READ || f->kind == MD_FILE_PIPE_WRITE) md_pipe_close_end(f->pipe, f->kind == MD_FILE_PIPE_WRITE);
     if (f->dir) closedir(f->dir);
+    if (f->object && f->object_free) f->object_free(f->object);
     if (f->fifo_end) md_fifo_release(f->fifo_dev, f->fifo_ino, f->fifo_end);
     free(f->guest_path);
     free(f->synthetic);

@@ -17,7 +17,7 @@ def build():
     subprocess.run(["make", "-s", "-C", str(NATIVE), "all"], check=True)
 
 
-def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None):
+def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None, host_env=None):
     """Returns the CompletedProcess of `argv` run inside the guest root."""
     command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(root)]
     for item in env:
@@ -25,7 +25,8 @@ def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None):
     if cwd:
         command += ["--cwd", cwd]
     command += ["--", *argv]
-    return subprocess.run(command, input=stdin, capture_output=True, timeout=timeout)
+    full_env = {**os.environ, **(host_env or {})}
+    return subprocess.run(command, input=stdin, capture_output=True, timeout=timeout, env=full_env)
 
 
 def bash(script, **kwargs):

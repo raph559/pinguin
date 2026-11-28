@@ -163,6 +163,14 @@ _md_lookup:
     ldp x1, x16, [x0]
     eor x1, x1, x17
     cbnz x1, 1f
+    // A thread asked to leave translated code takes the miss path.
+    mrs x1, tpidrro_el0
+    and x1, x1, #0xfffffffffffffff8
+    adrp x0, _md_host_ctx_offset@PAGE
+    ldr x0, [x0, _md_host_ctx_offset@PAGEOFF]
+    ldr x1, [x1, x0]
+    ldr w1, [x1, #CTX_EXIT_REQUEST]
+    cbnz w1, 1f
     ldp x0, x1, [sp], #16
     br x16
 1:

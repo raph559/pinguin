@@ -3,6 +3,7 @@
 #include "host.h"
 #include "linux_abi.h"
 #include "pipe.h"
+#include "procs.h"
 #include "md_signal.h"
 #include "syscall.h"
 #include "vfs.h"
@@ -152,9 +153,30 @@ SYS(close) {
 
 // ---- read / write ----
 
+// FIFOs, sockets and terminals can block forever: wait for them in slices that notice signals, exit_group
+// and (for guest-only FIFOs) deadlocks.
+static long wait_host_fd(struct md_file *f, short events) {
+    if (!f->host_mode) {
+        struct stat st;
+        f->host_mode = fstat(f->host_fd, &st) ? S_IFREG : (st.st_mode & S_IFMT);
+    }
+    if (f->host_mode != S_IFIFO && f->host_mode != S_IFSOCK && f->host_mode != S_IFCHR) return 0;
+    if (f->status_flags & MD_O_NONBLOCK) return 0;
+    for (;;) {
+        struct pollfd pfd = {f->host_fd, events, 0};
+        if (poll(&pfd, 1, 50) != 0) return 0;
+        int r = f->fifo_end && md_wait_interrupted ? md_wait_interrupted() : md_signal_interrupt_check();
+        if (r) return r;
+    }
+}
+
+long md_wait_readable(struct md_file *f) { return wait_host_fd(f, POLLIN); }
+
 static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) {
     switch (f->kind) {
     case MD_FILE_HOST: {
+        long w = wait_host_fd(f, POLLIN);
+        if (w) return w;
         for (;;) {
             ssize_t n = read(f->host_fd, buf, len);
             if (n >= 0) return n;
@@ -178,6 +200,8 @@ static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) 
 static ssize_t file_write(md_ctx *ctx, struct md_file *f, const void *buf, size_t len) {
     switch (f->kind) {
     case MD_FILE_HOST: {
+        long w = wait_host_fd(f, POLLOUT);
+        if (w) return w;
         for (;;) {
             ssize_t n = write(f->host_fd, buf, len);
             if (n >= 0) return n;
@@ -186,7 +210,8 @@ static ssize_t file_write(md_ctx *ctx, struct md_file *f, const void *buf, size_
         }
     }
     case MD_FILE_PIPE_WRITE: {
-        ssize_t n = md_pipe_write(f->pipe, buf, len);
+        bool bounded = !md_proc_borrows_parent(ctx->thread->proc);
+        ssize_t n = md_pipe_write(f->pipe, buf, len, bounded, f->status_flags & MD_O_NONBLOCK);
         if (n == -MD_EPIPE) md_signal_raise_thread(ctx, 13);
         return n;
     }
@@ -773,7 +798,7 @@ SYS(pipe2) {
 
 // ---- polling ----
 
-static int poll_one(struct md_proc *p, int fd, short events, bool *bad) {
+int md_poll_file(struct md_proc *p, int fd, short events, bool *bad) {
     struct md_file *f = md_fd_get(p, fd);
     *bad = !f;
     if (!f) return 0x20;  // POLLNVAL
@@ -815,7 +840,7 @@ SYS(ppoll) {
         int ready = 0;
         for (uint64_t i = 0; i < a1; i++) {
             bool bad;
-            fds[i].revents = fds[i].fd < 0 ? 0 : (int16_t)poll_one(p, fds[i].fd, fds[i].events, &bad);
+            fds[i].revents = fds[i].fd < 0 ? 0 : (int16_t)md_poll_file(p, fds[i].fd, fds[i].events, &bad);
             if (fds[i].revents) ready++;
         }
         if (ready || past(deadline) || (a2 && !((struct md_linux_timespec *)G(a2))->tv_sec && !((struct md_linux_timespec *)G(a2))->tv_nsec))
@@ -844,7 +869,7 @@ SYS(pselect6) {
             bool bad;
             bool wi = want_in[i / 64] >> (i % 64) & 1, wo = want_out[i / 64] >> (i % 64) & 1;
             if (!wi && !wo) continue;
-            int ev = poll_one(p, i, (short)((wi ? 1 : 0) | (wo ? 4 : 0)), &bad);
+            int ev = md_poll_file(p, i, (short)((wi ? 1 : 0) | (wo ? 4 : 0)), &bad);
             if (bad) return -MD_EBADF;
             if (wi && in) { if (ev & (1 | 0x10)) { in[i / 64] |= 1ull << (i % 64); ready++; } else in[i / 64] &= ~(1ull << (i % 64)); }
             if (wo && out) { if (ev & 4) { out[i / 64] |= 1ull << (i % 64); ready++; } else out[i / 64] &= ~(1ull << (i % 64)); }

@@ -17,6 +17,9 @@ typedef struct md_ctx {
     uint64_t host_sp, host_tpidr;
     uint64_t tmp_s, tmp_c;
     struct md_thread *thread;
+    uint32_t exit_request;  // nonzero: leave translated code at the next backward branch or indirect jump
+    uint32_t reserved;
+    uint64_t cache_gen;     // cache generation when this thread last entered translated code
 } __attribute__((aligned(16))) md_ctx;
 
 _Static_assert(offsetof(md_ctx, x[16]) == CTX_X16, "ctx x16");
@@ -35,6 +38,8 @@ _Static_assert(offsetof(md_ctx, host_tpidr) == CTX_HOST_TPIDR, "ctx host_tpidr")
 _Static_assert(offsetof(md_ctx, tmp_s) == CTX_TMP_S, "ctx tmp_s");
 _Static_assert(offsetof(md_ctx, tmp_c) == CTX_TMP_C, "ctx tmp_c");
 _Static_assert(offsetof(md_ctx, thread) == CTX_THREAD, "ctx thread");
+_Static_assert(offsetof(md_ctx, exit_request) == CTX_EXIT_REQUEST, "ctx exit_request");
+_Static_assert(offsetof(md_ctx, cache_gen) == CTX_CACHE_GEN, "ctx cache_gen");
 _Static_assert(sizeof(md_ctx) == CTX_SIZE, "ctx size");
 
 typedef long (*md_syscall_fn)(md_ctx *);
@@ -52,6 +57,6 @@ extern _Bool (*md_code_readable)(uint64_t pc);
 
 uint32_t md_enter(md_ctx *ctx, void *rx_entry);
 
-struct md_stats { uint64_t lookup_exits, syscall_exits, blocks_translated, chains; };
+struct md_stats { uint64_t lookup_exits, syscall_exits, blocks_translated, chains, resets; };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

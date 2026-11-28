@@ -4,6 +4,9 @@
 #include "ctx_layout.h"
 #include <TargetConditionals.h>
 #include <errno.h>
+#include <mach/mach_error.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
@@ -367,7 +370,8 @@ static void *exception_server(void *unused) {
         exc_reply reply = {0};
         reply.head.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(req.head.msgh_bits), 0);
         reply.head.msgh_remote_port = req.head.msgh_remote_port;
-        reply.head.msgh_size = sizeof(reply);
+        // MIG checks the exact size of a reply with variable-length state.
+        reply.head.msgh_size = (mach_msg_size_t)(offsetof(exc_reply, state) + req.state_count * sizeof(natural_t));
         reply.head.msgh_id = req.head.msgh_id + 100;
         reply.ndr = NDR_record;
         reply.flavor = req.flavor;
@@ -383,10 +387,19 @@ static void *exception_server(void *unused) {
     return NULL;
 }
 
+static void report(const char *what, kern_return_t kr) {
+    if (kr == KERN_SUCCESS) return;
+    char line[128];
+    int n = snprintf(line, sizeof(line), "MD NATIVE %s failed: %s (%d)\n", what, mach_error_string(kr), kr);
+    ssize_t ignored = write(2, line, (size_t)n);
+    (void)ignored;
+}
+
 void md_host_install_fault_handler(void) {
     if (exception_port != MACH_PORT_NULL) return;
-    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &exception_port);
-    mach_port_insert_right(mach_task_self(), exception_port, exception_port, MACH_MSG_TYPE_MAKE_SEND);
+    report("mach_port_allocate", mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &exception_port));
+    report("mach_port_insert_right",
+           mach_port_insert_right(mach_task_self(), exception_port, exception_port, MACH_MSG_TYPE_MAKE_SEND));
     pthread_t server;
     pthread_create(&server, NULL, exception_server, NULL);
     pthread_detach(server);
@@ -394,9 +407,10 @@ void md_host_install_fault_handler(void) {
 
 void md_host_thread_init(void) {
     mach_port_t self = mach_thread_self();
-    thread_set_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION, exception_port,
-                               (exception_behavior_t)(EXCEPTION_STATE_IDENTITY | MACH_EXCEPTION_CODES),
-                               ARM_THREAD_STATE64);
+    report("thread_set_exception_ports",
+           thread_set_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION, exception_port,
+                                      (exception_behavior_t)(EXCEPTION_STATE_IDENTITY | MACH_EXCEPTION_CODES),
+                                      ARM_THREAD_STATE64));
     void *ctx = pthread_getspecific(ctx_key);
     pthread_mutex_lock(&bound_lock);
     int slot = -1;
@@ -406,4 +420,19 @@ void md_host_thread_init(void) {
     }
     if (slot >= 0) { bound[slot].thread = self; bound[slot].ctx = ctx; }
     pthread_mutex_unlock(&bound_lock);
+}
+
+void md_host_thread_exit(void) {
+    mach_port_t self = mach_thread_self();
+    pthread_mutex_lock(&bound_lock);
+    for (int i = 0; i < 1024; i++) {
+        if (bound[i].thread == self) {
+            // Drop the reference md_host_thread_init's mach_thread_self() took, along with this one.
+            mach_port_deallocate(mach_task_self(), bound[i].thread);
+            bound[i].thread = MACH_PORT_NULL;
+            bound[i].ctx = NULL;
+        }
+    }
+    pthread_mutex_unlock(&bound_lock);
+    mach_port_deallocate(mach_task_self(), self);
 }

@@ -159,3 +159,5 @@ void md_host_thread_init(void) {
 void md_host_bind_ctx(void *ctx) {
     (void)ctx;  // md_enter sets TPIDR_EL0 itself
 }
+
+void md_host_thread_exit(void) {}

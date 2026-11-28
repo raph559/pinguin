@@ -1,0 +1,75 @@
+import re
+import time
+import unittest
+
+from native_helpers import BUILD, bash, build, run_guest
+
+
+def stats(result):
+    """Values from the "MD NATIVE stats" line printed at exit when MD_NATIVE_STATS is set."""
+    match = re.search(rb"MD NATIVE stats (.*)", result.stderr)
+    return dict(item.split("=") for item in match.group(1).decode().split()) if match else {}
+
+
+class RobustnessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build()
+
+    def test_guests_are_position_independent(self):
+        # iOS reserves the low 4 GiB (__PAGEZERO), so fixed low addresses cannot be mapped there.
+        for name in ("hello_static", "segv", "x18probe", "smc", "lsdir"):
+            header = (BUILD / "guest" / name).read_bytes()[:18]
+            self.assertEqual(int.from_bytes(header[16:18], "little"), 3, name)  # ET_DYN
+
+    def test_many_commands(self):
+        result = bash("for i in $(seq 120); do /usr/bin/true; done; echo ok", host_env={"MD_NATIVE_STATS": "1"}, timeout=900)
+        self.assertEqual(result.stdout, b"ok\n", result.stderr)
+        # Ended processes give their memory back: what remains is bash's own working set.
+        self.assertLess(int(stats(result).get("mapped_peak_mib", "99999")), 2048, result.stderr)
+        self.assertLess(int(stats(result).get("mapped_mib", "99999")), 256, result.stderr)
+
+    def test_subprocess_from_python(self):
+        script = "import subprocess; print(subprocess.run(['/usr/bin/echo', 'x'], capture_output=True).stdout.decode().strip())"
+        result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
+        self.assertEqual(result.stdout, b"x\n", result.stderr)
+
+    def test_posix_spawn_from_rust(self):
+        result = bash("timeout 5 /usr/bin/true; echo $?", timeout=300)
+        self.assertEqual(result.stdout, b"0\n", result.stderr)
+
+    def test_fork_child_frees_parent_memory(self):
+        script = ("import os\n"
+                  "b = bytearray(32 * 1024 * 1024)\n"
+                  "b[-1] = 7\n"
+                  "pid = os.fork()\n"
+                  "if pid == 0:\n"
+                  "    del b\n"
+                  "    import gc; gc.collect()\n"
+                  "    os._exit(0)\n"
+                  "os.waitpid(pid, 0)\n"
+                  "print(b[-1])\n")
+        result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
+        self.assertEqual(result.stdout, b"7\n", result.stderr)
+
+    def test_kill_blocked_fifo_reader(self):
+        started = time.monotonic()
+        result = bash("rm -f /tmp/p; mkfifo /tmp/p; exec 3<>/tmp/p; cat <&3 & pid=$!; sleep 1; kill $pid; "
+                      "wait $pid; echo $?; rm -f /tmp/p", timeout=120)
+        self.assertEqual(result.stdout, b"143\n", result.stderr)
+        self.assertLess(time.monotonic() - started, 60)
+
+    def test_kill_busy_loop(self):
+        started = time.monotonic()
+        result = bash("bash -c 'while :; do :; done' & pid=$!; sleep 1; kill $pid; wait $pid; echo $?", timeout=120)
+        self.assertEqual(result.stdout, b"143\n", result.stderr)
+        self.assertLess(time.monotonic() - started, 60)
+
+    def test_pipe_capacity(self):
+        result = bash("yes | sleep 2; echo done", host_env={"MD_NATIVE_STATS": "1"}, timeout=300)
+        self.assertEqual(result.stdout, b"done\n", result.stderr)
+        self.assertLessEqual(int(stats(result).get("pipe_peak_kib", "999999")), 1024, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

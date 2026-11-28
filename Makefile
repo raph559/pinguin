@@ -8,7 +8,7 @@ BUILD := build/linux
 CC := clang --target=aarch64-linux-gnu --sysroot=$(MD_SYSROOT)
 LDFLAGS := -fuse-ld=$(MD_LD)
 CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Icore -Ihost -I$(BUILD)
-GUEST_CFLAGS := -static -nostdlib -ffreestanding -fno-stack-protector -O1
+GUEST_CFLAGS := -static-pie -fPIE -nostdlib -ffreestanding -fno-stack-protector -O1
 
 CORE_C := $(wildcard core/*.c)
 CORE_S := $(wildcard core/*_linux.S)

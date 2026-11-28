@@ -69,8 +69,14 @@ static int map_image(struct md_proc *p, int fd, image *im) {
         if (res == MAP_FAILED) return -MD_ENOMEM;
         base = (uint64_t)(uintptr_t)res - lo;
     } else {
-        void *res = mmap((void *)(uintptr_t)lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        // A fixed-address image needs exactly its range free: never map over what is already there.
+        void *res = mmap((void *)(uintptr_t)lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (res == MAP_FAILED) return -MD_ENOMEM;
+        if (res != (void *)(uintptr_t)lo) {
+            munmap(res, hi - lo);
+            md_log(p, "cannot place a fixed-address image at 0x%llx", (unsigned long long)lo);
+            return -MD_ENOMEM;
+        }
     }
     md_mm_record(p, base + lo, base + hi, 0, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS);
     im->phdr_addr = 0;
@@ -125,6 +131,8 @@ static int build_stack(struct md_proc *p, const image *exe, const image *interp,
     const uint64_t size = 8ull << 20;
     int64_t base = md_mm_map(p, 0, size, MD_PROT_READ | MD_PROT_WRITE, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS | MD_MAP_STACK, -1, 0);
     if (base < 0) return (int)base;
+    // A guard page: an overflow faults instead of writing into whatever is mapped below the stack.
+    md_mm_protect(p, (uint64_t)base, md_mm_page(), 0);
     uint64_t top = (uint64_t)base + size;
     size_t argc = count(argv), envc = count(envp);
     // Strings at the top of the stack.

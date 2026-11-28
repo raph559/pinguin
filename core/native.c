@@ -15,6 +15,7 @@
 #include "procs.h"
 #include "translate.h"
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -58,6 +59,21 @@ static void fault(md_ctx *ctx, uint32_t reason) {
     md_signal_deliver_pending(ctx);
 }
 
+void md_request_exits(struct md_proc *p) {
+    pthread_mutex_lock(&p->lock);
+    for (struct md_thread *t = p->threads; t; t = t->next) __atomic_store_n(&t->ctx.exit_request, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&p->lock);
+}
+
+static void request_one(struct md_proc *p, void *arg) {
+    (void)arg;
+    md_request_exits(p);
+}
+
+static void request_all_exits(void) {
+    md_procs_for_each(request_one, NULL);
+}
+
 static bool code_readable(uint64_t pc) {
     md_ctx *ctx = md_current_ctx();
     if (!ctx || (pc & 3)) return pc && !(pc & 3);
@@ -88,6 +104,7 @@ static void process_exit(md_ctx *ctx, int wait_status) {
     if (!p->exiting) p->exit_status = wait_status;
     __atomic_store_n(&p->exiting, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&p->lock);
+    md_request_exits(p);
     ctx->terminate = 1;
 }
 
@@ -139,10 +156,12 @@ int md_native_run(const md_native_config *cfg) {
         md_after_exit = after_exit;
         md_on_translated_page = md_watch_page;
         md_code_readable = code_readable;
+        md_request_all_exits = request_all_exits;
         md_on_process_exit = process_exit;
         md_on_thread_exit = thread_exit;
         md_proc_ended = proc_ended;
         md_host_install_fault_handler();
+        signal(SIGPIPE, SIG_IGN);  // a guest write to a closed host pipe must fail with EPIPE, not end the app
         initialized = true;
     }
     if (md_x18_raw != (cfg->x18_raw != 0)) {
@@ -165,6 +184,7 @@ int md_native_run(const md_native_config *cfg) {
     struct md_thread *t = md_thread_new(p, p->pid);
     if (!t) return 127 << 8;
     p->main_thread = t;
+    p->runner_owned = true;
     md_procs_register(p);
     uint64_t entry = 0, sp = 0;
     int r = md_elf_load(p, cfg->argv[0], cfg->argv, cfg->envp, &entry, &sp);
@@ -182,6 +202,12 @@ int md_native_run(const md_native_config *cfg) {
     pthread_mutex_lock(&p->lock);
     while (!p->ended) pthread_cond_wait(&p->ended_cv, &p->lock);
     pthread_mutex_unlock(&p->lock);
+    if (getenv("MD_NATIVE_STATS")) {
+        int64_t mapped, peak;
+        md_mm_stats(&mapped, &peak);
+        md_log(p, "stats mapped_mib=%lld mapped_peak_mib=%lld pipe_peak_kib=%lld", (long long)(mapped >> 20),
+               (long long)(peak >> 20), (long long)(md_pipe_peak_bytes() >> 10));
+    }
     return p->exit_status;
 }
 

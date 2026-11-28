@@ -3,7 +3,7 @@
 #include <dirent.h>
 #include <stdatomic.h>
 
-enum md_file_kind { MD_FILE_HOST, MD_FILE_PIPE_READ, MD_FILE_PIPE_WRITE, MD_FILE_PROC };
+enum md_file_kind { MD_FILE_HOST, MD_FILE_PIPE_READ, MD_FILE_PIPE_WRITE, MD_FILE_PROC, MD_FILE_OBJECT };
 
 struct md_pipe;
 
@@ -20,6 +20,9 @@ struct md_file {
     DIR *dir;              // directory stream for getdents64, opened on first use
     uint64_t fifo_dev, fifo_ino;
     int fifo_end;          // 1 read, 2 write, 3 both, for FIFOs opened by the guest
+    int host_mode;         // S_IFMT of the host fd once known, 0 before
+    void *object;          // MD_FILE_OBJECT state (epoll, eventfd, ...)
+    void (*object_free)(void *object);
 };
 
 struct md_fdtable {

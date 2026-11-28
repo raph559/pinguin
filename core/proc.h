@@ -8,11 +8,13 @@ enum { MD_MAX_FDS = 1024, MD_MAX_MAPS = 8192, MD_NSIG = 64, MD_PATH_MAX = 4096 }
 enum { MD_PROC_RUNNING = 0, MD_PROC_FROZEN = 1, MD_PROC_ZOMBIE = 2 };
 
 struct md_snapshot;
+struct md_timer;
 
 struct md_mapping {
     uint64_t start, end;  // guest-visible range, page-rounded to the host page size
     int prot, flags;
     bool code_translated;
+    bool inherited;  // a fork child's view of its frozen parent's memory: never unmapped or re-protected by the child
 };
 
 struct md_linux_sigaction {
@@ -54,7 +56,8 @@ struct md_proc {
     bool released;                          // a frozen parent may resume
     struct md_snapshot *snapshot;           // the parent's writable memory while it is frozen
     size_t nsnapshot;
-    bool detached_when_orphan;
+    bool runner_owned;  // md_native_run reads the process after it ends and frees it itself
+    struct md_timer *real_timer;  // setitimer(ITIMER_REAL)
 };
 
 struct md_thread {
@@ -81,6 +84,8 @@ struct md_thread {
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }
 
 int md_next_pid(void);
+// Asks every thread of p to leave translated code at its next check (signals, exit_group).
+void md_request_exits(struct md_proc *p);
 struct md_proc *md_proc_new(int log_fd);
 void md_proc_free(struct md_proc *p);
 void md_log(struct md_proc *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

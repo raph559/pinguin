@@ -15,3 +15,8 @@ void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int
 // Forgets mappings without unmapping them (fork children that exec over memory owned by the parent).
 void md_mm_forget_all(struct md_proc *p);
 uint64_t md_mm_page(void);
+// Unmaps host pages without touching the map (callers already dropped the ranges from it).
+void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end);
+// Unmaps everything the process owns (not memory borrowed from a frozen parent) and empties its map.
+void md_mm_release_own(struct md_proc *p);
+void md_mm_stats(int64_t *mapped, int64_t *peak);

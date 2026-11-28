@@ -10,7 +10,14 @@ int md_cache_init(size_t jit_bytes);
 void *md_translate(uint64_t guest_pc);
 
 // Patches the exit at rec_rx to branch straight to the translated target; false when out of range.
-bool md_chain(uint64_t rec_rx, uint64_t guest_target);
+bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t generation);
+uint64_t md_cache_generation(void);
+
+// Threads in translated code (the dispatcher counts them) and the reset barrier they wait on.
+#include <stdatomic.h>
+extern atomic_int md_in_guest, md_barrier;
+// Asks every guest thread to leave translated code at its next check.
+extern void (*md_request_all_exits)(void);
 
 void md_cache_invalidate_all(void);
 // Retires every block translated from the guest page; threads running them finish and then retranslate.

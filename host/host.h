@@ -37,6 +37,8 @@ extern const int md_host_ctx_register_ro;
 void md_host_install_fault_handler(void);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
+// Releases per-thread state from md_host_thread_init when a guest thread ends.
+void md_host_thread_exit(void);
 // Makes ctx reachable through the thread register while this host thread runs guest code.
 void md_host_bind_ctx(void *ctx);
 // Core entry for a host fault on addr; returns true when the faulting access may be retried.

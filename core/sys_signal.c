@@ -86,7 +86,47 @@ SYS(rt_sigsuspend) {
     return -MD_EINTR;
 }
 
+SYS(rt_sigtimedwait) {
+    UNUSED_ARGS;
+    if (a3 != 8) return -MD_EINVAL;
+    struct md_thread *t = ctx->thread;
+    struct md_proc *p = t->proc;
+    uint64_t set = *(const uint64_t *)G(a0);
+    const struct md_linux_timespec *timeout = G(a2);
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (;;) {
+        uint64_t mine = t->pending & set, shared = p->pending & set;
+        if (mine | shared) {
+            int sig = __builtin_ctzll(mine ? mine : shared) + 1;
+            if (mine) __atomic_and_fetch(&t->pending, ~MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+            else __atomic_and_fetch(&p->pending, ~MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+            if (a1) {
+                int32_t *info = G(a1);
+                memset(info, 0, 128);
+                info[0] = sig;
+                pthread_mutex_lock(&p->lock);
+                info[2] = p->siginfo_code[sig];
+                info[4] = p->siginfo_pid[sig];
+                pthread_mutex_unlock(&p->lock);
+                info[5] = 1000;
+            }
+            return sig;
+        }
+        if (timeout) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            int64_t waited = (now.tv_sec - start.tv_sec) * 1000000000 + (now.tv_nsec - start.tv_nsec);
+            if (waited >= timeout->tv_sec * 1000000000 + timeout->tv_nsec) return -MD_EAGAIN;
+        }
+        if (md_signal_interrupt_check()) return -MD_EINTR;
+        struct timespec pause = {0, 2 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+}
+
 void md_sys_init_signal(void) {
+    REG(137, rt_sigtimedwait);
     REG(139, rt_sigreturn); REG(133, rt_sigsuspend);
     REG(134, rt_sigaction); REG(135, rt_sigprocmask); REG(132, sigaltstack); REG(136, rt_sigpending);
 }

@@ -15,6 +15,7 @@ static void *thread_main(void *arg) {
     md_host_thread_init();
     md_thread_running(1);
     md_run_thread(&t->ctx, md_syscall);
+    md_host_thread_exit();
     md_thread_finished(t);
     return NULL;
 }
