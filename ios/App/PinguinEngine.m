@@ -329,7 +329,7 @@ static BOOL engine_started;
 }
 
 // Runs one program under FEX and reports PASS when it ends with the expected wait status within two minutes. Returns
-// NO when it had to be killed: that kills FEXServer too, so no later run can work.
+// NO when it had to be killed: that kills FEXServer too, so it has to be started again.
 - (BOOL)runFEX:(NSString *)name argv:(NSArray<NSString *> *)argv status:(int)expected root:(NSURL *)root
            env:(NSArray<NSString *> *)env {
     [self emit:[NSString stringWithFormat:@"FEX test %@ started", name]];
@@ -347,7 +347,6 @@ static BOOL engine_started;
     [self emit:[NSString stringWithFormat:@"%@ FEX test %@: status %d (expected %d) after %.1f s",
                                           status == expected ? @"PASS" : @"FAIL", name, status, expected,
                                           -start.timeIntervalSinceNow]];
-    if (killed) [self emit:@"FEX test: remaining runs skipped"];
     return !killed;
 }
 
@@ -386,16 +385,21 @@ static BOOL engine_started;
                                          [@"FEX_ROOTFS=" stringByAppendingString:rootfs],
                                          [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", fex]];
             dispatch_group_t helper = dispatch_group_create();
-            dispatch_group_async(helper, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                [self run:@[[bin stringByAppendingString:@"/FEXServer"], @"-f", @"-p", @"60"] root:root x18Raw:NO
-                    extraEnv:env];
-            });
             NSString *socket = [root.path stringByAppendingString:
                                    [server stringByAppendingString:@"/1000.FEXServer.Socket"]];
-            NSDate *start = NSDate.date;
-            while (![NSFileManager.defaultManager fileExistsAtPath:socket] && -start.timeIntervalSinceNow < 60)
-                usleep(100 * 1000);
-            [self emit:[NSString stringWithFormat:@"FEXServer ready after %.1f s", -start.timeIntervalSinceNow]];
+            // Also after a run that had to be killed, which takes the server with it.
+            void (^startServer)(void) = ^{
+                [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingString:server] error:nil];
+                dispatch_group_async(helper, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    [self run:@[[bin stringByAppendingString:@"/FEXServer"], @"-f", @"-p", @"60"] root:root x18Raw:NO
+                        extraEnv:env];
+                });
+                NSDate *began = NSDate.date;
+                while (![NSFileManager.defaultManager fileExistsAtPath:socket] && -began.timeIntervalSinceNow < 60)
+                    usleep(100 * 1000);
+                [self emit:[NSString stringWithFormat:@"FEXServer ready after %.1f s", -began.timeIntervalSinceNow]];
+            };
+            startServer();
             NSString *emulator = [bin stringByAppendingString:@"/FEX"];
             BOOL alive = [self runFEX:@"1 (x86 without libraries)" argv:@[emulator, @"/opt/pinguin/x86hello"]
                                status:7 << 8 root:root env:env];
@@ -414,12 +418,14 @@ static BOOL engine_started;
                 @[@"7 (x86 asking for low memory)", @(7 << 8), @[@"/opt/pinguin/x86map32"]],
             ];
             for (NSArray *one in runs) {
-                if (!alive || !libraries) break;
+                if (!libraries) break;
+                if (!alive) startServer();
                 alive = [self runFEX:one[0] argv:[@[emulator] arrayByAddingObjectsFromArray:one[2]]
                               status:[one[1] intValue] root:root env:env];
             }
-            NSString *game = alive && libraries ? [self prepareUnityGame:root] : nil;
+            NSString *game = libraries ? [self prepareUnityGame:root] : nil;
             if (game) {
+                if (!alive) startServer();
                 // Without a display, the engine and its C# runtime still start. Still running after the time limit
                 // means it started: the game then waits in its menu.
                 [self runFEX:@"8 (your Unity game without graphics; stopped at the time limit if it runs)"

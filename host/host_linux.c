@@ -215,6 +215,7 @@ int md_host_removexattr(const char *path, int fd, const char *name) {
 }
 
 uint64_t md_host_va_top(void) { return 1ull << 47; }
+uint64_t md_host_va_bottom(void) { return 64 << 10; }  // vm.mmap_min_addr
 
 void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg) { (void)line; (void)arg; }
 

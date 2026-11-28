@@ -561,6 +561,8 @@ int md_host_removexattr(const char *path, int fd, const char *name) {
     return path ? removexattr(path, name, XATTR_NOFOLLOW) : fremovexattr(fd, name, 0);
 }
 
+uint64_t md_host_va_bottom(void) { return 1ull << 32; }
+
 uint64_t md_host_va_top(void) {
     task_vm_info_data_t vm;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;

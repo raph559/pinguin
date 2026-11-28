@@ -316,9 +316,11 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         if (!ok) {
             pthread_mutex_unlock(&p->lock);
             // Linux answers EEXIST when MAP_FIXED_NOREPLACE finds something there, which here can be another guest
-            // process's memory: FEX sizes the address space by asking for its top page. Past the address space,
-            // ENOMEM as past Linux's.
-            bool taken = (flags & MD_MAP_FIXED_NOREPLACE) && start + size > start && start + size <= md_host_va_top();
+            // process's memory: FEX sizes the address space by asking for its top page. Outside the address space,
+            // ENOMEM: FEX looks for memory below 4 GiB one page at a time while it is told EEXIST, half a million
+            // pages in the range iOS reserves, and stops at once on anything else.
+            bool taken = (flags & MD_MAP_FIXED_NOREPLACE) && start >= md_host_va_bottom() && start + size > start &&
+                         start + size <= md_host_va_top();
             return taken ? -MD_EEXIST : -MD_ENOMEM;
         }
     }

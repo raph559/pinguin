@@ -56,8 +56,9 @@ void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg);
 // Darwin) and whether a file backs it. Nothing where the host cannot tell.
 void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
                      void *arg);
-// One past the highest address host mappings may use.
+// One past the highest address host mappings may use, and the lowest one: iOS reserves the low 4 GiB.
 uint64_t md_host_va_top(void);
+uint64_t md_host_va_bottom(void);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.
