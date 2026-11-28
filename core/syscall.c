@@ -42,21 +42,35 @@ static const char *const known_names[] = {
 };
 
 int md_trace_syscalls = -1;
+// MD_NATIVE_TRACE_ONLY=194,196 limits tracing to those syscall numbers.
+static bool trace_only[MAX_SYSCALL], trace_filtered;
+
+static void init_trace(void) {
+    md_trace_syscalls = getenv("MD_NATIVE_TRACE") ? atoi(getenv("MD_NATIVE_TRACE")) : 0;
+    const char *only = getenv("MD_NATIVE_TRACE_ONLY");
+    for (char *end; only && *only; only = *end ? end + 1 : end) {
+        long nr = strtol(only, &end, 10);
+        if (end == only) break;
+        if (nr >= 0 && nr < MAX_SYSCALL) trace_only[nr] = trace_filtered = true;
+        if (!md_trace_syscalls) md_trace_syscalls = 1;
+    }
+}
 
 long md_syscall(md_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
     if (nr == MD_SYS_HOSTCALL) return md_hostcall(ctx);
-    if (md_trace_syscalls < 0) md_trace_syscalls = getenv("MD_NATIVE_TRACE") ? atoi(getenv("MD_NATIVE_TRACE")) : 0;
+    if (md_trace_syscalls < 0) init_trace();
     if (nr < MAX_SYSCALL && handlers[nr]) {
         uint64_t a0 = ctx->x[0];
+        bool traced = md_trace_syscalls && (!trace_filtered || trace_only[nr]);
         ctx->thread->orig_x0 = a0;
-        if (md_trace_syscalls > 1)
+        if (traced && md_trace_syscalls > 1)
             md_log(ctx->thread->proc, "pid %d enter %s(0x%llx, 0x%llx, 0x%llx)", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2]);
         long r = handlers[nr](ctx, ctx->x[0], ctx->x[1], ctx->x[2], ctx->x[3], ctx->x[4], ctx->x[5]);
         ctx->thread->syscall_interrupted = r == -MD_EINTR && nr != 139 && nr != 133;
         md_wait_done(ctx);
-        if (md_trace_syscalls)
+        if (traced)
             md_log(ctx->thread->proc, "pid %d %s(0x%llx, 0x%llx, 0x%llx) = %ld", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2], r);
         return r;

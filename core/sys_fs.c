@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -752,6 +753,26 @@ SYS(fcntl) {
     return r;
 }
 
+// BSD locks on the host file. A blocking request polls in slices so signals and exit_group still end the wait.
+SYS(flock) {
+    UNUSED_ARGS;
+    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -MD_EBADF;
+    long r = 0;
+    if (f->kind == MD_FILE_HOST) {
+        int op = (int)a1 & (LOCK_SH | LOCK_EX | LOCK_UN);
+        for (;;) {
+            if (!flock(f->host_fd, op | LOCK_NB)) { r = 0; break; }
+            if (errno != EWOULDBLOCK || (a1 & LOCK_NB) || (op & LOCK_UN)) { r = HOSTERR(); break; }
+            r = md_signal_interrupt_check();
+            if (r) break;
+            usleep(20 * 1000);
+        }
+    }
+    md_file_unref(f);
+    return r;
+}
+
 // An anonymous file: an unlinked host temporary file, which supports ftruncate and shared mappings.
 SYS(memfd_create) {
     UNUSED_ARGS;
@@ -986,5 +1007,5 @@ void md_sys_init_fs(void) {
     REG(45, truncate); REG(52, fchmod); REG(53, fchmodat); REG(54, fchownat); REG(55, fchown);
     REG(88, utimensat); REG(166, umask); REG(23, dup); REG(24, dup3); REG(25, fcntl); REG(29, ioctl);
     REG(59, pipe2); REG(73, ppoll); REG(72, pselect6); REG(82, fsync); REG(83, fsync); REG(81, sync);
-    REG(223, fadvise64); REG(47, fallocate); REG(71, sendfile); REG(285, copy_file_range); REG(279, memfd_create);
+    REG(223, fadvise64); REG(47, fallocate); REG(71, sendfile); REG(285, copy_file_range); REG(279, memfd_create); REG(32, flock);
 }
