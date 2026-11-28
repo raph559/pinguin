@@ -248,8 +248,9 @@ out:
 SYS(shmat) {
     UNUSED_ARGS;
     pthread_mutex_lock(&lock);
+    // Linux attaches a segment marked for removal while it still exists; SDL's MIT-SHM setup relies on it.
     struct shm_seg *s = shm_get(a0);
-    if (!s || s->removed) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
+    if (!s) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
     // One address space: a segment can only appear at the address it was created at.
     if (a1 && a1 != (uint64_t)(uintptr_t)s->addr) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
     s->nattch++;

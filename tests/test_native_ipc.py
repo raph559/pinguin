@@ -43,6 +43,9 @@ os.waitpid(pid, 0)
 print('shm', ctypes.string_at(p, 5).decode())
 libc.shmctl(shm, IPC_RMID, None)
 print('still attached', ctypes.string_at(p, 5).decode())
+# Linux lets a segment marked for removal be attached while it exists (SDL relies on it with the X server).
+print('attach removed', libc.shmat(shm, None, 0) == p)
+libc.shmdt(ctypes.c_void_p(p))
 print('detach', libc.shmdt(ctypes.c_void_p(p)))
 libc.semctl(sid, 0, IPC_RMID)
 """
@@ -57,7 +60,7 @@ class IpcTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", IPC], timeout=300)
         self.assertEqual(result.stdout.decode().split("\n"),
                          ["value 0", "nowait -1 True", "posted by child", "same key True True", "removed True",
-                          "shm HELLO", "still attached HELLO", "detach 0", ""], result.stderr)
+                          "shm HELLO", "still attached HELLO", "attach removed True", "detach 0", ""], result.stderr)
 
 
 if __name__ == "__main__":
