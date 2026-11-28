@@ -478,6 +478,9 @@ static BOOL engine_started;
                             // Chromium in one process: every guest process shares the app's address space, and each
                             // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
                             @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1",
+                            // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
+                            // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
+                            @"MALLOC_ARENA_MAX=2",
                             [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/steamrtarm64:%@/steamrtarm64/panorama", steam, steam]]
                        gl:NO line:line attach:attach];
 }

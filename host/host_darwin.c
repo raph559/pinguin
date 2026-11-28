@@ -498,6 +498,18 @@ void md_host_address_map(char *out, size_t cap) {
         len += (size_t)snprintf(out + len, cap - len, "%s0x%llx %llu MiB tag %u prot %u", i ? ", " : "; largest: ",
                                 (unsigned long long)big[i].at, (unsigned long long)(big[i].size >> 20), big[i].tag,
                                 big[i].prot);
+    // On the iPhone a guard region (VM_MEMORY_GUARD) covers 64 to 448 GiB. Whether a fixed mapping may replace part
+    // of it decides whether guest memory could use that range: probe one page in its middle.
+    for (int i = 0; i < 6 && big[i].size && len < cap; i++) {
+        if (big[i].tag != VM_MEMORY_GUARD || big[i].size < (1ull << 32)) continue;
+        uint64_t probe = (big[i].at + big[i].size / 2) & ~(uint64_t)0xffffff;
+        void *got = mmap((void *)(uintptr_t)probe, 16384, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        int e = got == MAP_FAILED ? errno : 0;
+        if (got != MAP_FAILED) munmap(got, 16384);
+        len += (size_t)snprintf(out + len, cap - len, "; fixed page in the guard at 0x%llx: %s", (unsigned long long)probe,
+                                got == MAP_FAILED ? strerror(e) : got == (void *)(uintptr_t)probe ? "ok" : "moved");
+        break;
+    }
 }
 
 void md_host_install_fault_handler(void) {
