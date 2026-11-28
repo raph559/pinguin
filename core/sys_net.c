@@ -704,7 +704,7 @@ SYS(recvmsg) {
         for (size_t i = 0; i < count; i++) {
             int hfd = ((int *)CMSG_DATA(h))[i];
             fcntl(hfd, F_SETFD, FD_CLOEXEC);
-            struct md_file *nf = md_file_host(hfd, 2, NULL);
+            struct md_file *nf = md_file_host(hfd, fcntl(hfd, F_GETFL) & O_ACCMODE, NULL);  // same values as Linux
             ((int *)(c + 1))[i] = nf ? md_fd_install(PROC(ctx), nf, 0, a2 & 0x40000000) : -1;  // MSG_CMSG_CLOEXEC
         }
         out += (need + 7) & ~7ull;

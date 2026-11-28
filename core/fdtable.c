@@ -69,6 +69,7 @@ void md_file_unref(struct md_file *f) {
     if (f->object && f->object_free) f->object_free(f->object);
     if (f->unix_name) md_net_release(f->unix_name);
     if (f->fifo_end) md_fifo_release(f->fifo_dev, f->fifo_ino, f->fifo_end);
+    if (f->unlink_path) { unlink(f->unlink_path); free(f->unlink_path); }
     free(f->guest_path);
     free(f->synthetic);
     free(f);

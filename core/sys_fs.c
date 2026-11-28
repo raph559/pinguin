@@ -810,12 +810,17 @@ SYS(memfd_create) {
     snprintf(path, sizeof(path), "%s/md-memfd-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     int fd = mkstemp(path);
     if (fd < 0) return HOSTERR();
-    unlink(path);
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     char guest_path[300];
     snprintf(guest_path, sizeof(guest_path), "/memfd:%.250s (deleted)", (const char *)G(a0));
     struct md_file *f = md_file_host(fd, 2, guest_path);
-    if (!f) { close(fd); return -MD_ENOMEM; }
+    if (!f) { close(fd); unlink(path); return -MD_ENOMEM; }
+#ifdef __APPLE__
+    // Darwin has no /proc/self/fd: reopening the file (read-only shared memory) goes through its path.
+    f->unlink_path = strdup(path);
+#else
+    unlink(path);
+#endif
     return md_fd_install(PROC(ctx), f, 0, a1 & 1);  // MFD_CLOEXEC
 }
 

@@ -52,6 +52,18 @@ class NetworkTests(unittest.TestCase):
         result = self.python(script)
         self.assertEqual(result.stdout, b"True\n", result.stderr)
 
+    def test_scm_rights_keeps_read_only(self):
+        # Chromium checks the access mode of read-only shared memory it receives from another process.
+        script = ("import fcntl, os, socket\n"
+                  "fd = os.memfd_create('region')\n"
+                  "ro = os.open(f'/proc/self/fd/{fd}', os.O_RDONLY)\n"
+                  "a, b = socket.socketpair()\n"
+                  "socket.send_fds(a, [b'x'], [ro])\n"
+                  "_, fds, _, _ = socket.recv_fds(b, 1, 1)\n"
+                  "print(fcntl.fcntl(fds[0], fcntl.F_GETFL) & 3)\n")
+        result = self.python(script)
+        self.assertEqual(result.stdout, b"0\n", result.stderr)
+
     def test_long_unix_path(self):
         # Fits in Linux's 108-byte sun_path, but not once prefixed with the host path of the root.
         name = "/tmp/" + "d" * 40 + "/" + "s" * 50

@@ -18,6 +18,7 @@ struct md_file {
     int status_flags;      // Linux O_* status flags (O_APPEND, O_NONBLOCK, access mode)
     struct md_pipe *pipe;  // pipe ends
     char *guest_path;      // path it was opened with, for /proc/self/fd and fchdir
+    char *unlink_path;     // host file removed when this file closes (memfd on Darwin, which reopens by path)
     char *synthetic;       // MD_FILE_PROC content
     size_t synthetic_len;
     bool synthetic_dir;    // synthetic holds directory entry names, one per line

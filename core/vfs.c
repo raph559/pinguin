@@ -338,7 +338,17 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
         if (!f) return -MD_ENOENT;
         // Linux opens the file again, with the access mode asked for; Chromium makes read-only shared memory so.
         if (f->kind == MD_FILE_HOST && !f->object && f->host_fd >= 0) {
-            int copy = fcntl(f->host_fd, F_DUPFD_CLOEXEC, 0);
+            int host_flags = md_host_open_flags(flags & MD_O_ACCMODE) | O_CLOEXEC, copy = -1;
+            char host_path[MD_PATH_MAX];
+#ifdef __APPLE__
+            if (f->unlink_path) copy = open(f->unlink_path, host_flags);
+            else if (!fcntl(f->host_fd, F_GETPATH, host_path)) copy = open(host_path, host_flags);
+#else
+            snprintf(host_path, sizeof(host_path), "/proc/self/fd/%d", f->host_fd);
+            copy = open(host_path, host_flags);
+#endif
+            // Pipes, sockets and the like have no path: a duplicate keeps the original access mode.
+            if (copy < 0) copy = fcntl(f->host_fd, F_DUPFD_CLOEXEC, 0);
             struct md_file *reopened = copy >= 0 ? md_file_host(copy, flags & ~MD_O_CLOEXEC, f->guest_path) : NULL;
             if (reopened) reopened->host_mode = f->host_mode;
             md_file_unref(f);
