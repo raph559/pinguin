@@ -129,7 +129,8 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
     bool in_guest = md_cache_contains(pc);
     // Guest code runs with TPIDR_EL0 pointing at its context; the handler needs the host thread pointer.
     if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(((const uint64_t *)(uintptr_t)thread_reg)[CTX_HOST_TPIDR / 8]));
-    bool handled = md_fault_from_host((uint64_t)(uintptr_t)info->si_addr);
+    bool misaligned = sig == SIGBUS && info->si_code == BUS_ADRALN;  // no protection change would cure it
+    bool handled = !misaligned && md_fault_from_host((uint64_t)(uintptr_t)info->si_addr);
     if (!handled && in_guest) {
         // Leave guest code through the common exit, as an exit stub would, reporting the fault.
         md_guest_fault((void *)(uintptr_t)thread_reg, sig == SIGBUS ? 7 : 11, info->si_code,

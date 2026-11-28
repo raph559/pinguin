@@ -215,6 +215,7 @@ static BOOL engine_started;
                                                   -start.timeIntervalSinceNow]];
             status = [self run:@[@"/opt/pinguin/x18probe"] root:root x18Raw:YES];
             [self emit:[NSString stringWithFormat:@"x18 probe exited with status %d", status]];
+            [self checkFaultSignals:root];
         }
         // Last, so a misbehaving register write cannot take the results above with it.
         char probe[256];
@@ -225,6 +226,12 @@ static BOOL engine_started;
         self->_logFile = nil;
         dispatch_async(dispatch_get_main_queue(), finished);
     });
+}
+
+// Faults must reach programs as Linux reports them, at the faulting instruction: FEX repairs its own from them.
+- (void)checkFaultSignals:(NSURL *)root {
+    int status = [self run:@[@"/opt/pinguin/alignfault"] root:root x18Raw:NO];
+    [self emit:[NSString stringWithFormat:@"%@ fault signals: status %d", status ? @"FAIL" : @"PASS", status]];
 }
 
 // The PC (x86-64) root FEX looks libraries up in, made of links into the Linux runtime Steam downloads with PC games.
@@ -267,11 +274,14 @@ static BOOL engine_started;
     return complete;
 }
 
-// Runs one program under FEX and reports PASS when it ends with the expected wait status within a minute.
-- (void)runFEX:(NSString *)name argv:(NSArray<NSString *> *)argv status:(int)expected root:(NSURL *)root
+// Runs one program under FEX and reports PASS when it ends with the expected wait status within a minute. Returns
+// NO when it had to be killed: that kills FEXServer too, so no later run can work.
+- (BOOL)runFEX:(NSString *)name argv:(NSArray<NSString *> *)argv status:(int)expected root:(NSURL *)root
            env:(NSArray<NSString *> *)env {
     [self emit:[NSString stringWithFormat:@"FEX test %@ started", name]];
+    __block BOOL killed = NO;
     dispatch_block_t watchdog = dispatch_block_create(0, ^{
+        killed = YES;
         [self emit:@"FAIL FEX test: still running after 60 s, killing it"];
         md_native_kill_all();
     });
@@ -283,6 +293,8 @@ static BOOL engine_started;
     [self emit:[NSString stringWithFormat:@"%@ FEX test %@: status %d (expected %d) after %.1f s",
                                           status == expected ? @"PASS" : @"FAIL", name, status, expected,
                                           -start.timeIntervalSinceNow]];
+    if (killed) [self emit:@"FEX test: remaining runs skipped"];
+    return !killed;
 }
 
 // FEX connects to a helper, FEXServer, that it would start itself by forking without exec, which the layer cannot
@@ -310,6 +322,7 @@ static BOOL engine_started;
             // The engine reads these from the app's own environment, once per launch.
             setenv("MD_NATIVE_LOG_EXITS", "1", 1);
             setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
+            [self checkFaultSignals:root];
             NSString *rootfs = @"/home/deck/.fexroot";
             BOOL libraries = [self prepareFEXRoot:root path:rootfs];
             NSArray<NSString *> *env = @[@"FEX_PORTABLE=1", @"FEX_SILENTLOG=0", @"FEX_OUTPUTLOG=stderr",
@@ -327,15 +340,15 @@ static BOOL engine_started;
                 usleep(100 * 1000);
             [self emit:[NSString stringWithFormat:@"FEXServer ready after %.1f s", -start.timeIntervalSinceNow]];
             NSString *emulator = [bin stringByAppendingString:@"/FEX"];
-            [self runFEX:@"1 (x86 without libraries)" argv:@[emulator, @"/opt/pinguin/x86hello"] status:7 << 8
-                    root:root env:env];
-            if (libraries) {
-                [self runFEX:@"2 (the PC's own uname)"
-                        argv:@[emulator, [rootfs stringByAppendingString:@"/usr/bin/uname"], @"-sm"] status:0 root:root
-                         env:env];
+            BOOL alive = [self runFEX:@"1 (x86 without libraries)" argv:@[emulator, @"/opt/pinguin/x86hello"]
+                               status:7 << 8 root:root env:env];
+            if (alive && libraries)
+                alive = [self runFEX:@"2 (the PC's own uname)"
+                                argv:@[emulator, [rootfs stringByAppendingString:@"/usr/bin/uname"], @"-sm"] status:0
+                                root:root env:env];
+            if (alive && libraries)
                 [self runFEX:@"3 (x86 with libraries and a thread)" argv:@[emulator, @"/opt/pinguin/x86dyn"]
                       status:7 << 8 root:root env:env];
-            }
             md_native_kill_all();
             dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
         }

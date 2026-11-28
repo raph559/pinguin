@@ -143,11 +143,14 @@ def guest_root(app):
     x86hello, x86dyn = BUILD / "x86hello", BUILD / "x86dyn"
     subprocess.run(["x86_64-linux-gnu-gcc", "-static-pie", "-fPIE", "-nostdlib", "-ffreestanding",
                     "-fno-stack-protector", "-O1", "-o", x86hello, REPO / "selftest/x86hello.c"], check=True)
-    subprocess.run(["x86_64-linux-gnu-gcc", "-O1", "-pthread", "-o", x86dyn, REPO / "selftest/x86dyn.c"], check=True)
+    # Position independent: iOS cannot load a program at a fixed low address.
+    subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-pthread", "-o", x86dyn,
+                    REPO / "selftest/x86dyn.c"], check=True)
     guests, gl = REPO / "build/linux/guest", REPO / "build/linux/gl"
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
               "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
+              "/opt/pinguin/alignfault": guests / "alignfault",
               "/opt/pinguin/gl/libEGL.so.1": gl / "libEGL.so.1", "/opt/pinguin/gl/libGLESv2.so.2": gl / "libGLESv2.so.2",
               "/opt/pinguin/es2gears_x11": mesa / "es2gears_x11.aarch64-linux-gnu",
               "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu",

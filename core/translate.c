@@ -182,14 +182,16 @@ typedef struct {
     uint64_t self_stub;        // exit used once the block is retired
     uint64_t self_stub_saved;  // the same exit past its spill, for callers that already saved x16/x17
     uint64_t guest_pc;         // first guest instruction of the block
+    bool dry;                  // count the words without writing them (md_cache_guest_pc)
 } emitter;
 
 // Instructions go through put(); exit records and literals are data written in place.
 static inline void put(emitter *e, uint32_t w) {
-    uint32_t *p = (uint32_t *)rw_of(e->start_rx) + e->n;
-    *p = w;
+    if (!e->dry) {
+        ((uint32_t *)rw_of(e->start_rx))[e->n] = w;
+        if (md_translate_emit_hook) md_translate_emit_hook(w);
+    }
     e->n++;
-    if (md_translate_emit_hook) md_translate_emit_hook(w);
 }
 
 static inline uint64_t here(emitter *e) { return e->start_rx + (uint64_t)e->n * 4; }
@@ -523,6 +525,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     e->self_stub = e->self_stub_saved = 0;
     e->start_rx = rx_now();
     e->guest_pc = guest_pc;
+    e->dry = false;
     emit_check_entry(e);
     emit_prologue(e);
     e->stubs[e->nstubs++] = (typeof(e->stubs[0])){UINT32_MAX, MD_EXIT_LOOKUP, guest_pc};
@@ -666,8 +669,27 @@ static size_t block_index(uint64_t host_pc) {
     return lo;
 }
 
+// The guest instruction whose translation holds host_pc, for a fault's signal: programs read and resume at that pc.
+// Blocks keep no table of their instructions, so the block is translated again, writing nothing, to count the words
+// each one takes.
 uint64_t md_cache_guest_pc(uint64_t host_pc) {
-    return block_order_len ? block_order[block_index(host_pc)].guest_pc : 0;
+    if (!block_order_len) return 0;
+    size_t k = block_index(host_pc);
+    uint64_t start = block_order[k].guest_pc, entry = block_order[k].rx;
+    if (host_pc < entry) return start;
+    emitter dry;
+    dry.dry = true;
+    dry.n = PROLOGUE_WORDS;
+    dry.nstubs = 0;
+    dry.nlookups = 0;
+    dry.start_rx = entry;
+    dry.guest_pc = start;
+    bool end = false;
+    for (uint64_t pc = start; !end && pc < start + MAX_BLOCK_INSNS * 4; pc += 4) {
+        translate_insn(&dry, pc, *(const uint32_t *)(uintptr_t)pc, &end);
+        if ((host_pc - entry) / 4 < dry.n) return pc;
+    }
+    return start;
 }
 
 uint64_t md_cache_block_entry(uint64_t host_pc) {

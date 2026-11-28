@@ -1,7 +1,7 @@
 import time
 import unittest
 
-from native_helpers import BUILD, ROOT, bash, build
+from native_helpers import BUILD, ROOT, bash, build, run_guest
 
 
 class SignalTests(unittest.TestCase):
@@ -10,8 +10,9 @@ class SignalTests(unittest.TestCase):
         build()
         target = ROOT / "opt/pinguin"
         target.mkdir(parents=True, exist_ok=True)
-        (target / "segv").write_bytes((BUILD / "guest/segv").read_bytes())
-        (target / "segv").chmod(0o755)
+        for name in ("segv", "alignfault"):
+            (target / name).write_bytes((BUILD / "guest" / name).read_bytes())
+            (target / name).chmod(0o755)
 
     def test_trap_usr1(self):
         result = bash('trap "echo caught" USR1; kill -USR1 $$; echo after')
@@ -32,6 +33,12 @@ class SignalTests(unittest.TestCase):
         result = bash("/usr/bin/python3 -c 'import ctypes; ctypes.string_at(0)'; echo $?", timeout=300)
         self.assertEqual(result.stdout, b"139\n", result.stderr)
         self.assertRegex(result.stderr.decode(), r"called from .*_ctypes[^ ]*\.so\+0x[0-9a-f]+", result.stderr)
+
+    def test_fault_signals_name_the_faulting_instruction(self):
+        # FEX repairs its misaligned atomic accesses from a SIGBUS handler, at the pc the signal reports.
+        result = run_guest(["/opt/pinguin/alignfault"])
+        self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
+        self.assertEqual(result.stdout.decode().count(": ok\n"), 2, result.stdout)
 
     def test_sigpipe(self):
         result = bash("yes | head -n 1", timeout=120)

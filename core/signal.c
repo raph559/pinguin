@@ -68,6 +68,8 @@ enum {
     FPSIMD_MAGIC = 0x46508001, FPSIMD_SIZE = 528, FRAME_SIZE = FRAME_UC + UC_MCONTEXT + MC_RESERVED + 4096,
 };
 
+enum { MAX_FAULT_REPORTS = 20 };
+
 static void terminate(md_ctx *ctx, int sig) {
     struct md_proc *p = ctx->thread->proc;
     bool core = sig == MD_SIGQUIT || sig == MD_SIGILL || sig == MD_SIGTRAP || sig == MD_SIGABRT ||
@@ -184,15 +186,22 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         pthread_mutex_unlock(&p->lock);
         bool fault = synchronous & MD_SIG_BIT(sig);
         bool blocked_fault = fault && (t->sigmask & MD_SIG_BIT(sig));
-        // A crash is otherwise only visible as a crash handler's minidump attempt.
-        if (fault && t->fault_pending == sig) {
+        bool fatal = act.handler == 0 || blocked_fault || (fault && act.handler == 1);
+        // A crash is otherwise only visible as a crash handler's minidump attempt. Programs that recover from
+        // faults raise many (one that never recovered wrote 346 MB of reports), so only the first few of those are
+        // reported; a fatal one always is.
+        int report = fault && t->fault_pending == sig && !fatal
+                         ? __atomic_fetch_add(&p->fault_reports, 1, __ATOMIC_RELAXED) : 0;
+        if (report == MAX_FAULT_REPORTS) md_log(p, "pid %d: further handled faults are not reported", p->pid);
+        if (fault && t->fault_pending == sig && report < MAX_FAULT_REPORTS) {
             char where[256] = "";
             if (!md_mm_describe_pc(ctx->pc, where, sizeof(where))) snprintf(where, sizeof(where), "%s", p->exe);
             char around[192];
             md_mm_describe_addr(p, t->fault_addr, around, sizeof(around));
-            md_log(p, "pid %d tid %d: signal %d at pc 0x%llx (%s), address 0x%llx, code %d, lr 0x%llx", p->pid, t->tid,
-                   sig, (unsigned long long)ctx->pc, where, (unsigned long long)t->fault_addr, t->fault_code,
-                   (unsigned long long)ctx->x[30]);
+            uint32_t word = md_mm_readable(p, ctx->pc, 4) ? *(const uint32_t *)(uintptr_t)ctx->pc : 0;
+            md_log(p, "pid %d tid %d: signal %d at pc 0x%llx (%s), address 0x%llx, code %d, lr 0x%llx, instruction 0x%08x",
+                   p->pid, t->tid, sig, (unsigned long long)ctx->pc, where, (unsigned long long)t->fault_addr,
+                   t->fault_code, (unsigned long long)ctx->x[30], word);
             md_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s; %zu regions", p->pid, t->tid,
                    (unsigned long long)ctx->sp, (unsigned long long)ctx->x[29], around, p->nmaps);
             // The callers, from the frame records x29 links (each holds the caller's x29 and return address).
@@ -214,13 +223,14 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
             }
             if (n) md_log(p, "pid %d tid %d: called from%s", p->pid, t->tid, frames);
             if (t->fault_host_pc) {
-                // The logged pc is the block's first guest instruction; the host pc shows which word faulted.
+                // An instruction translated into several words leaves some registers holding the translation's own
+                // values: the host pc shows which word faulted.
                 uint64_t entry = md_cache_block_entry(t->fault_host_pc);
                 md_log(p, "pid %d tid %d: host exception code 0x%llx at block entry%+lld", p->pid, t->tid,
                        (unsigned long long)t->fault_host_code, (long long)(t->fault_host_pc - entry));
             }
         }
-        if (sig == MD_SIGKILL || act.handler == 0 || blocked_fault || (fault && act.handler == 1)) {
+        if (sig == MD_SIGKILL || fatal) {
             if (!fault && act.handler == 0 && default_ignores(sig)) continue;
             terminate(ctx, sig);
             return false;

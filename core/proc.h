@@ -55,6 +55,7 @@ struct md_proc {
     struct md_thread *threads;  // linked through md_thread.next
     int nthreads;
     int log_fd;
+    int fault_reports;          // faults reported in the log so far (signal.c)
     int exiting;                // set by exit_group: every thread stops at its next exit
     struct md_thread *main_thread;
     pthread_cond_t ended_cv;

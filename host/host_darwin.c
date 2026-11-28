@@ -356,12 +356,16 @@ static void *ctx_of_thread(mach_port_t thread) {
 static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
     uint64_t pc = __darwin_arm_thread_state64_get_pc(*state);
     uint64_t addr = req->code_count > 1 ? (uint64_t)req->code[1] : pc;
-    if (req->exception == EXC_BAD_ACCESS && md_fault_from_host(addr)) return KERN_SUCCESS;
+    // A misaligned access the processor refuses, such as an exclusive or acquire load across a 16-byte boundary.
+    // Linux sends SIGBUS (BUS_ADRALN) for it, and FEX repairs its own from that signal.
+    bool misaligned = req->exception == EXC_BAD_ACCESS &&
+                      (req->code[0] == EXC_ARM_DA_ALIGN || req->code[0] == EXC_ARM_SP_ALIGN);
+    if (req->exception == EXC_BAD_ACCESS && !misaligned && md_fault_from_host(addr)) return KERN_SUCCESS;
     if (!md_cache_contains(pc)) return KERN_FAILURE;
     void *ctx = ctx_of_thread(req->thread.name);
     if (!ctx) return KERN_FAILURE;
-    int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : req->code[0] == KERN_INVALID_ADDRESS ? 11 : 11;
-    md_guest_fault(ctx, sig, req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1, addr);
+    int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : misaligned ? 7 : 11;
+    md_guest_fault(ctx, sig, !misaligned && req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1, addr);
     md_guest_fault_host(ctx, (uint64_t)req->code[0], pc);
     // Leave guest code through the fault exit. The guest stack may be the cause of the fault (misaligned, out of
     // range), so the registers an exit stub would push go straight into the context.

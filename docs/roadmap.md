@@ -47,11 +47,11 @@ The FEX binary from Steam's FEX-Emu runs a static position-independent x86-64 pr
 
 The Steam Linux Runtime on the phone is stored unassembled (verified against its manifest, `usr-mtree.txt.gz`): none of its 944 symbolic links exist, the loader's `lib64/ld-linux-x86-64.so.2` among them, and 608 files with names the store cannot hold sit under hashed directories. Any program that needs a library through a link (`bash` needs `libtinfo.so.6`) requires the manifest to be applied first. It is believed, not verified, that Steam's own tools do this when a game starts.
 
-Build 48's FEX test runs, through a minimal root of links, the static program, the runtime's own `uname` and a small program with a thread. Both libraries-using programs need only the loader and the C library, and run natively on a PC with exactly the files pulled from the phone. Not yet run on the iPhone.
+Build 48's FEX test runs, through a minimal root of links, the static program, the runtime's own `uname` and a small program with a thread. Both libraries-using programs need only the loader and the C library, and run natively on a PC with exactly the files pulled from the phone. On the iPhone the static program passed and `uname` failed: FEX got stuck repeating a misaligned-access fault (Mach code `0x101`) in its own translated code. The layer reported it as `SIGSEGV` at the start of its block; Linux sends `SIGBUS` (`BUS_ADRALN`) at the faulting instruction, which FEX catches and repairs. Build 49 reports both as Linux does. The PC test covers the faulting instruction's address; the signal from iOS is checked by the app's own test. That this was the only problem is not verified until build 49 passes on the iPhone.
 
 ## Plan
 
-1. Run a dynamically linked x86-64 program through FEX, with x86 libraries from the Steam Linux Runtime (build 48, waiting for the iPhone run). Then apply the runtime's manifest so that any of its programs runs.
+1. Run a dynamically linked x86-64 program through FEX, with x86 libraries from the Steam Linux Runtime (build 49, waiting for the iPhone run). Then apply the runtime's manifest so that any of its programs runs.
 2. Then decide on the address offset (blocker 3) and on graphics (blocker 5).
 3. Let the layer handle FEXServer's daemonizing fork.
 
