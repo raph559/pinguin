@@ -100,6 +100,24 @@ SYS(eventfd2) {
     return md_fd_install(PROC(ctx), f, 0, a1 & MD_O_CLOEXEC);
 }
 
+// inotify: an fd that never reports a change, so programs that watch files keep working without notifications.
+SYS(inotify_init1) {
+    UNUSED_ARGS;
+    return sys_eventfd2(ctx, 0, a0 & (MD_O_NONBLOCK | MD_O_CLOEXEC), 0, 0, 0, 0);
+}
+
+static int next_watch = 1;
+
+SYS(inotify_add_watch) {
+    UNUSED_ARGS;
+    return __atomic_fetch_add(&next_watch, 1, __ATOMIC_RELAXED);
+}
+
+SYS(inotify_rm_watch) {
+    UNUSED_ARGS;
+    return 0;
+}
+
 // ---- epoll: an interest list polled in slices, so it works for in-layer pipes and host fds alike ----
 
 struct epoll_interest { int fd; uint32_t events; uint64_t data; };
@@ -243,6 +261,7 @@ SYS(close_range) {
 }
 
 void md_sys_init_poll(void) {
+    REG(26, inotify_init1); REG(27, inotify_add_watch); REG(28, inotify_rm_watch);
     REG(19, eventfd2); REG(20, epoll_create1); REG(21, epoll_ctl); REG(22, epoll_pwait); REG(441, epoll_pwait2);
     REG(436, close_range);
 }

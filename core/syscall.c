@@ -117,4 +117,5 @@ void md_sys_init_all(void) {
     md_sys_init_timer();
     md_sys_init_net();
     md_sys_init_ipc();
+    md_sys_init_timerfd();
 }

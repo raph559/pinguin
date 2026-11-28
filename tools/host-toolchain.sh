@@ -25,7 +25,7 @@ if [ ! -e "$base/root/.complete" ]; then
     tar -I zstd -xf "$runtime" -C "$base/root" --no-same-owner --no-same-permissions \
         --exclude='./dev/*' 2>"$base/root-extract.log" || true
     [ -x "$base/root/usr/bin/bash" ] || { echo "Guest root extraction failed; see $base/root-extract.log" >&2; exit 1; }
-    mkdir -p "$base/root/tmp"
+    mkdir -p "$base/root/tmp" "$base/root/dev/shm"
     touch "$base/root/.complete"
 fi
 

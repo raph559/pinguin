@@ -63,6 +63,7 @@ def main():
             (ROOT / stale).unlink()
         except FileNotFoundError:
             pass
+    (ROOT / "dev/shm").mkdir(parents=True, exist_ok=True)  # POSIX shared memory (shm_open)
     exported = Path(tempfile.mkdtemp(prefix="md-session-")) / "screen"
     host_env, host_libs = {}, None
     if args.gl:

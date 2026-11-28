@@ -94,6 +94,40 @@ class ForkWithThreadsTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"forked with threads True\n", result.stderr[-2000:])
 
 
+TIMERFD = """
+import ctypes, os, select, struct, time
+libc = ctypes.CDLL(None, use_errno=True)
+CLOCK_MONOTONIC, TFD_NONBLOCK = 1, 0o4000
+fd = libc.timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK)
+try:
+    os.read(fd, 8)
+except BlockingIOError:
+    print('disarmed would block')
+spec = struct.pack('qqqq', 0, 50000000, 0, 50000000)
+libc.timerfd_settime(fd, 0, spec, None)
+print('ready', bool(select.select([fd], [], [], 2)[0]))
+time.sleep(0.3)
+count = struct.unpack('Q', os.read(fd, 8))[0]
+print('expirations', count >= 3)
+cur = ctypes.create_string_buffer(32)
+libc.timerfd_gettime(fd, cur)
+print('interval', struct.unpack('qqqq', cur.raw)[1])
+libc.timerfd_settime(fd, 0, struct.pack('qqqq', 0, 0, 0, 0), None)
+time.sleep(0.1)
+print('disarmed', select.select([fd], [], [], 0.1)[0] == [])
+ino = libc.inotify_init1(0o4000)
+print('inotify', ino >= 0, libc.inotify_add_watch(ino, b'/tmp', 2) > 0)
+"""
+
+
+class TimerfdTests(unittest.TestCase):
+    def test_timerfd(self):
+        result = run_guest(["/usr/bin/python3", "-c", TIMERFD], timeout=300)
+        self.assertEqual(result.stdout.decode().split("\n"),
+                         ["disarmed would block", "ready True", "expirations True", "interval 50000000",
+                          "disarmed True", "inotify True True", ""], result.stderr)
+
+
 class EventfdTests(unittest.TestCase):
     def test_eventfd(self):
         result = run_guest(["/usr/bin/python3", "-c", EVENTFD], timeout=300)

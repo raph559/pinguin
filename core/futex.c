@@ -61,8 +61,12 @@ int md_futex_wait(uint64_t addr, uint32_t expected, uint32_t bitset, int64_t dea
         struct timespec until = {slice_end / 1000000000, slice_end % 1000000000};
         pthread_cond_timedwait(&w.cv, &b->lock, &until);
         if (!w.woken) {
-            int r = deadline_ns >= 0 ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
-            if (r) { result = r; break; }
+            // The check can park this thread while its process forks: never hold the bucket meanwhile. Futex
+            // waits stay out of deadlock detection, as glibc aborts on any error it does not expect.
+            pthread_mutex_unlock(&b->lock);
+            int r = md_signal_interrupt_check();
+            pthread_mutex_lock(&b->lock);
+            if (r && !w.woken) { result = r; break; }
         }
     }
     if (!w.woken) unlink_waiter(b, &w);
