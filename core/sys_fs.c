@@ -459,7 +459,15 @@ SYS(faccessat2) {
     r = md_vfs_stat_special(p, abs, &st, !(a3 & MD_AT_SYMLINK_NOFOLLOW), &handled);
     if (handled) return r;
     if (!strncmp(abs, "/dev/", 5)) return access(abs, (int)a2) ? HOSTERR() : 0;
-    return faccessat(p->root_fd, md_vfs_host_rel(abs), (int)a2, 0) ? HOSTERR() : 0;
+    // Execute permission comes from the mode, as on Linux: iOS answers EPERM for files in the app's data.
+    int mode = (int)a2;
+    if (mode & X_OK) {
+        struct stat host;
+        if (fstatat(p->root_fd, md_vfs_host_rel(abs), &host, 0)) return HOSTERR();
+        if (!(host.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH))) return -MD_EACCES;
+        mode &= ~X_OK;
+    }
+    return faccessat(p->root_fd, md_vfs_host_rel(abs), mode, 0) ? HOSTERR() : 0;
 }
 
 SYS(faccessat) { return sys_faccessat2(ctx, a0, a1, a2, 0, a4, a5); }

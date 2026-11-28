@@ -113,6 +113,18 @@ print('beneath', openat2(d, 'etc/name', 0x08))
                           "../../name clamped", "lib/missing errno 2", "plain outside", "beneath errno 38"],
                          result.stderr)
 
+    def test_exec_proc_self_exe(self):
+        # FEX starts every new x86 program by executing itself again as /proc/self/exe.
+        result = run_guest(["/usr/bin/bash", "-c", 'exec /proc/self/exe -c "echo again"'])
+        self.assertEqual(result.stdout, b"again\n", result.stderr)
+
+    def test_execute_permission_comes_from_the_mode(self):
+        # iOS refuses to say a file in the app's data may be executed: the layer answers from the mode, as Linux does.
+        script = ("cd /tmp; rm -rf xok; mkdir xok; cd xok; touch plain run; chmod 755 run; [ -x run ] && echo run; "
+                  "[ -x plain ] || echo not-plain; [ -x . ] && echo directory; [ -r plain ] && echo read; cd /; rm -rf /tmp/xok")
+        result = run_guest(["/usr/bin/bash", "-c", script])
+        self.assertEqual(result.stdout, b"run\nnot-plain\ndirectory\nread\n", result.stderr)
+
     def test_relative_paths_and_cwd(self):
         result = run_guest(["/usr/bin/ls", "aarch64-linux-gnu/libc.so.6"], cwd="/usr/lib")
         self.assertEqual(result.stdout, b"aarch64-linux-gnu/libc.so.6\n", result.stderr)

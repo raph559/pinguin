@@ -25,6 +25,18 @@ typedef struct {
 static int open_guest(struct md_proc *p, const char *path, char abs[MD_PATH_MAX]) {
     int r = md_vfs_resolve(p, MD_AT_FDCWD, path, MD_FOLLOW_LAST, abs);
     if (r) return r;
+    // /proc links such as /proc/self/exe name other files: FEX runs itself again that way for every new program.
+    if (md_vfs_is_special(abs)) {
+        char target[MD_PATH_MAX];
+        bool handled;
+        int n = md_vfs_readlink_special(p, abs, target, sizeof(target) - 1, &handled);
+        if (handled) {
+            if (n < 0) return n;
+            target[n] = 0;
+            r = md_vfs_resolve(p, MD_AT_FDCWD, target, MD_FOLLOW_LAST, abs);
+            if (r) return r;
+        }
+    }
     int fd = openat(p->root_fd, md_vfs_host_rel(abs), O_RDONLY | O_CLOEXEC);
     return fd < 0 ? HOSTERR() : fd;
 }

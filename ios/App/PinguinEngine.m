@@ -360,8 +360,6 @@ static BOOL engine_started;
             // The rest are the runtime's own programs, or ours using its libraries: {name, wait status, arguments}.
             NSString *programs = [rootfs stringByAppendingString:@"/usr/bin/"];
             NSString *shell = [programs stringByAppendingString:@"bash"];
-            NSString *python = @"import json, platform, sys; m = platform.machine(); "
-                               @"print('x86 python', platform.python_version(), json.dumps(m)); sys.exit(7 if m == 'x86_64' else 1)";
             NSArray<NSArray *> *runs = @[
                 @[@"2 (the PC's own uname)", @0, @[[programs stringByAppendingString:@"uname"], @"-sm"]],
                 @[@"3 (x86 with libraries and a thread)", @(7 << 8), @[@"/opt/pinguin/x86dyn"]],
@@ -369,7 +367,8 @@ static BOOL engine_started;
                     @"echo \"x86 bash $BASH_VERSION on $MACHTYPE\"; [[ $MACHTYPE == x86_64* ]] && exit 7"]],
                 @[@"5 (a program started by the PC's bash)", @(7 << 8), @[shell, @"-c",
                     @"m=$(uname -m); echo \"uname started by x86 bash says $m\"; [ \"$m\" = x86_64 ] && exit 7"]],
-                @[@"6 (the PC's Python)", @(7 << 8), @[[programs stringByAppendingString:@"python3"], @"-c", python]],
+                // Not the runtime's Python: it is the one program there that loads at a fixed low address, which iOS has not.
+                @[@"6 (the PC's OpenSSL, with its large libraries)", @0, @[[programs stringByAppendingString:@"openssl"], @"version"]],
             ];
             for (NSArray *one in runs) {
                 if (!alive || !libraries) break;
