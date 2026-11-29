@@ -1,6 +1,6 @@
 // Checks the layer's Vulkan driver without a window: lists the GPUs, then has the first one fill a buffer and reads
-// it back. vkCmdPipelineBarrier passes two arguments on the stack, but both are zero here, so this does not show that
-// they arrive in the right places.
+// it back. vkCmdPipelineBarrier passes two arguments on the stack, but both are zero here; the barriers that present
+// a frame (vk/guest_wsi.c) pass a count and a pointer there.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

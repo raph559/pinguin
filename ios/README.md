@@ -17,6 +17,8 @@ The app contains:
 - ANGLE's `EGL` and `GLESv2` frameworks and `MoltenVK`, taken from UTM's release. Nothing else from UTM is embedded;
 - `vkcube` from Ubuntu's arm64 `vulkan-tools` (Apache-2.0, its copyright file beside it).
 
+The licences of ANGLE (BSD) and MoltenVK (Apache-2.0) are in `licenses/` and go into the app.
+
 ## Build
 
 The app builds on Linux or WSL. You need:

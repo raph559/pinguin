@@ -79,7 +79,7 @@ class VulkanTests(unittest.TestCase):
                   "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
                   "tcp", "-AlwaysShared", "-nocursor"],
                  ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MD_VK_STATS=1", "/opt/pinguin/vk/vkcube",
-                  "--wsi", "xcb", "--width", "300", "--height", "300"]],
+                  "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", "300", "--height", "300"]],
                 env=["DISPLAY=:0"],
                 options=["--wait-unix", "/tmp/.X11-unix/X0", "--export-unix", f"/tmp/screen={exported}"],
                 host_libs=ROOT, host_env=host_vulkan(tmp))

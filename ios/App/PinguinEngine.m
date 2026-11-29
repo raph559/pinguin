@@ -830,6 +830,7 @@ static BOOL engine_started;
 
 // Khronos's vkcube on the guest's Vulkan; the library logs the frame rate.
 - (void)startCubeWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    [self startStatsFollowing:nil];
     [self startX11Clients:@[@[@"/opt/pinguin/vk/vkcube", @"--wsi", @"xcb", @"--width", @"360", @"--height", @"360"]]
                       env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk", @"MD_VK_STATS=1"] gl:YES line:line attach:attach];
 }

@@ -197,6 +197,9 @@ def package(version, build):
         guest_root(app)
         shutil.copyfile(REPO / "LICENSE", app / "LICENSE")
         shutil.copyfile(IOS / "external/libarchive/COPYING", app / "libarchive-LICENSE")
+        # UTM's own list (Graphics-Licenses.plist) does not name them.
+        for notice in sorted((IOS / "licenses").iterdir()):
+            shutil.copyfile(notice, app / notice.name)
         with (IOS / "App/Info.plist").open("rb") as source:
             info = plistlib.load(source)
         info["CFBundleShortVersionString"], info["CFBundleVersion"] = version, build
