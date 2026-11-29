@@ -2,7 +2,7 @@ import re
 import time
 import unittest
 
-from native_helpers import BUILD, bash, build, run_guest
+from native_helpers import BUILD, TempRoot, bash, build, run_guest
 
 
 def stats(result):
@@ -28,6 +28,17 @@ class RobustnessTests(unittest.TestCase):
         # Ended processes give their memory back: what remains is bash's own working set.
         self.assertLess(int(stats(result).get("mapped_peak_mib", "99999")), 2048, result.stderr)
         self.assertLess(int(stats(result).get("mapped_mib", "99999")), 256, result.stderr)
+
+    def test_code_that_loses_access_stops_running(self):
+        root = TempRoot()
+        try:
+            target = root.path / "noexec"
+            target.write_bytes((BUILD / "guest/noexec").read_bytes())
+            target.chmod(0o755)
+            result = run_guest(["/noexec"], root=root.path)
+        finally:
+            root.cleanup()
+        self.assertEqual(result.returncode, 128 + 11, result.stderr)
 
     def test_returns_stay_in_translated_code(self):
         # Returns and indirect calls hit md_lookup's table; a block that lost its slot used to miss on every call,

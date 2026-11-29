@@ -17,11 +17,6 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             md_after_exit(ctx);
             if (ctx->terminate) break;
         }
-        if (md_code_readable && !md_code_readable(ctx->pc)) {
-            if (md_fault_handler) md_fault_handler(ctx, MD_EXIT_BAD_PC);
-            else ctx->terminate = 1;
-            continue;
-        }
         // Counted before looking the block up, so that a reset (which waits for this count to reach zero) cannot
         // reuse the cache during the lookup or between it and the entry. Most lookups find their block, without the
         // translator's lock: every thread used to take it here, hundreds of thousands of times a second.
@@ -37,6 +32,13 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
         void *entry = md_cache_lookup(ctx->pc);
         if (!entry) {
             atomic_fetch_sub(&md_in_guest, 1);
+            // Only a pc without a translation needs checking: one that has it was readable when translated, and losing
+            // that retires it (core/codewatch.c). The check takes the process's lock, which every thread shares.
+            if (md_code_readable && !md_code_readable(ctx->pc)) {
+                if (md_fault_handler) md_fault_handler(ctx, MD_EXIT_BAD_PC);
+                else ctx->terminate = 1;
+                continue;
+            }
             md_translate(ctx->pc);  // under the lock; it resets the cache when full
             continue;               // and the next lookup finds it, unless it was retired meanwhile
         }

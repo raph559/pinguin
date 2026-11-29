@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 81.
+State on 2026-11-29, build 83.
 
 ## Goal
 
@@ -107,7 +107,8 @@ Found on the way and not fixed: a Rust program cannot start another on the iPhon
 Also since build 70, checked on the PC only:
 
 - Sound and a game controller. Programs play through ALSA into a device of the engine's, which the app feeds to the iPhone; a controller paired with the iPhone drives a virtual Xbox 360 pad (`/dev/input/event0`). With the app's own Linux system on the PC, a tone played through ALSA arrives whole, and SDL2 and SDL3 (which Godot builds in) open the pad as an Xbox 360 controller and read a button and a stick. **Sound works on the iPhone** (build 79, the user, playing Upload Labs, an x86 program under FEX). The controller has not been tried there.
-- In that session, opening the notifications left the screen black: iOS refused the game's next graphics work as coming from the background, MoltenVK declared the device lost, and Godot crashed. From build 81 guest queue submissions wait while Pinguin is not in front (`md_native_set_gpu_paused`); checked on the PC only. Nothing else of the guest is paused, and OpenGL ES through ANGLE is not held.
+- In that session, opening the notifications left the screen black: iOS refused the game's next graphics work as coming from the background, MoltenVK declared the device lost, and Godot crashed. From build 81 guest queue submissions wait while Pinguin is not in front (`md_native_set_gpu_paused`), and on build 82 the user confirms that the notifications no longer crash the game. Nothing else of the guest is paused, and OpenGL ES through ANGLE is not held.
+- **Upload Labs' start (build 82, timed on the iPhone): about 95 s** to a smooth picture: 7 s before the game runs (4.5 s of it reserving the translation cache), 18 s loading the engine under FEX on one core, then loading, with the 384 MB cache filling twice and at least 10 s nearly idle late on (waiting for something unknown). Translating took 1 to 3% of a core; writes into pages holding translations cost 13 microseconds each (`tests/guest/churncost.c`), up to 12,000 a second. The dispatcher also took the process's lock and scanned its mappings on every exit, up to 1.1 million a second across threads; from build 83 it does so only for a pc without a translation, and pages that lose read and execute access have theirs retired. What that gains is not yet measured.
 - Three translator faults around programs that patch their own code, as FEX does. They were found while looking into a freeze of Upload Labs on build 72: two crashes inside FEX's memory allocator, whose free list held code bytes, then a deadlock. **The cause of the freeze is not known**; these fixes may not be it.
 
 Later: the low-address limit for Mono and fixed-address games, and FEXServer's daemonizing fork.

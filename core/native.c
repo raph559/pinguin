@@ -83,9 +83,12 @@ static bool code_readable(uint64_t pc) {
     struct md_proc *p = ctx->thread->proc;
     bool ok = false;
     pthread_mutex_lock(&p->lock);
-    for (size_t i = 0; i < p->nmaps; i++) {
-        if (p->maps[i].start <= pc && pc < p->maps[i].end) { ok = p->maps[i].prot & (MD_PROT_READ | MD_PROT_EXEC); break; }
+    size_t lo = 0, hi = p->nmaps;  // the entries are sorted: the first one that ends above pc
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (p->maps[mid].end <= pc) lo = mid + 1; else hi = mid;
     }
+    if (lo < p->nmaps && p->maps[lo].start <= pc) ok = p->maps[lo].prot & (MD_PROT_READ | MD_PROT_EXEC);
     pthread_mutex_unlock(&p->lock);
     // The layer's own trampolines live outside the guest map.
     extern bool md_signal_owns_pc(uint64_t pc);

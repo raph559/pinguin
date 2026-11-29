@@ -121,6 +121,7 @@ void md_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_
             protect(w);
         }
         pthread_mutex_unlock(&lock);
-        if (removed) md_cache_invalidate_page(page);
+        // Gone, or no longer readable or executable: what was translated from it must not run again.
+        if (removed || !(new_prot & (MD_PROT_READ | MD_PROT_EXEC))) md_cache_invalidate_page(page);
     }
 }

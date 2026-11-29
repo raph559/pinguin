@@ -798,6 +798,7 @@ static BOOL engine_started;
     __block uint64_t last_wait = md_stats.lock_wait_ns, last_emit = md_stats.emit_ns, last_watch = md_stats.watch_ns;
     __block uint64_t last_faults = md_stats.write_faults, last_fault_ns = md_stats.write_fault_ns;
     __block uint64_t last_remade = md_stats.remade;
+    __block BOOL dumped = NO;
     struct rusage first;
     if (!getrusage(RUSAGE_SELF, &first))
         last_cpu = ((uint64_t)first.ru_utime.tv_sec + (uint64_t)first.ru_stime.tv_sec) * 1000000000u +
@@ -839,6 +840,14 @@ static BOOL engine_started;
         if (!getrusage(RUSAGE_SELF, &use))
             cpu = ((uint64_t)use.ru_utime.tv_sec + (uint64_t)use.ru_stime.tv_sec) * 1000000000u +
                   ((uint64_t)use.ru_utime.tv_usec + (uint64_t)use.ru_stime.tv_usec) * 1000u;
+        // The first time a session that has run a while goes quiet, say what every thread is waiting in: a game that
+        // waits while it loads is waiting for something it may never get.
+        if (!dumped && (cpu - last_cpu) / 100000000u < 30 && self->_began &&
+            NSDate.date.timeIntervalSince1970 - self->_began > 30) {
+            dumped = YES;
+            [self emit:@"quiet: dumping what the threads are waiting in"];
+            md_native_dump();
+        }
         // Lookups are indirect branches and returns that missed the 4096-entry table and left translated code.
         uint64_t lookups = md_stats.lookup_exits;
         [self emit:[NSString stringWithFormat:@"cpu: %llu%% of a core, translating %llu%% of a core; "
