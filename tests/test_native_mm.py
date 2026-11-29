@@ -13,6 +13,15 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", "print(sum(range(10**6)))"], timeout=600)
         self.assertEqual(result.stdout, b"499999500000\n", result.stderr)
 
+    def test_a_shared_read_mapping_at_a_small_page_offset(self):
+        # Java maps the end of a .jar shared and read-only at a 4 KiB offset; iOS has 16 KiB pages.
+        code = ("import mmap; data = bytes(i % 251 for i in range(100000)); open('/tmp/md-map', 'wb').write(data); "
+                "f = open('/tmp/md-map', 'rb'); "
+                "m = mmap.mmap(f.fileno(), 20000, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ, offset=4096); "
+                "print(m[:20000] == data[4096:24096])")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
+        self.assertEqual(result.stdout, b"True\n", result.stderr)
+
     def test_large_alloc(self):
         result = run_guest(["/usr/bin/python3", "-c", "b=bytearray(256*1024*1024); print(len(b))"], timeout=600)
         self.assertEqual(result.stdout, b"268435456\n", result.stderr)

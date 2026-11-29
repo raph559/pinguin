@@ -291,7 +291,9 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     // page (MD_NATIVE_PAGE_SIZE) copies file data too: past the end of a file, the real smaller pages fault.
     bool simulated = page != (uint64_t)getpagesize();
     bool copy = !anon && (((offset - head) & (page - 1)) || (simulated && !shared));
-    if (copy && shared) return -MD_EINVAL;
+    // A shared mapping that only reads can be a copy as well (later changes to the file do not show): Java maps the
+    // directory of a .jar so, at a 4 KiB offset. One that writes cannot.
+    if (copy && shared && (prot & MD_PROT_WRITE)) return -MD_EINVAL;
     pthread_mutex_lock(&p->lock);
     if ((flags & MD_MAP_FIXED_NOREPLACE) && any_overlap(p, lo, hi)) {
         pthread_mutex_unlock(&p->lock);
@@ -354,7 +356,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         md_watch_range_changed(lo, hi, true, prot);
         return (int64_t)lo;
     }
-    int hflags = shared ? MAP_SHARED : MAP_PRIVATE;
+    int hflags = shared && !copy ? MAP_SHARED : MAP_PRIVATE;
     if (anon || copy) hflags |= MAP_ANONYMOUS;
     if (fixed) hflags |= MAP_FIXED;
     int hprot = host_prot(prot);

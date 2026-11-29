@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 87.
+State on 2026-11-29, build 88.
 
 ## Goal
 
@@ -117,7 +117,7 @@ Since build 62 a fork that would need more memory than iOS still allows the app 
 
 Watch the address space: FEX alone reserved about 1 GiB for the hello program, and Steam's web helper already holds most of the roughly 64 GiB the iPhone leaves.
 
-**Minecraft: Java Edition 1.7.10** is the next game to try (the user owns it), as a Linux PC runs it: Mojang's x86 Java 8 and the game's own x86 libraries under FEX, no community ARM builds. It draws with OpenGL 2.1, which zink offers there. Build 85's Java check failed before Java started: Mojang's `java` program is linked at 0x400000, which iOS never maps (FEX: `MapFile ... failed, 12`). From build 87 a position-independent copy of that launcher runs instead (`selftest/java_launcher.c`; everything is in the JRE's `libjli`/`libjvm`, which are untouched); it runs the probe on an x86 PC, and on the iPhone not yet. Known ahead: three translators stacked (Java's, FEX's, Pinguin's), and looking around in the game needs relative pointer motion, which the input path does not send.
+**Minecraft: Java Edition 1.7.10** is the next game to try (the user owns it), as a Linux PC runs it: Mojang's x86 Java 8 and the game's own x86 libraries under FEX, no community ARM builds. It draws with OpenGL 2.1, which zink offers there. Build 85's Java check failed before Java started: Mojang's `java` program is linked at 0x400000, which iOS never maps (FEX: `MapFile ... failed, 12`). From build 87 a position-independent copy of that launcher runs instead (`selftest/java_launcher.c`; everything is in the JRE's `libjli`/`libjvm`, which are untouched); it runs the probe on an x86 PC. On the iPhone (build 87) the JVM then started and stopped at mapping the directory of `rt.jar`: shared and read-only at a 4 KiB offset, which Pinguin refused on 16 KiB pages. Build 88 serves such mappings with a copy; not yet run there. Known ahead: three translators stacked (Java's, FEX's, Pinguin's), and looking around in the game needs relative pointer motion, which the input path does not send.
 
 ## Device tooling
 
