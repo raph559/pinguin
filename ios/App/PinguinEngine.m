@@ -1127,11 +1127,26 @@ static BOOL engine_started;
     return NO;
 }
 
+// Java's own `java` program loads at a fixed address iOS never gives: a position-independent copy of it goes beside it
+// (selftest/java_launcher.c).
+- (BOOL)prepareJavaLauncher:(NSURL *)root {
+    NSString *launcher = [root.path stringByAppendingString:@"/home/deck/.pinguin-java/jre/bin/java-pie"];
+    NSFileManager *files = NSFileManager.defaultManager;
+    [files removeItemAtPath:launcher error:nil];
+    NSError *error = nil;
+    if ([files copyItemAtPath:[root.path stringByAppendingString:@"/opt/pinguin/x86/java-launcher"] toPath:launcher
+                        error:&error] &&
+        [files setAttributes:@{NSFilePosixPermissions : @0755} ofItemAtPath:launcher error:&error])
+        return YES;
+    [self emit:[NSString stringWithFormat:@"FAIL Java launcher: %@", error.localizedDescription]];
+    return NO;
+}
+
 - (void)startJavaWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
-    NSString *java = @"/home/deck/.pinguin-java/jre/bin/java";
+    NSString *java = @"/home/deck/.pinguin-java/jre/bin/java-pie";
     NSArray<NSString *> *env = [self fexEnvironment];
     NSArray<NSString *> *probe = @[@"-Xmx256m", @"-cp", @"/home/deck/.pinguin-java/probe", @"Probe"];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
@@ -1146,7 +1161,8 @@ static BOOL engine_started;
                       }
                       if (![self prepareFEXRoot:root path:FEXRootPath] ||
                           ![self prepareJava:root archive:@"java-test.tar" folders:@[@"jre", @"probe"]
-                                      needed:@"jre/bin/java"])
+                                      needed:@"jre/bin/java"] ||
+                          ![self prepareJavaLauncher:root])
                           return NO;
                       [self startFEXServer:root env:env group:dispatch_group_create()];
                       [clients addObject:@[fex, java, @"-version"]];
@@ -1184,6 +1200,7 @@ static BOOL engine_started;
                       if (![self prepareFEXRoot:root path:FEXRootPath] ||
                           ![self prepareJava:root archive:@"java-test.tar" folders:@[@"jre", @"probe"]
                                       needed:@"jre/bin/java"] ||
+                          ![self prepareJavaLauncher:root] ||
                           ![self prepareJava:root archive:@"minecraft.tar"
                                      folders:@[@"mc1710/libraries", @"mc1710/natives", @"mc1710/assets"]
                                       needed:@"mc1710/client.jar"])
@@ -1202,7 +1219,7 @@ static BOOL engine_started;
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
-                      [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java"], @"-Xmx768m",
+                      [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
                                            @"-Dorg.lwjgl.util.Debug=true", @"-cp", [jars componentsJoinedByString:@":"],
