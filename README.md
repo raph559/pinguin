@@ -62,7 +62,7 @@ The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 
 | OpenGL ES 2.0 to 3.2 and EGL, 945 forwarded calls | Linux test host (Mesa) | Working |
 | Steam ARM64 client: self-update and `steamwebhelper` start | Linux test host | Partial |
 
-Ubuntu's own `python3` is a fixed-address (`ET_EXEC`) program that iOS cannot load: its addresses fall inside the 4 GiB the host keeps unmapped. [ios/](ios/README.md) ships a position-independent CPython instead. Steam has not been run on iPhone yet.
+Ubuntu's own `python3` is a fixed-address (`ET_EXEC`) program that iOS cannot load: its addresses fall inside the 4 GiB the host keeps unmapped. [ios/](ios/README.md) ships a position-independent CPython instead. Valve's ARM64 Steam client runs on the iPhone signed in, with problems listed in [the roadmap](docs/roadmap.md).
 
 ## Build and test
 
