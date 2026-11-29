@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 63 (commit c880cda).
+State on 2026-11-29, build 67 (commit df8cb92).
 
 ## Goal
 
@@ -82,9 +82,9 @@ Of the 237 programs in the runtime's `bin`, one loads at a fixed low address: `p
 
 ## Graphics (current work, chosen on 2026-11-29)
 
-Found before starting; the FEX thunks have not been run:
+Found before starting:
 
-- Steam's FEX ships thunks (`HostThunks`, `GuestThunks`, `ThunksDB.json`) for Vulkan, OpenGL, EGL, DRM and Wayland: x86 graphics calls can run as ARM64 calls. Whether thunking works inside the layer is untested.
+- Steam's FEX ships thunks (`HostThunks`, `GuestThunks`, `ThunksDB.json`) for Vulkan, OpenGL, EGL, DRM and Wayland: x86 graphics calls can run as ARM64 calls. The Vulkan one works inside the layer (step 3); the others have not been run.
 - The UTM release already downloaded for ANGLE also contains `MoltenVK.framework` (Vulkan on Metal), the Vulkan loader and KosmicKrisp (Mesa's Vulkan on Metal).
 - The Steam Linux Runtime contains `vulkaninfo` and `vkcube`, so graphics can be tested without a game.
 - The app's Linux system has Mesa's OpenGL and LLVM but no Vulkan loader.
@@ -94,7 +94,7 @@ Steps, each checked on the iPhone:
 
 1. An ARM64 Vulkan driver in the layer that passes calls to MoltenVK through hostcalls, as `gl/` does for OpenGL ES; guest pointers are valid host pointers in the shared address space. Check: list the iPhone's GPU. **Done in build 62** (`vk/`): `vkprobe` lists "Apple A18 Pro GPU" (125 device extensions, 2D images up to 16384) and the GPU fills a 64 KiB buffer that the guest reads back. It asked for Vulkan 1.1 and the device reported 1.1; nothing newer has been tried.
 2. Presenting: window surfaces and swapchains for the X screen, copying frames as `eglSwapBuffers` does. Check: an ARM64 spinning cube on screen. **Done in build 63** (`vk/guest_wsi.c`): Ubuntu's `vkcube` spins in a 360x360 window, looking right to the user, at a steady 53 frames a second over about 35 s (presentation is capped at 60). Not handled: window resizes, Wayland, other formats and present modes, and submitting on one thread while acquiring on another. Whether MoltenVK's calls leak memory on guest threads over a long session has not been measured.
-3. x86 through FEX's Vulkan thunk. Check: the runtime's `vkcube` on screen.
+3. x86 through FEX's Vulkan thunk. Check: the runtime's `vkcube` on screen. **Done in build 67**: Steam's x86 `vkcube` under FEX spins on screen, looking right to the user, at about 53 frames a second for about 15 s, and an x86 build of our `vkprobe` lists the GPU and has it fill a buffer. FEX's host side opens its own ARM64 X connection and loads our `libvulkan` from `LD_LIBRARY_PATH`; it is switched on with `FEX_THUNKCONFIG`, `FEX_THUNKHOSTLIBS` and `FEX_THUNKGUESTLIBS`. Steam's `vulkaninfo` still crashes: it creates an instance, loads every function, then jumps to address 0 before its next Vulkan call; why is not known. Programs Steam starts do not get the thunk yet.
 4. A native Linux game that uses Vulkan, without Mono (to be chosen).
 5. OpenGL games: Mesa's zink (OpenGL on Vulkan) over the same driver.
 
