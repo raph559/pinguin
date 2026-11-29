@@ -68,6 +68,7 @@ struct md_stats {
     // Within translate_ns and chaining: waiting for the translator's lock, translating under it, and of that,
     // write-protecting the source pages.
     _Atomic uint64_t lock_wait_ns, emit_ns, watch_ns;
+    uint64_t reset_at_ms;  // CLOCK_MONOTONIC of the last translation cache reset, for fault reports
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

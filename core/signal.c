@@ -4,10 +4,12 @@
 #include "mm.h"
 #include "host.h"
 #include "translate.h"
+#include "dispatch.h"
 #include <stdatomic.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static _Thread_local md_ctx *current_ctx;
 
@@ -226,6 +228,16 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
                    t->fault_code, (unsigned long long)ctx->x[30], word);
             md_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s; %zu regions", p->pid, t->tid,
                    (unsigned long long)ctx->sp, (unsigned long long)ctx->x[29], around, p->nmaps);
+            if (sig == MD_SIGSEGV) {
+                struct timespec now;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                uint64_t ms = (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+                md_log(p, "pid %d tid %d: x0-x4 0x%llx 0x%llx 0x%llx 0x%llx 0x%llx, x8 0x%llx; %llu cache resets, the "
+                          "last %llu ms ago", p->pid, t->tid, (unsigned long long)ctx->x[0], (unsigned long long)ctx->x[1],
+                       (unsigned long long)ctx->x[2], (unsigned long long)ctx->x[3], (unsigned long long)ctx->x[4],
+                       (unsigned long long)ctx->x[8], (unsigned long long)md_stats.resets,
+                       (unsigned long long)(md_stats.resets ? ms - md_stats.reset_at_ms : 0));
+            }
             // The callers, from the frame records x29 links (each holds the caller's x29 and return address).
             char frames[800];
             size_t n = 0;

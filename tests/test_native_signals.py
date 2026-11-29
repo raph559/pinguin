@@ -38,7 +38,7 @@ class SignalTests(unittest.TestCase):
         # FEX repairs its misaligned atomic accesses from a SIGBUS handler, at the pc the signal reports.
         result = run_guest(["/opt/pinguin/alignfault"])
         self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
-        self.assertEqual(result.stdout.decode().count(": ok\n"), 2, result.stdout)
+        self.assertEqual(result.stdout.decode().count(": ok\n"), 3, result.stdout)
 
     def test_sigpipe(self):
         result = bash("yes | head -n 1", timeout=120)

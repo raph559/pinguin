@@ -28,9 +28,13 @@ uint64_t md_fault_rec[REC_SIZE / 8] = {0, MD_EXIT_FAULT, ~0ull, 0, 0};
 atomic_int md_in_guest, md_barrier;
 void (*md_request_all_exits)(void);
 
-// Translated blocks in allocation order (increasing rx), to map a host pc back to its guest block.
-static struct { uint64_t rx, guest_pc; } *block_order;
-static size_t block_order_len, block_order_cap;
+// Translated blocks in allocation order (increasing rx), to map a host pc back to its guest instruction. `counts`
+// is the cache's own record of how many words each instruction of the block took: the fault handler must not work
+// them out again from guest code that may have changed since. Reserved once and never moved, as the handler reads it
+// without the lock.
+static struct block_record { uint64_t rx, guest_pc; const uint8_t *counts; uint32_t insns; } *block_order;
+static _Atomic size_t block_order_len;
+static size_t block_order_cap;
 
 md_page_note_fn md_on_translated_page;
 
@@ -71,12 +75,22 @@ int md_cache_init(size_t jit_bytes) {
     if (r) return r;
     block_map = calloc((size_t)1 << MAP_BITS, sizeof(*block_map));
     if (!block_map) return -MD_ENOMEM;
+    // Every block takes more than 128 bytes of the cache; untouched pages of the array cost nothing.
+    block_order_cap = jit.size / 128 + 16;
+    block_order = calloc(block_order_cap, sizeof(*block_order));
+    if (!block_order) return -MD_ENOMEM;
     md_lookup_miss_rec[0] = (uint64_t)(uintptr_t)md_common_exit;
     md_fault_rec[0] = (uint64_t)(uintptr_t)md_common_exit;
     const char *range = getenv("MD_NATIVE_BRANCH_RANGE");
     if (range) branch_range = strtoll(range, NULL, 0);
     used = 0;
     return 0;
+}
+
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
 static void reset_locked(void) {
@@ -87,15 +101,17 @@ static void reset_locked(void) {
     used = 0;
     block_count = 0;
     tombstones = 0;
-    block_order_len = 0;
+    atomic_store(&block_order_len, 0);
     md_stats.resets++;
+    md_stats.reset_at_ms = now_ns() / 1000000;
     generation++;
     memset(block_map, 0, ((size_t)1 << MAP_BITS) * sizeof(*block_map));
     memset(md_lookup_table, 0, sizeof(md_lookup_table));
 }
 
 static bool needs_reset_locked(void) {
-    return used + BLOCK_RESERVE > jit.size || (block_count + tombstones) * 2 > ((size_t)1 << MAP_BITS);
+    return used + BLOCK_RESERVE > jit.size || (block_count + tombstones) * 2 > ((size_t)1 << MAP_BITS) ||
+           atomic_load_explicit(&block_order_len, memory_order_relaxed) == block_order_cap;
 }
 
 // Resets the cache once no thread runs translated code: every thread leaves at its next check and parks.
@@ -182,15 +198,12 @@ typedef struct {
     uint64_t self_stub;        // exit used once the block is retired
     uint64_t self_stub_saved;  // the same exit past its spill, for callers that already saved x16/x17
     uint64_t guest_pc;         // first guest instruction of the block
-    bool dry;                  // count the words without writing them (md_cache_guest_pc)
 } emitter;
 
 // Instructions go through put(); exit records and literals are data written in place.
 static inline void put(emitter *e, uint32_t w) {
-    if (!e->dry) {
-        ((uint32_t *)rw_of(e->start_rx))[e->n] = w;
-        if (md_translate_emit_hook) md_translate_emit_hook(w);
-    }
+    ((uint32_t *)rw_of(e->start_rx))[e->n] = w;
+    if (md_translate_emit_hook) md_translate_emit_hook(w);
     e->n++;
 }
 
@@ -503,12 +516,6 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
     }
 }
 
-static uint64_t now_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
-}
-
 static uint64_t translate_locked(uint64_t guest_pc) {
     uint64_t found = map_find(guest_pc);
     if (found) {
@@ -525,36 +532,46 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     e->self_stub = e->self_stub_saved = 0;
     e->start_rx = rx_now();
     e->guest_pc = guest_pc;
-    e->dry = false;
     emit_check_entry(e);
     emit_prologue(e);
+    // The word retiring a block replaces with a branch to its exit (see retire_locked). Never a guest instruction: a
+    // block already running, which retired itself by writing into its own page, still finishes the write. With the
+    // first instruction there instead, the write was replaced before it ran again, and the block looped forever.
+    put(e, 0xd503201fu);  // nop
     e->stubs[e->nstubs++] = (typeof(e->stubs[0])){UINT32_MAX, MD_EXIT_LOOKUP, guest_pc};
-    uint64_t pc = guest_pc;
+    uint64_t pc = guest_pc, page_size = md_host_page_size(), protected_page = 1;
     bool end = false;
-    for (unsigned count = 0; !end; count++) {
-        if (count == MAX_BLOCK_INSNS) {
+    uint8_t counts[MAX_BLOCK_INSNS];
+    uint32_t insns = 0;
+    for (; !end;) {
+        if (insns == MAX_BLOCK_INSNS) {
             stub_ref(e, MD_EXIT_LOOKUP, pc);
             break;
         }
-        uint32_t w = *(const uint32_t *)(uintptr_t)pc;
+        // Watched before it is read, so a write that lands meanwhile retires this block rather than going unnoticed.
+        if ((pc & ~(page_size - 1)) != protected_page) {
+            protected_page = pc & ~(page_size - 1);
+            if (md_on_translated_page) md_on_translated_page(protected_page);
+        }
+        uint32_t w = *(const uint32_t *)(uintptr_t)pc, before = e->n;
         translate_insn(e, pc, w, &end);
+        counts[insns++] = (uint8_t)(e->n - before);
         pc += 4;
     }
     finish_block(e);
+    uint8_t *table = (uint8_t *)rw_of(here(e));
+    memcpy(table, counts, insns);
+    const uint8_t *table_rx = (const uint8_t *)(uintptr_t)here(e);
+    e->n += (insns + 3) / 4;
     uint64_t entry = e->start_rx + CHECK_WORDS * 4, self_stub = e->self_stub;
     used += ((size_t)e->n * 4 + 15) & ~(size_t)15;
     md_host_jit_flush((void *)(uintptr_t)e->start_rx, (size_t)e->n * 4);
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
-    if (block_order_len == block_order_cap) {
-        size_t cap = block_order_cap ? block_order_cap * 2 : 4096;
-        void *grown = realloc(block_order, cap * sizeof(*block_order));
-        if (grown) { block_order = grown; block_order_cap = cap; }
-    }
-    if (block_order_len < block_order_cap) {
-        block_order[block_order_len].rx = entry;
-        block_order[block_order_len].guest_pc = guest_pc;
-        block_order_len++;
+    size_t len = atomic_load_explicit(&block_order_len, memory_order_relaxed);
+    if (len < block_order_cap) {
+        block_order[len] = (struct block_record){entry, guest_pc, table_rx, insns};
+        atomic_store_explicit(&block_order_len, len + 1, memory_order_release);
     }
     uint64_t watching = now_ns();
     uint64_t page_mask = ~(uint64_t)(md_host_page_size() - 1);
@@ -659,9 +676,9 @@ bool md_cache_contains(uint64_t host_pc) {
     return host_pc >= base && host_pc < base + jit.size;
 }
 
-static size_t block_index(uint64_t host_pc) {
+static size_t block_index(uint64_t host_pc, size_t len) {
     // Called from the fault handler: no lock, a concurrent append only adds later blocks.
-    size_t lo = 0, hi = block_order_len;
+    size_t lo = 0, hi = len;
     while (lo + 1 < hi) {
         size_t mid = (lo + hi) / 2;
         if (block_order[mid].rx <= host_pc) lo = mid; else hi = mid;
@@ -670,28 +687,20 @@ static size_t block_index(uint64_t host_pc) {
 }
 
 // The guest instruction whose translation holds host_pc, for a fault's signal: programs read and resume at that pc.
-// Blocks keep no table of their instructions, so the block is translated again, writing nothing, to count the words
-// each one takes.
 uint64_t md_cache_guest_pc(uint64_t host_pc) {
-    if (!block_order_len) return 0;
-    size_t k = block_index(host_pc);
-    uint64_t start = block_order[k].guest_pc, entry = block_order[k].rx;
-    if (host_pc < entry) return start;
-    emitter dry;
-    dry.dry = true;
-    dry.n = PROLOGUE_WORDS;
-    dry.nstubs = 0;
-    dry.nlookups = 0;
-    dry.start_rx = entry;
-    dry.guest_pc = start;
-    bool end = false;
-    for (uint64_t pc = start; !end && pc < start + MAX_BLOCK_INSNS * 4; pc += 4) {
-        translate_insn(&dry, pc, *(const uint32_t *)(uintptr_t)pc, &end);
-        if ((host_pc - entry) / 4 < dry.n) return pc;
+    size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
+    if (!len) return 0;
+    const struct block_record *block = &block_order[block_index(host_pc, len)];
+    if (host_pc < block->rx) return block->guest_pc;
+    uint64_t word = (host_pc - block->rx) / 4, at = PROLOGUE_WORDS + 1;  // the prologue and the retiring word
+    for (uint32_t i = 0; i < block->insns; i++) {
+        at += block->counts[i];
+        if (word < at) return block->guest_pc + (uint64_t)i * 4;
     }
-    return start;
+    return block->guest_pc;
 }
 
 uint64_t md_cache_block_entry(uint64_t host_pc) {
-    return block_order_len ? block_order[block_index(host_pc)].rx : 0;
+    size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
+    return len ? block_order[block_index(host_pc, len)].rx : 0;
 }
