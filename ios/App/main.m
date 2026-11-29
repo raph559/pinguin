@@ -218,7 +218,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                    [self button:@"GL gears" action:@selector(gears)],
                                    [self button:@"Desktop" action:@selector(desktop)],
                                    [self button:@"Cube" action:@selector(cube)],
-                                   [self button:@"Godot game" action:@selector(godot)]];
+                                   [self button:@"Godot game" action:@selector(godot)],
+                                   [self button:@"Java" action:@selector(java)]];
     NSArray<UIButton *> *steam = @[[self button:@"Install Steam" action:@selector(installSteam)],
                                    [self button:@"Steam" action:@selector(steam)],
                                    [self button:@"FEX test" action:@selector(fexTest)],
@@ -304,6 +305,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     else if ([test isEqualToString:@"x86cube"]) [self x86Cube];
     else if ([test isEqualToString:@"opengl"]) [self openGL];
     else if ([test isEqualToString:@"godot"]) [self godot];
+    else if ([test isEqualToString:@"java"]) [self java];
 }
 
 - (void)viewWillLayoutSubviews {
@@ -440,6 +442,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     else if (kind == 5) [_engine startX86CubeWithLine:line attach:attach];
     else if (kind == 6) [_engine startGodotGameWithLine:line attach:attach];
     else if (kind == 7) [_engine startOpenGLWithLine:line attach:attach];
+    else if (kind == 8) [_engine startJavaWithLine:line attach:attach];
     else [_engine startMinesWithLine:line attach:attach];
 }
 
@@ -450,6 +453,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)x86Cube { [self startSession:5]; }
 - (void)godot { [self startSession:6]; }
 - (void)openGL { [self startSession:7]; }
+- (void)java { [self startSession:8]; }
 
 - (void)steam {
     if (![_engine steamInstalled]) { [self append:@"Steam is not installed yet: tap Install Steam first."]; return; }

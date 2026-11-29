@@ -1103,6 +1103,57 @@ static BOOL engine_started;
                    attach:attach];
 }
 
+// Java on its own, as Minecraft needs it: Mojang's x86 Java 8 under FEX, from the guest's home (ios/tools/device.py
+// --java), running a small program that computes, fills the heap from four threads and starts another program.
+- (BOOL)prepareJava:(NSURL *)root {
+    NSURL *dir = [root URLByAppendingPathComponent:@"home/deck/.pinguin-java" isDirectory:YES];
+    NSURL *archiveURL = [dir URLByAppendingPathComponent:@"java-test.tar"];
+    NSURL *stamp = [dir URLByAppendingPathComponent:@".unpacked"];
+    NSNumber *size = nil;
+    [archiveURL getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+    if (size && ![size.stringValue isEqualToString:[NSString stringWithContentsOfURL:stamp encoding:NSUTF8StringEncoding
+                                                                              error:nil]]) {
+        [self emit:@"unpacking Java"];
+        for (NSString *old in @[@"jre", @"probe"])
+            [NSFileManager.defaultManager removeItemAtURL:[dir URLByAppendingPathComponent:old] error:nil];
+        if ([self unpack:archiveURL into:dir])
+            [size.stringValue writeToURL:stamp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    if ([NSFileManager.defaultManager fileExistsAtPath:[dir.path stringByAppendingString:@"/jre/bin/java"]]) return YES;
+    [self emit:@"FAIL Java: it is not on the phone (ios/tools/device.py --java)"];
+    return NO;
+}
+
+- (void)startJavaWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    [self startStatsFollowing:nil];
+    setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
+    NSString *java = @"/home/deck/.pinguin-java/jre/bin/java";
+    NSArray<NSString *> *env = [self fexEnvironment];
+    NSArray<NSString *> *probe = @[@"-Xmx256m", @"-cp", @"/home/deck/.pinguin-java/probe", @"Probe"];
+    NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
+    [self startX11Clients:clients
+                 together:NO
+                      env:env
+                       gl:NO
+                  prepare:^BOOL(NSURL *root) {
+                      if (![self fexInstalled:root]) {
+                          [self emit:@"FAIL Java: FEX-Emu is not installed"];
+                          return NO;
+                      }
+                      if (![self prepareFEXRoot:root path:FEXRootPath] || ![self prepareJava:root]) return NO;
+                      [self startFEXServer:root env:env group:dispatch_group_create()];
+                      [clients addObject:@[fex, java, @"-version"]];
+                      [clients addObject:[[@[fex, java, @"-Xint"] arrayByAddingObjectsFromArray:probe]
+                          arrayByAddingObject:@"interpreted"]];
+                      [clients addObject:[[@[fex, java] arrayByAddingObjectsFromArray:probe]
+                          arrayByAddingObject:@"all done"]];
+                      return YES;
+                  }
+                     line:line
+                   attach:attach];
+}
+
 // The PC's own vkcube through FEX and its Vulkan thunk. FEX's helper is the first client; vkcube starts 1.5 s later
 // (the helper is ready within 0.1 s on the phone).
 - (void)startX86CubeWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
