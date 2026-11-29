@@ -43,10 +43,10 @@ $(BUILD)/vk/host_vk.o: vk/host_vk.c vk/host_vk.h vk/generated/vk_functions.h inc
 
 # The guest Vulkan library that forwards to the host (vk/gen.py writes vk/generated), and a program that checks it.
 $(BUILD)/vk/libvulkan.so.1: vk/guest_vulkan.c vk/guest_wsi.c vk/guest_wsi.h vk/guest_debug.c vk/generated/vk_stubs.S \
-    vk/generated/vk_functions.h
+    vk/generated/vk_functions.h vk/merge_inputs.c vk/merge_inputs.h
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(MD_KHR) -Ivk -shared \
-	    -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic -o $@ vk/guest_vulkan.c vk/guest_wsi.c vk/guest_debug.c vk/generated/vk_stubs.S \
+	    -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic -o $@ vk/guest_vulkan.c vk/guest_wsi.c vk/guest_debug.c vk/merge_inputs.c vk/generated/vk_stubs.S \
 	    -ldl -lpthread
 
 # Write protection one 4 KiB page at a time, as FEX uses it (tests/test_native_mm.py).

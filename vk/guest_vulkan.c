@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include "generated/vk_functions.h"
 #include "guest_wsi.h"
+#include "merge_inputs.h"
 #include <dlfcn.h>
 #include <link.h>
 #include <pthread.h>
@@ -28,6 +29,7 @@ HOST(vkCmdBindPipeline);
 HOST(vkGetPhysicalDeviceFeatures);
 HOST(vkGetPhysicalDeviceFeatures2);
 HOST(vkGetPhysicalDeviceFeatures2KHR);
+HOST(vkCreateShaderModule);
 
 extern HIDDEN uint32_t mdh_vk_has(uint32_t position);
 extern HIDDEN uint32_t mdh_vk_device_has(VkDevice device, uint32_t position);
@@ -279,6 +281,25 @@ VkResult vkQueueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2 *s
 VkResult vkQueueBindSparse(VkQueue queue, uint32_t count, const VkBindSparseInfo *binds, VkFence fence) {
     pthread_mutex_lock(&submit_lock);
     return submitted(mdh_vkQueueBindSparse(queue, count, binds, fence));
+}
+
+// zink splits a varying a fragment shader reads in part, and MoltenVK then makes Metal refuse the shader
+// (vk/merge_inputs.c).
+VkResult vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo *info,
+                              const VkAllocationCallbacks *allocator, VkShaderModule *module) {
+    size_t words = 0;
+    uint32_t *merged = zink ? md_spirv_merge_inputs(info->pCode, info->codeSize / 4, &words) : NULL;
+    VkShaderModuleCreateInfo host = *info;
+    if (merged) {
+        host.pCode = merged;
+        host.codeSize = words * 4;
+        static int said;
+        if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+            fprintf(stderr, "vulkan: merging shader inputs that share a location\n");
+    }
+    VkResult result = mdh_vkCreateShaderModule(device, &host, NULL, module);
+    free(merged);
+    return result;
 }
 
 // A pipeline that was never created would fault inside the host's driver, which takes the whole app with it: the

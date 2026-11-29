@@ -3282,11 +3282,8 @@ mdh_vkCreateSemaphore:
     mov x2, #0
     mov x16, #2430
     b .Lhostcall
-    .globl vkCreateShaderModule
     .globl mdh_vkCreateShaderModule
     .hidden mdh_vkCreateShaderModule
-    .type vkCreateShaderModule, %function
-vkCreateShaderModule:
     .type mdh_vkCreateShaderModule, %function
 mdh_vkCreateShaderModule:
     mov x2, #0
@@ -6653,7 +6650,7 @@ mdh_vk_entries:
     .quad mdh_vkCreateSamplerYcbcrConversion
     .quad mdh_vkCreateSamplerYcbcrConversionKHR
     .quad mdh_vkCreateSemaphore
-    .quad mdh_vkCreateShaderModule
+    .quad vkCreateShaderModule
     .quad mdh_vkCreateShadersEXT
     .quad mdh_vkCreateSharedSwapchainsKHR
     .quad vkCreateSwapchainKHR

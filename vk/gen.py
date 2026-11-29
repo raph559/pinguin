@@ -22,7 +22,7 @@ CUSTOM = {"vkDestroyDevice", "vkGetDeviceQueue", "vkGetDeviceQueue2",
           "vkEnumerateInstanceLayerProperties", "vkEnumerateDeviceExtensionProperties",
           "vkEnumerateDeviceLayerProperties", "vkCreateInstance", "vkCreateDevice", "vkQueueSubmit", "vkQueueSubmit2",
           "vkQueueSubmit2KHR", "vkQueueBindSparse", "vkCmdBindPipeline", "vkGetPhysicalDeviceFeatures",
-          "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFeatures2KHR"}
+          "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFeatures2KHR", "vkCreateShaderModule"}
 # What the guest library implements without the host: the window system (vk/guest_wsi.c), so the host never sees a
 # surface or a swapchain, and the debug extensions (vk/guest_debug.c), so it never calls guest functions.
 GUEST = {"vkCreateDebugReportCallbackEXT", "vkDestroyDebugReportCallbackEXT", "vkDebugReportMessageEXT",
