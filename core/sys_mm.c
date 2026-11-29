@@ -114,7 +114,7 @@ static void coalesce(struct md_proc *p, uint64_t start, uint64_t end) {
         struct md_mapping *a = &p->maps[out];
         const struct md_mapping *b = &p->maps[i];
         if (a->start <= end && a->end == b->start && a->prot == b->prot && a->flags == b->flags &&
-            a->inherited == b->inherited && a->code_translated == b->code_translated)
+            a->inherited == b->inherited && a->code_translated == b->code_translated && a->wx == b->wx)
             a->end = b->end;
         else
             p->maps[++out] = *b;
@@ -127,7 +127,8 @@ static void insert_range(struct md_proc *p, uint64_t start, uint64_t end, int pr
     if (p->nmaps >= MD_MAX_MAPS) { map_table_full(p); return; }
     size_t k = p->nmaps;
     while (k > 0 && p->maps[k - 1].start > start) { p->maps[k] = p->maps[k - 1]; k--; }
-    p->maps[k] = (struct md_mapping){start, end, prot, flags, false, false};
+    bool wx = (prot & MD_PROT_WRITE) && (prot & MD_PROT_EXEC);
+    p->maps[k] = (struct md_mapping){start, end, prot, flags, false, false, wx};
     p->nmaps++;
     account((int64_t)(end - start));
 }
@@ -228,17 +229,51 @@ static bool page_keeps_other(struct md_proc *p, uint64_t ps, uint64_t pe, uint64
     return false;
 }
 
+// FEX notices a PC program rewriting its code by write-protecting single 4 KiB pages of the program's memory and
+// unprotecting each again from the SIGSEGV a write there raises. A larger host page cannot protect one alone: where
+// such a page is, the whole host page is kept read-only, and a write to its neighbour is reported as one to the
+// protected page (md_mm_write_fault_address), until FEX has released them all. Only for FEX, and only for memory
+// that has been writable and executable, protected to read-only exactly: what FEX tracks.
+static bool reports_neighbours(const struct md_proc *p) {
+    static int forced = -1;
+    if (forced < 0) forced = getenv("MD_NATIVE_SUBPAGE_FAULTS") != NULL;
+    const char *name = strrchr(p->exe, '/');
+    return forced || (name && !strcmp(name, "/FEX"));
+}
+
+static bool tracked(const struct md_mapping *m) { return m->wx && m->prot == MD_PROT_READ; }
+
+uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr) {
+    // Called while a fault is handled: never wait for the lock. Left alone, the address is the real one, FEX
+    // unprotects its page, and the write faults again.
+    if (!reports_neighbours(p) || pthread_mutex_trylock(&p->lock)) return addr;
+    uint64_t page = md_mm_page(), pg = addr & ~(page - 1), reported = addr;
+    const struct md_mapping *own = NULL, *other = NULL;
+    for (size_t i = 0; i < p->nmaps; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (m->start >= pg + page) break;
+        if (m->end <= pg) continue;
+        if (m->start <= addr && addr < m->end) own = m;
+        if (!other && tracked(m)) other = m;
+    }
+    if (own && (own->prot & MD_PROT_WRITE) && other) reported = other->start > pg ? other->start : pg;
+    pthread_mutex_unlock(&p->lock);
+    return reported;
+}
+
 // Sets one host page's protection to the union of the guest ranges it holds; false if it holds none.
 static bool apply_page_prot(struct md_proc *p, uint64_t pg) {
     uint64_t page = md_mm_page();
     int h = 0;
-    bool any = false, inherited = false;
+    bool any = false, inherited = false, held = false;
     for (size_t i = 0; i < p->nmaps; i++) {
         if (!overlaps(&p->maps[i], pg, pg + page)) continue;
         any = true;
         h |= host_prot(p->maps[i].prot);
         inherited |= p->maps[i].inherited;
+        held |= tracked(&p->maps[i]);
     }
+    if (held && reports_neighbours(p)) h &= ~PROT_WRITE;
     if (any && !inherited) mprotect((void *)(uintptr_t)pg, page, h);
     return any;
 }
@@ -458,7 +493,10 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     // Every entry of the range takes the new protection, keeping its flags and whose memory it is.
     if (!split_at(p, lo) || !split_at(p, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
     for (size_t i = 0; i < p->nmaps && p->maps[i].start < hi; i++)
-        if (p->maps[i].start >= lo && p->maps[i].end <= hi) p->maps[i].prot = prot;
+        if (p->maps[i].start >= lo && p->maps[i].end <= hi) {
+            p->maps[i].wx |= (prot & MD_PROT_WRITE) && (prot & MD_PROT_EXEC);
+            p->maps[i].prot = prot;
+        }
     if (!inherited) {
         uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
         if (in_s < in_e && mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot))) {

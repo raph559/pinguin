@@ -1,6 +1,7 @@
-// Static guest without libc: maps the given number of MiB writable without touching them, then forks. A fork has to
-// copy the parent's writable memory, so the layer must refuse one it has no memory for (ENOMEM) instead of dying.
-// Prints "forked" or "no-memory".
+// Static guest without libc: maps the given number of MiB writable, touches them if a second argument is given, then
+// forks. A fork has to copy what the parent's writable memory holds, so the layer must refuse one it has no memory for
+// (ENOMEM) instead of dying, and must not count memory never written. Then the child writes into the first page and the
+// parent reads it: zero again where it was never written. Prints "forked" or "no-memory".
 static long sys6(long nr, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = nr;
     register long x0 __asm__("x0") = a;
@@ -27,11 +28,19 @@ __attribute__((used, noreturn)) static void start(long *stack) {
     long mib = 0;
     for (const char *c = argc > 1 ? argv[1] : "0"; *c; c++) mib = mib * 10 + (*c - '0');
     // mmap(0, mib MiB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
-    if (mib && sys6(222, 0, mib << 20, 3, 0x22, -1, 0) < 0) sys6(94, 2, 0, 0, 0, 0, 0);
+    long mapped = mib ? sys6(222, 0, mib << 20, 3, 0x22, -1, 0) : 0;
+    if (mapped < 0) sys6(94, 2, 0, 0, 0, 0, 0);
+    volatile char *memory = (volatile char *)mapped;
+    if (argc > 2)
+        for (long at = 0; at < mib << 20; at += 4096) memory[at] = 1;
     long child = sys6(220, 17 /* SIGCHLD */, 0, 0, 0, 0, 0);
-    if (child == 0) sys6(94, 0, 0, 0, 0, 0, 0);
+    if (child == 0) {
+        if (mib) memory[100] = 7;
+        sys6(94, 0, 0, 0, 0, 0, 0);
+    }
     if (child > 0) sys6(260, child, 0, 0, 0, 0, 0);
-    put(child > 0 ? "forked\n" : child == -12 ? "no-memory\n" : "other\n");
+    if (child > 0 && mib && memory[100] != 0) put("changed by the child\n");
+    else put(child > 0 ? "forked\n" : child == -12 ? "no-memory\n" : "other\n");
     sys6(94, 0, 0, 0, 0, 0, 0);
     for (;;) {}
 }

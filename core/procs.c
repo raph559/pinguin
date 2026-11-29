@@ -152,6 +152,8 @@ static void thaw_others(struct md_proc *p) {
 // that write into a read-only page fail with EFAULT instead of faulting, which is why the stack is copied eagerly.
 
 struct md_snapshot { uint64_t start; size_t len; void *copy; };
+// A range whose empty pages were left out: a page there holding something afterwards but not saved is zeroed again.
+struct md_untouched { uint64_t start, end; };
 struct lazy_region { uint64_t start, end; int prot; struct md_proc *owner; };
 
 enum { EAGER_LIMIT = 64 * 1024, MAX_LAZY = 4096 };
@@ -220,16 +222,61 @@ static bool private_writable(const struct md_mapping *m) {
     return (m->prot & MD_PROT_WRITE) && !(m->flags & MD_MAP_SHARED);
 }
 
+enum { PRESENCE_PAGES = 4096 };
+
+// Calls `each` with every run of [start, end) whose pages hold something; false where the host cannot tell or `each`
+// fails. A reservation of gigabytes that was never written (FEX and Java make them) has no such run.
+static bool present_runs(uint64_t start, uint64_t end, bool (*each)(void *, uint64_t, uint64_t), void *context) {
+    uint64_t page = (uint64_t)getpagesize();
+    unsigned char present[PRESENCE_PAGES];
+    for (uint64_t at = start; at < end; at += PRESENCE_PAGES * page) {
+        uint64_t stop = at + PRESENCE_PAGES * page < end ? at + PRESENCE_PAGES * page : end;
+        if (md_host_page_presence((const void *)(uintptr_t)at, stop - at, present)) return false;
+        size_t n = (stop - at) / page;
+        for (size_t i = 0, j; i < n; i = j + 1) {
+            for (j = i; j < n && present[j]; j++) {}
+            if (j > i && !each(context, at + i * page, at + j * page)) return false;
+        }
+    }
+    return true;
+}
+
+static bool add_size(void *total, uint64_t start, uint64_t end) {
+    *(uint64_t *)total += end - start;
+    return true;
+}
+
+static bool save_run(void *p, uint64_t start, uint64_t end) { return add_saved_locked(p, start, end - start); }
+
+static bool add_untouched(struct md_proc *p, uint64_t start, uint64_t end) {
+    if (p->nuntouched == p->untouched_cap) {
+        size_t cap = p->untouched_cap ? p->untouched_cap * 2 : 64;
+        struct md_untouched *grown = realloc(p->untouched, cap * sizeof(*grown));
+        if (!grown) return false;
+        p->untouched = grown;
+        p->untouched_cap = cap;
+    }
+    p->untouched[p->nuntouched++] = (struct md_untouched){start, end};
+    return true;
+}
+
+// Whether only the pages holding something need saving: anonymous memory, whose other pages read as zero.
+static bool sparse(const struct md_mapping *m) { return (m->flags & MD_MAP_ANONYMOUS) && (m->prot & MD_PROT_READ); }
+
 static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
     int64_t began = now_ms();
     pthread_mutex_lock(&p->lock);
     pthread_mutex_lock(&lazy_lock);
-    p->nsnapshot = 0;
-    // The copy reads every page of what it saves, so even memory never touched costs its size. Over the app's limit
-    // iOS kills it, all of it: refuse the fork instead.
+    p->nsnapshot = p->nuntouched = 0;
+    // What is copied costs its size in memory. Over the app's limit iOS kills it, all of it: refuse the fork instead.
     uint64_t need = 0, available = md_host_memory_available();
-    for (size_t i = 0; i < p->nmaps; i++)
-        if (private_writable(&p->maps[i]) && copied_at_once(&p->maps[i], sp)) need += p->maps[i].end - p->maps[i].start;
+    for (size_t i = 0; i < p->nmaps; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (!private_writable(m) || !copied_at_once(m, sp)) continue;
+        uint64_t present = 0;
+        if (sparse(m) && present_runs(m->start, m->end, add_size, &present)) need += present;
+        else need += m->end - m->start;
+    }
     bool ok = available == UINT64_MAX || need + FORK_MARGIN <= available;
     if (!ok)
         md_log(p, "pid %d: fork refused: it would copy %llu MiB with %llu MiB of memory left", p->pid,
@@ -242,7 +289,11 @@ static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
         if (!private_writable(m)) continue;
         size_t len = m->end - m->start;
         if (copied_at_once(m, sp) || nlazy == MAX_LAZY) {
-            ok = add_saved_locked(p, m->start, len);
+            uint64_t present = 0;
+            if (sparse(m) && present_runs(m->start, m->end, add_size, &present))
+                ok = add_untouched(p, m->start, m->end) && present_runs(m->start, m->end, save_run, p);
+            else
+                ok = add_saved_locked(p, m->start, len);
             continue;
         }
         lazy[nlazy++] = (struct lazy_region){m->start, m->end, m->prot, p};
@@ -276,6 +327,43 @@ static uint64_t copy_back(const struct md_snapshot *s) {
     return written;
 }
 
+// Zeroes the pages of a sparse range that hold something now and were empty when it was saved. The snapshot's runs are
+// in order of address within each range, as they were saved.
+struct zeroing { const struct md_snapshot *saved; size_t n, next; uint64_t zeroed; };
+
+static bool zero_run(void *context, uint64_t start, uint64_t end) {
+    struct zeroing *z = context;
+    uint64_t page = md_mm_page();
+    for (uint64_t at = start, n; at < end; at += n) {
+        uint64_t host = at & ~(page - 1);
+        n = host + page - at < end - at ? host + page - at : end - at;
+        while (z->next < z->n && z->saved[z->next].start + z->saved[z->next].len <= at) z->next++;
+        if (z->next < z->n && z->saved[z->next].start <= at) continue;  // saved: copy_back restores it
+        const uint64_t *words = (const uint64_t *)(uintptr_t)at;
+        size_t i = 0;
+        while (i < n / 8 && !words[i]) i++;
+        if (i == n / 8) continue;
+        md_watch_range_changed(host, host + page, true, 0);
+        mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
+        memset((void *)(uintptr_t)at, 0, n);
+        z->zeroed += n;
+    }
+    return true;
+}
+
+static void zero_what_was_empty(struct md_proc *p) {
+    size_t next = 0;
+    for (size_t r = 0; r < p->nuntouched; r++) {
+        const struct md_untouched *range = &p->untouched[r];
+        while (next < p->nsnapshot && p->snapshot[next].start < range->start) next++;
+        size_t first = next;
+        while (next < p->nsnapshot && p->snapshot[next].start < range->end) next++;
+        struct zeroing z = {p->snapshot + first, next - first, 0, 0};
+        present_runs(range->start, range->end, zero_run, &z);
+        next = first;  // the ranges are searched from where this one's runs began
+    }
+}
+
 static void restore_parent(struct md_proc *p) {
     uint64_t saved = 0, written = 0;
     int64_t began = now_ms();
@@ -283,6 +371,7 @@ static void restore_parent(struct md_proc *p) {
     // Writable again first, so the saved pages can be copied back.
     for (size_t i = 0; i < nlazy; i++)
         if (lazy[i].owner == p) mprotect((void *)(uintptr_t)lazy[i].start, lazy[i].end - lazy[i].start, host_prot(lazy[i].prot));
+    zero_what_was_empty(p);
     for (size_t i = 0; i < p->nsnapshot; i++) {
         saved += p->snapshot[i].len;
         written += copy_back(&p->snapshot[i]);
@@ -304,8 +393,10 @@ static void restore_parent(struct md_proc *p) {
     for (size_t i = 0; i < nmine; i++) md_watch_range_changed(mine[i].start, mine[i].end, false, mine[i].prot);
     free(mine);
     free(p->snapshot);
+    free(p->untouched);
     p->snapshot = NULL;
-    p->nsnapshot = p->snapshot_cap = 0;
+    p->untouched = NULL;
+    p->nsnapshot = p->snapshot_cap = p->nuntouched = p->untouched_cap = 0;
 }
 
 static void release_parent(struct md_proc *child) {

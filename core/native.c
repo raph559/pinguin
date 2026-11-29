@@ -246,6 +246,7 @@ bool md_fault_from_host(uint64_t addr) {
 
 void md_guest_fault(void *context, int sig, int code, uint64_t addr) {
     md_ctx *ctx = context;
+    if (sig == 11 && code == 2) addr = md_mm_write_fault_address(ctx->thread->proc, addr);
     ctx->thread->fault_pending = sig;
     ctx->thread->fault_code = code;
     ctx->thread->fault_addr = addr;

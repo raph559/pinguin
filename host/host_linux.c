@@ -179,6 +179,13 @@ void md_host_raise_limits(char *out, size_t cap) {
     limit_text("data", RLIMIT_DATA, out, cap);
 }
 
+// mincore says only what is resident: a swapped page would read as empty. The PC runs the tests, without that pressure.
+int md_host_page_presence(const void *addr, size_t len, unsigned char *present) {
+    if (mincore((void *)(uintptr_t)addr, len, present)) return -1;
+    for (size_t i = 0, n = len / (size_t)getpagesize(); i < n; i++) present[i] &= 1;
+    return 0;
+}
+
 // The tests set a limit to stand for the one iOS puts on an app.
 uint64_t md_host_memory_available(void) {
     const char *mib = getenv("MD_NATIVE_MEMORY_MB");

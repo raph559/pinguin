@@ -18,6 +18,7 @@ struct md_mapping {
     int prot, flags;
     bool code_translated;
     bool inherited;  // a fork child's view of its frozen parent's memory: never unmapped or re-protected by the child
+    bool wx;         // has been writable and executable at once: where a program writes the code it runs
 };
 
 struct md_linux_sigaction {
@@ -71,6 +72,8 @@ struct md_proc {
     int parked;                             // threads stopped for freezing
     struct md_snapshot *snapshot;           // the parent's writable memory while it is frozen
     size_t nsnapshot, snapshot_cap;
+    struct md_untouched *untouched;         // anonymous ranges of which only the pages holding something were saved
+    size_t nuntouched, untouched_cap;
     int64_t snapshot_ms;        // how long the last fork took to save this memory
     bool runner_owned;  // md_native_run reads the process after it ends and frees it itself
     struct md_timer *real_timer;  // setitimer(ITIMER_REAL)

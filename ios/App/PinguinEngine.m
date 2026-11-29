@@ -1142,8 +1142,6 @@ static BOOL engine_started;
     return NO;
 }
 
-// Java rewrites the code it compiled; FEX notices through 4 KiB write protection, which iOS's 16 KiB pages cannot give
-// exactly, so the compiled run has it compare the code itself instead.
 - (void)startJavaWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
@@ -1170,8 +1168,8 @@ static BOOL engine_started;
                       [clients addObject:@[fex, java, @"-version"]];
                       [clients addObject:[[@[fex, java, @"-Xint"] arrayByAddingObjectsFromArray:probe]
                           arrayByAddingObject:@"interpreted"]];
-                      [clients addObject:[[@[@"/usr/bin/env", @"FEX_SMCCHECKS=full", fex, java]
-                          arrayByAddingObjectsFromArray:probe] arrayByAddingObject:@"all done"]];
+                      [clients addObject:[[@[fex, java] arrayByAddingObjectsFromArray:probe]
+                          arrayByAddingObject:@"all done"]];
                       return YES;
                   }
                      line:line
@@ -1188,7 +1186,7 @@ static BOOL engine_started;
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
     [env removeObject:@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json"];
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
-                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1", @"FEX_SMCCHECKS=full"]];
+                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:NO

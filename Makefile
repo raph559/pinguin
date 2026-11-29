@@ -20,7 +20,7 @@ GL_LIBS := $(BUILD)/gl/libGLESv2.so.2 $(BUILD)/gl/libEGL.so.1
 VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth
 
 .PHONY: all check guests gl vk clean
-all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk
+all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk $(BUILD)/selftest/subpage
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -48,6 +48,11 @@ $(BUILD)/vk/libvulkan.so.1: vk/guest_vulkan.c vk/guest_wsi.c vk/guest_wsi.h vk/g
 	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(MD_KHR) -Ivk -shared \
 	    -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic -o $@ vk/guest_vulkan.c vk/guest_wsi.c vk/guest_debug.c vk/generated/vk_stubs.S \
 	    -ldl -lpthread
+
+# Write protection one 4 KiB page at a time, as FEX uses it (tests/test_native_mm.py).
+$(BUILD)/selftest/subpage: selftest/subpage.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -o $@ $<
 
 # Says whether OpenGL's depth test works, by reading back what it drew.
 $(BUILD)/vk/gldepth: selftest/gldepth.c

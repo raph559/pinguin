@@ -13,6 +13,16 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", "print(sum(range(10**6)))"], timeout=600)
         self.assertEqual(result.stdout, b"499999500000\n", result.stderr)
 
+    def test_writes_beside_a_tracked_page_are_reported_as_writes_to_it(self):
+        target = ROOT / "opt/pinguin/subpage"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "selftest/subpage").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(["/opt/pinguin/subpage"], timeout=600,
+                           host_env={"MD_NATIVE_PAGE_SIZE": "16384", "MD_NATIVE_SUBPAGE_FAULTS": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count(b": yes"), 3, result.stdout)
+
     def test_a_shared_read_mapping_at_a_small_page_offset(self):
         # Java maps the end of a .jar shared and read-only at a 4 KiB offset; iOS has 16 KiB pages.
         code = ("import mmap; data = bytes(i % 251 for i in range(100000)); open('/tmp/md-map', 'wb').write(data); "
@@ -41,8 +51,10 @@ class MemoryTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((BUILD / "guest/bigfork").read_bytes())
         target.chmod(0o755)
-        for mib, expected in (("64", b"forked"), ("1024", b"no-memory")):
-            result = run_guest(["/opt/pinguin/bigfork", mib], host_env={"MD_NATIVE_MEMORY_MB": "512"})
+        # Memory never written (1 GiB of it) is not copied, so that fork is not refused.
+        for arguments, expected in ((["64", "touch"], b"forked"), (["1024", "touch"], b"no-memory"),
+                                    (["1024"], b"forked")):
+            result = run_guest(["/opt/pinguin/bigfork", *arguments], host_env={"MD_NATIVE_MEMORY_MB": "512"})
             self.assertEqual(result.stdout.strip(), expected, result.stderr)
 
     def test_a_free_preferred_address_is_used(self):
