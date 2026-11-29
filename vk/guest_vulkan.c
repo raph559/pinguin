@@ -4,6 +4,7 @@
 #include "generated/vk_functions.h"
 #include "guest_wsi.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,6 +19,14 @@ HOST(vkEnumerateDeviceExtensionProperties);
 
 extern HIDDEN uint32_t mdh_vk_has(uint32_t position);
 extern HIDDEN void (*const mdh_vk_entries[MD_VK_COUNT])(void);
+
+// MD_VK_TRACE=1 logs what programs ask for and which of it is not there, and how creating an instance and a device
+// went: a program that calls a function it did not get crashes without naming it.
+static int tracing(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("MD_VK_TRACE") != NULL;
+    return on;
+}
 
 // The window system extensions vk/guest_wsi.c implements. The host gets VK_KHR_surface and VK_KHR_swapchain too:
 // it knows the image layout presented images are left in. It never sees the other two.
@@ -103,6 +112,7 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
         if (!window_extension(name)) names[host.enabledExtensionCount++] = name;
     }
     VkResult result = mdh_vkCreateInstance(&host, NULL, instance);
+    if (tracing()) fprintf(stderr, "vulkan: vkCreateInstance, %u extensions -> %d\n", host.enabledExtensionCount, result);
     free(names);
     return result;
 }
@@ -112,6 +122,7 @@ VkResult vkCreateDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo *inf
     for (uint32_t i = 0; i < info->enabledExtensionCount; i++)
         if (hidden_extension(info->ppEnabledExtensionNames[i])) return VK_ERROR_EXTENSION_NOT_PRESENT;
     VkResult result = mdh_vkCreateDevice(physical, info, NULL, device);
+    if (tracing()) fprintf(stderr, "vulkan: vkCreateDevice -> %d\n", result);
     if (!result && info->queueCreateInfoCount)
         mdh_wsi_device_created(*device, physical, info->pQueueCreateInfos[0].queueFamilyIndex);
     return result;
@@ -134,7 +145,7 @@ void vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2 *info, VkQueue 
 }
 
 // This library's own entry point for a function the host has, or that the guest implements; NULL otherwise.
-static PFN_vkVoidFunction lookup(const char *name) {
+static PFN_vkVoidFunction find(const char *name) {
     int low = 0, high = MD_VK_COUNT - 1;
     while (low <= high) {
         int middle = (low + high) / 2;
@@ -146,6 +157,12 @@ static PFN_vkVoidFunction lookup(const char *name) {
         else low = middle + 1;
     }
     return mdh_wsi_lookup(name);
+}
+
+static PFN_vkVoidFunction lookup(const char *name) {
+    PFN_vkVoidFunction found = find(name);
+    if (tracing()) fprintf(stderr, "vulkan: asked for %s%s\n", name, found ? "" : ": none");
+    return found;
 }
 
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance instance, const char *name) {

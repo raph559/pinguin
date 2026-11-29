@@ -449,7 +449,7 @@ static BOOL engine_started;
         return;
     }
     if (![self prepareFEXRoot:root path:FEXRootPath]) return;
-    NSArray<NSString *> *env = [self fexVulkanEnvironment];
+    NSArray<NSString *> *env = [[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_TRACE=1"];
     dispatch_group_t helper = dispatch_group_create();
     [self startFEXServer:root env:env group:helper];
     [self runFEX:@"x86 vulkaninfo"
