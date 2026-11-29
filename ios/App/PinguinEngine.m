@@ -1142,9 +1142,13 @@ static BOOL engine_started;
     return NO;
 }
 
+// Java rewrites the code it compiled; FEX notices through 4 KiB write protection, which iOS's 16 KiB pages cannot give
+// exactly, so it compares the code itself instead. And Java starts programs by fork, which copies all of its memory
+// unless the engine saves only the pages written meanwhile (the app's environment, once per launch).
 - (void)startJavaWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    setenv("MD_NATIVE_LAZY_FORK", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *java = @"/home/deck/.pinguin-java/jre/bin/java-pie";
     NSArray<NSString *> *env = [self fexEnvironment];
@@ -1168,8 +1172,8 @@ static BOOL engine_started;
                       [clients addObject:@[fex, java, @"-version"]];
                       [clients addObject:[[@[fex, java, @"-Xint"] arrayByAddingObjectsFromArray:probe]
                           arrayByAddingObject:@"interpreted"]];
-                      [clients addObject:[[@[fex, java] arrayByAddingObjectsFromArray:probe]
-                          arrayByAddingObject:@"all done"]];
+                      [clients addObject:[[@[@"/usr/bin/env", @"FEX_SMCCHECKS=full", fex, java]
+                          arrayByAddingObjectsFromArray:probe] arrayByAddingObject:@"all done"]];
                       return YES;
                   }
                      line:line
@@ -1181,12 +1185,13 @@ static BOOL engine_started;
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    setenv("MD_NATIVE_LAZY_FORK", "1", 1);  // see startJavaWithLine
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
     [env removeObject:@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json"];
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
-                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
+                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1", @"FEX_SMCCHECKS=full"]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:NO
