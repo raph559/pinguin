@@ -943,7 +943,7 @@ static BOOL engine_started;
     // gldepth reads back whether the depth test works (selftest/gldepth.c).
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray arrayWithArray:@[
         [arm arrayByAddingObjectsFromArray:@[@"/opt/pinguin/glxinfo", @"-B"]],
-        [arm arrayByAddingObjectsFromArray:@[@"MD_VK_TRACE_DEPTH=1", @"/opt/pinguin/gldepth"]],
+        [arm arrayByAddingObject:@"/opt/pinguin/gldepth"],
         [brief arrayByAddingObjectsFromArray:armGears]]];
     [self startX11Clients:clients
                  together:NO

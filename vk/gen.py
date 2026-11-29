@@ -16,17 +16,13 @@ OUT = HERE / "generated"
 # start at + 16. GL's are all below (gl/gen.py).
 FIRST = 2048
 HELPERS = 16
-# Functions the guest library wraps (vk/guest_vulkan.c, vk/guest_trace.c).
+# Functions the guest library wraps (vk/guest_vulkan.c).
 CUSTOM = {"vkDestroyDevice", "vkGetDeviceQueue", "vkGetDeviceQueue2",
           "vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkEnumerateInstanceExtensionProperties",
           "vkEnumerateInstanceLayerProperties", "vkEnumerateDeviceExtensionProperties",
           "vkEnumerateDeviceLayerProperties", "vkCreateInstance", "vkCreateDevice", "vkQueueSubmit", "vkQueueSubmit2",
           "vkQueueSubmit2KHR", "vkQueueBindSparse", "vkCmdBindPipeline", "vkGetPhysicalDeviceFeatures",
-          "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFeatures2KHR",
-          # vk/guest_trace.c
-          "vkCreateImage", "vkCreateGraphicsPipelines", "vkCmdBeginRendering", "vkCmdBeginRenderingKHR", "vkCmdSetDepthTestEnable",
-          "vkCmdSetDepthTestEnableEXT", "vkCmdSetDepthWriteEnable", "vkCmdSetDepthWriteEnableEXT",
-          "vkCmdSetDepthCompareOp", "vkCmdSetDepthCompareOpEXT"}
+          "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFeatures2KHR"}
 # What the guest library implements without the host: the window system (vk/guest_wsi.c), so the host never sees a
 # surface or a swapchain, and the debug extensions (vk/guest_debug.c), so it never calls guest functions.
 GUEST = {"vkCreateDebugReportCallbackEXT", "vkDestroyDebugReportCallbackEXT", "vkDebugReportMessageEXT",
