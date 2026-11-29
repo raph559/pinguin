@@ -54,6 +54,7 @@ The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 
 | Python 3.14 (position-independent build, as the iOS app ships it) | iPhone 16 Pro, iOS 27.2.1 | Working |
 | X11: `Xtigervnc` and `xdemineur`, played by touch over RFB | iPhone 16 Pro, iOS 27.2.1 | Working |
 | OpenGL ES and EGL: `es2gears_x11` on ANGLE (Metal, Apple A18 Pro GPU) | iPhone 16 Pro, iOS 27.2.1 | Working, about 60 screen updates per second |
+| Vulkan without a window: list the GPU and fill a buffer on it, on MoltenVK | iPhone 16 Pro, iOS 27.2.1 | Working |
 | X11: `Xtigervnc`, `xdemineur`, `matchbox-window-manager` in one `mdlinux` | Linux test host | Working |
 | OpenGL ES 2.0 to 3.2 and EGL, 945 forwarded calls | Linux test host (Mesa) | Working |
 | Steam ARM64 client: self-update and `steamwebhelper` start | Linux test host | Partial |
