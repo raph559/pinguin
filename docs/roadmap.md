@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 60 (commit bd0008a).
+State on 2026-11-29, build 61 (commit 8ae7095).
 
 ## Goal
 
@@ -55,7 +55,9 @@ Build 58 on the iPhone: the game's engine starts. Unity 2020.3.1f1 initialises w
 
 Build 59's activity reports showed it stuck, not slow: 3 to 5% of a core, no new code, and the main thread in `rt_sigsuspend`. The cause found in the code: `tgkill`, which `pthread_kill` uses, sent its signal to the whole process, so another thread could take the pause meant for one, as Mono's garbage collector does to each thread (that this was what the game waited on is not verified). Build 60 delivers it to the named thread.
 
-Build 60 on the iPhone: the game's C# assemblies load (`Completed reload, in 1.123 seconds`), then Mono stops on `(((guint64)(addr)) >> 32) == 0` in `tramp-amd64.c`. Mono's Linux build expects its code below 4 GiB (`MONO_ARCH_NOMAP32BIT` is only defined elsewhere), so dropping `MAP_32BIT` was not enough. It fails where calls between its code pieces do not fit a 32-bit displacement (`mono_arch_patch_callsite`, Unity's `unity-2020.3-mbe` source). Build 61 places that code within 512 MiB of Mono itself and the layer uses a preferred address for small mappings, as Linux does (tested on the PC; not yet run on the iPhone). Other parts of Mono may still assume low addresses.
+Build 60 on the iPhone: the game's C# assemblies load (`Completed reload, in 1.123 seconds`), then Mono stops on `(((guint64)(addr)) >> 32) == 0` in `tramp-amd64.c`. Mono's Linux build expects its code below 4 GiB (`MONO_ARCH_NOMAP32BIT` is only defined elsewhere), so dropping `MAP_32BIT` was not enough. It fails where calls between its code pieces do not fit a 32-bit displacement (`mono_arch_patch_callsite`, Unity's `unity-2020.3-mbe` source). Build 61 places that code within 512 MiB of Mono itself and the layer uses a preferred address for small mappings, as Linux does (tested on the PC).
+
+Build 61 on the iPhone: past the assertion, the assemblies reload and the game runs at a full core for about 40 s (1.2 GB footprint), then Mono gets `SIGILL` at x86 address `0x7cc59910`, which matches the low 32 bits of an address in the mapped ranges near `0x77c0000000`: Mono truncates code addresses in more places than calls (an inference from the address). So Unity's Linux Mono needs real low addresses; keeping its code close is not enough. The app then died without a crash report, right after Mono's crash handler printed its stack, where it forks to run a debugger: the layer's fork copies all the parent's writable memory. That the fork killed the app is not verified. The dump also showed a thread in the dispatcher's linear search of the memory map (`code_readable`), a likely cost at a million lookups a second.
 
 A general answer would be in the layer: back addresses below 4 GiB with memory elsewhere, translating them in system calls and in each instruction that faults on one. That is a large job, not started.
 
