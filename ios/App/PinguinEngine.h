@@ -16,6 +16,8 @@
 - (void)startGearsWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Xtigervnc with vkcube drawing through MoltenVK (NativeSession.log).
 - (void)startCubeWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// Xtigervnc with the PC (x86-64) vkcube run by FEX through its Vulkan thunk (NativeSession.log).
+- (void)startX86CubeWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Downloads and unpacks Valve's ARM64 Linux Steam client into the guest's home (SteamInstall.log). Runs no guest
 // code, so it does not use the launch's single JIT authorization.
 - (void)installSteamWithLine:(void (^)(NSString *line))line done:(void (^)(NSString *error))done;
@@ -26,9 +28,10 @@
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Runs a small x86-64 program through the FEX-Emu that Steam installed, inside the guest root (NativeFEXTest.log).
 - (void)runFEXTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
-// Checks the guest's Vulkan on the bundled MoltenVK: lists the GPU and has it fill a buffer (NativeVulkanTest.log).
+// Checks the guest's Vulkan on the bundled MoltenVK: lists the GPU and has it fill a buffer, then runs the PC's
+// vulkaninfo through FEX's Vulkan thunk if FEX is installed (NativeVulkanTest.log).
 - (void)runVulkanTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
-// The test ios/tools/device.py asked to run as the app opens ("fextest", "selftest", "vktest" or "vkcube"), once; nil otherwise.
+// The test ios/tools/device.py asked to run as the app opens ("fextest", "selftest", "vktest", "vkcube" or "x86cube"), once; nil otherwise.
 - (NSString *)takeAutorun;
 // Logs every guest process and thread with the syscall it is in (to the open log).
 - (void)dumpState;

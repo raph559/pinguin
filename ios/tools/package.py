@@ -179,6 +179,8 @@ def guest_root(app):
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
               "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/unity-launcher": launcher,
               "/opt/pinguin/x86/no_map32.so": no_map32,
+              # Turns on FEX's Vulkan thunk (FEX_THUNKCONFIG).
+              "/opt/pinguin/x86/thunks.json": b'{"ThunksDB": {"Vulkan": 1}}\n',
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
     native_root(root, app / "NativeRoot.tar", python=standalone_python())
     native_extras(extras, app / "NativeExtras.tar")

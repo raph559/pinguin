@@ -6,7 +6,7 @@ A small test app for running Pinguin on an iPhone or iPad. It runs the engine's 
 - **GL gears:** `es2_info` and `es2gears_x11` drawing through ANGLE on Metal.
 
 **Vulkan** checks the guest's Vulkan on MoltenVK without a window: it lists the GPU and has it fill a buffer.
-**Cube** is a fourth session: Khronos's `vkcube` drawing in a window through the same library.
+**Cube** is a fourth session: Khronos's `vkcube` drawing in a window through the same library. **x86 cube** runs the PC's `vkcube` from Steam's runtime under FEX, its Vulkan calls passed to the same library by FEX's thunk; **Vulkan** also checks the PC's `vulkaninfo` that way.
 
 The X server's screen is shown through its RFB socket, so touches and typed text reach the session.
 

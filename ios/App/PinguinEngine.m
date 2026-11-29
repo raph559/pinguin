@@ -21,6 +21,9 @@
 #include <unistd.h>
 
 static NSString *const NativeRootStamp = @"NativeRoot.version";
+// FEX-Emu as Steam installs it, and the PC (x86-64) root made for it (guest paths).
+static NSString *const FEXDirectory = @"/home/deck/.local/share/Steam/steamapps/common/FEX-Emu";
+static NSString *const FEXRootPath = @"/home/deck/.fexroot";
 
 // Set once guest code has run: the JIT region is authorized for the rest of the launch, though the debugger that
 // authorized it has detached (StikDebug's script answers one brk #0x69).
@@ -371,6 +374,9 @@ static BOOL engine_started;
         [self emit:@"Vulkan test started"];
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
         if (root && [self registerHostGraphics]) {
+            // The engine reads these from the app's own environment, once per launch.
+            setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+            setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
             dispatch_block_t watchdog = dispatch_block_create(0, ^{
                 [self emit:@"FAIL Vulkan: still running after 45 s, killing it"];
                 [self dumpState];
@@ -383,12 +389,75 @@ static BOOL engine_started;
                           extraEnv:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk"]];
             dispatch_block_cancel(watchdog);
             [self emit:[NSString stringWithFormat:@"%@ Vulkan: status %d", status ? @"FAIL" : @"PASS", status]];
+            [self checkX86Vulkan:root];
         }
         [self emit:@"Vulkan test finished"];
         [self->_logFile closeFile];
         self->_logFile = nil;
         dispatch_async(dispatch_get_main_queue(), finished);
     });
+}
+
+- (NSArray<NSString *> *)fexEnvironment {
+    return @[@"FEX_PORTABLE=1", @"FEX_SILENTLOG=0", @"FEX_OUTPUTLOG=stderr",
+             [@"FEX_ROOTFS=" stringByAppendingString:FEXRootPath],
+             [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", FEXDirectory]];
+}
+
+// With FEX's Vulkan thunk: x86 programs' libvulkan is FEX's own (GuestThunks), which calls the ARM64 libvulkan in
+// /opt/pinguin/vk through FEX's host side. The x86 loader skips the ARM64 library it also finds on that path.
+- (NSArray<NSString *> *)fexVulkanEnvironment {
+    NSMutableArray<NSString *> *env = [[self fexEnvironment] mutableCopy];
+    [env removeLastObject];
+    [env addObjectsFromArray:@[
+        [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib:/opt/pinguin/vk", FEXDirectory],
+        @"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json",
+        [NSString stringWithFormat:@"FEX_THUNKHOSTLIBS=%@/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks", FEXDirectory],
+        [NSString stringWithFormat:@"FEX_THUNKGUESTLIBS=%@/usr/share/fex-emu/GuestThunks", FEXDirectory]]];
+    return env;
+}
+
+- (BOOL)fexInstalled:(NSURL *)root {
+    return [NSFileManager.defaultManager
+        fileExistsAtPath:[root.path stringByAppendingFormat:@"%@/usr/bin/FEX", FEXDirectory]];
+}
+
+// Where FEX's helper puts its socket; a stale one from an earlier run would be mistaken for a running helper.
+- (NSString *)clearFEXServer:(NSURL *)root {
+    NSString *server = [root.path stringByAppendingFormat:@"%@/usr/bin/fex-emu/Server", FEXDirectory];
+    [NSFileManager.defaultManager removeItemAtPath:server error:nil];
+    return [server stringByAppendingPathComponent:@"1000.FEXServer.Socket"];
+}
+
+// Starts the helper and waits for its socket.
+- (void)startFEXServer:(NSURL *)root env:(NSArray<NSString *> *)env group:(dispatch_group_t)group {
+    NSString *socket = [self clearFEXServer:root];
+    NSString *server = [FEXDirectory stringByAppendingString:@"/usr/bin/FEXServer"];
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [self run:@[server, @"-f", @"-p", @"60"] root:root x18Raw:NO extraEnv:env];
+    });
+    NSDate *began = NSDate.date;
+    while (![NSFileManager.defaultManager fileExistsAtPath:socket] && -began.timeIntervalSinceNow < 60)
+        usleep(100 * 1000);
+    [self emit:[NSString stringWithFormat:@"FEXServer ready after %.1f s", -began.timeIntervalSinceNow]];
+}
+
+// The PC's own vulkaninfo, through FEX's Vulkan thunk: it must see the GPU, without a window.
+- (void)checkX86Vulkan:(NSURL *)root {
+    if (![self fexInstalled:root]) {
+        [self emit:@"x86 Vulkan not checked: FEX-Emu is not installed (Steam installs it with the first PC game)"];
+        return;
+    }
+    if (![self prepareFEXRoot:root path:FEXRootPath]) return;
+    NSArray<NSString *> *env = [self fexVulkanEnvironment];
+    dispatch_group_t helper = dispatch_group_create();
+    [self startFEXServer:root env:env group:helper];
+    [self runFEX:@"x86 vulkaninfo"
+            argv:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"],
+                   [FEXRootPath stringByAppendingString:@"/usr/bin/vulkaninfo"], @"--summary"]
+          status:0 root:root env:env limit:45];
+    md_native_kill_all();
+    dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
 }
 
 // FEX connects to a helper, FEXServer, that it would start itself by forking without exec, which the layer cannot
@@ -403,16 +472,12 @@ static BOOL engine_started;
         [self emitBuild];
         [self emit:@"FEX test started"];
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
-        NSString *fex = @"/home/deck/.local/share/Steam/steamapps/common/FEX-Emu";
-        NSString *bin = [fex stringByAppendingString:@"/usr/bin"];
-        if (root && ![NSFileManager.defaultManager
-                        fileExistsAtPath:[root.path stringByAppendingString:[bin stringByAppendingString:@"/FEX"]]]) {
+        NSString *bin = [FEXDirectory stringByAppendingString:@"/usr/bin"];
+        if (root && ![self fexInstalled:root]) {
             [self emit:@"FAIL FEX test: FEX-Emu is not installed (Steam installs it with the first PC game)"];
             root = nil;
         }
         if (root) {
-            NSString *server = [bin stringByAppendingString:@"/fex-emu/Server"];
-            [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingString:server] error:nil];
             // The engine reads these from the app's own environment, once per launch.
             setenv("MD_NATIVE_LOG_EXITS", "1", 1);
             setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
@@ -420,26 +485,12 @@ static BOOL engine_started;
             char low[512];
             pinguin_probe_low_memory(low, sizeof(low));
             [self emit:@(low)];
-            NSString *rootfs = @"/home/deck/.fexroot";
+            NSString *rootfs = FEXRootPath;
             BOOL libraries = [self prepareFEXRoot:root path:rootfs];
-            NSArray<NSString *> *env = @[@"FEX_PORTABLE=1", @"FEX_SILENTLOG=0", @"FEX_OUTPUTLOG=stderr",
-                                         [@"FEX_ROOTFS=" stringByAppendingString:rootfs],
-                                         [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", fex]];
+            NSArray<NSString *> *env = [self fexEnvironment];
             dispatch_group_t helper = dispatch_group_create();
-            NSString *socket = [root.path stringByAppendingString:
-                                   [server stringByAppendingString:@"/1000.FEXServer.Socket"]];
             // Also after a run that had to be killed, which takes the server with it.
-            void (^startServer)(void) = ^{
-                [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingString:server] error:nil];
-                dispatch_group_async(helper, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                    [self run:@[[bin stringByAppendingString:@"/FEXServer"], @"-f", @"-p", @"60"] root:root x18Raw:NO
-                        extraEnv:env];
-                });
-                NSDate *began = NSDate.date;
-                while (![NSFileManager.defaultManager fileExistsAtPath:socket] && -began.timeIntervalSinceNow < 60)
-                    usleep(100 * 1000);
-                [self emit:[NSString stringWithFormat:@"FEXServer ready after %.1f s", -began.timeIntervalSinceNow]];
-            };
+            void (^startServer)(void) = ^{ [self startFEXServer:root env:env group:helper]; };
             startServer();
             NSString *emulator = [bin stringByAppendingString:@"/FEX"];
             BOOL alive = [self runFEX:@"1 (x86 without libraries)" argv:@[emulator, @"/opt/pinguin/x86hello"]
@@ -539,13 +590,14 @@ static BOOL engine_started;
 // Starts the X server, connects the display, then runs each client in order (DISPLAY=:0 plus `env`).
 - (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients env:(NSArray<NSString *> *)env gl:(BOOL)gl
                    line:(void (^)(NSString *))line attach:(void (^)(int))attach {
-    [self startX11Clients:clients together:NO env:env gl:gl line:line attach:attach];
+    [self startX11Clients:clients together:NO env:env gl:gl prepare:nil line:line attach:attach];
 }
 
 // `together`: the first client starts alone (a window manager), the others a second later and side by side;
-// otherwise each client runs after the previous one exits.
+// otherwise each client runs after the previous one exits. `prepare`, if any, gets the root first and may refuse.
 - (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients together:(BOOL)together env:(NSArray<NSString *> *)env
-                     gl:(BOOL)gl line:(void (^)(NSString *))line attach:(void (^)(int))attach {
+                     gl:(BOOL)gl prepare:(BOOL (^)(NSURL *root))prepare line:(void (^)(NSString *))line
+                 attach:(void (^)(int))attach {
     _line = [line copy];
     unsigned session = _generation;  // a stop bumps it: this session then starts nothing more
     dispatch_async(_queue, ^{
@@ -554,7 +606,7 @@ static BOOL engine_started;
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
         [self emitBuild];
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
-        if (!root || (gl && ![self registerHostGraphics])) return;
+        if (!root || (gl && ![self registerHostGraphics]) || (prepare && !prepare(root))) return;
         [self writeResolver:root];
         if (self->_generation != session) return;  // stopped while the root was being prepared
         for (NSString *stale in @[@"tmp/screen", @"tmp/.X0-lock", @"tmp/.X11-unix/X0"])
@@ -628,7 +680,7 @@ static BOOL engine_started;
                             @[@"/opt/pinguin/xdemineur", @"-m", @"45"],
                             @[@"/opt/pinguin/es2gears_x11"],
                             @[@"/usr/bin/xmessage", @"-center", @"Pinguin desktop: switch windows from the title bar."]]
-                 together:YES env:@[@"LD_LIBRARY_PATH=/opt/pinguin/gl"] gl:YES line:line attach:attach];
+                 together:YES env:@[@"LD_LIBRARY_PATH=/opt/pinguin/gl"] gl:YES prepare:nil line:line attach:attach];
 }
 
 // The guest resolves names with the servers iOS uses now (Wi-Fi, cellular or a VPN), public ones as a fallback.
@@ -825,7 +877,7 @@ static BOOL engine_started;
                             // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
                             @"MALLOC_ARENA_MAX=2",
                             [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/steamrtarm64:%@/steamrtarm64/panorama", steam, steam]]
-                       gl:NO line:line attach:attach];
+                       gl:NO prepare:nil line:line attach:attach];
 }
 
 // Khronos's vkcube on the guest's Vulkan; the library logs the frame rate.
@@ -833,6 +885,30 @@ static BOOL engine_started;
     [self startStatsFollowing:nil];
     [self startX11Clients:@[@[@"/opt/pinguin/vk/vkcube", @"--wsi", @"xcb", @"--width", @"360", @"--height", @"360"]]
                       env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk", @"MD_VK_STATS=1"] gl:YES line:line attach:attach];
+}
+
+// The PC's own vkcube through FEX and its Vulkan thunk. FEX's helper is the first client; vkcube starts 1.5 s later
+// (the helper is ready within 0.1 s on the phone).
+- (void)startX86CubeWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    [self startStatsFollowing:nil];
+    NSString *bin = [FEXDirectory stringByAppendingString:@"/usr/bin/"];
+    [self startX11Clients:@[@[[bin stringByAppendingString:@"FEXServer"], @"-f", @"-p", @"60"],
+                            @[[bin stringByAppendingString:@"FEX"], [FEXRootPath stringByAppendingString:@"/usr/bin/vkcube"],
+                              @"--wsi", @"xcb", @"--width", @"360", @"--height", @"360"]]
+                 together:YES
+                      env:[[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_STATS=1"]
+                       gl:YES
+                  prepare:^BOOL(NSURL *root) {
+                      if (![self fexInstalled:root]) {
+                          [self emit:@"FAIL x86 cube: FEX-Emu is not installed"];
+                          return NO;
+                      }
+                      if (![self prepareFEXRoot:root path:FEXRootPath]) return NO;
+                      [self clearFEXServer:root];
+                      return YES;
+                  }
+                     line:line
+                   attach:attach];
 }
 
 - (void)startGearsWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
