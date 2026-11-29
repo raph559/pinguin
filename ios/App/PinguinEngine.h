@@ -27,6 +27,8 @@
 // Mojang's x86 Java 8, from the guest's home, run by FEX: its version, then a small program interpreted and compiled
 // (NativeSession.log).
 - (void)startJavaWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// Minecraft 1.7.10, as a Linux PC runs it, on that Java (NativeSession.log).
+- (void)startMinecraftWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Downloads and unpacks Valve's ARM64 Linux Steam client into the guest's home (SteamInstall.log). Runs no guest
 // code, so it does not use the launch's single JIT authorization.
 - (void)installSteamWithLine:(void (^)(NSString *line))line done:(void (^)(NSString *error))done;

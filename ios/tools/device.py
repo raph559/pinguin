@@ -50,7 +50,8 @@ TESTS = {"fextest": ("NativeFEXTest.log", "FEX test finished"), "selftest": ("Na
          # The first frame rate report: of the window check, or of the game if that one fails.
          "godot": ("NativeSession.log", "vulkan: presented"),
          # The last of the three Java runs says so.
-         "java": ("NativeSession.log", "probe: passed, all done")}
+         "java": ("NativeSession.log", "probe: passed, all done"),
+         "minecraft": ("NativeSession.log", "vulkan: presented")}
 PIECE = 128 * 1024
 DEBUGGER = "com.apple.internal.dt.remote.debugproxy"
 JIT_PAGE = 16384
@@ -324,7 +325,8 @@ async def main():
     parser.add_argument("--test", choices=TESTS, default="fextest")
     parser.add_argument("--no-install", action="store_true", help="only run the test with what is installed")
     parser.add_argument("--engine", type=Path, help="also copy this Godot engine (tools/build-godot.sh) to the phone")
-    parser.add_argument("--java", type=Path, help="also copy java-test.tar, Java for the java test, to the phone")
+    parser.add_argument("--java", type=Path, nargs="+",
+                        help="also copy java-test.tar and minecraft.tar, for the java and minecraft tests, to the phone")
     parser.add_argument("--tap", action="store_true", help="do not start Pinguin; you tap it on the phone")
     options = parser.parse_args()
     if not options.host:
@@ -347,8 +349,8 @@ async def main():
 
     if options.engine:
         await on_phone(options.host, lambda files, _: put_engine(files, options.engine), "copying the engine")
-    if options.java:
-        await on_phone(options.host, lambda files, _: put_engine(files, options.java, JAVA), "copying Java")
+    for archive in options.java or []:
+        await on_phone(options.host, lambda files, _: put_engine(files, archive, JAVA), "copying Java")
 
     async def ask(files, container):
         info = (await app_info(files))[1]

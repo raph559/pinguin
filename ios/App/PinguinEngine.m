@@ -1105,22 +1105,25 @@ static BOOL engine_started;
 
 // Java on its own, as Minecraft needs it: Mojang's x86 Java 8 under FEX, from the guest's home (ios/tools/device.py
 // --java), running a small program that computes, fills the heap from four threads and starts another program.
-- (BOOL)prepareJava:(NSURL *)root {
+// Unpacks `name` in the Java folder, if it is there and new; then says whether `needed` is in place.
+- (BOOL)prepareJava:(NSURL *)root archive:(NSString *)name folders:(NSArray<NSString *> *)folders
+             needed:(NSString *)needed {
     NSURL *dir = [root URLByAppendingPathComponent:@"home/deck/.pinguin-java" isDirectory:YES];
-    NSURL *archiveURL = [dir URLByAppendingPathComponent:@"java-test.tar"];
-    NSURL *stamp = [dir URLByAppendingPathComponent:@".unpacked"];
+    NSURL *archiveURL = [dir URLByAppendingPathComponent:name];
+    NSURL *stamp = [dir URLByAppendingPathComponent:[@".unpacked-" stringByAppendingString:name]];
     NSNumber *size = nil;
     [archiveURL getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
     if (size && ![size.stringValue isEqualToString:[NSString stringWithContentsOfURL:stamp encoding:NSUTF8StringEncoding
                                                                               error:nil]]) {
-        [self emit:@"unpacking Java"];
-        for (NSString *old in @[@"jre", @"probe"])
+        [self emit:[@"unpacking " stringByAppendingString:name]];
+        // Only what the archive brings: the game's own saves and settings stay.
+        for (NSString *old in folders)
             [NSFileManager.defaultManager removeItemAtURL:[dir URLByAppendingPathComponent:old] error:nil];
         if ([self unpack:archiveURL into:dir])
             [size.stringValue writeToURL:stamp atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
-    if ([NSFileManager.defaultManager fileExistsAtPath:[dir.path stringByAppendingString:@"/jre/bin/java"]]) return YES;
-    [self emit:@"FAIL Java: it is not on the phone (ios/tools/device.py --java)"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:[dir.path stringByAppendingPathComponent:needed]]) return YES;
+    [self emit:[NSString stringWithFormat:@"FAIL Java: %@ is not on the phone (ios/tools/device.py --java)", name]];
     return NO;
 }
 
@@ -1141,13 +1144,74 @@ static BOOL engine_started;
                           [self emit:@"FAIL Java: FEX-Emu is not installed"];
                           return NO;
                       }
-                      if (![self prepareFEXRoot:root path:FEXRootPath] || ![self prepareJava:root]) return NO;
+                      if (![self prepareFEXRoot:root path:FEXRootPath] ||
+                          ![self prepareJava:root archive:@"java-test.tar" folders:@[@"jre", @"probe"]
+                                      needed:@"jre/bin/java"])
+                          return NO;
                       [self startFEXServer:root env:env group:dispatch_group_create()];
                       [clients addObject:@[fex, java, @"-version"]];
                       [clients addObject:[[@[fex, java, @"-Xint"] arrayByAddingObjectsFromArray:probe]
                           arrayByAddingObject:@"interpreted"]];
                       [clients addObject:[[@[fex, java] arrayByAddingObjectsFromArray:probe]
                           arrayByAddingObject:@"all done"]];
+                      return YES;
+                  }
+                     line:line
+                   attach:attach];
+}
+
+// Minecraft 1.7.10 from minecraft.tar (Mojang's own files for x86-64 Linux), on that Java under FEX, its OpenGL passed
+// through FEX's thunk to zink. It starts offline under a placeholder name, without an account.
+- (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    [self startStatsFollowing:nil];
+    setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
+    NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
+    NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
+    [env removeObject:@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json"];
+    [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
+                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
+    NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
+    [self startX11Clients:clients
+                 together:NO
+                      env:env
+                       gl:YES
+                  prepare:^BOOL(NSURL *root) {
+                      if (![self fexInstalled:root]) {
+                          [self emit:@"FAIL Minecraft: FEX-Emu is not installed"];
+                          return NO;
+                      }
+                      if (![self prepareFEXRoot:root path:FEXRootPath] ||
+                          ![self prepareJava:root archive:@"java-test.tar" folders:@[@"jre", @"probe"]
+                                      needed:@"jre/bin/java"] ||
+                          ![self prepareJava:root archive:@"minecraft.tar"
+                                     folders:@[@"mc1710/libraries", @"mc1710/natives", @"mc1710/assets"]
+                                      needed:@"mc1710/client.jar"])
+                          return NO;
+                      NSString *at = [root.path stringByAppendingString:game];
+                      NSData *data = [NSData dataWithContentsOfFile:[at stringByAppendingString:@"/launch.json"]];
+                      NSDictionary *launch = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+                      NSMutableArray<NSString *> *jars = [NSMutableArray array];
+                      for (NSString *jar in launch[@"classpath"])
+                          [jars addObject:[game stringByAppendingPathComponent:jar]];
+                      if (!jars.count) {
+                          [self emit:@"FAIL Minecraft: launch.json does not say what to run"];
+                          return NO;
+                      }
+                      NSString *world = [game stringByAppendingString:@"/game"];
+                      [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
+                                              withIntermediateDirectories:YES attributes:nil error:nil];
+                      [self startFEXServer:root env:env group:dispatch_group_create()];
+                      [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java"], @"-Xmx768m",
+                                           [@"-Djava.library.path=" stringByAppendingString:
+                                               [game stringByAppendingString:@"/natives"]],
+                                           @"-Dorg.lwjgl.util.Debug=true", @"-cp", [jars componentsJoinedByString:@":"],
+                                           launch[@"mainClass"], @"--username", @"Pinguin", @"--version", @"1.7.10",
+                                           @"--gameDir", world, @"--assetsDir", [game stringByAppendingString:@"/assets"],
+                                           @"--assetIndex", launch[@"assetIndex"],
+                                           @"--uuid", @"00000000000000000000000000000000", @"--accessToken", @"0",
+                                           @"--userProperties", @"{}", @"--userType", @"legacy",
+                                           @"--width", @"854", @"--height", @"480"]];
                       return YES;
                   }
                      line:line

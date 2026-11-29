@@ -7,6 +7,7 @@ A small test app for running Pinguin on an iPhone or iPad. It runs the engine's 
 
 **Vulkan** checks the guest's Vulkan on MoltenVK without a window: it lists the GPU and has it fill a buffer.
 **Java** runs Mojang's x86 Java 8 under FEX (packed into `java-test.tar` and copied with `device.py --java`; the app unpacks it): its version, then a small program, interpreted and then compiled, that computes, fills the heap from four threads and starts another program.
+**Minecraft** runs Minecraft 1.7.10 on that Java as a Linux PC does: Mojang's own jars, x86 natives and assets, packed into `minecraft.tar` with a `launch.json` naming the classpath, OpenGL through FEX's thunk to zink, offline under a placeholder name.
 **Godot game** runs the first installed Godot 4.7 game: its own data on a position-independent build of the official engine (`tools/build-godot.sh`, copied with `device.py --engine`), since the game's program is that engine at a fixed address iOS keeps unmapped. A session's log is `NativeSession.log`, and the three before it are kept (`.1.log` to `.3.log`). When the screen has not changed for 10 s after drawing for a while, every thread's state is written to the log.
 
 Every session has sound (ALSA's default device, `selftest/asound.conf`, through `/dev/pinguin-audio`) and a controller: one paired with the iPhone drives a virtual Xbox 360 pad at `/dev/input/event0`.
