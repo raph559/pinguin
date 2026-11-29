@@ -4,7 +4,7 @@ a test as it opens, waits for the result and saves the log.
 Known limit: starting it fails right after an install, because LiveContainer only patches and signs a changed app
 when you tap it in its own list. The script then asks you to tap Pinguin. Starting it from here has not worked yet.
 
-    uvx --from pymobiledevice3 python ios/tools/device.py --host PHONE_ADDRESS [--test fextest|selftest|vktest|vkcube|x86cube]
+    uvx --from pymobiledevice3 python ios/tools/device.py --host PHONE_ADDRESS [--test fextest|selftest|vktest|vkcube|x86cube|godot]
 
 The phone must be paired with this PC, unlocked, reachable over Wi-Fi (PINGUIN_PHONE can hold its address) and in
 developer mode with its developer image mounted (StikDebug needs both too). Pinguin must already be installed in
@@ -44,7 +44,9 @@ TESTS = {"fextest": ("NativeFEXTest.log", "FEX test finished"), "selftest": ("Na
          "vktest": ("NativeVulkanTest.log", "Vulkan test finished"),
          # A session, which runs until Stop: the first frame rate report shows the cube is drawing.
          "vkcube": ("NativeSession.log", "vulkan: presented"),
-         "x86cube": ("NativeSession.log", "vulkan: presented")}
+         "x86cube": ("NativeSession.log", "vulkan: presented"),
+         # The first frame rate report: of the window check, or of the game if that one fails.
+         "godot": ("NativeSession.log", "vulkan: presented")}
 PIECE = 128 * 1024
 DEBUGGER = "com.apple.internal.dt.remote.debugproxy"
 JIT_PAGE = 16384
@@ -177,6 +179,22 @@ async def install(files, unpacked, keep):
             await files.set_file_contents(RECORD, json.dumps(await record_of(files, remote, local)).encode())
 
 
+# Where the app looks for the Godot engine (tools/build-godot.sh): in the guest's home, which builds keep.
+ENGINES = "NativeRoot/home/deck/.pinguin-godot"
+
+
+async def put_engine(files, local):
+    info = (await app_info(files))[1]
+    folder = f"{support_directory(info)}/{ENGINES}"
+    remote = f"{folder}/{local.name}"
+    if await files.exists(remote) and int((await files.stat(remote))["st_size"]) == local.stat().st_size:
+        print(f"  {local.name}: already on the phone", flush=True)
+        return
+    print(f"  {local.name} ({local.stat().st_size >> 20} MiB)", flush=True)
+    await files.makedirs(folder)
+    await copy(files, local, remote, part_of(remote, local))
+
+
 async def read(files, path, offset, length):
     handle = await files.fopen(path, "r")
     try:
@@ -300,6 +318,7 @@ async def main():
     parser.add_argument("--ipa", type=Path, help="default: the newest one in ios/build")
     parser.add_argument("--test", choices=TESTS, default="fextest")
     parser.add_argument("--no-install", action="store_true", help="only run the test with what is installed")
+    parser.add_argument("--engine", type=Path, help="also copy this Godot engine (tools/build-godot.sh) to the phone")
     parser.add_argument("--tap", action="store_true", help="do not start Pinguin; you tap it on the phone")
     options = parser.parse_args()
     if not options.host:
@@ -319,6 +338,9 @@ async def main():
             print(f"Installing build {build}.", flush=True)
             await on_phone(options.host, lambda files, _: install(files, unpacked, logs / "LCAppInfo.before.plist"),
                            "installing")
+
+    if options.engine:
+        await on_phone(options.host, lambda files, _: put_engine(files, options.engine), "copying the engine")
 
     async def ask(files, container):
         info = (await app_info(files))[1]

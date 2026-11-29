@@ -898,6 +898,112 @@ static BOOL engine_started;
                       env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk", @"MD_VK_STATS=1"] gl:YES line:line attach:attach];
 }
 
+// The guest path of the first installed Godot game whose engine tools/build-godot.sh can stand in for: a program
+// ending in "GDPC", its data appended, of the engine's minor version.
+- (NSString *)findGodotGame:(NSURL *)root major:(uint32_t)major minor:(uint32_t)minor {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *common = @"/home/deck/.local/share/Steam/steamapps/common";
+    for (NSString *folder in [files contentsOfDirectoryAtPath:[root.path stringByAppendingString:common] error:nil]) {
+        NSString *game = [common stringByAppendingPathComponent:folder];
+        for (NSString *entry in [files contentsOfDirectoryAtPath:[root.path stringByAppendingString:game] error:nil]) {
+            if (![entry hasSuffix:@".x86_64"]) continue;
+            NSString *program = [game stringByAppendingPathComponent:entry];
+            NSFileHandle *file =
+                [NSFileHandle fileHandleForReadingAtPath:[root.path stringByAppendingString:program]];
+            unsigned long long size = [file seekToEndOfFile];
+            if (size < 12) continue;
+            [file seekToFileOffset:size - 12];
+            NSData *tail = [file readDataOfLength:12];
+            uint64_t length = 0;
+            if (tail.length != 12 || memcmp((const char *)tail.bytes + 8, "GDPC", 4)) continue;
+            memcpy(&length, tail.bytes, 8);
+            if (length > size - 12) continue;
+            [file seekToFileOffset:size - 12 - length];
+            NSData *header = [file readDataOfLength:20];
+            uint32_t words[5] = {0};
+            if (header.length != 20) continue;
+            memcpy(words, header.bytes, 20);  // magic, format, major, minor, patch
+            if (words[2] != major || words[3] != minor) {
+                [self emit:[NSString stringWithFormat:@"%@ is made with Godot %u.%u, not %u.%u", folder, words[2],
+                                                      words[3], major, minor]];
+                continue;
+            }
+            return program;
+        }
+    }
+    return nil;
+}
+
+// A Godot game's program is its engine at a fixed low address, which iOS has not, with the game's data appended. A
+// position-independent build of the same engine (tools/build-godot.sh) runs that data instead, from a folder beside
+// the game holding links to its libraries: Godot looks for them next to its own program. The game's files are not
+// changed.
+- (NSArray<NSString *> *)prepareGodotGame:(NSURL *)root {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *engine = @"/home/deck/.pinguin-godot/godot-4.7.2.x86_64";
+    if (![files fileExistsAtPath:[root.path stringByAppendingString:engine]]) {
+        [self emit:@"FAIL Godot game: the engine is not on the phone (ios/tools/device.py --engine)"];
+        return nil;
+    }
+    NSString *program = [self findGodotGame:root major:4 minor:7];
+    if (!program) {
+        [self emit:@"FAIL Godot game: no installed Godot 4.7 game found"];
+        return nil;
+    }
+    NSString *game = program.stringByDeletingLastPathComponent, *name = program.lastPathComponent;
+    NSString *scratch = [@"/home/deck/.pinguin-godot/games/" stringByAppendingString:game.lastPathComponent];
+    NSString *dir = [root.path stringByAppendingString:scratch];
+    // Only links and a copy of the engine made here; removing a link leaves its target.
+    [files removeItemAtPath:dir error:nil];
+    [files createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *entry in [files contentsOfDirectoryAtPath:[root.path stringByAppendingString:game] error:nil]) {
+        if ([entry isEqualToString:name]) continue;
+        [files createSymbolicLinkAtPath:[dir stringByAppendingPathComponent:entry]
+                    withDestinationPath:[game stringByAppendingPathComponent:entry] error:nil];
+    }
+    NSError *error = nil;
+    NSString *copy = [dir stringByAppendingPathComponent:name];
+    if (![files copyItemAtPath:[root.path stringByAppendingString:engine] toPath:copy error:&error] ||
+        ![files setAttributes:@{NSFilePosixPermissions : @0755} ofItemAtPath:copy error:&error]) {
+        [self emit:[NSString stringWithFormat:@"FAIL Godot game: %@", error.localizedDescription]];
+        return nil;
+    }
+    [self emit:[NSString stringWithFormat:@"Godot game set up: %@", game.lastPathComponent]];
+    return @[[scratch stringByAppendingPathComponent:name], program];
+}
+
+// The first installed Godot game, on the rebuilt engine under FEX, after a short window check with the PC's vkcube
+// through the same kind of window as Godot's (Xlib).
+- (void)startGodotGameWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    [self startStatsFollowing:nil];
+    NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
+    NSArray<NSString *> *env = [[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_STATS=1"];
+    NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
+    [self startX11Clients:clients
+                 together:NO
+                      env:env
+                       gl:YES
+                  prepare:^BOOL(NSURL *root) {
+                      if (![self fexInstalled:root]) {
+                          [self emit:@"FAIL Godot game: FEX-Emu is not installed"];
+                          return NO;
+                      }
+                      if (![self prepareFEXRoot:root path:FEXRootPath]) return NO;
+                      NSArray<NSString *> *game = [self prepareGodotGame:root];
+                      if (!game) return NO;
+                      [self startFEXServer:root env:env group:dispatch_group_create()];
+                      [clients addObject:@[fex, [FEXRootPath stringByAppendingString:@"/usr/bin/vkcube"], @"--wsi",
+                                           @"xlib", @"--c", @"30", @"--width", @"360", @"--height", @"360"]];
+                      [clients addObject:@[fex, game[0], @"--main-pack", game[1], @"--display-driver", @"x11",
+                                           @"--rendering-driver", @"vulkan", @"--resolution",
+                                           self->_geometry ?: @"854x480", @"--position", @"0,0", @"--audio-driver",
+                                           @"Dummy", @"--verbose"]];
+                      return YES;
+                  }
+                     line:line
+                   attach:attach];
+}
+
 // The PC's own vkcube through FEX and its Vulkan thunk. FEX's helper is the first client; vkcube starts 1.5 s later
 // (the helper is ready within 0.1 s on the phone).
 - (void)startX86CubeWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {

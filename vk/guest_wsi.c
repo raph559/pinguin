@@ -278,6 +278,7 @@ struct swapchain {
     struct { uint32_t family; VkCommandPool pool; } pools[MAX_POOLS];
     struct image images[MAX_IMAGES];
     uint64_t presented_at, report_at, reported;  // nanoseconds, and frames since the last report
+    uint64_t presenting;                         // nanoseconds spent copying and sending them
 };
 
 static struct swapchain *swapchain_of(VkSwapchainKHR handle) { return (struct swapchain *)(uintptr_t)handle; }
@@ -512,10 +513,12 @@ static void pace(struct swapchain *s) {
     s->reported++;
     uint64_t since = s->presented_at - s->report_at;
     if (since < 5000000000u) return;
-    fprintf(stderr, "vulkan: presented %llu frames, %.1f per second\n", (unsigned long long)s->reported,
-            (double)s->reported * 1e9 / (double)since);
+    fprintf(stderr, "vulkan: presented %llu frames, %.1f per second, %.1f ms each to copy and send\n",
+            (unsigned long long)s->reported, (double)s->reported * 1e9 / (double)since,
+            (double)s->presenting / (double)s->reported / 1e6);
     s->report_at = s->presented_at;
     s->reported = 0;
+    s->presenting = 0;
 }
 
 VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
@@ -533,6 +536,7 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         commands[i] = image->commands;
     }
     struct swapchain *first = swapchain_of(info->pSwapchains[0]);
+    uint64_t began = now_ns();
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
                            .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages,
                            .commandBufferCount = n, .pCommandBuffers = commands};
@@ -551,6 +555,7 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         if (info->pResults) info->pResults[i] = one;
         if (one) result = one;
     }
+    first->presenting += now_ns() - began;
     pace(first);
     return result;
 }
