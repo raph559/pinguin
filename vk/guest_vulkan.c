@@ -1,32 +1,46 @@
 // The guest's libvulkan.so.1. There is no loader and no driver below it: calls go to the host's Vulkan
-// (vk/host_vk.c). vk/generated/vk_stubs.S has every entry point except the ones here.
+// (vk/host_vk.c). vk/generated/vk_stubs.S has every entry point except the ones here and the window system's
+// (vk/guest_wsi.c).
 #include "generated/vk_functions.h"
+#include "guest_wsi.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <vulkan/vulkan.h>
 
-#define HIDDEN __attribute__((visibility("hidden")))
 #define HOST(name) extern HIDDEN __typeof__(name) mdh_##name
 HOST(vkCreateInstance);
 HOST(vkCreateDevice);
+HOST(vkDestroyDevice);
+HOST(vkGetDeviceQueue);
+HOST(vkGetDeviceQueue2);
 HOST(vkEnumerateInstanceExtensionProperties);
 HOST(vkEnumerateDeviceExtensionProperties);
 
 extern HIDDEN uint32_t mdh_vk_has(uint32_t position);
 extern HIDDEN void (*const mdh_vk_entries[MD_VK_COUNT])(void);
 
-// Not offered: anything needing a window system, which the layer does not have for Vulkan yet, and anything that
-// would have the host call functions in the guest.
+// The window system extensions vk/guest_wsi.c implements. The host gets VK_KHR_surface and VK_KHR_swapchain too:
+// it knows the image layout presented images are left in. It never sees the other two.
+static const VkExtensionProperties window_extensions[] = {{"VK_KHR_xcb_surface", 6}, {"VK_KHR_xlib_surface", 6}};
+
+static int window_extension(const char *name) {
+    return !strcmp(name, window_extensions[0].extensionName) || !strcmp(name, window_extensions[1].extensionName);
+}
+
+// Not offered: the rest of the window system extensions, and anything that would have the host call functions in the
+// guest.
 static int hidden_extension(const char *name) {
-    static const char *const parts[] = {"surface", "swapchain", "display", "incremental_present", "debug_utils",
-                                        "debug_report", "debug_marker", "device_memory_report"};
+    if (!strcmp(name, "VK_KHR_surface") || !strcmp(name, "VK_KHR_swapchain") || window_extension(name)) return 0;
+    static const char *const parts[] = {"surface", "swapchain", "display", "incremental_present", "present_id",
+                                        "present_wait", "debug_utils", "debug_report", "debug_marker",
+                                        "device_memory_report"};
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
         if (strstr(name, parts[i])) return 1;
     return 0;
 }
 
-// Answers both the counting and the filling call from the host's list without the hidden extensions.
+// Answers both the counting and the filling call from the host's list without the hidden extensions, and for the
+// instance with the guest's own window system extensions.
 static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint32_t *count,
                                 VkExtensionProperties *out) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
@@ -34,14 +48,17 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
     VkResult result = device ? mdh_vkEnumerateDeviceExtensionProperties(device, NULL, &total, NULL)
                              : mdh_vkEnumerateInstanceExtensionProperties(NULL, &total, NULL);
     if (result < 0) return result;
-    VkExtensionProperties *all = calloc(total ? total : 1, sizeof(*all));
+    uint32_t extra = device ? 0 : sizeof(window_extensions) / sizeof(window_extensions[0]);
+    VkExtensionProperties *all = calloc(total + extra + 1, sizeof(*all));
     if (!all) return VK_ERROR_OUT_OF_HOST_MEMORY;
     result = device ? mdh_vkEnumerateDeviceExtensionProperties(device, NULL, &total, all)
                     : mdh_vkEnumerateInstanceExtensionProperties(NULL, &total, all);
     uint32_t kept = 0, written = 0;
-    for (uint32_t i = 0; result >= 0 && i < total; i++) {
-        if (hidden_extension(all[i].extensionName)) continue;
-        if (out && written < *count) out[written++] = all[i];
+    for (uint32_t i = 0; result >= 0 && i < total + extra; i++) {
+        // A Linux loader as host offers the window system extensions as well: only the guest's own count.
+        const VkExtensionProperties *one = i < total ? &all[i] : &window_extensions[i - total];
+        if (i < total && (hidden_extension(one->extensionName) || window_extension(one->extensionName))) continue;
+        if (out && written < *count) out[written++] = *one;
         kept++;
     }
     free(all);
@@ -72,29 +89,63 @@ VkResult vkEnumerateDeviceLayerProperties(VkPhysicalDevice device, uint32_t *cou
 VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator,
                           VkInstance *instance) {
     if (info->enabledLayerCount) return VK_ERROR_LAYER_NOT_PRESENT;
-    for (uint32_t i = 0; i < info->enabledExtensionCount; i++)
-        if (hidden_extension(info->ppEnabledExtensionNames[i])) return VK_ERROR_EXTENSION_NOT_PRESENT;
-    return mdh_vkCreateInstance(info, NULL, instance);
+    const char **names = calloc(info->enabledExtensionCount + 1, sizeof(*names));
+    if (!names) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkInstanceCreateInfo host = *info;
+    host.enabledExtensionCount = 0;
+    host.ppEnabledExtensionNames = names;
+    for (uint32_t i = 0; i < info->enabledExtensionCount; i++) {
+        const char *name = info->ppEnabledExtensionNames[i];
+        if (hidden_extension(name)) {
+            free(names);
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        }
+        if (!window_extension(name)) names[host.enabledExtensionCount++] = name;
+    }
+    VkResult result = mdh_vkCreateInstance(&host, NULL, instance);
+    free(names);
+    return result;
 }
 
 VkResult vkCreateDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo *info,
                         const VkAllocationCallbacks *allocator, VkDevice *device) {
     for (uint32_t i = 0; i < info->enabledExtensionCount; i++)
         if (hidden_extension(info->ppEnabledExtensionNames[i])) return VK_ERROR_EXTENSION_NOT_PRESENT;
-    return mdh_vkCreateDevice(physical, info, NULL, device);
+    VkResult result = mdh_vkCreateDevice(physical, info, NULL, device);
+    if (!result && info->queueCreateInfoCount)
+        mdh_wsi_device_created(*device, physical, info->pQueueCreateInfos[0].queueFamilyIndex);
+    return result;
 }
 
-// This library's own entry point for a function the host has; NULL otherwise.
+void vkDestroyDevice(VkDevice device, const VkAllocationCallbacks *allocator) {
+    if (!device) return;
+    mdh_wsi_device_destroyed(device);
+    mdh_vkDestroyDevice(device, NULL);
+}
+
+void vkGetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue *queue) {
+    mdh_vkGetDeviceQueue(device, family, index, queue);
+    mdh_wsi_queue(*queue, device, family);
+}
+
+void vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2 *info, VkQueue *queue) {
+    mdh_vkGetDeviceQueue2(device, info, queue);
+    mdh_wsi_queue(*queue, device, info->queueFamilyIndex);
+}
+
+// This library's own entry point for a function the host has, or that the guest implements; NULL otherwise.
 static PFN_vkVoidFunction lookup(const char *name) {
     int low = 0, high = MD_VK_COUNT - 1;
     while (low <= high) {
         int middle = (low + high) / 2;
         int order = strcmp(name, md_vk_functions[middle].name);
-        if (!order) return mdh_vk_has(middle) ? (PFN_vkVoidFunction)mdh_vk_entries[middle] : NULL;
+        if (!order)
+            return md_vk_functions[middle].guest || mdh_vk_has(middle) ? (PFN_vkVoidFunction)mdh_vk_entries[middle]
+                                                                       : NULL;
         if (order < 0) high = middle - 1;
         else low = middle + 1;
     }
-    return NULL;
+    return mdh_wsi_lookup(name);
 }
 
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance instance, const char *name) {

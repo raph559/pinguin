@@ -14,24 +14,6 @@ vkAcquireDrmDisplayEXT:
 mdh_vkAcquireDrmDisplayEXT:
     mov x16, #2064
     b .Lhostcall
-    .globl vkAcquireNextImage2KHR
-    .globl mdh_vkAcquireNextImage2KHR
-    .hidden mdh_vkAcquireNextImage2KHR
-    .type vkAcquireNextImage2KHR, %function
-vkAcquireNextImage2KHR:
-    .type mdh_vkAcquireNextImage2KHR, %function
-mdh_vkAcquireNextImage2KHR:
-    mov x16, #2065
-    b .Lhostcall
-    .globl vkAcquireNextImageKHR
-    .globl mdh_vkAcquireNextImageKHR
-    .hidden mdh_vkAcquireNextImageKHR
-    .type vkAcquireNextImageKHR, %function
-vkAcquireNextImageKHR:
-    .type mdh_vkAcquireNextImageKHR, %function
-mdh_vkAcquireNextImageKHR:
-    mov x16, #2066
-    b .Lhostcall
     .globl vkAcquirePerformanceConfigurationINTEL
     .globl mdh_vkAcquirePerformanceConfigurationINTEL
     .hidden mdh_vkAcquirePerformanceConfigurationINTEL
@@ -2682,9 +2664,8 @@ mdh_vkCreateDisplayModeKHR:
 vkCreateDisplayPlaneSurfaceKHR:
     .type mdh_vkCreateDisplayPlaneSurfaceKHR, %function
 mdh_vkCreateDisplayPlaneSurfaceKHR:
-    mov x2, #0
-    mov x16, #2359
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkCreateEvent
     .globl mdh_vkCreateEvent
     .hidden mdh_vkCreateEvent
@@ -2732,9 +2713,8 @@ mdh_vkCreateGraphicsPipelines:
 vkCreateHeadlessSurfaceEXT:
     .type mdh_vkCreateHeadlessSurfaceEXT, %function
 mdh_vkCreateHeadlessSurfaceEXT:
-    mov x2, #0
-    mov x16, #2364
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkCreateImage
     .globl mdh_vkCreateImage
     .hidden mdh_vkCreateImage
@@ -2959,19 +2939,8 @@ mdh_vkCreateShadersEXT:
 vkCreateSharedSwapchainsKHR:
     .type mdh_vkCreateSharedSwapchainsKHR, %function
 mdh_vkCreateSharedSwapchainsKHR:
-    mov x3, #0
-    mov x16, #2387
-    b .Lhostcall
-    .globl vkCreateSwapchainKHR
-    .globl mdh_vkCreateSwapchainKHR
-    .hidden mdh_vkCreateSwapchainKHR
-    .type vkCreateSwapchainKHR, %function
-vkCreateSwapchainKHR:
-    .type mdh_vkCreateSwapchainKHR, %function
-mdh_vkCreateSwapchainKHR:
-    mov x2, #0
-    mov x16, #2388
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkCreateValidationCacheEXT
     .globl mdh_vkCreateValidationCacheEXT
     .hidden mdh_vkCreateValidationCacheEXT
@@ -3196,11 +3165,8 @@ mdh_vkDestroyDescriptorUpdateTemplateKHR:
     mov x2, #0
     mov x16, #2411
     b .Lhostcall
-    .globl vkDestroyDevice
     .globl mdh_vkDestroyDevice
     .hidden mdh_vkDestroyDevice
-    .type vkDestroyDevice, %function
-vkDestroyDevice:
     .type mdh_vkDestroyDevice, %function
 mdh_vkDestroyDevice:
     mov x1, #0
@@ -3425,26 +3391,6 @@ vkDestroyShaderModule:
 mdh_vkDestroyShaderModule:
     mov x2, #0
     mov x16, #2434
-    b .Lhostcall
-    .globl vkDestroySurfaceKHR
-    .globl mdh_vkDestroySurfaceKHR
-    .hidden mdh_vkDestroySurfaceKHR
-    .type vkDestroySurfaceKHR, %function
-vkDestroySurfaceKHR:
-    .type mdh_vkDestroySurfaceKHR, %function
-mdh_vkDestroySurfaceKHR:
-    mov x2, #0
-    mov x16, #2435
-    b .Lhostcall
-    .globl vkDestroySwapchainKHR
-    .globl mdh_vkDestroySwapchainKHR
-    .hidden mdh_vkDestroySwapchainKHR
-    .type vkDestroySwapchainKHR, %function
-vkDestroySwapchainKHR:
-    .type mdh_vkDestroySwapchainKHR, %function
-mdh_vkDestroySwapchainKHR:
-    mov x2, #0
-    mov x16, #2436
     b .Lhostcall
     .globl vkDestroyValidationCacheEXT
     .globl mdh_vkDestroyValidationCacheEXT
@@ -3897,24 +3843,6 @@ vkGetDeviceGroupPeerMemoryFeaturesKHR:
 mdh_vkGetDeviceGroupPeerMemoryFeaturesKHR:
     mov x16, #2487
     b .Lhostcall
-    .globl vkGetDeviceGroupPresentCapabilitiesKHR
-    .globl mdh_vkGetDeviceGroupPresentCapabilitiesKHR
-    .hidden mdh_vkGetDeviceGroupPresentCapabilitiesKHR
-    .type vkGetDeviceGroupPresentCapabilitiesKHR, %function
-vkGetDeviceGroupPresentCapabilitiesKHR:
-    .type mdh_vkGetDeviceGroupPresentCapabilitiesKHR, %function
-mdh_vkGetDeviceGroupPresentCapabilitiesKHR:
-    mov x16, #2488
-    b .Lhostcall
-    .globl vkGetDeviceGroupSurfacePresentModesKHR
-    .globl mdh_vkGetDeviceGroupSurfacePresentModesKHR
-    .hidden mdh_vkGetDeviceGroupSurfacePresentModesKHR
-    .type vkGetDeviceGroupSurfacePresentModesKHR, %function
-vkGetDeviceGroupSurfacePresentModesKHR:
-    .type mdh_vkGetDeviceGroupSurfacePresentModesKHR, %function
-mdh_vkGetDeviceGroupSurfacePresentModesKHR:
-    mov x16, #2489
-    b .Lhostcall
     .globl vkGetDeviceImageMemoryRequirements
     .globl mdh_vkGetDeviceImageMemoryRequirements
     .hidden mdh_vkGetDeviceImageMemoryRequirements
@@ -4002,20 +3930,14 @@ mdh_vkGetDeviceMicromapCompatibilityEXT:
 mdh_vkGetDeviceProcAddr:
     mov x16, #2499
     b .Lhostcall
-    .globl vkGetDeviceQueue
     .globl mdh_vkGetDeviceQueue
     .hidden mdh_vkGetDeviceQueue
-    .type vkGetDeviceQueue, %function
-vkGetDeviceQueue:
     .type mdh_vkGetDeviceQueue, %function
 mdh_vkGetDeviceQueue:
     mov x16, #2500
     b .Lhostcall
-    .globl vkGetDeviceQueue2
     .globl mdh_vkGetDeviceQueue2
     .hidden mdh_vkGetDeviceQueue2
-    .type vkGetDeviceQueue2, %function
-vkGetDeviceQueue2:
     .type mdh_vkGetDeviceQueue2, %function
 mdh_vkGetDeviceQueue2:
     mov x16, #2501
@@ -4285,8 +4207,8 @@ mdh_vkGetInstanceProcAddr:
 vkGetLatencyTimingsNV:
     .type mdh_vkGetLatencyTimingsNV, %function
 mdh_vkGetLatencyTimingsNV:
-    mov x16, #2531
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkGetMemoryFdKHR
     .globl mdh_vkGetMemoryFdKHR
     .hidden mdh_vkGetMemoryFdKHR
@@ -4339,8 +4261,8 @@ mdh_vkGetMicromapBuildSizesEXT:
 vkGetPastPresentationTimingGOOGLE:
     .type mdh_vkGetPastPresentationTimingGOOGLE, %function
 mdh_vkGetPastPresentationTimingGOOGLE:
-    mov x16, #2537
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkGetPerformanceParameterINTEL
     .globl mdh_vkGetPerformanceParameterINTEL
     .hidden mdh_vkGetPerformanceParameterINTEL
@@ -4620,15 +4542,6 @@ vkGetPhysicalDeviceOpticalFlowImageFormatsNV:
 mdh_vkGetPhysicalDeviceOpticalFlowImageFormatsNV:
     mov x16, #2568
     b .Lhostcall
-    .globl vkGetPhysicalDevicePresentRectanglesKHR
-    .globl mdh_vkGetPhysicalDevicePresentRectanglesKHR
-    .hidden mdh_vkGetPhysicalDevicePresentRectanglesKHR
-    .type vkGetPhysicalDevicePresentRectanglesKHR, %function
-vkGetPhysicalDevicePresentRectanglesKHR:
-    .type mdh_vkGetPhysicalDevicePresentRectanglesKHR, %function
-mdh_vkGetPhysicalDevicePresentRectanglesKHR:
-    mov x16, #2569
-    b .Lhostcall
     .globl vkGetPhysicalDeviceProperties
     .globl mdh_vkGetPhysicalDeviceProperties
     .hidden mdh_vkGetPhysicalDeviceProperties
@@ -4735,8 +4648,8 @@ mdh_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV:
 vkGetPhysicalDeviceSurfaceCapabilities2EXT:
     .type mdh_vkGetPhysicalDeviceSurfaceCapabilities2EXT, %function
 mdh_vkGetPhysicalDeviceSurfaceCapabilities2EXT:
-    mov x16, #2581
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkGetPhysicalDeviceSurfaceCapabilities2KHR
     .globl mdh_vkGetPhysicalDeviceSurfaceCapabilities2KHR
     .hidden mdh_vkGetPhysicalDeviceSurfaceCapabilities2KHR
@@ -4744,17 +4657,8 @@ mdh_vkGetPhysicalDeviceSurfaceCapabilities2EXT:
 vkGetPhysicalDeviceSurfaceCapabilities2KHR:
     .type mdh_vkGetPhysicalDeviceSurfaceCapabilities2KHR, %function
 mdh_vkGetPhysicalDeviceSurfaceCapabilities2KHR:
-    mov x16, #2582
-    b .Lhostcall
-    .globl vkGetPhysicalDeviceSurfaceCapabilitiesKHR
-    .globl mdh_vkGetPhysicalDeviceSurfaceCapabilitiesKHR
-    .hidden mdh_vkGetPhysicalDeviceSurfaceCapabilitiesKHR
-    .type vkGetPhysicalDeviceSurfaceCapabilitiesKHR, %function
-vkGetPhysicalDeviceSurfaceCapabilitiesKHR:
-    .type mdh_vkGetPhysicalDeviceSurfaceCapabilitiesKHR, %function
-mdh_vkGetPhysicalDeviceSurfaceCapabilitiesKHR:
-    mov x16, #2583
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkGetPhysicalDeviceSurfaceFormats2KHR
     .globl mdh_vkGetPhysicalDeviceSurfaceFormats2KHR
     .hidden mdh_vkGetPhysicalDeviceSurfaceFormats2KHR
@@ -4762,35 +4666,8 @@ mdh_vkGetPhysicalDeviceSurfaceCapabilitiesKHR:
 vkGetPhysicalDeviceSurfaceFormats2KHR:
     .type mdh_vkGetPhysicalDeviceSurfaceFormats2KHR, %function
 mdh_vkGetPhysicalDeviceSurfaceFormats2KHR:
-    mov x16, #2584
-    b .Lhostcall
-    .globl vkGetPhysicalDeviceSurfaceFormatsKHR
-    .globl mdh_vkGetPhysicalDeviceSurfaceFormatsKHR
-    .hidden mdh_vkGetPhysicalDeviceSurfaceFormatsKHR
-    .type vkGetPhysicalDeviceSurfaceFormatsKHR, %function
-vkGetPhysicalDeviceSurfaceFormatsKHR:
-    .type mdh_vkGetPhysicalDeviceSurfaceFormatsKHR, %function
-mdh_vkGetPhysicalDeviceSurfaceFormatsKHR:
-    mov x16, #2585
-    b .Lhostcall
-    .globl vkGetPhysicalDeviceSurfacePresentModesKHR
-    .globl mdh_vkGetPhysicalDeviceSurfacePresentModesKHR
-    .hidden mdh_vkGetPhysicalDeviceSurfacePresentModesKHR
-    .type vkGetPhysicalDeviceSurfacePresentModesKHR, %function
-vkGetPhysicalDeviceSurfacePresentModesKHR:
-    .type mdh_vkGetPhysicalDeviceSurfacePresentModesKHR, %function
-mdh_vkGetPhysicalDeviceSurfacePresentModesKHR:
-    mov x16, #2586
-    b .Lhostcall
-    .globl vkGetPhysicalDeviceSurfaceSupportKHR
-    .globl mdh_vkGetPhysicalDeviceSurfaceSupportKHR
-    .hidden mdh_vkGetPhysicalDeviceSurfaceSupportKHR
-    .type vkGetPhysicalDeviceSurfaceSupportKHR, %function
-vkGetPhysicalDeviceSurfaceSupportKHR:
-    .type mdh_vkGetPhysicalDeviceSurfaceSupportKHR, %function
-mdh_vkGetPhysicalDeviceSurfaceSupportKHR:
-    mov x16, #2587
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkGetPhysicalDeviceToolProperties
     .globl mdh_vkGetPhysicalDeviceToolProperties
     .hidden mdh_vkGetPhysicalDeviceToolProperties
@@ -4987,8 +4864,8 @@ mdh_vkGetRayTracingShaderGroupStackSizeKHR:
 vkGetRefreshCycleDurationGOOGLE:
     .type mdh_vkGetRefreshCycleDurationGOOGLE, %function
 mdh_vkGetRefreshCycleDurationGOOGLE:
-    mov x16, #2609
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkGetRenderAreaGranularity
     .globl mdh_vkGetRenderAreaGranularity
     .hidden mdh_vkGetRenderAreaGranularity
@@ -5086,17 +4963,8 @@ mdh_vkGetShaderModuleIdentifierEXT:
 vkGetSwapchainCounterEXT:
     .type mdh_vkGetSwapchainCounterEXT, %function
 mdh_vkGetSwapchainCounterEXT:
-    mov x16, #2620
-    b .Lhostcall
-    .globl vkGetSwapchainImagesKHR
-    .globl mdh_vkGetSwapchainImagesKHR
-    .hidden mdh_vkGetSwapchainImagesKHR
-    .type vkGetSwapchainImagesKHR, %function
-vkGetSwapchainImagesKHR:
-    .type mdh_vkGetSwapchainImagesKHR, %function
-mdh_vkGetSwapchainImagesKHR:
-    mov x16, #2621
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkGetSwapchainStatusKHR
     .globl mdh_vkGetSwapchainStatusKHR
     .hidden mdh_vkGetSwapchainStatusKHR
@@ -5104,8 +4972,8 @@ mdh_vkGetSwapchainImagesKHR:
 vkGetSwapchainStatusKHR:
     .type mdh_vkGetSwapchainStatusKHR, %function
 mdh_vkGetSwapchainStatusKHR:
-    mov x16, #2622
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkGetValidationCacheDataEXT
     .globl mdh_vkGetValidationCacheDataEXT
     .hidden mdh_vkGetValidationCacheDataEXT
@@ -5167,8 +5035,8 @@ mdh_vkInvalidateMappedMemoryRanges:
 vkLatencySleepNV:
     .type mdh_vkLatencySleepNV, %function
 mdh_vkLatencySleepNV:
-    mov x16, #2629
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkMapMemory
     .globl mdh_vkMapMemory
     .hidden mdh_vkMapMemory
@@ -5249,15 +5117,6 @@ vkQueueNotifyOutOfBandNV:
     .type mdh_vkQueueNotifyOutOfBandNV, %function
 mdh_vkQueueNotifyOutOfBandNV:
     mov x16, #2638
-    b .Lhostcall
-    .globl vkQueuePresentKHR
-    .globl mdh_vkQueuePresentKHR
-    .hidden mdh_vkQueuePresentKHR
-    .type vkQueuePresentKHR, %function
-vkQueuePresentKHR:
-    .type mdh_vkQueuePresentKHR, %function
-mdh_vkQueuePresentKHR:
-    mov x16, #2639
     b .Lhostcall
     .globl vkQueueSetPerformanceConfigurationINTEL
     .globl mdh_vkQueueSetPerformanceConfigurationINTEL
@@ -5358,8 +5217,8 @@ mdh_vkReleaseProfilingLockKHR:
 vkReleaseSwapchainImagesEXT:
     .type mdh_vkReleaseSwapchainImagesEXT, %function
 mdh_vkReleaseSwapchainImagesEXT:
-    mov x16, #2650
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkResetCommandBuffer
     .globl mdh_vkResetCommandBuffer
     .hidden mdh_vkResetCommandBuffer
@@ -5466,8 +5325,8 @@ mdh_vkSetEvent:
 vkSetHdrMetadataEXT:
     .type mdh_vkSetHdrMetadataEXT, %function
 mdh_vkSetHdrMetadataEXT:
-    mov x16, #2662
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkSetLatencyMarkerNV
     .globl mdh_vkSetLatencyMarkerNV
     .hidden mdh_vkSetLatencyMarkerNV
@@ -5475,8 +5334,8 @@ mdh_vkSetHdrMetadataEXT:
 vkSetLatencyMarkerNV:
     .type mdh_vkSetLatencyMarkerNV, %function
 mdh_vkSetLatencyMarkerNV:
-    mov x16, #2663
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkSetLatencySleepModeNV
     .globl mdh_vkSetLatencySleepModeNV
     .hidden mdh_vkSetLatencySleepModeNV
@@ -5484,8 +5343,8 @@ mdh_vkSetLatencyMarkerNV:
 vkSetLatencySleepModeNV:
     .type mdh_vkSetLatencySleepModeNV, %function
 mdh_vkSetLatencySleepModeNV:
-    mov x16, #2664
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkSetLocalDimmingAMD
     .globl mdh_vkSetLocalDimmingAMD
     .hidden mdh_vkSetLocalDimmingAMD
@@ -5493,8 +5352,8 @@ mdh_vkSetLatencySleepModeNV:
 vkSetLocalDimmingAMD:
     .type mdh_vkSetLocalDimmingAMD, %function
 mdh_vkSetLocalDimmingAMD:
-    mov x16, #2665
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkSetPrivateData
     .globl mdh_vkSetPrivateData
     .hidden mdh_vkSetPrivateData
@@ -5646,8 +5505,8 @@ mdh_vkWaitForFences:
 vkWaitForPresentKHR:
     .type mdh_vkWaitForPresentKHR, %function
 mdh_vkWaitForPresentKHR:
-    mov x16, #2682
-    b .Lhostcall
+    mov x0, #0
+    ret
     .globl vkWaitSemaphores
     .globl mdh_vkWaitSemaphores
     .hidden mdh_vkWaitSemaphores
@@ -5696,8 +5555,8 @@ mdh_vk_has:
     .hidden mdh_vk_entries
 mdh_vk_entries:
     .quad mdh_vkAcquireDrmDisplayEXT
-    .quad mdh_vkAcquireNextImage2KHR
-    .quad mdh_vkAcquireNextImageKHR
+    .quad vkAcquireNextImage2KHR
+    .quad vkAcquireNextImageKHR
     .quad mdh_vkAcquirePerformanceConfigurationINTEL
     .quad mdh_vkAcquireProfilingLockKHR
     .quad mdh_vkAllocateCommandBuffers
@@ -6019,7 +5878,7 @@ mdh_vk_entries:
     .quad mdh_vkCreateShaderModule
     .quad mdh_vkCreateShadersEXT
     .quad mdh_vkCreateSharedSwapchainsKHR
-    .quad mdh_vkCreateSwapchainKHR
+    .quad vkCreateSwapchainKHR
     .quad mdh_vkCreateValidationCacheEXT
     .quad mdh_vkCreateVideoSessionKHR
     .quad mdh_vkCreateVideoSessionParametersKHR
@@ -6043,7 +5902,7 @@ mdh_vk_entries:
     .quad mdh_vkDestroyDescriptorSetLayout
     .quad mdh_vkDestroyDescriptorUpdateTemplate
     .quad mdh_vkDestroyDescriptorUpdateTemplateKHR
-    .quad mdh_vkDestroyDevice
+    .quad vkDestroyDevice
     .quad mdh_vkDestroyEvent
     .quad mdh_vkDestroyFence
     .quad mdh_vkDestroyFramebuffer
@@ -6066,8 +5925,8 @@ mdh_vk_entries:
     .quad mdh_vkDestroySemaphore
     .quad mdh_vkDestroyShaderEXT
     .quad mdh_vkDestroyShaderModule
-    .quad mdh_vkDestroySurfaceKHR
-    .quad mdh_vkDestroySwapchainKHR
+    .quad vkDestroySurfaceKHR
+    .quad vkDestroySwapchainKHR
     .quad mdh_vkDestroyValidationCacheEXT
     .quad mdh_vkDestroyVideoSessionKHR
     .quad mdh_vkDestroyVideoSessionParametersKHR
@@ -6119,8 +5978,8 @@ mdh_vk_entries:
     .quad mdh_vkGetDeviceFaultInfoEXT
     .quad mdh_vkGetDeviceGroupPeerMemoryFeatures
     .quad mdh_vkGetDeviceGroupPeerMemoryFeaturesKHR
-    .quad mdh_vkGetDeviceGroupPresentCapabilitiesKHR
-    .quad mdh_vkGetDeviceGroupSurfacePresentModesKHR
+    .quad vkGetDeviceGroupPresentCapabilitiesKHR
+    .quad vkGetDeviceGroupSurfacePresentModesKHR
     .quad mdh_vkGetDeviceImageMemoryRequirements
     .quad mdh_vkGetDeviceImageMemoryRequirementsKHR
     .quad mdh_vkGetDeviceImageSparseMemoryRequirements
@@ -6131,8 +5990,8 @@ mdh_vk_entries:
     .quad mdh_vkGetDeviceMemoryOpaqueCaptureAddressKHR
     .quad mdh_vkGetDeviceMicromapCompatibilityEXT
     .quad vkGetDeviceProcAddr
-    .quad mdh_vkGetDeviceQueue
-    .quad mdh_vkGetDeviceQueue2
+    .quad vkGetDeviceQueue
+    .quad vkGetDeviceQueue2
     .quad mdh_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI
     .quad mdh_vkGetDisplayModeProperties2KHR
     .quad mdh_vkGetDisplayModePropertiesKHR
@@ -6200,7 +6059,7 @@ mdh_vk_entries:
     .quad mdh_vkGetPhysicalDeviceMemoryProperties2KHR
     .quad mdh_vkGetPhysicalDeviceMultisamplePropertiesEXT
     .quad mdh_vkGetPhysicalDeviceOpticalFlowImageFormatsNV
-    .quad mdh_vkGetPhysicalDevicePresentRectanglesKHR
+    .quad vkGetPhysicalDevicePresentRectanglesKHR
     .quad mdh_vkGetPhysicalDeviceProperties
     .quad mdh_vkGetPhysicalDeviceProperties2
     .quad mdh_vkGetPhysicalDeviceProperties2KHR
@@ -6214,11 +6073,11 @@ mdh_vk_entries:
     .quad mdh_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV
     .quad mdh_vkGetPhysicalDeviceSurfaceCapabilities2EXT
     .quad mdh_vkGetPhysicalDeviceSurfaceCapabilities2KHR
-    .quad mdh_vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+    .quad vkGetPhysicalDeviceSurfaceCapabilitiesKHR
     .quad mdh_vkGetPhysicalDeviceSurfaceFormats2KHR
-    .quad mdh_vkGetPhysicalDeviceSurfaceFormatsKHR
-    .quad mdh_vkGetPhysicalDeviceSurfacePresentModesKHR
-    .quad mdh_vkGetPhysicalDeviceSurfaceSupportKHR
+    .quad vkGetPhysicalDeviceSurfaceFormatsKHR
+    .quad vkGetPhysicalDeviceSurfacePresentModesKHR
+    .quad vkGetPhysicalDeviceSurfaceSupportKHR
     .quad mdh_vkGetPhysicalDeviceToolProperties
     .quad mdh_vkGetPhysicalDeviceToolPropertiesEXT
     .quad mdh_vkGetPhysicalDeviceVideoCapabilitiesKHR
@@ -6252,7 +6111,7 @@ mdh_vk_entries:
     .quad mdh_vkGetShaderModuleCreateInfoIdentifierEXT
     .quad mdh_vkGetShaderModuleIdentifierEXT
     .quad mdh_vkGetSwapchainCounterEXT
-    .quad mdh_vkGetSwapchainImagesKHR
+    .quad vkGetSwapchainImagesKHR
     .quad mdh_vkGetSwapchainStatusKHR
     .quad mdh_vkGetValidationCacheDataEXT
     .quad mdh_vkGetVideoSessionMemoryRequirementsKHR
@@ -6270,7 +6129,7 @@ mdh_vk_entries:
     .quad mdh_vkQueueEndDebugUtilsLabelEXT
     .quad mdh_vkQueueInsertDebugUtilsLabelEXT
     .quad mdh_vkQueueNotifyOutOfBandNV
-    .quad mdh_vkQueuePresentKHR
+    .quad vkQueuePresentKHR
     .quad mdh_vkQueueSetPerformanceConfigurationINTEL
     .quad mdh_vkQueueSubmit
     .quad mdh_vkQueueSubmit2

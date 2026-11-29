@@ -35,6 +35,19 @@ if [ ! -e "$base/khr/usr/include/vulkan/vulkan_core.h" ]; then
     dpkg-deb -x "$base"/debs/libvulkan-dev_*.deb "$base/khr"
 fi
 
+# Khronos's vkcube, from Ubuntu's arm64 vulkan-tools: the Vulkan window check, on the PC and in the iOS app.
+if [ ! -x "$base/vulkan-tools/usr/bin/vkcube" ]; then
+    deb="$port_cache/vulkan-tools_1.4.341.0+dfsg1-1_arm64.deb"
+    sha=665b0fe968e584a26cdf634cf7031aa636c5b2f9c4f39ffc4397646812d1a722
+    if ! echo "$sha  $deb" | sha256sum --check --status 2>/dev/null; then
+        mkdir -p "$port_cache"
+        curl --fail --location --silent --show-error --output "$deb" \
+            "http://ports.ubuntu.com/ubuntu-ports/pool/universe/v/vulkan-tools/${deb##*/}"
+        echo "$sha  $deb" | sha256sum --check --status
+    fi
+    dpkg-deb -x "$deb" "$base/vulkan-tools"
+fi
+
 # The X server, Mines and Mesa's tools, placed as ios/tools/mkguest.sh places them in the QEMU guest.
 if [ ! -e "$base/root/opt/pinguin/.x11-complete" ]; then
     debs="$base/x11-debs"

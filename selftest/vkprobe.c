@@ -105,7 +105,7 @@ int main(void) {
     VkExtensionProperties *extensions = calloc(count + 1, sizeof(*extensions));
     CHECK(vkEnumerateInstanceExtensionProperties(NULL, &count, extensions));
     for (uint32_t i = 0; i < count; i++)
-        if (strstr(extensions[i].extensionName, "surface") || strstr(extensions[i].extensionName, "debug_"))
+        if (strstr(extensions[i].extensionName, "debug_"))
             return printf("vkprobe: offered %s\n", extensions[i].extensionName), 1;
     printf("vkprobe: %u instance extensions\n", count);
 
