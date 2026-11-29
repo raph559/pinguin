@@ -176,6 +176,12 @@ def guest_root(app):
     no_map32 = BUILD / "no_map32.so"
     subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-O2", "-o", no_map32, REPO / "selftest/no_map32.c"],
                    check=True)
+    # Preloaded into x86 programs, so a crash says where (selftest/x86crash.c), and a program that crashes on purpose.
+    x86crash, x86nullcall = BUILD / "x86crash.so", BUILD / "x86nullcall"
+    subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-O2", "-o", x86crash, REPO / "selftest/x86crash.c",
+                    "-ldl"], check=True)
+    subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-rdynamic", "-o", x86nullcall,
+                    REPO / "selftest/x86nullcall.c"], check=True)
     guests, gl, vk = (REPO / "build/linux" / name for name in ("guest", "gl", "vk"))
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
@@ -190,7 +196,8 @@ def guest_root(app):
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
               "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/x86vkprobe": x86vkprobe, "/opt/pinguin/unity-launcher": launcher,
-              "/opt/pinguin/x86/no_map32.so": no_map32,
+              "/opt/pinguin/x86/no_map32.so": no_map32, "/opt/pinguin/x86/crash.so": x86crash,
+              "/opt/pinguin/x86nullcall": x86nullcall,
               # Turns on FEX's Vulkan thunk (FEX_THUNKCONFIG).
               "/opt/pinguin/x86/thunks.json": b'{"ThunksDB": {"Vulkan": 1}}\n',
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}

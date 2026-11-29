@@ -86,7 +86,7 @@ enum {
     FPSIMD_MAGIC = 0x46508001, FPSIMD_SIZE = 528, FRAME_SIZE = FRAME_UC + UC_MCONTEXT + MC_RESERVED + 4096,
 };
 
-enum { MAX_FAULT_REPORTS = 20 };
+enum { MAX_FAULT_REPORTS = 20, MAX_ALIGNMENT_REPORTS = 3 };
 
 static void terminate(md_ctx *ctx, int sig) {
     struct md_proc *p = ctx->thread->proc;
@@ -208,10 +208,14 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         // A crash is otherwise only visible as a crash handler's minidump attempt. Programs that recover from
         // faults raise many (one that never recovered wrote 346 MB of reports), so only the first few of those are
         // reported; a fatal one always is.
-        int report = fault && t->fault_pending == sig && !fatal
-                         ? __atomic_fetch_add(&p->fault_reports, 1, __ATOMIC_RELAXED) : 0;
-        if (report == MAX_FAULT_REPORTS) md_log(p, "pid %d: further handled faults are not reported", p->pid);
-        if (fault && t->fault_pending == sig && report < MAX_FAULT_REPORTS) {
+        // Unaligned accesses, which FEX repairs this way all the time, have a smaller share of their own.
+        bool alignment = sig == MD_SIGBUS && t->fault_code == 1;  // BUS_ADRALN
+        int *reports = alignment ? &p->alignment_reports : &p->fault_reports;
+        int limit = alignment ? MAX_ALIGNMENT_REPORTS : MAX_FAULT_REPORTS;
+        int report = fault && t->fault_pending == sig && !fatal ? __atomic_fetch_add(reports, 1, __ATOMIC_RELAXED) : 0;
+        if (report == limit)
+            md_log(p, "pid %d: further handled %s are not reported", p->pid, alignment ? "unaligned accesses" : "faults");
+        if (fault && t->fault_pending == sig && report < limit) {
             char where[256] = "";
             if (!md_mm_describe_pc(ctx->pc, where, sizeof(where))) snprintf(where, sizeof(where), "%s", p->exe);
             char around[192];

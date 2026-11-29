@@ -411,6 +411,8 @@ static BOOL engine_started;
     [env removeLastObject];
     [env addObjectsFromArray:@[
         [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib:/opt/pinguin/vk", FEXDirectory],
+        // An x86 program that dies says where (FEX's own ARM64 loader ignores this, with a message).
+        @"LD_PRELOAD=/opt/pinguin/x86/crash.so",
         @"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json",
         [NSString stringWithFormat:@"FEX_THUNKHOSTLIBS=%@/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks", FEXDirectory],
         [NSString stringWithFormat:@"FEX_THUNKGUESTLIBS=%@/usr/share/fex-emu/GuestThunks", FEXDirectory]]];
@@ -461,6 +463,10 @@ static BOOL engine_started;
             argv:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"],
                    [FEXRootPath stringByAppendingString:@"/usr/bin/vulkaninfo"], @"--summary"]
           status:0 root:root env:env limit:45];
+    // Ends by calling a function that is not there: the log must name the caller ("x86 crash" lines).
+    [self runFEX:@"x86 crash report (crashes on purpose)"
+            argv:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"], @"/opt/pinguin/x86nullcall"]
+          status:139 root:root env:env limit:45];
     md_native_kill_all();
     dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
 }

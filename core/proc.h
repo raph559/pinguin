@@ -56,6 +56,7 @@ struct md_proc {
     int nthreads;
     int log_fd;
     int fault_reports;          // faults reported in the log so far (signal.c)
+    int alignment_reports;      // the same for unaligned accesses
     int undefined_reports;      // undefined instructions reported (native.c)
     int large_refusals;         // refused large mappings reported (sys_mm.c)
     int exiting;                // set by exit_group: every thread stops at its next exit
