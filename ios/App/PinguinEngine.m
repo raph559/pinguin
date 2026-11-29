@@ -1222,7 +1222,11 @@ static BOOL engine_started;
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
+                      // Every crash in compiled code so far was in what Java's first-stage compiler made: it is
+                      // replaced soon after, so its code is rewritten and thrown away all the time, which FEX does not
+                      // always notice. Without it Java compiles fewer, longer-lived methods.
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
+                                           @"-XX:-TieredCompilation",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
                                            @"-Dorg.lwjgl.util.Debug=true",
