@@ -59,6 +59,8 @@ void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, u
 // One past the highest address host mappings may use, and the lowest one: iOS reserves the low 4 GiB.
 uint64_t md_host_va_top(void);
 uint64_t md_host_va_bottom(void);
+// How much more memory the process may use before the system kills it; UINT64_MAX where that is unknown.
+uint64_t md_host_memory_available(void);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.

@@ -26,6 +26,16 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600)
         self.assertEqual(result.stdout, b"[0, 0, 0]\n", result.stderr)
 
+    def test_a_fork_without_the_memory_to_copy_the_parent_is_refused(self):
+        # The copy needs as much memory as the parent has writable; over its limit iOS kills the whole app.
+        target = ROOT / "opt/pinguin/bigfork"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "guest/bigfork").read_bytes())
+        target.chmod(0o755)
+        for mib, expected in (("64", b"forked"), ("1024", b"no-memory")):
+            result = run_guest(["/opt/pinguin/bigfork", mib], host_env={"MD_NATIVE_MEMORY_MB": "512"})
+            self.assertEqual(result.stdout.strip(), expected, result.stderr)
+
     def test_a_free_preferred_address_is_used(self):
         # Mono, which cannot have memory below 4 GiB on iOS, needs its code within 1 GiB of itself and asks near there.
         code = ("import ctypes; l = ctypes.CDLL(None); l.mmap.restype = ctypes.c_void_p; "

@@ -179,6 +179,12 @@ void md_host_raise_limits(char *out, size_t cap) {
     limit_text("data", RLIMIT_DATA, out, cap);
 }
 
+// The tests set a limit to stand for the one iOS puts on an app.
+uint64_t md_host_memory_available(void) {
+    const char *mib = getenv("MD_NATIVE_MEMORY_MB");
+    return mib ? strtoull(mib, NULL, 10) << 20 : UINT64_MAX;
+}
+
 void md_host_address_space(char *out, size_t cap) {
     // The largest hole between the mappings listed in /proc/self/maps.
     FILE *f = fopen("/proc/self/maps", "r");

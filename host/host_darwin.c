@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
+#include <os/proc.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -439,6 +440,14 @@ void md_host_raise_limits(char *out, size_t cap) {
 extern kern_return_t mach_vm_region(vm_map_t task, mach_vm_address_t *address, mach_vm_size_t *size,
                                     vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t *count,
                                     mach_port_t *object_name);
+
+uint64_t md_host_memory_available(void) {
+#if TARGET_OS_IPHONE
+    size_t available = os_proc_available_memory();  // 0 when the process has no limit
+    if (available) return available;
+#endif
+    return UINT64_MAX;
+}
 
 void md_host_address_space(char *out, size_t cap) {
     task_vm_info_data_t vm;

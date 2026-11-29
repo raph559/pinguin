@@ -2,6 +2,7 @@
 #include "procs.h"
 #include "codewatch.h"
 #include "fdtable.h"
+#include "host.h"
 #include "linux_abi.h"
 #include "loader.h"
 #include "md_signal.h"
@@ -154,6 +155,8 @@ struct md_snapshot { uint64_t start; size_t len; void *copy; };
 struct lazy_region { uint64_t start, end; int prot; struct md_proc *owner; };
 
 enum { EAGER_LIMIT = 64 * 1024, MAX_LAZY = 4096 };
+// Left over after a fork's copy, for what the parent and child do until the child execs or exits.
+#define FORK_MARGIN (128ull << 20)
 static pthread_mutex_t lazy_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct lazy_region lazy[MAX_LAZY];
 static size_t nlazy;
@@ -207,18 +210,38 @@ static bool lazy_enabled(void) {
     return enabled;
 }
 
+// Whether fork copies this mapping at once, and so needs that much memory for it.
+static bool copied_at_once(const struct md_mapping *m, uint64_t sp) {
+    bool stack = m->start <= sp && sp < m->end;
+    return !lazy_enabled() || stack || m->end - m->start <= EAGER_LIMIT;
+}
+
+static bool private_writable(const struct md_mapping *m) {
+    return (m->prot & MD_PROT_WRITE) && !(m->flags & MD_MAP_SHARED);
+}
+
 static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
     int64_t began = now_ms();
     pthread_mutex_lock(&p->lock);
     pthread_mutex_lock(&lazy_lock);
     p->nsnapshot = 0;
-    bool ok = true;
+    // The copy reads every page of what it saves, so even memory never touched costs its size. Over the app's limit
+    // iOS kills it, all of it: refuse the fork instead.
+    uint64_t need = 0, available = md_host_memory_available();
+    for (size_t i = 0; i < p->nmaps; i++)
+        if (private_writable(&p->maps[i]) && copied_at_once(&p->maps[i], sp)) need += p->maps[i].end - p->maps[i].start;
+    bool ok = available == UINT64_MAX || need + FORK_MARGIN <= available;
+    if (!ok)
+        md_log(p, "pid %d: fork refused: it would copy %llu MiB with %llu MiB of memory left", p->pid,
+               (unsigned long long)(need >> 20), (unsigned long long)(available >> 20));
+    else if (need >= (256u << 20) && available != UINT64_MAX)
+        md_log(p, "pid %d: fork copies %llu MiB with %llu MiB of memory left", p->pid, (unsigned long long)(need >> 20),
+               (unsigned long long)(available >> 20));
     for (size_t i = 0; ok && i < p->nmaps; i++) {
         const struct md_mapping *m = &p->maps[i];
-        if (!(m->prot & MD_PROT_WRITE) || (m->flags & MD_MAP_SHARED)) continue;
+        if (!private_writable(m)) continue;
         size_t len = m->end - m->start;
-        bool stack = m->start <= sp && sp < m->end;
-        if (!lazy_enabled() || stack || len <= EAGER_LIMIT || nlazy == MAX_LAZY) {
+        if (copied_at_once(m, sp) || nlazy == MAX_LAZY) {
             ok = add_saved_locked(p, m->start, len);
             continue;
         }
@@ -302,7 +325,7 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
     bool frozen = !shared_vm && p->nthreads > 1;
     if (frozen) freeze_others(ctx);
     if (!shared_vm && !snapshot_parent(p, ctx->sp)) {
-        md_log(p, "fork: not enough memory to save the parent's memory");
+        md_log(p, "fork: the parent's memory was not saved");
         restore_parent(p);
         if (frozen) thaw_others(p);
         return -MD_ENOMEM;
