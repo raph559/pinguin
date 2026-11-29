@@ -377,6 +377,7 @@ static BOOL engine_started;
             // The engine reads these from the app's own environment, once per launch.
             setenv("MD_NATIVE_LOG_EXITS", "1", 1);
             setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
+            setenv("MD_NATIVE_TRACE_HOSTCALLS", "1", 1);
             dispatch_block_t watchdog = dispatch_block_create(0, ^{
                 [self emit:@"FAIL Vulkan: still running after 45 s, killing it"];
                 [self dumpState];

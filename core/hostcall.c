@@ -4,6 +4,7 @@
 #include "mdnative.h"
 #include "proc.h"
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(offsetof(struct md_call_frame, d) == 64, "frame d");
@@ -88,6 +89,12 @@ long md_hostcall(md_ctx *ctx) {
         return -MD_E2BIG;
     uint64_t ret[2];
     md_hostcall_invoke(calls[index].fn, &frame, ret);
+    // MD_NATIVE_TRACE_HOSTCALLS=1 in the host's environment logs every call, to find the last one before a crash.
+    static int trace = -1;
+    if (trace < 0) trace = getenv("MD_NATIVE_TRACE_HOSTCALLS") != NULL;
+    if (trace)
+        md_log(ctx->thread->proc, "hostcall %zu (0x%llx, 0x%llx) -> 0x%llx", index, (unsigned long long)ctx->x[0],
+               (unsigned long long)ctx->x[1], (unsigned long long)ret[0]);
     char r = calls[index].sig[0];
     if (r == 'f') ctx->v[0] = (uint32_t)ret[1];
     else if (r == 'd') ctx->v[0] = ret[1];
