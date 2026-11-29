@@ -1,5 +1,6 @@
 // Checks the layer's Vulkan driver without a window: lists the GPUs, then has the first one fill a buffer and reads
-// it back. vkCmdPipelineBarrier takes ten arguments, so it also checks arguments passed on the stack.
+// it back. vkCmdPipelineBarrier passes two arguments on the stack, but both are zero here, so this does not show that
+// they arrive in the right places.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

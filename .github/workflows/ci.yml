@@ -32,9 +32,10 @@ jobs:
             libgcc-13-dev-arm64-cross \
             libgcc-s1-arm64-cross \
             libegl-dev \
-            libgles-dev
+            libgles-dev \
+            libvulkan-dev
 
-      - name: Build mdlinux, unit tests, guest ELFs, and GL forwarding libraries
+      - name: Build mdlinux, unit tests, guest ELFs, and GL and Vulkan forwarding libraries
         run: |
           make all \
             MD_SYSROOT=/ \
