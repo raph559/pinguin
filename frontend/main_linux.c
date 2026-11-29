@@ -4,7 +4,8 @@
 // this process, as Pinguin runs an X server and its clients. --export-unix relays a host socket to a guest one.
 // MD_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2, and
 // MD_TEST_VK=FILE the guest libvulkan from that Vulkan library. MD_TEST_DEVICES=FILE presses A and moves the left
-// stick of the virtual controller, again and again, and appends what guests play to FILE.
+// stick of the virtual controller, again and again, and appends what guests play to FILE. MD_TEST_GPU_PAUSE=SECONDS
+// starts with guest graphics submissions paused and resumes them after that long.
 #include "mdnative.h"
 #include "host_gl.h"
 #include "host_vk.h"
@@ -31,6 +32,13 @@ static void *record_audio(void *argument) {
     }
     if (out) fclose(out);
     close(fd);
+    return NULL;
+}
+
+static void *resume_gpu(void *argument) {
+    sleep((unsigned)(intptr_t)argument);
+    fprintf(stderr, "mdlinux: graphics work resumes\n");
+    md_native_set_gpu_paused(0);
     return NULL;
 }
 
@@ -220,6 +228,12 @@ int main(int argc, char **argv) {
         else gpu = md_vk_host_table(vulkan, gpu, gpu_count, &gpu_count);
     }
     if (gpu) md_native_set_hostcalls(gpu, gpu_count);
+    if (getenv("MD_TEST_GPU_PAUSE")) {
+        md_native_set_gpu_paused(1);
+        pthread_t resumer;
+        pthread_create(&resumer, NULL, resume_gpu, (void *)(intptr_t)atoi(getenv("MD_TEST_GPU_PAUSE")));
+        pthread_detach(resumer);
+    }
     for (int k = 0; k < nexports; k++) {
         pthread_t t;
         pthread_create(&t, NULL, export, exports[k]);

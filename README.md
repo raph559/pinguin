@@ -61,7 +61,7 @@ The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 
 | X11: `Xtigervnc`, `xdemineur`, `matchbox-window-manager` in one `mdlinux` | Linux test host | Working |
 | OpenGL ES 2.0 to 3.2 and EGL, 945 forwarded calls | Linux test host (Mesa) | Working |
 | OpenGL through Mesa's zink on the forwarded Vulkan: `glxgears` | Linux test host (lavapipe) | Working here; on the iPhone ARM64 and x86 `glxgears` draw at about 60 frames a second (OpenGL 3.1 at most), with a working depth test |
-| Sound (ALSA) and a virtual Xbox 360 controller, as devices the engine serves | Linux test host | Working; not yet tried on the iPhone |
+| Sound (ALSA) and a virtual Xbox 360 controller, as devices the engine serves | Linux test host | Working here; on the iPhone sound works, the controller is not yet tried |
 | Steam ARM64 client: self-update and `steamwebhelper` start | Linux test host | Partial |
 
 Ubuntu's own `python3` is a fixed-address (`ET_EXEC`) program that iOS cannot load: its addresses fall inside the 4 GiB the host keeps unmapped. [ios/](ios/README.md) ships a position-independent CPython instead. Valve's ARM64 Steam client runs on the iPhone signed in, with problems listed in [the roadmap](docs/roadmap.md).

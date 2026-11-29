@@ -4,6 +4,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import "PinguinEngine.h"
+#include "mdnative.h"
 #include "RFB.h"
 #include <stdatomic.h>
 #include <fcntl.h>
@@ -516,6 +517,16 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 @end
 
 @implementation SceneDelegate
+// iOS refuses graphics work from an app that is not in front, and a game whose Vulkan device is lost that way does not
+// come back: its work waits instead, from the moment something covers Pinguin until it is in front again.
+- (void)sceneWillResignActive:(UIScene *)scene {
+    fprintf(stderr, "Pinguin: not in front, graphics work waits\n");
+    md_native_set_gpu_paused(1);
+}
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    fprintf(stderr, "Pinguin: in front, graphics work goes on\n");
+    md_native_set_gpu_paused(0);
+}
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:[Home new]];

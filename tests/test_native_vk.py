@@ -62,6 +62,19 @@ class VulkanTests(unittest.TestCase):
         self.assertIn("filled 16384 of 16384 words", output)
         self.assertEqual(session.returncode, 0, output[-3000:])
 
+    def test_graphics_work_waits_while_paused(self):
+        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
+            session = mdlinux(
+                [["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "/opt/pinguin/vk/vkprobe"]],
+                env=[], options=[], host_libs=ROOT, host_env={**host_vulkan(tmp), "MD_TEST_GPU_PAUSE": "8"})
+            try:
+                output = session.communicate(timeout=300)[0].decode(errors="replace")
+            finally:
+                session.kill()
+        self.assertIn("vkprobe: passed", output, output[-3000:])
+        # The submission that fills the buffer only went through once the pause ended.
+        self.assertLess(output.index("graphics work resumes"), output.index("filled 16384"), output[-3000:])
+
     def test_vkcube_draws_in_a_window(self):
         self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", "300",
                    "--height", "300"])

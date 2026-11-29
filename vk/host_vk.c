@@ -3,6 +3,7 @@
 #include "host_vk.h"
 #include "generated/vk_functions.h"
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -24,6 +25,51 @@ static uint32_t host_device_has(void *device, uint32_t position) {
     return position < MD_VK_COUNT && device_proc && device_proc(device, md_vk_functions[position].name) != NULL;
 }
 
+// Queue submissions wait here while the host app is paused (mdnative.h).
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t opened = PTHREAD_COND_INITIALIZER;
+static int paused;
+
+void md_native_set_gpu_paused(int pause) {
+    pthread_mutex_lock(&gate);
+    paused = pause;
+    if (!pause) pthread_cond_broadcast(&opened);
+    pthread_mutex_unlock(&gate);
+}
+
+static void pass_gate(void) {
+    pthread_mutex_lock(&gate);
+    while (paused) pthread_cond_wait(&opened, &gate);
+    pthread_mutex_unlock(&gate);
+}
+
+typedef int (*submit_function)(void *queue, uint32_t count, const void *infos, uint64_t fence);
+static submit_function submit, submit2, submit2_khr;
+
+static int host_submit(void *queue, uint32_t count, const void *infos, uint64_t fence) {
+    pass_gate();
+    return submit(queue, count, infos, fence);
+}
+
+static int host_submit2(void *queue, uint32_t count, const void *infos, uint64_t fence) {
+    pass_gate();
+    return submit2(queue, count, infos, fence);
+}
+
+static int host_submit2_khr(void *queue, uint32_t count, const void *infos, uint64_t fence) {
+    pass_gate();
+    return submit2_khr(queue, count, infos, fence);
+}
+
+// `function` itself, or for a queue submission the one that waits at the gate before calling it.
+static void *gated(const char *name, void *function) {
+    if (!function) return NULL;
+    if (!strcmp(name, "vkQueueSubmit")) return submit = (submit_function)function, (void *)host_submit;
+    if (!strcmp(name, "vkQueueSubmit2")) return submit2 = (submit_function)function, (void *)host_submit2;
+    if (!strcmp(name, "vkQueueSubmit2KHR")) return submit2_khr = (submit_function)function, (void *)host_submit2_khr;
+    return function;
+}
+
 // A Linux loader exports only the core and window system functions: the rest come from its GetInstanceProcAddr once
 // there is an instance. MoltenVK, linked directly, exports what it implements.
 static int host_create_instance(const void *info, const void *allocator, void **instance) {
@@ -31,7 +77,7 @@ static int host_create_instance(const void *info, const void *allocator, void **
     for (int i = 0; !result && instance_proc && i < MD_VK_COUNT; i++) {
         md_native_hostcall *call = &table[MD_VK_FIRST + MD_VK_HELPERS + i];
         if (!call->fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest)
-            call->fn = instance_proc(*instance, md_vk_functions[i].name);
+            call->fn = gated(md_vk_functions[i].name, instance_proc(*instance, md_vk_functions[i].name));
     }
     return result;
 }
@@ -49,7 +95,8 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
             create_instance = (int (*)(const void *, const void *, void **))fn;
             fn = (void *)host_create_instance;
         }
-        table[MD_VK_FIRST + MD_VK_HELPERS + i] = (md_native_hostcall){fn, md_vk_functions[i].sig};
+        table[MD_VK_FIRST + MD_VK_HELPERS + i] =
+            (md_native_hostcall){gated(md_vk_functions[i].name, fn), md_vk_functions[i].sig};
     }
     *count = TABLE_SIZE;
     return table;

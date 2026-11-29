@@ -30,6 +30,10 @@ void md_native_memory_report(void);
 // session and start another in the same process.
 void md_native_kill_all(void);
 
+// While paused, guest Vulkan programs wait at their next queue submission. A host app pauses when it stops being in
+// front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.
+void md_native_set_gpu_paused(int paused);
+
 // A host function guest code can call; `sig` is described in core/hostcall.h.
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;
 // Guest code reaches calls[i] with `mov x16, #i; mov x8, #0x4d44; svc #0`. The table must stay valid.

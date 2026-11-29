@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 80.
+State on 2026-11-29, build 81.
 
 ## Goal
 
@@ -106,7 +106,8 @@ Found on the way and not fixed: a Rust program cannot start another on the iPhon
 
 Also since build 70, checked on the PC only:
 
-- Sound and a game controller. Programs play through ALSA into a device of the engine's, which the app feeds to the iPhone; a controller paired with the iPhone drives a virtual Xbox 360 pad (`/dev/input/event0`). With the app's own Linux system on the PC, a tone played through ALSA arrives whole, and SDL2 and SDL3 (which Godot builds in) open the pad as an Xbox 360 controller and read a button and a stick. Neither has been heard or used on the iPhone, nor from an x86 program.
+- Sound and a game controller. Programs play through ALSA into a device of the engine's, which the app feeds to the iPhone; a controller paired with the iPhone drives a virtual Xbox 360 pad (`/dev/input/event0`). With the app's own Linux system on the PC, a tone played through ALSA arrives whole, and SDL2 and SDL3 (which Godot builds in) open the pad as an Xbox 360 controller and read a button and a stick. **Sound works on the iPhone** (build 79, the user, playing Upload Labs, an x86 program under FEX). The controller has not been tried there.
+- In that session, opening the notifications left the screen black: iOS refused the game's next graphics work as coming from the background, MoltenVK declared the device lost, and Godot crashed. From build 81 guest queue submissions wait while Pinguin is not in front (`md_native_set_gpu_paused`); checked on the PC only. Nothing else of the guest is paused, and OpenGL ES through ANGLE is not held.
 - Three translator faults around programs that patch their own code, as FEX does. They were found while looking into a freeze of Upload Labs on build 72: two crashes inside FEX's memory allocator, whose free list held code bytes, then a deadlock. **The cause of the freeze is not known**; these fixes may not be it.
 
 Later: the low-address limit for Mono and fixed-address games, and FEXServer's daemonizing fork.
