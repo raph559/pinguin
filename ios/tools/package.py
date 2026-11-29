@@ -171,6 +171,7 @@ def guest_root(app):
               "/opt/pinguin/alignfault": guests / "alignfault",
               "/opt/pinguin/gl/libEGL.so.1": gl / "libEGL.so.1", "/opt/pinguin/gl/libGLESv2.so.2": gl / "libGLESv2.so.2",
               "/opt/pinguin/vk/libvulkan.so.1": vk / "libvulkan.so.1", "/opt/pinguin/vk/vkprobe": vk / "vkprobe",
+              "/opt/pinguin/vk/vkcube": NATIVE_CACHE / "vulkan-tools/usr/bin/vkcube",
               "/opt/pinguin/es2gears_x11": mesa / "es2gears_x11.aarch64-linux-gnu",
               "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu",
               # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
@@ -181,6 +182,7 @@ def guest_root(app):
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
     native_root(root, app / "NativeRoot.tar", python=standalone_python())
     native_extras(extras, app / "NativeExtras.tar")
+    shutil.copyfile(NATIVE_CACHE / "vulkan-tools/usr/share/doc/vulkan-tools/copyright", app / "vkcube-copyright")
 
 
 def package(version, build):

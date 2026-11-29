@@ -6,6 +6,7 @@ A small test app for running Pinguin on an iPhone or iPad. It runs the engine's 
 - **GL gears:** `es2_info` and `es2gears_x11` drawing through ANGLE on Metal.
 
 **Vulkan** checks the guest's Vulkan on MoltenVK without a window: it lists the GPU and has it fill a buffer.
+**Cube** is a fourth session: Khronos's `vkcube` drawing in a window through the same library.
 
 The X server's screen is shown through its RFB socket, so touches and typed text reach the session.
 
@@ -13,7 +14,8 @@ The app contains:
 
 - the engine (`core/`, `host/host_darwin.c`, `gl/host_gl.c`, `vk/host_vk.c`);
 - a guest root (`NativeRoot.tar` and, unpacked over it, what Pinguin builds in `NativeExtras.tar`; both once per build). It is taken from the host tests' Ubuntu root, except for Python: Ubuntu's `python3` is a fixed-address program linked at 0x400000, which iOS keeps unmapped. The root instead carries a position-independent CPython 3.14 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone) in `/opt/python`, with `/usr/bin/python3` pointing to it;
-- ANGLE's `EGL` and `GLESv2` frameworks and `MoltenVK`, taken from UTM's release. Nothing else from UTM is embedded.
+- ANGLE's `EGL` and `GLESv2` frameworks and `MoltenVK`, taken from UTM's release. Nothing else from UTM is embedded;
+- `vkcube` from Ubuntu's arm64 `vulkan-tools` (Apache-2.0, its copyright file beside it).
 
 ## Build
 

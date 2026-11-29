@@ -208,7 +208,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     NSArray<UIButton *> *tests = @[[self button:@"Self-test" action:@selector(selfTest)],
                                    [self button:@"Mines" action:@selector(mines)],
                                    [self button:@"GL gears" action:@selector(gears)],
-                                   [self button:@"Desktop" action:@selector(desktop)]];
+                                   [self button:@"Desktop" action:@selector(desktop)],
+                                   [self button:@"Cube" action:@selector(cube)]];
     NSArray<UIButton *> *steam = @[[self button:@"Install Steam" action:@selector(installSteam)],
                                    [self button:@"Steam" action:@selector(steam)],
                                    [self button:@"FEX test" action:@selector(fexTest)],
@@ -288,6 +289,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     if ([test isEqualToString:@"fextest"]) [self fexTest];
     else if ([test isEqualToString:@"selftest"]) [self selfTest];
     else if ([test isEqualToString:@"vktest"]) [self vulkanTest];
+    else if ([test isEqualToString:@"vkcube"]) [self cube];
 }
 
 - (void)viewWillLayoutSubviews {
@@ -398,12 +400,14 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     if (kind == 3) [_engine startSteamWithLine:line attach:attach];
     else if (kind == 2) [_engine startDesktopWithLine:line attach:attach];
     else if (kind == 1) [_engine startGearsWithLine:line attach:attach];
+    else if (kind == 4) [_engine startCubeWithLine:line attach:attach];
     else [_engine startMinesWithLine:line attach:attach];
 }
 
 - (void)mines { [self startSession:0]; }
 - (void)gears { [self startSession:1]; }
 - (void)desktop { [self startSession:2]; }
+- (void)cube { [self startSession:4]; }
 
 - (void)steam {
     if (![_engine steamInstalled]) { [self append:@"Steam is not installed yet: tap Install Steam first."]; return; }

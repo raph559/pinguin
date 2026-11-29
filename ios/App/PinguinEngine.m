@@ -828,6 +828,12 @@ static BOOL engine_started;
                        gl:NO line:line attach:attach];
 }
 
+// Khronos's vkcube on the guest's Vulkan; the library logs the frame rate.
+- (void)startCubeWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    [self startX11Clients:@[@[@"/opt/pinguin/vk/vkcube", @"--wsi", @"xcb", @"--width", @"360", @"--height", @"360"]]
+                      env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk", @"MD_VK_STATS=1"] gl:YES line:line attach:attach];
+}
+
 - (void)startGearsWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startX11Clients:@[@[@"/opt/pinguin/es2_info"],
                             @[@"/opt/pinguin/es2gears_x11", @"-geometry", @"420x420+217+30"]]
