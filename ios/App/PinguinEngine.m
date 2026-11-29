@@ -1185,6 +1185,9 @@ static BOOL engine_started;
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
     [env removeObject:@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json"];
+    // Java hands a fault it cannot explain to whoever caught its signal before it: with the crash helper preloaded,
+    // that dies without Java's own report, which names the compiled method and its instructions.
+    [env removeObject:@"LD_PRELOAD=/opt/pinguin/x86/crash.so"];
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
                                @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
@@ -1222,7 +1225,9 @@ static BOOL engine_started;
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
-                                           @"-Dorg.lwjgl.util.Debug=true", @"-cp", [jars componentsJoinedByString:@":"],
+                                           @"-Dorg.lwjgl.util.Debug=true",
+                                           [@"-XX:ErrorFile=" stringByAppendingString:
+                                               [game stringByAppendingString:@"/hs_err.log"]], @"-cp", [jars componentsJoinedByString:@":"],
                                            launch[@"mainClass"], @"--username", @"Pinguin", @"--version", @"1.7.10",
                                            @"--gameDir", world, @"--assetsDir", [game stringByAppendingString:@"/assets"],
                                            @"--assetIndex", launch[@"assetIndex"],
