@@ -80,11 +80,24 @@ On build 53 the second program started and its FEX then failed while sizing the 
 
 Of the 237 programs in the runtime's `bin`, one loads at a fixed low address: `python3.13`.
 
-## Plan
+## Graphics (current work, chosen on 2026-11-29)
 
-1. Find out whether the low-address limit (blocker 3) can be worked around; it decides which games can ever run.
-2. Graphics (blocker 5).
-3. Let the layer handle FEXServer's daemonizing fork.
+Found, not yet run:
+
+- Steam's FEX ships thunks (`HostThunks`, `GuestThunks`, `ThunksDB.json`) for Vulkan, OpenGL, EGL, DRM and Wayland: x86 graphics calls can run as ARM64 calls. Whether thunking works inside the layer is untested.
+- The UTM release already downloaded for ANGLE also contains `MoltenVK.framework` (Vulkan on Metal), the Vulkan loader and KosmicKrisp (Mesa's Vulkan on Metal).
+- The Steam Linux Runtime contains `vulkaninfo` and `vkcube`, so graphics can be tested without a game.
+- The app's Linux system has Mesa's OpenGL and LLVM but no Vulkan loader.
+
+Steps, each checked on the iPhone:
+
+1. An ARM64 Vulkan driver in the layer that passes calls to MoltenVK through hostcalls, as `gl/` does for OpenGL ES; guest pointers are valid host pointers in the shared address space. Check: list the iPhone's GPU.
+2. Presenting: window surfaces and swapchains for the X screen, copying frames as `eglSwapBuffers` does. Check: an ARM64 spinning cube on screen.
+3. x86 through FEX's Vulkan thunk. Check: the runtime's `vkcube` on screen.
+4. A native Linux game that uses Vulkan, without Mono (to be chosen).
+5. OpenGL games: Mesa's zink (OpenGL on Vulkan) over the same driver.
+
+Later: the low-address limit for Mono and fixed-address games, FEXServer's daemonizing fork, and making a guest fork unable to exhaust the app's memory (with the first graphics build).
 
 Watch the address space: FEX alone reserved about 1 GiB for the hello program, and Steam's web helper already holds most of the roughly 64 GiB the iPhone leaves.
 
