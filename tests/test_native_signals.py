@@ -79,6 +79,15 @@ class SignalTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600)
         self.assertEqual(result.stdout, b"1 65536\n", result.stderr)
 
+    def test_a_fault_beside_x18_keeps_the_other_registers(self):
+        target = ROOT / "opt/pinguin/borrowed"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "selftest/borrowed").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(["/opt/pinguin/borrowed"], timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count(b": yes"), 2, result.stdout)
+
     def test_python_signal_handler(self):
         script = "import os, signal\nsignal.signal(signal.SIGUSR1, lambda s, f: print('handled', s))\nos.kill(os.getpid(), signal.SIGUSR1)\nprint('done')"
         result = bash(f"python3 -c \"{script}\"", timeout=300)

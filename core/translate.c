@@ -710,6 +710,44 @@ uint64_t md_cache_guest_pc(uint64_t host_pc) {
     return block->guest_pc;
 }
 
+// An instruction that uses guest x18 runs with two registers borrowed (x18_begin): one holds x18, one the context. A
+// SIMD load of a literal borrows one. A guest access that faults there (Java faults on purpose all the time, FEX on
+// every write to x86 code it has translated) would leave those values as the guest's, so its code went on with two
+// wrong registers. Which were borrowed shows in the instructions before the faulting one.
+void md_cache_restore_borrowed(const void *context, uint64_t host_pc, uint64_t *x, uint64_t *sp) {
+    const md_ctx *ctx = context;
+    if (!md_cache_contains(host_pc)) return;
+    const uint32_t *at = (const uint32_t *)(uintptr_t)host_pc;
+    const uint32_t *first = (const uint32_t *)(uintptr_t)md_cache_block_entry(host_pc);
+    if (!first || at < first + 3) return;
+    const uint32_t load_x18 = 0xf9400000u | (CTX_X18 / 8) << 10, load_tmp_c = 0xf9400000u | (CTX_TMP_C / 8) << 10;
+    const uint32_t store_tmp_c = 0xf9000000u | (CTX_TMP_C / 8) << 10;
+    // emit_free's own store below the guest's sp, should that be what faulted: A is then sp, and sp holds A.
+    unsigned b = at[0] & 31, a = (at[0] >> 5) & 31;
+    if ((at[0] & 0xfffffc00u) == 0xf81f8000u && at[-3] == (0x8b2063ffu | a << 16) && at[1] == (0x910003e0u | b) &&
+        at[2] == (0x9100001fu | a << 5)) {
+        uint64_t guest_sp = x[a];
+        x[a] = *sp;
+        *sp = guest_sp;
+        return;
+    }
+    for (int k = 1; k <= 8 && at - k > first; k++) {
+        uint32_t word = at[-k];
+        unsigned rt = word & 31, rn = (word >> 5) & 31;
+        if ((word & ~0x3ffu) == load_tmp_c && rt == rn) return;  // the end of an earlier one
+        if ((word & ~0x3ffu) == load_x18 && at[-k - 1] == str_x_imm(rt, rn, CTX_TMP_S)) {
+            x[rt] = ctx->tmp_s;
+            x[rn] = ctx->tmp_c;
+            return;
+        }
+        if ((word & ~0x3ffu) == store_tmp_c && at[-k + 1] == (0x910003e0u | rt) &&
+            at[-k + 2] == (0xf85f8000u | rt << 5 | rt)) {
+            x[rn] = ctx->tmp_c;
+            return;
+        }
+    }
+}
+
 uint64_t md_cache_block_entry(uint64_t host_pc) {
     size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
     return len ? block_order[block_index(host_pc, len)].rx : 0;

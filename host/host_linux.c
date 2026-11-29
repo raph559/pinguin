@@ -117,6 +117,7 @@ uint64_t md_host_idreg(uint32_t sysreg) {
 
 bool md_cache_contains(uint64_t host_pc);
 uint64_t md_cache_guest_pc(uint64_t host_pc);
+void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, uint64_t *sp);
 extern uint64_t md_fault_rec[4];
 void md_common_exit(void);
 void md_fault_exit(void);
@@ -132,6 +133,8 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
     bool misaligned = sig == SIGBUS && info->si_code == BUS_ADRALN;  // no protection change would cure it
     bool handled = !misaligned && md_fault_from_host((uint64_t)(uintptr_t)info->si_addr);
     if (!handled && in_guest) {
+        md_cache_restore_borrowed((const void *)(uintptr_t)thread_reg, pc, (uint64_t *)uc->uc_mcontext.regs,
+                                  (uint64_t *)&uc->uc_mcontext.sp);
         // Leave guest code through the common exit, as an exit stub would, reporting the fault.
         md_guest_fault((void *)(uintptr_t)thread_reg, sig == SIGBUS ? 7 : 11, info->si_code,
                        (uint64_t)(uintptr_t)info->si_addr);

@@ -338,6 +338,7 @@ typedef struct {
 
 bool md_cache_contains(uint64_t host_pc);
 uint64_t md_cache_guest_pc(uint64_t host_pc);
+void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, uint64_t *sp);
 extern uint64_t md_fault_rec[4];
 void md_common_exit(void);
 void md_fault_exit(void);
@@ -368,6 +369,9 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
     int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : misaligned ? 7 : 11;
     md_guest_fault(ctx, sig, !misaligned && req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1, addr);
     md_guest_fault_host(ctx, (uint64_t)req->code[0], pc);
+    uint64_t sp = __darwin_arm_thread_state64_get_sp(*state);
+    md_cache_restore_borrowed(ctx, pc, state->__x, &sp);
+    __darwin_arm_thread_state64_set_sp(*state, sp);
     // Leave guest code through the fault exit. The guest stack may be the cause of the fault (misaligned, out of
     // range), so the registers an exit stub would push go straight into the context.
     uint64_t *regs = ctx;

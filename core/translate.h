@@ -37,6 +37,9 @@ void md_cache_invalidate_page(uint64_t page);
 bool md_cache_contains(uint64_t host_pc);
 // Guest pc of the block containing host_pc (its first instruction).
 uint64_t md_cache_guest_pc(uint64_t host_pc);
+// For a fault at host_pc, before the registers x (x0 to x30) and sp are saved as the guest's: gives back what the
+// translation of that instruction had borrowed. Safe in a fault handler.
+void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, uint64_t *sp);
 // Entry (prologue) address of the block containing host_pc.
 uint64_t md_cache_block_entry(uint64_t host_pc);
 
