@@ -2,9 +2,11 @@
 //         -- PROGRAM ARGS... [::: PROGRAM ARGS...]...
 // Programs after the first start once a guest socket is bound at the --wait-unix path, each on its own thread in
 // this process, as Pinguin runs an X server and its clients. --export-unix relays a host socket to a guest one.
-// MD_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2.
+// MD_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2, and
+// MD_TEST_VK=FILE the guest libvulkan from that Vulkan library.
 #include "mdnative.h"
 #include "host_gl.h"
+#include "host_vk.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -160,6 +162,8 @@ int main(int argc, char **argv) {
     pthread_create(&dumper, NULL, dump_on_signal, &dump_set);
     pthread_detach(dumper);
     if (getenv("MD_TEST_HOSTCALLS")) md_native_set_hostcalls(test_hostcalls, 2);
+    const md_native_hostcall *gpu = NULL;
+    size_t gpu_count = 0;
     if (getenv("MD_TEST_GL")) {
         char egl_path[4096], gles_path[4096];
         snprintf(egl_path, sizeof(egl_path), "%s/libEGL.so.1", getenv("MD_TEST_GL"));
@@ -168,11 +172,15 @@ int main(int argc, char **argv) {
         if (!egl || !gles) {
             fprintf(stderr, "mdlinux: %s\n", dlerror());
         } else {
-            size_t count;
-            const md_native_hostcall *table = md_gl_host_table(egl, gles, &count);
-            md_native_set_hostcalls(table, count);
+            gpu = md_gl_host_table(egl, gles, &gpu_count);
         }
     }
+    if (getenv("MD_TEST_VK")) {
+        void *vulkan = dlopen(getenv("MD_TEST_VK"), RTLD_NOW | RTLD_LOCAL);
+        if (!vulkan) fprintf(stderr, "mdlinux: %s\n", dlerror());
+        else gpu = md_vk_host_table(vulkan, gpu, gpu_count, &gpu_count);
+    }
+    if (gpu) md_native_set_hostcalls(gpu, gpu_count);
     for (int k = 0; k < nexports; k++) {
         pthread_t t;
         pthread_create(&t, NULL, export, exports[k]);

@@ -8,7 +8,7 @@ MD_KHR ?= $(HOME)/.cache/pinguin-native/khr/usr/include
 BUILD := build/linux
 CC := clang --target=aarch64-linux-gnu --sysroot=$(MD_SYSROOT)
 LDFLAGS := -fuse-ld=$(MD_LD)
-CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Icore -Ihost -Igl -I$(BUILD)
+CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Icore -Ihost -Igl -Ivk -I$(BUILD)
 GUEST_CFLAGS := -static-pie -fPIE -nostdlib -ffreestanding -fno-stack-protector -O1
 
 CORE_C := $(wildcard core/*.c)
@@ -17,9 +17,10 @@ LIB_OBJ := $(CORE_C:%.c=$(BUILD)/%.o) $(CORE_S:%.S=$(BUILD)/%.o) $(patsubst %.c,
 UNIT_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(wildcard tests/unit/*.c))
 GUESTS := $(patsubst tests/guest/%.c,$(BUILD)/guest/%,$(wildcard tests/guest/*.c))
 GL_LIBS := $(BUILD)/gl/libGLESv2.so.2 $(BUILD)/gl/libEGL.so.1
+VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe
 
-.PHONY: all check guests gl clean
-all: $(BUILD)/mdlinux $(BUILD)/unit guests gl
+.PHONY: all check guests gl vk clean
+all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -29,12 +30,25 @@ $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/mdlinux: $(BUILD)/frontend/main_linux.o $(BUILD)/gl/host_gl.o $(LIB_OBJ)
+$(BUILD)/mdlinux: $(BUILD)/frontend/main_linux.o $(BUILD)/gl/host_gl.o $(BUILD)/vk/host_vk.o $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
 
 $(BUILD)/gl/host_gl.o: gl/host_gl.c gl/host_gl.h gl/generated/gl_functions.h include/mdnative.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Igl -c $< -o $@
+
+$(BUILD)/vk/host_vk.o: vk/host_vk.c vk/host_vk.h vk/generated/vk_functions.h include/mdnative.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# The guest Vulkan library that forwards to the host (vk/gen.py writes vk/generated), and a program that checks it.
+$(BUILD)/vk/libvulkan.so.1: vk/guest_vulkan.c vk/generated/vk_stubs.S vk/generated/vk_functions.h
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(MD_KHR) -Ivk -shared \
+	    -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic -o $@ vk/guest_vulkan.c vk/generated/vk_stubs.S
+
+$(BUILD)/vk/vkprobe: selftest/vkprobe.c $(BUILD)/vk/libvulkan.so.1
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(MD_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
 
 # The guest GLES/EGL libraries that forward to the host (gl/gen.py writes gl/generated).
 $(BUILD)/gl/libGLESv2.so.2: gl/generated/gles_stubs.S
@@ -46,6 +60,8 @@ $(BUILD)/gl/libEGL.so.1: gl/guest_egl.c gl/generated/egl_stubs.S gl/generated/gl
 	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(MD_KHR) -Igl -shared 	    -Wl,-soname,libEGL.so.1 -o $@ gl/guest_egl.c gl/generated/egl_stubs.S -ldl -lpthread
 
 gl: $(GL_LIBS)
+
+vk: $(VK_FILES)
 
 $(BUILD)/unit: $(UNIT_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread

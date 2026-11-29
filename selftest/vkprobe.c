@@ -1,0 +1,140 @@
+// Checks the layer's Vulkan driver without a window: lists the GPUs, then has the first one fill a buffer and reads
+// it back. vkCmdPipelineBarrier takes ten arguments, so it also checks arguments passed on the stack.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vulkan/vulkan.h>
+
+#define CHECK(call)                                              \
+    do {                                                         \
+        VkResult r_ = (call);                                    \
+        if (r_ != VK_SUCCESS) {                                  \
+            printf("vkprobe: %s returned %d\n", #call, (int)r_); \
+            return 1;                                            \
+        }                                                        \
+    } while (0)
+
+#define BYTES 65536
+#define PATTERN 0x50494e47u
+
+static int run_on(VkPhysicalDevice physical) {
+    uint32_t families = 16, family = UINT32_MAX;
+    VkQueueFamilyProperties properties[16];
+    vkGetPhysicalDeviceQueueFamilyProperties(physical, &families, properties);
+    for (uint32_t i = 0; i < families && family == UINT32_MAX; i++)
+        if (properties[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) family = i;
+    if (family == UINT32_MAX) return puts("vkprobe: no queue"), 1;
+
+    float priority = 1;
+    VkDeviceQueueCreateInfo queue_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                                          .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
+    VkDeviceCreateInfo device_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1,
+                                      .pQueueCreateInfos = &queue_info};
+    VkDevice device;
+    CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
+    VkQueue queue;
+    vkGetDeviceQueue(device, family, 0, &queue);
+
+    VkBufferCreateInfo buffer_info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = BYTES,
+                                      .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VkBuffer buffer;
+    CHECK(vkCreateBuffer(device, &buffer_info, NULL, &buffer));
+    VkMemoryRequirements needs;
+    vkGetBufferMemoryRequirements(device, buffer, &needs);
+    VkPhysicalDeviceMemoryProperties memories;
+    vkGetPhysicalDeviceMemoryProperties(physical, &memories);
+    uint32_t type = UINT32_MAX;
+    VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for (uint32_t i = 0; i < memories.memoryTypeCount && type == UINT32_MAX; i++)
+        if ((needs.memoryTypeBits & (1u << i)) && (memories.memoryTypes[i].propertyFlags & wanted) == wanted) type = i;
+    if (type == UINT32_MAX) return puts("vkprobe: no host visible memory"), 1;
+    VkMemoryAllocateInfo allocate = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = needs.size,
+                                     .memoryTypeIndex = type};
+    VkDeviceMemory memory;
+    CHECK(vkAllocateMemory(device, &allocate, NULL, &memory));
+    CHECK(vkBindBufferMemory(device, buffer, memory, 0));
+    uint32_t *words;
+    CHECK(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, (void **)&words));
+    memset(words, 0, BYTES);
+
+    VkCommandPoolCreateInfo pool_info = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family};
+    VkCommandPool pool;
+    CHECK(vkCreateCommandPool(device, &pool_info, NULL, &pool));
+    VkCommandBufferAllocateInfo command_info = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                                .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                                .commandBufferCount = 1};
+    VkCommandBuffer commands;
+    CHECK(vkAllocateCommandBuffers(device, &command_info, &commands));
+    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    CHECK(vkBeginCommandBuffer(commands, &begin));
+    vkCmdFillBuffer(commands, buffer, 0, VK_WHOLE_SIZE, PATTERN);
+    VkBufferMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                                     .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                                     .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+                                     .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                     .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                     .buffer = buffer, .size = VK_WHOLE_SIZE};
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &barrier,
+                         0, NULL);
+    CHECK(vkEndCommandBuffer(commands));
+    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1,
+                           .pCommandBuffers = &commands};
+    VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence;
+    CHECK(vkCreateFence(device, &fence_info, NULL, &fence));
+    CHECK(vkQueueSubmit(queue, 1, &submit, fence));
+    CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 10ull * 1000 * 1000 * 1000));
+    uint32_t right = 0;
+    for (uint32_t i = 0; i < BYTES / 4; i++) right += words[i] == PATTERN;
+    printf("vkprobe: the GPU filled %u of %u words\n", right, BYTES / 4);
+
+    vkDestroyFence(device, fence, NULL);
+    vkDestroyCommandPool(device, pool, NULL);
+    vkUnmapMemory(device, memory);
+    vkDestroyBuffer(device, buffer, NULL);
+    vkFreeMemory(device, memory, NULL);
+    vkDestroyDevice(device, NULL);
+    return right != BYTES / 4;
+}
+
+int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    uint32_t count = 0;
+    CHECK(vkEnumerateInstanceExtensionProperties(NULL, &count, NULL));
+    VkExtensionProperties *extensions = calloc(count + 1, sizeof(*extensions));
+    CHECK(vkEnumerateInstanceExtensionProperties(NULL, &count, extensions));
+    for (uint32_t i = 0; i < count; i++)
+        if (strstr(extensions[i].extensionName, "surface") || strstr(extensions[i].extensionName, "debug_"))
+            return printf("vkprobe: offered %s\n", extensions[i].extensionName), 1;
+    printf("vkprobe: %u instance extensions\n", count);
+
+    VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
+    VkInstanceCreateInfo instance_info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                                          .pApplicationInfo = &application};
+    VkInstance instance;
+    CHECK(vkCreateInstance(&instance_info, NULL, &instance));
+    // By name, as most programs get their functions; a callback registration must not be offered.
+    PFN_vkEnumeratePhysicalDevices enumerate =
+        (PFN_vkEnumeratePhysicalDevices)vkGetInstanceProcAddr(instance, "vkEnumeratePhysicalDevices");
+    if (!enumerate || vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT") ||
+        vkGetInstanceProcAddr(instance, "vkNoSuchFunction"))
+        return puts("vkprobe: vkGetInstanceProcAddr is wrong"), 1;
+
+    VkPhysicalDevice devices[8];
+    uint32_t found = 8;
+    CHECK(enumerate(instance, &found, devices));
+    printf("vkprobe: %u GPU(s)\n", found);
+    for (uint32_t i = 0; i < found; i++) {
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(devices[i], &p);
+        uint32_t device_extensions = 0;
+        CHECK(vkEnumerateDeviceExtensionProperties(devices[i], NULL, &device_extensions, NULL));
+        printf("vkprobe: GPU %u: %s, Vulkan %u.%u.%u, %u device extensions, largest 2D image %u\n", i, p.deviceName,
+               VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion),
+               VK_API_VERSION_PATCH(p.apiVersion), device_extensions, p.limits.maxImageDimension2D);
+    }
+    int failed = !found || run_on(devices[0]);
+    vkDestroyInstance(instance, NULL);
+    puts(failed ? "vkprobe: failed" : "vkprobe: passed");
+    return failed;
+}

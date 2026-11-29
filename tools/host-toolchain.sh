@@ -29,6 +29,12 @@ if [ ! -e "$base/root/.complete" ]; then
     touch "$base/root/.complete"
 fi
 
+# Vulkan's headers, which vk/ is generated from and compiled against.
+if [ ! -e "$base/khr/usr/include/vulkan/vulkan_core.h" ]; then
+    (cd "$base/debs" && apt-get download libvulkan-dev)
+    dpkg-deb -x "$base"/debs/libvulkan-dev_*.deb "$base/khr"
+fi
+
 # The X server, Mines and Mesa's tools, placed as ios/tools/mkguest.sh places them in the QEMU guest.
 if [ ! -e "$base/root/opt/pinguin/.x11-complete" ]; then
     debs="$base/x11-debs"
