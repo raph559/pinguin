@@ -44,6 +44,21 @@ static bool page_writable(struct md_proc *p, uint64_t page) {
     return w;
 }
 
+// Whether the page is memory of a parent a fork child is borrowing. A child that frees such memory (FEX does, with
+// the code areas of the threads it does not have) only stops seeing it: the memory stays, and so must the watch that
+// write-protects it, or the parent finds a page it may not write and no watch to open it.
+static bool borrowed(struct md_proc *p, uint64_t page) {
+    uint64_t end = page + md_mm_page();
+    bool theirs = false;
+    for (struct md_proc *parent = p->frozen_parent; parent && !theirs; parent = parent->frozen_parent) {
+        pthread_mutex_lock(&parent->lock);
+        for (size_t i = 0; i < parent->nmaps && !theirs; i++)
+            theirs = parent->maps[i].start < end && parent->maps[i].end > page;
+        pthread_mutex_unlock(&parent->lock);
+    }
+    return theirs;
+}
+
 // Caller holds lock.
 static struct watched **find(uint64_t page) {
     struct watched **at = &table[bucket(page)];
@@ -118,7 +133,7 @@ void md_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_
         pthread_mutex_lock(&lock);
         bool watched = *find(page) != NULL;
         pthread_mutex_unlock(&lock);
-        if (!watched) continue;
+        if (!watched || (removed && ctx && borrowed(ctx->thread->proc, page))) continue;
         bool writable = !removed && (ctx ? page_writable(ctx->thread->proc, page) : (new_prot & MD_PROT_WRITE) != 0);
         pthread_mutex_lock(&lock);
         struct watched **at = find(page), *w = *at;

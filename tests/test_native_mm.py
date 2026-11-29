@@ -130,6 +130,17 @@ class MemoryTests(unittest.TestCase):
                            host_env={"MD_NATIVE_PAGE_SIZE": "16384", "MD_NATIVE_SUBPAGE_FAULTS": "1"})
         self.assertEqual(result.stdout, b"[False, True, True, False] 0\n", result.stderr)
 
+    def test_a_jit_area_stays_writable_after_a_child_frees_it(self):
+        # FEX's fork child frees the code areas of threads it does not have; Pinguin kept the parent's memory but
+        # dropped the watch that had made a page read-only, and Minecraft died writing there.
+        target = ROOT / "opt/pinguin/jitfork"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "selftest/jitfork").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(["/opt/pinguin/jitfork"], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"all writes and calls worked", result.stdout)
+
     def test_a_free_preferred_address_is_used(self):
         # Mono, which cannot have memory below 4 GiB on iOS, needs its code within 1 GiB of itself and asks near there.
         code = ("import ctypes; l = ctypes.CDLL(None); l.mmap.restype = ctypes.c_void_p; "

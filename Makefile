@@ -20,7 +20,7 @@ GL_LIBS := $(BUILD)/gl/libGLESv2.so.2 $(BUILD)/gl/libEGL.so.1
 VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth
 
 .PHONY: all check guests gl vk clean
-all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed
+all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -50,6 +50,10 @@ $(BUILD)/vk/libvulkan.so.1: vk/guest_vulkan.c vk/guest_wsi.c vk/guest_wsi.h vk/g
 	    -ldl -lpthread
 
 # Write protection one 4 KiB page at a time, as FEX uses it (tests/test_native_mm.py).
+$(BUILD)/selftest/jitfork: selftest/jitfork.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -pthread -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -o $@ $<
+
 $(BUILD)/selftest/borrowed: selftest/borrowed.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -o $@ $<
