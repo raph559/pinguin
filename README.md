@@ -57,9 +57,11 @@ The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 
 | Vulkan without a window: list the GPU and fill a buffer on it, on MoltenVK | iPhone 16 Pro, iOS 27.2.1 | Working |
 | Vulkan in an X window: `vkcube` on MoltenVK | iPhone 16 Pro, iOS 27.2.1 | Working, about 53 frames a second |
 | x86-64 Vulkan: Steam runtime's `vkcube` under FEX, through FEX's Vulkan thunk | iPhone 16 Pro, iOS 27.2.1 | Working, about 53 frames a second |
-| A Steam game (Upload Labs, Godot) on a position-independent build of its engine, x86-64 under FEX with Vulkan | iPhone 16 Pro, iOS 27.2.1 | Starts and runs, no sound; one short session |
+| A Steam game (Upload Labs, Godot) on a position-independent build of its engine, x86-64 under FEX with Vulkan | iPhone 16 Pro, iOS 27.2.1 | Starts and runs; one later session froze (FEX crashed, cause unknown) |
 | X11: `Xtigervnc`, `xdemineur`, `matchbox-window-manager` in one `mdlinux` | Linux test host | Working |
 | OpenGL ES 2.0 to 3.2 and EGL, 945 forwarded calls | Linux test host (Mesa) | Working |
+| OpenGL through Mesa's zink on the forwarded Vulkan: `glxgears` | Linux test host (lavapipe) | Working; not yet tried on the iPhone |
+| Sound (ALSA) and a virtual Xbox 360 controller, as devices the engine serves | Linux test host | Working; not yet tried on the iPhone |
 | Steam ARM64 client: self-update and `steamwebhelper` start | Linux test host | Partial |
 
 Ubuntu's own `python3` is a fixed-address (`ET_EXEC`) program that iOS cannot load: its addresses fall inside the 4 GiB the host keeps unmapped. [ios/](ios/README.md) ships a position-independent CPython instead. Valve's ARM64 Steam client runs on the iPhone signed in, with problems listed in [the roadmap](docs/roadmap.md).

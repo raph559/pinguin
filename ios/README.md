@@ -12,6 +12,8 @@ Every session has sound (ALSA's default device, `selftest/asound.conf`, through 
 
 **Cube** is a fourth session: Khronos's `vkcube` drawing in a window through the same library. **x86 cube** runs the PC's `vkcube` from Steam's runtime under FEX, its Vulkan calls passed to the same library by FEX's thunk; **Vulkan** also checks the PC's `vulkaninfo` that way, and that a PC program that crashes says where (`selftest/x86crash.c`, preloaded into x86 programs).
 
+**OpenGL** runs `glxinfo` and `glxgears` on Mesa's zink, which draws OpenGL with the guest's Vulkan: as ARM64 programs for about 12 s, then as PC programs under FEX, whose `libGL` is FEX's thunk to the same Mesa. The log says which driver each one got. The PC check of this path covers the ARM64 half on lavapipe (`tests/test_native_vk.py`).
+
 The X server's screen is shown through its RFB socket, so touches and typed text reach the session.
 
 The app contains:
@@ -19,7 +21,8 @@ The app contains:
 - the engine (`core/`, `host/host_darwin.c`, `gl/host_gl.c`, `vk/host_vk.c`);
 - a guest root (`NativeRoot.tar` and, unpacked over it, what Pinguin builds in `NativeExtras.tar`; both once per build). It is taken from the host tests' Ubuntu root, except for Python: Ubuntu's `python3` is a fixed-address program linked at 0x400000, which iOS keeps unmapped. The root instead carries a position-independent CPython 3.14 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone) in `/opt/python`, with `/usr/bin/python3` pointing to it;
 - ANGLE's `EGL` and `GLESv2` frameworks and `MoltenVK`, taken from UTM's release. Nothing else from UTM is embedded;
-- `vkcube` from Ubuntu's arm64 `vulkan-tools` (Apache-2.0, its copyright file beside it).
+- `vkcube` from Ubuntu's arm64 `vulkan-tools` (Apache-2.0, its copyright file beside it);
+- `glxinfo` and `glxgears` from Ubuntu's `mesa-utils-bin`, arm64 and amd64 (their copyright file beside them).
 
 The licences of ANGLE (BSD) and MoltenVK (Apache-2.0) are in `licenses/` and go into the app.
 

@@ -219,7 +219,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                    [self button:@"Steam" action:@selector(steam)],
                                    [self button:@"FEX test" action:@selector(fexTest)],
                                    [self button:@"Vulkan" action:@selector(vulkanTest)],
-                                   [self button:@"x86 cube" action:@selector(x86Cube)]];
+                                   [self button:@"x86 cube" action:@selector(x86Cube)],
+                                   [self button:@"OpenGL" action:@selector(openGL)]];
     _buttons = [tests arrayByAddingObjectsFromArray:steam];
     UIStackView *actions = [[UIStackView alloc] init];
     actions.axis = UILayoutConstraintAxisVertical;
@@ -297,6 +298,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     else if ([test isEqualToString:@"vktest"]) [self vulkanTest];
     else if ([test isEqualToString:@"vkcube"]) [self cube];
     else if ([test isEqualToString:@"x86cube"]) [self x86Cube];
+    else if ([test isEqualToString:@"opengl"]) [self openGL];
     else if ([test isEqualToString:@"godot"]) [self godot];
 }
 
@@ -433,6 +435,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     else if (kind == 4) [_engine startCubeWithLine:line attach:attach];
     else if (kind == 5) [_engine startX86CubeWithLine:line attach:attach];
     else if (kind == 6) [_engine startGodotGameWithLine:line attach:attach];
+    else if (kind == 7) [_engine startOpenGLWithLine:line attach:attach];
     else [_engine startMinesWithLine:line attach:attach];
 }
 
@@ -442,6 +445,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)cube { [self startSession:4]; }
 - (void)x86Cube { [self startSession:5]; }
 - (void)godot { [self startSession:6]; }
+- (void)openGL { [self startSession:7]; }
 
 - (void)steam {
     if (![_engine steamInstalled]) { [self append:@"Steam is not installed yet: tap Install Steam first."]; return; }

@@ -56,6 +56,19 @@ if [ ! -x "$base/vulkan-tools/usr/bin/vkcube" ]; then
     dpkg-deb -x "$deb" "$base/vulkan-tools"
 fi
 
+# Mesa's x86-64 glxinfo and glxgears, from Ubuntu's mesa-utils-bin: the iOS app's OpenGL check of a PC program.
+if [ ! -x "$base/mesa-utils-x86/usr/bin/glxgears.x86_64-linux-gnu" ]; then
+    deb="$port_cache/mesa-utils-bin_9.0.0-2build1_amd64.deb"
+    sha=4e42fc1a66d99522d50fbcade6c01ec66da7afce8931c4870fcd44c835bd4377
+    if ! echo "$sha  $deb" | sha256sum --check --status 2>/dev/null; then
+        mkdir -p "$port_cache"
+        curl --fail --location --silent --show-error --output "$deb" \
+            "http://archive.ubuntu.com/ubuntu/pool/universe/m/mesa-demos/${deb##*/}"
+        echo "$sha  $deb" | sha256sum --check --status
+    fi
+    dpkg-deb -x "$deb" "$base/mesa-utils-x86"
+fi
+
 # The X server, Mines and Mesa's tools, placed as ios/tools/mkguest.sh places them in the QEMU guest.
 if [ ! -e "$base/root/opt/pinguin/.x11-complete" ]; then
     debs="$base/x11-debs"

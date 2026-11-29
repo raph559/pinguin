@@ -185,6 +185,7 @@ def guest_root(app):
                     REPO / "selftest/x86nullcall.c"], check=True)
     guests, gl, vk = (REPO / "build/linux" / name for name in ("guest", "gl", "vk"))
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
+    mesa_x86 = NATIVE_CACHE / "mesa-utils-x86/usr/bin"
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
               "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
               "/opt/pinguin/alignfault": guests / "alignfault",
@@ -193,6 +194,13 @@ def guest_root(app):
               "/opt/pinguin/vk/vkcube": NATIVE_CACHE / "vulkan-tools/usr/bin/vkcube",
               "/opt/pinguin/es2gears_x11": mesa / "es2gears_x11.aarch64-linux-gnu",
               "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu",
+              # OpenGL through Mesa's zink, which draws with the guest libvulkan: ARM64, then PC programs whose
+              # libGL is FEX's thunk to that same Mesa.
+              "/opt/pinguin/glxinfo": mesa / "glxinfo.aarch64-linux-gnu",
+              "/opt/pinguin/glxgears": mesa / "glxgears.aarch64-linux-gnu",
+              "/opt/pinguin/x86/glxinfo": mesa_x86 / "glxinfo.x86_64-linux-gnu",
+              "/opt/pinguin/x86/glxgears": mesa_x86 / "glxgears.x86_64-linux-gnu",
+              "/opt/pinguin/x86/thunks-gl.json": b'{"ThunksDB": {"Vulkan": 1, "GL": 1}}\n',
               # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
@@ -206,6 +214,7 @@ def guest_root(app):
     native_root(root, app / "NativeRoot.tar", python=standalone_python())
     native_extras(extras, app / "NativeExtras.tar")
     shutil.copyfile(NATIVE_CACHE / "vulkan-tools/usr/share/doc/vulkan-tools/copyright", app / "vkcube-copyright")
+    shutil.copyfile(NATIVE_CACHE / "mesa-utils-x86/usr/share/doc/mesa-utils-bin/copyright", app / "mesa-utils-copyright")
 
 
 def package(version, build):

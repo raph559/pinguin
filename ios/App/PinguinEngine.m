@@ -919,6 +919,45 @@ static BOOL engine_started;
                       env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk", @"MD_VK_STATS=1"] gl:YES line:line attach:attach];
 }
 
+// OpenGL is Mesa's, with zink drawing it on the guest's Vulkan. glxinfo says what that gives and glxgears draws for
+// 12 s, first as ARM64 programs, then as PC programs under FEX, whose libGL is FEX's thunk to the same Mesa. The PC
+// glxgears stays on screen.
+- (void)startOpenGLWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    [self startStatsFollowing:nil];
+    NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
+    NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
+    [env removeObject:@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json"];
+    [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json",
+                               @"MESA_LOADER_DRIVER_OVERRIDE=zink", @"GALLIUM_DRIVER=zink", @"LIBGL_DEBUG=verbose",
+                               // The X server has no DRI3: without this, GLX gives up before trying zink.
+                               @"LIBGL_KOPPER_DRI2=1"]];
+    // The ARM64 programs: none of FEX's libraries, nor the x86 crash reporter.
+    NSArray<NSString *> *arm = @[@"/usr/bin/env", @"-u", @"LD_PRELOAD", @"LD_LIBRARY_PATH=/opt/pinguin/vk"];
+    NSArray<NSString *> *gears = @[@"-geometry", @"360x360+247+60"];
+    NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray arrayWithArray:@[
+        [arm arrayByAddingObjectsFromArray:@[@"/opt/pinguin/glxinfo", @"-B"]],
+        [[arm arrayByAddingObjectsFromArray:@[@"/usr/bin/timeout", @"12", @"/opt/pinguin/glxgears"]]
+            arrayByAddingObjectsFromArray:gears]]];
+    [self startX11Clients:clients
+                 together:NO
+                      env:env
+                       gl:YES
+                  prepare:^BOOL(NSURL *root) {
+                      // Without FEX, the ARM64 half still runs.
+                      if (![self fexInstalled:root] || ![self prepareFEXRoot:root path:FEXRootPath]) {
+                          [self emit:@"x86 OpenGL not checked: FEX-Emu is not installed"];
+                          return YES;
+                      }
+                      [self startFEXServer:root env:env group:dispatch_group_create()];
+                      [clients addObject:@[fex, @"/opt/pinguin/x86/glxinfo", @"-B"]];
+                      [clients addObject:[@[@"/usr/bin/env", @"MD_VK_STATS=1", fex, @"/opt/pinguin/x86/glxgears"]
+                                             arrayByAddingObjectsFromArray:gears]];
+                      return YES;
+                  }
+                     line:line
+                   attach:attach];
+}
+
 // The guest path of the first installed Godot game whose engine tools/build-godot.sh can stand in for: a program
 // ending in "GDPC", its data appended, of the engine's minor version.
 - (NSString *)findGodotGame:(NSURL *)root major:(uint32_t)major minor:(uint32_t)minor {
