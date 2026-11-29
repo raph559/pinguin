@@ -1076,11 +1076,7 @@ static BOOL engine_started;
     // The engine reads this from the app's own environment, once per launch.
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
-    // On trial for speed: FEX does not imitate the PC's stricter memory ordering (TSO), which costs a barrier or an
-    // atomic on most loads and stores. A program that shares memory between threads may misbehave without it.
-    NSArray<NSString *> *env = [[self fexVulkanEnvironment]
-        arrayByAddingObjectsFromArray:@[@"MD_VK_STATS=1", @"FEX_TSOENABLED=0"]];
-    [self emit:@"FEX imitates the PC's memory ordering loosely (FEX_TSOENABLED=0)"];
+    NSArray<NSString *> *env = [[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_STATS=1"];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:NO
