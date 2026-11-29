@@ -3028,11 +3028,8 @@ vkCreateHeadlessSurfaceEXT:
 mdh_vkCreateHeadlessSurfaceEXT:
     mov x0, #0
     ret
-    .globl vkCreateImage
     .globl mdh_vkCreateImage
     .hidden mdh_vkCreateImage
-    .type vkCreateImage, %function
-vkCreateImage:
     .type mdh_vkCreateImage, %function
 mdh_vkCreateImage:
     mov x2, #0
@@ -6603,7 +6600,7 @@ mdh_vk_entries:
     .quad mdh_vkCreateFramebuffer
     .quad vkCreateGraphicsPipelines
     .quad mdh_vkCreateHeadlessSurfaceEXT
-    .quad mdh_vkCreateImage
+    .quad vkCreateImage
     .quad mdh_vkCreateImageView
     .quad mdh_vkCreateIndirectCommandsLayoutEXT
     .quad mdh_vkCreateIndirectCommandsLayoutNV

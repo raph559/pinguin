@@ -65,7 +65,7 @@ static int hidden_extension(const char *name) {
 }
 
 // Answers both the counting and the filling call from the host's list without the hidden extensions, and for the
-// instance with the guest's own extensions.
+// instance with the guest's own extensions. zink is not offered host image copies (see adjust_features).
 static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint32_t *count,
                                 VkExtensionProperties *out) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
@@ -83,6 +83,7 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
         // A Linux loader as host offers some of the guest's extensions as well: only the guest's own count.
         const VkExtensionProperties *one = i < total ? &all[i] : &guest_extensions[i - total];
         if (i < total && (hidden_extension(one->extensionName) || guest_extension(one->extensionName))) continue;
+        if (device && zink && !strcmp(one->extensionName, "VK_EXT_host_image_copy")) continue;
         if (out && written < *count) out[written++] = *one;
         kept++;
     }
@@ -155,17 +156,19 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
 // driver writes do not compile for zink: its bounds check reads the sizes of a whole list of buffers where one
 // buffer's size belongs, and zink's uniform buffers are such a list. Nor do the geometry shaders it makes out of
 // mesh shaders compile for zink, which then draws nothing. zink draws without either; MD_VK_GEOMETRY=1 offers it
-// the geometry shaders all the same.
+// the geometry shaders all the same. And with host image copies, zink asks for them on its depth buffers too, which
+// MoltenVK then cannot make: OpenGL draws on without a depth test. Mesa works around this only in its builds for
+// Apple systems.
 static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
     if (!zink) return;
     if (!getenv("MD_VK_GEOMETRY")) features->geometryShader = VK_FALSE;
-    // To compare on the iPhone: depth settings then belong to each pipeline instead of being set as drawing goes.
-    int no_dynamic = getenv("MD_VK_NO_DYNAMIC") != NULL;
     for (VkBaseOutStructure *at = chain; at; at = at->pNext) {
         if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT)
             ((VkPhysicalDeviceRobustness2FeaturesEXT *)at)->robustBufferAccess2 = VK_FALSE;
-        if (no_dynamic && at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT)
-            ((VkPhysicalDeviceExtendedDynamicStateFeaturesEXT *)at)->extendedDynamicState = VK_FALSE;
+        if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES)
+            ((VkPhysicalDeviceHostImageCopyFeatures *)at)->hostImageCopy = VK_FALSE;
+        if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES)
+            ((VkPhysicalDeviceVulkan14Features *)at)->hostImageCopy = VK_FALSE;
     }
 }
 

@@ -18,8 +18,8 @@
 #define BYTES 65536
 #define PATTERN 0x50494e47u
 
-// zink is offered neither robustBufferAccess2 nor geometry shaders (vk/guest_vulkan.c): another instance, made as
-// zink makes its own.
+// zink is offered neither robustBufferAccess2, geometry shaders nor host image copies (vk/guest_vulkan.c): another
+// instance, made as zink makes its own.
 static int check_zink(void) {
     VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pEngineName = "mesa zink",
                                      .apiVersion = VK_API_VERSION_1_1};
@@ -29,15 +29,23 @@ static int check_zink(void) {
     VkPhysicalDevice physical;
     uint32_t one = 1;
     if (vkEnumeratePhysicalDevices(instance, &one, &physical) < 0 || !one) return puts("vkprobe: no GPU"), 1;
+    VkPhysicalDeviceHostImageCopyFeatures copies = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES, .hostImageCopy = VK_TRUE};
     VkPhysicalDeviceRobustness2FeaturesEXT robustness = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, .robustBufferAccess2 = VK_TRUE};
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, .pNext = &copies,
+        .robustBufferAccess2 = VK_TRUE};
     VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                           .pNext = &robustness};
     vkGetPhysicalDeviceFeatures2(physical, &features);
+    static VkExtensionProperties extensions[512];
+    uint32_t count = 512, listed = 0;
+    CHECK(vkEnumerateDeviceExtensionProperties(physical, NULL, &count, extensions));
+    for (uint32_t i = 0; i < count; i++) listed |= !strcmp(extensions[i].extensionName, "VK_EXT_host_image_copy");
     vkDestroyInstance(instance, NULL);
-    printf("vkprobe: zink is offered robustBufferAccess2: %u, geometry shaders: %u\n",
-           robustness.robustBufferAccess2, features.features.geometryShader);
-    return robustness.robustBufferAccess2 != VK_FALSE || features.features.geometryShader != VK_FALSE;
+    printf("vkprobe: zink is offered robustBufferAccess2: %u, geometry shaders: %u, host image copies: %u/%u\n",
+           robustness.robustBufferAccess2, features.features.geometryShader, copies.hostImageCopy, listed);
+    return robustness.robustBufferAccess2 != VK_FALSE || features.features.geometryShader != VK_FALSE ||
+           copies.hostImageCopy != VK_FALSE || listed;
 }
 
 static int run_on(VkPhysicalDevice physical) {

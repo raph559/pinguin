@@ -24,7 +24,7 @@ CUSTOM = {"vkDestroyDevice", "vkGetDeviceQueue", "vkGetDeviceQueue2",
           "vkQueueSubmit2KHR", "vkQueueBindSparse", "vkCmdBindPipeline", "vkGetPhysicalDeviceFeatures",
           "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFeatures2KHR",
           # vk/guest_trace.c
-          "vkCreateGraphicsPipelines", "vkCmdBeginRendering", "vkCmdBeginRenderingKHR", "vkCmdSetDepthTestEnable",
+          "vkCreateImage", "vkCreateGraphicsPipelines", "vkCmdBeginRendering", "vkCmdBeginRenderingKHR", "vkCmdSetDepthTestEnable",
           "vkCmdSetDepthTestEnableEXT", "vkCmdSetDepthWriteEnable", "vkCmdSetDepthWriteEnableEXT",
           "vkCmdSetDepthCompareOp", "vkCmdSetDepthCompareOpEXT"}
 # What the guest library implements without the host: the window system (vk/guest_wsi.c), so the host never sees a

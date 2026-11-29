@@ -1,11 +1,13 @@
 // MD_VK_TRACE_DEPTH=1 logs what a program tells Vulkan about depth testing, to find where it is lost: each pipeline's
-// depth state, what each rendering attaches, and the dynamic depth settings. The first LINES of each kind only.
+// depth images, each pipeline's depth state, what each rendering attaches, and the dynamic depth settings. The first
+// LINES of each kind only.
 #include "generated/vk_functions.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <vulkan/vulkan.h>
 
 #define HOST(name) extern __attribute__((visibility("hidden"))) __typeof__(name) mdh_##name
+HOST(vkCreateImage);
 HOST(vkCreateGraphicsPipelines);
 HOST(vkCmdBeginRendering);
 HOST(vkCmdBeginRenderingKHR);
@@ -22,6 +24,16 @@ static int logging(int *count) {
     static int on = -1;
     if (on < 0) on = getenv("MD_VK_TRACE_DEPTH") != NULL;
     return on && __atomic_add_fetch(count, 1, __ATOMIC_RELAXED) <= LINES;
+}
+
+VkResult vkCreateImage(VkDevice device, const VkImageCreateInfo *info, const VkAllocationCallbacks *allocator,
+                       VkImage *image) {
+    VkResult result = mdh_vkCreateImage(device, info, NULL, image);
+    static int count;
+    if (info->format >= VK_FORMAT_D16_UNORM && info->format <= VK_FORMAT_D32_SFLOAT_S8_UINT && logging(&count))
+        fprintf(stderr, "depth: image %ux%u format %d usage 0x%x -> %d\n", info->extent.width, info->extent.height,
+                (int)info->format, info->usage, (int)result);
+    return result;
 }
 
 static void log_pipeline(const VkGraphicsPipelineCreateInfo *info) {

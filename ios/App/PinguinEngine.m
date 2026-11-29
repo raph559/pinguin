@@ -940,21 +940,27 @@ static BOOL engine_started;
                                    @"\"$@\" & p=$!; sleep 10; kill $p; wait $p; echo \"gears ended with $?\"", @"bash"];
     NSArray<NSString *> *armGears = [[arm arrayByAddingObject:@"/opt/pinguin/glxgears"]
         arrayByAddingObjectsFromArray:gears];
-    // While the depth test does not work on the iPhone, the session looks for where it is lost instead: the depth
-    // check as things are, then with depth settings kept in the pipelines, then gears that way.
-    NSArray<NSString *> *traced = [arm arrayByAddingObjectsFromArray:@[@"MD_VK_TRACE_DEPTH=1"]];
-    NSArray<NSString *> *depth = [traced arrayByAddingObject:@"/opt/pinguin/gldepth"];
-    NSArray<NSString *> *other = [[traced arrayByAddingObject:@"MD_VK_NO_DYNAMIC=1"]
-        arrayByAddingObject:@"/opt/pinguin/gldepth"];
-    NSArray<NSString *> *otherGears = [[[arm arrayByAddingObject:@"MD_VK_NO_DYNAMIC=1"]
-        arrayByAddingObject:@"/opt/pinguin/glxgears"] arrayByAddingObjectsFromArray:gears];
-    NSArray<NSArray<NSString *> *> *clients = @[depth, other, otherGears];
-    (void)fex, (void)brief, (void)armGears;
+    // gldepth reads back whether the depth test works (selftest/gldepth.c).
+    NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray arrayWithArray:@[
+        [arm arrayByAddingObjectsFromArray:@[@"/opt/pinguin/glxinfo", @"-B"]],
+        [arm arrayByAddingObjectsFromArray:@[@"MD_VK_TRACE_DEPTH=1", @"/opt/pinguin/gldepth"]],
+        [brief arrayByAddingObjectsFromArray:armGears]]];
     [self startX11Clients:clients
                  together:NO
                       env:env
                        gl:YES
-                  prepare:nil
+                  prepare:^BOOL(NSURL *root) {
+                      // Without FEX, the ARM64 half still runs.
+                      if (![self fexInstalled:root] || ![self prepareFEXRoot:root path:FEXRootPath]) {
+                          [self emit:@"x86 OpenGL not checked: FEX-Emu is not installed"];
+                      } else {
+                          [self startFEXServer:root env:env group:dispatch_group_create()];
+                          [clients addObject:@[fex, @"/opt/pinguin/x86/glxinfo", @"-B"]];
+                          [clients addObject:[@[@"/usr/bin/env", @"MD_VK_STATS=1", fex, @"/opt/pinguin/x86/glxgears"]
+                              arrayByAddingObjectsFromArray:gears]];
+                      }
+                      return YES;
+                  }
                      line:line
                    attach:attach];
 }
