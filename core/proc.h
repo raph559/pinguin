@@ -67,6 +67,9 @@ struct md_proc {
     struct md_proc *children, *next_child;  // children list and sibling link, under the process table lock
     struct md_proc *frozen_parent;          // set while this fork child runs in its parent's memory
     bool released;                          // a frozen parent may resume
+    bool shares_memory;                     // this fork child's writes are meant for its parent (CLONE_VM)
+    struct md_opened *opened;               // host pages opened for a fork child, as they were before
+    size_t nopened, opened_cap;
     int freezing;                           // its other threads stop at their next safe point (fork, model B)
     struct md_thread *freezer;              // the forking thread, which keeps running
     int parked;                             // threads stopped for freezing

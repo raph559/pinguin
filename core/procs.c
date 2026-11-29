@@ -153,6 +153,8 @@ static void thaw_others(struct md_proc *p) {
 // that write into a read-only page fail with EFAULT instead of faulting, which is why the stack is copied eagerly.
 
 struct md_snapshot { uint64_t start; size_t len; void *copy; };
+// A host page opened for a fork child: what it held (NULL: nothing, it reads as zero).
+struct md_opened { uint64_t page; void *copy; };
 // A range whose empty pages were left out: a page there holding something afterwards but not saved is zeroed again.
 struct md_untouched { uint64_t start, end; };
 struct lazy_region { uint64_t start, end; int prot; struct md_proc *owner; };
@@ -177,6 +179,54 @@ static bool add_saved_locked(struct md_proc *p, uint64_t start, size_t len) {
     memcpy(copy, (void *)(uintptr_t)start, len);
     p->snapshot[p->nsnapshot++] = (struct md_snapshot){start, len, copy};
     return true;
+}
+
+bool md_fork_keep_page(struct md_proc *parent, uint64_t page, bool plain) {
+    size_t len = md_mm_page();
+    bool kept = false;
+    pthread_mutex_lock(&lazy_lock);
+    for (size_t i = 0; i < parent->nopened && !kept; i++) kept = parent->opened[i].page == page;
+    if (!kept && parent->nopened == parent->opened_cap) {
+        size_t cap = parent->opened_cap ? parent->opened_cap * 2 : 64;
+        struct md_opened *grown = realloc(parent->opened, cap * sizeof(*grown));
+        if (grown) {
+            parent->opened = grown;
+            parent->opened_cap = cap;
+        }
+    }
+    if (!kept && parent->nopened < parent->opened_cap) {
+        unsigned char present = 1;
+        void *copy = NULL;
+        kept = plain && !md_host_page_presence((const void *)(uintptr_t)page, len, &present) && !present;
+        // Read access for the copy: the parent may have had none.
+        if (!kept && (copy = malloc(len)) && !md_mprotect((void *)(uintptr_t)page, len, PROT_READ | PROT_WRITE)) {
+            memcpy(copy, (const void *)(uintptr_t)page, len);
+            kept = true;
+        }
+        if (kept) parent->opened[parent->nopened++] = (struct md_opened){page, copy};
+        else free(copy);
+    }
+    pthread_mutex_unlock(&lazy_lock);
+    return kept;
+}
+
+// Puts back what the pages opened for a child held. Their protection follows once lazy_lock is released.
+static void restore_opened(struct md_proc *p) {
+    size_t len = md_mm_page();
+    for (size_t i = 0; i < p->nopened; i++) {
+        uint64_t page = p->opened[i].page;
+        md_watch_range_changed(page, page + len, true, 0);
+        md_mprotect((void *)(uintptr_t)page, len, PROT_READ | PROT_WRITE);
+        if (p->opened[i].copy) {
+            if (memcmp((const void *)(uintptr_t)page, p->opened[i].copy, len))
+                memcpy((void *)(uintptr_t)page, p->opened[i].copy, len);
+        } else {
+            const uint64_t *words = (const uint64_t *)(uintptr_t)page;
+            size_t n = 0;
+            while (n < len / 8 && !words[n]) n++;
+            if (n < len / 8) memset((void *)(uintptr_t)page, 0, len);
+        }
+    }
 }
 
 static int host_prot(int prot) {
@@ -376,6 +426,8 @@ static void restore_parent(struct md_proc *p) {
     // Writable again first, so the saved pages can be copied back.
     for (size_t i = 0; i < nlazy; i++)
         if (lazy[i].owner == p) md_mprotect((void *)(uintptr_t)lazy[i].start, lazy[i].end - lazy[i].start, host_prot(lazy[i].prot));
+    // First the pages a child had opened: what follows restores the parent's writable parts of them more precisely.
+    restore_opened(p);
     zero_what_was_empty(p);
     for (size_t i = 0; i < p->nsnapshot; i++) {
         saved += p->snapshot[i].len;
@@ -390,6 +442,13 @@ static void restore_parent(struct md_proc *p) {
     }
     nlazy = out;
     pthread_mutex_unlock(&lazy_lock);
+    for (size_t i = 0; i < p->nopened; i++) {
+        md_mm_reprotect(p, p->opened[i].page);
+        free(p->opened[i].copy);
+    }
+    free(p->opened);
+    p->opened = NULL;
+    p->nopened = p->opened_cap = 0;
     if (saved >= (64u << 20))
         md_log(p, "pid %d: fork saved %llu MiB of the parent in %lld ms and wrote %llu MiB back in %lld ms", p->pid,
                (unsigned long long)(saved >> 20), (long long)p->snapshot_ms, (unsigned long long)(written >> 20),
@@ -471,6 +530,7 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
     if (flags & 0x01000000) *(int32_t *)(uintptr_t)child_tid = c->pid;  // CLONE_CHILD_SETTID
     if (flags & 0x00200000) t->clear_child_tid = child_tid;               // CLONE_CHILD_CLEARTID
     c->frozen_parent = p;
+    c->shares_memory = shared_vm;
     p->released = false;
     p->state = MD_PROC_FROZEN;
     atomic_fetch_add(&frozen_procs, 1);

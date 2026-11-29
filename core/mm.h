@@ -9,6 +9,8 @@ enum { MD_MAP_SHARED = 1, MD_MAP_PRIVATE = 2, MD_MAP_FIXED = 0x10, MD_MAP_ANONYM
 // Maps guest memory and records it in the process map. Returns the address or -errno.
 int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset);
 int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len);
+// Gives the host page the protection p's own ranges ask for, after a fork child had more.
+void md_mm_reprotect(struct md_proc *p, uint64_t page);
 int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot);
 // Records a range mapped by other means (the loader's stack, the guest image).
 void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags);

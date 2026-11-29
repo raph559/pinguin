@@ -77,6 +77,35 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
         self.assertEqual(result.stdout, b"1 1 0\n", result.stderr)
 
+    def test_a_fork_child_can_open_memory_the_parent_has_closed(self):
+        # glibc grows a heap with mprotect, in a fork child too. Pinguin noted the change and left the shared page
+        # closed for the parent's sake: a program started from Java faulted there for ever. The child must have it,
+        # and the parent must find its memory as it left it: still empty, or with what it had put there.
+        code = ("import ctypes, mmap, os\n"
+                "libc = ctypes.CDLL(None)\n"
+                "libc.mmap.restype = ctypes.c_void_p\n"
+                "libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]\n"
+                "base = libc.mmap(None, ctypes.c_size_t(1 << 20), 0, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, -1, 0)\n"
+                "rw = mmap.PROT_READ | mmap.PROT_WRITE\n"
+                "libc.mprotect(base, 4096, rw)\n"
+                # Something the parent put away and closed again.
+                "kept = base + 512 * 1024\n"
+                "libc.mprotect(kept, 4096, rw)\n"
+                "ctypes.memset(kept, 5, 1)\n"
+                "libc.mprotect(kept, 4096, 0)\n"
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    libc.mprotect(base + 4096, 65536, rw)\n"
+                "    libc.mprotect(kept, 4096, rw)\n"
+                "    for at in (base + 4096, base + 40000, kept): ctypes.memset(at, 7, 1)\n"
+                "    os._exit(0)\n"
+                "print(os.waitpid(pid, 0)[1])\n"
+                "libc.mprotect(base + 4096, 65536, rw)\n"
+                "libc.mprotect(kept, 4096, rw)\n"
+                "print([ctypes.string_at(at, 1)[0] for at in (base + 4096, base + 40000, kept)])")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
+        self.assertEqual(result.stdout, b"0\n[0, 0, 5]\n", result.stderr)
+
     def test_a_free_preferred_address_is_used(self):
         # Mono, which cannot have memory below 4 GiB on iOS, needs its code within 1 GiB of itself and asks near there.
         code = ("import ctypes; l = ctypes.CDLL(None); l.mmap.restype = ctypes.c_void_p; "

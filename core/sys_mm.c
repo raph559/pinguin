@@ -485,6 +485,63 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
     return 0;
 }
 
+// What a host page holds of p's ranges: the access they give it, and what that means for a fork.
+struct held_page {
+    int access;
+    bool plain;      // only anonymous memory
+    bool shared;     // some of it is shared, and a child's writes there are for everyone
+    uint64_t saved;  // how many bytes of it the fork's snapshot covers: those private and writable
+};
+
+static struct held_page page_holds(struct md_proc *p, uint64_t pg) {
+    uint64_t page = md_mm_page();
+    struct held_page h = {0, true, false, 0};
+    bool held = false;
+    for (size_t i = 0; i < p->nmaps; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (!overlaps(m, pg, pg + page)) continue;
+        h.access |= host_prot(m->prot);
+        held |= tracked(m);
+        h.plain &= (m->flags & MD_MAP_ANONYMOUS) != 0;
+        h.shared |= (m->flags & MD_MAP_SHARED) != 0;
+        if ((m->prot & MD_PROT_WRITE) && !(m->flags & MD_MAP_SHARED))
+            h.saved += (m->end < pg + page ? m->end : pg + page) - (m->start > pg ? m->start : pg);
+    }
+    if (held && reports_neighbours(p)) h.access &= ~PROT_WRITE;
+    return h;
+}
+
+void md_mm_reprotect(struct md_proc *p, uint64_t pg) {
+    pthread_mutex_lock(&p->lock);
+    md_mprotect((void *)(uintptr_t)pg, md_mm_page(), page_holds(p, pg).access);
+    pthread_mutex_unlock(&p->lock);
+}
+
+// A fork child changing the protection of memory that is its parent's. Where its parent's protection is not enough for
+// it (glibc growing a heap, FEX releasing a page it watches) the host page is opened for it. What a page it may write
+// held is kept where the fork's snapshot does not cover it, and the parent gets that and its protection back.
+static void open_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
+    struct md_proc *parent = p->frozen_parent;
+    uint64_t page = md_mm_page();
+    for (uint64_t pg = start; pg < end; pg += page) {
+        if (!overlaps_inherited(p, pg, pg + page)) {
+            apply_page_prot(p, pg);
+            continue;
+        }
+        if (!parent) continue;
+        pthread_mutex_lock(&parent->lock);
+        struct held_page theirs = page_holds(parent, pg);
+        pthread_mutex_unlock(&parent->lock);
+        struct held_page ours = page_holds(p, pg);
+        bool more = ours.access & ~theirs.access;
+        bool unsaved = (ours.access & PROT_WRITE) && !theirs.shared && theirs.saved < page;
+        if (!p->shares_memory && (more || unsaved) &&
+            !md_fork_keep_page(parent, pg, theirs.plain && ours.plain))
+            continue;
+        if (more) md_mprotect((void *)(uintptr_t)pg, page, ours.access | theirs.access);
+    }
+}
+
 int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     if (addr & 4095) return -MD_EINVAL;
     uint64_t page = md_mm_page();
@@ -499,6 +556,7 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
             p->maps[i].wx |= (prot & MD_PROT_WRITE) && (prot & MD_PROT_EXEC);
             p->maps[i].prot = prot;
         }
+    if (inherited && (prot & (MD_PROT_READ | MD_PROT_WRITE | MD_PROT_EXEC))) open_inherited(p, start, end);
     if (!inherited) {
         uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
         if (in_s < in_e && md_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot))) {

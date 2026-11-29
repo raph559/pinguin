@@ -6,6 +6,9 @@ void md_procs_register(struct md_proc *p);
 struct md_proc *md_procs_find(int pid);  // returns with no reference; valid while the table lock rules allow
 void md_procs_for_each(void (*fn)(struct md_proc *p, void *arg), void *arg);
 
+// A fork child is about to get access to a host page its parent does not have open: keeps what the page holds, which
+// the parent gets back when it resumes. `plain`: it is anonymous memory, so a page holding nothing reads as zero.
+bool md_fork_keep_page(struct md_proc *parent, uint64_t page, bool plain);
 long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stack, uint64_t tls);
 long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *const envp[]);
 // Records that the last thread ended: releases a frozen parent, makes the process a zombie, notifies.
