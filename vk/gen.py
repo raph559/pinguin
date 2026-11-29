@@ -12,8 +12,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "generated"
-# Hostcall indexes: MD_VK_FIRST + 0 is the layer's "has" helper (vk/host_vk.c), functions start at + 16. GL's are
-# all below (gl/gen.py).
+# Hostcall indexes: MD_VK_FIRST + 0 and + 1 are the layer's "has" and "device has" helpers (vk/host_vk.c), functions
+# start at + 16. GL's are all below (gl/gen.py).
 FIRST = 2048
 HELPERS = 16
 # Functions the guest library wraps (vk/guest_vulkan.c).
@@ -139,8 +139,9 @@ def main():
         if allocator is not None:
             stubs.append(f"    mov x{allocator}, #0")
         stubs += [f"    mov x16, #{FIRST + HELPERS + i}", "    b .Lhostcall"]
-    stubs += ["    .globl mdh_vk_has", "    .hidden mdh_vk_has", "    .type mdh_vk_has, %function", "mdh_vk_has:",
-              f"    mov x16, #{FIRST}", "    b .Lhostcall"]
+    for i, helper in enumerate(("mdh_vk_has", "mdh_vk_device_has")):
+        stubs += [f"    .globl {helper}", f"    .hidden {helper}", f"    .type {helper}, %function", f"{helper}:",
+                  f"    mov x16, #{FIRST + i}", "    b .Lhostcall"]
     # Entry point addresses by position, for the GetProcAddr functions.
     stubs += ['    .section .data.rel.ro, "aw"', "    .p2align 3", "    .globl mdh_vk_entries",
               "    .hidden mdh_vk_entries", "mdh_vk_entries:"] + [f"    .quad {e}" for e in entries]

@@ -9,19 +9,46 @@
 #define TABLE_SIZE (MD_VK_FIRST + MD_VK_HELPERS + MD_VK_COUNT)
 
 static md_native_hostcall table[TABLE_SIZE];
+static void *(*instance_proc)(void *instance, const char *name);
+static int (*create_instance)(const void *info, const void *allocator, void **instance);
 
 static uint32_t host_has(uint32_t position) {
     return position < MD_VK_COUNT && table[MD_VK_FIRST + MD_VK_HELPERS + position].fn != NULL;
+}
+
+static void *(*device_proc)(void *device, const char *name);
+
+// A device has only the functions of what it enabled. A Linux loader's entry point for one it lacks jumps to nothing,
+// and zink tells two names of a function apart by which of them is there.
+static uint32_t host_device_has(void *device, uint32_t position) {
+    return position < MD_VK_COUNT && device_proc && device_proc(device, md_vk_functions[position].name) != NULL;
+}
+
+// A Linux loader exports only the core and window system functions: the rest come from its GetInstanceProcAddr once
+// there is an instance. MoltenVK, linked directly, exports what it implements.
+static int host_create_instance(const void *info, const void *allocator, void **instance) {
+    int result = create_instance(info, allocator, instance);
+    for (int i = 0; !result && instance_proc && i < MD_VK_COUNT; i++) {
+        md_native_hostcall *call = &table[MD_VK_FIRST + MD_VK_HELPERS + i];
+        if (!call->fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest)
+            call->fn = instance_proc(*instance, md_vk_functions[i].name);
+    }
+    return result;
 }
 
 const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcall *gl, size_t gl_count,
                                            size_t *count) {
     if (gl && gl_count <= MD_VK_FIRST) memcpy(table, gl, gl_count * sizeof(*gl));
     table[MD_VK_FIRST] = (md_native_hostcall){(const void *)host_has, "uu"};
-    // Only what the library exports is offered: MoltenVK, linked directly, exports everything it implements, while a
-    // Linux loader exports just the core and window system functions.
+    table[MD_VK_FIRST + 1] = (md_native_hostcall){(const void *)host_device_has, "upu"};
+    instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetInstanceProcAddr");
+    device_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetDeviceProcAddr");
     for (int i = 0; i < MD_VK_COUNT; i++) {
         void *fn = md_vk_functions[i].refused ? NULL : dlsym(vulkan, md_vk_functions[i].name);
+        if (fn && !strcmp(md_vk_functions[i].name, "vkCreateInstance")) {
+            create_instance = (int (*)(const void *, const void *, void **))fn;
+            fn = (void *)host_create_instance;
+        }
         table[MD_VK_FIRST + MD_VK_HELPERS + i] = (md_native_hostcall){fn, md_vk_functions[i].sig};
     }
     *count = TABLE_SIZE;

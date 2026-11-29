@@ -18,6 +18,7 @@ HOST(vkEnumerateInstanceExtensionProperties);
 HOST(vkEnumerateDeviceExtensionProperties);
 
 extern HIDDEN uint32_t mdh_vk_has(uint32_t position);
+extern HIDDEN uint32_t mdh_vk_device_has(VkDevice device, uint32_t position);
 extern HIDDEN void (*const mdh_vk_entries[MD_VK_COUNT])(void);
 
 // MD_VK_TRACE=1 logs what programs ask for and which of it is not there, and how creating an instance and a device
@@ -162,31 +163,34 @@ void vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2 *info, VkQueue 
     mdh_wsi_queue(*queue, device, info->queueFamilyIndex);
 }
 
-// This library's own entry point for a function the host has, or that the guest implements; NULL otherwise.
-static PFN_vkVoidFunction find(const char *name) {
+// This library's own entry point for a function the host has, or that the guest implements; NULL otherwise. With a
+// device, only what that device has.
+static PFN_vkVoidFunction find(VkDevice device, const char *name) {
     int low = 0, high = MD_VK_COUNT - 1;
     while (low <= high) {
         int middle = (low + high) / 2;
         int order = strcmp(name, md_vk_functions[middle].name);
-        if (!order)
-            return md_vk_functions[middle].guest || mdh_vk_has(middle) ? (PFN_vkVoidFunction)mdh_vk_entries[middle]
-                                                                       : NULL;
+        if (!order) {
+            int there = md_vk_functions[middle].guest ||
+                        (device ? mdh_vk_device_has(device, middle) : mdh_vk_has(middle));
+            return there ? (PFN_vkVoidFunction)mdh_vk_entries[middle] : NULL;
+        }
         if (order < 0) high = middle - 1;
         else low = middle + 1;
     }
     return mdh_wsi_lookup(name);
 }
 
-static PFN_vkVoidFunction lookup(const char *name) {
-    PFN_vkVoidFunction found = find(name);
+static PFN_vkVoidFunction lookup(VkDevice device, const char *name) {
+    PFN_vkVoidFunction found = find(device, name);
     if (tracing()) fprintf(stderr, "vulkan: asked for %s%s\n", name, found ? "" : ": none");
     return found;
 }
 
 PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance instance, const char *name) {
-    return lookup(name);
+    return lookup(VK_NULL_HANDLE, name);
 }
 
 PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice device, const char *name) {
-    return lookup(name);
+    return lookup(device, name);
 }

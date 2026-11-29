@@ -33,6 +33,9 @@ static int run_on(VkPhysicalDevice physical) {
                                       .pQueueCreateInfos = &queue_info};
     VkDevice device;
     CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
+    // No extension is enabled, so their functions are not there for this device.
+    if (!vkGetDeviceProcAddr(device, "vkQueueSubmit") || vkGetDeviceProcAddr(device, "vkCmdSetLineStippleEXT"))
+        return puts("vkprobe: vkGetDeviceProcAddr is wrong"), 1;
     VkQueue queue;
     vkGetDeviceQueue(device, family, 0, &queue);
 

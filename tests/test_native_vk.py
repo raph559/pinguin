@@ -63,6 +63,17 @@ class VulkanTests(unittest.TestCase):
         self.assertEqual(session.returncode, 0, output[-3000:])
 
     def test_vkcube_draws_in_a_window(self):
+        self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", "300",
+                   "--height", "300"])
+
+    def test_opengl_gears_draw_in_a_window(self):
+        # OpenGL through Mesa's zink, which draws with the guest libvulkan. LIBGL_ALWAYS_SOFTWARE is only for the PC:
+        # zink otherwise refuses a GPU that is a CPU, as lavapipe is.
+        self.draw(["MESA_LOADER_DRIVER_OVERRIDE=zink", "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1",
+                   "/opt/pinguin/glxgears", "-geometry", "300x300"])
+
+    def draw(self, command):
+        """Runs `command` (environment settings, then a program) on an X screen until it has drawn in colour."""
         library = BUILD / "librfb-host.so"
         subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/App/RFB.c"), "-o", str(library)],
                        check=True)
@@ -78,8 +89,7 @@ class VulkanTests(unittest.TestCase):
                 [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
                   "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
                   "tcp", "-AlwaysShared", "-nocursor"],
-                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MD_VK_STATS=1", "/opt/pinguin/vk/vkcube",
-                  "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", "300", "--height", "300"]],
+                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MD_VK_STATS=1", *command]],
                 env=["DISPLAY=:0"],
                 options=["--wait-unix", "/tmp/.X11-unix/X0", "--export-unix", f"/tmp/screen={exported}"],
                 host_libs=ROOT, host_env=host_vulkan(tmp))
@@ -105,7 +115,7 @@ class VulkanTests(unittest.TestCase):
                 deadline = time.monotonic() + 180
                 while not (latest[0] and colourful_pixels(latest[0]) > 200):
                     self.assertTrue(time.monotonic() < deadline and session.poll() is None,
-                                    "no cube on screen: " + b"".join(output).decode(errors="replace")[-3000:])
+                                    "nothing drawn: " + b"".join(output).decode(errors="replace")[-3000:])
                     time.sleep(1)
                 if os.environ.get("MD_VK_FRAME"):
                     Path(os.environ["MD_VK_FRAME"]).write_bytes(latest[0])

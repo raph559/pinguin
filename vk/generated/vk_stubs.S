@@ -6299,6 +6299,12 @@ mdh_vkWriteSamplerDescriptorsEXT:
 mdh_vk_has:
     mov x16, #2048
     b .Lhostcall
+    .globl mdh_vk_device_has
+    .hidden mdh_vk_device_has
+    .type mdh_vk_device_has, %function
+mdh_vk_device_has:
+    mov x16, #2049
+    b .Lhostcall
     .section .data.rel.ro, "aw"
     .p2align 3
     .globl mdh_vk_entries
