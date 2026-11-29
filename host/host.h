@@ -62,7 +62,8 @@ uint64_t md_host_va_bottom(void);
 // How much more memory the process may use before the system kills it; UINT64_MAX where that is unknown.
 uint64_t md_host_memory_available(void);
 // For each host page of [addr, addr + len), whether it holds anything, in memory or compressed: anonymous memory never
-// written holds nothing. Returns 0, or -1 where the host cannot tell.
+// written holds nothing. addr and len are multiples of md_host_page_size(): the answer has len / that many bytes.
+// Returns 0, or -1 where the host cannot tell.
 int md_host_page_presence(const void *addr, size_t len, unsigned char *present);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);

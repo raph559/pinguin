@@ -180,9 +180,21 @@ void md_host_raise_limits(char *out, size_t cap) {
 }
 
 // mincore says only what is resident: a swapped page would read as empty. The PC runs the tests, without that pressure.
+// As on iOS, it answers once for every page of md_host_page_size() the range touches, which for a range beginning
+// inside a page is one more than len / page.
 int md_host_page_presence(const void *addr, size_t len, unsigned char *present) {
-    if (mincore((void *)(uintptr_t)addr, len, present)) return -1;
-    for (size_t i = 0, n = len / (size_t)getpagesize(); i < n; i++) present[i] &= 1;
+    uintptr_t page = md_host_page_size(), real = (uintptr_t)getpagesize(), step = page / real;
+    uintptr_t at = (uintptr_t)addr & ~(page - 1), end = ((uintptr_t)addr + len + page - 1) & ~(page - 1);
+    unsigned char each[4096];
+    if (!step || step > sizeof(each) || sizeof(each) % step) return -1;
+    for (size_t i = 0, bytes; at < end; at += bytes) {
+        bytes = end - at < sizeof(each) * real ? end - at : sizeof(each) * real;
+        if (mincore((void *)at, bytes, each)) return -1;
+        for (size_t k = 0; k < bytes / real; k += step, i++) {
+            present[i] = 0;
+            for (size_t j = 0; j < step; j++) present[i] |= each[k + j] & 1;
+        }
+    }
     return 0;
 }
 

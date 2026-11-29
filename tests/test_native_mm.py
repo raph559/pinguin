@@ -57,6 +57,26 @@ class MemoryTests(unittest.TestCase):
             result = run_guest(["/opt/pinguin/bigfork", *arguments], host_env={"MD_NATIVE_MEMORY_MB": "512"})
             self.assertEqual(result.stdout.strip(), expected, result.stderr)
 
+    def test_a_fork_restores_ranges_that_do_not_fill_whole_host_pages(self):
+        # An x86 program's ranges are 4 KiB granular, the iPhone's pages 16 KiB. Asking which pages hold something
+        # with such a range overflowed the answer's buffer and took LiveContainer down; it also left the last part of
+        # a range unsaved, so the child's writes stayed.
+        code = ("import ctypes, mmap, os\n"
+                "libc = ctypes.CDLL(None)\n"
+                "size = 128 << 20\n"
+                "m = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)\n"
+                "base = ctypes.addressof(ctypes.c_char.from_buffer(m))\n"
+                "for i in range(0, size, 4096): m[i] = 1\n"
+                # Read-only pieces leave a 4 KiB writable range between them, and a large one starting inside a page.
+                "for at in (0, 8192): libc.mprotect(ctypes.c_void_p(base + at), 4096, mmap.PROT_READ)\n"
+                "if os.fork() == 0:\n"
+                "    for at in (4096, 12288, size - 1): m[at] = 7\n"
+                "    os._exit(0)\n"
+                "os.wait()\n"
+                "print(m[4096], m[12288], m[size - 1])")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
+        self.assertEqual(result.stdout, b"1 1 0\n", result.stderr)
+
     def test_a_free_preferred_address_is_used(self):
         # Mono, which cannot have memory below 4 GiB on iOS, needs its code within 1 GiB of itself and asks near there.
         code = ("import ctypes; l = ctypes.CDLL(None); l.mmap.restype = ctypes.c_void_p; "

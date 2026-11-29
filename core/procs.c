@@ -227,15 +227,19 @@ enum { PRESENCE_PAGES = 4096 };
 // Calls `each` with every run of [start, end) whose pages hold something; false where the host cannot tell or `each`
 // fails. A reservation of gigabytes that was never written (FEX and Java make them) has no such run.
 static bool present_runs(uint64_t start, uint64_t end, bool (*each)(void *, uint64_t, uint64_t), void *context) {
-    uint64_t page = (uint64_t)getpagesize();
+    uint64_t page = md_mm_page();
     unsigned char present[PRESENCE_PAGES];
-    for (uint64_t at = start; at < end; at += PRESENCE_PAGES * page) {
-        uint64_t stop = at + PRESENCE_PAGES * page < end ? at + PRESENCE_PAGES * page : end;
-        if (md_host_page_presence((const void *)(uintptr_t)at, stop - at, present)) return false;
-        size_t n = (stop - at) / page;
+    // The host answers for whole pages of its own, and a guest range can begin and end inside one (4 KiB in 16): ask
+    // about the pages around it and hand on only what lies within.
+    uint64_t base = start & ~(page - 1), limit = (end + page - 1) & ~(page - 1);
+    for (uint64_t at = base; at < limit; at += PRESENCE_PAGES * page) {
+        size_t n = (limit - at) / page < PRESENCE_PAGES ? (limit - at) / page : PRESENCE_PAGES;
+        if (md_host_page_presence((const void *)(uintptr_t)at, n * page, present)) return false;
         for (size_t i = 0, j; i < n; i = j + 1) {
             for (j = i; j < n && present[j]; j++) {}
-            if (j > i && !each(context, at + i * page, at + j * page)) return false;
+            if (j == i) continue;
+            uint64_t from = at + i * page, to = at + j * page;
+            if (!each(context, from > start ? from : start, to < end ? to : end)) return false;
         }
     }
     return true;
