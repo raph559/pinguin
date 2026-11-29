@@ -501,22 +501,26 @@ static uint64_t now_ns(void) {
 }
 
 // FIFO presentation: at most one frame per refresh of a 60 Hz screen, so a program does not draw frames nobody sees.
+// Frames are due on a fixed schedule: a late wake-up does not push the later ones back, which lowered the rate to
+// about 53 a second on the iPhone. A frame a whole period late starts the schedule over.
 static void pace(struct swapchain *s) {
-    uint64_t due = s->presented_at + 1000000000u / 60;
-    if (now_ns() < due) {
+    const uint64_t period = 1000000000u / 60;
+    uint64_t due = s->presented_at + period, now = now_ns();
+    if (now < due) {
         struct timespec until = {(time_t)(due / 1000000000u), (long)(due % 1000000000u)};
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
     }
-    s->presented_at = now_ns();
+    s->presented_at = now < due + period ? due : now;
     if (!getenv("MD_VK_STATS")) return;
-    if (!s->report_at) s->report_at = s->presented_at;
+    now = now_ns();
+    if (!s->report_at) s->report_at = now;
     s->reported++;
-    uint64_t since = s->presented_at - s->report_at;
+    uint64_t since = now - s->report_at;
     if (since < 5000000000u) return;
     fprintf(stderr, "vulkan: presented %llu frames, %.1f per second, %.1f ms each to copy and send\n",
             (unsigned long long)s->reported, (double)s->reported * 1e9 / (double)since,
             (double)s->presenting / (double)s->reported / 1e6);
-    s->report_at = s->presented_at;
+    s->report_at = now;
     s->reported = 0;
     s->presenting = 0;
 }
