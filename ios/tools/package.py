@@ -160,6 +160,18 @@ def guest_root(app):
     subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-o", launcher, REPO / "selftest/unity_launcher.c",
                     "-L", stub.parent, "-l:UnityPlayer.so", "-Wl,-rpath,$ORIGIN", "-Wl,--no-as-needed", "-lm", "-lgcc_s",
                     "-lpthread"], check=True)
+    # The Vulkan check built for x86-64, run through FEX's Vulkan thunk. It links against an empty library standing for
+    # libvulkan; FEX puts its own (GuestThunks) in its place when it runs.
+    probe_source = (REPO / "selftest/vkprobe.c").read_text()
+    stub_source, x86vkprobe = BUILD / "vkstub/vkstub.c", BUILD / "x86vkprobe"
+    stub_source.parent.mkdir(exist_ok=True)
+    stub_source.write_text("".join(f"void {name}(void) {{}}\n"
+                                   for name in sorted(set(re.findall(r"\b(vk[A-Z]\w+)\(", probe_source)))))
+    stub = stub_source.with_name("libvulkan.so.1")
+    subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-fno-builtin", "-Wl,-soname,libvulkan.so.1", "-o", stub,
+                    stub_source], check=True)
+    subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-I", NATIVE_CACHE / "khr/usr/include",
+                    "-idirafter", "/usr/include", "-o", x86vkprobe, REPO / "selftest/vkprobe.c", stub], check=True)
     # Preloaded into the game, so Mono's code needs no memory below 2 GiB (selftest/no_map32.c).
     no_map32 = BUILD / "no_map32.so"
     subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-O2", "-o", no_map32, REPO / "selftest/no_map32.c"],
@@ -177,7 +189,7 @@ def guest_root(app):
               # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
-              "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/unity-launcher": launcher,
+              "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/x86vkprobe": x86vkprobe, "/opt/pinguin/unity-launcher": launcher,
               "/opt/pinguin/x86/no_map32.so": no_map32,
               # Turns on FEX's Vulkan thunk (FEX_THUNKCONFIG).
               "/opt/pinguin/x86/thunks.json": b'{"ThunksDB": {"Vulkan": 1}}\n',

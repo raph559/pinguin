@@ -453,6 +453,11 @@ static BOOL engine_started;
     NSArray<NSString *> *env = [[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_TRACE=1"];
     dispatch_group_t helper = dispatch_group_create();
     [self startFEXServer:root env:env group:helper];
+    // Our own check first: it says how far it gets, which vulkaninfo, crashing, does not.
+    if (![self runFEX:@"x86 vkprobe"
+                 argv:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"], @"/opt/pinguin/x86vkprobe"]
+               status:0 root:root env:env limit:45])
+        [self startFEXServer:root env:env group:helper];
     [self runFEX:@"x86 vulkaninfo"
             argv:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"],
                    [FEXRootPath stringByAppendingString:@"/usr/bin/vulkaninfo"], @"--summary"]
