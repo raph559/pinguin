@@ -6,6 +6,7 @@
 #include "translate.h"
 #include "dispatch.h"
 #include "codewatch.h"
+#include "protlog.h"
 #include <stdatomic.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -235,6 +236,8 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
                 md_watch_describe(t->fault_addr, watch, sizeof(watch));
                 md_log(p, "pid %d tid %d: refused in writable memory: host protection %d, %s; its host page holds%s",
                        p->pid, t->tid, md_host_page_protection(t->fault_addr), watch, holds);
+                md_prot_describe(t->fault_addr, holds, sizeof(holds));
+                md_log(p, "pid %d tid %d: access taken away there:%s", p->pid, t->tid, holds);
             }
             if (sig == MD_SIGSEGV) {
                 struct timespec now;

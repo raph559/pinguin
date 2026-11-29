@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "codewatch.h"
+#include "protlog.h"
 #include "fdtable.h"
 #include "host.h"
 #include "procs.h"
@@ -274,7 +275,7 @@ static bool apply_page_prot(struct md_proc *p, uint64_t pg) {
         held |= tracked(&p->maps[i]);
     }
     if (held && reports_neighbours(p)) h &= ~PROT_WRITE;
-    if (any && !inherited) mprotect((void *)(uintptr_t)pg, page, h);
+    if (any && !inherited) md_mprotect((void *)(uintptr_t)pg, page, h);
     return any;
 }
 
@@ -375,8 +376,8 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
             pthread_mutex_unlock(&p->lock);
             return e;
         }
-        if (keep_first) mprotect((void *)(uintptr_t)start, page, PROT_READ | PROT_WRITE);
-        if (keep_last) mprotect((void *)(uintptr_t)(end - page), page, PROT_READ | PROT_WRITE);
+        if (keep_first) md_mprotect((void *)(uintptr_t)start, page, PROT_READ | PROT_WRITE);
+        if (keep_last) md_mprotect((void *)(uintptr_t)(end - page), page, PROT_READ | PROT_WRITE);
         memset((void *)(uintptr_t)lo, 0, hi - lo);
         for (uint64_t done = 0; !anon && done < len;) {
             ssize_t n = pread(host_fd, (char *)(uintptr_t)lo + done, len - done, (off_t)(offset + done));
@@ -384,7 +385,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
             done += (uint64_t)n;
         }
         insert_range(p, lo, hi, prot, flags);
-        if (in_s < in_e) mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot));
+        if (in_s < in_e) md_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot));
         if (keep_first) apply_page_prot(p, start);
         if (keep_last) apply_page_prot(p, end - page);
         pthread_mutex_unlock(&p->lock);
@@ -407,6 +408,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         size_t length = size + (simulated && !fixed ? page : 0);
         at = mmap(hint, length, wanted, hflags, file, from);
         if (at == MAP_FAILED && preferred) at = mmap(NULL, length, wanted, hflags, file, from);
+        if (at != MAP_FAILED) md_prot_note(at, length, wanted, 0, "mmap");
     }
     if (at == MAP_FAILED) { int e = HOSTERR(); pthread_mutex_unlock(&p->lock); return e; }
     if (simulated && !fixed) {
@@ -437,7 +439,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
                 if (n <= 0) break;
                 done += (uint64_t)n;
             }
-            if (hprot != (PROT_READ | PROT_WRITE)) mprotect(tail, size - whole, hprot);
+            if (hprot != (PROT_READ | PROT_WRITE)) md_mprotect(tail, size - whole, hprot);
         }
     }
     if (copy) {
@@ -445,7 +447,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         ssize_t n = pread(host_fd, at, want - head, (off_t)offset);
         (void)n;
         if (head) memmove((char *)at + head, at, want - head), memset(at, 0, head);
-        if (hprot != (PROT_READ | PROT_WRITE)) mprotect(at, size, hprot);
+        if (hprot != (PROT_READ | PROT_WRITE)) md_mprotect(at, size, hprot);
     }
     uint64_t base = (uint64_t)(uintptr_t)at;
     if (!fixed) { lo = base; hi = base + up4(len); }
@@ -499,7 +501,7 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
         }
     if (!inherited) {
         uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
-        if (in_s < in_e && mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot))) {
+        if (in_s < in_e && md_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot))) {
             int e = HOSTERR();
             pthread_mutex_unlock(&p->lock);
             return e;
@@ -728,7 +730,7 @@ SYS(mremap) {
 static void zero_part(struct md_proc *p, uint64_t lo, uint64_t hi) {
     if (lo >= hi) return;
     uint64_t pg = down(lo);
-    mprotect((void *)(uintptr_t)pg, md_mm_page(), PROT_READ | PROT_WRITE);
+    md_mprotect((void *)(uintptr_t)pg, md_mm_page(), PROT_READ | PROT_WRITE);
     memset((void *)(uintptr_t)lo, 0, hi - lo);
     apply_page_prot(p, pg);
 }
@@ -757,6 +759,7 @@ SYS(madvise) {
                 pthread_mutex_unlock(&p->lock);
                 return err;
             }
+            md_prot_note((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot), 0, "madvise");
             zero_part(p, s, whole);
             zero_part(p, whole_end, e);
         } else if (whole == whole_end) {

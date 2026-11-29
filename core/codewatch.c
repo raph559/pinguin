@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "codewatch.h"
+#include "protlog.h"
 #include "dispatch.h"
 #include "md_signal.h"
 #include "mm.h"
@@ -52,7 +53,7 @@ static struct watched **find(uint64_t page) {
 
 // Caller holds lock.
 static void protect(struct watched *w) {
-    if (w->guest_writable) mprotect((void *)(uintptr_t)w->page, md_mm_page(), PROT_READ);
+    if (w->guest_writable) md_mprotect((void *)(uintptr_t)w->page, md_mm_page(), PROT_READ);
     w->open = false;
     w->retries = 0;
 }
@@ -98,7 +99,7 @@ bool md_watch_write_fault(uint64_t addr) {
     }
     bool first = !w->open;
     if (first) {
-        mprotect((void *)(uintptr_t)page, md_mm_page(), PROT_READ | PROT_WRITE);
+        md_mprotect((void *)(uintptr_t)page, md_mm_page(), PROT_READ | PROT_WRITE);
         w->open = true;
     }
     pthread_mutex_unlock(&lock);

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "procs.h"
+#include "protlog.h"
 #include "codewatch.h"
 #include "fdtable.h"
 #include "host.h"
@@ -197,7 +198,7 @@ bool md_snapshot_fault(uint64_t addr) {
     if (saved) { pthread_mutex_unlock(&lazy_lock); return false; }  // another reason, such as a watched code page
     // A page that cannot be saved must not become writable: the fault then reaches the guest as SIGSEGV.
     if (!add_saved_locked(p, page, page_size)) { pthread_mutex_unlock(&lazy_lock); return false; }
-    mprotect((void *)(uintptr_t)page, page_size, host_prot(r->prot));
+    md_mprotect((void *)(uintptr_t)page, page_size, host_prot(r->prot));
     pthread_mutex_unlock(&lazy_lock);
     // A page with translated code stays read-only for code watching, which takes over the next write.
     md_watch_range_changed(page, page + page_size, false, r->prot);
@@ -301,7 +302,7 @@ static bool snapshot_parent(struct md_proc *p, uint64_t sp) {
             continue;
         }
         lazy[nlazy++] = (struct lazy_region){m->start, m->end, m->prot, p};
-        mprotect((void *)(uintptr_t)m->start, len, host_prot(m->prot & ~MD_PROT_WRITE));
+        md_mprotect((void *)(uintptr_t)m->start, len, host_prot(m->prot & ~MD_PROT_WRITE));
     }
     pthread_mutex_unlock(&lazy_lock);
     pthread_mutex_unlock(&p->lock);
@@ -324,7 +325,7 @@ static uint64_t copy_back(const struct md_snapshot *s) {
         const char *saved = (const char *)s->copy + (at - s->start);
         if (!memcmp((const void *)(uintptr_t)at, saved, n)) continue;
         md_watch_range_changed(host, host + page, true, 0);
-        mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
+        md_mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
         memcpy((void *)(uintptr_t)at, saved, n);
         written += n;
     }
@@ -348,7 +349,7 @@ static bool zero_run(void *context, uint64_t start, uint64_t end) {
         while (i < n / 8 && !words[i]) i++;
         if (i == n / 8) continue;
         md_watch_range_changed(host, host + page, true, 0);
-        mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
+        md_mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
         memset((void *)(uintptr_t)at, 0, n);
         z->zeroed += n;
     }
@@ -374,7 +375,7 @@ static void restore_parent(struct md_proc *p) {
     pthread_mutex_lock(&lazy_lock);
     // Writable again first, so the saved pages can be copied back.
     for (size_t i = 0; i < nlazy; i++)
-        if (lazy[i].owner == p) mprotect((void *)(uintptr_t)lazy[i].start, lazy[i].end - lazy[i].start, host_prot(lazy[i].prot));
+        if (lazy[i].owner == p) md_mprotect((void *)(uintptr_t)lazy[i].start, lazy[i].end - lazy[i].start, host_prot(lazy[i].prot));
     zero_what_was_empty(p);
     for (size_t i = 0; i < p->nsnapshot; i++) {
         saved += p->snapshot[i].len;
