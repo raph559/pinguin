@@ -598,6 +598,19 @@ static BOOL engine_started;
     return YES;
 }
 
+// NativeSession.log becomes NativeSession.1.log, and so on up to .3.
+- (void)keepEarlierLogs:(NSURL *)log {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *base = log.URLByDeletingPathExtension;
+    for (int i = 3; i >= 1; i--) {
+        NSURL *to = [base URLByAppendingPathExtension:[NSString stringWithFormat:@"%d.log", i]];
+        NSURL *from = i == 1 ? log : [base URLByAppendingPathExtension:[NSString stringWithFormat:@"%d.log", i - 1]];
+        if (![files fileExistsAtPath:from.path]) continue;
+        [files removeItemAtURL:to error:NULL];
+        [files moveItemAtURL:from toURL:to error:NULL];
+    }
+}
+
 // Starts the X server, connects the display, then runs each client in order (DISPLAY=:0 plus `env`).
 - (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients env:(NSArray<NSString *> *)env gl:(BOOL)gl
                    line:(void (^)(NSString *))line attach:(void (^)(int))attach {
@@ -613,6 +626,7 @@ static BOOL engine_started;
     unsigned session = _generation;  // a stop bumps it: this session then starts nothing more
     dispatch_async(_queue, ^{
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeSession.log"];
+        [self keepEarlierLogs:logURL];
         [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
         [self emitBuild];
@@ -972,10 +986,11 @@ static BOOL engine_started;
     return @[[scratch stringByAppendingPathComponent:name], program];
 }
 
-// The first installed Godot game, on the rebuilt engine under FEX, after a short window check with the PC's vkcube
-// through the same kind of window as Godot's (Xlib).
+// The first installed Godot game, on the rebuilt engine under FEX.
 - (void)startGodotGameWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
+    // The engine reads this from the app's own environment, once per launch.
+    setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSArray<NSString *> *env = [[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_STATS=1"];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
@@ -992,12 +1007,10 @@ static BOOL engine_started;
                       NSArray<NSString *> *game = [self prepareGodotGame:root];
                       if (!game) return NO;
                       [self startFEXServer:root env:env group:dispatch_group_create()];
-                      [clients addObject:@[fex, [FEXRootPath stringByAppendingString:@"/usr/bin/vkcube"], @"--wsi",
-                                           @"xlib", @"--c", @"30", @"--width", @"360", @"--height", @"360"]];
                       [clients addObject:@[fex, game[0], @"--main-pack", game[1], @"--display-driver", @"x11",
                                            @"--rendering-driver", @"vulkan", @"--resolution",
                                            self->_geometry ?: @"854x480", @"--position", @"0,0", @"--audio-driver",
-                                           @"Dummy", @"--verbose"]];
+                                           @"Dummy"]];
                       return YES;
                   }
                      line:line

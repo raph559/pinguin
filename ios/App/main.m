@@ -162,17 +162,21 @@
     NSArray<UIButton *> *_buttons;
     BOOL _sessionStarted;
     BOOL _logPending;
+    NSTimer *_stall;  // watches for a screen that stops changing
     UIStackView *_actions;
     NSArray<NSLayoutConstraint *> *_normalLayout, *_fullLayout;
     UIButton *_keyboardButton;
     BOOL _fullScreen;
 }
 
+static _Atomic unsigned frames_received;
+
 static void receive_frame(void *context, unsigned width, unsigned height, const uint8_t *bgra) {
     Screen *screen = (__bridge Screen *)context;
     static unsigned frames, shown, reported_frames, reported_shown;
     static double last;
     frames++;
+    atomic_fetch_add(&frames_received, 1);
     if ([screen showFrame:bgra width:width height:height]) shown++;
     // Every 5 seconds: frames received from the X server and frames shown, per second.
     double now = CFAbsoluteTimeGetCurrent();
@@ -373,7 +377,28 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     for (UIButton *b in _buttons) b.enabled = YES;
 }
 
+// A game redraws all the time: when the screen has not changed for 10 s, the log gets what every thread is doing,
+// once a session, so a freeze can be explained.
+- (void)watchForStall {
+    __block unsigned before = atomic_load(&frames_received), still = 0, drawn = 0;
+    __weak Home *weak = self;
+    [_stall invalidate];
+    _stall = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer) {
+        Home *view = weak;
+        if (!view) { [timer invalidate]; return; }
+        unsigned now = atomic_load(&frames_received);
+        drawn += now - before;
+        still = now == before && drawn > 300 ? still + 1 : 0;  // only after it has been drawing for a while
+        before = now;
+        if (still != 2) return;
+        [timer invalidate];
+        [view->_engine record:@"the screen has not changed for 10 s"];
+        [view->_engine dumpState];
+    }];
+}
+
 - (void)stop {
+    [_stall invalidate];
     self.navigationItem.leftBarButtonItems = nil;
     self.navigationItem.rightBarButtonItem = nil;
     [_screen resignFirstResponder];
@@ -393,6 +418,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     if (_sessionStarted) { [self append:@"A session is already running: tap Stop first."]; return; }
     _sessionStarted = YES;
     [self disableButtons];
+    [self watchForStall];
     // Stop and Dump are there from the start, so a session that never shows its screen can still be ended.
     self.navigationItem.leftBarButtonItems = @[
         [[UIBarButtonItem alloc] initWithTitle:@"Stop" style:UIBarButtonItemStyleDone target:self action:@selector(stop)],
