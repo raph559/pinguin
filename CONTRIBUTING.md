@@ -70,6 +70,12 @@ If you update `gl/gen.py` or the supported Khronos header set, regenerate the fi
 python3 gl/gen.py /path/to/khronos/include
 ```
 
+Likewise for `vk/generated/`, from the directory holding `vulkan/vulkan_core.h`:
+
+```sh
+python3 vk/gen.py /path/to/khronos/include
+```
+
 ## Pull request checklist
 
 - `make check` passes under both default (4 KiB) and `MD_NATIVE_PAGE_SIZE=16384`.

@@ -81,3 +81,5 @@ svc #0
 - `gl/generated/gles_stubs.S` and `gl/generated/egl_stubs.S`: guest shared libraries (`libGLESv2.so.2`, `libEGL.so.1`) that trap into hostcalls.
 - `gl/guest_egl.c`: maps guest X11 window surfaces to host pbuffers and blits frames back via `XPutImage` on `eglSwapBuffers`.
 - `gl/host_gl.c`: resolves symbols from the host's EGL/GLES libraries (ANGLE on Metal on iOS; Mesa on the Linux test host).
+
+Vulkan is forwarded the same way (`vk/`). `vk/gen.py` parses `vulkan_core.h` and generates the entry points of a guest `libvulkan.so.1` that stands for both the loader and the driver; `vk/host_vk.c` resolves them in the host's Vulkan (MoltenVK on iOS, the Linux loader with lavapipe in the PC test). Structures, handles and mapped memory pass through unchanged, since guest pointers are host pointers. Allocation callbacks are dropped, and window system and debug callback extensions are not offered (`vk/guest_vulkan.c`). `md_vk_host_table()` returns one table holding both the GLES and the Vulkan hostcalls.

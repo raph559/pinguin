@@ -24,7 +24,9 @@
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Runs a small x86-64 program through the FEX-Emu that Steam installed, inside the guest root (NativeFEXTest.log).
 - (void)runFEXTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
-// The test ios/tools/device.py asked to run as the app opens ("fextest" or "selftest"), once; nil otherwise.
+// Checks the guest's Vulkan on the bundled MoltenVK: lists the GPU and has it fill a buffer (NativeVulkanTest.log).
+- (void)runVulkanTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
+// The test ios/tools/device.py asked to run as the app opens ("fextest", "selftest" or "vktest"), once; nil otherwise.
 - (NSString *)takeAutorun;
 // Logs every guest process and thread with the syscall it is in (to the open log).
 - (void)dumpState;

@@ -2,6 +2,7 @@
 #include "Probe.h"
 #include "RuntimeRoot.h"
 #include "host_gl.h"
+#include "host_vk.h"
 #include "mdnative.h"
 #include "dispatch.h"
 #include "translate.h"
@@ -358,6 +359,38 @@ static BOOL engine_started;
     return !killed;
 }
 
+// Lists the GPUs the guest's Vulkan offers and has the first one fill a buffer (selftest/vkprobe.c).
+- (void)runVulkanTestWithLine:(void (^)(NSString *))line done:(void (^)(void))done {
+    _line = [line copy];
+    void (^finished)(void) = [done copy];
+    dispatch_async(_queue, ^{
+        NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeVulkanTest.log"];
+        [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
+        [self emitBuild];
+        [self emit:@"Vulkan test started"];
+        NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
+        if (root && [self registerHostGraphics]) {
+            dispatch_block_t watchdog = dispatch_block_create(0, ^{
+                [self emit:@"FAIL Vulkan: still running after 45 s, killing it"];
+                [self dumpState];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+                               dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ md_native_kill_all(); });
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC),
+                           dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), watchdog);
+            int status = [self run:@[@"/opt/pinguin/vk/vkprobe"] root:root x18Raw:NO
+                          extraEnv:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk"]];
+            dispatch_block_cancel(watchdog);
+            [self emit:[NSString stringWithFormat:@"%@ Vulkan: status %d", status ? @"FAIL" : @"PASS", status]];
+        }
+        [self emit:@"Vulkan test finished"];
+        [self->_logFile closeFile];
+        self->_logFile = nil;
+        dispatch_async(dispatch_get_main_queue(), finished);
+    });
+}
+
 // FEX connects to a helper, FEXServer, that it would start itself by forking without exec, which the layer cannot
 // do; the test starts the helper first and runs FEX once the helper's socket exists.
 - (void)runFEXTestWithLine:(void (^)(NSString *))line done:(void (^)(void))done {
@@ -479,8 +512,9 @@ static BOOL engine_started;
     });
 }
 
-// Serves the guest libEGL/libGLESv2 in /opt/pinguin/gl with the bundled ANGLE (Metal).
-- (BOOL)registerHostGL {
+// Serves the guest libEGL/libGLESv2 in /opt/pinguin/gl with the bundled ANGLE, and the guest libvulkan in
+// /opt/pinguin/vk with the bundled MoltenVK; both draw with Metal. Returns NO without ANGLE.
+- (BOOL)registerHostGraphics {
     static BOOL registered;
     if (registered) return YES;
     NSString *frameworks = NSBundle.mainBundle.privateFrameworksPath;
@@ -493,6 +527,10 @@ static BOOL engine_started;
     }
     size_t count;
     const md_native_hostcall *table = md_gl_host_table(egl, gles, &count);
+    void *vulkan = dlopen([frameworks stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"].fileSystemRepresentation,
+                          RTLD_NOW);
+    if (vulkan) table = md_vk_host_table(vulkan, table, count, &count);
+    else [self emit:[NSString stringWithFormat:@"FAIL vulkan: cannot open MoltenVK (%s)", dlerror()]];
     md_native_set_hostcalls(table, count);
     registered = YES;
     return YES;
@@ -516,7 +554,7 @@ static BOOL engine_started;
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
         [self emitBuild];
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
-        if (!root || (gl && ![self registerHostGL])) return;
+        if (!root || (gl && ![self registerHostGraphics])) return;
         [self writeResolver:root];
         if (self->_generation != session) return;  // stopped while the root was being prepared
         for (NSString *stale in @[@"tmp/screen", @"tmp/.X0-lock", @"tmp/.X11-unix/X0"])

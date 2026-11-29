@@ -211,7 +211,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                    [self button:@"Desktop" action:@selector(desktop)]];
     NSArray<UIButton *> *steam = @[[self button:@"Install Steam" action:@selector(installSteam)],
                                    [self button:@"Steam" action:@selector(steam)],
-                                   [self button:@"FEX test" action:@selector(fexTest)]];
+                                   [self button:@"FEX test" action:@selector(fexTest)],
+                                   [self button:@"Vulkan" action:@selector(vulkanTest)]];
     _buttons = [tests arrayByAddingObjectsFromArray:steam];
     UIStackView *actions = [[UIStackView alloc] init];
     actions.axis = UILayoutConstraintAxisVertical;
@@ -286,6 +287,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     NSString *test = [_engine takeAutorun];
     if ([test isEqualToString:@"fextest"]) [self fexTest];
     else if ([test isEqualToString:@"selftest"]) [self selfTest];
+    else if ([test isEqualToString:@"vktest"]) [self vulkanTest];
 }
 
 - (void)viewWillLayoutSubviews {
@@ -347,6 +349,13 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     [self disableButtons];
     __weak Home *weak = self;
     [_engine runFEXTestWithLine:^(NSString *line) { [weak append:line]; } done:^{ [weak enableButtons]; }];
+}
+
+- (void)vulkanTest {
+    if (_sessionStarted) { [self append:@"A session is already running: tap Stop first."]; return; }
+    [self disableButtons];
+    __weak Home *weak = self;
+    [_engine runVulkanTestWithLine:^(NSString *line) { [weak append:line]; } done:^{ [weak enableButtons]; }];
 }
 
 // One thing at a time: a session runs until Stop, then anything can start again in the same launch.

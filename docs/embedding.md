@@ -67,6 +67,8 @@ const md_native_hostcall *table = md_gl_host_table(egl, gles, &count);
 md_native_set_hostcalls(table, count);
 ```
 
+For Vulkan, install `build/linux/vk/libvulkan.so.1` in the guest root, put it first on the program's `LD_LIBRARY_PATH`, and register `md_vk_host_table(vulkan, table, count, &count)` (`host_vk.h`), which keeps the GLES table beside it; pass `NULL, 0` without one.
+
 Custom hostcall signatures use the compact encoding documented in `core/hostcall.h`: the first character is the return type, followed by one character per argument (`v` void, `c`/`b` int8/uint8, `h`/`H` int16/uint16, `i`/`u` int32/uint32, `l`/`p` 64-bit integer/pointer, `f` float, `d` double).
 
 ### Dumping live guest state

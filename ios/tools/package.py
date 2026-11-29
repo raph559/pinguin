@@ -1,4 +1,4 @@
-"""Build ios/build/Pinguin.ipa: the test app, the engine, its Linux root and ANGLE (EGL/GLES on Metal).
+"""Build ios/build/Pinguin.ipa: the test app, the engine, its Linux root, ANGLE (EGL/GLES) and MoltenVK (Vulkan).
 
 Runs on Linux (or WSL) with an iOS SDK installed as a Swift SDK and an LLVM that knows it (swiftly's clang), after
 tools/host-toolchain.sh has prepared the guest root. The IPA is unsigned: LiveContainer signs it on install.
@@ -25,7 +25,8 @@ REPO = IOS.parent
 BUILD = IOS / "build"
 CACHE = Path(os.environ.get("PINGUIN_CACHE", Path.home() / ".cache/pinguin-port"))
 NATIVE_CACHE = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin-native"))
-# ANGLE's EGL and GLESv2 frameworks are taken from UTM's release: only they are embedded, not UTM or QEMU.
+# ANGLE's EGL and GLESv2 frameworks and MoltenVK are taken from UTM's release: only they are embedded, not UTM or
+# QEMU.
 UTM_IPA = ("UTM-JIT.ipa", "https://github.com/utmapp/UTM/releases/download/v5.0.9-2/UTM.ipa",
            "81a01267b5785e10e868e6ad8a471efa66e267fb8f189fd971c6511a48bcc0c5")
 # A position-independent CPython for the guest: Ubuntu's python3 is linked at a fixed address iOS keeps unmapped.
@@ -83,21 +84,23 @@ def ios_compiler():
 
 def compile_app(app):
     engine = [*sorted((REPO / "core").glob("*.c")), *sorted((REPO / "core").glob("*_darwin.S")),
-              REPO / "host/host_darwin.c", REPO / "gl/host_gl.c"]
+              REPO / "host/host_darwin.c", REPO / "gl/host_gl.c",
+              REPO / "vk/host_vk.c"]
     shell = [*sorted((IOS / "App").glob("*.m")), *sorted((IOS / "App").glob("*.c"))]
     subprocess.run([*ios_compiler(), "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit",
                     "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "QuartzCore", "-Wl,-rpath,@executable_path/Frameworks",
                     "-I", IOS / "external/libarchive", "-larchive", "-lz", "-lresolv",
                     "-I", REPO / "include", "-I", REPO / "core", "-I", REPO / "host", "-I", REPO / "gl",
+                    "-I", REPO / "vk",
                     "-Wno-missing-field-initializers", *shell, *engine, "-o", app / "Pinguin"], check=True)
 
 
-def embed_angle(app):
+def embed_graphics(app):
     inspect = (["xcrun", "otool", "-L"] if platform.system() == "Darwin"
                else ["llvm-objdump", "--macho", "--dylibs-used"])
     root = "Payload/UTM.app/"
     prefix = root + "Frameworks/"
-    todo, copied = ["EGL", "GLESv2"], set()
+    todo, copied = ["EGL", "GLESv2", "MoltenVK"], set()
     with zipfile.ZipFile(fetch(*UTM_IPA)) as distribution:
         members = distribution.namelist()
         while todo:
@@ -116,8 +119,8 @@ def embed_angle(app):
             executable.chmod(0o755)
             loads = subprocess.check_output([*inspect, executable], text=True)
             todo.extend(re.findall(r"@(?:rpath/|loader_path/\.\./|executable_path/Frameworks/)([^/\s]+)\.framework/", loads))
-        (app / "ANGLE-Licenses.plist").write_bytes(distribution.read(root + "Settings.bundle/License.plist"))
-    print(f"Embedded ANGLE: {', '.join(sorted(copied))}", flush=True)
+        (app / "Graphics-Licenses.plist").write_bytes(distribution.read(root + "Settings.bundle/License.plist"))
+    print(f"Embedded graphics frameworks: {', '.join(sorted(copied))}", flush=True)
 
 
 def standalone_python():
@@ -136,7 +139,7 @@ def guest_root(app):
     env = NATIVE_CACHE / "env.sh"
     if not env.exists():
         raise RuntimeError("Run tools/host-toolchain.sh first: it prepares the guest root and the cross toolchain.")
-    subprocess.run(["bash", "-c", f". {env} && make -s -C {REPO} guests gl"], check=True)
+    subprocess.run(["bash", "-c", f". {env} && make -s -C {REPO} guests gl vk"], check=True)
     root = Path(os.environ.get("MD_ROOT", NATIVE_CACHE / "root"))
     # The x86-64 programs the app's FEX test runs through the FEX-Emu that Steam installs: one without libraries, and
     # one linked against the C library, which it then loads from Steam's PC runtime.
@@ -161,12 +164,13 @@ def guest_root(app):
     no_map32 = BUILD / "no_map32.so"
     subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-O2", "-o", no_map32, REPO / "selftest/no_map32.c"],
                    check=True)
-    guests, gl = REPO / "build/linux/guest", REPO / "build/linux/gl"
+    guests, gl, vk = (REPO / "build/linux" / name for name in ("guest", "gl", "vk"))
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
               "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
               "/opt/pinguin/alignfault": guests / "alignfault",
               "/opt/pinguin/gl/libEGL.so.1": gl / "libEGL.so.1", "/opt/pinguin/gl/libGLESv2.so.2": gl / "libGLESv2.so.2",
+              "/opt/pinguin/vk/libvulkan.so.1": vk / "libvulkan.so.1", "/opt/pinguin/vk/vkprobe": vk / "vkprobe",
               "/opt/pinguin/es2gears_x11": mesa / "es2gears_x11.aarch64-linux-gnu",
               "/opt/pinguin/es2_info": mesa / "es2_info.aarch64-linux-gnu",
               # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
@@ -187,7 +191,7 @@ def package(version, build):
         app = work / "Payload/Pinguin.app"
         app.mkdir(parents=True)
         compile_app(app)
-        embed_angle(app)
+        embed_graphics(app)
         guest_root(app)
         shutil.copyfile(REPO / "LICENSE", app / "LICENSE")
         shutil.copyfile(IOS / "external/libarchive/COPYING", app / "libarchive-LICENSE")

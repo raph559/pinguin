@@ -117,6 +117,7 @@ From another thread, `md_native_connect_unix()` opens a guest `AF_UNIX` socket (
 | [`host/`](host) | Darwin backend (JIT mapping, TXM, `TPIDRRO_EL0`, Mach exceptions) and the Linux test backend |
 | [`include/`](include) | `mdnative.h`, the embedding API |
 | [`gl/`](gl) | Generator for the guest `libEGL` / `libGLESv2` stubs and the host dispatch table |
+| [`vk/`](vk) | Generator for the guest `libvulkan` and the host dispatch table |
 | [`frontend/`](frontend) | `mdlinux`, the standalone Linux runner |
 | [`tests/`](tests) | C unit tests, freestanding guest programs, Python integration tests |
 | [`selftest/`](selftest) | The on-device M1 self-test and its expected output |

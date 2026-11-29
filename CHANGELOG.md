@@ -18,6 +18,8 @@ All notable changes to Pinguin are documented in this file.
 - In-process multi-process `fork` (frozen parent with opt-in `MD_NATIVE_LAZY_FORK=1` copy-on-write snapshot) and `execve` / `execveat`.
 - Virtual filesystem with symlink resolution and synthesized `/proc` (including `/proc/PID/fd`, `/proc/PID/task`, `/proc/self/maps`, `/proc/cpuinfo`, `/proc/meminfo`) and `/dev` nodes.
 - Hostcall ABI (`x8 = 0x4d44`) with Darwin/Linux argument marshalling and 945 auto-generated OpenGL ES / EGL forwarding stubs (`gl/`).
+- A guest `libvulkan.so.1` forwarding to the host's Vulkan (`vk/`), without window system support yet.
+- A fork that would need more memory than the app has left fails with `ENOMEM` (iOS).
 
 ### Tooling and Repository
 - Standalone extraction from Pinguin into the `pinguin` repository under the Apache-2.0 license.

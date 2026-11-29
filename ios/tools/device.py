@@ -4,7 +4,7 @@ a test as it opens, waits for the result and saves the log.
 Known limit: starting it fails right after an install, because LiveContainer only patches and signs a changed app
 when you tap it in its own list. The script then asks you to tap Pinguin. Starting it from here has not worked yet.
 
-    uvx --from pymobiledevice3 python ios/tools/device.py --host PHONE_ADDRESS [--test fextest|selftest]
+    uvx --from pymobiledevice3 python ios/tools/device.py --host PHONE_ADDRESS [--test fextest|selftest|vktest]
 
 The phone must be paired with this PC, unlocked, reachable over Wi-Fi (PINGUIN_PHONE can hold its address) and in
 developer mode with its developer image mounted (StikDebug needs both too). Pinguin must already be installed in
@@ -40,7 +40,8 @@ LIVECONTAINER_FILES = {"LCAppInfo.plist", "LCAppIconLight.png"}
 # kept while it still matches. LiveContainer never rewrites it, unlike the binaries it signs.
 KEPT = "NativeRoot.tar"
 RECORD = "/Documents/.pinguin-installed.json"
-TESTS = {"fextest": ("NativeFEXTest.log", "FEX test finished"), "selftest": ("NativeSelfTest.log", "self-test finished")}
+TESTS = {"fextest": ("NativeFEXTest.log", "FEX test finished"), "selftest": ("NativeSelfTest.log", "self-test finished"),
+         "vktest": ("NativeVulkanTest.log", "Vulkan test finished")}
 PIECE = 128 * 1024
 DEBUGGER = "com.apple.internal.dt.remote.debugproxy"
 JIT_PAGE = 16384
