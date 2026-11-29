@@ -393,11 +393,8 @@ vkCmdBindInvocationMaskHUAWEI:
 mdh_vkCmdBindInvocationMaskHUAWEI:
     mov x16, #2109
     b .Lhostcall
-    .globl vkCmdBindPipeline
     .globl mdh_vkCmdBindPipeline
     .hidden mdh_vkCmdBindPipeline
-    .type vkCmdBindPipeline, %function
-vkCmdBindPipeline:
     .type mdh_vkCmdBindPipeline, %function
 mdh_vkCmdBindPipeline:
     mov x16, #2110
@@ -6344,7 +6341,7 @@ mdh_vk_entries:
     .quad mdh_vkCmdBindIndexBuffer2
     .quad mdh_vkCmdBindIndexBuffer2KHR
     .quad mdh_vkCmdBindInvocationMaskHUAWEI
-    .quad mdh_vkCmdBindPipeline
+    .quad vkCmdBindPipeline
     .quad mdh_vkCmdBindPipelineShaderGroupNV
     .quad mdh_vkCmdBindResourceHeapEXT
     .quad mdh_vkCmdBindSamplerHeapEXT

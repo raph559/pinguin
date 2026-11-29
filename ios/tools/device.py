@@ -373,6 +373,13 @@ async def main():
                               "the result")
     saved = logs / log_name
     saved.write_bytes(data)
+
+    async def host_errors(files, _):
+        path = f"{support}/NativeHost.log"
+        if await files.exists(path):
+            (logs / "NativeHost.log").write_bytes(await files.get_file_contents(path))
+
+    await on_phone(options.host, host_errors, "the app's own errors")
     lines = [l.replace("MD NATIVE ", "") for l in data.decode("utf-8", "replace").replace("\0", "").splitlines()]
     notable = [l for l in lines if any(w in l for w in ("PASS", "FAIL", " started", "finished", "error", " E "))
                and ") failed with -" not in l]

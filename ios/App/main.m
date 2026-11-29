@@ -6,6 +6,9 @@
 #import "PinguinEngine.h"
 #include "RFB.h"
 #include <stdatomic.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
 
 // The X server's screen, drawn with Metal. A frame is copied into one texture, the GPU copies that into the layer's
 // drawable, and iOS shows it: at most one frame is in flight, and frames that arrive meanwhile are dropped, so
@@ -526,6 +529,28 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 @implementation AppDelegate
 @end
 
+// What the app itself and the libraries in it (MoltenVK says why it refused something) write to standard error, kept
+// in Pinguin's directory: guest programs have their own, in the session log. Written straight to the file, so it is
+// there after a crash.
+static void keepHostErrors(void) {
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
+    NSString *dir = [support URLByAppendingPathComponent:@"Pinguin" isDirectory:YES].path;
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *path = [dir stringByAppendingPathComponent:@"NativeHost.log"];
+    // The run before this one stays: a crash is read after Pinguin has been opened again.
+    rename(path.fileSystemRepresentation,
+           [dir stringByAppendingPathComponent:@"NativeHost.1.log"].fileSystemRepresentation);
+    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    dup2(fd, STDERR_FILENO);
+    close(fd);
+    setvbuf(stderr, NULL, _IONBF, 0);
+}
+
 int main(int argc, char *argv[]) {
-    @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class)); }
+    @autoreleasepool {
+        keepHostErrors();
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class));
+    }
 }

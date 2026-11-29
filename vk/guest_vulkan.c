@@ -21,6 +21,7 @@ HOST(vkQueueSubmit);
 HOST(vkQueueSubmit2);
 HOST(vkQueueSubmit2KHR);
 HOST(vkQueueBindSparse);
+HOST(vkCmdBindPipeline);
 
 extern HIDDEN uint32_t mdh_vk_has(uint32_t position);
 extern HIDDEN uint32_t mdh_vk_device_has(VkDevice device, uint32_t position);
@@ -195,6 +196,16 @@ VkResult vkQueueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2 *s
 VkResult vkQueueBindSparse(VkQueue queue, uint32_t count, const VkBindSparseInfo *binds, VkFence fence) {
     pthread_mutex_lock(&submit_lock);
     return submitted(mdh_vkQueueBindSparse(queue, count, binds, fence));
+}
+
+// A pipeline that was never created would fault inside the host's driver, which takes the whole app with it: the
+// program ends instead, as it would on a driver of its own.
+void vkCmdBindPipeline(VkCommandBuffer commands, VkPipelineBindPoint point, VkPipeline pipeline) {
+    if (!pipeline) {
+        fprintf(stderr, "vulkan: a pipeline that was never created was bound (did creating it fail?): stopping\n");
+        abort();
+    }
+    mdh_vkCmdBindPipeline(commands, point, pipeline);
 }
 
 // This library's own entry point for a function the host has, or that the guest implements; NULL otherwise. With a
