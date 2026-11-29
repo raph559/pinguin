@@ -188,7 +188,7 @@ def guest_root(app):
     mesa_x86 = NATIVE_CACHE / "mesa-utils-x86/usr/bin"
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
               "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
-              "/opt/pinguin/alignfault": guests / "alignfault",
+              "/opt/pinguin/alignfault": guests / "alignfault", "/opt/pinguin/churncost": guests / "churncost",
               "/opt/pinguin/gl/libEGL.so.1": gl / "libEGL.so.1", "/opt/pinguin/gl/libGLESv2.so.2": gl / "libGLESv2.so.2",
               "/opt/pinguin/vk/libvulkan.so.1": vk / "libvulkan.so.1", "/opt/pinguin/vk/vkprobe": vk / "vkprobe",
               "/opt/pinguin/vk/vkcube": NATIVE_CACHE / "vulkan-tools/usr/bin/vkcube",

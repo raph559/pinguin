@@ -1,11 +1,19 @@
 #define _GNU_SOURCE
 #include "codewatch.h"
+#include "dispatch.h"
 #include "md_signal.h"
 #include "mm.h"
 #include "translate.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <time.h>
+
+static uint64_t now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
 
 // Guest pages with translated code are kept read-only on the host; a write retires their translations. The entry
 // stays after a write has opened the page: threads that faulted on it before it was opened must retry, not receive
@@ -70,7 +78,7 @@ void md_watch_page(uint64_t page) {
 }
 
 bool md_watch_write_fault(uint64_t addr) {
-    uint64_t page = addr & ~(md_mm_page() - 1);
+    uint64_t page = addr & ~(md_mm_page() - 1), began = now();
     pthread_mutex_lock(&lock);
     struct watched *w = *find(page);
     // A bound on retries: a fault that keeps coming back on an opened page is not this one (an unaligned atomic,
@@ -85,7 +93,11 @@ bool md_watch_write_fault(uint64_t addr) {
         w->open = true;
     }
     pthread_mutex_unlock(&lock);
-    if (first) md_cache_invalidate_page(page);
+    if (first) {
+        md_cache_invalidate_page(page);
+        md_stats.write_faults++;
+        md_stats.write_fault_ns += now() - began;
+    }
     return true;
 }
 

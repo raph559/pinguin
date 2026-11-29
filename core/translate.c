@@ -516,6 +516,10 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
     }
 }
 
+// The instructions last translated at each guest pc (a collision only loses a count), to tell how much translating is
+// done again for code that did not change.
+static struct { uint64_t pc, words; } last_seen[1 << 18];
+
 static uint64_t translate_locked(uint64_t guest_pc) {
     uint64_t found = map_find(guest_pc);
     if (found) {
@@ -543,6 +547,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     bool end = false;
     uint8_t counts[MAX_BLOCK_INSNS];
     uint32_t insns = 0;
+    uint64_t words = 0;
     for (; !end;) {
         if (insns == MAX_BLOCK_INSNS) {
             stub_ref(e, MD_EXIT_LOOKUP, pc);
@@ -555,6 +560,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         }
         uint32_t w = *(const uint32_t *)(uintptr_t)pc, before = e->n;
         translate_insn(e, pc, w, &end);
+        words = words * 0x100000001b3u ^ w;
         counts[insns++] = (uint8_t)(e->n - before);
         pc += 4;
     }
@@ -568,6 +574,10 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     md_host_jit_flush((void *)(uintptr_t)e->start_rx, (size_t)e->n * 4);
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
+    size_t seen = (guest_pc >> 2) & ((1 << 18) - 1);
+    if (last_seen[seen].pc == guest_pc && last_seen[seen].words == words) md_stats.remade++;
+    last_seen[seen].pc = guest_pc;
+    last_seen[seen].words = words;
     size_t len = atomic_load_explicit(&block_order_len, memory_order_relaxed);
     if (len < block_order_cap) {
         block_order[len] = (struct block_record){entry, guest_pc, table_rx, insns};

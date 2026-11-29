@@ -69,6 +69,9 @@ struct md_stats {
     // write-protecting the source pages.
     _Atomic uint64_t lock_wait_ns, emit_ns, watch_ns;
     uint64_t reset_at_ms;  // CLOCK_MONOTONIC of the last translation cache reset, for fault reports
+    // Writes into pages holding translated code: how many, and the time inside their handling (not the fault itself).
+    _Atomic uint64_t write_faults, write_fault_ns;
+    uint64_t remade;  // blocks translated again from the same instructions as before
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

@@ -38,6 +38,7 @@ static BOOL engine_started;
     dispatch_source_t _stats;
     dispatch_queue_t _queue;
     NSFileHandle *_logFile;
+    NSTimeInterval _began;         // when the session or test being logged started
     void (^_line)(NSString *);
 }
 
@@ -61,8 +62,14 @@ static BOOL engine_started;
     return [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
+// Every line says how long after the session's start it was written.
+- (NSString *)stamped:(NSString *)text {
+    return [NSString stringWithFormat:@"MD NATIVE [%.1f] %@", _began ? NSDate.date.timeIntervalSince1970 - _began : 0.0,
+                                      text];
+}
+
 - (void)emit:(NSString *)text {
-    NSString *line = [@"MD NATIVE " stringByAppendingString:text];
+    NSString *line = [self stamped:text];
     @synchronized(self) { [_logFile writeData:[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]]; }
     void (^sink)(NSString *) = _line;
     dispatch_async(dispatch_get_main_queue(), ^{ if (sink) sink(line); });
@@ -79,7 +86,7 @@ static BOOL engine_started;
 }
 
 - (void)record:(NSString *)line {
-    NSString *text = [line hasPrefix:@"MD NATIVE "] ? line : [@"MD NATIVE " stringByAppendingString:line];
+    NSString *text = [self stamped:[line hasPrefix:@"MD NATIVE "] ? [line substringFromIndex:10] : line];
     @synchronized(self) { [_logFile writeData:[[text stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]]; }
 }
 
@@ -220,6 +227,7 @@ static BOOL engine_started;
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeSelfTest.log"];
         [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
+        self->_began = NSDate.date.timeIntervalSince1970;
         [self emitBuild];
         [self emit:@"self-test started"];
         if (![self jitAttached]) {
@@ -372,6 +380,7 @@ static BOOL engine_started;
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeVulkanTest.log"];
         [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
+        self->_began = NSDate.date.timeIntervalSince1970;
         [self emitBuild];
         [self emit:@"Vulkan test started"];
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
@@ -482,6 +491,7 @@ static BOOL engine_started;
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeFEXTest.log"];
         [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
+        self->_began = NSDate.date.timeIntervalSince1970;
         [self emitBuild];
         [self emit:@"FEX test started"];
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
@@ -633,6 +643,7 @@ static BOOL engine_started;
         [self keepEarlierLogs:logURL];
         [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
+        self->_began = NSDate.date.timeIntervalSince1970;
         [self emitBuild];
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
         if (!root || (gl && ![self registerHostGraphics]) || (prepare && !prepare(root))) return;
@@ -745,6 +756,7 @@ static BOOL engine_started;
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"SteamInstall.log"];
         [@"" writeToURL:logURL atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         self->_logFile = [NSFileHandle fileHandleForWritingAtPath:logURL.path];
+        self->_began = NSDate.date.timeIntervalSince1970;
         [self emitBuild];
         NSURL *root = [self preparedRoot];
         if (!root) { dispatch_async(dispatch_get_main_queue(), ^{ done(@"no Linux root"); }); return; }
@@ -784,6 +796,8 @@ static BOOL engine_started;
     __block uint64_t last_pages = md_stats.pages_invalidated, last_dropped = md_stats.blocks_invalidated;
     __block uint64_t last_translate = md_stats.translate_ns, last_cpu = 0, last_lookups = md_stats.lookup_exits;
     __block uint64_t last_wait = md_stats.lock_wait_ns, last_emit = md_stats.emit_ns, last_watch = md_stats.watch_ns;
+    __block uint64_t last_faults = md_stats.write_faults, last_fault_ns = md_stats.write_fault_ns;
+    __block uint64_t last_remade = md_stats.remade;
     struct rusage first;
     if (!getrusage(RUSAGE_SELF, &first))
         last_cpu = ((uint64_t)first.ru_utime.tv_sec + (uint64_t)first.ru_stime.tv_sec) * 1000000000u +
@@ -858,6 +872,14 @@ static BOOL engine_started;
                                               (pages - last_pages) / 10, (dropped - last_dropped) / 10,
                                               footprint >> 20, md_stats.resets, md_stats.resets_space,
                                               md_stats.resets_map]];
+        uint64_t faults = md_stats.write_faults, fault_ns = md_stats.write_fault_ns, remade = md_stats.remade;
+        [self emit:[NSString stringWithFormat:@"churn: %llu write faults/s (%llu%% of a core in their handling), "
+                                              @"%llu blocks/s translated again unchanged",
+                                              (faults - last_faults) / 10, (fault_ns - last_fault_ns) / 100000000u,
+                                              (remade - last_remade) / 10]];
+        last_faults = faults;
+        last_fault_ns = fault_ns;
+        last_remade = remade;
         last_syscalls = syscalls;
         last_blocks = blocks;
         last_pages = pages;
@@ -1060,6 +1082,8 @@ static BOOL engine_started;
                       NSArray<NSString *> *game = [self prepareGodotGame:root];
                       if (!game) return NO;
                       [self startFEXServer:root env:env group:dispatch_group_create()];
+                      // A second or two: what a write fault costs here (tests/guest/churncost.c).
+                      [clients addObject:@[@"/opt/pinguin/churncost"]];
                       [clients addObject:@[fex, game[0], @"--main-pack", game[1], @"--display-driver", @"x11",
                                            @"--rendering-driver", @"vulkan", @"--resolution",
                                            self->_geometry ?: @"854x480", @"--position", @"0,0", @"--audio-driver",
