@@ -377,7 +377,6 @@ static BOOL engine_started;
             // The engine reads these from the app's own environment, once per launch.
             setenv("MD_NATIVE_LOG_EXITS", "1", 1);
             setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
-            setenv("MD_NATIVE_TRACE_HOSTCALLS", "1", 1);
             dispatch_block_t watchdog = dispatch_block_create(0, ^{
                 [self emit:@"FAIL Vulkan: still running after 45 s, killing it"];
                 [self dumpState];
@@ -450,7 +449,7 @@ static BOOL engine_started;
         return;
     }
     if (![self prepareFEXRoot:root path:FEXRootPath]) return;
-    NSArray<NSString *> *env = [[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_TRACE=1"];
+    NSArray<NSString *> *env = [self fexVulkanEnvironment];
     dispatch_group_t helper = dispatch_group_create();
     [self startFEXServer:root env:env group:helper];
     // Our own check first: it says how far it gets, which vulkaninfo, crashing, does not.
