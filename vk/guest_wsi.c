@@ -1,7 +1,6 @@
 // The window system of the guest's Vulkan. The host has no X windows, so surfaces and swapchains are made here: a
 // swapchain's images are ordinary images, and presenting copies one into memory and puts it into the X window, as the
-// guest's libEGL does (gl/guest_egl.c). Not handled yet: window resizes, Wayland, and an app submitting to a queue on
-// one thread while acquiring an image on another.
+// guest's libEGL does (gl/guest_egl.c). Not handled yet: window resizes and Wayland.
 #define _GNU_SOURCE
 #include "guest_wsi.h"
 #include <dlfcn.h>
@@ -395,27 +394,62 @@ VkResult vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR handle, uint32_
     return n < s->count ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
+// Which images are acquired: zink presents on a thread of its own while the program acquires on another.
+static pthread_mutex_t images_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t image_freed = PTHREAD_COND_INITIALIZER;
+
+// Takes a free image, waiting up to `timeout` nanoseconds for one to be presented. Returns -1 when there is none.
+static int take_image(struct swapchain *s, uint64_t timeout) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    uint64_t nanoseconds = (uint64_t)until.tv_nsec + timeout % 1000000000u;
+    until.tv_sec += (time_t)(timeout / 1000000000u + nanoseconds / 1000000000u);
+    until.tv_nsec = (long)(nanoseconds % 1000000000u);
+    int found = -1, expired = !timeout;
+    pthread_mutex_lock(&images_lock);
+    for (;;) {
+        for (uint32_t i = 0; i < s->count && found < 0; i++) {
+            uint32_t k = (s->next + i) % s->count;
+            if (!s->images[k].acquired) found = (int)k;
+        }
+        if (found >= 0 || expired) break;
+        // A timeout too long to express as a date is no timeout.
+        if (timeout > UINT64_MAX / 2) pthread_cond_wait(&image_freed, &images_lock);
+        else expired = pthread_cond_timedwait(&image_freed, &images_lock, &until) != 0;
+    }
+    if (found >= 0) {
+        s->images[found].acquired = 1;
+        s->next = ((uint32_t)found + 1) % s->count;
+    }
+    pthread_mutex_unlock(&images_lock);
+    return found;
+}
+
+static void free_image(struct image *image) {
+    pthread_mutex_lock(&images_lock);
+    image->acquired = 0;
+    pthread_cond_broadcast(&image_freed);
+    pthread_mutex_unlock(&images_lock);
+}
+
 // Every image is free again as soon as it has been presented, so acquiring only picks one and has the device's queue
 // signal what the app waits on.
 VkResult vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handle, uint64_t timeout, VkSemaphore semaphore,
                                VkFence fence, uint32_t *index) {
     struct swapchain *s = swapchain_of(handle);
-    uint32_t i = 0, k = 0;
-    for (; i < s->count; i++) {
-        k = (s->next + i) % s->count;
-        if (!s->images[k].acquired) break;
-    }
-    if (i == s->count) return timeout ? VK_TIMEOUT : VK_NOT_READY;
+    int k = take_image(s, timeout);
+    if (k < 0) return timeout ? VK_TIMEOUT : VK_NOT_READY;
     if (semaphore || fence) {
         struct device d = find_device(device);
         VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .signalSemaphoreCount = 1,
                                .pSignalSemaphores = &semaphore};
         VkResult r = vkQueueSubmit(d.queue, semaphore ? 1 : 0, semaphore ? &submit : NULL, fence);
-        if (r) return r;
+        if (r) {
+            free_image(&s->images[k]);
+            return r;
+        }
     }
-    s->images[k].acquired = 1;
-    s->next = (k + 1) % s->count;
-    *index = k;
+    *index = (uint32_t)k;
     return VK_SUCCESS;
 }
 
@@ -555,7 +589,7 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         VkResult one = VK_SUCCESS;
         if (X.has_error(s->surface->connection)) one = VK_ERROR_SURFACE_LOST_KHR;
         else put(s, image->pixels);
-        image->acquired = 0;
+        free_image(image);
         if (info->pResults) info->pResults[i] = one;
         if (one) result = one;
     }

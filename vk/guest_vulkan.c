@@ -3,6 +3,7 @@
 // (vk/guest_wsi.c).
 #include "generated/vk_functions.h"
 #include "guest_wsi.h"
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,10 @@ HOST(vkGetDeviceQueue);
 HOST(vkGetDeviceQueue2);
 HOST(vkEnumerateInstanceExtensionProperties);
 HOST(vkEnumerateDeviceExtensionProperties);
+HOST(vkQueueSubmit);
+HOST(vkQueueSubmit2);
+HOST(vkQueueSubmit2KHR);
+HOST(vkQueueBindSparse);
 
 extern HIDDEN uint32_t mdh_vk_has(uint32_t position);
 extern HIDDEN uint32_t mdh_vk_device_has(VkDevice device, uint32_t position);
@@ -161,6 +166,35 @@ void vkGetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue 
 void vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2 *info, VkQueue *queue) {
     mdh_vkGetDeviceQueue2(device, info, queue);
     mdh_wsi_queue(*queue, device, info->queueFamilyIndex);
+}
+
+// One submission at a time: the window system submits inside vkAcquireNextImageKHR, which needs no lock on the queue,
+// so a program may call it while another of its threads uses that queue (zink does).
+static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static VkResult submitted(VkResult result) {
+    pthread_mutex_unlock(&submit_lock);
+    return result;
+}
+
+VkResult vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence) {
+    pthread_mutex_lock(&submit_lock);
+    return submitted(mdh_vkQueueSubmit(queue, count, submits, fence));
+}
+
+VkResult vkQueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence) {
+    pthread_mutex_lock(&submit_lock);
+    return submitted(mdh_vkQueueSubmit2(queue, count, submits, fence));
+}
+
+VkResult vkQueueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence) {
+    pthread_mutex_lock(&submit_lock);
+    return submitted(mdh_vkQueueSubmit2KHR(queue, count, submits, fence));
+}
+
+VkResult vkQueueBindSparse(VkQueue queue, uint32_t count, const VkBindSparseInfo *binds, VkFence fence) {
+    pthread_mutex_lock(&submit_lock);
+    return submitted(mdh_vkQueueBindSparse(queue, count, binds, fence));
 }
 
 // This library's own entry point for a function the host has, or that the guest implements; NULL otherwise. With a

@@ -5768,11 +5768,8 @@ vkMergeValidationCachesEXT:
 mdh_vkMergeValidationCachesEXT:
     mov x16, #2717
     b .Lhostcall
-    .globl vkQueueBindSparse
     .globl mdh_vkQueueBindSparse
     .hidden mdh_vkQueueBindSparse
-    .type vkQueueBindSparse, %function
-vkQueueBindSparse:
     .type mdh_vkQueueBindSparse, %function
 mdh_vkQueueBindSparse:
     mov x16, #2719
@@ -5795,29 +5792,20 @@ vkQueueSetPerformanceConfigurationINTEL:
 mdh_vkQueueSetPerformanceConfigurationINTEL:
     mov x16, #2724
     b .Lhostcall
-    .globl vkQueueSubmit
     .globl mdh_vkQueueSubmit
     .hidden mdh_vkQueueSubmit
-    .type vkQueueSubmit, %function
-vkQueueSubmit:
     .type mdh_vkQueueSubmit, %function
 mdh_vkQueueSubmit:
     mov x16, #2725
     b .Lhostcall
-    .globl vkQueueSubmit2
     .globl mdh_vkQueueSubmit2
     .hidden mdh_vkQueueSubmit2
-    .type vkQueueSubmit2, %function
-vkQueueSubmit2:
     .type mdh_vkQueueSubmit2, %function
 mdh_vkQueueSubmit2:
     mov x16, #2726
     b .Lhostcall
-    .globl vkQueueSubmit2KHR
     .globl mdh_vkQueueSubmit2KHR
     .hidden mdh_vkQueueSubmit2KHR
-    .type vkQueueSubmit2KHR, %function
-vkQueueSubmit2KHR:
     .type mdh_vkQueueSubmit2KHR, %function
 mdh_vkQueueSubmit2KHR:
     mov x16, #2727
@@ -6965,15 +6953,15 @@ mdh_vk_entries:
     .quad mdh_vkMergePipelineCaches
     .quad mdh_vkMergeValidationCachesEXT
     .quad vkQueueBeginDebugUtilsLabelEXT
-    .quad mdh_vkQueueBindSparse
+    .quad vkQueueBindSparse
     .quad vkQueueEndDebugUtilsLabelEXT
     .quad vkQueueInsertDebugUtilsLabelEXT
     .quad mdh_vkQueueNotifyOutOfBandNV
     .quad vkQueuePresentKHR
     .quad mdh_vkQueueSetPerformanceConfigurationINTEL
-    .quad mdh_vkQueueSubmit
-    .quad mdh_vkQueueSubmit2
-    .quad mdh_vkQueueSubmit2KHR
+    .quad vkQueueSubmit
+    .quad vkQueueSubmit2
+    .quad vkQueueSubmit2KHR
     .quad mdh_vkQueueWaitIdle
     .quad mdh_vkRegisterCustomBorderColorEXT
     .quad mdh_vkRegisterDeviceEventEXT
