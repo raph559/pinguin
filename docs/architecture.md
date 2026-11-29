@@ -64,6 +64,13 @@ All guest paths are resolved relative to `cfg.root` using component-wise symlink
 
 Pinguin synthesizes `/dev` (`null`, `zero`, `urandom`, `random`, `tty`, `stdin`, `stdout`, `stderr`, `fd/*`) and `/proc` (`/proc/self/*`, `/proc/<pid>/{exe,cwd,fd,task,maps,stat,status,cmdline,environ,limits,mountinfo}`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`, `/proc/filesystems`, `/proc/sys/kernel/*`). Opening `/proc/self/fd/N` reopens the underlying host file with the requested access mode (required by Chromium shared memory).
 
+## The layer's devices
+
+Besides `/dev/null` and friends, the layer serves two devices of its own (`core/devices.c`):
+
+- `/dev/input/event0`: a virtual Xbox 360 controller, answering the evdev ioctls SDL and Godot use. The embedding app feeds it with `md_native_set_gamepad()`.
+- `/dev/pinguin-audio`: what is written to it goes to the sink the app registers with `md_native_set_audio_sink()`, as signed 16-bit stereo at 48 kHz. ALSA programs reach it through `selftest/asound.conf`.
+
 ## 6. Hostcall Bridge and OpenGL ES / EGL Forwarding (`core/hostcall.c`, `gl/`)
 
 Guest code can invoke native host C functions registered via `md_native_set_hostcalls()`:

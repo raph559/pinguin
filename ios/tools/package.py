@@ -88,7 +88,8 @@ def compile_app(app):
               REPO / "vk/host_vk.c"]
     shell = [*sorted((IOS / "App").glob("*.m")), *sorted((IOS / "App").glob("*.c"))]
     subprocess.run([*ios_compiler(), "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit",
-                    "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "QuartzCore", "-Wl,-rpath,@executable_path/Frameworks",
+                    "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "QuartzCore",
+                    "-framework", "AVFoundation", "-framework", "GameController", "-Wl,-rpath,@executable_path/Frameworks",
                     "-I", IOS / "external/libarchive", "-larchive", "-lz", "-lresolv",
                     "-I", REPO / "include", "-I", REPO / "core", "-I", REPO / "host", "-I", REPO / "gl",
                     "-I", REPO / "vk",
@@ -200,6 +201,7 @@ def guest_root(app):
               "/opt/pinguin/x86nullcall": x86nullcall,
               # Turns on FEX's Vulkan thunk (FEX_THUNKCONFIG).
               "/opt/pinguin/x86/thunks.json": b'{"ThunksDB": {"Vulkan": 1}}\n',
+              "/opt/pinguin/x86/asound.conf": REPO / "selftest/asound.conf",
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
     native_root(root, app / "NativeRoot.tar", python=standalone_python())
     native_extras(extras, app / "NativeExtras.tar")

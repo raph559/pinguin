@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "vfs.h"
+#include "devices.h"
 #include "fdtable.h"
 #include "host.h"
 #include "linux_abi.h"
@@ -104,7 +105,7 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
         if (is_virtual_dir(work)) continue;
         struct stat s;
         if (fstatat(p->root_fd, md_vfs_host_rel(work), &s, AT_SYMLINK_NOFOLLOW) != 0) {
-            if (errno == ENOENT && (last || !strcmp(work, "/dev"))) {
+            if (errno == ENOENT && (last || !strcmp(work, "/dev") || !strcmp(work, "/dev/input"))) {
                 if (last) break;
                 continue;  // the device files are synthesized even when the root has no /dev
             }
@@ -447,6 +448,18 @@ int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_
 }
 
 int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md_file **out) {
+    int device = md_device_at(abs);
+    if (device == MD_DEVICE_INPUT_DIR) {
+        struct md_file *f = md_file_host(-1, flags & ~MD_O_CLOEXEC, abs);
+        if (!f) return -MD_ENOMEM;
+        f->kind = MD_FILE_PROC;
+        f->synthetic_dir = true;
+        f->synthetic = strdup("event0\n");
+        f->synthetic_len = f->synthetic ? strlen(f->synthetic) : 0;
+        *out = f;
+        return 0;
+    }
+    if (device) return md_device_open(device, abs, flags, out);
     static const char *const devices[] = {"/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty"};
     for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
         if (strcmp(abs, devices[i])) continue;
@@ -511,6 +524,11 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
 
 int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat *st, bool follow, bool *handled) {
     *handled = false;
+    if (md_device_at(abs)) {
+        md_device_stat(md_device_at(abs), st);
+        *handled = true;
+        return 0;
+    }
     if (!is_virtual_dir(abs)) return 0;
     *handled = true;
     memset(st, 0, sizeof(*st));

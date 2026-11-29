@@ -3,7 +3,8 @@
 // Programs after the first start once a guest socket is bound at the --wait-unix path, each on its own thread in
 // this process, as Pinguin runs an X server and its clients. --export-unix relays a host socket to a guest one.
 // MD_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2, and
-// MD_TEST_VK=FILE the guest libvulkan from that Vulkan library.
+// MD_TEST_VK=FILE the guest libvulkan from that Vulkan library. MD_TEST_DEVICES=FILE presses A and moves the left
+// stick of the virtual controller, again and again, and appends what guests play to FILE.
 #include "mdnative.h"
 #include "host_gl.h"
 #include "host_vk.h"
@@ -19,6 +20,38 @@
 #include <unistd.h>
 
 static const char *root, *cwd;
+
+static void *record_audio(void *argument) {
+    int fd = (int)(intptr_t)argument;
+    FILE *out = fopen(getenv("MD_TEST_DEVICES"), "a");
+    char chunk[4096];
+    for (ssize_t n; out && (n = read(fd, chunk, sizeof(chunk))) > 0;) {
+        fwrite(chunk, 1, (size_t)n, out);
+        fflush(out);
+    }
+    if (out) fclose(out);
+    close(fd);
+    return NULL;
+}
+
+static void audio_opened(int fd, void *context) {
+    pthread_t thread;
+    pthread_create(&thread, NULL, record_audio, (void *)(intptr_t)fd);
+    pthread_detach(thread);
+}
+
+static void *move_controller(void *unused) {
+    for (;;) {
+        md_native_gamepad state = {0};
+        md_native_set_gamepad(&state);
+        usleep(20 * 1000);
+        state.buttons = MD_PAD_A;
+        state.lx = 1000;
+        md_native_set_gamepad(&state);
+        usleep(20 * 1000);
+    }
+    return NULL;
+}
 
 // SIGUSR2 to mdlinux logs every guest thread and its syscall, to find what a hung program waits for. SIGUSR1 kills
 // every guest process, as an embedding app's stop button does.
@@ -162,6 +195,12 @@ int main(int argc, char **argv) {
     pthread_create(&dumper, NULL, dump_on_signal, &dump_set);
     pthread_detach(dumper);
     if (getenv("MD_TEST_HOSTCALLS")) md_native_set_hostcalls(test_hostcalls, 2);
+    if (getenv("MD_TEST_DEVICES")) {
+        md_native_set_audio_sink(audio_opened, NULL);
+        pthread_t mover;
+        pthread_create(&mover, NULL, move_controller, NULL);
+        pthread_detach(mover);
+    }
     const md_native_hostcall *gpu = NULL;
     size_t gpu_count = 0;
     if (getenv("MD_TEST_GL")) {

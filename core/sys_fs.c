@@ -7,6 +7,7 @@
 #include "md_signal.h"
 #include "syscall.h"
 #include "vfs.h"
+#include "devices.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -458,6 +459,7 @@ SYS(faccessat2) {
     struct md_linux_stat st;
     r = md_vfs_stat_special(p, abs, &st, !(a3 & MD_AT_SYMLINK_NOFOLLOW), &handled);
     if (handled) return r;
+    if (md_device_at(abs)) return 0;
     if (!strncmp(abs, "/dev/", 5)) return access(abs, (int)a2) ? HOSTERR() : 0;
     // Execute permission comes from the mode, as on Linux: iOS answers EPERM for files in the app's data.
     int mode = (int)a2;
@@ -877,6 +879,11 @@ SYS(ioctl) {
     struct md_file *f = md_fd_get(p, (int)a0);
     if (!f) return -MD_EBADF;
     long r = -MD_ENOTTY;
+    if (f->device == MD_DEVICE_GAMEPAD && (((unsigned)a1 >> 8) & 0xff) == 'E') {
+        r = md_gamepad_ioctl((unsigned)a1, G(a2));
+        md_file_unref(f);
+        return r;
+    }
     switch ((unsigned)a1) {
     case FIONREAD_L:
         if (f->kind == MD_FILE_PIPE_READ) { *(int *)G(a2) = (int)md_pipe_available(f->pipe); r = 0; }

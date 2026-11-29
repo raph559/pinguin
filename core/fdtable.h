@@ -33,6 +33,7 @@ struct md_file {
     struct md_unix_name *unix_name;  // the guest AF_UNIX name this socket bound
     void (*object_free)(void *object);
     uint64_t serial;       // unique per open file, so an fd number reused for another file can be told apart
+    int device;            // MD_DEVICE_ (devices.h) for the layer's own devices, else 0
 };
 
 struct md_fdtable {

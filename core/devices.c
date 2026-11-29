@@ -1,0 +1,238 @@
+// The layer's own devices (devices.h). The controller is described as Linux's xpad driver describes a wired Xbox
+// 360 pad, which SDL and Godot know by its identifiers.
+#include "devices.h"
+#include "mdnative.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { EV_SYN_L = 0, EV_KEY_L = 1, EV_ABS_L = 3 };
+enum { ABS_X_L = 0, ABS_Y_L = 1, ABS_Z_L = 2, ABS_RX_L = 3, ABS_RY_L = 4, ABS_RZ_L = 5, ABS_HAT0X_L = 0x10,
+       ABS_HAT0Y_L = 0x11 };
+
+// In the order of the MD_PAD_ bits.
+static const uint16_t keys[] = {0x130 /* A */, 0x131 /* B */, 0x133 /* X */, 0x134 /* Y */, 0x136 /* TL */,
+                                0x137 /* TR */, 0x13a /* SELECT */, 0x13b /* START */, 0x13c /* MODE */,
+                                0x13d /* THUMBL */, 0x13e /* THUMBR */};
+static const uint8_t axes[] = {ABS_X_L, ABS_Y_L, ABS_Z_L, ABS_RX_L, ABS_RY_L, ABS_RZ_L, ABS_HAT0X_L, ABS_HAT0Y_L};
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+struct linux_input_event { int64_t seconds, microseconds; uint16_t type, code; int32_t value; };
+struct linux_absinfo { int32_t value, minimum, maximum, fuzz, flat, resolution; };
+
+enum { MAX_OPEN = 16 };
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static md_native_gamepad pad;
+static int readers[MAX_OPEN];  // our end of each open of the controller, plus one; 0 is free
+static void (*audio_sink)(int fd, void *context);
+static void *audio_context;
+
+static int axis_value(const md_native_gamepad *s, unsigned axis) {
+    switch (axis) {
+    case ABS_X_L: return s->lx;
+    case ABS_Y_L: return s->ly;
+    case ABS_Z_L: return s->lt;
+    case ABS_RX_L: return s->rx;
+    case ABS_RY_L: return s->ry;
+    case ABS_RZ_L: return s->rt;
+    case ABS_HAT0X_L: return s->hat_x;
+    case ABS_HAT0Y_L: return s->hat_y;
+    default: return 0;
+    }
+}
+
+static struct linux_absinfo axis_info(unsigned axis) {
+    if (axis == ABS_Z_L || axis == ABS_RZ_L) return (struct linux_absinfo){0, 0, 255, 0, 0, 0};
+    if (axis == ABS_HAT0X_L || axis == ABS_HAT0Y_L) return (struct linux_absinfo){0, -1, 1, 0, 0, 0};
+    return (struct linux_absinfo){0, -32768, 32767, 16, 128, 0};
+}
+
+// Caller holds lock. Gives every open one event; an open the guest closed is dropped.
+static void send_event(uint16_t type, uint16_t code, int32_t value) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    struct linux_input_event event = {now.tv_sec, now.tv_nsec / 1000, type, code, value};
+    for (int i = 0; i < MAX_OPEN; i++) {
+        if (!readers[i]) continue;
+        if (send(readers[i] - 1, &event, sizeof(event), MSG_DONTWAIT) >= 0) continue;
+        if (errno == EAGAIN || errno == ENOBUFS) continue;  // a reader far behind misses events
+        close(readers[i] - 1);
+        readers[i] = 0;
+    }
+}
+
+void md_native_set_gamepad(const md_native_gamepad *state) {
+    pthread_mutex_lock(&lock);
+    bool changed = false;
+    for (unsigned i = 0; i < COUNT(keys); i++) {
+        int now = (state->buttons >> i) & 1;
+        if (now == (int)((pad.buttons >> i) & 1)) continue;
+        send_event(EV_KEY_L, keys[i], now);
+        changed = true;
+    }
+    for (unsigned i = 0; i < COUNT(axes); i++) {
+        int now = axis_value(state, axes[i]);
+        if (now == axis_value(&pad, axes[i])) continue;
+        send_event(EV_ABS_L, axes[i], now);
+        changed = true;
+    }
+    pad = *state;
+    if (changed) send_event(EV_SYN_L, 0, 0);
+    pthread_mutex_unlock(&lock);
+}
+
+void md_native_set_audio_sink(void (*sink)(int fd, void *context), void *context) {
+    pthread_mutex_lock(&lock);
+    audio_sink = sink;
+    audio_context = context;
+    pthread_mutex_unlock(&lock);
+}
+
+int md_device_at(const char *abs) {
+    if (!strcmp(abs, "/dev/input")) return MD_DEVICE_INPUT_DIR;
+    if (!strcmp(abs, "/dev/input/event0")) return MD_DEVICE_GAMEPAD;
+    if (!strcmp(abs, "/dev/pinguin-audio")) return MD_DEVICE_AUDIO;
+    return 0;
+}
+
+// A pair whose first end is the guest's file; the second is returned in *ours.
+static int pair(int type, int buffer, int *guest, int *ours) {
+    int fds[2];
+    if (socketpair(AF_UNIX, type, 0, fds)) return -1;
+    for (int i = 0; i < 2; i++) {
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+        if (buffer) {
+            setsockopt(fds[i], SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
+            setsockopt(fds[i], SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
+        }
+    }
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+    *guest = fds[0];
+    *ours = fds[1];
+    return 0;
+}
+
+int md_device_open(int device, const char *abs, int flags, struct md_file **out) {
+    int guest, ours;
+    pthread_mutex_lock(&lock);
+    int r = 0;
+    if (device == MD_DEVICE_GAMEPAD) {
+        int slot = 0;
+        while (slot < MAX_OPEN && readers[slot]) slot++;
+        if (slot == MAX_OPEN) r = -MD_EMFILE;
+        else if (pair(SOCK_DGRAM, 0, &guest, &ours)) r = -MD_ENOMEM;
+        else readers[slot] = ours + 1;
+    } else {
+        // A small buffer: what is written waits there before it is heard.
+        if (!audio_sink) r = -MD_ENOENT;
+        else if (pair(SOCK_STREAM, 8192, &guest, &ours)) r = -MD_ENOMEM;
+        else audio_sink(ours, audio_context);
+    }
+    pthread_mutex_unlock(&lock);
+    if (r) return r;
+    if (flags & MD_O_NONBLOCK) fcntl(guest, F_SETFL, fcntl(guest, F_GETFL) | O_NONBLOCK);
+    struct md_file *f = md_file_host(guest, flags & ~MD_O_CLOEXEC, abs);
+    if (!f) {
+        close(guest);
+        return -MD_ENOMEM;
+    }
+    f->device = device;
+    *out = f;
+    return 0;
+}
+
+void md_device_stat(int device, struct md_linux_stat *st) {
+    memset(st, 0, sizeof(*st));
+    st->st_nlink = 1;
+    st->st_uid = st->st_gid = 1000;
+    st->st_blksize = 4096;
+    if (device == MD_DEVICE_INPUT_DIR) {
+        st->st_mode = S_IFDIR | 0755;
+        st->st_nlink = 2;
+        return;
+    }
+    st->st_mode = S_IFCHR | 0666;
+    // Linux numbers: input major 13, event devices from minor 64.
+    st->st_rdev = device == MD_DEVICE_GAMEPAD ? (13u << 8) | 64 : (14u << 8) | 3;
+}
+
+static void set_bit(uint8_t *map, size_t size, unsigned bit) {
+    if (bit / 8 < size) map[bit / 8] |= (uint8_t)(1u << (bit % 8));
+}
+
+static long copy_text(void *argument, size_t size, const char *text) {
+    size_t n = strlen(text) + 1;
+    if (n > size) n = size;
+    memcpy(argument, text, n);
+    return (long)n;
+}
+
+long md_gamepad_ioctl(unsigned long request, void *argument) {
+    unsigned nr = request & 0xff, type = (request >> 8) & 0xff, size = (request >> 16) & 0x3fff;
+    if (type != 'E') return -MD_ENOTTY;
+    if (nr == 0x01) {  // EVIOCGVERSION
+        *(int32_t *)argument = 0x010001;
+        return 0;
+    }
+    if (nr == 0x02) {  // EVIOCGID: bus (USB), vendor, product, version
+        static const uint16_t id[4] = {3, 0x045e, 0x028e, 0x0110};
+        memcpy(argument, id, sizeof(id));
+        return 0;
+    }
+    if (nr == 0x06) return copy_text(argument, size, "Microsoft X-Box 360 pad");
+    if (nr == 0x07) return copy_text(argument, size, "pinguin/input0");
+    if (nr == 0x08) return -MD_ENOENT;  // no unique identifier
+    if (nr == 0x09 || (nr >= 0x19 && nr <= 0x1b)) {  // properties, lights, sounds, switches: none
+        memset(argument, 0, size);
+        return (long)size;
+    }
+    if (nr == 0x18) {  // EVIOCGKEY: what is held
+        memset(argument, 0, size);
+        pthread_mutex_lock(&lock);
+        for (unsigned i = 0; i < COUNT(keys); i++)
+            if (pad.buttons & (1u << i)) set_bit(argument, size, keys[i]);
+        pthread_mutex_unlock(&lock);
+        return (long)size;
+    }
+    if (nr >= 0x20 && nr < 0x40) {  // EVIOCGBIT: which events, keys and axes there are
+        memset(argument, 0, size);
+        unsigned event = nr - 0x20;
+        if (event == 0) {
+            set_bit(argument, size, EV_SYN_L);
+            set_bit(argument, size, EV_KEY_L);
+            set_bit(argument, size, EV_ABS_L);
+        } else if (event == EV_KEY_L) {
+            for (unsigned i = 0; i < COUNT(keys); i++) set_bit(argument, size, keys[i]);
+        } else if (event == EV_ABS_L) {
+            for (unsigned i = 0; i < COUNT(axes); i++) set_bit(argument, size, axes[i]);
+        }
+        return (long)size;
+    }
+    if (nr >= 0x40 && nr < 0x80) {  // EVIOCGABS
+        unsigned axis = nr - 0x40;
+        bool known = false;
+        for (unsigned i = 0; i < COUNT(axes); i++) known |= axes[i] == axis;
+        if (!known) return -MD_EINVAL;
+        struct linux_absinfo info = axis_info(axis);
+        pthread_mutex_lock(&lock);
+        info.value = axis_value(&pad, axis);
+        pthread_mutex_unlock(&lock);
+        memcpy(argument, &info, size < sizeof(info) ? size : sizeof(info));
+        return 0;
+    }
+    if (nr == 0x84) {  // EVIOCGEFFECTS: no force feedback
+        *(int32_t *)argument = 0;
+        return 0;
+    }
+    if (nr == 0x90 || nr == 0x91 || nr == 0xa0) return 0;  // grab, revoke, clock: nothing to do
+    return -MD_EINVAL;
+}

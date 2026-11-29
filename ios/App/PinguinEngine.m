@@ -1,4 +1,6 @@
 #import "PinguinEngine.h"
+#import "AudioOut.h"
+#import "Gamepad.h"
 #include "Probe.h"
 #include "RuntimeRoot.h"
 #include "host_gl.h"
@@ -624,6 +626,8 @@ static BOOL engine_started;
                  attach:(void (^)(int))attach {
     _line = [line copy];
     unsigned session = _generation;  // a stop bumps it: this session then starts nothing more
+    pinguin_audio_start();
+    pinguin_gamepad_start();
     dispatch_async(_queue, ^{
         NSURL *logURL = [[self supportDirectory] URLByAppendingPathComponent:@"NativeSession.log"];
         [self keepEarlierLogs:logURL];
@@ -665,7 +669,10 @@ static BOOL engine_started;
         if (x11 >= 0) close(x11);
         if (self->_generation != session) { close(fd); return; }
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
-        NSArray<NSString *> *clientEnv = [@[@"DISPLAY=:0"] arrayByAddingObjectsFromArray:env];
+        // Sound through ALSA to the app (asound.conf), and the virtual controller where SDL looks without udev.
+        NSArray<NSString *> *clientEnv = [@[@"DISPLAY=:0", @"ALSA_CONFIG_PATH=/opt/pinguin/x86/asound.conf",
+                                            @"SDL_AUDIODRIVER=alsa", @"SDL_JOYSTICK_DEVICE=/dev/input/event0",
+                                            @"SDL_JOYSTICK_DISABLE_UDEV=1"] arrayByAddingObjectsFromArray:env];
         unsigned generation = session;
         void (^runClient)(NSArray<NSString *> *) = ^(NSArray<NSString *> *client) {
             if (self->_generation != generation) return;  // stopped before this client started
@@ -1010,7 +1017,7 @@ static BOOL engine_started;
                       [clients addObject:@[fex, game[0], @"--main-pack", game[1], @"--display-driver", @"x11",
                                            @"--rendering-driver", @"vulkan", @"--resolution",
                                            self->_geometry ?: @"854x480", @"--position", @"0,0", @"--audio-driver",
-                                           @"Dummy"]];
+                                           @"ALSA"]];
                       return YES;
                   }
                      line:line

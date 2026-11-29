@@ -1,5 +1,6 @@
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct {
     const char *root;               // host directory holding the guest root filesystem
@@ -33,3 +34,21 @@ void md_native_kill_all(void);
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;
 // Guest code reaches calls[i] with `mov x16, #i; mov x8, #0x4d44; svc #0`. The table must stay valid.
 void md_native_set_hostcalls(const md_native_hostcall *calls, size_t count);
+
+// The state of the virtual Xbox 360 controller at /dev/input/event0. Sticks point as Linux's do (down and right are
+// positive), triggers are 0 to 255, the d-pad is -1, 0 or 1 in each direction.
+enum { MD_PAD_A = 1 << 0, MD_PAD_B = 1 << 1, MD_PAD_X = 1 << 2, MD_PAD_Y = 1 << 3, MD_PAD_LB = 1 << 4,
+       MD_PAD_RB = 1 << 5, MD_PAD_BACK = 1 << 6, MD_PAD_START = 1 << 7, MD_PAD_GUIDE = 1 << 8, MD_PAD_LS = 1 << 9,
+       MD_PAD_RS = 1 << 10 };
+typedef struct {
+    uint32_t buttons;  // MD_PAD_ bits
+    int16_t lx, ly, rx, ry;
+    uint8_t lt, rt;
+    int8_t hat_x, hat_y;
+} md_native_gamepad;
+void md_native_set_gamepad(const md_native_gamepad *state);
+
+// What guest programs write to /dev/pinguin-audio (signed 16-bit little-endian stereo at 48 kHz, as Pinguin's ALSA
+// configuration sends it) can be read from the socket `sink` receives at each open; the receiver closes it. Writes
+// wait while nothing reads, so reading at playback speed paces the program. Without a sink the device does not open.
+void md_native_set_audio_sink(void (*sink)(int fd, void *context), void *context);
