@@ -18,6 +18,26 @@
 #define BYTES 65536
 #define PATTERN 0x50494e47u
 
+// zink is not offered robustBufferAccess2 (vk/guest_vulkan.c): another instance, made as zink makes its own.
+static int check_zink(void) {
+    VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pEngineName = "mesa zink",
+                                     .apiVersion = VK_API_VERSION_1_1};
+    VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &application};
+    VkInstance instance;
+    CHECK(vkCreateInstance(&info, NULL, &instance));
+    VkPhysicalDevice physical;
+    uint32_t one = 1;
+    if (vkEnumeratePhysicalDevices(instance, &one, &physical) < 0 || !one) return puts("vkprobe: no GPU"), 1;
+    VkPhysicalDeviceRobustness2FeaturesEXT robustness = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, .robustBufferAccess2 = VK_TRUE};
+    VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                          .pNext = &robustness};
+    vkGetPhysicalDeviceFeatures2(physical, &features);
+    vkDestroyInstance(instance, NULL);
+    printf("vkprobe: zink is offered robustBufferAccess2: %u\n", robustness.robustBufferAccess2);
+    return robustness.robustBufferAccess2 != VK_FALSE;
+}
+
 static int run_on(VkPhysicalDevice physical) {
     uint32_t families = 16, family = UINT32_MAX;
     VkQueueFamilyProperties properties[16];
@@ -142,6 +162,7 @@ int main(void) {
     }
     int failed = !found || run_on(devices[0]);
     vkDestroyInstance(instance, NULL);
+    failed |= check_zink();
     puts(failed ? "vkprobe: failed" : "vkprobe: passed");
     return failed;
 }

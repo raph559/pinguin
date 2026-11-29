@@ -22,6 +22,9 @@ HOST(vkQueueSubmit2);
 HOST(vkQueueSubmit2KHR);
 HOST(vkQueueBindSparse);
 HOST(vkCmdBindPipeline);
+HOST(vkGetPhysicalDeviceFeatures);
+HOST(vkGetPhysicalDeviceFeatures2);
+HOST(vkGetPhysicalDeviceFeatures2KHR);
 
 extern HIDDEN uint32_t mdh_vk_has(uint32_t position);
 extern HIDDEN uint32_t mdh_vk_device_has(VkDevice device, uint32_t position);
@@ -34,6 +37,9 @@ static int tracing(void) {
     if (on < 0) on = getenv("MD_VK_TRACE") != NULL;
     return on;
 }
+
+// Set once zink (Mesa's OpenGL on Vulkan) has made an instance: it names itself as the engine.
+static int zink;
 
 // The instance extensions the guest implements, which the host never sees (vk/guest_wsi.c, vk/guest_debug.c). The
 // host does get VK_KHR_surface and VK_KHR_swapchain: it knows the image layout presented images are left in.
@@ -135,11 +141,41 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
             at = (VkBaseInStructure *)next;
         }
     }
+    if (info->pApplicationInfo && info->pApplicationInfo->pEngineName &&
+        !strcmp(info->pApplicationInfo->pEngineName, "mesa zink"))
+        zink = 1;
     VkResult result = mdh_vkCreateInstance(&host, NULL, instance);
     while (removed--) unlinked[removed].previous->pNext = unlinked[removed].removed;
     if (tracing()) fprintf(stderr, "vulkan: vkCreateInstance, %u extensions -> %d\n", host.enabledExtensionCount, result);
     free(names);
     return result;
+}
+
+// What zink is not offered of the host's driver (UTM's MoltenVK). With robustBufferAccess2 on, the shaders that
+// driver writes do not compile for zink: its bounds check reads the sizes of a whole list of buffers where one
+// buffer's size belongs, and zink's uniform buffers are such a list. zink does not need the feature. With
+// MD_VK_NO_GEOMETRY=1 it is not offered geometry shaders either, which that driver makes out of mesh shaders.
+static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
+    if (!zink) return;
+    if (getenv("MD_VK_NO_GEOMETRY")) features->geometryShader = VK_FALSE;
+    for (VkBaseOutStructure *at = chain; at; at = at->pNext)
+        if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT)
+            ((VkPhysicalDeviceRobustness2FeaturesEXT *)at)->robustBufferAccess2 = VK_FALSE;
+}
+
+void vkGetPhysicalDeviceFeatures(VkPhysicalDevice physical, VkPhysicalDeviceFeatures *features) {
+    mdh_vkGetPhysicalDeviceFeatures(physical, features);
+    adjust_features(features, NULL);
+}
+
+void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice physical, VkPhysicalDeviceFeatures2 *features) {
+    mdh_vkGetPhysicalDeviceFeatures2(physical, features);
+    adjust_features(&features->features, features->pNext);
+}
+
+void vkGetPhysicalDeviceFeatures2KHR(VkPhysicalDevice physical, VkPhysicalDeviceFeatures2 *features) {
+    mdh_vkGetPhysicalDeviceFeatures2KHR(physical, features);
+    adjust_features(&features->features, features->pNext);
 }
 
 VkResult vkCreateDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo *info,

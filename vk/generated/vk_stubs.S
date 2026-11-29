@@ -4991,29 +4991,20 @@ vkGetPhysicalDeviceExternalTensorPropertiesARM:
 mdh_vkGetPhysicalDeviceExternalTensorPropertiesARM:
     mov x16, #2625
     b .Lhostcall
-    .globl vkGetPhysicalDeviceFeatures
     .globl mdh_vkGetPhysicalDeviceFeatures
     .hidden mdh_vkGetPhysicalDeviceFeatures
-    .type vkGetPhysicalDeviceFeatures, %function
-vkGetPhysicalDeviceFeatures:
     .type mdh_vkGetPhysicalDeviceFeatures, %function
 mdh_vkGetPhysicalDeviceFeatures:
     mov x16, #2626
     b .Lhostcall
-    .globl vkGetPhysicalDeviceFeatures2
     .globl mdh_vkGetPhysicalDeviceFeatures2
     .hidden mdh_vkGetPhysicalDeviceFeatures2
-    .type vkGetPhysicalDeviceFeatures2, %function
-vkGetPhysicalDeviceFeatures2:
     .type mdh_vkGetPhysicalDeviceFeatures2, %function
 mdh_vkGetPhysicalDeviceFeatures2:
     mov x16, #2627
     b .Lhostcall
-    .globl vkGetPhysicalDeviceFeatures2KHR
     .globl mdh_vkGetPhysicalDeviceFeatures2KHR
     .hidden mdh_vkGetPhysicalDeviceFeatures2KHR
-    .type vkGetPhysicalDeviceFeatures2KHR, %function
-vkGetPhysicalDeviceFeatures2KHR:
     .type mdh_vkGetPhysicalDeviceFeatures2KHR, %function
 mdh_vkGetPhysicalDeviceFeatures2KHR:
     mov x16, #2628
@@ -6857,9 +6848,9 @@ mdh_vk_entries:
     .quad mdh_vkGetPhysicalDeviceExternalSemaphoreProperties
     .quad mdh_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR
     .quad mdh_vkGetPhysicalDeviceExternalTensorPropertiesARM
-    .quad mdh_vkGetPhysicalDeviceFeatures
-    .quad mdh_vkGetPhysicalDeviceFeatures2
-    .quad mdh_vkGetPhysicalDeviceFeatures2KHR
+    .quad vkGetPhysicalDeviceFeatures
+    .quad vkGetPhysicalDeviceFeatures2
+    .quad vkGetPhysicalDeviceFeatures2KHR
     .quad mdh_vkGetPhysicalDeviceFormatProperties
     .quad mdh_vkGetPhysicalDeviceFormatProperties2
     .quad mdh_vkGetPhysicalDeviceFormatProperties2KHR

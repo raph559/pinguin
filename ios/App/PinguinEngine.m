@@ -934,10 +934,17 @@ static BOOL engine_started;
     // The ARM64 programs: none of FEX's libraries, nor the x86 crash reporter.
     NSArray<NSString *> *arm = @[@"/usr/bin/env", @"-u", @"LD_PRELOAD", @"LD_LIBRARY_PATH=/opt/pinguin/vk"];
     NSArray<NSString *> *gears = @[@"-geometry", @"360x360+247+60"];
+    // Gears run for 10 s each, without and then with the driver's geometry shaders (vk/guest_vulkan.c); the last stay
+    // until Stop. Bash counts the time: Ubuntu's timeout is a Rust program, whose way of starting another does not
+    // work inside the layer yet.
+    NSArray<NSString *> *brief = @[@"/usr/bin/bash", @"-c",
+                                   @"\"$@\" & p=$!; sleep 10; kill $p; wait $p; echo \"gears ended with $?\"", @"bash"];
+    NSArray<NSString *> *armGears = [[arm arrayByAddingObject:@"/opt/pinguin/glxgears"]
+        arrayByAddingObjectsFromArray:gears];
+    NSArray<NSString *> *without = @[@"/usr/bin/env", @"MD_VK_NO_GEOMETRY=1"];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray arrayWithArray:@[
         [arm arrayByAddingObjectsFromArray:@[@"/opt/pinguin/glxinfo", @"-B"]],
-        [[arm arrayByAddingObjectsFromArray:@[@"/usr/bin/timeout", @"12", @"/opt/pinguin/glxgears"]]
-            arrayByAddingObjectsFromArray:gears]]];
+        [brief arrayByAddingObjectsFromArray:[without arrayByAddingObjectsFromArray:armGears]]]];
     [self startX11Clients:clients
                  together:NO
                       env:env
@@ -946,12 +953,15 @@ static BOOL engine_started;
                       // Without FEX, the ARM64 half still runs.
                       if (![self fexInstalled:root] || ![self prepareFEXRoot:root path:FEXRootPath]) {
                           [self emit:@"x86 OpenGL not checked: FEX-Emu is not installed"];
-                          return YES;
+                      } else {
+                          [self startFEXServer:root env:env group:dispatch_group_create()];
+                          [clients addObject:@[fex, @"/opt/pinguin/x86/glxinfo", @"-B"]];
+                          NSArray<NSString *> *x86 = [@[@"/usr/bin/env", @"MD_VK_STATS=1", @"MD_VK_NO_GEOMETRY=1", fex,
+                                                        @"/opt/pinguin/x86/glxgears"]
+                              arrayByAddingObjectsFromArray:gears];
+                          [clients addObject:[brief arrayByAddingObjectsFromArray:x86]];
                       }
-                      [self startFEXServer:root env:env group:dispatch_group_create()];
-                      [clients addObject:@[fex, @"/opt/pinguin/x86/glxinfo", @"-B"]];
-                      [clients addObject:[@[@"/usr/bin/env", @"MD_VK_STATS=1", fex, @"/opt/pinguin/x86/glxgears"]
-                                             arrayByAddingObjectsFromArray:gears]];
+                      [clients addObject:[@[@"/usr/bin/env", @"MD_VK_STATS=1"] arrayByAddingObjectsFromArray:armGears]];
                       return YES;
                   }
                      line:line
