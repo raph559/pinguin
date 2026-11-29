@@ -153,11 +153,12 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
 
 // What zink is not offered of the host's driver (UTM's MoltenVK). With robustBufferAccess2 on, the shaders that
 // driver writes do not compile for zink: its bounds check reads the sizes of a whole list of buffers where one
-// buffer's size belongs, and zink's uniform buffers are such a list. zink does not need the feature. With
-// MD_VK_NO_GEOMETRY=1 it is not offered geometry shaders either, which that driver makes out of mesh shaders.
+// buffer's size belongs, and zink's uniform buffers are such a list. Nor do the geometry shaders it makes out of
+// mesh shaders compile for zink, which then draws nothing. zink draws without either; MD_VK_GEOMETRY=1 offers it
+// the geometry shaders all the same.
 static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
     if (!zink) return;
-    if (getenv("MD_VK_NO_GEOMETRY")) features->geometryShader = VK_FALSE;
+    if (!getenv("MD_VK_GEOMETRY")) features->geometryShader = VK_FALSE;
     for (VkBaseOutStructure *at = chain; at; at = at->pNext)
         if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT)
             ((VkPhysicalDeviceRobustness2FeaturesEXT *)at)->robustBufferAccess2 = VK_FALSE;

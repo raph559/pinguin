@@ -60,7 +60,7 @@ The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 
 | A Steam game (Upload Labs, Godot) on a position-independent build of its engine, x86-64 under FEX with Vulkan | iPhone 16 Pro, iOS 27.2.1 | Starts and runs; one later session froze (FEX crashed, cause unknown) |
 | X11: `Xtigervnc`, `xdemineur`, `matchbox-window-manager` in one `mdlinux` | Linux test host | Working |
 | OpenGL ES 2.0 to 3.2 and EGL, 945 forwarded calls | Linux test host (Mesa) | Working |
-| OpenGL through Mesa's zink on the forwarded Vulkan: `glxgears` | Linux test host (lavapipe) | Working here; on the iPhone `glxinfo` works and `glxgears` does not yet |
+| OpenGL through Mesa's zink on the forwarded Vulkan: `glxgears` | Linux test host (lavapipe) | Working here; on the iPhone ARM64 `glxgears` draws at 60 frames a second, with one gear reported to look wrong |
 | Sound (ALSA) and a virtual Xbox 360 controller, as devices the engine serves | Linux test host | Working; not yet tried on the iPhone |
 | Steam ARM64 client: self-update and `steamwebhelper` start | Linux test host | Partial |
 

@@ -18,7 +18,8 @@
 #define BYTES 65536
 #define PATTERN 0x50494e47u
 
-// zink is not offered robustBufferAccess2 (vk/guest_vulkan.c): another instance, made as zink makes its own.
+// zink is offered neither robustBufferAccess2 nor geometry shaders (vk/guest_vulkan.c): another instance, made as
+// zink makes its own.
 static int check_zink(void) {
     VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pEngineName = "mesa zink",
                                      .apiVersion = VK_API_VERSION_1_1};
@@ -34,8 +35,9 @@ static int check_zink(void) {
                                           .pNext = &robustness};
     vkGetPhysicalDeviceFeatures2(physical, &features);
     vkDestroyInstance(instance, NULL);
-    printf("vkprobe: zink is offered robustBufferAccess2: %u\n", robustness.robustBufferAccess2);
-    return robustness.robustBufferAccess2 != VK_FALSE;
+    printf("vkprobe: zink is offered robustBufferAccess2: %u, geometry shaders: %u\n",
+           robustness.robustBufferAccess2, features.features.geometryShader);
+    return robustness.robustBufferAccess2 != VK_FALSE || features.features.geometryShader != VK_FALSE;
 }
 
 static int run_on(VkPhysicalDevice physical) {
