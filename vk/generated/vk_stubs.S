@@ -60,6 +60,15 @@ mdh_vkAllocateMemory:
     mov x2, #0
     mov x16, #2071
     b .Lhostcall
+    .globl vkAntiLagUpdateAMD
+    .globl mdh_vkAntiLagUpdateAMD
+    .hidden mdh_vkAntiLagUpdateAMD
+    .type vkAntiLagUpdateAMD, %function
+vkAntiLagUpdateAMD:
+    .type mdh_vkAntiLagUpdateAMD, %function
+mdh_vkAntiLagUpdateAMD:
+    mov x16, #2072
+    b .Lhostcall
     .globl vkBeginCommandBuffer
     .globl mdh_vkBeginCommandBuffer
     .hidden mdh_vkBeginCommandBuffer
@@ -67,7 +76,7 @@ mdh_vkAllocateMemory:
 vkBeginCommandBuffer:
     .type mdh_vkBeginCommandBuffer, %function
 mdh_vkBeginCommandBuffer:
-    mov x16, #2072
+    mov x16, #2073
     b .Lhostcall
     .globl vkBindAccelerationStructureMemoryNV
     .globl mdh_vkBindAccelerationStructureMemoryNV
@@ -76,7 +85,7 @@ mdh_vkBeginCommandBuffer:
 vkBindAccelerationStructureMemoryNV:
     .type mdh_vkBindAccelerationStructureMemoryNV, %function
 mdh_vkBindAccelerationStructureMemoryNV:
-    mov x16, #2073
+    mov x16, #2074
     b .Lhostcall
     .globl vkBindBufferMemory
     .globl mdh_vkBindBufferMemory
@@ -85,7 +94,7 @@ mdh_vkBindAccelerationStructureMemoryNV:
 vkBindBufferMemory:
     .type mdh_vkBindBufferMemory, %function
 mdh_vkBindBufferMemory:
-    mov x16, #2074
+    mov x16, #2075
     b .Lhostcall
     .globl vkBindBufferMemory2
     .globl mdh_vkBindBufferMemory2
@@ -94,7 +103,7 @@ mdh_vkBindBufferMemory:
 vkBindBufferMemory2:
     .type mdh_vkBindBufferMemory2, %function
 mdh_vkBindBufferMemory2:
-    mov x16, #2075
+    mov x16, #2076
     b .Lhostcall
     .globl vkBindBufferMemory2KHR
     .globl mdh_vkBindBufferMemory2KHR
@@ -103,7 +112,16 @@ mdh_vkBindBufferMemory2:
 vkBindBufferMemory2KHR:
     .type mdh_vkBindBufferMemory2KHR, %function
 mdh_vkBindBufferMemory2KHR:
-    mov x16, #2076
+    mov x16, #2077
+    b .Lhostcall
+    .globl vkBindDataGraphPipelineSessionMemoryARM
+    .globl mdh_vkBindDataGraphPipelineSessionMemoryARM
+    .hidden mdh_vkBindDataGraphPipelineSessionMemoryARM
+    .type vkBindDataGraphPipelineSessionMemoryARM, %function
+vkBindDataGraphPipelineSessionMemoryARM:
+    .type mdh_vkBindDataGraphPipelineSessionMemoryARM, %function
+mdh_vkBindDataGraphPipelineSessionMemoryARM:
+    mov x16, #2078
     b .Lhostcall
     .globl vkBindImageMemory
     .globl mdh_vkBindImageMemory
@@ -112,7 +130,7 @@ mdh_vkBindBufferMemory2KHR:
 vkBindImageMemory:
     .type mdh_vkBindImageMemory, %function
 mdh_vkBindImageMemory:
-    mov x16, #2077
+    mov x16, #2079
     b .Lhostcall
     .globl vkBindImageMemory2
     .globl mdh_vkBindImageMemory2
@@ -121,7 +139,7 @@ mdh_vkBindImageMemory:
 vkBindImageMemory2:
     .type mdh_vkBindImageMemory2, %function
 mdh_vkBindImageMemory2:
-    mov x16, #2078
+    mov x16, #2080
     b .Lhostcall
     .globl vkBindImageMemory2KHR
     .globl mdh_vkBindImageMemory2KHR
@@ -130,7 +148,7 @@ mdh_vkBindImageMemory2:
 vkBindImageMemory2KHR:
     .type mdh_vkBindImageMemory2KHR, %function
 mdh_vkBindImageMemory2KHR:
-    mov x16, #2079
+    mov x16, #2081
     b .Lhostcall
     .globl vkBindOpticalFlowSessionImageNV
     .globl mdh_vkBindOpticalFlowSessionImageNV
@@ -139,7 +157,16 @@ mdh_vkBindImageMemory2KHR:
 vkBindOpticalFlowSessionImageNV:
     .type mdh_vkBindOpticalFlowSessionImageNV, %function
 mdh_vkBindOpticalFlowSessionImageNV:
-    mov x16, #2080
+    mov x16, #2082
+    b .Lhostcall
+    .globl vkBindTensorMemoryARM
+    .globl mdh_vkBindTensorMemoryARM
+    .hidden mdh_vkBindTensorMemoryARM
+    .type vkBindTensorMemoryARM, %function
+vkBindTensorMemoryARM:
+    .type mdh_vkBindTensorMemoryARM, %function
+mdh_vkBindTensorMemoryARM:
+    mov x16, #2083
     b .Lhostcall
     .globl vkBindVideoSessionMemoryKHR
     .globl mdh_vkBindVideoSessionMemoryKHR
@@ -148,7 +175,7 @@ mdh_vkBindOpticalFlowSessionImageNV:
 vkBindVideoSessionMemoryKHR:
     .type mdh_vkBindVideoSessionMemoryKHR, %function
 mdh_vkBindVideoSessionMemoryKHR:
-    mov x16, #2081
+    mov x16, #2084
     b .Lhostcall
     .globl vkBuildAccelerationStructuresKHR
     .globl mdh_vkBuildAccelerationStructuresKHR
@@ -157,7 +184,7 @@ mdh_vkBindVideoSessionMemoryKHR:
 vkBuildAccelerationStructuresKHR:
     .type mdh_vkBuildAccelerationStructuresKHR, %function
 mdh_vkBuildAccelerationStructuresKHR:
-    mov x16, #2082
+    mov x16, #2085
     b .Lhostcall
     .globl vkBuildMicromapsEXT
     .globl mdh_vkBuildMicromapsEXT
@@ -166,7 +193,7 @@ mdh_vkBuildAccelerationStructuresKHR:
 vkBuildMicromapsEXT:
     .type mdh_vkBuildMicromapsEXT, %function
 mdh_vkBuildMicromapsEXT:
-    mov x16, #2083
+    mov x16, #2086
     b .Lhostcall
     .globl vkCmdBeginConditionalRenderingEXT
     .globl mdh_vkCmdBeginConditionalRenderingEXT
@@ -175,7 +202,25 @@ mdh_vkBuildMicromapsEXT:
 vkCmdBeginConditionalRenderingEXT:
     .type mdh_vkCmdBeginConditionalRenderingEXT, %function
 mdh_vkCmdBeginConditionalRenderingEXT:
-    mov x16, #2084
+    mov x16, #2087
+    b .Lhostcall
+    .globl vkCmdBeginCustomResolveEXT
+    .globl mdh_vkCmdBeginCustomResolveEXT
+    .hidden mdh_vkCmdBeginCustomResolveEXT
+    .type vkCmdBeginCustomResolveEXT, %function
+vkCmdBeginCustomResolveEXT:
+    .type mdh_vkCmdBeginCustomResolveEXT, %function
+mdh_vkCmdBeginCustomResolveEXT:
+    mov x16, #2088
+    b .Lhostcall
+    .globl vkCmdBeginPerTileExecutionQCOM
+    .globl mdh_vkCmdBeginPerTileExecutionQCOM
+    .hidden mdh_vkCmdBeginPerTileExecutionQCOM
+    .type vkCmdBeginPerTileExecutionQCOM, %function
+vkCmdBeginPerTileExecutionQCOM:
+    .type mdh_vkCmdBeginPerTileExecutionQCOM, %function
+mdh_vkCmdBeginPerTileExecutionQCOM:
+    mov x16, #2090
     b .Lhostcall
     .globl vkCmdBeginQuery
     .globl mdh_vkCmdBeginQuery
@@ -184,7 +229,7 @@ mdh_vkCmdBeginConditionalRenderingEXT:
 vkCmdBeginQuery:
     .type mdh_vkCmdBeginQuery, %function
 mdh_vkCmdBeginQuery:
-    mov x16, #2086
+    mov x16, #2091
     b .Lhostcall
     .globl vkCmdBeginQueryIndexedEXT
     .globl mdh_vkCmdBeginQueryIndexedEXT
@@ -193,7 +238,7 @@ mdh_vkCmdBeginQuery:
 vkCmdBeginQueryIndexedEXT:
     .type mdh_vkCmdBeginQueryIndexedEXT, %function
 mdh_vkCmdBeginQueryIndexedEXT:
-    mov x16, #2087
+    mov x16, #2092
     b .Lhostcall
     .globl vkCmdBeginRenderPass
     .globl mdh_vkCmdBeginRenderPass
@@ -202,7 +247,7 @@ mdh_vkCmdBeginQueryIndexedEXT:
 vkCmdBeginRenderPass:
     .type mdh_vkCmdBeginRenderPass, %function
 mdh_vkCmdBeginRenderPass:
-    mov x16, #2088
+    mov x16, #2093
     b .Lhostcall
     .globl vkCmdBeginRenderPass2
     .globl mdh_vkCmdBeginRenderPass2
@@ -211,7 +256,7 @@ mdh_vkCmdBeginRenderPass:
 vkCmdBeginRenderPass2:
     .type mdh_vkCmdBeginRenderPass2, %function
 mdh_vkCmdBeginRenderPass2:
-    mov x16, #2089
+    mov x16, #2094
     b .Lhostcall
     .globl vkCmdBeginRenderPass2KHR
     .globl mdh_vkCmdBeginRenderPass2KHR
@@ -220,7 +265,7 @@ mdh_vkCmdBeginRenderPass2:
 vkCmdBeginRenderPass2KHR:
     .type mdh_vkCmdBeginRenderPass2KHR, %function
 mdh_vkCmdBeginRenderPass2KHR:
-    mov x16, #2090
+    mov x16, #2095
     b .Lhostcall
     .globl vkCmdBeginRendering
     .globl mdh_vkCmdBeginRendering
@@ -229,7 +274,7 @@ mdh_vkCmdBeginRenderPass2KHR:
 vkCmdBeginRendering:
     .type mdh_vkCmdBeginRendering, %function
 mdh_vkCmdBeginRendering:
-    mov x16, #2091
+    mov x16, #2096
     b .Lhostcall
     .globl vkCmdBeginRenderingKHR
     .globl mdh_vkCmdBeginRenderingKHR
@@ -238,7 +283,7 @@ mdh_vkCmdBeginRendering:
 vkCmdBeginRenderingKHR:
     .type mdh_vkCmdBeginRenderingKHR, %function
 mdh_vkCmdBeginRenderingKHR:
-    mov x16, #2092
+    mov x16, #2097
     b .Lhostcall
     .globl vkCmdBeginTransformFeedbackEXT
     .globl mdh_vkCmdBeginTransformFeedbackEXT
@@ -247,7 +292,7 @@ mdh_vkCmdBeginRenderingKHR:
 vkCmdBeginTransformFeedbackEXT:
     .type mdh_vkCmdBeginTransformFeedbackEXT, %function
 mdh_vkCmdBeginTransformFeedbackEXT:
-    mov x16, #2093
+    mov x16, #2098
     b .Lhostcall
     .globl vkCmdBeginVideoCodingKHR
     .globl mdh_vkCmdBeginVideoCodingKHR
@@ -256,7 +301,7 @@ mdh_vkCmdBeginTransformFeedbackEXT:
 vkCmdBeginVideoCodingKHR:
     .type mdh_vkCmdBeginVideoCodingKHR, %function
 mdh_vkCmdBeginVideoCodingKHR:
-    mov x16, #2094
+    mov x16, #2099
     b .Lhostcall
     .globl vkCmdBindDescriptorBufferEmbeddedSamplers2EXT
     .globl mdh_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT
@@ -265,7 +310,7 @@ mdh_vkCmdBeginVideoCodingKHR:
 vkCmdBindDescriptorBufferEmbeddedSamplers2EXT:
     .type mdh_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT, %function
 mdh_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT:
-    mov x16, #2095
+    mov x16, #2100
     b .Lhostcall
     .globl vkCmdBindDescriptorBufferEmbeddedSamplersEXT
     .globl mdh_vkCmdBindDescriptorBufferEmbeddedSamplersEXT
@@ -274,7 +319,7 @@ mdh_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT:
 vkCmdBindDescriptorBufferEmbeddedSamplersEXT:
     .type mdh_vkCmdBindDescriptorBufferEmbeddedSamplersEXT, %function
 mdh_vkCmdBindDescriptorBufferEmbeddedSamplersEXT:
-    mov x16, #2096
+    mov x16, #2101
     b .Lhostcall
     .globl vkCmdBindDescriptorBuffersEXT
     .globl mdh_vkCmdBindDescriptorBuffersEXT
@@ -283,7 +328,7 @@ mdh_vkCmdBindDescriptorBufferEmbeddedSamplersEXT:
 vkCmdBindDescriptorBuffersEXT:
     .type mdh_vkCmdBindDescriptorBuffersEXT, %function
 mdh_vkCmdBindDescriptorBuffersEXT:
-    mov x16, #2097
+    mov x16, #2102
     b .Lhostcall
     .globl vkCmdBindDescriptorSets
     .globl mdh_vkCmdBindDescriptorSets
@@ -292,7 +337,16 @@ mdh_vkCmdBindDescriptorBuffersEXT:
 vkCmdBindDescriptorSets:
     .type mdh_vkCmdBindDescriptorSets, %function
 mdh_vkCmdBindDescriptorSets:
-    mov x16, #2098
+    mov x16, #2103
+    b .Lhostcall
+    .globl vkCmdBindDescriptorSets2
+    .globl mdh_vkCmdBindDescriptorSets2
+    .hidden mdh_vkCmdBindDescriptorSets2
+    .type vkCmdBindDescriptorSets2, %function
+vkCmdBindDescriptorSets2:
+    .type mdh_vkCmdBindDescriptorSets2, %function
+mdh_vkCmdBindDescriptorSets2:
+    mov x16, #2104
     b .Lhostcall
     .globl vkCmdBindDescriptorSets2KHR
     .globl mdh_vkCmdBindDescriptorSets2KHR
@@ -301,7 +355,7 @@ mdh_vkCmdBindDescriptorSets:
 vkCmdBindDescriptorSets2KHR:
     .type mdh_vkCmdBindDescriptorSets2KHR, %function
 mdh_vkCmdBindDescriptorSets2KHR:
-    mov x16, #2099
+    mov x16, #2105
     b .Lhostcall
     .globl vkCmdBindIndexBuffer
     .globl mdh_vkCmdBindIndexBuffer
@@ -310,7 +364,16 @@ mdh_vkCmdBindDescriptorSets2KHR:
 vkCmdBindIndexBuffer:
     .type mdh_vkCmdBindIndexBuffer, %function
 mdh_vkCmdBindIndexBuffer:
-    mov x16, #2100
+    mov x16, #2106
+    b .Lhostcall
+    .globl vkCmdBindIndexBuffer2
+    .globl mdh_vkCmdBindIndexBuffer2
+    .hidden mdh_vkCmdBindIndexBuffer2
+    .type vkCmdBindIndexBuffer2, %function
+vkCmdBindIndexBuffer2:
+    .type mdh_vkCmdBindIndexBuffer2, %function
+mdh_vkCmdBindIndexBuffer2:
+    mov x16, #2107
     b .Lhostcall
     .globl vkCmdBindIndexBuffer2KHR
     .globl mdh_vkCmdBindIndexBuffer2KHR
@@ -319,7 +382,7 @@ mdh_vkCmdBindIndexBuffer:
 vkCmdBindIndexBuffer2KHR:
     .type mdh_vkCmdBindIndexBuffer2KHR, %function
 mdh_vkCmdBindIndexBuffer2KHR:
-    mov x16, #2101
+    mov x16, #2108
     b .Lhostcall
     .globl vkCmdBindInvocationMaskHUAWEI
     .globl mdh_vkCmdBindInvocationMaskHUAWEI
@@ -328,7 +391,7 @@ mdh_vkCmdBindIndexBuffer2KHR:
 vkCmdBindInvocationMaskHUAWEI:
     .type mdh_vkCmdBindInvocationMaskHUAWEI, %function
 mdh_vkCmdBindInvocationMaskHUAWEI:
-    mov x16, #2102
+    mov x16, #2109
     b .Lhostcall
     .globl vkCmdBindPipeline
     .globl mdh_vkCmdBindPipeline
@@ -337,7 +400,7 @@ mdh_vkCmdBindInvocationMaskHUAWEI:
 vkCmdBindPipeline:
     .type mdh_vkCmdBindPipeline, %function
 mdh_vkCmdBindPipeline:
-    mov x16, #2103
+    mov x16, #2110
     b .Lhostcall
     .globl vkCmdBindPipelineShaderGroupNV
     .globl mdh_vkCmdBindPipelineShaderGroupNV
@@ -346,7 +409,25 @@ mdh_vkCmdBindPipeline:
 vkCmdBindPipelineShaderGroupNV:
     .type mdh_vkCmdBindPipelineShaderGroupNV, %function
 mdh_vkCmdBindPipelineShaderGroupNV:
-    mov x16, #2104
+    mov x16, #2111
+    b .Lhostcall
+    .globl vkCmdBindResourceHeapEXT
+    .globl mdh_vkCmdBindResourceHeapEXT
+    .hidden mdh_vkCmdBindResourceHeapEXT
+    .type vkCmdBindResourceHeapEXT, %function
+vkCmdBindResourceHeapEXT:
+    .type mdh_vkCmdBindResourceHeapEXT, %function
+mdh_vkCmdBindResourceHeapEXT:
+    mov x16, #2112
+    b .Lhostcall
+    .globl vkCmdBindSamplerHeapEXT
+    .globl mdh_vkCmdBindSamplerHeapEXT
+    .hidden mdh_vkCmdBindSamplerHeapEXT
+    .type vkCmdBindSamplerHeapEXT, %function
+vkCmdBindSamplerHeapEXT:
+    .type mdh_vkCmdBindSamplerHeapEXT, %function
+mdh_vkCmdBindSamplerHeapEXT:
+    mov x16, #2113
     b .Lhostcall
     .globl vkCmdBindShadersEXT
     .globl mdh_vkCmdBindShadersEXT
@@ -355,7 +436,7 @@ mdh_vkCmdBindPipelineShaderGroupNV:
 vkCmdBindShadersEXT:
     .type mdh_vkCmdBindShadersEXT, %function
 mdh_vkCmdBindShadersEXT:
-    mov x16, #2105
+    mov x16, #2114
     b .Lhostcall
     .globl vkCmdBindShadingRateImageNV
     .globl mdh_vkCmdBindShadingRateImageNV
@@ -364,7 +445,16 @@ mdh_vkCmdBindShadersEXT:
 vkCmdBindShadingRateImageNV:
     .type mdh_vkCmdBindShadingRateImageNV, %function
 mdh_vkCmdBindShadingRateImageNV:
-    mov x16, #2106
+    mov x16, #2115
+    b .Lhostcall
+    .globl vkCmdBindTileMemoryQCOM
+    .globl mdh_vkCmdBindTileMemoryQCOM
+    .hidden mdh_vkCmdBindTileMemoryQCOM
+    .type vkCmdBindTileMemoryQCOM, %function
+vkCmdBindTileMemoryQCOM:
+    .type mdh_vkCmdBindTileMemoryQCOM, %function
+mdh_vkCmdBindTileMemoryQCOM:
+    mov x16, #2116
     b .Lhostcall
     .globl vkCmdBindTransformFeedbackBuffersEXT
     .globl mdh_vkCmdBindTransformFeedbackBuffersEXT
@@ -373,7 +463,7 @@ mdh_vkCmdBindShadingRateImageNV:
 vkCmdBindTransformFeedbackBuffersEXT:
     .type mdh_vkCmdBindTransformFeedbackBuffersEXT, %function
 mdh_vkCmdBindTransformFeedbackBuffersEXT:
-    mov x16, #2107
+    mov x16, #2117
     b .Lhostcall
     .globl vkCmdBindVertexBuffers
     .globl mdh_vkCmdBindVertexBuffers
@@ -382,7 +472,7 @@ mdh_vkCmdBindTransformFeedbackBuffersEXT:
 vkCmdBindVertexBuffers:
     .type mdh_vkCmdBindVertexBuffers, %function
 mdh_vkCmdBindVertexBuffers:
-    mov x16, #2108
+    mov x16, #2118
     b .Lhostcall
     .globl vkCmdBindVertexBuffers2
     .globl mdh_vkCmdBindVertexBuffers2
@@ -391,7 +481,7 @@ mdh_vkCmdBindVertexBuffers:
 vkCmdBindVertexBuffers2:
     .type mdh_vkCmdBindVertexBuffers2, %function
 mdh_vkCmdBindVertexBuffers2:
-    mov x16, #2109
+    mov x16, #2119
     b .Lhostcall
     .globl vkCmdBindVertexBuffers2EXT
     .globl mdh_vkCmdBindVertexBuffers2EXT
@@ -400,7 +490,7 @@ mdh_vkCmdBindVertexBuffers2:
 vkCmdBindVertexBuffers2EXT:
     .type mdh_vkCmdBindVertexBuffers2EXT, %function
 mdh_vkCmdBindVertexBuffers2EXT:
-    mov x16, #2110
+    mov x16, #2120
     b .Lhostcall
     .globl vkCmdBlitImage
     .globl mdh_vkCmdBlitImage
@@ -409,7 +499,7 @@ mdh_vkCmdBindVertexBuffers2EXT:
 vkCmdBlitImage:
     .type mdh_vkCmdBlitImage, %function
 mdh_vkCmdBlitImage:
-    mov x16, #2111
+    mov x16, #2121
     b .Lhostcall
     .globl vkCmdBlitImage2
     .globl mdh_vkCmdBlitImage2
@@ -418,7 +508,7 @@ mdh_vkCmdBlitImage:
 vkCmdBlitImage2:
     .type mdh_vkCmdBlitImage2, %function
 mdh_vkCmdBlitImage2:
-    mov x16, #2112
+    mov x16, #2122
     b .Lhostcall
     .globl vkCmdBlitImage2KHR
     .globl mdh_vkCmdBlitImage2KHR
@@ -427,7 +517,7 @@ mdh_vkCmdBlitImage2:
 vkCmdBlitImage2KHR:
     .type mdh_vkCmdBlitImage2KHR, %function
 mdh_vkCmdBlitImage2KHR:
-    mov x16, #2113
+    mov x16, #2123
     b .Lhostcall
     .globl vkCmdBuildAccelerationStructureNV
     .globl mdh_vkCmdBuildAccelerationStructureNV
@@ -436,7 +526,7 @@ mdh_vkCmdBlitImage2KHR:
 vkCmdBuildAccelerationStructureNV:
     .type mdh_vkCmdBuildAccelerationStructureNV, %function
 mdh_vkCmdBuildAccelerationStructureNV:
-    mov x16, #2114
+    mov x16, #2124
     b .Lhostcall
     .globl vkCmdBuildAccelerationStructuresIndirectKHR
     .globl mdh_vkCmdBuildAccelerationStructuresIndirectKHR
@@ -445,7 +535,7 @@ mdh_vkCmdBuildAccelerationStructureNV:
 vkCmdBuildAccelerationStructuresIndirectKHR:
     .type mdh_vkCmdBuildAccelerationStructuresIndirectKHR, %function
 mdh_vkCmdBuildAccelerationStructuresIndirectKHR:
-    mov x16, #2115
+    mov x16, #2125
     b .Lhostcall
     .globl vkCmdBuildAccelerationStructuresKHR
     .globl mdh_vkCmdBuildAccelerationStructuresKHR
@@ -454,7 +544,16 @@ mdh_vkCmdBuildAccelerationStructuresIndirectKHR:
 vkCmdBuildAccelerationStructuresKHR:
     .type mdh_vkCmdBuildAccelerationStructuresKHR, %function
 mdh_vkCmdBuildAccelerationStructuresKHR:
-    mov x16, #2116
+    mov x16, #2126
+    b .Lhostcall
+    .globl vkCmdBuildClusterAccelerationStructureIndirectNV
+    .globl mdh_vkCmdBuildClusterAccelerationStructureIndirectNV
+    .hidden mdh_vkCmdBuildClusterAccelerationStructureIndirectNV
+    .type vkCmdBuildClusterAccelerationStructureIndirectNV, %function
+vkCmdBuildClusterAccelerationStructureIndirectNV:
+    .type mdh_vkCmdBuildClusterAccelerationStructureIndirectNV, %function
+mdh_vkCmdBuildClusterAccelerationStructureIndirectNV:
+    mov x16, #2127
     b .Lhostcall
     .globl vkCmdBuildMicromapsEXT
     .globl mdh_vkCmdBuildMicromapsEXT
@@ -463,7 +562,16 @@ mdh_vkCmdBuildAccelerationStructuresKHR:
 vkCmdBuildMicromapsEXT:
     .type mdh_vkCmdBuildMicromapsEXT, %function
 mdh_vkCmdBuildMicromapsEXT:
-    mov x16, #2117
+    mov x16, #2128
+    b .Lhostcall
+    .globl vkCmdBuildPartitionedAccelerationStructuresNV
+    .globl mdh_vkCmdBuildPartitionedAccelerationStructuresNV
+    .hidden mdh_vkCmdBuildPartitionedAccelerationStructuresNV
+    .type vkCmdBuildPartitionedAccelerationStructuresNV, %function
+vkCmdBuildPartitionedAccelerationStructuresNV:
+    .type mdh_vkCmdBuildPartitionedAccelerationStructuresNV, %function
+mdh_vkCmdBuildPartitionedAccelerationStructuresNV:
+    mov x16, #2129
     b .Lhostcall
     .globl vkCmdClearAttachments
     .globl mdh_vkCmdClearAttachments
@@ -472,7 +580,7 @@ mdh_vkCmdBuildMicromapsEXT:
 vkCmdClearAttachments:
     .type mdh_vkCmdClearAttachments, %function
 mdh_vkCmdClearAttachments:
-    mov x16, #2118
+    mov x16, #2130
     b .Lhostcall
     .globl vkCmdClearColorImage
     .globl mdh_vkCmdClearColorImage
@@ -481,7 +589,7 @@ mdh_vkCmdClearAttachments:
 vkCmdClearColorImage:
     .type mdh_vkCmdClearColorImage, %function
 mdh_vkCmdClearColorImage:
-    mov x16, #2119
+    mov x16, #2131
     b .Lhostcall
     .globl vkCmdClearDepthStencilImage
     .globl mdh_vkCmdClearDepthStencilImage
@@ -490,7 +598,7 @@ mdh_vkCmdClearColorImage:
 vkCmdClearDepthStencilImage:
     .type mdh_vkCmdClearDepthStencilImage, %function
 mdh_vkCmdClearDepthStencilImage:
-    mov x16, #2120
+    mov x16, #2132
     b .Lhostcall
     .globl vkCmdControlVideoCodingKHR
     .globl mdh_vkCmdControlVideoCodingKHR
@@ -499,7 +607,16 @@ mdh_vkCmdClearDepthStencilImage:
 vkCmdControlVideoCodingKHR:
     .type mdh_vkCmdControlVideoCodingKHR, %function
 mdh_vkCmdControlVideoCodingKHR:
-    mov x16, #2121
+    mov x16, #2133
+    b .Lhostcall
+    .globl vkCmdConvertCooperativeVectorMatrixNV
+    .globl mdh_vkCmdConvertCooperativeVectorMatrixNV
+    .hidden mdh_vkCmdConvertCooperativeVectorMatrixNV
+    .type vkCmdConvertCooperativeVectorMatrixNV, %function
+vkCmdConvertCooperativeVectorMatrixNV:
+    .type mdh_vkCmdConvertCooperativeVectorMatrixNV, %function
+mdh_vkCmdConvertCooperativeVectorMatrixNV:
+    mov x16, #2134
     b .Lhostcall
     .globl vkCmdCopyAccelerationStructureKHR
     .globl mdh_vkCmdCopyAccelerationStructureKHR
@@ -508,7 +625,7 @@ mdh_vkCmdControlVideoCodingKHR:
 vkCmdCopyAccelerationStructureKHR:
     .type mdh_vkCmdCopyAccelerationStructureKHR, %function
 mdh_vkCmdCopyAccelerationStructureKHR:
-    mov x16, #2122
+    mov x16, #2135
     b .Lhostcall
     .globl vkCmdCopyAccelerationStructureNV
     .globl mdh_vkCmdCopyAccelerationStructureNV
@@ -517,7 +634,7 @@ mdh_vkCmdCopyAccelerationStructureKHR:
 vkCmdCopyAccelerationStructureNV:
     .type mdh_vkCmdCopyAccelerationStructureNV, %function
 mdh_vkCmdCopyAccelerationStructureNV:
-    mov x16, #2123
+    mov x16, #2136
     b .Lhostcall
     .globl vkCmdCopyAccelerationStructureToMemoryKHR
     .globl mdh_vkCmdCopyAccelerationStructureToMemoryKHR
@@ -526,7 +643,7 @@ mdh_vkCmdCopyAccelerationStructureNV:
 vkCmdCopyAccelerationStructureToMemoryKHR:
     .type mdh_vkCmdCopyAccelerationStructureToMemoryKHR, %function
 mdh_vkCmdCopyAccelerationStructureToMemoryKHR:
-    mov x16, #2124
+    mov x16, #2137
     b .Lhostcall
     .globl vkCmdCopyBuffer
     .globl mdh_vkCmdCopyBuffer
@@ -535,7 +652,7 @@ mdh_vkCmdCopyAccelerationStructureToMemoryKHR:
 vkCmdCopyBuffer:
     .type mdh_vkCmdCopyBuffer, %function
 mdh_vkCmdCopyBuffer:
-    mov x16, #2125
+    mov x16, #2138
     b .Lhostcall
     .globl vkCmdCopyBuffer2
     .globl mdh_vkCmdCopyBuffer2
@@ -544,7 +661,7 @@ mdh_vkCmdCopyBuffer:
 vkCmdCopyBuffer2:
     .type mdh_vkCmdCopyBuffer2, %function
 mdh_vkCmdCopyBuffer2:
-    mov x16, #2126
+    mov x16, #2139
     b .Lhostcall
     .globl vkCmdCopyBuffer2KHR
     .globl mdh_vkCmdCopyBuffer2KHR
@@ -553,7 +670,7 @@ mdh_vkCmdCopyBuffer2:
 vkCmdCopyBuffer2KHR:
     .type mdh_vkCmdCopyBuffer2KHR, %function
 mdh_vkCmdCopyBuffer2KHR:
-    mov x16, #2127
+    mov x16, #2140
     b .Lhostcall
     .globl vkCmdCopyBufferToImage
     .globl mdh_vkCmdCopyBufferToImage
@@ -562,7 +679,7 @@ mdh_vkCmdCopyBuffer2KHR:
 vkCmdCopyBufferToImage:
     .type mdh_vkCmdCopyBufferToImage, %function
 mdh_vkCmdCopyBufferToImage:
-    mov x16, #2128
+    mov x16, #2141
     b .Lhostcall
     .globl vkCmdCopyBufferToImage2
     .globl mdh_vkCmdCopyBufferToImage2
@@ -571,7 +688,7 @@ mdh_vkCmdCopyBufferToImage:
 vkCmdCopyBufferToImage2:
     .type mdh_vkCmdCopyBufferToImage2, %function
 mdh_vkCmdCopyBufferToImage2:
-    mov x16, #2129
+    mov x16, #2142
     b .Lhostcall
     .globl vkCmdCopyBufferToImage2KHR
     .globl mdh_vkCmdCopyBufferToImage2KHR
@@ -580,7 +697,7 @@ mdh_vkCmdCopyBufferToImage2:
 vkCmdCopyBufferToImage2KHR:
     .type mdh_vkCmdCopyBufferToImage2KHR, %function
 mdh_vkCmdCopyBufferToImage2KHR:
-    mov x16, #2130
+    mov x16, #2143
     b .Lhostcall
     .globl vkCmdCopyImage
     .globl mdh_vkCmdCopyImage
@@ -589,7 +706,7 @@ mdh_vkCmdCopyBufferToImage2KHR:
 vkCmdCopyImage:
     .type mdh_vkCmdCopyImage, %function
 mdh_vkCmdCopyImage:
-    mov x16, #2131
+    mov x16, #2144
     b .Lhostcall
     .globl vkCmdCopyImage2
     .globl mdh_vkCmdCopyImage2
@@ -598,7 +715,7 @@ mdh_vkCmdCopyImage:
 vkCmdCopyImage2:
     .type mdh_vkCmdCopyImage2, %function
 mdh_vkCmdCopyImage2:
-    mov x16, #2132
+    mov x16, #2145
     b .Lhostcall
     .globl vkCmdCopyImage2KHR
     .globl mdh_vkCmdCopyImage2KHR
@@ -607,7 +724,7 @@ mdh_vkCmdCopyImage2:
 vkCmdCopyImage2KHR:
     .type mdh_vkCmdCopyImage2KHR, %function
 mdh_vkCmdCopyImage2KHR:
-    mov x16, #2133
+    mov x16, #2146
     b .Lhostcall
     .globl vkCmdCopyImageToBuffer
     .globl mdh_vkCmdCopyImageToBuffer
@@ -616,7 +733,7 @@ mdh_vkCmdCopyImage2KHR:
 vkCmdCopyImageToBuffer:
     .type mdh_vkCmdCopyImageToBuffer, %function
 mdh_vkCmdCopyImageToBuffer:
-    mov x16, #2134
+    mov x16, #2147
     b .Lhostcall
     .globl vkCmdCopyImageToBuffer2
     .globl mdh_vkCmdCopyImageToBuffer2
@@ -625,7 +742,7 @@ mdh_vkCmdCopyImageToBuffer:
 vkCmdCopyImageToBuffer2:
     .type mdh_vkCmdCopyImageToBuffer2, %function
 mdh_vkCmdCopyImageToBuffer2:
-    mov x16, #2135
+    mov x16, #2148
     b .Lhostcall
     .globl vkCmdCopyImageToBuffer2KHR
     .globl mdh_vkCmdCopyImageToBuffer2KHR
@@ -634,7 +751,16 @@ mdh_vkCmdCopyImageToBuffer2:
 vkCmdCopyImageToBuffer2KHR:
     .type mdh_vkCmdCopyImageToBuffer2KHR, %function
 mdh_vkCmdCopyImageToBuffer2KHR:
-    mov x16, #2136
+    mov x16, #2149
+    b .Lhostcall
+    .globl vkCmdCopyMemoryIndirectKHR
+    .globl mdh_vkCmdCopyMemoryIndirectKHR
+    .hidden mdh_vkCmdCopyMemoryIndirectKHR
+    .type vkCmdCopyMemoryIndirectKHR, %function
+vkCmdCopyMemoryIndirectKHR:
+    .type mdh_vkCmdCopyMemoryIndirectKHR, %function
+mdh_vkCmdCopyMemoryIndirectKHR:
+    mov x16, #2150
     b .Lhostcall
     .globl vkCmdCopyMemoryIndirectNV
     .globl mdh_vkCmdCopyMemoryIndirectNV
@@ -643,7 +769,7 @@ mdh_vkCmdCopyImageToBuffer2KHR:
 vkCmdCopyMemoryIndirectNV:
     .type mdh_vkCmdCopyMemoryIndirectNV, %function
 mdh_vkCmdCopyMemoryIndirectNV:
-    mov x16, #2137
+    mov x16, #2151
     b .Lhostcall
     .globl vkCmdCopyMemoryToAccelerationStructureKHR
     .globl mdh_vkCmdCopyMemoryToAccelerationStructureKHR
@@ -652,7 +778,16 @@ mdh_vkCmdCopyMemoryIndirectNV:
 vkCmdCopyMemoryToAccelerationStructureKHR:
     .type mdh_vkCmdCopyMemoryToAccelerationStructureKHR, %function
 mdh_vkCmdCopyMemoryToAccelerationStructureKHR:
-    mov x16, #2138
+    mov x16, #2152
+    b .Lhostcall
+    .globl vkCmdCopyMemoryToImageIndirectKHR
+    .globl mdh_vkCmdCopyMemoryToImageIndirectKHR
+    .hidden mdh_vkCmdCopyMemoryToImageIndirectKHR
+    .type vkCmdCopyMemoryToImageIndirectKHR, %function
+vkCmdCopyMemoryToImageIndirectKHR:
+    .type mdh_vkCmdCopyMemoryToImageIndirectKHR, %function
+mdh_vkCmdCopyMemoryToImageIndirectKHR:
+    mov x16, #2153
     b .Lhostcall
     .globl vkCmdCopyMemoryToImageIndirectNV
     .globl mdh_vkCmdCopyMemoryToImageIndirectNV
@@ -661,7 +796,7 @@ mdh_vkCmdCopyMemoryToAccelerationStructureKHR:
 vkCmdCopyMemoryToImageIndirectNV:
     .type mdh_vkCmdCopyMemoryToImageIndirectNV, %function
 mdh_vkCmdCopyMemoryToImageIndirectNV:
-    mov x16, #2139
+    mov x16, #2154
     b .Lhostcall
     .globl vkCmdCopyMemoryToMicromapEXT
     .globl mdh_vkCmdCopyMemoryToMicromapEXT
@@ -670,7 +805,7 @@ mdh_vkCmdCopyMemoryToImageIndirectNV:
 vkCmdCopyMemoryToMicromapEXT:
     .type mdh_vkCmdCopyMemoryToMicromapEXT, %function
 mdh_vkCmdCopyMemoryToMicromapEXT:
-    mov x16, #2140
+    mov x16, #2155
     b .Lhostcall
     .globl vkCmdCopyMicromapEXT
     .globl mdh_vkCmdCopyMicromapEXT
@@ -679,7 +814,7 @@ mdh_vkCmdCopyMemoryToMicromapEXT:
 vkCmdCopyMicromapEXT:
     .type mdh_vkCmdCopyMicromapEXT, %function
 mdh_vkCmdCopyMicromapEXT:
-    mov x16, #2141
+    mov x16, #2156
     b .Lhostcall
     .globl vkCmdCopyMicromapToMemoryEXT
     .globl mdh_vkCmdCopyMicromapToMemoryEXT
@@ -688,7 +823,7 @@ mdh_vkCmdCopyMicromapEXT:
 vkCmdCopyMicromapToMemoryEXT:
     .type mdh_vkCmdCopyMicromapToMemoryEXT, %function
 mdh_vkCmdCopyMicromapToMemoryEXT:
-    mov x16, #2142
+    mov x16, #2157
     b .Lhostcall
     .globl vkCmdCopyQueryPoolResults
     .globl mdh_vkCmdCopyQueryPoolResults
@@ -697,7 +832,16 @@ mdh_vkCmdCopyMicromapToMemoryEXT:
 vkCmdCopyQueryPoolResults:
     .type mdh_vkCmdCopyQueryPoolResults, %function
 mdh_vkCmdCopyQueryPoolResults:
-    mov x16, #2143
+    mov x16, #2158
+    b .Lhostcall
+    .globl vkCmdCopyTensorARM
+    .globl mdh_vkCmdCopyTensorARM
+    .hidden mdh_vkCmdCopyTensorARM
+    .type vkCmdCopyTensorARM, %function
+vkCmdCopyTensorARM:
+    .type mdh_vkCmdCopyTensorARM, %function
+mdh_vkCmdCopyTensorARM:
+    mov x16, #2159
     b .Lhostcall
     .globl vkCmdCuLaunchKernelNVX
     .globl mdh_vkCmdCuLaunchKernelNVX
@@ -706,16 +850,7 @@ mdh_vkCmdCopyQueryPoolResults:
 vkCmdCuLaunchKernelNVX:
     .type mdh_vkCmdCuLaunchKernelNVX, %function
 mdh_vkCmdCuLaunchKernelNVX:
-    mov x16, #2144
-    b .Lhostcall
-    .globl vkCmdCudaLaunchKernelNV
-    .globl mdh_vkCmdCudaLaunchKernelNV
-    .hidden mdh_vkCmdCudaLaunchKernelNV
-    .type vkCmdCudaLaunchKernelNV, %function
-vkCmdCudaLaunchKernelNV:
-    .type mdh_vkCmdCudaLaunchKernelNV, %function
-mdh_vkCmdCudaLaunchKernelNV:
-    mov x16, #2145
+    mov x16, #2160
     b .Lhostcall
     .globl vkCmdDebugMarkerBeginEXT
     .globl mdh_vkCmdDebugMarkerBeginEXT
@@ -724,7 +859,7 @@ mdh_vkCmdCudaLaunchKernelNV:
 vkCmdDebugMarkerBeginEXT:
     .type mdh_vkCmdDebugMarkerBeginEXT, %function
 mdh_vkCmdDebugMarkerBeginEXT:
-    mov x16, #2146
+    mov x16, #2161
     b .Lhostcall
     .globl vkCmdDebugMarkerEndEXT
     .globl mdh_vkCmdDebugMarkerEndEXT
@@ -733,7 +868,7 @@ mdh_vkCmdDebugMarkerBeginEXT:
 vkCmdDebugMarkerEndEXT:
     .type mdh_vkCmdDebugMarkerEndEXT, %function
 mdh_vkCmdDebugMarkerEndEXT:
-    mov x16, #2147
+    mov x16, #2162
     b .Lhostcall
     .globl vkCmdDebugMarkerInsertEXT
     .globl mdh_vkCmdDebugMarkerInsertEXT
@@ -742,7 +877,7 @@ mdh_vkCmdDebugMarkerEndEXT:
 vkCmdDebugMarkerInsertEXT:
     .type mdh_vkCmdDebugMarkerInsertEXT, %function
 mdh_vkCmdDebugMarkerInsertEXT:
-    mov x16, #2148
+    mov x16, #2163
     b .Lhostcall
     .globl vkCmdDecodeVideoKHR
     .globl mdh_vkCmdDecodeVideoKHR
@@ -751,7 +886,25 @@ mdh_vkCmdDebugMarkerInsertEXT:
 vkCmdDecodeVideoKHR:
     .type mdh_vkCmdDecodeVideoKHR, %function
 mdh_vkCmdDecodeVideoKHR:
-    mov x16, #2149
+    mov x16, #2164
+    b .Lhostcall
+    .globl vkCmdDecompressMemoryEXT
+    .globl mdh_vkCmdDecompressMemoryEXT
+    .hidden mdh_vkCmdDecompressMemoryEXT
+    .type vkCmdDecompressMemoryEXT, %function
+vkCmdDecompressMemoryEXT:
+    .type mdh_vkCmdDecompressMemoryEXT, %function
+mdh_vkCmdDecompressMemoryEXT:
+    mov x16, #2165
+    b .Lhostcall
+    .globl vkCmdDecompressMemoryIndirectCountEXT
+    .globl mdh_vkCmdDecompressMemoryIndirectCountEXT
+    .hidden mdh_vkCmdDecompressMemoryIndirectCountEXT
+    .type vkCmdDecompressMemoryIndirectCountEXT, %function
+vkCmdDecompressMemoryIndirectCountEXT:
+    .type mdh_vkCmdDecompressMemoryIndirectCountEXT, %function
+mdh_vkCmdDecompressMemoryIndirectCountEXT:
+    mov x16, #2166
     b .Lhostcall
     .globl vkCmdDecompressMemoryIndirectCountNV
     .globl mdh_vkCmdDecompressMemoryIndirectCountNV
@@ -760,7 +913,7 @@ mdh_vkCmdDecodeVideoKHR:
 vkCmdDecompressMemoryIndirectCountNV:
     .type mdh_vkCmdDecompressMemoryIndirectCountNV, %function
 mdh_vkCmdDecompressMemoryIndirectCountNV:
-    mov x16, #2150
+    mov x16, #2167
     b .Lhostcall
     .globl vkCmdDecompressMemoryNV
     .globl mdh_vkCmdDecompressMemoryNV
@@ -769,7 +922,7 @@ mdh_vkCmdDecompressMemoryIndirectCountNV:
 vkCmdDecompressMemoryNV:
     .type mdh_vkCmdDecompressMemoryNV, %function
 mdh_vkCmdDecompressMemoryNV:
-    mov x16, #2151
+    mov x16, #2168
     b .Lhostcall
     .globl vkCmdDispatch
     .globl mdh_vkCmdDispatch
@@ -778,7 +931,7 @@ mdh_vkCmdDecompressMemoryNV:
 vkCmdDispatch:
     .type mdh_vkCmdDispatch, %function
 mdh_vkCmdDispatch:
-    mov x16, #2152
+    mov x16, #2169
     b .Lhostcall
     .globl vkCmdDispatchBase
     .globl mdh_vkCmdDispatchBase
@@ -787,7 +940,7 @@ mdh_vkCmdDispatch:
 vkCmdDispatchBase:
     .type mdh_vkCmdDispatchBase, %function
 mdh_vkCmdDispatchBase:
-    mov x16, #2153
+    mov x16, #2170
     b .Lhostcall
     .globl vkCmdDispatchBaseKHR
     .globl mdh_vkCmdDispatchBaseKHR
@@ -796,7 +949,16 @@ mdh_vkCmdDispatchBase:
 vkCmdDispatchBaseKHR:
     .type mdh_vkCmdDispatchBaseKHR, %function
 mdh_vkCmdDispatchBaseKHR:
-    mov x16, #2154
+    mov x16, #2171
+    b .Lhostcall
+    .globl vkCmdDispatchDataGraphARM
+    .globl mdh_vkCmdDispatchDataGraphARM
+    .hidden mdh_vkCmdDispatchDataGraphARM
+    .type vkCmdDispatchDataGraphARM, %function
+vkCmdDispatchDataGraphARM:
+    .type mdh_vkCmdDispatchDataGraphARM, %function
+mdh_vkCmdDispatchDataGraphARM:
+    mov x16, #2172
     b .Lhostcall
     .globl vkCmdDispatchIndirect
     .globl mdh_vkCmdDispatchIndirect
@@ -805,7 +967,16 @@ mdh_vkCmdDispatchBaseKHR:
 vkCmdDispatchIndirect:
     .type mdh_vkCmdDispatchIndirect, %function
 mdh_vkCmdDispatchIndirect:
-    mov x16, #2155
+    mov x16, #2173
+    b .Lhostcall
+    .globl vkCmdDispatchTileQCOM
+    .globl mdh_vkCmdDispatchTileQCOM
+    .hidden mdh_vkCmdDispatchTileQCOM
+    .type vkCmdDispatchTileQCOM, %function
+vkCmdDispatchTileQCOM:
+    .type mdh_vkCmdDispatchTileQCOM, %function
+mdh_vkCmdDispatchTileQCOM:
+    mov x16, #2174
     b .Lhostcall
     .globl vkCmdDraw
     .globl mdh_vkCmdDraw
@@ -814,7 +985,7 @@ mdh_vkCmdDispatchIndirect:
 vkCmdDraw:
     .type mdh_vkCmdDraw, %function
 mdh_vkCmdDraw:
-    mov x16, #2156
+    mov x16, #2175
     b .Lhostcall
     .globl vkCmdDrawClusterHUAWEI
     .globl mdh_vkCmdDrawClusterHUAWEI
@@ -823,7 +994,7 @@ mdh_vkCmdDraw:
 vkCmdDrawClusterHUAWEI:
     .type mdh_vkCmdDrawClusterHUAWEI, %function
 mdh_vkCmdDrawClusterHUAWEI:
-    mov x16, #2157
+    mov x16, #2176
     b .Lhostcall
     .globl vkCmdDrawClusterIndirectHUAWEI
     .globl mdh_vkCmdDrawClusterIndirectHUAWEI
@@ -832,7 +1003,7 @@ mdh_vkCmdDrawClusterHUAWEI:
 vkCmdDrawClusterIndirectHUAWEI:
     .type mdh_vkCmdDrawClusterIndirectHUAWEI, %function
 mdh_vkCmdDrawClusterIndirectHUAWEI:
-    mov x16, #2158
+    mov x16, #2177
     b .Lhostcall
     .globl vkCmdDrawIndexed
     .globl mdh_vkCmdDrawIndexed
@@ -841,7 +1012,7 @@ mdh_vkCmdDrawClusterIndirectHUAWEI:
 vkCmdDrawIndexed:
     .type mdh_vkCmdDrawIndexed, %function
 mdh_vkCmdDrawIndexed:
-    mov x16, #2159
+    mov x16, #2178
     b .Lhostcall
     .globl vkCmdDrawIndexedIndirect
     .globl mdh_vkCmdDrawIndexedIndirect
@@ -850,7 +1021,7 @@ mdh_vkCmdDrawIndexed:
 vkCmdDrawIndexedIndirect:
     .type mdh_vkCmdDrawIndexedIndirect, %function
 mdh_vkCmdDrawIndexedIndirect:
-    mov x16, #2160
+    mov x16, #2179
     b .Lhostcall
     .globl vkCmdDrawIndexedIndirectCount
     .globl mdh_vkCmdDrawIndexedIndirectCount
@@ -859,7 +1030,7 @@ mdh_vkCmdDrawIndexedIndirect:
 vkCmdDrawIndexedIndirectCount:
     .type mdh_vkCmdDrawIndexedIndirectCount, %function
 mdh_vkCmdDrawIndexedIndirectCount:
-    mov x16, #2161
+    mov x16, #2180
     b .Lhostcall
     .globl vkCmdDrawIndexedIndirectCountAMD
     .globl mdh_vkCmdDrawIndexedIndirectCountAMD
@@ -868,7 +1039,7 @@ mdh_vkCmdDrawIndexedIndirectCount:
 vkCmdDrawIndexedIndirectCountAMD:
     .type mdh_vkCmdDrawIndexedIndirectCountAMD, %function
 mdh_vkCmdDrawIndexedIndirectCountAMD:
-    mov x16, #2162
+    mov x16, #2181
     b .Lhostcall
     .globl vkCmdDrawIndexedIndirectCountKHR
     .globl mdh_vkCmdDrawIndexedIndirectCountKHR
@@ -877,7 +1048,7 @@ mdh_vkCmdDrawIndexedIndirectCountAMD:
 vkCmdDrawIndexedIndirectCountKHR:
     .type mdh_vkCmdDrawIndexedIndirectCountKHR, %function
 mdh_vkCmdDrawIndexedIndirectCountKHR:
-    mov x16, #2163
+    mov x16, #2182
     b .Lhostcall
     .globl vkCmdDrawIndirect
     .globl mdh_vkCmdDrawIndirect
@@ -886,7 +1057,7 @@ mdh_vkCmdDrawIndexedIndirectCountKHR:
 vkCmdDrawIndirect:
     .type mdh_vkCmdDrawIndirect, %function
 mdh_vkCmdDrawIndirect:
-    mov x16, #2164
+    mov x16, #2183
     b .Lhostcall
     .globl vkCmdDrawIndirectByteCountEXT
     .globl mdh_vkCmdDrawIndirectByteCountEXT
@@ -895,7 +1066,7 @@ mdh_vkCmdDrawIndirect:
 vkCmdDrawIndirectByteCountEXT:
     .type mdh_vkCmdDrawIndirectByteCountEXT, %function
 mdh_vkCmdDrawIndirectByteCountEXT:
-    mov x16, #2165
+    mov x16, #2184
     b .Lhostcall
     .globl vkCmdDrawIndirectCount
     .globl mdh_vkCmdDrawIndirectCount
@@ -904,7 +1075,7 @@ mdh_vkCmdDrawIndirectByteCountEXT:
 vkCmdDrawIndirectCount:
     .type mdh_vkCmdDrawIndirectCount, %function
 mdh_vkCmdDrawIndirectCount:
-    mov x16, #2166
+    mov x16, #2185
     b .Lhostcall
     .globl vkCmdDrawIndirectCountAMD
     .globl mdh_vkCmdDrawIndirectCountAMD
@@ -913,7 +1084,7 @@ mdh_vkCmdDrawIndirectCount:
 vkCmdDrawIndirectCountAMD:
     .type mdh_vkCmdDrawIndirectCountAMD, %function
 mdh_vkCmdDrawIndirectCountAMD:
-    mov x16, #2167
+    mov x16, #2186
     b .Lhostcall
     .globl vkCmdDrawIndirectCountKHR
     .globl mdh_vkCmdDrawIndirectCountKHR
@@ -922,7 +1093,7 @@ mdh_vkCmdDrawIndirectCountAMD:
 vkCmdDrawIndirectCountKHR:
     .type mdh_vkCmdDrawIndirectCountKHR, %function
 mdh_vkCmdDrawIndirectCountKHR:
-    mov x16, #2168
+    mov x16, #2187
     b .Lhostcall
     .globl vkCmdDrawMeshTasksEXT
     .globl mdh_vkCmdDrawMeshTasksEXT
@@ -931,7 +1102,7 @@ mdh_vkCmdDrawIndirectCountKHR:
 vkCmdDrawMeshTasksEXT:
     .type mdh_vkCmdDrawMeshTasksEXT, %function
 mdh_vkCmdDrawMeshTasksEXT:
-    mov x16, #2169
+    mov x16, #2188
     b .Lhostcall
     .globl vkCmdDrawMeshTasksIndirectCountEXT
     .globl mdh_vkCmdDrawMeshTasksIndirectCountEXT
@@ -940,7 +1111,7 @@ mdh_vkCmdDrawMeshTasksEXT:
 vkCmdDrawMeshTasksIndirectCountEXT:
     .type mdh_vkCmdDrawMeshTasksIndirectCountEXT, %function
 mdh_vkCmdDrawMeshTasksIndirectCountEXT:
-    mov x16, #2170
+    mov x16, #2189
     b .Lhostcall
     .globl vkCmdDrawMeshTasksIndirectCountNV
     .globl mdh_vkCmdDrawMeshTasksIndirectCountNV
@@ -949,7 +1120,7 @@ mdh_vkCmdDrawMeshTasksIndirectCountEXT:
 vkCmdDrawMeshTasksIndirectCountNV:
     .type mdh_vkCmdDrawMeshTasksIndirectCountNV, %function
 mdh_vkCmdDrawMeshTasksIndirectCountNV:
-    mov x16, #2171
+    mov x16, #2190
     b .Lhostcall
     .globl vkCmdDrawMeshTasksIndirectEXT
     .globl mdh_vkCmdDrawMeshTasksIndirectEXT
@@ -958,7 +1129,7 @@ mdh_vkCmdDrawMeshTasksIndirectCountNV:
 vkCmdDrawMeshTasksIndirectEXT:
     .type mdh_vkCmdDrawMeshTasksIndirectEXT, %function
 mdh_vkCmdDrawMeshTasksIndirectEXT:
-    mov x16, #2172
+    mov x16, #2191
     b .Lhostcall
     .globl vkCmdDrawMeshTasksIndirectNV
     .globl mdh_vkCmdDrawMeshTasksIndirectNV
@@ -967,7 +1138,7 @@ mdh_vkCmdDrawMeshTasksIndirectEXT:
 vkCmdDrawMeshTasksIndirectNV:
     .type mdh_vkCmdDrawMeshTasksIndirectNV, %function
 mdh_vkCmdDrawMeshTasksIndirectNV:
-    mov x16, #2173
+    mov x16, #2192
     b .Lhostcall
     .globl vkCmdDrawMeshTasksNV
     .globl mdh_vkCmdDrawMeshTasksNV
@@ -976,7 +1147,7 @@ mdh_vkCmdDrawMeshTasksIndirectNV:
 vkCmdDrawMeshTasksNV:
     .type mdh_vkCmdDrawMeshTasksNV, %function
 mdh_vkCmdDrawMeshTasksNV:
-    mov x16, #2174
+    mov x16, #2193
     b .Lhostcall
     .globl vkCmdDrawMultiEXT
     .globl mdh_vkCmdDrawMultiEXT
@@ -985,7 +1156,7 @@ mdh_vkCmdDrawMeshTasksNV:
 vkCmdDrawMultiEXT:
     .type mdh_vkCmdDrawMultiEXT, %function
 mdh_vkCmdDrawMultiEXT:
-    mov x16, #2175
+    mov x16, #2194
     b .Lhostcall
     .globl vkCmdDrawMultiIndexedEXT
     .globl mdh_vkCmdDrawMultiIndexedEXT
@@ -994,7 +1165,7 @@ mdh_vkCmdDrawMultiEXT:
 vkCmdDrawMultiIndexedEXT:
     .type mdh_vkCmdDrawMultiIndexedEXT, %function
 mdh_vkCmdDrawMultiIndexedEXT:
-    mov x16, #2176
+    mov x16, #2195
     b .Lhostcall
     .globl vkCmdEncodeVideoKHR
     .globl mdh_vkCmdEncodeVideoKHR
@@ -1003,7 +1174,7 @@ mdh_vkCmdDrawMultiIndexedEXT:
 vkCmdEncodeVideoKHR:
     .type mdh_vkCmdEncodeVideoKHR, %function
 mdh_vkCmdEncodeVideoKHR:
-    mov x16, #2177
+    mov x16, #2196
     b .Lhostcall
     .globl vkCmdEndConditionalRenderingEXT
     .globl mdh_vkCmdEndConditionalRenderingEXT
@@ -1012,7 +1183,16 @@ mdh_vkCmdEncodeVideoKHR:
 vkCmdEndConditionalRenderingEXT:
     .type mdh_vkCmdEndConditionalRenderingEXT, %function
 mdh_vkCmdEndConditionalRenderingEXT:
-    mov x16, #2178
+    mov x16, #2197
+    b .Lhostcall
+    .globl vkCmdEndPerTileExecutionQCOM
+    .globl mdh_vkCmdEndPerTileExecutionQCOM
+    .hidden mdh_vkCmdEndPerTileExecutionQCOM
+    .type vkCmdEndPerTileExecutionQCOM, %function
+vkCmdEndPerTileExecutionQCOM:
+    .type mdh_vkCmdEndPerTileExecutionQCOM, %function
+mdh_vkCmdEndPerTileExecutionQCOM:
+    mov x16, #2199
     b .Lhostcall
     .globl vkCmdEndQuery
     .globl mdh_vkCmdEndQuery
@@ -1021,7 +1201,7 @@ mdh_vkCmdEndConditionalRenderingEXT:
 vkCmdEndQuery:
     .type mdh_vkCmdEndQuery, %function
 mdh_vkCmdEndQuery:
-    mov x16, #2180
+    mov x16, #2200
     b .Lhostcall
     .globl vkCmdEndQueryIndexedEXT
     .globl mdh_vkCmdEndQueryIndexedEXT
@@ -1030,7 +1210,7 @@ mdh_vkCmdEndQuery:
 vkCmdEndQueryIndexedEXT:
     .type mdh_vkCmdEndQueryIndexedEXT, %function
 mdh_vkCmdEndQueryIndexedEXT:
-    mov x16, #2181
+    mov x16, #2201
     b .Lhostcall
     .globl vkCmdEndRenderPass
     .globl mdh_vkCmdEndRenderPass
@@ -1039,7 +1219,7 @@ mdh_vkCmdEndQueryIndexedEXT:
 vkCmdEndRenderPass:
     .type mdh_vkCmdEndRenderPass, %function
 mdh_vkCmdEndRenderPass:
-    mov x16, #2182
+    mov x16, #2202
     b .Lhostcall
     .globl vkCmdEndRenderPass2
     .globl mdh_vkCmdEndRenderPass2
@@ -1048,7 +1228,7 @@ mdh_vkCmdEndRenderPass:
 vkCmdEndRenderPass2:
     .type mdh_vkCmdEndRenderPass2, %function
 mdh_vkCmdEndRenderPass2:
-    mov x16, #2183
+    mov x16, #2203
     b .Lhostcall
     .globl vkCmdEndRenderPass2KHR
     .globl mdh_vkCmdEndRenderPass2KHR
@@ -1057,7 +1237,7 @@ mdh_vkCmdEndRenderPass2:
 vkCmdEndRenderPass2KHR:
     .type mdh_vkCmdEndRenderPass2KHR, %function
 mdh_vkCmdEndRenderPass2KHR:
-    mov x16, #2184
+    mov x16, #2204
     b .Lhostcall
     .globl vkCmdEndRendering
     .globl mdh_vkCmdEndRendering
@@ -1066,7 +1246,25 @@ mdh_vkCmdEndRenderPass2KHR:
 vkCmdEndRendering:
     .type mdh_vkCmdEndRendering, %function
 mdh_vkCmdEndRendering:
-    mov x16, #2185
+    mov x16, #2205
+    b .Lhostcall
+    .globl vkCmdEndRendering2EXT
+    .globl mdh_vkCmdEndRendering2EXT
+    .hidden mdh_vkCmdEndRendering2EXT
+    .type vkCmdEndRendering2EXT, %function
+vkCmdEndRendering2EXT:
+    .type mdh_vkCmdEndRendering2EXT, %function
+mdh_vkCmdEndRendering2EXT:
+    mov x16, #2206
+    b .Lhostcall
+    .globl vkCmdEndRendering2KHR
+    .globl mdh_vkCmdEndRendering2KHR
+    .hidden mdh_vkCmdEndRendering2KHR
+    .type vkCmdEndRendering2KHR, %function
+vkCmdEndRendering2KHR:
+    .type mdh_vkCmdEndRendering2KHR, %function
+mdh_vkCmdEndRendering2KHR:
+    mov x16, #2207
     b .Lhostcall
     .globl vkCmdEndRenderingKHR
     .globl mdh_vkCmdEndRenderingKHR
@@ -1075,7 +1273,7 @@ mdh_vkCmdEndRendering:
 vkCmdEndRenderingKHR:
     .type mdh_vkCmdEndRenderingKHR, %function
 mdh_vkCmdEndRenderingKHR:
-    mov x16, #2186
+    mov x16, #2208
     b .Lhostcall
     .globl vkCmdEndTransformFeedbackEXT
     .globl mdh_vkCmdEndTransformFeedbackEXT
@@ -1084,7 +1282,7 @@ mdh_vkCmdEndRenderingKHR:
 vkCmdEndTransformFeedbackEXT:
     .type mdh_vkCmdEndTransformFeedbackEXT, %function
 mdh_vkCmdEndTransformFeedbackEXT:
-    mov x16, #2187
+    mov x16, #2209
     b .Lhostcall
     .globl vkCmdEndVideoCodingKHR
     .globl mdh_vkCmdEndVideoCodingKHR
@@ -1093,7 +1291,7 @@ mdh_vkCmdEndTransformFeedbackEXT:
 vkCmdEndVideoCodingKHR:
     .type mdh_vkCmdEndVideoCodingKHR, %function
 mdh_vkCmdEndVideoCodingKHR:
-    mov x16, #2188
+    mov x16, #2210
     b .Lhostcall
     .globl vkCmdExecuteCommands
     .globl mdh_vkCmdExecuteCommands
@@ -1102,7 +1300,16 @@ mdh_vkCmdEndVideoCodingKHR:
 vkCmdExecuteCommands:
     .type mdh_vkCmdExecuteCommands, %function
 mdh_vkCmdExecuteCommands:
-    mov x16, #2189
+    mov x16, #2211
+    b .Lhostcall
+    .globl vkCmdExecuteGeneratedCommandsEXT
+    .globl mdh_vkCmdExecuteGeneratedCommandsEXT
+    .hidden mdh_vkCmdExecuteGeneratedCommandsEXT
+    .type vkCmdExecuteGeneratedCommandsEXT, %function
+vkCmdExecuteGeneratedCommandsEXT:
+    .type mdh_vkCmdExecuteGeneratedCommandsEXT, %function
+mdh_vkCmdExecuteGeneratedCommandsEXT:
+    mov x16, #2212
     b .Lhostcall
     .globl vkCmdExecuteGeneratedCommandsNV
     .globl mdh_vkCmdExecuteGeneratedCommandsNV
@@ -1111,7 +1318,7 @@ mdh_vkCmdExecuteCommands:
 vkCmdExecuteGeneratedCommandsNV:
     .type mdh_vkCmdExecuteGeneratedCommandsNV, %function
 mdh_vkCmdExecuteGeneratedCommandsNV:
-    mov x16, #2190
+    mov x16, #2213
     b .Lhostcall
     .globl vkCmdFillBuffer
     .globl mdh_vkCmdFillBuffer
@@ -1120,7 +1327,7 @@ mdh_vkCmdExecuteGeneratedCommandsNV:
 vkCmdFillBuffer:
     .type mdh_vkCmdFillBuffer, %function
 mdh_vkCmdFillBuffer:
-    mov x16, #2191
+    mov x16, #2214
     b .Lhostcall
     .globl vkCmdNextSubpass
     .globl mdh_vkCmdNextSubpass
@@ -1129,7 +1336,7 @@ mdh_vkCmdFillBuffer:
 vkCmdNextSubpass:
     .type mdh_vkCmdNextSubpass, %function
 mdh_vkCmdNextSubpass:
-    mov x16, #2193
+    mov x16, #2216
     b .Lhostcall
     .globl vkCmdNextSubpass2
     .globl mdh_vkCmdNextSubpass2
@@ -1138,7 +1345,7 @@ mdh_vkCmdNextSubpass:
 vkCmdNextSubpass2:
     .type mdh_vkCmdNextSubpass2, %function
 mdh_vkCmdNextSubpass2:
-    mov x16, #2194
+    mov x16, #2217
     b .Lhostcall
     .globl vkCmdNextSubpass2KHR
     .globl mdh_vkCmdNextSubpass2KHR
@@ -1147,7 +1354,7 @@ mdh_vkCmdNextSubpass2:
 vkCmdNextSubpass2KHR:
     .type mdh_vkCmdNextSubpass2KHR, %function
 mdh_vkCmdNextSubpass2KHR:
-    mov x16, #2195
+    mov x16, #2218
     b .Lhostcall
     .globl vkCmdOpticalFlowExecuteNV
     .globl mdh_vkCmdOpticalFlowExecuteNV
@@ -1156,7 +1363,7 @@ mdh_vkCmdNextSubpass2KHR:
 vkCmdOpticalFlowExecuteNV:
     .type mdh_vkCmdOpticalFlowExecuteNV, %function
 mdh_vkCmdOpticalFlowExecuteNV:
-    mov x16, #2196
+    mov x16, #2219
     b .Lhostcall
     .globl vkCmdPipelineBarrier
     .globl mdh_vkCmdPipelineBarrier
@@ -1165,7 +1372,7 @@ mdh_vkCmdOpticalFlowExecuteNV:
 vkCmdPipelineBarrier:
     .type mdh_vkCmdPipelineBarrier, %function
 mdh_vkCmdPipelineBarrier:
-    mov x16, #2197
+    mov x16, #2220
     b .Lhostcall
     .globl vkCmdPipelineBarrier2
     .globl mdh_vkCmdPipelineBarrier2
@@ -1174,7 +1381,7 @@ mdh_vkCmdPipelineBarrier:
 vkCmdPipelineBarrier2:
     .type mdh_vkCmdPipelineBarrier2, %function
 mdh_vkCmdPipelineBarrier2:
-    mov x16, #2198
+    mov x16, #2221
     b .Lhostcall
     .globl vkCmdPipelineBarrier2KHR
     .globl mdh_vkCmdPipelineBarrier2KHR
@@ -1183,7 +1390,16 @@ mdh_vkCmdPipelineBarrier2:
 vkCmdPipelineBarrier2KHR:
     .type mdh_vkCmdPipelineBarrier2KHR, %function
 mdh_vkCmdPipelineBarrier2KHR:
-    mov x16, #2199
+    mov x16, #2222
+    b .Lhostcall
+    .globl vkCmdPreprocessGeneratedCommandsEXT
+    .globl mdh_vkCmdPreprocessGeneratedCommandsEXT
+    .hidden mdh_vkCmdPreprocessGeneratedCommandsEXT
+    .type vkCmdPreprocessGeneratedCommandsEXT, %function
+vkCmdPreprocessGeneratedCommandsEXT:
+    .type mdh_vkCmdPreprocessGeneratedCommandsEXT, %function
+mdh_vkCmdPreprocessGeneratedCommandsEXT:
+    mov x16, #2223
     b .Lhostcall
     .globl vkCmdPreprocessGeneratedCommandsNV
     .globl mdh_vkCmdPreprocessGeneratedCommandsNV
@@ -1192,7 +1408,7 @@ mdh_vkCmdPipelineBarrier2KHR:
 vkCmdPreprocessGeneratedCommandsNV:
     .type mdh_vkCmdPreprocessGeneratedCommandsNV, %function
 mdh_vkCmdPreprocessGeneratedCommandsNV:
-    mov x16, #2200
+    mov x16, #2224
     b .Lhostcall
     .globl vkCmdPushConstants
     .globl mdh_vkCmdPushConstants
@@ -1201,7 +1417,16 @@ mdh_vkCmdPreprocessGeneratedCommandsNV:
 vkCmdPushConstants:
     .type mdh_vkCmdPushConstants, %function
 mdh_vkCmdPushConstants:
-    mov x16, #2201
+    mov x16, #2225
+    b .Lhostcall
+    .globl vkCmdPushConstants2
+    .globl mdh_vkCmdPushConstants2
+    .hidden mdh_vkCmdPushConstants2
+    .type vkCmdPushConstants2, %function
+vkCmdPushConstants2:
+    .type mdh_vkCmdPushConstants2, %function
+mdh_vkCmdPushConstants2:
+    mov x16, #2226
     b .Lhostcall
     .globl vkCmdPushConstants2KHR
     .globl mdh_vkCmdPushConstants2KHR
@@ -1210,7 +1435,34 @@ mdh_vkCmdPushConstants:
 vkCmdPushConstants2KHR:
     .type mdh_vkCmdPushConstants2KHR, %function
 mdh_vkCmdPushConstants2KHR:
-    mov x16, #2202
+    mov x16, #2227
+    b .Lhostcall
+    .globl vkCmdPushDataEXT
+    .globl mdh_vkCmdPushDataEXT
+    .hidden mdh_vkCmdPushDataEXT
+    .type vkCmdPushDataEXT, %function
+vkCmdPushDataEXT:
+    .type mdh_vkCmdPushDataEXT, %function
+mdh_vkCmdPushDataEXT:
+    mov x16, #2228
+    b .Lhostcall
+    .globl vkCmdPushDescriptorSet
+    .globl mdh_vkCmdPushDescriptorSet
+    .hidden mdh_vkCmdPushDescriptorSet
+    .type vkCmdPushDescriptorSet, %function
+vkCmdPushDescriptorSet:
+    .type mdh_vkCmdPushDescriptorSet, %function
+mdh_vkCmdPushDescriptorSet:
+    mov x16, #2229
+    b .Lhostcall
+    .globl vkCmdPushDescriptorSet2
+    .globl mdh_vkCmdPushDescriptorSet2
+    .hidden mdh_vkCmdPushDescriptorSet2
+    .type vkCmdPushDescriptorSet2, %function
+vkCmdPushDescriptorSet2:
+    .type mdh_vkCmdPushDescriptorSet2, %function
+mdh_vkCmdPushDescriptorSet2:
+    mov x16, #2230
     b .Lhostcall
     .globl vkCmdPushDescriptorSet2KHR
     .globl mdh_vkCmdPushDescriptorSet2KHR
@@ -1219,7 +1471,7 @@ mdh_vkCmdPushConstants2KHR:
 vkCmdPushDescriptorSet2KHR:
     .type mdh_vkCmdPushDescriptorSet2KHR, %function
 mdh_vkCmdPushDescriptorSet2KHR:
-    mov x16, #2203
+    mov x16, #2231
     b .Lhostcall
     .globl vkCmdPushDescriptorSetKHR
     .globl mdh_vkCmdPushDescriptorSetKHR
@@ -1228,7 +1480,25 @@ mdh_vkCmdPushDescriptorSet2KHR:
 vkCmdPushDescriptorSetKHR:
     .type mdh_vkCmdPushDescriptorSetKHR, %function
 mdh_vkCmdPushDescriptorSetKHR:
-    mov x16, #2204
+    mov x16, #2232
+    b .Lhostcall
+    .globl vkCmdPushDescriptorSetWithTemplate
+    .globl mdh_vkCmdPushDescriptorSetWithTemplate
+    .hidden mdh_vkCmdPushDescriptorSetWithTemplate
+    .type vkCmdPushDescriptorSetWithTemplate, %function
+vkCmdPushDescriptorSetWithTemplate:
+    .type mdh_vkCmdPushDescriptorSetWithTemplate, %function
+mdh_vkCmdPushDescriptorSetWithTemplate:
+    mov x16, #2233
+    b .Lhostcall
+    .globl vkCmdPushDescriptorSetWithTemplate2
+    .globl mdh_vkCmdPushDescriptorSetWithTemplate2
+    .hidden mdh_vkCmdPushDescriptorSetWithTemplate2
+    .type vkCmdPushDescriptorSetWithTemplate2, %function
+vkCmdPushDescriptorSetWithTemplate2:
+    .type mdh_vkCmdPushDescriptorSetWithTemplate2, %function
+mdh_vkCmdPushDescriptorSetWithTemplate2:
+    mov x16, #2234
     b .Lhostcall
     .globl vkCmdPushDescriptorSetWithTemplate2KHR
     .globl mdh_vkCmdPushDescriptorSetWithTemplate2KHR
@@ -1237,7 +1507,7 @@ mdh_vkCmdPushDescriptorSetKHR:
 vkCmdPushDescriptorSetWithTemplate2KHR:
     .type mdh_vkCmdPushDescriptorSetWithTemplate2KHR, %function
 mdh_vkCmdPushDescriptorSetWithTemplate2KHR:
-    mov x16, #2205
+    mov x16, #2235
     b .Lhostcall
     .globl vkCmdPushDescriptorSetWithTemplateKHR
     .globl mdh_vkCmdPushDescriptorSetWithTemplateKHR
@@ -1246,7 +1516,7 @@ mdh_vkCmdPushDescriptorSetWithTemplate2KHR:
 vkCmdPushDescriptorSetWithTemplateKHR:
     .type mdh_vkCmdPushDescriptorSetWithTemplateKHR, %function
 mdh_vkCmdPushDescriptorSetWithTemplateKHR:
-    mov x16, #2206
+    mov x16, #2236
     b .Lhostcall
     .globl vkCmdResetEvent
     .globl mdh_vkCmdResetEvent
@@ -1255,7 +1525,7 @@ mdh_vkCmdPushDescriptorSetWithTemplateKHR:
 vkCmdResetEvent:
     .type mdh_vkCmdResetEvent, %function
 mdh_vkCmdResetEvent:
-    mov x16, #2207
+    mov x16, #2237
     b .Lhostcall
     .globl vkCmdResetEvent2
     .globl mdh_vkCmdResetEvent2
@@ -1264,7 +1534,7 @@ mdh_vkCmdResetEvent:
 vkCmdResetEvent2:
     .type mdh_vkCmdResetEvent2, %function
 mdh_vkCmdResetEvent2:
-    mov x16, #2208
+    mov x16, #2238
     b .Lhostcall
     .globl vkCmdResetEvent2KHR
     .globl mdh_vkCmdResetEvent2KHR
@@ -1273,7 +1543,7 @@ mdh_vkCmdResetEvent2:
 vkCmdResetEvent2KHR:
     .type mdh_vkCmdResetEvent2KHR, %function
 mdh_vkCmdResetEvent2KHR:
-    mov x16, #2209
+    mov x16, #2239
     b .Lhostcall
     .globl vkCmdResetQueryPool
     .globl mdh_vkCmdResetQueryPool
@@ -1282,7 +1552,7 @@ mdh_vkCmdResetEvent2KHR:
 vkCmdResetQueryPool:
     .type mdh_vkCmdResetQueryPool, %function
 mdh_vkCmdResetQueryPool:
-    mov x16, #2210
+    mov x16, #2240
     b .Lhostcall
     .globl vkCmdResolveImage
     .globl mdh_vkCmdResolveImage
@@ -1291,7 +1561,7 @@ mdh_vkCmdResetQueryPool:
 vkCmdResolveImage:
     .type mdh_vkCmdResolveImage, %function
 mdh_vkCmdResolveImage:
-    mov x16, #2211
+    mov x16, #2241
     b .Lhostcall
     .globl vkCmdResolveImage2
     .globl mdh_vkCmdResolveImage2
@@ -1300,7 +1570,7 @@ mdh_vkCmdResolveImage:
 vkCmdResolveImage2:
     .type mdh_vkCmdResolveImage2, %function
 mdh_vkCmdResolveImage2:
-    mov x16, #2212
+    mov x16, #2242
     b .Lhostcall
     .globl vkCmdResolveImage2KHR
     .globl mdh_vkCmdResolveImage2KHR
@@ -1309,7 +1579,7 @@ mdh_vkCmdResolveImage2:
 vkCmdResolveImage2KHR:
     .type mdh_vkCmdResolveImage2KHR, %function
 mdh_vkCmdResolveImage2KHR:
-    mov x16, #2213
+    mov x16, #2243
     b .Lhostcall
     .globl vkCmdSetAlphaToCoverageEnableEXT
     .globl mdh_vkCmdSetAlphaToCoverageEnableEXT
@@ -1318,7 +1588,7 @@ mdh_vkCmdResolveImage2KHR:
 vkCmdSetAlphaToCoverageEnableEXT:
     .type mdh_vkCmdSetAlphaToCoverageEnableEXT, %function
 mdh_vkCmdSetAlphaToCoverageEnableEXT:
-    mov x16, #2214
+    mov x16, #2244
     b .Lhostcall
     .globl vkCmdSetAlphaToOneEnableEXT
     .globl mdh_vkCmdSetAlphaToOneEnableEXT
@@ -1327,7 +1597,7 @@ mdh_vkCmdSetAlphaToCoverageEnableEXT:
 vkCmdSetAlphaToOneEnableEXT:
     .type mdh_vkCmdSetAlphaToOneEnableEXT, %function
 mdh_vkCmdSetAlphaToOneEnableEXT:
-    mov x16, #2215
+    mov x16, #2245
     b .Lhostcall
     .globl vkCmdSetAttachmentFeedbackLoopEnableEXT
     .globl mdh_vkCmdSetAttachmentFeedbackLoopEnableEXT
@@ -1336,7 +1606,7 @@ mdh_vkCmdSetAlphaToOneEnableEXT:
 vkCmdSetAttachmentFeedbackLoopEnableEXT:
     .type mdh_vkCmdSetAttachmentFeedbackLoopEnableEXT, %function
 mdh_vkCmdSetAttachmentFeedbackLoopEnableEXT:
-    mov x16, #2216
+    mov x16, #2246
     b .Lhostcall
     .globl vkCmdSetBlendConstants
     .globl mdh_vkCmdSetBlendConstants
@@ -1345,7 +1615,7 @@ mdh_vkCmdSetAttachmentFeedbackLoopEnableEXT:
 vkCmdSetBlendConstants:
     .type mdh_vkCmdSetBlendConstants, %function
 mdh_vkCmdSetBlendConstants:
-    mov x16, #2217
+    mov x16, #2247
     b .Lhostcall
     .globl vkCmdSetCheckpointNV
     .globl mdh_vkCmdSetCheckpointNV
@@ -1354,7 +1624,7 @@ mdh_vkCmdSetBlendConstants:
 vkCmdSetCheckpointNV:
     .type mdh_vkCmdSetCheckpointNV, %function
 mdh_vkCmdSetCheckpointNV:
-    mov x16, #2218
+    mov x16, #2248
     b .Lhostcall
     .globl vkCmdSetCoarseSampleOrderNV
     .globl mdh_vkCmdSetCoarseSampleOrderNV
@@ -1363,7 +1633,7 @@ mdh_vkCmdSetCheckpointNV:
 vkCmdSetCoarseSampleOrderNV:
     .type mdh_vkCmdSetCoarseSampleOrderNV, %function
 mdh_vkCmdSetCoarseSampleOrderNV:
-    mov x16, #2219
+    mov x16, #2249
     b .Lhostcall
     .globl vkCmdSetColorBlendAdvancedEXT
     .globl mdh_vkCmdSetColorBlendAdvancedEXT
@@ -1372,7 +1642,7 @@ mdh_vkCmdSetCoarseSampleOrderNV:
 vkCmdSetColorBlendAdvancedEXT:
     .type mdh_vkCmdSetColorBlendAdvancedEXT, %function
 mdh_vkCmdSetColorBlendAdvancedEXT:
-    mov x16, #2220
+    mov x16, #2250
     b .Lhostcall
     .globl vkCmdSetColorBlendEnableEXT
     .globl mdh_vkCmdSetColorBlendEnableEXT
@@ -1381,7 +1651,7 @@ mdh_vkCmdSetColorBlendAdvancedEXT:
 vkCmdSetColorBlendEnableEXT:
     .type mdh_vkCmdSetColorBlendEnableEXT, %function
 mdh_vkCmdSetColorBlendEnableEXT:
-    mov x16, #2221
+    mov x16, #2251
     b .Lhostcall
     .globl vkCmdSetColorBlendEquationEXT
     .globl mdh_vkCmdSetColorBlendEquationEXT
@@ -1390,7 +1660,7 @@ mdh_vkCmdSetColorBlendEnableEXT:
 vkCmdSetColorBlendEquationEXT:
     .type mdh_vkCmdSetColorBlendEquationEXT, %function
 mdh_vkCmdSetColorBlendEquationEXT:
-    mov x16, #2222
+    mov x16, #2252
     b .Lhostcall
     .globl vkCmdSetColorWriteEnableEXT
     .globl mdh_vkCmdSetColorWriteEnableEXT
@@ -1399,7 +1669,7 @@ mdh_vkCmdSetColorBlendEquationEXT:
 vkCmdSetColorWriteEnableEXT:
     .type mdh_vkCmdSetColorWriteEnableEXT, %function
 mdh_vkCmdSetColorWriteEnableEXT:
-    mov x16, #2223
+    mov x16, #2253
     b .Lhostcall
     .globl vkCmdSetColorWriteMaskEXT
     .globl mdh_vkCmdSetColorWriteMaskEXT
@@ -1408,7 +1678,16 @@ mdh_vkCmdSetColorWriteEnableEXT:
 vkCmdSetColorWriteMaskEXT:
     .type mdh_vkCmdSetColorWriteMaskEXT, %function
 mdh_vkCmdSetColorWriteMaskEXT:
-    mov x16, #2224
+    mov x16, #2254
+    b .Lhostcall
+    .globl vkCmdSetComputeOccupancyPriorityNV
+    .globl mdh_vkCmdSetComputeOccupancyPriorityNV
+    .hidden mdh_vkCmdSetComputeOccupancyPriorityNV
+    .type vkCmdSetComputeOccupancyPriorityNV, %function
+vkCmdSetComputeOccupancyPriorityNV:
+    .type mdh_vkCmdSetComputeOccupancyPriorityNV, %function
+mdh_vkCmdSetComputeOccupancyPriorityNV:
+    mov x16, #2255
     b .Lhostcall
     .globl vkCmdSetConservativeRasterizationModeEXT
     .globl mdh_vkCmdSetConservativeRasterizationModeEXT
@@ -1417,7 +1696,7 @@ mdh_vkCmdSetColorWriteMaskEXT:
 vkCmdSetConservativeRasterizationModeEXT:
     .type mdh_vkCmdSetConservativeRasterizationModeEXT, %function
 mdh_vkCmdSetConservativeRasterizationModeEXT:
-    mov x16, #2225
+    mov x16, #2256
     b .Lhostcall
     .globl vkCmdSetCoverageModulationModeNV
     .globl mdh_vkCmdSetCoverageModulationModeNV
@@ -1426,7 +1705,7 @@ mdh_vkCmdSetConservativeRasterizationModeEXT:
 vkCmdSetCoverageModulationModeNV:
     .type mdh_vkCmdSetCoverageModulationModeNV, %function
 mdh_vkCmdSetCoverageModulationModeNV:
-    mov x16, #2226
+    mov x16, #2257
     b .Lhostcall
     .globl vkCmdSetCoverageModulationTableEnableNV
     .globl mdh_vkCmdSetCoverageModulationTableEnableNV
@@ -1435,7 +1714,7 @@ mdh_vkCmdSetCoverageModulationModeNV:
 vkCmdSetCoverageModulationTableEnableNV:
     .type mdh_vkCmdSetCoverageModulationTableEnableNV, %function
 mdh_vkCmdSetCoverageModulationTableEnableNV:
-    mov x16, #2227
+    mov x16, #2258
     b .Lhostcall
     .globl vkCmdSetCoverageModulationTableNV
     .globl mdh_vkCmdSetCoverageModulationTableNV
@@ -1444,7 +1723,7 @@ mdh_vkCmdSetCoverageModulationTableEnableNV:
 vkCmdSetCoverageModulationTableNV:
     .type mdh_vkCmdSetCoverageModulationTableNV, %function
 mdh_vkCmdSetCoverageModulationTableNV:
-    mov x16, #2228
+    mov x16, #2259
     b .Lhostcall
     .globl vkCmdSetCoverageReductionModeNV
     .globl mdh_vkCmdSetCoverageReductionModeNV
@@ -1453,7 +1732,7 @@ mdh_vkCmdSetCoverageModulationTableNV:
 vkCmdSetCoverageReductionModeNV:
     .type mdh_vkCmdSetCoverageReductionModeNV, %function
 mdh_vkCmdSetCoverageReductionModeNV:
-    mov x16, #2229
+    mov x16, #2260
     b .Lhostcall
     .globl vkCmdSetCoverageToColorEnableNV
     .globl mdh_vkCmdSetCoverageToColorEnableNV
@@ -1462,7 +1741,7 @@ mdh_vkCmdSetCoverageReductionModeNV:
 vkCmdSetCoverageToColorEnableNV:
     .type mdh_vkCmdSetCoverageToColorEnableNV, %function
 mdh_vkCmdSetCoverageToColorEnableNV:
-    mov x16, #2230
+    mov x16, #2261
     b .Lhostcall
     .globl vkCmdSetCoverageToColorLocationNV
     .globl mdh_vkCmdSetCoverageToColorLocationNV
@@ -1471,7 +1750,7 @@ mdh_vkCmdSetCoverageToColorEnableNV:
 vkCmdSetCoverageToColorLocationNV:
     .type mdh_vkCmdSetCoverageToColorLocationNV, %function
 mdh_vkCmdSetCoverageToColorLocationNV:
-    mov x16, #2231
+    mov x16, #2262
     b .Lhostcall
     .globl vkCmdSetCullMode
     .globl mdh_vkCmdSetCullMode
@@ -1480,7 +1759,7 @@ mdh_vkCmdSetCoverageToColorLocationNV:
 vkCmdSetCullMode:
     .type mdh_vkCmdSetCullMode, %function
 mdh_vkCmdSetCullMode:
-    mov x16, #2232
+    mov x16, #2263
     b .Lhostcall
     .globl vkCmdSetCullModeEXT
     .globl mdh_vkCmdSetCullModeEXT
@@ -1489,7 +1768,7 @@ mdh_vkCmdSetCullMode:
 vkCmdSetCullModeEXT:
     .type mdh_vkCmdSetCullModeEXT, %function
 mdh_vkCmdSetCullModeEXT:
-    mov x16, #2233
+    mov x16, #2264
     b .Lhostcall
     .globl vkCmdSetDepthBias
     .globl mdh_vkCmdSetDepthBias
@@ -1498,7 +1777,7 @@ mdh_vkCmdSetCullModeEXT:
 vkCmdSetDepthBias:
     .type mdh_vkCmdSetDepthBias, %function
 mdh_vkCmdSetDepthBias:
-    mov x16, #2234
+    mov x16, #2265
     b .Lhostcall
     .globl vkCmdSetDepthBias2EXT
     .globl mdh_vkCmdSetDepthBias2EXT
@@ -1507,7 +1786,7 @@ mdh_vkCmdSetDepthBias:
 vkCmdSetDepthBias2EXT:
     .type mdh_vkCmdSetDepthBias2EXT, %function
 mdh_vkCmdSetDepthBias2EXT:
-    mov x16, #2235
+    mov x16, #2266
     b .Lhostcall
     .globl vkCmdSetDepthBiasEnable
     .globl mdh_vkCmdSetDepthBiasEnable
@@ -1516,7 +1795,7 @@ mdh_vkCmdSetDepthBias2EXT:
 vkCmdSetDepthBiasEnable:
     .type mdh_vkCmdSetDepthBiasEnable, %function
 mdh_vkCmdSetDepthBiasEnable:
-    mov x16, #2236
+    mov x16, #2267
     b .Lhostcall
     .globl vkCmdSetDepthBiasEnableEXT
     .globl mdh_vkCmdSetDepthBiasEnableEXT
@@ -1525,7 +1804,7 @@ mdh_vkCmdSetDepthBiasEnable:
 vkCmdSetDepthBiasEnableEXT:
     .type mdh_vkCmdSetDepthBiasEnableEXT, %function
 mdh_vkCmdSetDepthBiasEnableEXT:
-    mov x16, #2237
+    mov x16, #2268
     b .Lhostcall
     .globl vkCmdSetDepthBounds
     .globl mdh_vkCmdSetDepthBounds
@@ -1534,7 +1813,7 @@ mdh_vkCmdSetDepthBiasEnableEXT:
 vkCmdSetDepthBounds:
     .type mdh_vkCmdSetDepthBounds, %function
 mdh_vkCmdSetDepthBounds:
-    mov x16, #2238
+    mov x16, #2269
     b .Lhostcall
     .globl vkCmdSetDepthBoundsTestEnable
     .globl mdh_vkCmdSetDepthBoundsTestEnable
@@ -1543,7 +1822,7 @@ mdh_vkCmdSetDepthBounds:
 vkCmdSetDepthBoundsTestEnable:
     .type mdh_vkCmdSetDepthBoundsTestEnable, %function
 mdh_vkCmdSetDepthBoundsTestEnable:
-    mov x16, #2239
+    mov x16, #2270
     b .Lhostcall
     .globl vkCmdSetDepthBoundsTestEnableEXT
     .globl mdh_vkCmdSetDepthBoundsTestEnableEXT
@@ -1552,7 +1831,7 @@ mdh_vkCmdSetDepthBoundsTestEnable:
 vkCmdSetDepthBoundsTestEnableEXT:
     .type mdh_vkCmdSetDepthBoundsTestEnableEXT, %function
 mdh_vkCmdSetDepthBoundsTestEnableEXT:
-    mov x16, #2240
+    mov x16, #2271
     b .Lhostcall
     .globl vkCmdSetDepthClampEnableEXT
     .globl mdh_vkCmdSetDepthClampEnableEXT
@@ -1561,7 +1840,16 @@ mdh_vkCmdSetDepthBoundsTestEnableEXT:
 vkCmdSetDepthClampEnableEXT:
     .type mdh_vkCmdSetDepthClampEnableEXT, %function
 mdh_vkCmdSetDepthClampEnableEXT:
-    mov x16, #2241
+    mov x16, #2272
+    b .Lhostcall
+    .globl vkCmdSetDepthClampRangeEXT
+    .globl mdh_vkCmdSetDepthClampRangeEXT
+    .hidden mdh_vkCmdSetDepthClampRangeEXT
+    .type vkCmdSetDepthClampRangeEXT, %function
+vkCmdSetDepthClampRangeEXT:
+    .type mdh_vkCmdSetDepthClampRangeEXT, %function
+mdh_vkCmdSetDepthClampRangeEXT:
+    mov x16, #2273
     b .Lhostcall
     .globl vkCmdSetDepthClipEnableEXT
     .globl mdh_vkCmdSetDepthClipEnableEXT
@@ -1570,7 +1858,7 @@ mdh_vkCmdSetDepthClampEnableEXT:
 vkCmdSetDepthClipEnableEXT:
     .type mdh_vkCmdSetDepthClipEnableEXT, %function
 mdh_vkCmdSetDepthClipEnableEXT:
-    mov x16, #2242
+    mov x16, #2274
     b .Lhostcall
     .globl vkCmdSetDepthClipNegativeOneToOneEXT
     .globl mdh_vkCmdSetDepthClipNegativeOneToOneEXT
@@ -1579,7 +1867,7 @@ mdh_vkCmdSetDepthClipEnableEXT:
 vkCmdSetDepthClipNegativeOneToOneEXT:
     .type mdh_vkCmdSetDepthClipNegativeOneToOneEXT, %function
 mdh_vkCmdSetDepthClipNegativeOneToOneEXT:
-    mov x16, #2243
+    mov x16, #2275
     b .Lhostcall
     .globl vkCmdSetDepthCompareOp
     .globl mdh_vkCmdSetDepthCompareOp
@@ -1588,7 +1876,7 @@ mdh_vkCmdSetDepthClipNegativeOneToOneEXT:
 vkCmdSetDepthCompareOp:
     .type mdh_vkCmdSetDepthCompareOp, %function
 mdh_vkCmdSetDepthCompareOp:
-    mov x16, #2244
+    mov x16, #2276
     b .Lhostcall
     .globl vkCmdSetDepthCompareOpEXT
     .globl mdh_vkCmdSetDepthCompareOpEXT
@@ -1597,7 +1885,7 @@ mdh_vkCmdSetDepthCompareOp:
 vkCmdSetDepthCompareOpEXT:
     .type mdh_vkCmdSetDepthCompareOpEXT, %function
 mdh_vkCmdSetDepthCompareOpEXT:
-    mov x16, #2245
+    mov x16, #2277
     b .Lhostcall
     .globl vkCmdSetDepthTestEnable
     .globl mdh_vkCmdSetDepthTestEnable
@@ -1606,7 +1894,7 @@ mdh_vkCmdSetDepthCompareOpEXT:
 vkCmdSetDepthTestEnable:
     .type mdh_vkCmdSetDepthTestEnable, %function
 mdh_vkCmdSetDepthTestEnable:
-    mov x16, #2246
+    mov x16, #2278
     b .Lhostcall
     .globl vkCmdSetDepthTestEnableEXT
     .globl mdh_vkCmdSetDepthTestEnableEXT
@@ -1615,7 +1903,7 @@ mdh_vkCmdSetDepthTestEnable:
 vkCmdSetDepthTestEnableEXT:
     .type mdh_vkCmdSetDepthTestEnableEXT, %function
 mdh_vkCmdSetDepthTestEnableEXT:
-    mov x16, #2247
+    mov x16, #2279
     b .Lhostcall
     .globl vkCmdSetDepthWriteEnable
     .globl mdh_vkCmdSetDepthWriteEnable
@@ -1624,7 +1912,7 @@ mdh_vkCmdSetDepthTestEnableEXT:
 vkCmdSetDepthWriteEnable:
     .type mdh_vkCmdSetDepthWriteEnable, %function
 mdh_vkCmdSetDepthWriteEnable:
-    mov x16, #2248
+    mov x16, #2280
     b .Lhostcall
     .globl vkCmdSetDepthWriteEnableEXT
     .globl mdh_vkCmdSetDepthWriteEnableEXT
@@ -1633,7 +1921,7 @@ mdh_vkCmdSetDepthWriteEnable:
 vkCmdSetDepthWriteEnableEXT:
     .type mdh_vkCmdSetDepthWriteEnableEXT, %function
 mdh_vkCmdSetDepthWriteEnableEXT:
-    mov x16, #2249
+    mov x16, #2281
     b .Lhostcall
     .globl vkCmdSetDescriptorBufferOffsets2EXT
     .globl mdh_vkCmdSetDescriptorBufferOffsets2EXT
@@ -1642,7 +1930,7 @@ mdh_vkCmdSetDepthWriteEnableEXT:
 vkCmdSetDescriptorBufferOffsets2EXT:
     .type mdh_vkCmdSetDescriptorBufferOffsets2EXT, %function
 mdh_vkCmdSetDescriptorBufferOffsets2EXT:
-    mov x16, #2250
+    mov x16, #2282
     b .Lhostcall
     .globl vkCmdSetDescriptorBufferOffsetsEXT
     .globl mdh_vkCmdSetDescriptorBufferOffsetsEXT
@@ -1651,7 +1939,7 @@ mdh_vkCmdSetDescriptorBufferOffsets2EXT:
 vkCmdSetDescriptorBufferOffsetsEXT:
     .type mdh_vkCmdSetDescriptorBufferOffsetsEXT, %function
 mdh_vkCmdSetDescriptorBufferOffsetsEXT:
-    mov x16, #2251
+    mov x16, #2283
     b .Lhostcall
     .globl vkCmdSetDeviceMask
     .globl mdh_vkCmdSetDeviceMask
@@ -1660,7 +1948,7 @@ mdh_vkCmdSetDescriptorBufferOffsetsEXT:
 vkCmdSetDeviceMask:
     .type mdh_vkCmdSetDeviceMask, %function
 mdh_vkCmdSetDeviceMask:
-    mov x16, #2252
+    mov x16, #2284
     b .Lhostcall
     .globl vkCmdSetDeviceMaskKHR
     .globl mdh_vkCmdSetDeviceMaskKHR
@@ -1669,7 +1957,7 @@ mdh_vkCmdSetDeviceMask:
 vkCmdSetDeviceMaskKHR:
     .type mdh_vkCmdSetDeviceMaskKHR, %function
 mdh_vkCmdSetDeviceMaskKHR:
-    mov x16, #2253
+    mov x16, #2285
     b .Lhostcall
     .globl vkCmdSetDiscardRectangleEXT
     .globl mdh_vkCmdSetDiscardRectangleEXT
@@ -1678,7 +1966,7 @@ mdh_vkCmdSetDeviceMaskKHR:
 vkCmdSetDiscardRectangleEXT:
     .type mdh_vkCmdSetDiscardRectangleEXT, %function
 mdh_vkCmdSetDiscardRectangleEXT:
-    mov x16, #2254
+    mov x16, #2286
     b .Lhostcall
     .globl vkCmdSetDiscardRectangleEnableEXT
     .globl mdh_vkCmdSetDiscardRectangleEnableEXT
@@ -1687,7 +1975,7 @@ mdh_vkCmdSetDiscardRectangleEXT:
 vkCmdSetDiscardRectangleEnableEXT:
     .type mdh_vkCmdSetDiscardRectangleEnableEXT, %function
 mdh_vkCmdSetDiscardRectangleEnableEXT:
-    mov x16, #2255
+    mov x16, #2287
     b .Lhostcall
     .globl vkCmdSetDiscardRectangleModeEXT
     .globl mdh_vkCmdSetDiscardRectangleModeEXT
@@ -1696,7 +1984,7 @@ mdh_vkCmdSetDiscardRectangleEnableEXT:
 vkCmdSetDiscardRectangleModeEXT:
     .type mdh_vkCmdSetDiscardRectangleModeEXT, %function
 mdh_vkCmdSetDiscardRectangleModeEXT:
-    mov x16, #2256
+    mov x16, #2288
     b .Lhostcall
     .globl vkCmdSetEvent
     .globl mdh_vkCmdSetEvent
@@ -1705,7 +1993,7 @@ mdh_vkCmdSetDiscardRectangleModeEXT:
 vkCmdSetEvent:
     .type mdh_vkCmdSetEvent, %function
 mdh_vkCmdSetEvent:
-    mov x16, #2257
+    mov x16, #2289
     b .Lhostcall
     .globl vkCmdSetEvent2
     .globl mdh_vkCmdSetEvent2
@@ -1714,7 +2002,7 @@ mdh_vkCmdSetEvent:
 vkCmdSetEvent2:
     .type mdh_vkCmdSetEvent2, %function
 mdh_vkCmdSetEvent2:
-    mov x16, #2258
+    mov x16, #2290
     b .Lhostcall
     .globl vkCmdSetEvent2KHR
     .globl mdh_vkCmdSetEvent2KHR
@@ -1723,7 +2011,7 @@ mdh_vkCmdSetEvent2:
 vkCmdSetEvent2KHR:
     .type mdh_vkCmdSetEvent2KHR, %function
 mdh_vkCmdSetEvent2KHR:
-    mov x16, #2259
+    mov x16, #2291
     b .Lhostcall
     .globl vkCmdSetExclusiveScissorEnableNV
     .globl mdh_vkCmdSetExclusiveScissorEnableNV
@@ -1732,7 +2020,7 @@ mdh_vkCmdSetEvent2KHR:
 vkCmdSetExclusiveScissorEnableNV:
     .type mdh_vkCmdSetExclusiveScissorEnableNV, %function
 mdh_vkCmdSetExclusiveScissorEnableNV:
-    mov x16, #2260
+    mov x16, #2292
     b .Lhostcall
     .globl vkCmdSetExclusiveScissorNV
     .globl mdh_vkCmdSetExclusiveScissorNV
@@ -1741,7 +2029,7 @@ mdh_vkCmdSetExclusiveScissorEnableNV:
 vkCmdSetExclusiveScissorNV:
     .type mdh_vkCmdSetExclusiveScissorNV, %function
 mdh_vkCmdSetExclusiveScissorNV:
-    mov x16, #2261
+    mov x16, #2293
     b .Lhostcall
     .globl vkCmdSetExtraPrimitiveOverestimationSizeEXT
     .globl mdh_vkCmdSetExtraPrimitiveOverestimationSizeEXT
@@ -1750,7 +2038,7 @@ mdh_vkCmdSetExclusiveScissorNV:
 vkCmdSetExtraPrimitiveOverestimationSizeEXT:
     .type mdh_vkCmdSetExtraPrimitiveOverestimationSizeEXT, %function
 mdh_vkCmdSetExtraPrimitiveOverestimationSizeEXT:
-    mov x16, #2262
+    mov x16, #2294
     b .Lhostcall
     .globl vkCmdSetFragmentShadingRateEnumNV
     .globl mdh_vkCmdSetFragmentShadingRateEnumNV
@@ -1759,7 +2047,7 @@ mdh_vkCmdSetExtraPrimitiveOverestimationSizeEXT:
 vkCmdSetFragmentShadingRateEnumNV:
     .type mdh_vkCmdSetFragmentShadingRateEnumNV, %function
 mdh_vkCmdSetFragmentShadingRateEnumNV:
-    mov x16, #2263
+    mov x16, #2295
     b .Lhostcall
     .globl vkCmdSetFragmentShadingRateKHR
     .globl mdh_vkCmdSetFragmentShadingRateKHR
@@ -1768,7 +2056,7 @@ mdh_vkCmdSetFragmentShadingRateEnumNV:
 vkCmdSetFragmentShadingRateKHR:
     .type mdh_vkCmdSetFragmentShadingRateKHR, %function
 mdh_vkCmdSetFragmentShadingRateKHR:
-    mov x16, #2264
+    mov x16, #2296
     b .Lhostcall
     .globl vkCmdSetFrontFace
     .globl mdh_vkCmdSetFrontFace
@@ -1777,7 +2065,7 @@ mdh_vkCmdSetFragmentShadingRateKHR:
 vkCmdSetFrontFace:
     .type mdh_vkCmdSetFrontFace, %function
 mdh_vkCmdSetFrontFace:
-    mov x16, #2265
+    mov x16, #2297
     b .Lhostcall
     .globl vkCmdSetFrontFaceEXT
     .globl mdh_vkCmdSetFrontFaceEXT
@@ -1786,7 +2074,7 @@ mdh_vkCmdSetFrontFace:
 vkCmdSetFrontFaceEXT:
     .type mdh_vkCmdSetFrontFaceEXT, %function
 mdh_vkCmdSetFrontFaceEXT:
-    mov x16, #2266
+    mov x16, #2298
     b .Lhostcall
     .globl vkCmdSetLineRasterizationModeEXT
     .globl mdh_vkCmdSetLineRasterizationModeEXT
@@ -1795,7 +2083,16 @@ mdh_vkCmdSetFrontFaceEXT:
 vkCmdSetLineRasterizationModeEXT:
     .type mdh_vkCmdSetLineRasterizationModeEXT, %function
 mdh_vkCmdSetLineRasterizationModeEXT:
-    mov x16, #2267
+    mov x16, #2299
+    b .Lhostcall
+    .globl vkCmdSetLineStipple
+    .globl mdh_vkCmdSetLineStipple
+    .hidden mdh_vkCmdSetLineStipple
+    .type vkCmdSetLineStipple, %function
+vkCmdSetLineStipple:
+    .type mdh_vkCmdSetLineStipple, %function
+mdh_vkCmdSetLineStipple:
+    mov x16, #2300
     b .Lhostcall
     .globl vkCmdSetLineStippleEXT
     .globl mdh_vkCmdSetLineStippleEXT
@@ -1804,7 +2101,7 @@ mdh_vkCmdSetLineRasterizationModeEXT:
 vkCmdSetLineStippleEXT:
     .type mdh_vkCmdSetLineStippleEXT, %function
 mdh_vkCmdSetLineStippleEXT:
-    mov x16, #2268
+    mov x16, #2301
     b .Lhostcall
     .globl vkCmdSetLineStippleEnableEXT
     .globl mdh_vkCmdSetLineStippleEnableEXT
@@ -1813,7 +2110,16 @@ mdh_vkCmdSetLineStippleEXT:
 vkCmdSetLineStippleEnableEXT:
     .type mdh_vkCmdSetLineStippleEnableEXT, %function
 mdh_vkCmdSetLineStippleEnableEXT:
-    mov x16, #2269
+    mov x16, #2302
+    b .Lhostcall
+    .globl vkCmdSetLineStippleKHR
+    .globl mdh_vkCmdSetLineStippleKHR
+    .hidden mdh_vkCmdSetLineStippleKHR
+    .type vkCmdSetLineStippleKHR, %function
+vkCmdSetLineStippleKHR:
+    .type mdh_vkCmdSetLineStippleKHR, %function
+mdh_vkCmdSetLineStippleKHR:
+    mov x16, #2303
     b .Lhostcall
     .globl vkCmdSetLineWidth
     .globl mdh_vkCmdSetLineWidth
@@ -1822,7 +2128,7 @@ mdh_vkCmdSetLineStippleEnableEXT:
 vkCmdSetLineWidth:
     .type mdh_vkCmdSetLineWidth, %function
 mdh_vkCmdSetLineWidth:
-    mov x16, #2270
+    mov x16, #2304
     b .Lhostcall
     .globl vkCmdSetLogicOpEXT
     .globl mdh_vkCmdSetLogicOpEXT
@@ -1831,7 +2137,7 @@ mdh_vkCmdSetLineWidth:
 vkCmdSetLogicOpEXT:
     .type mdh_vkCmdSetLogicOpEXT, %function
 mdh_vkCmdSetLogicOpEXT:
-    mov x16, #2271
+    mov x16, #2305
     b .Lhostcall
     .globl vkCmdSetLogicOpEnableEXT
     .globl mdh_vkCmdSetLogicOpEnableEXT
@@ -1840,7 +2146,7 @@ mdh_vkCmdSetLogicOpEXT:
 vkCmdSetLogicOpEnableEXT:
     .type mdh_vkCmdSetLogicOpEnableEXT, %function
 mdh_vkCmdSetLogicOpEnableEXT:
-    mov x16, #2272
+    mov x16, #2306
     b .Lhostcall
     .globl vkCmdSetPatchControlPointsEXT
     .globl mdh_vkCmdSetPatchControlPointsEXT
@@ -1849,7 +2155,7 @@ mdh_vkCmdSetLogicOpEnableEXT:
 vkCmdSetPatchControlPointsEXT:
     .type mdh_vkCmdSetPatchControlPointsEXT, %function
 mdh_vkCmdSetPatchControlPointsEXT:
-    mov x16, #2273
+    mov x16, #2307
     b .Lhostcall
     .globl vkCmdSetPerformanceMarkerINTEL
     .globl mdh_vkCmdSetPerformanceMarkerINTEL
@@ -1858,7 +2164,7 @@ mdh_vkCmdSetPatchControlPointsEXT:
 vkCmdSetPerformanceMarkerINTEL:
     .type mdh_vkCmdSetPerformanceMarkerINTEL, %function
 mdh_vkCmdSetPerformanceMarkerINTEL:
-    mov x16, #2274
+    mov x16, #2308
     b .Lhostcall
     .globl vkCmdSetPerformanceOverrideINTEL
     .globl mdh_vkCmdSetPerformanceOverrideINTEL
@@ -1867,7 +2173,7 @@ mdh_vkCmdSetPerformanceMarkerINTEL:
 vkCmdSetPerformanceOverrideINTEL:
     .type mdh_vkCmdSetPerformanceOverrideINTEL, %function
 mdh_vkCmdSetPerformanceOverrideINTEL:
-    mov x16, #2275
+    mov x16, #2309
     b .Lhostcall
     .globl vkCmdSetPerformanceStreamMarkerINTEL
     .globl mdh_vkCmdSetPerformanceStreamMarkerINTEL
@@ -1876,7 +2182,7 @@ mdh_vkCmdSetPerformanceOverrideINTEL:
 vkCmdSetPerformanceStreamMarkerINTEL:
     .type mdh_vkCmdSetPerformanceStreamMarkerINTEL, %function
 mdh_vkCmdSetPerformanceStreamMarkerINTEL:
-    mov x16, #2276
+    mov x16, #2310
     b .Lhostcall
     .globl vkCmdSetPolygonModeEXT
     .globl mdh_vkCmdSetPolygonModeEXT
@@ -1885,7 +2191,7 @@ mdh_vkCmdSetPerformanceStreamMarkerINTEL:
 vkCmdSetPolygonModeEXT:
     .type mdh_vkCmdSetPolygonModeEXT, %function
 mdh_vkCmdSetPolygonModeEXT:
-    mov x16, #2277
+    mov x16, #2311
     b .Lhostcall
     .globl vkCmdSetPrimitiveRestartEnable
     .globl mdh_vkCmdSetPrimitiveRestartEnable
@@ -1894,7 +2200,7 @@ mdh_vkCmdSetPolygonModeEXT:
 vkCmdSetPrimitiveRestartEnable:
     .type mdh_vkCmdSetPrimitiveRestartEnable, %function
 mdh_vkCmdSetPrimitiveRestartEnable:
-    mov x16, #2278
+    mov x16, #2312
     b .Lhostcall
     .globl vkCmdSetPrimitiveRestartEnableEXT
     .globl mdh_vkCmdSetPrimitiveRestartEnableEXT
@@ -1903,7 +2209,7 @@ mdh_vkCmdSetPrimitiveRestartEnable:
 vkCmdSetPrimitiveRestartEnableEXT:
     .type mdh_vkCmdSetPrimitiveRestartEnableEXT, %function
 mdh_vkCmdSetPrimitiveRestartEnableEXT:
-    mov x16, #2279
+    mov x16, #2313
     b .Lhostcall
     .globl vkCmdSetPrimitiveTopology
     .globl mdh_vkCmdSetPrimitiveTopology
@@ -1912,7 +2218,7 @@ mdh_vkCmdSetPrimitiveRestartEnableEXT:
 vkCmdSetPrimitiveTopology:
     .type mdh_vkCmdSetPrimitiveTopology, %function
 mdh_vkCmdSetPrimitiveTopology:
-    mov x16, #2280
+    mov x16, #2314
     b .Lhostcall
     .globl vkCmdSetPrimitiveTopologyEXT
     .globl mdh_vkCmdSetPrimitiveTopologyEXT
@@ -1921,7 +2227,7 @@ mdh_vkCmdSetPrimitiveTopology:
 vkCmdSetPrimitiveTopologyEXT:
     .type mdh_vkCmdSetPrimitiveTopologyEXT, %function
 mdh_vkCmdSetPrimitiveTopologyEXT:
-    mov x16, #2281
+    mov x16, #2315
     b .Lhostcall
     .globl vkCmdSetProvokingVertexModeEXT
     .globl mdh_vkCmdSetProvokingVertexModeEXT
@@ -1930,7 +2236,7 @@ mdh_vkCmdSetPrimitiveTopologyEXT:
 vkCmdSetProvokingVertexModeEXT:
     .type mdh_vkCmdSetProvokingVertexModeEXT, %function
 mdh_vkCmdSetProvokingVertexModeEXT:
-    mov x16, #2282
+    mov x16, #2316
     b .Lhostcall
     .globl vkCmdSetRasterizationSamplesEXT
     .globl mdh_vkCmdSetRasterizationSamplesEXT
@@ -1939,7 +2245,7 @@ mdh_vkCmdSetProvokingVertexModeEXT:
 vkCmdSetRasterizationSamplesEXT:
     .type mdh_vkCmdSetRasterizationSamplesEXT, %function
 mdh_vkCmdSetRasterizationSamplesEXT:
-    mov x16, #2283
+    mov x16, #2317
     b .Lhostcall
     .globl vkCmdSetRasterizationStreamEXT
     .globl mdh_vkCmdSetRasterizationStreamEXT
@@ -1948,7 +2254,7 @@ mdh_vkCmdSetRasterizationSamplesEXT:
 vkCmdSetRasterizationStreamEXT:
     .type mdh_vkCmdSetRasterizationStreamEXT, %function
 mdh_vkCmdSetRasterizationStreamEXT:
-    mov x16, #2284
+    mov x16, #2318
     b .Lhostcall
     .globl vkCmdSetRasterizerDiscardEnable
     .globl mdh_vkCmdSetRasterizerDiscardEnable
@@ -1957,7 +2263,7 @@ mdh_vkCmdSetRasterizationStreamEXT:
 vkCmdSetRasterizerDiscardEnable:
     .type mdh_vkCmdSetRasterizerDiscardEnable, %function
 mdh_vkCmdSetRasterizerDiscardEnable:
-    mov x16, #2285
+    mov x16, #2319
     b .Lhostcall
     .globl vkCmdSetRasterizerDiscardEnableEXT
     .globl mdh_vkCmdSetRasterizerDiscardEnableEXT
@@ -1966,7 +2272,7 @@ mdh_vkCmdSetRasterizerDiscardEnable:
 vkCmdSetRasterizerDiscardEnableEXT:
     .type mdh_vkCmdSetRasterizerDiscardEnableEXT, %function
 mdh_vkCmdSetRasterizerDiscardEnableEXT:
-    mov x16, #2286
+    mov x16, #2320
     b .Lhostcall
     .globl vkCmdSetRayTracingPipelineStackSizeKHR
     .globl mdh_vkCmdSetRayTracingPipelineStackSizeKHR
@@ -1975,7 +2281,43 @@ mdh_vkCmdSetRasterizerDiscardEnableEXT:
 vkCmdSetRayTracingPipelineStackSizeKHR:
     .type mdh_vkCmdSetRayTracingPipelineStackSizeKHR, %function
 mdh_vkCmdSetRayTracingPipelineStackSizeKHR:
-    mov x16, #2287
+    mov x16, #2321
+    b .Lhostcall
+    .globl vkCmdSetRenderingAttachmentLocations
+    .globl mdh_vkCmdSetRenderingAttachmentLocations
+    .hidden mdh_vkCmdSetRenderingAttachmentLocations
+    .type vkCmdSetRenderingAttachmentLocations, %function
+vkCmdSetRenderingAttachmentLocations:
+    .type mdh_vkCmdSetRenderingAttachmentLocations, %function
+mdh_vkCmdSetRenderingAttachmentLocations:
+    mov x16, #2322
+    b .Lhostcall
+    .globl vkCmdSetRenderingAttachmentLocationsKHR
+    .globl mdh_vkCmdSetRenderingAttachmentLocationsKHR
+    .hidden mdh_vkCmdSetRenderingAttachmentLocationsKHR
+    .type vkCmdSetRenderingAttachmentLocationsKHR, %function
+vkCmdSetRenderingAttachmentLocationsKHR:
+    .type mdh_vkCmdSetRenderingAttachmentLocationsKHR, %function
+mdh_vkCmdSetRenderingAttachmentLocationsKHR:
+    mov x16, #2323
+    b .Lhostcall
+    .globl vkCmdSetRenderingInputAttachmentIndices
+    .globl mdh_vkCmdSetRenderingInputAttachmentIndices
+    .hidden mdh_vkCmdSetRenderingInputAttachmentIndices
+    .type vkCmdSetRenderingInputAttachmentIndices, %function
+vkCmdSetRenderingInputAttachmentIndices:
+    .type mdh_vkCmdSetRenderingInputAttachmentIndices, %function
+mdh_vkCmdSetRenderingInputAttachmentIndices:
+    mov x16, #2324
+    b .Lhostcall
+    .globl vkCmdSetRenderingInputAttachmentIndicesKHR
+    .globl mdh_vkCmdSetRenderingInputAttachmentIndicesKHR
+    .hidden mdh_vkCmdSetRenderingInputAttachmentIndicesKHR
+    .type vkCmdSetRenderingInputAttachmentIndicesKHR, %function
+vkCmdSetRenderingInputAttachmentIndicesKHR:
+    .type mdh_vkCmdSetRenderingInputAttachmentIndicesKHR, %function
+mdh_vkCmdSetRenderingInputAttachmentIndicesKHR:
+    mov x16, #2325
     b .Lhostcall
     .globl vkCmdSetRepresentativeFragmentTestEnableNV
     .globl mdh_vkCmdSetRepresentativeFragmentTestEnableNV
@@ -1984,7 +2326,7 @@ mdh_vkCmdSetRayTracingPipelineStackSizeKHR:
 vkCmdSetRepresentativeFragmentTestEnableNV:
     .type mdh_vkCmdSetRepresentativeFragmentTestEnableNV, %function
 mdh_vkCmdSetRepresentativeFragmentTestEnableNV:
-    mov x16, #2288
+    mov x16, #2326
     b .Lhostcall
     .globl vkCmdSetSampleLocationsEXT
     .globl mdh_vkCmdSetSampleLocationsEXT
@@ -1993,7 +2335,7 @@ mdh_vkCmdSetRepresentativeFragmentTestEnableNV:
 vkCmdSetSampleLocationsEXT:
     .type mdh_vkCmdSetSampleLocationsEXT, %function
 mdh_vkCmdSetSampleLocationsEXT:
-    mov x16, #2289
+    mov x16, #2327
     b .Lhostcall
     .globl vkCmdSetSampleLocationsEnableEXT
     .globl mdh_vkCmdSetSampleLocationsEnableEXT
@@ -2002,7 +2344,7 @@ mdh_vkCmdSetSampleLocationsEXT:
 vkCmdSetSampleLocationsEnableEXT:
     .type mdh_vkCmdSetSampleLocationsEnableEXT, %function
 mdh_vkCmdSetSampleLocationsEnableEXT:
-    mov x16, #2290
+    mov x16, #2328
     b .Lhostcall
     .globl vkCmdSetSampleMaskEXT
     .globl mdh_vkCmdSetSampleMaskEXT
@@ -2011,7 +2353,7 @@ mdh_vkCmdSetSampleLocationsEnableEXT:
 vkCmdSetSampleMaskEXT:
     .type mdh_vkCmdSetSampleMaskEXT, %function
 mdh_vkCmdSetSampleMaskEXT:
-    mov x16, #2291
+    mov x16, #2329
     b .Lhostcall
     .globl vkCmdSetScissor
     .globl mdh_vkCmdSetScissor
@@ -2020,7 +2362,7 @@ mdh_vkCmdSetSampleMaskEXT:
 vkCmdSetScissor:
     .type mdh_vkCmdSetScissor, %function
 mdh_vkCmdSetScissor:
-    mov x16, #2292
+    mov x16, #2330
     b .Lhostcall
     .globl vkCmdSetScissorWithCount
     .globl mdh_vkCmdSetScissorWithCount
@@ -2029,7 +2371,7 @@ mdh_vkCmdSetScissor:
 vkCmdSetScissorWithCount:
     .type mdh_vkCmdSetScissorWithCount, %function
 mdh_vkCmdSetScissorWithCount:
-    mov x16, #2293
+    mov x16, #2331
     b .Lhostcall
     .globl vkCmdSetScissorWithCountEXT
     .globl mdh_vkCmdSetScissorWithCountEXT
@@ -2038,7 +2380,7 @@ mdh_vkCmdSetScissorWithCount:
 vkCmdSetScissorWithCountEXT:
     .type mdh_vkCmdSetScissorWithCountEXT, %function
 mdh_vkCmdSetScissorWithCountEXT:
-    mov x16, #2294
+    mov x16, #2332
     b .Lhostcall
     .globl vkCmdSetShadingRateImageEnableNV
     .globl mdh_vkCmdSetShadingRateImageEnableNV
@@ -2047,7 +2389,7 @@ mdh_vkCmdSetScissorWithCountEXT:
 vkCmdSetShadingRateImageEnableNV:
     .type mdh_vkCmdSetShadingRateImageEnableNV, %function
 mdh_vkCmdSetShadingRateImageEnableNV:
-    mov x16, #2295
+    mov x16, #2333
     b .Lhostcall
     .globl vkCmdSetStencilCompareMask
     .globl mdh_vkCmdSetStencilCompareMask
@@ -2056,7 +2398,7 @@ mdh_vkCmdSetShadingRateImageEnableNV:
 vkCmdSetStencilCompareMask:
     .type mdh_vkCmdSetStencilCompareMask, %function
 mdh_vkCmdSetStencilCompareMask:
-    mov x16, #2296
+    mov x16, #2334
     b .Lhostcall
     .globl vkCmdSetStencilOp
     .globl mdh_vkCmdSetStencilOp
@@ -2065,7 +2407,7 @@ mdh_vkCmdSetStencilCompareMask:
 vkCmdSetStencilOp:
     .type mdh_vkCmdSetStencilOp, %function
 mdh_vkCmdSetStencilOp:
-    mov x16, #2297
+    mov x16, #2335
     b .Lhostcall
     .globl vkCmdSetStencilOpEXT
     .globl mdh_vkCmdSetStencilOpEXT
@@ -2074,7 +2416,7 @@ mdh_vkCmdSetStencilOp:
 vkCmdSetStencilOpEXT:
     .type mdh_vkCmdSetStencilOpEXT, %function
 mdh_vkCmdSetStencilOpEXT:
-    mov x16, #2298
+    mov x16, #2336
     b .Lhostcall
     .globl vkCmdSetStencilReference
     .globl mdh_vkCmdSetStencilReference
@@ -2083,7 +2425,7 @@ mdh_vkCmdSetStencilOpEXT:
 vkCmdSetStencilReference:
     .type mdh_vkCmdSetStencilReference, %function
 mdh_vkCmdSetStencilReference:
-    mov x16, #2299
+    mov x16, #2337
     b .Lhostcall
     .globl vkCmdSetStencilTestEnable
     .globl mdh_vkCmdSetStencilTestEnable
@@ -2092,7 +2434,7 @@ mdh_vkCmdSetStencilReference:
 vkCmdSetStencilTestEnable:
     .type mdh_vkCmdSetStencilTestEnable, %function
 mdh_vkCmdSetStencilTestEnable:
-    mov x16, #2300
+    mov x16, #2338
     b .Lhostcall
     .globl vkCmdSetStencilTestEnableEXT
     .globl mdh_vkCmdSetStencilTestEnableEXT
@@ -2101,7 +2443,7 @@ mdh_vkCmdSetStencilTestEnable:
 vkCmdSetStencilTestEnableEXT:
     .type mdh_vkCmdSetStencilTestEnableEXT, %function
 mdh_vkCmdSetStencilTestEnableEXT:
-    mov x16, #2301
+    mov x16, #2339
     b .Lhostcall
     .globl vkCmdSetStencilWriteMask
     .globl mdh_vkCmdSetStencilWriteMask
@@ -2110,7 +2452,7 @@ mdh_vkCmdSetStencilTestEnableEXT:
 vkCmdSetStencilWriteMask:
     .type mdh_vkCmdSetStencilWriteMask, %function
 mdh_vkCmdSetStencilWriteMask:
-    mov x16, #2302
+    mov x16, #2340
     b .Lhostcall
     .globl vkCmdSetTessellationDomainOriginEXT
     .globl mdh_vkCmdSetTessellationDomainOriginEXT
@@ -2119,7 +2461,7 @@ mdh_vkCmdSetStencilWriteMask:
 vkCmdSetTessellationDomainOriginEXT:
     .type mdh_vkCmdSetTessellationDomainOriginEXT, %function
 mdh_vkCmdSetTessellationDomainOriginEXT:
-    mov x16, #2303
+    mov x16, #2341
     b .Lhostcall
     .globl vkCmdSetVertexInputEXT
     .globl mdh_vkCmdSetVertexInputEXT
@@ -2128,7 +2470,7 @@ mdh_vkCmdSetTessellationDomainOriginEXT:
 vkCmdSetVertexInputEXT:
     .type mdh_vkCmdSetVertexInputEXT, %function
 mdh_vkCmdSetVertexInputEXT:
-    mov x16, #2304
+    mov x16, #2342
     b .Lhostcall
     .globl vkCmdSetViewport
     .globl mdh_vkCmdSetViewport
@@ -2137,7 +2479,7 @@ mdh_vkCmdSetVertexInputEXT:
 vkCmdSetViewport:
     .type mdh_vkCmdSetViewport, %function
 mdh_vkCmdSetViewport:
-    mov x16, #2305
+    mov x16, #2343
     b .Lhostcall
     .globl vkCmdSetViewportShadingRatePaletteNV
     .globl mdh_vkCmdSetViewportShadingRatePaletteNV
@@ -2146,7 +2488,7 @@ mdh_vkCmdSetViewport:
 vkCmdSetViewportShadingRatePaletteNV:
     .type mdh_vkCmdSetViewportShadingRatePaletteNV, %function
 mdh_vkCmdSetViewportShadingRatePaletteNV:
-    mov x16, #2306
+    mov x16, #2344
     b .Lhostcall
     .globl vkCmdSetViewportSwizzleNV
     .globl mdh_vkCmdSetViewportSwizzleNV
@@ -2155,7 +2497,7 @@ mdh_vkCmdSetViewportShadingRatePaletteNV:
 vkCmdSetViewportSwizzleNV:
     .type mdh_vkCmdSetViewportSwizzleNV, %function
 mdh_vkCmdSetViewportSwizzleNV:
-    mov x16, #2307
+    mov x16, #2345
     b .Lhostcall
     .globl vkCmdSetViewportWScalingEnableNV
     .globl mdh_vkCmdSetViewportWScalingEnableNV
@@ -2164,7 +2506,7 @@ mdh_vkCmdSetViewportSwizzleNV:
 vkCmdSetViewportWScalingEnableNV:
     .type mdh_vkCmdSetViewportWScalingEnableNV, %function
 mdh_vkCmdSetViewportWScalingEnableNV:
-    mov x16, #2308
+    mov x16, #2346
     b .Lhostcall
     .globl vkCmdSetViewportWScalingNV
     .globl mdh_vkCmdSetViewportWScalingNV
@@ -2173,7 +2515,7 @@ mdh_vkCmdSetViewportWScalingEnableNV:
 vkCmdSetViewportWScalingNV:
     .type mdh_vkCmdSetViewportWScalingNV, %function
 mdh_vkCmdSetViewportWScalingNV:
-    mov x16, #2309
+    mov x16, #2347
     b .Lhostcall
     .globl vkCmdSetViewportWithCount
     .globl mdh_vkCmdSetViewportWithCount
@@ -2182,7 +2524,7 @@ mdh_vkCmdSetViewportWScalingNV:
 vkCmdSetViewportWithCount:
     .type mdh_vkCmdSetViewportWithCount, %function
 mdh_vkCmdSetViewportWithCount:
-    mov x16, #2310
+    mov x16, #2348
     b .Lhostcall
     .globl vkCmdSetViewportWithCountEXT
     .globl mdh_vkCmdSetViewportWithCountEXT
@@ -2191,7 +2533,7 @@ mdh_vkCmdSetViewportWithCount:
 vkCmdSetViewportWithCountEXT:
     .type mdh_vkCmdSetViewportWithCountEXT, %function
 mdh_vkCmdSetViewportWithCountEXT:
-    mov x16, #2311
+    mov x16, #2349
     b .Lhostcall
     .globl vkCmdSubpassShadingHUAWEI
     .globl mdh_vkCmdSubpassShadingHUAWEI
@@ -2200,7 +2542,7 @@ mdh_vkCmdSetViewportWithCountEXT:
 vkCmdSubpassShadingHUAWEI:
     .type mdh_vkCmdSubpassShadingHUAWEI, %function
 mdh_vkCmdSubpassShadingHUAWEI:
-    mov x16, #2312
+    mov x16, #2350
     b .Lhostcall
     .globl vkCmdTraceRaysIndirect2KHR
     .globl mdh_vkCmdTraceRaysIndirect2KHR
@@ -2209,7 +2551,7 @@ mdh_vkCmdSubpassShadingHUAWEI:
 vkCmdTraceRaysIndirect2KHR:
     .type mdh_vkCmdTraceRaysIndirect2KHR, %function
 mdh_vkCmdTraceRaysIndirect2KHR:
-    mov x16, #2313
+    mov x16, #2351
     b .Lhostcall
     .globl vkCmdTraceRaysIndirectKHR
     .globl mdh_vkCmdTraceRaysIndirectKHR
@@ -2218,7 +2560,7 @@ mdh_vkCmdTraceRaysIndirect2KHR:
 vkCmdTraceRaysIndirectKHR:
     .type mdh_vkCmdTraceRaysIndirectKHR, %function
 mdh_vkCmdTraceRaysIndirectKHR:
-    mov x16, #2314
+    mov x16, #2352
     b .Lhostcall
     .globl vkCmdTraceRaysKHR
     .globl mdh_vkCmdTraceRaysKHR
@@ -2227,7 +2569,7 @@ mdh_vkCmdTraceRaysIndirectKHR:
 vkCmdTraceRaysKHR:
     .type mdh_vkCmdTraceRaysKHR, %function
 mdh_vkCmdTraceRaysKHR:
-    mov x16, #2315
+    mov x16, #2353
     b .Lhostcall
     .globl vkCmdTraceRaysNV
     .globl mdh_vkCmdTraceRaysNV
@@ -2236,7 +2578,7 @@ mdh_vkCmdTraceRaysKHR:
 vkCmdTraceRaysNV:
     .type mdh_vkCmdTraceRaysNV, %function
 mdh_vkCmdTraceRaysNV:
-    mov x16, #2316
+    mov x16, #2354
     b .Lhostcall
     .globl vkCmdUpdateBuffer
     .globl mdh_vkCmdUpdateBuffer
@@ -2245,7 +2587,7 @@ mdh_vkCmdTraceRaysNV:
 vkCmdUpdateBuffer:
     .type mdh_vkCmdUpdateBuffer, %function
 mdh_vkCmdUpdateBuffer:
-    mov x16, #2317
+    mov x16, #2355
     b .Lhostcall
     .globl vkCmdUpdatePipelineIndirectBufferNV
     .globl mdh_vkCmdUpdatePipelineIndirectBufferNV
@@ -2254,7 +2596,7 @@ mdh_vkCmdUpdateBuffer:
 vkCmdUpdatePipelineIndirectBufferNV:
     .type mdh_vkCmdUpdatePipelineIndirectBufferNV, %function
 mdh_vkCmdUpdatePipelineIndirectBufferNV:
-    mov x16, #2318
+    mov x16, #2356
     b .Lhostcall
     .globl vkCmdWaitEvents
     .globl mdh_vkCmdWaitEvents
@@ -2263,7 +2605,7 @@ mdh_vkCmdUpdatePipelineIndirectBufferNV:
 vkCmdWaitEvents:
     .type mdh_vkCmdWaitEvents, %function
 mdh_vkCmdWaitEvents:
-    mov x16, #2319
+    mov x16, #2357
     b .Lhostcall
     .globl vkCmdWaitEvents2
     .globl mdh_vkCmdWaitEvents2
@@ -2272,7 +2614,7 @@ mdh_vkCmdWaitEvents:
 vkCmdWaitEvents2:
     .type mdh_vkCmdWaitEvents2, %function
 mdh_vkCmdWaitEvents2:
-    mov x16, #2320
+    mov x16, #2358
     b .Lhostcall
     .globl vkCmdWaitEvents2KHR
     .globl mdh_vkCmdWaitEvents2KHR
@@ -2281,7 +2623,7 @@ mdh_vkCmdWaitEvents2:
 vkCmdWaitEvents2KHR:
     .type mdh_vkCmdWaitEvents2KHR, %function
 mdh_vkCmdWaitEvents2KHR:
-    mov x16, #2321
+    mov x16, #2359
     b .Lhostcall
     .globl vkCmdWriteAccelerationStructuresPropertiesKHR
     .globl mdh_vkCmdWriteAccelerationStructuresPropertiesKHR
@@ -2290,7 +2632,7 @@ mdh_vkCmdWaitEvents2KHR:
 vkCmdWriteAccelerationStructuresPropertiesKHR:
     .type mdh_vkCmdWriteAccelerationStructuresPropertiesKHR, %function
 mdh_vkCmdWriteAccelerationStructuresPropertiesKHR:
-    mov x16, #2322
+    mov x16, #2360
     b .Lhostcall
     .globl vkCmdWriteAccelerationStructuresPropertiesNV
     .globl mdh_vkCmdWriteAccelerationStructuresPropertiesNV
@@ -2299,7 +2641,7 @@ mdh_vkCmdWriteAccelerationStructuresPropertiesKHR:
 vkCmdWriteAccelerationStructuresPropertiesNV:
     .type mdh_vkCmdWriteAccelerationStructuresPropertiesNV, %function
 mdh_vkCmdWriteAccelerationStructuresPropertiesNV:
-    mov x16, #2323
+    mov x16, #2361
     b .Lhostcall
     .globl vkCmdWriteBufferMarker2AMD
     .globl mdh_vkCmdWriteBufferMarker2AMD
@@ -2308,7 +2650,7 @@ mdh_vkCmdWriteAccelerationStructuresPropertiesNV:
 vkCmdWriteBufferMarker2AMD:
     .type mdh_vkCmdWriteBufferMarker2AMD, %function
 mdh_vkCmdWriteBufferMarker2AMD:
-    mov x16, #2324
+    mov x16, #2362
     b .Lhostcall
     .globl vkCmdWriteBufferMarkerAMD
     .globl mdh_vkCmdWriteBufferMarkerAMD
@@ -2317,7 +2659,7 @@ mdh_vkCmdWriteBufferMarker2AMD:
 vkCmdWriteBufferMarkerAMD:
     .type mdh_vkCmdWriteBufferMarkerAMD, %function
 mdh_vkCmdWriteBufferMarkerAMD:
-    mov x16, #2325
+    mov x16, #2363
     b .Lhostcall
     .globl vkCmdWriteMicromapsPropertiesEXT
     .globl mdh_vkCmdWriteMicromapsPropertiesEXT
@@ -2326,7 +2668,7 @@ mdh_vkCmdWriteBufferMarkerAMD:
 vkCmdWriteMicromapsPropertiesEXT:
     .type mdh_vkCmdWriteMicromapsPropertiesEXT, %function
 mdh_vkCmdWriteMicromapsPropertiesEXT:
-    mov x16, #2326
+    mov x16, #2364
     b .Lhostcall
     .globl vkCmdWriteTimestamp
     .globl mdh_vkCmdWriteTimestamp
@@ -2335,7 +2677,7 @@ mdh_vkCmdWriteMicromapsPropertiesEXT:
 vkCmdWriteTimestamp:
     .type mdh_vkCmdWriteTimestamp, %function
 mdh_vkCmdWriteTimestamp:
-    mov x16, #2327
+    mov x16, #2365
     b .Lhostcall
     .globl vkCmdWriteTimestamp2
     .globl mdh_vkCmdWriteTimestamp2
@@ -2344,7 +2686,7 @@ mdh_vkCmdWriteTimestamp:
 vkCmdWriteTimestamp2:
     .type mdh_vkCmdWriteTimestamp2, %function
 mdh_vkCmdWriteTimestamp2:
-    mov x16, #2328
+    mov x16, #2366
     b .Lhostcall
     .globl vkCmdWriteTimestamp2KHR
     .globl mdh_vkCmdWriteTimestamp2KHR
@@ -2353,7 +2695,7 @@ mdh_vkCmdWriteTimestamp2:
 vkCmdWriteTimestamp2KHR:
     .type mdh_vkCmdWriteTimestamp2KHR, %function
 mdh_vkCmdWriteTimestamp2KHR:
-    mov x16, #2329
+    mov x16, #2367
     b .Lhostcall
     .globl vkCompileDeferredNV
     .globl mdh_vkCompileDeferredNV
@@ -2362,7 +2704,16 @@ mdh_vkCmdWriteTimestamp2KHR:
 vkCompileDeferredNV:
     .type mdh_vkCompileDeferredNV, %function
 mdh_vkCompileDeferredNV:
-    mov x16, #2330
+    mov x16, #2368
+    b .Lhostcall
+    .globl vkConvertCooperativeVectorMatrixNV
+    .globl mdh_vkConvertCooperativeVectorMatrixNV
+    .hidden mdh_vkConvertCooperativeVectorMatrixNV
+    .type vkConvertCooperativeVectorMatrixNV, %function
+vkConvertCooperativeVectorMatrixNV:
+    .type mdh_vkConvertCooperativeVectorMatrixNV, %function
+mdh_vkConvertCooperativeVectorMatrixNV:
+    mov x16, #2369
     b .Lhostcall
     .globl vkCopyAccelerationStructureKHR
     .globl mdh_vkCopyAccelerationStructureKHR
@@ -2371,7 +2722,7 @@ mdh_vkCompileDeferredNV:
 vkCopyAccelerationStructureKHR:
     .type mdh_vkCopyAccelerationStructureKHR, %function
 mdh_vkCopyAccelerationStructureKHR:
-    mov x16, #2331
+    mov x16, #2370
     b .Lhostcall
     .globl vkCopyAccelerationStructureToMemoryKHR
     .globl mdh_vkCopyAccelerationStructureToMemoryKHR
@@ -2380,7 +2731,16 @@ mdh_vkCopyAccelerationStructureKHR:
 vkCopyAccelerationStructureToMemoryKHR:
     .type mdh_vkCopyAccelerationStructureToMemoryKHR, %function
 mdh_vkCopyAccelerationStructureToMemoryKHR:
-    mov x16, #2332
+    mov x16, #2371
+    b .Lhostcall
+    .globl vkCopyImageToImage
+    .globl mdh_vkCopyImageToImage
+    .hidden mdh_vkCopyImageToImage
+    .type vkCopyImageToImage, %function
+vkCopyImageToImage:
+    .type mdh_vkCopyImageToImage, %function
+mdh_vkCopyImageToImage:
+    mov x16, #2372
     b .Lhostcall
     .globl vkCopyImageToImageEXT
     .globl mdh_vkCopyImageToImageEXT
@@ -2389,7 +2749,16 @@ mdh_vkCopyAccelerationStructureToMemoryKHR:
 vkCopyImageToImageEXT:
     .type mdh_vkCopyImageToImageEXT, %function
 mdh_vkCopyImageToImageEXT:
-    mov x16, #2333
+    mov x16, #2373
+    b .Lhostcall
+    .globl vkCopyImageToMemory
+    .globl mdh_vkCopyImageToMemory
+    .hidden mdh_vkCopyImageToMemory
+    .type vkCopyImageToMemory, %function
+vkCopyImageToMemory:
+    .type mdh_vkCopyImageToMemory, %function
+mdh_vkCopyImageToMemory:
+    mov x16, #2374
     b .Lhostcall
     .globl vkCopyImageToMemoryEXT
     .globl mdh_vkCopyImageToMemoryEXT
@@ -2398,7 +2767,7 @@ mdh_vkCopyImageToImageEXT:
 vkCopyImageToMemoryEXT:
     .type mdh_vkCopyImageToMemoryEXT, %function
 mdh_vkCopyImageToMemoryEXT:
-    mov x16, #2334
+    mov x16, #2375
     b .Lhostcall
     .globl vkCopyMemoryToAccelerationStructureKHR
     .globl mdh_vkCopyMemoryToAccelerationStructureKHR
@@ -2407,7 +2776,16 @@ mdh_vkCopyImageToMemoryEXT:
 vkCopyMemoryToAccelerationStructureKHR:
     .type mdh_vkCopyMemoryToAccelerationStructureKHR, %function
 mdh_vkCopyMemoryToAccelerationStructureKHR:
-    mov x16, #2335
+    mov x16, #2376
+    b .Lhostcall
+    .globl vkCopyMemoryToImage
+    .globl mdh_vkCopyMemoryToImage
+    .hidden mdh_vkCopyMemoryToImage
+    .type vkCopyMemoryToImage, %function
+vkCopyMemoryToImage:
+    .type mdh_vkCopyMemoryToImage, %function
+mdh_vkCopyMemoryToImage:
+    mov x16, #2377
     b .Lhostcall
     .globl vkCopyMemoryToImageEXT
     .globl mdh_vkCopyMemoryToImageEXT
@@ -2416,7 +2794,7 @@ mdh_vkCopyMemoryToAccelerationStructureKHR:
 vkCopyMemoryToImageEXT:
     .type mdh_vkCopyMemoryToImageEXT, %function
 mdh_vkCopyMemoryToImageEXT:
-    mov x16, #2336
+    mov x16, #2378
     b .Lhostcall
     .globl vkCopyMemoryToMicromapEXT
     .globl mdh_vkCopyMemoryToMicromapEXT
@@ -2425,7 +2803,7 @@ mdh_vkCopyMemoryToImageEXT:
 vkCopyMemoryToMicromapEXT:
     .type mdh_vkCopyMemoryToMicromapEXT, %function
 mdh_vkCopyMemoryToMicromapEXT:
-    mov x16, #2337
+    mov x16, #2379
     b .Lhostcall
     .globl vkCopyMicromapEXT
     .globl mdh_vkCopyMicromapEXT
@@ -2434,7 +2812,7 @@ mdh_vkCopyMemoryToMicromapEXT:
 vkCopyMicromapEXT:
     .type mdh_vkCopyMicromapEXT, %function
 mdh_vkCopyMicromapEXT:
-    mov x16, #2338
+    mov x16, #2380
     b .Lhostcall
     .globl vkCopyMicromapToMemoryEXT
     .globl mdh_vkCopyMicromapToMemoryEXT
@@ -2443,7 +2821,7 @@ mdh_vkCopyMicromapEXT:
 vkCopyMicromapToMemoryEXT:
     .type mdh_vkCopyMicromapToMemoryEXT, %function
 mdh_vkCopyMicromapToMemoryEXT:
-    mov x16, #2339
+    mov x16, #2381
     b .Lhostcall
     .globl vkCreateAccelerationStructureKHR
     .globl mdh_vkCreateAccelerationStructureKHR
@@ -2453,7 +2831,7 @@ vkCreateAccelerationStructureKHR:
     .type mdh_vkCreateAccelerationStructureKHR, %function
 mdh_vkCreateAccelerationStructureKHR:
     mov x2, #0
-    mov x16, #2340
+    mov x16, #2382
     b .Lhostcall
     .globl vkCreateAccelerationStructureNV
     .globl mdh_vkCreateAccelerationStructureNV
@@ -2463,7 +2841,7 @@ vkCreateAccelerationStructureNV:
     .type mdh_vkCreateAccelerationStructureNV, %function
 mdh_vkCreateAccelerationStructureNV:
     mov x2, #0
-    mov x16, #2341
+    mov x16, #2383
     b .Lhostcall
     .globl vkCreateBuffer
     .globl mdh_vkCreateBuffer
@@ -2473,7 +2851,7 @@ vkCreateBuffer:
     .type mdh_vkCreateBuffer, %function
 mdh_vkCreateBuffer:
     mov x2, #0
-    mov x16, #2342
+    mov x16, #2384
     b .Lhostcall
     .globl vkCreateBufferView
     .globl mdh_vkCreateBufferView
@@ -2483,7 +2861,7 @@ vkCreateBufferView:
     .type mdh_vkCreateBufferView, %function
 mdh_vkCreateBufferView:
     mov x2, #0
-    mov x16, #2343
+    mov x16, #2385
     b .Lhostcall
     .globl vkCreateCommandPool
     .globl mdh_vkCreateCommandPool
@@ -2493,7 +2871,7 @@ vkCreateCommandPool:
     .type mdh_vkCreateCommandPool, %function
 mdh_vkCreateCommandPool:
     mov x2, #0
-    mov x16, #2344
+    mov x16, #2386
     b .Lhostcall
     .globl vkCreateComputePipelines
     .globl mdh_vkCreateComputePipelines
@@ -2503,7 +2881,7 @@ vkCreateComputePipelines:
     .type mdh_vkCreateComputePipelines, %function
 mdh_vkCreateComputePipelines:
     mov x4, #0
-    mov x16, #2345
+    mov x16, #2387
     b .Lhostcall
     .globl vkCreateCuFunctionNVX
     .globl mdh_vkCreateCuFunctionNVX
@@ -2513,7 +2891,7 @@ vkCreateCuFunctionNVX:
     .type mdh_vkCreateCuFunctionNVX, %function
 mdh_vkCreateCuFunctionNVX:
     mov x2, #0
-    mov x16, #2346
+    mov x16, #2388
     b .Lhostcall
     .globl vkCreateCuModuleNVX
     .globl mdh_vkCreateCuModuleNVX
@@ -2523,27 +2901,27 @@ vkCreateCuModuleNVX:
     .type mdh_vkCreateCuModuleNVX, %function
 mdh_vkCreateCuModuleNVX:
     mov x2, #0
-    mov x16, #2347
+    mov x16, #2389
     b .Lhostcall
-    .globl vkCreateCudaFunctionNV
-    .globl mdh_vkCreateCudaFunctionNV
-    .hidden mdh_vkCreateCudaFunctionNV
-    .type vkCreateCudaFunctionNV, %function
-vkCreateCudaFunctionNV:
-    .type mdh_vkCreateCudaFunctionNV, %function
-mdh_vkCreateCudaFunctionNV:
+    .globl vkCreateDataGraphPipelineSessionARM
+    .globl mdh_vkCreateDataGraphPipelineSessionARM
+    .hidden mdh_vkCreateDataGraphPipelineSessionARM
+    .type vkCreateDataGraphPipelineSessionARM, %function
+vkCreateDataGraphPipelineSessionARM:
+    .type mdh_vkCreateDataGraphPipelineSessionARM, %function
+mdh_vkCreateDataGraphPipelineSessionARM:
     mov x2, #0
-    mov x16, #2348
+    mov x16, #2390
     b .Lhostcall
-    .globl vkCreateCudaModuleNV
-    .globl mdh_vkCreateCudaModuleNV
-    .hidden mdh_vkCreateCudaModuleNV
-    .type vkCreateCudaModuleNV, %function
-vkCreateCudaModuleNV:
-    .type mdh_vkCreateCudaModuleNV, %function
-mdh_vkCreateCudaModuleNV:
-    mov x2, #0
-    mov x16, #2349
+    .globl vkCreateDataGraphPipelinesARM
+    .globl mdh_vkCreateDataGraphPipelinesARM
+    .hidden mdh_vkCreateDataGraphPipelinesARM
+    .type vkCreateDataGraphPipelinesARM, %function
+vkCreateDataGraphPipelinesARM:
+    .type mdh_vkCreateDataGraphPipelinesARM, %function
+mdh_vkCreateDataGraphPipelinesARM:
+    mov x5, #0
+    mov x16, #2391
     b .Lhostcall
     .globl vkCreateDeferredOperationKHR
     .globl mdh_vkCreateDeferredOperationKHR
@@ -2553,7 +2931,7 @@ vkCreateDeferredOperationKHR:
     .type mdh_vkCreateDeferredOperationKHR, %function
 mdh_vkCreateDeferredOperationKHR:
     mov x1, #0
-    mov x16, #2352
+    mov x16, #2394
     b .Lhostcall
     .globl vkCreateDescriptorPool
     .globl mdh_vkCreateDescriptorPool
@@ -2563,7 +2941,7 @@ vkCreateDescriptorPool:
     .type mdh_vkCreateDescriptorPool, %function
 mdh_vkCreateDescriptorPool:
     mov x2, #0
-    mov x16, #2353
+    mov x16, #2395
     b .Lhostcall
     .globl vkCreateDescriptorSetLayout
     .globl mdh_vkCreateDescriptorSetLayout
@@ -2573,7 +2951,7 @@ vkCreateDescriptorSetLayout:
     .type mdh_vkCreateDescriptorSetLayout, %function
 mdh_vkCreateDescriptorSetLayout:
     mov x2, #0
-    mov x16, #2354
+    mov x16, #2396
     b .Lhostcall
     .globl vkCreateDescriptorUpdateTemplate
     .globl mdh_vkCreateDescriptorUpdateTemplate
@@ -2583,7 +2961,7 @@ vkCreateDescriptorUpdateTemplate:
     .type mdh_vkCreateDescriptorUpdateTemplate, %function
 mdh_vkCreateDescriptorUpdateTemplate:
     mov x2, #0
-    mov x16, #2355
+    mov x16, #2397
     b .Lhostcall
     .globl vkCreateDescriptorUpdateTemplateKHR
     .globl mdh_vkCreateDescriptorUpdateTemplateKHR
@@ -2593,14 +2971,14 @@ vkCreateDescriptorUpdateTemplateKHR:
     .type mdh_vkCreateDescriptorUpdateTemplateKHR, %function
 mdh_vkCreateDescriptorUpdateTemplateKHR:
     mov x2, #0
-    mov x16, #2356
+    mov x16, #2398
     b .Lhostcall
     .globl mdh_vkCreateDevice
     .hidden mdh_vkCreateDevice
     .type mdh_vkCreateDevice, %function
 mdh_vkCreateDevice:
     mov x2, #0
-    mov x16, #2357
+    mov x16, #2399
     b .Lhostcall
     .globl vkCreateDisplayModeKHR
     .globl mdh_vkCreateDisplayModeKHR
@@ -2610,7 +2988,7 @@ vkCreateDisplayModeKHR:
     .type mdh_vkCreateDisplayModeKHR, %function
 mdh_vkCreateDisplayModeKHR:
     mov x3, #0
-    mov x16, #2358
+    mov x16, #2400
     b .Lhostcall
     .globl vkCreateDisplayPlaneSurfaceKHR
     .globl mdh_vkCreateDisplayPlaneSurfaceKHR
@@ -2629,7 +3007,17 @@ vkCreateEvent:
     .type mdh_vkCreateEvent, %function
 mdh_vkCreateEvent:
     mov x2, #0
-    mov x16, #2360
+    mov x16, #2402
+    b .Lhostcall
+    .globl vkCreateExternalComputeQueueNV
+    .globl mdh_vkCreateExternalComputeQueueNV
+    .hidden mdh_vkCreateExternalComputeQueueNV
+    .type vkCreateExternalComputeQueueNV, %function
+vkCreateExternalComputeQueueNV:
+    .type mdh_vkCreateExternalComputeQueueNV, %function
+mdh_vkCreateExternalComputeQueueNV:
+    mov x2, #0
+    mov x16, #2403
     b .Lhostcall
     .globl vkCreateFence
     .globl mdh_vkCreateFence
@@ -2639,7 +3027,7 @@ vkCreateFence:
     .type mdh_vkCreateFence, %function
 mdh_vkCreateFence:
     mov x2, #0
-    mov x16, #2361
+    mov x16, #2404
     b .Lhostcall
     .globl vkCreateFramebuffer
     .globl mdh_vkCreateFramebuffer
@@ -2649,7 +3037,7 @@ vkCreateFramebuffer:
     .type mdh_vkCreateFramebuffer, %function
 mdh_vkCreateFramebuffer:
     mov x2, #0
-    mov x16, #2362
+    mov x16, #2405
     b .Lhostcall
     .globl vkCreateGraphicsPipelines
     .globl mdh_vkCreateGraphicsPipelines
@@ -2659,7 +3047,7 @@ vkCreateGraphicsPipelines:
     .type mdh_vkCreateGraphicsPipelines, %function
 mdh_vkCreateGraphicsPipelines:
     mov x4, #0
-    mov x16, #2363
+    mov x16, #2406
     b .Lhostcall
     .globl vkCreateHeadlessSurfaceEXT
     .globl mdh_vkCreateHeadlessSurfaceEXT
@@ -2678,7 +3066,7 @@ vkCreateImage:
     .type mdh_vkCreateImage, %function
 mdh_vkCreateImage:
     mov x2, #0
-    mov x16, #2365
+    mov x16, #2408
     b .Lhostcall
     .globl vkCreateImageView
     .globl mdh_vkCreateImageView
@@ -2688,7 +3076,17 @@ vkCreateImageView:
     .type mdh_vkCreateImageView, %function
 mdh_vkCreateImageView:
     mov x2, #0
-    mov x16, #2366
+    mov x16, #2409
+    b .Lhostcall
+    .globl vkCreateIndirectCommandsLayoutEXT
+    .globl mdh_vkCreateIndirectCommandsLayoutEXT
+    .hidden mdh_vkCreateIndirectCommandsLayoutEXT
+    .type vkCreateIndirectCommandsLayoutEXT, %function
+vkCreateIndirectCommandsLayoutEXT:
+    .type mdh_vkCreateIndirectCommandsLayoutEXT, %function
+mdh_vkCreateIndirectCommandsLayoutEXT:
+    mov x2, #0
+    mov x16, #2410
     b .Lhostcall
     .globl vkCreateIndirectCommandsLayoutNV
     .globl mdh_vkCreateIndirectCommandsLayoutNV
@@ -2698,14 +3096,24 @@ vkCreateIndirectCommandsLayoutNV:
     .type mdh_vkCreateIndirectCommandsLayoutNV, %function
 mdh_vkCreateIndirectCommandsLayoutNV:
     mov x2, #0
-    mov x16, #2367
+    mov x16, #2411
+    b .Lhostcall
+    .globl vkCreateIndirectExecutionSetEXT
+    .globl mdh_vkCreateIndirectExecutionSetEXT
+    .hidden mdh_vkCreateIndirectExecutionSetEXT
+    .type vkCreateIndirectExecutionSetEXT, %function
+vkCreateIndirectExecutionSetEXT:
+    .type mdh_vkCreateIndirectExecutionSetEXT, %function
+mdh_vkCreateIndirectExecutionSetEXT:
+    mov x2, #0
+    mov x16, #2412
     b .Lhostcall
     .globl mdh_vkCreateInstance
     .hidden mdh_vkCreateInstance
     .type mdh_vkCreateInstance, %function
 mdh_vkCreateInstance:
     mov x1, #0
-    mov x16, #2368
+    mov x16, #2413
     b .Lhostcall
     .globl vkCreateMicromapEXT
     .globl mdh_vkCreateMicromapEXT
@@ -2715,7 +3123,7 @@ vkCreateMicromapEXT:
     .type mdh_vkCreateMicromapEXT, %function
 mdh_vkCreateMicromapEXT:
     mov x2, #0
-    mov x16, #2369
+    mov x16, #2414
     b .Lhostcall
     .globl vkCreateOpticalFlowSessionNV
     .globl mdh_vkCreateOpticalFlowSessionNV
@@ -2725,7 +3133,17 @@ vkCreateOpticalFlowSessionNV:
     .type mdh_vkCreateOpticalFlowSessionNV, %function
 mdh_vkCreateOpticalFlowSessionNV:
     mov x2, #0
-    mov x16, #2370
+    mov x16, #2415
+    b .Lhostcall
+    .globl vkCreatePipelineBinariesKHR
+    .globl mdh_vkCreatePipelineBinariesKHR
+    .hidden mdh_vkCreatePipelineBinariesKHR
+    .type vkCreatePipelineBinariesKHR, %function
+vkCreatePipelineBinariesKHR:
+    .type mdh_vkCreatePipelineBinariesKHR, %function
+mdh_vkCreatePipelineBinariesKHR:
+    mov x2, #0
+    mov x16, #2416
     b .Lhostcall
     .globl vkCreatePipelineCache
     .globl mdh_vkCreatePipelineCache
@@ -2735,7 +3153,7 @@ vkCreatePipelineCache:
     .type mdh_vkCreatePipelineCache, %function
 mdh_vkCreatePipelineCache:
     mov x2, #0
-    mov x16, #2371
+    mov x16, #2417
     b .Lhostcall
     .globl vkCreatePipelineLayout
     .globl mdh_vkCreatePipelineLayout
@@ -2745,7 +3163,7 @@ vkCreatePipelineLayout:
     .type mdh_vkCreatePipelineLayout, %function
 mdh_vkCreatePipelineLayout:
     mov x2, #0
-    mov x16, #2372
+    mov x16, #2418
     b .Lhostcall
     .globl vkCreatePrivateDataSlot
     .globl mdh_vkCreatePrivateDataSlot
@@ -2755,7 +3173,7 @@ vkCreatePrivateDataSlot:
     .type mdh_vkCreatePrivateDataSlot, %function
 mdh_vkCreatePrivateDataSlot:
     mov x2, #0
-    mov x16, #2373
+    mov x16, #2419
     b .Lhostcall
     .globl vkCreatePrivateDataSlotEXT
     .globl mdh_vkCreatePrivateDataSlotEXT
@@ -2765,7 +3183,7 @@ vkCreatePrivateDataSlotEXT:
     .type mdh_vkCreatePrivateDataSlotEXT, %function
 mdh_vkCreatePrivateDataSlotEXT:
     mov x2, #0
-    mov x16, #2374
+    mov x16, #2420
     b .Lhostcall
     .globl vkCreateQueryPool
     .globl mdh_vkCreateQueryPool
@@ -2775,7 +3193,7 @@ vkCreateQueryPool:
     .type mdh_vkCreateQueryPool, %function
 mdh_vkCreateQueryPool:
     mov x2, #0
-    mov x16, #2375
+    mov x16, #2421
     b .Lhostcall
     .globl vkCreateRayTracingPipelinesKHR
     .globl mdh_vkCreateRayTracingPipelinesKHR
@@ -2785,7 +3203,7 @@ vkCreateRayTracingPipelinesKHR:
     .type mdh_vkCreateRayTracingPipelinesKHR, %function
 mdh_vkCreateRayTracingPipelinesKHR:
     mov x5, #0
-    mov x16, #2376
+    mov x16, #2422
     b .Lhostcall
     .globl vkCreateRayTracingPipelinesNV
     .globl mdh_vkCreateRayTracingPipelinesNV
@@ -2795,7 +3213,7 @@ vkCreateRayTracingPipelinesNV:
     .type mdh_vkCreateRayTracingPipelinesNV, %function
 mdh_vkCreateRayTracingPipelinesNV:
     mov x4, #0
-    mov x16, #2377
+    mov x16, #2423
     b .Lhostcall
     .globl vkCreateRenderPass
     .globl mdh_vkCreateRenderPass
@@ -2805,7 +3223,7 @@ vkCreateRenderPass:
     .type mdh_vkCreateRenderPass, %function
 mdh_vkCreateRenderPass:
     mov x2, #0
-    mov x16, #2378
+    mov x16, #2424
     b .Lhostcall
     .globl vkCreateRenderPass2
     .globl mdh_vkCreateRenderPass2
@@ -2815,7 +3233,7 @@ vkCreateRenderPass2:
     .type mdh_vkCreateRenderPass2, %function
 mdh_vkCreateRenderPass2:
     mov x2, #0
-    mov x16, #2379
+    mov x16, #2425
     b .Lhostcall
     .globl vkCreateRenderPass2KHR
     .globl mdh_vkCreateRenderPass2KHR
@@ -2825,7 +3243,7 @@ vkCreateRenderPass2KHR:
     .type mdh_vkCreateRenderPass2KHR, %function
 mdh_vkCreateRenderPass2KHR:
     mov x2, #0
-    mov x16, #2380
+    mov x16, #2426
     b .Lhostcall
     .globl vkCreateSampler
     .globl mdh_vkCreateSampler
@@ -2835,7 +3253,7 @@ vkCreateSampler:
     .type mdh_vkCreateSampler, %function
 mdh_vkCreateSampler:
     mov x2, #0
-    mov x16, #2381
+    mov x16, #2427
     b .Lhostcall
     .globl vkCreateSamplerYcbcrConversion
     .globl mdh_vkCreateSamplerYcbcrConversion
@@ -2845,7 +3263,7 @@ vkCreateSamplerYcbcrConversion:
     .type mdh_vkCreateSamplerYcbcrConversion, %function
 mdh_vkCreateSamplerYcbcrConversion:
     mov x2, #0
-    mov x16, #2382
+    mov x16, #2428
     b .Lhostcall
     .globl vkCreateSamplerYcbcrConversionKHR
     .globl mdh_vkCreateSamplerYcbcrConversionKHR
@@ -2855,7 +3273,7 @@ vkCreateSamplerYcbcrConversionKHR:
     .type mdh_vkCreateSamplerYcbcrConversionKHR, %function
 mdh_vkCreateSamplerYcbcrConversionKHR:
     mov x2, #0
-    mov x16, #2383
+    mov x16, #2429
     b .Lhostcall
     .globl vkCreateSemaphore
     .globl mdh_vkCreateSemaphore
@@ -2865,7 +3283,7 @@ vkCreateSemaphore:
     .type mdh_vkCreateSemaphore, %function
 mdh_vkCreateSemaphore:
     mov x2, #0
-    mov x16, #2384
+    mov x16, #2430
     b .Lhostcall
     .globl vkCreateShaderModule
     .globl mdh_vkCreateShaderModule
@@ -2875,7 +3293,7 @@ vkCreateShaderModule:
     .type mdh_vkCreateShaderModule, %function
 mdh_vkCreateShaderModule:
     mov x2, #0
-    mov x16, #2385
+    mov x16, #2431
     b .Lhostcall
     .globl vkCreateShadersEXT
     .globl mdh_vkCreateShadersEXT
@@ -2885,7 +3303,7 @@ vkCreateShadersEXT:
     .type mdh_vkCreateShadersEXT, %function
 mdh_vkCreateShadersEXT:
     mov x3, #0
-    mov x16, #2386
+    mov x16, #2432
     b .Lhostcall
     .globl vkCreateSharedSwapchainsKHR
     .globl mdh_vkCreateSharedSwapchainsKHR
@@ -2896,6 +3314,26 @@ vkCreateSharedSwapchainsKHR:
 mdh_vkCreateSharedSwapchainsKHR:
     mov x0, #0
     ret
+    .globl vkCreateTensorARM
+    .globl mdh_vkCreateTensorARM
+    .hidden mdh_vkCreateTensorARM
+    .type vkCreateTensorARM, %function
+vkCreateTensorARM:
+    .type mdh_vkCreateTensorARM, %function
+mdh_vkCreateTensorARM:
+    mov x2, #0
+    mov x16, #2435
+    b .Lhostcall
+    .globl vkCreateTensorViewARM
+    .globl mdh_vkCreateTensorViewARM
+    .hidden mdh_vkCreateTensorViewARM
+    .type vkCreateTensorViewARM, %function
+vkCreateTensorViewARM:
+    .type mdh_vkCreateTensorViewARM, %function
+mdh_vkCreateTensorViewARM:
+    mov x2, #0
+    mov x16, #2436
+    b .Lhostcall
     .globl vkCreateValidationCacheEXT
     .globl mdh_vkCreateValidationCacheEXT
     .hidden mdh_vkCreateValidationCacheEXT
@@ -2904,7 +3342,7 @@ vkCreateValidationCacheEXT:
     .type mdh_vkCreateValidationCacheEXT, %function
 mdh_vkCreateValidationCacheEXT:
     mov x2, #0
-    mov x16, #2389
+    mov x16, #2437
     b .Lhostcall
     .globl vkCreateVideoSessionKHR
     .globl mdh_vkCreateVideoSessionKHR
@@ -2914,7 +3352,7 @@ vkCreateVideoSessionKHR:
     .type mdh_vkCreateVideoSessionKHR, %function
 mdh_vkCreateVideoSessionKHR:
     mov x2, #0
-    mov x16, #2390
+    mov x16, #2438
     b .Lhostcall
     .globl vkCreateVideoSessionParametersKHR
     .globl mdh_vkCreateVideoSessionParametersKHR
@@ -2924,7 +3362,7 @@ vkCreateVideoSessionParametersKHR:
     .type mdh_vkCreateVideoSessionParametersKHR, %function
 mdh_vkCreateVideoSessionParametersKHR:
     mov x2, #0
-    mov x16, #2391
+    mov x16, #2439
     b .Lhostcall
     .globl vkDebugMarkerSetObjectNameEXT
     .globl mdh_vkDebugMarkerSetObjectNameEXT
@@ -2933,7 +3371,7 @@ mdh_vkCreateVideoSessionParametersKHR:
 vkDebugMarkerSetObjectNameEXT:
     .type mdh_vkDebugMarkerSetObjectNameEXT, %function
 mdh_vkDebugMarkerSetObjectNameEXT:
-    mov x16, #2392
+    mov x16, #2440
     b .Lhostcall
     .globl vkDebugMarkerSetObjectTagEXT
     .globl mdh_vkDebugMarkerSetObjectTagEXT
@@ -2942,7 +3380,7 @@ mdh_vkDebugMarkerSetObjectNameEXT:
 vkDebugMarkerSetObjectTagEXT:
     .type mdh_vkDebugMarkerSetObjectTagEXT, %function
 mdh_vkDebugMarkerSetObjectTagEXT:
-    mov x16, #2393
+    mov x16, #2441
     b .Lhostcall
     .globl vkDeferredOperationJoinKHR
     .globl mdh_vkDeferredOperationJoinKHR
@@ -2951,7 +3389,7 @@ mdh_vkDebugMarkerSetObjectTagEXT:
 vkDeferredOperationJoinKHR:
     .type mdh_vkDeferredOperationJoinKHR, %function
 mdh_vkDeferredOperationJoinKHR:
-    mov x16, #2395
+    mov x16, #2443
     b .Lhostcall
     .globl vkDestroyAccelerationStructureKHR
     .globl mdh_vkDestroyAccelerationStructureKHR
@@ -2961,7 +3399,7 @@ vkDestroyAccelerationStructureKHR:
     .type mdh_vkDestroyAccelerationStructureKHR, %function
 mdh_vkDestroyAccelerationStructureKHR:
     mov x2, #0
-    mov x16, #2396
+    mov x16, #2444
     b .Lhostcall
     .globl vkDestroyAccelerationStructureNV
     .globl mdh_vkDestroyAccelerationStructureNV
@@ -2971,7 +3409,7 @@ vkDestroyAccelerationStructureNV:
     .type mdh_vkDestroyAccelerationStructureNV, %function
 mdh_vkDestroyAccelerationStructureNV:
     mov x2, #0
-    mov x16, #2397
+    mov x16, #2445
     b .Lhostcall
     .globl vkDestroyBuffer
     .globl mdh_vkDestroyBuffer
@@ -2981,7 +3419,7 @@ vkDestroyBuffer:
     .type mdh_vkDestroyBuffer, %function
 mdh_vkDestroyBuffer:
     mov x2, #0
-    mov x16, #2398
+    mov x16, #2446
     b .Lhostcall
     .globl vkDestroyBufferView
     .globl mdh_vkDestroyBufferView
@@ -2991,7 +3429,7 @@ vkDestroyBufferView:
     .type mdh_vkDestroyBufferView, %function
 mdh_vkDestroyBufferView:
     mov x2, #0
-    mov x16, #2399
+    mov x16, #2447
     b .Lhostcall
     .globl vkDestroyCommandPool
     .globl mdh_vkDestroyCommandPool
@@ -3001,7 +3439,7 @@ vkDestroyCommandPool:
     .type mdh_vkDestroyCommandPool, %function
 mdh_vkDestroyCommandPool:
     mov x2, #0
-    mov x16, #2400
+    mov x16, #2448
     b .Lhostcall
     .globl vkDestroyCuFunctionNVX
     .globl mdh_vkDestroyCuFunctionNVX
@@ -3011,7 +3449,7 @@ vkDestroyCuFunctionNVX:
     .type mdh_vkDestroyCuFunctionNVX, %function
 mdh_vkDestroyCuFunctionNVX:
     mov x2, #0
-    mov x16, #2401
+    mov x16, #2449
     b .Lhostcall
     .globl vkDestroyCuModuleNVX
     .globl mdh_vkDestroyCuModuleNVX
@@ -3021,27 +3459,17 @@ vkDestroyCuModuleNVX:
     .type mdh_vkDestroyCuModuleNVX, %function
 mdh_vkDestroyCuModuleNVX:
     mov x2, #0
-    mov x16, #2402
+    mov x16, #2450
     b .Lhostcall
-    .globl vkDestroyCudaFunctionNV
-    .globl mdh_vkDestroyCudaFunctionNV
-    .hidden mdh_vkDestroyCudaFunctionNV
-    .type vkDestroyCudaFunctionNV, %function
-vkDestroyCudaFunctionNV:
-    .type mdh_vkDestroyCudaFunctionNV, %function
-mdh_vkDestroyCudaFunctionNV:
+    .globl vkDestroyDataGraphPipelineSessionARM
+    .globl mdh_vkDestroyDataGraphPipelineSessionARM
+    .hidden mdh_vkDestroyDataGraphPipelineSessionARM
+    .type vkDestroyDataGraphPipelineSessionARM, %function
+vkDestroyDataGraphPipelineSessionARM:
+    .type mdh_vkDestroyDataGraphPipelineSessionARM, %function
+mdh_vkDestroyDataGraphPipelineSessionARM:
     mov x2, #0
-    mov x16, #2403
-    b .Lhostcall
-    .globl vkDestroyCudaModuleNV
-    .globl mdh_vkDestroyCudaModuleNV
-    .hidden mdh_vkDestroyCudaModuleNV
-    .type vkDestroyCudaModuleNV, %function
-vkDestroyCudaModuleNV:
-    .type mdh_vkDestroyCudaModuleNV, %function
-mdh_vkDestroyCudaModuleNV:
-    mov x2, #0
-    mov x16, #2404
+    mov x16, #2451
     b .Lhostcall
     .globl vkDestroyDeferredOperationKHR
     .globl mdh_vkDestroyDeferredOperationKHR
@@ -3051,7 +3479,7 @@ vkDestroyDeferredOperationKHR:
     .type mdh_vkDestroyDeferredOperationKHR, %function
 mdh_vkDestroyDeferredOperationKHR:
     mov x2, #0
-    mov x16, #2407
+    mov x16, #2454
     b .Lhostcall
     .globl vkDestroyDescriptorPool
     .globl mdh_vkDestroyDescriptorPool
@@ -3061,7 +3489,7 @@ vkDestroyDescriptorPool:
     .type mdh_vkDestroyDescriptorPool, %function
 mdh_vkDestroyDescriptorPool:
     mov x2, #0
-    mov x16, #2408
+    mov x16, #2455
     b .Lhostcall
     .globl vkDestroyDescriptorSetLayout
     .globl mdh_vkDestroyDescriptorSetLayout
@@ -3071,7 +3499,7 @@ vkDestroyDescriptorSetLayout:
     .type mdh_vkDestroyDescriptorSetLayout, %function
 mdh_vkDestroyDescriptorSetLayout:
     mov x2, #0
-    mov x16, #2409
+    mov x16, #2456
     b .Lhostcall
     .globl vkDestroyDescriptorUpdateTemplate
     .globl mdh_vkDestroyDescriptorUpdateTemplate
@@ -3081,7 +3509,7 @@ vkDestroyDescriptorUpdateTemplate:
     .type mdh_vkDestroyDescriptorUpdateTemplate, %function
 mdh_vkDestroyDescriptorUpdateTemplate:
     mov x2, #0
-    mov x16, #2410
+    mov x16, #2457
     b .Lhostcall
     .globl vkDestroyDescriptorUpdateTemplateKHR
     .globl mdh_vkDestroyDescriptorUpdateTemplateKHR
@@ -3091,14 +3519,14 @@ vkDestroyDescriptorUpdateTemplateKHR:
     .type mdh_vkDestroyDescriptorUpdateTemplateKHR, %function
 mdh_vkDestroyDescriptorUpdateTemplateKHR:
     mov x2, #0
-    mov x16, #2411
+    mov x16, #2458
     b .Lhostcall
     .globl mdh_vkDestroyDevice
     .hidden mdh_vkDestroyDevice
     .type mdh_vkDestroyDevice, %function
 mdh_vkDestroyDevice:
     mov x1, #0
-    mov x16, #2412
+    mov x16, #2459
     b .Lhostcall
     .globl vkDestroyEvent
     .globl mdh_vkDestroyEvent
@@ -3108,7 +3536,17 @@ vkDestroyEvent:
     .type mdh_vkDestroyEvent, %function
 mdh_vkDestroyEvent:
     mov x2, #0
-    mov x16, #2413
+    mov x16, #2460
+    b .Lhostcall
+    .globl vkDestroyExternalComputeQueueNV
+    .globl mdh_vkDestroyExternalComputeQueueNV
+    .hidden mdh_vkDestroyExternalComputeQueueNV
+    .type vkDestroyExternalComputeQueueNV, %function
+vkDestroyExternalComputeQueueNV:
+    .type mdh_vkDestroyExternalComputeQueueNV, %function
+mdh_vkDestroyExternalComputeQueueNV:
+    mov x2, #0
+    mov x16, #2461
     b .Lhostcall
     .globl vkDestroyFence
     .globl mdh_vkDestroyFence
@@ -3118,7 +3556,7 @@ vkDestroyFence:
     .type mdh_vkDestroyFence, %function
 mdh_vkDestroyFence:
     mov x2, #0
-    mov x16, #2414
+    mov x16, #2462
     b .Lhostcall
     .globl vkDestroyFramebuffer
     .globl mdh_vkDestroyFramebuffer
@@ -3128,7 +3566,7 @@ vkDestroyFramebuffer:
     .type mdh_vkDestroyFramebuffer, %function
 mdh_vkDestroyFramebuffer:
     mov x2, #0
-    mov x16, #2415
+    mov x16, #2463
     b .Lhostcall
     .globl vkDestroyImage
     .globl mdh_vkDestroyImage
@@ -3138,7 +3576,7 @@ vkDestroyImage:
     .type mdh_vkDestroyImage, %function
 mdh_vkDestroyImage:
     mov x2, #0
-    mov x16, #2416
+    mov x16, #2464
     b .Lhostcall
     .globl vkDestroyImageView
     .globl mdh_vkDestroyImageView
@@ -3148,7 +3586,17 @@ vkDestroyImageView:
     .type mdh_vkDestroyImageView, %function
 mdh_vkDestroyImageView:
     mov x2, #0
-    mov x16, #2417
+    mov x16, #2465
+    b .Lhostcall
+    .globl vkDestroyIndirectCommandsLayoutEXT
+    .globl mdh_vkDestroyIndirectCommandsLayoutEXT
+    .hidden mdh_vkDestroyIndirectCommandsLayoutEXT
+    .type vkDestroyIndirectCommandsLayoutEXT, %function
+vkDestroyIndirectCommandsLayoutEXT:
+    .type mdh_vkDestroyIndirectCommandsLayoutEXT, %function
+mdh_vkDestroyIndirectCommandsLayoutEXT:
+    mov x2, #0
+    mov x16, #2466
     b .Lhostcall
     .globl vkDestroyIndirectCommandsLayoutNV
     .globl mdh_vkDestroyIndirectCommandsLayoutNV
@@ -3158,7 +3606,17 @@ vkDestroyIndirectCommandsLayoutNV:
     .type mdh_vkDestroyIndirectCommandsLayoutNV, %function
 mdh_vkDestroyIndirectCommandsLayoutNV:
     mov x2, #0
-    mov x16, #2418
+    mov x16, #2467
+    b .Lhostcall
+    .globl vkDestroyIndirectExecutionSetEXT
+    .globl mdh_vkDestroyIndirectExecutionSetEXT
+    .hidden mdh_vkDestroyIndirectExecutionSetEXT
+    .type vkDestroyIndirectExecutionSetEXT, %function
+vkDestroyIndirectExecutionSetEXT:
+    .type mdh_vkDestroyIndirectExecutionSetEXT, %function
+mdh_vkDestroyIndirectExecutionSetEXT:
+    mov x2, #0
+    mov x16, #2468
     b .Lhostcall
     .globl vkDestroyInstance
     .globl mdh_vkDestroyInstance
@@ -3168,7 +3626,7 @@ vkDestroyInstance:
     .type mdh_vkDestroyInstance, %function
 mdh_vkDestroyInstance:
     mov x1, #0
-    mov x16, #2419
+    mov x16, #2469
     b .Lhostcall
     .globl vkDestroyMicromapEXT
     .globl mdh_vkDestroyMicromapEXT
@@ -3178,7 +3636,7 @@ vkDestroyMicromapEXT:
     .type mdh_vkDestroyMicromapEXT, %function
 mdh_vkDestroyMicromapEXT:
     mov x2, #0
-    mov x16, #2420
+    mov x16, #2470
     b .Lhostcall
     .globl vkDestroyOpticalFlowSessionNV
     .globl mdh_vkDestroyOpticalFlowSessionNV
@@ -3188,7 +3646,7 @@ vkDestroyOpticalFlowSessionNV:
     .type mdh_vkDestroyOpticalFlowSessionNV, %function
 mdh_vkDestroyOpticalFlowSessionNV:
     mov x2, #0
-    mov x16, #2421
+    mov x16, #2471
     b .Lhostcall
     .globl vkDestroyPipeline
     .globl mdh_vkDestroyPipeline
@@ -3198,7 +3656,17 @@ vkDestroyPipeline:
     .type mdh_vkDestroyPipeline, %function
 mdh_vkDestroyPipeline:
     mov x2, #0
-    mov x16, #2422
+    mov x16, #2472
+    b .Lhostcall
+    .globl vkDestroyPipelineBinaryKHR
+    .globl mdh_vkDestroyPipelineBinaryKHR
+    .hidden mdh_vkDestroyPipelineBinaryKHR
+    .type vkDestroyPipelineBinaryKHR, %function
+vkDestroyPipelineBinaryKHR:
+    .type mdh_vkDestroyPipelineBinaryKHR, %function
+mdh_vkDestroyPipelineBinaryKHR:
+    mov x2, #0
+    mov x16, #2473
     b .Lhostcall
     .globl vkDestroyPipelineCache
     .globl mdh_vkDestroyPipelineCache
@@ -3208,7 +3676,7 @@ vkDestroyPipelineCache:
     .type mdh_vkDestroyPipelineCache, %function
 mdh_vkDestroyPipelineCache:
     mov x2, #0
-    mov x16, #2423
+    mov x16, #2474
     b .Lhostcall
     .globl vkDestroyPipelineLayout
     .globl mdh_vkDestroyPipelineLayout
@@ -3218,7 +3686,7 @@ vkDestroyPipelineLayout:
     .type mdh_vkDestroyPipelineLayout, %function
 mdh_vkDestroyPipelineLayout:
     mov x2, #0
-    mov x16, #2424
+    mov x16, #2475
     b .Lhostcall
     .globl vkDestroyPrivateDataSlot
     .globl mdh_vkDestroyPrivateDataSlot
@@ -3228,7 +3696,7 @@ vkDestroyPrivateDataSlot:
     .type mdh_vkDestroyPrivateDataSlot, %function
 mdh_vkDestroyPrivateDataSlot:
     mov x2, #0
-    mov x16, #2425
+    mov x16, #2476
     b .Lhostcall
     .globl vkDestroyPrivateDataSlotEXT
     .globl mdh_vkDestroyPrivateDataSlotEXT
@@ -3238,7 +3706,7 @@ vkDestroyPrivateDataSlotEXT:
     .type mdh_vkDestroyPrivateDataSlotEXT, %function
 mdh_vkDestroyPrivateDataSlotEXT:
     mov x2, #0
-    mov x16, #2426
+    mov x16, #2477
     b .Lhostcall
     .globl vkDestroyQueryPool
     .globl mdh_vkDestroyQueryPool
@@ -3248,7 +3716,7 @@ vkDestroyQueryPool:
     .type mdh_vkDestroyQueryPool, %function
 mdh_vkDestroyQueryPool:
     mov x2, #0
-    mov x16, #2427
+    mov x16, #2478
     b .Lhostcall
     .globl vkDestroyRenderPass
     .globl mdh_vkDestroyRenderPass
@@ -3258,7 +3726,7 @@ vkDestroyRenderPass:
     .type mdh_vkDestroyRenderPass, %function
 mdh_vkDestroyRenderPass:
     mov x2, #0
-    mov x16, #2428
+    mov x16, #2479
     b .Lhostcall
     .globl vkDestroySampler
     .globl mdh_vkDestroySampler
@@ -3268,7 +3736,7 @@ vkDestroySampler:
     .type mdh_vkDestroySampler, %function
 mdh_vkDestroySampler:
     mov x2, #0
-    mov x16, #2429
+    mov x16, #2480
     b .Lhostcall
     .globl vkDestroySamplerYcbcrConversion
     .globl mdh_vkDestroySamplerYcbcrConversion
@@ -3278,7 +3746,7 @@ vkDestroySamplerYcbcrConversion:
     .type mdh_vkDestroySamplerYcbcrConversion, %function
 mdh_vkDestroySamplerYcbcrConversion:
     mov x2, #0
-    mov x16, #2430
+    mov x16, #2481
     b .Lhostcall
     .globl vkDestroySamplerYcbcrConversionKHR
     .globl mdh_vkDestroySamplerYcbcrConversionKHR
@@ -3288,7 +3756,7 @@ vkDestroySamplerYcbcrConversionKHR:
     .type mdh_vkDestroySamplerYcbcrConversionKHR, %function
 mdh_vkDestroySamplerYcbcrConversionKHR:
     mov x2, #0
-    mov x16, #2431
+    mov x16, #2482
     b .Lhostcall
     .globl vkDestroySemaphore
     .globl mdh_vkDestroySemaphore
@@ -3298,7 +3766,7 @@ vkDestroySemaphore:
     .type mdh_vkDestroySemaphore, %function
 mdh_vkDestroySemaphore:
     mov x2, #0
-    mov x16, #2432
+    mov x16, #2483
     b .Lhostcall
     .globl vkDestroyShaderEXT
     .globl mdh_vkDestroyShaderEXT
@@ -3308,7 +3776,7 @@ vkDestroyShaderEXT:
     .type mdh_vkDestroyShaderEXT, %function
 mdh_vkDestroyShaderEXT:
     mov x2, #0
-    mov x16, #2433
+    mov x16, #2484
     b .Lhostcall
     .globl vkDestroyShaderModule
     .globl mdh_vkDestroyShaderModule
@@ -3318,7 +3786,27 @@ vkDestroyShaderModule:
     .type mdh_vkDestroyShaderModule, %function
 mdh_vkDestroyShaderModule:
     mov x2, #0
-    mov x16, #2434
+    mov x16, #2485
+    b .Lhostcall
+    .globl vkDestroyTensorARM
+    .globl mdh_vkDestroyTensorARM
+    .hidden mdh_vkDestroyTensorARM
+    .type vkDestroyTensorARM, %function
+vkDestroyTensorARM:
+    .type mdh_vkDestroyTensorARM, %function
+mdh_vkDestroyTensorARM:
+    mov x2, #0
+    mov x16, #2488
+    b .Lhostcall
+    .globl vkDestroyTensorViewARM
+    .globl mdh_vkDestroyTensorViewARM
+    .hidden mdh_vkDestroyTensorViewARM
+    .type vkDestroyTensorViewARM, %function
+vkDestroyTensorViewARM:
+    .type mdh_vkDestroyTensorViewARM, %function
+mdh_vkDestroyTensorViewARM:
+    mov x2, #0
+    mov x16, #2489
     b .Lhostcall
     .globl vkDestroyValidationCacheEXT
     .globl mdh_vkDestroyValidationCacheEXT
@@ -3328,7 +3816,7 @@ vkDestroyValidationCacheEXT:
     .type mdh_vkDestroyValidationCacheEXT, %function
 mdh_vkDestroyValidationCacheEXT:
     mov x2, #0
-    mov x16, #2437
+    mov x16, #2490
     b .Lhostcall
     .globl vkDestroyVideoSessionKHR
     .globl mdh_vkDestroyVideoSessionKHR
@@ -3338,7 +3826,7 @@ vkDestroyVideoSessionKHR:
     .type mdh_vkDestroyVideoSessionKHR, %function
 mdh_vkDestroyVideoSessionKHR:
     mov x2, #0
-    mov x16, #2438
+    mov x16, #2491
     b .Lhostcall
     .globl vkDestroyVideoSessionParametersKHR
     .globl mdh_vkDestroyVideoSessionParametersKHR
@@ -3348,7 +3836,7 @@ vkDestroyVideoSessionParametersKHR:
     .type mdh_vkDestroyVideoSessionParametersKHR, %function
 mdh_vkDestroyVideoSessionParametersKHR:
     mov x2, #0
-    mov x16, #2439
+    mov x16, #2492
     b .Lhostcall
     .globl vkDeviceWaitIdle
     .globl mdh_vkDeviceWaitIdle
@@ -3357,7 +3845,7 @@ mdh_vkDestroyVideoSessionParametersKHR:
 vkDeviceWaitIdle:
     .type mdh_vkDeviceWaitIdle, %function
 mdh_vkDeviceWaitIdle:
-    mov x16, #2440
+    mov x16, #2493
     b .Lhostcall
     .globl vkDisplayPowerControlEXT
     .globl mdh_vkDisplayPowerControlEXT
@@ -3366,7 +3854,7 @@ mdh_vkDeviceWaitIdle:
 vkDisplayPowerControlEXT:
     .type mdh_vkDisplayPowerControlEXT, %function
 mdh_vkDisplayPowerControlEXT:
-    mov x16, #2441
+    mov x16, #2494
     b .Lhostcall
     .globl vkEndCommandBuffer
     .globl mdh_vkEndCommandBuffer
@@ -3375,31 +3863,31 @@ mdh_vkDisplayPowerControlEXT:
 vkEndCommandBuffer:
     .type mdh_vkEndCommandBuffer, %function
 mdh_vkEndCommandBuffer:
-    mov x16, #2442
+    mov x16, #2495
     b .Lhostcall
     .globl mdh_vkEnumerateDeviceExtensionProperties
     .hidden mdh_vkEnumerateDeviceExtensionProperties
     .type mdh_vkEnumerateDeviceExtensionProperties, %function
 mdh_vkEnumerateDeviceExtensionProperties:
-    mov x16, #2443
+    mov x16, #2496
     b .Lhostcall
     .globl mdh_vkEnumerateDeviceLayerProperties
     .hidden mdh_vkEnumerateDeviceLayerProperties
     .type mdh_vkEnumerateDeviceLayerProperties, %function
 mdh_vkEnumerateDeviceLayerProperties:
-    mov x16, #2444
+    mov x16, #2497
     b .Lhostcall
     .globl mdh_vkEnumerateInstanceExtensionProperties
     .hidden mdh_vkEnumerateInstanceExtensionProperties
     .type mdh_vkEnumerateInstanceExtensionProperties, %function
 mdh_vkEnumerateInstanceExtensionProperties:
-    mov x16, #2445
+    mov x16, #2498
     b .Lhostcall
     .globl mdh_vkEnumerateInstanceLayerProperties
     .hidden mdh_vkEnumerateInstanceLayerProperties
     .type mdh_vkEnumerateInstanceLayerProperties, %function
 mdh_vkEnumerateInstanceLayerProperties:
-    mov x16, #2446
+    mov x16, #2499
     b .Lhostcall
     .globl vkEnumerateInstanceVersion
     .globl mdh_vkEnumerateInstanceVersion
@@ -3408,7 +3896,7 @@ mdh_vkEnumerateInstanceLayerProperties:
 vkEnumerateInstanceVersion:
     .type mdh_vkEnumerateInstanceVersion, %function
 mdh_vkEnumerateInstanceVersion:
-    mov x16, #2447
+    mov x16, #2500
     b .Lhostcall
     .globl vkEnumeratePhysicalDeviceGroups
     .globl mdh_vkEnumeratePhysicalDeviceGroups
@@ -3417,7 +3905,7 @@ mdh_vkEnumerateInstanceVersion:
 vkEnumeratePhysicalDeviceGroups:
     .type mdh_vkEnumeratePhysicalDeviceGroups, %function
 mdh_vkEnumeratePhysicalDeviceGroups:
-    mov x16, #2448
+    mov x16, #2501
     b .Lhostcall
     .globl vkEnumeratePhysicalDeviceGroupsKHR
     .globl mdh_vkEnumeratePhysicalDeviceGroupsKHR
@@ -3426,7 +3914,16 @@ mdh_vkEnumeratePhysicalDeviceGroups:
 vkEnumeratePhysicalDeviceGroupsKHR:
     .type mdh_vkEnumeratePhysicalDeviceGroupsKHR, %function
 mdh_vkEnumeratePhysicalDeviceGroupsKHR:
-    mov x16, #2449
+    mov x16, #2502
+    b .Lhostcall
+    .globl vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM
+    .globl mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM
+    .hidden mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM
+    .type vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM, %function
+vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM:
+    .type mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM, %function
+mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM:
+    mov x16, #2503
     b .Lhostcall
     .globl vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR
     .globl mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR
@@ -3435,7 +3932,7 @@ mdh_vkEnumeratePhysicalDeviceGroupsKHR:
 vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR:
     .type mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR, %function
 mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR:
-    mov x16, #2450
+    mov x16, #2504
     b .Lhostcall
     .globl vkEnumeratePhysicalDevices
     .globl mdh_vkEnumeratePhysicalDevices
@@ -3444,7 +3941,7 @@ mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR:
 vkEnumeratePhysicalDevices:
     .type mdh_vkEnumeratePhysicalDevices, %function
 mdh_vkEnumeratePhysicalDevices:
-    mov x16, #2451
+    mov x16, #2505
     b .Lhostcall
     .globl vkFlushMappedMemoryRanges
     .globl mdh_vkFlushMappedMemoryRanges
@@ -3453,7 +3950,7 @@ mdh_vkEnumeratePhysicalDevices:
 vkFlushMappedMemoryRanges:
     .type mdh_vkFlushMappedMemoryRanges, %function
 mdh_vkFlushMappedMemoryRanges:
-    mov x16, #2452
+    mov x16, #2506
     b .Lhostcall
     .globl vkFreeCommandBuffers
     .globl mdh_vkFreeCommandBuffers
@@ -3462,7 +3959,7 @@ mdh_vkFlushMappedMemoryRanges:
 vkFreeCommandBuffers:
     .type mdh_vkFreeCommandBuffers, %function
 mdh_vkFreeCommandBuffers:
-    mov x16, #2453
+    mov x16, #2507
     b .Lhostcall
     .globl vkFreeDescriptorSets
     .globl mdh_vkFreeDescriptorSets
@@ -3471,7 +3968,7 @@ mdh_vkFreeCommandBuffers:
 vkFreeDescriptorSets:
     .type mdh_vkFreeDescriptorSets, %function
 mdh_vkFreeDescriptorSets:
-    mov x16, #2454
+    mov x16, #2508
     b .Lhostcall
     .globl vkFreeMemory
     .globl mdh_vkFreeMemory
@@ -3481,7 +3978,7 @@ vkFreeMemory:
     .type mdh_vkFreeMemory, %function
 mdh_vkFreeMemory:
     mov x2, #0
-    mov x16, #2455
+    mov x16, #2509
     b .Lhostcall
     .globl vkGetAccelerationStructureBuildSizesKHR
     .globl mdh_vkGetAccelerationStructureBuildSizesKHR
@@ -3490,7 +3987,7 @@ mdh_vkFreeMemory:
 vkGetAccelerationStructureBuildSizesKHR:
     .type mdh_vkGetAccelerationStructureBuildSizesKHR, %function
 mdh_vkGetAccelerationStructureBuildSizesKHR:
-    mov x16, #2456
+    mov x16, #2510
     b .Lhostcall
     .globl vkGetAccelerationStructureDeviceAddressKHR
     .globl mdh_vkGetAccelerationStructureDeviceAddressKHR
@@ -3499,7 +3996,7 @@ mdh_vkGetAccelerationStructureBuildSizesKHR:
 vkGetAccelerationStructureDeviceAddressKHR:
     .type mdh_vkGetAccelerationStructureDeviceAddressKHR, %function
 mdh_vkGetAccelerationStructureDeviceAddressKHR:
-    mov x16, #2457
+    mov x16, #2511
     b .Lhostcall
     .globl vkGetAccelerationStructureHandleNV
     .globl mdh_vkGetAccelerationStructureHandleNV
@@ -3508,7 +4005,7 @@ mdh_vkGetAccelerationStructureDeviceAddressKHR:
 vkGetAccelerationStructureHandleNV:
     .type mdh_vkGetAccelerationStructureHandleNV, %function
 mdh_vkGetAccelerationStructureHandleNV:
-    mov x16, #2458
+    mov x16, #2512
     b .Lhostcall
     .globl vkGetAccelerationStructureMemoryRequirementsNV
     .globl mdh_vkGetAccelerationStructureMemoryRequirementsNV
@@ -3517,7 +4014,7 @@ mdh_vkGetAccelerationStructureHandleNV:
 vkGetAccelerationStructureMemoryRequirementsNV:
     .type mdh_vkGetAccelerationStructureMemoryRequirementsNV, %function
 mdh_vkGetAccelerationStructureMemoryRequirementsNV:
-    mov x16, #2459
+    mov x16, #2513
     b .Lhostcall
     .globl vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT
     .globl mdh_vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT
@@ -3526,7 +4023,7 @@ mdh_vkGetAccelerationStructureMemoryRequirementsNV:
 vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT:
     .type mdh_vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT, %function
 mdh_vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT:
-    mov x16, #2460
+    mov x16, #2514
     b .Lhostcall
     .globl vkGetBufferDeviceAddress
     .globl mdh_vkGetBufferDeviceAddress
@@ -3535,7 +4032,7 @@ mdh_vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT:
 vkGetBufferDeviceAddress:
     .type mdh_vkGetBufferDeviceAddress, %function
 mdh_vkGetBufferDeviceAddress:
-    mov x16, #2461
+    mov x16, #2515
     b .Lhostcall
     .globl vkGetBufferDeviceAddressEXT
     .globl mdh_vkGetBufferDeviceAddressEXT
@@ -3544,7 +4041,7 @@ mdh_vkGetBufferDeviceAddress:
 vkGetBufferDeviceAddressEXT:
     .type mdh_vkGetBufferDeviceAddressEXT, %function
 mdh_vkGetBufferDeviceAddressEXT:
-    mov x16, #2462
+    mov x16, #2516
     b .Lhostcall
     .globl vkGetBufferDeviceAddressKHR
     .globl mdh_vkGetBufferDeviceAddressKHR
@@ -3553,7 +4050,7 @@ mdh_vkGetBufferDeviceAddressEXT:
 vkGetBufferDeviceAddressKHR:
     .type mdh_vkGetBufferDeviceAddressKHR, %function
 mdh_vkGetBufferDeviceAddressKHR:
-    mov x16, #2463
+    mov x16, #2517
     b .Lhostcall
     .globl vkGetBufferMemoryRequirements
     .globl mdh_vkGetBufferMemoryRequirements
@@ -3562,7 +4059,7 @@ mdh_vkGetBufferDeviceAddressKHR:
 vkGetBufferMemoryRequirements:
     .type mdh_vkGetBufferMemoryRequirements, %function
 mdh_vkGetBufferMemoryRequirements:
-    mov x16, #2464
+    mov x16, #2518
     b .Lhostcall
     .globl vkGetBufferMemoryRequirements2
     .globl mdh_vkGetBufferMemoryRequirements2
@@ -3571,7 +4068,7 @@ mdh_vkGetBufferMemoryRequirements:
 vkGetBufferMemoryRequirements2:
     .type mdh_vkGetBufferMemoryRequirements2, %function
 mdh_vkGetBufferMemoryRequirements2:
-    mov x16, #2465
+    mov x16, #2519
     b .Lhostcall
     .globl vkGetBufferMemoryRequirements2KHR
     .globl mdh_vkGetBufferMemoryRequirements2KHR
@@ -3580,7 +4077,7 @@ mdh_vkGetBufferMemoryRequirements2:
 vkGetBufferMemoryRequirements2KHR:
     .type mdh_vkGetBufferMemoryRequirements2KHR, %function
 mdh_vkGetBufferMemoryRequirements2KHR:
-    mov x16, #2466
+    mov x16, #2520
     b .Lhostcall
     .globl vkGetBufferOpaqueCaptureAddress
     .globl mdh_vkGetBufferOpaqueCaptureAddress
@@ -3589,7 +4086,7 @@ mdh_vkGetBufferMemoryRequirements2KHR:
 vkGetBufferOpaqueCaptureAddress:
     .type mdh_vkGetBufferOpaqueCaptureAddress, %function
 mdh_vkGetBufferOpaqueCaptureAddress:
-    mov x16, #2467
+    mov x16, #2521
     b .Lhostcall
     .globl vkGetBufferOpaqueCaptureAddressKHR
     .globl mdh_vkGetBufferOpaqueCaptureAddressKHR
@@ -3598,7 +4095,7 @@ mdh_vkGetBufferOpaqueCaptureAddress:
 vkGetBufferOpaqueCaptureAddressKHR:
     .type mdh_vkGetBufferOpaqueCaptureAddressKHR, %function
 mdh_vkGetBufferOpaqueCaptureAddressKHR:
-    mov x16, #2468
+    mov x16, #2522
     b .Lhostcall
     .globl vkGetBufferOpaqueCaptureDescriptorDataEXT
     .globl mdh_vkGetBufferOpaqueCaptureDescriptorDataEXT
@@ -3607,7 +4104,7 @@ mdh_vkGetBufferOpaqueCaptureAddressKHR:
 vkGetBufferOpaqueCaptureDescriptorDataEXT:
     .type mdh_vkGetBufferOpaqueCaptureDescriptorDataEXT, %function
 mdh_vkGetBufferOpaqueCaptureDescriptorDataEXT:
-    mov x16, #2469
+    mov x16, #2523
     b .Lhostcall
     .globl vkGetCalibratedTimestampsEXT
     .globl mdh_vkGetCalibratedTimestampsEXT
@@ -3616,7 +4113,7 @@ mdh_vkGetBufferOpaqueCaptureDescriptorDataEXT:
 vkGetCalibratedTimestampsEXT:
     .type mdh_vkGetCalibratedTimestampsEXT, %function
 mdh_vkGetCalibratedTimestampsEXT:
-    mov x16, #2470
+    mov x16, #2524
     b .Lhostcall
     .globl vkGetCalibratedTimestampsKHR
     .globl mdh_vkGetCalibratedTimestampsKHR
@@ -3625,16 +4122,52 @@ mdh_vkGetCalibratedTimestampsEXT:
 vkGetCalibratedTimestampsKHR:
     .type mdh_vkGetCalibratedTimestampsKHR, %function
 mdh_vkGetCalibratedTimestampsKHR:
-    mov x16, #2471
+    mov x16, #2525
     b .Lhostcall
-    .globl vkGetCudaModuleCacheNV
-    .globl mdh_vkGetCudaModuleCacheNV
-    .hidden mdh_vkGetCudaModuleCacheNV
-    .type vkGetCudaModuleCacheNV, %function
-vkGetCudaModuleCacheNV:
-    .type mdh_vkGetCudaModuleCacheNV, %function
-mdh_vkGetCudaModuleCacheNV:
-    mov x16, #2472
+    .globl vkGetClusterAccelerationStructureBuildSizesNV
+    .globl mdh_vkGetClusterAccelerationStructureBuildSizesNV
+    .hidden mdh_vkGetClusterAccelerationStructureBuildSizesNV
+    .type vkGetClusterAccelerationStructureBuildSizesNV, %function
+vkGetClusterAccelerationStructureBuildSizesNV:
+    .type mdh_vkGetClusterAccelerationStructureBuildSizesNV, %function
+mdh_vkGetClusterAccelerationStructureBuildSizesNV:
+    mov x16, #2526
+    b .Lhostcall
+    .globl vkGetDataGraphPipelineAvailablePropertiesARM
+    .globl mdh_vkGetDataGraphPipelineAvailablePropertiesARM
+    .hidden mdh_vkGetDataGraphPipelineAvailablePropertiesARM
+    .type vkGetDataGraphPipelineAvailablePropertiesARM, %function
+vkGetDataGraphPipelineAvailablePropertiesARM:
+    .type mdh_vkGetDataGraphPipelineAvailablePropertiesARM, %function
+mdh_vkGetDataGraphPipelineAvailablePropertiesARM:
+    mov x16, #2527
+    b .Lhostcall
+    .globl vkGetDataGraphPipelinePropertiesARM
+    .globl mdh_vkGetDataGraphPipelinePropertiesARM
+    .hidden mdh_vkGetDataGraphPipelinePropertiesARM
+    .type vkGetDataGraphPipelinePropertiesARM, %function
+vkGetDataGraphPipelinePropertiesARM:
+    .type mdh_vkGetDataGraphPipelinePropertiesARM, %function
+mdh_vkGetDataGraphPipelinePropertiesARM:
+    mov x16, #2528
+    b .Lhostcall
+    .globl vkGetDataGraphPipelineSessionBindPointRequirementsARM
+    .globl mdh_vkGetDataGraphPipelineSessionBindPointRequirementsARM
+    .hidden mdh_vkGetDataGraphPipelineSessionBindPointRequirementsARM
+    .type vkGetDataGraphPipelineSessionBindPointRequirementsARM, %function
+vkGetDataGraphPipelineSessionBindPointRequirementsARM:
+    .type mdh_vkGetDataGraphPipelineSessionBindPointRequirementsARM, %function
+mdh_vkGetDataGraphPipelineSessionBindPointRequirementsARM:
+    mov x16, #2529
+    b .Lhostcall
+    .globl vkGetDataGraphPipelineSessionMemoryRequirementsARM
+    .globl mdh_vkGetDataGraphPipelineSessionMemoryRequirementsARM
+    .hidden mdh_vkGetDataGraphPipelineSessionMemoryRequirementsARM
+    .type vkGetDataGraphPipelineSessionMemoryRequirementsARM, %function
+vkGetDataGraphPipelineSessionMemoryRequirementsARM:
+    .type mdh_vkGetDataGraphPipelineSessionMemoryRequirementsARM, %function
+mdh_vkGetDataGraphPipelineSessionMemoryRequirementsARM:
+    mov x16, #2530
     b .Lhostcall
     .globl vkGetDeferredOperationMaxConcurrencyKHR
     .globl mdh_vkGetDeferredOperationMaxConcurrencyKHR
@@ -3643,7 +4176,7 @@ mdh_vkGetCudaModuleCacheNV:
 vkGetDeferredOperationMaxConcurrencyKHR:
     .type mdh_vkGetDeferredOperationMaxConcurrencyKHR, %function
 mdh_vkGetDeferredOperationMaxConcurrencyKHR:
-    mov x16, #2473
+    mov x16, #2531
     b .Lhostcall
     .globl vkGetDeferredOperationResultKHR
     .globl mdh_vkGetDeferredOperationResultKHR
@@ -3652,7 +4185,7 @@ mdh_vkGetDeferredOperationMaxConcurrencyKHR:
 vkGetDeferredOperationResultKHR:
     .type mdh_vkGetDeferredOperationResultKHR, %function
 mdh_vkGetDeferredOperationResultKHR:
-    mov x16, #2474
+    mov x16, #2532
     b .Lhostcall
     .globl vkGetDescriptorEXT
     .globl mdh_vkGetDescriptorEXT
@@ -3661,7 +4194,7 @@ mdh_vkGetDeferredOperationResultKHR:
 vkGetDescriptorEXT:
     .type mdh_vkGetDescriptorEXT, %function
 mdh_vkGetDescriptorEXT:
-    mov x16, #2475
+    mov x16, #2533
     b .Lhostcall
     .globl vkGetDescriptorSetHostMappingVALVE
     .globl mdh_vkGetDescriptorSetHostMappingVALVE
@@ -3670,7 +4203,7 @@ mdh_vkGetDescriptorEXT:
 vkGetDescriptorSetHostMappingVALVE:
     .type mdh_vkGetDescriptorSetHostMappingVALVE, %function
 mdh_vkGetDescriptorSetHostMappingVALVE:
-    mov x16, #2476
+    mov x16, #2534
     b .Lhostcall
     .globl vkGetDescriptorSetLayoutBindingOffsetEXT
     .globl mdh_vkGetDescriptorSetLayoutBindingOffsetEXT
@@ -3679,7 +4212,7 @@ mdh_vkGetDescriptorSetHostMappingVALVE:
 vkGetDescriptorSetLayoutBindingOffsetEXT:
     .type mdh_vkGetDescriptorSetLayoutBindingOffsetEXT, %function
 mdh_vkGetDescriptorSetLayoutBindingOffsetEXT:
-    mov x16, #2477
+    mov x16, #2535
     b .Lhostcall
     .globl vkGetDescriptorSetLayoutHostMappingInfoVALVE
     .globl mdh_vkGetDescriptorSetLayoutHostMappingInfoVALVE
@@ -3688,7 +4221,7 @@ mdh_vkGetDescriptorSetLayoutBindingOffsetEXT:
 vkGetDescriptorSetLayoutHostMappingInfoVALVE:
     .type mdh_vkGetDescriptorSetLayoutHostMappingInfoVALVE, %function
 mdh_vkGetDescriptorSetLayoutHostMappingInfoVALVE:
-    mov x16, #2478
+    mov x16, #2536
     b .Lhostcall
     .globl vkGetDescriptorSetLayoutSizeEXT
     .globl mdh_vkGetDescriptorSetLayoutSizeEXT
@@ -3697,7 +4230,7 @@ mdh_vkGetDescriptorSetLayoutHostMappingInfoVALVE:
 vkGetDescriptorSetLayoutSizeEXT:
     .type mdh_vkGetDescriptorSetLayoutSizeEXT, %function
 mdh_vkGetDescriptorSetLayoutSizeEXT:
-    mov x16, #2479
+    mov x16, #2537
     b .Lhostcall
     .globl vkGetDescriptorSetLayoutSupport
     .globl mdh_vkGetDescriptorSetLayoutSupport
@@ -3706,7 +4239,7 @@ mdh_vkGetDescriptorSetLayoutSizeEXT:
 vkGetDescriptorSetLayoutSupport:
     .type mdh_vkGetDescriptorSetLayoutSupport, %function
 mdh_vkGetDescriptorSetLayoutSupport:
-    mov x16, #2480
+    mov x16, #2538
     b .Lhostcall
     .globl vkGetDescriptorSetLayoutSupportKHR
     .globl mdh_vkGetDescriptorSetLayoutSupportKHR
@@ -3715,7 +4248,7 @@ mdh_vkGetDescriptorSetLayoutSupport:
 vkGetDescriptorSetLayoutSupportKHR:
     .type mdh_vkGetDescriptorSetLayoutSupportKHR, %function
 mdh_vkGetDescriptorSetLayoutSupportKHR:
-    mov x16, #2481
+    mov x16, #2539
     b .Lhostcall
     .globl vkGetDeviceAccelerationStructureCompatibilityKHR
     .globl mdh_vkGetDeviceAccelerationStructureCompatibilityKHR
@@ -3724,7 +4257,7 @@ mdh_vkGetDescriptorSetLayoutSupportKHR:
 vkGetDeviceAccelerationStructureCompatibilityKHR:
     .type mdh_vkGetDeviceAccelerationStructureCompatibilityKHR, %function
 mdh_vkGetDeviceAccelerationStructureCompatibilityKHR:
-    mov x16, #2482
+    mov x16, #2540
     b .Lhostcall
     .globl vkGetDeviceBufferMemoryRequirements
     .globl mdh_vkGetDeviceBufferMemoryRequirements
@@ -3733,7 +4266,7 @@ mdh_vkGetDeviceAccelerationStructureCompatibilityKHR:
 vkGetDeviceBufferMemoryRequirements:
     .type mdh_vkGetDeviceBufferMemoryRequirements, %function
 mdh_vkGetDeviceBufferMemoryRequirements:
-    mov x16, #2483
+    mov x16, #2541
     b .Lhostcall
     .globl vkGetDeviceBufferMemoryRequirementsKHR
     .globl mdh_vkGetDeviceBufferMemoryRequirementsKHR
@@ -3742,7 +4275,16 @@ mdh_vkGetDeviceBufferMemoryRequirements:
 vkGetDeviceBufferMemoryRequirementsKHR:
     .type mdh_vkGetDeviceBufferMemoryRequirementsKHR, %function
 mdh_vkGetDeviceBufferMemoryRequirementsKHR:
-    mov x16, #2484
+    mov x16, #2542
+    b .Lhostcall
+    .globl vkGetDeviceCombinedImageSamplerIndexNVX
+    .globl mdh_vkGetDeviceCombinedImageSamplerIndexNVX
+    .hidden mdh_vkGetDeviceCombinedImageSamplerIndexNVX
+    .type vkGetDeviceCombinedImageSamplerIndexNVX, %function
+vkGetDeviceCombinedImageSamplerIndexNVX:
+    .type mdh_vkGetDeviceCombinedImageSamplerIndexNVX, %function
+mdh_vkGetDeviceCombinedImageSamplerIndexNVX:
+    mov x16, #2543
     b .Lhostcall
     .globl vkGetDeviceFaultInfoEXT
     .globl mdh_vkGetDeviceFaultInfoEXT
@@ -3751,7 +4293,7 @@ mdh_vkGetDeviceBufferMemoryRequirementsKHR:
 vkGetDeviceFaultInfoEXT:
     .type mdh_vkGetDeviceFaultInfoEXT, %function
 mdh_vkGetDeviceFaultInfoEXT:
-    mov x16, #2485
+    mov x16, #2544
     b .Lhostcall
     .globl vkGetDeviceGroupPeerMemoryFeatures
     .globl mdh_vkGetDeviceGroupPeerMemoryFeatures
@@ -3760,7 +4302,7 @@ mdh_vkGetDeviceFaultInfoEXT:
 vkGetDeviceGroupPeerMemoryFeatures:
     .type mdh_vkGetDeviceGroupPeerMemoryFeatures, %function
 mdh_vkGetDeviceGroupPeerMemoryFeatures:
-    mov x16, #2486
+    mov x16, #2545
     b .Lhostcall
     .globl vkGetDeviceGroupPeerMemoryFeaturesKHR
     .globl mdh_vkGetDeviceGroupPeerMemoryFeaturesKHR
@@ -3769,7 +4311,7 @@ mdh_vkGetDeviceGroupPeerMemoryFeatures:
 vkGetDeviceGroupPeerMemoryFeaturesKHR:
     .type mdh_vkGetDeviceGroupPeerMemoryFeaturesKHR, %function
 mdh_vkGetDeviceGroupPeerMemoryFeaturesKHR:
-    mov x16, #2487
+    mov x16, #2546
     b .Lhostcall
     .globl vkGetDeviceImageMemoryRequirements
     .globl mdh_vkGetDeviceImageMemoryRequirements
@@ -3778,7 +4320,7 @@ mdh_vkGetDeviceGroupPeerMemoryFeaturesKHR:
 vkGetDeviceImageMemoryRequirements:
     .type mdh_vkGetDeviceImageMemoryRequirements, %function
 mdh_vkGetDeviceImageMemoryRequirements:
-    mov x16, #2490
+    mov x16, #2549
     b .Lhostcall
     .globl vkGetDeviceImageMemoryRequirementsKHR
     .globl mdh_vkGetDeviceImageMemoryRequirementsKHR
@@ -3787,7 +4329,7 @@ mdh_vkGetDeviceImageMemoryRequirements:
 vkGetDeviceImageMemoryRequirementsKHR:
     .type mdh_vkGetDeviceImageMemoryRequirementsKHR, %function
 mdh_vkGetDeviceImageMemoryRequirementsKHR:
-    mov x16, #2491
+    mov x16, #2550
     b .Lhostcall
     .globl vkGetDeviceImageSparseMemoryRequirements
     .globl mdh_vkGetDeviceImageSparseMemoryRequirements
@@ -3796,7 +4338,7 @@ mdh_vkGetDeviceImageMemoryRequirementsKHR:
 vkGetDeviceImageSparseMemoryRequirements:
     .type mdh_vkGetDeviceImageSparseMemoryRequirements, %function
 mdh_vkGetDeviceImageSparseMemoryRequirements:
-    mov x16, #2492
+    mov x16, #2551
     b .Lhostcall
     .globl vkGetDeviceImageSparseMemoryRequirementsKHR
     .globl mdh_vkGetDeviceImageSparseMemoryRequirementsKHR
@@ -3805,7 +4347,16 @@ mdh_vkGetDeviceImageSparseMemoryRequirements:
 vkGetDeviceImageSparseMemoryRequirementsKHR:
     .type mdh_vkGetDeviceImageSparseMemoryRequirementsKHR, %function
 mdh_vkGetDeviceImageSparseMemoryRequirementsKHR:
-    mov x16, #2493
+    mov x16, #2552
+    b .Lhostcall
+    .globl vkGetDeviceImageSubresourceLayout
+    .globl mdh_vkGetDeviceImageSubresourceLayout
+    .hidden mdh_vkGetDeviceImageSubresourceLayout
+    .type vkGetDeviceImageSubresourceLayout, %function
+vkGetDeviceImageSubresourceLayout:
+    .type mdh_vkGetDeviceImageSubresourceLayout, %function
+mdh_vkGetDeviceImageSubresourceLayout:
+    mov x16, #2553
     b .Lhostcall
     .globl vkGetDeviceImageSubresourceLayoutKHR
     .globl mdh_vkGetDeviceImageSubresourceLayoutKHR
@@ -3814,7 +4365,7 @@ mdh_vkGetDeviceImageSparseMemoryRequirementsKHR:
 vkGetDeviceImageSubresourceLayoutKHR:
     .type mdh_vkGetDeviceImageSubresourceLayoutKHR, %function
 mdh_vkGetDeviceImageSubresourceLayoutKHR:
-    mov x16, #2494
+    mov x16, #2554
     b .Lhostcall
     .globl vkGetDeviceMemoryCommitment
     .globl mdh_vkGetDeviceMemoryCommitment
@@ -3823,7 +4374,7 @@ mdh_vkGetDeviceImageSubresourceLayoutKHR:
 vkGetDeviceMemoryCommitment:
     .type mdh_vkGetDeviceMemoryCommitment, %function
 mdh_vkGetDeviceMemoryCommitment:
-    mov x16, #2495
+    mov x16, #2555
     b .Lhostcall
     .globl vkGetDeviceMemoryOpaqueCaptureAddress
     .globl mdh_vkGetDeviceMemoryOpaqueCaptureAddress
@@ -3832,7 +4383,7 @@ mdh_vkGetDeviceMemoryCommitment:
 vkGetDeviceMemoryOpaqueCaptureAddress:
     .type mdh_vkGetDeviceMemoryOpaqueCaptureAddress, %function
 mdh_vkGetDeviceMemoryOpaqueCaptureAddress:
-    mov x16, #2496
+    mov x16, #2556
     b .Lhostcall
     .globl vkGetDeviceMemoryOpaqueCaptureAddressKHR
     .globl mdh_vkGetDeviceMemoryOpaqueCaptureAddressKHR
@@ -3841,7 +4392,7 @@ mdh_vkGetDeviceMemoryOpaqueCaptureAddress:
 vkGetDeviceMemoryOpaqueCaptureAddressKHR:
     .type mdh_vkGetDeviceMemoryOpaqueCaptureAddressKHR, %function
 mdh_vkGetDeviceMemoryOpaqueCaptureAddressKHR:
-    mov x16, #2497
+    mov x16, #2557
     b .Lhostcall
     .globl vkGetDeviceMicromapCompatibilityEXT
     .globl mdh_vkGetDeviceMicromapCompatibilityEXT
@@ -3850,25 +4401,25 @@ mdh_vkGetDeviceMemoryOpaqueCaptureAddressKHR:
 vkGetDeviceMicromapCompatibilityEXT:
     .type mdh_vkGetDeviceMicromapCompatibilityEXT, %function
 mdh_vkGetDeviceMicromapCompatibilityEXT:
-    mov x16, #2498
+    mov x16, #2558
     b .Lhostcall
     .globl mdh_vkGetDeviceProcAddr
     .hidden mdh_vkGetDeviceProcAddr
     .type mdh_vkGetDeviceProcAddr, %function
 mdh_vkGetDeviceProcAddr:
-    mov x16, #2499
+    mov x16, #2559
     b .Lhostcall
     .globl mdh_vkGetDeviceQueue
     .hidden mdh_vkGetDeviceQueue
     .type mdh_vkGetDeviceQueue, %function
 mdh_vkGetDeviceQueue:
-    mov x16, #2500
+    mov x16, #2560
     b .Lhostcall
     .globl mdh_vkGetDeviceQueue2
     .hidden mdh_vkGetDeviceQueue2
     .type mdh_vkGetDeviceQueue2, %function
 mdh_vkGetDeviceQueue2:
-    mov x16, #2501
+    mov x16, #2561
     b .Lhostcall
     .globl vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI
     .globl mdh_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI
@@ -3877,7 +4428,16 @@ mdh_vkGetDeviceQueue2:
 vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI:
     .type mdh_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI, %function
 mdh_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI:
-    mov x16, #2502
+    mov x16, #2562
+    b .Lhostcall
+    .globl vkGetDeviceTensorMemoryRequirementsARM
+    .globl mdh_vkGetDeviceTensorMemoryRequirementsARM
+    .hidden mdh_vkGetDeviceTensorMemoryRequirementsARM
+    .type vkGetDeviceTensorMemoryRequirementsARM, %function
+vkGetDeviceTensorMemoryRequirementsARM:
+    .type mdh_vkGetDeviceTensorMemoryRequirementsARM, %function
+mdh_vkGetDeviceTensorMemoryRequirementsARM:
+    mov x16, #2563
     b .Lhostcall
     .globl vkGetDisplayModeProperties2KHR
     .globl mdh_vkGetDisplayModeProperties2KHR
@@ -3886,7 +4446,7 @@ mdh_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI:
 vkGetDisplayModeProperties2KHR:
     .type mdh_vkGetDisplayModeProperties2KHR, %function
 mdh_vkGetDisplayModeProperties2KHR:
-    mov x16, #2503
+    mov x16, #2564
     b .Lhostcall
     .globl vkGetDisplayModePropertiesKHR
     .globl mdh_vkGetDisplayModePropertiesKHR
@@ -3895,7 +4455,7 @@ mdh_vkGetDisplayModeProperties2KHR:
 vkGetDisplayModePropertiesKHR:
     .type mdh_vkGetDisplayModePropertiesKHR, %function
 mdh_vkGetDisplayModePropertiesKHR:
-    mov x16, #2504
+    mov x16, #2565
     b .Lhostcall
     .globl vkGetDisplayPlaneCapabilities2KHR
     .globl mdh_vkGetDisplayPlaneCapabilities2KHR
@@ -3904,7 +4464,7 @@ mdh_vkGetDisplayModePropertiesKHR:
 vkGetDisplayPlaneCapabilities2KHR:
     .type mdh_vkGetDisplayPlaneCapabilities2KHR, %function
 mdh_vkGetDisplayPlaneCapabilities2KHR:
-    mov x16, #2505
+    mov x16, #2566
     b .Lhostcall
     .globl vkGetDisplayPlaneCapabilitiesKHR
     .globl mdh_vkGetDisplayPlaneCapabilitiesKHR
@@ -3913,7 +4473,7 @@ mdh_vkGetDisplayPlaneCapabilities2KHR:
 vkGetDisplayPlaneCapabilitiesKHR:
     .type mdh_vkGetDisplayPlaneCapabilitiesKHR, %function
 mdh_vkGetDisplayPlaneCapabilitiesKHR:
-    mov x16, #2506
+    mov x16, #2567
     b .Lhostcall
     .globl vkGetDisplayPlaneSupportedDisplaysKHR
     .globl mdh_vkGetDisplayPlaneSupportedDisplaysKHR
@@ -3922,7 +4482,7 @@ mdh_vkGetDisplayPlaneCapabilitiesKHR:
 vkGetDisplayPlaneSupportedDisplaysKHR:
     .type mdh_vkGetDisplayPlaneSupportedDisplaysKHR, %function
 mdh_vkGetDisplayPlaneSupportedDisplaysKHR:
-    mov x16, #2507
+    mov x16, #2568
     b .Lhostcall
     .globl vkGetDrmDisplayEXT
     .globl mdh_vkGetDrmDisplayEXT
@@ -3931,7 +4491,7 @@ mdh_vkGetDisplayPlaneSupportedDisplaysKHR:
 vkGetDrmDisplayEXT:
     .type mdh_vkGetDrmDisplayEXT, %function
 mdh_vkGetDrmDisplayEXT:
-    mov x16, #2508
+    mov x16, #2569
     b .Lhostcall
     .globl vkGetDynamicRenderingTilePropertiesQCOM
     .globl mdh_vkGetDynamicRenderingTilePropertiesQCOM
@@ -3940,7 +4500,7 @@ mdh_vkGetDrmDisplayEXT:
 vkGetDynamicRenderingTilePropertiesQCOM:
     .type mdh_vkGetDynamicRenderingTilePropertiesQCOM, %function
 mdh_vkGetDynamicRenderingTilePropertiesQCOM:
-    mov x16, #2509
+    mov x16, #2570
     b .Lhostcall
     .globl vkGetEncodedVideoSessionParametersKHR
     .globl mdh_vkGetEncodedVideoSessionParametersKHR
@@ -3949,7 +4509,7 @@ mdh_vkGetDynamicRenderingTilePropertiesQCOM:
 vkGetEncodedVideoSessionParametersKHR:
     .type mdh_vkGetEncodedVideoSessionParametersKHR, %function
 mdh_vkGetEncodedVideoSessionParametersKHR:
-    mov x16, #2510
+    mov x16, #2571
     b .Lhostcall
     .globl vkGetEventStatus
     .globl mdh_vkGetEventStatus
@@ -3958,7 +4518,16 @@ mdh_vkGetEncodedVideoSessionParametersKHR:
 vkGetEventStatus:
     .type mdh_vkGetEventStatus, %function
 mdh_vkGetEventStatus:
-    mov x16, #2511
+    mov x16, #2572
+    b .Lhostcall
+    .globl vkGetExternalComputeQueueDataNV
+    .globl mdh_vkGetExternalComputeQueueDataNV
+    .hidden mdh_vkGetExternalComputeQueueDataNV
+    .type vkGetExternalComputeQueueDataNV, %function
+vkGetExternalComputeQueueDataNV:
+    .type mdh_vkGetExternalComputeQueueDataNV, %function
+mdh_vkGetExternalComputeQueueDataNV:
+    mov x16, #2573
     b .Lhostcall
     .globl vkGetFenceFdKHR
     .globl mdh_vkGetFenceFdKHR
@@ -3967,7 +4536,7 @@ mdh_vkGetEventStatus:
 vkGetFenceFdKHR:
     .type mdh_vkGetFenceFdKHR, %function
 mdh_vkGetFenceFdKHR:
-    mov x16, #2512
+    mov x16, #2574
     b .Lhostcall
     .globl vkGetFenceStatus
     .globl mdh_vkGetFenceStatus
@@ -3976,7 +4545,7 @@ mdh_vkGetFenceFdKHR:
 vkGetFenceStatus:
     .type mdh_vkGetFenceStatus, %function
 mdh_vkGetFenceStatus:
-    mov x16, #2513
+    mov x16, #2575
     b .Lhostcall
     .globl vkGetFramebufferTilePropertiesQCOM
     .globl mdh_vkGetFramebufferTilePropertiesQCOM
@@ -3985,7 +4554,16 @@ mdh_vkGetFenceStatus:
 vkGetFramebufferTilePropertiesQCOM:
     .type mdh_vkGetFramebufferTilePropertiesQCOM, %function
 mdh_vkGetFramebufferTilePropertiesQCOM:
-    mov x16, #2514
+    mov x16, #2576
+    b .Lhostcall
+    .globl vkGetGeneratedCommandsMemoryRequirementsEXT
+    .globl mdh_vkGetGeneratedCommandsMemoryRequirementsEXT
+    .hidden mdh_vkGetGeneratedCommandsMemoryRequirementsEXT
+    .type vkGetGeneratedCommandsMemoryRequirementsEXT, %function
+vkGetGeneratedCommandsMemoryRequirementsEXT:
+    .type mdh_vkGetGeneratedCommandsMemoryRequirementsEXT, %function
+mdh_vkGetGeneratedCommandsMemoryRequirementsEXT:
+    mov x16, #2577
     b .Lhostcall
     .globl vkGetGeneratedCommandsMemoryRequirementsNV
     .globl mdh_vkGetGeneratedCommandsMemoryRequirementsNV
@@ -3994,7 +4572,7 @@ mdh_vkGetFramebufferTilePropertiesQCOM:
 vkGetGeneratedCommandsMemoryRequirementsNV:
     .type mdh_vkGetGeneratedCommandsMemoryRequirementsNV, %function
 mdh_vkGetGeneratedCommandsMemoryRequirementsNV:
-    mov x16, #2515
+    mov x16, #2578
     b .Lhostcall
     .globl vkGetImageDrmFormatModifierPropertiesEXT
     .globl mdh_vkGetImageDrmFormatModifierPropertiesEXT
@@ -4003,7 +4581,7 @@ mdh_vkGetGeneratedCommandsMemoryRequirementsNV:
 vkGetImageDrmFormatModifierPropertiesEXT:
     .type mdh_vkGetImageDrmFormatModifierPropertiesEXT, %function
 mdh_vkGetImageDrmFormatModifierPropertiesEXT:
-    mov x16, #2516
+    mov x16, #2579
     b .Lhostcall
     .globl vkGetImageMemoryRequirements
     .globl mdh_vkGetImageMemoryRequirements
@@ -4012,7 +4590,7 @@ mdh_vkGetImageDrmFormatModifierPropertiesEXT:
 vkGetImageMemoryRequirements:
     .type mdh_vkGetImageMemoryRequirements, %function
 mdh_vkGetImageMemoryRequirements:
-    mov x16, #2517
+    mov x16, #2580
     b .Lhostcall
     .globl vkGetImageMemoryRequirements2
     .globl mdh_vkGetImageMemoryRequirements2
@@ -4021,7 +4599,7 @@ mdh_vkGetImageMemoryRequirements:
 vkGetImageMemoryRequirements2:
     .type mdh_vkGetImageMemoryRequirements2, %function
 mdh_vkGetImageMemoryRequirements2:
-    mov x16, #2518
+    mov x16, #2581
     b .Lhostcall
     .globl vkGetImageMemoryRequirements2KHR
     .globl mdh_vkGetImageMemoryRequirements2KHR
@@ -4030,7 +4608,16 @@ mdh_vkGetImageMemoryRequirements2:
 vkGetImageMemoryRequirements2KHR:
     .type mdh_vkGetImageMemoryRequirements2KHR, %function
 mdh_vkGetImageMemoryRequirements2KHR:
-    mov x16, #2519
+    mov x16, #2582
+    b .Lhostcall
+    .globl vkGetImageOpaqueCaptureDataEXT
+    .globl mdh_vkGetImageOpaqueCaptureDataEXT
+    .hidden mdh_vkGetImageOpaqueCaptureDataEXT
+    .type vkGetImageOpaqueCaptureDataEXT, %function
+vkGetImageOpaqueCaptureDataEXT:
+    .type mdh_vkGetImageOpaqueCaptureDataEXT, %function
+mdh_vkGetImageOpaqueCaptureDataEXT:
+    mov x16, #2583
     b .Lhostcall
     .globl vkGetImageOpaqueCaptureDescriptorDataEXT
     .globl mdh_vkGetImageOpaqueCaptureDescriptorDataEXT
@@ -4039,7 +4626,7 @@ mdh_vkGetImageMemoryRequirements2KHR:
 vkGetImageOpaqueCaptureDescriptorDataEXT:
     .type mdh_vkGetImageOpaqueCaptureDescriptorDataEXT, %function
 mdh_vkGetImageOpaqueCaptureDescriptorDataEXT:
-    mov x16, #2520
+    mov x16, #2584
     b .Lhostcall
     .globl vkGetImageSparseMemoryRequirements
     .globl mdh_vkGetImageSparseMemoryRequirements
@@ -4048,7 +4635,7 @@ mdh_vkGetImageOpaqueCaptureDescriptorDataEXT:
 vkGetImageSparseMemoryRequirements:
     .type mdh_vkGetImageSparseMemoryRequirements, %function
 mdh_vkGetImageSparseMemoryRequirements:
-    mov x16, #2521
+    mov x16, #2585
     b .Lhostcall
     .globl vkGetImageSparseMemoryRequirements2
     .globl mdh_vkGetImageSparseMemoryRequirements2
@@ -4057,7 +4644,7 @@ mdh_vkGetImageSparseMemoryRequirements:
 vkGetImageSparseMemoryRequirements2:
     .type mdh_vkGetImageSparseMemoryRequirements2, %function
 mdh_vkGetImageSparseMemoryRequirements2:
-    mov x16, #2522
+    mov x16, #2586
     b .Lhostcall
     .globl vkGetImageSparseMemoryRequirements2KHR
     .globl mdh_vkGetImageSparseMemoryRequirements2KHR
@@ -4066,7 +4653,7 @@ mdh_vkGetImageSparseMemoryRequirements2:
 vkGetImageSparseMemoryRequirements2KHR:
     .type mdh_vkGetImageSparseMemoryRequirements2KHR, %function
 mdh_vkGetImageSparseMemoryRequirements2KHR:
-    mov x16, #2523
+    mov x16, #2587
     b .Lhostcall
     .globl vkGetImageSubresourceLayout
     .globl mdh_vkGetImageSubresourceLayout
@@ -4075,7 +4662,16 @@ mdh_vkGetImageSparseMemoryRequirements2KHR:
 vkGetImageSubresourceLayout:
     .type mdh_vkGetImageSubresourceLayout, %function
 mdh_vkGetImageSubresourceLayout:
-    mov x16, #2524
+    mov x16, #2588
+    b .Lhostcall
+    .globl vkGetImageSubresourceLayout2
+    .globl mdh_vkGetImageSubresourceLayout2
+    .hidden mdh_vkGetImageSubresourceLayout2
+    .type vkGetImageSubresourceLayout2, %function
+vkGetImageSubresourceLayout2:
+    .type mdh_vkGetImageSubresourceLayout2, %function
+mdh_vkGetImageSubresourceLayout2:
+    mov x16, #2589
     b .Lhostcall
     .globl vkGetImageSubresourceLayout2EXT
     .globl mdh_vkGetImageSubresourceLayout2EXT
@@ -4084,7 +4680,7 @@ mdh_vkGetImageSubresourceLayout:
 vkGetImageSubresourceLayout2EXT:
     .type mdh_vkGetImageSubresourceLayout2EXT, %function
 mdh_vkGetImageSubresourceLayout2EXT:
-    mov x16, #2525
+    mov x16, #2590
     b .Lhostcall
     .globl vkGetImageSubresourceLayout2KHR
     .globl mdh_vkGetImageSubresourceLayout2KHR
@@ -4093,7 +4689,7 @@ mdh_vkGetImageSubresourceLayout2EXT:
 vkGetImageSubresourceLayout2KHR:
     .type mdh_vkGetImageSubresourceLayout2KHR, %function
 mdh_vkGetImageSubresourceLayout2KHR:
-    mov x16, #2526
+    mov x16, #2591
     b .Lhostcall
     .globl vkGetImageViewAddressNVX
     .globl mdh_vkGetImageViewAddressNVX
@@ -4102,7 +4698,16 @@ mdh_vkGetImageSubresourceLayout2KHR:
 vkGetImageViewAddressNVX:
     .type mdh_vkGetImageViewAddressNVX, %function
 mdh_vkGetImageViewAddressNVX:
-    mov x16, #2527
+    mov x16, #2592
+    b .Lhostcall
+    .globl vkGetImageViewHandle64NVX
+    .globl mdh_vkGetImageViewHandle64NVX
+    .hidden mdh_vkGetImageViewHandle64NVX
+    .type vkGetImageViewHandle64NVX, %function
+vkGetImageViewHandle64NVX:
+    .type mdh_vkGetImageViewHandle64NVX, %function
+mdh_vkGetImageViewHandle64NVX:
+    mov x16, #2593
     b .Lhostcall
     .globl vkGetImageViewHandleNVX
     .globl mdh_vkGetImageViewHandleNVX
@@ -4111,7 +4716,7 @@ mdh_vkGetImageViewAddressNVX:
 vkGetImageViewHandleNVX:
     .type mdh_vkGetImageViewHandleNVX, %function
 mdh_vkGetImageViewHandleNVX:
-    mov x16, #2528
+    mov x16, #2594
     b .Lhostcall
     .globl vkGetImageViewOpaqueCaptureDescriptorDataEXT
     .globl mdh_vkGetImageViewOpaqueCaptureDescriptorDataEXT
@@ -4120,13 +4725,13 @@ mdh_vkGetImageViewHandleNVX:
 vkGetImageViewOpaqueCaptureDescriptorDataEXT:
     .type mdh_vkGetImageViewOpaqueCaptureDescriptorDataEXT, %function
 mdh_vkGetImageViewOpaqueCaptureDescriptorDataEXT:
-    mov x16, #2529
+    mov x16, #2595
     b .Lhostcall
     .globl mdh_vkGetInstanceProcAddr
     .hidden mdh_vkGetInstanceProcAddr
     .type mdh_vkGetInstanceProcAddr, %function
 mdh_vkGetInstanceProcAddr:
-    mov x16, #2530
+    mov x16, #2596
     b .Lhostcall
     .globl vkGetLatencyTimingsNV
     .globl mdh_vkGetLatencyTimingsNV
@@ -4144,7 +4749,7 @@ mdh_vkGetLatencyTimingsNV:
 vkGetMemoryFdKHR:
     .type mdh_vkGetMemoryFdKHR, %function
 mdh_vkGetMemoryFdKHR:
-    mov x16, #2532
+    mov x16, #2598
     b .Lhostcall
     .globl vkGetMemoryFdPropertiesKHR
     .globl mdh_vkGetMemoryFdPropertiesKHR
@@ -4153,7 +4758,7 @@ mdh_vkGetMemoryFdKHR:
 vkGetMemoryFdPropertiesKHR:
     .type mdh_vkGetMemoryFdPropertiesKHR, %function
 mdh_vkGetMemoryFdPropertiesKHR:
-    mov x16, #2533
+    mov x16, #2599
     b .Lhostcall
     .globl vkGetMemoryHostPointerPropertiesEXT
     .globl mdh_vkGetMemoryHostPointerPropertiesEXT
@@ -4162,7 +4767,7 @@ mdh_vkGetMemoryFdPropertiesKHR:
 vkGetMemoryHostPointerPropertiesEXT:
     .type mdh_vkGetMemoryHostPointerPropertiesEXT, %function
 mdh_vkGetMemoryHostPointerPropertiesEXT:
-    mov x16, #2534
+    mov x16, #2600
     b .Lhostcall
     .globl vkGetMemoryRemoteAddressNV
     .globl mdh_vkGetMemoryRemoteAddressNV
@@ -4171,7 +4776,7 @@ mdh_vkGetMemoryHostPointerPropertiesEXT:
 vkGetMemoryRemoteAddressNV:
     .type mdh_vkGetMemoryRemoteAddressNV, %function
 mdh_vkGetMemoryRemoteAddressNV:
-    mov x16, #2535
+    mov x16, #2601
     b .Lhostcall
     .globl vkGetMicromapBuildSizesEXT
     .globl mdh_vkGetMicromapBuildSizesEXT
@@ -4180,7 +4785,25 @@ mdh_vkGetMemoryRemoteAddressNV:
 vkGetMicromapBuildSizesEXT:
     .type mdh_vkGetMicromapBuildSizesEXT, %function
 mdh_vkGetMicromapBuildSizesEXT:
-    mov x16, #2536
+    mov x16, #2602
+    b .Lhostcall
+    .globl vkGetPartitionedAccelerationStructuresBuildSizesNV
+    .globl mdh_vkGetPartitionedAccelerationStructuresBuildSizesNV
+    .hidden mdh_vkGetPartitionedAccelerationStructuresBuildSizesNV
+    .type vkGetPartitionedAccelerationStructuresBuildSizesNV, %function
+vkGetPartitionedAccelerationStructuresBuildSizesNV:
+    .type mdh_vkGetPartitionedAccelerationStructuresBuildSizesNV, %function
+mdh_vkGetPartitionedAccelerationStructuresBuildSizesNV:
+    mov x16, #2603
+    b .Lhostcall
+    .globl vkGetPastPresentationTimingEXT
+    .globl mdh_vkGetPastPresentationTimingEXT
+    .hidden mdh_vkGetPastPresentationTimingEXT
+    .type vkGetPastPresentationTimingEXT, %function
+vkGetPastPresentationTimingEXT:
+    .type mdh_vkGetPastPresentationTimingEXT, %function
+mdh_vkGetPastPresentationTimingEXT:
+    mov x16, #2604
     b .Lhostcall
     .globl vkGetPastPresentationTimingGOOGLE
     .globl mdh_vkGetPastPresentationTimingGOOGLE
@@ -4198,7 +4821,7 @@ mdh_vkGetPastPresentationTimingGOOGLE:
 vkGetPerformanceParameterINTEL:
     .type mdh_vkGetPerformanceParameterINTEL, %function
 mdh_vkGetPerformanceParameterINTEL:
-    mov x16, #2538
+    mov x16, #2606
     b .Lhostcall
     .globl vkGetPhysicalDeviceCalibrateableTimeDomainsEXT
     .globl mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT
@@ -4207,7 +4830,7 @@ mdh_vkGetPerformanceParameterINTEL:
 vkGetPhysicalDeviceCalibrateableTimeDomainsEXT:
     .type mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT, %function
 mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT:
-    mov x16, #2539
+    mov x16, #2607
     b .Lhostcall
     .globl vkGetPhysicalDeviceCalibrateableTimeDomainsKHR
     .globl mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR
@@ -4216,7 +4839,16 @@ mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT:
 vkGetPhysicalDeviceCalibrateableTimeDomainsKHR:
     .type mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR, %function
 mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR:
-    mov x16, #2540
+    mov x16, #2608
+    b .Lhostcall
+    .globl vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV
+    .globl mdh_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV
+    .hidden mdh_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV
+    .type vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV, %function
+vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV:
+    .type mdh_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV, %function
+mdh_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV:
+    mov x16, #2609
     b .Lhostcall
     .globl vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR
     .globl mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR
@@ -4225,7 +4857,7 @@ mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR:
 vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR:
     .type mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR, %function
 mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR:
-    mov x16, #2541
+    mov x16, #2610
     b .Lhostcall
     .globl vkGetPhysicalDeviceCooperativeMatrixPropertiesNV
     .globl mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV
@@ -4234,7 +4866,25 @@ mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR:
 vkGetPhysicalDeviceCooperativeMatrixPropertiesNV:
     .type mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV, %function
 mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV:
-    mov x16, #2542
+    mov x16, #2611
+    b .Lhostcall
+    .globl vkGetPhysicalDeviceCooperativeVectorPropertiesNV
+    .globl mdh_vkGetPhysicalDeviceCooperativeVectorPropertiesNV
+    .hidden mdh_vkGetPhysicalDeviceCooperativeVectorPropertiesNV
+    .type vkGetPhysicalDeviceCooperativeVectorPropertiesNV, %function
+vkGetPhysicalDeviceCooperativeVectorPropertiesNV:
+    .type mdh_vkGetPhysicalDeviceCooperativeVectorPropertiesNV, %function
+mdh_vkGetPhysicalDeviceCooperativeVectorPropertiesNV:
+    mov x16, #2612
+    b .Lhostcall
+    .globl vkGetPhysicalDeviceDescriptorSizeEXT
+    .globl mdh_vkGetPhysicalDeviceDescriptorSizeEXT
+    .hidden mdh_vkGetPhysicalDeviceDescriptorSizeEXT
+    .type vkGetPhysicalDeviceDescriptorSizeEXT, %function
+vkGetPhysicalDeviceDescriptorSizeEXT:
+    .type mdh_vkGetPhysicalDeviceDescriptorSizeEXT, %function
+mdh_vkGetPhysicalDeviceDescriptorSizeEXT:
+    mov x16, #2613
     b .Lhostcall
     .globl vkGetPhysicalDeviceDisplayPlaneProperties2KHR
     .globl mdh_vkGetPhysicalDeviceDisplayPlaneProperties2KHR
@@ -4243,7 +4893,7 @@ mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV:
 vkGetPhysicalDeviceDisplayPlaneProperties2KHR:
     .type mdh_vkGetPhysicalDeviceDisplayPlaneProperties2KHR, %function
 mdh_vkGetPhysicalDeviceDisplayPlaneProperties2KHR:
-    mov x16, #2543
+    mov x16, #2614
     b .Lhostcall
     .globl vkGetPhysicalDeviceDisplayPlanePropertiesKHR
     .globl mdh_vkGetPhysicalDeviceDisplayPlanePropertiesKHR
@@ -4252,7 +4902,7 @@ mdh_vkGetPhysicalDeviceDisplayPlaneProperties2KHR:
 vkGetPhysicalDeviceDisplayPlanePropertiesKHR:
     .type mdh_vkGetPhysicalDeviceDisplayPlanePropertiesKHR, %function
 mdh_vkGetPhysicalDeviceDisplayPlanePropertiesKHR:
-    mov x16, #2544
+    mov x16, #2615
     b .Lhostcall
     .globl vkGetPhysicalDeviceDisplayProperties2KHR
     .globl mdh_vkGetPhysicalDeviceDisplayProperties2KHR
@@ -4261,7 +4911,7 @@ mdh_vkGetPhysicalDeviceDisplayPlanePropertiesKHR:
 vkGetPhysicalDeviceDisplayProperties2KHR:
     .type mdh_vkGetPhysicalDeviceDisplayProperties2KHR, %function
 mdh_vkGetPhysicalDeviceDisplayProperties2KHR:
-    mov x16, #2545
+    mov x16, #2616
     b .Lhostcall
     .globl vkGetPhysicalDeviceDisplayPropertiesKHR
     .globl mdh_vkGetPhysicalDeviceDisplayPropertiesKHR
@@ -4270,7 +4920,7 @@ mdh_vkGetPhysicalDeviceDisplayProperties2KHR:
 vkGetPhysicalDeviceDisplayPropertiesKHR:
     .type mdh_vkGetPhysicalDeviceDisplayPropertiesKHR, %function
 mdh_vkGetPhysicalDeviceDisplayPropertiesKHR:
-    mov x16, #2546
+    mov x16, #2617
     b .Lhostcall
     .globl vkGetPhysicalDeviceExternalBufferProperties
     .globl mdh_vkGetPhysicalDeviceExternalBufferProperties
@@ -4279,7 +4929,7 @@ mdh_vkGetPhysicalDeviceDisplayPropertiesKHR:
 vkGetPhysicalDeviceExternalBufferProperties:
     .type mdh_vkGetPhysicalDeviceExternalBufferProperties, %function
 mdh_vkGetPhysicalDeviceExternalBufferProperties:
-    mov x16, #2547
+    mov x16, #2618
     b .Lhostcall
     .globl vkGetPhysicalDeviceExternalBufferPropertiesKHR
     .globl mdh_vkGetPhysicalDeviceExternalBufferPropertiesKHR
@@ -4288,7 +4938,7 @@ mdh_vkGetPhysicalDeviceExternalBufferProperties:
 vkGetPhysicalDeviceExternalBufferPropertiesKHR:
     .type mdh_vkGetPhysicalDeviceExternalBufferPropertiesKHR, %function
 mdh_vkGetPhysicalDeviceExternalBufferPropertiesKHR:
-    mov x16, #2548
+    mov x16, #2619
     b .Lhostcall
     .globl vkGetPhysicalDeviceExternalFenceProperties
     .globl mdh_vkGetPhysicalDeviceExternalFenceProperties
@@ -4297,7 +4947,7 @@ mdh_vkGetPhysicalDeviceExternalBufferPropertiesKHR:
 vkGetPhysicalDeviceExternalFenceProperties:
     .type mdh_vkGetPhysicalDeviceExternalFenceProperties, %function
 mdh_vkGetPhysicalDeviceExternalFenceProperties:
-    mov x16, #2549
+    mov x16, #2620
     b .Lhostcall
     .globl vkGetPhysicalDeviceExternalFencePropertiesKHR
     .globl mdh_vkGetPhysicalDeviceExternalFencePropertiesKHR
@@ -4306,7 +4956,7 @@ mdh_vkGetPhysicalDeviceExternalFenceProperties:
 vkGetPhysicalDeviceExternalFencePropertiesKHR:
     .type mdh_vkGetPhysicalDeviceExternalFencePropertiesKHR, %function
 mdh_vkGetPhysicalDeviceExternalFencePropertiesKHR:
-    mov x16, #2550
+    mov x16, #2621
     b .Lhostcall
     .globl vkGetPhysicalDeviceExternalImageFormatPropertiesNV
     .globl mdh_vkGetPhysicalDeviceExternalImageFormatPropertiesNV
@@ -4315,7 +4965,7 @@ mdh_vkGetPhysicalDeviceExternalFencePropertiesKHR:
 vkGetPhysicalDeviceExternalImageFormatPropertiesNV:
     .type mdh_vkGetPhysicalDeviceExternalImageFormatPropertiesNV, %function
 mdh_vkGetPhysicalDeviceExternalImageFormatPropertiesNV:
-    mov x16, #2551
+    mov x16, #2622
     b .Lhostcall
     .globl vkGetPhysicalDeviceExternalSemaphoreProperties
     .globl mdh_vkGetPhysicalDeviceExternalSemaphoreProperties
@@ -4324,7 +4974,7 @@ mdh_vkGetPhysicalDeviceExternalImageFormatPropertiesNV:
 vkGetPhysicalDeviceExternalSemaphoreProperties:
     .type mdh_vkGetPhysicalDeviceExternalSemaphoreProperties, %function
 mdh_vkGetPhysicalDeviceExternalSemaphoreProperties:
-    mov x16, #2552
+    mov x16, #2623
     b .Lhostcall
     .globl vkGetPhysicalDeviceExternalSemaphorePropertiesKHR
     .globl mdh_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR
@@ -4333,7 +4983,16 @@ mdh_vkGetPhysicalDeviceExternalSemaphoreProperties:
 vkGetPhysicalDeviceExternalSemaphorePropertiesKHR:
     .type mdh_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR, %function
 mdh_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR:
-    mov x16, #2553
+    mov x16, #2624
+    b .Lhostcall
+    .globl vkGetPhysicalDeviceExternalTensorPropertiesARM
+    .globl mdh_vkGetPhysicalDeviceExternalTensorPropertiesARM
+    .hidden mdh_vkGetPhysicalDeviceExternalTensorPropertiesARM
+    .type vkGetPhysicalDeviceExternalTensorPropertiesARM, %function
+vkGetPhysicalDeviceExternalTensorPropertiesARM:
+    .type mdh_vkGetPhysicalDeviceExternalTensorPropertiesARM, %function
+mdh_vkGetPhysicalDeviceExternalTensorPropertiesARM:
+    mov x16, #2625
     b .Lhostcall
     .globl vkGetPhysicalDeviceFeatures
     .globl mdh_vkGetPhysicalDeviceFeatures
@@ -4342,7 +5001,7 @@ mdh_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR:
 vkGetPhysicalDeviceFeatures:
     .type mdh_vkGetPhysicalDeviceFeatures, %function
 mdh_vkGetPhysicalDeviceFeatures:
-    mov x16, #2554
+    mov x16, #2626
     b .Lhostcall
     .globl vkGetPhysicalDeviceFeatures2
     .globl mdh_vkGetPhysicalDeviceFeatures2
@@ -4351,7 +5010,7 @@ mdh_vkGetPhysicalDeviceFeatures:
 vkGetPhysicalDeviceFeatures2:
     .type mdh_vkGetPhysicalDeviceFeatures2, %function
 mdh_vkGetPhysicalDeviceFeatures2:
-    mov x16, #2555
+    mov x16, #2627
     b .Lhostcall
     .globl vkGetPhysicalDeviceFeatures2KHR
     .globl mdh_vkGetPhysicalDeviceFeatures2KHR
@@ -4360,7 +5019,7 @@ mdh_vkGetPhysicalDeviceFeatures2:
 vkGetPhysicalDeviceFeatures2KHR:
     .type mdh_vkGetPhysicalDeviceFeatures2KHR, %function
 mdh_vkGetPhysicalDeviceFeatures2KHR:
-    mov x16, #2556
+    mov x16, #2628
     b .Lhostcall
     .globl vkGetPhysicalDeviceFormatProperties
     .globl mdh_vkGetPhysicalDeviceFormatProperties
@@ -4369,7 +5028,7 @@ mdh_vkGetPhysicalDeviceFeatures2KHR:
 vkGetPhysicalDeviceFormatProperties:
     .type mdh_vkGetPhysicalDeviceFormatProperties, %function
 mdh_vkGetPhysicalDeviceFormatProperties:
-    mov x16, #2557
+    mov x16, #2629
     b .Lhostcall
     .globl vkGetPhysicalDeviceFormatProperties2
     .globl mdh_vkGetPhysicalDeviceFormatProperties2
@@ -4378,7 +5037,7 @@ mdh_vkGetPhysicalDeviceFormatProperties:
 vkGetPhysicalDeviceFormatProperties2:
     .type mdh_vkGetPhysicalDeviceFormatProperties2, %function
 mdh_vkGetPhysicalDeviceFormatProperties2:
-    mov x16, #2558
+    mov x16, #2630
     b .Lhostcall
     .globl vkGetPhysicalDeviceFormatProperties2KHR
     .globl mdh_vkGetPhysicalDeviceFormatProperties2KHR
@@ -4387,7 +5046,7 @@ mdh_vkGetPhysicalDeviceFormatProperties2:
 vkGetPhysicalDeviceFormatProperties2KHR:
     .type mdh_vkGetPhysicalDeviceFormatProperties2KHR, %function
 mdh_vkGetPhysicalDeviceFormatProperties2KHR:
-    mov x16, #2559
+    mov x16, #2631
     b .Lhostcall
     .globl vkGetPhysicalDeviceFragmentShadingRatesKHR
     .globl mdh_vkGetPhysicalDeviceFragmentShadingRatesKHR
@@ -4396,7 +5055,7 @@ mdh_vkGetPhysicalDeviceFormatProperties2KHR:
 vkGetPhysicalDeviceFragmentShadingRatesKHR:
     .type mdh_vkGetPhysicalDeviceFragmentShadingRatesKHR, %function
 mdh_vkGetPhysicalDeviceFragmentShadingRatesKHR:
-    mov x16, #2560
+    mov x16, #2632
     b .Lhostcall
     .globl vkGetPhysicalDeviceImageFormatProperties
     .globl mdh_vkGetPhysicalDeviceImageFormatProperties
@@ -4405,7 +5064,7 @@ mdh_vkGetPhysicalDeviceFragmentShadingRatesKHR:
 vkGetPhysicalDeviceImageFormatProperties:
     .type mdh_vkGetPhysicalDeviceImageFormatProperties, %function
 mdh_vkGetPhysicalDeviceImageFormatProperties:
-    mov x16, #2561
+    mov x16, #2633
     b .Lhostcall
     .globl vkGetPhysicalDeviceImageFormatProperties2
     .globl mdh_vkGetPhysicalDeviceImageFormatProperties2
@@ -4414,7 +5073,7 @@ mdh_vkGetPhysicalDeviceImageFormatProperties:
 vkGetPhysicalDeviceImageFormatProperties2:
     .type mdh_vkGetPhysicalDeviceImageFormatProperties2, %function
 mdh_vkGetPhysicalDeviceImageFormatProperties2:
-    mov x16, #2562
+    mov x16, #2634
     b .Lhostcall
     .globl vkGetPhysicalDeviceImageFormatProperties2KHR
     .globl mdh_vkGetPhysicalDeviceImageFormatProperties2KHR
@@ -4423,7 +5082,7 @@ mdh_vkGetPhysicalDeviceImageFormatProperties2:
 vkGetPhysicalDeviceImageFormatProperties2KHR:
     .type mdh_vkGetPhysicalDeviceImageFormatProperties2KHR, %function
 mdh_vkGetPhysicalDeviceImageFormatProperties2KHR:
-    mov x16, #2563
+    mov x16, #2635
     b .Lhostcall
     .globl vkGetPhysicalDeviceMemoryProperties
     .globl mdh_vkGetPhysicalDeviceMemoryProperties
@@ -4432,7 +5091,7 @@ mdh_vkGetPhysicalDeviceImageFormatProperties2KHR:
 vkGetPhysicalDeviceMemoryProperties:
     .type mdh_vkGetPhysicalDeviceMemoryProperties, %function
 mdh_vkGetPhysicalDeviceMemoryProperties:
-    mov x16, #2564
+    mov x16, #2636
     b .Lhostcall
     .globl vkGetPhysicalDeviceMemoryProperties2
     .globl mdh_vkGetPhysicalDeviceMemoryProperties2
@@ -4441,7 +5100,7 @@ mdh_vkGetPhysicalDeviceMemoryProperties:
 vkGetPhysicalDeviceMemoryProperties2:
     .type mdh_vkGetPhysicalDeviceMemoryProperties2, %function
 mdh_vkGetPhysicalDeviceMemoryProperties2:
-    mov x16, #2565
+    mov x16, #2637
     b .Lhostcall
     .globl vkGetPhysicalDeviceMemoryProperties2KHR
     .globl mdh_vkGetPhysicalDeviceMemoryProperties2KHR
@@ -4450,7 +5109,7 @@ mdh_vkGetPhysicalDeviceMemoryProperties2:
 vkGetPhysicalDeviceMemoryProperties2KHR:
     .type mdh_vkGetPhysicalDeviceMemoryProperties2KHR, %function
 mdh_vkGetPhysicalDeviceMemoryProperties2KHR:
-    mov x16, #2566
+    mov x16, #2638
     b .Lhostcall
     .globl vkGetPhysicalDeviceMultisamplePropertiesEXT
     .globl mdh_vkGetPhysicalDeviceMultisamplePropertiesEXT
@@ -4459,7 +5118,7 @@ mdh_vkGetPhysicalDeviceMemoryProperties2KHR:
 vkGetPhysicalDeviceMultisamplePropertiesEXT:
     .type mdh_vkGetPhysicalDeviceMultisamplePropertiesEXT, %function
 mdh_vkGetPhysicalDeviceMultisamplePropertiesEXT:
-    mov x16, #2567
+    mov x16, #2639
     b .Lhostcall
     .globl vkGetPhysicalDeviceOpticalFlowImageFormatsNV
     .globl mdh_vkGetPhysicalDeviceOpticalFlowImageFormatsNV
@@ -4468,7 +5127,7 @@ mdh_vkGetPhysicalDeviceMultisamplePropertiesEXT:
 vkGetPhysicalDeviceOpticalFlowImageFormatsNV:
     .type mdh_vkGetPhysicalDeviceOpticalFlowImageFormatsNV, %function
 mdh_vkGetPhysicalDeviceOpticalFlowImageFormatsNV:
-    mov x16, #2568
+    mov x16, #2640
     b .Lhostcall
     .globl vkGetPhysicalDeviceProperties
     .globl mdh_vkGetPhysicalDeviceProperties
@@ -4477,7 +5136,7 @@ mdh_vkGetPhysicalDeviceOpticalFlowImageFormatsNV:
 vkGetPhysicalDeviceProperties:
     .type mdh_vkGetPhysicalDeviceProperties, %function
 mdh_vkGetPhysicalDeviceProperties:
-    mov x16, #2570
+    mov x16, #2642
     b .Lhostcall
     .globl vkGetPhysicalDeviceProperties2
     .globl mdh_vkGetPhysicalDeviceProperties2
@@ -4486,7 +5145,7 @@ mdh_vkGetPhysicalDeviceProperties:
 vkGetPhysicalDeviceProperties2:
     .type mdh_vkGetPhysicalDeviceProperties2, %function
 mdh_vkGetPhysicalDeviceProperties2:
-    mov x16, #2571
+    mov x16, #2643
     b .Lhostcall
     .globl vkGetPhysicalDeviceProperties2KHR
     .globl mdh_vkGetPhysicalDeviceProperties2KHR
@@ -4495,7 +5154,25 @@ mdh_vkGetPhysicalDeviceProperties2:
 vkGetPhysicalDeviceProperties2KHR:
     .type mdh_vkGetPhysicalDeviceProperties2KHR, %function
 mdh_vkGetPhysicalDeviceProperties2KHR:
-    mov x16, #2572
+    mov x16, #2644
+    b .Lhostcall
+    .globl vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM
+    .globl mdh_vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM
+    .hidden mdh_vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM
+    .type vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM, %function
+vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM:
+    .type mdh_vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM, %function
+mdh_vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM:
+    mov x16, #2645
+    b .Lhostcall
+    .globl vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM
+    .globl mdh_vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM
+    .hidden mdh_vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM
+    .type vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM, %function
+vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM:
+    .type mdh_vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM, %function
+mdh_vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM:
+    mov x16, #2646
     b .Lhostcall
     .globl vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR
     .globl mdh_vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR
@@ -4504,7 +5181,7 @@ mdh_vkGetPhysicalDeviceProperties2KHR:
 vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR:
     .type mdh_vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR, %function
 mdh_vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR:
-    mov x16, #2573
+    mov x16, #2647
     b .Lhostcall
     .globl vkGetPhysicalDeviceQueueFamilyProperties
     .globl mdh_vkGetPhysicalDeviceQueueFamilyProperties
@@ -4513,7 +5190,7 @@ mdh_vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR:
 vkGetPhysicalDeviceQueueFamilyProperties:
     .type mdh_vkGetPhysicalDeviceQueueFamilyProperties, %function
 mdh_vkGetPhysicalDeviceQueueFamilyProperties:
-    mov x16, #2574
+    mov x16, #2648
     b .Lhostcall
     .globl vkGetPhysicalDeviceQueueFamilyProperties2
     .globl mdh_vkGetPhysicalDeviceQueueFamilyProperties2
@@ -4522,7 +5199,7 @@ mdh_vkGetPhysicalDeviceQueueFamilyProperties:
 vkGetPhysicalDeviceQueueFamilyProperties2:
     .type mdh_vkGetPhysicalDeviceQueueFamilyProperties2, %function
 mdh_vkGetPhysicalDeviceQueueFamilyProperties2:
-    mov x16, #2575
+    mov x16, #2649
     b .Lhostcall
     .globl vkGetPhysicalDeviceQueueFamilyProperties2KHR
     .globl mdh_vkGetPhysicalDeviceQueueFamilyProperties2KHR
@@ -4531,7 +5208,7 @@ mdh_vkGetPhysicalDeviceQueueFamilyProperties2:
 vkGetPhysicalDeviceQueueFamilyProperties2KHR:
     .type mdh_vkGetPhysicalDeviceQueueFamilyProperties2KHR, %function
 mdh_vkGetPhysicalDeviceQueueFamilyProperties2KHR:
-    mov x16, #2576
+    mov x16, #2650
     b .Lhostcall
     .globl vkGetPhysicalDeviceSparseImageFormatProperties
     .globl mdh_vkGetPhysicalDeviceSparseImageFormatProperties
@@ -4540,7 +5217,7 @@ mdh_vkGetPhysicalDeviceQueueFamilyProperties2KHR:
 vkGetPhysicalDeviceSparseImageFormatProperties:
     .type mdh_vkGetPhysicalDeviceSparseImageFormatProperties, %function
 mdh_vkGetPhysicalDeviceSparseImageFormatProperties:
-    mov x16, #2577
+    mov x16, #2651
     b .Lhostcall
     .globl vkGetPhysicalDeviceSparseImageFormatProperties2
     .globl mdh_vkGetPhysicalDeviceSparseImageFormatProperties2
@@ -4549,7 +5226,7 @@ mdh_vkGetPhysicalDeviceSparseImageFormatProperties:
 vkGetPhysicalDeviceSparseImageFormatProperties2:
     .type mdh_vkGetPhysicalDeviceSparseImageFormatProperties2, %function
 mdh_vkGetPhysicalDeviceSparseImageFormatProperties2:
-    mov x16, #2578
+    mov x16, #2652
     b .Lhostcall
     .globl vkGetPhysicalDeviceSparseImageFormatProperties2KHR
     .globl mdh_vkGetPhysicalDeviceSparseImageFormatProperties2KHR
@@ -4558,7 +5235,7 @@ mdh_vkGetPhysicalDeviceSparseImageFormatProperties2:
 vkGetPhysicalDeviceSparseImageFormatProperties2KHR:
     .type mdh_vkGetPhysicalDeviceSparseImageFormatProperties2KHR, %function
 mdh_vkGetPhysicalDeviceSparseImageFormatProperties2KHR:
-    mov x16, #2579
+    mov x16, #2653
     b .Lhostcall
     .globl vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV
     .globl mdh_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV
@@ -4567,7 +5244,7 @@ mdh_vkGetPhysicalDeviceSparseImageFormatProperties2KHR:
 vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV:
     .type mdh_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV, %function
 mdh_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV:
-    mov x16, #2580
+    mov x16, #2654
     b .Lhostcall
     .globl vkGetPhysicalDeviceSurfaceCapabilities2EXT
     .globl mdh_vkGetPhysicalDeviceSurfaceCapabilities2EXT
@@ -4603,7 +5280,7 @@ mdh_vkGetPhysicalDeviceSurfaceFormats2KHR:
 vkGetPhysicalDeviceToolProperties:
     .type mdh_vkGetPhysicalDeviceToolProperties, %function
 mdh_vkGetPhysicalDeviceToolProperties:
-    mov x16, #2588
+    mov x16, #2662
     b .Lhostcall
     .globl vkGetPhysicalDeviceToolPropertiesEXT
     .globl mdh_vkGetPhysicalDeviceToolPropertiesEXT
@@ -4612,7 +5289,7 @@ mdh_vkGetPhysicalDeviceToolProperties:
 vkGetPhysicalDeviceToolPropertiesEXT:
     .type mdh_vkGetPhysicalDeviceToolPropertiesEXT, %function
 mdh_vkGetPhysicalDeviceToolPropertiesEXT:
-    mov x16, #2589
+    mov x16, #2663
     b .Lhostcall
     .globl vkGetPhysicalDeviceVideoCapabilitiesKHR
     .globl mdh_vkGetPhysicalDeviceVideoCapabilitiesKHR
@@ -4621,7 +5298,7 @@ mdh_vkGetPhysicalDeviceToolPropertiesEXT:
 vkGetPhysicalDeviceVideoCapabilitiesKHR:
     .type mdh_vkGetPhysicalDeviceVideoCapabilitiesKHR, %function
 mdh_vkGetPhysicalDeviceVideoCapabilitiesKHR:
-    mov x16, #2590
+    mov x16, #2664
     b .Lhostcall
     .globl vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR
     .globl mdh_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR
@@ -4630,7 +5307,7 @@ mdh_vkGetPhysicalDeviceVideoCapabilitiesKHR:
 vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR:
     .type mdh_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR, %function
 mdh_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR:
-    mov x16, #2591
+    mov x16, #2665
     b .Lhostcall
     .globl vkGetPhysicalDeviceVideoFormatPropertiesKHR
     .globl mdh_vkGetPhysicalDeviceVideoFormatPropertiesKHR
@@ -4639,7 +5316,16 @@ mdh_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR:
 vkGetPhysicalDeviceVideoFormatPropertiesKHR:
     .type mdh_vkGetPhysicalDeviceVideoFormatPropertiesKHR, %function
 mdh_vkGetPhysicalDeviceVideoFormatPropertiesKHR:
-    mov x16, #2592
+    mov x16, #2666
+    b .Lhostcall
+    .globl vkGetPipelineBinaryDataKHR
+    .globl mdh_vkGetPipelineBinaryDataKHR
+    .hidden mdh_vkGetPipelineBinaryDataKHR
+    .type vkGetPipelineBinaryDataKHR, %function
+vkGetPipelineBinaryDataKHR:
+    .type mdh_vkGetPipelineBinaryDataKHR, %function
+mdh_vkGetPipelineBinaryDataKHR:
+    mov x16, #2667
     b .Lhostcall
     .globl vkGetPipelineCacheData
     .globl mdh_vkGetPipelineCacheData
@@ -4648,7 +5334,7 @@ mdh_vkGetPhysicalDeviceVideoFormatPropertiesKHR:
 vkGetPipelineCacheData:
     .type mdh_vkGetPipelineCacheData, %function
 mdh_vkGetPipelineCacheData:
-    mov x16, #2593
+    mov x16, #2668
     b .Lhostcall
     .globl vkGetPipelineExecutableInternalRepresentationsKHR
     .globl mdh_vkGetPipelineExecutableInternalRepresentationsKHR
@@ -4657,7 +5343,7 @@ mdh_vkGetPipelineCacheData:
 vkGetPipelineExecutableInternalRepresentationsKHR:
     .type mdh_vkGetPipelineExecutableInternalRepresentationsKHR, %function
 mdh_vkGetPipelineExecutableInternalRepresentationsKHR:
-    mov x16, #2594
+    mov x16, #2669
     b .Lhostcall
     .globl vkGetPipelineExecutablePropertiesKHR
     .globl mdh_vkGetPipelineExecutablePropertiesKHR
@@ -4666,7 +5352,7 @@ mdh_vkGetPipelineExecutableInternalRepresentationsKHR:
 vkGetPipelineExecutablePropertiesKHR:
     .type mdh_vkGetPipelineExecutablePropertiesKHR, %function
 mdh_vkGetPipelineExecutablePropertiesKHR:
-    mov x16, #2595
+    mov x16, #2670
     b .Lhostcall
     .globl vkGetPipelineExecutableStatisticsKHR
     .globl mdh_vkGetPipelineExecutableStatisticsKHR
@@ -4675,7 +5361,7 @@ mdh_vkGetPipelineExecutablePropertiesKHR:
 vkGetPipelineExecutableStatisticsKHR:
     .type mdh_vkGetPipelineExecutableStatisticsKHR, %function
 mdh_vkGetPipelineExecutableStatisticsKHR:
-    mov x16, #2596
+    mov x16, #2671
     b .Lhostcall
     .globl vkGetPipelineIndirectDeviceAddressNV
     .globl mdh_vkGetPipelineIndirectDeviceAddressNV
@@ -4684,7 +5370,7 @@ mdh_vkGetPipelineExecutableStatisticsKHR:
 vkGetPipelineIndirectDeviceAddressNV:
     .type mdh_vkGetPipelineIndirectDeviceAddressNV, %function
 mdh_vkGetPipelineIndirectDeviceAddressNV:
-    mov x16, #2597
+    mov x16, #2672
     b .Lhostcall
     .globl vkGetPipelineIndirectMemoryRequirementsNV
     .globl mdh_vkGetPipelineIndirectMemoryRequirementsNV
@@ -4693,7 +5379,16 @@ mdh_vkGetPipelineIndirectDeviceAddressNV:
 vkGetPipelineIndirectMemoryRequirementsNV:
     .type mdh_vkGetPipelineIndirectMemoryRequirementsNV, %function
 mdh_vkGetPipelineIndirectMemoryRequirementsNV:
-    mov x16, #2598
+    mov x16, #2673
+    b .Lhostcall
+    .globl vkGetPipelineKeyKHR
+    .globl mdh_vkGetPipelineKeyKHR
+    .hidden mdh_vkGetPipelineKeyKHR
+    .type vkGetPipelineKeyKHR, %function
+vkGetPipelineKeyKHR:
+    .type mdh_vkGetPipelineKeyKHR, %function
+mdh_vkGetPipelineKeyKHR:
+    mov x16, #2674
     b .Lhostcall
     .globl vkGetPipelinePropertiesEXT
     .globl mdh_vkGetPipelinePropertiesEXT
@@ -4702,7 +5397,7 @@ mdh_vkGetPipelineIndirectMemoryRequirementsNV:
 vkGetPipelinePropertiesEXT:
     .type mdh_vkGetPipelinePropertiesEXT, %function
 mdh_vkGetPipelinePropertiesEXT:
-    mov x16, #2599
+    mov x16, #2675
     b .Lhostcall
     .globl vkGetPrivateData
     .globl mdh_vkGetPrivateData
@@ -4711,7 +5406,7 @@ mdh_vkGetPipelinePropertiesEXT:
 vkGetPrivateData:
     .type mdh_vkGetPrivateData, %function
 mdh_vkGetPrivateData:
-    mov x16, #2600
+    mov x16, #2676
     b .Lhostcall
     .globl vkGetPrivateDataEXT
     .globl mdh_vkGetPrivateDataEXT
@@ -4720,7 +5415,7 @@ mdh_vkGetPrivateData:
 vkGetPrivateDataEXT:
     .type mdh_vkGetPrivateDataEXT, %function
 mdh_vkGetPrivateDataEXT:
-    mov x16, #2601
+    mov x16, #2677
     b .Lhostcall
     .globl vkGetQueryPoolResults
     .globl mdh_vkGetQueryPoolResults
@@ -4729,7 +5424,7 @@ mdh_vkGetPrivateDataEXT:
 vkGetQueryPoolResults:
     .type mdh_vkGetQueryPoolResults, %function
 mdh_vkGetQueryPoolResults:
-    mov x16, #2602
+    mov x16, #2678
     b .Lhostcall
     .globl vkGetQueueCheckpointData2NV
     .globl mdh_vkGetQueueCheckpointData2NV
@@ -4738,7 +5433,7 @@ mdh_vkGetQueryPoolResults:
 vkGetQueueCheckpointData2NV:
     .type mdh_vkGetQueueCheckpointData2NV, %function
 mdh_vkGetQueueCheckpointData2NV:
-    mov x16, #2603
+    mov x16, #2679
     b .Lhostcall
     .globl vkGetQueueCheckpointDataNV
     .globl mdh_vkGetQueueCheckpointDataNV
@@ -4747,7 +5442,7 @@ mdh_vkGetQueueCheckpointData2NV:
 vkGetQueueCheckpointDataNV:
     .type mdh_vkGetQueueCheckpointDataNV, %function
 mdh_vkGetQueueCheckpointDataNV:
-    mov x16, #2604
+    mov x16, #2680
     b .Lhostcall
     .globl vkGetRayTracingCaptureReplayShaderGroupHandlesKHR
     .globl mdh_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR
@@ -4756,7 +5451,7 @@ mdh_vkGetQueueCheckpointDataNV:
 vkGetRayTracingCaptureReplayShaderGroupHandlesKHR:
     .type mdh_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR, %function
 mdh_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR:
-    mov x16, #2605
+    mov x16, #2681
     b .Lhostcall
     .globl vkGetRayTracingShaderGroupHandlesKHR
     .globl mdh_vkGetRayTracingShaderGroupHandlesKHR
@@ -4765,7 +5460,7 @@ mdh_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR:
 vkGetRayTracingShaderGroupHandlesKHR:
     .type mdh_vkGetRayTracingShaderGroupHandlesKHR, %function
 mdh_vkGetRayTracingShaderGroupHandlesKHR:
-    mov x16, #2606
+    mov x16, #2682
     b .Lhostcall
     .globl vkGetRayTracingShaderGroupHandlesNV
     .globl mdh_vkGetRayTracingShaderGroupHandlesNV
@@ -4774,7 +5469,7 @@ mdh_vkGetRayTracingShaderGroupHandlesKHR:
 vkGetRayTracingShaderGroupHandlesNV:
     .type mdh_vkGetRayTracingShaderGroupHandlesNV, %function
 mdh_vkGetRayTracingShaderGroupHandlesNV:
-    mov x16, #2607
+    mov x16, #2683
     b .Lhostcall
     .globl vkGetRayTracingShaderGroupStackSizeKHR
     .globl mdh_vkGetRayTracingShaderGroupStackSizeKHR
@@ -4783,7 +5478,7 @@ mdh_vkGetRayTracingShaderGroupHandlesNV:
 vkGetRayTracingShaderGroupStackSizeKHR:
     .type mdh_vkGetRayTracingShaderGroupStackSizeKHR, %function
 mdh_vkGetRayTracingShaderGroupStackSizeKHR:
-    mov x16, #2608
+    mov x16, #2684
     b .Lhostcall
     .globl vkGetRefreshCycleDurationGOOGLE
     .globl mdh_vkGetRefreshCycleDurationGOOGLE
@@ -4801,7 +5496,16 @@ mdh_vkGetRefreshCycleDurationGOOGLE:
 vkGetRenderAreaGranularity:
     .type mdh_vkGetRenderAreaGranularity, %function
 mdh_vkGetRenderAreaGranularity:
-    mov x16, #2610
+    mov x16, #2686
+    b .Lhostcall
+    .globl vkGetRenderingAreaGranularity
+    .globl mdh_vkGetRenderingAreaGranularity
+    .hidden mdh_vkGetRenderingAreaGranularity
+    .type vkGetRenderingAreaGranularity, %function
+vkGetRenderingAreaGranularity:
+    .type mdh_vkGetRenderingAreaGranularity, %function
+mdh_vkGetRenderingAreaGranularity:
+    mov x16, #2687
     b .Lhostcall
     .globl vkGetRenderingAreaGranularityKHR
     .globl mdh_vkGetRenderingAreaGranularityKHR
@@ -4810,7 +5514,7 @@ mdh_vkGetRenderAreaGranularity:
 vkGetRenderingAreaGranularityKHR:
     .type mdh_vkGetRenderingAreaGranularityKHR, %function
 mdh_vkGetRenderingAreaGranularityKHR:
-    mov x16, #2611
+    mov x16, #2688
     b .Lhostcall
     .globl vkGetSamplerOpaqueCaptureDescriptorDataEXT
     .globl mdh_vkGetSamplerOpaqueCaptureDescriptorDataEXT
@@ -4819,7 +5523,7 @@ mdh_vkGetRenderingAreaGranularityKHR:
 vkGetSamplerOpaqueCaptureDescriptorDataEXT:
     .type mdh_vkGetSamplerOpaqueCaptureDescriptorDataEXT, %function
 mdh_vkGetSamplerOpaqueCaptureDescriptorDataEXT:
-    mov x16, #2612
+    mov x16, #2689
     b .Lhostcall
     .globl vkGetSemaphoreCounterValue
     .globl mdh_vkGetSemaphoreCounterValue
@@ -4828,7 +5532,7 @@ mdh_vkGetSamplerOpaqueCaptureDescriptorDataEXT:
 vkGetSemaphoreCounterValue:
     .type mdh_vkGetSemaphoreCounterValue, %function
 mdh_vkGetSemaphoreCounterValue:
-    mov x16, #2613
+    mov x16, #2690
     b .Lhostcall
     .globl vkGetSemaphoreCounterValueKHR
     .globl mdh_vkGetSemaphoreCounterValueKHR
@@ -4837,7 +5541,7 @@ mdh_vkGetSemaphoreCounterValue:
 vkGetSemaphoreCounterValueKHR:
     .type mdh_vkGetSemaphoreCounterValueKHR, %function
 mdh_vkGetSemaphoreCounterValueKHR:
-    mov x16, #2614
+    mov x16, #2691
     b .Lhostcall
     .globl vkGetSemaphoreFdKHR
     .globl mdh_vkGetSemaphoreFdKHR
@@ -4846,7 +5550,7 @@ mdh_vkGetSemaphoreCounterValueKHR:
 vkGetSemaphoreFdKHR:
     .type mdh_vkGetSemaphoreFdKHR, %function
 mdh_vkGetSemaphoreFdKHR:
-    mov x16, #2615
+    mov x16, #2692
     b .Lhostcall
     .globl vkGetShaderBinaryDataEXT
     .globl mdh_vkGetShaderBinaryDataEXT
@@ -4855,7 +5559,7 @@ mdh_vkGetSemaphoreFdKHR:
 vkGetShaderBinaryDataEXT:
     .type mdh_vkGetShaderBinaryDataEXT, %function
 mdh_vkGetShaderBinaryDataEXT:
-    mov x16, #2616
+    mov x16, #2693
     b .Lhostcall
     .globl vkGetShaderInfoAMD
     .globl mdh_vkGetShaderInfoAMD
@@ -4864,7 +5568,7 @@ mdh_vkGetShaderBinaryDataEXT:
 vkGetShaderInfoAMD:
     .type mdh_vkGetShaderInfoAMD, %function
 mdh_vkGetShaderInfoAMD:
-    mov x16, #2617
+    mov x16, #2694
     b .Lhostcall
     .globl vkGetShaderModuleCreateInfoIdentifierEXT
     .globl mdh_vkGetShaderModuleCreateInfoIdentifierEXT
@@ -4873,7 +5577,7 @@ mdh_vkGetShaderInfoAMD:
 vkGetShaderModuleCreateInfoIdentifierEXT:
     .type mdh_vkGetShaderModuleCreateInfoIdentifierEXT, %function
 mdh_vkGetShaderModuleCreateInfoIdentifierEXT:
-    mov x16, #2618
+    mov x16, #2695
     b .Lhostcall
     .globl vkGetShaderModuleIdentifierEXT
     .globl mdh_vkGetShaderModuleIdentifierEXT
@@ -4882,7 +5586,7 @@ mdh_vkGetShaderModuleCreateInfoIdentifierEXT:
 vkGetShaderModuleIdentifierEXT:
     .type mdh_vkGetShaderModuleIdentifierEXT, %function
 mdh_vkGetShaderModuleIdentifierEXT:
-    mov x16, #2619
+    mov x16, #2696
     b .Lhostcall
     .globl vkGetSwapchainCounterEXT
     .globl mdh_vkGetSwapchainCounterEXT
@@ -4902,6 +5606,60 @@ vkGetSwapchainStatusKHR:
 mdh_vkGetSwapchainStatusKHR:
     mov x0, #0
     ret
+    .globl vkGetSwapchainTimeDomainPropertiesEXT
+    .globl mdh_vkGetSwapchainTimeDomainPropertiesEXT
+    .hidden mdh_vkGetSwapchainTimeDomainPropertiesEXT
+    .type vkGetSwapchainTimeDomainPropertiesEXT, %function
+vkGetSwapchainTimeDomainPropertiesEXT:
+    .type mdh_vkGetSwapchainTimeDomainPropertiesEXT, %function
+mdh_vkGetSwapchainTimeDomainPropertiesEXT:
+    mov x0, #0
+    ret
+    .globl vkGetSwapchainTimingPropertiesEXT
+    .globl mdh_vkGetSwapchainTimingPropertiesEXT
+    .hidden mdh_vkGetSwapchainTimingPropertiesEXT
+    .type vkGetSwapchainTimingPropertiesEXT, %function
+vkGetSwapchainTimingPropertiesEXT:
+    .type mdh_vkGetSwapchainTimingPropertiesEXT, %function
+mdh_vkGetSwapchainTimingPropertiesEXT:
+    mov x0, #0
+    ret
+    .globl vkGetTensorMemoryRequirementsARM
+    .globl mdh_vkGetTensorMemoryRequirementsARM
+    .hidden mdh_vkGetTensorMemoryRequirementsARM
+    .type vkGetTensorMemoryRequirementsARM, %function
+vkGetTensorMemoryRequirementsARM:
+    .type mdh_vkGetTensorMemoryRequirementsARM, %function
+mdh_vkGetTensorMemoryRequirementsARM:
+    mov x16, #2702
+    b .Lhostcall
+    .globl vkGetTensorOpaqueCaptureDataARM
+    .globl mdh_vkGetTensorOpaqueCaptureDataARM
+    .hidden mdh_vkGetTensorOpaqueCaptureDataARM
+    .type vkGetTensorOpaqueCaptureDataARM, %function
+vkGetTensorOpaqueCaptureDataARM:
+    .type mdh_vkGetTensorOpaqueCaptureDataARM, %function
+mdh_vkGetTensorOpaqueCaptureDataARM:
+    mov x16, #2703
+    b .Lhostcall
+    .globl vkGetTensorOpaqueCaptureDescriptorDataARM
+    .globl mdh_vkGetTensorOpaqueCaptureDescriptorDataARM
+    .hidden mdh_vkGetTensorOpaqueCaptureDescriptorDataARM
+    .type vkGetTensorOpaqueCaptureDescriptorDataARM, %function
+vkGetTensorOpaqueCaptureDescriptorDataARM:
+    .type mdh_vkGetTensorOpaqueCaptureDescriptorDataARM, %function
+mdh_vkGetTensorOpaqueCaptureDescriptorDataARM:
+    mov x16, #2704
+    b .Lhostcall
+    .globl vkGetTensorViewOpaqueCaptureDescriptorDataARM
+    .globl mdh_vkGetTensorViewOpaqueCaptureDescriptorDataARM
+    .hidden mdh_vkGetTensorViewOpaqueCaptureDescriptorDataARM
+    .type vkGetTensorViewOpaqueCaptureDescriptorDataARM, %function
+vkGetTensorViewOpaqueCaptureDescriptorDataARM:
+    .type mdh_vkGetTensorViewOpaqueCaptureDescriptorDataARM, %function
+mdh_vkGetTensorViewOpaqueCaptureDescriptorDataARM:
+    mov x16, #2705
+    b .Lhostcall
     .globl vkGetValidationCacheDataEXT
     .globl mdh_vkGetValidationCacheDataEXT
     .hidden mdh_vkGetValidationCacheDataEXT
@@ -4909,7 +5667,7 @@ mdh_vkGetSwapchainStatusKHR:
 vkGetValidationCacheDataEXT:
     .type mdh_vkGetValidationCacheDataEXT, %function
 mdh_vkGetValidationCacheDataEXT:
-    mov x16, #2623
+    mov x16, #2706
     b .Lhostcall
     .globl vkGetVideoSessionMemoryRequirementsKHR
     .globl mdh_vkGetVideoSessionMemoryRequirementsKHR
@@ -4918,7 +5676,7 @@ mdh_vkGetValidationCacheDataEXT:
 vkGetVideoSessionMemoryRequirementsKHR:
     .type mdh_vkGetVideoSessionMemoryRequirementsKHR, %function
 mdh_vkGetVideoSessionMemoryRequirementsKHR:
-    mov x16, #2624
+    mov x16, #2707
     b .Lhostcall
     .globl vkImportFenceFdKHR
     .globl mdh_vkImportFenceFdKHR
@@ -4927,7 +5685,7 @@ mdh_vkGetVideoSessionMemoryRequirementsKHR:
 vkImportFenceFdKHR:
     .type mdh_vkImportFenceFdKHR, %function
 mdh_vkImportFenceFdKHR:
-    mov x16, #2625
+    mov x16, #2708
     b .Lhostcall
     .globl vkImportSemaphoreFdKHR
     .globl mdh_vkImportSemaphoreFdKHR
@@ -4936,7 +5694,7 @@ mdh_vkImportFenceFdKHR:
 vkImportSemaphoreFdKHR:
     .type mdh_vkImportSemaphoreFdKHR, %function
 mdh_vkImportSemaphoreFdKHR:
-    mov x16, #2626
+    mov x16, #2709
     b .Lhostcall
     .globl vkInitializePerformanceApiINTEL
     .globl mdh_vkInitializePerformanceApiINTEL
@@ -4945,7 +5703,7 @@ mdh_vkImportSemaphoreFdKHR:
 vkInitializePerformanceApiINTEL:
     .type mdh_vkInitializePerformanceApiINTEL, %function
 mdh_vkInitializePerformanceApiINTEL:
-    mov x16, #2627
+    mov x16, #2710
     b .Lhostcall
     .globl vkInvalidateMappedMemoryRanges
     .globl mdh_vkInvalidateMappedMemoryRanges
@@ -4954,7 +5712,7 @@ mdh_vkInitializePerformanceApiINTEL:
 vkInvalidateMappedMemoryRanges:
     .type mdh_vkInvalidateMappedMemoryRanges, %function
 mdh_vkInvalidateMappedMemoryRanges:
-    mov x16, #2628
+    mov x16, #2711
     b .Lhostcall
     .globl vkLatencySleepNV
     .globl mdh_vkLatencySleepNV
@@ -4972,7 +5730,16 @@ mdh_vkLatencySleepNV:
 vkMapMemory:
     .type mdh_vkMapMemory, %function
 mdh_vkMapMemory:
-    mov x16, #2630
+    mov x16, #2713
+    b .Lhostcall
+    .globl vkMapMemory2
+    .globl mdh_vkMapMemory2
+    .hidden mdh_vkMapMemory2
+    .type vkMapMemory2, %function
+vkMapMemory2:
+    .type mdh_vkMapMemory2, %function
+mdh_vkMapMemory2:
+    mov x16, #2714
     b .Lhostcall
     .globl vkMapMemory2KHR
     .globl mdh_vkMapMemory2KHR
@@ -4981,7 +5748,7 @@ mdh_vkMapMemory:
 vkMapMemory2KHR:
     .type mdh_vkMapMemory2KHR, %function
 mdh_vkMapMemory2KHR:
-    mov x16, #2631
+    mov x16, #2715
     b .Lhostcall
     .globl vkMergePipelineCaches
     .globl mdh_vkMergePipelineCaches
@@ -4990,7 +5757,7 @@ mdh_vkMapMemory2KHR:
 vkMergePipelineCaches:
     .type mdh_vkMergePipelineCaches, %function
 mdh_vkMergePipelineCaches:
-    mov x16, #2632
+    mov x16, #2716
     b .Lhostcall
     .globl vkMergeValidationCachesEXT
     .globl mdh_vkMergeValidationCachesEXT
@@ -4999,7 +5766,7 @@ mdh_vkMergePipelineCaches:
 vkMergeValidationCachesEXT:
     .type mdh_vkMergeValidationCachesEXT, %function
 mdh_vkMergeValidationCachesEXT:
-    mov x16, #2633
+    mov x16, #2717
     b .Lhostcall
     .globl vkQueueBindSparse
     .globl mdh_vkQueueBindSparse
@@ -5008,7 +5775,7 @@ mdh_vkMergeValidationCachesEXT:
 vkQueueBindSparse:
     .type mdh_vkQueueBindSparse, %function
 mdh_vkQueueBindSparse:
-    mov x16, #2635
+    mov x16, #2719
     b .Lhostcall
     .globl vkQueueNotifyOutOfBandNV
     .globl mdh_vkQueueNotifyOutOfBandNV
@@ -5017,7 +5784,7 @@ mdh_vkQueueBindSparse:
 vkQueueNotifyOutOfBandNV:
     .type mdh_vkQueueNotifyOutOfBandNV, %function
 mdh_vkQueueNotifyOutOfBandNV:
-    mov x16, #2638
+    mov x16, #2722
     b .Lhostcall
     .globl vkQueueSetPerformanceConfigurationINTEL
     .globl mdh_vkQueueSetPerformanceConfigurationINTEL
@@ -5026,7 +5793,7 @@ mdh_vkQueueNotifyOutOfBandNV:
 vkQueueSetPerformanceConfigurationINTEL:
     .type mdh_vkQueueSetPerformanceConfigurationINTEL, %function
 mdh_vkQueueSetPerformanceConfigurationINTEL:
-    mov x16, #2640
+    mov x16, #2724
     b .Lhostcall
     .globl vkQueueSubmit
     .globl mdh_vkQueueSubmit
@@ -5035,7 +5802,7 @@ mdh_vkQueueSetPerformanceConfigurationINTEL:
 vkQueueSubmit:
     .type mdh_vkQueueSubmit, %function
 mdh_vkQueueSubmit:
-    mov x16, #2641
+    mov x16, #2725
     b .Lhostcall
     .globl vkQueueSubmit2
     .globl mdh_vkQueueSubmit2
@@ -5044,7 +5811,7 @@ mdh_vkQueueSubmit:
 vkQueueSubmit2:
     .type mdh_vkQueueSubmit2, %function
 mdh_vkQueueSubmit2:
-    mov x16, #2642
+    mov x16, #2726
     b .Lhostcall
     .globl vkQueueSubmit2KHR
     .globl mdh_vkQueueSubmit2KHR
@@ -5053,7 +5820,7 @@ mdh_vkQueueSubmit2:
 vkQueueSubmit2KHR:
     .type mdh_vkQueueSubmit2KHR, %function
 mdh_vkQueueSubmit2KHR:
-    mov x16, #2643
+    mov x16, #2727
     b .Lhostcall
     .globl vkQueueWaitIdle
     .globl mdh_vkQueueWaitIdle
@@ -5062,7 +5829,16 @@ mdh_vkQueueSubmit2KHR:
 vkQueueWaitIdle:
     .type mdh_vkQueueWaitIdle, %function
 mdh_vkQueueWaitIdle:
-    mov x16, #2644
+    mov x16, #2728
+    b .Lhostcall
+    .globl vkRegisterCustomBorderColorEXT
+    .globl mdh_vkRegisterCustomBorderColorEXT
+    .hidden mdh_vkRegisterCustomBorderColorEXT
+    .type vkRegisterCustomBorderColorEXT, %function
+vkRegisterCustomBorderColorEXT:
+    .type mdh_vkRegisterCustomBorderColorEXT, %function
+mdh_vkRegisterCustomBorderColorEXT:
+    mov x16, #2729
     b .Lhostcall
     .globl vkRegisterDeviceEventEXT
     .globl mdh_vkRegisterDeviceEventEXT
@@ -5072,7 +5848,7 @@ vkRegisterDeviceEventEXT:
     .type mdh_vkRegisterDeviceEventEXT, %function
 mdh_vkRegisterDeviceEventEXT:
     mov x2, #0
-    mov x16, #2645
+    mov x16, #2730
     b .Lhostcall
     .globl vkRegisterDisplayEventEXT
     .globl mdh_vkRegisterDisplayEventEXT
@@ -5082,7 +5858,17 @@ vkRegisterDisplayEventEXT:
     .type mdh_vkRegisterDisplayEventEXT, %function
 mdh_vkRegisterDisplayEventEXT:
     mov x3, #0
-    mov x16, #2646
+    mov x16, #2731
+    b .Lhostcall
+    .globl vkReleaseCapturedPipelineDataKHR
+    .globl mdh_vkReleaseCapturedPipelineDataKHR
+    .hidden mdh_vkReleaseCapturedPipelineDataKHR
+    .type vkReleaseCapturedPipelineDataKHR, %function
+vkReleaseCapturedPipelineDataKHR:
+    .type mdh_vkReleaseCapturedPipelineDataKHR, %function
+mdh_vkReleaseCapturedPipelineDataKHR:
+    mov x2, #0
+    mov x16, #2732
     b .Lhostcall
     .globl vkReleaseDisplayEXT
     .globl mdh_vkReleaseDisplayEXT
@@ -5091,7 +5877,7 @@ mdh_vkRegisterDisplayEventEXT:
 vkReleaseDisplayEXT:
     .type mdh_vkReleaseDisplayEXT, %function
 mdh_vkReleaseDisplayEXT:
-    mov x16, #2647
+    mov x16, #2733
     b .Lhostcall
     .globl vkReleasePerformanceConfigurationINTEL
     .globl mdh_vkReleasePerformanceConfigurationINTEL
@@ -5100,7 +5886,7 @@ mdh_vkReleaseDisplayEXT:
 vkReleasePerformanceConfigurationINTEL:
     .type mdh_vkReleasePerformanceConfigurationINTEL, %function
 mdh_vkReleasePerformanceConfigurationINTEL:
-    mov x16, #2648
+    mov x16, #2734
     b .Lhostcall
     .globl vkReleaseProfilingLockKHR
     .globl mdh_vkReleaseProfilingLockKHR
@@ -5109,7 +5895,7 @@ mdh_vkReleasePerformanceConfigurationINTEL:
 vkReleaseProfilingLockKHR:
     .type mdh_vkReleaseProfilingLockKHR, %function
 mdh_vkReleaseProfilingLockKHR:
-    mov x16, #2649
+    mov x16, #2735
     b .Lhostcall
     .globl vkReleaseSwapchainImagesEXT
     .globl mdh_vkReleaseSwapchainImagesEXT
@@ -5120,6 +5906,15 @@ vkReleaseSwapchainImagesEXT:
 mdh_vkReleaseSwapchainImagesEXT:
     mov x0, #0
     ret
+    .globl vkReleaseSwapchainImagesKHR
+    .globl mdh_vkReleaseSwapchainImagesKHR
+    .hidden mdh_vkReleaseSwapchainImagesKHR
+    .type vkReleaseSwapchainImagesKHR, %function
+vkReleaseSwapchainImagesKHR:
+    .type mdh_vkReleaseSwapchainImagesKHR, %function
+mdh_vkReleaseSwapchainImagesKHR:
+    mov x0, #0
+    ret
     .globl vkResetCommandBuffer
     .globl mdh_vkResetCommandBuffer
     .hidden mdh_vkResetCommandBuffer
@@ -5127,7 +5922,7 @@ mdh_vkReleaseSwapchainImagesEXT:
 vkResetCommandBuffer:
     .type mdh_vkResetCommandBuffer, %function
 mdh_vkResetCommandBuffer:
-    mov x16, #2651
+    mov x16, #2738
     b .Lhostcall
     .globl vkResetCommandPool
     .globl mdh_vkResetCommandPool
@@ -5136,7 +5931,7 @@ mdh_vkResetCommandBuffer:
 vkResetCommandPool:
     .type mdh_vkResetCommandPool, %function
 mdh_vkResetCommandPool:
-    mov x16, #2652
+    mov x16, #2739
     b .Lhostcall
     .globl vkResetDescriptorPool
     .globl mdh_vkResetDescriptorPool
@@ -5145,7 +5940,7 @@ mdh_vkResetCommandPool:
 vkResetDescriptorPool:
     .type mdh_vkResetDescriptorPool, %function
 mdh_vkResetDescriptorPool:
-    mov x16, #2653
+    mov x16, #2740
     b .Lhostcall
     .globl vkResetEvent
     .globl mdh_vkResetEvent
@@ -5154,7 +5949,7 @@ mdh_vkResetDescriptorPool:
 vkResetEvent:
     .type mdh_vkResetEvent, %function
 mdh_vkResetEvent:
-    mov x16, #2654
+    mov x16, #2741
     b .Lhostcall
     .globl vkResetFences
     .globl mdh_vkResetFences
@@ -5163,7 +5958,7 @@ mdh_vkResetEvent:
 vkResetFences:
     .type mdh_vkResetFences, %function
 mdh_vkResetFences:
-    mov x16, #2655
+    mov x16, #2742
     b .Lhostcall
     .globl vkResetQueryPool
     .globl mdh_vkResetQueryPool
@@ -5172,7 +5967,7 @@ mdh_vkResetFences:
 vkResetQueryPool:
     .type mdh_vkResetQueryPool, %function
 mdh_vkResetQueryPool:
-    mov x16, #2656
+    mov x16, #2743
     b .Lhostcall
     .globl vkResetQueryPoolEXT
     .globl mdh_vkResetQueryPoolEXT
@@ -5181,7 +5976,7 @@ mdh_vkResetQueryPool:
 vkResetQueryPoolEXT:
     .type mdh_vkResetQueryPoolEXT, %function
 mdh_vkResetQueryPoolEXT:
-    mov x16, #2657
+    mov x16, #2744
     b .Lhostcall
     .globl vkSetDeviceMemoryPriorityEXT
     .globl mdh_vkSetDeviceMemoryPriorityEXT
@@ -5190,7 +5985,7 @@ mdh_vkResetQueryPoolEXT:
 vkSetDeviceMemoryPriorityEXT:
     .type mdh_vkSetDeviceMemoryPriorityEXT, %function
 mdh_vkSetDeviceMemoryPriorityEXT:
-    mov x16, #2660
+    mov x16, #2747
     b .Lhostcall
     .globl vkSetEvent
     .globl mdh_vkSetEvent
@@ -5199,7 +5994,7 @@ mdh_vkSetDeviceMemoryPriorityEXT:
 vkSetEvent:
     .type mdh_vkSetEvent, %function
 mdh_vkSetEvent:
-    mov x16, #2661
+    mov x16, #2748
     b .Lhostcall
     .globl vkSetHdrMetadataEXT
     .globl mdh_vkSetHdrMetadataEXT
@@ -5244,7 +6039,7 @@ mdh_vkSetLocalDimmingAMD:
 vkSetPrivateData:
     .type mdh_vkSetPrivateData, %function
 mdh_vkSetPrivateData:
-    mov x16, #2666
+    mov x16, #2753
     b .Lhostcall
     .globl vkSetPrivateDataEXT
     .globl mdh_vkSetPrivateDataEXT
@@ -5253,8 +6048,17 @@ mdh_vkSetPrivateData:
 vkSetPrivateDataEXT:
     .type mdh_vkSetPrivateDataEXT, %function
 mdh_vkSetPrivateDataEXT:
-    mov x16, #2667
+    mov x16, #2754
     b .Lhostcall
+    .globl vkSetSwapchainPresentTimingQueueSizeEXT
+    .globl mdh_vkSetSwapchainPresentTimingQueueSizeEXT
+    .hidden mdh_vkSetSwapchainPresentTimingQueueSizeEXT
+    .type vkSetSwapchainPresentTimingQueueSizeEXT, %function
+vkSetSwapchainPresentTimingQueueSizeEXT:
+    .type mdh_vkSetSwapchainPresentTimingQueueSizeEXT, %function
+mdh_vkSetSwapchainPresentTimingQueueSizeEXT:
+    mov x0, #0
+    ret
     .globl vkSignalSemaphore
     .globl mdh_vkSignalSemaphore
     .hidden mdh_vkSignalSemaphore
@@ -5262,7 +6066,7 @@ mdh_vkSetPrivateDataEXT:
 vkSignalSemaphore:
     .type mdh_vkSignalSemaphore, %function
 mdh_vkSignalSemaphore:
-    mov x16, #2668
+    mov x16, #2756
     b .Lhostcall
     .globl vkSignalSemaphoreKHR
     .globl mdh_vkSignalSemaphoreKHR
@@ -5271,7 +6075,16 @@ mdh_vkSignalSemaphore:
 vkSignalSemaphoreKHR:
     .type mdh_vkSignalSemaphoreKHR, %function
 mdh_vkSignalSemaphoreKHR:
-    mov x16, #2669
+    mov x16, #2757
+    b .Lhostcall
+    .globl vkTransitionImageLayout
+    .globl mdh_vkTransitionImageLayout
+    .hidden mdh_vkTransitionImageLayout
+    .type vkTransitionImageLayout, %function
+vkTransitionImageLayout:
+    .type mdh_vkTransitionImageLayout, %function
+mdh_vkTransitionImageLayout:
+    mov x16, #2759
     b .Lhostcall
     .globl vkTransitionImageLayoutEXT
     .globl mdh_vkTransitionImageLayoutEXT
@@ -5280,7 +6093,7 @@ mdh_vkSignalSemaphoreKHR:
 vkTransitionImageLayoutEXT:
     .type mdh_vkTransitionImageLayoutEXT, %function
 mdh_vkTransitionImageLayoutEXT:
-    mov x16, #2671
+    mov x16, #2760
     b .Lhostcall
     .globl vkTrimCommandPool
     .globl mdh_vkTrimCommandPool
@@ -5289,7 +6102,7 @@ mdh_vkTransitionImageLayoutEXT:
 vkTrimCommandPool:
     .type mdh_vkTrimCommandPool, %function
 mdh_vkTrimCommandPool:
-    mov x16, #2672
+    mov x16, #2761
     b .Lhostcall
     .globl vkTrimCommandPoolKHR
     .globl mdh_vkTrimCommandPoolKHR
@@ -5298,7 +6111,7 @@ mdh_vkTrimCommandPool:
 vkTrimCommandPoolKHR:
     .type mdh_vkTrimCommandPoolKHR, %function
 mdh_vkTrimCommandPoolKHR:
-    mov x16, #2673
+    mov x16, #2762
     b .Lhostcall
     .globl vkUninitializePerformanceApiINTEL
     .globl mdh_vkUninitializePerformanceApiINTEL
@@ -5307,7 +6120,7 @@ mdh_vkTrimCommandPoolKHR:
 vkUninitializePerformanceApiINTEL:
     .type mdh_vkUninitializePerformanceApiINTEL, %function
 mdh_vkUninitializePerformanceApiINTEL:
-    mov x16, #2674
+    mov x16, #2763
     b .Lhostcall
     .globl vkUnmapMemory
     .globl mdh_vkUnmapMemory
@@ -5316,7 +6129,16 @@ mdh_vkUninitializePerformanceApiINTEL:
 vkUnmapMemory:
     .type mdh_vkUnmapMemory, %function
 mdh_vkUnmapMemory:
-    mov x16, #2675
+    mov x16, #2764
+    b .Lhostcall
+    .globl vkUnmapMemory2
+    .globl mdh_vkUnmapMemory2
+    .hidden mdh_vkUnmapMemory2
+    .type vkUnmapMemory2, %function
+vkUnmapMemory2:
+    .type mdh_vkUnmapMemory2, %function
+mdh_vkUnmapMemory2:
+    mov x16, #2765
     b .Lhostcall
     .globl vkUnmapMemory2KHR
     .globl mdh_vkUnmapMemory2KHR
@@ -5325,7 +6147,16 @@ mdh_vkUnmapMemory:
 vkUnmapMemory2KHR:
     .type mdh_vkUnmapMemory2KHR, %function
 mdh_vkUnmapMemory2KHR:
-    mov x16, #2676
+    mov x16, #2766
+    b .Lhostcall
+    .globl vkUnregisterCustomBorderColorEXT
+    .globl mdh_vkUnregisterCustomBorderColorEXT
+    .hidden mdh_vkUnregisterCustomBorderColorEXT
+    .type vkUnregisterCustomBorderColorEXT, %function
+vkUnregisterCustomBorderColorEXT:
+    .type mdh_vkUnregisterCustomBorderColorEXT, %function
+mdh_vkUnregisterCustomBorderColorEXT:
+    mov x16, #2767
     b .Lhostcall
     .globl vkUpdateDescriptorSetWithTemplate
     .globl mdh_vkUpdateDescriptorSetWithTemplate
@@ -5334,7 +6165,7 @@ mdh_vkUnmapMemory2KHR:
 vkUpdateDescriptorSetWithTemplate:
     .type mdh_vkUpdateDescriptorSetWithTemplate, %function
 mdh_vkUpdateDescriptorSetWithTemplate:
-    mov x16, #2677
+    mov x16, #2768
     b .Lhostcall
     .globl vkUpdateDescriptorSetWithTemplateKHR
     .globl mdh_vkUpdateDescriptorSetWithTemplateKHR
@@ -5343,7 +6174,7 @@ mdh_vkUpdateDescriptorSetWithTemplate:
 vkUpdateDescriptorSetWithTemplateKHR:
     .type mdh_vkUpdateDescriptorSetWithTemplateKHR, %function
 mdh_vkUpdateDescriptorSetWithTemplateKHR:
-    mov x16, #2678
+    mov x16, #2769
     b .Lhostcall
     .globl vkUpdateDescriptorSets
     .globl mdh_vkUpdateDescriptorSets
@@ -5352,7 +6183,25 @@ mdh_vkUpdateDescriptorSetWithTemplateKHR:
 vkUpdateDescriptorSets:
     .type mdh_vkUpdateDescriptorSets, %function
 mdh_vkUpdateDescriptorSets:
-    mov x16, #2679
+    mov x16, #2770
+    b .Lhostcall
+    .globl vkUpdateIndirectExecutionSetPipelineEXT
+    .globl mdh_vkUpdateIndirectExecutionSetPipelineEXT
+    .hidden mdh_vkUpdateIndirectExecutionSetPipelineEXT
+    .type vkUpdateIndirectExecutionSetPipelineEXT, %function
+vkUpdateIndirectExecutionSetPipelineEXT:
+    .type mdh_vkUpdateIndirectExecutionSetPipelineEXT, %function
+mdh_vkUpdateIndirectExecutionSetPipelineEXT:
+    mov x16, #2771
+    b .Lhostcall
+    .globl vkUpdateIndirectExecutionSetShaderEXT
+    .globl mdh_vkUpdateIndirectExecutionSetShaderEXT
+    .hidden mdh_vkUpdateIndirectExecutionSetShaderEXT
+    .type vkUpdateIndirectExecutionSetShaderEXT, %function
+vkUpdateIndirectExecutionSetShaderEXT:
+    .type mdh_vkUpdateIndirectExecutionSetShaderEXT, %function
+mdh_vkUpdateIndirectExecutionSetShaderEXT:
+    mov x16, #2772
     b .Lhostcall
     .globl vkUpdateVideoSessionParametersKHR
     .globl mdh_vkUpdateVideoSessionParametersKHR
@@ -5361,7 +6210,7 @@ mdh_vkUpdateDescriptorSets:
 vkUpdateVideoSessionParametersKHR:
     .type mdh_vkUpdateVideoSessionParametersKHR, %function
 mdh_vkUpdateVideoSessionParametersKHR:
-    mov x16, #2680
+    mov x16, #2773
     b .Lhostcall
     .globl vkWaitForFences
     .globl mdh_vkWaitForFences
@@ -5370,8 +6219,17 @@ mdh_vkUpdateVideoSessionParametersKHR:
 vkWaitForFences:
     .type mdh_vkWaitForFences, %function
 mdh_vkWaitForFences:
-    mov x16, #2681
+    mov x16, #2774
     b .Lhostcall
+    .globl vkWaitForPresent2KHR
+    .globl mdh_vkWaitForPresent2KHR
+    .hidden mdh_vkWaitForPresent2KHR
+    .type vkWaitForPresent2KHR, %function
+vkWaitForPresent2KHR:
+    .type mdh_vkWaitForPresent2KHR, %function
+mdh_vkWaitForPresent2KHR:
+    mov x0, #0
+    ret
     .globl vkWaitForPresentKHR
     .globl mdh_vkWaitForPresentKHR
     .hidden mdh_vkWaitForPresentKHR
@@ -5388,7 +6246,7 @@ mdh_vkWaitForPresentKHR:
 vkWaitSemaphores:
     .type mdh_vkWaitSemaphores, %function
 mdh_vkWaitSemaphores:
-    mov x16, #2683
+    mov x16, #2777
     b .Lhostcall
     .globl vkWaitSemaphoresKHR
     .globl mdh_vkWaitSemaphoresKHR
@@ -5397,7 +6255,7 @@ mdh_vkWaitSemaphores:
 vkWaitSemaphoresKHR:
     .type mdh_vkWaitSemaphoresKHR, %function
 mdh_vkWaitSemaphoresKHR:
-    mov x16, #2684
+    mov x16, #2778
     b .Lhostcall
     .globl vkWriteAccelerationStructuresPropertiesKHR
     .globl mdh_vkWriteAccelerationStructuresPropertiesKHR
@@ -5406,7 +6264,7 @@ mdh_vkWaitSemaphoresKHR:
 vkWriteAccelerationStructuresPropertiesKHR:
     .type mdh_vkWriteAccelerationStructuresPropertiesKHR, %function
 mdh_vkWriteAccelerationStructuresPropertiesKHR:
-    mov x16, #2685
+    mov x16, #2779
     b .Lhostcall
     .globl vkWriteMicromapsPropertiesEXT
     .globl mdh_vkWriteMicromapsPropertiesEXT
@@ -5415,7 +6273,25 @@ mdh_vkWriteAccelerationStructuresPropertiesKHR:
 vkWriteMicromapsPropertiesEXT:
     .type mdh_vkWriteMicromapsPropertiesEXT, %function
 mdh_vkWriteMicromapsPropertiesEXT:
-    mov x16, #2686
+    mov x16, #2780
+    b .Lhostcall
+    .globl vkWriteResourceDescriptorsEXT
+    .globl mdh_vkWriteResourceDescriptorsEXT
+    .hidden mdh_vkWriteResourceDescriptorsEXT
+    .type vkWriteResourceDescriptorsEXT, %function
+vkWriteResourceDescriptorsEXT:
+    .type mdh_vkWriteResourceDescriptorsEXT, %function
+mdh_vkWriteResourceDescriptorsEXT:
+    mov x16, #2781
+    b .Lhostcall
+    .globl vkWriteSamplerDescriptorsEXT
+    .globl mdh_vkWriteSamplerDescriptorsEXT
+    .hidden mdh_vkWriteSamplerDescriptorsEXT
+    .type vkWriteSamplerDescriptorsEXT, %function
+vkWriteSamplerDescriptorsEXT:
+    .type mdh_vkWriteSamplerDescriptorsEXT, %function
+mdh_vkWriteSamplerDescriptorsEXT:
+    mov x16, #2782
     b .Lhostcall
     .globl mdh_vk_has
     .hidden mdh_vk_has
@@ -5436,20 +6312,25 @@ mdh_vk_entries:
     .quad mdh_vkAllocateCommandBuffers
     .quad mdh_vkAllocateDescriptorSets
     .quad mdh_vkAllocateMemory
+    .quad mdh_vkAntiLagUpdateAMD
     .quad mdh_vkBeginCommandBuffer
     .quad mdh_vkBindAccelerationStructureMemoryNV
     .quad mdh_vkBindBufferMemory
     .quad mdh_vkBindBufferMemory2
     .quad mdh_vkBindBufferMemory2KHR
+    .quad mdh_vkBindDataGraphPipelineSessionMemoryARM
     .quad mdh_vkBindImageMemory
     .quad mdh_vkBindImageMemory2
     .quad mdh_vkBindImageMemory2KHR
     .quad mdh_vkBindOpticalFlowSessionImageNV
+    .quad mdh_vkBindTensorMemoryARM
     .quad mdh_vkBindVideoSessionMemoryKHR
     .quad mdh_vkBuildAccelerationStructuresKHR
     .quad mdh_vkBuildMicromapsEXT
     .quad mdh_vkCmdBeginConditionalRenderingEXT
+    .quad mdh_vkCmdBeginCustomResolveEXT
     .quad vkCmdBeginDebugUtilsLabelEXT
+    .quad mdh_vkCmdBeginPerTileExecutionQCOM
     .quad mdh_vkCmdBeginQuery
     .quad mdh_vkCmdBeginQueryIndexedEXT
     .quad mdh_vkCmdBeginRenderPass
@@ -5463,14 +6344,19 @@ mdh_vk_entries:
     .quad mdh_vkCmdBindDescriptorBufferEmbeddedSamplersEXT
     .quad mdh_vkCmdBindDescriptorBuffersEXT
     .quad mdh_vkCmdBindDescriptorSets
+    .quad mdh_vkCmdBindDescriptorSets2
     .quad mdh_vkCmdBindDescriptorSets2KHR
     .quad mdh_vkCmdBindIndexBuffer
+    .quad mdh_vkCmdBindIndexBuffer2
     .quad mdh_vkCmdBindIndexBuffer2KHR
     .quad mdh_vkCmdBindInvocationMaskHUAWEI
     .quad mdh_vkCmdBindPipeline
     .quad mdh_vkCmdBindPipelineShaderGroupNV
+    .quad mdh_vkCmdBindResourceHeapEXT
+    .quad mdh_vkCmdBindSamplerHeapEXT
     .quad mdh_vkCmdBindShadersEXT
     .quad mdh_vkCmdBindShadingRateImageNV
+    .quad mdh_vkCmdBindTileMemoryQCOM
     .quad mdh_vkCmdBindTransformFeedbackBuffersEXT
     .quad mdh_vkCmdBindVertexBuffers
     .quad mdh_vkCmdBindVertexBuffers2
@@ -5481,11 +6367,14 @@ mdh_vk_entries:
     .quad mdh_vkCmdBuildAccelerationStructureNV
     .quad mdh_vkCmdBuildAccelerationStructuresIndirectKHR
     .quad mdh_vkCmdBuildAccelerationStructuresKHR
+    .quad mdh_vkCmdBuildClusterAccelerationStructureIndirectNV
     .quad mdh_vkCmdBuildMicromapsEXT
+    .quad mdh_vkCmdBuildPartitionedAccelerationStructuresNV
     .quad mdh_vkCmdClearAttachments
     .quad mdh_vkCmdClearColorImage
     .quad mdh_vkCmdClearDepthStencilImage
     .quad mdh_vkCmdControlVideoCodingKHR
+    .quad mdh_vkCmdConvertCooperativeVectorMatrixNV
     .quad mdh_vkCmdCopyAccelerationStructureKHR
     .quad mdh_vkCmdCopyAccelerationStructureNV
     .quad mdh_vkCmdCopyAccelerationStructureToMemoryKHR
@@ -5501,25 +6390,31 @@ mdh_vk_entries:
     .quad mdh_vkCmdCopyImageToBuffer
     .quad mdh_vkCmdCopyImageToBuffer2
     .quad mdh_vkCmdCopyImageToBuffer2KHR
+    .quad mdh_vkCmdCopyMemoryIndirectKHR
     .quad mdh_vkCmdCopyMemoryIndirectNV
     .quad mdh_vkCmdCopyMemoryToAccelerationStructureKHR
+    .quad mdh_vkCmdCopyMemoryToImageIndirectKHR
     .quad mdh_vkCmdCopyMemoryToImageIndirectNV
     .quad mdh_vkCmdCopyMemoryToMicromapEXT
     .quad mdh_vkCmdCopyMicromapEXT
     .quad mdh_vkCmdCopyMicromapToMemoryEXT
     .quad mdh_vkCmdCopyQueryPoolResults
+    .quad mdh_vkCmdCopyTensorARM
     .quad mdh_vkCmdCuLaunchKernelNVX
-    .quad mdh_vkCmdCudaLaunchKernelNV
     .quad mdh_vkCmdDebugMarkerBeginEXT
     .quad mdh_vkCmdDebugMarkerEndEXT
     .quad mdh_vkCmdDebugMarkerInsertEXT
     .quad mdh_vkCmdDecodeVideoKHR
+    .quad mdh_vkCmdDecompressMemoryEXT
+    .quad mdh_vkCmdDecompressMemoryIndirectCountEXT
     .quad mdh_vkCmdDecompressMemoryIndirectCountNV
     .quad mdh_vkCmdDecompressMemoryNV
     .quad mdh_vkCmdDispatch
     .quad mdh_vkCmdDispatchBase
     .quad mdh_vkCmdDispatchBaseKHR
+    .quad mdh_vkCmdDispatchDataGraphARM
     .quad mdh_vkCmdDispatchIndirect
+    .quad mdh_vkCmdDispatchTileQCOM
     .quad mdh_vkCmdDraw
     .quad mdh_vkCmdDrawClusterHUAWEI
     .quad mdh_vkCmdDrawClusterIndirectHUAWEI
@@ -5544,16 +6439,20 @@ mdh_vk_entries:
     .quad mdh_vkCmdEncodeVideoKHR
     .quad mdh_vkCmdEndConditionalRenderingEXT
     .quad vkCmdEndDebugUtilsLabelEXT
+    .quad mdh_vkCmdEndPerTileExecutionQCOM
     .quad mdh_vkCmdEndQuery
     .quad mdh_vkCmdEndQueryIndexedEXT
     .quad mdh_vkCmdEndRenderPass
     .quad mdh_vkCmdEndRenderPass2
     .quad mdh_vkCmdEndRenderPass2KHR
     .quad mdh_vkCmdEndRendering
+    .quad mdh_vkCmdEndRendering2EXT
+    .quad mdh_vkCmdEndRendering2KHR
     .quad mdh_vkCmdEndRenderingKHR
     .quad mdh_vkCmdEndTransformFeedbackEXT
     .quad mdh_vkCmdEndVideoCodingKHR
     .quad mdh_vkCmdExecuteCommands
+    .quad mdh_vkCmdExecuteGeneratedCommandsEXT
     .quad mdh_vkCmdExecuteGeneratedCommandsNV
     .quad mdh_vkCmdFillBuffer
     .quad vkCmdInsertDebugUtilsLabelEXT
@@ -5564,11 +6463,18 @@ mdh_vk_entries:
     .quad mdh_vkCmdPipelineBarrier
     .quad mdh_vkCmdPipelineBarrier2
     .quad mdh_vkCmdPipelineBarrier2KHR
+    .quad mdh_vkCmdPreprocessGeneratedCommandsEXT
     .quad mdh_vkCmdPreprocessGeneratedCommandsNV
     .quad mdh_vkCmdPushConstants
+    .quad mdh_vkCmdPushConstants2
     .quad mdh_vkCmdPushConstants2KHR
+    .quad mdh_vkCmdPushDataEXT
+    .quad mdh_vkCmdPushDescriptorSet
+    .quad mdh_vkCmdPushDescriptorSet2
     .quad mdh_vkCmdPushDescriptorSet2KHR
     .quad mdh_vkCmdPushDescriptorSetKHR
+    .quad mdh_vkCmdPushDescriptorSetWithTemplate
+    .quad mdh_vkCmdPushDescriptorSetWithTemplate2
     .quad mdh_vkCmdPushDescriptorSetWithTemplate2KHR
     .quad mdh_vkCmdPushDescriptorSetWithTemplateKHR
     .quad mdh_vkCmdResetEvent
@@ -5589,6 +6495,7 @@ mdh_vk_entries:
     .quad mdh_vkCmdSetColorBlendEquationEXT
     .quad mdh_vkCmdSetColorWriteEnableEXT
     .quad mdh_vkCmdSetColorWriteMaskEXT
+    .quad mdh_vkCmdSetComputeOccupancyPriorityNV
     .quad mdh_vkCmdSetConservativeRasterizationModeEXT
     .quad mdh_vkCmdSetCoverageModulationModeNV
     .quad mdh_vkCmdSetCoverageModulationTableEnableNV
@@ -5606,6 +6513,7 @@ mdh_vk_entries:
     .quad mdh_vkCmdSetDepthBoundsTestEnable
     .quad mdh_vkCmdSetDepthBoundsTestEnableEXT
     .quad mdh_vkCmdSetDepthClampEnableEXT
+    .quad mdh_vkCmdSetDepthClampRangeEXT
     .quad mdh_vkCmdSetDepthClipEnableEXT
     .quad mdh_vkCmdSetDepthClipNegativeOneToOneEXT
     .quad mdh_vkCmdSetDepthCompareOp
@@ -5632,8 +6540,10 @@ mdh_vk_entries:
     .quad mdh_vkCmdSetFrontFace
     .quad mdh_vkCmdSetFrontFaceEXT
     .quad mdh_vkCmdSetLineRasterizationModeEXT
+    .quad mdh_vkCmdSetLineStipple
     .quad mdh_vkCmdSetLineStippleEXT
     .quad mdh_vkCmdSetLineStippleEnableEXT
+    .quad mdh_vkCmdSetLineStippleKHR
     .quad mdh_vkCmdSetLineWidth
     .quad mdh_vkCmdSetLogicOpEXT
     .quad mdh_vkCmdSetLogicOpEnableEXT
@@ -5652,6 +6562,10 @@ mdh_vk_entries:
     .quad mdh_vkCmdSetRasterizerDiscardEnable
     .quad mdh_vkCmdSetRasterizerDiscardEnableEXT
     .quad mdh_vkCmdSetRayTracingPipelineStackSizeKHR
+    .quad mdh_vkCmdSetRenderingAttachmentLocations
+    .quad mdh_vkCmdSetRenderingAttachmentLocationsKHR
+    .quad mdh_vkCmdSetRenderingInputAttachmentIndices
+    .quad mdh_vkCmdSetRenderingInputAttachmentIndicesKHR
     .quad mdh_vkCmdSetRepresentativeFragmentTestEnableNV
     .quad mdh_vkCmdSetSampleLocationsEXT
     .quad mdh_vkCmdSetSampleLocationsEnableEXT
@@ -5695,11 +6609,15 @@ mdh_vk_entries:
     .quad mdh_vkCmdWriteTimestamp2
     .quad mdh_vkCmdWriteTimestamp2KHR
     .quad mdh_vkCompileDeferredNV
+    .quad mdh_vkConvertCooperativeVectorMatrixNV
     .quad mdh_vkCopyAccelerationStructureKHR
     .quad mdh_vkCopyAccelerationStructureToMemoryKHR
+    .quad mdh_vkCopyImageToImage
     .quad mdh_vkCopyImageToImageEXT
+    .quad mdh_vkCopyImageToMemory
     .quad mdh_vkCopyImageToMemoryEXT
     .quad mdh_vkCopyMemoryToAccelerationStructureKHR
+    .quad mdh_vkCopyMemoryToImage
     .quad mdh_vkCopyMemoryToImageEXT
     .quad mdh_vkCopyMemoryToMicromapEXT
     .quad mdh_vkCopyMicromapEXT
@@ -5712,8 +6630,8 @@ mdh_vk_entries:
     .quad mdh_vkCreateComputePipelines
     .quad mdh_vkCreateCuFunctionNVX
     .quad mdh_vkCreateCuModuleNVX
-    .quad mdh_vkCreateCudaFunctionNV
-    .quad mdh_vkCreateCudaModuleNV
+    .quad mdh_vkCreateDataGraphPipelineSessionARM
+    .quad mdh_vkCreateDataGraphPipelinesARM
     .quad vkCreateDebugReportCallbackEXT
     .quad vkCreateDebugUtilsMessengerEXT
     .quad mdh_vkCreateDeferredOperationKHR
@@ -5725,16 +6643,20 @@ mdh_vk_entries:
     .quad mdh_vkCreateDisplayModeKHR
     .quad mdh_vkCreateDisplayPlaneSurfaceKHR
     .quad mdh_vkCreateEvent
+    .quad mdh_vkCreateExternalComputeQueueNV
     .quad mdh_vkCreateFence
     .quad mdh_vkCreateFramebuffer
     .quad mdh_vkCreateGraphicsPipelines
     .quad mdh_vkCreateHeadlessSurfaceEXT
     .quad mdh_vkCreateImage
     .quad mdh_vkCreateImageView
+    .quad mdh_vkCreateIndirectCommandsLayoutEXT
     .quad mdh_vkCreateIndirectCommandsLayoutNV
+    .quad mdh_vkCreateIndirectExecutionSetEXT
     .quad vkCreateInstance
     .quad mdh_vkCreateMicromapEXT
     .quad mdh_vkCreateOpticalFlowSessionNV
+    .quad mdh_vkCreatePipelineBinariesKHR
     .quad mdh_vkCreatePipelineCache
     .quad mdh_vkCreatePipelineLayout
     .quad mdh_vkCreatePrivateDataSlot
@@ -5753,6 +6675,8 @@ mdh_vk_entries:
     .quad mdh_vkCreateShadersEXT
     .quad mdh_vkCreateSharedSwapchainsKHR
     .quad vkCreateSwapchainKHR
+    .quad mdh_vkCreateTensorARM
+    .quad mdh_vkCreateTensorViewARM
     .quad mdh_vkCreateValidationCacheEXT
     .quad mdh_vkCreateVideoSessionKHR
     .quad mdh_vkCreateVideoSessionParametersKHR
@@ -5767,8 +6691,7 @@ mdh_vk_entries:
     .quad mdh_vkDestroyCommandPool
     .quad mdh_vkDestroyCuFunctionNVX
     .quad mdh_vkDestroyCuModuleNVX
-    .quad mdh_vkDestroyCudaFunctionNV
-    .quad mdh_vkDestroyCudaModuleNV
+    .quad mdh_vkDestroyDataGraphPipelineSessionARM
     .quad vkDestroyDebugReportCallbackEXT
     .quad vkDestroyDebugUtilsMessengerEXT
     .quad mdh_vkDestroyDeferredOperationKHR
@@ -5778,15 +6701,19 @@ mdh_vk_entries:
     .quad mdh_vkDestroyDescriptorUpdateTemplateKHR
     .quad vkDestroyDevice
     .quad mdh_vkDestroyEvent
+    .quad mdh_vkDestroyExternalComputeQueueNV
     .quad mdh_vkDestroyFence
     .quad mdh_vkDestroyFramebuffer
     .quad mdh_vkDestroyImage
     .quad mdh_vkDestroyImageView
+    .quad mdh_vkDestroyIndirectCommandsLayoutEXT
     .quad mdh_vkDestroyIndirectCommandsLayoutNV
+    .quad mdh_vkDestroyIndirectExecutionSetEXT
     .quad mdh_vkDestroyInstance
     .quad mdh_vkDestroyMicromapEXT
     .quad mdh_vkDestroyOpticalFlowSessionNV
     .quad mdh_vkDestroyPipeline
+    .quad mdh_vkDestroyPipelineBinaryKHR
     .quad mdh_vkDestroyPipelineCache
     .quad mdh_vkDestroyPipelineLayout
     .quad mdh_vkDestroyPrivateDataSlot
@@ -5801,6 +6728,8 @@ mdh_vk_entries:
     .quad mdh_vkDestroyShaderModule
     .quad vkDestroySurfaceKHR
     .quad vkDestroySwapchainKHR
+    .quad mdh_vkDestroyTensorARM
+    .quad mdh_vkDestroyTensorViewARM
     .quad mdh_vkDestroyValidationCacheEXT
     .quad mdh_vkDestroyVideoSessionKHR
     .quad mdh_vkDestroyVideoSessionParametersKHR
@@ -5814,6 +6743,7 @@ mdh_vk_entries:
     .quad mdh_vkEnumerateInstanceVersion
     .quad mdh_vkEnumeratePhysicalDeviceGroups
     .quad mdh_vkEnumeratePhysicalDeviceGroupsKHR
+    .quad mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM
     .quad mdh_vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR
     .quad mdh_vkEnumeratePhysicalDevices
     .quad mdh_vkFlushMappedMemoryRanges
@@ -5836,7 +6766,11 @@ mdh_vk_entries:
     .quad mdh_vkGetBufferOpaqueCaptureDescriptorDataEXT
     .quad mdh_vkGetCalibratedTimestampsEXT
     .quad mdh_vkGetCalibratedTimestampsKHR
-    .quad mdh_vkGetCudaModuleCacheNV
+    .quad mdh_vkGetClusterAccelerationStructureBuildSizesNV
+    .quad mdh_vkGetDataGraphPipelineAvailablePropertiesARM
+    .quad mdh_vkGetDataGraphPipelinePropertiesARM
+    .quad mdh_vkGetDataGraphPipelineSessionBindPointRequirementsARM
+    .quad mdh_vkGetDataGraphPipelineSessionMemoryRequirementsARM
     .quad mdh_vkGetDeferredOperationMaxConcurrencyKHR
     .quad mdh_vkGetDeferredOperationResultKHR
     .quad mdh_vkGetDescriptorEXT
@@ -5849,6 +6783,7 @@ mdh_vk_entries:
     .quad mdh_vkGetDeviceAccelerationStructureCompatibilityKHR
     .quad mdh_vkGetDeviceBufferMemoryRequirements
     .quad mdh_vkGetDeviceBufferMemoryRequirementsKHR
+    .quad mdh_vkGetDeviceCombinedImageSamplerIndexNVX
     .quad mdh_vkGetDeviceFaultInfoEXT
     .quad mdh_vkGetDeviceGroupPeerMemoryFeatures
     .quad mdh_vkGetDeviceGroupPeerMemoryFeaturesKHR
@@ -5858,6 +6793,7 @@ mdh_vk_entries:
     .quad mdh_vkGetDeviceImageMemoryRequirementsKHR
     .quad mdh_vkGetDeviceImageSparseMemoryRequirements
     .quad mdh_vkGetDeviceImageSparseMemoryRequirementsKHR
+    .quad mdh_vkGetDeviceImageSubresourceLayout
     .quad mdh_vkGetDeviceImageSubresourceLayoutKHR
     .quad mdh_vkGetDeviceMemoryCommitment
     .quad mdh_vkGetDeviceMemoryOpaqueCaptureAddress
@@ -5867,6 +6803,7 @@ mdh_vk_entries:
     .quad vkGetDeviceQueue
     .quad vkGetDeviceQueue2
     .quad mdh_vkGetDeviceSubpassShadingMaxWorkgroupSizeHUAWEI
+    .quad mdh_vkGetDeviceTensorMemoryRequirementsARM
     .quad mdh_vkGetDisplayModeProperties2KHR
     .quad mdh_vkGetDisplayModePropertiesKHR
     .quad mdh_vkGetDisplayPlaneCapabilities2KHR
@@ -5876,22 +6813,27 @@ mdh_vk_entries:
     .quad mdh_vkGetDynamicRenderingTilePropertiesQCOM
     .quad mdh_vkGetEncodedVideoSessionParametersKHR
     .quad mdh_vkGetEventStatus
+    .quad mdh_vkGetExternalComputeQueueDataNV
     .quad mdh_vkGetFenceFdKHR
     .quad mdh_vkGetFenceStatus
     .quad mdh_vkGetFramebufferTilePropertiesQCOM
+    .quad mdh_vkGetGeneratedCommandsMemoryRequirementsEXT
     .quad mdh_vkGetGeneratedCommandsMemoryRequirementsNV
     .quad mdh_vkGetImageDrmFormatModifierPropertiesEXT
     .quad mdh_vkGetImageMemoryRequirements
     .quad mdh_vkGetImageMemoryRequirements2
     .quad mdh_vkGetImageMemoryRequirements2KHR
+    .quad mdh_vkGetImageOpaqueCaptureDataEXT
     .quad mdh_vkGetImageOpaqueCaptureDescriptorDataEXT
     .quad mdh_vkGetImageSparseMemoryRequirements
     .quad mdh_vkGetImageSparseMemoryRequirements2
     .quad mdh_vkGetImageSparseMemoryRequirements2KHR
     .quad mdh_vkGetImageSubresourceLayout
+    .quad mdh_vkGetImageSubresourceLayout2
     .quad mdh_vkGetImageSubresourceLayout2EXT
     .quad mdh_vkGetImageSubresourceLayout2KHR
     .quad mdh_vkGetImageViewAddressNVX
+    .quad mdh_vkGetImageViewHandle64NVX
     .quad mdh_vkGetImageViewHandleNVX
     .quad mdh_vkGetImageViewOpaqueCaptureDescriptorDataEXT
     .quad vkGetInstanceProcAddr
@@ -5901,12 +6843,17 @@ mdh_vk_entries:
     .quad mdh_vkGetMemoryHostPointerPropertiesEXT
     .quad mdh_vkGetMemoryRemoteAddressNV
     .quad mdh_vkGetMicromapBuildSizesEXT
+    .quad mdh_vkGetPartitionedAccelerationStructuresBuildSizesNV
+    .quad mdh_vkGetPastPresentationTimingEXT
     .quad mdh_vkGetPastPresentationTimingGOOGLE
     .quad mdh_vkGetPerformanceParameterINTEL
     .quad mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT
     .quad mdh_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR
+    .quad mdh_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV
     .quad mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR
     .quad mdh_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV
+    .quad mdh_vkGetPhysicalDeviceCooperativeVectorPropertiesNV
+    .quad mdh_vkGetPhysicalDeviceDescriptorSizeEXT
     .quad mdh_vkGetPhysicalDeviceDisplayPlaneProperties2KHR
     .quad mdh_vkGetPhysicalDeviceDisplayPlanePropertiesKHR
     .quad mdh_vkGetPhysicalDeviceDisplayProperties2KHR
@@ -5918,6 +6865,7 @@ mdh_vk_entries:
     .quad mdh_vkGetPhysicalDeviceExternalImageFormatPropertiesNV
     .quad mdh_vkGetPhysicalDeviceExternalSemaphoreProperties
     .quad mdh_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR
+    .quad mdh_vkGetPhysicalDeviceExternalTensorPropertiesARM
     .quad mdh_vkGetPhysicalDeviceFeatures
     .quad mdh_vkGetPhysicalDeviceFeatures2
     .quad mdh_vkGetPhysicalDeviceFeatures2KHR
@@ -5937,6 +6885,8 @@ mdh_vk_entries:
     .quad mdh_vkGetPhysicalDeviceProperties
     .quad mdh_vkGetPhysicalDeviceProperties2
     .quad mdh_vkGetPhysicalDeviceProperties2KHR
+    .quad mdh_vkGetPhysicalDeviceQueueFamilyDataGraphProcessingEnginePropertiesARM
+    .quad mdh_vkGetPhysicalDeviceQueueFamilyDataGraphPropertiesARM
     .quad mdh_vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR
     .quad mdh_vkGetPhysicalDeviceQueueFamilyProperties
     .quad mdh_vkGetPhysicalDeviceQueueFamilyProperties2
@@ -5957,12 +6907,14 @@ mdh_vk_entries:
     .quad mdh_vkGetPhysicalDeviceVideoCapabilitiesKHR
     .quad mdh_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR
     .quad mdh_vkGetPhysicalDeviceVideoFormatPropertiesKHR
+    .quad mdh_vkGetPipelineBinaryDataKHR
     .quad mdh_vkGetPipelineCacheData
     .quad mdh_vkGetPipelineExecutableInternalRepresentationsKHR
     .quad mdh_vkGetPipelineExecutablePropertiesKHR
     .quad mdh_vkGetPipelineExecutableStatisticsKHR
     .quad mdh_vkGetPipelineIndirectDeviceAddressNV
     .quad mdh_vkGetPipelineIndirectMemoryRequirementsNV
+    .quad mdh_vkGetPipelineKeyKHR
     .quad mdh_vkGetPipelinePropertiesEXT
     .quad mdh_vkGetPrivateData
     .quad mdh_vkGetPrivateDataEXT
@@ -5975,6 +6927,7 @@ mdh_vk_entries:
     .quad mdh_vkGetRayTracingShaderGroupStackSizeKHR
     .quad mdh_vkGetRefreshCycleDurationGOOGLE
     .quad mdh_vkGetRenderAreaGranularity
+    .quad mdh_vkGetRenderingAreaGranularity
     .quad mdh_vkGetRenderingAreaGranularityKHR
     .quad mdh_vkGetSamplerOpaqueCaptureDescriptorDataEXT
     .quad mdh_vkGetSemaphoreCounterValue
@@ -5987,6 +6940,12 @@ mdh_vk_entries:
     .quad mdh_vkGetSwapchainCounterEXT
     .quad vkGetSwapchainImagesKHR
     .quad mdh_vkGetSwapchainStatusKHR
+    .quad mdh_vkGetSwapchainTimeDomainPropertiesEXT
+    .quad mdh_vkGetSwapchainTimingPropertiesEXT
+    .quad mdh_vkGetTensorMemoryRequirementsARM
+    .quad mdh_vkGetTensorOpaqueCaptureDataARM
+    .quad mdh_vkGetTensorOpaqueCaptureDescriptorDataARM
+    .quad mdh_vkGetTensorViewOpaqueCaptureDescriptorDataARM
     .quad mdh_vkGetValidationCacheDataEXT
     .quad mdh_vkGetVideoSessionMemoryRequirementsKHR
     .quad mdh_vkImportFenceFdKHR
@@ -5995,6 +6954,7 @@ mdh_vk_entries:
     .quad mdh_vkInvalidateMappedMemoryRanges
     .quad mdh_vkLatencySleepNV
     .quad mdh_vkMapMemory
+    .quad mdh_vkMapMemory2
     .quad mdh_vkMapMemory2KHR
     .quad mdh_vkMergePipelineCaches
     .quad mdh_vkMergeValidationCachesEXT
@@ -6009,12 +6969,15 @@ mdh_vk_entries:
     .quad mdh_vkQueueSubmit2
     .quad mdh_vkQueueSubmit2KHR
     .quad mdh_vkQueueWaitIdle
+    .quad mdh_vkRegisterCustomBorderColorEXT
     .quad mdh_vkRegisterDeviceEventEXT
     .quad mdh_vkRegisterDisplayEventEXT
+    .quad mdh_vkReleaseCapturedPipelineDataKHR
     .quad mdh_vkReleaseDisplayEXT
     .quad mdh_vkReleasePerformanceConfigurationINTEL
     .quad mdh_vkReleaseProfilingLockKHR
     .quad mdh_vkReleaseSwapchainImagesEXT
+    .quad mdh_vkReleaseSwapchainImagesKHR
     .quad mdh_vkResetCommandBuffer
     .quad mdh_vkResetCommandPool
     .quad mdh_vkResetDescriptorPool
@@ -6032,23 +6995,32 @@ mdh_vk_entries:
     .quad mdh_vkSetLocalDimmingAMD
     .quad mdh_vkSetPrivateData
     .quad mdh_vkSetPrivateDataEXT
+    .quad mdh_vkSetSwapchainPresentTimingQueueSizeEXT
     .quad mdh_vkSignalSemaphore
     .quad mdh_vkSignalSemaphoreKHR
     .quad vkSubmitDebugUtilsMessageEXT
+    .quad mdh_vkTransitionImageLayout
     .quad mdh_vkTransitionImageLayoutEXT
     .quad mdh_vkTrimCommandPool
     .quad mdh_vkTrimCommandPoolKHR
     .quad mdh_vkUninitializePerformanceApiINTEL
     .quad mdh_vkUnmapMemory
+    .quad mdh_vkUnmapMemory2
     .quad mdh_vkUnmapMemory2KHR
+    .quad mdh_vkUnregisterCustomBorderColorEXT
     .quad mdh_vkUpdateDescriptorSetWithTemplate
     .quad mdh_vkUpdateDescriptorSetWithTemplateKHR
     .quad mdh_vkUpdateDescriptorSets
+    .quad mdh_vkUpdateIndirectExecutionSetPipelineEXT
+    .quad mdh_vkUpdateIndirectExecutionSetShaderEXT
     .quad mdh_vkUpdateVideoSessionParametersKHR
     .quad mdh_vkWaitForFences
+    .quad mdh_vkWaitForPresent2KHR
     .quad mdh_vkWaitForPresentKHR
     .quad mdh_vkWaitSemaphores
     .quad mdh_vkWaitSemaphoresKHR
     .quad mdh_vkWriteAccelerationStructuresPropertiesKHR
     .quad mdh_vkWriteMicromapsPropertiesEXT
+    .quad mdh_vkWriteResourceDescriptorsEXT
+    .quad mdh_vkWriteSamplerDescriptorsEXT
     .section .note.GNU-stack, "", %progbits

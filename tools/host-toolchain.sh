@@ -29,10 +29,18 @@ if [ ! -e "$base/root/.complete" ]; then
     touch "$base/root/.complete"
 fi
 
-# Vulkan's headers, which vk/ is generated from and compiled against.
-if [ ! -e "$base/khr/usr/include/vulkan/vulkan_core.h" ]; then
-    (cd "$base/debs" && apt-get download libvulkan-dev)
-    dpkg-deb -x "$base"/debs/libvulkan-dev_*.deb "$base/khr"
+# Vulkan's headers, which vk/ is generated from and compiled against: at least as new as MoltenVK, so that no
+# function it has is missing from the guest's libvulkan.
+if ! grep -qs "define VK_HEADER_VERSION 341" "$base/khr/usr/include/vulkan/vulkan_core.h"; then
+    deb="$port_cache/libvulkan-dev_1.4.341.0-1_arm64.deb"
+    sha=4c7f5476d82a6da08311d71fe3ae367271ca17c909374821e1cbc1b9c883d6ef
+    if ! echo "$sha  $deb" | sha256sum --check --status 2>/dev/null; then
+        mkdir -p "$port_cache"
+        curl --fail --location --silent --show-error --output "$deb" \
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/v/vulkan-loader/${deb##*/}"
+        echo "$sha  $deb" | sha256sum --check --status
+    fi
+    dpkg-deb -x "$deb" "$base/khr"
 fi
 
 # Khronos's vkcube, from Ubuntu's arm64 vulkan-tools: the Vulkan window check, on the PC and in the iOS app.
