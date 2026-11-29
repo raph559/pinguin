@@ -104,9 +104,6 @@ int main(void) {
     CHECK(vkEnumerateInstanceExtensionProperties(NULL, &count, NULL));
     VkExtensionProperties *extensions = calloc(count + 1, sizeof(*extensions));
     CHECK(vkEnumerateInstanceExtensionProperties(NULL, &count, extensions));
-    for (uint32_t i = 0; i < count; i++)
-        if (strstr(extensions[i].extensionName, "debug_"))
-            return printf("vkprobe: offered %s\n", extensions[i].extensionName), 1;
     printf("vkprobe: %u instance extensions\n", count);
 
     VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
@@ -114,12 +111,18 @@ int main(void) {
                                           .pApplicationInfo = &application};
     VkInstance instance;
     CHECK(vkCreateInstance(&instance_info, NULL, &instance));
-    // By name, as most programs get their functions; a callback registration must not be offered.
+    // By name, as most programs get their functions. A debug report callback registers without asking for the
+    // extension, as Steam's vulkaninfo does: a Linux loader always provides the function.
     PFN_vkEnumeratePhysicalDevices enumerate =
         (PFN_vkEnumeratePhysicalDevices)vkGetInstanceProcAddr(instance, "vkEnumeratePhysicalDevices");
-    if (!enumerate || vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT") ||
-        vkGetInstanceProcAddr(instance, "vkNoSuchFunction"))
+    PFN_vkCreateDebugReportCallbackEXT report =
+        (PFN_vkCreateDebugReportCallbackEXT)vkGetInstanceProcAddr(instance, "vkCreateDebugReportCallbackEXT");
+    if (!enumerate || !report || vkGetInstanceProcAddr(instance, "vkNoSuchFunction"))
         return puts("vkprobe: vkGetInstanceProcAddr is wrong"), 1;
+    VkDebugReportCallbackCreateInfoEXT callback_info = {
+        .sType = VK_STRUCTURE_TYPE_DEBUG_REPORT_CALLBACK_CREATE_INFO_EXT, .flags = VK_DEBUG_REPORT_ERROR_BIT_EXT};
+    VkDebugReportCallbackEXT callback = VK_NULL_HANDLE;
+    CHECK(report(instance, &callback_info, NULL, &callback));
 
     VkPhysicalDevice devices[8];
     uint32_t found = 8;

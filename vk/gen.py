@@ -21,16 +21,21 @@ CUSTOM = {"vkDestroyDevice", "vkGetDeviceQueue", "vkGetDeviceQueue2",
           "vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkEnumerateInstanceExtensionProperties",
           "vkEnumerateInstanceLayerProperties", "vkEnumerateDeviceExtensionProperties",
           "vkEnumerateDeviceLayerProperties", "vkCreateInstance", "vkCreateDevice"}
-# The window system, which the guest library makes itself (vk/guest_wsi.c): the host never sees a surface or a
-# swapchain.
-GUEST = {"vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+# What the guest library implements without the host: the window system (vk/guest_wsi.c), so the host never sees a
+# surface or a swapchain, and the debug extensions (vk/guest_debug.c), so it never calls guest functions.
+GUEST = {"vkCreateDebugReportCallbackEXT", "vkDestroyDebugReportCallbackEXT", "vkDebugReportMessageEXT",
+         "vkCreateDebugUtilsMessengerEXT", "vkDestroyDebugUtilsMessengerEXT", "vkSubmitDebugUtilsMessageEXT",
+         "vkSetDebugUtilsObjectNameEXT", "vkSetDebugUtilsObjectTagEXT", "vkQueueBeginDebugUtilsLabelEXT",
+         "vkQueueEndDebugUtilsLabelEXT", "vkQueueInsertDebugUtilsLabelEXT", "vkCmdBeginDebugUtilsLabelEXT",
+         "vkCmdEndDebugUtilsLabelEXT", "vkCmdInsertDebugUtilsLabelEXT",
+         "vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
          "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR",
          "vkGetPhysicalDevicePresentRectanglesKHR", "vkGetDeviceGroupSurfacePresentModesKHR",
          "vkGetDeviceGroupPresentCapabilitiesKHR", "vkCreateSwapchainKHR", "vkDestroySwapchainKHR",
          "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR", "vkQueuePresentKHR"}
-# Never handed out, and returning zero: functions that register callbacks the host would call, which are guest code,
-# and every other function that takes a surface or a swapchain, some inside a structure.
-REFUSED = re.compile(r"DebugUtils|DebugReport|Surface\w*2(KHR|EXT)$|ReleaseSwapchainImages")
+# Never handed out, and returning zero: every other function that takes a surface or a swapchain, some inside a
+# structure.
+REFUSED = re.compile(r"Surface\w*2(KHR|EXT)$|ReleaseSwapchainImages")
 WINDOW_TYPES = re.compile(r"\bVk(Surface|Swapchain)KHR\b")
 
 C_TYPES = {"void": "v", "int8_t": "c", "uint8_t": "b", "int16_t": "h", "uint16_t": "H", "uint32_t": "u",

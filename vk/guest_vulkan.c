@@ -28,28 +28,31 @@ static int tracing(void) {
     return on;
 }
 
-// The window system extensions vk/guest_wsi.c implements. The host gets VK_KHR_surface and VK_KHR_swapchain too:
-// it knows the image layout presented images are left in. It never sees the other two.
-static const VkExtensionProperties window_extensions[] = {{"VK_KHR_xcb_surface", 6}, {"VK_KHR_xlib_surface", 6}};
+// The instance extensions the guest implements, which the host never sees (vk/guest_wsi.c, vk/guest_debug.c). The
+// host does get VK_KHR_surface and VK_KHR_swapchain: it knows the image layout presented images are left in.
+static const VkExtensionProperties guest_extensions[] = {{"VK_KHR_xcb_surface", 6}, {"VK_KHR_xlib_surface", 6},
+                                                         {"VK_EXT_debug_report", 10}, {"VK_EXT_debug_utils", 2}};
+#define GUEST_EXTENSIONS (sizeof(guest_extensions) / sizeof(guest_extensions[0]))
 
-static int window_extension(const char *name) {
-    return !strcmp(name, window_extensions[0].extensionName) || !strcmp(name, window_extensions[1].extensionName);
+static int guest_extension(const char *name) {
+    for (size_t i = 0; i < GUEST_EXTENSIONS; i++)
+        if (!strcmp(name, guest_extensions[i].extensionName)) return 1;
+    return 0;
 }
 
 // Not offered: the rest of the window system extensions, and anything that would have the host call functions in the
 // guest.
 static int hidden_extension(const char *name) {
-    if (!strcmp(name, "VK_KHR_surface") || !strcmp(name, "VK_KHR_swapchain") || window_extension(name)) return 0;
+    if (!strcmp(name, "VK_KHR_surface") || !strcmp(name, "VK_KHR_swapchain") || guest_extension(name)) return 0;
     static const char *const parts[] = {"surface", "swapchain", "display", "incremental_present", "present_id",
-                                        "present_wait", "debug_utils", "debug_report", "debug_marker",
-                                        "device_memory_report"};
+                                        "present_wait", "debug_marker", "device_memory_report"};
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
         if (strstr(name, parts[i])) return 1;
     return 0;
 }
 
 // Answers both the counting and the filling call from the host's list without the hidden extensions, and for the
-// instance with the guest's own window system extensions.
+// instance with the guest's own extensions.
 static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint32_t *count,
                                 VkExtensionProperties *out) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
@@ -57,16 +60,16 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
     VkResult result = device ? mdh_vkEnumerateDeviceExtensionProperties(device, NULL, &total, NULL)
                              : mdh_vkEnumerateInstanceExtensionProperties(NULL, &total, NULL);
     if (result < 0) return result;
-    uint32_t extra = device ? 0 : sizeof(window_extensions) / sizeof(window_extensions[0]);
+    uint32_t extra = device ? 0 : GUEST_EXTENSIONS;
     VkExtensionProperties *all = calloc(total + extra + 1, sizeof(*all));
     if (!all) return VK_ERROR_OUT_OF_HOST_MEMORY;
     result = device ? mdh_vkEnumerateDeviceExtensionProperties(device, NULL, &total, all)
                     : mdh_vkEnumerateInstanceExtensionProperties(NULL, &total, all);
     uint32_t kept = 0, written = 0;
     for (uint32_t i = 0; result >= 0 && i < total + extra; i++) {
-        // A Linux loader as host offers the window system extensions as well: only the guest's own count.
-        const VkExtensionProperties *one = i < total ? &all[i] : &window_extensions[i - total];
-        if (i < total && (hidden_extension(one->extensionName) || window_extension(one->extensionName))) continue;
+        // A Linux loader as host offers some of the guest's extensions as well: only the guest's own count.
+        const VkExtensionProperties *one = i < total ? &all[i] : &guest_extensions[i - total];
+        if (i < total && (hidden_extension(one->extensionName) || guest_extension(one->extensionName))) continue;
         if (out && written < *count) out[written++] = *one;
         kept++;
     }
@@ -109,9 +112,24 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
             free(names);
             return VK_ERROR_EXTENSION_NOT_PRESENT;
         }
-        if (!window_extension(name)) names[host.enabledExtensionCount++] = name;
+        if (!guest_extension(name)) names[host.enabledExtensionCount++] = name;
+    }
+    // Debug callbacks chained into the create info are guest functions too: unlinked while the host reads it.
+    struct { VkBaseInStructure *previous; const VkBaseInStructure *removed; } unlinked[8];
+    int removed = 0;
+    for (VkBaseInStructure *at = (VkBaseInStructure *)&host; at->pNext && removed < 8;) {
+        const VkBaseInStructure *next = at->pNext;
+        if (next->sType == VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT ||
+            next->sType == VK_STRUCTURE_TYPE_DEBUG_REPORT_CALLBACK_CREATE_INFO_EXT) {
+            unlinked[removed].previous = at;
+            unlinked[removed++].removed = next;
+            at->pNext = next->pNext;
+        } else {
+            at = (VkBaseInStructure *)next;
+        }
     }
     VkResult result = mdh_vkCreateInstance(&host, NULL, instance);
+    while (removed--) unlinked[removed].previous->pNext = unlinked[removed].removed;
     if (tracing()) fprintf(stderr, "vulkan: vkCreateInstance, %u extensions -> %d\n", host.enabledExtensionCount, result);
     free(names);
     return result;

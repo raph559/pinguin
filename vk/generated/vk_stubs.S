@@ -177,15 +177,6 @@ vkCmdBeginConditionalRenderingEXT:
 mdh_vkCmdBeginConditionalRenderingEXT:
     mov x16, #2084
     b .Lhostcall
-    .globl vkCmdBeginDebugUtilsLabelEXT
-    .globl mdh_vkCmdBeginDebugUtilsLabelEXT
-    .hidden mdh_vkCmdBeginDebugUtilsLabelEXT
-    .type vkCmdBeginDebugUtilsLabelEXT, %function
-vkCmdBeginDebugUtilsLabelEXT:
-    .type mdh_vkCmdBeginDebugUtilsLabelEXT, %function
-mdh_vkCmdBeginDebugUtilsLabelEXT:
-    mov x0, #0
-    ret
     .globl vkCmdBeginQuery
     .globl mdh_vkCmdBeginQuery
     .hidden mdh_vkCmdBeginQuery
@@ -1023,15 +1014,6 @@ vkCmdEndConditionalRenderingEXT:
 mdh_vkCmdEndConditionalRenderingEXT:
     mov x16, #2178
     b .Lhostcall
-    .globl vkCmdEndDebugUtilsLabelEXT
-    .globl mdh_vkCmdEndDebugUtilsLabelEXT
-    .hidden mdh_vkCmdEndDebugUtilsLabelEXT
-    .type vkCmdEndDebugUtilsLabelEXT, %function
-vkCmdEndDebugUtilsLabelEXT:
-    .type mdh_vkCmdEndDebugUtilsLabelEXT, %function
-mdh_vkCmdEndDebugUtilsLabelEXT:
-    mov x0, #0
-    ret
     .globl vkCmdEndQuery
     .globl mdh_vkCmdEndQuery
     .hidden mdh_vkCmdEndQuery
@@ -1140,15 +1122,6 @@ vkCmdFillBuffer:
 mdh_vkCmdFillBuffer:
     mov x16, #2191
     b .Lhostcall
-    .globl vkCmdInsertDebugUtilsLabelEXT
-    .globl mdh_vkCmdInsertDebugUtilsLabelEXT
-    .hidden mdh_vkCmdInsertDebugUtilsLabelEXT
-    .type vkCmdInsertDebugUtilsLabelEXT, %function
-vkCmdInsertDebugUtilsLabelEXT:
-    .type mdh_vkCmdInsertDebugUtilsLabelEXT, %function
-mdh_vkCmdInsertDebugUtilsLabelEXT:
-    mov x0, #0
-    ret
     .globl vkCmdNextSubpass
     .globl mdh_vkCmdNextSubpass
     .hidden mdh_vkCmdNextSubpass
@@ -2572,24 +2545,6 @@ mdh_vkCreateCudaModuleNV:
     mov x2, #0
     mov x16, #2349
     b .Lhostcall
-    .globl vkCreateDebugReportCallbackEXT
-    .globl mdh_vkCreateDebugReportCallbackEXT
-    .hidden mdh_vkCreateDebugReportCallbackEXT
-    .type vkCreateDebugReportCallbackEXT, %function
-vkCreateDebugReportCallbackEXT:
-    .type mdh_vkCreateDebugReportCallbackEXT, %function
-mdh_vkCreateDebugReportCallbackEXT:
-    mov x0, #0
-    ret
-    .globl vkCreateDebugUtilsMessengerEXT
-    .globl mdh_vkCreateDebugUtilsMessengerEXT
-    .hidden mdh_vkCreateDebugUtilsMessengerEXT
-    .type vkCreateDebugUtilsMessengerEXT, %function
-vkCreateDebugUtilsMessengerEXT:
-    .type mdh_vkCreateDebugUtilsMessengerEXT, %function
-mdh_vkCreateDebugUtilsMessengerEXT:
-    mov x0, #0
-    ret
     .globl vkCreateDeferredOperationKHR
     .globl mdh_vkCreateDeferredOperationKHR
     .hidden mdh_vkCreateDeferredOperationKHR
@@ -2989,15 +2944,6 @@ vkDebugMarkerSetObjectTagEXT:
 mdh_vkDebugMarkerSetObjectTagEXT:
     mov x16, #2393
     b .Lhostcall
-    .globl vkDebugReportMessageEXT
-    .globl mdh_vkDebugReportMessageEXT
-    .hidden mdh_vkDebugReportMessageEXT
-    .type vkDebugReportMessageEXT, %function
-vkDebugReportMessageEXT:
-    .type mdh_vkDebugReportMessageEXT, %function
-mdh_vkDebugReportMessageEXT:
-    mov x0, #0
-    ret
     .globl vkDeferredOperationJoinKHR
     .globl mdh_vkDeferredOperationJoinKHR
     .hidden mdh_vkDeferredOperationJoinKHR
@@ -3097,24 +3043,6 @@ mdh_vkDestroyCudaModuleNV:
     mov x2, #0
     mov x16, #2404
     b .Lhostcall
-    .globl vkDestroyDebugReportCallbackEXT
-    .globl mdh_vkDestroyDebugReportCallbackEXT
-    .hidden mdh_vkDestroyDebugReportCallbackEXT
-    .type vkDestroyDebugReportCallbackEXT, %function
-vkDestroyDebugReportCallbackEXT:
-    .type mdh_vkDestroyDebugReportCallbackEXT, %function
-mdh_vkDestroyDebugReportCallbackEXT:
-    mov x0, #0
-    ret
-    .globl vkDestroyDebugUtilsMessengerEXT
-    .globl mdh_vkDestroyDebugUtilsMessengerEXT
-    .hidden mdh_vkDestroyDebugUtilsMessengerEXT
-    .type vkDestroyDebugUtilsMessengerEXT, %function
-vkDestroyDebugUtilsMessengerEXT:
-    .type mdh_vkDestroyDebugUtilsMessengerEXT, %function
-mdh_vkDestroyDebugUtilsMessengerEXT:
-    mov x0, #0
-    ret
     .globl vkDestroyDeferredOperationKHR
     .globl mdh_vkDestroyDeferredOperationKHR
     .hidden mdh_vkDestroyDeferredOperationKHR
@@ -5073,15 +5001,6 @@ vkMergeValidationCachesEXT:
 mdh_vkMergeValidationCachesEXT:
     mov x16, #2633
     b .Lhostcall
-    .globl vkQueueBeginDebugUtilsLabelEXT
-    .globl mdh_vkQueueBeginDebugUtilsLabelEXT
-    .hidden mdh_vkQueueBeginDebugUtilsLabelEXT
-    .type vkQueueBeginDebugUtilsLabelEXT, %function
-vkQueueBeginDebugUtilsLabelEXT:
-    .type mdh_vkQueueBeginDebugUtilsLabelEXT, %function
-mdh_vkQueueBeginDebugUtilsLabelEXT:
-    mov x0, #0
-    ret
     .globl vkQueueBindSparse
     .globl mdh_vkQueueBindSparse
     .hidden mdh_vkQueueBindSparse
@@ -5091,24 +5010,6 @@ vkQueueBindSparse:
 mdh_vkQueueBindSparse:
     mov x16, #2635
     b .Lhostcall
-    .globl vkQueueEndDebugUtilsLabelEXT
-    .globl mdh_vkQueueEndDebugUtilsLabelEXT
-    .hidden mdh_vkQueueEndDebugUtilsLabelEXT
-    .type vkQueueEndDebugUtilsLabelEXT, %function
-vkQueueEndDebugUtilsLabelEXT:
-    .type mdh_vkQueueEndDebugUtilsLabelEXT, %function
-mdh_vkQueueEndDebugUtilsLabelEXT:
-    mov x0, #0
-    ret
-    .globl vkQueueInsertDebugUtilsLabelEXT
-    .globl mdh_vkQueueInsertDebugUtilsLabelEXT
-    .hidden mdh_vkQueueInsertDebugUtilsLabelEXT
-    .type vkQueueInsertDebugUtilsLabelEXT, %function
-vkQueueInsertDebugUtilsLabelEXT:
-    .type mdh_vkQueueInsertDebugUtilsLabelEXT, %function
-mdh_vkQueueInsertDebugUtilsLabelEXT:
-    mov x0, #0
-    ret
     .globl vkQueueNotifyOutOfBandNV
     .globl mdh_vkQueueNotifyOutOfBandNV
     .hidden mdh_vkQueueNotifyOutOfBandNV
@@ -5282,24 +5183,6 @@ vkResetQueryPoolEXT:
 mdh_vkResetQueryPoolEXT:
     mov x16, #2657
     b .Lhostcall
-    .globl vkSetDebugUtilsObjectNameEXT
-    .globl mdh_vkSetDebugUtilsObjectNameEXT
-    .hidden mdh_vkSetDebugUtilsObjectNameEXT
-    .type vkSetDebugUtilsObjectNameEXT, %function
-vkSetDebugUtilsObjectNameEXT:
-    .type mdh_vkSetDebugUtilsObjectNameEXT, %function
-mdh_vkSetDebugUtilsObjectNameEXT:
-    mov x0, #0
-    ret
-    .globl vkSetDebugUtilsObjectTagEXT
-    .globl mdh_vkSetDebugUtilsObjectTagEXT
-    .hidden mdh_vkSetDebugUtilsObjectTagEXT
-    .type vkSetDebugUtilsObjectTagEXT, %function
-vkSetDebugUtilsObjectTagEXT:
-    .type mdh_vkSetDebugUtilsObjectTagEXT, %function
-mdh_vkSetDebugUtilsObjectTagEXT:
-    mov x0, #0
-    ret
     .globl vkSetDeviceMemoryPriorityEXT
     .globl mdh_vkSetDeviceMemoryPriorityEXT
     .hidden mdh_vkSetDeviceMemoryPriorityEXT
@@ -5390,15 +5273,6 @@ vkSignalSemaphoreKHR:
 mdh_vkSignalSemaphoreKHR:
     mov x16, #2669
     b .Lhostcall
-    .globl vkSubmitDebugUtilsMessageEXT
-    .globl mdh_vkSubmitDebugUtilsMessageEXT
-    .hidden mdh_vkSubmitDebugUtilsMessageEXT
-    .type vkSubmitDebugUtilsMessageEXT, %function
-vkSubmitDebugUtilsMessageEXT:
-    .type mdh_vkSubmitDebugUtilsMessageEXT, %function
-mdh_vkSubmitDebugUtilsMessageEXT:
-    mov x0, #0
-    ret
     .globl vkTransitionImageLayoutEXT
     .globl mdh_vkTransitionImageLayoutEXT
     .hidden mdh_vkTransitionImageLayoutEXT
@@ -5575,7 +5449,7 @@ mdh_vk_entries:
     .quad mdh_vkBuildAccelerationStructuresKHR
     .quad mdh_vkBuildMicromapsEXT
     .quad mdh_vkCmdBeginConditionalRenderingEXT
-    .quad mdh_vkCmdBeginDebugUtilsLabelEXT
+    .quad vkCmdBeginDebugUtilsLabelEXT
     .quad mdh_vkCmdBeginQuery
     .quad mdh_vkCmdBeginQueryIndexedEXT
     .quad mdh_vkCmdBeginRenderPass
@@ -5669,7 +5543,7 @@ mdh_vk_entries:
     .quad mdh_vkCmdDrawMultiIndexedEXT
     .quad mdh_vkCmdEncodeVideoKHR
     .quad mdh_vkCmdEndConditionalRenderingEXT
-    .quad mdh_vkCmdEndDebugUtilsLabelEXT
+    .quad vkCmdEndDebugUtilsLabelEXT
     .quad mdh_vkCmdEndQuery
     .quad mdh_vkCmdEndQueryIndexedEXT
     .quad mdh_vkCmdEndRenderPass
@@ -5682,7 +5556,7 @@ mdh_vk_entries:
     .quad mdh_vkCmdExecuteCommands
     .quad mdh_vkCmdExecuteGeneratedCommandsNV
     .quad mdh_vkCmdFillBuffer
-    .quad mdh_vkCmdInsertDebugUtilsLabelEXT
+    .quad vkCmdInsertDebugUtilsLabelEXT
     .quad mdh_vkCmdNextSubpass
     .quad mdh_vkCmdNextSubpass2
     .quad mdh_vkCmdNextSubpass2KHR
@@ -5840,8 +5714,8 @@ mdh_vk_entries:
     .quad mdh_vkCreateCuModuleNVX
     .quad mdh_vkCreateCudaFunctionNV
     .quad mdh_vkCreateCudaModuleNV
-    .quad mdh_vkCreateDebugReportCallbackEXT
-    .quad mdh_vkCreateDebugUtilsMessengerEXT
+    .quad vkCreateDebugReportCallbackEXT
+    .quad vkCreateDebugUtilsMessengerEXT
     .quad mdh_vkCreateDeferredOperationKHR
     .quad mdh_vkCreateDescriptorPool
     .quad mdh_vkCreateDescriptorSetLayout
@@ -5884,7 +5758,7 @@ mdh_vk_entries:
     .quad mdh_vkCreateVideoSessionParametersKHR
     .quad mdh_vkDebugMarkerSetObjectNameEXT
     .quad mdh_vkDebugMarkerSetObjectTagEXT
-    .quad mdh_vkDebugReportMessageEXT
+    .quad vkDebugReportMessageEXT
     .quad mdh_vkDeferredOperationJoinKHR
     .quad mdh_vkDestroyAccelerationStructureKHR
     .quad mdh_vkDestroyAccelerationStructureNV
@@ -5895,8 +5769,8 @@ mdh_vk_entries:
     .quad mdh_vkDestroyCuModuleNVX
     .quad mdh_vkDestroyCudaFunctionNV
     .quad mdh_vkDestroyCudaModuleNV
-    .quad mdh_vkDestroyDebugReportCallbackEXT
-    .quad mdh_vkDestroyDebugUtilsMessengerEXT
+    .quad vkDestroyDebugReportCallbackEXT
+    .quad vkDestroyDebugUtilsMessengerEXT
     .quad mdh_vkDestroyDeferredOperationKHR
     .quad mdh_vkDestroyDescriptorPool
     .quad mdh_vkDestroyDescriptorSetLayout
@@ -6124,10 +5998,10 @@ mdh_vk_entries:
     .quad mdh_vkMapMemory2KHR
     .quad mdh_vkMergePipelineCaches
     .quad mdh_vkMergeValidationCachesEXT
-    .quad mdh_vkQueueBeginDebugUtilsLabelEXT
+    .quad vkQueueBeginDebugUtilsLabelEXT
     .quad mdh_vkQueueBindSparse
-    .quad mdh_vkQueueEndDebugUtilsLabelEXT
-    .quad mdh_vkQueueInsertDebugUtilsLabelEXT
+    .quad vkQueueEndDebugUtilsLabelEXT
+    .quad vkQueueInsertDebugUtilsLabelEXT
     .quad mdh_vkQueueNotifyOutOfBandNV
     .quad vkQueuePresentKHR
     .quad mdh_vkQueueSetPerformanceConfigurationINTEL
@@ -6148,8 +6022,8 @@ mdh_vk_entries:
     .quad mdh_vkResetFences
     .quad mdh_vkResetQueryPool
     .quad mdh_vkResetQueryPoolEXT
-    .quad mdh_vkSetDebugUtilsObjectNameEXT
-    .quad mdh_vkSetDebugUtilsObjectTagEXT
+    .quad vkSetDebugUtilsObjectNameEXT
+    .quad vkSetDebugUtilsObjectTagEXT
     .quad mdh_vkSetDeviceMemoryPriorityEXT
     .quad mdh_vkSetEvent
     .quad mdh_vkSetHdrMetadataEXT
@@ -6160,7 +6034,7 @@ mdh_vk_entries:
     .quad mdh_vkSetPrivateDataEXT
     .quad mdh_vkSignalSemaphore
     .quad mdh_vkSignalSemaphoreKHR
-    .quad mdh_vkSubmitDebugUtilsMessageEXT
+    .quad vkSubmitDebugUtilsMessageEXT
     .quad mdh_vkTransitionImageLayoutEXT
     .quad mdh_vkTrimCommandPool
     .quad mdh_vkTrimCommandPoolKHR
