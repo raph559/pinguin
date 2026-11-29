@@ -312,6 +312,17 @@ static void *place_aligned(uint64_t size, int hprot, int hflags) {
     return MAP_FAILED;
 }
 
+// FEX's shadow return stack: 4 MiB with a 4 KiB wall of no access at each end, made as one mapping of no access and
+// then opened in the middle. Running into a wall makes FEX reset the stack. On larger host pages each wall would
+// share a page with the stack and hold nothing (Minecraft then got the fault FEX's next step past the end raised);
+// placed 4 KiB short of a host page boundary, each wall has a page to itself. Returns how far into its first host
+// page such a mapping starts.
+static uint64_t wall_lead(const struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags) {
+    uint64_t page = md_mm_page(), stack = (4u << 20) + 2 * 4096;
+    bool plain = (flags & MD_MAP_ANONYMOUS) && !(flags & (MD_MAP_SHARED | MD_MAP_FIXED | MD_MAP_FIXED_NOREPLACE));
+    return page > 4096 && !addr && len == stack && !prot && plain && reports_neighbours(p) ? page - 4096 : 0;
+}
+
 int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
     if (!len) return -MD_EINVAL;
     uint64_t page = md_mm_page();
@@ -319,7 +330,8 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     if (fixed && (addr & 4095)) return -MD_EINVAL;
     uint64_t head = fixed ? addr - down(addr) : 0;
     uint64_t start = fixed ? down(addr) : 0;
-    uint64_t size = up(len + head);
+    uint64_t lead = wall_lead(p, addr, len, prot, flags);
+    uint64_t size = up(len + head + lead);
     uint64_t lo = addr, hi = up4(addr + len);
     bool anon = flags & MD_MAP_ANONYMOUS;
     bool shared = flags & MD_MAP_SHARED;
@@ -450,12 +462,14 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         if (hprot != (PROT_READ | PROT_WRITE)) md_mprotect(at, size, hprot);
     }
     uint64_t base = (uint64_t)(uintptr_t)at;
-    if (!fixed) { lo = base; hi = base + up4(len); }
+    if (!fixed) { lo = base + lead; hi = lo + up4(len); }
     insert_range(p, lo, hi, prot, flags);
     coalesce(p, lo, hi);
     pthread_mutex_unlock(&p->lock);
     if (fixed) md_watch_range_changed(lo, hi, true, prot);
-    return (int64_t)(base + head);
+    // Said aloud: a fault past FEX's return stack looks the same whether or not the walls were placed.
+    if (lead) md_log(p, "pid %d: return stack walls placed, from 0x%llx", p->pid, (unsigned long long)lo);
+    return (int64_t)(base + head + lead);
 }
 
 int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {

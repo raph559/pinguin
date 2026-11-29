@@ -106,6 +106,30 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
         self.assertEqual(result.stdout, b"0\n[0, 0, 5]\n", result.stderr)
 
+    def test_fex_return_stack_walls_hold_on_large_pages(self):
+        # FEX's shadow return stack is 4 MiB with 4 KiB of no access at each end; running into one makes it reset
+        # the stack. Sharing a 16 KiB host page with the stack, a wall did not hold: FEX ran on past the end and
+        # Minecraft got the fault.
+        code = ("import ctypes, mmap, os\n"
+                "libc = ctypes.CDLL(None)\n"
+                "libc.mmap.restype = ctypes.c_void_p\n"
+                "libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]\n"
+                "libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]\n"
+                "size, wall = 4 << 20, 4096\n"
+                "base = libc.mmap(None, ctypes.c_size_t(size + 2 * wall), 0, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,\n"
+                "                 -1, 0)\n"
+                "libc.mprotect(base + wall, size, mmap.PROT_READ | mmap.PROT_WRITE)\n"
+                # The kernel answers EFAULT for memory it may not write; touching it would crash the PC's emulator.
+                "zero = os.open('/dev/zero', os.O_RDONLY)\n"
+                "libc.read.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]\n"
+                "def writable(at):\n"
+                "    return libc.read(zero, at, 1) == 1\n"
+                "ends = [base + wall - 1, base + wall, base + wall + size - 1, base + wall + size]\n"
+                "print([writable(at) for at in ends], libc.munmap(base, size + 2 * wall))")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600,
+                           host_env={"MD_NATIVE_PAGE_SIZE": "16384", "MD_NATIVE_SUBPAGE_FAULTS": "1"})
+        self.assertEqual(result.stdout, b"[False, True, True, False] 0\n", result.stderr)
+
     def test_a_free_preferred_address_is_used(self):
         # Mono, which cannot have memory below 4 GiB on iOS, needs its code within 1 GiB of itself and asks near there.
         code = ("import ctypes; l = ctypes.CDLL(None); l.mmap.restype = ctypes.c_void_p; "
