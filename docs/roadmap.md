@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-29, build 62 (commit d99eb50).
+State on 2026-11-29, build 63 (commit c880cda).
 
 ## Goal
 
@@ -93,7 +93,7 @@ Found before starting; the FEX thunks have not been run:
 Steps, each checked on the iPhone:
 
 1. An ARM64 Vulkan driver in the layer that passes calls to MoltenVK through hostcalls, as `gl/` does for OpenGL ES; guest pointers are valid host pointers in the shared address space. Check: list the iPhone's GPU. **Done in build 62** (`vk/`): `vkprobe` lists "Apple A18 Pro GPU" (125 device extensions, 2D images up to 16384) and the GPU fills a 64 KiB buffer that the guest reads back. It asked for Vulkan 1.1 and the device reported 1.1; nothing newer has been tried.
-2. Presenting: window surfaces and swapchains for the X screen, copying frames as `eglSwapBuffers` does. Check: an ARM64 spinning cube on screen.
+2. Presenting: window surfaces and swapchains for the X screen, copying frames as `eglSwapBuffers` does. Check: an ARM64 spinning cube on screen. **Done in build 63** (`vk/guest_wsi.c`): Ubuntu's `vkcube` spins in a 360x360 window, looking right to the user, at a steady 53 frames a second over about 35 s (presentation is capped at 60). Not handled: window resizes, Wayland, other formats and present modes, and submitting on one thread while acquiring on another. Whether MoltenVK's calls leak memory on guest threads over a long session has not been measured.
 3. x86 through FEX's Vulkan thunk. Check: the runtime's `vkcube` on screen.
 4. A native Linux game that uses Vulkan, without Mono (to be chosen).
 5. OpenGL games: Mesa's zink (OpenGL on Vulkan) over the same driver.
