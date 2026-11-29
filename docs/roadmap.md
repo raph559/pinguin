@@ -100,7 +100,7 @@ Steps, each checked on the iPhone:
 
 Later: the low-address limit for Mono and fixed-address games, and FEXServer's daemonizing fork.
 
-Since build 62 a fork that would need more memory than iOS still allows the app fails with `ENOMEM`. Checked on the PC only, and that such a fork is what killed the app after Mono's crash is a guess.
+Since build 62 a fork that would need more memory than iOS still allows the app fails with `ENOMEM`. On the iPhone the limit is reported: FEX's fork of 1879 MiB went through with 5632 MiB left, and the x86 test's stages 1 to 7 still pass. A refusal has only been seen on the PC, and that such a fork is what killed the app after Mono's crash is a guess. In that run the Unity game was cut off at 45 s without reaching Mono's `SIGILL`, and the app stayed up.
 
 Watch the address space: FEX alone reserved about 1 GiB for the hello program, and Steam's web helper already holds most of the roughly 64 GiB the iPhone leaves.
 
