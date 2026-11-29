@@ -159,9 +159,14 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
 static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
     if (!zink) return;
     if (!getenv("MD_VK_GEOMETRY")) features->geometryShader = VK_FALSE;
-    for (VkBaseOutStructure *at = chain; at; at = at->pNext)
+    // To compare on the iPhone: depth settings then belong to each pipeline instead of being set as drawing goes.
+    int no_dynamic = getenv("MD_VK_NO_DYNAMIC") != NULL;
+    for (VkBaseOutStructure *at = chain; at; at = at->pNext) {
         if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT)
             ((VkPhysicalDeviceRobustness2FeaturesEXT *)at)->robustBufferAccess2 = VK_FALSE;
+        if (no_dynamic && at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT)
+            ((VkPhysicalDeviceExtendedDynamicStateFeaturesEXT *)at)->extendedDynamicState = VK_FALSE;
+    }
 }
 
 void vkGetPhysicalDeviceFeatures(VkPhysicalDevice physical, VkPhysicalDeviceFeatures *features) {

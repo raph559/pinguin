@@ -198,6 +198,7 @@ def guest_root(app):
               # libGL is FEX's thunk to that same Mesa.
               "/opt/pinguin/glxinfo": mesa / "glxinfo.aarch64-linux-gnu",
               "/opt/pinguin/glxgears": mesa / "glxgears.aarch64-linux-gnu",
+              "/opt/pinguin/gldepth": vk / "gldepth",
               "/opt/pinguin/x86/glxinfo": mesa_x86 / "glxinfo.x86_64-linux-gnu",
               "/opt/pinguin/x86/glxgears": mesa_x86 / "glxgears.x86_64-linux-gnu",
               "/opt/pinguin/x86/thunks-gl.json": b'{"ThunksDB": {"Vulkan": 1, "GL": 1}}\n',

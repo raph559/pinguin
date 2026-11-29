@@ -267,20 +267,14 @@ vkCmdBeginRenderPass2KHR:
 mdh_vkCmdBeginRenderPass2KHR:
     mov x16, #2095
     b .Lhostcall
-    .globl vkCmdBeginRendering
     .globl mdh_vkCmdBeginRendering
     .hidden mdh_vkCmdBeginRendering
-    .type vkCmdBeginRendering, %function
-vkCmdBeginRendering:
     .type mdh_vkCmdBeginRendering, %function
 mdh_vkCmdBeginRendering:
     mov x16, #2096
     b .Lhostcall
-    .globl vkCmdBeginRenderingKHR
     .globl mdh_vkCmdBeginRenderingKHR
     .hidden mdh_vkCmdBeginRenderingKHR
-    .type vkCmdBeginRenderingKHR, %function
-vkCmdBeginRenderingKHR:
     .type mdh_vkCmdBeginRenderingKHR, %function
 mdh_vkCmdBeginRenderingKHR:
     mov x16, #2097
@@ -1866,56 +1860,38 @@ vkCmdSetDepthClipNegativeOneToOneEXT:
 mdh_vkCmdSetDepthClipNegativeOneToOneEXT:
     mov x16, #2275
     b .Lhostcall
-    .globl vkCmdSetDepthCompareOp
     .globl mdh_vkCmdSetDepthCompareOp
     .hidden mdh_vkCmdSetDepthCompareOp
-    .type vkCmdSetDepthCompareOp, %function
-vkCmdSetDepthCompareOp:
     .type mdh_vkCmdSetDepthCompareOp, %function
 mdh_vkCmdSetDepthCompareOp:
     mov x16, #2276
     b .Lhostcall
-    .globl vkCmdSetDepthCompareOpEXT
     .globl mdh_vkCmdSetDepthCompareOpEXT
     .hidden mdh_vkCmdSetDepthCompareOpEXT
-    .type vkCmdSetDepthCompareOpEXT, %function
-vkCmdSetDepthCompareOpEXT:
     .type mdh_vkCmdSetDepthCompareOpEXT, %function
 mdh_vkCmdSetDepthCompareOpEXT:
     mov x16, #2277
     b .Lhostcall
-    .globl vkCmdSetDepthTestEnable
     .globl mdh_vkCmdSetDepthTestEnable
     .hidden mdh_vkCmdSetDepthTestEnable
-    .type vkCmdSetDepthTestEnable, %function
-vkCmdSetDepthTestEnable:
     .type mdh_vkCmdSetDepthTestEnable, %function
 mdh_vkCmdSetDepthTestEnable:
     mov x16, #2278
     b .Lhostcall
-    .globl vkCmdSetDepthTestEnableEXT
     .globl mdh_vkCmdSetDepthTestEnableEXT
     .hidden mdh_vkCmdSetDepthTestEnableEXT
-    .type vkCmdSetDepthTestEnableEXT, %function
-vkCmdSetDepthTestEnableEXT:
     .type mdh_vkCmdSetDepthTestEnableEXT, %function
 mdh_vkCmdSetDepthTestEnableEXT:
     mov x16, #2279
     b .Lhostcall
-    .globl vkCmdSetDepthWriteEnable
     .globl mdh_vkCmdSetDepthWriteEnable
     .hidden mdh_vkCmdSetDepthWriteEnable
-    .type vkCmdSetDepthWriteEnable, %function
-vkCmdSetDepthWriteEnable:
     .type mdh_vkCmdSetDepthWriteEnable, %function
 mdh_vkCmdSetDepthWriteEnable:
     mov x16, #2280
     b .Lhostcall
-    .globl vkCmdSetDepthWriteEnableEXT
     .globl mdh_vkCmdSetDepthWriteEnableEXT
     .hidden mdh_vkCmdSetDepthWriteEnableEXT
-    .type vkCmdSetDepthWriteEnableEXT, %function
-vkCmdSetDepthWriteEnableEXT:
     .type mdh_vkCmdSetDepthWriteEnableEXT, %function
 mdh_vkCmdSetDepthWriteEnableEXT:
     mov x16, #2281
@@ -3036,11 +3012,8 @@ mdh_vkCreateFramebuffer:
     mov x2, #0
     mov x16, #2405
     b .Lhostcall
-    .globl vkCreateGraphicsPipelines
     .globl mdh_vkCreateGraphicsPipelines
     .hidden mdh_vkCreateGraphicsPipelines
-    .type vkCreateGraphicsPipelines, %function
-vkCreateGraphicsPipelines:
     .type mdh_vkCreateGraphicsPipelines, %function
 mdh_vkCreateGraphicsPipelines:
     mov x4, #0
@@ -6318,8 +6291,8 @@ mdh_vk_entries:
     .quad mdh_vkCmdBeginRenderPass
     .quad mdh_vkCmdBeginRenderPass2
     .quad mdh_vkCmdBeginRenderPass2KHR
-    .quad mdh_vkCmdBeginRendering
-    .quad mdh_vkCmdBeginRenderingKHR
+    .quad vkCmdBeginRendering
+    .quad vkCmdBeginRenderingKHR
     .quad mdh_vkCmdBeginTransformFeedbackEXT
     .quad mdh_vkCmdBeginVideoCodingKHR
     .quad mdh_vkCmdBindDescriptorBufferEmbeddedSamplers2EXT
@@ -6498,12 +6471,12 @@ mdh_vk_entries:
     .quad mdh_vkCmdSetDepthClampRangeEXT
     .quad mdh_vkCmdSetDepthClipEnableEXT
     .quad mdh_vkCmdSetDepthClipNegativeOneToOneEXT
-    .quad mdh_vkCmdSetDepthCompareOp
-    .quad mdh_vkCmdSetDepthCompareOpEXT
-    .quad mdh_vkCmdSetDepthTestEnable
-    .quad mdh_vkCmdSetDepthTestEnableEXT
-    .quad mdh_vkCmdSetDepthWriteEnable
-    .quad mdh_vkCmdSetDepthWriteEnableEXT
+    .quad vkCmdSetDepthCompareOp
+    .quad vkCmdSetDepthCompareOpEXT
+    .quad vkCmdSetDepthTestEnable
+    .quad vkCmdSetDepthTestEnableEXT
+    .quad vkCmdSetDepthWriteEnable
+    .quad vkCmdSetDepthWriteEnableEXT
     .quad mdh_vkCmdSetDescriptorBufferOffsets2EXT
     .quad mdh_vkCmdSetDescriptorBufferOffsetsEXT
     .quad mdh_vkCmdSetDeviceMask
@@ -6628,7 +6601,7 @@ mdh_vk_entries:
     .quad mdh_vkCreateExternalComputeQueueNV
     .quad mdh_vkCreateFence
     .quad mdh_vkCreateFramebuffer
-    .quad mdh_vkCreateGraphicsPipelines
+    .quad vkCreateGraphicsPipelines
     .quad mdh_vkCreateHeadlessSurfaceEXT
     .quad mdh_vkCreateImage
     .quad mdh_vkCreateImageView

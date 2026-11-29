@@ -17,7 +17,7 @@ LIB_OBJ := $(CORE_C:%.c=$(BUILD)/%.o) $(CORE_S:%.S=$(BUILD)/%.o) $(patsubst %.c,
 UNIT_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(wildcard tests/unit/*.c))
 GUESTS := $(patsubst tests/guest/%.c,$(BUILD)/guest/%,$(wildcard tests/guest/*.c))
 GL_LIBS := $(BUILD)/gl/libGLESv2.so.2 $(BUILD)/gl/libEGL.so.1
-VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe
+VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth
 
 .PHONY: all check guests gl vk clean
 all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk
@@ -42,12 +42,17 @@ $(BUILD)/vk/host_vk.o: vk/host_vk.c vk/host_vk.h vk/generated/vk_functions.h inc
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # The guest Vulkan library that forwards to the host (vk/gen.py writes vk/generated), and a program that checks it.
-$(BUILD)/vk/libvulkan.so.1: vk/guest_vulkan.c vk/guest_wsi.c vk/guest_wsi.h vk/guest_debug.c vk/generated/vk_stubs.S \
-    vk/generated/vk_functions.h
+$(BUILD)/vk/libvulkan.so.1: vk/guest_vulkan.c vk/guest_wsi.c vk/guest_wsi.h vk/guest_debug.c vk/guest_trace.c \
+    vk/generated/vk_stubs.S vk/generated/vk_functions.h
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(MD_KHR) -Ivk -shared \
-	    -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic -o $@ vk/guest_vulkan.c vk/guest_wsi.c vk/guest_debug.c vk/generated/vk_stubs.S \
-	    -ldl -lpthread
+	    -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic -o $@ vk/guest_vulkan.c vk/guest_wsi.c vk/guest_debug.c vk/guest_trace.c \
+	    vk/generated/vk_stubs.S -ldl -lpthread
+
+# Says whether OpenGL's depth test works, by reading back what it drew.
+$(BUILD)/vk/gldepth: selftest/gldepth.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $< -ldl
 
 $(BUILD)/vk/vkprobe: selftest/vkprobe.c $(BUILD)/vk/libvulkan.so.1
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(MD_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1

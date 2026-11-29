@@ -20,7 +20,7 @@ VKCUBE = Path.home() / ".cache/pinguin-native/vulkan-tools/usr/bin/vkcube"
 def install():
     build()
     (ROOT / "opt/pinguin/vk").mkdir(parents=True, exist_ok=True)
-    for source in (BUILD / "vk/libvulkan.so.1", BUILD / "vk/vkprobe", VKCUBE):
+    for source in (BUILD / "vk/libvulkan.so.1", BUILD / "vk/vkprobe", BUILD / "vk/gldepth", VKCUBE):
         shutil.copy2(source, ROOT / "opt/pinguin/vk" / source.name)
 
 
@@ -71,6 +71,34 @@ class VulkanTests(unittest.TestCase):
         # zink otherwise refuses a GPU that is a CPU, as lavapipe is.
         self.draw(["MESA_LOADER_DRIVER_OVERRIDE=zink", "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1",
                    "/opt/pinguin/glxgears", "-geometry", "300x300"])
+
+    def test_opengl_depth_test_works(self):
+        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
+            for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+                (ROOT / stale).unlink(missing_ok=True)
+            session = mdlinux(
+                [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
+                  "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
+                  "tcp"],
+                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MESA_LOADER_DRIVER_OVERRIDE=zink",
+                  "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1", "/opt/pinguin/vk/gldepth"]],
+                env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
+                host_env=host_vulkan(tmp))
+            output = []
+            reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
+            reader.start()
+            try:
+                deadline = time.monotonic() + 240
+                while not any(b"gldepth: offscreen" in line for line in output):
+                    self.assertTrue(time.monotonic() < deadline and session.poll() is None,
+                                    b"".join(output).decode(errors="replace")[-3000:])
+                    time.sleep(1)
+            finally:
+                session.terminate()
+                session.wait(timeout=30)
+                reader.join(timeout=5)
+        said = b"".join(line for line in output if b"gldepth:" in line).decode()
+        self.assertEqual(said.count("depth test works"), 2, said)
 
     def draw(self, command):
         """Runs `command` (environment settings, then a program) on an X screen until it has drawn in colour."""
