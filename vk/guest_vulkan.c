@@ -1,8 +1,11 @@
 // The guest's libvulkan.so.1. There is no loader and no driver below it: calls go to the host's Vulkan
 // (vk/host_vk.c). vk/generated/vk_stubs.S has every entry point except the ones here and the window system's
 // (vk/guest_wsi.c).
+#define _GNU_SOURCE
 #include "generated/vk_functions.h"
 #include "guest_wsi.h"
+#include <dlfcn.h>
+#include <link.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -112,6 +115,39 @@ VkResult vkEnumerateDeviceLayerProperties(VkPhysicalDevice device, uint32_t *cou
     return VK_SUCCESS;
 }
 
+// What Xlib reports of a refused request (XErrorEvent).
+struct x_error {
+    int type;
+    void *display;
+    unsigned long resource, serial;
+    unsigned char error_code, request_code, minor_code;
+};
+typedef int (*x_handler)(void *display, struct x_error *error);
+
+static int carry_on(void *display, struct x_error *error) {
+    fprintf(stderr, "vulkan: the X server refused request %u.%u (error %u): the program is told and carries on\n",
+            error->request_code, error->minor_code, error->error_code);
+    return 0;
+}
+
+static int is_fex_gl_bridge(struct dl_phdr_info *info, size_t size, void *unused) {
+    return strstr(info->dlpi_name, "libGL-host.so") != NULL;
+}
+
+// FEX's OpenGL bridge talks to the X server over a connection of its own, in this process, and the x86 program's error
+// handler never hears what goes wrong there: Xlib's own handler would end the program. Any program that asks for a
+// newer OpenGL than there is, meaning to carry on when refused, would die. MD_VK_CARRY_ON=1 does the same without the
+// bridge, to check it.
+static void keep_bridged_programs_alive(void) {
+    if (!getenv("MD_VK_CARRY_ON") && !dl_iterate_phdr(is_fex_gl_bridge, NULL)) return;
+    void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_NOLOAD);
+    x_handler (*set)(x_handler) = x11 ? (x_handler (*)(x_handler))dlsym(x11, "XSetErrorHandler") : NULL;
+    if (!set) return;
+    // Setting none puts Xlib's own back and returns what was there: twice tells whether that already was Xlib's own.
+    x_handler current = set(NULL), plain = set(NULL);
+    set(current && current != plain ? current : carry_on);
+}
+
 VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator,
                           VkInstance *instance) {
     if (info->enabledLayerCount) return VK_ERROR_LAYER_NOT_PRESENT;
@@ -143,8 +179,10 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
         }
     }
     if (info->pApplicationInfo && info->pApplicationInfo->pEngineName &&
-        !strcmp(info->pApplicationInfo->pEngineName, "mesa zink"))
+        !strcmp(info->pApplicationInfo->pEngineName, "mesa zink")) {
         zink = 1;
+        keep_bridged_programs_alive();
+    }
     VkResult result = mdh_vkCreateInstance(&host, NULL, instance);
     while (removed--) unlinked[removed].previous->pNext = unlinked[removed].removed;
     if (tracing()) fprintf(stderr, "vulkan: vkCreateInstance, %u extensions -> %d\n", host.enabledExtensionCount, result);

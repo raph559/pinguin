@@ -73,6 +73,16 @@ class VulkanTests(unittest.TestCase):
                    "/opt/pinguin/glxgears", "-geometry", "300x300"])
 
     def test_opengl_depth_test_works(self):
+        said = self.gldepth([], [], b"gldepth: offscreen")
+        self.assertEqual(said.count("depth test works"), 2, said)
+
+    def test_a_refused_opengl_version_does_not_end_the_program(self):
+        # As behind FEX's OpenGL bridge, where no handler of the program's hears the refusal (vk/guest_vulkan.c).
+        said = self.gldepth(["MD_VK_CARRY_ON=1"], ["ask-too-much"], b"gldepth: OpenGL 9.9")
+        self.assertIn("was refused, still running", said)
+
+    def gldepth(self, settings, arguments, last):
+        """What gldepth says on an X screen, up to the line holding `last`."""
         with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
             for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
                 (ROOT / stale).unlink(missing_ok=True)
@@ -81,7 +91,8 @@ class VulkanTests(unittest.TestCase):
                   "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
                   "tcp"],
                  ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MESA_LOADER_DRIVER_OVERRIDE=zink",
-                  "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1", "/opt/pinguin/vk/gldepth"]],
+                  "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1", *settings, "/opt/pinguin/vk/gldepth",
+                  *arguments]],
                 env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
                 host_env=host_vulkan(tmp))
             output = []
@@ -89,7 +100,7 @@ class VulkanTests(unittest.TestCase):
             reader.start()
             try:
                 deadline = time.monotonic() + 240
-                while not any(b"gldepth: offscreen" in line for line in output):
+                while not any(last in line for line in output):
                     self.assertTrue(time.monotonic() < deadline and session.poll() is None,
                                     b"".join(output).decode(errors="replace")[-3000:])
                     time.sleep(1)
@@ -97,8 +108,7 @@ class VulkanTests(unittest.TestCase):
                 session.terminate()
                 session.wait(timeout=30)
                 reader.join(timeout=5)
-        said = b"".join(line for line in output if b"gldepth:" in line).decode()
-        self.assertEqual(said.count("depth test works"), 2, said)
+        return b"".join(line for line in output if b"gldepth:" in line or b"vulkan:" in line).decode()
 
     def draw(self, command):
         """Runs `command` (environment settings, then a program) on an X screen until it has drawn in colour."""

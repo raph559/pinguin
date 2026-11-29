@@ -1,9 +1,12 @@
 // Says whether OpenGL's depth test works, by reading back what was drawn: a near red square, then a far green one over
-// the same pixels, in a window and in an offscreen framebuffer. Built without OpenGL or X headers, which the build
-// does not have; the libraries are opened at run time.
+// the same pixels, in a window and in an offscreen framebuffer. With the argument "ask-too-much" it instead asks for
+// an OpenGL that does not exist, without an X error handler of its own, to see that it is told no and lives
+// (vk/guest_vulkan.c). Built without OpenGL or X headers, which the build does not have; the libraries are opened at
+// run time.
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef unsigned long XID;
 typedef struct {
@@ -100,7 +103,21 @@ static int check(const char *where) {
     return kept;
 }
 
-int main(void) {
+static int ask_too_much(void *display, int screen) {
+    LOAD(gl, void **, glXChooseFBConfig, void *, int, const int *, int *);
+    LOAD(gl, void *, glXGetProcAddressARB, const char *);
+    void *(*create)(void *, void *, void *, int, const int *) = (void *(*)(void *, void *, void *, int, const int *))
+        glXGetProcAddressARB("glXCreateContextAttribsARB");
+    int count = 0;
+    void **configs = glXChooseFBConfig(display, screen, NULL, &count);
+    if (!create || !configs || !count) return puts("gldepth: cannot ask"), 2;
+    const int newer[] = {0x2091 /* major version */, 9, 0x2092 /* minor */, 9, 0};
+    void *context = create(display, configs[0], NULL, 1, newer);
+    printf("gldepth: OpenGL 9.9 %s, still running\n", context ? "was granted" : "was refused");
+    return context ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
     void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_GLOBAL);
     gl = dlopen("libGL.so.1", RTLD_NOW | RTLD_GLOBAL);
     if (!x11 || !gl) return printf("gldepth: %s\n", dlerror()), 2;
@@ -130,6 +147,7 @@ int main(void) {
     XSync(display, 0);
     void *context = glXCreateContext(display, visual, NULL, 1);
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
+    if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     int works = check("window");
 
     LOAD(gl, void, glGenFramebuffers, int, unsigned *);
