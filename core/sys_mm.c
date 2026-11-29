@@ -562,6 +562,26 @@ static void mapping_text(const struct md_mapping *m, char *out, size_t cap) {
              m->prot & MD_PROT_READ ? 'r' : '-', m->prot & MD_PROT_WRITE ? 'w' : '-', m->prot & MD_PROT_EXEC ? 'x' : '-');
 }
 
+bool md_mm_describe_page(struct md_proc *p, uint64_t addr, char *out, size_t cap) {
+    uint64_t page = md_mm_page(), pg = addr & ~(page - 1);
+    size_t n = 0;
+    bool writable = false;
+    out[0] = 0;
+    pthread_mutex_lock(&p->lock);
+    for (size_t i = 0; i < p->nmaps; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (!overlaps(m, pg, pg + page)) continue;
+        if (m->start <= addr && addr < m->end) writable = m->prot & MD_PROT_WRITE;
+        if (n < cap)
+            n += (size_t)snprintf(out + n, cap - n, " 0x%llx-0x%llx %c%c%c%s%s", (unsigned long long)m->start,
+                                  (unsigned long long)m->end, m->prot & MD_PROT_READ ? 'r' : '-',
+                                  m->prot & MD_PROT_WRITE ? 'w' : '-', m->prot & MD_PROT_EXEC ? 'x' : '-',
+                                  m->wx ? " wx" : "", m->inherited ? " inherited" : "");
+    }
+    pthread_mutex_unlock(&p->lock);
+    return writable;
+}
+
 void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap) {
     const struct md_mapping *below = NULL, *above = NULL;
     pthread_mutex_lock(&p->lock);

@@ -448,6 +448,19 @@ int md_host_page_presence(const void *addr, size_t len, unsigned char *present) 
     return 0;
 }
 
+int md_host_page_protection(uint64_t addr) {
+    mach_vm_address_t at = addr;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n,
+                       &object) != KERN_SUCCESS || at > addr)
+        return -1;
+    return (info.protection & VM_PROT_READ ? PROT_READ : 0) | (info.protection & VM_PROT_WRITE ? PROT_WRITE : 0) |
+           (info.protection & VM_PROT_EXECUTE ? PROT_EXEC : 0);
+}
+
 uint64_t md_host_memory_available(void) {
 #if TARGET_OS_IPHONE
     size_t available = os_proc_available_memory();  // 0 when the process has no limit

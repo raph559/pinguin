@@ -65,6 +65,8 @@ uint64_t md_host_memory_available(void);
 // written holds nothing. addr and len are multiples of md_host_page_size(): the answer has len / that many bytes.
 // Returns 0, or -1 where the host cannot tell.
 int md_host_page_presence(const void *addr, size_t len, unsigned char *present);
+// The protection (PROT_* bits) the host has on the page at addr, or -1 where it cannot tell. For crash logs.
+int md_host_page_protection(uint64_t addr);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.

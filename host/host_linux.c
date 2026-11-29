@@ -198,6 +198,21 @@ int md_host_page_presence(const void *addr, size_t len, unsigned char *present) 
     return 0;
 }
 
+int md_host_page_protection(uint64_t addr) {
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps) return -1;
+    char line[512];
+    int prot = -1;
+    while (prot < 0 && fgets(line, sizeof(line), maps)) {
+        unsigned long long start, end;
+        char r, w, x;
+        if (sscanf(line, "%llx-%llx %c%c%c", &start, &end, &r, &w, &x) == 5 && start <= addr && addr < end)
+            prot = (r == 'r' ? PROT_READ : 0) | (w == 'w' ? PROT_WRITE : 0) | (x == 'x' ? PROT_EXEC : 0);
+    }
+    fclose(maps);
+    return prot;
+}
+
 // The tests set a limit to stand for the one iOS puts on an app.
 uint64_t md_host_memory_available(void) {
     const char *mib = getenv("MD_NATIVE_MEMORY_MB");

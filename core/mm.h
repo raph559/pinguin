@@ -30,6 +30,9 @@ bool md_mm_describe_pc(uint64_t pc, char *out, size_t cap);
 // Records an executable file mapping (guest path, file offset of start) for md_mm_describe_pc.
 void md_mm_note_code(uint64_t start, uint64_t len, uint64_t offset, const char *path);
 // Names the guest mapping holding addr, or the mappings on either side of it, for crash logs.
+// Lists into out what the host page holding addr is made of. True if addr itself is in memory the program may write:
+// a refused access there means the host's protection disagrees with the program's.
+bool md_mm_describe_page(struct md_proc *p, uint64_t addr, char *out, size_t cap);
 void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap);
 // Whether [addr, addr + len) lies in one readable guest mapping of p.
 bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len);

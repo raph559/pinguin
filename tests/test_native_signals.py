@@ -61,6 +61,24 @@ class SignalTests(unittest.TestCase):
         result = bash(f"python3 -c '{script}'", timeout=300)
         self.assertEqual(result.stdout, b"-1 4 True\n", result.stderr)
 
+    def test_a_fork_child_keeps_the_signal_stack(self):
+        # Linux copies the alternate signal stack on fork. FEX reads its thread just below that stack in its SIGSEGV
+        # handler, so a program started from Java crashed there when the child had none.
+        code = ("import ctypes, os\n"
+                "class Stack(ctypes.Structure):\n"
+                "    _fields_ = [('sp', ctypes.c_void_p), ('flags', ctypes.c_int), ('size', ctypes.c_size_t)]\n"
+                "libc = ctypes.CDLL(None)\n"
+                "area = ctypes.create_string_buffer(65536)\n"
+                "libc.sigaltstack(ctypes.byref(Stack(ctypes.addressof(area), 0, 65536)), None)\n"
+                "if os.fork() == 0:\n"
+                "    now = Stack()\n"
+                "    libc.sigaltstack(None, ctypes.byref(now))\n"
+                "    os.write(1, b'%d %d\\n' % (now.sp == ctypes.addressof(area), now.size))\n"
+                "    os._exit(0)\n"
+                "os.wait()\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600)
+        self.assertEqual(result.stdout, b"1 65536\n", result.stderr)
+
     def test_python_signal_handler(self):
         script = "import os, signal\nsignal.signal(signal.SIGUSR1, lambda s, f: print('handled', s))\nos.kill(os.getpid(), signal.SIGUSR1)\nprint('done')"
         result = bash(f"python3 -c \"{script}\"", timeout=300)

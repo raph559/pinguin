@@ -5,6 +5,7 @@
 #include "mm.h"
 #include "translate.h"
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -74,6 +75,14 @@ void md_watch_page(uint64_t page) {
         *at = w;
         protect(w);
     }
+    pthread_mutex_unlock(&lock);
+}
+
+void md_watch_describe(uint64_t addr, char *out, size_t cap) {
+    pthread_mutex_lock(&lock);
+    const struct watched *w = *find(addr & ~(md_mm_page() - 1));
+    if (!w) snprintf(out, cap, "not watched");
+    else snprintf(out, cap, "watched (writable %d, open %d, retries %u)", w->guest_writable, w->open, w->retries);
     pthread_mutex_unlock(&lock);
 }
 
