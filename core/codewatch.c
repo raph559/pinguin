@@ -166,19 +166,23 @@ bool md_watch_write_fault(uint64_t addr) {
 }
 
 void md_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_prot) {
-    uint64_t pagesz = md_mm_page();
     md_ctx *ctx = md_current_ctx();
+    md_watch_range_changed_in(ctx ? ctx->thread->proc : NULL, start, end, removed, new_prot);
+}
+
+void md_watch_range_changed_in(struct md_proc *p, uint64_t start, uint64_t end, bool removed, int new_prot) {
+    uint64_t pagesz = md_mm_page();
     // Pages of a process that keeps its instruction cache coherent are not watched, but what was translated from
     // memory unmapped, replaced or no longer executable must not run again all the same.
-    if (ctx && md_proc_trusts_ic(ctx->thread->proc) && (removed || !(new_prot & (MD_PROT_READ | MD_PROT_EXEC))) &&
-        !(removed && borrowed(ctx->thread->proc, start & ~(pagesz - 1))))
+    if (p && md_proc_trusts_ic(p) && (removed || !(new_prot & (MD_PROT_READ | MD_PROT_EXEC))) &&
+        !(removed && borrowed(p, start & ~(pagesz - 1))))
         md_cache_invalidate_range(start & ~(pagesz - 1), (end + pagesz - 1) & ~(pagesz - 1));
     for (uint64_t page = start & ~(pagesz - 1); page < end; page += pagesz) {
         pthread_mutex_lock(&lock);
         bool watched = *find(page) != NULL;
         pthread_mutex_unlock(&lock);
-        if (!watched || (removed && ctx && borrowed(ctx->thread->proc, page))) continue;
-        bool writable = !removed && (ctx ? page_writable(ctx->thread->proc, page) : (new_prot & MD_PROT_WRITE) != 0);
+        if (!watched || (removed && p && borrowed(p, page))) continue;
+        bool writable = !removed && (p ? page_writable(p, page) : (new_prot & MD_PROT_WRITE) != 0);
         pthread_mutex_lock(&lock);
         struct watched **at = find(page), *w = *at;
         if (w && removed) {

@@ -29,3 +29,5 @@ int md_signal_interrupt_check(void);
 void md_signal_init_thread(md_ctx *ctx);
 // Guest context of the calling host thread, or NULL.
 md_ctx *md_current_ctx(void);
+// The calling host thread's guest thread has ended: md_current_ctx returns NULL from now on.
+void md_signal_forget_thread(void);

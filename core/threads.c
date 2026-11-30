@@ -44,6 +44,8 @@ void md_thread_finished(struct md_thread *t) {
     bool last = --p->nthreads == 0;
     if (last && !p->exiting) p->exit_status = (t->exit_code & 0xff) << 8;
     pthread_mutex_unlock(&p->lock);
+    // Its context lives in t: what runs on this host thread from here on (the process's end) must not reach it.
+    md_signal_forget_thread();
     if (t != p->main_thread) free(t);
     if (last) md_proc_ended(p);
 }

@@ -14,3 +14,6 @@ bool md_watch_write_fault(uint64_t addr);
 void md_watch_describe(uint64_t addr, char *out, size_t cap);
 // Keeps the watch consistent after the guest unmaps, replaces or re-protects memory.
 void md_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_prot);
+// The same for process p's memory, whichever thread calls it (one ending, whose context is gone).
+struct md_proc;
+void md_watch_range_changed_in(struct md_proc *p, uint64_t start, uint64_t end, bool removed, int new_prot);

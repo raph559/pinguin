@@ -160,10 +160,9 @@ void md_mm_forget_all(struct md_proc *p) {
 }
 
 void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end) {
-    (void)p;
     munmap((void *)(uintptr_t)down(start), up(end) - down(start));
     forget_code(start, end);
-    md_watch_range_changed(start, end, true, 0);
+    md_watch_range_changed_in(p, start, end, true, 0);
 }
 
 void md_mm_release_own(struct md_proc *p) {
