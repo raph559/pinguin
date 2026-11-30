@@ -76,6 +76,9 @@ struct md_stats {
     // Writes into pages holding translated code: how many, and the time inside their handling (not the fault itself).
     _Atomic uint64_t write_faults, write_fault_ns;
     uint64_t remade;  // blocks translated again from the same instructions as before
+    // Cache lines a program that keeps its own instruction cache coherent said it wrote (ic ivau), and the
+    // translations that retired.
+    _Atomic uint64_t ic_lines, ic_blocks;
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

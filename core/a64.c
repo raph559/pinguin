@@ -75,6 +75,9 @@ a64_insn a64_decode(uint32_t w) {
         } else {
             i.kind = A64_UNDEFINED;  // eret, drps and their authenticated forms
         }
+    } else if ((w & 0xffffffe0) == 0xd50b7520) {
+        i.kind = A64_IC_IVAU;  // ic ivau, xt: code at xt's cache line was written
+        i.rt = (uint8_t)(w & 31);
     } else if ((w & 0xffd00000) == 0xd5100000) {
         // MRS (L=1) and MSR register (L=0); op0 is 2 or 3.
         bool read = bits(w, 21, 21);

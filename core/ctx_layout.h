@@ -40,3 +40,4 @@
 #define MD_EXIT_FAULT 6
 #define MD_EXIT_BAD_PC 7
 #define MD_EXIT_STALE 8  // a block that checks its guest code found it changed
+#define MD_EXIT_ICACHE 9  // ic ivau: the guest wrote code at a cache line (md_proc_trusts_ic)

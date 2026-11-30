@@ -36,12 +36,36 @@ static atomic_int next_pid = 100;
 
 int md_next_pid(void) { return atomic_fetch_add(&next_pid, 1); }
 
+// MD_NATIVE_TRUST_IC=1: FEX keeps its instruction cache coherent as ARM requires, cleaning each cache line it wrote
+// code to (ic ivau) before that code runs, once told the processor needs it (CTR_EL0.DIC = 0). Its code pages are then
+// not write-protected: a write no longer retires every translation of its page (FEX writes new code next to code it
+// runs, thousands of pages a second in Minecraft), and ic ivau retires the translations of that line alone.
+bool md_proc_trusts_ic(const struct md_proc *p) {
+    static int on = -1;
+    if (on < 0) on = getenv("MD_NATIVE_TRUST_IC") && atoi(getenv("MD_NATIVE_TRUST_IC"));
+    const char *name = on ? strrchr(p->exe, '/') : NULL;
+    return name && !strcmp(name, "/FEX");
+}
+
 static void fault(md_ctx *ctx, uint32_t reason) {
     struct md_proc *p = ctx->thread->proc;
     if (reason == MD_EXIT_SYSREG) {
         uint32_t w = *(const uint32_t *)(uintptr_t)ctx->pc;
+        unsigned rt = w & 31, sysreg = (w >> 5) & 0xffff;
+        uint64_t value = md_host_idreg(sysreg);
+        if (sysreg == 0xd801 && md_proc_trusts_ic(p)) value &= ~(1ull << 29);  // CTR_EL0.DIC: ic ivau is needed
+        if (rt != 31) ctx->x[rt] = value;
+        ctx->pc += 4;
+        return;
+    }
+    if (reason == MD_EXIT_ICACHE) {
+        uint32_t w = *(const uint32_t *)(uintptr_t)ctx->pc;
         unsigned rt = w & 31;
-        if (rt != 31) ctx->x[rt] = md_host_idreg((w >> 5) & 0xffff);
+        if (md_proc_trusts_ic(p) && rt != 31) {
+            uint64_t line = ctx->x[rt] & ~63ull;  // CTR_EL0.IminLine: 64-byte lines
+            atomic_fetch_add(&md_stats.ic_lines, 1);
+            atomic_fetch_add(&md_stats.ic_blocks, md_cache_invalidate_range(line, line + 64));
+        }
         ctx->pc += 4;
         return;
     }

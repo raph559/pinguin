@@ -83,6 +83,9 @@ struct md_proc {
     struct md_serial *serial;     // MD_NATIVE_SERIAL: which of its threads runs translated code (native.c)
 };
 
+// Whether the process keeps its instruction cache coherent itself (ic ivau), so its code pages need no watch (native.c).
+bool md_proc_trusts_ic(const struct md_proc *p);
+
 struct md_thread {
     md_ctx ctx;
     struct md_proc *proc;

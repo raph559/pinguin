@@ -87,6 +87,8 @@ void md_watch_init(void) {
 }
 
 bool md_watch_page(uint64_t page) {
+    md_ctx *self = md_current_ctx();
+    if (self && md_proc_trusts_ic(self->thread->proc)) return false;  // its ic ivau retires what it rewrites
     // Most translated blocks come from a page already watched: nothing to look up or set then.
     pthread_mutex_lock(&lock);
     const struct watched *known = *find(page);
@@ -166,6 +168,11 @@ bool md_watch_write_fault(uint64_t addr) {
 void md_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_prot) {
     uint64_t pagesz = md_mm_page();
     md_ctx *ctx = md_current_ctx();
+    // Pages of a process that keeps its instruction cache coherent are not watched, but what was translated from
+    // memory unmapped, replaced or no longer executable must not run again all the same.
+    if (ctx && md_proc_trusts_ic(ctx->thread->proc) && (removed || !(new_prot & (MD_PROT_READ | MD_PROT_EXEC))) &&
+        !(removed && borrowed(ctx->thread->proc, start & ~(pagesz - 1))))
+        md_cache_invalidate_range(start & ~(pagesz - 1), (end + pagesz - 1) & ~(pagesz - 1));
     for (uint64_t page = start & ~(pagesz - 1); page < end; page += pagesz) {
         pthread_mutex_lock(&lock);
         bool watched = *find(page) != NULL;

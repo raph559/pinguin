@@ -63,7 +63,7 @@ static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 // guard: for a block that checks its guest code, the word its check passes first (0 for the others), and guard_word
 // the branch to its exit that replaces it when the block is retired, so that a retired block no longer reads guest
 // memory that may be gone.
-struct page_block { uint64_t page, guest_pc, entry, self_stub, guard; uint32_t guard_word; struct page_block *next; };
+struct page_block { uint64_t page, guest_pc, end, entry, self_stub, guard; uint32_t guard_word; struct page_block *next; };
 enum { PAGE_BUCKETS = 1 << 16 };
 static struct page_block *page_index[PAGE_BUCKETS];
 static inline size_t page_bucket(uint64_t page) { return (page >> 12) & (PAGE_BUCKETS - 1); }
@@ -559,6 +559,10 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         stub_ref(e, MD_EXIT_SYSREG, pc);
         *end = true;
         break;
+    case A64_IC_IVAU:
+        stub_ref(e, MD_EXIT_ICACHE, pc);
+        *end = true;
+        break;
     case A64_UNDEFINED:
         stub_ref(e, MD_EXIT_UNDEFINED, pc);
         *end = true;
@@ -646,7 +650,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     for (uint64_t page = guest_pc & page_mask; page <= ((pc - 4) & page_mask); page += md_host_page_size()) {
         struct page_block *b = malloc(sizeof(*b));
         if (b) {
-            *b = (struct page_block){page, guest_pc, entry, self_stub, guard, guard_word, page_index[page_bucket(page)]};
+            *b = (struct page_block){page, guest_pc, pc, entry, self_stub, guard, guard_word, page_index[page_bucket(page)]};
             page_index[page_bucket(page)] = b;
         }
         if (md_on_translated_page) md_on_translated_page(page);
@@ -749,6 +753,26 @@ void md_cache_invalidate_page(uint64_t page) {
     pthread_mutex_lock(&cache_lock);
     invalidate_page_locked(page);
     pthread_mutex_unlock(&cache_lock);
+}
+
+uint64_t md_cache_invalidate_range(uint64_t lo, uint64_t hi) {
+    uint64_t page_size = md_host_page_size(), retired = 0;
+    pthread_mutex_lock(&cache_lock);
+    for (uint64_t page = lo & ~(page_size - 1); page < hi; page += page_size) {
+        for (struct page_block **at = &page_index[page_bucket(page)]; *at;) {
+            struct page_block *b = *at;
+            if (b->page != page || b->end <= lo || b->guest_pc >= hi) { at = &b->next; continue; }
+            *at = b->next;
+            if (map_find(b->guest_pc) == b->entry) {
+                retire_locked(b->guest_pc, b->entry, b->self_stub, b->guard, b->guard_word);
+                retired++;
+            }
+            free(b);
+        }
+    }
+    md_stats.blocks_invalidated += retired;
+    pthread_mutex_unlock(&cache_lock);
+    return retired;
 }
 
 void md_cache_invalidate_page_then(uint64_t page, void (*then)(void *), void *arg) {

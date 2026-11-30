@@ -32,7 +32,11 @@ extern void (*md_request_all_exits)(void);
 void md_cache_invalidate_all(void);
 // Retires every block translated from the guest page; threads running them finish and then retranslate.
 void md_cache_invalidate_page(uint64_t page);
-// The same, then runs then(arg) still under the translator's lock, so nothing is translated from the page in between.
+// Retires the blocks translated from guest code in [lo, hi), and only those (ic ivau from a program that keeps its own
+// instruction cache coherent; md_proc_trusts_ic).
+// Returns how many retired.
+uint64_t md_cache_invalidate_range(uint64_t lo, uint64_t hi);
+// The same as md_cache_invalidate_page, then runs then(arg) still under the translator's lock, so nothing is translated from the page in between.
 void md_cache_invalidate_page_then(uint64_t page, void (*then)(void *), void *arg);
 
 // True when host_pc lies in translated code.

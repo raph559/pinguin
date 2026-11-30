@@ -350,3 +350,59 @@ MD_TEST(x18_raw_mode) {
     md_cache_invalidate_all();
     MD_EXPECT_EQ(last_x0, 7);
 }
+
+// ic ivau leaves translated code with MD_EXIT_ICACHE at its own pc, the line's address in its register.
+static uint32_t ic_reason;
+static uint64_t ic_pc, ic_x1;
+static void record_ic(md_ctx *ctx, uint32_t reason) {
+    ic_reason = reason;
+    ic_pc = ctx->pc;
+    ic_x1 = ctx->x[1];
+    ctx->pc += 4;
+}
+
+MD_TEST(ic_ivau_exits) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800541,  // mov x1, #42
+        0xd50b7521,  // ic ivau, x1
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    md_cache_invalidate_all();
+    md_fault_fn saved = md_fault_handler;
+    md_fault_handler = record_ic;
+    ic_reason = 0;
+    uint32_t *code = guest_code(words, 4);
+    run(code);
+    md_fault_handler = saved;
+    MD_EXPECT_EQ(ic_reason, MD_EXIT_ICACHE);
+    MD_EXPECT_EQ(ic_pc, (uint64_t)(uintptr_t)&code[1]);
+    MD_EXPECT_EQ(ic_x1, 42);
+    MD_EXPECT_EQ(calls, 1);  // went on after it to the exit call
+}
+
+// A range retires the blocks whose guest code overlaps it, and no others.
+MD_TEST(invalidate_range_retires_overlapping_blocks) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800020,  // mov x0, #1
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    md_cache_invalidate_all();
+    uint32_t *code = aligned_alloc(4096, 4096);
+    memset(code, 0, 4096);
+    memcpy(code, words, sizeof(words));            // a block at 0
+    memcpy(code + 64, words, sizeof(words));       // another at 256
+    MD_EXPECT(md_translate((uint64_t)(uintptr_t)code) != NULL);
+    MD_EXPECT(md_translate((uint64_t)(uintptr_t)(code + 64)) != NULL);
+    uint64_t base = (uint64_t)(uintptr_t)code;
+    MD_EXPECT_EQ(md_cache_invalidate_range(base + 128, base + 192), 0);  // between them
+    MD_EXPECT(md_cache_lookup(base) != NULL);
+    MD_EXPECT_EQ(md_cache_invalidate_range(base + 256, base + 320), 1);  // the second
+    MD_EXPECT(md_cache_lookup(base) != NULL);
+    MD_EXPECT(md_cache_lookup(base + 256) == NULL);
+    md_cache_invalidate_all();
+    free(code);
+}

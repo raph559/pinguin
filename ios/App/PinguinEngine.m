@@ -836,6 +836,7 @@ static BOOL engine_started;
     __block uint64_t last_wait = md_stats.lock_wait_ns, last_emit = md_stats.emit_ns, last_watch = md_stats.watch_ns;
     __block uint64_t last_faults = md_stats.write_faults, last_fault_ns = md_stats.write_fault_ns;
     __block uint64_t last_remade = md_stats.remade;
+    __block uint64_t last_ic_lines = md_stats.ic_lines, last_ic_blocks = md_stats.ic_blocks;
     __block BOOL dumped = NO;
     struct rusage first;
     if (!getrusage(RUSAGE_SELF, &first))
@@ -920,10 +921,15 @@ static BOOL engine_started;
                                               footprint >> 20, md_stats.resets, md_stats.resets_space,
                                               md_stats.resets_map]];
         uint64_t faults = md_stats.write_faults, fault_ns = md_stats.write_fault_ns, remade = md_stats.remade;
+        uint64_t ic_lines = md_stats.ic_lines, ic_blocks = md_stats.ic_blocks;
         [self emit:[NSString stringWithFormat:@"churn: %llu write faults/s (%llu%% of a core in their handling), "
-                                              @"%llu blocks/s translated again unchanged",
+                                              @"%llu blocks/s translated again unchanged; %llu code lines/s cleaned "
+                                              @"(ic ivau), %llu blocks/s retired by them",
                                               (faults - last_faults) / 10, (fault_ns - last_fault_ns) / 100000000u,
-                                              (remade - last_remade) / 10]];
+                                              (remade - last_remade) / 10, (ic_lines - last_ic_lines) / 10,
+                                              (ic_blocks - last_ic_blocks) / 10]];
+        last_ic_lines = ic_lines;
+        last_ic_blocks = ic_blocks;
         last_faults = faults;
         last_fault_ns = fault_ns;
         last_remade = remade;
@@ -1221,10 +1227,11 @@ static BOOL engine_started;
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     // FEX keeps writing new code next to code it runs. Each write opened the page and retired every translation of
     // it: in a world, about 5000 pages a second and 60000 blocks translated again unchanged, the cache reset every
-    // 10 s, 1 to 9 frames a second. A page opened once is left writable instead, and its translations check their
-    // code each time they are entered (build 109 had this: 138 pages a second, 5000 blocks). Read when Pinguin first
-    // starts in the app.
-    setenv("MD_NATIVE_SELFCHECK", "1", 1);
+    // 10 s, 1 to 9 frames a second. Translations that check their code on every entry (MD_NATIVE_SELFCHECK, build 114)
+    // were slower still (0.3 frames a second): all of FEX's code lives in pages it writes. FEX cleans each cache line
+    // it writes code to (ic ivau) once told the processor needs it, so its pages are left unwatched and that retires
+    // the translations of the line alone. Read when Pinguin first starts in the app.
+    setenv("MD_NATIVE_TRUST_IC", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
