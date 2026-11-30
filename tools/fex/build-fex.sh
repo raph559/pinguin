@@ -1,0 +1,37 @@
+#!/bin/bash
+# Builds the app's FEX and FEXServer for ARM64 Linux: FEX-2607-76-g37265b1, the version Steam installs, with the fixes on
+# the pinguin branch of github.com/raph559/FEX: a jump to itself (`jmp $`, which HotSpot writes while it patches code)
+# exits through the block lookup instead of looping in host code that never sees the rewrite; pages of x86 code are
+# write-protected before FEX reads them, not after; and an exit is not linked to a block invalidated since it was
+# looked up (such a link was never removed).
+# Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
+# $MD_NATIVE_CACHE/fex-pinguin (default ~/.cache/pinguin-native), where ios/tools/package.py takes them from.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
+SRC=${FEX_SOURCE:-$CACHE/fex-src}
+COMMIT=f11b1715ed9ba96df0ecda68aadb3842be671bc3
+OUT=$CACHE/fex-pinguin
+
+if [ ! -d "$SRC/.git" ]; then
+    git clone https://github.com/raph559/FEX "$SRC"
+fi
+git -C "$SRC" fetch -q origin pinguin
+git -C "$SRC" checkout -q "$COMMIT"
+git -C "$SRC" submodule update -q --init --recursive
+
+docker build -q -t pinguin-fexbuild "$HERE" > /dev/null
+docker run --rm --user "$(id -u):$(id -g)" -v "$SRC:/src" -v "$HERE:/tc:ro" -w /src pinguin-fexbuild bash -c '
+set -e
+if [ ! -f build-arm64/build.ninja ]; then
+    cmake -S . -B build-arm64 -G Ninja -DCMAKE_TOOLCHAIN_FILE=/tc/toolchain-aarch64.cmake -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_STEAM_SUPPORT=ON -DBUILD_TESTING=OFF -DBUILD_THUNKS=OFF -DBUILD_FEXCONFIG=OFF -DENABLE_CCACHE=OFF \
+        -DTUNE_CPU=none -DTUNE_ARCH=generic -DOVERRIDE_VERSION=FEX-2607-76-g37265b1 \
+        -DOVERRIDE_HASH=37265b109a4bba9e10241972dfcb3d1fdb8f3f9a > build-arm64.configure.log
+fi
+nice -n 15 ninja -C build-arm64 -j "${JOBS:-8}" FEX FEXServer > build-arm64.log
+'
+mkdir -p "$OUT"
+cp "$SRC/build-arm64/Bin/FEX" "$SRC/build-arm64/Bin/FEXServer" "$OUT/"
+echo "$COMMIT" > "$OUT/COMMIT"
+file "$OUT/FEX" "$OUT/FEXServer"

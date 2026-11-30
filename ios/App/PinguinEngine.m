@@ -23,8 +23,12 @@
 #include <unistd.h>
 
 static NSString *const NativeRootStamp = @"NativeRoot.version";
-// FEX-Emu as Steam installs it, and the PC (x86-64) root made for it (guest paths).
-static NSString *const FEXDirectory = @"/home/deck/.local/share/Steam/steamapps/common/FEX-Emu";
+// FEX-Emu as Steam installs it; the folder Pinguin runs FEX from, which holds the app's own build of FEX and FEXServer
+// (the same version, with the fix on the pinguin branch of github.com/raph559/FEX, from /opt/pinguin/fex) and links
+// to Steam's libraries and thunks; and the PC (x86-64) root made for it (guest paths).
+static NSString *const SteamFEXDirectory = @"/home/deck/.local/share/Steam/steamapps/common/FEX-Emu";
+static NSString *const FEXDirectory = @"/home/deck/.pinguin-fex";
+static NSString *const BundledFEXDirectory = @"/opt/pinguin/fex";
 static NSString *const FEXRootPath = @"/home/deck/.fexroot";
 
 // Set once guest code has run: the JIT region is authorized for the rest of the launch, though the debugger that
@@ -430,9 +434,42 @@ static BOOL engine_started;
     return env;
 }
 
+// Whether Steam has installed FEX-Emu; if so, also sets up the folder Pinguin runs it from. Steam's FEX-2607 compiles
+// an x86 jump to itself (`jmp $`, which Java writes for a moment while it patches compiled code) into a host loop that
+// never sees the rewrite, so Java threads hung at random; the app's build exits through its lookup there, and fixes
+// two smaller races (tools/fex/build-fex.sh). Steam's own files are left as they are.
 - (BOOL)fexInstalled:(NSURL *)root {
-    return [NSFileManager.defaultManager
-        fileExistsAtPath:[root.path stringByAppendingFormat:@"%@/usr/bin/FEX", FEXDirectory]];
+    NSFileManager *files = NSFileManager.defaultManager;
+    if (![files fileExistsAtPath:[root.path stringByAppendingFormat:@"%@/usr/bin/FEX", SteamFEXDirectory]]) return NO;
+    NSString *ours = [root.path stringByAppendingString:FEXDirectory];
+    NSString *bin = [ours stringByAppendingString:@"/usr/bin"];
+    if (![files createDirectoryAtPath:bin withIntermediateDirectories:YES attributes:nil error:nil]) {
+        [self emit:@"FAIL FEX: could not create its folder"];
+        return NO;
+    }
+    for (NSString *program in @[@"FEX", @"FEXServer"]) {
+        NSString *from = [root.path stringByAppendingFormat:@"%@/%@", BundledFEXDirectory, program];
+        NSString *to = [bin stringByAppendingPathComponent:program];
+        [files removeItemAtPath:to error:nil];
+        NSError *error = nil;
+        if (![files copyItemAtPath:from toPath:to error:&error]) {
+            [self emit:[NSString stringWithFormat:@"FAIL FEX: could not place %@: %@", program, error.localizedDescription]];
+            return NO;
+        }
+    }
+    // Relative, so they resolve the same inside the root and out of it.
+    NSString *steam = [@"../.." stringByAppendingString:[SteamFEXDirectory substringFromIndex:@"/home/deck".length]];
+    for (NSString *part in @[@"lib", @"share"]) {
+        NSString *link = [ours stringByAppendingFormat:@"/usr/%@", part];
+        NSString *target = [steam stringByAppendingFormat:@"/usr/%@", part];
+        if ([[files destinationOfSymbolicLinkAtPath:link error:nil] isEqualToString:target]) continue;
+        [files removeItemAtPath:link error:nil];
+        if (![files createSymbolicLinkAtPath:link withDestinationPath:target error:nil]) {
+            [self emit:[NSString stringWithFormat:@"FAIL FEX: could not link %@", part]];
+            return NO;
+        }
+    }
+    return YES;
 }
 
 // Where FEX's helper puts its socket; a stale one from an earlier run would be mistaken for a running helper.
@@ -1222,12 +1259,11 @@ static BOOL engine_started;
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
-                      // FEX write-protects x86 code only after it has translated it (FEX-2607, CompileBlock), and a
-                      // write landing in between goes unseen. Java rewrites its compiled code constantly (a `jmp $`
-                      // first, then the new instruction, when it patches a method), and under Pinguin FEX translates
-                      // slowly enough to miss such writes: a thread then spun for ever on the `jmp $`, or ran code
-                      // Java had replaced. Without the first-stage compiler and inline caches Java rewrites far less:
-                      // on the PC 22 of 24 stress runs were right and none hung, against about 2 of 6 with neither.
+                      // Java rewrites its compiled code constantly (a `jmp $` first, then the new instruction, when it
+                      // patches a method). Steam's FEX left threads spinning for ever on such a `jmp $`; the app's FEX
+                      // does not (on the PC no stress run hung in 12, against 1 to 4 in 6). Without the first-stage
+                      // compiler and inline caches Java rewrites far less, does about five times the work under FEX,
+                      // and got fewer wrong results and crashes (22 of 24 runs right on Steam's FEX).
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
                                            @"-XX:-TieredCompilation", @"-XX:-UseInlineCaches",
                                            [@"-Djava.library.path=" stringByAppendingString:
