@@ -1218,11 +1218,6 @@ static BOOL engine_started;
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
-    // A diagnostic run: Java's data went wrong at random in world generation on the phone only (on the PC, with the
-    // same FEX and Pinguin at 16 KiB pages, never). With one thread of a process in translated code at a time, a
-    // fault that comes from threads running at once on the phone's cores goes away; one that does not, stays.
-    // Read when the engine first starts in the app's run.
-    setenv("MD_NATIVE_SERIAL", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
@@ -1236,7 +1231,12 @@ static BOOL engine_started;
                                // compiled methods were freed, crashes in its garbage collector). FEX keeps x86's store
                                // and load order for plain moves only by default; these extend it to vector moves and
                                // to rep movs/stos, which Java's copies and other threads' reads rely on as well.
-                               @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1"]];
+                               @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1",
+                               // FEX's L1 lookup cache at its full size from the start. Growing and shrinking it handed
+                               // back entries for code HotSpot had since rewritten (upstream 7e3e4f81a, in the app's
+                               // FEX now): Java crashed in its collector and its compiled code went wrong. On the PC
+                               // without the resizing: 6 of 6 stress runs right with Minecraft's settings, against 1.
+                               @"FEX_DYNAMICL1CACHE=0"]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:NO
