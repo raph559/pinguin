@@ -1218,6 +1218,11 @@ static BOOL engine_started;
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    // FEX keeps writing next to code it runs. Each write opened the page and retired every translation of it, about
+    // 1700 times a second while a world was generated, and Java's results went wrong now and then (on the PC as well,
+    // where the same stress program stayed right with this). A page opened once is left writable instead, and its
+    // translations check their code each time they are entered. Read when Pinguin first starts in the app.
+    setenv("MD_NATIVE_SELFCHECK", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
