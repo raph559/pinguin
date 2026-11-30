@@ -3,14 +3,14 @@
 # the pinguin branch of github.com/raph559/FEX: a jump to itself (`jmp $`, which HotSpot writes while it patches code)
 # exits through the block lookup instead of looping in host code that never sees the rewrite; pages of x86 code are
 # write-protected before FEX reads them, not after; and an exit is not linked to a block invalidated since it was
-# looked up (such a link was never removed).
+# looked up (such a link was never removed). Faults it passes on to the x86 program are logged.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $MD_NATIVE_CACHE/fex-pinguin (default ~/.cache/pinguin-native), where ios/tools/package.py takes them from.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=f11b1715ed9ba96df0ecda68aadb3842be671bc3
+COMMIT=40f07aeebda6d1ccd5d99d150b2c2109444bd38b
 OUT=$CACHE/fex-pinguin
 
 if [ ! -d "$SRC/.git" ]; then
