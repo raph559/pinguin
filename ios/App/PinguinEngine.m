@@ -1226,7 +1226,12 @@ static BOOL engine_started;
     // that dies without Java's own report, which names the compiled method and its instructions.
     [env removeObject:@"LD_PRELOAD=/opt/pinguin/x86/crash.so"];
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
-                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
+                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1",
+                               // Java's memory got corrupted at random (a jump through a garbage pointer just after
+                               // compiled methods were freed, crashes in its garbage collector). FEX keeps x86's store
+                               // and load order for plain moves only by default; these extend it to vector moves and
+                               // to rep movs/stos, which Java's copies and other threads' reads rely on as well.
+                               @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1"]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:NO
@@ -1263,9 +1268,11 @@ static BOOL engine_started;
                       // patches a method). Steam's FEX left threads spinning for ever on such a `jmp $`; the app's FEX
                       // does not (on the PC no stress run hung in 12, against 1 to 4 in 6). Without the first-stage
                       // compiler and inline caches Java rewrites far less, does about five times the work under FEX,
-                      // and got fewer wrong results and crashes (22 of 24 runs right on Steam's FEX).
+                      // and got fewer wrong results and crashes (22 of 24 runs right on Steam's FEX). The serial
+                      // collector moves objects from one thread while the others are stopped, where the default one
+                      // copies them from several threads at once.
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
-                                           @"-XX:-TieredCompilation", @"-XX:-UseInlineCaches",
+                                           @"-XX:-TieredCompilation", @"-XX:-UseInlineCaches", @"-XX:+UseSerialGC",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
                                            @"-Dorg.lwjgl.util.Debug=true",
