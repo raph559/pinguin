@@ -5,14 +5,16 @@
 # write-protected before FEX reads them, not after; and an exit is not linked to a block invalidated since it was
 # looked up (such a link was never removed). Faults it passes on to the x86 program are logged. Upstream's fix for
 # SpillSRA (762932354) is applied: a fault in translated code left the x86 vector registers in the AVX layout on CPUs
-# without 256-bit SVE, such as Apple's, so every even-numbered XMM register came back with another one's value.
+# without 256-bit SVE, such as Apple's, so every even-numbered XMM register came back with another one's value. Upstream's
+# 4e1ad46b1 is applied too: FEX dropped an x86 load whose value went unused, but Java's compiled code relies on such a
+# load faulting on a null object (`cmp rax, [reg]`), so a null went on into code that did not expect it.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $MD_NATIVE_CACHE/fex-pinguin (default ~/.cache/pinguin-native), where ios/tools/package.py takes them from.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=6c7f10f5bc5c4ae42fb4dcedf002c9a35d400227
+COMMIT=7cda400e1f44951dd2c8aeee1646bb0a023e1201
 OUT=$CACHE/fex-pinguin
 
 if [ ! -d "$SRC/.git" ]; then
