@@ -22,6 +22,8 @@ int md_native_connect_unix(const char *guest_path);
 
 // Logs every guest process and thread, with the syscall each one is in.
 void md_native_dump(void);
+// Logs, per guest process, its threads that used the most processor time since the last call (by name and tid).
+void md_native_thread_report(void);
 // Logs what the app's memory is made of: written and compressed pages (what the iOS memory limit counts) of the
 // translation cache, of each guest program, and of the rest of the app (where the host can tell).
 void md_native_memory_report(void);

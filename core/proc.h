@@ -112,6 +112,8 @@ struct md_thread {
     int in_syscall;         // syscall number + 1 while a handler runs, for md_native_dump
     bool parked;            // stopped while its process forks
     uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list
+    char name[16];          // prctl(PR_SET_NAME): Java names its threads ("Server thread")
+    uint64_t cpu_ns_seen;   // its host thread's processor time at the last md_native_thread_report
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }

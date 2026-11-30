@@ -1,6 +1,7 @@
 #pragma once
 // Host backend interface. host_linux.c serves the build host's tests, host_darwin.c the app.
 #include "linux_abi.h"
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -69,6 +70,8 @@ int md_host_page_presence(const void *addr, size_t len, unsigned char *present);
 int md_host_page_protection(uint64_t addr);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
+// Processor time a host thread has used, in ns (0 when the host cannot tell).
+uint64_t md_host_thread_cpu_ns(pthread_t thread);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.
 void md_host_thread_exit(void);
 // Makes ctx reachable through the thread register while this host thread runs guest code.

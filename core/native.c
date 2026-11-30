@@ -343,6 +343,7 @@ int md_native_run(const md_native_config *cfg) {
     t->ctx.sp = sp;
     md_signal_init_thread(&t->ctx);
     md_host_thread_init();
+    t->host = pthread_self();
     md_thread_running(1);
     md_run_thread(&t->ctx, md_syscall);
     md_thread_finished(t);

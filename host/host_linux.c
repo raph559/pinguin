@@ -8,7 +8,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <ucontext.h>
+
+uint64_t md_host_thread_cpu_ns(pthread_t thread) {
+    clockid_t clock;
+    struct timespec t;
+    if (!thread || pthread_getcpuclockid(thread, &clock) || clock_gettime(clock, &t)) return 0;
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/resource.h>

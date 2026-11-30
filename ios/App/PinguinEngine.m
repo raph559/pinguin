@@ -930,6 +930,8 @@ static BOOL engine_started;
                                               (ic_blocks - last_ic_blocks) / 10]];
         last_ic_lines = ic_lines;
         last_ic_blocks = ic_blocks;
+        // Which guest threads used the processor, by the name the program gave them.
+        md_native_thread_report();
         last_faults = faults;
         last_fault_ns = fault_ns;
         last_remade = remade;

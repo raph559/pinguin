@@ -291,6 +291,46 @@ void md_native_memory_report(void) {
     free(r);
 }
 
+struct cpu_use { int tid; char name[16]; uint64_t ns; };
+
+static void report_proc(struct md_proc *p, void *arg) {
+    uint64_t elapsed = *(const uint64_t *)arg;
+    struct cpu_use top[8] = {{0}};
+    uint64_t all = 0;
+    pthread_mutex_lock(&p->lock);
+    for (struct md_thread *t = p->threads; t; t = t->next) {
+        uint64_t now = md_host_thread_cpu_ns(t->host), used = now > t->cpu_ns_seen ? now - t->cpu_ns_seen : 0;
+        t->cpu_ns_seen = now;
+        all += used;
+        for (int k = 0; k < 8; k++) {
+            if (used <= top[k].ns) continue;
+            memmove(&top[k + 1], &top[k], (7 - (size_t)k) * sizeof(top[0]));
+            top[k] = (struct cpu_use){t->tid, {0}, used};
+            memcpy(top[k].name, t->name, sizeof(top[k].name));
+            break;
+        }
+    }
+    pthread_mutex_unlock(&p->lock);
+    if (!elapsed || all * 100 / elapsed < 5) return;  // first call, or idle
+    char line[512];
+    int n = snprintf(line, sizeof(line), "threads pid %d: %llu%% of a core in all;", p->pid,
+                     (unsigned long long)(all * 100 / elapsed));
+    for (int k = 0; k < 8 && top[k].ns * 100 / elapsed >= 3 && n < (int)sizeof(line) - 48; k++)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s (%d) %llu%%,", top[k].name[0] ? top[k].name : "?",
+                      top[k].tid, (unsigned long long)(top[k].ns * 100 / elapsed));
+    if (line[n - 1] == ',') line[n - 1] = 0;
+    md_log(p, "%s", line);
+}
+
+void md_native_thread_report(void) {
+    static uint64_t last;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t now = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec, elapsed = last ? now - last : 0;
+    last = now;
+    md_procs_for_each(report_proc, &elapsed);
+}
+
 void md_native_dump(void) {
     struct md_proc *first = NULL;
     md_procs_for_each(first_proc, &first);

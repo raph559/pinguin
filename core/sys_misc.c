@@ -255,8 +255,8 @@ SYS(sysinfo) {
 SYS(prctl) {
     UNUSED_ARGS;
     switch (a0) {
-    case 15: return 0;  // PR_SET_NAME
-    case 16: strcpy(G(a1), "pinguin"); return 0;  // PR_GET_NAME
+    case 15: strncpy(ctx->thread->name, G(a1), 15); ctx->thread->name[15] = 0; return 0;  // PR_SET_NAME
+    case 16: strcpy(G(a1), ctx->thread->name[0] ? ctx->thread->name : "pinguin"); return 0;  // PR_GET_NAME
     case 1: case 36: case 38: case 4: case 22: case 0x59616d61: return 0;  // pdeathsig, child subreaper, no_new_privs, dumpable, seccomp, ptracer
     case 3: return 1;  // PR_GET_DUMPABLE
     default: return -MD_EINVAL;

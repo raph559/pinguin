@@ -88,6 +88,15 @@ int md_host_jit_reserve(size_t size, md_jit_region *out) {
     return 0;
 }
 
+uint64_t md_host_thread_cpu_ns(pthread_t thread) {
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+    if (!thread || thread_info(pthread_mach_thread_np(thread), THREAD_BASIC_INFO, (thread_info_t)&info, &n) != KERN_SUCCESS)
+        return 0;
+    return ((uint64_t)info.user_time.seconds + (uint64_t)info.system_time.seconds) * 1000000000u +
+           ((uint64_t)info.user_time.microseconds + (uint64_t)info.system_time.microseconds) * 1000u;
+}
+
 void md_host_jit_flush(void *rx, size_t len) {
     sys_icache_invalidate(rx, len);
 }
