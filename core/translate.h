@@ -42,6 +42,8 @@ uint64_t md_cache_guest_pc(uint64_t host_pc);
 void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, uint64_t *sp);
 // Entry (prologue) address of the block containing host_pc.
 uint64_t md_cache_block_entry(uint64_t host_pc);
+// Checks, for tests (MD_NATIVE_VERIFY=1), that the block at entry still matches the guest code at guest_pc.
+void md_cache_verify(uint64_t guest_pc, uint64_t entry);
 
 // Guest code pages already translated, for code-write detection.
 typedef void (*md_page_note_fn)(uint64_t guest_page);

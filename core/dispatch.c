@@ -2,6 +2,7 @@
 #include "translate.h"
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <time.h>
 
 struct md_stats md_stats;
@@ -11,6 +12,8 @@ void (*md_after_exit)(md_ctx *ctx);
 bool (*md_code_readable)(uint64_t pc);
 
 void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
+    static int verify = -1;
+    if (verify < 0) verify = getenv("MD_NATIVE_VERIFY") != NULL;
     while (!ctx->terminate) {
         // A request to leave translated code is served here: deliver what it was for before going back in.
         if (__atomic_exchange_n(&ctx->exit_request, 0, __ATOMIC_ACQ_REL) && md_after_exit) {
@@ -42,6 +45,7 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             md_translate(ctx->pc);  // under the lock; it resets the cache when full
             continue;               // and the next lookup finds it, unless it was retired meanwhile
         }
+        if (verify) md_cache_verify(ctx->pc, (uint64_t)(uintptr_t)entry);
         ctx->cache_gen = md_cache_generation();
         uint32_t reason = md_enter(ctx, entry);
         atomic_fetch_sub(&md_in_guest, 1);

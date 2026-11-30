@@ -4,6 +4,7 @@
 #include "host.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,7 +33,7 @@ void (*md_request_all_exits)(void);
 // is the cache's own record of how many words each instruction of the block took: the fault handler must not work
 // them out again from guest code that may have changed since. Reserved once and never moved, as the handler reads it
 // without the lock.
-static struct block_record { uint64_t rx, guest_pc; const uint8_t *counts; uint32_t insns; } *block_order;
+static struct block_record { uint64_t rx, guest_pc; const uint8_t *counts; uint32_t insns; uint64_t words; } *block_order;
 static _Atomic size_t block_order_len;
 static size_t block_order_cap;
 
@@ -580,7 +581,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     last_seen[seen].words = words;
     size_t len = atomic_load_explicit(&block_order_len, memory_order_relaxed);
     if (len < block_order_cap) {
-        block_order[len] = (struct block_record){entry, guest_pc, table_rx, insns};
+        block_order[len] = (struct block_record){entry, guest_pc, table_rx, insns, words};
         atomic_store_explicit(&block_order_len, len + 1, memory_order_release);
     }
     uint64_t watching = now_ns();
@@ -746,6 +747,25 @@ void md_cache_restore_borrowed(const void *context, uint64_t host_pc, uint64_t *
             return;
         }
     }
+}
+
+// MD_NATIVE_VERIFY=1, for tests: a block about to run must still match the guest code it was made from. One that
+// does not is a translation that should have been retired (a write the code watch missed): said with its place.
+void md_cache_verify(uint64_t guest_pc, uint64_t entry) {
+    static _Atomic uint64_t stale;
+    size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
+    if (!len) return;
+    const struct block_record *block = &block_order[block_index(entry, len)];
+    if (block->rx != entry || block->guest_pc != guest_pc) return;
+    uint64_t words = 0;
+    for (uint32_t i = 0; i < block->insns; i++) words = words * 0x100000001b3u ^ ((const uint32_t *)(uintptr_t)guest_pc)[i];
+    if (words == block->words) return;
+    // Retired since the lookup found it (a write came between): entering it only leads back out, which is harmless.
+    if (map_find(guest_pc) != entry) return;
+    uint64_t n = atomic_fetch_add(&stale, 1) + 1;
+    if (n <= 20 || !(n & (n - 1)))
+        fprintf(stderr, "MD NATIVE stale translation %llu: guest pc 0x%llx, %u instructions, still in the cache\n",
+                (unsigned long long)n, (unsigned long long)guest_pc, block->insns);
 }
 
 uint64_t md_cache_block_entry(uint64_t host_pc) {

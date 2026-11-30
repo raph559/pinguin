@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "mm.h"
 #include "translate.h"
 #include "host.h"
 #include "hostcall.h"
@@ -137,9 +138,12 @@ static void dump_proc(struct md_proc *p, void *arg) {
            p->frozen_parent ? p->frozen_parent->pid : 0);
     for (struct md_thread *t = p->threads; t; t = t->next) {
         int nr = t->in_syscall - 1;
-        md_log(p, "dump   tid %d %s%s(0x%llx, 0x%llx, 0x%llx) pc 0x%llx%s", t->tid, nr < 0 ? "running" : "in ",
+        // The pc as the module and offset it lies in, when it lies in a mapped file (generated code has none).
+        char where[200] = "";
+        if (md_mm_describe_pc(t->ctx.pc, where + 2, sizeof(where) - 3)) where[0] = ' ', where[1] = '=';
+        md_log(p, "dump   tid %d %s%s(0x%llx, 0x%llx, 0x%llx) pc 0x%llx%s%s", t->tid, nr < 0 ? "running" : "in ",
                nr < 0 ? "" : names[nr] ? names[nr] : "?", (unsigned long long)t->ctx.x[0],
-               (unsigned long long)t->ctx.x[1], (unsigned long long)t->ctx.x[2], (unsigned long long)t->ctx.pc,
+               (unsigned long long)t->ctx.x[1], (unsigned long long)t->ctx.x[2], (unsigned long long)t->ctx.pc, where,
                t->waiting ? " (untimed wait)" : "");
     }
     pthread_mutex_unlock(&p->lock);
