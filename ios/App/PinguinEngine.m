@@ -1222,11 +1222,14 @@ static BOOL engine_started;
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
-                      // Every crash in compiled code so far was in what Java's first-stage compiler made: it is
-                      // replaced soon after, so its code is rewritten and thrown away all the time, which FEX does not
-                      // always notice. Without it Java compiles fewer, longer-lived methods.
+                      // FEX write-protects x86 code only after it has translated it (FEX-2607, CompileBlock), and a
+                      // write landing in between goes unseen. Java rewrites its compiled code constantly (a `jmp $`
+                      // first, then the new instruction, when it patches a method), and under Pinguin FEX translates
+                      // slowly enough to miss such writes: a thread then spun for ever on the `jmp $`, or ran code
+                      // Java had replaced. Without the first-stage compiler and inline caches Java rewrites far less:
+                      // on the PC 22 of 24 stress runs were right and none hung, against about 2 of 6 with neither.
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
-                                           @"-XX:-TieredCompilation",
+                                           @"-XX:-TieredCompilation", @"-XX:-UseInlineCaches",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
                                            @"-Dorg.lwjgl.util.Debug=true",
