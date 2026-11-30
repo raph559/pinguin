@@ -485,6 +485,9 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
 
 static void *exception_server(void *unused) {
     (void)unused;
+    // Every guest fault waits for this thread: below the guest threads' class (USER_INTERACTIVE, md_host_thread_init) it
+    // waited behind busy ones, and threads that spun until a faulting one went on (Java's safepoints) spun for good.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     for (;;) {
         exc_request req;
         if (mach_msg(&req.head, MACH_RCV_MSG | MACH_RCV_LARGE, 0, sizeof(req), exception_port, MACH_MSG_TIMEOUT_NONE,
