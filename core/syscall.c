@@ -353,6 +353,14 @@ void md_native_kill_all(void) {
     md_procs_for_each(kill_proc, NULL);
 }
 
+static void signal_proc(struct md_proc *p, void *arg) {
+    md_signal_send(p, *(const int *)arg, 0, 0);
+}
+
+void md_native_signal_all(int sig) {
+    md_procs_for_each(signal_proc, &sig);
+}
+
 void md_sys_init_all(void) {
     static bool done;
     if (done) return;

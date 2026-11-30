@@ -612,6 +612,12 @@ static BOOL engine_started;
     if (_stats) { dispatch_source_cancel(_stats); _stats = nil; }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDate *start = NSDate.date;
+        // SIGQUIT first: Java answers it with every thread's stack in the log, which shows what a slow program does.
+        // Programs that do not handle it end on it.
+        if (self->_running > 0) {
+            md_native_signal_all(3);
+            for (int waited = 0; waited < 30 && self->_running > 0; waited++) usleep(100 * 1000);
+        }
         while (self->_running > 0 && -start.timeIntervalSinceNow < 30) {
             md_native_kill_all();
             usleep(200 * 1000);

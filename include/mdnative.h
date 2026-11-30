@@ -31,6 +31,8 @@ void md_native_memory_report(void);
 // Sends SIGKILL to every guest process. Each md_native_run then returns as its process ends, so a host can end a
 // session and start another in the same process.
 void md_native_kill_all(void);
+// Sends a Linux signal (its Linux number) to every guest process.
+void md_native_signal_all(int sig);
 
 // While paused, guest Vulkan programs wait at their next queue submission. A host app pauses when it stops being in
 // front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.
