@@ -99,6 +99,7 @@ struct md_thread {
     bool restart_always;    // restart it even under a handler without SA_RESTART
     int fault_pending, fault_code;  // synchronous fault being delivered
     uint64_t fault_addr;
+    uint64_t faults_delivered;  // synchronous faults handed to the guest, for thread dumps
     uint64_t fault_host_code, fault_host_pc;
     uint64_t orig_x[3];  // a syscall's first arguments as it entered (MD_NATIVE_TRACE_ERRORS)  // the host's exception code and faulting host pc, for crash logs
     bool suspend_mask_active;  // rt_sigsuspend: the frame must save the caller's mask, not the suspend mask

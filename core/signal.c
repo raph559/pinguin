@@ -214,6 +214,7 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         // reported; a fatal one always is.
         // Unaligned accesses, which FEX repairs this way all the time, have a smaller share of their own.
         bool alignment = sig == MD_SIGBUS && t->fault_code == 1;  // BUS_ADRALN
+        if (fault && t->fault_pending == sig) t->faults_delivered++;
         int *reports = alignment ? &p->alignment_reports : &p->fault_reports;
         int limit = alignment ? MAX_ALIGNMENT_REPORTS : MAX_FAULT_REPORTS;
         int report = fault && t->fault_pending == sig && !fatal ? __atomic_fetch_add(reports, 1, __ATOMIC_RELAXED) : 0;

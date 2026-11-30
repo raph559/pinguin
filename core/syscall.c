@@ -134,6 +134,8 @@ static void dump_proc(struct md_proc *p, void *arg) {
         struct timespec t = {0, 5000000};
         nanosleep(&t, NULL);
     }
+    struct { int tid; uint64_t pc; } running[16];
+    unsigned nrunning = 0;
     md_log(p, "dump pid %d ppid %d exiting %d running in parent %d", p->pid, p->ppid, p->exiting,
            p->frozen_parent ? p->frozen_parent->pid : 0);
     for (struct md_thread *t = p->threads; t; t = t->next) {
@@ -141,12 +143,46 @@ static void dump_proc(struct md_proc *p, void *arg) {
         // The pc as the module and offset it lies in, when it lies in a mapped file (generated code has none).
         char where[200] = "";
         if (md_mm_describe_pc(t->ctx.pc, where + 2, sizeof(where) - 3)) where[0] = ' ', where[1] = '=';
-        md_log(p, "dump   tid %d %s%s(0x%llx, 0x%llx, 0x%llx) pc 0x%llx%s%s", t->tid, nr < 0 ? "running" : "in ",
-               nr < 0 ? "" : names[nr] ? names[nr] : "?", (unsigned long long)t->ctx.x[0],
+        // A running thread's registers and pc are those of its last exit from translated code. Its fault count, and
+        // the last fault, show a thread that keeps faulting on the same access.
+        md_log(p, "dump   tid %d %s%s(0x%llx, 0x%llx, 0x%llx) pc 0x%llx%s%s; %llu faults, last at 0x%llx", t->tid,
+               nr < 0 ? "running" : "in ", nr < 0 ? "" : names[nr] ? names[nr] : "?", (unsigned long long)t->ctx.x[0],
                (unsigned long long)t->ctx.x[1], (unsigned long long)t->ctx.x[2], (unsigned long long)t->ctx.pc, where,
-               t->waiting ? " (untimed wait)" : "");
+               t->waiting ? " (untimed wait)" : "", (unsigned long long)t->faults_delivered,
+               (unsigned long long)t->fault_addr);
+        if (nr < 0) {
+            // Asked to step out of translated code, so that the next dump shows where it now runs, with its code.
+            __atomic_store_n(&t->ctx.exit_request, 1, __ATOMIC_RELEASE);
+            if (nrunning < 16) running[nrunning].tid = t->tid, running[nrunning++].pc = t->ctx.pc & ~3ull;
+        }
     }
     pthread_mutex_unlock(&p->lock);
+    for (unsigned i = 0; i < nrunning; i++) {
+        if (!md_mm_readable(p, running[i].pc, 64)) continue;
+        const uint32_t *w = (const uint32_t *)(uintptr_t)running[i].pc;
+        md_log(p, "dump   tid %d code %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
+               running[i].tid, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13],
+               w[14], w[15]);
+        // Diagnosis (FEX exit stubs): the other places nearby followed by the same 8 bytes as this word, and what
+        // their first word holds.
+        uint64_t follow = (uint64_t)w[1] | (uint64_t)w[2] << 32, lo = 0, span = 0;
+        for (uint64_t try = 0x40000; try >= 0x1000 && !span; try >>= 1) {
+            uint64_t start = (running[i].pc & ~(try - 1)) - (try > 0x1000 ? try / 2 : 0);
+            if (md_mm_readable(p, start, try * 2 > 0x2000 ? try * 2 : try)) lo = start, span = try * 2 > 0x2000 ? try * 2 : try;
+        }
+        if (!span) continue;
+        const uint32_t *area = (const uint32_t *)(uintptr_t)lo;
+        unsigned shown = 0, total = 0;
+        for (size_t k = 0; k + 2 < span / 4; k++) {
+            if (((uint64_t)area[k + 1] | (uint64_t)area[k + 2] << 32) != follow) continue;
+            total++;
+            if (shown++ < 12)
+                md_log(p, "dump   tid %d stub at 0x%llx: %08x (word before %08x)", running[i].tid,
+                       (unsigned long long)(lo + k * 4), area[k], k ? area[k - 1] : 0);
+        }
+        md_log(p, "dump   tid %d: %u stubs alike in 0x%llx+0x%llx", running[i].tid, total, (unsigned long long)lo,
+               (unsigned long long)span);
+    }
 }
 
 static void first_proc(struct md_proc *p, void *arg) {

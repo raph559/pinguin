@@ -2,6 +2,7 @@
 #include "translate.h"
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -61,8 +62,11 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             break;
         }
         case MD_EXIT_STALE: {
-            md_stats.stale_exits++;
+            uint64_t n = ++md_stats.stale_exits;
             const uint64_t *rec = (const uint64_t *)(uintptr_t)ctx->exit_rec;
+            if (n <= 20 || !(n & (n - 1)))
+                fprintf(stderr, "MD NATIVE stale exit %llu: guest pc 0x%llx\n", (unsigned long long)n,
+                        (unsigned long long)rec[REC_SOURCE / 8]);
             md_cache_retire_stale(rec[REC_SOURCE / 8]);
             break;
         }
