@@ -17,10 +17,12 @@ struct md_lookup_entry { uint64_t guest_pc; uint64_t entry; };
 // the dispatcher, which saves every register. It used to have 4096 slots indexed by pc bits 2-13, the offset within
 // 16 KiB: code at the same offset in different pages shared a slot, and Steam's web helper missed 1 to 3 million
 // times a second. The slot now mixes in the higher bits, and there are 65536.
-enum { LOOKUP_BITS = 16 };
+// 2^20 slots (16 MiB): with 2^16, FEX's code (hundreds of thousands of blocks in a Java program) missed so often that
+// threads spent a third of their time leaving translated code for the dispatcher.
+enum { LOOKUP_BITS = 20 };
 struct md_lookup_entry md_lookup_table[1 << LOOKUP_BITS] __attribute__((aligned(16)));
 static inline struct md_lookup_entry *lookup_slot(uint64_t pc) {
-    return &md_lookup_table[((pc ^ (pc >> 16)) >> 2) & ((1u << LOOKUP_BITS) - 1)];
+    return &md_lookup_table[((pc ^ (pc >> 20)) >> 2) & ((1u << LOOKUP_BITS) - 1)];
 }
 uint64_t md_lookup_miss_rec[REC_SIZE / 8] = {0, MD_EXIT_LOOKUP, ~0ull, 0, 0};
 uint64_t md_fault_rec[REC_SIZE / 8] = {0, MD_EXIT_FAULT, ~0ull, 0, 0};
@@ -163,13 +165,24 @@ static void fill_slot(uint64_t pc, uint64_t entry) {
     __atomic_store_n(&slot->guest_pc, pc, __ATOMIC_RELEASE);
 }
 
-// Safe without the lock: a slot only goes from empty to one block's pc (its entry written first) and later to
-// TOMBSTONE, and is reused only after a reset, which no reader overlaps.
+// A pc's first slot. Mixed: nearby pcs (FEX's blocks lie next to each other) used to fill runs of neighbouring slots, and
+// a lookup walked them.
+static inline size_t map_home(uint64_t pc) {
+    return (size_t)(((pc >> 2) * 0x9e3779b97f4a7c15ull) >> (64 - MAP_BITS));
+}
+
+// Safe without the lock: a slot goes from empty to one block's pc (its entry written first), to TOMBSTONE when the
+// block is retired, and may then be taken by another block (map_insert). The pc is read again after the entry, so an
+// entry written for another pc meanwhile is never returned for this one.
 static uint64_t map_find(uint64_t pc) {
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
-    for (size_t i = (pc >> 2) & mask;; i = (i + 1) & mask) {
+    for (size_t i = map_home(pc);; i = (i + 1) & mask) {
         uint64_t at = __atomic_load_n(&block_map[i].guest_pc, __ATOMIC_ACQUIRE);
-        if (at == pc) return __atomic_load_n(&block_map[i].entry, __ATOMIC_RELAXED);
+        if (at == pc) {
+            uint64_t entry = __atomic_load_n(&block_map[i].entry, __ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&block_map[i].guest_pc, __ATOMIC_ACQUIRE) == pc) return entry;
+            return 0;  // retired and taken meanwhile: the caller translates (under the lock)
+        }
         if (!at) return 0;
     }
 }
@@ -180,13 +193,29 @@ void *md_cache_lookup(uint64_t guest_pc) {
     return (void *)(uintptr_t)entry;
 }
 
+// Takes the first retired slot on pc's way, or the empty slot that ends it. FEX's ic ivau retires thousands of blocks a
+// second; with retired slots kept until a reset, lookups walked ever longer runs of them (half of a busy thread's time).
 static void map_insert(uint64_t pc, uint64_t entry) {
-    size_t mask = ((size_t)1 << MAP_BITS) - 1;
-    size_t i = (pc >> 2) & mask;
-    while (block_map[i].guest_pc && block_map[i].guest_pc != pc) i = (i + 1) & mask;  // tombstones stay until a reset
-    __atomic_store_n(&block_map[i].entry, entry, __ATOMIC_RELAXED);
+    size_t mask = ((size_t)1 << MAP_BITS) - 1, i = map_home(pc), reuse = SIZE_MAX;
+    for (;; i = (i + 1) & mask) {
+        uint64_t at = block_map[i].guest_pc;
+        if (at == pc) break;
+        if (at == TOMBSTONE) {
+            if (reuse == SIZE_MAX) reuse = i;
+            continue;
+        }
+        if (!at) {
+            if (reuse != SIZE_MAX) i = reuse;
+            break;
+        }
+    }
+    uint64_t was = block_map[i].guest_pc;
+    if (was == TOMBSTONE) tombstones--;
+    if (was != pc) block_count++;
+    // A reader that finds pc here reads the entry after it, and the pc again (map_find).
+    __atomic_store_n(&block_map[i].guest_pc, TOMBSTONE, __ATOMIC_RELEASE);
+    __atomic_store_n(&block_map[i].entry, entry, __ATOMIC_RELEASE);
     __atomic_store_n(&block_map[i].guest_pc, pc, __ATOMIC_RELEASE);
-    block_count++;
     fill_slot(pc, entry);
 }
 
@@ -722,7 +751,7 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub,
     __atomic_store_n((uint32_t *)rw_of(body), b_to(body, self_stub), __ATOMIC_RELEASE);
     md_host_jit_flush((void *)(uintptr_t)body, 4);
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
-    for (size_t i = (guest_pc >> 2) & mask; block_map[i].guest_pc; i = (i + 1) & mask) {
+    for (size_t i = map_home(guest_pc); block_map[i].guest_pc; i = (i + 1) & mask) {
         if (block_map[i].guest_pc == guest_pc && block_map[i].entry == entry) {
             __atomic_store_n(&block_map[i].guest_pc, TOMBSTONE, __ATOMIC_RELEASE);
             block_count--;
