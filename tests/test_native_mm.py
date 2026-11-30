@@ -336,6 +336,26 @@ class MemoryTests(unittest.TestCase):
             root.cleanup()
         self.assertEqual(result.returncode, 3, result.stderr)
 
+    def test_code_rewritten_while_it_runs(self):
+        # Write-protected (the default), and left writable with blocks that check themselves (MD_NATIVE_SELFCHECK=1
+        # leaves a page writable after its first opening).
+        for check in (None, "1"):
+            root = TempRoot()
+            try:
+                target = root.path / "smcloop"
+                target.write_bytes((BUILD / "guest/smcloop").read_bytes())
+                target.chmod(0o755)
+                host_env = {"MD_NATIVE_STATS": "1"}
+                if check:
+                    host_env["MD_NATIVE_SELFCHECK"] = check
+                result = run_guest(["/smcloop"], root=root.path, host_env=host_env)
+            finally:
+                root.cleanup()
+            self.assertEqual(result.returncode, 0, (check, result.stderr[-2000:]))
+            if check:
+                self.assertRegex(result.stderr, rb"pages_checked=[1-9]", result.stderr[-2000:])
+                self.assertRegex(result.stderr, rb"stale_exits=[1-9]", result.stderr[-2000:])
+
 
 if __name__ == "__main__":
     unittest.main()

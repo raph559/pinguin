@@ -44,7 +44,10 @@ void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, u
 uint64_t md_cache_block_entry(uint64_t host_pc);
 // Checks, for tests (MD_NATIVE_VERIFY=1), that the block at entry still matches the guest code at guest_pc.
 void md_cache_verify(uint64_t guest_pc, uint64_t entry);
+// A checking block found its guest code changed (MD_EXIT_STALE): retires it so the next lookup translates it again.
+void md_cache_retire_stale(uint64_t guest_pc);
 
-// Guest code pages already translated, for code-write detection.
-typedef void (*md_page_note_fn)(uint64_t guest_page);
+// Guest code pages already translated, for code-write detection. True: the page is not write-protected, and blocks
+// from it check on entry that their guest code is unchanged.
+typedef bool (*md_page_note_fn)(uint64_t guest_page);
 extern md_page_note_fn md_on_translated_page;

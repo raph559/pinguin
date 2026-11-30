@@ -3,8 +3,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Called by the translator (as md_on_translated_page) for each guest page it translated code from.
-void md_watch_page(uint64_t page);
+// Reads MD_NATIVE_SELFCHECK.
+void md_watch_init(void);
+// Called by the translator (as md_on_translated_page) for each guest page it translated code from. True when the page
+// is left writable and what is translated from it must check its guest code on entry.
+bool md_watch_page(uint64_t page);
 // Handles a host write fault; true when it was a write to watched guest code and may be retried.
 bool md_watch_write_fault(uint64_t addr);
 // What is watched of the page holding addr, for crash logs.

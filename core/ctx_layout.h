@@ -39,3 +39,4 @@
 #define MD_EXIT_SYSREG 5
 #define MD_EXIT_FAULT 6
 #define MD_EXIT_BAD_PC 7
+#define MD_EXIT_STALE 8  // a block that checks its guest code found it changed

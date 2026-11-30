@@ -21,8 +21,15 @@ static uint64_t now(void) {
 // stays after a write has opened the page: threads that faulted on it before it was opened must retry, not receive
 // the fault. Chromium's JavaScript engine writes code from several threads, and the loser of that race used to get
 // a fatal SIGSEGV (Steam's web helper crashed so after signing in).
-struct watched { uint64_t page; bool guest_writable, open; unsigned retries; struct watched *next; };
+//
+// A page that keeps being written while its code runs (FEX writes and links the code it emits next to code that is
+// running) is left writable after its third opening when MD_NATIVE_SELFCHECK is set (to the number of openings): each
+// lock and open used to retire everything translated from the page, and between the open and the retiring other
+// threads wrote and ran new code that still had its old translation. Its translations check their guest code each
+// time they are entered instead (core/translate.c).
+struct watched { uint64_t page; bool guest_writable, open, checked; unsigned retries, openings; struct watched *next; };
 enum { BUCKETS = 4096, MAX_RETRIES = 4096 };
+static unsigned check_after;  // openings before a page is left writable; 0 never
 static struct watched *table[BUCKETS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // also orders the protection changes below
 
@@ -68,18 +75,25 @@ static struct watched **find(uint64_t page) {
 
 // Caller holds lock.
 static void protect(struct watched *w) {
+    if (w->checked) return;  // left writable: its translations check themselves
     if (w->guest_writable) md_mprotect((void *)(uintptr_t)w->page, md_mm_page(), PROT_READ);
     w->open = false;
     w->retries = 0;
 }
 
-void md_watch_page(uint64_t page) {
+void md_watch_init(void) {
+    const char *n = getenv("MD_NATIVE_SELFCHECK");
+    check_after = n ? (unsigned)strtoul(n, NULL, 0) : 0;
+}
+
+bool md_watch_page(uint64_t page) {
     // Most translated blocks come from a page already watched: nothing to look up or set then.
     pthread_mutex_lock(&lock);
     const struct watched *known = *find(page);
-    bool armed = known && !known->open;
+    bool armed = known && !known->open, checked = known && known->checked;
     pthread_mutex_unlock(&lock);
-    if (armed) return;
+    if (checked) return true;
+    if (armed) return false;
     md_ctx *ctx = md_current_ctx();
     bool writable = ctx ? page_writable(ctx->thread->proc, page) : false;
     pthread_mutex_lock(&lock);
@@ -91,14 +105,17 @@ void md_watch_page(uint64_t page) {
         *at = w;
         protect(w);
     }
+    checked = w && w->checked;
     pthread_mutex_unlock(&lock);
+    return checked;
 }
 
 void md_watch_describe(uint64_t addr, char *out, size_t cap) {
     pthread_mutex_lock(&lock);
     const struct watched *w = *find(addr & ~(md_mm_page() - 1));
     if (!w) snprintf(out, cap, "not watched");
-    else snprintf(out, cap, "watched (writable %d, open %d, retries %u)", w->guest_writable, w->open, w->retries);
+    else snprintf(out, cap, "watched (writable %d, open %d, retries %u, openings %u, checked %d)", w->guest_writable,
+                  w->open, w->retries, w->openings, w->checked);
     pthread_mutex_unlock(&lock);
 }
 
@@ -116,6 +133,10 @@ bool md_watch_write_fault(uint64_t addr) {
     if (first) {
         md_mprotect((void *)(uintptr_t)page, md_mm_page(), PROT_READ | PROT_WRITE);
         w->open = true;
+        if (check_after && ++w->openings >= check_after && !w->checked) {
+            w->checked = true;
+            md_stats.pages_checked++;
+        }
     }
     pthread_mutex_unlock(&lock);
     if (first) {

@@ -60,6 +60,12 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             if (ctx->cache_gen == md_cache_generation() && rec[3]) md_chain(ctx->exit_rec, ctx->pc, ctx->cache_gen);
             break;
         }
+        case MD_EXIT_STALE: {
+            md_stats.stale_exits++;
+            const uint64_t *rec = (const uint64_t *)(uintptr_t)ctx->exit_rec;
+            md_cache_retire_stale(rec[REC_SOURCE / 8]);
+            break;
+        }
         default:
             if (md_fault_handler) md_fault_handler(ctx, reason);
             else ctx->terminate = 1;

@@ -171,6 +171,7 @@ static void initialize_once(void) {
     md_fault_handler = fault;
     md_wait_interrupted = md_wait_check;
     md_after_exit = after_exit;
+    md_watch_init();
     md_on_translated_page = md_watch_page;
     md_code_readable = code_readable;
     md_request_all_exits = request_all_exits;
@@ -232,11 +233,12 @@ int md_native_run(const md_native_config *cfg) {
         int64_t mapped, peak;
         md_mm_stats(&mapped, &peak);
         md_log(p, "stats mapped_mib=%lld mapped_peak_mib=%lld pipe_peak_kib=%lld blocks=%llu lookups=%llu "
-                  "far_chains=%llu cache_bytes=%llu resets=%llu write_faults=%llu",
+                  "far_chains=%llu cache_bytes=%llu resets=%llu write_faults=%llu pages_checked=%llu stale_exits=%llu",
                (long long)(mapped >> 20), (long long)(peak >> 20), (long long)(md_pipe_peak_bytes() >> 10),
                (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.lookup_exits,
                (unsigned long long)md_stats.far_chains, (unsigned long long)md_cache_used(),
-               (unsigned long long)md_stats.resets, (unsigned long long)md_stats.write_faults);
+               (unsigned long long)md_stats.resets, (unsigned long long)md_stats.write_faults,
+               (unsigned long long)md_stats.pages_checked, (unsigned long long)md_stats.stale_exits);
     }
     return p->exit_status;
 }

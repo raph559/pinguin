@@ -60,7 +60,10 @@ static size_t block_count, tombstones;
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Blocks translated from each guest page, so that a write to the page can retire them.
-struct page_block { uint64_t page, guest_pc, entry, self_stub; struct page_block *next; };
+// guard: for a block that checks its guest code, the word its check passes first (0 for the others), and guard_word
+// the branch to its exit that replaces it when the block is retired, so that a retired block no longer reads guest
+// memory that may be gone.
+struct page_block { uint64_t page, guest_pc, entry, self_stub, guard; uint32_t guard_word; struct page_block *next; };
 enum { PAGE_BUCKETS = 1 << 16 };
 static struct page_block *page_index[PAGE_BUCKETS];
 static inline size_t page_bucket(uint64_t page) { return (page >> 12) & (PAGE_BUCKETS - 1); }
@@ -192,13 +195,15 @@ static void map_insert(uint64_t pc, uint64_t entry) {
 typedef struct {
     uint64_t start_rx;
     uint32_t n;  // words emitted
-    struct { uint32_t site; uint32_t reason; uint64_t pc; } stubs[MAX_BLOCK_INSNS * 2 + 2];
+    struct { uint32_t site; uint32_t reason; uint64_t pc; } stubs[MAX_BLOCK_INSNS * 2 + 3];
     unsigned nstubs;
     uint32_t lookup_literals[MAX_BLOCK_INSNS + 1];
     unsigned nlookups;
     uint64_t self_stub;        // exit used once the block is retired
     uint64_t self_stub_saved;  // the same exit past its spill, for callers that already saved x16/x17
     uint64_t guest_pc;         // first guest instruction of the block
+    bool checked;              // from a page left writable: the block checks its guest code on entry
+    uint64_t guard;            // the check's first word that retiring replaces (checked blocks)
 } emitter;
 
 // Instructions go through put(); exit records and literals are data written in place.
@@ -336,6 +341,50 @@ static void emit_check_entry(emitter *e) {
     put(e, 0x34000000u | (2u << 5) | 17);               // cbz w17, prologue (two words ahead)
     put(e, 0x14000000u);                                // b self stub past its spill (patched in finish_block)
     if (e->n - start != CHECK_WORDS) abort();
+}
+
+// Whether the block entered at entry checks its guest code: its prologue then starts with a branch to the check.
+static inline bool checks(uint64_t entry) { return (*(const uint32_t *)rw_of(entry) & 0xfc000000u) == 0x14000000u; }
+
+// The check of a block from a page left writable (core/codewatch.c), placed after its body: the prologue's first word
+// jumps here, so every way in passes it (direct forward chains to such a block go through its check entry instead of
+// its body). Guest x16/x17 are in the context at the prologue; x15 is borrowed through the context's spare slot. The
+// guest words are compared with the ones translated, without touching the flags (guest code may still need them).
+// Changed: the block leaves with MD_EXIT_STALE and is retired. Retired: the guard sends it straight to its exit.
+static void emit_self_check(emitter *e, const uint32_t *words, uint32_t insns) {
+    uint32_t start = e->n;
+    emit_ctx(e, 16);
+    e->guard = here(e);
+    put(e, 0xd503201fu);  // nop: the guard
+    put(e, str_x_imm(15, 16, CTX_TMP_C));
+    emit_mov(e, 17, e->guest_pc);
+    uint32_t loads[MAX_BLOCK_INSNS / 2 + 1], fails[MAX_BLOCK_INSNS / 2 + 1];
+    unsigned chunks = 0;
+    for (uint32_t k = 0; k < insns; k += 2, chunks++) {
+        bool pair = k + 1 < insns;
+        put(e, pair ? ldr_x_imm(15, 17, k * 4) : 0xb9400000u | (k << 10) | (17 << 5) | 15);  // ldr x15/w15, [x17, #4k]
+        loads[chunks] = e->n;
+        put(e, pair ? 0x58000010u : 0x18000010u);  // ldr x16/w16, literal (patched below)
+        put(e, pair ? 0xca1001efu : 0x4a1001efu);  // eor x15, x15, x16
+        fails[chunks] = e->n;
+        put(e, pair ? 0xb500000fu : 0x3500000fu);  // cbnz x15, changed (patched below)
+    }
+    uint64_t body = e->start_rx + (CHECK_WORDS + PROLOGUE_WORDS) * 4;
+    for (int changed = 0; changed < 2; changed++) {
+        uint32_t at = e->n;
+        emit_ctx(e, 17);
+        put(e, ldr_x_imm(15, 17, CTX_TMP_C));
+        put(e, 0xa9400000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (17 << 5) | 16);  // ldp x16, x17, [x17, #x16]
+        if (!changed) { put(e, b_to(here(e), body)); continue; }
+        stub_ref(e, MD_EXIT_STALE, e->guest_pc);
+        uint32_t *code = (uint32_t *)rw_of(e->start_rx);
+        for (unsigned c = 0; c < chunks; c++) code[fails[c]] |= ((at - fails[c]) & 0x7ffff) << 5;
+    }
+    if (e->n & 1) put(e, 0xd503201fu);  // the 8-byte literals 8-byte aligned
+    uint32_t pool = e->n, *code = (uint32_t *)rw_of(e->start_rx);
+    for (uint32_t k = 0; k < insns; k++) code[e->n++] = words[k];  // data: not through put()
+    for (unsigned c = 0; c < chunks; c++) code[loads[c]] |= ((pool + 2 * c - loads[c]) & 0x7ffff) << 5;
+    code[CHECK_WORDS] = b_to(e->start_rx + CHECK_WORDS * 4, e->start_rx + (uint64_t)start * 4);
 }
 
 static void finish_block(emitter *e) {
@@ -535,6 +584,8 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     e->nstubs = 0;
     e->nlookups = 0;
     e->self_stub = e->self_stub_saved = 0;
+    e->checked = false;
+    e->guard = 0;
     e->start_rx = rx_now();
     e->guest_pc = guest_pc;
     emit_check_entry(e);
@@ -547,7 +598,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     uint64_t pc = guest_pc, page_size = md_host_page_size(), protected_page = 1;
     bool end = false;
     uint8_t counts[MAX_BLOCK_INSNS];
-    uint32_t insns = 0;
+    uint32_t insns = 0, guest_words[MAX_BLOCK_INSNS];
     uint64_t words = 0;
     for (; !end;) {
         if (insns == MAX_BLOCK_INSNS) {
@@ -557,20 +608,26 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         // Watched before it is read, so a write that lands meanwhile retires this block rather than going unnoticed.
         if ((pc & ~(page_size - 1)) != protected_page) {
             protected_page = pc & ~(page_size - 1);
-            if (md_on_translated_page) md_on_translated_page(protected_page);
+            if (md_on_translated_page && md_on_translated_page(protected_page)) e->checked = true;
         }
         uint32_t w = *(const uint32_t *)(uintptr_t)pc, before = e->n;
         translate_insn(e, pc, w, &end);
         words = words * 0x100000001b3u ^ w;
+        guest_words[insns] = w;
         counts[insns++] = (uint8_t)(e->n - before);
         pc += 4;
+    }
+    if (e->checked) {
+        emit_self_check(e, guest_words, insns);
+        md_stats.checked_blocks++;
     }
     finish_block(e);
     uint8_t *table = (uint8_t *)rw_of(here(e));
     memcpy(table, counts, insns);
     const uint8_t *table_rx = (const uint8_t *)(uintptr_t)here(e);
     e->n += (insns + 3) / 4;
-    uint64_t entry = e->start_rx + CHECK_WORDS * 4, self_stub = e->self_stub;
+    uint64_t entry = e->start_rx + CHECK_WORDS * 4, self_stub = e->self_stub, guard = e->guard;
+    uint32_t guard_word = guard ? b_to(guard, e->self_stub_saved) : 0;
     used += ((size_t)e->n * 4 + 15) & ~(size_t)15;
     md_host_jit_flush((void *)(uintptr_t)e->start_rx, (size_t)e->n * 4);
     map_insert(guest_pc, entry);
@@ -589,7 +646,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     for (uint64_t page = guest_pc & page_mask; page <= ((pc - 4) & page_mask); page += md_host_page_size()) {
         struct page_block *b = malloc(sizeof(*b));
         if (b) {
-            *b = (struct page_block){page, guest_pc, entry, self_stub, page_index[page_bucket(page)]};
+            *b = (struct page_block){page, guest_pc, entry, self_stub, guard, guard_word, page_index[page_bucket(page)]};
             page_index[page_bucket(page)] = b;
         }
         if (md_on_translated_page) md_on_translated_page(page);
@@ -628,9 +685,10 @@ bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     uint64_t entry = translate_locked(guest_target);
     bool ok = false;
     if (site) {
-        // Backward branches go through the check entry, so a loop can be asked to leave.
+        // Backward branches go through the check entry, so a loop can be asked to leave; so do all branches to a
+        // block that checks its guest code, as its body comes after the check.
         bool backward = guest_target <= source;
-        uint64_t body = backward ? entry - CHECK_WORDS * 4 : entry + PROLOGUE_WORDS * 4;
+        uint64_t body = backward || checks(entry) ? entry - CHECK_WORDS * 4 : entry + PROLOGUE_WORDS * 4;
         int64_t off = (int64_t)(body - site);
         if (off > -branch_range && off < branch_range) {
             __atomic_store_n((uint32_t *)rw_of(site), b_to(site, body), __ATOMIC_RELEASE);
@@ -650,7 +708,11 @@ bool md_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     return ok;
 }
 
-static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub) {
+static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub, uint64_t guard, uint32_t guard_word) {
+    if (guard) {
+        __atomic_store_n((uint32_t *)rw_of(guard), guard_word, __ATOMIC_RELEASE);
+        md_host_jit_flush((void *)(uintptr_t)guard, 4);
+    }
     // Chained jumps enter at the body: send them to the block's own exit so they retranslate.
     uint64_t body = entry + PROLOGUE_WORDS * 4;
     __atomic_store_n((uint32_t *)rw_of(body), b_to(body, self_stub), __ATOMIC_RELEASE);
@@ -675,10 +737,26 @@ void md_cache_invalidate_page(uint64_t page) {
         struct page_block *b = *at;
         if (b->page != page) { at = &b->next; continue; }
         *at = b->next;
-        if (map_find(b->guest_pc) == b->entry) { retire_locked(b->guest_pc, b->entry, b->self_stub); retired++; }
+        if (map_find(b->guest_pc) == b->entry) {
+            retire_locked(b->guest_pc, b->entry, b->self_stub, b->guard, b->guard_word);
+            retired++;
+        }
         free(b);
     }
     if (retired) { md_stats.pages_invalidated++; md_stats.blocks_invalidated += retired; }
+    pthread_mutex_unlock(&cache_lock);
+}
+
+void md_cache_retire_stale(uint64_t guest_pc) {
+    pthread_mutex_lock(&cache_lock);
+    uint64_t entry = map_find(guest_pc), page = guest_pc & ~(uint64_t)(md_host_page_size() - 1);
+    for (struct page_block *b = entry ? page_index[page_bucket(page)] : NULL; b; b = b->next) {
+        if (b->page == page && b->guest_pc == guest_pc && b->entry == entry) {
+            retire_locked(guest_pc, entry, b->self_stub, b->guard, b->guard_word);
+            md_stats.blocks_invalidated++;
+            break;
+        }
+    }
     pthread_mutex_unlock(&cache_lock);
 }
 
@@ -756,7 +834,7 @@ void md_cache_verify(uint64_t guest_pc, uint64_t entry) {
     size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
     if (!len) return;
     const struct block_record *block = &block_order[block_index(entry, len)];
-    if (block->rx != entry || block->guest_pc != guest_pc) return;
+    if (block->rx != entry || block->guest_pc != guest_pc || checks(entry)) return;  // a checking block sees for itself
     uint64_t words = 0;
     for (uint32_t i = 0; i < block->insns; i++) words = words * 0x100000001b3u ^ ((const uint32_t *)(uintptr_t)guest_pc)[i];
     if (words == block->words) return;
