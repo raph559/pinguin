@@ -9,14 +9,17 @@
 # 4e1ad46b1 is applied too: FEX dropped an x86 load whose value went unused, but Java's compiled code relies on such a
 # load faulting on a null object (`cmp rax, [reg]`), so a null went on into code that did not expect it. So are 7e3e4f81a
 # and 19dba4a3e: growing the dynamically sized L1 lookup cache left entries where invalidation no longer looked, and a
-# later shrink handed them back, so FEX ran old code at an address HotSpot had rewritten.
+# later shrink handed them back, so FEX ran old code at an address HotSpot had rewritten. And blocks dropped after a
+# write to their x86 page are used again when the bytes they came from did not change, instead of being compiled again
+# (708ef22): a write next to code, in the same page, made FEX recompile it, which with 16 KiB host pages kept Java
+# programs' threads in FEX's compiler.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $MD_NATIVE_CACHE/fex-pinguin (default ~/.cache/pinguin-native), where ios/tools/package.py takes them from.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=c7fc48bf8ea64e92cd3cb1c72647165168b916f0
+COMMIT=708ef22d47978dd13e41a4cb42d2644a5cb6be5b
 OUT=$CACHE/fex-pinguin
 
 if [ ! -d "$SRC/.git" ]; then
