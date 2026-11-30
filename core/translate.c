@@ -71,6 +71,16 @@ static struct page_block *page_index[PAGE_BUCKETS];
 static inline size_t page_bucket(uint64_t page) { return (page >> 12) & (PAGE_BUCKETS - 1); }
 #define TOMBSTONE 1ull
 
+// The body of the latest retired block of each guest pc (a hash of the pc picks the slot; a collision only loses one).
+// Direct jumps chained into a retired block stay as they are, and its body leaves for the dispatcher: a hot loop whose
+// next block was retired once left translated code on every pass (113 million times in a 140 s Java run, nearly all
+// its lookup exits). When the pc is translated again, that body jumps to the new one instead.
+enum { FORWARD_BITS = 18 };
+static struct forward { uint64_t pc, body; } *forwards;
+static inline struct forward *forward_of(uint64_t pc) {
+    return &forwards[((pc >> 2) * 0x9e3779b97f4a7c15ull) >> (64 - FORWARD_BITS)];
+}
+
 static inline uint8_t *rw_of(uint64_t rx) { return (uint8_t *)jit.rw + (rx - (uint64_t)(uintptr_t)jit.rx); }
 static inline uint64_t rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + used; }
 
@@ -81,6 +91,8 @@ int md_cache_init(size_t jit_bytes) {
     if (r) return r;
     block_map = calloc((size_t)1 << MAP_BITS, sizeof(*block_map));
     if (!block_map) return -MD_ENOMEM;
+    forwards = calloc((size_t)1 << FORWARD_BITS, sizeof(*forwards));
+    if (!forwards) return -MD_ENOMEM;
     // Every block takes more than 128 bytes of the cache; untouched pages of the array cost nothing.
     block_order_cap = jit.size / 128 + 16;
     block_order = calloc(block_order_cap, sizeof(*block_order));
@@ -112,6 +124,7 @@ static void reset_locked(void) {
     md_stats.reset_at_ms = now_ns() / 1000000;
     generation++;
     memset(block_map, 0, ((size_t)1 << MAP_BITS) * sizeof(*block_map));
+    memset(forwards, 0, ((size_t)1 << FORWARD_BITS) * sizeof(*forwards));
     memset(md_lookup_table, 0, sizeof(md_lookup_table));
 }
 
@@ -665,6 +678,19 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     md_host_jit_flush((void *)(uintptr_t)e->start_rx, (size_t)e->n * 4);
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
+    // A retired block of the same pc jumps here from now on (not into a block that checks its code: that would skip the
+    // check).
+    struct forward *f = forward_of(guest_pc);
+    if (f->pc == guest_pc && !checks(entry)) {
+        uint64_t body = entry + PROLOGUE_WORDS * 4;
+        int64_t off = (int64_t)(body - f->body);
+        if (off > -branch_range && off < branch_range) {
+            __atomic_store_n((uint32_t *)rw_of(f->body), b_to(f->body, body), __ATOMIC_RELEASE);
+            md_host_jit_flush((void *)(uintptr_t)f->body, 4);
+            md_stats.forwards++;
+        }
+        f->pc = 0;
+    }
     size_t seen = (guest_pc >> 2) & ((1 << 18) - 1);
     if (last_seen[seen].pc == guest_pc && last_seen[seen].words == words) md_stats.remade++;
     last_seen[seen].pc = guest_pc;
@@ -746,10 +772,12 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub,
         __atomic_store_n((uint32_t *)rw_of(guard), guard_word, __ATOMIC_RELEASE);
         md_host_jit_flush((void *)(uintptr_t)guard, 4);
     }
-    // Chained jumps enter at the body: send them to the block's own exit so they retranslate.
+    // Chained jumps enter at the body: send them to the block's own exit so they retranslate, until the pc has a new
+    // translation, which the body then jumps to (translate_locked).
     uint64_t body = entry + PROLOGUE_WORDS * 4;
     __atomic_store_n((uint32_t *)rw_of(body), b_to(body, self_stub), __ATOMIC_RELEASE);
     md_host_jit_flush((void *)(uintptr_t)body, 4);
+    *forward_of(guest_pc) = (struct forward){guest_pc, body};
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     for (size_t i = map_home(guest_pc); block_map[i].guest_pc; i = (i + 1) & mask) {
         if (block_map[i].guest_pc == guest_pc && block_map[i].entry == entry) {

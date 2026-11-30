@@ -83,6 +83,10 @@ struct md_stats {
     // neighbour that shares the host page with it (reported to FEX as a write to its page, 4 KiB in 16).
     _Atomic uint64_t smc_faults, smc_neighbour_faults;
     _Atomic uint64_t smc_in_place;  // of the neighbours, stores done in place instead (md_store_in_place)
+    // Lookup exits by kind: an indirect branch the fast table missed; a direct branch's exit, chained then or not; any
+    // other (a retired block's own exit). And of the dispatcher's lookups, those that had to translate.
+    uint64_t exits_indirect, exits_chained, exits_unchained, exits_other, dispatch_translated;
+    uint64_t forwards;  // retired blocks made to jump to their pc's new translation
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

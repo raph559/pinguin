@@ -7,6 +7,7 @@
 #include <time.h>
 
 struct md_stats md_stats;
+extern uint64_t md_lookup_miss_rec[];
 int md_x18_raw;
 md_fault_fn md_fault_handler;
 void (*md_after_exit)(md_ctx *ctx);
@@ -48,6 +49,7 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
                 else ctx->terminate = 1;
                 continue;
             }
+            md_stats.dispatch_translated++;
             md_translate(ctx->pc);  // under the lock; it resets the cache when full
             continue;               // and the next lookup finds it, unless it was retired meanwhile
         }
@@ -64,7 +66,11 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
         case MD_EXIT_LOOKUP: {
             md_stats.lookup_exits++;
             const uint64_t *rec = (const uint64_t *)(uintptr_t)ctx->exit_rec;
-            if (ctx->cache_gen == md_cache_generation() && rec[3]) md_chain(ctx->exit_rec, ctx->pc, ctx->cache_gen);
+            if (rec == md_lookup_miss_rec) md_stats.exits_indirect++;
+            else if (!rec[3]) md_stats.exits_other++;
+            else if (ctx->cache_gen == md_cache_generation() && md_chain(ctx->exit_rec, ctx->pc, ctx->cache_gen))
+                md_stats.exits_chained++;
+            else md_stats.exits_unchained++;
             break;
         }
         case MD_EXIT_STALE: {
