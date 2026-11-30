@@ -730,8 +730,7 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub,
     if (__atomic_load_n(&slot->entry, __ATOMIC_ACQUIRE) == entry) __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
 }
 
-void md_cache_invalidate_page(uint64_t page) {
-    pthread_mutex_lock(&cache_lock);
+static void invalidate_page_locked(uint64_t page) {
     uint64_t retired = 0;
     for (struct page_block **at = &page_index[page_bucket(page)]; *at;) {
         struct page_block *b = *at;
@@ -744,6 +743,18 @@ void md_cache_invalidate_page(uint64_t page) {
         free(b);
     }
     if (retired) { md_stats.pages_invalidated++; md_stats.blocks_invalidated += retired; }
+}
+
+void md_cache_invalidate_page(uint64_t page) {
+    pthread_mutex_lock(&cache_lock);
+    invalidate_page_locked(page);
+    pthread_mutex_unlock(&cache_lock);
+}
+
+void md_cache_invalidate_page_then(uint64_t page, void (*then)(void *), void *arg) {
+    pthread_mutex_lock(&cache_lock);
+    invalidate_page_locked(page);
+    then(arg);
     pthread_mutex_unlock(&cache_lock);
 }
 

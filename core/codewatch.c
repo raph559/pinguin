@@ -119,6 +119,25 @@ void md_watch_describe(uint64_t addr, char *out, size_t cap) {
     pthread_mutex_unlock(&lock);
 }
 
+// Opens a page for writing; runs under the translator's lock, right after the page's translations were retired.
+struct opening { uint64_t page; bool opened; };
+static void open_page(void *arg) {
+    struct opening *o = arg;
+    pthread_mutex_lock(&lock);
+    struct watched *w = *find(o->page);
+    // Gone or no longer writable meanwhile: the write is tried again and faults on what the page is now.
+    if (w && w->guest_writable && !w->open) {
+        md_mprotect((void *)(uintptr_t)o->page, md_mm_page(), PROT_READ | PROT_WRITE);
+        w->open = true;
+        if (check_after && ++w->openings >= check_after && !w->checked) {
+            w->checked = true;
+            md_stats.pages_checked++;
+        }
+        o->opened = true;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 bool md_watch_write_fault(uint64_t addr) {
     uint64_t page = addr & ~(md_mm_page() - 1), began = now();
     pthread_mutex_lock(&lock);
@@ -129,18 +148,15 @@ bool md_watch_write_fault(uint64_t addr) {
         pthread_mutex_unlock(&lock);
         return false;
     }
-    bool first = !w->open;
-    if (first) {
-        md_mprotect((void *)(uintptr_t)page, md_mm_page(), PROT_READ | PROT_WRITE);
-        w->open = true;
-        if (check_after && ++w->openings >= check_after && !w->checked) {
-            w->checked = true;
-            md_stats.pages_checked++;
-        }
-    }
+    bool open = w->open;
     pthread_mutex_unlock(&lock);
-    if (first) {
-        md_cache_invalidate_page(page);
+    if (open) return true;
+    // The page's translations are retired before it opens, not after: once it is writable, another thread can write
+    // new code there and run it at once (FEX reuses its code buffer), and until the retiring it still found the old
+    // translation of that address and ran code that was no longer there.
+    struct opening o = {page, false};
+    md_cache_invalidate_page_then(page, open_page, &o);
+    if (o.opened) {
         md_stats.write_faults++;
         md_stats.write_fault_ns += now() - began;
     }
