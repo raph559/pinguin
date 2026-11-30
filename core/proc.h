@@ -80,6 +80,7 @@ struct md_proc {
     int64_t snapshot_ms;        // how long the last fork took to save this memory
     bool runner_owned;  // md_native_run reads the process after it ends and frees it itself
     struct md_timer *real_timer;  // setitimer(ITIMER_REAL)
+    struct md_serial *serial;     // MD_NATIVE_SERIAL: which of its threads runs translated code (native.c)
 };
 
 struct md_thread {

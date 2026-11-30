@@ -15,6 +15,7 @@
 #include "procs.h"
 #include "translate.h"
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdatomic.h>
@@ -22,6 +23,14 @@
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
+
+// MD_NATIVE_SERIAL (see serial_enter): the turn of a process's threads in translated code.
+struct md_serial {
+    atomic_int busy;        // a thread of the process is in translated code
+    atomic_int waiting;     // threads waiting for their turn
+    pthread_mutex_t m;      // guards holder and yielder
+    md_ctx *holder, *yielder;
+};
 
 static atomic_int next_pid = 100;
 
@@ -130,6 +139,10 @@ static void proc_ended(struct md_proc *p) {
 }
 
 void md_proc_free(struct md_proc *p) {
+    if (p->serial) {
+        pthread_mutex_destroy(&p->serial->m);
+        free(p->serial);
+    }
     md_fdtable_release(p->fds);
     pthread_mutex_destroy(&p->lock);
     pthread_cond_destroy(&p->ended_cv);
@@ -157,6 +170,81 @@ struct md_proc *md_proc_new(int log_fd) {
     return p;
 }
 
+// ---- serial mode ----
+// MD_NATIVE_SERIAL=1: one thread of a process at a time runs translated code. A thread keeps its turn across its own
+// exits (system calls, lookups: handing it over at each one made Java stand still), and gives it up when it blocks in
+// a system call or when, others waiting, it was asked to leave translated code (every 2 ms) and then waits a little
+// before it tries again. A diagnostic: a fault that goes away with it comes from threads running at once (memory
+// order on a real ARM processor, a race), one that stays does not.
+static struct md_serial *serial_of(struct md_proc *p) {
+    struct md_serial *s = __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE);
+    if (s) return s;
+    pthread_mutex_lock(&p->lock);
+    if (!(s = p->serial) && (s = calloc(1, sizeof(*s)))) {
+        pthread_mutex_init(&s->m, NULL);
+        __atomic_store_n(&p->serial, s, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&p->lock);
+    return s;
+}
+
+static void serial_enter(md_ctx *ctx) {
+    struct md_serial *s = serial_of(ctx->thread->proc);
+    if (!s) return;
+    pthread_mutex_lock(&s->m);
+    bool yield = s->yielder == ctx;
+    if (yield) s->yielder = NULL;
+    pthread_mutex_unlock(&s->m);
+    if (yield) { struct timespec t = {0, 300000}; nanosleep(&t, NULL); }
+    int expected = 0;
+    if (!atomic_compare_exchange_strong(&s->busy, &expected, 1)) {
+        atomic_fetch_add(&s->waiting, 1);
+        for (unsigned tries = 0;; tries++) {
+            expected = 0;
+            if (atomic_compare_exchange_weak(&s->busy, &expected, 1)) break;
+            if (tries < 64) sched_yield();
+            else { struct timespec t = {0, 50000}; nanosleep(&t, NULL); }
+        }
+        atomic_fetch_sub(&s->waiting, 1);
+    }
+    pthread_mutex_lock(&s->m);
+    s->holder = ctx;
+    pthread_mutex_unlock(&s->m);
+}
+
+static void serial_leave(md_ctx *ctx) {
+    struct md_serial *s = __atomic_load_n(&ctx->thread->proc->serial, __ATOMIC_ACQUIRE);
+    if (!s) return;
+    pthread_mutex_lock(&s->m);
+    s->holder = NULL;
+    pthread_mutex_unlock(&s->m);
+    atomic_store(&s->busy, 0);
+}
+
+// Every 2 ms, when threads wait: the thread in translated code leaves it and waits a little at its next entry, so
+// that one of them takes its turn.
+static void serial_preempt_one(struct md_proc *p, void *arg) {
+    (void)arg;
+    struct md_serial *s = __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE);
+    if (!s) return;
+    pthread_mutex_lock(&s->m);
+    if (s->holder && atomic_load(&s->waiting)) {
+        s->yielder = s->holder;
+        __atomic_store_n(&s->holder->exit_request, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&s->m);
+}
+
+static void *serial_preempter(void *arg) {
+    (void)arg;
+    for (;;) {
+        struct timespec t = {0, 2000000};
+        nanosleep(&t, NULL);
+        md_procs_for_each(serial_preempt_one, NULL);
+    }
+    return NULL;
+}
+
 static size_t init_jit_bytes;
 static int init_status;
 
@@ -174,6 +262,14 @@ static void initialize_once(void) {
     md_watch_init();
     md_on_translated_page = md_watch_page;
     md_code_readable = code_readable;
+    if (getenv("MD_NATIVE_SERIAL") && atoi(getenv("MD_NATIVE_SERIAL"))) {
+        pthread_t preempter;
+        if (!pthread_create(&preempter, NULL, serial_preempter, NULL)) {
+            pthread_detach(preempter);
+            md_guest_enter = serial_enter;
+            md_guest_leave = serial_leave;
+        }
+    }
     md_request_all_exits = request_all_exits;
     md_on_process_exit = process_exit;
     md_on_thread_exit = thread_exit;

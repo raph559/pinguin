@@ -54,6 +54,10 @@ extern md_fault_fn md_fault_handler;
 extern void (*md_after_exit)(md_ctx *ctx);
 // Checked before entering code at a pc the cache has not seen: a false result raises MD_EXIT_BAD_PC.
 extern _Bool (*md_code_readable)(uint64_t pc);
+// Set only in the serial mode (MD_NATIVE_SERIAL): called before a thread counts itself into translated code and
+// after it has counted itself out, so that one thread of a process at a time runs it.
+extern void (*md_guest_enter)(md_ctx *ctx);
+extern void (*md_guest_leave)(md_ctx *ctx);
 
 uint32_t md_enter(md_ctx *ctx, void *rx_entry);
 

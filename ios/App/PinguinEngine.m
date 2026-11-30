@@ -1218,6 +1218,11 @@ static BOOL engine_started;
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    // A diagnostic run: Java's data went wrong at random in world generation on the phone only (on the PC, with the
+    // same FEX and Pinguin at 16 KiB pages, never). With one thread of a process in translated code at a time, a
+    // fault that comes from threads running at once on the phone's cores goes away; one that does not, stays.
+    // Read when the engine first starts in the app's run.
+    setenv("MD_NATIVE_SERIAL", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
@@ -1270,13 +1275,10 @@ static BOOL engine_started;
                       // compiler and inline caches Java rewrites far less, does about five times the work under FEX,
                       // and got fewer wrong results and crashes (22 of 24 runs right on Steam's FEX). The serial
                       // collector moves objects from one thread while the others are stopped, where the default one
-                      // copies them from several threads at once. Java's compiled code still went wrong now and then
-                      // (wrong characters from Character.toUpperCase, an index of -1 in the game's text drawing, null
-                      // objects while generating a world) until it was kept to SSE2: some later x86 vector instruction
-                      // it uses comes out wrong under FEX-2607 (on the PC 6 of 6 stress runs right, against 2 to 4).
+                      // copies them from several threads at once. Keeping Java to SSE2 (-XX:UseSSE=2) did not stop
+                      // the phone's crashes in world generation, and it held the game's start for 20 s more.
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
                                            @"-XX:-TieredCompilation", @"-XX:-UseInlineCaches", @"-XX:+UseSerialGC",
-                                           @"-XX:UseSSE=2", @"-XX:UseAVX=0",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
                                            @"-Dorg.lwjgl.util.Debug=true",
