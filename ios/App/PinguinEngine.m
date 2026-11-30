@@ -1218,11 +1218,6 @@ static BOOL engine_started;
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
-    // FEX keeps writing next to code it runs. Each write opened the page and retired every translation of it, about
-    // 1700 times a second while a world was generated, and Java's results went wrong now and then (on the PC as well,
-    // where the same stress program stayed right with this). A page opened once is left writable instead, and its
-    // translations check their code each time they are entered. Read when Pinguin first starts in the app.
-    setenv("MD_NATIVE_SELFCHECK", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
@@ -1275,9 +1270,13 @@ static BOOL engine_started;
                       // compiler and inline caches Java rewrites far less, does about five times the work under FEX,
                       // and got fewer wrong results and crashes (22 of 24 runs right on Steam's FEX). The serial
                       // collector moves objects from one thread while the others are stopped, where the default one
-                      // copies them from several threads at once.
+                      // copies them from several threads at once. Java's compiled code still went wrong now and then
+                      // (wrong characters from Character.toUpperCase, an index of -1 in the game's text drawing, null
+                      // objects while generating a world) until it was kept to SSE2: some later x86 vector instruction
+                      // it uses comes out wrong under FEX-2607 (on the PC 6 of 6 stress runs right, against 2 to 4).
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
                                            @"-XX:-TieredCompilation", @"-XX:-UseInlineCaches", @"-XX:+UseSerialGC",
+                                           @"-XX:UseSSE=2", @"-XX:UseAVX=0",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
                                            @"-Dorg.lwjgl.util.Debug=true",
