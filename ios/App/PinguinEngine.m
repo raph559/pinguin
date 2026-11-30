@@ -1305,7 +1305,14 @@ static BOOL engine_started;
                       // collector moves objects from one thread while the others are stopped, where the default one
                       // copies them from several threads at once. Keeping Java to SSE2 (-XX:UseSSE=2) did not stop
                       // the phone's crashes in world generation, and it held the game's start for 20 s more.
+                      // Every write Java makes into its compiled code makes FEX drop and compile that code again, which
+                      // in a world took the server thread's whole core (build 118: 200 to 2400 writes a second). Java
+                      // writes there when the collector moves objects whose addresses the code holds (a larger young
+                      // generation collects less often) and at every safepoint, for the code sweeper (MethodFlushing);
+                      // safepoints also come every second and with each biased lock revoked.
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
+                                           @"-Xms768m", @"-Xmn256m", @"-XX:-MethodFlushing", @"-XX:-UseBiasedLocking",
+                                           @"-XX:+UnlockDiagnosticVMOptions", @"-XX:GuaranteedSafepointInterval=0",
                                            @"-XX:-TieredCompilation", @"-XX:-UseInlineCaches", @"-XX:+UseSerialGC",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
