@@ -1235,13 +1235,6 @@ static BOOL engine_started;
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
-    // FEX keeps writing new code next to code it runs. Each write opened the page and retired every translation of
-    // it: in a world, about 5000 pages a second and 60000 blocks translated again unchanged, the cache reset every
-    // 10 s, 1 to 9 frames a second. Translations that check their code on every entry (MD_NATIVE_SELFCHECK, build 114)
-    // were slower still (0.3 frames a second): all of FEX's code lives in pages it writes. FEX cleans each cache line
-    // it writes code to (ic ivau) once told the processor needs it, so its pages are left unwatched and that retires
-    // the translations of the line alone. Read when Pinguin first starts in the app.
-    setenv("MD_NATIVE_TRUST_IC", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
@@ -1255,12 +1248,7 @@ static BOOL engine_started;
                                // compiled methods were freed, crashes in its garbage collector). FEX keeps x86's store
                                // and load order for plain moves only by default; these extend it to vector moves and
                                // to rep movs/stos, which Java's copies and other threads' reads rely on as well.
-                               @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1",
-                               // FEX's L1 lookup cache at its full size from the start. Growing and shrinking it handed
-                               // back entries for code HotSpot had since rewritten (upstream 7e3e4f81a, in the app's
-                               // FEX now): Java crashed in its collector and its compiled code went wrong. On the PC
-                               // without the resizing: 6 of 6 stress runs right with Minecraft's settings, against 1.
-                               @"FEX_DYNAMICL1CACHE=0"]];
+                               @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1"]];
     // A window manager first, Java 1.5 s later: matchbox gives the game's window the keyboard focus. Without one no
     // window ever has it, and LWJGL reports the game inactive: Minecraft opened its pause menu by itself and "Back to
     // game" did nothing.
