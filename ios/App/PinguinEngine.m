@@ -1237,9 +1237,13 @@ static BOOL engine_started;
                                // FEX now): Java crashed in its collector and its compiled code went wrong. On the PC
                                // without the resizing: 6 of 6 stress runs right with Minecraft's settings, against 1.
                                @"FEX_DYNAMICL1CACHE=0"]];
-    NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
+    // A window manager first, Java 1.5 s later: matchbox gives the game's window the keyboard focus. Without one no
+    // window ever has it, and LWJGL reports the game inactive: Minecraft opened its pause menu by itself and "Back to
+    // game" did nothing.
+    NSMutableArray<NSArray<NSString *> *> *clients =
+        [NSMutableArray arrayWithObject:@[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"no"]];  // Java: prepare
     [self startX11Clients:clients
-                 together:NO
+                 together:YES
                       env:env
                        gl:YES
                   prepare:^BOOL(NSURL *root) {
