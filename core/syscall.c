@@ -6,6 +6,7 @@
 #include "procs.h"
 #include "linux_abi.h"
 #include "md_signal.h"
+#include "profile.h"
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -302,6 +303,10 @@ static void report_proc(struct md_proc *p, void *arg) {
         uint64_t now = md_host_thread_cpu_ns(t->host), used = now > t->cpu_ns_seen ? now - t->cpu_ns_seen : 0;
         t->cpu_ns_seen = now;
         all += used;
+        // Where it ran since the last report, if it was sampled; sampled from now on if it was busy (a quarter of a
+        // core or more).
+        md_profile_report(p, t);
+        t->profile_hot = elapsed && used * 4 >= elapsed;
         for (int k = 0; k < 8; k++) {
             if (used <= top[k].ns) continue;
             memmove(&top[k + 1], &top[k], (7 - (size_t)k) * sizeof(top[0]));
@@ -328,6 +333,7 @@ void md_native_thread_report(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     uint64_t now = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec, elapsed = last ? now - last : 0;
     last = now;
+    md_profile_start();
     md_procs_for_each(report_proc, &elapsed);
 }
 

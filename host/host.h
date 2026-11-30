@@ -72,6 +72,11 @@ int md_host_page_protection(uint64_t addr);
 void md_host_thread_init(void);
 // Processor time a host thread has used, in ns (0 when the host cannot tell).
 uint64_t md_host_thread_cpu_ns(pthread_t thread);
+// Where another host thread is running, for the profiler: its pc, read while it is stopped for a moment (0 when the
+// host cannot tell).
+uint64_t md_host_sample_pc(pthread_t thread);
+// Names the host code at pc as "image+0xoffset" (the image's base name); false when it is in no loaded image.
+bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.
 void md_host_thread_exit(void);
 // Makes ctx reachable through the thread register while this host thread runs guest code.

@@ -114,6 +114,8 @@ struct md_thread {
     uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list
     char name[16];          // prctl(PR_SET_NAME): Java names its threads ("Server thread")
     uint64_t cpu_ns_seen;   // its host thread's processor time at the last md_native_thread_report
+    bool profile_hot;       // busy at the last report: the profiler samples where it runs (core/profile.c)
+    struct md_profile *profile;
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }

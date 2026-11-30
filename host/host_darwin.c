@@ -127,6 +127,28 @@ int md_host_write_through(uint64_t addr, const void *data, size_t len) {
     return r;
 }
 
+uint64_t md_host_sample_pc(pthread_t thread) {
+    if (!thread || pthread_equal(thread, pthread_self())) return 0;
+    mach_port_t port = pthread_mach_thread_np(thread);
+    if (thread_suspend(port) != KERN_SUCCESS) return 0;
+    arm_thread_state64_t state;
+    mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+    uint64_t pc = thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&state, &n) == KERN_SUCCESS
+                      ? (uint64_t)__darwin_arm_thread_state64_get_pc(state)
+                      : 0;
+    thread_resume(port);
+    return pc;
+}
+
+bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap) {
+    Dl_info info;
+    if (!dladdr((const void *)(uintptr_t)pc, &info) || !info.dli_fname) return false;
+    const char *name = strrchr(info.dli_fname, '/');
+    snprintf(out, cap, "%s+0x%llx", name ? name + 1 : info.dli_fname,
+             (unsigned long long)(pc - (uint64_t)(uintptr_t)info.dli_fbase));
+    return true;
+}
+
 uint64_t md_host_thread_cpu_ns(pthread_t thread) {
     thread_basic_info_data_t info;
     mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;

@@ -30,6 +30,18 @@ int md_host_write_through(uint64_t addr, const void *data, size_t len) {
     return 0;
 }
 
+uint64_t md_host_sample_pc(pthread_t thread) {
+    (void)thread;
+    return 0;  // not on the PC: the profiler is for the phone
+}
+
+bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap) {
+    (void)pc;
+    (void)out;
+    (void)cap;
+    return false;
+}
+
 uint64_t md_host_thread_cpu_ns(pthread_t thread) {
     clockid_t clock;
     struct timespec t;
