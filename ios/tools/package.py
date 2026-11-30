@@ -219,6 +219,7 @@ def guest_root(app):
               # Turns on FEX's Vulkan thunk (FEX_THUNKCONFIG).
               "/opt/pinguin/x86/thunks.json": b'{"ThunksDB": {"Vulkan": 1}}\n',
               "/opt/pinguin/x86/asound.conf": REPO / "selftest/asound.conf",
+              "/opt/pinguin/x86/alsoft.conf": REPO / "selftest/alsoft.conf",
               # The app's own FEX and FEXServer (tools/fex/build-fex.sh), run beside Steam's libraries and thunks.
               "/opt/pinguin/fex/FEX": fex / "FEX", "/opt/pinguin/fex/FEXServer": fex / "FEXServer",
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}

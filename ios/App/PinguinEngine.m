@@ -719,6 +719,7 @@ static BOOL engine_started;
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
         // Sound through ALSA to the app (asound.conf), and the virtual controller where SDL looks without udev.
         NSArray<NSString *> *clientEnv = [@[@"DISPLAY=:0", @"ALSA_CONFIG_PATH=/opt/pinguin/x86/asound.conf",
+                                            @"ALSOFT_CONF=/opt/pinguin/x86/alsoft.conf",
                                             @"SDL_AUDIODRIVER=alsa", @"SDL_JOYSTICK_DEVICE=/dev/input/event0",
                                             @"SDL_JOYSTICK_DISABLE_UDEV=1"] arrayByAddingObjectsFromArray:env];
         unsigned generation = session;
@@ -1218,6 +1219,12 @@ static BOOL engine_started;
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    // FEX keeps writing new code next to code it runs. Each write opened the page and retired every translation of
+    // it: in a world, about 5000 pages a second and 60000 blocks translated again unchanged, the cache reset every
+    // 10 s, 1 to 9 frames a second. A page opened once is left writable instead, and its translations check their
+    // code each time they are entered (build 109 had this: 138 pages a second, 5000 blocks). Read when Pinguin first
+    // starts in the app.
+    setenv("MD_NATIVE_SELFCHECK", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
