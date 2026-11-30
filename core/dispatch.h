@@ -79,6 +79,9 @@ struct md_stats {
     // Cache lines a program that keeps its own instruction cache coherent said it wrote (ic ivau), and the
     // translations that retired.
     _Atomic uint64_t ic_lines, ic_blocks;
+    // Write faults FEX gets in memory it write-protected to see code change: on the page it protected, and on a
+    // neighbour that shares the host page with it (reported to FEX as a write to its page, 4 KiB in 16).
+    _Atomic uint64_t smc_faults, smc_neighbour_faults;
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

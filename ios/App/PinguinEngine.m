@@ -837,6 +837,7 @@ static BOOL engine_started;
     __block uint64_t last_faults = md_stats.write_faults, last_fault_ns = md_stats.write_fault_ns;
     __block uint64_t last_remade = md_stats.remade;
     __block uint64_t last_ic_lines = md_stats.ic_lines, last_ic_blocks = md_stats.ic_blocks;
+    __block uint64_t last_smc = md_stats.smc_faults, last_smc_near = md_stats.smc_neighbour_faults;
     __block BOOL dumped = NO;
     struct rusage first;
     if (!getrusage(RUSAGE_SELF, &first))
@@ -930,6 +931,13 @@ static BOOL engine_started;
                                               (ic_blocks - last_ic_blocks) / 10]];
         last_ic_lines = ic_lines;
         last_ic_blocks = ic_blocks;
+        // FEX's own view of code changes: writes to x86 code it protected, and writes next to it on the same host
+        // page that it is told about as writes to that code (it drops and compiles that code again).
+        uint64_t smc = md_stats.smc_faults, smc_near = md_stats.smc_neighbour_faults;
+        [self emit:[NSString stringWithFormat:@"x86 code writes: %llu/s to protected code, %llu/s next to it",
+                                              (smc - last_smc) / 10, (smc_near - last_smc_near) / 10]];
+        last_smc = smc;
+        last_smc_near = smc_near;
         // Which guest threads used the processor, by the name the program gave them.
         md_native_thread_report();
         last_faults = faults;

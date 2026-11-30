@@ -258,6 +258,8 @@ uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr) {
         if (!other && tracked(m)) other = m;
     }
     if (own && (own->prot & MD_PROT_WRITE) && other) reported = other->start > pg ? other->start : pg;
+    if (own && tracked(own)) atomic_fetch_add(&md_stats.smc_faults, 1);
+    else if (reported != addr) atomic_fetch_add(&md_stats.smc_neighbour_faults, 1);
     pthread_mutex_unlock(&p->lock);
     return reported;
 }
