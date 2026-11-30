@@ -82,6 +82,7 @@ struct md_stats {
     // Write faults FEX gets in memory it write-protected to see code change: on the page it protected, and on a
     // neighbour that shares the host page with it (reported to FEX as a write to its page, 4 KiB in 16).
     _Atomic uint64_t smc_faults, smc_neighbour_faults;
+    _Atomic uint64_t smc_in_place;  // of the neighbours, stores done in place instead (md_store_in_place)
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

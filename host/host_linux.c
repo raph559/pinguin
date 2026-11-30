@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "host.h"
 #include "ctx_layout.h"
+#include "storeemu.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
@@ -10,6 +11,24 @@
 #include <string.h>
 #include <time.h>
 #include <ucontext.h>
+
+// Through /proc/self/mem, which writes past the page protection; the guest's mapping keeps it all along.
+int md_host_write_through(uint64_t addr, const void *data, size_t len) {
+    static int fd = -2, works = -1;
+    if (fd == -2) fd = open("/proc/self/mem", O_RDWR | O_CLOEXEC);
+    if (fd < 0 || !works) return -1;
+    if (pwrite(fd, data, len, (off_t)addr) != (ssize_t)len) return -1;
+    if (works < 0) {
+        works = !memcmp((const void *)(uintptr_t)addr, data, len);  // qemu-user may map guest memory elsewhere
+        if (!works) {
+            static const char line[] = "MD NATIVE write through /proc/self/mem did not reach the guest's memory: off\n";
+            ssize_t ignored = write(2, line, sizeof(line) - 1);
+            (void)ignored;
+            return -1;
+        }
+    }
+    return 0;
+}
 
 uint64_t md_host_thread_cpu_ns(pthread_t thread) {
     clockid_t clock;
@@ -130,6 +149,26 @@ extern uint64_t md_fault_rec[4];
 void md_common_exit(void);
 void md_fault_exit(void);
 
+// A store next to code FEX protects (md_store_in_place): done here, the thread resumes after it.
+static bool store_in_place(void *ctx, ucontext_t *uc, uint64_t addr) {
+    uint32_t word = *(const uint32_t *)(uintptr_t)uc->uc_mcontext.pc;
+    const __uint128_t *v = NULL;
+    if (md_store_needs_vectors(word)) {
+        for (size_t at = 0; at + 8 <= sizeof(uc->uc_mcontext.__reserved);) {
+            const struct _aarch64_ctx *head = (const void *)&uc->uc_mcontext.__reserved[at];
+            if (!head->magic || !head->size) break;
+            if (head->magic == FPSIMD_MAGIC) { v = ((const struct fpsimd_context *)head)->vregs; break; }
+            at += head->size;
+        }
+        if (!v) return false;
+    }
+    uint64_t *x = (uint64_t *)uc->uc_mcontext.regs, sp = uc->uc_mcontext.sp;
+    if (!md_store_in_place(ctx, word, addr, x, &sp, v)) return false;
+    uc->uc_mcontext.sp = sp;
+    uc->uc_mcontext.pc += 4;
+    return true;
+}
+
 static void on_fault(int sig, siginfo_t *info, void *context) {
     ucontext_t *uc = context;
     uint64_t pc = uc->uc_mcontext.pc;
@@ -140,6 +179,8 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
     if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(((const uint64_t *)(uintptr_t)thread_reg)[CTX_HOST_TPIDR / 8]));
     bool misaligned = sig == SIGBUS && info->si_code == BUS_ADRALN;  // no protection change would cure it
     bool handled = !misaligned && md_fault_from_host((uint64_t)(uintptr_t)info->si_addr);
+    if (!handled && in_guest && sig == SIGSEGV && info->si_code == SEGV_ACCERR)
+        handled = store_in_place((void *)(uintptr_t)thread_reg, uc, (uint64_t)(uintptr_t)info->si_addr);
     if (!handled && in_guest) {
         md_cache_restore_borrowed((const void *)(uintptr_t)thread_reg, pc, (uint64_t *)uc->uc_mcontext.regs,
                                   (uint64_t *)&uc->uc_mcontext.sp);

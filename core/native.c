@@ -14,6 +14,7 @@
 #include "threads.h"
 #include "procs.h"
 #include "translate.h"
+#include "storeemu.h"
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
@@ -354,18 +355,41 @@ int md_native_run(const md_native_config *cfg) {
         int64_t mapped, peak;
         md_mm_stats(&mapped, &peak);
         md_log(p, "stats mapped_mib=%lld mapped_peak_mib=%lld pipe_peak_kib=%lld blocks=%llu lookups=%llu "
-                  "far_chains=%llu cache_bytes=%llu resets=%llu write_faults=%llu pages_checked=%llu stale_exits=%llu",
+                  "far_chains=%llu cache_bytes=%llu resets=%llu write_faults=%llu pages_checked=%llu stale_exits=%llu "
+                  "smc=%llu smc_near=%llu smc_in_place=%llu ic_lines=%llu",
                (long long)(mapped >> 20), (long long)(peak >> 20), (long long)(md_pipe_peak_bytes() >> 10),
                (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.lookup_exits,
                (unsigned long long)md_stats.far_chains, (unsigned long long)md_cache_used(),
                (unsigned long long)md_stats.resets, (unsigned long long)md_stats.write_faults,
-               (unsigned long long)md_stats.pages_checked, (unsigned long long)md_stats.stale_exits);
+               (unsigned long long)md_stats.pages_checked, (unsigned long long)md_stats.stale_exits,
+               (unsigned long long)md_stats.smc_faults, (unsigned long long)md_stats.smc_neighbour_faults,
+               (unsigned long long)md_stats.smc_in_place, (unsigned long long)md_stats.ic_lines);
     }
     return p->exit_status;
 }
 
 bool md_fault_from_host(uint64_t addr) {
     return md_snapshot_fault(addr) || md_watch_write_fault(addr);
+}
+
+// A store next to x86 code FEX protects, in the same host page, faults only because of that neighbour: done here,
+// FEX no longer hears of it as a write to its code, which it dropped and compiled again although it had not changed
+// (hundreds of times a second while Java installs compiled code in Minecraft). Stores into the protected code itself,
+// and anything that is not a plain store, still go to FEX.
+bool md_store_in_place(void *context, uint32_t word, uint64_t addr, uint64_t x[31], uint64_t *sp, const __uint128_t *v) {
+    static int off = -1;
+    if (off < 0) off = getenv("MD_NATIVE_NO_STORE_IN_PLACE") != NULL;
+    md_ctx *ctx = context;
+    struct md_store s;
+    if (off || !md_store_decode(word, x, *sp, v, &s)) return false;
+    if (addr < s.addr || addr >= s.addr + s.len) return false;  // not the access that faulted
+    if (!md_mm_neighbour_write(ctx->thread->proc, s.addr, s.len)) return false;
+    if (s.release) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (md_host_write_through(s.addr, s.data, s.len)) return false;
+    if (s.writeback == 31) *sp = s.writeback_value;
+    else if (s.writeback >= 0) x[s.writeback] = s.writeback_value;
+    atomic_fetch_add(&md_stats.smc_in_place, 1);
+    return true;
 }
 
 void md_guest_fault(void *context, int sig, int code, uint64_t addr) {

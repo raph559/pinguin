@@ -2,6 +2,7 @@
 // for code-write and guest faults, and Darwin-to-Linux constant translation.
 #include "host.h"
 #include "ctx_layout.h"
+#include "storeemu.h"
 #include <TargetConditionals.h>
 #include <errno.h>
 #include <mach/mach_error.h>
@@ -86,6 +87,44 @@ int md_host_jit_reserve(size_t size, md_jit_region *out) {
     out->rx = (void *)(uintptr_t)rx;
     out->size = size;
     return 0;
+}
+
+// Through a second mapping of the same pages, made writable for the moment: the guest's mapping keeps its protection
+// all along, so a write another thread makes meanwhile to the protected part still faults.
+int md_host_write_through(uint64_t addr, const void *data, size_t len) {
+    static int works = -1;  // the first write is read back through the guest's mapping
+    if (!works) return -1;
+    uint64_t page_size = (uint64_t)getpagesize(), page = addr & ~(page_size - 1);
+    mach_vm_size_t size = ((addr + len - 1) | (page_size - 1)) + 1 - page;
+    mach_vm_address_t alias = 0;
+    vm_prot_t cur, max;
+    if (mach_vm_remap(mach_task_self(), &alias, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(), page, FALSE, &cur, &max,
+                      VM_INHERIT_NONE) != KERN_SUCCESS)
+        return -1;
+    int r = -1;
+    if ((max & VM_PROT_WRITE) &&
+        vm_protect(mach_task_self(), (vm_address_t)alias, (vm_size_t)size, FALSE, VM_PROT_READ | VM_PROT_WRITE) ==
+            KERN_SUCCESS) {
+        uint8_t *to = (uint8_t *)(uintptr_t)(alias + (addr - page));
+        // One access where the original store was one: another thread reading it must not see it half written.
+        if (len == 8 && !(addr & 7)) __atomic_store_n((uint64_t *)to, *(const uint64_t *)data, __ATOMIC_SEQ_CST);
+        else if (len == 4 && !(addr & 3)) __atomic_store_n((uint32_t *)to, *(const uint32_t *)data, __ATOMIC_SEQ_CST);
+        else if (len == 2 && !(addr & 1)) __atomic_store_n((uint16_t *)to, *(const uint16_t *)data, __ATOMIC_SEQ_CST);
+        else memcpy(to, data, len);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        r = 0;
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)alias, (vm_size_t)size);
+    if (!r && works < 0) {
+        works = !memcmp((const void *)(uintptr_t)addr, data, len);
+        if (!works) {
+            static const char line[] = "MD NATIVE write through a second mapping did not reach the first: off\n";
+            ssize_t ignored = write(2, line, sizeof(line) - 1);
+            (void)ignored;
+            return -1;
+        }
+    }
+    return r;
 }
 
 uint64_t md_host_thread_cpu_ns(pthread_t thread) {
@@ -364,6 +403,29 @@ static void *ctx_of_thread(mach_port_t thread) {
     return ctx;
 }
 
+// A store next to code FEX protects (md_store_in_place): done here, the thread resumes after it.
+static bool store_in_place(void *ctx, mach_port_t thread, uint64_t pc, uint64_t addr, arm_thread_state64_t *state) {
+    uint32_t word = *(const uint32_t *)(uintptr_t)pc;
+    uint64_t x[31], sp = __darwin_arm_thread_state64_get_sp(*state);
+    memcpy(x, state->__x, sizeof(state->__x));
+    x[29] = (uint64_t)__darwin_arm_thread_state64_get_fp(*state);
+    x[30] = (uint64_t)__darwin_arm_thread_state64_get_lr(*state);
+    arm_neon_state64_t neon;
+    const __uint128_t *v = NULL;
+    if (md_store_needs_vectors(word)) {
+        mach_msg_type_number_t n = ARM_NEON_STATE64_COUNT;
+        if (thread_get_state(thread, ARM_NEON_STATE64, (thread_state_t)&neon, &n) != KERN_SUCCESS) return false;
+        v = neon.__v;
+    }
+    if (!md_store_in_place(ctx, word, addr, x, &sp, v)) return false;
+    memcpy(state->__x, x, sizeof(state->__x));
+    __darwin_arm_thread_state64_set_fp(*state, x[29]);
+    __darwin_arm_thread_state64_set_lr_fptr(*state, (void *)(uintptr_t)x[30]);
+    __darwin_arm_thread_state64_set_sp(*state, sp);
+    __darwin_arm_thread_state64_set_pc_fptr(*state, (void *)(uintptr_t)(pc + 4));
+    return true;
+}
+
 static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
     uint64_t pc = __darwin_arm_thread_state64_get_pc(*state);
     uint64_t addr = req->code_count > 1 ? (uint64_t)req->code[1] : pc;
@@ -375,6 +437,9 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
     if (!md_cache_contains(pc)) return KERN_FAILURE;
     void *ctx = ctx_of_thread(req->thread.name);
     if (!ctx) return KERN_FAILURE;
+    if (req->exception == EXC_BAD_ACCESS && !misaligned && req->code[0] == KERN_PROTECTION_FAILURE &&
+        store_in_place(ctx, req->thread.name, pc, addr, state))
+        return KERN_SUCCESS;
     int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : misaligned ? 7 : 11;
     md_guest_fault(ctx, sig, !misaligned && req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1, addr);
     md_guest_fault_host(ctx, (uint64_t)req->code[0], pc);

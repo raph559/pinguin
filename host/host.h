@@ -82,3 +82,10 @@ bool md_fault_from_host(uint64_t addr);
 void md_guest_fault(void *ctx, int sig, int code, uint64_t addr);
 // Adds the host's own view of that fault (Mach exception code or si_code, faulting host pc) for the crash log.
 void md_guest_fault_host(void *ctx, uint64_t host_code, uint64_t host_pc);
+// A write fault at addr by the store `word` in translated code, with the registers it ran with (x0 to x30 and sp;
+// v, the vector registers, may be NULL until md_store_needs_vectors says they are needed). True when the store was
+// done in place, the registers updated (pre- and post-indexing): the caller then resumes after the instruction.
+bool md_store_in_place(void *ctx, uint32_t word, uint64_t addr, uint64_t x[31], uint64_t *sp, const __uint128_t *v);
+// Writes len bytes at addr through memory the guest has write-protected, without changing that protection.
+// 0, or -1 when the host cannot.
+int md_host_write_through(uint64_t addr, const void *data, size_t len);

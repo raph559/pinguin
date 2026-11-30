@@ -264,6 +264,26 @@ uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr) {
     return reported;
 }
 
+bool md_mm_neighbour_write(struct md_proc *p, uint64_t addr, uint64_t len) {
+    if (!len || !reports_neighbours(p)) return false;
+    uint64_t page = md_mm_page(), first = addr & ~(page - 1), last = (addr + len - 1) & ~(page - 1), end = addr + len;
+    bool covered = true, protected_near = false;
+    pthread_mutex_lock(&p->lock);
+    uint64_t at = addr;  // the bytes not yet found in a writable, unprotected mapping
+    for (size_t i = 0; i < p->nmaps; i++) {
+        const struct md_mapping *m = &p->maps[i];
+        if (m->start >= last + page) break;
+        if (m->end <= first) continue;
+        if (tracked(m)) {
+            protected_near = true;
+            if (m->start < end && m->end > addr) covered = false;  // the write itself touches protected code
+        }
+        if (m->start <= at && at < m->end && (m->prot & MD_PROT_WRITE) && !tracked(m)) at = m->end < end ? m->end : end;
+    }
+    pthread_mutex_unlock(&p->lock);
+    return covered && protected_near && at >= end;
+}
+
 // Sets one host page's protection to the union of the guest ranges it holds; false if it holds none.
 static bool apply_page_prot(struct md_proc *p, uint64_t pg) {
     uint64_t page = md_mm_page();

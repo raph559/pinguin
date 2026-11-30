@@ -22,6 +22,9 @@ void md_mm_forget_all(struct md_proc *p);
 uint64_t md_mm_page(void);
 // Where a fault on writing `addr` is to be reported to the program (see core/sys_mm.c).
 uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr);
+// Whether a write of [addr, addr + len) lies in writable guest pages FEX does not protect, in a host page that holds
+// one it protects (so it faulted only for that neighbour): it may then be done in place.
+bool md_mm_neighbour_write(struct md_proc *p, uint64_t addr, uint64_t len);
 // Unmaps host pages without touching the map (callers already dropped the ranges from it).
 void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end);
 // Unmaps everything the process owns (not memory borrowed from a frozen parent) and empties its map.
