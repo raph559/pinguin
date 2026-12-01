@@ -49,9 +49,9 @@ static BOOL engine_started;
 
 - (instancetype)init {
     if ((self = [super init])) _queue = dispatch_queue_create("pinguin.engine", DISPATCH_QUEUE_SERIAL);
-    // MD_NATIVE_FEX_JIT=native runs FEX's code as it is instead of translated (core/jitpool.c), its code memory the end
-    // of the region the debugger authorises at start. Off until a guest signal handler's return stops breaking bash
-    // (FEX test 5) and Minecraft's start.
+    // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
+    // debugger authorises at start.
+    setenv("MD_NATIVE_FEX_JIT", "native", 0);
     return self;
 }
 

@@ -85,6 +85,12 @@ void md_jit_written(uint64_t addr, size_t len) {
     else if (addr - md_native_lo < size) md_host_jit_flush((void *)(uintptr_t)addr, len);
 }
 
+bool md_jit_pool_page(uint64_t addr) {
+    if (!region.size) return false;
+    uint64_t rx = rx_base(), rw = (uint64_t)(uintptr_t)region.rw;
+    return addr - rx < region.size || addr - rw < region.size;
+}
+
 // Under the lock: the region exists, or the mode is off for good.
 static bool ready(struct md_proc *p) {
     static bool told;

@@ -40,6 +40,9 @@ void md_jit_adopt(const md_jit_region *r);
 // Bytes of FEX's code memory the layer itself wrote (a fork's parent put back as it was): the processor must not run
 // what its instruction cache still holds from before. Any address may be given.
 void md_jit_written(uint64_t addr, size_t len);
+// Whether addr is in FEX's code memory, either view: always writable where it is written, so a fork's restore must not
+// re-protect it (on Linux the one view is also where it runs).
+bool md_jit_pool_page(uint64_t addr);
 
 long md_jit_syscall(md_ctx *ctx);
 // Gives back everything p was given (it ended, or replaced its image).

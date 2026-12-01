@@ -217,7 +217,7 @@ static void restore_opened(struct md_proc *p) {
     for (size_t i = 0; i < p->nopened; i++) {
         uint64_t page = p->opened[i].page;
         md_watch_range_changed(page, page + len, true, 0);
-        md_mprotect((void *)(uintptr_t)page, len, PROT_READ | PROT_WRITE);
+        if (!md_jit_pool_page(page)) md_mprotect((void *)(uintptr_t)page, len, PROT_READ | PROT_WRITE);
         if (p->opened[i].copy) {
             if (memcmp((const void *)(uintptr_t)page, p->opened[i].copy, len))
                 memcpy((void *)(uintptr_t)page, p->opened[i].copy, len);
@@ -268,7 +268,8 @@ static bool lazy_enabled(void) {
 // Whether fork copies this mapping at once, and so needs that much memory for it.
 static bool copied_at_once(const struct md_mapping *m, uint64_t sp) {
     bool stack = m->start <= sp && sp < m->end;
-    return !lazy_enabled() || stack || m->end - m->start <= EAGER_LIMIT;
+    // FEX's code memory is never made read-only: where it is written on iOS, where it also runs on Linux.
+    return !lazy_enabled() || stack || m->pool || m->end - m->start <= EAGER_LIMIT;
 }
 
 static bool private_writable(const struct md_mapping *m) {
@@ -377,7 +378,7 @@ static uint64_t copy_back(const struct md_snapshot *s) {
         const char *saved = (const char *)s->copy + (at - s->start);
         if (!memcmp((const void *)(uintptr_t)at, saved, n)) continue;
         md_watch_range_changed(host, host + page, true, 0);
-        md_mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
+        if (!md_jit_pool_page(host)) md_mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
         memcpy((void *)(uintptr_t)at, saved, n);
         md_jit_written(at, n);  // FEX's code the child changed (block links): not run from the instruction cache
         written += n;
@@ -402,7 +403,7 @@ static bool zero_run(void *context, uint64_t start, uint64_t end) {
         while (i < n / 8 && !words[i]) i++;
         if (i == n / 8) continue;
         md_watch_range_changed(host, host + page, true, 0);
-        md_mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
+        if (!md_jit_pool_page(host)) md_mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
         memset((void *)(uintptr_t)at, 0, n);
         md_jit_written(at, n);
         z->zeroed += n;

@@ -159,7 +159,9 @@ void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int
 
 void md_mm_record_pool(struct md_proc *p, uint64_t start, uint64_t end, int prot) {
     pthread_mutex_lock(&p->lock);
-    insert_range(p, down(start), up(end), prot, MD_MAP_SHARED | MD_MAP_ANONYMOUS);
+    // Private, as FEX maps it on Linux: a fork child runs in its parent's memory here, and the code it compiles into
+    // its parent's buffers and the links it patches there must be undone when it execs or exits (procs.c).
+    insert_range(p, down(start), up(end), prot, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS);
     size_t i = first_after(p, down(start));
     if (i < p->nmaps && p->maps[i].start == down(start)) p->maps[i].pool = true;
     pthread_mutex_unlock(&p->lock);
@@ -891,7 +893,7 @@ SYS(madvise) {
     for (size_t i = 0; i < p->nmaps; i++) {
         const struct md_mapping *m = &p->maps[i];
         if (m->end <= start || m->start >= end) continue;
-        if (m->inherited || (m->flags & MD_MAP_SHARED) || !(m->flags & MD_MAP_ANONYMOUS)) continue;
+        if (m->inherited || m->pool || (m->flags & MD_MAP_SHARED) || !(m->flags & MD_MAP_ANONYMOUS)) continue;
         uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
         uint64_t whole = up(s), whole_end = down(e);
         if (whole < whole_end) {
