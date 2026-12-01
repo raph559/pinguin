@@ -1,6 +1,7 @@
-// Guest audio. The engine hands over a socket per open of /dev/pinguin-audio; a thread reads it into a small ring
-// that the audio engine plays from. Reading only as fast as the ring empties makes the guest's writes wait, so its
-// audio clock is the phone's.
+// Guest audio. The engine hands over a socket per sound stream (Pinguin's sound card, core/sound.c, sends 48 kHz stereo
+// as its clock plays it; /dev/pinguin-audio sends what is written to it); a thread reads it into a small ring that the
+// audio engine plays from. Playing starts, and starts again after the ring ran dry, once 30 ms are in hand: the card
+// delivers every 5 ms and the engine takes 10 to 20 ms at a time.
 #import <AVFoundation/AVFoundation.h>
 #import "AudioOut.h"
 #include "mdnative.h"
@@ -8,11 +9,12 @@
 #include <stdatomic.h>
 #include <unistd.h>
 
-enum { RING_FRAMES = 4096, CHANNELS = 2 };  // about 85 ms
+enum { RING_FRAMES = 4096, CHANNELS = 2, RESERVE_FRAMES = 1440 };  // about 85 ms; 30 ms
 
 static int16_t ring[RING_FRAMES * CHANNELS];
 static _Atomic uint64_t written, played;  // frames
 static AVAudioEngine *engine;
+static bool waiting = true;  // for the reserve; render thread only
 static pthread_mutex_t reader_lock = PTHREAD_MUTEX_INITIALIZER;  // one guest stream fills the ring at a time
 
 static void *read_stream(void *argument) {
@@ -69,7 +71,10 @@ void pinguin_audio_start(void) {
            renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *timestamp, AVAudioFrameCount count,
                                  AudioBufferList *output) {
                uint64_t from = atomic_load(&played), ready = atomic_load(&written) - from;
+               if (waiting && ready < RESERVE_FRAMES) ready = 0;
+               else waiting = false;
                AVAudioFrameCount n = (AVAudioFrameCount)MIN((uint64_t)count, ready);
+               if (n < count) waiting = true;
                for (UInt32 c = 0; c < output->mNumberBuffers && c < CHANNELS; c++) {
                    float *out = output->mBuffers[c].mData;
                    for (AVAudioFrameCount i = 0; i < count; i++)

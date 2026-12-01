@@ -8,6 +8,7 @@
 #include "syscall.h"
 #include "vfs.h"
 #include "devices.h"
+#include "sound.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -364,7 +365,9 @@ static long stat_path(md_ctx *ctx, int dirfd, uint64_t path, int at_flags, struc
         struct md_file *f = md_fd_get(p, dirfd);
         if (!f) return -MD_EBADF;
         long r = 0;
-        if (f->kind == MD_FILE_HOST) {
+        if (f->device > 0) {
+            md_device_stat(f->device, out);  // the character device, not the socket behind it
+        } else if (f->kind == MD_FILE_HOST) {
             if (fstat(f->host_fd, &st)) r = HOSTERR();
             else md_host_stat_to_linux(&st, out);
         } else {
@@ -881,6 +884,12 @@ SYS(ioctl) {
     long r = -MD_ENOTTY;
     if (f->device == MD_DEVICE_GAMEPAD && (((unsigned)a1 >> 8) & 0xff) == 'E') {
         r = md_gamepad_ioctl((unsigned)a1, G(a2));
+        md_file_unref(f);
+        return r;
+    }
+    if (f->device == MD_DEVICE_SND_PCM || f->device == MD_DEVICE_SND_CTL) {
+        r = f->device == MD_DEVICE_SND_PCM ? md_sound_pcm_ioctl(f, (unsigned)a1, G(a2))
+                                           : md_sound_ctl_ioctl(f, (unsigned)a1, G(a2));
         md_file_unref(f);
         return r;
     }

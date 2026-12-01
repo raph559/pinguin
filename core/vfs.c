@@ -105,7 +105,7 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
         if (is_virtual_dir(work)) continue;
         struct stat s;
         if (fstatat(p->root_fd, md_vfs_host_rel(work), &s, AT_SYMLINK_NOFOLLOW) != 0) {
-            if (errno == ENOENT && (last || !strcmp(work, "/dev") || !strcmp(work, "/dev/input"))) {
+            if (errno == ENOENT && (last || !strcmp(work, "/dev") || md_device_at(work) < 0)) {
                 if (last) break;
                 continue;  // the device files are synthesized even when the root has no /dev
             }
@@ -449,12 +449,12 @@ int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_
 
 int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md_file **out) {
     int device = md_device_at(abs);
-    if (device == MD_DEVICE_INPUT_DIR) {
+    if (device == MD_DEVICE_INPUT_DIR || device == MD_DEVICE_SND_DIR) {
         struct md_file *f = md_file_host(-1, flags & ~MD_O_CLOEXEC, abs);
         if (!f) return -MD_ENOMEM;
         f->kind = MD_FILE_PROC;
         f->synthetic_dir = true;
-        f->synthetic = strdup("event0\n");
+        f->synthetic = strdup(device == MD_DEVICE_INPUT_DIR ? "event0\n" : "controlC0\npcmC0D0p\n");
         f->synthetic_len = f->synthetic ? strlen(f->synthetic) : 0;
         *out = f;
         return 0;

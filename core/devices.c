@@ -2,6 +2,7 @@
 // 360 pad, which SDL and Godot know by its identifiers.
 #include "devices.h"
 #include "mdnative.h"
+#include "sound.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -98,6 +99,9 @@ int md_device_at(const char *abs) {
     if (!strcmp(abs, "/dev/input")) return MD_DEVICE_INPUT_DIR;
     if (!strcmp(abs, "/dev/input/event0")) return MD_DEVICE_GAMEPAD;
     if (!strcmp(abs, "/dev/pinguin-audio")) return MD_DEVICE_AUDIO;
+    if (!strcmp(abs, "/dev/snd")) return MD_DEVICE_SND_DIR;
+    if (!strcmp(abs, "/dev/snd/controlC0")) return MD_DEVICE_SND_CTL;
+    if (!strcmp(abs, "/dev/snd/pcmC0D0p")) return MD_DEVICE_SND_PCM;
     return 0;
 }
 
@@ -121,7 +125,18 @@ static int pair(int type, int buffer, int *guest, int *ours) {
     return 0;
 }
 
+int md_device_audio_stream(void) {
+    int guest, ours = -1;
+    pthread_mutex_lock(&lock);
+    if (audio_sink && !pair(SOCK_STREAM, 8192, &guest, &ours)) audio_sink(ours, audio_context);
+    pthread_mutex_unlock(&lock);
+    if (ours < 0) return -1;
+    fcntl(guest, F_SETFL, fcntl(guest, F_GETFL) | O_NONBLOCK);
+    return guest;
+}
+
 int md_device_open(int device, const char *abs, int flags, struct md_file **out) {
+    if (device == MD_DEVICE_SND_CTL || device == MD_DEVICE_SND_PCM) return md_sound_open(device, flags, out);
     int guest, ours;
     pthread_mutex_lock(&lock);
     int r = 0;
@@ -155,14 +170,18 @@ void md_device_stat(int device, struct md_linux_stat *st) {
     st->st_nlink = 1;
     st->st_uid = st->st_gid = 1000;
     st->st_blksize = 4096;
-    if (device == MD_DEVICE_INPUT_DIR) {
+    if (device == MD_DEVICE_INPUT_DIR || device == MD_DEVICE_SND_DIR) {
         st->st_mode = S_IFDIR | 0755;
         st->st_nlink = 2;
         return;
     }
     st->st_mode = S_IFCHR | 0666;
-    // Linux numbers: input major 13, event devices from minor 64.
-    st->st_rdev = device == MD_DEVICE_GAMEPAD ? (13u << 8) | 64 : (14u << 8) | 3;
+    // Linux numbers: input major 13, event devices from minor 64; sound major 116 (control 0, playback 16).
+    st->st_rdev = device == MD_DEVICE_GAMEPAD   ? (13u << 8) | 64
+                  : device == MD_DEVICE_SND_CTL ? (116u << 8) | 0
+                  : device == MD_DEVICE_SND_PCM ? (116u << 8) | 16
+                                                : (14u << 8) | 3;
+    st->st_ino = (uint64_t)device;
 }
 
 static void set_bit(uint8_t *map, size_t size, unsigned bit) {

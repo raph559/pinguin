@@ -739,7 +739,8 @@ SYS(mmap) {
     if (!(flags & MD_MAP_ANONYMOUS)) {
         f = md_fd_get(p, (int)a4);
         if (!f) return -MD_EBADF;
-        if (f->kind != MD_FILE_HOST) { md_file_unref(f); return -MD_ENODEV; }
+        // The layer's devices map nothing: alsa-lib then reads a sound card's status through ioctls.
+        if (f->kind != MD_FILE_HOST || f->device) { md_file_unref(f); return -MD_ENODEV; }
         host_fd = f->host_fd;
     }
     if (a5 & 4095) { if (f) md_file_unref(f); return -MD_EINVAL; }

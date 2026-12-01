@@ -1,0 +1,869 @@
+// A sound card as Linux's ALSA drivers present one: /dev/snd/controlC0 and the playback device /dev/snd/pcmC0D0p, with
+// the ioctls alsa-lib's "hw" plugin uses, so any program's alsa-lib (x86 under FEX or ARM) plays through it as on a PC.
+//
+// Pinguin's audio device used to be a pipe the app drained as it played, behind ALSA's "file" plugin. It had no clock:
+// ALSA always reported room for a whole buffer, a program wrote all of it, and the write waited until the app had
+// played what came before. OpenAL Soft writes under its device lock, so every other OpenAL call waited too, and
+// Minecraft's render thread, waiting for its sound thread, drew almost nothing.
+//
+// Here a stream keeps its frames in a ring of the size the program chose, and a clock consumes them in real time (at
+// the stream's rate, converted to the app's 48 kHz stereo and handed to its sink), so ALSA sees how much room there
+// really is: a write waits only when the buffer is full, as with a real card, and poll() says when there is room. Any
+// rate is played as it comes (the app converts), so ALSA's own rate converter, which goes wrong under FEX, is not needed.
+// One playback stream at a time; a second open gets EBUSY, as a card without mixing would answer.
+#include "sound.h"
+#include "devices.h"
+#include "linux_abi.h"
+#include "pipe.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+// ---- Linux's ALSA interface (include/uapi/sound/asound.h), LP64 ----
+
+struct snd_interval { uint32_t min, max, flags; };  // flags: openmin 1, openmax 2, integer 4, empty 8
+enum { I_OPENMIN = 1, I_OPENMAX = 2, I_INTEGER = 4, I_EMPTY = 8 };
+struct snd_mask { uint32_t bits[8]; };
+struct snd_pcm_hw_params {
+    uint32_t flags;
+    struct snd_mask masks[3];  // access, format, subformat
+    struct snd_mask mres[5];
+    struct snd_interval intervals[12];
+    struct snd_interval ires[9];
+    uint32_t rmask, cmask, info, msbits, rate_num, rate_den;
+    uint64_t fifo_size;
+    unsigned char reserved[64];
+};
+_Static_assert(sizeof(struct snd_pcm_hw_params) == 608, "hw params");
+enum { P_ACCESS, P_FORMAT, P_SUBFORMAT, P_FIRST_INTERVAL = 8 };
+enum { SAMPLE_BITS, FRAME_BITS, CHANNELS, RATE, PERIOD_TIME, PERIOD_SIZE, PERIOD_BYTES, PERIODS, BUFFER_TIME,
+       BUFFER_SIZE, BUFFER_BYTES, TICK_TIME, INTERVALS };
+enum { ACCESS_RW_INTERLEAVED = 3, FORMAT_S16_LE = 2, FORMAT_FLOAT_LE = 14, SUBFORMAT_STD = 0 };
+enum { INFO_INTERLEAVED = 0x100, INFO_BLOCK_TRANSFER = 0x10000, INFO_PAUSE = 0x80000 };
+
+struct snd_pcm_sw_params {
+    int32_t tstamp_mode;
+    uint32_t period_step, sleep_min;
+    uint64_t avail_min, xfer_align, start_threshold, stop_threshold, silence_threshold, silence_size, boundary;
+    uint32_t proto, tstamp_type;
+    unsigned char reserved[56];
+};
+_Static_assert(sizeof(struct snd_pcm_sw_params) == 136, "sw params");
+
+struct linux_timespec { int64_t sec, nsec; };
+struct snd_pcm_status {
+    int32_t state, pad;
+    struct linux_timespec trigger_tstamp, tstamp;
+    uint64_t appl_ptr, hw_ptr;
+    int64_t delay;
+    uint64_t avail, avail_max, overrange;
+    int32_t suspended_state;
+    uint32_t audio_tstamp_data;
+    struct linux_timespec audio_tstamp, driver_tstamp;
+    uint32_t audio_tstamp_accuracy;
+    unsigned char reserved[20];
+};
+_Static_assert(sizeof(struct snd_pcm_status) == 152, "status");
+
+struct snd_pcm_mmap_status {
+    int32_t state, pad1;
+    uint64_t hw_ptr;
+    struct linux_timespec tstamp;
+    int32_t suspended_state, pad2;
+    struct linux_timespec audio_tstamp;
+};
+struct snd_pcm_mmap_control { uint64_t appl_ptr, avail_min; };
+struct snd_pcm_sync_ptr {
+    uint32_t flags, pad;
+    union { struct snd_pcm_mmap_status status; unsigned char reserved[64]; } s;
+    union { struct snd_pcm_mmap_control control; unsigned char reserved[64]; } c;
+};
+_Static_assert(sizeof(struct snd_pcm_sync_ptr) == 136, "sync ptr");
+enum { SYNC_PTR_HWSYNC = 1, SYNC_PTR_APPL = 2, SYNC_PTR_AVAIL_MIN = 4 };
+
+struct snd_xferi { int64_t result; uint64_t buf; uint64_t frames; };
+struct snd_pcm_channel_info { uint32_t channel, pad; int64_t offset; uint32_t first, step; };
+
+struct snd_pcm_info {
+    uint32_t device, subdevice;
+    int32_t stream, card;
+    unsigned char id[64], name[80], subname[32];
+    int32_t dev_class, dev_subclass;
+    uint32_t subdevices_count, subdevices_avail;
+    unsigned char sync[16];
+    unsigned char reserved[64];
+};
+_Static_assert(sizeof(struct snd_pcm_info) == 288, "pcm info");
+
+struct snd_ctl_card_info {
+    int32_t card, pad;
+    unsigned char id[16], driver[16], name[32], longname[80], reserved_[16], mixername[80], components[128];
+};
+_Static_assert(sizeof(struct snd_ctl_card_info) == 376, "card info");
+
+struct snd_ctl_elem_list {
+    uint32_t offset, space, used, count;
+    uint64_t pids;
+    unsigned char reserved[50];
+};
+
+enum { STATE_OPEN, STATE_SETUP, STATE_PREPARED, STATE_RUNNING, STATE_XRUN, STATE_DRAINING, STATE_PAUSED };
+
+#define IOC(dir, type, nr, size) (((unsigned)(dir) << 30) | ((unsigned)(size) << 16) | ((unsigned)(type) << 8) | (nr))
+enum { IOC_NONE = 0, IOC_W = 1, IOC_R = 2, IOC_RW = 3 };
+#define PCM_IOCTL(dir, nr, size) IOC(dir, 'A', nr, size)
+#define CTL_IOCTL(dir, nr, size) IOC(dir, 'U', nr, size)
+
+// ---- interval arithmetic, as the kernel's (sound/core/pcm_lib.c) ----
+
+static bool i_empty(const struct snd_interval *i) { return i->flags & I_EMPTY; }
+static void i_none(struct snd_interval *i) { i->flags |= I_EMPTY; }
+static bool i_single(const struct snd_interval *i) {
+    return !i_empty(i) && (i->min == i->max || (i->min + 1 == i->max && (i->flags & (I_OPENMIN | I_OPENMAX))));
+}
+static uint32_t i_value(const struct snd_interval *i) { return (i->flags & I_OPENMIN) ? i->max : i->min; }
+
+static uint32_t div32(uint32_t a, uint32_t b, uint32_t *r) {
+    if (!b) { *r = 0; return UINT32_MAX; }
+    *r = a % b;
+    return a / b;
+}
+static uint32_t mul32(uint32_t a, uint32_t b) {
+    if (!b) return 0;
+    return UINT32_MAX / b < a ? UINT32_MAX : a * b;
+}
+static uint32_t muldiv32(uint32_t a, uint32_t b, uint32_t c, uint32_t *r) {
+    uint64_t n = (uint64_t)a * b;
+    if (!c) { *r = 0; return UINT32_MAX; }
+    uint64_t q = n / c;
+    if (q >= UINT32_MAX) { *r = 0; return UINT32_MAX; }
+    *r = (uint32_t)(n % c);
+    return (uint32_t)q;
+}
+
+// Narrows i to v; 1 when it changed, 0 when not, -1 when nothing is left.
+static int i_refine(struct snd_interval *i, const struct snd_interval *v) {
+    int changed = 0;
+    if (i_empty(i)) return -1;
+    if (i->min < v->min) { i->min = v->min; i->flags = (i->flags & ~I_OPENMIN) | (v->flags & I_OPENMIN); changed = 1; }
+    else if (i->min == v->min && !(i->flags & I_OPENMIN) && (v->flags & I_OPENMIN)) { i->flags |= I_OPENMIN; changed = 1; }
+    if (i->max > v->max) { i->max = v->max; i->flags = (i->flags & ~I_OPENMAX) | (v->flags & I_OPENMAX); changed = 1; }
+    else if (i->max == v->max && !(i->flags & I_OPENMAX) && (v->flags & I_OPENMAX)) { i->flags |= I_OPENMAX; changed = 1; }
+    if (!(i->flags & I_INTEGER) && (v->flags & I_INTEGER)) { i->flags |= I_INTEGER; changed = 1; }
+    if (i->flags & I_INTEGER) {
+        if (i->flags & I_OPENMIN) { i->min++; i->flags &= ~I_OPENMIN; }
+        if (i->flags & I_OPENMAX) { i->max--; i->flags &= ~I_OPENMAX; }
+    } else if (!(i->flags & (I_OPENMIN | I_OPENMAX)) && i->min == i->max) {
+        i->flags |= I_INTEGER;
+    }
+    if (i->min > i->max || (i->min == i->max && (i->flags & (I_OPENMIN | I_OPENMAX)))) { i_none(i); return -1; }
+    return changed;
+}
+
+static struct snd_interval i_make(uint32_t min, uint32_t max, bool integer) {
+    return (struct snd_interval){min, max, integer ? I_INTEGER : 0};
+}
+
+static void i_mul(const struct snd_interval *a, const struct snd_interval *b, struct snd_interval *c) {
+    if (i_empty(a) || i_empty(b)) { i_none(c); return; }
+    c->min = mul32(a->min, b->min);
+    c->max = mul32(a->max, b->max);
+    c->flags = ((a->flags | b->flags) & I_OPENMIN) | ((a->flags | b->flags) & I_OPENMAX) |
+               ((a->flags & b->flags) & I_INTEGER);
+}
+
+static void i_div(const struct snd_interval *a, const struct snd_interval *b, struct snd_interval *c) {
+    uint32_t r;
+    if (i_empty(a) || i_empty(b)) { i_none(c); return; }
+    c->flags = 0;
+    c->min = div32(a->min, b->max, &r);
+    if (r || (a->flags & I_OPENMIN) || (b->flags & I_OPENMAX)) c->flags |= I_OPENMIN;
+    if (b->min > 0) {
+        c->max = div32(a->max, b->min, &r);
+        if (r) { c->max++; c->flags |= I_OPENMAX; }
+        else if ((a->flags & I_OPENMAX) || (b->flags & I_OPENMIN)) c->flags |= I_OPENMAX;
+    } else {
+        c->max = UINT32_MAX;
+    }
+}
+
+static void i_muldivk(const struct snd_interval *a, const struct snd_interval *b, uint32_t k, struct snd_interval *c) {
+    uint32_t r;
+    if (i_empty(a) || i_empty(b)) { i_none(c); return; }
+    c->flags = 0;
+    c->min = muldiv32(a->min, b->min, k, &r);
+    if (r || ((a->flags | b->flags) & I_OPENMIN)) c->flags |= I_OPENMIN;
+    c->max = muldiv32(a->max, b->max, k, &r);
+    if (r) { c->max++; c->flags |= I_OPENMAX; }
+    else if ((a->flags | b->flags) & I_OPENMAX) c->flags |= I_OPENMAX;
+}
+
+static void i_mulkdiv(const struct snd_interval *a, uint32_t k, const struct snd_interval *b, struct snd_interval *c) {
+    uint32_t r;
+    if (i_empty(a) || i_empty(b)) { i_none(c); return; }
+    c->flags = 0;
+    c->min = muldiv32(a->min, k, b->max, &r);
+    if (r || (a->flags & I_OPENMIN) || (b->flags & I_OPENMAX)) c->flags |= I_OPENMIN;
+    if (b->min > 0) {
+        c->max = muldiv32(a->max, k, b->min, &r);
+        if (r) { c->max++; c->flags |= I_OPENMAX; }
+        else if ((a->flags & I_OPENMAX) || (b->flags & I_OPENMIN)) c->flags |= I_OPENMAX;
+    } else {
+        c->max = UINT32_MAX;
+    }
+}
+
+static bool m_test(const struct snd_mask *m, unsigned bit) { return bit < 256 && (m->bits[bit >> 5] >> (bit & 31)) & 1; }
+static bool m_empty(const struct snd_mask *m) {
+    for (int i = 0; i < 8; i++) if (m->bits[i]) return false;
+    return true;
+}
+static int m_refine(struct snd_mask *m, const struct snd_mask *v) {
+    int changed = 0;
+    for (int i = 0; i < 8; i++) {
+        uint32_t n = m->bits[i] & v->bits[i];
+        if (n != m->bits[i]) changed = 1;
+        m->bits[i] = n;
+    }
+    return m_empty(m) ? -1 : changed;
+}
+static unsigned m_first(const struct snd_mask *m) {
+    for (unsigned b = 0; b < 256; b++) if (m_test(m, b)) return b;
+    return 0;
+}
+static void m_set_only(struct snd_mask *m, unsigned bit) {
+    memset(m, 0, sizeof(*m));
+    m->bits[bit >> 5] = 1u << (bit & 31);
+}
+
+static unsigned format_bits(unsigned format) {
+    return format == FORMAT_S16_LE ? 16 : format == FORMAT_FLOAT_LE ? 32 : 0;
+}
+
+// The card's limits, and the relations between parameters the kernel keeps (snd_pcm_hw_constraints_init). Returns
+// the parameters changed as a bit mask (cmask), or -1 when the request cannot be met.
+static int refine(struct snd_pcm_hw_params *p) {
+    uint32_t changed = 0;
+    struct snd_mask access = {{0}}, format = {{0}}, subformat = {{0}};
+    access.bits[0] = 1u << ACCESS_RW_INTERLEAVED;
+    format.bits[0] = 1u << FORMAT_S16_LE | 1u << FORMAT_FLOAT_LE;
+    subformat.bits[0] = 1u << SUBFORMAT_STD;
+    const struct snd_mask *limits[3] = {&access, &format, &subformat};
+    for (int k = 0; k < 3; k++) {
+        int r = m_refine(&p->masks[k], limits[k]);
+        if (r < 0) return -1;
+        if (r) changed |= 1u << k;
+    }
+    const struct snd_interval hw[INTERVALS] = {
+        [SAMPLE_BITS] = i_make(16, 32, true), [FRAME_BITS] = i_make(16, 64, true), [CHANNELS] = i_make(1, 2, true),
+        [RATE] = i_make(8000, 192000, true), [PERIOD_TIME] = i_make(0, UINT32_MAX, false),
+        [PERIOD_SIZE] = i_make(16, 16384, true), [PERIOD_BYTES] = i_make(32, 16384 * 8, true),
+        [PERIODS] = i_make(2, 64, true), [BUFFER_TIME] = i_make(0, UINT32_MAX, false),
+        [BUFFER_SIZE] = i_make(32, 65536, true), [BUFFER_BYTES] = i_make(64, 65536 * 8, true),
+        [TICK_TIME] = i_make(0, UINT32_MAX, false),
+    };
+    struct snd_interval *in = p->intervals;
+    for (int k = 0; k < INTERVALS; k++) {
+        int r = i_refine(&in[k], &hw[k]);
+        if (r < 0) return -1;
+        if (r) changed |= 1u << (P_FIRST_INTERVAL + k);
+    }
+    for (int round = 0; round < 32; round++) {
+        uint32_t before = changed;
+        struct snd_interval t;
+        int r;
+#define APPLY(target, expr)                                                                                            \
+    do {                                                                                                               \
+        expr;                                                                                                          \
+        r = i_refine(&in[target], &t);                                                                                 \
+        if (r < 0) return -1;                                                                                          \
+        if (r) changed |= 1u << (P_FIRST_INTERVAL + (target));                                                         \
+    } while (0)
+        // Sample bits from the formats left, and formats from the sample bits.
+        uint32_t lo = UINT32_MAX, hi = 0;
+        for (unsigned f = 0; f < 32; f++) {
+            if (!m_test(&p->masks[P_FORMAT], f)) continue;
+            unsigned bits = format_bits(f);
+            if (bits < in[SAMPLE_BITS].min || bits > in[SAMPLE_BITS].max) {
+                p->masks[P_FORMAT].bits[0] &= ~(1u << f);
+                changed |= 1u << P_FORMAT;
+                continue;
+            }
+            if (bits < lo) lo = bits;
+            if (bits > hi) hi = bits;
+        }
+        if (m_empty(&p->masks[P_FORMAT])) return -1;
+        APPLY(SAMPLE_BITS, t = i_make(lo, hi, true));
+        APPLY(SAMPLE_BITS, i_div(&in[FRAME_BITS], &in[CHANNELS], &t));
+        APPLY(FRAME_BITS, i_mul(&in[SAMPLE_BITS], &in[CHANNELS], &t));
+        APPLY(FRAME_BITS, i_mulkdiv(&in[PERIOD_BYTES], 8, &in[PERIOD_SIZE], &t));
+        APPLY(FRAME_BITS, i_mulkdiv(&in[BUFFER_BYTES], 8, &in[BUFFER_SIZE], &t));
+        APPLY(CHANNELS, i_div(&in[FRAME_BITS], &in[SAMPLE_BITS], &t));
+        APPLY(RATE, i_mulkdiv(&in[PERIOD_SIZE], 1000000, &in[PERIOD_TIME], &t));
+        APPLY(RATE, i_mulkdiv(&in[BUFFER_SIZE], 1000000, &in[BUFFER_TIME], &t));
+        APPLY(PERIODS, i_div(&in[BUFFER_SIZE], &in[PERIOD_SIZE], &t));
+        APPLY(PERIOD_SIZE, i_div(&in[BUFFER_SIZE], &in[PERIODS], &t));
+        APPLY(PERIOD_SIZE, i_mulkdiv(&in[PERIOD_BYTES], 8, &in[FRAME_BITS], &t));
+        APPLY(PERIOD_SIZE, i_muldivk(&in[PERIOD_TIME], &in[RATE], 1000000, &t));
+        APPLY(BUFFER_SIZE, i_mul(&in[PERIOD_SIZE], &in[PERIODS], &t));
+        APPLY(BUFFER_SIZE, i_mulkdiv(&in[BUFFER_BYTES], 8, &in[FRAME_BITS], &t));
+        APPLY(BUFFER_SIZE, i_muldivk(&in[BUFFER_TIME], &in[RATE], 1000000, &t));
+        APPLY(PERIOD_BYTES, i_muldivk(&in[PERIOD_SIZE], &in[FRAME_BITS], 8, &t));
+        APPLY(BUFFER_BYTES, i_muldivk(&in[BUFFER_SIZE], &in[FRAME_BITS], 8, &t));
+        APPLY(PERIOD_TIME, i_mulkdiv(&in[PERIOD_SIZE], 1000000, &in[RATE], &t));
+        APPLY(BUFFER_TIME, i_mulkdiv(&in[BUFFER_SIZE], 1000000, &in[RATE], &t));
+#undef APPLY
+        if (changed == before) break;
+    }
+    p->info = INFO_INTERLEAVED | INFO_BLOCK_TRANSFER | INFO_PAUSE;
+    if (i_single(&in[SAMPLE_BITS])) p->msbits = i_value(&in[SAMPLE_BITS]);
+    if (i_single(&in[RATE])) { p->rate_num = i_value(&in[RATE]); p->rate_den = 1; }
+    p->fifo_size = 0;
+    return (int)changed;
+}
+
+// ---- streams ----
+
+struct stream {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    int poll_fd, peer_fd;      // a dup of the guest's socket end, and the other end: poll() readiness (set_ready)
+    bool ready_now;
+    int state;
+    unsigned format, channels, rate, frame_bytes;
+    uint64_t period_size, buffer_size, boundary, avail_min, start_threshold, stop_threshold;
+    uint8_t *ring;             // buffer_size frames
+    uint64_t hw, appl;         // frames played and written since prepare (not wrapped)
+    uint64_t started_ns, consumed_at_start;
+    struct linux_timespec trigger;
+    // Conversion to the app's 48 kHz stereo.
+    double phase, step;
+    float prev[2];
+    int sink_fd;               // the app's audio input, or -1 (the PC tests: played to nowhere)
+};
+
+static pthread_mutex_t streams_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct stream *playing;   // the one open playback stream
+static pthread_t clock_thread;
+static bool clock_started;
+
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+static struct linux_timespec ts_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (struct linux_timespec){t.tv_sec, t.tv_nsec};
+}
+
+static uint64_t queued(const struct stream *s) { return s->appl - s->hw; }
+static uint64_t room(const struct stream *s) { return s->buffer_size - queued(s); }
+
+// poll() on the guest's file says writable exactly when ALSA could write: the socket behind it is kept full otherwise.
+static void set_ready(struct stream *s) {
+    bool active = s->state == STATE_PREPARED || s->state == STATE_RUNNING || s->state == STATE_DRAINING ||
+                  s->state == STATE_PAUSED;
+    bool ready = !active || (s->state != STATE_DRAINING && room(s) >= (s->avail_min ? s->avail_min : 1));
+    if (ready == s->ready_now) return;
+    char buf[1024];
+    if (ready) {
+        while (recv(s->peer_fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {}
+    } else {
+        memset(buf, 0, sizeof(buf));
+        while (send(s->poll_fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {}
+    }
+    s->ready_now = ready;
+}
+
+static float sample_at(const struct stream *s, const uint8_t *frame, unsigned channel) {
+    unsigned c = s->channels == 1 ? 0 : channel;
+    if (s->format == FORMAT_S16_LE) {
+        int16_t v;
+        memcpy(&v, frame + c * 2, 2);
+        return (float)v / 32768.0f;
+    }
+    float v;
+    memcpy(&v, frame + c * 4, 4);
+    return v;
+}
+
+// Hands converted audio to the app, dropping what does not fit; a frame is never cut, or the app's stereo would swap.
+static void sink_send(struct stream *s, const void *data, size_t len) {
+    if (s->sink_fd < 0) return;
+    ssize_t n = send(s->sink_fd, data, len, MSG_DONTWAIT);
+    if (n <= 0 || n % 4 == 0) return;
+    const uint8_t *rest = (const uint8_t *)data + n;
+    size_t left = 4 - (size_t)n % 4;
+    for (int tries = 0; left && tries < 1000; tries++) {
+        ssize_t m = send(s->sink_fd, rest, left, MSG_DONTWAIT);
+        if (m > 0) { rest += m; left -= (size_t)m; continue; }
+        if (m < 0 && errno != EAGAIN && errno != EWOULDBLOCK) break;
+        struct timespec t = {0, 200000};
+        nanosleep(&t, NULL);
+    }
+}
+
+// Plays n frames from the ring at hw: converted to 48 kHz stereo 16-bit and sent to the app's sink.
+static void play_frames(struct stream *s, uint64_t n) {
+    int16_t out[1024 * 2];
+    size_t produced = 0;
+    for (uint64_t k = 0; k < n; k++) {
+        const uint8_t *frame = s->ring + ((s->hw + k) % s->buffer_size) * s->frame_bytes;
+        float cur[2] = {sample_at(s, frame, 0), sample_at(s, frame, 1)};
+        // Output frames that fall between the previous source frame and this one.
+        while (s->phase <= 1.0) {
+            for (int c = 0; c < 2; c++) {
+                float v = s->prev[c] + (cur[c] - s->prev[c]) * (float)s->phase;
+                v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+                out[produced * 2 + (size_t)c] = (int16_t)(v * 32767.0f + (v < 0 ? -0.5f : 0.5f));
+            }
+            produced++;
+            s->phase += s->step;
+            if (produced == 1024) {
+                sink_send(s, out, sizeof(out));
+                produced = 0;
+            }
+        }
+        s->phase -= 1.0;
+        s->prev[0] = cur[0];
+        s->prev[1] = cur[1];
+    }
+    if (produced) sink_send(s, out, produced * 4);
+}
+
+// Every 5 ms: the running stream plays the frames its clock says are due. (The app keeps its own small reserve before
+// it plays, ios/App/AudioOut.m: reading ahead here would shorten the buffer the program sees.)
+static void *clock_main(void *unused) {
+    (void)unused;
+    bool active = false;
+    for (;;) {
+        struct timespec t = {0, active ? 5000000 : 20000000};
+        nanosleep(&t, NULL);
+        active = false;
+        pthread_mutex_lock(&streams_lock);
+        struct stream *s = playing;
+        if (s) {
+            pthread_mutex_lock(&s->lock);
+            if (s->state == STATE_RUNNING || s->state == STATE_DRAINING) {
+                active = true;
+                uint64_t due = (now_ns() - s->started_ns) * s->rate / 1000000000u + s->consumed_at_start;
+                uint64_t want = due > s->hw ? due - s->hw : 0, have = queued(s), n = want < have ? want : have;
+                if (n) {
+                    play_frames(s, n);
+                    s->hw += n;
+                }
+                if (s->state == STATE_DRAINING && !queued(s)) {
+                    s->state = STATE_SETUP;
+                } else if (due > s->hw && s->state == STATE_RUNNING && room(s) >= s->stop_threshold) {
+                    s->state = STATE_XRUN;  // ran dry: as a card does, it stops until prepared again
+                } else if (due > s->hw) {
+                    // Behind but not stopped: the clock waits for the program rather than run ahead of it.
+                    s->started_ns = now_ns();
+                    s->consumed_at_start = s->hw;
+                }
+                set_ready(s);
+                pthread_cond_broadcast(&s->changed);
+            }
+            pthread_mutex_unlock(&s->lock);
+        }
+        pthread_mutex_unlock(&streams_lock);
+    }
+    return NULL;
+}
+
+static void start_locked(struct stream *s) {
+    s->state = STATE_RUNNING;
+    s->started_ns = now_ns();
+    s->consumed_at_start = s->hw;
+    s->trigger = ts_now();
+}
+
+static void stream_free(void *object) {
+    struct stream *s = object;
+    pthread_mutex_lock(&streams_lock);
+    if (playing == s) playing = NULL;
+    pthread_mutex_unlock(&streams_lock);
+    close(s->poll_fd);
+    close(s->peer_fd);
+    if (s->sink_fd >= 0) close(s->sink_fd);
+    free(s->ring);
+    pthread_mutex_destroy(&s->lock);
+    pthread_cond_destroy(&s->changed);
+    free(s);
+}
+
+static void fill_status(struct stream *s, struct snd_pcm_status *st) {
+    memset(st, 0, sizeof(*st));
+    st->state = s->state;
+    st->trigger_tstamp = s->trigger;
+    st->tstamp = ts_now();
+    uint64_t wrap = s->boundary ? s->boundary : UINT64_MAX;
+    st->appl_ptr = s->appl % wrap;
+    st->hw_ptr = s->hw % wrap;
+    st->delay = (int64_t)queued(s);
+    st->avail = room(s);
+    st->avail_max = st->avail;
+    st->audio_tstamp = st->tstamp;
+}
+
+// Copies frames in, waiting for room unless the file is non-blocking. Returns frames written or -errno.
+static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames, bool nonblock) {
+    uint64_t done = 0;
+    pthread_mutex_lock(&s->lock);
+    while (done < frames) {
+        if (s->state == STATE_XRUN) { pthread_mutex_unlock(&s->lock); return done ? (long)done : -MD_EPIPE; }
+        if (s->state != STATE_PREPARED && s->state != STATE_RUNNING && s->state != STATE_PAUSED) {
+            pthread_mutex_unlock(&s->lock);
+            return done ? (long)done : -MD_EBADFD;
+        }
+        uint64_t space = room(s);
+        if (!space) {
+            if (nonblock) break;
+            pthread_mutex_unlock(&s->lock);
+            int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+            if (r) return done ? (long)done : r;
+            pthread_mutex_lock(&s->lock);
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_nsec += 20000000;
+            if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+            if (!room(s)) pthread_cond_timedwait(&s->changed, &s->lock, &until);
+            continue;
+        }
+        uint64_t n = frames - done < space ? frames - done : space;
+        for (uint64_t k = 0; k < n; k++)
+            memcpy(s->ring + ((s->appl + k) % s->buffer_size) * s->frame_bytes, data + (done + k) * s->frame_bytes,
+                   s->frame_bytes);
+        s->appl += n;
+        done += n;
+        if (s->state == STATE_PREPARED && queued(s) >= (s->start_threshold ? s->start_threshold : 1)) start_locked(s);
+    }
+    set_ready(s);
+    pthread_mutex_unlock(&s->lock);
+    return done ? (long)done : -MD_EAGAIN;
+}
+
+static long drain(struct stream *s) {
+    pthread_mutex_lock(&s->lock);
+    if (s->state == STATE_PREPARED && queued(s)) start_locked(s);
+    if (s->state == STATE_RUNNING) s->state = STATE_DRAINING;
+    while (s->state == STATE_DRAINING) {
+        pthread_mutex_unlock(&s->lock);
+        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        if (r) return r;
+        pthread_mutex_lock(&s->lock);
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 20000000;
+        if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+        if (s->state == STATE_DRAINING) pthread_cond_timedwait(&s->changed, &s->lock, &until);
+    }
+    if (s->state != STATE_XRUN) s->state = STATE_SETUP;
+    set_ready(s);
+    pthread_mutex_unlock(&s->lock);
+    return 0;
+}
+
+static long hw_params(struct stream *s, struct snd_pcm_hw_params *p) {
+    if (refine(p) < 0) return -MD_EINVAL;
+    // Choose what is still open, as the kernel does: first values, the largest buffer.
+    struct snd_interval *in = p->intervals;
+    for (int k = 0; k < 3; k++) m_set_only(&p->masks[k], m_first(&p->masks[k]));
+    static const int order[] = {CHANNELS, RATE, PERIOD_SIZE, PERIODS};
+    for (unsigned k = 0; k < sizeof(order) / sizeof(order[0]); k++) {
+        if (refine(p) < 0) return -MD_EINVAL;
+        struct snd_interval *i = &in[order[k]];
+        if (!i_single(i)) { uint32_t v = i_value(i); *i = i_make(v, v, true); }
+    }
+    if (refine(p) < 0 || !i_single(&in[BUFFER_SIZE])) return -MD_EINVAL;
+    pthread_mutex_lock(&s->lock);
+    s->format = m_first(&p->masks[P_FORMAT]);
+    s->channels = i_value(&in[CHANNELS]);
+    s->rate = i_value(&in[RATE]);
+    s->frame_bytes = format_bits(s->format) / 8 * s->channels;
+    s->period_size = i_value(&in[PERIOD_SIZE]);
+    s->buffer_size = i_value(&in[BUFFER_SIZE]);
+    free(s->ring);
+    s->ring = calloc(s->buffer_size, s->frame_bytes);
+    s->boundary = s->buffer_size;
+    while (s->boundary * 2 <= (uint64_t)INT64_MAX - s->buffer_size) s->boundary *= 2;
+    s->avail_min = s->period_size;
+    s->start_threshold = 1;
+    s->stop_threshold = s->buffer_size;
+    s->step = (double)s->rate / 48000.0;
+    s->phase = 1.0;
+    s->prev[0] = s->prev[1] = 0;
+    s->hw = s->appl = 0;
+    s->state = s->ring ? STATE_SETUP : STATE_OPEN;
+    set_ready(s);
+    pthread_mutex_unlock(&s->lock);
+    return s->ring ? 0 : -MD_ENOMEM;
+}
+
+static void fill_info(struct snd_pcm_info *info, bool for_ctl_query) {
+    uint32_t device = info->device;
+    memset(info, 0, sizeof(*info));
+    info->device = for_ctl_query ? device : 0;
+    info->stream = 0;  // playback
+    info->card = 0;
+    strcpy((char *)info->id, "Pinguin");
+    strcpy((char *)info->name, "Pinguin");
+    strcpy((char *)info->subname, "subdevice #0");
+    info->subdevices_count = 1;
+    info->subdevices_avail = playing ? 0 : 1;
+}
+
+long md_sound_pcm_ioctl(struct md_file *f, unsigned long request, void *arg) {
+    struct stream *s = f->object;
+    bool nonblock = f->status_flags & MD_O_NONBLOCK;
+    switch ((unsigned)request) {
+    case PCM_IOCTL(IOC_R, 0x00, 4): *(int *)arg = 0x0002000e; return 0;  // protocol 2.0.14
+    case PCM_IOCTL(IOC_R, 0x01, sizeof(struct snd_pcm_info)): fill_info(arg, false); return 0;
+    case PCM_IOCTL(IOC_W, 0x02, 4): case PCM_IOCTL(IOC_W, 0x03, 4): case PCM_IOCTL(IOC_W, 0x04, 4): return 0;
+    case PCM_IOCTL(IOC_RW, 0x10, sizeof(struct snd_pcm_hw_params)): {
+        struct snd_pcm_hw_params *p = arg;
+        int r = refine(p);
+        if (r < 0) return -MD_EINVAL;
+        p->cmask = (uint32_t)r;
+        return 0;
+    }
+    case PCM_IOCTL(IOC_RW, 0x11, sizeof(struct snd_pcm_hw_params)): return hw_params(s, arg);
+    case PCM_IOCTL(IOC_NONE, 0x12, 0):
+        pthread_mutex_lock(&s->lock);
+        s->state = STATE_OPEN;
+        set_ready(s);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    case PCM_IOCTL(IOC_RW, 0x13, sizeof(struct snd_pcm_sw_params)): {
+        struct snd_pcm_sw_params *sw = arg;
+        pthread_mutex_lock(&s->lock);
+        if (s->state == STATE_OPEN) { pthread_mutex_unlock(&s->lock); return -MD_EBADFD; }
+        s->avail_min = sw->avail_min ? sw->avail_min : 1;
+        s->start_threshold = sw->start_threshold;
+        s->stop_threshold = sw->stop_threshold;
+        if (sw->boundary) s->boundary = sw->boundary;
+        set_ready(s);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    }
+    case PCM_IOCTL(IOC_R, 0x20, sizeof(struct snd_pcm_status)):
+    case PCM_IOCTL(IOC_RW, 0x24, sizeof(struct snd_pcm_status)):
+        pthread_mutex_lock(&s->lock);
+        fill_status(s, arg);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    case PCM_IOCTL(IOC_R, 0x21, 8): {
+        pthread_mutex_lock(&s->lock);
+        long r = s->state == STATE_XRUN ? -MD_EPIPE : 0;
+        *(int64_t *)arg = (int64_t)queued(s);
+        pthread_mutex_unlock(&s->lock);
+        return r;
+    }
+    case PCM_IOCTL(IOC_NONE, 0x22, 0): return s->state == STATE_XRUN ? -MD_EPIPE : 0;
+    case PCM_IOCTL(IOC_RW, 0x23, sizeof(struct snd_pcm_sync_ptr)): {
+        struct snd_pcm_sync_ptr *sp = arg;
+        pthread_mutex_lock(&s->lock);
+        // The program's own appl_ptr is not taken (writes advance it here), its avail_min is.
+        if (!(sp->flags & SYNC_PTR_AVAIL_MIN) && sp->c.control.avail_min) s->avail_min = sp->c.control.avail_min;
+        uint64_t wrap = s->boundary ? s->boundary : UINT64_MAX;
+        memset(&sp->s, 0, sizeof(sp->s));
+        sp->s.status.state = s->state;
+        sp->s.status.hw_ptr = s->hw % wrap;
+        sp->s.status.tstamp = ts_now();
+        sp->s.status.audio_tstamp = sp->s.status.tstamp;
+        sp->c.control.appl_ptr = s->appl % wrap;
+        sp->c.control.avail_min = s->avail_min;
+        set_ready(s);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    }
+    case PCM_IOCTL(IOC_NONE, 0x40, 0):  // prepare
+        pthread_mutex_lock(&s->lock);
+        if (s->state == STATE_OPEN) { pthread_mutex_unlock(&s->lock); return -MD_EBADFD; }
+        s->state = STATE_PREPARED;
+        s->hw = s->appl = 0;
+        s->phase = 1.0;
+        set_ready(s);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    case PCM_IOCTL(IOC_NONE, 0x41, 0):  // reset
+        pthread_mutex_lock(&s->lock);
+        s->appl = s->hw;
+        set_ready(s);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    case PCM_IOCTL(IOC_NONE, 0x42, 0):  // start
+        pthread_mutex_lock(&s->lock);
+        if (s->state != STATE_PREPARED) { pthread_mutex_unlock(&s->lock); return -MD_EBADFD; }
+        start_locked(s);
+        set_ready(s);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    case PCM_IOCTL(IOC_NONE, 0x43, 0):  // drop
+        pthread_mutex_lock(&s->lock);
+        if (s->state != STATE_OPEN) s->state = STATE_SETUP;
+        s->hw = s->appl;
+        set_ready(s);
+        pthread_cond_broadcast(&s->changed);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    case PCM_IOCTL(IOC_NONE, 0x44, 0): return drain(s);
+    case PCM_IOCTL(IOC_W, 0x45, 4): {  // pause
+        pthread_mutex_lock(&s->lock);
+        if (*(int *)arg && s->state == STATE_RUNNING) {
+            s->state = STATE_PAUSED;
+        } else if (!*(int *)arg && s->state == STATE_PAUSED) {
+            start_locked(s);
+        }
+        set_ready(s);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    }
+    case PCM_IOCTL(IOC_W, 0x46, 8): case PCM_IOCTL(IOC_W, 0x49, 8): *(uint64_t *)arg = 0; return 0;  // rewind, forward
+    case PCM_IOCTL(IOC_W, 0x50, sizeof(struct snd_xferi)): {
+        struct snd_xferi *x = arg;
+        long r = write_frames(s, (const uint8_t *)(uintptr_t)x->buf, x->frames, nonblock);
+        x->result = r;
+        return r < 0 ? r : 0;
+    }
+    case PCM_IOCTL(IOC_NONE, 0x47, 0): return -MD_ENOSYS;  // resume: never suspended
+    case PCM_IOCTL(IOC_NONE, 0x48, 0):  // xrun
+        pthread_mutex_lock(&s->lock);
+        if (s->state == STATE_RUNNING || s->state == STATE_PREPARED) s->state = STATE_XRUN;
+        set_ready(s);
+        pthread_cond_broadcast(&s->changed);
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    case PCM_IOCTL(IOC_R, 0x32, sizeof(struct snd_pcm_channel_info)): {  // where a channel lies in the buffer
+        struct snd_pcm_channel_info *c = arg;
+        if (s->state == STATE_OPEN || c->channel >= s->channels) return -MD_EINVAL;
+        c->offset = 0;
+        c->first = c->channel * format_bits(s->format);
+        c->step = s->frame_bytes * 8;
+        return 0;
+    }
+    case PCM_IOCTL(IOC_W, 0x60, 4): case PCM_IOCTL(IOC_NONE, 0x61, 0): return -MD_EINVAL;  // link, unlink
+    default: return -MD_ENOTTY;
+    }
+}
+
+long md_sound_ctl_ioctl(struct md_file *f, unsigned long request, void *arg) {
+    (void)f;
+    switch ((unsigned)request) {
+    case CTL_IOCTL(IOC_R, 0x00, 4): *(int *)arg = 0x00020007; return 0;  // protocol 2.0.7
+    case CTL_IOCTL(IOC_R, 0x01, sizeof(struct snd_ctl_card_info)): {
+        struct snd_ctl_card_info *c = arg;
+        memset(c, 0, sizeof(*c));
+        strcpy((char *)c->id, "Pinguin");
+        strcpy((char *)c->driver, "Pinguin");
+        strcpy((char *)c->name, "Pinguin");
+        strcpy((char *)c->longname, "Pinguin audio");
+        strcpy((char *)c->mixername, "Pinguin");
+        return 0;
+    }
+    case CTL_IOCTL(IOC_RW, 0x10, sizeof(struct snd_ctl_elem_list)): {
+        struct snd_ctl_elem_list *l = arg;
+        l->used = l->count = 0;
+        return 0;
+    }
+    case CTL_IOCTL(IOC_RW, 0x16, 4): *(int *)arg = 0; return 0;  // subscribe events: none come
+    case CTL_IOCTL(IOC_R, 0x30, 4): *(int *)arg = *(int *)arg < 0 ? 0 : -1; return 0;  // next pcm device
+    case CTL_IOCTL(IOC_RW, 0x20, 4): case CTL_IOCTL(IOC_RW, 0x40, 4): *(int *)arg = -1; return 0;  // hwdep, midi: none
+    case CTL_IOCTL(IOC_RW, 0x31, sizeof(struct snd_pcm_info)): {
+        struct snd_pcm_info *info = arg;
+        if (info->device != 0 || info->stream != 0) return -MD_ENOENT;
+        fill_info(info, true);
+        return 0;
+    }
+    case CTL_IOCTL(IOC_W, 0x32, 4): return 0;  // prefer subdevice
+    case CTL_IOCTL(IOC_R, 0xd1, 4): *(int *)arg = 0; return 0;  // power state: D0
+    default: return -MD_ENOTTY;
+    }
+}
+
+// A socket pair whose first end becomes the guest's file.
+static int socket_pair(int *guest, int *ours) {
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds)) return -1;
+    int small = 2048;
+    for (int i = 0; i < 2; i++) {
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+        setsockopt(fds[i], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
+        setsockopt(fds[i], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    }
+    int one = 1;
+    setsockopt(fds[0], SOL_SOCKET, SO_SNDLOWAT, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+    setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    *guest = fds[0];
+    *ours = fds[1];
+    return 0;
+}
+
+static void ctl_free(void *object) { close((int)(intptr_t)object - 1); }
+
+int md_sound_open(int device, int flags, struct md_file **out) {
+    int guest, ours;
+    if (socket_pair(&guest, &ours)) return -MD_ENOMEM;
+    if (flags & MD_O_NONBLOCK) fcntl(guest, F_SETFL, fcntl(guest, F_GETFL) | O_NONBLOCK);
+    struct stream *s = NULL;
+    if (device == MD_DEVICE_SND_PCM) {
+        s = calloc(1, sizeof(*s));
+        if (!s) { close(guest); close(ours); return -MD_ENOMEM; }
+        pthread_mutex_init(&s->lock, NULL);
+        pthread_cond_init(&s->changed, NULL);
+        s->poll_fd = dup(guest);
+        s->peer_fd = ours;
+        s->ready_now = true;
+        s->sink_fd = md_device_audio_stream();
+        pthread_mutex_lock(&streams_lock);
+        bool busy = playing != NULL;
+        if (!busy) playing = s;
+        if (!busy && !clock_started && !pthread_create(&clock_thread, NULL, clock_main, NULL)) {
+            pthread_detach(clock_thread);
+            clock_started = true;
+        }
+        pthread_mutex_unlock(&streams_lock);
+        if (busy) {
+            close(s->poll_fd);
+            if (s->sink_fd >= 0) close(s->sink_fd);
+            pthread_mutex_destroy(&s->lock);
+            pthread_cond_destroy(&s->changed);
+            free(s);
+            close(guest);
+            close(ours);
+            return -MD_EBUSY;
+        }
+    }
+    struct md_file *f = md_file_host(guest, flags & ~MD_O_CLOEXEC, device == MD_DEVICE_SND_PCM ? "/dev/snd/pcmC0D0p"
+                                                                                                : "/dev/snd/controlC0");
+    if (!f) {
+        if (s) stream_free(s);
+        else close(ours);
+        close(guest);
+        return -MD_ENOMEM;
+    }
+    f->device = device;
+    if (s) {
+        f->object = s;
+        f->object_free = stream_free;
+    } else {
+        f->object = (void *)(intptr_t)(ours + 1);  // the control device's other end, kept so it never reads as closed
+        f->object_free = ctl_free;
+    }
+    *out = f;
+    return 0;
+}
