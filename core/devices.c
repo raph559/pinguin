@@ -88,6 +88,14 @@ void md_native_set_gamepad(const md_native_gamepad *state) {
     pthread_mutex_unlock(&lock);
 }
 
+int md_native_gamepad_readers(void) {
+    pthread_mutex_lock(&lock);
+    int n = 0;
+    for (int i = 0; i < MAX_OPEN; i++) n += readers[i] != 0;
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
 void md_native_set_audio_sink(void (*sink)(int fd, void *context), void *context) {
     pthread_mutex_lock(&lock);
     audio_sink = sink;

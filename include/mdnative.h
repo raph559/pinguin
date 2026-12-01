@@ -55,6 +55,20 @@ typedef struct {
     int8_t hat_x, hat_y;
 } md_native_gamepad;
 void md_native_set_gamepad(const md_native_gamepad *state);
+// How many opens of that controller are live: 0 when no guest program reads it (counted as of the last
+// md_native_set_gamepad, which notices the ones closed since).
+int md_native_gamepad_readers(void);
+
+// Keyboard and mouse input into the guest's X session, through its X server's XTEST extension (core/xinput.c): keys by
+// keysym, buttons (1 left, 2 middle, 3 right, 4/5 wheel up/down), and motion by an amount, which games that capture
+// the pointer need (RFB only places it). Open with the server's socket, e.g. "/tmp/.X11-unix/X0": 0, or -1 when no
+// X server answers there. The connection ends by itself with the server. The others return 0, or -1 when it is not
+// open or the keysym has no key.
+int md_native_x11_input_open(const char *socket_path);
+void md_native_x11_input_close(void);
+int md_native_x11_key(uint32_t keysym, int pressed);
+int md_native_x11_button(int button, int pressed);
+int md_native_x11_motion(int dx, int dy);
 
 // What guest programs write to /dev/pinguin-audio (signed 16-bit little-endian stereo at 48 kHz, as Pinguin's ALSA
 // configuration sends it) can be read from the socket `sink` receives at each open; the receiver closes it. Writes

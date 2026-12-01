@@ -729,6 +729,9 @@ static BOOL engine_started;
             if (x11 < 0) usleep(100 * 1000);
         }
         if (x11 >= 0) close(x11);
+        // Keyboard and mouse input by XTEST, for a controller standing in for them (Gamepad.m).
+        if (x11 >= 0 && md_native_x11_input_open("/tmp/.X11-unix/X0") != 0)
+            [self emit:@"controller as keyboard and mouse: the X server did not answer"];
         if (self->_generation != session) { close(fd); return; }
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
         // Sound through ALSA to the app (asound.conf), and the virtual controller where SDL looks without udev.
