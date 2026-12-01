@@ -1280,8 +1280,8 @@ static BOOL engine_started;
                                @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1",
                                // DIAGNOSTIC, to remove: Java logs each time it stops every thread (garbage collection,
                                // recompiling, ...), what for and for how long, to compare with the frame waits.
-                               @"JAVA_TOOL_OPTIONS=-verbose:gc -XX:+PrintGCTimeStamps -XX:+PrintGCApplicationStoppedTime "
-                               @"-XX:+PrintSafepointStatistics -XX:PrintSafepointStatisticsCount=1"]];
+                               [@"JAVA_TOOL_OPTIONS=-verbose:gc -XX:+PrintGCTimeStamps -XX:+PrintGCApplicationStoppedTime "
+                                stringByAppendingString:@"-XX:+PrintSafepointStatistics -XX:PrintSafepointStatisticsCount=1"]]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:YES
