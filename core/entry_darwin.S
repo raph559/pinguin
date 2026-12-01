@@ -186,6 +186,9 @@ _md_lookup:
     ldp x1, x0, [x0]
     eor x1, x1, x17
     cbnz x1, 1f
+    // An empty slot is {0, 0}: a jump to guest address 0 (a call through a null pointer) matches its pc and must
+    // not enter host address 0, which ended the whole app; the miss path gives the guest its SIGSEGV.
+    cbz x0, 1f
     // A thread asked to leave translated code takes the miss path.
     ldr w1, [x16, #CTX_EXIT_REQUEST]
     cbnz w1, 1f

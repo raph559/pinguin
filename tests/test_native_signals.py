@@ -10,7 +10,7 @@ class SignalTests(unittest.TestCase):
         build()
         target = ROOT / "opt/pinguin"
         target.mkdir(parents=True, exist_ok=True)
-        for name in ("segv", "alignfault"):
+        for name in ("segv", "alignfault", "nullcall"):
             (target / name).write_bytes((BUILD / "guest" / name).read_bytes())
             (target / name).chmod(0o755)
 
@@ -26,6 +26,11 @@ class SignalTests(unittest.TestCase):
 
     def test_segfault_status(self):
         result = bash("/opt/pinguin/segv; echo $?")
+        self.assertEqual(result.stdout, b"139\n", result.stderr)
+
+    def test_call_through_null_pointer(self):
+        # An empty fast-lookup slot holds pc 0: a jump to guest address 0 must not take it for a translation.
+        result = bash("/opt/pinguin/nullcall; echo $?")
         self.assertEqual(result.stdout, b"139\n", result.stderr)
 
     def test_crash_log_lists_the_callers(self):
