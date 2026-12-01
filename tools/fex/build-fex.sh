@@ -22,7 +22,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=bcc7374477d590f80ebe64727562c65979325cda
+COMMIT=4a418d622e99a3fe185d5bfc0ceaf06106a255e9
 OUT=$CACHE/fex-pinguin
 
 if [ ! -d "$SRC/.git" ]; then

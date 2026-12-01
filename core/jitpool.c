@@ -14,7 +14,9 @@
 #include <time.h>
 
 enum { MODE_OFF = 0, MODE_ALLOCATES = 1, MODE_NATIVE = 3 };  // the bits FEX reads: 1 allocates, 2 runs natively
-enum { CHUNK = 64 * 1024, MAX_ALLOCS = 1024, THUNK_SIZE = 64, MAX_THUNKS = CHUNK / THUNK_SIZE };
+// The thunks take the region's first chunks: one for each of FEX's functions and of the host libraries' functions its
+// code calls (an OpenGL thunk library alone has hundreds).
+enum { CHUNK = 64 * 1024, MAX_ALLOCS = 1024, THUNK_SIZE = 64, THUNK_CHUNKS = 4, MAX_THUNKS = THUNK_CHUNKS * CHUNK / THUNK_SIZE };
 
 uint64_t md_native_lo, md_native_hi;
 // The exit a thread takes when it leaves FEX's code with every register saved (the host fault and kick handlers).
@@ -30,7 +32,7 @@ static struct alloc { struct md_proc *p; uint64_t rx, size; } allocs[MAX_ALLOCS]
 static size_t nallocs;
 static uint64_t in_use, peak, refused;
 static atomic_uint_fast64_t given, returned;
-static struct { uint64_t target, rx; } thunks[MAX_THUNKS];  // the region's first chunk
+static struct { uint64_t target, rx; } thunks[MAX_THUNKS];  // the region's first chunks
 static size_t nthunks;
 
 static void *kicker(void *unused);
@@ -68,7 +70,7 @@ void md_jit_adopt(const md_jit_region *r) {
     }
     region = *r;
     nchunks = r->size / CHUNK;
-    used[0] = 1;  // thunks
+    memset(used, 1, THUNK_CHUNKS);  // thunks
     md_native_lo = rx_base();
     __atomic_store_n(&md_native_hi, rx_base() + r->size, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&lock);
