@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import "Bench.h"
 #import "PinguinEngine.h"
 #include "mdnative.h"
 #include "RFB.h"
@@ -28,6 +29,8 @@
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height;
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height;
 - (void)clear;
+// A left click at (x, y) of the X screen, as the bench's (Bench.h).
+- (void)clickAtX:(unsigned)x y:(unsigned)y;
 @end
 
 // md_native_set_presenter's callback: guest Vulkan frames for the screen.
@@ -382,6 +385,21 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         }
     });
 }
+- (void)clickAtX:(unsigned)x y:(unsigned)y {
+    MDRFB *rfb = self.rfb;
+    if (!rfb) return;
+    void (^log)(NSString *) = self.log;
+    dispatch_async(self.input, ^{
+        // There first, then pressed and released: Minecraft reads buttons once a frame.
+        md_rfb_pointer(rfb, (uint16_t)x, (uint16_t)y, 0);
+        usleep(60000);
+        md_rfb_pointer(rfb, (uint16_t)x, (uint16_t)y, 1);
+        usleep(100000);
+        int r = md_rfb_pointer(rfb, (uint16_t)x, (uint16_t)y, 0);
+        NSString *line = [NSString stringWithFormat:@"MD NATIVE bench: clicked %u,%u -> %d", x, y, r];
+        if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
+    });
+}
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self sendTouch:touches.anyObject buttons:1]; }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (_buttons) [self sendTouch:touches.anyObject buttons:_buttons];
@@ -410,6 +428,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     NSArray<NSLayoutConstraint *> *_normalLayout, *_fullLayout;
     UIButton *_keyboardButton;
     BOOL _fullScreen;
+    Bench *_bench;  // the bench running, which sees every line of the session
 }
 
 static _Atomic unsigned frames_received;
@@ -465,14 +484,15 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                    [self button:@"FEX test" action:@selector(fexTest)],
                                    [self button:@"Vulkan" action:@selector(vulkanTest)],
                                    [self button:@"x86 cube" action:@selector(x86Cube)],
-                                   [self button:@"OpenGL" action:@selector(openGL)],
-                                   [self button:[self renderTitle] action:@selector(renderScale:)],
-                                   [self button:[self fpsTitle] action:@selector(frameCap:)]];
-    _buttons = [tests arrayByAddingObjectsFromArray:steam];
+                                   [self button:@"OpenGL" action:@selector(openGL)]];
+    NSArray<UIButton *> *settings = @[[self button:[self renderTitle] action:@selector(renderScale:)],
+                                      [self button:[self fpsTitle] action:@selector(frameCap:)],
+                                      [self button:@"Bench" action:@selector(bench)]];
+    _buttons = [[tests arrayByAddingObjectsFromArray:steam] arrayByAddingObjectsFromArray:settings];
     UIStackView *actions = [[UIStackView alloc] init];
     actions.axis = UILayoutConstraintAxisVertical;
     actions.spacing = 8;
-    for (NSArray<UIButton *> *row in @[tests, steam]) {
+    for (NSArray<UIButton *> *row in @[tests, steam, settings]) {
         UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:row];
         line.axis = UILayoutConstraintAxisHorizontal;
         line.distribution = UIStackViewDistributionFillEqually;
@@ -650,6 +670,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 }
 
 - (void)stop {
+    [_bench abandon:@"the session was stopped"];
+    _bench = nil;
     [_stall invalidate];
     self.navigationItem.leftBarButtonItems = nil;
     self.navigationItem.rightBarButtonItem = nil;
@@ -676,7 +698,11 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [[UIBarButtonItem alloc] initWithTitle:@"Stop" style:UIBarButtonItemStyleDone target:self action:@selector(stop)],
         [[UIBarButtonItem alloc] initWithTitle:@"Dump" style:UIBarButtonItemStylePlain target:self action:@selector(dump)]];
     __weak Home *weak = self;
-    void (^line)(NSString *) = ^(NSString *text) { [weak append:text]; };
+    Bench *bench = _bench;
+    void (^line)(NSString *) = ^(NSString *text) {
+        [bench saw:text];
+        [weak append:text];
+    };
     void (^attach)(int) = ^(int fd) { [weak attachScreen:fd]; };
     if (kind == 3) _engine.steamGeometry = [self steamGeometry];
     if (kind == 3) [_engine startSteamWithLine:line attach:attach];
@@ -700,6 +726,54 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)openGL { [self startSession:7]; }
 - (void)java { [self startSession:8]; }
 - (void)minecraft { [self startSession:9]; }
+
+// Minecraft played by itself on the bench world (Bench.h), with the Render and FPS settings: the summary goes to the
+// log and to Bench.log, under the earlier ones, so builds and settings compare.
+- (void)bench {
+    if (_sessionStarted) { [self append:@"A session is already running: tap Stop first."]; return; }
+    __weak Home *weak = self;
+    __block Bench *bench = nil;
+    bench = [[Bench alloc] initWithClick:^(unsigned x, unsigned y) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [[weak screen] clickAtX:x y:y]; });
+    } finish:^(NSString *summary, BOOL ok) {
+        Home *view = weak;
+        if (!view) return;
+        [view benchEnded:summary];
+        if (view->_bench == bench) {
+            view->_bench = nil;
+            [view stop];
+        }
+        bench = nil;
+    }];
+    _bench = bench;
+    [self append:@"Bench: Minecraft starts on the bench world, goes into it by itself, and is measured for 60 s after "
+                 @"20 s in the world. Leave the phone alone until it stops."];
+    _engine.benchMinecraft = YES;
+    [self startSession:9];
+}
+
+- (Screen *)screen { return _screen; }
+
+- (void)benchEnded:(NSString *)summary {
+    NSURL *file = [_engine.supportDirectory URLByAppendingPathComponent:@"Bench.log"];
+    NSString *earlier = [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.dateFormat = @"yyyy-MM-dd HH:mm";
+    NSString *entry = [NSString stringWithFormat:@"%@  %@\n", [format stringFromDate:NSDate.date], summary];
+    [[earlier stringByAppendingString:entry] writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [_engine record:[@"bench: " stringByAppendingString:summary]];
+    NSArray<NSString *> *lines = [earlier componentsSeparatedByString:@"\n"];
+    NSMutableString *shown = [NSMutableString stringWithString:@"BENCH RESULT: "];
+    [shown appendString:summary];
+    NSUInteger from = lines.count > 6 ? lines.count - 6 : 0;
+    BOOL header = NO;
+    for (NSUInteger i = from; i < lines.count; i++) {
+        if (!lines[i].length) continue;
+        if (!header) [shown appendString:@"\nEarlier benches:"], header = YES;
+        [shown appendFormat:@"\n  %@", lines[i]];
+    }
+    [self append:shown];
+}
 
 // The render scale of the next session's X screen (PinguinEngine's screen_geometry): 100, 75 and 50% in turn. Fewer
 // pixels tell whether a game waits on them (fill rate) or on its draw calls.
@@ -775,6 +849,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     _screen.log = ^(NSString *line) {
         Home *strong = weakSelf;
         if (!strong) return;
+        [strong->_bench saw:line];
         [strong append:line];
         [strong->_engine record:line];
     };

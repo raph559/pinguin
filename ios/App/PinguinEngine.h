@@ -29,6 +29,11 @@
 - (void)startJavaWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Minecraft 1.7.10, as a Linux PC runs it, on that Java (NativeSession.log).
 - (void)startMinecraftWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// The next Minecraft start is a bench (Bench.h): its game folder is mc1710/bench, with a fresh copy of the bench world
+// (the newest world when the first bench ran, kept in mc1710/bench-template) and fixed options.
+@property(nonatomic) BOOL benchMinecraft;
+// Application Support/Pinguin, where the logs are.
+- (NSURL *)supportDirectory;
 // Downloads and unpacks Valve's ARM64 Linux Steam client into the guest's home (SteamInstall.log). Runs no guest
 // code, so it does not use the launch's single JIT authorization.
 - (void)installSteamWithLine:(void (^)(NSString *line))line done:(void (^)(NSString *error))done;

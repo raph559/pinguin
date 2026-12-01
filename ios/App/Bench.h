@@ -1,0 +1,14 @@
+#import <Foundation/Foundation.h>
+
+// Minecraft played by itself, for numbers that compare from one build or setting to the next: once Minecraft's menu is
+// up, it clicks Singleplayer, the bench world and Play; 20 s after the player joins it measures 60 s from the session's
+// log lines, then hands back a summary. The engine starts Minecraft on a fresh copy of the bench world with fixed
+// options (PinguinEngine benchMinecraft). Lines go to -saw: from any thread.
+@interface Bench : NSObject
+// click(x, y) presses and releases at that place of the X screen; finish(summary, ok) is called once, on the main queue.
+- (instancetype)initWithClick:(void (^)(unsigned x, unsigned y))click
+                       finish:(void (^)(NSString *summary, BOOL ok))finish;
+- (void)saw:(NSString *)line;
+// Stops it early (the session ended): finish gets what there is.
+- (void)abandon:(NSString *)why;
+@end

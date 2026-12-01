@@ -1346,7 +1346,58 @@ static long frame_rate(void) {
 
 // Minecraft 1.7.10 from minecraft.tar (Mojang's own files for x86-64 Linux), on that Java under FEX, its OpenGL passed
 // through FEX's thunk to zink. It starts offline under a placeholder name, without an account.
+// The bench's own game folder (Bench.h): a fresh copy of the bench world and fixed options, so that one run compares
+// with the next. The bench world is the newest world the first time a bench runs, kept in mc1710/bench-template.
+- (BOOL)prepareBench:(NSString *)game root:(NSURL *)root {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *base = [root.path stringByAppendingString:game];
+    NSString *template = [base stringByAppendingString:@"/bench-template/saves"];
+    NSString *bench = [base stringByAppendingString:@"/bench"];
+    NSError *error = nil;
+    if (![files fileExistsAtPath:template]) {
+        NSString *saves = [base stringByAppendingString:@"/game/saves"], *newest = nil;
+        NSDate *latest = nil;
+        for (NSString *name in [files contentsOfDirectoryAtPath:saves error:nil]) {
+            NSString *level = [NSString stringWithFormat:@"%@/%@/level.dat", saves, name];
+            NSDate *when = [files attributesOfItemAtPath:level error:nil].fileModificationDate;
+            if (when && (!latest || [when compare:latest] == NSOrderedDescending)) latest = when, newest = name;
+        }
+        if (!newest) {
+            [self emit:@"FAIL bench: there is no Minecraft world yet: play Minecraft once to make one"];
+            return NO;
+        }
+        [files createDirectoryAtPath:template withIntermediateDirectories:YES attributes:nil error:nil];
+        if (![files copyItemAtPath:[saves stringByAppendingPathComponent:newest]
+                            toPath:[template stringByAppendingPathComponent:newest] error:&error]) {
+            [self emit:[NSString stringWithFormat:@"FAIL bench: copying the world: %@", error.localizedDescription]];
+            [files removeItemAtPath:[base stringByAppendingString:@"/bench-template"] error:nil];
+            return NO;
+        }
+        [self emit:[NSString stringWithFormat:@"bench: the world \"%@\", as it is now, is the bench world from now on",
+                                              newest]];
+    }
+    [files removeItemAtPath:bench error:nil];
+    [files createDirectoryAtPath:bench withIntermediateDirectories:YES attributes:nil error:nil];
+    if (![files copyItemAtPath:template toPath:[bench stringByAppendingString:@"/saves"] error:&error]) {
+        [self emit:[NSString stringWithFormat:@"FAIL bench: copying the bench world: %@", error.localizedDescription]];
+        return NO;
+    }
+    // The player's usual settings, with the GUI scale the bench's clicks expect, no pause when the window loses focus,
+    // and no music (which plays at random).
+    NSString *options = @"invertYMouse:false\nmouseSensitivity:0.5\nfov:0.575\ngamma:1.0\nsaturation:0.0\n"
+                        @"renderDistance:8\nguiScale:2\nparticles:1\nbobView:true\nanaglyph3d:false\nadvancedOpengl:false\n"
+                        @"maxFps:260\nfboEnable:true\ndifficulty:2\nfancyGraphics:false\nao:2\nclouds:false\n"
+                        @"resourcePacks:[]\nlastServer:\nlang:en_US\nsnooperEnabled:false\nfullscreen:false\n"
+                        @"enableVsync:false\npauseOnLostFocus:false\nshowInventoryAchievementHint:false\n"
+                        @"mipmapLevels:0\nanisotropicFiltering:1\nforceUnicodeFont:false\nsoundCategory_master:1.0\n"
+                        @"soundCategory_music:0.0\n";
+    return [options writeToFile:[bench stringByAppendingString:@"/options.txt"] atomically:YES
+                       encoding:NSUTF8StringEncoding error:nil];
+}
+
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    BOOL bench = self.benchMinecraft;
+    self.benchMinecraft = NO;
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
@@ -1386,7 +1437,8 @@ static long frame_rate(void) {
                           [self emit:@"FAIL Minecraft: launch.json does not say what to run"];
                           return NO;
                       }
-                      NSString *world = [game stringByAppendingString:@"/game"];
+                      NSString *world = [game stringByAppendingString:bench ? @"/bench" : @"/game"];
+                      if (bench && ![self prepareBench:game root:root]) return NO;
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
