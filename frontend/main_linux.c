@@ -74,8 +74,10 @@ static void *report_threads(void *unused) {
         fprintf(stderr, "MD NATIVE report blocks=%llu x18_insns=%llu resets=%llu last_reset_wait_us=%llu\n",
                 (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.x18_insns,
                 (unsigned long long)md_stats.resets, (unsigned long long)md_stats.reset_wait_us);
-        char jit[256];
+        char jit[400];
         md_jit_report(jit, sizeof(jit));
+        if (jit[0]) fprintf(stderr, "MD NATIVE %s\n", jit);
+        md_jit_compiler_report(jit, sizeof(jit));
         if (jit[0]) fprintf(stderr, "MD NATIVE %s\n", jit);
     }
     return NULL;

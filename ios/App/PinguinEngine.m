@@ -981,6 +981,8 @@ static BOOL engine_started;
         char jit[400];
         md_jit_report(jit, sizeof(jit));
         if (jit[0]) [self emit:@(jit)];
+        md_jit_compiler_report(jit, sizeof(jit));
+        if (jit[0]) [self emit:@(jit)];
         uint64_t faults = md_stats.write_faults, fault_ns = md_stats.write_fault_ns, remade = md_stats.remade;
         uint64_t ic_lines = md_stats.ic_lines, ic_blocks = md_stats.ic_blocks;
         [self emit:[NSString stringWithFormat:@"churn: %llu write faults/s (%llu%% of a core in their handling), "

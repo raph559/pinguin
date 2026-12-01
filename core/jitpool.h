@@ -4,6 +4,7 @@
 //   0x4d46(1, size)       code memory: its address, where the code runs; or -errno
 //   0x4d46(2, addr, size) gives it back; -EINVAL for memory the layer did not give
 //   0x4d46(3, function)   where code FEX emitted calls one of FEX's functions
+//   0x4d46(4, stats)      registers FEX's compiler counters (md_jit_compiler_report)
 // MD_NATIVE_FEX_JIT chooses the mode; without it the call fails with ENOSYS and FEX allocates as anywhere.
 //   dual:   the memory is mapped twice, written through one view and read through the other, which is read-only; the
 //           layer still translates the code. On the PC this tests what iOS needs before FEX code runs natively.
@@ -49,5 +50,7 @@ long md_jit_syscall(md_ctx *ctx);
 void md_jit_release_proc(struct md_proc *p);
 // One line of counts for the periodic report, empty when the mode is off.
 void md_jit_report(char *out, size_t cap);
+// What FEX's compiler did since the last call, from the counters each FEX process registered (0x4d46(4, &stats)).
+void md_jit_compiler_report(char *out, size_t cap);
 // Threads were asked to leave guest code (md_request_exits): those running FEX's code are made to.
 void md_jit_kick_request(void);

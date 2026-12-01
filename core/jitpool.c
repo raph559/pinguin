@@ -206,8 +206,62 @@ static long release(md_ctx *ctx, uint64_t rx) {
     return 0;
 }
 
+// ---- what FEX's compiler did: 0x4d46(4, &stats), eight 64-bit counters FEX only adds to ----
+
+enum { STAT_VERSION, STAT_COMPILED, STAT_COMPILE_NS, STAT_CODE_BYTES, STAT_REUSED, STAT_WRITE_FAULTS, STAT_CLEARS,
+       STAT_WORDS = 8, MAX_COUNTED = 64 };
+static struct counted { struct md_proc *p; uint64_t addr, last[STAT_WORDS]; } counted[MAX_COUNTED];
+static size_t ncounted;
+static uint64_t last_report_ns;
+
+static long count_stats(md_ctx *ctx, uint64_t addr) {
+    struct md_proc *p = ctx->thread->proc;
+    if ((addr & 7) || !md_mm_readable(p, addr, STAT_WORDS * 8)) return -MD_EFAULT;
+    pthread_mutex_lock(&lock);
+    size_t i = 0;
+    while (i < ncounted && counted[i].p != p) i++;
+    if (i == ncounted && ncounted < MAX_COUNTED) ncounted++;
+    if (i < ncounted) counted[i] = (struct counted){.p = p, .addr = addr};
+    pthread_mutex_unlock(&lock);
+    return i < MAX_COUNTED ? 0 : -MD_ENOMEM;
+}
+
+void md_jit_compiler_report(char *out, size_t cap) {
+    out[0] = 0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t now = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec, sum[STAT_WORDS] = {0};
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < ncounted; i++) {
+        struct counted *c = &counted[i];
+        if (!md_mm_readable(c->p, c->addr, STAT_WORDS * 8)) continue;
+        const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
+        for (int k = 1; k < STAT_WORDS; k++) {
+            uint64_t cur = __atomic_load_n(&v[k], __ATOMIC_RELAXED);
+            sum[k] += cur - c->last[k];
+            c->last[k] = cur;
+        }
+    }
+    uint64_t since = last_report_ns ? now - last_report_ns : 0;
+    last_report_ns = now;
+    bool any = ncounted != 0;
+    pthread_mutex_unlock(&lock);
+    if (!any || !since) return;
+    double seconds = (double)since / 1e9;
+    snprintf(out, cap,
+             "FEX compiler, %.0f s: %llu blocks compiled (%llu KiB of code), %.0f%% of a core compiling; %llu dropped "
+             "blocks used again unchanged; %llu writes to pages with code; %llu full code buffers thrown away",
+             seconds, (unsigned long long)sum[STAT_COMPILED], (unsigned long long)(sum[STAT_CODE_BYTES] >> 10),
+             100.0 * (double)sum[STAT_COMPILE_NS] / (double)since, (unsigned long long)sum[STAT_REUSED],
+             (unsigned long long)sum[STAT_WRITE_FAULTS], (unsigned long long)sum[STAT_CLEARS]);
+}
+
 void md_jit_release_proc(struct md_proc *p) {
     pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < ncounted;) {
+        if (counted[i].p == p) counted[i] = counted[--ncounted];
+        else i++;
+    }
     for (size_t i = 0; i < nallocs;) {
         if (allocs[i].p != p) { i++; continue; }
         struct alloc a = take(i);
@@ -271,6 +325,7 @@ long md_jit_syscall(md_ctx *ctx) {
     case 1: return allocate(ctx, ctx->x[1]);
     case 2: return release(ctx, ctx->x[1]);
     case 3: return thunk(ctx->x[1]);
+    case 4: return count_stats(ctx, ctx->x[1]);
     default: return -MD_EINVAL;
     }
 }
