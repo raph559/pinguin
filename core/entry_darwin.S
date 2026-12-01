@@ -248,3 +248,35 @@ _md_lookup:
     str x17, [x16, #CTX_EXIT_REC]
     b _md_common_exit
 
+    .p2align 4
+    .globl _md_lookup_br
+// A guest br or blr: as md_lookup, but FEX's code run as it is (a slot whose entry is the guest pc itself) is not jumped to
+// from here, where x16/x17 hold the context and the target: FEX keeps x86 registers in x16/x17 when its code (in
+// memory of its own, translated) jumps to its dispatcher or calls its routines. It and every miss leave through
+// md_lookup_exact_rec, and the loop enters with every register as the guest left it.
+_md_lookup_br:
+    stp x0, x1, [x16, #0]
+    ldr x17, [x16, #CTX_PC]
+    adrp x0, _md_lookup_table@PAGE
+    add x0, x0, _md_lookup_table@PAGEOFF
+    eor x1, x17, x17, lsr #20
+    ubfx x1, x1, #2, #20
+    add x0, x0, x1, lsl #4
+    ldp x1, x0, [x0]
+    eor x1, x1, x17
+    cbnz x1, 1f
+    cbz x0, 1f
+    eor x1, x0, x17
+    cbz x1, 1f
+    ldr w1, [x16, #CTX_EXIT_REQUEST]
+    cbnz w1, 1f
+    mov x17, x0
+    ldp x0, x1, [x16, #0]
+    br x17
+1:
+    ldp x0, x1, [x16, #0]
+    adrp x17, _md_lookup_exact_rec@PAGE
+    add x17, x17, _md_lookup_exact_rec@PAGEOFF
+    str x17, [x16, #CTX_EXIT_REC]
+    b _md_common_exit
+

@@ -62,6 +62,13 @@ size_t md_host_ctx_offset = 0;
 const int md_host_ctx_register_ro = 0;
 
 int md_host_jit_reserve(size_t size, md_jit_region *out) {
+    // MD_NATIVE_JIT_DUAL=1: as on iOS, code is written through one view and runs from another, which is never
+    // writable (tests of FEX's code run as it is, whose writes must all go through the writable view).
+    if (getenv("MD_NATIVE_JIT_DUAL")) {
+        int r = md_host_jit_alias(size, out);
+        if (!r && mprotect(out->rx, size, PROT_READ | PROT_EXEC)) r = -md_host_errno_to_linux(errno);
+        return r;
+    }
     void *p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return -md_host_errno_to_linux(errno);
     out->rw = out->rx = p;

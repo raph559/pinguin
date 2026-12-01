@@ -9,6 +9,7 @@
 
 struct md_stats md_stats;
 extern uint64_t md_lookup_miss_rec[];
+extern uint64_t md_lookup_exact_rec[];
 int md_x18_raw;
 md_fault_fn md_fault_handler;
 void (*md_after_exit)(md_ctx *ctx);
@@ -20,7 +21,8 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
     static int verify = -1;
     if (verify < 0) verify = getenv("MD_NATIVE_VERIFY") != NULL;
     // Whether the context holds every register as guest code left it. Not after an exit through md_lookup: a call or
-    // a return (translated code's, or a thunk's in FEX's code), where x16 and x17 hold nothing the code needs.
+    // a return (translated code's, or a thunk's in FEX's code), where x16 and x17 hold nothing the code needs. A br's
+    // exit (md_lookup_br) is exact.
     bool exact = true;
     while (!ctx->terminate) {
         // A request to leave translated code is served here: deliver what it was for before going back in.
@@ -74,7 +76,7 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             reason = md_enter(ctx, entry);
         }
         __atomic_store_n(&ctx->running, 0, __ATOMIC_RELEASE);
-        exact = reason != MD_EXIT_LOOKUP;
+        exact = reason != MD_EXIT_LOOKUP || ctx->exit_rec == (uint64_t)(uintptr_t)md_lookup_exact_rec;
         atomic_fetch_sub(&md_in_guest, 1);
         if (md_guest_leave) md_guest_leave(ctx);
         switch (reason) {
@@ -85,7 +87,7 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
         case MD_EXIT_LOOKUP: {
             md_stats.lookup_exits++;
             const uint64_t *rec = (const uint64_t *)(uintptr_t)ctx->exit_rec;
-            if (rec == md_lookup_miss_rec) md_stats.exits_indirect++;
+            if (rec == md_lookup_miss_rec || rec == md_lookup_exact_rec) md_stats.exits_indirect++;
             else if (!rec[3]) md_stats.exits_other++;
             else if (ctx->cache_gen == md_cache_generation() && md_chain(ctx->exit_rec, ctx->pc, ctx->cache_gen))
                 md_stats.exits_chained++;

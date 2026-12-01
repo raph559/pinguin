@@ -12,6 +12,7 @@
 
 void md_common_exit(void);
 void md_lookup(void);
+void md_lookup_br(void);
 
 struct md_lookup_entry { uint64_t guest_pc; uint64_t entry; };
 // Indirect branches and returns probe this table in md_lookup (entry_*.S); a miss leaves translated code through
@@ -26,6 +27,8 @@ static inline struct md_lookup_entry *lookup_slot(uint64_t pc) {
     return &md_lookup_table[((pc ^ (pc >> 20)) >> 2) & ((1u << LOOKUP_BITS) - 1)];
 }
 uint64_t md_lookup_miss_rec[REC_SIZE / 8] = {0, MD_EXIT_LOOKUP, ~0ull, 0, 0};
+// md_lookup_br's exit: every register is the guest's (dispatch.c then enters FEX's code run as it is exactly).
+uint64_t md_lookup_exact_rec[REC_SIZE / 8] = {0, MD_EXIT_LOOKUP, ~0ull, 0, 0};
 uint64_t md_fault_rec[REC_SIZE / 8] = {0, MD_EXIT_FAULT, ~0ull, 0, 0};
 
 // Safepoint for full resets: threads count themselves while in translated code and wait at the barrier.
@@ -253,6 +256,7 @@ typedef struct {
     struct { uint32_t site; uint32_t reason; uint64_t pc; } stubs[MAX_BLOCK_INSNS * 2 + 3];
     unsigned nstubs;
     uint32_t lookup_literals[MAX_BLOCK_INSNS + 1];
+    bool lookup_br[MAX_BLOCK_INSNS + 1];  // through md_lookup_br
     unsigned nlookups;
     uint64_t self_stub;        // exit used once the block is retired
     uint64_t self_stub_saved;  // the same exit past its spill, for callers that already saved x16/x17
@@ -372,6 +376,9 @@ static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     if (i->kind == A64_BLR) emit_mov(e, 30, pc + 4);
     if (i->auth) put(e, 0xdac143f1u);  // xpaci x17
     put(e, str_x_imm(17, 16, CTX_PC));
+    // A br, or a blr (FEX's code calls its dispatcher's routines so, x86 registers still in x16/x17), must reach FEX's
+    // code run as it is exactly. A ret need not: x16/x17 hold nothing across a return.
+    e->lookup_br[e->nlookups] = i->kind == A64_BR || i->kind == A64_BLR;
     e->lookup_literals[e->nlookups++] = e->n;
     put(e, 0x10000011u);  // adr x17, literal (patched)
     put(e, 0xf9400231u);  // ldr x17, [x17]
@@ -475,10 +482,11 @@ static void finish_block(emitter *e) {
         if (e->n & 1) put(e, 0xd503201fu);
         uint64_t lit = here(e);
         *(uint64_t *)rw_of(lit) = (uint64_t)(uintptr_t)md_lookup;
-        e->n += 2;
+        *(uint64_t *)rw_of(lit + 8) = (uint64_t)(uintptr_t)md_lookup_br;
+        e->n += 4;
         for (unsigned k = 0; k < e->nlookups; k++) {
             uint64_t at = e->start_rx + (uint64_t)e->lookup_literals[k] * 4;
-            int64_t off = (int64_t)(lit - at);
+            int64_t off = (int64_t)(lit + (e->lookup_br[k] ? 8 : 0) - at);
             uint32_t *w = (uint32_t *)rw_of(e->start_rx) + e->lookup_literals[k];
             *w = 0x10000011u | (uint32_t)((off & 3) << 29) | (uint32_t)(((off >> 2) & 0x7ffff) << 5);
         }
