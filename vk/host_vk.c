@@ -43,6 +43,26 @@ static void pass_gate(void) {
     pthread_mutex_unlock(&gate);
 }
 
+// Frames shown without the X server (md_native_set_presenter): MoltenVK gives the Metal texture behind an image.
+static md_native_present_fn presenter;
+static void *presenter_context;
+static void (*image_texture)(void *image, void **texture);
+
+void md_native_set_presenter(md_native_present_fn present, void *context) {
+    __atomic_store_n(&presenter_context, context, __ATOMIC_RELEASE);
+    __atomic_store_n(&presenter, present, __ATOMIC_RELEASE);
+}
+
+// The guest's frame in `image`, rendered already: 1 when shown (or dropped while paused), 0 when it must go through X.
+static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
+    md_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
+    if (!present || !image_texture) return 0;
+    if (__atomic_load_n(&paused, __ATOMIC_ACQUIRE)) return 1;  // no graphics work in the background
+    void *texture = NULL;
+    image_texture(image, &texture);
+    return texture && present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE)) ? 1 : 0;
+}
+
 typedef int (*submit_function)(void *queue, uint32_t count, const void *infos, uint64_t fence);
 static submit_function submit, submit2, submit2_khr;
 
@@ -92,6 +112,8 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
     if (gl && gl_count <= MD_VK_FIRST) memcpy(table, gl, gl_count * sizeof(*gl));
     table[MD_VK_FIRST] = (md_native_hostcall){(const void *)host_has, "uu"};
     table[MD_VK_FIRST + 1] = (md_native_hostcall){(const void *)host_device_has, "upu"};
+    table[MD_VK_FIRST + 2] = (md_native_hostcall){(const void *)host_present, "upuu"};
+    image_texture = (void (*)(void *, void **))dlsym(vulkan, "vkGetMTLTextureMVK");
     instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetInstanceProcAddr");
     device_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetDeviceProcAddr");
     for (int i = 0; i < MD_VK_COUNT; i++) {

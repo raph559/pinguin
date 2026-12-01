@@ -24,8 +24,16 @@
 @property(atomic) CGSize frameSize;  // the X screen's size in pixels, (0, 0) before the first frame
 // Called on the RFB thread for each frame; returns NO when the frame was dropped.
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height;
+- (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height;
 - (void)clear;
 @end
+
+// md_native_set_presenter's callback: guest Vulkan frames for the screen.
+static int present_frame(void *texture, unsigned width, unsigned height, void *context) {
+    @autoreleasepool {
+        return [(__bridge Screen *)context presentTexture:(__bridge id<MTLTexture>)texture width:width height:height];
+    }
+}
 
 @implementation Screen {
     uint8_t _buttons;
@@ -34,6 +42,8 @@
     id<MTLCommandQueue> _commands;
     id<MTLTexture> _texture;
     atomic_bool _inFlight;
+    _Atomic uint64_t _directAt;  // when the last frame straight from the GPU came (presentTexture), in uptime ns
+    CGSize _directSize;
     CALayer *_pointer;
     dispatch_source_t _pointerTimer;
     uint32_t _pointerSerial;
@@ -139,7 +149,39 @@
     [CATransaction commit];
 }
 
+// A guest Vulkan frame, straight from the GPU (md_native_set_presenter): the GPU copies it into a drawable, with no
+// pass through the X server or the CPU. Called on the guest's presenting thread; returns once the copy is done, or NO
+// for a texture this layer cannot take (that program's frames then go through the X server).
+- (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height {
+    if (!_device || texture.device != _device || texture.pixelFormat != MTLPixelFormatBGRA8Unorm ||
+        texture.width < width || texture.height < height)
+        return NO;
+    atomic_store(&_directAt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+    CGSize size = CGSizeMake(width, height);
+    if (!CGSizeEqualToSize(_directSize, size)) {
+        _directSize = size;
+        self.frameSize = size;
+        dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = size; });
+        return YES;  // dropped: the drawables get the new size first
+    }
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    if (!drawable || drawable.texture.width != width || drawable.texture.height != height) return YES;
+    id<MTLCommandBuffer> buffer = [_commands commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    [buffer presentDrawable:drawable];
+    [buffer commit];
+    [buffer waitUntilCompleted];  // the guest may draw into its image again once this returns
+    return YES;
+}
+
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height {
+    // While a program's frames come straight from the GPU, the X server's screen behind them is not shown.
+    if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 500000000u) return NO;
     if (!_device || atomic_exchange(&_inFlight, true)) return NO;
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
     if (!_texture || _texture.width != width || _texture.height != height) {
@@ -327,6 +369,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     }
 
     _screen = [Screen new];
+    md_native_set_presenter(present_frame, (__bridge void *)_screen);
     _screen.backgroundColor = UIColor.blackColor;
     _screen.userInteractionEnabled = YES;
     _screen.input = dispatch_queue_create("pinguin.input", DISPATCH_QUEUE_SERIAL);

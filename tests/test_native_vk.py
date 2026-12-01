@@ -79,6 +79,12 @@ class VulkanTests(unittest.TestCase):
         self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", "300",
                    "--height", "300"])
 
+    def test_a_window_filling_the_screen_draws_without_an_app_to_show_it(self):
+        # Its frames would go to the app straight from the GPU; with no app (mdlinux) the first one has already
+        # waited for its semaphores when it falls back to the X server.
+        self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", str(WIDTH),
+                   "--height", str(HEIGHT)])
+
     def test_opengl_gears_draw_in_a_window(self):
         # OpenGL through Mesa's zink, which draws with the guest libvulkan. LIBGL_ALWAYS_SOFTWARE is only for the PC:
         # zink otherwise refuses a GPU that is a CPU, as lavapipe is.

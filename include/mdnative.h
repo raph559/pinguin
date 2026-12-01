@@ -38,6 +38,13 @@ void md_native_signal_all(int sig);
 // front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.
 void md_native_set_gpu_paused(int paused);
 
+// Shows guest Vulkan frames without copying them through the CPU: a program whose window fills the X screen has
+// each frame it presents handed to `present` as a Metal texture (an unretained id<MTLTexture>) of width x height,
+// already rendered. `present` returns once the GPU has copied it (nonzero), or 0 when it will not show it: that
+// swapchain then puts its frames into the X window, as without a presenter. NULL removes it.
+typedef int (*md_native_present_fn)(void *texture, unsigned width, unsigned height, void *context);
+void md_native_set_presenter(md_native_present_fn present, void *context);
+
 // A host function guest code can call; `sig` is described in core/hostcall.h.
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;
 // Guest code reaches calls[i] with `mov x16, #i; mov x8, #0x4d44; svc #0`. The table must stay valid.

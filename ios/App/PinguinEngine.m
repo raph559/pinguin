@@ -38,9 +38,9 @@ static NSString *const FEXRootPath = @"/home/deck/.fexroot";
 static BOOL engine_started;
 // The screen's highest refresh rate (120 with ProMotion): guest Vulkan presentation paces itself to it (MD_DISPLAY_HZ).
 static NSInteger display_hz = 60;
-// The X screen's size when a session does not choose one: the phone's screen in landscape, at half its pixels (1311x603
-// on an iPhone 16 Pro), so that it fills the display. Each frame is copied to the display by the CPU, which the full
-// size would make costly at 120 frames a second.
+// The X screen's size when a session does not choose one: the phone's screen in landscape, all its pixels (2622x1206 on
+// an iPhone 16 Pro). A Vulkan program's window that fills it goes to the display straight from the GPU
+// (md_native_set_presenter), with no copy through the CPU.
 static long screen_width = 854, screen_height = 480;
 static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ldx%ld", screen_width, screen_height]; }
 
@@ -63,8 +63,8 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
     void (^readHz)(void) = ^{
         display_hz = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         CGSize pixels = UIScreen.mainScreen.nativeBounds.size;
-        long wide = ((long)MAX(pixels.width, pixels.height) / 2) & ~1L;
-        long narrow = ((long)MIN(pixels.width, pixels.height) / 2) & ~1L;
+        long wide = (long)MAX(pixels.width, pixels.height) & ~1L;
+        long narrow = (long)MIN(pixels.width, pixels.height) & ~1L;
         if (wide >= 640 && narrow >= 360) screen_width = wide, screen_height = narrow;
     };
     if (NSThread.isMainThread) readHz();

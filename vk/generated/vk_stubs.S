@@ -6278,6 +6278,12 @@ mdh_vk_has:
 mdh_vk_device_has:
     mov x16, #2049
     b .Lhostcall
+    .globl mdh_vk_present
+    .hidden mdh_vk_present
+    .type mdh_vk_present, %function
+mdh_vk_present:
+    mov x16, #2050
+    b .Lhostcall
     .section .data.rel.ro, "aw"
     .p2align 3
     .globl mdh_vk_entries

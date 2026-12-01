@@ -1,6 +1,7 @@
 // The window system of the guest's Vulkan. The host has no X windows, so surfaces and swapchains are made here: a
 // swapchain's images are ordinary images, and presenting copies one into memory and puts it into the X window, as the
-// guest's libEGL does (gl/guest_egl.c). Not handled yet: window resizes and Wayland.
+// guest's libEGL does (gl/guest_egl.c). A window that fills the X screen is shown by the host app instead, straight
+// from the image on the GPU (mdh_vk_present, md_native_set_presenter). Not handled yet: window resizes and Wayland.
 #define _GNU_SOURCE
 #include "guest_wsi.h"
 #include <dlfcn.h>
@@ -137,6 +138,21 @@ static VkResult new_surface(xcb_connection_t *connection, uint32_t window, VkSur
 }
 
 static struct surface *surface_of(VkSurfaceKHR handle) { return (struct surface *)(uintptr_t)handle; }
+
+uint32_t mdh_vk_present(VkImage image, uint32_t width, uint32_t height);
+
+// Whether the window is as large as its screen: then the host app shows its frames itself.
+static int fills_screen(const struct surface *s, uint32_t width, uint32_t height) {
+    xcb_geometry *g = X.get_geometry_reply(s->connection, X.get_geometry(s->connection, s->window), NULL);
+    if (!g) return 0;
+    uint32_t root = g->root;
+    free(g);
+    g = X.get_geometry_reply(s->connection, X.get_geometry(s->connection, root), NULL);
+    if (!g) return 0;
+    int fills = g->width == width && g->height == height;
+    free(g);
+    return fills;
+}
 
 static int window_size(const struct surface *s, uint32_t *width, uint32_t *height, uint8_t *depth) {
     xcb_geometry *g = X.get_geometry_reply(s->connection, X.get_geometry(s->connection, s->window), NULL);
@@ -280,6 +296,7 @@ struct swapchain {
     uint64_t presenting;                         // nanoseconds spent copying and sending them
     uint64_t last_frame, longest_gap, slow_frames;  // between presents: the last one's time, the longest wait, and how
                                                     // many waits passed 100 ms (freezes an average hides)
+    int direct;  // frames go to the host app from the GPU (fills_screen), not through the X server
 };
 
 static struct swapchain *swapchain_of(VkSwapchainKHR handle) { return (struct swapchain *)(uintptr_t)handle; }
@@ -381,8 +398,11 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
         vkDestroySwapchainKHR(device, (VkSwapchainKHR)(uintptr_t)s, NULL);
         return r;
     }
+    s->direct = s->width == width && s->height == height && fills_screen(s->surface, width, height) &&
+                !getenv("MD_VK_THROUGH_X");
     if (getenv("MD_VK_STATS"))
-        fprintf(stderr, "vulkan: swapchain of %u images, %ux%u, depth %u\n", s->count, s->width, s->height, s->depth);
+        fprintf(stderr, "vulkan: swapchain of %u images, %ux%u, depth %u%s\n", s->count, s->width, s->height, s->depth,
+                s->direct ? ", shown by the app from the GPU" : "");
     *out = (VkSwapchainKHR)(uintptr_t)s;
     return VK_SUCCESS;
 }
@@ -576,10 +596,11 @@ static void pace(struct swapchain *s) {
     s->reported++;
     uint64_t since = now - s->report_at;
     if (since < 5000000000u) return;
-    fprintf(stderr, "vulkan: presented %llu frames, %.1f per second, %.1f ms each to copy and send; longest wait "
+    fprintf(stderr, "vulkan: presented %llu frames, %.1f per second, %.1f ms each to %s; longest wait "
                     "%.0f ms, %llu over 100 ms\n",
             (unsigned long long)s->reported, (double)s->reported * 1e9 / (double)since,
-            (double)s->presenting / (double)s->reported / 1e6, (double)s->longest_gap / 1e6,
+            (double)s->presenting / (double)s->reported / 1e6, s->direct ? "show" : "copy and send",
+            (double)s->longest_gap / 1e6,
             (unsigned long long)s->slow_frames);
     s->report_at = now;
     s->reported = 0;
@@ -604,8 +625,27 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
     }
     struct swapchain *first = swapchain_of(info->pSwapchains[0]);
     uint64_t began = now_ns();
+    if (n == 1 && first->direct) {
+        // Rendered once the queue gets past the waits: the app then copies the image on the GPU.
+        struct image *image = &first->images[info->pImageIndices[0]];
+        VkSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
+                             .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages};
+        VkResult r = vkQueueSubmit(queue, 1, &wait, first->fence);
+        if (!r) r = vkWaitForFences(first->device, 1, &first->fence, VK_TRUE, 5000000000u);
+        if (r) return r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r;
+        vkResetFences(first->device, 1, &first->fence);
+        waits = 0;  // waited for already, should the frame go through X after all
+        if (mdh_vk_present(image->image, first->width, first->height)) {
+            free_image(image);
+            if (info->pResults) info->pResults[0] = VK_SUCCESS;
+            first->presenting += now_ns() - began;
+            pace(first);
+            return VK_SUCCESS;
+        }
+        first->direct = 0;  // no app shows frames (the PC's tests): through the X server from now on
+    }
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
-                           .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages,
+                           .pWaitSemaphores = waits ? info->pWaitSemaphores : NULL, .pWaitDstStageMask = stages,
                            .commandBufferCount = n, .pCommandBuffers = commands};
     VkResult r = vkQueueSubmit(queue, 1, &submit, first->fence);
     if (!r) r = vkWaitForFences(first->device, 1, &first->fence, VK_TRUE, 5000000000u);
