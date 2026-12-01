@@ -956,6 +956,11 @@ static BOOL engine_started;
                                                   NSDate.date.timeIntervalSince1970 - self->_began - ago,
                                                   md_stats.reset_wait_us / 1000.0]];
         }
+        // Where guest threads waited in host functions (Vulkan on MoltenVK): a pipeline compiled on first use, or a
+        // long wait for the GPU, holds up the frame.
+        char calls[400];
+        md_native_hostcall_report(calls, sizeof(calls), md_vk_host_call_name);
+        if (calls[0]) [self emit:[@"host calls, 10 s: " stringByAppendingString:@(calls)]];
         uint64_t faults = md_stats.write_faults, fault_ns = md_stats.write_fault_ns, remade = md_stats.remade;
         uint64_t ic_lines = md_stats.ic_lines, ic_blocks = md_stats.ic_blocks;
         [self emit:[NSString stringWithFormat:@"churn: %llu write faults/s (%llu%% of a core in their handling), "
@@ -1277,11 +1282,7 @@ static BOOL engine_started;
     // that dies without Java's own report, which names the compiled method and its instructions.
     [env removeObject:@"LD_PRELOAD=/opt/pinguin/x86/crash.so"];
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
-                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1",
-                               // DIAGNOSTIC, to remove: Java logs each time it stops every thread (garbage collection,
-                               // recompiling, ...), what for and for how long, to compare with the frame waits.
-                               [@"JAVA_TOOL_OPTIONS=-verbose:gc -XX:+PrintGCTimeStamps -XX:+PrintGCApplicationStoppedTime "
-                                stringByAppendingString:@"-XX:+PrintSafepointStatistics -XX:PrintSafepointStatisticsCount=1"]]];
+                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:YES

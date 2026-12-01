@@ -82,6 +82,11 @@ static int host_create_instance(const void *info, const void *allocator, void **
     return result;
 }
 
+const char *md_vk_host_call_name(size_t index) {
+    if (index < MD_VK_FIRST + MD_VK_HELPERS || index >= TABLE_SIZE) return NULL;
+    return md_vk_functions[index - MD_VK_FIRST - MD_VK_HELPERS].name;
+}
+
 const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcall *gl, size_t gl_count,
                                            size_t *count) {
     if (gl && gl_count <= MD_VK_FIRST) memcpy(table, gl, gl_count * sizeof(*gl));

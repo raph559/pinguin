@@ -7,3 +7,5 @@
 // both: pass it to md_native_set_hostcalls.
 const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcall *gl, size_t gl_count,
                                            size_t *count);
+// The Vulkan function at `index` in that table, or NULL (md_native_hostcall_report).
+const char *md_vk_host_call_name(size_t index);

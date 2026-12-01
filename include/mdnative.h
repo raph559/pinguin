@@ -42,6 +42,9 @@ void md_native_set_gpu_paused(int paused);
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;
 // Guest code reaches calls[i] with `mov x16, #i; mov x8, #0x4d44; svc #0`. The table must stay valid.
 void md_native_set_hostcalls(const md_native_hostcall *calls, size_t count);
+// The four host functions guest code spent the most time in since the last report: "name N x, T ms in all, longest
+// L ms; ..." (name_of(index) names them, or NULL), into out. Empty when none was called.
+void md_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(size_t index));
 
 // The state of the virtual Xbox 360 controller at /dev/input/event0. Sticks point as Linux's do (down and right are
 // positive), triggers are 0 to 255, the d-pad is -1, 0 or 1 in each direction.
