@@ -438,6 +438,11 @@ static BOOL engine_started;
              // copies and other threads' reads rely on as well (Java's memory got corrupted at random without them).
              // Correct before fast, for every program. (LD_LIBRARY_PATH stays last: fexVulkanEnvironment replaces it.)
              @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1",
+             // Blocks of at most 100 x86 instructions instead of 5000 (whole functions). A program that writes next
+             // to its own code (Java's compilers) makes FEX compile again what the write's page held: Minecraft made it
+             // write 3 MiB of new code a second, filling its code memory in 40 s and freezing the game while compiling.
+             // On the PC's Java test: 10x less code compiled again, 14% less throughput.
+             @"FEX_MAXINST=100",
              [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", FEXDirectory]];
 }
 
