@@ -7,8 +7,13 @@ All notable changes to Pinguin are documented in this file.
 ### FEX
 - System calls return through FEX's dispatcher instead of into the block that made them (fork commit d23358d2c): a thread asleep in a system call no longer holds a code buffer, and an old buffer that only such threads hold goes back to Pinguin at once. In Minecraft (build 163) the first full buffer stayed in use all session, so 17 minutes in the second found no room and FEX fell back to its own memory, which Pinguin translates: 24 frames a second instead of 46.
 
+### Translator
+- Guest calls and returns use the host's return predictor: a `bl` or `blr` is translated with a host `bl` over a landing (the return's way in: a block prologue, then a chained branch to the return address), and a `ret` goes through `md_lookup_ret`, which enters the landing with a `ret`. md_lookup's table maps a return address to its landing (`landing_for` in `core/translate.c`). Before, every return went through one indirect branch in `md_lookup`, shared by all of them and mispredicted most of the time; translated C++ (FEX's compiler, the cause of the freezes in a game's first minutes) returns from a function every few dozen instructions.
+
 ### App
-- While frames come straight from the GPU, the log gives the screen's real refresh rate every 5 seconds, with the phone's heat state and Low Power Mode (both lower the refresh rate and the processors' speed).
+- While frames come straight from the GPU, the log gives the screen's real refresh rate every 5 seconds, with the phone's heat state and Low Power Mode (both lower the refresh rate and the processors' speed), the frame size, and the GPU's real time per frame: every Metal command buffer the app commits, MoltenVK's for guest Vulkan included, gets a completion handler reading `GPUStartTime`/`GPUEndTime` (overlapping buffers count once), with the app's own copy apart.
+- A Render button sets the next session's render scale (100, 75 or 50% of the screen's width and height, kept in the app's settings): the X screen and Minecraft's window take that size and the display scales it up, to tell a game limited by its pixels from one limited by its draw calls.
+- The profile names the host function of a sample when the image exports it (the kernel's traps), and gives the share of translated code from files (FEX's C++, libraries) spent on words the translator added.
 
 ## 0.3.0 (2026-12-01)
 

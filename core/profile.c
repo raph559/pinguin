@@ -24,6 +24,8 @@ struct md_profile {
     uint32_t samples, dropped;
     uint32_t fex_output;      // samples in translated code with no file behind it: FEX's output
     uint64_t fex_added;       // of those, the translator's own words (thousandths, md_cache_added_share)
+    uint32_t from_files;      // samples in translated code from files: FEX's C++ (its compiler) and libraries
+    uint64_t files_added;     // of those, the translator's own words (thousandths)
     struct { uint64_t key; uint32_t n; } slot[SLOTS];
 };
 
@@ -62,6 +64,9 @@ static void sample_proc(struct md_proc *p, void *arg) {
         if (translated && !md_mm_describe_pc(key & ~63ull, where, sizeof(where))) {
             t->profile->fex_output++;
             t->profile->fex_added += md_cache_added_share(pc);
+        } else if (translated) {
+            t->profile->from_files++;
+            t->profile->files_added += md_cache_added_share(pc);
         }
     }
     pthread_mutex_unlock(&p->lock);
@@ -139,6 +144,10 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
     if (prof->fex_output >= 20)
         n += snprintf(line + n, sizeof(line) - (size_t)n, "; in FEX's output, %u%% of the time on words the translator added",
                       (unsigned)(prof->fex_added / 10 / prof->fex_output));
+    // The same for translated code from files (FEX's compiler, libraries): what translating C++ costs beyond itself.
+    if (prof->from_files >= 20)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, "; in translated code from files, %u%% on added words",
+                      (unsigned)(prof->files_added / 10 / prof->from_files));
     md_log(p, "%s", line);
     n = snprintf(line, sizeof(line), "profile tid %d top:", t->tid);
     for (int k = 0; k < TOP && top[k].n && n < (int)sizeof(line) - 80; k++) {
@@ -148,8 +157,8 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
     }
     if (line[n - 1] == ',') line[--n] = 0;
     md_log(p, "%s", line);
-    prof->samples = prof->dropped = prof->fex_output = 0;
-    prof->fex_added = 0;
+    prof->samples = prof->dropped = prof->fex_output = prof->from_files = 0;
+    prof->fex_added = prof->files_added = 0;
     memset(prof->slot, 0, sizeof(prof->slot));
 }
 

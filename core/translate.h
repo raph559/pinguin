@@ -38,6 +38,8 @@ void md_cache_invalidate_page(uint64_t page);
 uint64_t md_cache_invalidate_range(uint64_t lo, uint64_t hi);
 // Lets md_lookup enter FEX's code, run as it is (core/jitpool.c), at pc.
 void md_cache_note_native(uint64_t pc);
+// The landing a return to guest pc enters (after the host bl of the call before it), or 0. For tests.
+uint64_t md_cache_return_landing(uint64_t pc);
 // The same as md_cache_invalidate_page, then runs then(arg) still under the translator's lock, so nothing is translated from the page in between.
 void md_cache_invalidate_page_then(uint64_t page, void (*then)(void *), void *arg);
 

@@ -11,8 +11,8 @@
 #include <string.h>
 
 void md_common_exit(void);
-void md_lookup(void);
 void md_lookup_br(void);
+void md_lookup_ret(void);
 
 struct md_lookup_entry { uint64_t guest_pc; uint64_t entry; };
 // Indirect branches and returns probe this table in md_lookup (entry_*.S); a miss leaves translated code through
@@ -25,6 +25,12 @@ enum { LOOKUP_BITS = 20 };
 struct md_lookup_entry md_lookup_table[1 << LOOKUP_BITS] __attribute__((aligned(16)));
 static inline struct md_lookup_entry *lookup_slot(uint64_t pc) {
     return &md_lookup_table[((pc ^ (pc >> 20)) >> 2) & ((1u << LOOKUP_BITS) - 1)];
+}
+// Guest return address -> its landing (landing_for).
+enum { LANDING_BITS = 18 };
+static struct md_lookup_entry landings[1 << LANDING_BITS];
+static inline struct md_lookup_entry *landing_slot(uint64_t pc) {
+    return &landings[((pc ^ (pc >> 20)) >> 2) & ((1u << LANDING_BITS) - 1)];
 }
 uint64_t md_lookup_miss_rec[REC_SIZE / 8] = {0, MD_EXIT_LOOKUP, ~0ull, 0, 0};
 // md_lookup_br's exit: every register is the guest's (dispatch.c then enters FEX's code run as it is exactly).
@@ -137,6 +143,7 @@ static void reset_locked(void) {
     memset(block_map, 0, ((size_t)1 << MAP_BITS) * sizeof(*block_map));
     memset(forwards, 0, ((size_t)1 << FORWARD_BITS) * sizeof(*forwards));
     memset(md_lookup_table, 0, sizeof(md_lookup_table));
+    memset(landings, 0, sizeof(landings));
 }
 
 static bool needs_reset_locked(void) {
@@ -216,9 +223,37 @@ static uint64_t map_find(uint64_t pc) {
 // FEX's code run as it is (core/jitpool.c): md_lookup jumps straight to it, as to a block.
 void md_cache_note_native(uint64_t pc) { fill_slot(pc, pc); }
 
+// Where a return to a guest pc lands: the landing that follows the host bl of the call before it (emit_call). md_lookup's
+// table holds the landing rather than the block, so md_lookup_ret's ret goes where the host's return predictor expects
+// it, instead of an indirect branch that every return shares and that is mispredicted most of the time. A landing is
+// the block's prologue and a chained branch to it, valid until a reset whatever is retired meanwhile. A collision only
+// loses a landing (the return then enters the block, as before).
+static uint64_t landing_for(uint64_t pc) {
+    struct md_lookup_entry *slot = landing_slot(pc);
+    if (__atomic_load_n(&slot->guest_pc, __ATOMIC_ACQUIRE) != pc) return 0;
+    uint64_t landing = __atomic_load_n(&slot->entry, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&slot->guest_pc, __ATOMIC_ACQUIRE) == pc ? landing : 0;  // any landing of pc will do
+}
+
+// Under the translator's lock.
+static void landing_put(uint64_t pc, uint64_t landing) {
+    struct md_lookup_entry *slot = landing_slot(pc);
+    __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot->entry, landing, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot->guest_pc, pc, __ATOMIC_RELEASE);
+}
+
+uint64_t md_cache_return_landing(uint64_t pc) { return landing_for(pc); }
+
+// md_lookup's slot for a block: its landing if a call returns there.
+static void fill_block_slot(uint64_t pc, uint64_t entry) {
+    uint64_t landing = landing_for(pc);
+    fill_slot(pc, landing ? landing : entry);
+}
+
 void *md_cache_lookup(uint64_t guest_pc) {
     uint64_t entry = map_find(guest_pc);
-    if (entry) fill_slot(guest_pc, entry);
+    if (entry) fill_block_slot(guest_pc, entry);
     return (void *)(uintptr_t)entry;
 }
 
@@ -245,7 +280,7 @@ static void map_insert(uint64_t pc, uint64_t entry) {
     __atomic_store_n(&block_map[i].guest_pc, TOMBSTONE, __ATOMIC_RELEASE);
     __atomic_store_n(&block_map[i].entry, entry, __ATOMIC_RELEASE);
     __atomic_store_n(&block_map[i].guest_pc, pc, __ATOMIC_RELEASE);
-    fill_slot(pc, entry);
+    fill_block_slot(pc, entry);
 }
 
 // ---- emitter ----
@@ -256,8 +291,10 @@ typedef struct {
     struct { uint32_t site; uint32_t reason; uint64_t pc; } stubs[MAX_BLOCK_INSNS * 2 + 3];
     unsigned nstubs;
     uint32_t lookup_literals[MAX_BLOCK_INSNS + 1];
-    bool lookup_br[MAX_BLOCK_INSNS + 1];  // through md_lookup_br
+    bool lookup_br[MAX_BLOCK_INSNS + 1];  // through md_lookup_br, else md_lookup_ret (a return)
     unsigned nlookups;
+    uint64_t landing_pc;   // the return address of the call that ends the block (emit_call), or 0
+    uint32_t landing_at;   // its landing's first word
     uint64_t self_stub;        // exit used once the block is retired
     uint64_t self_stub_saved;  // the same exit past its spill, for callers that already saved x16/x17
     uint64_t guest_pc;         // first guest instruction of the block
@@ -366,6 +403,19 @@ static void stub_ref(emitter *e, uint32_t reason, uint64_t pc) {
     put(e, 0x14000000u);  // patched below to branch to the stub
 }
 
+// A guest call (bl, blr) returning to ret_pc, before x30 gets ret_pc: a host bl over a landing, so the host's return
+// predictor expects the callee's return there, where md_lookup_ret's ret goes (landing_for). The landing is entered as a
+// block is, through md_lookup's table: a prologue, then a chained branch to ret_pc.
+static void emit_call(emitter *e, uint64_t ret_pc) {
+    uint32_t bl_at = e->n;
+    put(e, 0x94000000u);  // bl past the landing (patched below)
+    e->landing_pc = ret_pc;
+    e->landing_at = e->n;
+    emit_prologue(e);
+    stub_ref(e, MD_EXIT_LOOKUP, ret_pc);
+    *((uint32_t *)rw_of(e->start_rx) + bl_at) = 0x94000000u | ((e->n - bl_at) & 0x3ffffffu);
+}
+
 // Indirect branch: md_lookup takes the context in x16 and the guest target in the context's pc.
 static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     emit_spill16(e);
@@ -373,7 +423,10 @@ static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     else if (i->rn == 17) put(e, ldr_x_imm(17, 16, CTX_X16 + 8));
     else if (i->rn == 18 && !md_x18_raw) put(e, ldr_x_imm(17, 16, CTX_X18));
     else put(e, 0xaa0003f1u | ((uint32_t)i->rn << 16));  // mov x17, xn
-    if (i->kind == A64_BLR) emit_mov(e, 30, pc + 4);
+    if (i->kind == A64_BLR) {
+        emit_call(e, pc + 4);
+        emit_mov(e, 30, pc + 4);
+    }
     if (i->auth) put(e, 0xdac143f1u);  // xpaci x17
     put(e, str_x_imm(17, 16, CTX_PC));
     // A br, or a blr (FEX's code calls its dispatcher's routines so, x86 registers still in x16/x17), must reach FEX's
@@ -481,7 +534,7 @@ static void finish_block(emitter *e) {
     if (e->nlookups) {
         if (e->n & 1) put(e, 0xd503201fu);
         uint64_t lit = here(e);
-        *(uint64_t *)rw_of(lit) = (uint64_t)(uintptr_t)md_lookup;
+        *(uint64_t *)rw_of(lit) = (uint64_t)(uintptr_t)md_lookup_ret;
         *(uint64_t *)rw_of(lit + 8) = (uint64_t)(uintptr_t)md_lookup_br;
         e->n += 4;
         for (unsigned k = 0; k < e->nlookups; k++) {
@@ -578,6 +631,7 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         *end = true;
         break;
     case A64_BL:
+        emit_call(e, pc + 4);
         emit_mov(e, 30, pc + 4);
         stub_ref(e, MD_EXIT_LOOKUP, pc + (uint64_t)i.imm);
         *end = true;
@@ -643,7 +697,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     if (found) {
         // A lookup miss for a block already translated: its slot was taken by another block. Taking it back keeps
         // the hot one of the two in the table; before, the loser of a collision left translated code on every call.
-        fill_slot(guest_pc, found);
+        fill_block_slot(guest_pc, found);
         return found;
     }
     uint64_t began = now_ns();
@@ -651,6 +705,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     e->n = 0;
     e->nstubs = 0;
     e->nlookups = 0;
+    e->landing_pc = 0;
     e->self_stub = e->self_stub_saved = 0;
     e->checked = false;
     e->guard = 0;
@@ -698,6 +753,11 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     uint32_t guard_word = guard ? b_to(guard, e->self_stub_saved) : 0;
     used += ((size_t)e->n * 4 + 15) & ~(size_t)15;
     md_host_jit_flush((void *)(uintptr_t)e->start_rx, (size_t)e->n * 4);
+    if (e->landing_pc) {
+        uint64_t landing = e->start_rx + (uint64_t)e->landing_at * 4;
+        landing_put(e->landing_pc, landing);
+        fill_slot(e->landing_pc, landing);
+    }
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
     // A retired block of the same pc jumps here from now on (not into a block that checks its code: that would skip the
@@ -809,8 +869,13 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub,
             break;
         }
     }
+    // A landing for this pc chains into the retired body: returns go back to entering the block (a block that checks
+    // its code is never reached through the forward above, and its landing would leave through the dispatcher each time).
+    uint64_t landing = landing_for(guest_pc);
+    if (landing) __atomic_store_n(&landing_slot(guest_pc)->guest_pc, 0, __ATOMIC_RELEASE);
     struct md_lookup_entry *slot = lookup_slot(guest_pc);
-    if (__atomic_load_n(&slot->entry, __ATOMIC_ACQUIRE) == entry) __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
+    uint64_t in_slot = __atomic_load_n(&slot->entry, __ATOMIC_ACQUIRE);
+    if (in_slot == entry || (landing && in_slot == landing)) __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
 }
 
 static void invalidate_page_locked(uint64_t page) {

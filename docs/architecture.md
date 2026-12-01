@@ -18,7 +18,8 @@ The translator decodes blocks of up to 128 instructions, stopping at control-flo
 - **PC-relative instructions (`A64_ADR`, `A64_ADRP`, `A64_LDR_LIT`):** Because translated code runs at a different virtual address from the original guest text, the translator materializes the original guest target address directly as constants.
 - **Control flow (`B`, `BL`, `B.cond`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, `BR`, `BLR`, `RET`):**
   - Direct branches emit an exit stub that, on first execution, patches itself via `md_chain()` to branch straight to the target translated block.
-  - Indirect branches (`BR`, `BLR`, `RET`) probe a 4096-entry lock-free direct-mapped hash table (`md_lookup_table`) in assembly (`core/entry_darwin.S`, `core/entry_linux.S`) before falling back to C translation on a miss.
+  - Indirect branches (`BR`, `BLR`, `RET`) probe a lock-free direct-mapped hash table of 2^20 slots (`md_lookup_table`) in assembly (`core/entry_darwin.S`, `core/entry_linux.S`) before falling back to C translation on a miss.
+  - Calls (`BL`, `BLR`) are translated with a host `bl` over a landing, a block prologue followed by a chained branch to the return address, and the table maps a return address to that landing (`landing_for`). A `RET` looks up through `md_lookup_ret`, which enters the landing with a host `ret`, so the CPU's return predictor expects it; a single indirect branch shared by every return was mispredicted most of the time.
 
 ### Self-Modifying Code and Cache Reset
 

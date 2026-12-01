@@ -264,6 +264,37 @@ md_lookup:
     .size md_lookup, . - md_lookup
 
     .p2align 4
+    .globl md_lookup_ret
+    .type md_lookup_ret, %function
+// A guest ret: as md_lookup, but it enters with a ret. The slot of a return address holds the landing after the host bl
+// of its call (emit_call in translate.c), which the host's return predictor expects; one indirect branch shared by
+// every return was mispredicted most of the time.
+md_lookup_ret:
+    stp x0, x1, [x16, #0]
+    ldr x17, [x16, #CTX_PC]
+    adrp x0, md_lookup_table
+    add x0, x0, :lo12:md_lookup_table
+    eor x1, x17, x17, lsr #20
+    ubfx x1, x1, #2, #20
+    add x0, x0, x1, lsl #4
+    ldp x1, x0, [x0]
+    eor x1, x1, x17
+    cbnz x1, 1f
+    cbz x0, 1f
+    ldr w1, [x16, #CTX_EXIT_REQUEST]
+    cbnz w1, 1f
+    mov x17, x0
+    ldp x0, x1, [x16, #0]
+    ret x17
+1:
+    ldp x0, x1, [x16, #0]
+    adrp x17, md_lookup_miss_rec
+    add x17, x17, :lo12:md_lookup_miss_rec
+    str x17, [x16, #CTX_EXIT_REC]
+    b md_common_exit
+    .size md_lookup_ret, . - md_lookup_ret
+
+    .p2align 4
     .globl md_lookup_br
     .type md_lookup_br, %function
 // A guest br or blr: as md_lookup, but FEX's code run as it is (a slot whose entry is the guest pc itself) is not jumped to

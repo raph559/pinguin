@@ -146,8 +146,11 @@ bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap) {
     Dl_info info;
     if (!dladdr((const void *)(uintptr_t)pc, &info) || !info.dli_fname) return false;
     const char *name = strrchr(info.dli_fname, '/');
-    snprintf(out, cap, "%s+0x%llx", name ? name + 1 : info.dli_fname,
-             (unsigned long long)(pc - (uint64_t)(uintptr_t)info.dli_fbase));
+    int n = snprintf(out, cap, "%s+0x%llx", name ? name + 1 : info.dli_fname,
+                     (unsigned long long)(pc - (uint64_t)(uintptr_t)info.dli_fbase));
+    // The function too when the image says (the kernel's traps: a wait, or an exception's round trip).
+    if (info.dli_sname && n > 0 && (size_t)n < cap)
+        snprintf(out + n, cap - (size_t)n, " (%s)", info.dli_sname);
     return true;
 }
 

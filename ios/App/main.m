@@ -8,6 +8,8 @@
 #include "RFB.h"
 #include <stdatomic.h>
 #include <fcntl.h>
+#include <objc/runtime.h>
+#include <os/lock.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -35,6 +37,45 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     }
 }
 
+// The GPU's real time on everything the app commits, MoltenVK's work for guest Vulkan included: every command buffer
+// of the device's class gets a completion handler reading GPUStartTime and GPUEndTime (time_gpu replaces commit).
+// Buffers that overlap on the GPU count once: busy is the union of their spans, in completion order.
+static os_unfair_lock gpu_lock = OS_UNFAIR_LOCK_INIT;
+static uint64_t gpu_busy_ns, gpu_buffers;
+static CFTimeInterval gpu_last_end;
+static void (*original_commit)(id, SEL);
+
+static void timed_commit(id buffer, SEL selector) {
+    [(id<MTLCommandBuffer>)buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        CFTimeInterval start = done.GPUStartTime, end = done.GPUEndTime;
+        if (start <= 0 || end <= start) return;
+        os_unfair_lock_lock(&gpu_lock);
+        if (start < gpu_last_end) start = gpu_last_end;
+        if (end > start) gpu_busy_ns += (uint64_t)((end - start) * 1e9);
+        if (end > gpu_last_end) gpu_last_end = end;
+        gpu_buffers++;
+        os_unfair_lock_unlock(&gpu_lock);
+    }];
+    original_commit(buffer, selector);
+}
+
+static void time_gpu(id<MTLCommandQueue> queue) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method commit = class_getInstanceMethod(object_getClass([queue commandBuffer]), @selector(commit));
+        if (commit) original_commit = (void (*)(id, SEL))method_setImplementation(commit, (IMP)timed_commit);
+    });
+}
+
+// The GPU's busy time and command buffers since the last call.
+static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
+    os_unfair_lock_lock(&gpu_lock);
+    *busy_ns = gpu_busy_ns;
+    *buffers = gpu_buffers;
+    gpu_busy_ns = gpu_buffers = 0;
+    os_unfair_lock_unlock(&gpu_lock);
+}
+
 @implementation Screen {
     uint8_t _buttons;
     unsigned _logged;
@@ -49,6 +90,7 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     atomic_bool _rateWanted;
     unsigned _ticks;           // the link's calls since _ticksSince (its timestamps): how often the screen refreshed
     CFTimeInterval _ticksSince;
+    _Atomic uint64_t _directFrames, _copyNs;  // frames shown straight from the GPU, and the GPU's time copying them
     CALayer *_pointer;
     dispatch_source_t _pointerTimer;
     uint32_t _pointerSerial;
@@ -61,6 +103,7 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     if ((self = [super initWithFrame:frame])) {
         _device = MTLCreateSystemDefaultDevice();
         _commands = [_device newCommandQueue];
+        if (_commands) time_gpu(_commands);
         _fastestRate = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         CAMetalLayer *layer = (CAMetalLayer *)self.layer;
         layer.device = _device;
@@ -184,6 +227,9 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)_fastestRate];
     [buffer commit];
     [buffer waitUntilCompleted];  // the guest may draw into its image again once this returns
+    if (buffer.GPUEndTime > buffer.GPUStartTime)
+        atomic_fetch_add(&_copyNs, (uint64_t)((buffer.GPUEndTime - buffer.GPUStartTime) * 1e9));
+    atomic_fetch_add(&_directFrames, 1);
     return YES;
 }
 
@@ -207,10 +253,20 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
         static NSString *const heat[] = {@"nominal", @"fair", @"serious", @"critical"};
         NSProcessInfo *info = NSProcessInfo.processInfo;
         NSInteger state = info.thermalState;
-        NSString *line = [NSString stringWithFormat:@"MD NATIVE screen: refreshed %.1f times/s; heat %@%@",
-                                                    (_ticks - 1) / (link.timestamp - _ticksSince),
-                                                    state >= 0 && state < 4 ? heat[state] : @"unknown",
-                                                    info.lowPowerModeEnabled ? @", Low Power Mode on" : @""];
+        double seconds = link.timestamp - _ticksSince;
+        uint64_t frames = atomic_exchange(&_directFrames, 0), copy_ns = atomic_exchange(&_copyNs, 0), busy_ns, buffers;
+        gpu_take(&busy_ns, &buffers);
+        // The GPU's time per frame shown (all its work, the guest's through MoltenVK and the app's copy) against the
+        // frame's whole time: near 100% busy, the GPU sets the rate.
+        double per_frame = frames ? busy_ns / 1e6 / (double)frames : 0;
+        NSString *line = [NSString stringWithFormat:@"MD NATIVE screen: refreshed %.1f times/s; heat %@%@; %.1f frames/s "
+                                                    @"from the GPU at %.0fx%.0f, the GPU busy %.1f ms a frame (%.0f%% of "
+                                                    @"the time, %.0f command buffers/s), the app's copy %.2f ms",
+                                                    (_ticks - 1) / seconds, state >= 0 && state < 4 ? heat[state] : @"unknown",
+                                                    info.lowPowerModeEnabled ? @", Low Power Mode on" : @"",
+                                                    frames / seconds, _directSize.width, _directSize.height,
+                                                    per_frame, busy_ns / 1e7 / seconds,
+                                                    buffers / seconds, frames ? copy_ns / 1e6 / (double)frames : 0.0];
         _ticks = 1;
         _ticksSince = link.timestamp;
         if (self.log) self.log(line);
@@ -220,6 +276,10 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     _rateLink = nil;
     _ticks = 0;
     _ticksSince = 0;
+    atomic_store(&_directFrames, 0);
+    atomic_store(&_copyNs, 0);
+    uint64_t busy_ns, buffers;
+    gpu_take(&busy_ns, &buffers);  // the next measure starts with the next direct frames
     atomic_store(&_rateWanted, false);
 }
 
@@ -399,7 +459,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                    [self button:@"FEX test" action:@selector(fexTest)],
                                    [self button:@"Vulkan" action:@selector(vulkanTest)],
                                    [self button:@"x86 cube" action:@selector(x86Cube)],
-                                   [self button:@"OpenGL" action:@selector(openGL)]];
+                                   [self button:@"OpenGL" action:@selector(openGL)],
+                                   [self button:[self renderTitle] action:@selector(renderScale:)]];
     _buttons = [tests arrayByAddingObjectsFromArray:steam];
     UIStackView *actions = [[UIStackView alloc] init];
     actions.axis = UILayoutConstraintAxisVertical;
@@ -632,6 +693,24 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)openGL { [self startSession:7]; }
 - (void)java { [self startSession:8]; }
 - (void)minecraft { [self startSession:9]; }
+
+// The render scale of the next session's X screen (PinguinEngine's screen_geometry): 100, 75 and 50% in turn. Fewer
+// pixels tell whether a game waits on them (fill rate) or on its draw calls.
+- (NSString *)renderTitle {
+    NSInteger percent = [NSUserDefaults.standardUserDefaults integerForKey:@"renderScale"] ?: 100;
+    return [NSString stringWithFormat:@"Render %ld%%", (long)percent];
+}
+
+- (void)renderScale:(UIButton *)sender {
+    NSInteger percent = [NSUserDefaults.standardUserDefaults integerForKey:@"renderScale"] ?: 100;
+    percent = percent > 75 ? 75 : percent > 50 ? 50 : 100;
+    [NSUserDefaults.standardUserDefaults setInteger:percent forKey:@"renderScale"];
+    UIButtonConfiguration *config = sender.configuration;
+    config.title = [self renderTitle];
+    sender.configuration = config;
+    [self append:[NSString stringWithFormat:@"Render scale %ld%%: the next session renders that share of the screen's "
+                                            @"width and height, scaled up to fill it.", (long)percent]];
+}
 
 - (void)steam {
     if (![_engine steamInstalled]) { [self append:@"Steam is not installed yet: tap Install Steam first."]; return; }

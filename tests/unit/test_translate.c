@@ -79,6 +79,53 @@ MD_TEST(call_ret) {
     MD_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[2]);
 }
 
+// Returns enter the landing after the host bl of their call (md_lookup_ret), not the block of the return address.
+MD_TEST(returns_land_after_their_call) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800000,  // mov x0, #0
+        0xd2800c81,  // mov x1, #100
+        0x94000005,  // L: bl f
+        0xf1000421,  // subs x1, x1, #1
+        0x54ffffc1,  // b.ne L
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x91000800,  // f: add x0, x0, #2
+        0xd65f03c0,  // ret
+    };
+    uint32_t *code = guest_code(words, 9);
+    md_ctx *ctx = run(code);
+    MD_EXPECT_EQ(last_x0, 200);
+    MD_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[3]);
+    uint64_t landing = md_cache_return_landing((uint64_t)(uintptr_t)&code[3]);
+    MD_EXPECT(landing != 0);
+    MD_EXPECT(landing != (uint64_t)(uintptr_t)md_cache_lookup((uint64_t)(uintptr_t)&code[3]));
+}
+
+// Deeper than any return predictor: every return still goes where the guest's x30 says.
+MD_TEST(deep_recursion_returns) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800640,  // mov x0, #50
+        0x94000003,  // bl f
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0xa9be7bfd,  // f: stp x29, x30, [sp, #-32]!
+        0xf9000be0,  // str x0, [sp, #16]
+        0xb40000a0,  // cbz x0, base
+        0xd1000400,  // sub x0, x0, #1
+        0x97fffffc,  // bl f
+        0xf9400be1,  // ldr x1, [sp, #16]
+        0x8b010000,  // add x0, x0, x1
+        0xa8c27bfd,  // base: ldp x29, x30, [sp], #32
+        0xd65f03c0,  // ret
+    };
+    uint32_t *code = guest_code(words, 13);
+    md_ctx *ctx = run(code);
+    MD_EXPECT_EQ(last_x0, 1275);
+    MD_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[2]);
+}
+
 MD_TEST(adrp_ldr_literal) {
     setup();
     static const uint32_t words[] = {
