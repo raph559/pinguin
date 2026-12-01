@@ -2,6 +2,14 @@
 
 All notable changes to Pinguin are documented in this file.
 
+## 0.3.0, later builds
+
+### FEX
+- System calls return through FEX's dispatcher instead of into the block that made them (fork commit d23358d2c): a thread asleep in a system call no longer holds a code buffer, and an old buffer that only such threads hold goes back to Pinguin at once. In Minecraft (build 163) the first full buffer stayed in use all session, so 17 minutes in the second found no room and FEX fell back to its own memory, which Pinguin translates: 24 frames a second instead of 46.
+
+### App
+- While frames come straight from the GPU, the log gives the screen's real refresh rate every 5 seconds, with the phone's heat state and Low Power Mode (both lower the refresh rate and the processors' speed).
+
 ## 0.3.0 (2026-12-01)
 
 ### FEX's x86 code run as it is

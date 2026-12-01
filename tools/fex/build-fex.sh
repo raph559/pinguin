@@ -15,14 +15,16 @@
 # programs' threads in FEX's compiler. And FEX runs its code where Pinguin lets it (bcc737447 and the two before it):
 # its x86 registers leave x18 alone, which iOS clears; code is written through a second, writable view of memory the
 # debugger authorised for execution; code memory comes from Pinguin (private system call 0x4d46), which then runs that
-# code as it is instead of translating it, and calls from it to FEX go through the addresses Pinguin gives.
+# code as it is instead of translating it, and calls from it to FEX go through the addresses Pinguin gives. System calls
+# return through FEX's dispatcher, not into the block that made them (d23358d2c): a thread asleep in one holds no code
+# buffer, and an old buffer only such threads hold goes back to Pinguin at once instead of filling its memory.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $MD_NATIVE_CACHE/fex-pinguin (default ~/.cache/pinguin-native), where ios/tools/package.py takes them from.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=54570982ffbeb8dfda82da79827cf09463ac8c8a
+COMMIT=d23358d2ce6bf14355b491d98238650466d982f8
 OUT=$CACHE/fex-pinguin
 
 if [ ! -d "$SRC/.git" ]; then

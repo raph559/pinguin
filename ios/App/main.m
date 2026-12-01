@@ -47,6 +47,8 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     NSInteger _fastestRate;    // the screen's highest refresh rate
     CADisplayLink *_rateLink;  // asks iOS for it while frames come from the GPU (askForFastRefresh)
     atomic_bool _rateWanted;
+    unsigned _ticks;           // the link's calls since _ticksSince (its timestamps): how often the screen refreshed
+    CFTimeInterval _ticksSince;
     CALayer *_pointer;
     dispatch_source_t _pointerTimer;
     uint32_t _pointerSerial;
@@ -196,9 +198,28 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
 }
 
 - (void)refreshTick:(CADisplayLink *)link {
+    // Every 5 seconds: how often the screen really refreshed, and whether iOS holds the phone back (heat and Low Power
+    // Mode both lower the refresh rate and the processors' speed).
+    _ticks++;
+    if (!_ticksSince) {
+        _ticksSince = link.timestamp;
+    } else if (link.timestamp - _ticksSince >= 5) {
+        static NSString *const heat[] = {@"nominal", @"fair", @"serious", @"critical"};
+        NSProcessInfo *info = NSProcessInfo.processInfo;
+        NSInteger state = info.thermalState;
+        NSString *line = [NSString stringWithFormat:@"MD NATIVE screen: refreshed %.1f times/s; heat %@%@",
+                                                    (_ticks - 1) / (link.timestamp - _ticksSince),
+                                                    state >= 0 && state < 4 ? heat[state] : @"unknown",
+                                                    info.lowPowerModeEnabled ? @", Low Power Mode on" : @""];
+        _ticks = 1;
+        _ticksSince = link.timestamp;
+        if (self.log) self.log(line);
+    }
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 1000000000u) return;
     [_rateLink invalidate];
     _rateLink = nil;
+    _ticks = 0;
+    _ticksSince = 0;
     atomic_store(&_rateWanted, false);
 }
 
