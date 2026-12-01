@@ -388,9 +388,7 @@ bool md_store_in_place(void *context, uint32_t word, uint64_t addr, uint64_t x[3
     struct md_store s;
     if (off || !md_store_decode(word, x, *sp, v, &s)) return false;
     if (addr < s.addr || addr >= s.addr + s.len) return false;  // not the access that faulted
-    if (!md_mm_neighbour_write(ctx->thread->proc, s.addr, s.len)) return false;
-    if (s.release) __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (md_host_write_through(s.addr, s.data, s.len)) return false;
+    if (!md_mm_neighbour_write(ctx->thread->proc, s.addr, s.len, s.data, s.release)) return false;
     if (s.writeback == 31) *sp = s.writeback_value;
     else if (s.writeback >= 0) x[s.writeback] = s.writeback_value;
     atomic_fetch_add(&md_stats.smc_in_place, 1);

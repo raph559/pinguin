@@ -263,7 +263,11 @@ uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr) {
     return reported;
 }
 
-bool md_mm_neighbour_write(struct md_proc *p, uint64_t addr, uint64_t len) {
+// The write is made before the lock is let go. Checked first and written after, it could land just after FEX
+// protected that page and read its code to compile it (a thread compiling there while another, Java, patches it): the
+// write would then be lost to FEX, which ran the old code for ever (a thread spinning on the `jmp $` Java writes for
+// a moment while it patches compiled code).
+bool md_mm_neighbour_write(struct md_proc *p, uint64_t addr, uint64_t len, const void *data, bool release) {
     if (!len || !reports_neighbours(p)) return false;
     uint64_t page = md_mm_page(), first = addr & ~(page - 1), last = (addr + len - 1) & ~(page - 1), end = addr + len;
     bool covered = true, protected_near = false;
@@ -279,8 +283,13 @@ bool md_mm_neighbour_write(struct md_proc *p, uint64_t addr, uint64_t len) {
         }
         if (m->start <= at && at < m->end && (m->prot & MD_PROT_WRITE) && !tracked(m)) at = m->end < end ? m->end : end;
     }
+    bool done = covered && protected_near && at >= end;
+    if (done) {
+        if (release) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        done = md_host_write_through(addr, data, (size_t)len) == 0;
+    }
     pthread_mutex_unlock(&p->lock);
-    return covered && protected_near && at >= end;
+    return done;
 }
 
 // Sets one host page's protection to the union of the guest ranges it holds; false if it holds none.
