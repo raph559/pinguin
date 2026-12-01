@@ -581,13 +581,15 @@ static uint64_t now_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
-// The screen's refresh rate: MD_DISPLAY_HZ, which the app sets (120 on iPhones with ProMotion), else 60.
+// The screen's refresh rate: MD_DISPLAY_HZ, which the app sets (120 on iPhones with ProMotion), else 60. 0 (the app's
+// bench) presents without waiting, so a program draws as fast as it can whatever the screen's rate.
+#define UNPACED 0xffffffffu
 static unsigned display_hz(void) {
     static unsigned hz;
     if (!hz) {
         const char *v = getenv("MD_DISPLAY_HZ");
         unsigned n = v ? (unsigned)strtoul(v, NULL, 10) : 0;
-        hz = n >= 24 && n <= 240 ? n : 60;
+        hz = v && v[0] == '0' && !v[1] ? UNPACED : n >= 24 && n <= 240 ? n : 60;
     }
     return hz;
 }
@@ -596,7 +598,7 @@ static unsigned display_hz(void) {
 // Frames are due on a fixed schedule: a late wake-up does not push the later ones back, which lowered the rate to
 // about 53 a second on the iPhone. A frame a whole period late starts the schedule over.
 static void pace(struct swapchain *s) {
-    const uint64_t period = 1000000000u / display_hz();
+    const uint64_t period = display_hz() == UNPACED ? 0 : 1000000000u / display_hz();
     uint64_t due = s->presented_at + period, now = now_ns();
     if (now < due) {
         struct timespec until = {(time_t)(due / 1000000000u), (long)(due % 1000000000u)};

@@ -1,10 +1,12 @@
 #import "Bench.h"
 #include "mdnative.h"
 #include <math.h>
+#include <sys/sysctl.h>
 
-// Once the player has joined and the world has loaded (SETTLE seconds), the bench types its setup in the chat (creative
-// mode, noon, clear weather, no daylight cycle, no mobs spawning), then plays three parts, each measured on its own for
-// MEASURE seconds after LEAD seconds of the same activity:
+// The world is Pinguin's own (tools/bench-world, the same on every device): creative mode, noon, clear weather, no
+// daylight cycle, no mobs spawning, the player at the spawn looking north. Once the player has joined and the world
+// has loaded (SETTLE seconds), the bench plays three parts, each measured on its own for MEASURE seconds after LEAD
+// seconds of the same activity:
 // - walk: forward, jumping (which climbs a block in the way), looking level and turning a full circle every 15 s, so
 //   it walks in circles of about 10 m and sees every direction, as someone playing does;
 // - panorama, for the GPU: on a glass block 40 above the ground, looking 25 degrees down and turning slowly, a full
@@ -254,15 +256,9 @@ static void look(double up) {
 }
 
 - (void)play {
+    // The world comes in creative mode at noon, with no daylight cycle, clear weather and no mobs spawning
+    // (tools/bench-world): nothing to set up in the chat.
     double t = SETTLE;
-    [self after:t do:^{
-        command(@"gamemode 1");
-        command(@"time set 6000");
-        command(@"weather clear 99999");
-        command(@"gamerule doDaylightCycle false");
-        command(@"gamerule doMobSpawning false");
-    }];
-    t += 10;
     // walk
     [self after:t do:^{
         look(90);
@@ -331,13 +327,15 @@ static NSString *describe(const Part *p) {
     [self turnBy:0];
     release_all();
     NSBundle *app = NSBundle.mainBundle;
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    long percent = [defaults integerForKey:@"renderScale"] ?: 100, cap = [defaults integerForKey:@"maxFps"];
-    NSString *scale = percent >= 100 ? @"" : [defaults integerForKey:@"upscaler"] == 1 ? @" (stretched)" : @" (MetalFX)";
-    NSMutableString *s = [NSMutableString stringWithFormat:@"%@ (%@) at %@, render %ld%%%@, FPS max %@: ",
+    // The device (hw.machine: iPhone17,1 for an iPhone 16 Pro, iPad15,7 for an iPad with the A16), the build and the
+    // frame size; the frames are not paced to the screen, so the screen's refresh rate does not matter.
+    char machine[64] = "?";
+    size_t length = sizeof(machine);
+    sysctlbyname("hw.machine", machine, &length, NULL, 0);
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%s, %@ (%@), Pinguin Bench at %@ unpaced: ", machine,
                                                           [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                                                           [app objectForInfoDictionaryKey:@"CFBundleVersion"],
-                                                          _size ?: @"?", percent, scale, cap ? @(cap).stringValue : @"none"];
+                                                          _size ?: @"?"];
     if (_java && _menu) [s appendFormat:@"menu %.1f s after Java started", _menu - _java];
     if (_menu && _join) [s appendFormat:@", world %.1f s after the menu", _join - _menu];
     if (_join) [s appendFormat:@" (%u waits over 100 ms while it loaded, longest %.0f ms)", _loadSlow, _loadLongest];

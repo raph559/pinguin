@@ -38,6 +38,9 @@
 - (void)snapshotTo:(NSString *)path;
 // MetalFX (0) or the display's own stretching (1) for frames rendered smaller than the view, from the next frame.
 - (void)useUpscaler:(int)upscaler;
+// The bench's frames: shown when the display can take one at once, else dropped, so a program draws as fast as it can
+// whatever the screen's refresh rate (60 Hz on an iPad, 120 on an iPhone 16 Pro), and devices compare.
+- (void)showUnpaced:(BOOL)unpaced;
 @end
 
 // md_native_set_presenter's callback: guest Vulkan frames for the screen.
@@ -105,6 +108,9 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     _Atomic uint64_t _scaledFrames;           // of those, enlarged by MetalFX
     _Atomic uint64_t _viewPixels;             // the view's size in pixels, width << 32 | height (layoutSubviews)
     _Atomic int _upscaler;                    // 0 MetalFX, 1 the display's own stretching (the Scale button)
+    atomic_bool _unpaced;                     // showUnpaced:
+    _Atomic int _waiting;                     // frames handed to the display and not yet on screen (when unpaced)
+    _Atomic uint64_t _dropped;                // frames not shown, unpaced, because the display had one waiting
     CGSize _outputSize;                       // the drawables' size: the frame's, or the view's with MetalFX
     id _scaler;                               // id<MTLFXSpatialScaler> for _scalerIn to _scalerOut
     CGSize _scalerIn, _scalerOut;
@@ -228,7 +234,8 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 // copied as it is and the display stretches it. MetalFX needs iOS 16 and a frame the GPU can read in a shader.
 - (CGSize)outputFor:(unsigned)width height:(unsigned)height texture:(id<MTLTexture>)texture {
     CGSize same = CGSizeMake(width, height);
-    if (atomic_load(&_upscaler) != 0 || !(texture.usage & MTLTextureUsageShaderRead)) return same;
+    // Not for the bench, whose frames compare from one device to another.
+    if (atomic_load(&_upscaler) != 0 || atomic_load(&_unpaced) || !(texture.usage & MTLTextureUsageShaderRead)) return same;
     uint64_t view = atomic_load(&_viewPixels);
     double k = MIN((double)(view >> 32) / width, (double)(view & 0xffffffffu) / height);
     if (k < 1.05) return same;
@@ -278,6 +285,11 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 
 - (void)useUpscaler:(int)upscaler { atomic_store(&_upscaler, upscaler); }
 
+- (void)showUnpaced:(BOOL)unpaced {
+    atomic_store(&_unpaced, unpaced);
+    atomic_store(&_dropped, 0);
+}
+
 - (void)snapshotTo:(NSString *)path {
     os_unfair_lock_lock(&_snapshotLock);
     _snapshotPath = [path copy];
@@ -309,6 +321,14 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
         self.frameSize = size;  // the X screen's: touches map to it
         dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = output; });
         return YES;  // dropped: the drawables get the new size first
+    }
+    // Unpaced (the bench), a frame the display cannot take at once is dropped rather than waited for: one handed over
+    // and not yet on screen is the most, so a drawable is always free.
+    BOOL unpaced = atomic_load(&_unpaced);
+    if (unpaced && atomic_load(&_waiting) > 0) {
+        atomic_fetch_add(&_dropped, 1);
+        atomic_fetch_add(&_directFrames, 1);
+        return YES;
     }
     id<CAMetalDrawable> drawable = [layer nextDrawable];
     if (!drawable || drawable.texture.width != output.width || drawable.texture.height != output.height) return YES;
@@ -347,8 +367,15 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
        destinationBytesPerRow:width * 4 destinationBytesPerImage:(NSUInteger)width * height * 4];
         [copy endEncoding];
     }
-    // At the screen's fastest rate: without saying so, iOS kept the display at 60 Hz for these frames.
-    [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)atomic_load(&_frameRate)];
+    if (unpaced) {
+        _Atomic int *waiting = &_waiting;
+        atomic_fetch_add(waiting, 1);
+        [drawable addPresentedHandler:^(id<MTLDrawable> shown) { atomic_fetch_sub(waiting, 1); }];
+        [buffer presentDrawable:drawable];
+    } else {
+        // At the screen's fastest rate: without saying so, iOS kept the display at 60 Hz for these frames.
+        [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)atomic_load(&_frameRate)];
+    }
     [buffer commit];
     [buffer waitUntilCompleted];  // the guest may draw into its image again once this returns
     if (buffer.GPUEndTime > buffer.GPUStartTime)
@@ -389,10 +416,12 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
         // The GPU's time per frame shown (all its work, the guest's through MoltenVK and the app's copy) against the
         // frame's whole time: near 100% busy, the GPU sets the rate.
         double per_frame = frames ? busy_ns / 1e6 / (double)frames : 0;
-        uint64_t scaled = atomic_exchange(&_scaledFrames, 0);
+        uint64_t scaled = atomic_exchange(&_scaledFrames, 0), dropped = atomic_exchange(&_dropped, 0);
         NSString *shown = scaled ? [NSString stringWithFormat:@", shown at %.0fx%.0f by MetalFX", _outputSize.width,
                                                               _outputSize.height]
                                  : @"";
+        if (atomic_load(&_unpaced))
+            shown = [shown stringByAppendingFormat:@", unpaced: %.1f/s not shown", dropped / seconds];
         NSString *line = [NSString stringWithFormat:@"MD NATIVE screen: refreshed %.1f times/s; heat %@%@; %.1f frames/s "
                                                     @"from the GPU at %.0fx%.0f, the GPU busy %.1f ms a frame (%.0f%% of "
                                                     @"the time, %.0f command buffers/s), the app's copy %.2f ms%@",
@@ -817,6 +846,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)stop {
     [_bench abandon:@"the session was stopped"];
     _bench = nil;
+    [_screen showUnpaced:NO];
     [_stall invalidate];
     self.navigationItem.leftBarButtonItems = nil;
     self.navigationItem.rightBarButtonItem = nil;
@@ -872,8 +902,9 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)java { [self startSession:8]; }
 - (void)minecraft { [self startSession:9]; }
 
-// Minecraft played by itself on the bench world (Bench.h), with the Render and FPS settings: the summary goes to the
-// log and to Bench.log, under the earlier ones, so builds and settings compare.
+// Minecraft played by itself on the bench world (Bench.h), the same on every device: Pinguin's own world, 1280x720,
+// frames as fast as the device draws them, whatever the Render, Scale and FPS settings. The summary goes to the log and
+// to Bench.log, under the earlier ones, so builds and devices compare.
 - (void)bench {
     if (_sessionStarted) { [self append:@"A session is already running: tap Stop first."]; return; }
     __weak Home *weak = self;
@@ -900,8 +931,9 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         bench = nil;
     }];
     _bench = bench;
-    [self append:@"Bench: Minecraft starts on the bench world, goes into it by itself, and is measured for 60 s after "
-                 @"20 s in the world. Leave the phone alone until it stops."];
+    [self append:@"Bench: Minecraft starts on Pinguin's bench world at 1280x720, goes into it by itself, and plays "
+                 @"three parts measured 30 s each. Leave the device alone until it stops."];
+    [_screen showUnpaced:YES];
     _engine.benchMinecraft = YES;
     [self startSession:9];
 }

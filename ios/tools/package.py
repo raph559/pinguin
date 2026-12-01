@@ -197,6 +197,9 @@ def guest_root(app):
     x86root = NATIVE_CACHE / "x86root.tar"
     if not x86root.exists():
         raise RuntimeError("Run tools/x86root/build-x86root.sh first: it builds the x86 libraries Java runs with.")
+    bench_world = NATIVE_CACHE / "bench-world.tar"
+    if not bench_world.exists():
+        raise RuntimeError("Run tools/bench-world/bench_world.py first: it makes the Bench button's Minecraft world.")
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
               "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
               "/opt/pinguin/alignfault": guests / "alignfault", "/opt/pinguin/churncost": guests / "churncost",
@@ -236,7 +239,9 @@ def guest_root(app):
             extras["/opt/pinguin/fex/" + path.relative_to(fex).as_posix()] = path
     native_root(root, app / "NativeRoot.tar", python=standalone_python())
     # Pinguin's x86 root (tools/x86root): the libraries of the x86 programs that are not Steam's, such as Java.
-    native_extras(extras, app / "NativeExtras.tar", trees={"/opt/pinguin/x86root": x86root})
+    # And the Bench button's Minecraft world (tools/bench-world), the same on every device.
+    native_extras(extras, app / "NativeExtras.tar",
+                  trees={"/opt/pinguin/x86root": x86root, "/opt/pinguin/bench-world": bench_world})
     shutil.copyfile(NATIVE_CACHE / "vulkan-tools/usr/share/doc/vulkan-tools/copyright", app / "vkcube-copyright")
     shutil.copyfile(NATIVE_CACHE / "mesa-utils-x86/usr/share/doc/mesa-utils-bin/copyright", app / "mesa-utils-copyright")
 
