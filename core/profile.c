@@ -8,15 +8,18 @@
 #include "procs.h"
 #include "translate.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-enum { SLOTS = 512, TOP = 8 };
+enum { SLOTS = 512, TOP = 8, RECENT = 1024 };  // RECENT: about 4 s of samples
 enum { KIND_GUEST = 1, KIND_HOST = 2 };  // in a key's low bits: a guest pc (translated code) or a host pc
 
 struct md_profile {
+    struct { uint64_t at_ns, key; } recent[RECENT];  // the last samples, for stalls (md_profile_stall); kept by reports
+    uint32_t recent_at;
     uint32_t samples, dropped;
     uint32_t fex_output;      // samples in translated code with no file behind it: FEX's output
     uint64_t fex_added;       // of those, the translator's own words (thousandths, md_cache_added_share)
@@ -33,6 +36,12 @@ static void add(struct md_profile *prof, uint64_t key) {
     prof->dropped++;
 }
 
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
 static void sample_proc(struct md_proc *p, void *arg) {
     (void)arg;
     pthread_mutex_lock(&p->lock);
@@ -45,6 +54,9 @@ static void sample_proc(struct md_proc *p, void *arg) {
         if (!t->profile) t->profile = calloc(1, sizeof(*t->profile));
         if (!t->profile) continue;
         add(t->profile, key);
+        t->profile->recent[t->profile->recent_at % RECENT].at_ns = now_ns();
+        t->profile->recent[t->profile->recent_at % RECENT].key = key;
+        t->profile->recent_at++;
         char where[8];
         if (translated && !md_mm_describe_pc(key & ~63ull, where, sizeof(where))) {
             t->profile->fex_output++;
@@ -135,5 +147,48 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
     }
     if (line[n - 1] == ',') line[--n] = 0;
     md_log(p, "%s", line);
-    memset(prof, 0, sizeof(*prof));
+    prof->samples = prof->dropped = prof->fex_output = 0;
+    prof->fex_added = 0;
+    memset(prof->slot, 0, sizeof(prof->slot));
+}
+
+void md_profile_stall(struct md_proc *p, struct md_thread *caller, uint64_t waited) {
+    static _Atomic uint64_t last_ns;
+    uint64_t now = now_ns(), since = now - waited;
+    if (waited < 150000000u || now - atomic_load(&last_ns) < 250000000u) return;  // at most four a second
+    atomic_store(&last_ns, now);
+    pthread_mutex_lock(&p->lock);
+    char line[640];
+    int n = snprintf(line, sizeof(line), "stall: tid %d waited %llu ms for a frame;", caller->tid,
+                     (unsigned long long)(waited / 1000000));
+    for (struct md_thread *t = p->threads; t && n < (int)sizeof(line) - 120; t = t->next) {
+        struct md_profile *prof = t->profile;
+        if (!prof) continue;
+        uint32_t by_kind[KINDS] = {0}, total = 0, best = 0;
+        uint64_t best_key = 0;
+        struct { uint64_t key; uint32_t n; } seen[16] = {{0, 0}};
+        uint32_t count = prof->recent_at < RECENT ? prof->recent_at : RECENT;
+        for (uint32_t i = 0; i < count; i++) {
+            if (prof->recent[i].at_ns < since) continue;
+            char where[160];
+            by_kind[classify(prof->recent[i].key, where, sizeof(where))]++;
+            total++;
+            for (int k = 0; k < 16; k++) {
+                if (seen[k].key && seen[k].key != prof->recent[i].key) continue;
+                seen[k].key = prof->recent[i].key;
+                if (++seen[k].n > best) { best = seen[k].n; best_key = seen[k].key; }
+                break;
+            }
+        }
+        if (total < 5) continue;
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " tid %d%s:", t->tid, t == caller ? " (this one)" : "");
+        for (int k = 0; k < KINDS; k++)
+            if (by_kind[k] * 10 >= total)
+                n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%", kind_name[k], by_kind[k] * 100 / total);
+        char where[160];
+        classify(best_key, where, sizeof(where));
+        n += snprintf(line + n, sizeof(line) - (size_t)n, ", most at %s;", where);
+    }
+    pthread_mutex_unlock(&p->lock);
+    md_log(p, "%s", line);
 }

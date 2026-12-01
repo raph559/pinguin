@@ -96,6 +96,10 @@ static void init_trace(void) {
 long md_syscall(md_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
     if (nr == MD_SYS_HOSTCALL) return md_hostcall(ctx);
+    if (nr == MD_SYS_STALL) {
+        md_profile_stall(ctx->thread->proc, ctx->thread, ctx->x[0]);
+        return 0;
+    }
     if (md_trace_syscalls < 0) init_trace();
     if (nr < MAX_SYSCALL && handlers[nr]) {
         uint64_t a0 = ctx->x[0];

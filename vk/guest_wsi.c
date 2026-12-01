@@ -554,6 +554,12 @@ static void pace(struct swapchain *s) {
         uint64_t gap = now - s->last_frame;
         if (gap > s->longest_gap) s->longest_gap = gap;
         if (gap > 100000000u) s->slow_frames++;
+        // Pinguin's profiler then says what the threads did over that wait (MD_SYS_STALL); elsewhere, ENOSYS.
+        if (gap > 150000000u) {
+            register uint64_t x0 __asm__("x0") = gap;
+            register uint64_t x8 __asm__("x8") = 0x4d45;
+            __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory");
+        }
     }
     s->last_frame = now;
     s->reported++;

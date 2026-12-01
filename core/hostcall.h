@@ -8,6 +8,9 @@ struct md_ctx;
 // Guest code reaches host function `index` of the registered table with
 //   mov x16, #index; mov x8, #MD_SYS_HOSTCALL; svc #0
 #define MD_SYS_HOSTCALL 0x4d44
+// A guest's frame came late: x0 is how long it waited (ns), ending now. The profiler says what the process's threads
+// did meanwhile (core/profile.c, md_profile_stall).
+#define MD_SYS_STALL 0x4d45
 
 struct md_call_frame {
     uint64_t x[8];
