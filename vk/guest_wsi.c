@@ -536,11 +536,22 @@ static uint64_t now_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
-// FIFO presentation: at most one frame per refresh of a 60 Hz screen, so a program does not draw frames nobody sees.
+// The screen's refresh rate: MD_DISPLAY_HZ, which the app sets (120 on iPhones with ProMotion), else 60.
+static unsigned display_hz(void) {
+    static unsigned hz;
+    if (!hz) {
+        const char *v = getenv("MD_DISPLAY_HZ");
+        unsigned n = v ? (unsigned)strtoul(v, NULL, 10) : 0;
+        hz = n >= 24 && n <= 240 ? n : 60;
+    }
+    return hz;
+}
+
+// FIFO presentation: at most one frame per refresh of the screen, so a program does not draw frames nobody sees.
 // Frames are due on a fixed schedule: a late wake-up does not push the later ones back, which lowered the rate to
 // about 53 a second on the iPhone. A frame a whole period late starts the schedule over.
 static void pace(struct swapchain *s) {
-    const uint64_t period = 1000000000u / 60;
+    const uint64_t period = 1000000000u / display_hz();
     uint64_t due = s->presented_at + period, now = now_ns();
     if (now < due) {
         struct timespec until = {(time_t)(due / 1000000000u), (long)(due % 1000000000u)};

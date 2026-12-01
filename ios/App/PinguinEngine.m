@@ -1,4 +1,5 @@
 #import "PinguinEngine.h"
+#import <UIKit/UIKit.h>
 #import "AudioOut.h"
 #import "Gamepad.h"
 #include "Probe.h"
@@ -35,6 +36,8 @@ static NSString *const FEXRootPath = @"/home/deck/.fexroot";
 // Set once guest code has run: the JIT region is authorized for the rest of the launch, though the debugger that
 // authorized it has detached (StikDebug's script answers one brk #0x69).
 static BOOL engine_started;
+// The screen's highest refresh rate (120 with ProMotion): guest Vulkan presentation paces itself to it (MD_DISPLAY_HZ).
+static NSInteger display_hz = 60;
 
 @implementation PinguinEngine {
     NSString *_geometry;
@@ -52,6 +55,9 @@ static BOOL engine_started;
     // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
     // debugger authorises at start.
     setenv("MD_NATIVE_FEX_JIT", "native", 0);
+    void (^readHz)(void) = ^{ display_hz = UIScreen.mainScreen.maximumFramesPerSecond ?: 60; };
+    if (NSThread.isMainThread) readHz();
+    else dispatch_sync(dispatch_get_main_queue(), readHz);
     // Two of FEX's largest code buffers (128 MiB) at once: the new one and the old one its idle threads still hold.
     setenv("MD_NATIVE_FEX_JIT_MB", "272", 0);
     return self;
@@ -201,7 +207,8 @@ static BOOL engine_started;
     const char **args = calloc(argv.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < argv.count; i++) args[i] = argv[i].UTF8String;
     NSArray<NSString *> *base = @[@"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                                  @"HOME=/home/deck", @"USER=deck", @"LANG=C.UTF-8", @"TERM=dumb"];
+                                  @"HOME=/home/deck", @"USER=deck", @"LANG=C.UTF-8", @"TERM=dumb",
+                                  [NSString stringWithFormat:@"MD_DISPLAY_HZ=%ld", (long)display_hz]];
     // An override replaces the base entry with the same name: glibc's getenv returns the first match.
     NSMutableArray<NSString *> *all = [NSMutableArray array];
     for (NSString *entry in base) {
