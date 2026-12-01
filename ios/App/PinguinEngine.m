@@ -1277,7 +1277,11 @@ static BOOL engine_started;
     // that dies without Java's own report, which names the compiled method and its instructions.
     [env removeObject:@"LD_PRELOAD=/opt/pinguin/x86/crash.so"];
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
-                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
+                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1",
+                               // DIAGNOSTIC, to remove: Java logs each time it stops every thread (garbage collection,
+                               // recompiling, ...), what for and for how long, to compare with the frame waits.
+                               @"JAVA_TOOL_OPTIONS=-verbose:gc -XX:+PrintGCTimeStamps -XX:+PrintGCApplicationStoppedTime "
+                               @"-XX:+PrintSafepointStatistics -XX:PrintSafepointStatisticsCount=1"]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:YES
