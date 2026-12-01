@@ -78,6 +78,11 @@ int md_native_x11_pointer_captured(void);
 // max_pixels of `pixels` (width and height are 0 for a bigger one): 0, or -1 when it cannot be told.
 typedef struct { int16_t x, y; uint16_t width, height, xhot, yhot; uint32_t serial; } md_native_cursor;
 int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_pixels);
+// Goes up each time the shape shown changes (the server reports it; a new connection counts as one): read the shape
+// again only then. Costs nothing.
+unsigned md_native_x11_cursor_changes(void);
+// Where the pointer is on the X screen: 0, or -1. A round trip, smaller than md_native_x11_cursor's.
+int md_native_x11_pointer_position(int *x, int *y);
 
 // What guest programs write to /dev/pinguin-audio (signed 16-bit little-endian stereo at 48 kHz, as Pinguin's ALSA
 // configuration sends it) can be read from the socket `sink` receives at each open; the receiver closes it. Writes

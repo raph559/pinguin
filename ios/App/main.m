@@ -63,37 +63,56 @@
     return self;
 }
 
-// 30 times a second, off the main thread: where the X server's pointer is and, when its shape changed, that shape.
+// Off the main thread, 30 times a second: the shape is read again only when the X server said it changed, the place
+// only while the pointer is shown; while it is hidden (a game's mouse look) or no session runs, nothing is asked.
 - (void)followPointer {
     __weak Screen *weakSelf = self;
     dispatch_queue_t queue = dispatch_queue_create("pinguin.pointer", DISPATCH_QUEUE_SERIAL);
     _pointerTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
     dispatch_source_set_timer(_pointerTimer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 30, NSEC_PER_SEC / 100);
     static uint32_t pixels[64 * 64];
-    __block uint32_t serial = 0;
-    __block BOOL visible = NO;
+    __block unsigned seen = 0;              // md_native_x11_cursor_changes() when the shape was read
+    __block md_native_cursor shape = {0};   // the shape last read, at the place last known
+    __block BOOL visible = NO, shown = NO;  // the shape has opaque pixels; the layer shows it
     dispatch_source_set_event_handler(_pointerTimer, ^{
-        md_native_cursor c = {0};
+        unsigned changes = md_native_x11_cursor_changes();
         CGImageRef image = NULL;
-        BOOL ok = md_native_x11_cursor(&c, pixels, 64 * 64) == 0;
-        if (!ok) serial = 0;  // a later session's server numbers its shapes from 1 again
-        if (ok && c.serial != serial) {
-            serial = c.serial;
-            visible = NO;
-            for (size_t i = 0; i < (size_t)c.width * c.height && !visible; i++) visible = (pixels[i] >> 24) != 0;
-            if (visible) {
-                CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-                CGContextRef context = CGBitmapContextCreate(pixels, c.width, c.height, 8, c.width * 4, rgb,
-                                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-                image = context ? CGBitmapContextCreateImage(context) : NULL;
-                if (context) CGContextRelease(context);
-                CGColorSpaceRelease(rgb);
+        BOOL moved = NO;
+        if (changes != seen) {
+            md_native_cursor c = {0};
+            if (md_native_x11_cursor(&c, pixels, 64 * 64) == 0) {
+                seen = changes;
+                shape = c;
+                moved = YES;
+                visible = NO;
+                for (size_t i = 0; i < (size_t)c.width * c.height && !visible; i++) visible = (pixels[i] >> 24) != 0;
+                if (visible) {
+                    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+                    CGContextRef context = CGBitmapContextCreate(pixels, c.width, c.height, 8, c.width * 4, rgb,
+                                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+                    image = context ? CGBitmapContextCreateImage(context) : NULL;
+                    if (context) CGContextRelease(context);
+                    CGColorSpaceRelease(rgb);
+                }
+            } else {
+                visible = NO;  // no session yet, or it ended: a new one counts as a change
+            }
+        } else if (visible) {
+            int x, y;
+            if (md_native_x11_pointer_position(&x, &y) != 0) visible = NO;
+            else if (x != shape.x || y != shape.y) {
+                shape.x = (int16_t)x;
+                shape.y = (int16_t)y;
+                moved = YES;
             }
         }
-        BOOL show = ok && visible;
+        if (!moved && !image && visible == shown) return;
+        shown = visible;
+        md_native_cursor at = shape;
+        BOOL show = visible;
         dispatch_async(dispatch_get_main_queue(), ^{
             Screen *screen = weakSelf;
-            if (screen) [screen placePointer:c show:show image:image serial:serial];
+            if (screen) [screen placePointer:at show:show image:image serial:at.serial];
             if (image) CGImageRelease(image);
         });
     });

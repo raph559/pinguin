@@ -11,6 +11,7 @@
 #include "mdnative.h"
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -32,6 +33,8 @@ static uint8_t *answer_extra;  // what followed the reply's 32 bytes, for the as
 static size_t answer_extra_len;
 static bool have_answer;
 static uint8_t xfixes_opcode;  // 0 without XFIXES
+static uint8_t xfixes_event;   // its first event number (CursorNotify is the next one)
+static _Atomic unsigned shape_changes;  // counted by the reader as the server reports them
 static uint8_t min_keycode, keysyms_per_keycode;
 static uint32_t *keymap;     // (max - min + 1) * keysyms_per_keycode keysyms
 static unsigned keymap_count;
@@ -89,7 +92,10 @@ static void *reader(void *arg) {
         if (read_all(fd, head, 32)) break;
         uint16_t seq;
         memcpy(&seq, head + 2, 2);
-        if (head[0] > 1) continue;  // an event
+        if (head[0] > 1) {  // an event: only XFIXES' CursorNotify was asked for
+            if (xfixes_event && (head[0] & 0x7f) == (uint8_t)(xfixes_event + 1)) atomic_fetch_add(&shape_changes, 1);
+            continue;
+        }
         pthread_mutex_lock(&lock);
         bool wanted = waiting_for == seq;
         pthread_mutex_unlock(&lock);
@@ -203,18 +209,27 @@ int md_native_x11_input_open(const char *socket_path) {
     uint16_t sent = 2;
 
     // XFIXES (requests 3 and 4: QueryExtension, then QueryVersion 5.0, which it needs before anything else).
-    uint8_t fixes = 0;
+    uint8_t fixes = 0, fixes_event = 0;
     uint8_t query_fixes[16] = {98, 0, 4, 0, 6, 0, 0, 0, 'X', 'F', 'I', 'X', 'E', 'S', 0, 0};
     extra = NULL;
     sent++;
     if (!write_all(fd, query_fixes, sizeof(query_fixes)) && !read_reply(fd, reply, &extra) && reply[8]) {
         uint8_t version[12] = {reply[9], 0, 3, 0, 5, 0, 0, 0, 0, 0, 0, 0};
+        fixes_event = reply[10];
         free(extra);
         extra = NULL;
         sent++;
         if (!write_all(fd, version, sizeof(version)) && !read_reply(fd, reply, &extra)) fixes = version[0];
     }
     free(extra);
+    // SelectCursorInput on the root with DisplayCursorNotifyMask: the server says when the shape shown changes, so
+    // the shape is fetched only then (request 5, no reply).
+    if (fixes) {
+        uint8_t select[12] = {fixes, 3, 3, 0, 0, 0, 0, 0, 1, 0, 0, 0};
+        memcpy(select + 4, &root, 4);
+        sent++;
+        if (write_all(fd, select, sizeof(select))) fixes = 0;
+    }
 
     pthread_mutex_lock(&lock);
     close_locked();
@@ -224,6 +239,8 @@ int md_native_x11_input_open(const char *socket_path) {
     waiting_for = -1;
     xtest_opcode = opcode;
     xfixes_opcode = fixes;
+    xfixes_event = fixes ? fixes_event : 0;
+    atomic_fetch_add(&shape_changes, 1);  // a new server: its shape is to be read
     root_window = root;
     min_keycode = first;
     keysyms_per_keycode = per_keycode;
@@ -331,6 +348,23 @@ int md_native_x11_pointer_captured(void) {
         return 0;
     }
     return head[1] == 1 ? 1 : -1;  // 1: AlreadyGrabbed
+}
+
+unsigned md_native_x11_cursor_changes(void) { return atomic_load(&shape_changes); }
+
+int md_native_x11_pointer_position(int *x, int *y) {
+    uint8_t req[8] = {38, 0, 2, 0};  // QueryPointer on the root
+    pthread_mutex_lock(&lock);
+    memcpy(req + 4, &root_window, 4);
+    pthread_mutex_unlock(&lock);
+    uint8_t head[32];
+    if (request_reply(req, sizeof(req), head, NULL, NULL)) return -1;
+    int16_t rx, ry;
+    memcpy(&rx, head + 16, 2);
+    memcpy(&ry, head + 18, 2);
+    *x = rx;
+    *y = ry;
+    return 0;
 }
 
 int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_pixels) {
