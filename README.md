@@ -42,6 +42,8 @@ flowchart LR
 - **A dual-mapped translation cache.** `mach_vm_remap` gives a writable view for the emitter and an executable one for the CPU. On iOS 26 and later, `brk #0x69` asks the attached debugger to approve the executable mapping under the Trusted Execution Monitor.
 - **4 KiB guest pages on 16 KiB hosts.** Linux binaries assume 4 KiB alignment, so guest mappings are tracked at 4 KiB. Setting `MD_NATIVE_PAGE_SIZE=16384` simulates iOS pages on a Linux machine, so the unit tests run both ways.
 - **Processes inside one app.** iOS has no `fork()` for apps, so guest processes share the host process. A forking parent waits until its child calls `execve` or exits, and a hardware fault in guest code becomes a Linux signal for that guest instead of crashing the app.
+- **x86-64 programs through FEX, at native speed for FEX's output.** FEX translates x86-64 to AArch64; Pinguin runs what FEX generates as it is, in memory the debugger authorised, and translates only FEX's own C++. Calls, returns, faults, signals and `fork` cross between the two exactly.
+- **Frames straight from the GPU.** A Vulkan window that fills the X screen goes to the display as a Metal texture the GPU copies, at the screen's refresh rate (120 Hz with ProMotion) and full resolution.
 - **A real Linux userspace on top.** Threads, futexes, signals, `epoll`, `AF_UNIX` sockets, SysV IPC, timers, a virtual filesystem with synthesized `/proc` and `/dev`, and an EGL/GLES bridge to the host's GPU driver.
 
 The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 assembly, with no dependencies beyond `libpthread` and `libdl`. [docs/architecture.md](docs/architecture.md) goes through each part in detail.
@@ -58,6 +60,7 @@ The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 
 | Vulkan in an X window: `vkcube` on MoltenVK | iPhone 16 Pro, iOS 27.2.1 | Working, about 53 frames a second |
 | x86-64 Vulkan: Steam runtime's `vkcube` under FEX, through FEX's Vulkan thunk | iPhone 16 Pro, iOS 27.2.1 | Working, about 53 frames a second |
 | A Steam game (Upload Labs, Godot) on a position-independent build of its engine, x86-64 under FEX with Vulkan | iPhone 16 Pro, iOS 27.2.1 | Starts and runs; one later session froze (FEX crashed, cause unknown) |
+| Minecraft: Java Edition 1.7.10: Mojang's x86 Java 8 under FEX, OpenGL through zink on MoltenVK, sound, controller | iPhone 16 Pro, iOS 27.2.1 | Playable: 60 frames a second presented with FEX's code run as it is (build 157, before 120 Hz), rare freezes while FEX compiles |
 | X11: `Xtigervnc`, `xdemineur`, `matchbox-window-manager` in one `mdlinux` | Linux test host | Working |
 | OpenGL ES 2.0 to 3.2 and EGL, 945 forwarded calls | Linux test host (Mesa) | Working |
 | OpenGL through Mesa's zink on the forwarded Vulkan: `glxgears` | Linux test host (lavapipe) | Working here; on the iPhone ARM64 and x86 `glxgears` draw at about 60 frames a second (OpenGL 3.1 at most), with a working depth test |

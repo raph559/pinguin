@@ -96,3 +96,26 @@ The window system is the guest library's own (`vk/guest_wsi.c`): `VK_KHR_surface
 `vkGetDeviceProcAddr` asks the host what the device has, so a function of an extension the device did not enable is not handed out: a Linux loader's entry point for one jumps to nothing. A Linux loader also exports only some functions; the host table takes the others from `vkGetInstanceProcAddr` once an instance exists.
 
 Desktop OpenGL is not forwarded call by call. Mesa in the guest draws it on this Vulkan with its zink driver (`MESA_LOADER_DRIVER_OVERRIDE=zink`, `GALLIUM_DRIVER=zink`, and `LIBGL_KOPPER_DRI2=1` since the X server has no DRI3), presenting through the window system above. x86 programs reach the same Mesa through FEX's OpenGL thunk.
+
+A swapchain whose window fills the X screen skips the X server: once the queue is past the present's semaphores, `mdh_vk_present` hands the image to the host, which takes its Metal texture from MoltenVK (`vkGetMTLTextureMVK`) and passes it to the app's presenter (`md_native_set_presenter`). The iOS app has the GPU copy it into its `CAMetalLayer` drawable and returns once the copy is done, so the guest may draw into the image again. Without a presenter (`mdlinux`), or for a texture the app cannot take, the swapchain puts its frames into the X window as before. Presentation is paced to the screen's refresh rate, which the app passes as `MD_DISPLAY_HZ`.
+
+## 7. FEX's Code Run as It Is (`core/jitpool.c`)
+
+x86-64 programs run under FEX, an AArch64 Linux program that compiles x86 code into AArch64 code at run time. Translating FEX's output again would cost every indirect branch and return a trip through `md_lookup`; instead, with `MD_NATIVE_FEX_JIT=native`, the CPU runs it directly. Pinguin's FEX ([github.com/raph559/FEX](https://github.com/raph559/FEX), branch `pinguin`) asks for its code memory through a private system call, `0x4d46` (`FEXCore/Utils/JITMemory.h` in the fork):
+
+| Op | Meaning |
+| --- | --- |
+| 0 | The mode, and the distance from where code runs to where it is written (iOS: a second view; Linux: 0) |
+| 1 | Code memory of a given size: its address, where the code runs |
+| 2 | Gives memory back |
+| 3 | A thunk through which FEX's code calls one of FEX's functions, which Pinguin still translates |
+| 4 | Registers FEX's compiler counters for the periodic report |
+
+The memory is the end of the translator's region (`md_cache_init`), since iOS's debugger authorises one region per launch. Crossing between the two kinds of code:
+
+- **Translated to native.** md_lookup's table maps a place in FEX's code to itself, but only a place that follows a `bl` or `blr`: a return lands there, and x16/x17 hold nothing across it. Every other entry, from the dispatch loop, is exact: `md_native_resume` loads every register from the context (on Darwin through an exception at a trap load), because FEX keeps x86 registers in x16/x17. A guest `br` or `blr` looks up through `md_lookup_br`, which leaves for the loop rather than jump into FEX's code.
+- **Native to translated.** FEX's calls out go through thunks (op 3), which enter `md_lookup` like an indirect branch of translated code. Any other jump out of FEX's code faults on fetch (its targets are never host-executable) and leaves with every register saved.
+- **Faults and signals.** A fault in FEX's code leaves through the fault handlers with the raw pc, and the guest's handler sees exactly the state FEX's code had. A thread asked to leave guest code while in FEX's code is moved out by a kicker thread.
+- **Processes.** `fork` saves and restores FEX's code memory with the rest of the parent's, cleaning the instruction cache over what it puts back. Memory handed out again is cleaned too: Linux does that for new executable memory, and FEX relies on it.
+
+When FEX's buffer fills, it starts a new one and sends every thread out of the older ones, which go back to Pinguin once no thread holds them (a thread asleep in a system call still does). With no room left, FEX takes a smaller buffer, then memory of its own, which Pinguin translates. `MD_NATIVE_JIT_DUAL=1` gives the Linux test host iOS's two views, and `tests/test_native_jit.py` with `tests/guest/nativejit.c` checks the contract.

@@ -1,6 +1,6 @@
 # Pinguin roadmap
 
-State on 2026-11-30, build 103.
+State on 2026-12-01, build 161 (version 0.3.0). The Minecraft notes below stop at build 103; since then FEX's code runs as it is, without Pinguin's translator (see [architecture](architecture.md#7-fexs-code-run-as-it-is-corejitpoolc) and the [changelog](../CHANGELOG.md)).
 
 ## Goal
 
@@ -14,6 +14,8 @@ Verified on an iPhone 16 Pro (iOS 27.2.1, LiveContainer with StikDebug JIT):
 - Pressing Play runs Steam's launcher, which stops in the first compatibility tool (below).
 - FEX, as installed by Steam, runs x86-64 programs inside Pinguin with the Steam Linux Runtime assembled on the phone: its `uname`, bash, a program started by bash and OpenSSL, and small programs of ours (app button "FEX test", build 54).
 - Mojang's x86 Java 8 runs under FEX, its compiler included, and starts programs (build 95, a probe of ours).
+- Minecraft: Java Edition 1.7.10 is playable (build 157): 60 frames a second presented, the cap at the time, with FEX's code run as it is, about 9 waits over 100 ms a minute, and no crash in a 6-minute session. Build 158 removed the 60 Hz cap, build 161 shows its frames straight from the GPU at the phone's full resolution; both wait for a session on the phone.
+- Unity (People Playground) starts its engine but stops while loading its C# code: Mono asserts that a call fits 32 bits (`amd64_is_imm32`), its code having landed more than 2 GiB from what it calls.
 - Memory use reaches about 3.5 GB before any game.
 - The Linux screen fills the display in landscape (build 45; not yet confirmed in detail).
 

@@ -2,6 +2,29 @@
 
 All notable changes to Pinguin are documented in this file.
 
+## 0.3.0 (2026-12-01)
+
+### FEX's x86 code run as it is
+- FEX's JIT output no longer goes through Pinguin's translator: the CPU runs it directly (`core/jitpool.c`, on with `MD_NATIVE_FEX_JIT=native`, which the iOS app sets). Pinguin gives FEX its code memory through a private system call (`0x4d46`): op 0 queries the mode and the distance to the writable view, 1 allocates, 2 frees, 3 makes a thunk for a call from FEX's code to FEX's own (translated) C++, 4 registers FEX's compiler counters. Only FEX's C++ is still translated.
+- The code memory is the end of the region the debugger authorises at start (on iOS StikDebug answers a single `brk #0x69` per launch): 112 MiB for the translator and 272 MiB for FEX in the app, the same 384 MiB as before.
+- Ways between translated and native code: md_lookup's table maps a native return site to itself; FEX's calls out go through thunks; every other entry into FEX's code is exact (`md_native_resume` restores every register, x16/x17 included, where FEX keeps x86 registers), and a jump out of FEX's code that no thunk covers leaves through the fault handlers. A guest `br`/`blr` goes through `md_lookup_br`, which never jumps into FEX's code with x16/x17 overwritten.
+- `fork` saves and restores FEX's code memory (it is private, as FEX maps it on Linux): a child had compiled into its parent's buffers and patched links there (bash's `$(uname)`, Java after LWJGL starts `xrandr`). The restore leaves the memory's protection alone and cleans the instruction cache; so does handing out memory that held other code.
+- Threads are made to leave FEX's code when asked (signals, exit, cache resets): a kicker thread moves them out (`SIGPWR` on Linux, `thread_set_state` on Darwin).
+- The PC can test iOS's two views of code memory: `MD_NATIVE_JIT_DUAL=1` writes code through one view and runs it from another, never writable.
+
+### FEX (fork at github.com/raph559/FEX, branch `pinguin`)
+- Code buffers come from the host (`FEXCore/Utils/JITMemory.h`); every write to code goes through the writable view, at each buffer's own distance (0 for memory FEX allocates itself once the host has none left).
+- Calls from FEX's code to FEX's functions and to host thunk libraries (OpenGL) go through the host's thunks: Minecraft left FEX's code by a fault some 30,000 times a second before.
+- On host memory the code buffer starts at its largest (128 MiB), takes a smaller one before falling back to FEX's own memory, and every thread leaves older buffers when a new one starts, so they can go back to the host.
+- Compiler counters for the host's report: blocks compiled, the time and code they took, dropped blocks reused unchanged, writes to pages with code, full buffers thrown away.
+
+### Games and display
+- FEX compiles blocks of at most 100 x86 instructions (`FEX_MAXINST=100`) in every program: a program that rewrites its own code (Java's compilers) made FEX compile whole functions again, 18 to 40 MiB of code every 10 s in Minecraft.
+- Guest Vulkan presentation follows the screen's refresh rate (`MD_DISPLAY_HZ`, 120 on ProMotion iPhones) instead of 60 Hz.
+- A Vulkan window that fills the X screen is shown straight from the GPU (`md_native_set_presenter`): MoltenVK gives the image's Metal texture and the app copies it into its display on the GPU, instead of four copies through the CPU and the X server.
+- The X screen takes the phone's shape and full resolution (2622x1206 on an iPhone 16 Pro) unless a session chooses one.
+- Minecraft: Java Edition 1.7.10 on an iPhone 16 Pro (build 157, before 120 Hz and full resolution): 60 frames a second presented (the old cap) against 27 to 31, 9 waits over 100 ms a minute against about 100, FEX compiling 1 to 6% of a core against 23 to 69%, and no crash in 6 minutes.
+
 ## Unreleased
 
 ### Core Translator and Host Runtime
