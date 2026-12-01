@@ -215,7 +215,7 @@ static long release(md_ctx *ctx, uint64_t rx) {
 // ---- what FEX's compiler did: 0x4d46(4, &stats), eight 64-bit counters FEX only adds to ----
 
 enum { STAT_VERSION, STAT_COMPILED, STAT_COMPILE_NS, STAT_CODE_BYTES, STAT_REUSED, STAT_WRITE_FAULTS, STAT_CLEARS,
-       STAT_WORDS = 8, MAX_COUNTED = 64 };
+       STAT_LEFT_OLD, STAT_WORDS = 8, MAX_COUNTED = 64 };
 static struct counted { struct md_proc *p; uint64_t addr, last[STAT_WORDS]; } counted[MAX_COUNTED];
 static size_t ncounted;
 static uint64_t last_report_ns;
@@ -256,10 +256,12 @@ void md_jit_compiler_report(char *out, size_t cap) {
     double seconds = (double)since / 1e9;
     snprintf(out, cap,
              "FEX compiler, %.0f s: %llu blocks compiled (%llu KiB of code), %.0f%% of a core compiling; %llu dropped "
-             "blocks used again unchanged; %llu writes to pages with code; %llu full code buffers thrown away",
+             "blocks used again unchanged; %llu writes to pages with code; %llu full code buffers thrown away, %llu times "
+             "every thread sent out of the old ones",
              seconds, (unsigned long long)sum[STAT_COMPILED], (unsigned long long)(sum[STAT_CODE_BYTES] >> 10),
              100.0 * (double)sum[STAT_COMPILE_NS] / (double)since, (unsigned long long)sum[STAT_REUSED],
-             (unsigned long long)sum[STAT_WRITE_FAULTS], (unsigned long long)sum[STAT_CLEARS]);
+             (unsigned long long)sum[STAT_WRITE_FAULTS], (unsigned long long)sum[STAT_CLEARS],
+             (unsigned long long)sum[STAT_LEFT_OLD]);
 }
 
 void md_jit_release_proc(struct md_proc *p) {
