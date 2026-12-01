@@ -9,6 +9,8 @@
 // - the pointer is free (menus, desktop programs, which are used with the mouse): either stick moves the pointer,
 //   A or the right trigger left click, X or the left trigger right click, B or Start Escape, Y Return, Back Tab,
 //   bumpers the wheel, d-pad arrows.
+// In both, a PlayStation controller's touchpad is a laptop's: a finger moving on it moves the pointer, pressing it
+// clicks.
 // A front end with its own layouts uses the same engine calls (include/mdnative.h).
 #import <GameController/GameController.h>
 #import "Gamepad.h"
@@ -40,6 +42,9 @@ static double move_x, move_y, speed;   // pointer motion: stick values (-1 to 1)
 static double carry_x, carry_y;        // fractions of a pixel not yet sent
 static dispatch_source_t move_timer;   // moves the pointer while a stick that moves it is off centre
 static uint64_t last_probe_ns;
+static bool touch_click;               // the touchpad is pressed
+static float touch_x, touch_y;         // where the finger was, -1 to 1
+static bool touching;                  // a finger was on the touchpad at the last report
 static atomic_bool probing;
 
 static void set_output(int which, bool down) {
@@ -133,6 +138,7 @@ static void apply(void) {
     if (mapping) {
         if (layout_captured) map_captured(&last, want);
         else map_free(&last, want);
+        want[B_LEFT] |= touch_click;
         want[WHEEL_UP] = last.buttons & MD_PAD_LB;
         want[WHEEL_DOWN] = last.buttons & MD_PAD_RB;
         want[K_UP] = last.hat_y < 0;
@@ -165,6 +171,36 @@ static void probe_pointer(void) {
     });
 }
 
+// The touchpad as a laptop's: the pointer follows the finger's movement. It reports (0, 0) with no finger on it, so a
+// move from or to there is a touch starting or ending, not a movement.
+static void follow_touchpad(GCExtendedGamepad *pad) {
+    GCControllerDirectionPad *touchpad = nil;
+    GCControllerButtonInput *press = nil;
+    if ([pad isKindOfClass:GCDualShockGamepad.class]) {
+        touchpad = ((GCDualShockGamepad *)pad).touchpadPrimary;
+        press = ((GCDualShockGamepad *)pad).touchpadButton;
+    } else if ([pad isKindOfClass:GCDualSenseGamepad.class]) {
+        touchpad = ((GCDualSenseGamepad *)pad).touchpadPrimary;
+        press = ((GCDualSenseGamepad *)pad).touchpadButton;
+    }
+    if (!touchpad) return;
+    touch_click = press.isPressed;
+    float x = touchpad.xAxis.value, y = touchpad.yAxis.value;
+    bool now = x != 0 || y != 0;
+    if (now && touching && mapping) {
+        const double scale = 260;  // pixels for half the touchpad's width: about the screen's width for a full swipe
+        carry_x += (x - touch_x) * scale;
+        carry_y -= (y - touch_y) * scale;  // up is positive on iOS, down on Linux
+        int dx = (int)carry_x, dy = (int)carry_y;
+        carry_x -= dx;
+        carry_y -= dy;
+        md_native_x11_motion(dx, dy);
+    }
+    touch_x = x;
+    touch_y = y;
+    touching = now;
+}
+
 static void forward(GCExtendedGamepad *pad) {
     md_native_gamepad state = {0};
     struct { GCControllerButtonInput *button; uint32_t bit; } buttons[] = {
@@ -184,6 +220,7 @@ static void forward(GCExtendedGamepad *pad) {
     state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
     md_native_set_gamepad(&state);  // also notices programs that stopped reading it
     last = state;
+    follow_touchpad(pad);
     bool wanted = md_native_gamepad_readers() == 0;
     if (mapping && !wanted) release_all();
     mapping = wanted;
