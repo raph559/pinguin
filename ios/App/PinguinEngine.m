@@ -1300,16 +1300,8 @@ static BOOL engine_started;
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
-                      // Java rewrites its compiled code constantly (a `jmp $` first, then the new instruction, when it
-                      // patches a method). Steam's FEX left threads spinning for ever on such a `jmp $`; the app's FEX
-                      // does not (on the PC no stress run hung in 12, against 1 to 4 in 6). Without the first-stage
-                      // compiler and inline caches Java rewrites far less, does about five times the work under FEX,
-                      // and got fewer wrong results and crashes (22 of 24 runs right on Steam's FEX). The serial
-                      // collector moves objects from one thread while the others are stopped, where the default one
-                      // copies them from several threads at once. Keeping Java to SSE2 (-XX:UseSSE=2) did not stop
-                      // the phone's crashes in world generation, and it held the game's start for 20 s more.
+                      // Java as Minecraft's own launcher starts it: a heap limit, Java's defaults for the rest.
                       [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
-                                           @"-XX:-TieredCompilation", @"-XX:-UseInlineCaches", @"-XX:+UseSerialGC",
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
                                            @"-Dorg.lwjgl.util.Debug=true",
