@@ -44,6 +44,9 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     atomic_bool _inFlight;
     _Atomic uint64_t _directAt;  // when the last frame straight from the GPU came (presentTexture), in uptime ns
     CGSize _directSize;
+    NSInteger _fastestRate;    // the screen's highest refresh rate
+    CADisplayLink *_rateLink;  // asks iOS for it while frames come from the GPU (askForFastRefresh)
+    atomic_bool _rateWanted;
     CALayer *_pointer;
     dispatch_source_t _pointerTimer;
     uint32_t _pointerSerial;
@@ -56,6 +59,7 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     if ((self = [super initWithFrame:frame])) {
         _device = MTLCreateSystemDefaultDevice();
         _commands = [_device newCommandQueue];
+        _fastestRate = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         CAMetalLayer *layer = (CAMetalLayer *)self.layer;
         layer.device = _device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -157,6 +161,7 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
         texture.width < width || texture.height < height)
         return NO;
     atomic_store(&_directAt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    if (!atomic_exchange(&_rateWanted, true)) dispatch_async(dispatch_get_main_queue(), ^{ [self askForFastRefresh]; });
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
     CGSize size = CGSizeMake(width, height);
     if (!CGSizeEqualToSize(_directSize, size)) {
@@ -173,10 +178,28 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
                sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
         destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
-    [buffer presentDrawable:drawable];
+    // At the screen's fastest rate: without saying so, iOS kept the display at 60 Hz for these frames.
+    [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)_fastestRate];
     [buffer commit];
     [buffer waitUntilCompleted];  // the guest may draw into its image again once this returns
     return YES;
+}
+
+// A display link asking for the screen's fastest refresh (ProMotion's 120 Hz) while frames come from the GPU: iOS
+// otherwise keeps an app's display at 60 Hz. It goes once they stop for a second, to spare the battery.
+- (void)askForFastRefresh {
+    if (_rateLink) return;
+    _rateLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(refreshTick:)];
+    float fastest = (float)_fastestRate;
+    _rateLink.preferredFrameRateRange = CAFrameRateRangeMake(fastest > 80 ? 80 : fastest, fastest, fastest);
+    [_rateLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (void)refreshTick:(CADisplayLink *)link {
+    if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 1000000000u) return;
+    [_rateLink invalidate];
+    _rateLink = nil;
+    atomic_store(&_rateWanted, false);
 }
 
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height {
