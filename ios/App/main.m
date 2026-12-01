@@ -14,7 +14,9 @@
 // The X server's screen, drawn with Metal. A frame is copied into one texture, the GPU copies that into the layer's
 // drawable, and iOS shows it: at most one frame is in flight, and frames that arrive meanwhile are dropped, so
 // nothing queues in the app or in the system's render server whatever the X server's rate (the previous UIImage per
-// frame piled up at 1280x800 until backboardd aborted). Touches become pointer events, typed text key events.
+// frame piled up at 1280x800 until backboardd aborted). Touches become pointer events, typed text key events. The
+// screen comes without the pointer, which a layer above it draws where the X server says it is, in its shape (a
+// controller moving it in menus must be seen); a program that hides it hides it here too.
 @interface Screen : UIView <UIKeyInput>
 @property(nonatomic) MDRFB *rfb;
 @property(nonatomic, strong) dispatch_queue_t input;
@@ -32,6 +34,10 @@
     id<MTLCommandQueue> _commands;
     id<MTLTexture> _texture;
     atomic_bool _inFlight;
+    CALayer *_pointer;
+    dispatch_source_t _pointerTimer;
+    uint32_t _pointerSerial;
+    BOOL _pointerShown;
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -48,8 +54,70 @@
         layer.contentsGravity = kCAGravityResizeAspect;
         layer.allowsNextDrawableTimeout = YES;
         layer.maximumDrawableCount = 3;
+        _pointer = [CALayer layer];
+        _pointer.hidden = YES;
+        _pointer.magnificationFilter = kCAFilterNearest;
+        [layer addSublayer:_pointer];
+        [self followPointer];
     }
     return self;
+}
+
+// 30 times a second, off the main thread: where the X server's pointer is and, when its shape changed, that shape.
+- (void)followPointer {
+    __weak Screen *weakSelf = self;
+    dispatch_queue_t queue = dispatch_queue_create("pinguin.pointer", DISPATCH_QUEUE_SERIAL);
+    _pointerTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+    dispatch_source_set_timer(_pointerTimer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 30, NSEC_PER_SEC / 100);
+    static uint32_t pixels[64 * 64];
+    __block uint32_t serial = 0;
+    __block BOOL visible = NO;
+    dispatch_source_set_event_handler(_pointerTimer, ^{
+        md_native_cursor c = {0};
+        CGImageRef image = NULL;
+        BOOL ok = md_native_x11_cursor(&c, pixels, 64 * 64) == 0;
+        if (!ok) serial = 0;  // a later session's server numbers its shapes from 1 again
+        if (ok && c.serial != serial) {
+            serial = c.serial;
+            visible = NO;
+            for (size_t i = 0; i < (size_t)c.width * c.height && !visible; i++) visible = (pixels[i] >> 24) != 0;
+            if (visible) {
+                CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+                CGContextRef context = CGBitmapContextCreate(pixels, c.width, c.height, 8, c.width * 4, rgb,
+                                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+                image = context ? CGBitmapContextCreateImage(context) : NULL;
+                if (context) CGContextRelease(context);
+                CGColorSpaceRelease(rgb);
+            }
+        }
+        BOOL show = ok && visible;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            Screen *screen = weakSelf;
+            if (screen) [screen placePointer:c show:show image:image serial:serial];
+            if (image) CGImageRelease(image);
+        });
+    });
+    dispatch_resume(_pointerTimer);
+}
+
+- (void)placePointer:(md_native_cursor)c show:(BOOL)show image:(CGImageRef)image serial:(uint32_t)serial {
+    CGSize size = self.frameSize;
+    CGFloat scale = size.width ? MIN(self.bounds.size.width / size.width, self.bounds.size.height / size.height) : 0;
+    show = show && scale > 0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (image) {
+        _pointer.contents = (__bridge id)image;
+        _pointerSerial = serial;
+    }
+    if (show) {
+        CGFloat left = (self.bounds.size.width - size.width * scale) / 2;
+        CGFloat top = (self.bounds.size.height - size.height * scale) / 2;
+        _pointer.frame = CGRectMake(left + (c.x - c.xhot) * scale, top + (c.y - c.yhot) * scale, c.width * scale,
+                                    c.height * scale);
+    }
+    _pointer.hidden = !show;
+    [CATransaction commit];
 }
 
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height {

@@ -5,7 +5,8 @@
 // an amount, as a mouse does.
 //
 // The X protocol is spoken directly (no Xlib on the host): the connection setup, QueryExtension, GetKeyboardMapping,
-// XTEST's FakeInput, and GrabPointer to learn whether a program holds the pointer. A thread reads what the server
+// XTEST's FakeInput, GrabPointer to learn whether a program holds the pointer, and XFIXES' GetCursorImage for the
+// pointer's shape and place (the screen comes without it: the front end draws it). A thread reads what the server
 // sends afterwards and hands over the one reply waited for.
 #include "mdnative.h"
 #include <errno.h>
@@ -26,8 +27,11 @@ static uint8_t xtest_opcode;
 static uint32_t root_window;
 static uint16_t sequence;    // of the last request sent
 static int waiting_for = -1; // the sequence number whose reply is wanted
-static int answer;           // its reply's second byte, or -1 for an error
+static uint8_t answer[32];   // its reply (answer[0] 1), or the error (answer[0] 0)
+static uint8_t *answer_extra;  // what followed the reply's 32 bytes, for the asker to free
+static size_t answer_extra_len;
 static bool have_answer;
+static uint8_t xfixes_opcode;  // 0 without XFIXES
 static uint8_t min_keycode, keysyms_per_keycode;
 static uint32_t *keymap;     // (max - min + 1) * keysyms_per_keycode keysyms
 static unsigned keymap_count;
@@ -85,10 +89,21 @@ static void *reader(void *arg) {
         if (read_all(fd, head, 32)) break;
         uint16_t seq;
         memcpy(&seq, head + 2, 2);
-        if (head[0] == 1) {  // a reply: skip what follows its 32 bytes
+        if (head[0] > 1) continue;  // an event
+        pthread_mutex_lock(&lock);
+        bool wanted = waiting_for == seq;
+        pthread_mutex_unlock(&lock);
+        uint8_t *extra = NULL;
+        size_t extra_len = 0;
+        if (head[0] == 1) {  // a reply: what follows its 32 bytes is kept for the asker, skipped otherwise
             uint32_t words;
             memcpy(&words, head + 4, 4);
             size_t left = (size_t)words * 4;
+            if (wanted && left && left <= (1u << 20) && (extra = malloc(left))) {
+                if (read_all(fd, extra, left)) { free(extra); break; }
+                extra_len = left;
+                left = 0;
+            }
             bool lost = false;
             while (left && !lost) {
                 size_t n = left < sizeof(skip) ? left : sizeof(skip);
@@ -97,14 +112,18 @@ static void *reader(void *arg) {
             }
             if (lost) break;
         }
-        if (head[0] > 1) continue;  // an event
         pthread_mutex_lock(&lock);
         if (waiting_for == seq) {
-            answer = head[0] == 1 ? head[1] : -1;
+            memcpy(answer, head, 32);
+            free(answer_extra);
+            answer_extra = extra;
+            answer_extra_len = extra_len;
+            extra = NULL;
             have_answer = true;
             pthread_cond_broadcast(&answered);
         }
         pthread_mutex_unlock(&lock);
+        free(extra);
     }
     pthread_mutex_lock(&lock);
     if (generation == mine && conn == fd) {  // the X server went away: the session ended
@@ -179,18 +198,36 @@ int md_native_x11_input_open(const char *socket_path) {
     }
     uint32_t count;
     memcpy(&count, reply + 4, 4);
+    uint32_t *map = (uint32_t *)extra;
+    uint8_t per_keycode = reply[1];
+    uint16_t sent = 2;
+
+    // XFIXES (requests 3 and 4: QueryExtension, then QueryVersion 5.0, which it needs before anything else).
+    uint8_t fixes = 0;
+    uint8_t query_fixes[16] = {98, 0, 4, 0, 6, 0, 0, 0, 'X', 'F', 'I', 'X', 'E', 'S', 0, 0};
+    extra = NULL;
+    sent++;
+    if (!write_all(fd, query_fixes, sizeof(query_fixes)) && !read_reply(fd, reply, &extra) && reply[8]) {
+        uint8_t version[12] = {reply[9], 0, 3, 0, 5, 0, 0, 0, 0, 0, 0, 0};
+        free(extra);
+        extra = NULL;
+        sent++;
+        if (!write_all(fd, version, sizeof(version)) && !read_reply(fd, reply, &extra)) fixes = version[0];
+    }
+    free(extra);
 
     pthread_mutex_lock(&lock);
     close_locked();
     generation++;
     conn = fd;
-    sequence = 2;
+    sequence = sent;
     waiting_for = -1;
     xtest_opcode = opcode;
+    xfixes_opcode = fixes;
     root_window = root;
     min_keycode = first;
-    keysyms_per_keycode = reply[1];
-    keymap = (uint32_t *)extra;
+    keysyms_per_keycode = per_keycode;
+    keymap = map;
     keymap_count = count;
     unsigned mine = generation;
     pthread_mutex_unlock(&lock);
@@ -250,18 +287,11 @@ int md_native_x11_motion(int dx, int dy) {
     return fake(6, 1, (int16_t)dx, (int16_t)dy);
 }
 
-// A program that captures the pointer (a game's mouse look) grabs it, so a grab of our own is refused with
-// AlreadyGrabbed. Ours, when it is given, is let go at once.
-int md_native_x11_pointer_captured(void) {
-    uint8_t grab[24] = {26, 0, 6, 0};  // GrabPointer, owner-events false, length 6
-    uint8_t ungrab[8] = {27, 0, 2, 0};  // UngrabPointer, time CurrentTime
+// Sends a request and waits (up to 300 ms) for its reply: 0 with head (and *extra, to free, when asked for), or -1.
+static int request_reply(const void *req, size_t n, uint8_t head[32], uint8_t **extra, size_t *extra_len) {
     pthread_mutex_lock(&lock);
-    memcpy(grab + 4, &root_window, 4);
-    grab[10] = 1;  // pointer mode asynchronous
-    grab[11] = 1;  // keyboard mode asynchronous
-    // event mask 0, confine-to None, cursor None, time CurrentTime: all zero
     while (waiting_for >= 0 && conn >= 0) pthread_cond_wait(&answered, &lock);  // one question at a time
-    if (send_locked(grab, sizeof(grab))) { pthread_mutex_unlock(&lock); return -1; }
+    if (send_locked(req, n)) { pthread_mutex_unlock(&lock); return -1; }
     waiting_for = sequence;
     have_answer = false;
     struct timespec until;
@@ -270,10 +300,59 @@ int md_native_x11_pointer_captured(void) {
     if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
     while (!have_answer && conn >= 0)
         if (pthread_cond_timedwait(&answered, &lock, &until)) break;
-    int status = have_answer ? answer : -1;
+    int r = have_answer && answer[0] == 1 ? 0 : -1;
+    if (!r) memcpy(head, answer, 32);
+    if (!r && extra) { *extra = answer_extra; *extra_len = answer_extra_len; answer_extra = NULL; }
+    free(answer_extra);
+    answer_extra = NULL;
     waiting_for = -1;
     pthread_cond_broadcast(&answered);
-    if (status == 0) send_locked(ungrab, sizeof(ungrab));
     pthread_mutex_unlock(&lock);
-    return status == 0 ? 0 : status == 1 ? 1 : -1;  // 1: AlreadyGrabbed
+    return r;
+}
+
+// A program that captures the pointer (a game's mouse look) grabs it, so a grab of our own is refused with
+// AlreadyGrabbed. Ours, when it is given, is let go at once.
+int md_native_x11_pointer_captured(void) {
+    uint8_t grab[24] = {26, 0, 6, 0};  // GrabPointer, owner-events false, length 6
+    uint8_t ungrab[8] = {27, 0, 2, 0};  // UngrabPointer, time CurrentTime
+    pthread_mutex_lock(&lock);
+    memcpy(grab + 4, &root_window, 4);
+    pthread_mutex_unlock(&lock);
+    grab[10] = 1;  // pointer mode asynchronous
+    grab[11] = 1;  // keyboard mode asynchronous
+    // event mask 0, confine-to None, cursor None, time CurrentTime: all zero
+    uint8_t head[32];
+    if (request_reply(grab, sizeof(grab), head, NULL, NULL)) return -1;
+    if (head[1] == 0) {
+        pthread_mutex_lock(&lock);
+        send_locked(ungrab, sizeof(ungrab));
+        pthread_mutex_unlock(&lock);
+        return 0;
+    }
+    return head[1] == 1 ? 1 : -1;  // 1: AlreadyGrabbed
+}
+
+int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_pixels) {
+    pthread_mutex_lock(&lock);
+    uint8_t opcode = xfixes_opcode;
+    pthread_mutex_unlock(&lock);
+    if (!opcode) return -1;
+    uint8_t req[4] = {opcode, 4, 1, 0};  // XFixesGetCursorImage
+    uint8_t head[32], *extra = NULL;
+    size_t extra_len = 0;
+    if (request_reply(req, sizeof(req), head, &extra, &extra_len)) return -1;
+    memcpy(&cursor->x, head + 8, 2);
+    memcpy(&cursor->y, head + 10, 2);
+    memcpy(&cursor->width, head + 12, 2);
+    memcpy(&cursor->height, head + 14, 2);
+    memcpy(&cursor->xhot, head + 16, 2);
+    memcpy(&cursor->yhot, head + 18, 2);
+    memcpy(&cursor->serial, head + 20, 4);
+    size_t n = (size_t)cursor->width * cursor->height;
+    if (n > max_pixels || n * 4 > extra_len) n = 0;
+    if (n && pixels) memcpy(pixels, extra, n * 4);
+    if (!n) cursor->width = cursor->height = 0;
+    free(extra);
+    return 0;
 }

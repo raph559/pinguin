@@ -72,6 +72,12 @@ int md_native_x11_motion(int dx, int dy);
 // 1 when a program has captured the pointer (it grabbed it: a game's mouse look), 0 when the pointer is free (menus,
 // desktop programs), -1 when that cannot be told. A round trip to the X server.
 int md_native_x11_pointer_captured(void);
+// The pointer's place on the X screen and its shape, for a front end to draw it (the screen comes without it): its
+// image is width x height pixels, ARGB with premultiplied alpha, its hot spot at (xhot, yhot) placed at (x, y); a
+// program that hides it gives an image that is all transparent. serial changes with the shape. Fills up to
+// max_pixels of `pixels` (width and height are 0 for a bigger one): 0, or -1 when it cannot be told.
+typedef struct { int16_t x, y; uint16_t width, height, xhot, yhot; uint32_t serial; } md_native_cursor;
+int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_pixels);
 
 // What guest programs write to /dev/pinguin-audio (signed 16-bit little-endian stereo at 48 kHz, as Pinguin's ALSA
 // configuration sends it) can be read from the socket `sink` receives at each open; the receiver closes it. Writes
