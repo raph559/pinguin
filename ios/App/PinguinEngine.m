@@ -18,6 +18,7 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <fcntl.h>
+#include <zlib.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
@@ -1346,6 +1347,44 @@ static long frame_rate(void) {
 
 // Minecraft 1.7.10 from minecraft.tar (Mojang's own files for x86-64 Linux), on that Java under FEX, its OpenGL passed
 // through FEX's thunk to zink. It starts offline under a placeholder name, without an account.
+// Sets level.dat's byte tag allowCommands to 1 (a gzipped NBT file), so the bench can type its commands (teleports,
+// creative mode, the time of day). NO when the file cannot be read or has no such tag.
+static BOOL allow_commands(NSString *path) {
+    NSData *packed = [NSData dataWithContentsOfFile:path];
+    if (!packed.length) return NO;
+    z_stream in = {0};
+    if (inflateInit2(&in, 16 + MAX_WBITS) != Z_OK) return NO;
+    NSMutableData *raw = [NSMutableData dataWithLength:packed.length * 8 + 65536];
+    in.next_in = (Bytef *)packed.bytes;
+    in.avail_in = (uInt)packed.length;
+    int r;
+    do {
+        if (in.total_out == raw.length) raw.length *= 2;
+        in.next_out = (Bytef *)raw.mutableBytes + in.total_out;
+        in.avail_out = (uInt)(raw.length - in.total_out);
+        r = inflate(&in, Z_NO_FLUSH);
+    } while (r == Z_OK || (r == Z_BUF_ERROR && in.avail_out == 0));
+    raw.length = in.total_out;
+    inflateEnd(&in);
+    if (r != Z_STREAM_END) return NO;
+    static const char tag[] = "\x01\x00\x0d" "allowCommands";
+    NSRange at = [raw rangeOfData:[NSData dataWithBytes:tag length:sizeof(tag) - 1] options:0
+                            range:NSMakeRange(0, raw.length)];
+    if (at.location == NSNotFound || NSMaxRange(at) >= raw.length) return NO;
+    ((uint8_t *)raw.mutableBytes)[NSMaxRange(at)] = 1;
+    z_stream out = {0};
+    if (deflateInit2(&out, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return NO;
+    NSMutableData *repacked = [NSMutableData dataWithLength:deflateBound(&out, raw.length) + 64];
+    out.next_in = (Bytef *)raw.mutableBytes;
+    out.avail_in = (uInt)raw.length;
+    out.next_out = (Bytef *)repacked.mutableBytes;
+    out.avail_out = (uInt)repacked.length;
+    r = deflate(&out, Z_FINISH);
+    repacked.length = out.total_out;
+    deflateEnd(&out);
+    return r == Z_STREAM_END && [repacked writeToFile:path atomically:YES];
+}
+
 // The bench's own game folder (Bench.h): a fresh copy of the bench world and fixed options, so that one run compares
 // with the next. The bench world is the newest world the first time a bench runs, kept in mc1710/bench-template.
 - (BOOL)prepareBench:(NSString *)game root:(NSURL *)root {
@@ -1382,6 +1421,10 @@ static long frame_rate(void) {
         [self emit:[NSString stringWithFormat:@"FAIL bench: copying the bench world: %@", error.localizedDescription]];
         return NO;
     }
+    for (NSString *name in [files contentsOfDirectoryAtPath:[bench stringByAppendingString:@"/saves"] error:nil])
+        if (!allow_commands([NSString stringWithFormat:@"%@/saves/%@/level.dat", bench, name]))
+            [self emit:[NSString stringWithFormat:@"bench: could not allow commands in \"%@\": its parts after the "
+                                                  @"walk will not be right", name]];
     // The player's usual settings, with the GUI scale the bench's clicks expect, no pause when the window loses focus,
     // and no music (which plays at random).
     NSString *options = @"invertYMouse:false\nmouseSensitivity:0.5\nfov:0.575\ngamma:1.0\nsaturation:0.0\n"

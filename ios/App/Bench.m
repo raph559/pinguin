@@ -2,13 +2,31 @@
 #include "mdnative.h"
 #include <math.h>
 
-enum { WAIT_MENU, CLICKING, WAIT_JOIN, SETTLING, MEASURING, DONE };
-// After the player joins, the world finishes loading for SETTLE seconds, then MEASURE seconds are measured while the
-// player moves: forward, jumping (which climbs a block in the way), looking level and turning all the time (a turn
-// every 15 s at the bench's mouse sensitivity, 0.15 degrees a pixel), so it walks in circles of about 10 m and sees
-// every direction, as someone playing does.
-static const double SETTLE = 20, MEASURE = 60, GIVE_UP = 480;
-static const int TURN_PIXELS = 4, TURN_EVERY_MS = 25;
+// Once the player has joined and the world has loaded (SETTLE seconds), the bench types its setup in the chat (creative
+// mode, noon, clear weather, no daylight cycle, no mobs spawning), then plays three parts, each measured on its own for
+// MEASURE seconds after LEAD seconds of the same activity:
+// - walk: forward, jumping (which climbs a block in the way), looking level and turning a full circle every 15 s, so
+//   it walks in circles of about 10 m and sees every direction, as someone playing does;
+// - panorama, for the GPU: on a glass block 40 above the ground, looking 25 degrees down and turning slowly, a full
+//   circle in the part: the most terrain to draw, little new to build;
+// - new land, for the CPU: flying straight at a sprint, 20 blocks a second, so the game generates the world and builds
+//   its meshes all the time.
+// The mouse turns 0.15 degrees a pixel at the bench's sensitivity (0.5). Keys and motion go through the X server, as
+// the game controller's do.
+static const double SETTLE = 20, LEAD = 5, MEASURE = 30, GIVE_UP = 600;
+enum { WAIT_MENU, CLICKING, WAIT_JOIN, PLAYING, DONE };
+enum { WALK, PANORAMA, NEW_LAND, PARTS };
+static NSString *const part_names[PARTS] = {@"walk", @"panorama (GPU)", @"new land (CPU)"};
+
+typedef struct {
+    double fps[16];
+    unsigned windows, slow;
+    double longest, gpu_ms, gpu_busy;
+    unsigned gpu_lines;
+    double cpu, compiling, syscalls;
+    unsigned cpu_lines, compile_lines, syscall_lines;
+    BOOL measured;
+} Part;
 
 @implementation Bench {
     dispatch_queue_t _queue;
@@ -16,39 +34,16 @@ static const int TURN_PIXELS = 4, TURN_EVERY_MS = 25;
     void (^_finish)(NSString *, BOOL);
     int _state;
     unsigned _tries;
-    CFAbsoluteTime _began, _java, _menu, _join;
-    long _width, _height;  // Minecraft's window (LWJGL's "Initial mode")
-    NSMutableArray<NSNumber *> *_fps;   // frames a second in each 5 s window measured
-    unsigned _slow, _loadSlow;          // waits over 100 ms for a frame, measuring and while the world loaded
-    double _longest, _loadLongest;      // the longest of those waits, ms
-    double _gpuMs, _gpuBusy;            // sums over the screen lines measured
-    unsigned _gpuLines;
-    NSString *_size, *_heatFirst, *_heatLast;
-    double _syscalls, _compiling;
-    unsigned _syscallLines, _compileLines;
-    NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *_cpu;  // % of a core, by guest pid
-    NSString *_vulkan;                  // the last "vulkan per second" line measured
-    dispatch_source_t _walk;            // turns the player while it measures
-}
-
-// The player walks forward, jumping, looks level (down as far as it goes, then 90 degrees up) and keeps turning.
-- (void)startWalking {
-    md_native_x11_motion(0, 1000);
-    md_native_x11_motion(0, -600);
-    md_native_x11_key('w', 1);
-    md_native_x11_key(' ', 1);
-    _walk = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
-    dispatch_source_set_timer(_walk, DISPATCH_TIME_NOW, TURN_EVERY_MS * NSEC_PER_MSEC, NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(_walk, ^{ md_native_x11_motion(TURN_PIXELS, 0); });
-    dispatch_resume(_walk);
-}
-
-- (void)stopWalking {
-    if (!_walk) return;
-    dispatch_source_cancel(_walk);
-    _walk = nil;
-    md_native_x11_key('w', 0);
-    md_native_x11_key(' ', 0);
+    CFAbsoluteTime _java, _menu, _join;
+    long _width, _height;      // Minecraft's window (LWJGL's "Initial mode")
+    unsigned _loadSlow;        // waits over 100 ms for a frame while the world loaded
+    double _loadLongest;
+    int _part;                 // the part being measured, or -1
+    CFAbsoluteTime _partFrom;  // when its measure started
+    Part _parts[PARTS];
+    NSString *_size, *_heatFirst, *_heatLast, *_vulkan;
+    dispatch_source_t _turn;   // turns the player by _turnPixels every 25 ms
+    int _turnPixels;
 }
 
 - (instancetype)initWithClick:(void (^)(unsigned, unsigned))click finish:(void (^)(NSString *, BOOL))finish {
@@ -56,18 +51,16 @@ static const int TURN_PIXELS = 4, TURN_EVERY_MS = 25;
         _queue = dispatch_queue_create("pinguin.bench", DISPATCH_QUEUE_SERIAL);
         _click = [click copy];
         _finish = [finish copy];
-        _began = CFAbsoluteTimeGetCurrent();
-        _fps = [NSMutableArray array];
-        _cpu = [NSMutableDictionary dictionary];
+        _part = -1;
         __weak Bench *weak = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(GIVE_UP * NSEC_PER_SEC)), _queue, ^{
-            [weak end:@"gave up after 8 minutes"];
+            [weak end:@"gave up after 10 minutes"];
         });
     }
     return self;
 }
 
-// The captures of pattern in line, or nil.
+// The captures of pattern in line, or nil. On the bench's queue only.
 static NSArray<NSString *> *captures(NSString *pattern, NSString *line) {
     static NSMutableDictionary<NSString *, NSRegularExpression *> *compiled;
     if (!compiled) compiled = [NSMutableDictionary dictionary];
@@ -89,6 +82,8 @@ static NSArray<NSString *> *captures(NSString *pattern, NSString *line) {
     dispatch_async(_queue, ^{ [self end:why]; });
 }
 
+// ---- what the session says ----
+
 - (void)handle:(NSString *)line {
     if (_state == DONE) return;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -100,48 +95,44 @@ static NSArray<NSString *> *captures(NSString *pattern, NSString *line) {
         _state = CLICKING;
         [self clickIntoWorldIn:6];
     }
-    if (_state < SETTLING && [line containsString:@"joined the game"]) {
+    if (_state < PLAYING && [line containsString:@"joined the game"]) {
         _join = now;
-        _state = SETTLING;
-        __weak Bench *weak = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SETTLE * NSEC_PER_SEC)), _queue, ^{
-            Bench *bench = weak;
-            if (!bench || bench->_state != SETTLING) return;
-            bench->_state = MEASURING;
-            [bench startWalking];
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((SETTLE + MEASURE) * NSEC_PER_SEC)), _queue, ^{
-            [weak end:nil];
-        });
+        _state = PLAYING;
+        [self play];
     }
+    // A 5 s line counts for a part once 5 s of its measure are past, a 10 s line once 10 s are: each then covers only
+    // that part.
+    double into = _part >= 0 ? now - _partFrom : -1;
+    Part *p = _part >= 0 ? &_parts[_part] : NULL;
     if ((c = captures(@"vulkan: presented \\d+ frames, ([0-9.]+) per second, .*longest wait (\\d+) ms, (\\d+) over 100", line))) {
-        if (_state == MEASURING) {
-            [_fps addObject:@(c[0].doubleValue)];
-            _slow += (unsigned)c[2].integerValue;
-            _longest = MAX(_longest, c[1].doubleValue);
-        } else if (_state == SETTLING) {
+        if (p && into >= 5) {
+            if (p->windows < 16) p->fps[p->windows++] = c[0].doubleValue;
+            p->slow += (unsigned)c[2].integerValue;
+            p->longest = MAX(p->longest, c[1].doubleValue);
+        } else if (_state == PLAYING && !p && !_parts[WALK].measured) {
             _loadSlow += (unsigned)c[2].integerValue;
             _loadLongest = MAX(_loadLongest, c[1].doubleValue);
         }
     }
-    if (_state != MEASURING) return;
+    if (!p) return;
     if ((c = captures(@"screen: .*heat (\\w+).* at (\\d+x\\d+), the GPU busy ([0-9.]+) ms a frame \\((\\d+)%", line))) {
         if (!_heatFirst) _heatFirst = c[0];
         _heatLast = c[0];
         _size = c[1];
-        _gpuMs += c[2].doubleValue;
-        _gpuBusy += c[3].doubleValue;
-        _gpuLines++;
+        if (into >= 5) p->gpu_ms += c[2].doubleValue, p->gpu_busy += c[3].doubleValue, p->gpu_lines++;
     }
-    if ((c = captures(@"busy: (\\d+) syscalls/s", line))) _syscalls += c[0].doubleValue, _syscallLines++;
-    if ((c = captures(@"FEX compiler, 10 s: .*, (\\d+)% of a core compiling", line))) _compiling += c[0].doubleValue, _compileLines++;
-    if ((c = captures(@"threads pid (\\d+): (\\d+)% of a core in all", line))) {
-        NSMutableArray<NSNumber *> *values = _cpu[c[0]] ?: (_cpu[c[0]] = [NSMutableArray array]);
-        [values addObject:@(c[1].doubleValue)];
-    }
+    if (into < 10) return;
+    if ((c = captures(@"busy: (\\d+) syscalls/s", line))) p->syscalls += c[0].doubleValue, p->syscall_lines++;
+    if ((c = captures(@"FEX compiler, 10 s: .*, (\\d+)% of a core compiling", line)))
+        p->compiling += c[0].doubleValue, p->compile_lines++;
+    // The game's process is the one using the most.
+    if ((c = captures(@"threads pid \\d+: (\\d+)% of a core in all", line)) && c[0].doubleValue > 50)
+        p->cpu += c[0].doubleValue, p->cpu_lines++;
     NSRange per = [line rangeOfString:@"vulkan per second:"];
-    if (per.location != NSNotFound) _vulkan = [line substringFromIndex:per.location + per.length];
+    if (per.location != NSNotFound && _part == WALK) _vulkan = [line substringFromIndex:per.location + per.length];
 }
+
+// ---- getting into the world ----
 
 // Minecraft 1.7.10's menus at GUI scale 2 (the bench's options): Singleplayer, the first world of the list, then Play
 // Selected World. Clicked again once if the player has not joined a minute later.
@@ -158,56 +149,179 @@ static NSArray<NSString *> *captures(NSString *pattern, NSString *line) {
     for (int i = 0; i < 3; i++) {
         unsigned x = clicks[i][0], y = clicks[i][1];
         void (^click)(unsigned, unsigned) = _click;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at[i] * NSEC_PER_SEC)), _queue, ^{ click(x, y); });
+        [self after:at[i] do:^{ click(x, y); }];
     }
     __weak Bench *weak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((seconds + 60) * NSEC_PER_SEC)), _queue, ^{
+    [self after:seconds + 60 do:^{
         Bench *bench = weak;
-        if (!bench || bench->_state >= SETTLING) return;
+        if (!bench || bench->_state >= PLAYING) return;
         if (bench->_tries < 2) [bench clickIntoWorldIn:0];
         else [bench end:@"the player never joined the world"];
+    }];
+}
+
+// ---- playing ----
+
+- (void)after:(double)seconds do:(dispatch_block_t)block {
+    __weak Bench *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), _queue, ^{
+        Bench *bench = weak;
+        if (bench && bench->_state != DONE) block();
     });
+}
+
+static void tap(uint32_t keysym) {
+    md_native_x11_key(keysym, 1);
+    usleep(40000);
+    md_native_x11_key(keysym, 0);
+}
+
+// A command typed in the chat ('/' opens it with the slash), then Return. Capitals and '~' are shifted keys: the X
+// server sends the keysym's key, and the game reads the character from the key and the modifiers.
+static void command(NSString *text) {
+    tap('/');
+    usleep(400000);
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        BOOL shifted = c == '~' || (c >= 'A' && c <= 'Z');
+        if (shifted) md_native_x11_key(0xffe1, 1);
+        tap(c);
+        if (shifted) md_native_x11_key(0xffe1, 0);
+        usleep(15000);
+    }
+    tap(0xff0d);
+    usleep(500000);
+}
+
+- (void)turnBy:(int)pixels {
+    _turnPixels = pixels;
+    if (!pixels) {
+        if (_turn) dispatch_source_cancel(_turn), _turn = nil;
+        return;
+    }
+    if (_turn) return;
+    _turn = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
+    dispatch_source_set_timer(_turn, DISPATCH_TIME_NOW, 25 * NSEC_PER_MSEC, NSEC_PER_MSEC);
+    __weak Bench *weak = self;
+    dispatch_source_set_event_handler(_turn, ^{
+        Bench *bench = weak;
+        if (bench) md_native_x11_motion(bench->_turnPixels, 0);
+    });
+    dispatch_resume(_turn);
+}
+
+static void release_all(void) {
+    md_native_x11_key('w', 0);
+    md_native_x11_key(' ', 0);
+    md_native_x11_key(0xffe3, 0);  // left control: sprint
+}
+
+// Looks down as far as it goes, then up by `up` degrees.
+static void look(double up) {
+    md_native_x11_motion(0, 1000);
+    md_native_x11_motion(0, -(int)lround(up / 0.15));
+}
+
+- (void)measure:(int)part {
+    _part = part;
+    _partFrom = CFAbsoluteTimeGetCurrent();
+    _parts[part].measured = YES;
+}
+
+- (void)play {
+    double t = SETTLE;
+    [self after:t do:^{
+        command(@"gamemode 1");
+        command(@"time set 6000");
+        command(@"weather clear 99999");
+        command(@"gamerule doDaylightCycle false");
+        command(@"gamerule doMobSpawning false");
+    }];
+    t += 10;
+    // walk
+    [self after:t do:^{
+        look(90);
+        md_native_x11_key('w', 1);
+        md_native_x11_key(' ', 1);
+        [self turnBy:4];
+    }];
+    [self after:t + LEAD do:^{ [self measure:WALK]; }];
+    t += LEAD + MEASURE;
+    // panorama
+    [self after:t do:^{
+        self->_part = -1;
+        [self turnBy:0];
+        release_all();
+        usleep(300000);
+        command(@"setblock ~ ~40 ~ glass");
+        command(@"tp ~ ~41 ~");
+        look(65);
+        [self turnBy:2];  // 2400 pixels, a full circle, in 30 s
+    }];
+    [self after:t + 4 + LEAD do:^{ [self measure:PANORAMA]; }];
+    t += 4 + LEAD + MEASURE;
+    // new land: double space starts flying, then forward at a sprint
+    [self after:t do:^{
+        self->_part = -1;
+        [self turnBy:0];
+        look(80);
+        tap(' ');
+        usleep(120000);
+        tap(' ');
+        usleep(300000);
+        md_native_x11_key(0xffe3, 1);
+        md_native_x11_key('w', 1);
+    }];
+    [self after:t + LEAD do:^{ [self measure:NEW_LAND]; }];
+    t += LEAD + MEASURE;
+    [self after:t do:^{ [self end:nil]; }];
+}
+
+// ---- the summary ----
+
+static NSString *describe(const Part *p) {
+    if (!p->windows) return @"no frames measured";
+    double sorted[16];
+    memcpy(sorted, p->fps, sizeof(double) * p->windows);
+    for (unsigned i = 1; i < p->windows; i++)
+        for (unsigned j = i; j > 0 && sorted[j - 1] > sorted[j]; j--) {
+            double v = sorted[j];
+            sorted[j] = sorted[j - 1];
+            sorted[j - 1] = v;
+        }
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%.1f fps (%.1f to %.1f), %u waits over 100 ms (longest "
+                                                           @"%.0f ms)", sorted[p->windows / 2], sorted[0],
+                                                           sorted[p->windows - 1], p->slow, p->longest];
+    if (p->gpu_lines) [s appendFormat:@", GPU %.1f ms a frame (busy %.0f%%)", p->gpu_ms / p->gpu_lines, p->gpu_busy / p->gpu_lines];
+    if (p->cpu_lines) [s appendFormat:@", CPU %.2f cores", p->cpu / p->cpu_lines / 100];
+    if (p->compile_lines) [s appendFormat:@", FEX compiling %.0f%%", p->compiling / p->compile_lines];
+    if (p->syscall_lines) [s appendFormat:@", %.0f syscalls/s", p->syscalls / p->syscall_lines];
+    return s;
 }
 
 - (void)end:(NSString *)failure {
     if (_state == DONE) return;
-    BOOL measured = _state == MEASURING && !failure;
+    BOOL all = !failure && _parts[NEW_LAND].measured;
     _state = DONE;
-    [self stopWalking];
+    [self turnBy:0];
+    release_all();
     NSBundle *app = NSBundle.mainBundle;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     long percent = [defaults integerForKey:@"renderScale"] ?: 100, cap = [defaults integerForKey:@"maxFps"];
-    NSMutableString *s = [NSMutableString stringWithFormat:@"%@ (%@), render %ld%%, FPS max %@: ",
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%@ (%@) at %@, render %ld%%, FPS max %@: ",
                                                           [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
-                                                          [app objectForInfoDictionaryKey:@"CFBundleVersion"], percent,
-                                                          cap ? @(cap).stringValue : @"none"];
+                                                          [app objectForInfoDictionaryKey:@"CFBundleVersion"],
+                                                          _size ?: @"?", percent, cap ? @(cap).stringValue : @"none"];
     if (_java && _menu) [s appendFormat:@"menu %.1f s after Java started", _menu - _java];
-    if (_menu && _join) [s appendFormat:@", world joined %.1f s after the menu", _join - _menu];
+    if (_menu && _join) [s appendFormat:@", world %.1f s after the menu", _join - _menu];
     if (_join) [s appendFormat:@" (%u waits over 100 ms while it loaded, longest %.0f ms)", _loadSlow, _loadLongest];
-    if (!measured) {
-        [s appendFormat:@"; NOT MEASURED: %@", failure ?: @"ended early"];
-    } else {
-        NSArray<NSNumber *> *sorted = [_fps sortedArrayUsingSelector:@selector(compare:)];
-        double median = sorted.count ? sorted[sorted.count / 2].doubleValue : 0;
-        [s appendFormat:@"; %.0f s walking and turning at %@: %.1f fps (median of 5 s, %.1f to %.1f), %u waits over 100 ms "
-                        @"(longest %.0f ms)", MEASURE, _size ?: @"?", median, sorted.firstObject.doubleValue,
-                        sorted.lastObject.doubleValue, _slow, _longest];
-        if (_gpuLines)
-            [s appendFormat:@"; GPU %.1f ms a frame, busy %.0f%%", _gpuMs / _gpuLines, _gpuBusy / _gpuLines];
-        if (_heatFirst) [s appendFormat:@"; heat %@ -> %@", _heatFirst, _heatLast];
-        double cpu = 0;
-        for (NSArray<NSNumber *> *values in _cpu.allValues) {
-            double sum = 0;
-            for (NSNumber *v in values) sum += v.doubleValue;
-            cpu = MAX(cpu, sum / values.count);
-        }
-        if (cpu) [s appendFormat:@"; CPU %.2f cores (the game's process)", cpu / 100];
-        if (_compileLines) [s appendFormat:@", FEX compiling %.0f%% of a core", _compiling / _compileLines];
-        if (_syscallLines) [s appendFormat:@", %.0f syscalls/s", _syscalls / _syscallLines];
-        if (_vulkan) [s appendFormat:@"; Vulkan a second:%@", _vulkan];
-    }
+    for (int i = 0; i < PARTS; i++)
+        if (_parts[i].measured) [s appendFormat:@"; %@: %@", part_names[i], describe(&_parts[i])];
+    if (_heatFirst) [s appendFormat:@"; heat %@ -> %@", _heatFirst, _heatLast];
+    if (_vulkan) [s appendFormat:@"; Vulkan a second while walking:%@", _vulkan];
+    if (!all) [s appendFormat:@"; NOT FINISHED: %@", failure ?: @"ended early"];
     void (^finish)(NSString *, BOOL) = _finish;
     NSString *summary = [s copy];
-    dispatch_async(dispatch_get_main_queue(), ^{ finish(summary, measured); });
+    dispatch_async(dispatch_get_main_queue(), ^{ finish(summary, all); });
 }
 @end
