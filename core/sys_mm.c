@@ -48,6 +48,20 @@ void md_mm_stats(int64_t *mapped, int64_t *peak) {
 static void forget_code(uint64_t start, uint64_t end);
 
 // ---- map bookkeeping (caller holds p->lock) ----
+// The table is sorted by address and its entries never overlap: what touches an address is found by binary search.
+// FEX protects Java's compiled code a 4 KiB page at a time, which cuts the table into many entries, and its
+// mprotect, write faults and stores next to code all come here, under the process lock: walking the table from the
+// start, and rewriting its tail on each merge, held every thread up (Minecraft's frames waited for seconds).
+
+// The first entry that ends above addr (p->nmaps when there is none).
+static size_t first_after(const struct md_proc *p, uint64_t addr) {
+    size_t lo = 0, hi = p->nmaps;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (p->maps[mid].end <= addr) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+}
 
 // The table is full: say so once, rather than lose track of memory silently.
 static void map_table_full(struct md_proc *p) {
@@ -107,20 +121,23 @@ static bool split_at(struct md_proc *p, uint64_t addr) {
 
 // Merges neighbouring entries that say the same thing, around [start, end), as Linux merges its VMAs.
 static void coalesce(struct md_proc *p, uint64_t start, uint64_t end) {
-    size_t i = 0;
-    while (i < p->nmaps && p->maps[i].end < start) i++;
-    size_t out = i;
+    size_t i = first_after(p, start);
+    if (i) i--;  // the entry just before may merge with the first one in the range
     if (i >= p->nmaps) return;
-    for (i++; i < p->nmaps; i++) {
+    size_t out = i;
+    for (i++; i < p->nmaps && p->maps[out].start <= end; i++) {
         struct md_mapping *a = &p->maps[out];
         const struct md_mapping *b = &p->maps[i];
-        if (a->start <= end && a->end == b->start && a->prot == b->prot && a->flags == b->flags &&
-            a->inherited == b->inherited && a->code_translated == b->code_translated && a->wx == b->wx)
+        if (a->end == b->start && a->prot == b->prot && a->flags == b->flags && a->inherited == b->inherited &&
+            a->code_translated == b->code_translated && a->wx == b->wx)
             a->end = b->end;
         else
             p->maps[++out] = *b;
     }
-    p->nmaps = out + 1;
+    // Entries past the range are left as they are: moved down once over the merged ones.
+    size_t removed = i - (out + 1);
+    if (removed) memmove(&p->maps[out + 1], &p->maps[i], (p->nmaps - i) * sizeof(*p->maps));
+    p->nmaps -= removed;
 }
 
 static void insert_range(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
@@ -180,14 +197,14 @@ void md_mm_release_own(struct md_proc *p) {
 }
 
 static bool overlaps_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
-    for (size_t i = 0; i < p->nmaps; i++)
-        if (p->maps[i].inherited && p->maps[i].start < end && p->maps[i].end > start) return true;
+    for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++)
+        if (p->maps[i].inherited) return true;
     return false;
 }
 
 static bool owned(struct md_proc *p, uint64_t start, uint64_t end) {
     uint64_t at = start;
-    for (size_t i = 0; i < p->nmaps && at < end; i++) {
+    for (size_t i = first_after(p, start); i < p->nmaps && at < end; i++) {
         if (p->maps[i].end <= at) continue;
         if (p->maps[i].start > at) return false;
         at = p->maps[i].end;
@@ -198,16 +215,15 @@ static bool owned(struct md_proc *p, uint64_t start, uint64_t end) {
 bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len) {
     bool ok = false;
     pthread_mutex_lock(&p->lock);
-    for (size_t i = 0; i < p->nmaps && !ok; i++)
-        ok = p->maps[i].start <= addr && addr + len <= p->maps[i].end && (p->maps[i].prot & MD_PROT_READ);
+    size_t i = first_after(p, addr);
+    ok = i < p->nmaps && p->maps[i].start <= addr && addr + len <= p->maps[i].end && (p->maps[i].prot & MD_PROT_READ);
     pthread_mutex_unlock(&p->lock);
     return ok;
 }
 
 static bool any_overlap(struct md_proc *p, uint64_t start, uint64_t end) {
-    for (size_t i = 0; i < p->nmaps; i++)
-        if (p->maps[i].start < end && p->maps[i].end > start) return true;
-    return false;
+    size_t i = first_after(p, start);
+    return start < end && i < p->nmaps && p->maps[i].start < end;
 }
 
 // ---- operations ----
@@ -224,7 +240,7 @@ static bool overlaps(const struct md_mapping *m, uint64_t s, uint64_t e) {
 // Whether a mapping holds part of the host page [ps, pe) outside [lo, hi).
 static bool page_keeps_other(struct md_proc *p, uint64_t ps, uint64_t pe, uint64_t lo, uint64_t hi) {
     uint64_t a_end = pe < lo ? pe : lo, b_start = ps > hi ? ps : hi;
-    for (size_t i = 0; i < p->nmaps; i++)
+    for (size_t i = first_after(p, ps); i < p->nmaps && p->maps[i].start < pe; i++)
         if (overlaps(&p->maps[i], ps, a_end) || overlaps(&p->maps[i], b_start, pe)) return true;
     return false;
 }
@@ -249,10 +265,9 @@ uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr) {
     if (!reports_neighbours(p) || pthread_mutex_trylock(&p->lock)) return addr;
     uint64_t page = md_mm_page(), pg = addr & ~(page - 1), reported = addr;
     const struct md_mapping *own = NULL, *other = NULL;
-    for (size_t i = 0; i < p->nmaps; i++) {
+    for (size_t i = first_after(p, pg); i < p->nmaps; i++) {
         const struct md_mapping *m = &p->maps[i];
         if (m->start >= pg + page) break;
-        if (m->end <= pg) continue;
         if (m->start <= addr && addr < m->end) own = m;
         if (!other && tracked(m)) other = m;
     }
@@ -273,10 +288,9 @@ bool md_mm_neighbour_write(struct md_proc *p, uint64_t addr, uint64_t len, const
     bool covered = true, protected_near = false;
     pthread_mutex_lock(&p->lock);
     uint64_t at = addr;  // the bytes not yet found in a writable, unprotected mapping
-    for (size_t i = 0; i < p->nmaps; i++) {
+    for (size_t i = first_after(p, first); i < p->nmaps; i++) {
         const struct md_mapping *m = &p->maps[i];
         if (m->start >= last + page) break;
-        if (m->end <= first) continue;
         if (tracked(m)) {
             protected_near = true;
             if (m->start < end && m->end > addr) covered = false;  // the write itself touches protected code
@@ -297,8 +311,7 @@ static bool apply_page_prot(struct md_proc *p, uint64_t pg) {
     uint64_t page = md_mm_page();
     int h = 0;
     bool any = false, inherited = false, held = false;
-    for (size_t i = 0; i < p->nmaps; i++) {
-        if (!overlaps(&p->maps[i], pg, pg + page)) continue;
+    for (size_t i = first_after(p, pg); i < p->nmaps && p->maps[i].start < pg + page; i++) {
         any = true;
         h |= host_prot(p->maps[i].prot);
         inherited |= p->maps[i].inherited;
@@ -510,9 +523,9 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
     // Host pages wholly inside the range lose every guest range: release the ones the guest owns. The rest of the
     // address space belongs to the layer, and inherited ranges belong to a frozen parent.
     uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
-    for (size_t i = 0; i < p->nmaps && in_s < in_e; i++) {
+    for (size_t i = in_s < in_e ? first_after(p, in_s) : p->nmaps; i < p->nmaps && p->maps[i].start < in_e; i++) {
         const struct md_mapping *m = &p->maps[i];
-        if (m->inherited || !overlaps(m, in_s, in_e)) continue;
+        if (m->inherited) continue;
         uint64_t s = down(m->start > in_s ? m->start : in_s), e = up(m->end < in_e ? m->end : in_e);
         if (!overlaps_inherited(p, s, e)) munmap((void *)(uintptr_t)s, e - s);
     }
@@ -541,9 +554,8 @@ static struct held_page page_holds(struct md_proc *p, uint64_t pg) {
     uint64_t page = md_mm_page();
     struct held_page h = {0, true, false, 0};
     bool held = false;
-    for (size_t i = 0; i < p->nmaps; i++) {
+    for (size_t i = first_after(p, pg); i < p->nmaps && p->maps[i].start < pg + page; i++) {
         const struct md_mapping *m = &p->maps[i];
-        if (!overlaps(m, pg, pg + page)) continue;
         h.access |= host_prot(m->prot);
         held |= tracked(m);
         h.plain &= (m->flags & MD_MAP_ANONYMOUS) != 0;
@@ -595,7 +607,7 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     bool inherited = overlaps_inherited(p, start, end);
     // Every entry of the range takes the new protection, keeping its flags and whose memory it is.
     if (!split_at(p, lo) || !split_at(p, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
-    for (size_t i = 0; i < p->nmaps && p->maps[i].start < hi; i++)
+    for (size_t i = first_after(p, lo); i < p->nmaps && p->maps[i].start < hi; i++)
         if (p->maps[i].start >= lo && p->maps[i].end <= hi) {
             p->maps[i].wx |= (prot & MD_PROT_WRITE) && (prot & MD_PROT_EXEC);
             p->maps[i].prot = prot;

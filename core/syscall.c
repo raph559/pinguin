@@ -366,8 +366,8 @@ static void report_proc(struct md_proc *p, void *arg) {
     pthread_mutex_unlock(&p->lock);
     if (!elapsed || all * 100 / elapsed < 5) return;  // first call, or idle
     char line[512];
-    int n = snprintf(line, sizeof(line), "threads pid %d: %llu%% of a core in all;", p->pid,
-                     (unsigned long long)(all * 100 / elapsed));
+    int n = snprintf(line, sizeof(line), "threads pid %d: %llu%% of a core in all, %zu memory regions;", p->pid,
+                     (unsigned long long)(all * 100 / elapsed), p->nmaps);
     for (int k = 0; k < 8 && top[k].ns * 100 / elapsed >= 3 && n < (int)sizeof(line) - 48; k++)
         n += snprintf(line + n, sizeof(line) - (size_t)n, " %s (%d) %llu%%,", top[k].name[0] ? top[k].name : "?",
                       top[k].tid, (unsigned long long)(top[k].ns * 100 / elapsed));
