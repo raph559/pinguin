@@ -52,6 +52,8 @@ static BOOL engine_started;
     // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
     // debugger authorises at start.
     setenv("MD_NATIVE_FEX_JIT", "native", 0);
+    // Two of FEX's largest code buffers (128 MiB) at once: the new one and the old one its idle threads still hold.
+    setenv("MD_NATIVE_FEX_JIT_MB", "272", 0);
     return self;
 }
 
@@ -213,9 +215,10 @@ static BOOL engine_started;
     for (NSUInteger i = 0; i < all.count; i++) env[i] = all[i].UTF8String;
     int devnull = open("/dev/null", O_RDONLY);
     // 384 MiB authorised in all, as before FEX's code ran as it is: the debugger writes every page of it, which the
-    // app then keeps. With FEX's code memory (256 MiB, the end of the region) the translator only holds FEX's C++.
+    // app then keeps. With FEX's code memory (272 MiB, the end of the region) the translator only holds FEX's C++,
+    // which took 60-70 MiB in Minecraft.
     const char *fexJit = getenv("MD_NATIVE_FEX_JIT");
-    size_t jitBytes = fexJit && !strcmp(fexJit, "native") ? 128u << 20 : 384u << 20;
+    size_t jitBytes = fexJit && !strcmp(fexJit, "native") ? 112u << 20 : 384u << 20;
     md_native_config cfg = {
         .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = "/home/deck",
         .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = jitBytes, .x18_raw = raw,
