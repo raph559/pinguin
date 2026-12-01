@@ -2,15 +2,19 @@
 // engine serves at /dev/input/event0. Linux points Y down, iOS up.
 //
 // While no guest program reads that controller (a game without controller support, such as Minecraft Java, or a
-// desktop program), the controller drives the X session's keyboard and mouse instead, with a usual keyboard-and-mouse
-// layout for a controller: left stick W/A/S/D, right stick moves the mouse (by amounts, so games that capture the pointer can be
-// looked around in), right trigger left click, left trigger right click, bumpers the wheel, A space, B left shift,
-// X e, Y q, Start Escape, Back Tab, left stick click left control, right stick click middle button, d-pad arrows. A
-// front end with its own layouts uses the same engine calls (include/mdnative.h).
+// desktop program), the controller drives the X session's keyboard and mouse instead, in one of two layouts:
+// - a program has captured the pointer (a game's mouse look): left stick W/A/S/D, right stick looks (mouse motion by
+//   amounts), right trigger left click, left trigger right click, bumpers the wheel, A space, B left shift, X e, Y q,
+//   Start Escape, Back Tab, left stick click left control, right stick click middle button, d-pad arrows;
+// - the pointer is free (menus, desktop programs, which are used with the mouse): either stick moves the pointer,
+//   A or the right trigger left click, X or the left trigger right click, B or Start Escape, Y Return, Back Tab,
+//   bumpers the wheel, d-pad arrows.
+// A front end with its own layouts uses the same engine calls (include/mdnative.h).
 #import <GameController/GameController.h>
 #import "Gamepad.h"
 #include "mdnative.h"
 #include <math.h>
+#include <stdatomic.h>
 
 enum { KEY, BUTTON, WHEEL };
 typedef struct {
@@ -19,20 +23,24 @@ typedef struct {
     bool down;
 } Output;
 
-enum { UP, DOWN, LEFT, RIGHT, JUMP, SNEAK, USE, DROP, MENU, LIST, SPRINT, MIDDLE, PRIMARY, SECONDARY, WHEEL_UP,
-       WHEEL_DOWN, ARROW_UP, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, OUTPUTS };
+enum { K_W, K_A, K_S, K_D, K_SPACE, K_SHIFT, K_E, K_Q, K_ESCAPE, K_TAB, K_CONTROL, K_RETURN, K_UP, K_DOWN, K_LEFT,
+       K_RIGHT, B_LEFT, B_MIDDLE, B_RIGHT, WHEEL_UP, WHEEL_DOWN, OUTPUTS };
 static Output outputs[OUTPUTS] = {
-    [UP] = {KEY, 'w'}, [DOWN] = {KEY, 's'}, [LEFT] = {KEY, 'a'}, [RIGHT] = {KEY, 'd'},
-    [JUMP] = {KEY, ' '}, [SNEAK] = {KEY, 0xffe1 /* Shift_L */}, [USE] = {KEY, 'e'}, [DROP] = {KEY, 'q'},
-    [MENU] = {KEY, 0xff1b /* Escape */}, [LIST] = {KEY, 0xff09 /* Tab */}, [SPRINT] = {KEY, 0xffe3 /* Control_L */},
-    [MIDDLE] = {BUTTON, 2}, [PRIMARY] = {BUTTON, 1}, [SECONDARY] = {BUTTON, 3}, [WHEEL_UP] = {WHEEL, 4},
-    [WHEEL_DOWN] = {WHEEL, 5}, [ARROW_UP] = {KEY, 0xff52}, [ARROW_DOWN] = {KEY, 0xff54}, [ARROW_LEFT] = {KEY, 0xff51},
-    [ARROW_RIGHT] = {KEY, 0xff53}};
+    [K_W] = {KEY, 'w'}, [K_A] = {KEY, 'a'}, [K_S] = {KEY, 's'}, [K_D] = {KEY, 'd'}, [K_SPACE] = {KEY, ' '},
+    [K_SHIFT] = {KEY, 0xffe1}, [K_E] = {KEY, 'e'}, [K_Q] = {KEY, 'q'}, [K_ESCAPE] = {KEY, 0xff1b},
+    [K_TAB] = {KEY, 0xff09}, [K_CONTROL] = {KEY, 0xffe3}, [K_RETURN] = {KEY, 0xff0d}, [K_UP] = {KEY, 0xff52},
+    [K_DOWN] = {KEY, 0xff54}, [K_LEFT] = {KEY, 0xff51}, [K_RIGHT] = {KEY, 0xff53}, [B_LEFT] = {BUTTON, 1},
+    [B_MIDDLE] = {BUTTON, 2}, [B_RIGHT] = {BUTTON, 3}, [WHEEL_UP] = {WHEEL, 4}, [WHEEL_DOWN] = {WHEEL, 5}};
 
-static bool mapping;                  // the controller is the keyboard and mouse now
-static double look_x, look_y;         // right stick, -1 to 1, Linux directions
-static double carry_x, carry_y;       // fractions of a pixel not yet sent
-static dispatch_source_t look_timer;  // moves the pointer while the right stick is off centre
+static bool mapping;                   // the controller is the keyboard and mouse now
+static int layout_captured = 1;        // the layout in use: 1 for a captured pointer, 0 for a free one
+static _Atomic int pointer_captured = 1;  // what the X server last said (-1 unknown counts as captured)
+static md_native_gamepad last;         // the controller's last state
+static double move_x, move_y, speed;   // pointer motion: stick values (-1 to 1) and pixels a second at full tilt
+static double carry_x, carry_y;        // fractions of a pixel not yet sent
+static dispatch_source_t move_timer;   // moves the pointer while a stick that moves it is off centre
+static uint64_t last_probe_ns;
+static atomic_bool probing;
 
 static void set_output(int which, bool down) {
     Output *o = &outputs[which];
@@ -48,7 +56,7 @@ static void set_output(int which, bool down) {
 
 static void release_all(void) {
     for (int i = 0; i < OUTPUTS; i++) set_output(i, false);
-    look_x = look_y = 0;
+    move_x = move_y = 0;
 }
 
 // A stick direction: on past 0.5 of the way, off again below 0.35, so it does not flicker at the edge.
@@ -58,58 +66,103 @@ static double shaped(double v) {
     double dead = 0.12, a = fabs(v);
     if (a < dead) return 0;
     a = (a - dead) / (1 - dead);
-    return copysign(a * a, v);  // fine aim near the centre, fast turns at the edge
+    return copysign(a * a, v);  // fine aim near the centre, fast at the edge
 }
 
-static void look_tick(void) {
-    enum { RATE = 120 };              // updates a second
-    const double full_speed = 1400;  // pixels a second with the stick all the way over
-    carry_x += shaped(look_x) * full_speed / RATE;
-    carry_y += shaped(look_y) * full_speed / RATE;
+static void move_tick(void) {
+    enum { RATE = 120 };  // updates a second
+    carry_x += shaped(move_x) * speed / RATE;
+    carry_y += shaped(move_y) * speed / RATE;
     int dx = (int)carry_x, dy = (int)carry_y;
     carry_x -= dx;
     carry_y -= dy;
     md_native_x11_motion(dx, dy);
 }
 
-static void update_look(void) {
-    bool moving = mapping && (shaped(look_x) != 0 || shaped(look_y) != 0);
-    if (moving && !look_timer) {
-        look_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(look_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 120, NSEC_PER_SEC / 1000);
-        dispatch_source_set_event_handler(look_timer, ^{ look_tick(); });
-        dispatch_resume(look_timer);
-    } else if (!moving && look_timer) {
-        dispatch_source_cancel(look_timer);
-        look_timer = nil;
+static void update_motion(void) {
+    bool moving = mapping && (shaped(move_x) != 0 || shaped(move_y) != 0);
+    if (moving && !move_timer) {
+        move_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(move_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 120, NSEC_PER_SEC / 1000);
+        dispatch_source_set_event_handler(move_timer, ^{ move_tick(); });
+        dispatch_resume(move_timer);
+    } else if (!moving && move_timer) {
+        dispatch_source_cancel(move_timer);
+        move_timer = nil;
         carry_x = carry_y = 0;
     }
 }
 
-static void map_to_keyboard_and_mouse(const md_native_gamepad *s) {
+static void map_captured(const md_native_gamepad *s, bool want[OUTPUTS]) {
     double lx = s->lx / 32767.0, ly = s->ly / 32767.0;
-    set_output(UP, past(outputs[UP].down, -ly));
-    set_output(DOWN, past(outputs[DOWN].down, ly));
-    set_output(LEFT, past(outputs[LEFT].down, -lx));
-    set_output(RIGHT, past(outputs[RIGHT].down, lx));
-    set_output(JUMP, s->buttons & MD_PAD_A);
-    set_output(SNEAK, s->buttons & MD_PAD_B);
-    set_output(USE, s->buttons & MD_PAD_X);
-    set_output(DROP, s->buttons & MD_PAD_Y);
-    set_output(MENU, s->buttons & MD_PAD_START);
-    set_output(LIST, s->buttons & MD_PAD_BACK);
-    set_output(SPRINT, s->buttons & MD_PAD_LS);
-    set_output(MIDDLE, s->buttons & MD_PAD_RS);
-    set_output(PRIMARY, s->rt > 77);
-    set_output(SECONDARY, s->lt > 77);
-    set_output(WHEEL_UP, s->buttons & MD_PAD_LB);
-    set_output(WHEEL_DOWN, s->buttons & MD_PAD_RB);
-    set_output(ARROW_UP, s->hat_y < 0);
-    set_output(ARROW_DOWN, s->hat_y > 0);
-    set_output(ARROW_LEFT, s->hat_x < 0);
-    set_output(ARROW_RIGHT, s->hat_x > 0);
-    look_x = s->rx / 32767.0;
-    look_y = s->ry / 32767.0;
+    want[K_W] = past(outputs[K_W].down, -ly);
+    want[K_S] = past(outputs[K_S].down, ly);
+    want[K_A] = past(outputs[K_A].down, -lx);
+    want[K_D] = past(outputs[K_D].down, lx);
+    want[K_SPACE] = s->buttons & MD_PAD_A;
+    want[K_SHIFT] = s->buttons & MD_PAD_B;
+    want[K_E] = s->buttons & MD_PAD_X;
+    want[K_Q] = s->buttons & MD_PAD_Y;
+    want[K_ESCAPE] = s->buttons & MD_PAD_START;
+    want[K_TAB] = s->buttons & MD_PAD_BACK;
+    want[K_CONTROL] = s->buttons & MD_PAD_LS;
+    want[B_MIDDLE] = s->buttons & MD_PAD_RS;
+    want[B_LEFT] = s->rt > 77;
+    want[B_RIGHT] = s->lt > 77;
+    move_x = s->rx / 32767.0;
+    move_y = s->ry / 32767.0;
+    speed = 1400;  // a quick turn with the stick all the way over
+}
+
+static void map_free(const md_native_gamepad *s, bool want[OUTPUTS]) {
+    want[B_LEFT] = (s->buttons & MD_PAD_A) || s->rt > 77;
+    want[B_RIGHT] = (s->buttons & MD_PAD_X) || s->lt > 77;
+    want[K_ESCAPE] = s->buttons & (MD_PAD_B | MD_PAD_START);
+    want[K_RETURN] = s->buttons & MD_PAD_Y;
+    want[K_TAB] = s->buttons & MD_PAD_BACK;
+    want[B_MIDDLE] = s->buttons & MD_PAD_RS;
+    // Whichever stick is tilted further moves the pointer.
+    bool left = hypot(s->lx, s->ly) >= hypot(s->rx, s->ry);
+    move_x = (left ? s->lx : s->rx) / 32767.0;
+    move_y = (left ? s->ly : s->ry) / 32767.0;
+    speed = 900;  // across the screen in about a second
+}
+
+static void apply(void) {
+    bool want[OUTPUTS] = {false};
+    if (mapping) {
+        if (layout_captured) map_captured(&last, want);
+        else map_free(&last, want);
+        want[WHEEL_UP] = last.buttons & MD_PAD_LB;
+        want[WHEEL_DOWN] = last.buttons & MD_PAD_RB;
+        want[K_UP] = last.hat_y < 0;
+        want[K_DOWN] = last.hat_y > 0;
+        want[K_LEFT] = last.hat_x < 0;
+        want[K_RIGHT] = last.hat_x > 0;
+    } else {
+        move_x = move_y = 0;
+    }
+    for (int i = 0; i < OUTPUTS; i++) set_output(i, want[i]);
+    update_motion();
+}
+
+// Asks the X server, off the main thread and at most four times a second while the controller is used, whether a
+// program holds the pointer; a change of layout lets go of everything the other one held.
+static void probe_pointer(void) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now - last_probe_ns < 250000000ull || atomic_exchange(&probing, true)) return;
+    last_probe_ns = now;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int captured = md_native_x11_pointer_captured() != 0;
+        atomic_store(&pointer_captured, captured);
+        atomic_store(&probing, false);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!mapping || captured == layout_captured) return;
+            release_all();
+            layout_captured = captured;
+            apply();
+        });
+    });
 }
 
 static void forward(GCExtendedGamepad *pad) {
@@ -130,11 +183,19 @@ static void forward(GCExtendedGamepad *pad) {
     state.hat_x = (int8_t)(pad.dpad.right.isPressed - pad.dpad.left.isPressed);
     state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
     md_native_set_gamepad(&state);  // also notices programs that stopped reading it
+    last = state;
     bool wanted = md_native_gamepad_readers() == 0;
     if (mapping && !wanted) release_all();
     mapping = wanted;
-    if (mapping) map_to_keyboard_and_mouse(&state);
-    update_look();
+    if (mapping) {
+        probe_pointer();
+        int captured = atomic_load(&pointer_captured);
+        if (captured != layout_captured) {
+            release_all();
+            layout_captured = captured;
+        }
+    }
+    apply();
 }
 
 static void watch(GCController *controller) {
@@ -156,8 +217,9 @@ void pinguin_gamepad_start(void) {
                                                 usingBlock:^(NSNotification *note) {
         md_native_gamepad released = {0};
         md_native_set_gamepad(&released);
+        last = released;
         release_all();
-        update_look();
+        update_motion();
     }];
     for (GCController *controller in GCController.controllers) watch(controller);
 }

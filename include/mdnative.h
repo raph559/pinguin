@@ -69,6 +69,9 @@ void md_native_x11_input_close(void);
 int md_native_x11_key(uint32_t keysym, int pressed);
 int md_native_x11_button(int button, int pressed);
 int md_native_x11_motion(int dx, int dy);
+// 1 when a program has captured the pointer (it grabbed it: a game's mouse look), 0 when the pointer is free (menus,
+// desktop programs), -1 when that cannot be told. A round trip to the X server.
+int md_native_x11_pointer_captured(void);
 
 // What guest programs write to /dev/pinguin-audio (signed 16-bit little-endian stereo at 48 kHz, as Pinguin's ALSA
 // configuration sends it) can be read from the socket `sink` receives at each open; the receiver closes it. Writes
