@@ -7,6 +7,7 @@
 // stick of the virtual controller, again and again, and appends what guests play to FILE. MD_TEST_GPU_PAUSE=SECONDS
 // starts with guest graphics submissions paused and resumes them after that long.
 #include "mdnative.h"
+#include "dispatch.h"
 #include "host_gl.h"
 #include "host_vk.h"
 #include <dlfcn.h>
@@ -69,6 +70,8 @@ static void *report_threads(void *unused) {
     for (;;) {
         sleep(10);
         md_native_thread_report();
+        fprintf(stderr, "MD NATIVE report blocks=%llu x18_insns=%llu\n", (unsigned long long)md_stats.blocks_translated,
+                (unsigned long long)md_stats.x18_insns);
     }
     return NULL;
 }

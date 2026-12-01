@@ -358,7 +358,7 @@ int md_native_run(const md_native_config *cfg) {
         md_log(p, "stats mapped_mib=%lld mapped_peak_mib=%lld pipe_peak_kib=%lld blocks=%llu lookups=%llu "
                   "far_chains=%llu cache_bytes=%llu resets=%llu write_faults=%llu pages_checked=%llu stale_exits=%llu "
                   "smc=%llu smc_near=%llu smc_in_place=%llu ic_lines=%llu exits_indirect=%llu exits_chained=%llu "
-                  "exits_unchained=%llu exits_other=%llu dispatch_translated=%llu forwards=%llu",
+                  "exits_unchained=%llu exits_other=%llu dispatch_translated=%llu forwards=%llu x18_insns=%llu",
                (long long)(mapped >> 20), (long long)(peak >> 20), (long long)(md_pipe_peak_bytes() >> 10),
                (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.lookup_exits,
                (unsigned long long)md_stats.far_chains, (unsigned long long)md_cache_used(),
@@ -368,7 +368,8 @@ int md_native_run(const md_native_config *cfg) {
                (unsigned long long)md_stats.smc_in_place, (unsigned long long)md_stats.ic_lines,
                (unsigned long long)md_stats.exits_indirect, (unsigned long long)md_stats.exits_chained,
                (unsigned long long)md_stats.exits_unchained, (unsigned long long)md_stats.exits_other,
-               (unsigned long long)md_stats.dispatch_translated, (unsigned long long)md_stats.forwards);
+               (unsigned long long)md_stats.dispatch_translated, (unsigned long long)md_stats.forwards,
+               (unsigned long long)md_stats.x18_insns);
     }
     return p->exit_status;
 }

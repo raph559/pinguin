@@ -331,6 +331,7 @@ static void emit_prologue(emitter *e) {
 
 // Makes C the context pointer and S guest x18, with every other register and sp exact.
 static void x18_begin(emitter *e, unsigned s, unsigned c) {
+    md_stats.x18_insns++;
     emit_free(e, c, s, CTX_TMP_C);
     put(e, str_x_imm(s, c, CTX_TMP_S));
     put(e, ldr_x_imm(s, c, CTX_X18));
