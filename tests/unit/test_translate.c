@@ -97,6 +97,8 @@ MD_TEST(returns_land_after_their_call) {
     md_ctx *ctx = run(code);
     MD_EXPECT_EQ(last_x0, 200);
     MD_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[3]);
+    const char *predict = getenv("MD_NATIVE_PREDICT_RETURNS");
+    if (predict && !strcmp(predict, "0")) return;  // calls translated as before: no landing
     uint64_t landing = md_cache_return_landing((uint64_t)(uintptr_t)&code[3]);
     MD_EXPECT(landing != 0);
     MD_EXPECT(landing != (uint64_t)(uintptr_t)md_cache_lookup((uint64_t)(uintptr_t)&code[3]));

@@ -3,6 +3,7 @@
 // report gives, per hot thread, how its samples split between kinds of code and the places it was found most.
 #include "profile.h"
 #include "host.h"
+#include "jitpool.h"
 #include "mm.h"
 #include "proc.h"
 #include "procs.h"
@@ -157,6 +158,15 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
     }
     if (line[n - 1] == ',') line[--n] = 0;
     md_log(p, "%s", line);
+    // A thread that spends most of its time on one line of FEX's code run as it is spins there (a hang): its 16 words
+    // tell what it waits on.
+    uint64_t hot = top[0].key & ~63ull;
+    if ((top[0].key & 3) == KIND_HOST && top[0].n * 2 >= prof->samples && md_jit_native(hot) && md_jit_native(hot + 63)) {
+        const uint32_t *w = (const uint32_t *)(uintptr_t)hot;
+        n = snprintf(line, sizeof(line), "profile tid %d spins in FEX's code at 0x%llx:", t->tid, (unsigned long long)hot);
+        for (int k = 0; k < 16 && n < (int)sizeof(line) - 10; k++) n += snprintf(line + n, sizeof(line) - (size_t)n, " %08x", w[k]);
+        md_log(p, "%s", line);
+    }
     prof->samples = prof->dropped = prof->fex_output = prof->from_files = 0;
     prof->fex_added = prof->files_added = 0;
     memset(prof->slot, 0, sizeof(prof->slot));

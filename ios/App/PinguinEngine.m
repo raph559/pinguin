@@ -68,6 +68,9 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
     // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
     // debugger authorises at start.
     setenv("MD_NATIVE_FEX_JIT", "native", 0);
+    // Off while a hang is looked into: Minecraft on 166 froze 35 s in with a thread spinning in FEX's code and another
+    // in sched_yield, as one Java run of 18 did on the PC, both with returns predicted (core/translate.c emit_call).
+    setenv("MD_NATIVE_PREDICT_RETURNS", "0", 0);
     void (^readHz)(void) = ^{
         display_hz = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         CGSize pixels = UIScreen.mainScreen.nativeBounds.size;

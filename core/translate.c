@@ -11,6 +11,7 @@
 #include <string.h>
 
 void md_common_exit(void);
+void md_lookup(void);
 void md_lookup_br(void);
 void md_lookup_ret(void);
 void md_fast_hostcall(void);
@@ -95,7 +96,13 @@ static inline struct forward *forward_of(uint64_t pc) {
 static inline uint8_t *rw_of(uint64_t rx) { return (uint8_t *)jit.rw + (rx - (uint64_t)(uintptr_t)jit.rx); }
 static inline uint64_t rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + used; }
 
+// Calls translated with a host bl over a landing, returns through md_lookup_ret (emit_call). MD_NATIVE_PREDICT_RETURNS=0
+// translates them as before: x30 set, a chained branch, and returns through md_lookup's shared indirect branch.
+static bool predict_returns = true;
+
 int md_cache_init(size_t jit_bytes) {
+    const char *predict = getenv("MD_NATIVE_PREDICT_RETURNS");
+    predict_returns = !predict || strcmp(predict, "0");
     const char *kib = getenv("MD_NATIVE_JIT_KB");  // a small cache makes tests reset it often
     if (kib && strtoull(kib, NULL, 0)) jit_bytes = (size_t)strtoull(kib, NULL, 0) << 10;
     // FEX's code memory (core/jitpool.c) is the end of the same region: on iOS the debugger authorises one region per
@@ -408,6 +415,7 @@ static void stub_ref(emitter *e, uint32_t reason, uint64_t pc) {
 // predictor expects the callee's return there, where md_lookup_ret's ret goes (landing_for). The landing is entered as a
 // block is, through md_lookup's table: a prologue, then a chained branch to ret_pc.
 static void emit_call(emitter *e, uint64_t ret_pc) {
+    if (!predict_returns) return;
     uint32_t bl_at = e->n;
     put(e, 0x94000000u);  // bl past the landing (patched below)
     e->landing_pc = ret_pc;
@@ -554,7 +562,7 @@ static void finish_block(emitter *e) {
     if (e->nlookups) {
         if (e->n & 1) put(e, 0xd503201fu);
         uint64_t lit = here(e);
-        *(uint64_t *)rw_of(lit) = (uint64_t)(uintptr_t)md_lookup_ret;
+        *(uint64_t *)rw_of(lit) = (uint64_t)(uintptr_t)(predict_returns ? md_lookup_ret : md_lookup);
         *(uint64_t *)rw_of(lit + 8) = (uint64_t)(uintptr_t)md_lookup_br;
         e->n += 4;
         for (unsigned k = 0; k < e->nlookups; k++) {
