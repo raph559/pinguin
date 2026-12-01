@@ -15,9 +15,16 @@ class RunTests(unittest.TestCase):
             target.write_bytes((BUILD / "guest/hostcall").read_bytes())
             target.chmod(0o755)
             result = run_guest(["/hostcall"], root=root.path, host_env={"MD_TEST_HOSTCALLS": "1"})
+            slow = run_guest(["/hostcall"], root=root.path,
+                             host_env={"MD_TEST_HOSTCALLS": "1", "MD_TEST_SLOW_HOSTCALLS": "1"})
         finally:
             root.cleanup()
         self.assertEqual(result.stdout, b"HOSTCALL ok\n", result.stderr)
+        # hc_halve (float in, float out) is made from translated code; hc_mixed (narrow integers) and hc_missing (no
+        # such call) still leave it, and give the same results.
+        self.assertIn(b"fast host calls: 1\n", result.stderr)
+        self.assertEqual(slow.stdout, b"HOSTCALL ok\n", slow.stderr)
+        self.assertIn(b"fast host calls: 0\n", slow.stderr)
 
     def test_fault_with_bad_stack_kills_only_the_guest(self):
         root = TempRoot()

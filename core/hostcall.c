@@ -74,6 +74,45 @@ static _Atomic size_t table_count;
 enum { TIMED = 4096 };
 static struct { _Atomic uint64_t calls, ns, max_ns; } timing[TIMED];
 
+// Read by md_fast_hostcall (entry_*.S), which makes a call marked fast from translated code: the table, its size, and
+// a byte per call (nonzero: fast). It counts each call and the counter ticks it took (cntvct_el0) per index.
+const md_native_hostcall *md_hostcall_table;
+size_t md_hostcall_count;
+const uint8_t *md_hostcall_fast;
+uint64_t md_fast_hostcall_stats[TIMED][2];
+static uint8_t fast_flags[TIMED];
+
+// Arguments that travel the same way on Linux and Darwin: in registers, none narrower than 32 bits (a Darwin callee
+// relies on its caller to extend those).
+static bool simple_signature(const char *sig) {
+    unsigned general = 0, fp = 0;
+    if (!sig || !sig[0]) return false;
+    for (const char *t = sig + 1; *t; t++) {
+        if (*t == 'c' || *t == 'b' || *t == 'h' || *t == 'H') return false;
+        if (*t == 'f' || *t == 'd') fp++;
+        else general++;
+    }
+    return general <= 8 && fp <= 8;
+}
+
+void md_native_set_fast_hostcalls(const uint8_t *fast, size_t count) {
+    __atomic_store_n(&md_hostcall_fast, NULL, __ATOMIC_RELEASE);
+    const md_native_hostcall *calls = atomic_load(&table);
+    size_t n = atomic_load(&table_count);
+    if (!fast || !calls) return;
+    for (size_t i = 0; i < TIMED; i++)
+        fast_flags[i] = i < count && i < n && fast[i] && simple_signature(calls[i].sig);
+    __atomic_store_n(&md_hostcall_fast, fast_flags, __ATOMIC_RELEASE);
+}
+
+static uint64_t counter_hz(void) {
+    uint64_t hz = 0;
+#if defined(__aarch64__)
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+#endif
+    return hz ? hz : 1000000000u;
+}
+
 static uint64_t now_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -82,9 +121,13 @@ static uint64_t now_ns(void) {
 
 void md_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(size_t index)) {
     struct { size_t index; uint64_t calls, ns, max_ns; } top[4] = {{0, 0, 0, 0}};
+    uint64_t hz = counter_hz();
     for (size_t i = 0; i < TIMED; i++) {
         uint64_t ns = atomic_exchange(&timing[i].ns, 0);
         uint64_t calls = atomic_exchange(&timing[i].calls, 0), max_ns = atomic_exchange(&timing[i].max_ns, 0);
+        // Calls made fast count here too (md_fast_hostcall), with no longest.
+        calls += __atomic_exchange_n(&md_fast_hostcall_stats[i][0], 0, __ATOMIC_RELAXED);
+        ns += (uint64_t)((double)__atomic_exchange_n(&md_fast_hostcall_stats[i][1], 0, __ATOMIC_RELAXED) * 1e9 / (double)hz);
         if (!calls) continue;
         for (int k = 0; k < 4; k++) {
             if (ns <= top[k].ns) continue;
@@ -111,9 +154,13 @@ void md_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(siz
 }
 
 void md_native_set_hostcalls(const md_native_hostcall *calls, size_t count) {
+    __atomic_store_n(&md_hostcall_fast, NULL, __ATOMIC_RELEASE);  // marks belong to a table
+    __atomic_store_n(&md_hostcall_count, 0, __ATOMIC_RELEASE);
     atomic_store(&table_count, 0);
     atomic_store(&table, calls);
     atomic_store(&table_count, count);
+    __atomic_store_n(&md_hostcall_table, calls, __ATOMIC_RELEASE);
+    __atomic_store_n(&md_hostcall_count, count < TIMED ? count : TIMED, __ATOMIC_RELEASE);
 }
 
 long md_hostcall(md_ctx *ctx) {

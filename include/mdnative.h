@@ -49,6 +49,11 @@ void md_native_set_presenter(md_native_present_fn present, void *context);
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;
 // Guest code reaches calls[i] with `mov x16, #i; mov x8, #0x4d44; svc #0`. The table must stay valid.
 void md_native_set_hostcalls(const md_native_hostcall *calls, size_t count);
+// Calls the host marks fast (fast[i] nonzero; set after the table): short, never blocking, never calling back into
+// guest code (recording Vulkan commands). Those whose arguments all travel in registers the same way on the guest
+// and the host (no 8- or 16-bit integer, at most eight of each kind) are made from translated code on the host's
+// stack, without leaving it for the dispatcher, which saves and restores every register. NULL clears them.
+void md_native_set_fast_hostcalls(const uint8_t *fast, size_t count);
 // The four host functions guest code spent the most time in since the last report: "name N x, T ms in all, longest
 // L ms; ..." (name_of(index) names them, or NULL), into out. Empty when none was called.
 void md_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(size_t index));

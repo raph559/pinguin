@@ -2,6 +2,7 @@
 // pointer while guest code runs, and the host's thread pointer is saved in the context.
 #include "ctx_layout.h"
 
+    .arch_extension lse  // stadd (md_fast_hostcall's counters)
     .text
     .p2align 4
     .globl md_enter
@@ -293,6 +294,63 @@ md_lookup_ret:
     str x17, [x16, #CTX_EXIT_REC]
     b md_common_exit
     .size md_lookup_ret, . - md_lookup_ret
+
+    .p2align 4
+    .globl md_fast_hostcall
+    .type md_fast_hostcall, %function
+// A host call from a generated guest stub (`mov x8, #0x4d44; svc #0`), made from translated code (emit_fast_hostcall
+// in translate.c) when the host marked it fast (md_native_set_fast_hostcalls): x16 is the context, which holds guest
+// x16 (the call's index) and x17; the arguments are in x0-x7 and d0-d7 as the guest left them. It runs on the host's
+// stack with the host's thread pointer (TPIDR_EL0 holds the context in guest code) and x18 kept, and returns
+// w17 = 0, the result in x0 or d0, x16 still the context. Any other call returns w17 = 1 and changes nothing else: the
+// block then exits to the dispatcher as for any svc. Each call made is counted with the counter ticks it took.
+md_fast_hostcall:
+    ldr x17, [x16, #CTX_X16]
+    adrp x9, md_hostcall_count
+    ldr x9, [x9, :lo12:md_hostcall_count]
+    cmp x17, x9
+    b.hs 1f
+    adrp x9, md_hostcall_fast
+    ldr x9, [x9, :lo12:md_hostcall_fast]
+    cbz x9, 1f
+    ldrb w10, [x9, x17]
+    cbz w10, 1f
+    adrp x9, md_hostcall_table
+    ldr x9, [x9, :lo12:md_hostcall_table]
+    lsl x10, x17, #4
+    ldr x9, [x9, x10]
+    cbz x9, 1f
+    mov x10, sp
+    ldr x11, [x16, #CTX_HOST_SP]
+    sub x11, x11, #48
+    mov sp, x11
+    stp x10, x30, [sp]
+    stp x16, x17, [sp, #16]
+    mrs x10, cntvct_el0
+    stp x10, x18, [sp, #32]
+    ldr x10, [x16, #CTX_HOST_TPIDR]
+    msr tpidr_el0, x10
+    blr x9
+    ldp x16, x17, [sp, #16]
+    msr tpidr_el0, x16
+    ldp x11, x18, [sp, #32]
+    mrs x10, cntvct_el0
+    sub x10, x10, x11
+    adrp x11, md_fast_hostcall_stats
+    add x11, x11, :lo12:md_fast_hostcall_stats
+    add x11, x11, x17, lsl #4
+    mov x12, #1
+    stadd x12, [x11]
+    add x11, x11, #8
+    stadd x10, [x11]
+    ldp x10, x30, [sp]
+    mov sp, x10
+    mov w17, #0
+    ret
+1:
+    mov w17, #1
+    ret
+    .size md_fast_hostcall, . - md_fast_hostcall
 
     .p2align 4
     .globl md_lookup_br

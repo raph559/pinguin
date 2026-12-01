@@ -2,6 +2,7 @@
 // reached through TPIDRRO_EL0, which the host never changes.
 #include "ctx_layout.h"
 
+    .arch_extension lse  // stadd (md_fast_hostcall's counters)
     .section __TEXT,__text,regular,pure_instructions
     .p2align 4
     .globl _md_enter
@@ -276,6 +277,58 @@ _md_lookup_ret:
     add x17, x17, _md_lookup_miss_rec@PAGEOFF
     str x17, [x16, #CTX_EXIT_REC]
     b _md_common_exit
+
+    .p2align 4
+    .globl _md_fast_hostcall
+// A host call from a generated guest stub (`mov x8, #0x4d44; svc #0`), made from translated code (emit_fast_hostcall
+// in translate.c) when the host marked it fast (md_native_set_fast_hostcalls): x16 is the context, which holds guest
+// x16 (the call's index) and x17; the arguments are in x0-x7 and d0-d7 as the guest left them. It runs on the host's
+// stack and returns w17 = 0, the result in x0 or d0, x16 still the context. Any other call returns w17 = 1 and changes
+// nothing else: the block then exits to the dispatcher as for any svc. The guest called the stub, so its caller-saved
+// registers may change. Each call made is counted with the counter ticks it took (md_fast_hostcall_stats).
+_md_fast_hostcall:
+    ldr x17, [x16, #CTX_X16]
+    adrp x9, _md_hostcall_count@PAGE
+    ldr x9, [x9, _md_hostcall_count@PAGEOFF]
+    cmp x17, x9
+    b.hs 1f
+    adrp x9, _md_hostcall_fast@PAGE
+    ldr x9, [x9, _md_hostcall_fast@PAGEOFF]
+    cbz x9, 1f
+    ldrb w10, [x9, x17]
+    cbz w10, 1f
+    adrp x9, _md_hostcall_table@PAGE
+    ldr x9, [x9, _md_hostcall_table@PAGEOFF]
+    lsl x10, x17, #4
+    ldr x9, [x9, x10]
+    cbz x9, 1f
+    mov x10, sp
+    ldr x11, [x16, #CTX_HOST_SP]
+    sub x11, x11, #48
+    mov sp, x11
+    stp x10, x30, [sp]
+    stp x16, x17, [sp, #16]
+    mrs x10, cntvct_el0
+    str x10, [sp, #32]
+    blr x9
+    ldp x16, x17, [sp, #16]
+    mrs x10, cntvct_el0
+    ldr x11, [sp, #32]
+    sub x10, x10, x11
+    adrp x11, _md_fast_hostcall_stats@PAGE
+    add x11, x11, _md_fast_hostcall_stats@PAGEOFF
+    add x11, x11, x17, lsl #4
+    mov x12, #1
+    stadd x12, [x11]
+    add x11, x11, #8
+    stadd x10, [x11]
+    ldp x10, x30, [sp]
+    mov sp, x10
+    mov w17, #0
+    ret
+1:
+    mov w17, #1
+    ret
 
     .p2align 4
     .globl _md_lookup_br

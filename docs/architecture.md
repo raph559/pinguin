@@ -11,7 +11,7 @@ Guest code pages are mapped readable/writable (`PROT_READ` / `PROT_WRITE`, never
 The translator decodes blocks of up to 128 instructions, stopping at control-flow boundaries. Every instruction is classified into one of 17 kinds:
 
 - **Copied verbatim (`A64_COPY`):** Arithmetic, SIMD/FP, loads/stores, atomics, and crypto instructions that do not touch `x18` or the PC.
-- **System calls (`A64_SVC`):** Rewritten to save guest state and exit to the C dispatcher (`core/dispatch.c`), which routes either to the Linux syscall table (`core/syscall.c`) or, when `x8 == 0x4d44`, to the hostcall bridge (`core/hostcall.c`).
+- **System calls (`A64_SVC`):** Rewritten to save guest state and exit to the C dispatcher (`core/dispatch.c`), which routes either to the Linux syscall table (`core/syscall.c`) or, when `x8 == 0x4d44`, to the hostcall bridge (`core/hostcall.c`). A hostcall stub's `svc` first tries `md_fast_hostcall`, which makes calls marked fast without the exit (section 6).
 - **Thread pointer (`A64_MRS_TPIDR`, `A64_MSR_TPIDR`):** Linux stores TLS in `TPIDR_EL0`, while Darwin reserves `TPIDR_EL0` / `TPIDRRO_EL0` for its own libpthread TSD. Pinguin redirects guest `TPIDR_EL0` reads and writes to a dedicated field inside the per-thread `md_ctx` structure.
 - **EL1 CPU ID registers (`A64_MRS_ID`):** Trapped and answered via `md_host_idreg()` (`DCZID_EL0`, feature registers, etc.) so guest libraries do not fault on Darwin.
 - **Platform register `x18`:** Darwin reserves `x18` for the kernel/platform ABI; modifying it in userspace corrupts iOS state or gets clobbered on context switch. `a64_uses_x18()` detects any instruction naming `x18`, allocates a temporary scratch register not used by the instruction, loads the saved guest `x18` from `md_ctx`, executes the rewritten instruction, and writes `x18` back. (An `x18_raw` config option exists solely to probe host behavior.)
@@ -83,6 +83,8 @@ svc #0
 ```
 
 `md_hostcall_frame()` marshals arguments from the Linux AArch64 AAPCS64 calling convention into either Darwin's packed-stack ABI (where narrow arguments `< 8` bytes pack tightly on the stack) or Linux's 8-byte-slot ABI, then invokes the target via `core/hostcall_darwin.S` or `core/hostcall_linux.S`.
+
+Calls the host marks fast (`md_native_set_fast_hostcalls()`: short, never blocking, never calling back, such as Vulkan command recording) skip the dispatcher. The translator turns a stub's `mov x8, #0x4d44; svc #0` into a call to `md_fast_hostcall` (`core/entry_*.S`), which checks the call's mark, switches to the host's stack (and, on Linux, to the host's thread pointer) and calls the function with the guest's argument registers as they are; this is done only for calls whose arguments all travel in registers and none narrower than 32 bits, so Linux and Darwin pass them alike. Any other call returns a refusal and the block exits as for any `svc`.
 
 `gl/gen.py` parses Khronos EGL and GLES 2.0/3.0/3.1/3.2 headers and generates:
 - `gl/generated/gl_functions.h`: hostcall signatures for 945 EGL and GLES functions.

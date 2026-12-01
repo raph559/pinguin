@@ -15,6 +15,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,12 +116,22 @@ static const md_native_hostcall test_hostcalls[] = {
 };
 static const char *env[256];
 
+// Calls md_fast_hostcall made from translated code, per index: {calls, counter ticks} (core/hostcall.c).
+extern uint64_t md_fast_hostcall_stats[4096][2];
+
 static int run(const char *const *argv) {
     md_native_config cfg = {
         .root = root, .argv = argv, .envp = env, .cwd = cwd, .stdio = {0, 1, 2}, .log_fd = 2, .jit_bytes = 0,
         .x18_raw = getenv("MD_NATIVE_X18") && !strcmp(getenv("MD_NATIVE_X18"), "raw"),
     };
-    return md_native_run(&cfg);
+    int status = md_native_run(&cfg);
+    // For tests: how many host calls were made without leaving translated code.
+    if (getenv("MD_TEST_HOSTCALLS") || getenv("MD_TEST_VK")) {
+        uint64_t fast = 0;
+        for (int i = 0; i < 4096; i++) fast += __atomic_load_n(&md_fast_hostcall_stats[i][0], __ATOMIC_RELAXED);
+        fprintf(stderr, "MD NATIVE fast host calls: %llu\n", (unsigned long long)fast);
+    }
+    return status;
 }
 
 static void *run_thread(void *argv) {
@@ -236,7 +247,12 @@ int main(int argc, char **argv) {
         pthread_create(&reporter, NULL, report_threads, NULL);
         pthread_detach(reporter);
     }
-    if (getenv("MD_TEST_HOSTCALLS")) md_native_set_hostcalls(test_hostcalls, 2);
+    if (getenv("MD_TEST_HOSTCALLS")) {
+        // Both marked fast: test_halve is made from translated code, test_mixed (narrow integers) still leaves it.
+        static const uint8_t test_fast[] = {1, 1};
+        md_native_set_hostcalls(test_hostcalls, 2);
+        if (!getenv("MD_TEST_SLOW_HOSTCALLS")) md_native_set_fast_hostcalls(test_fast, 2);
+    }
     if (getenv("MD_TEST_DEVICES")) {
         md_native_set_audio_sink(audio_opened, NULL);
         pthread_t mover;
@@ -256,12 +272,15 @@ int main(int argc, char **argv) {
             gpu = md_gl_host_table(egl, gles, &gpu_count);
         }
     }
+    bool vk = false;
     if (getenv("MD_TEST_VK")) {
         void *vulkan = dlopen(getenv("MD_TEST_VK"), RTLD_NOW | RTLD_LOCAL);
         if (!vulkan) fprintf(stderr, "mdlinux: %s\n", dlerror());
-        else gpu = md_vk_host_table(vulkan, gpu, gpu_count, &gpu_count);
+        else gpu = md_vk_host_table(vulkan, gpu, gpu_count, &gpu_count), vk = true;
     }
     if (gpu) md_native_set_hostcalls(gpu, gpu_count);
+    // MD_TEST_SLOW_HOSTCALLS=1: every call leaves translated code, as before the fast ones.
+    if (vk && !getenv("MD_TEST_SLOW_HOSTCALLS")) md_native_set_fast_hostcalls(md_vk_fast_hostcalls(), gpu_count);
     if (getenv("MD_TEST_PRESENTER")) md_native_set_presenter(count_frame, NULL);
     if (getenv("MD_TEST_GPU_PAUSE")) {
         md_native_set_gpu_paused(1);

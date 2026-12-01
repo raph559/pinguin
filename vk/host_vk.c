@@ -10,6 +10,11 @@
 #define TABLE_SIZE (MD_VK_FIRST + MD_VK_HELPERS + MD_VK_COUNT)
 
 static md_native_hostcall table[TABLE_SIZE];
+// Calls that record commands or update descriptors: short, never blocking, never calling back into the guest. Guest
+// code makes them without leaving translated code (md_native_set_fast_hostcalls): zink records thousands a frame.
+static uint8_t fast[TABLE_SIZE];
+
+const uint8_t *md_vk_fast_hostcalls(void) { return fast; }
 static void *(*instance_proc)(void *instance, const char *name);
 static int (*create_instance)(const void *info, const void *allocator, void **instance);
 
@@ -127,6 +132,8 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
         }
         table[MD_VK_FIRST + MD_VK_HELPERS + i] =
             (md_native_hostcall){gated(md_vk_functions[i].name, fn), md_vk_functions[i].sig};
+        const char *name = md_vk_functions[i].name;
+        fast[MD_VK_FIRST + MD_VK_HELPERS + i] = !strncmp(name, "vkCmd", 5) || !strncmp(name, "vkUpdateDescriptorSet", 21);
     }
     *count = TABLE_SIZE;
     return table;

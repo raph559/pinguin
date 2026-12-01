@@ -702,6 +702,7 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
     if (vulkan) table = md_vk_host_table(vulkan, table, count, &count);
     else [self emit:[NSString stringWithFormat:@"FAIL vulkan: cannot open MoltenVK (%s)", dlerror()]];
     md_native_set_hostcalls(table, count);
+    if (vulkan) md_native_set_fast_hostcalls(md_vk_fast_hostcalls(), count);
     registered = YES;
     return YES;
 }

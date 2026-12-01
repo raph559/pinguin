@@ -13,6 +13,7 @@
 void md_common_exit(void);
 void md_lookup_br(void);
 void md_lookup_ret(void);
+void md_fast_hostcall(void);
 
 struct md_lookup_entry { uint64_t guest_pc; uint64_t entry; };
 // Indirect branches and returns probe this table in md_lookup (entry_*.S); a miss leaves translated code through
@@ -416,6 +417,25 @@ static void emit_call(emitter *e, uint64_t ret_pc) {
     *((uint32_t *)rw_of(e->start_rx) + bl_at) = 0x94000000u | ((e->n - bl_at) & 0x3ffffffu);
 }
 
+// The svc of a generated host call stub (`mov x8, #0x4d44; svc #0`, then ret): md_fast_hostcall makes the call from
+// here when the host marked it fast, then the block goes on to the stub's ret; otherwise the block exits as for any
+// svc. Guest x30 waits in the context meanwhile.
+static void emit_fast_hostcall(emitter *e, uint64_t pc) {
+    enum { X30 = 30 * 8 };  // md_ctx's x[30]
+    uint32_t ldp16 = 0xa9400000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (16 << 5) | 16;  // ldp x16, x17, [x16, #x16]
+    emit_spill16(e);
+    put(e, str_x_imm(30, 16, X30));
+    emit_mov(e, 17, (uint64_t)(uintptr_t)md_fast_hostcall);
+    put(e, 0xd63f0220u);                  // blr x17
+    put(e, 0x35000000u | (4u << 5) | 17);  // cbnz w17, made by the dispatcher (four words ahead)
+    put(e, ldr_x_imm(30, 16, X30));
+    put(e, ldp16);
+    stub_ref(e, MD_EXIT_LOOKUP, pc + 4);
+    put(e, ldr_x_imm(30, 16, X30));
+    put(e, ldp16);
+    stub_ref(e, MD_EXIT_SYSCALL, pc + 4);
+}
+
 // Indirect branch: md_lookup takes the context in x16 and the guest target in the context's pc.
 static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     emit_spill16(e);
@@ -670,7 +690,11 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         *end = true;
         break;
     case A64_SVC:
-        stub_ref(e, MD_EXIT_SYSCALL, pc + 4);
+        // A host call stub: `mov x8, #0x4d44` (MD_SYS_HOSTCALL) just before, in this block.
+        if (w == 0xd4000001u && pc > e->guest_pc && *(const uint32_t *)(uintptr_t)(pc - 4) == 0xd289a888u)
+            emit_fast_hostcall(e, pc);
+        else
+            stub_ref(e, MD_EXIT_SYSCALL, pc + 4);
         *end = true;
         break;
     case A64_MRS_ID:
