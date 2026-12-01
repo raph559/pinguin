@@ -5,6 +5,7 @@ All notable changes to Pinguin are documented in this file.
 ## 0.3.0, later builds
 
 ### FEX
+- FEX's loader looks for room for the guest's stack and vDSO in large steps (the stack's 128 MiB, 1 MiB for the vDSO) rather than a page at a time (fork commit 30342e953): where iOS gives no address space up to the top FEX computes (58 GiB short of 2^39 for an app without the increased memory limit), each search took 15 million tries, 18 and 20 s at every start of an x86 program.
 - The app builds FEX's OpenGL and Vulkan thunks and its x86 vDSO itself (`tools/fex/build-fex.sh`), from the fork, whose thunk sources are Steam's (FEX-2607-76-g37265b1): the guest libraries' code is identical to Steam's, the host libraries' functions are the same with the same sizes, in another order. FEX's generator (thunkgen), which writes their code at build time, is built for the PC and given to the ARM64 build (fork commit 2a88c30a9). No x86 program needs Steam's FEX-Emu any more.
 - System calls return through FEX's dispatcher instead of into the block that made them (fork commit d23358d2c): a thread asleep in a system call no longer holds a code buffer, and an old buffer that only such threads hold goes back to Pinguin at once. In Minecraft (build 163) the first full buffer stayed in use all session, so 17 minutes in the second found no room and FEX fell back to its own memory, which Pinguin translates: 24 frames a second instead of 46.
 

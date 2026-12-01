@@ -17,7 +17,10 @@
 # debugger authorised for execution; code memory comes from Pinguin (private system call 0x4d46), which then runs that
 # code as it is instead of translating it, and calls from it to FEX go through the addresses Pinguin gives. System calls
 # return through FEX's dispatcher, not into the block that made them (d23358d2c): a thread asleep in one holds no code
-# buffer, and an old buffer only such threads hold goes back to Pinguin at once instead of filling its memory.
+# buffer, and an old buffer only such threads hold goes back to Pinguin at once instead of filling its memory. The
+# loader looks for room for the guest's stack and vDSO in large steps rather than a page at a time (30342e953): where
+# iOS gives no address space up to the top FEX computes (58 GiB short of it without the increased memory limit),
+# each search took 15 million tries.
 # The thunks (x86 programs' libGL and libvulkan, which call the ARM64 ones, and FEX's x86 vDSO) are FEX's, unchanged by
 # the fork: Steam's FEX-Emu builds the same, so no x86 program needs it. thunkgen, which writes their code at build time,
 # is built for this PC (thunkgen/CMakeLists.txt) and given to the ARM64 build (2a88c30a9); the guest side is x86-64,
@@ -29,7 +32,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=2a88c30a97a0b2a4c46ad4ac844b245c96d57485
+COMMIT=30342e953f2994e1f1886cfe235d752ddbcb843d
 OUT=$CACHE/fex-pinguin
 
 if [ ! -d "$SRC/.git" ]; then
