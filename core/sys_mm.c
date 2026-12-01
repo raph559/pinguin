@@ -389,6 +389,18 @@ static uint64_t wall_lead(const struct md_proc *p, uint64_t addr, uint64_t len, 
     return page > 4096 && !addr && len == stack && !prot && plain && reports_neighbours(p) ? page - 4096 : 0;
 }
 
+// The top of the address space as Linux programs see it: a power of two, as on every Linux kernel (39, 42, 47 or 48
+// bits), at or above the host's real top. FEX sizes the address space by asking for the top page of each such size in
+// turn: on an iPad whose LiveContainer iOS gave a top of 0x7180000000, ENOMEM for the 39-bit one made it settle on 36
+// bits, below which iOS's shared cache and guard fill almost everything. It then looked for room for its stack and
+// its vDSO under 64 GiB one 4 KiB page at a time (14 million tries each, 18 and 20 s), and kept Java's memory there
+// until none was left. Between the host's top and this one, as below it, a fixed mapping finds the place taken.
+static uint64_t linux_va_top(void) {
+    uint64_t top = md_host_va_top(), size = 1ull << 32;
+    while (size < top && size < (1ull << 48)) size <<= 1;
+    return size;
+}
+
 int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
     if (!len) return -MD_EINVAL;
     uint64_t page = md_mm_page();
@@ -436,7 +448,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
             // ENOMEM: FEX looks for memory below 4 GiB one page at a time while it is told EEXIST, half a million
             // pages in the range iOS reserves, and stops at once on anything else.
             bool taken = (flags & MD_MAP_FIXED_NOREPLACE) && start >= md_host_va_bottom() && start + size > start &&
-                         start + size <= md_host_va_top();
+                         start + size <= linux_va_top();
             return taken ? -MD_EEXIST : -MD_ENOMEM;
         }
     }

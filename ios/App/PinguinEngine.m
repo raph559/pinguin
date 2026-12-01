@@ -8,6 +8,7 @@
 #include "host_vk.h"
 #include "mdnative.h"
 #include "dispatch.h"
+#include "host.h"
 #include "translate.h"
 #include "jitpool.h"
 #import "SteamInstaller.h"
@@ -1022,13 +1023,20 @@ static long frame_rate(void) {
         last_translate = translate;
         // Invalidations are guest writes to (or unmaps of) pages that hold translated code: each one discards
         // those translations, which are made again when the code runs.
+        // What iOS still gives: free address space (an app without the increased memory limit gets far less: on
+        // an iPad, 6 GiB above iOS's guard against 64 on an iPhone) and memory before it ends the app.
+        uint64_t va_free, va_largest, left = md_host_memory_available();
+        md_host_va_free(&va_free, &va_largest);
         [self emit:[NSString stringWithFormat:@"busy: %llu syscalls/s, %llu new blocks/s, %llu code pages/s "
                                               @"invalidated (%llu blocks/s); footprint %lld MB, cache resets %llu "
-                                              @"(%llu full, %llu map)",
+                                              @"(%llu full, %llu map); address space free %llu MiB (largest %llu), "
+                                              @"memory left %@",
                                               (syscalls - last_syscalls) / 10, (blocks - last_blocks) / 10,
                                               (pages - last_pages) / 10, (dropped - last_dropped) / 10,
                                               footprint >> 20, md_stats.resets, md_stats.resets_space,
-                                              md_stats.resets_map]];
+                                              md_stats.resets_map, va_free >> 20, va_largest >> 20,
+                                              left == UINT64_MAX ? @"unlimited"
+                                                                 : [NSString stringWithFormat:@"%llu MB", left >> 20]]];
         // When the last reset came, on the log's clock, and how long the threads stood still for it (each reset
         // then translates everything again: a likely freeze).
         if (md_stats.resets) {

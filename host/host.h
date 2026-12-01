@@ -63,6 +63,8 @@ void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, u
 // One past the highest address host mappings may use, and the lowest one: iOS reserves the low 4 GiB.
 uint64_t md_host_va_top(void);
 uint64_t md_host_va_bottom(void);
+// The free address space between those two: in all, and the largest range. Both 0 where the host cannot tell.
+void md_host_va_free(uint64_t *total, uint64_t *largest);
 // How much more memory the process may use before the system kills it; UINT64_MAX where that is unknown.
 uint64_t md_host_memory_available(void);
 // For each host page of [addr, addr + len), whether it holds anything, in memory or compressed: anonymous memory never

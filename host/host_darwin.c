@@ -779,6 +779,31 @@ uint64_t md_host_va_top(void) {
     return 1ull << 39;
 }
 
+void md_host_va_free(uint64_t *total, uint64_t *largest) {
+    uint64_t bottom = md_host_va_bottom(), top = md_host_va_top(), prev_end = bottom;
+    *total = *largest = 0;
+    mach_vm_address_t at = bottom;
+    for (;;) {
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n,
+                           &object) != KERN_SUCCESS || at >= top)
+            break;
+        if (at > prev_end) {
+            *total += at - prev_end;
+            if (at - prev_end > *largest) *largest = at - prev_end;
+        }
+        prev_end = at + size;
+        at += size;
+    }
+    if (top > prev_end) {
+        *total += top - prev_end;
+        if (top - prev_end > *largest) *largest = top - prev_end;
+    }
+}
+
 void md_host_address_map(char *out, size_t cap) {
     // Totals by the region's tag (VM_MEMORY_*: 0 is plain mmap, which guest memory uses) and the largest regions.
     static uint64_t by_tag[256];
