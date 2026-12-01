@@ -1,0 +1,287 @@
+// FEX's code memory, given by the layer (jitpool.h).
+#include "jitpool.h"
+#include "host.h"
+#include "linux_abi.h"
+#include "mm.h"
+#include "proc.h"
+#include "procs.h"
+#include "translate.h"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+enum { MODE_OFF = 0, MODE_ALLOCATES = 1, MODE_NATIVE = 3 };  // the bits FEX reads: 1 allocates, 2 runs natively
+enum { CHUNK = 64 * 1024, MAX_ALLOCS = 1024, THUNK_SIZE = 64, MAX_THUNKS = CHUNK / THUNK_SIZE };
+
+uint64_t md_native_lo, md_native_hi;
+// The exit a thread takes when it leaves FEX's code with every register saved (the host fault and kick handlers).
+uint64_t md_native_rec[REC_SIZE / 8] = {0, MD_EXIT_NATIVE, ~0ull, 0, 0};
+void md_native_fault_counted(void) { atomic_fetch_add(&md_stats.native_faults, 1); }
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static int mode = -1;
+static md_jit_region region;  // rx: where code runs (and the guest reads it); rw: where it is written
+static uint8_t *used;         // one byte per CHUNK of the region
+static size_t nchunks;
+static struct alloc { struct md_proc *p; uint64_t rx, size; } allocs[MAX_ALLOCS];
+static size_t nallocs;
+static uint64_t in_use, peak, refused;
+static atomic_uint_fast64_t given, returned;
+static struct { uint64_t target, rx; } thunks[MAX_THUNKS];  // the region's first chunk
+static size_t nthunks;
+
+static void *kicker(void *unused);
+
+static int read_mode(void) {
+    const char *v = getenv("MD_NATIVE_FEX_JIT");
+    if (v && !strcmp(v, "dual")) return MODE_ALLOCATES;
+    if (v && !strcmp(v, "native")) return MODE_NATIVE;
+    return MODE_OFF;
+}
+
+static uint64_t rx_base(void) { return (uint64_t)(uintptr_t)region.rx; }
+static int64_t delta(void) { return (int64_t)((uintptr_t)region.rw - (uintptr_t)region.rx); }
+
+// Under the lock: the region exists, or the mode is off for good.
+static bool ready(struct md_proc *p) {
+    if (mode < 0) mode = read_mode();
+    if (mode == MODE_OFF || region.size) return mode != MODE_OFF;
+    const char *mb = getenv("MD_NATIVE_FEX_JIT_MB");
+    size_t size = (size_t)(mb ? strtoull(mb, NULL, 0) : 256) << 20;
+    size = (size + CHUNK - 1) / CHUNK * CHUNK;
+    int r = mode == MODE_NATIVE ? md_host_jit_reserve(size, &region) : md_host_jit_alias(size, &region);
+    if (r || !(used = calloc(size / CHUNK, 1))) {
+        md_log(p, "FEX code memory: %zu MiB could not be reserved (%d); FEX allocates its own", size >> 20, r);
+        mode = MODE_OFF;
+        region.size = 0;
+        return false;
+    }
+    nchunks = size / CHUNK;
+    if (mode == MODE_NATIVE) {
+        used[0] = 1;  // thunks
+        pthread_t t;
+        pthread_create(&t, NULL, kicker, NULL);
+        pthread_detach(t);
+        md_native_lo = rx_base();
+        __atomic_store_n(&md_native_hi, rx_base() + size, __ATOMIC_RELEASE);
+    }
+    md_log(p, "FEX code memory: %zu MiB, written %+lld bytes from where it runs%s", size >> 20, (long long)delta(),
+           mode == MODE_NATIVE ? ", run as it is" : "");
+    return true;
+}
+
+static long query(md_ctx *ctx, uint64_t out) {
+    struct md_proc *p = ctx->thread->proc;
+    pthread_mutex_lock(&lock);
+    bool on = ready(p);
+    pthread_mutex_unlock(&lock);
+    if (!on) return -MD_ENOSYS;
+    if (!md_mm_readable(p, out, 8)) return -MD_EFAULT;
+    *(int64_t *)(uintptr_t)out = delta();
+    return mode;
+}
+
+static void record(struct md_proc *p, uint64_t rx, uint64_t size) {
+    if (!delta()) {
+        md_mm_record_pool(p, rx, rx + size, MD_PROT_READ | MD_PROT_WRITE | MD_PROT_EXEC);
+        return;
+    }
+    md_mm_record_pool(p, rx, rx + size, MD_PROT_READ | MD_PROT_EXEC);
+    md_mm_record_pool(p, (uint64_t)((int64_t)rx + delta()), (uint64_t)((int64_t)rx + delta()) + size,
+                      MD_PROT_READ | MD_PROT_WRITE);
+}
+
+static void forget(struct md_proc *p, uint64_t rx, uint64_t size) {
+    md_mm_forget_pool(p, rx, rx + size);
+    if (delta()) md_mm_forget_pool(p, (uint64_t)((int64_t)rx + delta()), (uint64_t)((int64_t)rx + delta()) + size);
+}
+
+static long allocate(md_ctx *ctx, uint64_t len) {
+    struct md_proc *p = ctx->thread->proc;
+    if (!len || len > (1ull << 40)) return -MD_EINVAL;
+    size_t want = (size_t)((len + CHUNK - 1) / CHUNK);
+    pthread_mutex_lock(&lock);
+    if (!ready(p) || nallocs == MAX_ALLOCS) { pthread_mutex_unlock(&lock); return -MD_ENOMEM; }
+    size_t at = 0, run = 0;
+    for (size_t i = 0; i < nchunks && run < want; i++) {
+        if (used[i]) run = 0;
+        else if (!run++) at = i;
+    }
+    if (run < want) {
+        refused++;
+        pthread_mutex_unlock(&lock);
+        md_log(p, "FEX code memory: no room for %llu KiB (%llu MiB in use)", (unsigned long long)(len >> 10),
+               (unsigned long long)(in_use >> 20));
+        return -MD_ENOMEM;
+    }
+    memset(used + at, 1, want);
+    uint64_t rx = rx_base() + (uint64_t)at * CHUNK, size = (uint64_t)want * CHUNK;
+    allocs[nallocs++] = (struct alloc){p, rx, size};
+    in_use += size;
+    if (in_use > peak) peak = in_use;
+    pthread_mutex_unlock(&lock);
+    // Code buffers never run translations made from code a former owner of the range wrote.
+    if (mode != MODE_NATIVE) md_cache_invalidate_range(rx, rx + size);
+    record(p, rx, size);
+    atomic_fetch_add(&given, 1);
+    return (long)rx;
+}
+
+// Under the lock: drops allocs[i] (the caller forgets its map entries when the process lives on).
+static struct alloc take(size_t i) {
+    struct alloc a = allocs[i];
+    memset(used + (a.rx - rx_base()) / CHUNK, 0, a.size / CHUNK);
+    in_use -= a.size;
+    allocs[i] = allocs[--nallocs];
+    return a;
+}
+
+static long release(md_ctx *ctx, uint64_t rx) {
+    struct md_proc *p = ctx->thread->proc;
+    pthread_mutex_lock(&lock);
+    size_t i = 0;
+    while (i < nallocs && !(allocs[i].p == p && allocs[i].rx == rx)) i++;
+    if (i == nallocs) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
+    struct alloc a = take(i);
+    pthread_mutex_unlock(&lock);
+    forget(p, a.rx, a.size);
+    if (mode != MODE_NATIVE) md_cache_invalidate_range(a.rx, a.rx + a.size);
+    atomic_fetch_add(&returned, 1);
+    return 0;
+}
+
+void md_jit_release_proc(struct md_proc *p) {
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < nallocs;) {
+        if (allocs[i].p != p) { i++; continue; }
+        struct alloc a = take(i);
+        pthread_mutex_unlock(&lock);
+        if (mode != MODE_NATIVE) md_cache_invalidate_range(a.rx, a.rx + a.size);
+        atomic_fetch_add(&returned, 1);
+        pthread_mutex_lock(&lock);
+        i = 0;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+// ---- thunks: FEX's code calling FEX's functions ----
+
+void md_lookup(void);
+
+static inline uint32_t ldr_literal(unsigned rt, unsigned from_word, unsigned to_byte) {
+    return 0x58000000u | ((((to_byte - from_word * 4) / 4) & 0x7ffff) << 5) | rt;
+}
+
+// A call to target from FEX's code: as an indirect branch of translated code, md_lookup with x16 the context, the
+// context's pc the target, and its x16 and x17 (whose values a call does not keep) the target too. x16 and x17 are
+// free at a call (the procedure call standard lets a veneer use them), which is how a thunk gets its registers.
+static long thunk(uint64_t target) {
+    if (mode != MODE_NATIVE) return (long)target;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < nthunks; i++)
+        if (thunks[i].target == target) { pthread_mutex_unlock(&lock); return (long)thunks[i].rx; }
+    if (nthunks == MAX_THUNKS) { pthread_mutex_unlock(&lock); return (long)target; }
+    uint64_t rx = rx_base() + nthunks * THUNK_SIZE;
+    uint32_t *w = (uint32_t *)((uint8_t *)region.rw + nthunks * THUNK_SIZE);
+    unsigned n = 0;
+    if (md_host_ctx_register_ro) {
+        w[n++] = 0xd53bd060u | 17;                            // mrs x17, tpidrro_el0
+        w[n++] = 0x927df000u | (17 << 5) | 17;                // and x17, x17, #~7
+        w[n++] = 0xf9400000u | ((unsigned)(md_host_ctx_offset / 8) << 10) | (17 << 5) | 17;  // ldr x17, [x17, #off]
+    } else {
+        w[n++] = 0xd53bd040u | 17;                            // mrs x17, tpidr_el0
+        if (md_host_ctx_offset)
+            w[n++] = 0xf9400000u | ((unsigned)(md_host_ctx_offset / 8) << 10) | (17 << 5) | 17;
+    }
+    w[n] = ldr_literal(16, n, 40), n++;                       // ldr x16, target
+    w[n++] = 0xf9000000u | ((CTX_PC / 8) << 10) | (17 << 5) | 16;               // str x16, [x17, #pc]
+    w[n++] = 0xa9000000u | ((CTX_X16 / 8) << 15) | (16 << 10) | (17 << 5) | 16;  // stp x16, x16, [x17, #x16]
+    w[n++] = 0xaa1103f0u;                                     // mov x16, x17
+    w[n] = ldr_literal(17, n, 48), n++;                       // ldr x17, md_lookup
+    w[n++] = 0xd61f0220u;                                     // br x17
+    while (n < 10) w[n++] = 0xd503201fu;                      // nop
+    *(uint64_t *)&w[10] = target;
+    *(uint64_t *)&w[12] = (uint64_t)(uintptr_t)md_lookup;
+    md_host_jit_flush((void *)(uintptr_t)rx, THUNK_SIZE);
+    thunks[nthunks].target = target;
+    thunks[nthunks++].rx = rx;
+    pthread_mutex_unlock(&lock);
+    return (long)rx;
+}
+
+long md_jit_syscall(md_ctx *ctx) {
+    switch (ctx->x[0]) {
+    case 0: return query(ctx, ctx->x[1]);
+    case 1: return allocate(ctx, ctx->x[1]);
+    case 2: return release(ctx, ctx->x[1]);
+    case 3: return thunk(ctx->x[1]);
+    default: return -MD_EINVAL;
+    }
+}
+
+// ---- making threads leave FEX's code ----
+
+static pthread_mutex_t kick_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t kick_cv = PTHREAD_COND_INITIALIZER;
+static bool kick_pending;
+
+void md_jit_kick_request(void) {
+    if (!__atomic_load_n(&md_native_hi, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&kick_lock);
+    kick_pending = true;
+    pthread_cond_signal(&kick_cv);
+    pthread_mutex_unlock(&kick_lock);
+}
+
+static void kick_proc(struct md_proc *p, void *arg) {
+    bool *waiting = arg;
+    pthread_mutex_lock(&p->lock);
+    for (struct md_thread *t = p->threads; t; t = t->next) {
+        if (!__atomic_load_n(&t->ctx.exit_request, __ATOMIC_ACQUIRE) || !__atomic_load_n(&t->ctx.running, __ATOMIC_ACQUIRE))
+            continue;
+        *waiting = true;
+        // Only a thread found in the pool is moved; one in translated code or in the layer's assembly leaves by itself
+        // or is found in the pool on a later round (it may have entered it after looking at its request).
+        if (md_host_kick(t->host, &t->ctx)) atomic_fetch_add(&md_stats.native_kicks, 1);
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+// Every millisecond while some thread asked to leave guest code still runs it.
+static void *kicker(void *unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&kick_lock);
+        while (!kick_pending) pthread_cond_wait(&kick_cv, &kick_lock);
+        kick_pending = false;
+        pthread_mutex_unlock(&kick_lock);
+        for (;;) {
+            bool waiting = false;
+            md_procs_for_each(kick_proc, &waiting);
+            if (!waiting) break;
+            struct timespec t = {0, 1000000};
+            nanosleep(&t, NULL);
+        }
+    }
+    return NULL;
+}
+
+void md_jit_report(char *out, size_t cap) {
+    out[0] = 0;
+    pthread_mutex_lock(&lock);
+    if (region.size)
+        snprintf(out, cap,
+                 "FEX code memory: %llu MiB in use (peak %llu of %llu), %llu given, %llu returned, %llu refused; "
+                 "%zu thunks; native: %llu calls, %llu resumes, %llu exits, %llu kicks, %llu faults",
+                 (unsigned long long)(in_use >> 20), (unsigned long long)(peak >> 20),
+                 (unsigned long long)(region.size >> 20), (unsigned long long)atomic_load(&given),
+                 (unsigned long long)atomic_load(&returned), (unsigned long long)refused, nthunks,
+                 (unsigned long long)md_stats.native_calls, (unsigned long long)md_stats.native_resumes,
+                 (unsigned long long)atomic_load(&md_stats.native_exits),
+                 (unsigned long long)atomic_load(&md_stats.native_kicks),
+                 (unsigned long long)atomic_load(&md_stats.native_faults));
+    pthread_mutex_unlock(&lock);
+}

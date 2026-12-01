@@ -20,6 +20,7 @@
 #define CTX_TMP_C 848
 #define CTX_THREAD 856
 #define CTX_EXIT_REQUEST 864
+#define CTX_RUNNING 868
 #define CTX_CACHE_GEN 872
 #define CTX_SIZE 880
 
@@ -41,3 +42,4 @@
 #define MD_EXIT_BAD_PC 7
 #define MD_EXIT_STALE 8  // a block that checks its guest code found it changed
 #define MD_EXIT_ICACHE 9  // ic ivau: the guest wrote code at a cache line (md_proc_trusts_ic)
+#define MD_EXIT_NATIVE 10  // left FEX's code run as it is with every register saved: asked to, or it jumped out

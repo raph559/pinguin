@@ -19,6 +19,7 @@ struct md_mapping {
     bool code_translated;
     bool inherited;  // a fork child's view of its frozen parent's memory: never unmapped or re-protected by the child
     bool wx;         // has been writable and executable at once: where a program writes the code it runs
+    bool pool;       // FEX's code memory from the layer (core/jitpool.c): never unmapped, re-protected or replaced
 };
 
 struct md_linux_sigaction {

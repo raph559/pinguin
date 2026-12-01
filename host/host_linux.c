@@ -69,6 +69,27 @@ int md_host_jit_reserve(size_t size, md_jit_region *out) {
     return 0;
 }
 
+int md_host_jit_alias(size_t size, md_jit_region *out) {
+    int fd = (int)syscall(SYS_memfd_create, "pinguin-fex-code", 0u);
+    if (fd < 0) return -md_host_errno_to_linux(errno);
+    void *rw = MAP_FAILED, *rx = MAP_FAILED;
+    if (!ftruncate(fd, (off_t)size)) {
+        rw = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        rx = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    }
+    int e = errno;
+    close(fd);
+    if (rw == MAP_FAILED || rx == MAP_FAILED) {
+        if (rw != MAP_FAILED) munmap(rw, size);
+        if (rx != MAP_FAILED) munmap(rx, size);
+        return -md_host_errno_to_linux(e);
+    }
+    out->rw = rw;
+    out->rx = rx;
+    out->size = size;
+    return 0;
+}
+
 void md_host_jit_flush(void *rx, size_t len) {
     __builtin___clear_cache((char *)rx, (char *)rx + len);
 }
@@ -162,6 +183,8 @@ void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, u
 extern uint64_t md_fault_rec[4];
 void md_common_exit(void);
 void md_fault_exit(void);
+void md_native_resume_trap(void);
+void md_native_fault_counted(void);
 
 // A store next to code FEX protects (md_store_in_place): done here, the thread resumes after it.
 static bool store_in_place(void *ctx, ucontext_t *uc, uint64_t addr) {
@@ -183,36 +206,82 @@ static bool store_in_place(void *ctx, ucontext_t *uc, uint64_t addr) {
     return true;
 }
 
+// The context this thread's guest code runs with, kept in front of its signal stack: TPIDR_EL0 holds it only while
+// guest code runs (md_enter), which tells FEX's code run as it is (core/jitpool.c), and jumps out of it, from the
+// layer's own code.
+#define ALT_MAGIC 0x4d44414c54435458ull
+struct alt_head { uint64_t magic; void *ctx; };
+static _Thread_local void *bound;
+
+static void *bound_ctx(void) {  // async-signal-safe
+    stack_t ss;
+    if (sigaltstack(NULL, &ss) || !ss.ss_sp) return NULL;
+    const struct alt_head *h = (const struct alt_head *)ss.ss_sp - 1;
+    return h->magic == ALT_MAGIC ? h->ctx : NULL;
+}
+
+extern uint64_t md_native_rec[];
+extern uint64_t md_native_lo, md_native_hi;
+static inline bool in_pool(uint64_t pc) { return pc - md_native_lo < md_native_hi - md_native_lo; }
+
+// Leaves guest code through md_fault_exit with the record given, as the exit stubs would: the registers it does not
+// save itself go into the context, and the guest stack (which may be the cause of a fault) is not touched.
+static void leave(ucontext_t *uc, uint64_t ctx, const uint64_t *rec, uint64_t pc) {
+    uint64_t *regs = (uint64_t *)(uintptr_t)ctx;
+    regs[0] = uc->uc_mcontext.regs[0];
+    regs[1] = uc->uc_mcontext.regs[1];
+    regs[16] = uc->uc_mcontext.regs[16];
+    regs[17] = uc->uc_mcontext.regs[17];
+    *(uint64_t *)(uintptr_t)(ctx + CTX_SP) = uc->uc_mcontext.sp;
+    uc->uc_mcontext.regs[0] = ctx;
+    uc->uc_mcontext.regs[16] = (uint64_t)(uintptr_t)rec;
+    uc->uc_mcontext.regs[17] = pc;
+    uc->uc_mcontext.pc = (uint64_t)(uintptr_t)md_fault_exit;
+}
+
+// md_native_resume's load: every register from the context (x1), and on at its pc.
+static void resume(ucontext_t *uc) {
+    const uint64_t *c = (const uint64_t *)(uintptr_t)uc->uc_mcontext.regs[1];
+    for (int i = 0; i < 31; i++) uc->uc_mcontext.regs[i] = c[i];
+    uc->uc_mcontext.sp = c[CTX_SP / 8];
+    uc->uc_mcontext.pc = c[CTX_PC / 8];
+    uc->uc_mcontext.pstate = (uc->uc_mcontext.pstate & ~0xf0000000ull) | (c[CTX_NZCV / 8] & 0xf0000000ull);
+}
+
 static void on_fault(int sig, siginfo_t *info, void *context) {
     ucontext_t *uc = context;
     uint64_t pc = uc->uc_mcontext.pc;
+    if (sig == SIGSEGV && pc == (uint64_t)(uintptr_t)md_native_resume_trap) { resume(uc); return; }
     uint64_t thread_reg;
     __asm__ volatile("mrs %0, tpidr_el0" : "=r"(thread_reg));
-    bool in_guest = md_cache_contains(pc);
+    bool translated = md_cache_contains(pc);
+    // FEX's code run as it is, or a jump out of it: guest code that no translation holds.
+    bool native = !translated && md_native_hi && thread_reg && thread_reg == (uint64_t)(uintptr_t)bound_ctx();
+    bool in_guest = translated || native;
+    if (native && !in_pool(pc)) {
+        // A jump from FEX's code to code that is never host-executable (FEX's own, translated): pc is the target.
+        // The loop runs it, with every register as the jump left it.
+        leave(uc, thread_reg, md_native_rec, pc);
+        return;
+    }
     // Guest code runs with TPIDR_EL0 pointing at its context; the handler needs the host thread pointer.
     if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(((const uint64_t *)(uintptr_t)thread_reg)[CTX_HOST_TPIDR / 8]));
     bool misaligned = sig == SIGBUS && info->si_code == BUS_ADRALN;  // no protection change would cure it
-    bool handled = !misaligned && md_fault_from_host((uint64_t)(uintptr_t)info->si_addr);
+    bool handled = (sig == SIGSEGV || sig == SIGBUS) && !misaligned &&
+                   md_fault_from_host((uint64_t)(uintptr_t)info->si_addr);
     if (!handled && in_guest && sig == SIGSEGV && info->si_code == SEGV_ACCERR)
         handled = store_in_place((void *)(uintptr_t)thread_reg, uc, (uint64_t)(uintptr_t)info->si_addr);
     if (!handled && in_guest) {
-        md_cache_restore_borrowed((const void *)(uintptr_t)thread_reg, pc, (uint64_t *)uc->uc_mcontext.regs,
-                                  (uint64_t *)&uc->uc_mcontext.sp);
+        if (translated)
+            md_cache_restore_borrowed((const void *)(uintptr_t)thread_reg, pc, (uint64_t *)uc->uc_mcontext.regs,
+                                      (uint64_t *)&uc->uc_mcontext.sp);
+        else
+            md_native_fault_counted();
         // Leave guest code through the common exit, as an exit stub would, reporting the fault.
-        md_guest_fault((void *)(uintptr_t)thread_reg, sig == SIGBUS ? 7 : 11, info->si_code,
-                       (uint64_t)(uintptr_t)info->si_addr);
+        int guest_sig = sig == SIGBUS ? 7 : sig == SIGILL ? 4 : sig == SIGTRAP ? 5 : 11;
+        md_guest_fault((void *)(uintptr_t)thread_reg, guest_sig, info->si_code, (uint64_t)(uintptr_t)info->si_addr);
         md_guest_fault_host((void *)(uintptr_t)thread_reg, (uint64_t)info->si_code, pc);
-        // The guest stack may be the cause of the fault: the registers an exit stub would push go into the context.
-        uint64_t *regs = (uint64_t *)(uintptr_t)thread_reg;
-        regs[0] = uc->uc_mcontext.regs[0];
-        regs[1] = uc->uc_mcontext.regs[1];
-        regs[16] = uc->uc_mcontext.regs[16];
-        regs[17] = uc->uc_mcontext.regs[17];
-        *(uint64_t *)(uintptr_t)(thread_reg + CTX_SP) = uc->uc_mcontext.sp;
-        uc->uc_mcontext.regs[0] = thread_reg;
-        uc->uc_mcontext.regs[16] = (uint64_t)(uintptr_t)md_fault_rec;
-        uc->uc_mcontext.regs[17] = md_cache_guest_pc(pc);
-        uc->uc_mcontext.pc = (uint64_t)(uintptr_t)md_fault_exit;
+        leave(uc, thread_reg, md_fault_rec, translated ? md_cache_guest_pc(pc) : pc);
         handled = true;
     }
     if (in_guest) __asm__ volatile("msr tpidr_el0, %0" : : "r"(thread_reg));
@@ -224,6 +293,25 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
     ssize_t ignored = write(2, line, (size_t)n);
     (void)ignored;
     signal(sig, SIG_DFL);
+}
+
+// md_host_kick's signal: a thread in FEX's code run as it is leaves it, with every register.
+#define KICK_SIGNAL SIGPWR
+static void on_kick(int sig, siginfo_t *info, void *context) {
+    (void)sig;
+    (void)info;
+    ucontext_t *uc = context;
+    uint64_t pc = uc->uc_mcontext.pc, thread_reg;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(thread_reg));
+    if (!in_pool(pc) || !thread_reg || thread_reg != (uint64_t)(uintptr_t)bound_ctx()) return;
+    leave(uc, thread_reg, md_native_rec, pc);
+}
+
+// Under qemu the signal lands between its translation blocks, which is enough: the handler only moves a thread it finds
+// in the pool. One found elsewhere gets another on the kicker's next round if it still runs guest code.
+bool md_host_kick(pthread_t thread, void *ctx) {
+    (void)ctx;
+    return !pthread_kill(thread, KICK_SIGNAL);
 }
 
 static void limit_text(const char *name, int which, char *out, size_t cap) {
@@ -338,17 +426,33 @@ void md_host_install_fault_handler(void) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
+    // FEX's code run as it is raises these itself (hlt, udf, brk), where translated code exits instead.
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGTRAP, &sa, NULL);
+    struct sigaction kick = {0};
+    kick.sa_sigaction = on_kick;
+    kick.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigemptyset(&kick.sa_mask);
+    sigaction(KICK_SIGNAL, &kick, NULL);
 }
 
 void md_host_thread_init(void) {
     stack_t ss = {0};
     ss.ss_size = 256 * 1024;
-    ss.ss_sp = malloc(ss.ss_size);
-    if (ss.ss_sp) sigaltstack(&ss, NULL);
+    struct alt_head *h = malloc(ss.ss_size + sizeof(*h));
+    if (!h) return;
+    *h = (struct alt_head){ALT_MAGIC, bound};
+    ss.ss_sp = h + 1;
+    sigaltstack(&ss, NULL);
 }
 
+// md_enter sets TPIDR_EL0 itself; the fault handlers find the context in front of the signal stack (bound_ctx).
 void md_host_bind_ctx(void *ctx) {
-    (void)ctx;  // md_enter sets TPIDR_EL0 itself
+    bound = ctx;
+    stack_t ss;
+    if (sigaltstack(NULL, &ss) || !ss.ss_sp) return;
+    struct alt_head *h = (struct alt_head *)ss.ss_sp - 1;
+    if (h->magic == ALT_MAGIC) h->ctx = ctx;
 }
 
 void md_host_thread_exit(void) {}

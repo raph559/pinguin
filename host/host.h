@@ -13,6 +13,9 @@
 typedef struct { void *rw; void *rx; size_t size; } md_jit_region;
 
 int md_host_jit_reserve(size_t size, md_jit_region *out);
+// The same memory twice: written through rw, read through rx, which is read-only on Linux (FEX's code memory, tested on
+// the PC as iOS lays it out: core/jitpool.c). On iOS, md_host_jit_reserve.
+int md_host_jit_alias(size_t size, md_jit_region *out);
 void md_host_jit_flush(void *rx, size_t len);
 size_t md_host_page_size(void);
 
@@ -85,6 +88,9 @@ void md_host_bind_ctx(void *ctx);
 bool md_fault_from_host(uint64_t addr);
 // Records a fault in guest code that the layer did not handle, for delivery as SIGSEGV/SIGBUS.
 void md_guest_fault(void *ctx, int sig, int code, uint64_t addr);
+// Makes a thread that runs FEX's code as it is (core/jitpool.c) leave it: its registers go into its context and it
+// takes the exit md_fault_exit takes, with MD_EXIT_NATIVE. False when the thread was not found in that code.
+bool md_host_kick(pthread_t thread, void *ctx);
 // Adds the host's own view of that fault (Mach exception code or si_code, faulting host pc) for the crash log.
 void md_guest_fault_host(void *ctx, uint64_t host_code, uint64_t host_pc);
 // A write fault at addr by the store `word` in translated code, with the registers it ran with (x0 to x30 and sp;

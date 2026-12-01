@@ -3,6 +3,7 @@
 #include "translate.h"
 #include "host.h"
 #include "hostcall.h"
+#include "jitpool.h"
 #include "procs.h"
 #include "linux_abi.h"
 #include "md_signal.h"
@@ -96,6 +97,7 @@ static void init_trace(void) {
 long md_syscall(md_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
     if (nr == MD_SYS_HOSTCALL) return md_hostcall(ctx);
+    if (nr == MD_SYS_JIT) return md_jit_syscall(ctx);
     if (nr == MD_SYS_STALL) {
         md_profile_stall(ctx->thread->proc, ctx->thread, ctx->x[0]);
         return 0;

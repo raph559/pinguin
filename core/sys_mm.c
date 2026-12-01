@@ -129,7 +129,7 @@ static void coalesce(struct md_proc *p, uint64_t start, uint64_t end) {
         struct md_mapping *a = &p->maps[out];
         const struct md_mapping *b = &p->maps[i];
         if (a->end == b->start && a->prot == b->prot && a->flags == b->flags && a->inherited == b->inherited &&
-            a->code_translated == b->code_translated && a->wx == b->wx)
+            a->code_translated == b->code_translated && a->wx == b->wx && a->pool == b->pool)
             a->end = b->end;
         else
             p->maps[++out] = *b;
@@ -154,6 +154,20 @@ static void insert_range(struct md_proc *p, uint64_t start, uint64_t end, int pr
 void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
     pthread_mutex_lock(&p->lock);
     insert_range(p, down(start), up(end), prot, flags);
+    pthread_mutex_unlock(&p->lock);
+}
+
+void md_mm_record_pool(struct md_proc *p, uint64_t start, uint64_t end, int prot) {
+    pthread_mutex_lock(&p->lock);
+    insert_range(p, down(start), up(end), prot, MD_MAP_SHARED | MD_MAP_ANONYMOUS);
+    size_t i = first_after(p, down(start));
+    if (i < p->nmaps && p->maps[i].start == down(start)) p->maps[i].pool = true;
+    pthread_mutex_unlock(&p->lock);
+}
+
+void md_mm_forget_pool(struct md_proc *p, uint64_t start, uint64_t end) {
+    pthread_mutex_lock(&p->lock);
+    remove_range(p, down(start), up(end));
     pthread_mutex_unlock(&p->lock);
 }
 
@@ -190,7 +204,7 @@ void md_mm_release_own(struct md_proc *p) {
     pthread_mutex_unlock(&p->lock);
     md_mm_forget_all(p);
     for (size_t i = 0; copy && i < n; i++)
-        if (!copy[i].inherited) md_mm_release_range(p, copy[i].start, copy[i].end);
+        if (!copy[i].inherited && !copy[i].pool) md_mm_release_range(p, copy[i].start, copy[i].end);
     free(copy);
     if (p->brk_room) munmap((void *)(uintptr_t)p->brk_start, MD_BRK_ROOM);
     p->brk_room = false;
@@ -199,6 +213,13 @@ void md_mm_release_own(struct md_proc *p) {
 static bool overlaps_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
     for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++)
         if (p->maps[i].inherited) return true;
+    return false;
+}
+
+// FEX's code memory from the layer is given back through MD_SYS_JIT alone.
+static bool overlaps_pool(struct md_proc *p, uint64_t start, uint64_t end) {
+    for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++)
+        if (p->maps[i].pool) return true;
     return false;
 }
 
@@ -390,7 +411,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         pthread_mutex_unlock(&p->lock);
         return -MD_EEXIST;
     }
-    if (fixed && overlaps_inherited(p, start, start + size)) {
+    if (fixed && (overlaps_inherited(p, start, start + size) || overlaps_pool(p, start, start + size))) {
         // The range is the frozen parent's memory: replacing it would destroy the parent's data.
         pthread_mutex_unlock(&p->lock);
         return -MD_ENOMEM;
@@ -520,6 +541,7 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
     uint64_t page = md_mm_page();
     uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
     pthread_mutex_lock(&p->lock);
+    if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -MD_EINVAL; }
     // Host pages wholly inside the range lose every guest range: release the ones the guest owns. The rest of the
     // address space belongs to the layer, and inherited ranges belong to a frozen parent.
     uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
@@ -604,6 +626,7 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
     pthread_mutex_lock(&p->lock);
     if (!owned(p, lo, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+    if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -MD_EINVAL; }
     bool inherited = overlaps_inherited(p, start, end);
     // Every entry of the range takes the new protection, keeping its flags and whose memory it is.
     if (!split_at(p, lo) || !split_at(p, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
@@ -828,6 +851,10 @@ SYS(mremap) {
     }
     if (!(a3 & 1)) return -MD_ENOMEM;  // MREMAP_MAYMOVE
     int prot = MD_PROT_READ | MD_PROT_WRITE;
+    pthread_mutex_lock(&p->lock);
+    bool pool = overlaps_pool(p, old, old + old_len);
+    pthread_mutex_unlock(&p->lock);
+    if (pool) return -MD_EINVAL;
     pthread_mutex_lock(&p->lock);
     for (size_t i = 0; i < p->nmaps; i++)
         if (p->maps[i].start <= old && p->maps[i].end > old) prot = p->maps[i].prot;

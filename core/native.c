@@ -6,6 +6,7 @@
 #include "mm.h"
 #include "fdtable.h"
 #include "host.h"
+#include "jitpool.h"
 #include "linux_abi.h"
 #include "pipe.h"
 #include "proc.h"
@@ -63,7 +64,10 @@ static void fault(md_ctx *ctx, uint32_t reason) {
     if (reason == MD_EXIT_ICACHE) {
         uint32_t w = *(const uint32_t *)(uintptr_t)ctx->pc;
         unsigned rt = w & 31;
-        if (md_proc_trusts_ic(p) && rt != 31) {
+        if (rt != 31 && md_jit_native(ctx->x[rt])) {
+            // FEX's code run as it is: the host's instruction cache drops the line; there is no translation.
+            md_host_jit_flush((void *)(uintptr_t)(ctx->x[rt] & ~63ull), 64);
+        } else if (md_proc_trusts_ic(p) && rt != 31) {
             uint64_t line = ctx->x[rt] & ~63ull;  // CTR_EL0.IminLine: 64-byte lines
             atomic_fetch_add(&md_stats.ic_lines, 1);
             atomic_fetch_add(&md_stats.ic_blocks, md_cache_invalidate_range(line, line + 64));
@@ -101,6 +105,7 @@ void md_request_exits(struct md_proc *p) {
     pthread_mutex_lock(&p->lock);
     for (struct md_thread *t = p->threads; t; t = t->next) __atomic_store_n(&t->ctx.exit_request, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&p->lock);
+    md_jit_kick_request();
 }
 
 static void request_one(struct md_proc *p, void *arg) {

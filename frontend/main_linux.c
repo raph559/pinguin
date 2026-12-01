@@ -10,6 +10,7 @@
 #include "dispatch.h"
 #include "host_gl.h"
 #include "host_vk.h"
+#include "jitpool.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -70,8 +71,12 @@ static void *report_threads(void *unused) {
     for (;;) {
         sleep(10);
         md_native_thread_report();
-        fprintf(stderr, "MD NATIVE report blocks=%llu x18_insns=%llu\n", (unsigned long long)md_stats.blocks_translated,
-                (unsigned long long)md_stats.x18_insns);
+        fprintf(stderr, "MD NATIVE report blocks=%llu x18_insns=%llu resets=%llu last_reset_wait_us=%llu\n",
+                (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.x18_insns,
+                (unsigned long long)md_stats.resets, (unsigned long long)md_stats.reset_wait_us);
+        char jit[256];
+        md_jit_report(jit, sizeof(jit));
+        if (jit[0]) fprintf(stderr, "MD NATIVE %s\n", jit);
     }
     return NULL;
 }

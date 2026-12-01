@@ -75,6 +75,56 @@ md_enter:
     .size md_enter, . - md_enter
 
     .p2align 4
+    .globl md_native_resume
+    .type md_native_resume, %function
+// uint32_t md_native_resume(md_ctx *ctx): FEX's code at ctx->pc, run as it is (core/jitpool.c), with every register
+// the context holds. Only the vector and floating-point state is loaded here: the load at md_native_resume_trap faults
+// (x0 is 0), and the fault handler sets x0-x30, sp, the flags and the pc from the context, which x1 points to.
+md_native_resume:
+    stp x29, x30, [sp, #-160]!
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    mov x2, sp
+    str x2, [x0, #CTX_HOST_SP]
+    mrs x2, tpidr_el0
+    str x2, [x0, #CTX_HOST_TPIDR]
+    msr tpidr_el0, x0
+    ldr w2, [x0, #CTX_FPCR]
+    msr fpcr, x2
+    ldr w2, [x0, #CTX_FPSR]
+    msr fpsr, x2
+    add x2, x0, #CTX_V
+    ldp q0, q1, [x2, #0]
+    ldp q2, q3, [x2, #32]
+    ldp q4, q5, [x2, #64]
+    ldp q6, q7, [x2, #96]
+    ldp q8, q9, [x2, #128]
+    ldp q10, q11, [x2, #160]
+    ldp q12, q13, [x2, #192]
+    ldp q14, q15, [x2, #224]
+    ldp q16, q17, [x2, #256]
+    ldp q18, q19, [x2, #288]
+    ldp q20, q21, [x2, #320]
+    ldp q22, q23, [x2, #352]
+    ldp q24, q25, [x2, #384]
+    ldp q26, q27, [x2, #416]
+    ldp q28, q29, [x2, #448]
+    ldp q30, q31, [x2, #480]
+    mov x1, x0
+    mov x0, #0
+    .globl md_native_resume_trap
+md_native_resume_trap:
+    ldr x0, [x0]
+    brk #0
+
+    .p2align 4
     .globl md_common_exit
     .type md_common_exit, %function
 // Reached from an exit stub or md_lookup: x16 is the context, which already holds guest x16/x17 and the exit

@@ -1,5 +1,6 @@
 #include "dispatch.h"
 #include "translate.h"
+#include "jitpool.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -18,10 +19,15 @@ void (*md_guest_leave)(md_ctx *ctx);
 void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
     static int verify = -1;
     if (verify < 0) verify = getenv("MD_NATIVE_VERIFY") != NULL;
+    // Whether the context holds every register as guest code left it. Not after an exit through md_lookup: a call or
+    // a return (translated code's, or a thunk's in FEX's code), where x16 and x17 hold nothing the code needs.
+    bool exact = true;
     while (!ctx->terminate) {
         // A request to leave translated code is served here: deliver what it was for before going back in.
         if (__atomic_exchange_n(&ctx->exit_request, 0, __ATOMIC_ACQ_REL) && md_after_exit) {
+            uint64_t pc = ctx->pc;
             md_after_exit(ctx);
+            if (ctx->pc != pc) exact = true;
             if (ctx->terminate) break;
         }
         // Counted before looking the block up, so that a reset (which waits for this count to reach zero) cannot
@@ -38,7 +44,10 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             }
             continue;
         }
-        void *entry = md_cache_lookup(ctx->pc);
+        // FEX's code, run as it is (core/jitpool.c).
+        bool native = md_jit_native(ctx->pc);
+        void *entry = native ? (void *)(uintptr_t)ctx->pc : md_cache_lookup(ctx->pc);
+        if (native) md_cache_note_native(ctx->pc);
         if (!entry) {
             atomic_fetch_sub(&md_in_guest, 1);
             if (md_guest_leave) md_guest_leave(ctx);
@@ -55,7 +64,17 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
         }
         if (verify) md_cache_verify(ctx->pc, (uint64_t)(uintptr_t)entry);
         ctx->cache_gen = md_cache_generation();
-        uint32_t reason = md_enter(ctx, entry);
+        __atomic_store_n(&ctx->running, 1, __ATOMIC_RELEASE);
+        uint32_t reason;
+        if (native && exact) {
+            md_stats.native_resumes++;
+            reason = md_native_resume(ctx);
+        } else {
+            if (native) md_stats.native_calls++;
+            reason = md_enter(ctx, entry);
+        }
+        __atomic_store_n(&ctx->running, 0, __ATOMIC_RELEASE);
+        exact = reason != MD_EXIT_LOOKUP;
         atomic_fetch_sub(&md_in_guest, 1);
         if (md_guest_leave) md_guest_leave(ctx);
         switch (reason) {
@@ -73,6 +92,9 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             else md_stats.exits_unchained++;
             break;
         }
+        case MD_EXIT_NATIVE:
+            atomic_fetch_add(&md_stats.native_exits, 1);
+            break;
         case MD_EXIT_STALE: {
             uint64_t n = ++md_stats.stale_exits;
             const uint64_t *rec = (const uint64_t *)(uintptr_t)ctx->exit_rec;
@@ -86,6 +108,10 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             if (md_fault_handler) md_fault_handler(ctx, reason);
             else ctx->terminate = 1;
         }
-        if (md_after_exit && !ctx->terminate) md_after_exit(ctx);
+        if (md_after_exit && !ctx->terminate) {
+            uint64_t pc = ctx->pc;
+            md_after_exit(ctx);
+            if (ctx->pc != pc) exact = true;
+        }
     }
 }

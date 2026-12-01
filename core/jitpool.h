@@ -1,0 +1,40 @@
+// FEX's code memory, given by the layer: the private system call MD_SYS_JIT (0x4d46), which Pinguin's FEX
+// (FEXCore/Utils/JITMemory.h in github.com/raph559/FEX) makes before it emits any code.
+//   0x4d46(0, &delta)     the modes below; writes the distance from where code runs to where it is written
+//   0x4d46(1, size)       code memory: its address, where the code runs; or -errno
+//   0x4d46(2, addr, size) gives it back; -EINVAL for memory the layer did not give
+//   0x4d46(3, function)   where code FEX emitted calls one of FEX's functions
+// MD_NATIVE_FEX_JIT chooses the mode; without it the call fails with ENOSYS and FEX allocates as anywhere.
+//   dual:   the memory is mapped twice, written through one view and read through the other, which is read-only; the
+//           layer still translates the code. On the PC this tests what iOS needs before FEX code runs natively.
+//   native: the layer runs FEX's code as it is, in memory the host can execute (on iOS, the debugger-authorised
+//           region, written through its second view). Only FEX's own C++ is translated. Ways between the two:
+//           - translated code jumping into the pool (a call or a return) goes through md_lookup, whose table maps a
+//             pool address to itself;
+//           - FEX's calls to its functions go through thunks (0x4d46(3)) that enter md_lookup;
+//           - any other jump out of the pool faults (the guest's code is never host-executable) and leaves with
+//             every register saved, as a fault in the pool does (the host fault handlers);
+//           - a thread asked to leave guest code while it runs in the pool is made to (md_host_kick), since the pool
+//             never looks at exit_request; it comes back with md_native_resume.
+// MD_NATIVE_FEX_JIT_MB sizes the memory (256 MiB by default).
+#pragma once
+#include "dispatch.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define MD_SYS_JIT 0x4d46
+
+struct md_proc;
+
+// The pool's executable range while the native mode runs (0, 0 otherwise).
+extern uint64_t md_native_lo, md_native_hi;
+static inline bool md_jit_native(uint64_t pc) { return pc - md_native_lo < md_native_hi - md_native_lo; }
+
+long md_jit_syscall(md_ctx *ctx);
+// Gives back everything p was given (it ended, or replaced its image).
+void md_jit_release_proc(struct md_proc *p);
+// One line of counts for the periodic report, empty when the mode is off.
+void md_jit_report(char *out, size_t cap);
+// Threads were asked to leave guest code (md_request_exits): those running FEX's code are made to.
+void md_jit_kick_request(void);

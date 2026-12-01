@@ -4,6 +4,7 @@
 #include "codewatch.h"
 #include "fdtable.h"
 #include "host.h"
+#include "jitpool.h"
 #include "linux_abi.h"
 #include "loader.h"
 #include "md_signal.h"
@@ -605,7 +606,8 @@ long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *con
         // The old image goes, except the parent's memory a fork child was only borrowing.
         if (old_room) munmap((void *)(uintptr_t)old_brk, MD_BRK_ROOM);
         for (size_t i = 0; old && i < nold; i++)
-            if (!old[i].inherited) md_mm_release_range(p, old[i].start, old[i].end);
+            if (!old[i].inherited && !old[i].pool) md_mm_release_range(p, old[i].start, old[i].end);
+        md_jit_release_proc(p);
         ctx->thread->clear_child_tid = 0;  // Linux drops it at exec: the address belonged to the old image
         md_fdtable_close_on_exec(p->fds);
         for (int sig = 1; sig <= MD_NSIG; sig++) {
@@ -636,6 +638,7 @@ void md_proc_on_ended(struct md_proc *p) {
     md_fdtable_release(p->fds);
     p->fds = md_fdtable_new();
     md_mm_release_own(p);
+    md_jit_release_proc(p);
     pthread_mutex_lock(&p->lock);
     p->ended = true;
     pthread_cond_broadcast(&p->ended_cv);

@@ -18,7 +18,7 @@ typedef struct md_ctx {
     uint64_t tmp_s, tmp_c;
     struct md_thread *thread;
     uint32_t exit_request;  // nonzero: leave translated code at the next backward branch or indirect jump
-    uint32_t reserved;
+    uint32_t running;       // nonzero while the thread runs guest code (inside md_enter or md_native_resume)
     uint64_t cache_gen;     // cache generation when this thread last entered translated code
 } __attribute__((aligned(16))) md_ctx;
 
@@ -39,6 +39,7 @@ _Static_assert(offsetof(md_ctx, tmp_s) == CTX_TMP_S, "ctx tmp_s");
 _Static_assert(offsetof(md_ctx, tmp_c) == CTX_TMP_C, "ctx tmp_c");
 _Static_assert(offsetof(md_ctx, thread) == CTX_THREAD, "ctx thread");
 _Static_assert(offsetof(md_ctx, exit_request) == CTX_EXIT_REQUEST, "ctx exit_request");
+_Static_assert(offsetof(md_ctx, running) == CTX_RUNNING, "ctx running");
 _Static_assert(offsetof(md_ctx, cache_gen) == CTX_CACHE_GEN, "ctx cache_gen");
 _Static_assert(sizeof(md_ctx) == CTX_SIZE, "ctx size");
 
@@ -60,6 +61,11 @@ extern void (*md_guest_enter)(md_ctx *ctx);
 extern void (*md_guest_leave)(md_ctx *ctx);
 
 uint32_t md_enter(md_ctx *ctx, void *rx_entry);
+// Runs FEX's own code at ctx->pc as it is (core/jitpool.c) with every register the context holds: x16 and x17
+// included, which md_enter uses to reach the entry. Its load at md_native_resume_trap faults on purpose, and the fault
+// handler loads the registers and resumes at the pc.
+uint32_t md_native_resume(md_ctx *ctx);
+void md_native_resume_trap(void);
 
 // resets_space and resets_map split resets by cause (translation cache full, block map full); the invalidation
 // counts are pages whose translations a guest write or unmap discarded, and the blocks discarded with them.
@@ -89,6 +95,11 @@ struct md_stats {
     // other (a retired block's own exit). And of the dispatcher's lookups, those that had to translate.
     uint64_t exits_indirect, exits_chained, exits_unchained, exits_other, dispatch_translated;
     uint64_t forwards;  // retired blocks made to jump to their pc's new translation
+    // FEX's code run as it is (core/jitpool.c): entries at a call or return (registers from md_enter), entries with
+    // every register (md_native_resume), exits it was made to take (a request to leave, or a jump out of FEX's code
+    // that no bridge took), and faults in it.
+    uint64_t native_calls, native_resumes;
+    _Atomic uint64_t native_exits, native_kicks, native_faults;
 };
 extern struct md_stats md_stats;
 extern int md_x18_raw;

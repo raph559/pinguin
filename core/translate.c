@@ -202,6 +202,9 @@ static uint64_t map_find(uint64_t pc) {
     }
 }
 
+// FEX's code run as it is (core/jitpool.c): md_lookup jumps straight to it, as to a block.
+void md_cache_note_native(uint64_t pc) { fill_slot(pc, pc); }
+
 void *md_cache_lookup(uint64_t guest_pc) {
     uint64_t entry = map_find(guest_pc);
     if (entry) fill_slot(guest_pc, entry);

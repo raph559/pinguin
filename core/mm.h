@@ -17,6 +17,10 @@ void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int
 // Records memory the process uses but does not own (a SysV shared memory segment): fork snapshots skip it when
 // flags has MD_MAP_SHARED, and unmapping it only forgets it.
 void md_mm_record_borrowed(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags);
+// Records, or forgets, a range of FEX's code memory from the layer (core/jitpool.c): the program cannot unmap,
+// re-protect or replace it, and it is never unmapped with the process's memory.
+void md_mm_record_pool(struct md_proc *p, uint64_t start, uint64_t end, int prot);
+void md_mm_forget_pool(struct md_proc *p, uint64_t start, uint64_t end);
 // Forgets mappings without unmapping them (fork children that exec over memory owned by the parent).
 void md_mm_forget_all(struct md_proc *p);
 uint64_t md_mm_page(void);

@@ -36,6 +36,8 @@ void md_cache_invalidate_page(uint64_t page);
 // instruction cache coherent; md_proc_trusts_ic).
 // Returns how many retired.
 uint64_t md_cache_invalidate_range(uint64_t lo, uint64_t hi);
+// Lets md_lookup enter FEX's code, run as it is (core/jitpool.c), at pc.
+void md_cache_note_native(uint64_t pc);
 // The same as md_cache_invalidate_page, then runs then(arg) still under the translator's lock, so nothing is translated from the page in between.
 void md_cache_invalidate_page_then(uint64_t page, void (*then)(void *), void *arg);
 

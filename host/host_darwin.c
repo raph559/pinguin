@@ -89,6 +89,8 @@ int md_host_jit_reserve(size_t size, md_jit_region *out) {
     return 0;
 }
 
+int md_host_jit_alias(size_t size, md_jit_region *out) { return md_host_jit_reserve(size, out); }
+
 // Through a second mapping of the same pages, made writable for the moment: the guest's mapping keeps its protection
 // all along, so a write another thread makes meanwhile to the protected part still faults.
 int md_host_write_through(uint64_t addr, const void *data, size_t len) {
@@ -448,28 +450,18 @@ static bool store_in_place(void *ctx, mach_port_t thread, uint64_t pc, uint64_t 
     return true;
 }
 
-static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
-    uint64_t pc = __darwin_arm_thread_state64_get_pc(*state);
-    uint64_t addr = req->code_count > 1 ? (uint64_t)req->code[1] : pc;
-    // A misaligned access the processor refuses, such as an exclusive or acquire load across a 16-byte boundary.
-    // Linux sends SIGBUS (BUS_ADRALN) for it, and FEX repairs its own from that signal.
-    bool misaligned = req->exception == EXC_BAD_ACCESS &&
-                      (req->code[0] == EXC_ARM_DA_ALIGN || req->code[0] == EXC_ARM_SP_ALIGN);
-    if (req->exception == EXC_BAD_ACCESS && !misaligned && md_fault_from_host(addr)) return KERN_SUCCESS;
-    if (!md_cache_contains(pc)) return KERN_FAILURE;
-    void *ctx = ctx_of_thread(req->thread.name);
-    if (!ctx) return KERN_FAILURE;
-    if (req->exception == EXC_BAD_ACCESS && !misaligned && req->code[0] == KERN_PROTECTION_FAILURE &&
-        store_in_place(ctx, req->thread.name, pc, addr, state))
-        return KERN_SUCCESS;
-    int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : misaligned ? 7 : 11;
-    md_guest_fault(ctx, sig, !misaligned && req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1, addr);
-    md_guest_fault_host(ctx, (uint64_t)req->code[0], pc);
-    uint64_t sp = __darwin_arm_thread_state64_get_sp(*state);
-    md_cache_restore_borrowed(ctx, pc, state->__x, &sp);
-    __darwin_arm_thread_state64_set_sp(*state, sp);
-    // Leave guest code through the fault exit. The guest stack may be the cause of the fault (misaligned, out of
-    // range), so the registers an exit stub would push go straight into the context.
+extern uint64_t md_native_rec[];
+extern uint64_t md_native_lo, md_native_hi;
+void md_native_resume_trap(void);
+void md_native_fault_counted(void);
+static inline bool in_pool(uint64_t pc) { return pc - md_native_lo < md_native_hi - md_native_lo; }
+static inline bool running(const void *ctx) {
+    return __atomic_load_n((const uint32_t *)((const char *)ctx + CTX_RUNNING), __ATOMIC_ACQUIRE) != 0;
+}
+
+// Leaves guest code through md_fault_exit with the record given, as the exit stubs would: the registers it does not
+// save itself go into the context, and the guest stack (which may be the cause of a fault) is not touched.
+static void leave(arm_thread_state64_t *state, void *ctx, const uint64_t *rec, uint64_t pc) {
     uint64_t *regs = ctx;
     regs[0] = state->__x[0];
     regs[1] = state->__x[1];
@@ -477,10 +469,88 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
     regs[17] = state->__x[17];
     *(uint64_t *)((char *)ctx + CTX_SP) = __darwin_arm_thread_state64_get_sp(*state);
     state->__x[0] = (uint64_t)(uintptr_t)ctx;
-    state->__x[16] = (uint64_t)(uintptr_t)md_fault_rec;
-    state->__x[17] = md_cache_guest_pc(pc);
+    state->__x[16] = (uint64_t)(uintptr_t)rec;
+    state->__x[17] = pc;
     __darwin_arm_thread_state64_set_pc_fptr(*state, (void *)md_fault_exit);
+}
+
+// md_native_resume's load: every register from the context (x1), and on at its pc.
+static void resume(arm_thread_state64_t *state) {
+    const uint64_t *c = (const uint64_t *)(uintptr_t)state->__x[1];
+    for (int i = 0; i < 29; i++) state->__x[i] = c[i];
+    __darwin_arm_thread_state64_set_fp(*state, c[29]);
+    __darwin_arm_thread_state64_set_lr_fptr(*state, (void *)(uintptr_t)c[30]);
+    __darwin_arm_thread_state64_set_sp(*state, c[CTX_SP / 8]);
+    __darwin_arm_thread_state64_set_pc_fptr(*state, (void *)(uintptr_t)c[CTX_PC / 8]);
+    state->__cpsr = (state->__cpsr & ~0xf0000000u) | (uint32_t)(c[CTX_NZCV / 8] & 0xf0000000u);
+}
+
+static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
+    uint64_t pc = __darwin_arm_thread_state64_get_pc(*state);
+    if (req->exception == EXC_BAD_ACCESS && pc == (uint64_t)(uintptr_t)md_native_resume_trap) {
+        resume(state);
+        return KERN_SUCCESS;
+    }
+    uint64_t addr = req->code_count > 1 ? (uint64_t)req->code[1] : pc;
+    bool translated = md_cache_contains(pc);
+    void *ctx = NULL;
+    // FEX's code run as it is (core/jitpool.c), or a jump out of it: guest code that no translation holds.
+    bool native = false;
+    if (!translated && md_native_hi) {
+        ctx = ctx_of_thread(req->thread.name);
+        native = ctx && running(ctx);
+    }
+    if (native && !in_pool(pc)) {
+        // A jump from FEX's code to code that is never host-executable (FEX's own, translated): pc is the target.
+        // The loop runs it, with every register as the jump left it.
+        if (req->exception != EXC_BAD_ACCESS || addr != pc) return KERN_FAILURE;
+        leave(state, ctx, md_native_rec, pc);
+        return KERN_SUCCESS;
+    }
+    // A misaligned access the processor refuses, such as an exclusive or acquire load across a 16-byte boundary.
+    // Linux sends SIGBUS (BUS_ADRALN) for it, and FEX repairs its own from that signal.
+    bool misaligned = req->exception == EXC_BAD_ACCESS &&
+                      (req->code[0] == EXC_ARM_DA_ALIGN || req->code[0] == EXC_ARM_SP_ALIGN);
+    if (req->exception == EXC_BAD_ACCESS && !misaligned && md_fault_from_host(addr)) return KERN_SUCCESS;
+    // Breakpoints the layer did not cause (StikDebug's brk #0x69 among them) go on to the debugger.
+    if (!translated && !native) return KERN_FAILURE;
+    if (!ctx) ctx = ctx_of_thread(req->thread.name);
+    if (!ctx) return KERN_FAILURE;
+    if (req->exception == EXC_BAD_ACCESS && !misaligned && req->code[0] == KERN_PROTECTION_FAILURE &&
+        store_in_place(ctx, req->thread.name, pc, addr, state))
+        return KERN_SUCCESS;
+    int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : req->exception == EXC_BREAKPOINT ? 5 : misaligned ? 7 : 11;
+    md_guest_fault(ctx, sig, req->exception == EXC_BAD_ACCESS && !misaligned && req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1,
+                   addr);
+    md_guest_fault_host(ctx, (uint64_t)req->code[0], pc);
+    if (translated) {
+        uint64_t sp = __darwin_arm_thread_state64_get_sp(*state);
+        md_cache_restore_borrowed(ctx, pc, state->__x, &sp);
+        __darwin_arm_thread_state64_set_sp(*state, sp);
+    } else {
+        md_native_fault_counted();
+    }
+    leave(state, ctx, md_fault_rec, translated ? md_cache_guest_pc(pc) : pc);
     return KERN_SUCCESS;
+}
+
+// Moves a thread found in FEX's code run as it is to md_fault_exit (md_host_kick). A thread stopped in an exception
+// keeps what the exception's reply says: the reply comes after and wins, and the kicker tries again.
+bool md_host_kick(pthread_t thread, void *ctx) {
+    mach_port_t port = pthread_mach_thread_np(thread);
+    if (port == MACH_PORT_NULL || thread_suspend(port) != KERN_SUCCESS) return false;
+    bool moved = false;
+    arm_thread_state64_t st;
+    mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS) {
+        uint64_t pc = __darwin_arm_thread_state64_get_pc(st);
+        if (in_pool(pc) && running(ctx)) {
+            leave(&st, ctx, md_native_rec, pc);
+            moved = thread_set_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, n) == KERN_SUCCESS;
+        }
+    }
+    thread_resume(port);
+    return moved;
 }
 
 static void *exception_server(void *unused) {
@@ -769,7 +839,8 @@ void md_host_thread_init(void) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     mach_port_t self = mach_thread_self();
     report("thread_set_exception_ports",
-           thread_set_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION, exception_port,
+           thread_set_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_BREAKPOINT,
+                                      exception_port,
                                       (exception_behavior_t)(EXCEPTION_STATE_IDENTITY | MACH_EXCEPTION_CODES),
                                       ARM_THREAD_STATE64));
     void *ctx = pthread_getspecific(ctx_key);

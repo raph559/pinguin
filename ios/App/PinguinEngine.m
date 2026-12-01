@@ -8,6 +8,7 @@
 #include "mdnative.h"
 #include "dispatch.h"
 #include "translate.h"
+#include "jitpool.h"
 #import "SteamInstaller.h"
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -48,6 +49,9 @@ static BOOL engine_started;
 
 - (instancetype)init {
     if ((self = [super init])) _queue = dispatch_queue_create("pinguin.engine", DISPATCH_QUEUE_SERIAL);
+    // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory comes from a second region the
+    // debugger authorises when FEX first asks.
+    setenv("MD_NATIVE_FEX_JIT", "native", 0);
     return self;
 }
 
@@ -266,6 +270,12 @@ static BOOL engine_started;
 - (void)checkFaultSignals:(NSURL *)root {
     int status = [self run:@[@"/opt/pinguin/alignfault"] root:root x18Raw:NO];
     [self emit:[NSString stringWithFormat:@"%@ fault signals: status %d", status ? @"FAIL" : @"PASS", status]];
+    // FEX's code run as it is: calls in and out, faults, signals, rewritten code (tests/guest/nativejit.c).
+    status = [self run:@[@"/opt/pinguin/nativejit"] root:root x18Raw:NO];
+    [self emit:[NSString stringWithFormat:@"%@ FEX code run as it is: status %d", status ? @"FAIL" : @"PASS", status]];
+    char jit[400];
+    md_jit_report(jit, sizeof(jit));
+    if (jit[0]) [self emit:@(jit)];
 }
 
 // The PC (x86-64) root FEX looks libraries up in: Steam's Linux runtime, assembled from its manifest with cloned
@@ -961,6 +971,9 @@ static BOOL engine_started;
         char calls[400];
         md_native_hostcall_report(calls, sizeof(calls), md_vk_host_call_name);
         if (calls[0]) [self emit:[@"host calls, 10 s: " stringByAppendingString:@(calls)]];
+        char jit[400];
+        md_jit_report(jit, sizeof(jit));
+        if (jit[0]) [self emit:@(jit)];
         uint64_t faults = md_stats.write_faults, fault_ns = md_stats.write_fault_ns, remade = md_stats.remade;
         uint64_t ic_lines = md_stats.ic_lines, ic_blocks = md_stats.ic_blocks;
         [self emit:[NSString stringWithFormat:@"churn: %llu write faults/s (%llu%% of a core in their handling), "
