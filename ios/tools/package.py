@@ -89,7 +89,8 @@ def compile_app(app):
     shell = [*sorted((IOS / "App").glob("*.m")), *sorted((IOS / "App").glob("*.c"))]
     subprocess.run([*ios_compiler(), "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit",
                     "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "QuartzCore",
-                    "-framework", "AVFoundation", "-framework", "GameController", "-Wl,-rpath,@executable_path/Frameworks",
+                    "-framework", "AVFoundation", "-framework", "GameController", "-weak_framework", "MetalFX",
+                    "-Wl,-rpath,@executable_path/Frameworks",
                     "-I", IOS / "external/libarchive", "-larchive", "-lz", "-lresolv",
                     "-I", REPO / "include", "-I", REPO / "core", "-I", REPO / "host", "-I", REPO / "gl",
                     "-I", REPO / "vk",

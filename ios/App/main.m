@@ -2,6 +2,9 @@
 // X server's screen through its RFB socket.
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
+// MetalFX brings in <simd/math.h>, whose type-generic `log(x)` macro would take the screen's `log` blocks' calls.
+#undef log
 #import <QuartzCore/QuartzCore.h>
 #import "Bench.h"
 #import "PinguinEngine.h"
@@ -29,8 +32,12 @@
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height;
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height;
 - (void)clear;
-// A left click at (x, y) of the X screen, as the bench's (Bench.h).
-- (void)clickAtX:(unsigned)x y:(unsigned)y;
+// Left clicks at (x, y) of the X screen, as the bench's (Bench.h): one, or two quickly for a double click.
+- (void)clickAtX:(unsigned)x y:(unsigned)y times:(unsigned)times;
+// The next frame straight from the GPU is saved as a PNG file at path (the bench's look at the menus).
+- (void)snapshotTo:(NSString *)path;
+// MetalFX (0) or the display's own stretching (1) for frames rendered smaller than the view, from the next frame.
+- (void)useUpscaler:(int)upscaler;
 @end
 
 // md_native_set_presenter's callback: guest Vulkan frames for the screen.
@@ -95,6 +102,14 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     unsigned _ticks;           // the link's calls since _ticksSince (its timestamps): how often the screen refreshed
     CFTimeInterval _ticksSince;
     _Atomic uint64_t _directFrames, _copyNs;  // frames shown straight from the GPU, and the GPU's time copying them
+    _Atomic uint64_t _scaledFrames;           // of those, enlarged by MetalFX
+    _Atomic uint64_t _viewPixels;             // the view's size in pixels, width << 32 | height (layoutSubviews)
+    _Atomic int _upscaler;                    // 0 MetalFX, 1 the display's own stretching (the Scale button)
+    CGSize _outputSize;                       // the drawables' size: the frame's, or the view's with MetalFX
+    id _scaler;                               // id<MTLFXSpatialScaler> for _scalerIn to _scalerOut
+    CGSize _scalerIn, _scalerOut;
+    os_unfair_lock _snapshotLock;
+    NSString *_snapshotPath;  // where the next direct frame goes as a PNG file (snapshotTo:)
     CALayer *_pointer;
     dispatch_source_t _pointerTimer;
     uint32_t _pointerSerial;
@@ -110,6 +125,8 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         if (_commands) time_gpu(_commands);
         _fastestRate = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         atomic_store(&_frameRate, (long)_fastestRate);
+        atomic_store(&_upscaler, [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] == 1 ? 1 : 0);
+        _snapshotLock = OS_UNFAIR_LOCK_INIT;
         CAMetalLayer *layer = (CAMetalLayer *)self.layer;
         layer.device = _device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -206,6 +223,78 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 // A guest Vulkan frame, straight from the GPU (md_native_set_presenter): the GPU copies it into a drawable, with no
 // pass through the X server or the CPU. Called on the guest's presenting thread; returns once the copy is done, or NO
 // for a texture this layer cannot take (that program's frames then go through the X server).
+// A frame rendered smaller than the view (the Render button) is enlarged to the view's pixels by MetalFX's spatial
+// scaler, which sharpens edges, unless the Scale button says linear (NSUserDefaults "upscaler" 1): the frame is then
+// copied as it is and the display stretches it. MetalFX needs iOS 16 and a frame the GPU can read in a shader.
+- (CGSize)outputFor:(unsigned)width height:(unsigned)height texture:(id<MTLTexture>)texture {
+    CGSize same = CGSizeMake(width, height);
+    if (atomic_load(&_upscaler) != 0 || !(texture.usage & MTLTextureUsageShaderRead)) return same;
+    uint64_t view = atomic_load(&_viewPixels);
+    double k = MIN((double)(view >> 32) / width, (double)(view & 0xffffffffu) / height);
+    if (k < 1.05) return same;
+    if (@available(iOS 16.0, *)) {
+        if (![MTLFXSpatialScalerDescriptor supportsDevice:_device]) return same;
+    } else {
+        return same;
+    }
+    return CGSizeMake((double)(((unsigned)lround(width * k)) & ~1u), (double)(((unsigned)lround(height * k)) & ~1u));
+}
+
+- (BOOL)upscale:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height
+             to:(id<MTLTexture>)output in:(id<MTLCommandBuffer>)buffer API_AVAILABLE(ios(16.0)) {
+    if (!_scaler || _scalerIn.width != width || _scalerIn.height != height ||
+        _scalerOut.width != output.width || _scalerOut.height != output.height) {
+        MTLFXSpatialScalerDescriptor *d = [MTLFXSpatialScalerDescriptor new];
+        d.inputWidth = width;
+        d.inputHeight = height;
+        d.outputWidth = output.width;
+        d.outputHeight = output.height;
+        d.colorTextureFormat = texture.pixelFormat;
+        d.outputTextureFormat = output.pixelFormat;
+        d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;  // sRGB values in a UNORM texture
+        _scaler = [d newSpatialScalerWithDevice:_device];
+        _scalerIn = CGSizeMake(width, height);
+        _scalerOut = CGSizeMake(output.width, output.height);
+        if (!_scaler) return NO;
+    }
+    id<MTLFXSpatialScaler> scaler = _scaler;
+    if ((texture.usage & scaler.colorTextureUsage) != scaler.colorTextureUsage ||
+        (output.usage & scaler.outputTextureUsage) != scaler.outputTextureUsage)
+        return NO;
+    scaler.colorTexture = texture;
+    scaler.outputTexture = output;
+    scaler.inputContentWidth = width;
+    scaler.inputContentHeight = height;
+    [scaler encodeToCommandBuffer:buffer];
+    return YES;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat scale = self.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
+    uint64_t width = (uint64_t)lround(self.bounds.size.width * scale), height = (uint64_t)lround(self.bounds.size.height * scale);
+    atomic_store(&_viewPixels, width << 32 | height);
+}
+
+- (void)useUpscaler:(int)upscaler { atomic_store(&_upscaler, upscaler); }
+
+- (void)snapshotTo:(NSString *)path {
+    os_unfair_lock_lock(&_snapshotLock);
+    _snapshotPath = [path copy];
+    os_unfair_lock_unlock(&_snapshotLock);
+}
+
+static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSString *path) {
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels.contents, width, height, 8, width * 4, rgb,
+                                                 kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGImageRef image = context ? CGBitmapContextCreateImage(context) : NULL;
+    if (image) [UIImagePNGRepresentation([UIImage imageWithCGImage:image]) writeToFile:path atomically:YES];
+    if (image) CGImageRelease(image);
+    if (context) CGContextRelease(context);
+    CGColorSpaceRelease(rgb);
+}
+
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height {
     if (!_device || texture.device != _device || texture.pixelFormat != MTLPixelFormatBGRA8Unorm ||
         texture.width < width || texture.height < height)
@@ -213,21 +302,51 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     atomic_store(&_directAt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
     if (!atomic_exchange(&_rateWanted, true)) dispatch_async(dispatch_get_main_queue(), ^{ [self askForFastRefresh]; });
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
-    CGSize size = CGSizeMake(width, height);
-    if (!CGSizeEqualToSize(_directSize, size)) {
+    CGSize size = CGSizeMake(width, height), output = [self outputFor:width height:height texture:texture];
+    if (!CGSizeEqualToSize(_directSize, size) || !CGSizeEqualToSize(_outputSize, output)) {
         _directSize = size;
-        self.frameSize = size;
-        dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = size; });
+        _outputSize = output;
+        self.frameSize = size;  // the X screen's: touches map to it
+        dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = output; });
         return YES;  // dropped: the drawables get the new size first
     }
     id<CAMetalDrawable> drawable = [layer nextDrawable];
-    if (!drawable || drawable.texture.width != width || drawable.texture.height != height) return YES;
+    if (!drawable || drawable.texture.width != output.width || drawable.texture.height != output.height) return YES;
     id<MTLCommandBuffer> buffer = [_commands commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
-    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-               sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
-        destinationOrigin:MTLOriginMake(0, 0, 0)];
-    [blit endEncoding];
+    BOOL scaled = NO;
+    if (output.width != width) {
+        if (@available(iOS 16.0, *)) scaled = [self upscale:texture width:width height:height to:drawable.texture in:buffer];
+        if (!scaled) {
+            // MetalFX would not take these textures: the frame is copied as it is from the next one on.
+            atomic_store(&_upscaler, 1);
+            void (^log)(NSString *) = self.log;
+            if (log)
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    log(@"MD NATIVE screen: MetalFX would not take the game's frames; the display stretches them");
+                });
+            return YES;
+        }
+        atomic_fetch_add(&_scaledFrames, 1);
+    } else {
+        id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+        [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0
+             destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+    }
+    os_unfair_lock_lock(&_snapshotLock);
+    NSString *snapshot = _snapshotPath;
+    _snapshotPath = nil;
+    os_unfair_lock_unlock(&_snapshotLock);
+    id<MTLBuffer> pixels = snapshot ? [_device newBufferWithLength:(NSUInteger)width * height * 4
+                                                           options:MTLResourceStorageModeShared] : nil;
+    if (pixels) {
+        id<MTLBlitCommandEncoder> copy = [buffer blitCommandEncoder];
+        [copy copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(width, height, 1) toBuffer:pixels destinationOffset:0
+       destinationBytesPerRow:width * 4 destinationBytesPerImage:(NSUInteger)width * height * 4];
+        [copy endEncoding];
+    }
     // At the screen's fastest rate: without saying so, iOS kept the display at 60 Hz for these frames.
     [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)atomic_load(&_frameRate)];
     [buffer commit];
@@ -235,6 +354,8 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     if (buffer.GPUEndTime > buffer.GPUStartTime)
         atomic_fetch_add(&_copyNs, (uint64_t)((buffer.GPUEndTime - buffer.GPUStartTime) * 1e9));
     atomic_fetch_add(&_directFrames, 1);
+    if (pixels)
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ write_png(pixels, width, height, snapshot); });
     return YES;
 }
 
@@ -268,14 +389,18 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         // The GPU's time per frame shown (all its work, the guest's through MoltenVK and the app's copy) against the
         // frame's whole time: near 100% busy, the GPU sets the rate.
         double per_frame = frames ? busy_ns / 1e6 / (double)frames : 0;
+        uint64_t scaled = atomic_exchange(&_scaledFrames, 0);
+        NSString *shown = scaled ? [NSString stringWithFormat:@", shown at %.0fx%.0f by MetalFX", _outputSize.width,
+                                                              _outputSize.height]
+                                 : @"";
         NSString *line = [NSString stringWithFormat:@"MD NATIVE screen: refreshed %.1f times/s; heat %@%@; %.1f frames/s "
                                                     @"from the GPU at %.0fx%.0f, the GPU busy %.1f ms a frame (%.0f%% of "
-                                                    @"the time, %.0f command buffers/s), the app's copy %.2f ms",
+                                                    @"the time, %.0f command buffers/s), the app's copy %.2f ms%@",
                                                     (_ticks - 1) / seconds, state >= 0 && state < 4 ? heat[state] : @"unknown",
                                                     info.lowPowerModeEnabled ? @", Low Power Mode on" : @"",
                                                     frames / seconds, _directSize.width, _directSize.height,
                                                     per_frame, busy_ns / 1e7 / seconds,
-                                                    buffers / seconds, frames ? copy_ns / 1e6 / (double)frames : 0.0];
+                                                    buffers / seconds, frames ? copy_ns / 1e6 / (double)frames : 0.0, shown];
         _ticks = 1;
         _ticksSince = link.timestamp;
         if (self.log) self.log(line);
@@ -287,6 +412,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     _ticksSince = 0;
     atomic_store(&_directFrames, 0);
     atomic_store(&_copyNs, 0);
+    atomic_store(&_scaledFrames, 0);
     uint64_t busy_ns, buffers;
     gpu_take(&busy_ns, &buffers);  // the next measure starts with the next direct frames
     atomic_store(&_rateWanted, false);
@@ -385,18 +511,26 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         }
     });
 }
-- (void)clickAtX:(unsigned)x y:(unsigned)y {
+- (void)clickAtX:(unsigned)x y:(unsigned)y times:(unsigned)times {
     MDRFB *rfb = self.rfb;
     if (!rfb) return;
     void (^log)(NSString *) = self.log;
     dispatch_async(self.input, ^{
-        // There first, then pressed and released: Minecraft reads buttons once a frame.
+        // There first, then pressed and released: Minecraft reads buttons once a frame. A double click's two presses
+        // come 150 ms apart, with the button up for two frames between (its lists take 250 ms at most).
         md_rfb_pointer(rfb, (uint16_t)x, (uint16_t)y, 0);
         usleep(60000);
-        md_rfb_pointer(rfb, (uint16_t)x, (uint16_t)y, 1);
-        usleep(100000);
-        int r = md_rfb_pointer(rfb, (uint16_t)x, (uint16_t)y, 0);
-        NSString *line = [NSString stringWithFormat:@"MD NATIVE bench: clicked %u,%u -> %d", x, y, r];
+        int r = 0;
+        for (unsigned i = 0; i < times; i++) {
+            if (i) usleep(70000);
+            r |= md_rfb_pointer(rfb, (uint16_t)x, (uint16_t)y, 1);
+            usleep(i + 1 < times ? 80000 : 100000);
+            r |= md_rfb_pointer(rfb, (uint16_t)x, (uint16_t)y, 0);
+        }
+        int px = -1, py = -1;
+        md_native_x11_pointer_position(&px, &py);
+        NSString *line = [NSString stringWithFormat:@"MD NATIVE bench: clicked %u,%u%@ -> %d; the X pointer is at %d,%d",
+                                                    x, y, times > 1 ? @" twice" : @"", r, px, py];
         if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
     });
 }
@@ -486,6 +620,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                    [self button:@"x86 cube" action:@selector(x86Cube)],
                                    [self button:@"OpenGL" action:@selector(openGL)]];
     NSArray<UIButton *> *settings = @[[self button:[self renderTitle] action:@selector(renderScale:)],
+                                      [self button:[self scaleTitle] action:@selector(upscaler:)],
                                       [self button:[self fpsTitle] action:@selector(frameCap:)],
                                       [self button:@"Bench" action:@selector(bench)]];
     _buttons = [[tests arrayByAddingObjectsFromArray:steam] arrayByAddingObjectsFromArray:settings];
@@ -733,8 +868,17 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     if (_sessionStarted) { [self append:@"A session is already running: tap Stop first."]; return; }
     __weak Home *weak = self;
     __block Bench *bench = nil;
-    bench = [[Bench alloc] initWithClick:^(unsigned x, unsigned y) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [[weak screen] clickAtX:x y:y]; });
+    // The frames the bench saves while it gets into the world (Bench-*.png): the last run's only.
+    NSURL *support = _engine.supportDirectory;
+    NSFileManager *files = NSFileManager.defaultManager;
+    for (NSString *name in [files contentsOfDirectoryAtPath:support.path error:nil])
+        if ([name hasPrefix:@"Bench-"] && [name hasSuffix:@".png"])
+            [files removeItemAtURL:[support URLByAppendingPathComponent:name] error:nil];
+    bench = [[Bench alloc] initWithClick:^(unsigned x, unsigned y, unsigned times) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [[weak screen] clickAtX:x y:y times:times]; });
+    } snapshot:^(NSString *name) {
+        [[weak screen] snapshotTo:[support URLByAppendingPathComponent:
+                                               [NSString stringWithFormat:@"Bench-%@.png", name]].path];
     } finish:^(NSString *summary, BOOL ok) {
         Home *view = weak;
         if (!view) return;
@@ -791,6 +935,23 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     sender.configuration = config;
     [self append:[NSString stringWithFormat:@"Render scale %ld%%: the next session renders that share of the screen's "
                                             @"width and height, scaled up to fill it.", (long)percent]];
+}
+
+// How a frame rendered smaller than the screen (Render under 100%) is enlarged: MetalFX's spatial scaler, which
+// sharpens edges, or the display's own smooth stretching. Takes effect at once.
+- (NSString *)scaleTitle {
+    return [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] == 1 ? @"Scale: linear" : @"Scale: MetalFX";
+}
+
+- (void)upscaler:(UIButton *)sender {
+    NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] == 1 ? 0 : 1;
+    [NSUserDefaults.standardUserDefaults setInteger:upscaler forKey:@"upscaler"];
+    [_screen useUpscaler:(int)upscaler];
+    UIButtonConfiguration *config = sender.configuration;
+    config.title = [self scaleTitle];
+    sender.configuration = config;
+    [self append:upscaler ? @"Frames rendered smaller than the screen are stretched by the display."
+                          : @"Frames rendered smaller than the screen are enlarged by MetalFX."];
 }
 
 // The most frames a second the next session shows (PinguinEngine's frame_rate): the screen's highest, 60 or 30 in

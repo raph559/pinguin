@@ -30,8 +30,10 @@ typedef struct {
 
 @implementation Bench {
     dispatch_queue_t _queue;
-    void (^_click)(unsigned, unsigned);
+    void (^_click)(unsigned, unsigned, unsigned);
+    void (^_snapshot)(NSString *);
     void (^_finish)(NSString *, BOOL);
+    BOOL _serverStarted;       // Minecraft started its integrated server: a world is loading
     int _state;
     unsigned _tries;
     CFAbsoluteTime _java, _menu, _join;
@@ -46,10 +48,13 @@ typedef struct {
     int _turnPixels;
 }
 
-- (instancetype)initWithClick:(void (^)(unsigned, unsigned))click finish:(void (^)(NSString *, BOOL))finish {
+- (instancetype)initWithClick:(void (^)(unsigned, unsigned, unsigned))click
+                     snapshot:(void (^)(NSString *))snapshot
+                       finish:(void (^)(NSString *, BOOL))finish {
     if ((self = [super init])) {
         _queue = dispatch_queue_create("pinguin.bench", DISPATCH_QUEUE_SERIAL);
         _click = [click copy];
+        _snapshot = [snapshot copy];
         _finish = [finish copy];
         _part = -1;
         __weak Bench *weak = self;
@@ -95,6 +100,7 @@ static NSArray<NSString *> *captures(NSString *pattern, NSString *line) {
         _state = CLICKING;
         [self clickIntoWorldIn:6];
     }
+    if ([line containsString:@"Starting integrated minecraft server"]) _serverStarted = YES;
     if (_state < PLAYING && [line containsString:@"joined the game"]) {
         _join = now;
         _state = PLAYING;
@@ -134,29 +140,45 @@ static NSArray<NSString *> *captures(NSString *pattern, NSString *line) {
 
 // ---- getting into the world ----
 
-// Minecraft 1.7.10's menus at GUI scale 2 (the bench's options): Singleplayer, the first world of the list, then Play
-// Selected World. Clicked again once if the player has not joined a minute later.
+// Minecraft 1.7.10's menus at GUI scale 2 (the bench's options): Singleplayer, the first world of the list (its
+// middle, 54 from the top), then Play Selected World. If the game has not started its integrated server 10 s later,
+// the world is double-clicked, which starts it too (as players do). All of it is tried again once if the player has
+// not joined a minute later. The frame after each step is saved (Bench-<try>-<step>.png in the app's folder), to see
+// what the game showed when it does not go as planned.
 - (void)clickIntoWorldIn:(double)seconds {
     if (!_width || !_height) { [self end:@"Minecraft's window size was not logged"]; return; }
     long f = 1;
     while (f < 2 && _width / (f + 1) >= 320 && _height / (f + 1) >= 240) f++;
     long sw = (long)ceil((double)_width / f), sh = (long)ceil((double)_height / f);
-    unsigned clicks[3][2] = {{(unsigned)(sw / 2 * f), (unsigned)((sh / 4 + 58) * f)},
-                             {(unsigned)(sw / 2 * f), (unsigned)(52 * f)},
-                             {(unsigned)((sw / 2 - 79) * f), (unsigned)((sh - 42) * f)}};
-    double at[3] = {seconds, seconds + 3, seconds + 4.5};
-    _tries++;
-    for (int i = 0; i < 3; i++) {
-        unsigned x = clicks[i][0], y = clicks[i][1];
-        void (^click)(unsigned, unsigned) = _click;
-        [self after:at[i] do:^{ click(x, y); }];
-    }
+    unsigned single_x = (unsigned)(sw / 2 * f), single_y = (unsigned)((sh / 4 + 58) * f);
+    unsigned world_x = (unsigned)(sw / 2 * f), world_y = (unsigned)(54 * f);
+    unsigned play_x = (unsigned)((sw / 2 - 79) * f), play_y = (unsigned)((sh - 42) * f);
+    unsigned n = ++_tries;
+    void (^click)(unsigned, unsigned, unsigned) = _click;
+    void (^snapshot)(NSString *) = _snapshot;
+    void (^snap)(NSString *) = ^(NSString *step) { snapshot([NSString stringWithFormat:@"%u-%@", n, step]); };
+    [self after:seconds do:^{
+        snap(@"1-menu");
+        click(single_x, single_y, 1);
+    }];
+    [self after:seconds + 2.5 do:^{ snap(@"2-after-singleplayer"); }];
+    [self after:seconds + 3 do:^{ click(world_x, world_y, 1); }];
+    [self after:seconds + 4 do:^{ snap(@"3-after-world"); }];
+    [self after:seconds + 4.5 do:^{ click(play_x, play_y, 1); }];
+    [self after:seconds + 6.5 do:^{ snap(@"4-after-play"); }];
     __weak Bench *weak = self;
+    [self after:seconds + 14.5 do:^{
+        Bench *bench = weak;
+        if (!bench || bench->_serverStarted) return;
+        click(world_x, world_y, 2);
+        [bench after:2.5 do:^{ snap(@"5-after-double-click"); }];
+    }];
     [self after:seconds + 60 do:^{
         Bench *bench = weak;
         if (!bench || bench->_state >= PLAYING) return;
         if (bench->_tries < 2) [bench clickIntoWorldIn:0];
-        else [bench end:@"the player never joined the world"];
+        else [bench end:bench->_serverStarted ? @"the world started but the player never joined it"
+                                              : @"the clicks did not start the world (see Bench-*.png)"];
     }];
 }
 
@@ -308,10 +330,11 @@ static NSString *describe(const Part *p) {
     NSBundle *app = NSBundle.mainBundle;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     long percent = [defaults integerForKey:@"renderScale"] ?: 100, cap = [defaults integerForKey:@"maxFps"];
-    NSMutableString *s = [NSMutableString stringWithFormat:@"%@ (%@) at %@, render %ld%%, FPS max %@: ",
+    NSString *scale = percent >= 100 ? @"" : [defaults integerForKey:@"upscaler"] == 1 ? @" (stretched)" : @" (MetalFX)";
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%@ (%@) at %@, render %ld%%%@, FPS max %@: ",
                                                           [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                                                           [app objectForInfoDictionaryKey:@"CFBundleVersion"],
-                                                          _size ?: @"?", percent, cap ? @(cap).stringValue : @"none"];
+                                                          _size ?: @"?", percent, scale, cap ? @(cap).stringValue : @"none"];
     if (_java && _menu) [s appendFormat:@"menu %.1f s after Java started", _menu - _java];
     if (_menu && _join) [s appendFormat:@", world %.1f s after the menu", _join - _menu];
     if (_join) [s appendFormat:@" (%u waits over 100 ms while it loaded, longest %.0f ms)", _loadSlow, _loadLongest];

@@ -338,7 +338,9 @@ static VkResult make_image(struct swapchain *s, VkPhysicalDevice physical, const
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = info->imageFormat,
         .extent = {s->width, s->height, 1}, .mipLevels = 1, .arrayLayers = info->imageArrayLayers,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = info->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, .sharingMode = info->imageSharingMode,
+        // Copied out (the X server's way), or read by a shader (the iOS app enlarges a frame with MetalFX).
+        .usage = info->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .sharingMode = info->imageSharingMode,
         .queueFamilyIndexCount = info->queueFamilyIndexCount, .pQueueFamilyIndices = info->pQueueFamilyIndices};
     VkResult r = vkCreateImage(s->device, &image, NULL, &out->image);
     if (r) return r;
