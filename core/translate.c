@@ -2,6 +2,7 @@
 #include "a64.h"
 #include "dispatch.h"
 #include "host.h"
+#include "jitpool.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -87,8 +88,15 @@ static inline uint64_t rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + used;
 int md_cache_init(size_t jit_bytes) {
     const char *kib = getenv("MD_NATIVE_JIT_KB");  // a small cache makes tests reset it often
     if (kib && strtoull(kib, NULL, 0)) jit_bytes = (size_t)strtoull(kib, NULL, 0) << 10;
-    int r = md_host_jit_reserve(jit_bytes, &jit);
+    // FEX's code memory (core/jitpool.c) is the end of the same region: on iOS the debugger authorises one region per
+    // launch, and then leaves.
+    jit_bytes = (jit_bytes + 0xffff) & ~(size_t)0xffff;
+    size_t pool = md_jit_pool_bytes();
+    int r = md_host_jit_reserve(jit_bytes + pool, &jit);
     if (r) return r;
+    jit.size = jit_bytes;
+    if (pool)
+        md_jit_adopt(&(md_jit_region){(uint8_t *)jit.rw + jit_bytes, (uint8_t *)jit.rx + jit_bytes, pool});
     block_map = calloc((size_t)1 << MAP_BITS, sizeof(*block_map));
     if (!block_map) return -MD_ENOMEM;
     forwards = calloc((size_t)1 << FORWARD_BITS, sizeof(*forwards));

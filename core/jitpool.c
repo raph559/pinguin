@@ -45,31 +45,65 @@ static int read_mode(void) {
 static uint64_t rx_base(void) { return (uint64_t)(uintptr_t)region.rx; }
 static int64_t delta(void) { return (int64_t)((uintptr_t)region.rw - (uintptr_t)region.rx); }
 
-// Under the lock: the region exists, or the mode is off for good.
-static bool ready(struct md_proc *p) {
-    if (mode < 0) mode = read_mode();
-    if (mode == MODE_OFF || region.size) return mode != MODE_OFF;
+static size_t pool_size(void) {
     const char *mb = getenv("MD_NATIVE_FEX_JIT_MB");
     size_t size = (size_t)(mb ? strtoull(mb, NULL, 0) : 256) << 20;
-    size = (size + CHUNK - 1) / CHUNK * CHUNK;
-    int r = mode == MODE_NATIVE ? md_host_jit_reserve(size, &region) : md_host_jit_alias(size, &region);
-    if (r || !(used = calloc(size / CHUNK, 1))) {
-        md_log(p, "FEX code memory: %zu MiB could not be reserved (%d); FEX allocates its own", size >> 20, r);
+    return (size + CHUNK - 1) / CHUNK * CHUNK;
+}
+
+size_t md_jit_pool_bytes(void) {
+    pthread_mutex_lock(&lock);
+    if (mode < 0) mode = read_mode();
+    size_t size = mode == MODE_NATIVE ? pool_size() : 0;
+    pthread_mutex_unlock(&lock);
+    return size;
+}
+
+void md_jit_adopt(const md_jit_region *r) {
+    pthread_mutex_lock(&lock);
+    if (!(used = calloc(r->size / CHUNK, 1))) {
         mode = MODE_OFF;
-        region.size = 0;
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    region = *r;
+    nchunks = r->size / CHUNK;
+    used[0] = 1;  // thunks
+    md_native_lo = rx_base();
+    __atomic_store_n(&md_native_hi, rx_base() + r->size, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&lock);
+    pthread_t t;
+    pthread_create(&t, NULL, kicker, NULL);
+    pthread_detach(t);
+}
+
+// Under the lock: the region exists, or the mode is off for good.
+static bool ready(struct md_proc *p) {
+    static bool told;
+    if (mode < 0) mode = read_mode();
+    if (mode == MODE_OFF) return false;
+    if (!region.size && mode == MODE_NATIVE) {
+        // md_cache_init sets it aside; without it the memory would not be executable on iOS.
+        md_log(p, "FEX code memory: none was set aside at start; FEX allocates its own");
+        mode = MODE_OFF;
         return false;
     }
-    nchunks = size / CHUNK;
-    if (mode == MODE_NATIVE) {
-        used[0] = 1;  // thunks
-        pthread_t t;
-        pthread_create(&t, NULL, kicker, NULL);
-        pthread_detach(t);
-        md_native_lo = rx_base();
-        __atomic_store_n(&md_native_hi, rx_base() + size, __ATOMIC_RELEASE);
+    if (!region.size) {
+        size_t size = pool_size();
+        int r = md_host_jit_alias(size, &region);
+        if (r || !(used = calloc(size / CHUNK, 1))) {
+            md_log(p, "FEX code memory: %zu MiB could not be reserved (%d); FEX allocates its own", size >> 20, r);
+            mode = MODE_OFF;
+            region.size = 0;
+            return false;
+        }
+        nchunks = size / CHUNK;
     }
-    md_log(p, "FEX code memory: %zu MiB, written %+lld bytes from where it runs%s", size >> 20, (long long)delta(),
-           mode == MODE_NATIVE ? ", run as it is" : "");
+    if (!told) {
+        told = true;
+        md_log(p, "FEX code memory: %zu MiB, written %+lld bytes from where it runs%s", region.size >> 20,
+               (long long)delta(), mode == MODE_NATIVE ? ", run as it is" : "");
+    }
     return true;
 }
 

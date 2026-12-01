@@ -49,8 +49,8 @@ static BOOL engine_started;
 
 - (instancetype)init {
     if ((self = [super init])) _queue = dispatch_queue_create("pinguin.engine", DISPATCH_QUEUE_SERIAL);
-    // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory comes from a second region the
-    // debugger authorises when FEX first asks.
+    // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
+    // debugger authorises at start.
     setenv("MD_NATIVE_FEX_JIT", "native", 0);
     return self;
 }
@@ -212,9 +212,13 @@ static BOOL engine_started;
     const char **env = calloc(all.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < all.count; i++) env[i] = all[i].UTF8String;
     int devnull = open("/dev/null", O_RDONLY);
+    // 384 MiB authorised in all, as before FEX's code ran as it is: the debugger writes every page of it, which the
+    // app then keeps. With FEX's code memory (256 MiB, the end of the region) the translator only holds FEX's C++.
+    const char *fexJit = getenv("MD_NATIVE_FEX_JIT");
+    size_t jitBytes = fexJit && !strcmp(fexJit, "native") ? 128u << 20 : 384u << 20;
     md_native_config cfg = {
         .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = "/home/deck",
-        .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = 384u << 20, .x18_raw = raw,
+        .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = jitBytes, .x18_raw = raw,
     };
     engine_started = YES;
     _running++;

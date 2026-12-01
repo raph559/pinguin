@@ -19,6 +19,7 @@
 // MD_NATIVE_FEX_JIT_MB sizes the memory (256 MiB by default).
 #pragma once
 #include "dispatch.h"
+#include "host.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -30,6 +31,11 @@ struct md_proc;
 // The pool's executable range while the native mode runs (0, 0 otherwise).
 extern uint64_t md_native_lo, md_native_hi;
 static inline bool md_jit_native(uint64_t pc) { return pc - md_native_lo < md_native_hi - md_native_lo; }
+
+// The size of FEX's code memory when it runs as it is (0 otherwise), and that memory: the end of the translator's
+// region (md_cache_init), since iOS's debugger authorises a single region per launch.
+size_t md_jit_pool_bytes(void);
+void md_jit_adopt(const md_jit_region *r);
 
 long md_jit_syscall(md_ctx *ctx);
 // Gives back everything p was given (it ended, or replaced its image).
