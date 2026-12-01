@@ -62,6 +62,17 @@ class IpcTests(unittest.TestCase):
                          ["value 0", "nowait -1 True", "posted by child", "same key True True", "removed True",
                           "shm HELLO", "still attached HELLO", "attach removed True", "detach 0", ""], result.stderr)
 
+    def test_passed_file_keeps_its_name(self):
+        # FEX passes a program's file to its server, which names code maps after /proc/self/fd/N.
+        script = ("import socket, os\n"
+                  "a, b = socket.socketpair()\n"
+                  "fd = os.open('/etc/hostname', os.O_RDONLY)\n"
+                  "socket.send_fds(a, [b'x'], [fd])\n"
+                  "msg, fds, flags, addr = socket.recv_fds(b, 1, 1)\n"
+                  "print(os.readlink('/proc/self/fd/%d' % fds[0]))\n")
+        result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
+        self.assertEqual(result.stdout, b"/etc/hostname\n", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -674,6 +674,50 @@ SYS(recvfrom) {
 struct linux_msghdr { uint64_t name; uint32_t namelen, pad; uint64_t iov; uint64_t iovlen; uint64_t control; uint64_t controllen; int32_t flags, pad2; };
 struct linux_cmsghdr { uint64_t len; int32_t level, type; };
 
+// A file sent over a Unix socket arrives as a bare host descriptor, while Linux passes the file itself, path and all.
+// The paths of files sent lately are kept by their host identity (device and inode), so the receiver's
+// /proc/self/fd/N names the file again: FEX passes a program's file to its server, which names its code maps and
+// caches after that path (they all came out as "pipe:[N]").
+enum { SENT_NAMES = 256 };
+static struct { dev_t dev; ino_t ino; char *path; } sent_names[SENT_NAMES];
+static unsigned sent_next;
+static pthread_mutex_t sent_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void remember_sent(const struct md_file *f) {
+    struct stat st;
+    if (!f->guest_path || f->device || f->host_fd < 0 || fstat(f->host_fd, &st)) return;
+    pthread_mutex_lock(&sent_lock);
+    unsigned at = SENT_NAMES;
+    for (unsigned i = 0; i < SENT_NAMES && at == SENT_NAMES; i++)
+        if (sent_names[i].path && sent_names[i].dev == st.st_dev && sent_names[i].ino == st.st_ino) at = i;
+    if (at == SENT_NAMES) at = sent_next++ % SENT_NAMES;
+    char *path = strdup(f->guest_path);
+    if (path) {
+        free(sent_names[at].path);
+        sent_names[at].dev = st.st_dev;
+        sent_names[at].ino = st.st_ino;
+        sent_names[at].path = path;
+    }
+    pthread_mutex_unlock(&sent_lock);
+}
+
+// The file for a host descriptor just received: named as it was sent, when it was.
+static struct md_file *received_file(int hfd) {
+    struct stat st;
+    char path[MD_PATH_MAX];
+    path[0] = 0;
+    if (!fstat(hfd, &st)) {
+        pthread_mutex_lock(&sent_lock);
+        for (unsigned i = 0; i < SENT_NAMES; i++) {
+            if (!sent_names[i].path || sent_names[i].dev != st.st_dev || sent_names[i].ino != st.st_ino) continue;
+            snprintf(path, sizeof(path), "%s", sent_names[i].path);
+            break;
+        }
+        pthread_mutex_unlock(&sent_lock);
+    }
+    return md_file_host(hfd, fcntl(hfd, F_GETFL) & O_ACCMODE, path[0] ? path : NULL);  // same values as Linux
+}
+
 SYS(sendmsg) {
     UNUSED_ARGS;
     long r;
@@ -708,6 +752,7 @@ SYS(sendmsg) {
                 struct md_file *pf = md_fd_get(PROC(ctx), fds[i]);
                 if (!pf || pf->kind != MD_FILE_HOST) { if (pf) md_file_unref(pf); r = -MD_EOPNOTSUPP; break; }
                 ((int *)CMSG_DATA(h))[i] = pf->host_fd;
+                remember_sent(pf);
                 passed[npassed++] = pf;
             }
             clen += CMSG_SPACE(count * sizeof(int));
@@ -761,7 +806,7 @@ SYS(recvmsg) {
         for (size_t i = 0; i < count; i++) {
             int hfd = ((int *)CMSG_DATA(h))[i];
             fcntl(hfd, F_SETFD, FD_CLOEXEC);
-            struct md_file *nf = md_file_host(hfd, fcntl(hfd, F_GETFL) & O_ACCMODE, NULL);  // same values as Linux
+            struct md_file *nf = received_file(hfd);
             ((int *)(c + 1))[i] = nf ? md_fd_install(PROC(ctx), nf, 0, a2 & 0x40000000) : -1;  // MSG_CMSG_CLOEXEC
         }
         out += (need + 7) & ~7ull;
