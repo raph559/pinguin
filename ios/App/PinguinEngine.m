@@ -946,6 +946,16 @@ static BOOL engine_started;
                                               (pages - last_pages) / 10, (dropped - last_dropped) / 10,
                                               footprint >> 20, md_stats.resets, md_stats.resets_space,
                                               md_stats.resets_map]];
+        // When the last reset came, on the log's clock, and how long the threads stood still for it (each reset
+        // then translates everything again: a likely freeze).
+        if (md_stats.resets) {
+            struct timespec mono;
+            clock_gettime(CLOCK_MONOTONIC, &mono);
+            double ago = ((double)mono.tv_sec * 1000 + mono.tv_nsec / 1e6 - (double)md_stats.reset_at_ms) / 1000;
+            [self emit:[NSString stringWithFormat:@"last cache reset at %.1f s, threads held %.1f ms",
+                                                  NSDate.date.timeIntervalSince1970 - self->_began - ago,
+                                                  md_stats.reset_wait_us / 1000.0]];
+        }
         uint64_t faults = md_stats.write_faults, fault_ns = md_stats.write_fault_ns, remade = md_stats.remade;
         uint64_t ic_lines = md_stats.ic_lines, ic_blocks = md_stats.ic_blocks;
         [self emit:[NSString stringWithFormat:@"churn: %llu write faults/s (%llu%% of a core in their handling), "

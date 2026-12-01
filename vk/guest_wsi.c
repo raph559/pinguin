@@ -278,6 +278,8 @@ struct swapchain {
     struct image images[MAX_IMAGES];
     uint64_t presented_at, report_at, reported;  // nanoseconds, and frames since the last report
     uint64_t presenting;                         // nanoseconds spent copying and sending them
+    uint64_t last_frame, longest_gap, slow_frames;  // between presents: the last one's time, the longest wait, and how
+                                                    // many waits passed 100 ms (freezes an average hides)
 };
 
 static struct swapchain *swapchain_of(VkSwapchainKHR handle) { return (struct swapchain *)(uintptr_t)handle; }
@@ -548,15 +550,25 @@ static void pace(struct swapchain *s) {
     if (!getenv("MD_VK_STATS")) return;
     now = now_ns();
     if (!s->report_at) s->report_at = now;
+    if (s->last_frame) {
+        uint64_t gap = now - s->last_frame;
+        if (gap > s->longest_gap) s->longest_gap = gap;
+        if (gap > 100000000u) s->slow_frames++;
+    }
+    s->last_frame = now;
     s->reported++;
     uint64_t since = now - s->report_at;
     if (since < 5000000000u) return;
-    fprintf(stderr, "vulkan: presented %llu frames, %.1f per second, %.1f ms each to copy and send\n",
+    fprintf(stderr, "vulkan: presented %llu frames, %.1f per second, %.1f ms each to copy and send; longest wait "
+                    "%.0f ms, %llu over 100 ms\n",
             (unsigned long long)s->reported, (double)s->reported * 1e9 / (double)since,
-            (double)s->presenting / (double)s->reported / 1e6);
+            (double)s->presenting / (double)s->reported / 1e6, (double)s->longest_gap / 1e6,
+            (unsigned long long)s->slow_frames);
     s->report_at = now;
     s->reported = 0;
     s->presenting = 0;
+    s->longest_gap = 0;
+    s->slow_frames = 0;
 }
 
 VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {

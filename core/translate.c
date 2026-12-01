@@ -140,11 +140,13 @@ static void safepoint_reset(void) {
         while (atomic_load(&md_barrier)) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); }
         return;
     }
+    uint64_t began = now_ns();
     if (md_request_all_exits) md_request_all_exits();
     while (atomic_load(&md_in_guest) > 0) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); }
     pthread_mutex_lock(&cache_lock);
     reset_locked();
     pthread_mutex_unlock(&cache_lock);
+    md_stats.reset_wait_us = (now_ns() - began) / 1000;
     atomic_store(&md_barrier, 0);
 }
 
