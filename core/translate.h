@@ -43,6 +43,9 @@ void md_cache_invalidate_page_then(uint64_t page, void (*then)(void *), void *ar
 bool md_cache_contains(uint64_t host_pc);
 // Guest pc of the block containing host_pc (its first instruction).
 uint64_t md_cache_guest_pc(uint64_t host_pc);
+// For the profiler: how much of the translated word at host_pc is the translator's own addition, in thousandths. A word
+// of a guest instruction that took n words counts (n - 1) / n; the prologue, check entries and exit stubs count whole.
+unsigned md_cache_added_share(uint64_t host_pc);
 // For a fault at host_pc, before the registers x (x0 to x30) and sp are saved as the guest's: gives back what the
 // translation of that instruction had borrowed. Safe in a fault handler.
 void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, uint64_t *sp);

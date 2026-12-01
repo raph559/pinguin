@@ -32,7 +32,9 @@ int md_host_write_through(uint64_t addr, const void *data, size_t len) {
 
 uint64_t md_host_sample_pc(pthread_t thread) {
     (void)thread;
-    return 0;  // not on the PC: the profiler is for the phone
+    // Not on the PC: under qemu a signal only lands between its translation blocks, so samples piled up at block starts
+    // (and the signals themselves upset Java runs). The profiler is for the phone, which stops the thread where it is.
+    return 0;
 }
 
 bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap) {

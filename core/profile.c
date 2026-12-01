@@ -18,6 +18,8 @@ enum { KIND_GUEST = 1, KIND_HOST = 2 };  // in a key's low bits: a guest pc (tra
 
 struct md_profile {
     uint32_t samples, dropped;
+    uint32_t fex_output;      // samples in translated code with no file behind it: FEX's output
+    uint64_t fex_added;       // of those, the translator's own words (thousandths, md_cache_added_share)
     struct { uint64_t key; uint32_t n; } slot[SLOTS];
 };
 
@@ -38,9 +40,16 @@ static void sample_proc(struct md_proc *p, void *arg) {
         if (!t->profile_hot || !t->host) continue;
         uint64_t pc = md_host_sample_pc(t->host);
         if (!pc) continue;
-        uint64_t key = md_cache_contains(pc) ? (md_cache_guest_pc(pc) & ~63ull) | KIND_GUEST : (pc & ~63ull) | KIND_HOST;
+        bool translated = md_cache_contains(pc);
+        uint64_t key = translated ? (md_cache_guest_pc(pc) & ~63ull) | KIND_GUEST : (pc & ~63ull) | KIND_HOST;
         if (!t->profile) t->profile = calloc(1, sizeof(*t->profile));
-        if (t->profile) add(t->profile, key);
+        if (!t->profile) continue;
+        add(t->profile, key);
+        char where[8];
+        if (translated && !md_mm_describe_pc(key & ~63ull, where, sizeof(where))) {
+            t->profile->fex_output++;
+            t->profile->fex_added += md_cache_added_share(pc);
+        }
     }
     pthread_mutex_unlock(&p->lock);
 }
@@ -113,6 +122,10 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
     for (int k = 0; k < KINDS && n < (int)sizeof(line) - 40; k++)
         if (by_kind[k]) n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", kind_name[k], by_kind[k] * 100 / prof->samples);
     if (line[n - 1] == ',') line[--n] = 0;
+    // How much running FEX's output costs here beyond the output itself: the words the translator added to it.
+    if (prof->fex_output >= 20)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, "; in FEX's output, %u%% of the time on words the translator added",
+                      (unsigned)(prof->fex_added / 10 / prof->fex_output));
     md_log(p, "%s", line);
     n = snprintf(line, sizeof(line), "profile tid %d top:", t->tid);
     for (int k = 0; k < TOP && top[k].n && n < (int)sizeof(line) - 80; k++) {

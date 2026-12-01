@@ -63,6 +63,16 @@ static void *move_controller(void *unused) {
 
 // SIGUSR2 to mdlinux logs every guest thread and its syscall, to find what a hung program waits for. SIGUSR1 kills
 // every guest process, as an embedding app's stop button does.
+// MD_NATIVE_PROFILE=1: the per-thread CPU and sampling report the app logs every 10 s (md_native_thread_report).
+static void *report_threads(void *unused) {
+    (void)unused;
+    for (;;) {
+        sleep(10);
+        md_native_thread_report();
+    }
+    return NULL;
+}
+
 static void *dump_on_signal(void *arg) {
     sigset_t *set = arg;
     for (int sig; !sigwait(set, &sig);) {
@@ -202,6 +212,11 @@ int main(int argc, char **argv) {
     pthread_t dumper;
     pthread_create(&dumper, NULL, dump_on_signal, &dump_set);
     pthread_detach(dumper);
+    if (getenv("MD_NATIVE_PROFILE")) {
+        pthread_t reporter;
+        pthread_create(&reporter, NULL, report_threads, NULL);
+        pthread_detach(reporter);
+    }
     if (getenv("MD_TEST_HOSTCALLS")) md_native_set_hostcalls(test_hostcalls, 2);
     if (getenv("MD_TEST_DEVICES")) {
         md_native_set_audio_sink(audio_opened, NULL);

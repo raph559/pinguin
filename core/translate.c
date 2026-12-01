@@ -883,6 +883,21 @@ uint64_t md_cache_guest_pc(uint64_t host_pc) {
     return block->guest_pc;
 }
 
+unsigned md_cache_added_share(uint64_t host_pc) {
+    size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
+    if (!len) return 0;
+    const struct block_record *block = &block_order[block_index(host_pc, len)];
+    if (host_pc < block->rx) return 1000;
+    uint64_t word = (host_pc - block->rx) / 4, at = PROLOGUE_WORDS + 1;  // the prologue and the retiring word
+    if (word < at) return 1000;
+    for (uint32_t i = 0; i < block->insns; i++) {
+        uint64_t n = block->counts[i];
+        if (word < at + n) return n ? (unsigned)((n - 1) * 1000 / n) : 0;
+        at += n;
+    }
+    return 1000;  // the exit stubs after the body, or the next block's check entry
+}
+
 // An instruction that uses guest x18 runs with two registers borrowed (x18_begin): one holds x18, one the context. A
 // SIMD load of a literal borrows one. A guest access that faults there (Java faults on purpose all the time, FEX on
 // every write to x86 code it has translated) would leave those values as the guest's, so its code went on with two
