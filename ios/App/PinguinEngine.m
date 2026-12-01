@@ -416,6 +416,11 @@ static BOOL engine_started;
 - (NSArray<NSString *> *)fexEnvironment {
     return @[@"FEX_PORTABLE=1", @"FEX_SILENTLOG=0", @"FEX_OUTPUTLOG=stderr",
              [@"FEX_ROOTFS=" stringByAppendingString:FEXRootPath],
+             // x86 keeps every store and load in order, and programs with threads rely on it. By default FEX keeps
+             // that order for plain moves only; these extend it to vector moves and to rep movs/stos, which programs'
+             // copies and other threads' reads rely on as well (Java's memory got corrupted at random without them).
+             // Correct before fast, for every program. (LD_LIBRARY_PATH stays last: fexVulkanEnvironment replaces it.)
+             @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1",
              [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", FEXDirectory]];
 }
 
@@ -672,8 +677,11 @@ static BOOL engine_started;
     [self startX11Clients:clients together:NO env:env gl:gl prepare:nil line:line attach:attach];
 }
 
-// `together`: the first client starts alone (a window manager), the others a second later and side by side;
-// otherwise each client runs after the previous one exits. `prepare`, if any, gets the root first and may refuse.
+// Every session has a window manager first, as a Linux desktop does: without one X gives the keyboard to no window,
+// and programs that wait for it (LWJGL, SDL) believe they are in the background (Minecraft opened its pause menu by
+// itself). matchbox shows each window full screen; a session may start its own as the first client. The clients
+// begin 1.5 s later. `together`: the first client starts alone, the others 1.5 s after it and side by side; otherwise
+// each client runs after the previous one exits. `prepare`, if any, gets the root first and may refuse.
 - (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients together:(BOOL)together env:(NSArray<NSString *> *)env
                      gl:(BOOL)gl prepare:(BOOL (^)(NSURL *root))prepare line:(void (^)(NSString *))line
                  attach:(void (^)(int))attach {
@@ -725,7 +733,6 @@ static BOOL engine_started;
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
         // Sound through ALSA to the app (asound.conf), and the virtual controller where SDL looks without udev.
         NSArray<NSString *> *clientEnv = [@[@"DISPLAY=:0", @"ALSA_CONFIG_PATH=/opt/pinguin/x86/asound.conf",
-                                            @"ALSOFT_CONF=/opt/pinguin/x86/alsoft.conf",
                                             @"SDL_AUDIODRIVER=alsa", @"SDL_JOYSTICK_DEVICE=/dev/input/event0",
                                             @"SDL_JOYSTICK_DISABLE_UDEV=1"] arrayByAddingObjectsFromArray:env];
         unsigned generation = session;
@@ -741,16 +748,25 @@ static BOOL engine_started;
                 if (!WIFEXITED(status) || WEXITSTATUS(status) != 42 || restarts == 5 || self->_generation != generation) break;
             }
         };
+        NSArray<NSString *> *manager = @[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"no"];
+        NSArray<NSArray<NSString *> *> *programs = [clients copy];
+        if (programs.count && [programs.firstObject.firstObject hasSuffix:@"/matchbox-window-manager"]) {
+            manager = programs.firstObject;
+            programs = [programs subarrayWithRange:NSMakeRange(1, programs.count - 1)];
+        }
+        dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        dispatch_async(queue, ^{ runClient(manager); });
+        int64_t second = NSEC_PER_SEC;
         if (together) {
-            for (NSUInteger i = 0; i < clients.count; i++) {
-                dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i ? 1.5 : 0) * NSEC_PER_SEC);
-                NSArray<NSString *> *client = clients[i];
-                dispatch_after(when, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ runClient(client); });
+            for (NSUInteger i = 0; i < programs.count; i++) {
+                NSArray<NSString *> *client = programs[i];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i ? 3 * second : 3 * second / 2), queue,
+                               ^{ runClient(client); });
             }
             return;
         }
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            for (NSArray<NSString *> *client in clients) runClient(client);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * second / 2), queue, ^{
+            for (NSArray<NSString *> *client in programs) runClient(client);
         });
     });
 }
@@ -985,10 +1001,9 @@ static BOOL engine_started;
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
     [self linkSteamSDKs:root.path];
     [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
-    [self startX11Clients:@[@[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"no"],
-                            @[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
+    [self startX11Clients:@[@[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
                               @"-cef-ozone-platform=x11", @"-cef-disable-gpu"]]
-                 together:YES
+                 together:NO
                       env:@[@"PATH=/opt/pinguin/steam-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                             @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
                             // Chromium in one process: every guest process shares the app's address space, and each
@@ -1249,17 +1264,8 @@ static BOOL engine_started;
     // that dies without Java's own report, which names the compiled method and its instructions.
     [env removeObject:@"LD_PRELOAD=/opt/pinguin/x86/crash.so"];
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
-                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1",
-                               // Java's memory got corrupted at random (a jump through a garbage pointer just after
-                               // compiled methods were freed, crashes in its garbage collector). FEX keeps x86's store
-                               // and load order for plain moves only by default; these extend it to vector moves and
-                               // to rep movs/stos, which Java's copies and other threads' reads rely on as well.
-                               @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1"]];
-    // A window manager first, Java 1.5 s later: matchbox gives the game's window the keyboard focus. Without one no
-    // window ever has it, and LWJGL reports the game inactive: Minecraft opened its pause menu by itself and "Back to
-    // game" did nothing.
-    NSMutableArray<NSArray<NSString *> *> *clients =
-        [NSMutableArray arrayWithObject:@[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"no"]];  // Java: prepare
+                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
+    NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:YES
                       env:env
