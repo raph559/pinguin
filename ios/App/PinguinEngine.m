@@ -38,6 +38,11 @@ static NSString *const FEXRootPath = @"/home/deck/.fexroot";
 static BOOL engine_started;
 // The screen's highest refresh rate (120 with ProMotion): guest Vulkan presentation paces itself to it (MD_DISPLAY_HZ).
 static NSInteger display_hz = 60;
+// The X screen's size when a session does not choose one: the phone's screen in landscape, at half its pixels (1311x603
+// on an iPhone 16 Pro), so that it fills the display. Each frame is copied to the display by the CPU, which the full
+// size would make costly at 120 frames a second.
+static long screen_width = 854, screen_height = 480;
+static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ldx%ld", screen_width, screen_height]; }
 
 @implementation PinguinEngine {
     NSString *_geometry;
@@ -55,7 +60,13 @@ static NSInteger display_hz = 60;
     // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
     // debugger authorises at start.
     setenv("MD_NATIVE_FEX_JIT", "native", 0);
-    void (^readHz)(void) = ^{ display_hz = UIScreen.mainScreen.maximumFramesPerSecond ?: 60; };
+    void (^readHz)(void) = ^{
+        display_hz = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
+        CGSize pixels = UIScreen.mainScreen.nativeBounds.size;
+        long wide = ((long)MAX(pixels.width, pixels.height) / 2) & ~1L;
+        long narrow = ((long)MIN(pixels.width, pixels.height) / 2) & ~1L;
+        if (wide >= 640 && narrow >= 360) screen_width = wide, screen_height = narrow;
+    };
     if (NSThread.isMainThread) readHz();
     else dispatch_sync(dispatch_get_main_queue(), readHz);
     // Two of FEX's largest code buffers (128 MiB) at once: the new one and the old one its idle threads still hold.
@@ -736,7 +747,7 @@ static NSInteger display_hz = 60;
         [self emit:@"starting the X server"];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             if (self->_generation != session) return;  // stopped while the root was being prepared
-            int status = [self run:@[@"/opt/pinguin/Xtigervnc", @":0", @"-geometry", self->_geometry ?: @"854x480", @"-depth", @"24",
+            int status = [self run:@[@"/opt/pinguin/Xtigervnc", @":0", @"-geometry", self->_geometry ?: screen_geometry(), @"-depth", @"24",
                                      @"-fp", @"built-ins", @"-SecurityTypes", @"None", @"-rfbport", @"-1",
                                      @"-rfbunixpath", @"/tmp/screen", @"-nolisten", @"tcp", @"-AlwaysShared",
                                      @"-nocursor", @"-desktop", @"Pinguin"]
@@ -1222,7 +1233,7 @@ static NSInteger display_hz = 60;
                       [clients addObject:@[@"/opt/pinguin/churncost"]];
                       [clients addObject:@[fex, game[0], @"--main-pack", game[1], @"--display-driver", @"x11",
                                            @"--rendering-driver", @"vulkan", @"--resolution",
-                                           self->_geometry ?: @"854x480", @"--position", @"0,0", @"--audio-driver",
+                                           self->_geometry ?: screen_geometry(), @"--position", @"0,0", @"--audio-driver",
                                            @"ALSA"]];
                       return YES;
                   }
@@ -1361,7 +1372,8 @@ static NSInteger display_hz = 60;
                                            @"--assetIndex", launch[@"assetIndex"],
                                            @"--uuid", @"00000000000000000000000000000000", @"--accessToken", @"0",
                                            @"--userProperties", @"{}", @"--userType", @"legacy",
-                                           @"--width", @"854", @"--height", @"480"]];
+                                           @"--width", @(screen_width).stringValue, @"--height",
+                                           @(screen_height).stringValue]];
                       return YES;
                   }
                      line:line
