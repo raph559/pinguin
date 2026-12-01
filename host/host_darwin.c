@@ -491,7 +491,9 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
         resume(state);
         return KERN_SUCCESS;
     }
-    uint64_t addr = req->code_count > 1 ? (uint64_t)req->code[1] : pc;
+    // Only a bad access names an address; for an undefined instruction the second code is the instruction itself, and
+    // Linux gives the pc for SIGILL and SIGTRAP.
+    uint64_t addr = req->exception == EXC_BAD_ACCESS && req->code_count > 1 ? (uint64_t)req->code[1] : pc;
     bool translated = md_cache_contains(pc);
     void *ctx = NULL;
     // FEX's code run as it is (core/jitpool.c), or a jump out of it: guest code that no translation holds.

@@ -227,6 +227,7 @@ static void restore_opened(struct md_proc *p) {
             while (n < len / 8 && !words[n]) n++;
             if (n < len / 8) memset((void *)(uintptr_t)page, 0, len);
         }
+        md_jit_written(page, len);
     }
 }
 
@@ -378,6 +379,7 @@ static uint64_t copy_back(const struct md_snapshot *s) {
         md_watch_range_changed(host, host + page, true, 0);
         md_mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
         memcpy((void *)(uintptr_t)at, saved, n);
+        md_jit_written(at, n);  // FEX's code the child changed (block links): not run from the instruction cache
         written += n;
     }
     return written;
@@ -402,6 +404,7 @@ static bool zero_run(void *context, uint64_t start, uint64_t end) {
         md_watch_range_changed(host, host + page, true, 0);
         md_mprotect((void *)(uintptr_t)host, page, PROT_READ | PROT_WRITE);
         memset((void *)(uintptr_t)at, 0, n);
+        md_jit_written(at, n);
         z->zeroed += n;
     }
     return true;

@@ -77,6 +77,14 @@ void md_jit_adopt(const md_jit_region *r) {
     pthread_detach(t);
 }
 
+void md_jit_written(uint64_t addr, size_t len) {
+    uint64_t hi = __atomic_load_n(&md_native_hi, __ATOMIC_ACQUIRE);
+    if (!hi) return;
+    uint64_t rw = (uint64_t)((int64_t)md_native_lo + delta()), size = hi - md_native_lo;
+    if (addr - rw < size) md_host_jit_flush((void *)(uintptr_t)(addr - rw + md_native_lo), len);
+    else if (addr - md_native_lo < size) md_host_jit_flush((void *)(uintptr_t)addr, len);
+}
+
 // Under the lock: the region exists, or the mode is off for good.
 static bool ready(struct md_proc *p) {
     static bool told;
@@ -159,6 +167,9 @@ static long allocate(md_ctx *ctx, uint64_t len) {
     pthread_mutex_unlock(&lock);
     // Code buffers never run translations made from code a former owner of the range wrote.
     if (mode != MODE_NATIVE) md_cache_invalidate_range(rx, rx + size);
+    // Nor what the instruction cache still holds of that code: Linux cleans it for new executable memory, and FEX
+    // counts on that, at least for its dispatcher.
+    else md_host_jit_flush((void *)(uintptr_t)rx, size);
     record(p, rx, size);
     atomic_fetch_add(&given, 1);
     return (long)rx;

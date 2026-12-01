@@ -37,6 +37,10 @@ static inline bool md_jit_native(uint64_t pc) { return pc - md_native_lo < md_na
 size_t md_jit_pool_bytes(void);
 void md_jit_adopt(const md_jit_region *r);
 
+// Bytes of FEX's code memory the layer itself wrote (a fork's parent put back as it was): the processor must not run
+// what its instruction cache still holds from before. Any address may be given.
+void md_jit_written(uint64_t addr, size_t len);
+
 long md_jit_syscall(md_ctx *ctx);
 // Gives back everything p was given (it ended, or replaced its image).
 void md_jit_release_proc(struct md_proc *p);
