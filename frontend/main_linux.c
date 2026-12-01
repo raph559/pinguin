@@ -5,7 +5,8 @@
 // MD_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2, and
 // MD_TEST_VK=FILE the guest libvulkan from that Vulkan library. MD_TEST_DEVICES=FILE presses A and moves the left
 // stick of the virtual controller, again and again, and appends what guests play to FILE. MD_TEST_GPU_PAUSE=SECONDS
-// starts with guest graphics submissions paused and resumes them after that long.
+// starts with guest graphics submissions paused and resumes them after that long. MD_TEST_PRESENTER=1 takes the
+// frames of Vulkan windows that fill the X screen as an app shows them (md_native_set_presenter), and counts them.
 #include "mdnative.h"
 #include "dispatch.h"
 #include "host_gl.h"
@@ -90,6 +91,14 @@ static void *dump_on_signal(void *arg) {
         else md_native_dump();
     }
     return NULL;
+}
+
+static int count_frame(void *texture, unsigned width, unsigned height, void *context) {
+    static unsigned long frames;
+    unsigned long n = __atomic_add_fetch(&frames, 1, __ATOMIC_RELAXED);
+    usleep(2000);  // as long as a GPU copy and its wait might take
+    if (n == 1 || n % 50 == 0) fprintf(stderr, "mdlinux: the presenter got %lu frames of %ux%u\n", n, width, height);
+    return texture != NULL;
 }
 
 static double test_mixed(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, uint32_t f, int64_t g, int8_t h,
@@ -253,6 +262,7 @@ int main(int argc, char **argv) {
         else gpu = md_vk_host_table(vulkan, gpu, gpu_count, &gpu_count);
     }
     if (gpu) md_native_set_hostcalls(gpu, gpu_count);
+    if (getenv("MD_TEST_PRESENTER")) md_native_set_presenter(count_frame, NULL);
     if (getenv("MD_TEST_GPU_PAUSE")) {
         md_native_set_gpu_paused(1);
         pthread_t resumer;

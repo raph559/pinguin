@@ -282,6 +282,7 @@ struct image {
     VkCommandBuffer commands;  // copies the image to `copy`, for queue family `family`
     uint32_t family;
     int acquired;
+    VkFence rendered;  // signalled once the queue is past a present's semaphores (frames shown from the GPU)
 };
 
 struct swapchain {
@@ -297,6 +298,13 @@ struct swapchain {
     uint64_t last_frame, longest_gap, slow_frames;  // between presents: the last one's time, the longest wait, and how
                                                     // many waits passed 100 ms (freezes an average hides)
     int direct;  // frames go to the host app from the GPU (fills_screen), not through the X server
+    // Once the first such frame was shown (on the program's thread), the others are shown by a thread of the
+    // swapchain's own, in order, as each is rendered: the program draws the next frame meanwhile.
+    int shower_running, stopping;
+    pthread_t shower;
+    pthread_mutex_t lock;
+    pthread_cond_t queued;
+    uint32_t queue[MAX_IMAGES], head, length;
 };
 
 static struct swapchain *swapchain_of(VkSwapchainKHR handle) { return (struct swapchain *)(uintptr_t)handle; }
@@ -336,6 +344,9 @@ static VkResult make_image(struct swapchain *s, VkPhysicalDevice physical, const
     if (r) return r;
     VkMemoryRequirements needs;
     vkGetImageMemoryRequirements(s->device, out->image, &needs);
+    VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    r = vkCreateFence(s->device, &fence, NULL, &out->rendered);
+    if (r) return r;
     r = allocate(s->device, physical, &needs, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &out->memory);
     if (!r) r = vkBindImageMemory(s->device, out->image, out->memory, 0);
     if (r) return r;
@@ -357,8 +368,18 @@ static VkResult make_image(struct swapchain *s, VkPhysicalDevice physical, const
 void vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR handle, const VkAllocationCallbacks *allocator) {
     struct swapchain *s = swapchain_of(handle);
     if (!s) return;
+    if (s->shower_running) {  // it shows the frames still queued, then ends
+        pthread_mutex_lock(&s->lock);
+        s->stopping = 1;
+        pthread_cond_signal(&s->queued);
+        pthread_mutex_unlock(&s->lock);
+        pthread_join(s->shower, NULL);
+    }
+    pthread_cond_destroy(&s->queued);
+    pthread_mutex_destroy(&s->lock);
     for (uint32_t i = 0; i < s->count; i++) {
         struct image *image = &s->images[i];
+        vkDestroyFence(device, image->rendered, NULL);
         vkDestroyBuffer(device, image->copy, NULL);
         vkFreeMemory(device, image->copy_memory, NULL);
         vkDestroyImage(device, image->image, NULL);
@@ -377,6 +398,8 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
     struct swapchain *s = calloc(1, sizeof(*s));
     if (!s) return VK_ERROR_OUT_OF_HOST_MEMORY;
     s->device = device;
+    pthread_mutex_init(&s->lock, NULL);
+    pthread_cond_init(&s->queued, NULL);
     s->surface = surface_of(info->surface);
     s->width = info->imageExtent.width;
     s->height = info->imageExtent.height;
@@ -599,14 +622,38 @@ static void pace(struct swapchain *s) {
     fprintf(stderr, "vulkan: presented %llu frames, %.1f per second, %.1f ms each to %s; longest wait "
                     "%.0f ms, %llu over 100 ms\n",
             (unsigned long long)s->reported, (double)s->reported * 1e9 / (double)since,
-            (double)s->presenting / (double)s->reported / 1e6, s->direct ? "show" : "copy and send",
+            (double)__atomic_exchange_n(&s->presenting, 0, __ATOMIC_RELAXED) / (double)s->reported / 1e6,
+            s->direct ? "show" : "copy and send",
             (double)s->longest_gap / 1e6,
             (unsigned long long)s->slow_frames);
     s->report_at = now;
     s->reported = 0;
-    s->presenting = 0;
     s->longest_gap = 0;
     s->slow_frames = 0;
+}
+
+// The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU; then its image is free.
+static void *show_frames(void *argument) {
+    struct swapchain *s = argument;
+    for (;;) {
+        pthread_mutex_lock(&s->lock);
+        while (!s->length && !s->stopping) pthread_cond_wait(&s->queued, &s->lock);
+        if (!s->length) {
+            pthread_mutex_unlock(&s->lock);
+            return NULL;
+        }
+        struct image *image = &s->images[s->queue[s->head]];
+        s->head = (s->head + 1) % MAX_IMAGES;
+        s->length--;
+        pthread_mutex_unlock(&s->lock);
+        uint64_t began = now_ns();
+        if (!vkWaitForFences(s->device, 1, &image->rendered, VK_TRUE, 5000000000u)) {
+            vkResetFences(s->device, 1, &image->rendered);
+            mdh_vk_present(image->image, s->width, s->height);
+        }
+        __atomic_fetch_add(&s->presenting, now_ns() - began, __ATOMIC_RELAXED);
+        free_image(image);
+    }
 }
 
 VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
@@ -625,8 +672,25 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
     }
     struct swapchain *first = swapchain_of(info->pSwapchains[0]);
     uint64_t began = now_ns();
+    if (n == 1 && first->direct && first->shower_running) {
+        // Rendered once the queue gets past the waits; the shower then has the app copy it on the GPU.
+        struct image *image = &first->images[info->pImageIndices[0]];
+        VkSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
+                             .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages};
+        VkResult r = vkQueueSubmit(queue, 1, &wait, image->rendered);
+        if (r) return r;
+        pthread_mutex_lock(&first->lock);
+        first->queue[(first->head + first->length) % MAX_IMAGES] = info->pImageIndices[0];
+        first->length++;
+        pthread_cond_signal(&first->queued);
+        pthread_mutex_unlock(&first->lock);
+        if (info->pResults) info->pResults[0] = VK_SUCCESS;
+        pace(first);
+        return VK_SUCCESS;
+    }
     if (n == 1 && first->direct) {
-        // Rendered once the queue gets past the waits: the app then copies the image on the GPU.
+        // The first frame, on this thread: rendered once the queue gets past the waits, the app then copies the image
+        // on the GPU. Shown, the next ones go to the shower.
         struct image *image = &first->images[info->pImageIndices[0]];
         VkSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
                              .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages};
@@ -638,6 +702,7 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         if (mdh_vk_present(image->image, first->width, first->height)) {
             free_image(image);
             if (info->pResults) info->pResults[0] = VK_SUCCESS;
+            first->shower_running = !pthread_create(&first->shower, NULL, show_frames, first);
             first->presenting += now_ns() - began;
             pace(first);
             return VK_SUCCESS;

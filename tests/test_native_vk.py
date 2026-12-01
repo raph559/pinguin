@@ -100,6 +100,38 @@ class VulkanTests(unittest.TestCase):
         said = self.gldepth(["MD_VK_CARRY_ON=1"], ["ask-too-much"], b"gldepth: OpenGL 9.9")
         self.assertIn("was refused, still running", said)
 
+    def test_frames_of_a_window_filling_the_screen_go_to_the_app(self):
+        # mdlinux's presenter (MD_TEST_PRESENTER) stands for the app's: the first frame is shown on vkcube's thread,
+        # the others by the swapchain's shower while vkcube draws the next; then the swapchain goes away cleanly.
+        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
+            for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+                (ROOT / stale).unlink(missing_ok=True)
+            session = mdlinux(
+                [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
+                  "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
+                  "tcp"],
+                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MD_VK_STATS=1", "/opt/pinguin/vk/vkcube",
+                  "--wsi", "xcb", "--width", str(WIDTH), "--height", str(HEIGHT), "--c", "160"]],
+                env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
+                host_env={**host_vulkan(tmp), "MD_TEST_PRESENTER": "1", "MD_NATIVE_LOG_EXITS": "all"})
+            output = []
+            reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
+            reader.start()
+            try:
+                deadline = time.monotonic() + 240
+                while not any(b"vkcube) exits with status" in line for line in output):
+                    self.assertTrue(time.monotonic() < deadline and session.poll() is None,
+                                    b"".join(output).decode(errors="replace")[-3000:])
+                    time.sleep(1)
+            finally:
+                session.terminate()
+                session.wait(timeout=30)
+                reader.join(timeout=5)
+        said = b"".join(output).decode(errors="replace")
+        self.assertIn("shown by the app from the GPU", said)
+        self.assertIn("the presenter got 150 frames", said)
+        self.assertIn("vkcube) exits with status 0x0", said)
+
     def gldepth(self, settings, arguments, last):
         """What gldepth says on an X screen, up to the line holding `last`."""
         with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:

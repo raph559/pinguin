@@ -56,10 +56,13 @@ void md_native_set_presenter(md_native_present_fn present, void *context) {
 // The guest's frame in `image`, rendered already: 1 when shown (or dropped while paused), 0 when it must go through X.
 static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     md_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
-    if (!present || !image_texture) return 0;
+    if (!present) return 0;
     if (__atomic_load_n(&paused, __ATOMIC_ACQUIRE)) return 1;  // no graphics work in the background
-    void *texture = NULL;
-    image_texture(image, &texture);
+#ifdef __APPLE__
+    if (!image_texture) return 0;  // a presenter there takes Metal textures only
+#endif
+    void *texture = image;  // without MoltenVK (the PC's tests), the image itself
+    if (image_texture) image_texture(image, &texture);
     return texture && present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE)) ? 1 : 0;
 }
 
