@@ -140,8 +140,8 @@ static NSArray<NSString *> *captures(NSString *pattern, NSString *line) {
 
 // ---- getting into the world ----
 
-// Minecraft 1.7.10's menus at GUI scale 2 (the bench's options): Singleplayer, the first world of the list (its
-// middle, 54 from the top), then Play Selected World. If the game has not started its integrated server 10 s later,
+// Minecraft 1.7.10's menus at GUI scale 2 (the bench's options): Singleplayer, the bench world (the only one of its
+// list), then Play Selected World. If the game has not started its integrated server 10 s later,
 // the world is double-clicked, which starts it too (as players do). All of it is tried again once if the player has
 // not joined a minute later. The frame after each step is saved (Bench-<try>-<step>.png in the app's folder), to see
 // what the game showed when it does not go as planned.
@@ -151,7 +151,10 @@ static NSArray<NSString *> *captures(NSString *pattern, NSString *line) {
     while (f < 2 && _width / (f + 1) >= 320 && _height / (f + 1) >= 240) f++;
     long sw = (long)ceil((double)_width / f), sh = (long)ceil((double)_height / f);
     unsigned single_x = (unsigned)(sw / 2 * f), single_y = (unsigned)((sh / 4 + 58) * f);
-    unsigned world_x = (unsigned)(sw / 2 * f), world_y = (unsigned)(54 * f);
+    // The world list runs from 32 to 64 above the bottom, 36 a world; a list shorter than that is centred (GuiSlot
+    // scrolls it by half the room left, rounded towards 0). The world's middle is 4 + 18 into it.
+    long room = 36 - (sh - 64 - 32 - 4), scroll = room < 0 ? room / 2 : 0;
+    unsigned world_x = (unsigned)(sw / 2 * f), world_y = (unsigned)((32 + 4 + 18 - scroll) * f);
     unsigned play_x = (unsigned)((sw / 2 - 79) * f), play_y = (unsigned)((sh - 42) * f);
     unsigned n = ++_tries;
     void (^click)(unsigned, unsigned, unsigned) = _click;
