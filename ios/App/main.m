@@ -662,16 +662,24 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     _keyboardButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_keyboardButton];
     UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    // The whole display, past the safe area: the X screen has the display's shape and size (2622x1206 on an iPhone
+    // 16 Pro), and inside the safe area it was shown 2250 wide, smaller than it was drawn.
+    UIView *all = self.view;
     _fullLayout = @[
-        [_screen.topAnchor constraintEqualToAnchor:g.topAnchor],
-        [_screen.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
-        [_screen.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
-        [_screen.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],
+        [_screen.topAnchor constraintEqualToAnchor:all.topAnchor],
+        [_screen.leadingAnchor constraintEqualToAnchor:all.leadingAnchor],
+        [_screen.trailingAnchor constraintEqualToAnchor:all.trailingAnchor],
+        [_screen.bottomAnchor constraintEqualToAnchor:all.bottomAnchor],
     ];
     [NSLayoutConstraint activateConstraints:@[
         [_keyboardButton.topAnchor constraintEqualToAnchor:g.topAnchor constant:4],
         [_keyboardButton.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-4],
     ]];
+    // The screen is 854x480's shape when there is room. On a wide display (an iPad in landscape) that is taller than
+    // what the buttons and the log leave, and the broken constraint let the screen cover the buttons: it then gets
+    // shorter instead (Screen letterboxes the X screen in it), and the log keeps a few lines.
+    NSLayoutConstraint *shape = [_screen.heightAnchor constraintEqualToAnchor:_screen.widthAnchor multiplier:480.0 / 854.0];
+    shape.priority = UILayoutPriorityDefaultHigh;
     _normalLayout = @[
         [actions.topAnchor constraintEqualToAnchor:g.topAnchor constant:8],
         [actions.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],
@@ -679,7 +687,9 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [_screen.topAnchor constraintEqualToAnchor:actions.bottomAnchor constant:8],
         [_screen.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
         [_screen.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
-        [_screen.heightAnchor constraintEqualToAnchor:_screen.widthAnchor multiplier:480.0 / 854.0],
+        shape,
+        [_screen.heightAnchor constraintLessThanOrEqualToAnchor:_screen.widthAnchor multiplier:480.0 / 854.0],
+        [_log.heightAnchor constraintGreaterThanOrEqualToConstant:100],
         [_log.topAnchor constraintEqualToAnchor:_screen.bottomAnchor constant:8],
         [_log.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:8],
         [_log.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-8],
