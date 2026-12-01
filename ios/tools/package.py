@@ -226,7 +226,11 @@ def guest_root(app):
               "/opt/pinguin/x86/asound.conf": REPO / "selftest/asound.conf",
               # The app's own FEX and FEXServer (tools/fex/build-fex.sh), and their OpenGL and Vulkan thunks below.
               "/opt/pinguin/fex/FEX": fex / "FEX", "/opt/pinguin/fex/FEXServer": fex / "FEXServer",
-              "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
+              "/etc/machine-id": b"5049474e55494e00000000000000a64a\n",
+              # The root's own was empty, so programs could not resolve localhost or the machine's name (uname's,
+              # core/sys_misc.c): Java's logger reported "Could not determine local host name" once Minecraft no
+              # longer ran with Steam's runtime, whose name service module had answered for it.
+              "/etc/hosts": b"127.0.0.1\tlocalhost\n127.0.1.1\tpinguin\n::1\tlocalhost ip6-localhost ip6-loopback\n"}
     for path in sorted((fex / "usr").rglob("*")):
         if path.is_file():
             extras["/opt/pinguin/fex/" + path.relative_to(fex).as_posix()] = path
