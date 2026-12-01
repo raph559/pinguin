@@ -105,6 +105,13 @@ void md_native_set_fast_hostcalls(const uint8_t *fast, size_t count) {
     __atomic_store_n(&md_hostcall_fast, fast_flags, __ATOMIC_RELEASE);
 }
 
+// Each call's count over the window the last report closed (md_native_hostcall_window_calls).
+static uint64_t window_calls[TIMED];
+
+uint64_t md_native_hostcall_window_calls(size_t index) {
+    return index < TIMED ? __atomic_load_n(&window_calls[index], __ATOMIC_RELAXED) : 0;
+}
+
 static uint64_t counter_hz(void) {
     uint64_t hz = 0;
 #if defined(__aarch64__)
@@ -128,6 +135,7 @@ void md_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(siz
         // Calls made fast count here too (md_fast_hostcall), with no longest.
         calls += __atomic_exchange_n(&md_fast_hostcall_stats[i][0], 0, __ATOMIC_RELAXED);
         ns += (uint64_t)((double)__atomic_exchange_n(&md_fast_hostcall_stats[i][1], 0, __ATOMIC_RELAXED) * 1e9 / (double)hz);
+        __atomic_store_n(&window_calls[i], calls, __ATOMIC_RELAXED);
         if (!calls) continue;
         for (int k = 0; k < 4; k++) {
             if (ns <= top[k].ns) continue;

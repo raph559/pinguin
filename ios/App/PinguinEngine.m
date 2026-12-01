@@ -52,6 +52,20 @@ static long screen_width(void) { return (native_width * render_percent() / 100) 
 static long screen_height(void) { return (native_height * render_percent() / 100) & ~1L; }
 static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ldx%ld", screen_width(), screen_height()]; }
 
+// zink's render pass tracking, which Mesa turns on for tiled GPUs (Qualcomm, ARM, Imagination, and Apple's own GPU with
+// its Mesa driver, Honeykrisp) but not for MoltenVK, though Apple's GPUs are tiled too: from what the application did
+// (clears, invalidations) it chooses each attachment's load and store, so a pass does not read the image and depth
+// buffer into the tiles, or write them back, for nothing, and fewer passes are split.
+static NSString *const ZinkTilerTracking = @"ZINK_DEBUG=rp";
+
+// The frames a second guest Vulkan presentation paces itself to (MD_DISPLAY_HZ): the screen's highest refresh rate, or
+// less when the app's FPS button caps it (NSUserDefaults "maxFps"). A game that could draw more draws no more, so the GPU
+// does that much less work and the phone heats less.
+static long frame_rate(void) {
+    long cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    return cap >= 24 && cap < display_hz ? cap : (long)display_hz;
+}
+
 @implementation PinguinEngine {
     NSString *_geometry;
     _Atomic int _running;          // md_native_run calls in progress
@@ -230,7 +244,7 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
     for (NSUInteger i = 0; i < argv.count; i++) args[i] = argv[i].UTF8String;
     NSArray<NSString *> *base = @[@"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                   @"HOME=/home/deck", @"USER=deck", @"LANG=C.UTF-8", @"TERM=dumb",
-                                  [NSString stringWithFormat:@"MD_DISPLAY_HZ=%ld", (long)display_hz]];
+                                  [NSString stringWithFormat:@"MD_DISPLAY_HZ=%ld", frame_rate()]];
     // An override replaces the base entry with the same name: glibc's getenv returns the first match.
     NSMutableArray<NSString *> *all = [NSMutableArray array];
     for (NSString *entry in base) {
@@ -1013,6 +1027,10 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
         char calls[400];
         md_native_hostcall_report(calls, sizeof(calls), md_vk_host_call_name);
         if (calls[0]) [self emit:[@"host calls, 10 s: " stringByAppendingString:@(calls)]];
+        // What the frames ask of the GPU besides pixels: submits, passes and what those load and store, barriers.
+        char vk[600];
+        md_vk_call_report(vk, sizeof(vk), 10);
+        if (calls[0] && vk[0]) [self emit:@(vk)];
         char jit[400];
         md_jit_report(jit, sizeof(jit));
         if (jit[0]) [self emit:@(jit)];
@@ -1111,7 +1129,7 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json",
                                @"MESA_LOADER_DRIVER_OVERRIDE=zink", @"GALLIUM_DRIVER=zink", @"LIBGL_DEBUG=verbose",
                                // The X server has no DRI3: without this, GLX gives up before trying zink.
-                               @"LIBGL_KOPPER_DRI2=1"]];
+                               @"LIBGL_KOPPER_DRI2=1", ZinkTilerTracking]];
     // The ARM64 programs: none of FEX's libraries, nor the x86 crash reporter.
     NSArray<NSString *> *arm = @[@"/usr/bin/env", @"-u", @"LD_PRELOAD", @"LD_LIBRARY_PATH=/opt/pinguin/vk"];
     NSArray<NSString *> *gears = @[@"-geometry", @"360x360+247+60"];
@@ -1339,7 +1357,7 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
     // that dies without Java's own report, which names the compiled method and its instructions.
     [env removeObject:@"LD_PRELOAD=/opt/pinguin/x86/crash.so"];
     [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
-                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1"]];
+                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1", ZinkTilerTracking]];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:YES

@@ -57,6 +57,8 @@ void md_native_set_fast_hostcalls(const uint8_t *fast, size_t count);
 // The four host functions guest code spent the most time in since the last report: "name N x, T ms in all, longest
 // L ms; ..." (name_of(index) names them, or NULL), into out. Empty when none was called.
 void md_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(size_t index));
+// How many times host function `index` was called in the window the last md_native_hostcall_report closed.
+uint64_t md_native_hostcall_window_calls(size_t index);
 
 // The state of the virtual Xbox 360 controller at /dev/input/event0. Sticks point as Linux's do (down and right are
 // positive), triggers are 0 to 255, the d-pad is -1, 0 or 1 in each direction.

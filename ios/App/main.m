@@ -86,6 +86,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     _Atomic uint64_t _directAt;  // when the last frame straight from the GPU came (presentTexture), in uptime ns
     CGSize _directSize;
     NSInteger _fastestRate;    // the screen's highest refresh rate
+    _Atomic long _frameRate;   // the rate frames are shown at: the fastest, or the FPS button's cap
     CADisplayLink *_rateLink;  // asks iOS for it while frames come from the GPU (askForFastRefresh)
     atomic_bool _rateWanted;
     unsigned _ticks;           // the link's calls since _ticksSince (its timestamps): how often the screen refreshed
@@ -105,6 +106,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         _commands = [_device newCommandQueue];
         if (_commands) time_gpu(_commands);
         _fastestRate = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
+        atomic_store(&_frameRate, (long)_fastestRate);
         CAMetalLayer *layer = (CAMetalLayer *)self.layer;
         layer.device = _device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -224,7 +226,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
     // At the screen's fastest rate: without saying so, iOS kept the display at 60 Hz for these frames.
-    [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)_fastestRate];
+    [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)atomic_load(&_frameRate)];
     [buffer commit];
     [buffer waitUntilCompleted];  // the guest may draw into its image again once this returns
     if (buffer.GPUEndTime > buffer.GPUStartTime)
@@ -237,8 +239,12 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 // otherwise keeps an app's display at 60 Hz. It goes once they stop for a second, to spare the battery.
 - (void)askForFastRefresh {
     if (_rateLink) return;
+    // The FPS button's cap (NSUserDefaults "maxFps", which the engine passes on as MD_DISPLAY_HZ): the screen then
+    // refreshes at that rate too.
+    NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    atomic_store(&_frameRate, cap >= 24 && cap < _fastestRate ? cap : _fastestRate);
     _rateLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(refreshTick:)];
-    float fastest = (float)_fastestRate;
+    float fastest = (float)atomic_load(&_frameRate);
     _rateLink.preferredFrameRateRange = CAFrameRateRangeMake(fastest > 80 ? 80 : fastest, fastest, fastest);
     [_rateLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
@@ -460,7 +466,8 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                    [self button:@"Vulkan" action:@selector(vulkanTest)],
                                    [self button:@"x86 cube" action:@selector(x86Cube)],
                                    [self button:@"OpenGL" action:@selector(openGL)],
-                                   [self button:[self renderTitle] action:@selector(renderScale:)]];
+                                   [self button:[self renderTitle] action:@selector(renderScale:)],
+                                   [self button:[self fpsTitle] action:@selector(frameCap:)]];
     _buttons = [tests arrayByAddingObjectsFromArray:steam];
     UIStackView *actions = [[UIStackView alloc] init];
     actions.axis = UILayoutConstraintAxisVertical;
@@ -710,6 +717,24 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     sender.configuration = config;
     [self append:[NSString stringWithFormat:@"Render scale %ld%%: the next session renders that share of the screen's "
                                             @"width and height, scaled up to fill it.", (long)percent]];
+}
+
+// The most frames a second the next session shows (PinguinEngine's frame_rate): the screen's highest, 60 or 30 in
+// turn. A game that could draw more waits, and the GPU does less work and heats less.
+- (NSString *)fpsTitle {
+    NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    return cap ? [NSString stringWithFormat:@"FPS max %ld", (long)cap] : @"FPS max";
+}
+
+- (void)frameCap:(UIButton *)sender {
+    NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    cap = !cap ? 60 : cap > 30 ? 30 : 0;
+    [NSUserDefaults.standardUserDefaults setInteger:cap forKey:@"maxFps"];
+    UIButtonConfiguration *config = sender.configuration;
+    config.title = [self fpsTitle];
+    sender.configuration = config;
+    [self append:cap ? [NSString stringWithFormat:@"At most %ld frames a second from the next session.", (long)cap]
+                     : @"Frames as fast as the screen refreshes from the next session."];
 }
 
 - (void)steam {
