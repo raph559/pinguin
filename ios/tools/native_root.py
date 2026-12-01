@@ -179,8 +179,9 @@ def python_tree(tar, python):
         tar.addfile(link)
 
 
-def native_extras(extras, output):
-    """Writes output from extras, a map of guest path to host file or bytes, all executable."""
+def native_extras(extras, output, trees=None):
+    """Writes output from extras, a map of guest path to host file or bytes, all executable, and trees, a map of guest
+    folder to a tar archive whose contents go under it as they are (links included)."""
     with tarfile.open(output, "w", format=tarfile.GNU_FORMAT) as tar:
         for arcname, source in extras.items():
             data = source if isinstance(source, bytes) else Path(source).read_bytes()
@@ -189,6 +190,16 @@ def native_extras(extras, output):
             info.mode = 0o755
             info.uid = info.gid = 1000
             tar.addfile(info, io.BytesIO(data))
+        for folder, archive in (trees or {}).items():
+            with tarfile.open(archive) as tree:
+                for member in tree.getmembers():
+                    name = member.name.removeprefix("./").rstrip("/")
+                    if not name or name == ".":
+                        continue
+                    member.name = folder.strip("/") + "/" + name
+                    member.uid = member.gid = 1000
+                    member.uname = member.gname = "deck"
+                    tar.addfile(member, tree.extractfile(member) if member.isfile() else None)
     return output
 
 

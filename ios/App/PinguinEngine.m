@@ -26,13 +26,22 @@
 #include <unistd.h>
 
 static NSString *const NativeRootStamp = @"NativeRoot.version";
-// FEX-Emu as Steam installs it; the folder Pinguin runs FEX from, which holds the app's own build of FEX and FEXServer
-// (the same version, with the fix on the pinguin branch of github.com/raph559/FEX, from /opt/pinguin/fex) and links
-// to Steam's libraries and thunks; and the PC (x86-64) root made for it (guest paths).
-static NSString *const SteamFEXDirectory = @"/home/deck/.local/share/Steam/steamapps/common/FEX-Emu";
+// The folder Pinguin runs FEX from, which holds the app's own build of FEX and FEXServer (Steam's version, with the
+// fixes on the pinguin branch of github.com/raph559/FEX) and links to its thunks, all from /opt/pinguin/fex; the PC
+// (x86-64) root Steam's games run with, made from Steam's Linux runtime; and Pinguin's own, Debian's libraries for the
+// x86 programs that are not Steam's, such as Java (tools/x86root) (guest paths).
 static NSString *const FEXDirectory = @"/home/deck/.pinguin-fex";
 static NSString *const BundledFEXDirectory = @"/opt/pinguin/fex";
 static NSString *const FEXRootPath = @"/home/deck/.fexroot";
+static NSString *const X86RootPath = @"/opt/pinguin/x86root";
+
+// env with Pinguin's own x86 root in place of the one made from Steam's runtime.
+static NSArray<NSString *> *with_x86_root(NSArray<NSString *> *env) {
+    NSMutableArray<NSString *> *out = [env mutableCopy];
+    NSUInteger at = [out indexOfObject:[@"FEX_ROOTFS=" stringByAppendingString:FEXRootPath]];
+    if (at != NSNotFound) out[at] = [@"FEX_ROOTFS=" stringByAppendingString:X86RootPath];
+    return out;
+}
 
 // Set once guest code has run: the JIT region is authorized for the rest of the launch, though the debugger that
 // authorized it has detached (StikDebug's script answers one brk #0x69).
@@ -505,13 +514,13 @@ static long frame_rate(void) {
     return env;
 }
 
-// Whether Steam has installed FEX-Emu; if so, also sets up the folder Pinguin runs it from. Steam's FEX-2607 compiles
-// an x86 jump to itself (`jmp $`, which Java writes for a moment while it patches compiled code) into a host loop that
-// never sees the rewrite, so Java threads hung at random; the app's build exits through its lookup there, and fixes
-// two smaller races (tools/fex/build-fex.sh). Steam's own files are left as they are.
+// Sets up the folder Pinguin runs FEX from: the app's own FEX, FEXServer and thunk libraries (tools/fex/build-fex.sh),
+// so no x86 program needs Steam's FEX-Emu. Steam's FEX-2607 compiles an x86 jump to itself (`jmp $`, which Java writes
+// for a moment while it patches compiled code) into a host loop that never sees the rewrite, so Java threads hung at
+// random; the app's build exits through its lookup there, and fixes two smaller races. Its thunks are built from the
+// same source as Steam's (FEX-2607-76-g37265b1: the fork changed nothing in them).
 - (BOOL)fexInstalled:(NSURL *)root {
     NSFileManager *files = NSFileManager.defaultManager;
-    if (![files fileExistsAtPath:[root.path stringByAppendingFormat:@"%@/usr/bin/FEX", SteamFEXDirectory]]) return NO;
     NSString *ours = [root.path stringByAppendingString:FEXDirectory];
     NSString *bin = [ours stringByAppendingString:@"/usr/bin"];
     if (![files createDirectoryAtPath:bin withIntermediateDirectories:YES attributes:nil error:nil]) {
@@ -528,11 +537,10 @@ static long frame_rate(void) {
             return NO;
         }
     }
-    // Relative, so they resolve the same inside the root and out of it.
-    NSString *steam = [@"../.." stringByAppendingString:[SteamFEXDirectory substringFromIndex:@"/home/deck".length]];
+    // Relative, so they resolve the same inside the root and out of it: from FEXDirectory's usr up to the root.
     for (NSString *part in @[@"lib", @"share"]) {
         NSString *link = [ours stringByAppendingFormat:@"/usr/%@", part];
-        NSString *target = [steam stringByAppendingFormat:@"/usr/%@", part];
+        NSString *target = [NSString stringWithFormat:@"../../../..%@/usr/%@", BundledFEXDirectory, part];
         if ([[files destinationOfSymbolicLinkAtPath:link error:nil] isEqualToString:target]) continue;
         [files removeItemAtPath:link error:nil];
         if (![files createSymbolicLinkAtPath:link withDestinationPath:target error:nil]) {
@@ -541,6 +549,14 @@ static long frame_rate(void) {
         }
     }
     return YES;
+}
+
+// Pinguin's own x86 root comes with the app (NativeExtras.tar): no download, nothing from Steam.
+- (BOOL)x86RootPresent:(NSURL *)root {
+    NSString *loader = [root.path stringByAppendingFormat:@"%@/lib64/ld-linux-x86-64.so.2", X86RootPath];
+    if ([NSFileManager.defaultManager fileExistsAtPath:loader]) return YES;
+    [self emit:@"FAIL x86 root: the app's x86 libraries are missing (tools/x86root/build-x86root.sh)"];
+    return NO;
 }
 
 // Where FEX's helper puts its socket; a stale one from an earlier run would be mistaken for a running helper.
@@ -566,7 +582,7 @@ static long frame_rate(void) {
 // The PC's own vulkaninfo, through FEX's Vulkan thunk: it must see the GPU, without a window.
 - (void)checkX86Vulkan:(NSURL *)root {
     if (![self fexInstalled:root]) {
-        [self emit:@"x86 Vulkan not checked: FEX-Emu is not installed (Steam installs it with the first PC game)"];
+        [self emit:@"x86 Vulkan not checked: FEX could not be set up"];
         return;
     }
     if (![self prepareFEXRoot:root path:FEXRootPath]) return;
@@ -605,7 +621,7 @@ static long frame_rate(void) {
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
         NSString *bin = [FEXDirectory stringByAppendingString:@"/usr/bin"];
         if (root && ![self fexInstalled:root]) {
-            [self emit:@"FAIL FEX test: FEX-Emu is not installed (Steam installs it with the first PC game)"];
+            [self emit:@"FAIL FEX test: FEX could not be set up"];
             root = nil;
         }
         if (root) {
@@ -1152,7 +1168,7 @@ static long frame_rate(void) {
                   prepare:^BOOL(NSURL *root) {
                       // Without FEX, the ARM64 half still runs.
                       if (![self fexInstalled:root] || ![self prepareFEXRoot:root path:FEXRootPath]) {
-                          [self emit:@"x86 OpenGL not checked: FEX-Emu is not installed"];
+                          [self emit:@"x86 OpenGL not checked: FEX could not be set up"];
                       } else {
                           [self startFEXServer:root env:env group:dispatch_group_create()];
                           [clients addObject:@[fex, @"/opt/pinguin/x86/glxinfo", @"-B"]];
@@ -1253,7 +1269,7 @@ static long frame_rate(void) {
                        gl:YES
                   prepare:^BOOL(NSURL *root) {
                       if (![self fexInstalled:root]) {
-                          [self emit:@"FAIL Godot game: FEX-Emu is not installed"];
+                          [self emit:@"FAIL Godot game: FEX could not be set up"];
                           return NO;
                       }
                       if (![self prepareFEXRoot:root path:FEXRootPath]) return NO;
@@ -1316,7 +1332,7 @@ static long frame_rate(void) {
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *java = @"/home/deck/.pinguin-java/jre/bin/java-pie";
-    NSArray<NSString *> *env = [self fexEnvironment];
+    NSArray<NSString *> *env = with_x86_root([self fexEnvironment]);
     NSArray<NSString *> *probe = @[@"-Xmx256m", @"-cp", @"/home/deck/.pinguin-java/probe", @"Probe"];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
@@ -1324,11 +1340,7 @@ static long frame_rate(void) {
                       env:env
                        gl:NO
                   prepare:^BOOL(NSURL *root) {
-                      if (![self fexInstalled:root]) {
-                          [self emit:@"FAIL Java: FEX-Emu is not installed"];
-                          return NO;
-                      }
-                      if (![self prepareFEXRoot:root path:FEXRootPath] ||
+                      if (![self fexInstalled:root] || ![self x86RootPresent:root] ||
                           ![self prepareJava:root archive:@"java-test.tar" folders:@[@"jre", @"probe"]
                                       needed:@"jre/bin/java"] ||
                           ![self prepareJavaLauncher:root])
@@ -1445,7 +1457,7 @@ static BOOL allow_commands(NSString *path) {
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
-    NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
+    NSMutableArray<NSString *> *env = [with_x86_root([self fexVulkanEnvironment]) mutableCopy];
     [env removeObject:@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json"];
     // Java hands a fault it cannot explain to whoever caught its signal before it: with the crash helper preloaded,
     // that dies without Java's own report, which names the compiled method and its instructions.
@@ -1458,11 +1470,7 @@ static BOOL allow_commands(NSString *path) {
                       env:env
                        gl:YES
                   prepare:^BOOL(NSURL *root) {
-                      if (![self fexInstalled:root]) {
-                          [self emit:@"FAIL Minecraft: FEX-Emu is not installed"];
-                          return NO;
-                      }
-                      if (![self prepareFEXRoot:root path:FEXRootPath] ||
+                      if (![self fexInstalled:root] || ![self x86RootPresent:root] ||
                           ![self prepareJava:root archive:@"java-test.tar" folders:@[@"jre", @"probe"]
                                       needed:@"jre/bin/java"] ||
                           ![self prepareJavaLauncher:root] ||
@@ -1518,7 +1526,7 @@ static BOOL allow_commands(NSString *path) {
                        gl:YES
                   prepare:^BOOL(NSURL *root) {
                       if (![self fexInstalled:root]) {
-                          [self emit:@"FAIL x86 cube: FEX-Emu is not installed"];
+                          [self emit:@"FAIL x86 cube: FEX could not be set up"];
                           return NO;
                       }
                       if (![self prepareFEXRoot:root path:FEXRootPath]) return NO;

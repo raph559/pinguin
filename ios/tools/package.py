@@ -192,8 +192,11 @@ def guest_root(app):
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     mesa_x86 = NATIVE_CACHE / "mesa-utils-x86/usr/bin"
     fex = NATIVE_CACHE / "fex-pinguin"
-    if not (fex / "FEX").exists():
-        raise RuntimeError("Run tools/fex/build-fex.sh first: it builds the app's FEX.")
+    if not (fex / "usr/share/fex-emu/ThunksDB.json").exists():
+        raise RuntimeError("Run tools/fex/build-fex.sh first: it builds the app's FEX and its thunks.")
+    x86root = NATIVE_CACHE / "x86root.tar"
+    if not x86root.exists():
+        raise RuntimeError("Run tools/x86root/build-x86root.sh first: it builds the x86 libraries Java runs with.")
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
               "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
               "/opt/pinguin/alignfault": guests / "alignfault", "/opt/pinguin/churncost": guests / "churncost",
@@ -221,11 +224,15 @@ def guest_root(app):
               # Turns on FEX's Vulkan thunk (FEX_THUNKCONFIG).
               "/opt/pinguin/x86/thunks.json": b'{"ThunksDB": {"Vulkan": 1}}\n',
               "/opt/pinguin/x86/asound.conf": REPO / "selftest/asound.conf",
-              # The app's own FEX and FEXServer (tools/fex/build-fex.sh), run beside Steam's libraries and thunks.
+              # The app's own FEX and FEXServer (tools/fex/build-fex.sh), and their OpenGL and Vulkan thunks below.
               "/opt/pinguin/fex/FEX": fex / "FEX", "/opt/pinguin/fex/FEXServer": fex / "FEXServer",
               "/etc/machine-id": b"5049474e55494e00000000000000a64a\n"}
+    for path in sorted((fex / "usr").rglob("*")):
+        if path.is_file():
+            extras["/opt/pinguin/fex/" + path.relative_to(fex).as_posix()] = path
     native_root(root, app / "NativeRoot.tar", python=standalone_python())
-    native_extras(extras, app / "NativeExtras.tar")
+    # Pinguin's x86 root (tools/x86root): the libraries of the x86 programs that are not Steam's, such as Java.
+    native_extras(extras, app / "NativeExtras.tar", trees={"/opt/pinguin/x86root": x86root})
     shutil.copyfile(NATIVE_CACHE / "vulkan-tools/usr/share/doc/vulkan-tools/copyright", app / "vkcube-copyright")
     shutil.copyfile(NATIVE_CACHE / "mesa-utils-x86/usr/share/doc/mesa-utils-bin/copyright", app / "mesa-utils-copyright")
 

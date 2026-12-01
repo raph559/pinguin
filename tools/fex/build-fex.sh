@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the app's FEX and FEXServer for ARM64 Linux: FEX-2607-76-g37265b1, the version Steam installs, with the fixes on
+# Builds the app's FEX and FEXServer for ARM64 Linux, and their OpenGL and Vulkan thunks: FEX-2607-76-g37265b1, the version Steam installs, with the fixes on
 # the pinguin branch of github.com/raph559/FEX: a jump to itself (`jmp $`, which HotSpot writes while it patches code)
 # exits through the block lookup instead of looping in host code that never sees the rewrite; pages of x86 code are
 # write-protected before FEX reads them, not after; and an exit is not linked to a block invalidated since it was
@@ -18,13 +18,18 @@
 # code as it is instead of translating it, and calls from it to FEX go through the addresses Pinguin gives. System calls
 # return through FEX's dispatcher, not into the block that made them (d23358d2c): a thread asleep in one holds no code
 # buffer, and an old buffer only such threads hold goes back to Pinguin at once instead of filling its memory.
+# The thunks (x86 programs' libGL and libvulkan, which call the ARM64 ones, and FEX's x86 vDSO) are FEX's, unchanged by
+# the fork: Steam's FEX-Emu builds the same, so no x86 program needs it. thunkgen, which writes their code at build time,
+# is built for this PC (thunkgen/CMakeLists.txt) and given to the ARM64 build (2a88c30a9); the guest side is x86-64,
+# this PC's own architecture.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
-# $MD_NATIVE_CACHE/fex-pinguin (default ~/.cache/pinguin-native), where ios/tools/package.py takes them from.
+# $MD_NATIVE_CACHE/fex-pinguin (default ~/.cache/pinguin-native), the thunks in its usr/ as FEX lays them out, where
+# ios/tools/package.py takes them from.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=d23358d2ce6bf14355b491d98238650466d982f8
+COMMIT=2a88c30a97a0b2a4c46ad4ac844b245c96d57485
 OUT=$CACHE/fex-pinguin
 
 if [ ! -d "$SRC/.git" ]; then
@@ -37,15 +42,32 @@ git -C "$SRC" submodule update -q --init --recursive
 docker build -q -t pinguin-fexbuild "$HERE" > /dev/null
 docker run --rm --user "$(id -u):$(id -g)" -v "$SRC:/src" -v "$HERE:/tc:ro" -w /src pinguin-fexbuild bash -c '
 set -e
-if [ ! -f build-arm64/build.ninja ]; then
-    cmake -S . -B build-arm64 -G Ninja -DCMAKE_TOOLCHAIN_FILE=/tc/toolchain-aarch64.cmake -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_STEAM_SUPPORT=ON -DBUILD_TESTING=OFF -DBUILD_THUNKS=OFF -DBUILD_FEXCONFIG=OFF -DENABLE_CCACHE=OFF \
-        -DTUNE_CPU=none -DTUNE_ARCH=generic -DOVERRIDE_VERSION=FEX-2607-76-g37265b1 \
-        -DOVERRIDE_HASH=37265b109a4bba9e10241972dfcb3d1fdb8f3f9a > build-arm64.configure.log
+if [ ! -f build-thunkgen/build.ninja ]; then
+    cmake -S /tc/thunkgen -B build-thunkgen -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 \
+        -DCMAKE_CXX_COMPILER=clang++-19 -DFEX_SOURCE=/src > build-thunkgen.configure.log
 fi
-nice -n 15 ninja -C build-arm64 -j "${JOBS:-8}" FEX FEXServer > build-arm64.log
+nice -n 15 ninja -C build-thunkgen thunkgen > build-thunkgen.log
+# thunkgen reads the host side of the thunks as ARM64 code.
+THUNKGEN_EXTRA_FLAGS=--target=aarch64-linux-gnu cmake -S . -B build-arm64 -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=/tc/toolchain-aarch64.cmake -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_STEAM_SUPPORT=ON -DBUILD_TESTING=OFF -DBUILD_THUNKS=ON -DBUILD_FEXCONFIG=OFF -DENABLE_CCACHE=OFF \
+    -DTHUNKGEN_EXECUTABLE=/src/build-thunkgen/generator/thunkgen \
+    -DTUNE_CPU=none -DTUNE_ARCH=generic -DOVERRIDE_VERSION=FEX-2607-76-g37265b1 \
+    -DOVERRIDE_HASH=37265b109a4bba9e10241972dfcb3d1fdb8f3f9a > build-arm64.configure.log
+nice -n 15 ninja -C build-arm64 -j "${JOBS:-8}" FEX FEXServer GL-host-64 vulkan-host-64 > build-arm64.log
+if [ ! -f build-guest64/build.ninja ]; then
+    cmake -S ThunkLibs/GuestLibs -B build-guest64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBITNESS=64 \
+        -DENABLE_CLANG_THUNKS=ON -DCMAKE_TOOLCHAIN_FILE=/src/Data/CMake/toolchain_x86_64.cmake \
+        -DFEX_PROJECT_SOURCE_DIR=/src -DGENERATOR_EXE=/src/build-thunkgen/generator/thunkgen -DX86_DEV_ROOTFS=/ \
+        > build-guest64.configure.log
+fi
+nice -n 15 ninja -C build-guest64 GL-guest vulkan-guest VDSO-guest > build-guest64.log
 '
-mkdir -p "$OUT"
+rm -rf "$OUT/usr"
+mkdir -p "$OUT/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks" "$OUT/usr/share/fex-emu/GuestThunks"
 cp "$SRC/build-arm64/Bin/FEX" "$SRC/build-arm64/Bin/FEXServer" "$OUT/"
+cp "$SRC"/build-arm64/HostLibs_64/lib{GL,vulkan}-host.so "$OUT/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/"
+cp "$SRC"/build-guest64/lib{GL,vulkan,VDSO}-guest.so "$OUT/usr/share/fex-emu/GuestThunks/"
+cp "$SRC/Data/ThunksDB.json" "$OUT/usr/share/fex-emu/"
 echo "$COMMIT" > "$OUT/COMMIT"
-file "$OUT/FEX" "$OUT/FEXServer"
+file "$OUT/FEX" "$OUT/FEXServer" "$OUT"/usr/*/*/fex-emu/*/*.so "$OUT"/usr/share/fex-emu/*/*.so
