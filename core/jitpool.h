@@ -44,6 +44,11 @@ void md_jit_written(uint64_t addr, size_t len);
 // Whether addr is in FEX's code memory, either view: always writable where it is written, so a fork's restore must not
 // re-protect it (on Linux the one view is also where it runs).
 bool md_jit_pool_page(uint64_t addr);
+// Whether pc in FEX's code run as it is follows a call (bl, blr): a return lands there, after which x16/x17 hold
+// nothing, so md_lookup's table may enter it. Any other place is entered with every register exact: FEX's code
+// (translated, in memory of its own once the layer's is full) jumps and returns to its dispatcher with x86
+// registers in x16/x17.
+bool md_jit_return_site(uint64_t pc);
 
 long md_jit_syscall(md_ctx *ctx);
 // Gives back everything p was given (it ended, or replaced its image).

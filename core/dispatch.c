@@ -20,9 +20,8 @@ void (*md_guest_leave)(md_ctx *ctx);
 void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
     static int verify = -1;
     if (verify < 0) verify = getenv("MD_NATIVE_VERIFY") != NULL;
-    // Whether the context holds every register as guest code left it. Not after an exit through md_lookup: a call or
-    // a return (translated code's, or a thunk's in FEX's code), where x16 and x17 hold nothing the code needs. A br's
-    // exit (md_lookup_br) is exact.
+    // Whether the context holds every register as guest code left it: FEX's code run as it is is then entered with
+    // all of them (md_native_resume), x16/x17 among them, where FEX keeps x86 registers.
     bool exact = true;
     while (!ctx->terminate) {
         // A request to leave translated code is served here: deliver what it was for before going back in.
@@ -49,7 +48,7 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
         // FEX's code, run as it is (core/jitpool.c).
         bool native = md_jit_native(ctx->pc);
         void *entry = native ? (void *)(uintptr_t)ctx->pc : md_cache_lookup(ctx->pc);
-        if (native) md_cache_note_native(ctx->pc);
+        if (native && md_jit_return_site(ctx->pc)) md_cache_note_native(ctx->pc);
         if (!entry) {
             atomic_fetch_sub(&md_in_guest, 1);
             if (md_guest_leave) md_guest_leave(ctx);
@@ -76,7 +75,9 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             reason = md_enter(ctx, entry);
         }
         __atomic_store_n(&ctx->running, 0, __ATOMIC_RELEASE);
-        exact = reason != MD_EXIT_LOOKUP || ctx->exit_rec == (uint64_t)(uintptr_t)md_lookup_exact_rec;
+        // Every exit leaves the context exact (a lookup miss as well: translated code spilled x16/x17 there). Returns
+        // into FEX's code run as it is come back through md_lookup's table after the first, without leaving.
+        exact = true;
         atomic_fetch_sub(&md_in_guest, 1);
         if (md_guest_leave) md_guest_leave(ctx);
         switch (reason) {

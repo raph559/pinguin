@@ -87,6 +87,12 @@ void md_jit_written(uint64_t addr, size_t len) {
     else if (addr - md_native_lo < size) md_host_jit_flush((void *)(uintptr_t)addr, len);
 }
 
+bool md_jit_return_site(uint64_t pc) {
+    if (!md_jit_native(pc) || pc - 4 < md_native_lo) return false;
+    uint32_t w = *(const uint32_t *)(uintptr_t)(pc - 4);
+    return (w & 0xfc000000u) == 0x94000000u || (w & 0xfffffc1fu) == 0xd63f0000u;  // bl, blr
+}
+
 bool md_jit_pool_page(uint64_t addr) {
     if (!region.size) return false;
     uint64_t rx = rx_base(), rw = (uint64_t)(uintptr_t)region.rw;
