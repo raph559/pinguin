@@ -1,4 +1,10 @@
 #pragma once
+#include <stddef.h>
+struct md_proc;
+struct md_thread;
+// What a thread blocked in a system call waits in, as " in futex(0x...) word W, owner if a mutex T from
+// module+offset < ..." (empty when it runs). Caller holds p->lock.
+void md_thread_wait_where(struct md_proc *p, struct md_thread *t, char *out, size_t cap);
 #include "dispatch.h"
 #include "proc.h"
 

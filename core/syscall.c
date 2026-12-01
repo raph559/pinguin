@@ -128,6 +128,50 @@ long md_syscall(md_ctx *ctx) {
     return -MD_ENOSYS;
 }
 
+// Whether [addr, addr + len) lies in p's readable memory. Caller holds p->lock.
+static bool readable(struct md_proc *p, uint64_t addr, uint64_t len) {
+    if (!addr || addr + len < addr) return false;
+    size_t lo = 0, hi = p->nmaps;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (p->maps[mid].end <= addr) lo = mid + 1; else hi = mid;
+    }
+    return lo < p->nmaps && p->maps[lo].start <= addr && addr + len <= p->maps[lo].end &&
+           (p->maps[lo].prot & MD_PROT_READ);
+}
+
+void md_thread_wait_where(struct md_proc *p, struct md_thread *t, char *out, size_t cap) {
+    out[0] = 0;
+    int nr = t->in_syscall - 1;
+    if (nr < 0 || cap < 64) return;
+    size_t n = (size_t)snprintf(out, cap, " in %s(0x%llx)", names[nr] ? names[nr] : "?",
+                                (unsigned long long)t->ctx.x[0]);
+    // A glibc mutex: its word, then the count, then the owner's tid (struct __pthread_mutex_s).
+    if (names[nr] && !strcmp(names[nr], "futex") && readable(p, t->ctx.x[0], 12)) {
+        const int32_t *word = (const int32_t *)(uintptr_t)t->ctx.x[0];
+        n += (size_t)snprintf(out + n, cap - n, " word %d, owner if a mutex %d", word[0], word[2]);
+    }
+    // Who called: the return address, then the frame records' (x29 chain), as module+offset.
+    uint64_t pcs[6] = {t->ctx.x[30] & 0xffffffffffffull}, fp = t->ctx.x[29];
+    int npcs = 1;
+    for (int i = 0; i < 5 && (fp & 7) == 0 && readable(p, fp, 16); i++) {
+        const uint64_t *rec = (const uint64_t *)(uintptr_t)fp;
+        if (!rec[1] || rec[0] <= fp) break;
+        pcs[npcs++] = rec[1] & 0xffffffffffffull;  // without the pointer authentication code in the top bits
+        fp = rec[0];
+    }
+    n += (size_t)snprintf(out + n, cap - n, " from");
+    for (int i = 0; i < npcs && n + 48 < cap; i++) {
+        char where[160];
+        if (md_mm_describe_pc(pcs[i], where, sizeof(where))) {
+            const char *slash = strrchr(where, '/');
+            n += (size_t)snprintf(out + n, cap - n, "%s %s", i ? " <" : "", slash ? slash + 1 : where);
+        } else {
+            n += (size_t)snprintf(out + n, cap - n, "%s 0x%llx", i ? " <" : "", (unsigned long long)pcs[i]);
+        }
+    }
+}
+
 static void dump_proc(struct md_proc *p, void *arg) {
     (void)arg;
     // A stuck thread must not stop the dump: that thread is what it should show.

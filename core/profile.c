@@ -7,6 +7,7 @@
 #include "proc.h"
 #include "procs.h"
 #include "translate.h"
+#include "syscall.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -189,6 +190,12 @@ void md_profile_stall(struct md_proc *p, struct md_thread *caller, uint64_t wait
         classify(best_key, where, sizeof(where));
         n += snprintf(line + n, sizeof(line) - (size_t)n, ", most at %s;", where);
     }
-    pthread_mutex_unlock(&p->lock);
     md_log(p, "%s", line);
+    // What every thread that is blocked now waits in, and who called: the thread a stalled one waits on shows here.
+    for (struct md_thread *t = p->threads; t; t = t->next) {
+        char wait[400];
+        md_thread_wait_where(p, t, wait, sizeof(wait));
+        if (wait[0]) md_log(p, "stall:   tid %d (%s)%s", t->tid, t->name[0] ? t->name : "?", wait);
+    }
+    pthread_mutex_unlock(&p->lock);
 }
