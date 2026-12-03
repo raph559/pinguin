@@ -514,10 +514,18 @@ void md_native_set_presenter(md_native_present_fn present, void *context) {
     __atomic_store_n(&presenter, present, __ATOMIC_RELEASE);
 }
 
+// The rate shown frames are to be paced to from now on (md_native_set_pace), 0 when the guest keeps its own.
+static uint32_t pace_hz;
+
+void md_native_set_pace(unsigned hz) {
+    __atomic_store_n(&pace_hz, hz >= 24 && hz <= 240 ? hz : 0, __ATOMIC_RELAXED);
+}
+
 static void note_present(uint64_t image, uint32_t width, uint32_t height);
 static void trace_submit(void *queue, uint32_t count, const void *infos, int version2);
 
 // The guest's frame in `image`, rendered already: 1 when shown (or dropped while paused), 0 when it must go through X.
+// Shown while a rate is set (md_native_set_pace), that rate instead of 1: the guest paces its frames to it.
 static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     md_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
     if (!present) return 0;
@@ -528,7 +536,9 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     note_present((uint64_t)image, width, height);
     void *texture = image;  // without MoltenVK (the PC's tests), the image itself
     if (image_texture) image_texture(image, &texture);
-    return texture && present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE)) ? 1 : 0;
+    if (!texture || !present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
+    uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
+    return hz ? hz : 1;
 }
 
 typedef int (*submit_function)(void *queue, uint32_t count, const void *infos, uint64_t fence);

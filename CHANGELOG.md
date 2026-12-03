@@ -4,6 +4,36 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 210
+
+- Render has DLSS's presets, by the same names and shares of the screen's width and height: Native 100%, Ultra Quality 77%, Quality 66.7%, Balanced 58%, Performance 50%, Ultra Performance 33.3%.
+  - NSUserDefaults `renderScale` is now a percent that need not be whole (`PinguinRenderSizeAt`). A saved 75 still works and shows as "75%".
+  - The bench's own render sizes are unchanged.
+- Frame generation has a multiplier (NSUserDefaults `frameGenerationMultiplier`): x2 (the default, as before), x3, x4, or auto.
+  - With xN the game is paced to the screen's rate divided by N (40 frames a second with x3 on 120 Hz, 30 with x4), and N-1 frames are made between each two of its frames.
+  - The motion is found once per pair of game frames. Each made frame is then only composed, at a third and two thirds of the way with x3, at each quarter with x4 (`encode:at:in:` in `ios/App/FrameGen.m`).
+  - The motion found for the frame halfway is read where each point is halfway before it is moved. At 0.5 the result is the same as before.
+  - The frames of a game frame are spaced evenly over its interval, in whole refreshes (build 209's spacing, generalised).
+  - The layer has three drawables. With x3 and x4, the thread that shows the game's frames waits a refresh or two for one, while the game draws its next frame.
+- Auto starts at x2.
+  - It adds a frame when the game draws under 90% of its rate for two windows of a second in a row: under 54 with x2, under 36 with x3.
+  - After 15 s it tries one frame fewer. It keeps that if the game holds the higher rate for three windows, and goes back at the first window under it. Each failed try doubles the wait, up to 120 s.
+  - It does not try fewer while iOS reports serious or critical heat.
+  - Windows with a frame 150 ms or more after the one before (loading, a pause) do not count.
+- The game's rate can change while it runs (`md_native_set_pace`).
+  - `mdh_vk_present` answers with the rate to pace to, from 24 to 240, instead of 1. The guest's `pace()` in `vk/guest_wsi.c` uses it from the next frame.
+  - Programs started without it keep `MD_DISPLAY_HZ`.
+- Every multiplier change is logged as "frame generation x2 -> x3 (auto | chosen)". The line gives why, the game's measured rate, the new rate and the heat.
+  - The 5 s screen report ends with "multiplier xN (auto), game paced to R". "their GPU" is now per game frame: the search plus every compose.
+- The multiplier and the preset can be changed in game from the HUD menu (Made frames), or from the home screen while a session makes frames.
+- The bench is unchanged: one frame between each two, presets in turn.
+- The home screen is laid out again:
+  - Minecraft, Steam and Bench on top.
+  - The twelve tests in a grid of four.
+  - The four settings (Render, Scale, FPS max, Frame gen) as buttons that show their value and open a menu to choose directly, instead of cycling through values with each tap.
+  - The settings stay usable while a session runs.
+- Not yet run on the phone.
+
 ### Build 208
 
 - Minecraft outside the bench runs `mc1710/launch-play.json` when it is there, and `launch.json` otherwise; the session log says so. The bench always runs `launch.json`, Mojang's own jars, so its runs stay comparable.

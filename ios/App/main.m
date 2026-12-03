@@ -42,6 +42,8 @@ static NSString *const GenerationNames[GenerationModes] = {@"performance", @"bal
 static NSString *const GenerationTitles[GenerationModes] = {@"Performance", @"Balanced", @"Quality", @"Off"};
 static const FrameGenSetting GenerationSettings[GenerationOff] = {FrameGenSettingPerformance, FrameGenSettingBalanced,
                                                                   FrameGenSettingQuality};
+// Auto's multiplier (Screen pace:joined:): seconds after adding frames before trying fewer, and the most it waits.
+static const double AutoFirstWait = 15, AutoLongestWait = 120;
 
 @interface Screen : UIView <UIKeyInput, PerformanceHUDSource>
 @property(nonatomic) MDRFB *rfb;
@@ -70,13 +72,19 @@ static const FrameGenSetting GenerationSettings[GenerationOff] = {FrameGenSettin
 // The bench's frame generation (FrameGen.h). The check runs before the game, at its size, on the picture at path (or
 // made-up blocks when there is none); NO in *passed when it failed or was too slow.
 - (NSString *)checkFrameGeneration:(CGSize)size picture:(NSString *)path passed:(BOOL *)passed;
-// A frame made between each two of the game's, which draws at gameRate (half the screen's rate). With cycle (the
-// bench), the presets and none in turn, a screen report (5 s) each, so each 20 s of the run holds all four on much the
-// same scene; without, the chosen preset (playing). NO ends it. NO when the generator's shaders do not build on this
-// device.
-- (BOOL)generateFrames:(BOOL)generate gameRate:(NSInteger)gameRate cycle:(BOOL)cycle;
+// Frames made between each two of the game's, on a screen refreshing screenRate times a second. With cycle (the
+// bench), one between each two (the game at half the screen's rate), the presets and none in turn, a screen report
+// (5 s) each, so each 20 s of the run holds all four on much the same scene; without, the chosen preset and multiplier
+// (playing: PinguinFrameGenerationPreset, PinguinFrameGenerationMultiplier). NO ends it. NO when the generator's
+// shaders do not build on this device.
+- (BOOL)generateFrames:(BOOL)generate screenRate:(NSInteger)screenRate cycle:(BOOL)cycle;
 @property(atomic, readonly) BOOL generating;      // frames are being made this session (generateFrames:)
 @property(atomic) int shownGeneration;            // while generating without cycle: the GenerationMode shown
+// Playing: the frames shown for each of the game's, 2, 3 or 4, or 0 for auto, from the next game frame. The game is
+// then paced to the screen's rate divided by it (md_native_set_pace). Every change is logged, auto's too.
+- (void)useMultiplier:(int)multiplier;
+@property(atomic, readonly) int multiplier;  // the setting: 2, 3, 4, or 0 (auto)
+@property(atomic, readonly) int factor;      // the frames shown for each of the game's now (auto's choice): 2 to 4
 @property(atomic, copy) NSString *dumpDirectory;  // where a few made frames go with their neighbours (Bench-fg-*.png)
 - (NSString *)frameGenerationCheck;               // the check's report while generating, else nil
 @end
@@ -207,7 +215,17 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     NSString *_generatorCheck;
     atomic_bool _generate, _generationCycles;
     _Atomic int _generationMode;  // the GenerationMode now (on the bench, in this 5 s)
-    _Atomic long _gameRate;
+    _Atomic long _gameRate;       // the rate the game is paced to: the screen's divided by _factor
+    long _screenRate;             // the screen's rate while generating (generateFrames:)
+    _Atomic int _multiplier;      // the setting (useMultiplier:): 2 to 4, or 0 for auto
+    _Atomic int _factor;          // the frames shown for each of the game's now, 2 to 4: only the presenter thread
+                                  // changes it once frames are made (changeFactor:)
+    _Atomic int _factorWanted;    // a setting chosen since the last game frame (useMultiplier:), -1 for none
+    // Auto, on the presenter thread: the game's rate over windows of about a second in which it drew without a break.
+    uint64_t _windowStart, _tryFewerAt;  // uptime ns; when auto next tries fewer frames
+    unsigned _windowFrames, _slowWindows, _heldWindows;
+    BOOL _windowBroken, _tryingFewer;
+    double _autoWait;  // seconds after adding frames before trying fewer, doubled after each try that failed
     unsigned _generationReports;
     int _generatorWasMode;
     uint64_t _lastGameFrameAt;
@@ -845,9 +863,19 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     return _generatorCheck;
 }
 
-- (BOOL)generateFrames:(BOOL)generate gameRate:(NSInteger)gameRate cycle:(BOOL)cycle {
+- (BOOL)generateFrames:(BOOL)generate screenRate:(NSInteger)screenRate cycle:(BOOL)cycle {
     if (generate && !_generator) _generator = [FrameGenerator generatorWithDevice:_device error:NULL];
-    atomic_store(&_gameRate, (long)gameRate);
+    // Playing, the multiplier chosen (auto starts at 2): the engine started the game at the screen's rate divided by
+    // it (MD_DISPLAY_HZ). The bench makes one frame between each two, as always.
+    int multiplier = cycle ? 2 : (int)PinguinFrameGenerationMultiplier();
+    int factor = multiplier ?: 2;
+    _screenRate = MAX(screenRate, 2);
+    atomic_store(&_multiplier, multiplier);
+    atomic_store(&_factor, factor);
+    atomic_store(&_factorWanted, -1);
+    atomic_store(&_gameRate, generate ? _screenRate / factor : (long)screenRate);
+    [self restartAuto:0];
+    if (!generate || cycle) md_native_set_pace(0);
     _generationReports = 0;
     for (int i = 0; i < GenerationOff; i++) atomic_store(&_dumps[i], 0);
     _madeSinceProbe = 0;
@@ -860,6 +888,127 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
 }
 
 - (BOOL)generating { return atomic_load(&_generate); }
+- (int)multiplier { return atomic_load(&_multiplier); }
+- (int)factor { return atomic_load(&_factor); }
+
+- (void)useMultiplier:(int)multiplier {
+    if (multiplier != 0 && (multiplier < 2 || multiplier > 4)) multiplier = 2;
+    atomic_store(&_multiplier, multiplier);
+    if (atomic_load(&_generate) && !atomic_load(&_generationCycles)) atomic_store(&_factorWanted, multiplier);
+}
+
+// A line for the log from any thread (the screen's log block runs on the main thread).
+- (void)note:(NSString *)line {
+    void (^log)(NSString *) = self.log;
+    if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
+}
+
+static NSString *heat_name(void) {
+    static NSString *const names[] = {@"nominal", @"fair", @"serious", @"critical"};
+    NSInteger state = NSProcessInfo.processInfo.thermalState;
+    return state >= 0 && state <= 3 ? names[state] : @"unknown";
+}
+
+// Auto's windows start over (a new setting or factor); the next try at fewer frames is `wait` seconds away.
+- (void)restartAuto:(double)wait {
+    _windowStart = 0;
+    _windowFrames = _slowWindows = _heldWindows = 0;
+    _windowBroken = _tryingFewer = NO;
+    _autoWait = wait > 0 ? wait : AutoFirstWait;
+    _tryFewerAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)(_autoWait * 1e9);
+}
+
+// The presenter thread: from the next frame, `factor` frames are shown for each of the game's, and the game is paced
+// to the screen's rate divided by it. Logged with why.
+- (void)changeFactor:(int)factor because:(NSString *)why {
+    int was = atomic_exchange(&_factor, factor);
+    long rate = _screenRate / factor;
+    atomic_store(&_gameRate, rate);
+    _gameInterval = 0;
+    _windowStart = 0;
+    md_native_set_pace((unsigned)rate);
+    int multiplier = atomic_load(&_multiplier);
+    [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation x%d -> x%d (%@): the game is paced to %ld "
+                                          @"frames a second, %d made between each two of its frames; %@; heat %@",
+                                          was, factor, multiplier ? @"chosen" : @"auto", rate, factor - 1, why,
+                                          heat_name()]];
+}
+
+// The presenter thread, at each game frame while playing: a setting chosen since the last frame, then auto's choice.
+// Auto adds a frame when the game drew under 90% of its rate for two windows of a second in a row, and after a while
+// (AutoFirstWait, doubled after each try that failed, up to AutoLongestWait) tries one frame fewer, unless the phone is
+// hot (serious or critical): kept if the game holds the higher rate for three windows, given up at its first window
+// under it. Windows with a break (a frame 150 ms or more after the one before: loading, a pause) do not count.
+- (void)pace:(uint64_t)now joined:(BOOL)joined {
+    int wanted = atomic_exchange(&_factorWanted, -1);
+    if (wanted >= 0) {
+        int factor = wanted ?: atomic_load(&_factor);
+        [self restartAuto:0];
+        [self changeFactor:factor because:wanted ? @"set in the menu"
+                                                 : @"auto set in the menu: it starts from the frames made now"];
+        return;
+    }
+    // Not with made frames off in the HUD menu (the game's frames alone, to compare): the game keeps its rate.
+    if (atomic_load(&_multiplier) != 0 || atomic_load(&_generationMode) == GenerationOff) {
+        _windowStart = 0;
+        return;
+    }
+    if (!_windowStart) {
+        _windowStart = now;
+        _windowFrames = 0;
+        _windowBroken = NO;
+        return;
+    }
+    _windowFrames++;
+    if (!joined) _windowBroken = YES;
+    double seconds = (now - _windowStart) / 1e9;
+    if (seconds < 1.0) return;
+    double rate = _windowFrames / seconds;
+    BOOL broken = _windowBroken;
+    _windowStart = now;
+    _windowFrames = 0;
+    _windowBroken = NO;
+    if (broken) return;
+    int factor = atomic_load(&_factor);
+    double cap = (double)_screenRate / factor;
+    BOOL slow = rate < cap * 0.9;
+    if (_tryingFewer) {
+        if (slow) {
+            _tryingFewer = NO;
+            _autoWait = MIN(_autoWait * 2, AutoLongestWait);
+            _tryFewerAt = now + (uint64_t)(_autoWait * 1e9);
+            [self changeFactor:factor + 1
+                       because:[NSString stringWithFormat:@"the game drew %.1f frames a second trying x%d, under %.0f; "
+                                                          @"next try in %.0f s", rate, factor, cap * 0.9, _autoWait]];
+        } else if (++_heldWindows >= 3) {
+            _tryingFewer = NO;
+            _autoWait = AutoFirstWait;
+            _tryFewerAt = now + (uint64_t)(_autoWait * 1e9);
+            [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation x%d (auto): the game holds %.1f "
+                                                  @"frames a second, staying", factor, rate]];
+        }
+        return;
+    }
+    if (slow) {
+        if (factor < 4 && ++_slowWindows >= 2) {
+            _slowWindows = 0;
+            _tryFewerAt = now + (uint64_t)(_autoWait * 1e9);
+            [self changeFactor:factor + 1
+                       because:[NSString stringWithFormat:@"the game drew %.1f frames a second, under %.0f",
+                                                          rate, cap * 0.9]];
+        }
+        return;
+    }
+    _slowWindows = 0;
+    if (factor > 2 && now >= _tryFewerAt && NSProcessInfo.processInfo.thermalState < NSProcessInfoThermalStateSerious) {
+        _tryingFewer = YES;
+        _heldWindows = 0;
+        [self changeFactor:factor - 1
+                   because:[NSString stringWithFormat:@"trying whether the game holds %.0f frames a second (it drew "
+                                                      @"%.1f of %.0f)", (double)_screenRate / (factor - 1), rate, cap]];
+    }
+}
+
 - (int)shownGeneration { return atomic_load(&_generationMode); }
 - (void)setShownGeneration:(int)mode {
     if (!atomic_load(&_generationCycles) && mode >= 0 && mode < GenerationModes) atomic_store(&_generationMode, mode);
@@ -1000,9 +1149,19 @@ enum { DumpsEach = 2, WarmFrames = 30 };
     }];
 }
 
-// With generation on: the game's frame is copied (the guest waits for that copy alone), a frame halfway between it and
-// the previous one is made and shown for a refresh, then the game's frame for a refresh. Off: the game's frame alone,
-// for two refreshes, as without generation.
+// Frame j of the `factor` shown for a game frame (the made ones in order, then the game's, last) goes up
+// lround((j - 1) total / factor) refreshes after the first, total being the refreshes they share: the wait before it
+// (j >= 2), as presentDrawable:afterMinimumDuration: takes it. Half a refresh short of a wait of several, so it lands on
+// that refresh and not the next.
+static double wait_before(int j, double total, int factor, double display) {
+    long gap = lround((j - 1) * total / factor) - lround((j - 2) * total / factor);
+    return gap <= 1 ? 1.0 / display : (gap - 0.5) / display;
+}
+
+// With generation on: the game's frame is copied (the guest waits for that copy alone), the frames between it and the
+// previous one are made (one halfway with x2; at a third and two thirds with x3; at each quarter with x4) and each shown
+// for a refresh, then the game's frame for a refresh. The motion is found once, each frame then only composed. Off:
+// the game's frame alone, for as many refreshes, as without generation.
 - (void)presentGenerating:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height output:(CGSize)output
                   tracing:(double)traceEntered {
     double entered = CACurrentMediaTime();
@@ -1011,9 +1170,12 @@ enum { DumpsEach = 2, WarmFrames = 30 };
     FrameGenerator *generator = _generator;
     int mode = atomic_load(&_generationMode);
     BOOL on = generator && mode != GenerationOff;
-    double game = (double)MAX(atomic_load(&_gameRate), 1), display = (double)MAX(atomic_load(&_frameRate), 1);
+    BOOL cycle = atomic_load(&_generationCycles);
+    double display = (double)MAX(atomic_load(&_frameRate), 1);
+    double game = (double)MAX(atomic_load(&_gameRate), 1);
     // A frame long after the previous one (the game loading, or compiling) is not joined to it.
     BOOL steady = _lastGameFrameAt && start - _lastGameFrameAt < (uint64_t)(2.5e9 / game);
+    BOOL joined = _lastGameFrameAt && start - _lastGameFrameAt < 150000000u;
     if (steady) {
         double gap = (start - _lastGameFrameAt) / 1e9;
         _gameInterval = _gameInterval > 0 ? _gameInterval * 0.875 + gap * 0.125 : gap;
@@ -1021,6 +1183,11 @@ enum { DumpsEach = 2, WarmFrames = 30 };
         _gameInterval = 0;
     }
     _lastGameFrameAt = start;
+    if (!cycle) {
+        [self pace:start joined:joined];  // may change the factor and the game's rate from this frame on
+        game = (double)MAX(atomic_load(&_gameRate), 1);
+    }
+    int factor = cycle ? 2 : MIN(MAX(atomic_load(&_factor), 2), 4);
     if (mode != _generatorWasMode || !steady) {
         [generator reset];
         if (mode < GenerationOff) generator.setting = GenerationSettings[mode];
@@ -1043,29 +1210,38 @@ enum { DumpsEach = 2, WarmFrames = 30 };
         [copy commit];
         made = latest != texture && generator.ready;
     }
-    if (made) {
-        // All stages in one command buffer, which carries the totals and any dump.
+    // The refreshes this game frame's frames share: one each, or the game's recent interval when it is slower, so a
+    // game at 32 frames a second with x2 has each shown 2 refreshes (16.7 ms, then the rest) rather than 8.3 ms then
+    // 23 ms, which looks like stutter.
+    double total = MAX((double)factor, _gameInterval * display);
+    int shownMade = 0;
+    for (int k = 1; made && k < factor; k++) {
+        // The first with all stages, in one command buffer that carries the totals and any dump; the others composed
+        // from the same motion, each after the one before was shown (they share the output texture).
         id<MTLCommandBuffer> work = [_commands commandBuffer];
         work.label = GPUPartNames[PartMade];
-        id<MTLTexture> between = [generator encode:FrameGenAll in:work];
+        id<MTLTexture> between = [generator encode:k == 1 ? FrameGenAll : FrameGenCompose at:(float)k / factor in:work];
         [self timeSpan:1 buffer:work];
-        id<MTLBuffer> totals = generator.lastTotals;
-        if (between) _madeSinceReset++;
-        if (between && self.dumpDirectory && atomic_load(&_dumps[mode]) < DumpsEach && !atomic_load(&_dumping) &&
-            _madeSinceReset >= WarmFrames && entered - _lastDumpAt >= 3 && atomic_load(&_lastMotionMilli) >= 3000)
-            dumped = between;
-        [work addCompletedHandler:^(id<MTLCommandBuffer> done) {
-            if (done.status != MTLCommandBufferStatusCompleted) return;
-            FrameGenTotals t = [FrameGenerator totalsIn:totals];
-            atomic_fetch_add(&self->_measuredFrames, 1);
-            atomic_fetch_add(&self->_motionMilli, (uint64_t)(t.motion * 1e3));
-            atomic_fetch_add(&self->_costMicro, (uint64_t)(t.cost * 1e6));
-            if (t.cut) atomic_fetch_add(&self->_cutFrames, 1);
-            atomic_store(&self->_lastMotionMilli, (uint64_t)(t.motion * 1e3));
-        }];
+        if (k == 1) {
+            id<MTLBuffer> totals = generator.lastTotals;
+            if (between) _madeSinceReset++;
+            if (between && factor == 2 && self.dumpDirectory && atomic_load(&_dumps[mode]) < DumpsEach &&
+                !atomic_load(&_dumping) && _madeSinceReset >= WarmFrames && entered - _lastDumpAt >= 3 &&
+                atomic_load(&_lastMotionMilli) >= 3000)
+                dumped = between;
+            [work addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                if (done.status != MTLCommandBufferStatusCompleted) return;
+                FrameGenTotals t = [FrameGenerator totalsIn:totals];
+                atomic_fetch_add(&self->_measuredFrames, 1);
+                atomic_fetch_add(&self->_motionMilli, (uint64_t)(t.motion * 1e3));
+                atomic_fetch_add(&self->_costMicro, (uint64_t)(t.cost * 1e6));
+                if (t.cut) atomic_fetch_add(&self->_cutFrames, 1);
+                atomic_store(&self->_lastMotionMilli, (uint64_t)(t.motion * 1e3));
+            }];
+        }
         [work commit];
         // On the bench, about once a second, the clock probe right after the made frame's work.
-        if (atomic_load(&_generationCycles) && ++_madeSinceProbe >= 60) {
+        if (k == 1 && cycle && ++_madeSinceProbe >= 60) {
             _madeSinceProbe = 0;
             id<MTLCommandBuffer> probe = [_commands commandBuffer];
             probe.label = GPUPartNames[PartProbe];
@@ -1081,21 +1257,20 @@ enum { DumpsEach = 2, WarmFrames = 30 };
             }];
             [probe commit];
         }
+        // With x3 and x4 more frames are on their way than the layer has drawables (3): this waits a refresh or two
+        // for one, on the thread that shows the game's frames, while the game draws its next.
         id<CAMetalDrawable> drawable = between ? [layer nextDrawable] : nil;
-        made = drawable && drawable.texture.width == output.width && drawable.texture.height == output.height;
-        if (made) {
-            id<MTLCommandBuffer> buffer = [_commands commandBuffer];
-            buffer.label = GPUPartNames[PartMadeShown];
-            made = [self show:between width:width height:height to:drawable in:buffer];
-            if (made) {
-                [self trackHUDDrawable:drawable];
-                [self watchShown:drawable made:YES entered:0];
-                [buffer presentDrawable:drawable afterMinimumDuration:1.0 / display];
-                [self timeCopy:buffer];
-                [buffer commit];
-                atomic_fetch_add(&_generatedFrames, 1);
-            }
-        }
+        if (!drawable || drawable.texture.width != output.width || drawable.texture.height != output.height) break;
+        id<MTLCommandBuffer> buffer = [_commands commandBuffer];
+        buffer.label = GPUPartNames[PartMadeShown];
+        if (![self show:between width:width height:height to:drawable in:buffer]) break;
+        [self trackHUDDrawable:drawable];
+        [self watchShown:drawable made:YES entered:0];
+        [buffer presentDrawable:drawable afterMinimumDuration:shownMade ? wait_before(k, total, factor, display) : 1.0 / display];
+        [self timeCopy:buffer];
+        [buffer commit];
+        atomic_fetch_add(&_generatedFrames, 1);
+        shownMade++;
     }
     double beforeDrawable = CACurrentMediaTime();
     id<CAMetalDrawable> drawable = [layer nextDrawable];
@@ -1122,12 +1297,7 @@ enum { DumpsEach = 2, WarmFrames = 30 };
             }
             [self trackHUDDrawable:drawable];
             [self watchShown:drawable made:NO entered:entered];
-            // After a made frame, the game's frame waits about half the game's recent interval, in whole refreshes
-            // (at least one), so the two stay on screen about as long. At 32 game frames a second on a 120 Hz screen
-            // that is 2 refreshes each (16.7 ms, then the rest of the ~31 ms) rather than 8.3 ms then 23 ms, which
-            // looks like stutter. At 60 game frames it is one refresh, as before.
-            long refreshes = made ? MAX(1L, lround(_gameInterval * display / 2)) : 0;
-            double after = !made ? 1.0 / game : refreshes == 1 ? 1.0 / display : (refreshes - 0.5) / display;
+            double after = shownMade ? wait_before(factor, total, factor, display) : 1.0 / game;
             [buffer presentDrawable:drawable afterMinimumDuration:after];
             [self timeCopy:buffer];
             [buffer commit];
@@ -1152,7 +1322,7 @@ enum { DumpsEach = 2, WarmFrames = 30 };
     uint64_t measured = atomic_exchange(&_measuredFrames, 0), motion = atomic_exchange(&_motionMilli, 0);
     uint64_t cost = atomic_exchange(&_costMicro, 0), cuts = atomic_exchange(&_cutFrames, 0);
     uint64_t presenter = atomic_exchange(&_presenterNs, 0);
-    double span[2];  // ms a made frame: the copy, and the made frame's work
+    double span[2];  // ms a game frame: the copy, and the made frames' work (search once, then each composed)
     for (int i = 0; i < 2; i++) {
         uint64_t ns = atomic_exchange(&_spanNs[i], 0);
         span[i] = measured ? ns / 1e6 / measured : 0;
@@ -1175,14 +1345,16 @@ enum { DumpsEach = 2, WarmFrames = 30 };
         @"%.2f probe ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
         @"shown %.1f game and %.1f made frames/s, %.1f ms after the frame before for game frames, %.1f for made ones, "
         @"longest %.0f ms, %u over 25 ms, %u not shown; game frame to screen %.1f ms; presenter %.2f ms a game frame "
-        @"(GPU busy above is per game frame)",
+        @"(GPU busy above is per game frame); multiplier x%d%@, game paced to %ld",
         GenerationNames[mode], made / seconds, span[1], span[0],
         measured ? motion / 1e3 / measured : 0.0, measured ? cost / 1e6 / measured : 0.0, cuts,
         part[0], part[1 + PartCopy], part[1 + PartMade], part[1 + PartMadeShown], part[1 + PartGameShown],
         part[1 + PartProbe],
         probeMin, probeMean, _generator.checkProbeUs,
         shownGame / seconds, shownMade / seconds, beforeGame * 1e3, beforeMade * 1e3, longest * 1e3, over, missed,
-        latency * 1e3, frames ? presenter / 1e6 / frames : 0.0];
+        latency * 1e3, frames ? presenter / 1e6 / frames : 0.0,
+        atomic_load(&_factor), atomic_load(&_generationCycles) ? @" (bench)" : atomic_load(&_multiplier) ? @"" : @" (auto)",
+        atomic_load(&_gameRate)];
 }
 
 // A display link asking for the screen's fastest refresh (ProMotion's 120 Hz) while frames come from the GPU: iOS
@@ -1440,7 +1612,7 @@ static const PerformanceHUDMetrics HUDDefaultMetrics =
     UIStackView *_actions;
     NSArray<NSLayoutConstraint *> *_normalLayout, *_fullLayout, *_rotatedLayout;
     UIButton *_keyboardButton, *_fullHUDButton;
-    UIButton *_frameGenButton;  // its title follows the preset the HUD menu chooses
+    UIButton *_renderPicker, *_scalePicker, *_fpsPicker, *_frameGenPicker;  // the settings (updateSettings)
     UIBarButtonItem *_hudButton, *_keyboardItem;
     PerformanceHUD *_hud;
     BOOL _fullScreen, _rotatedScreen, _benchUsesPanel;
@@ -1476,11 +1648,89 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     }
 }
 
-- (UIButton *)button:(NSString *)title action:(SEL)action {
+// A small header over a group of buttons.
+static UILabel *section_label(NSString *text) {
+    UILabel *label = [UILabel new];
+    label.text = text.uppercaseString;
+    label.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+    label.textColor = UIColor.secondaryLabelColor;
+    return label;
+}
+
+// Rows of `columns` views of one width; the last row is padded so its views keep that width.
+static UIStackView *button_grid(NSArray<UIView *> *views, NSUInteger columns, CGFloat spacing) {
+    UIStackView *rows = [UIStackView new];
+    rows.axis = UILayoutConstraintAxisVertical;
+    rows.spacing = spacing;
+    for (NSUInteger i = 0; i < views.count; i += columns) {
+        NSMutableArray<UIView *> *row = [[views subarrayWithRange:NSMakeRange(i, MIN(columns, views.count - i))] mutableCopy];
+        while (row.count < columns) [row addObject:[UIView new]];
+        UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:row];
+        line.axis = UILayoutConstraintAxisHorizontal;
+        line.distribution = UIStackViewDistributionFillEqually;
+        line.spacing = spacing;
+        [rows addArrangedSubview:line];
+    }
+    return rows;
+}
+
+static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
+    return ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
+        NSMutableDictionary<NSAttributedStringKey, id> *changed = [attributes mutableCopy];
+        changed[NSFontAttributeName] = font;
+        return changed;
+    };
+}
+
+// A game or the bench: filled, with a symbol.
+- (UIButton *)playButton:(NSString *)title image:(NSString *)symbol action:(SEL)action {
     UIButtonConfiguration *config = [UIButtonConfiguration filledButtonConfiguration];
     config.title = title;
+    config.image = [UIImage systemImageNamed:symbol];
+    config.imagePadding = 6;
+    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:13];
+    config.titleTextAttributesTransformer = font_transformer([UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]);
+    config.contentInsets = NSDirectionalEdgeInsetsMake(10, 6, 10, 6);
     UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:nil];
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+// A test: small and grey, four to a row.
+- (UIButton *)testButton:(NSString *)title action:(SEL)action {
+    UIButtonConfiguration *config = [UIButtonConfiguration grayButtonConfiguration];
+    config.title = title;
+    config.titleTextAttributesTransformer = font_transformer([UIFont systemFontOfSize:13 weight:UIFontWeightMedium]);
+    if (@available(iOS 16.0, *)) config.titleLineBreakMode = NSLineBreakByTruncatingTail;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(7, 3, 7, 3);
+    UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    button.titleLabel.minimumScaleFactor = 0.8;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+// A setting: its name and value (updateSettings), and a menu, built each time it opens, that sets it.
+- (UIButton *)picker:(NSArray<UIMenuElement *> * (^)(void))items {
+    UIButtonConfiguration *config = [UIButtonConfiguration tintedButtonConfiguration];
+    config.image = [UIImage systemImageNamed:@"chevron.up.chevron.down"];
+    config.imagePlacement = NSDirectionalRectEdgeTrailing;
+    config.imagePadding = 4;
+    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:10];
+    config.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+    config.titleTextAttributesTransformer = font_transformer([UIFont systemFontOfSize:12 weight:UIFontWeightSemibold]);
+    config.subtitleTextAttributesTransformer = font_transformer([UIFont systemFontOfSize:12 weight:UIFontWeightRegular]);
+    if (@available(iOS 16.0, *)) {
+        config.titleLineBreakMode = NSLineBreakByTruncatingTail;
+        config.subtitleLineBreakMode = NSLineBreakByTruncatingTail;
+    }
+    config.contentInsets = NSDirectionalEdgeInsetsMake(7, 10, 7, 8);
+    UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentFill;
+    button.showsMenuAsPrimaryAction = YES;
+    UIDeferredMenuElement *built = [UIDeferredMenuElement elementWithUncachedProvider:
+        ^(void (^completion)(NSArray<UIMenuElement *> *)) { completion(items()); }];
+    button.menu = [UIMenu menuWithChildren:@[built]];
     return button;
 }
 
@@ -1491,36 +1741,40 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     _engine = [PinguinEngine new];
     _text = [NSMutableString string];
 
-    NSArray<UIButton *> *tests = @[[self button:@"Self-test" action:@selector(selfTest)],
-                                   [self button:@"Mines" action:@selector(mines)],
-                                   [self button:@"GL gears" action:@selector(gears)],
-                                   [self button:@"Desktop" action:@selector(desktop)],
-                                   [self button:@"Cube" action:@selector(cube)],
-                                   [self button:@"Godot game" action:@selector(godot)],
-                                   [self button:@"Java" action:@selector(java)],
-                                   [self button:@"Minecraft" action:@selector(minecraft)]];
-    NSArray<UIButton *> *steam = @[[self button:@"Install Steam" action:@selector(installSteam)],
-                                   [self button:@"Steam" action:@selector(steam)],
-                                   [self button:@"FEX test" action:@selector(fexTest)],
-                                   [self button:@"Vulkan" action:@selector(vulkanTest)],
-                                   [self button:@"x86 cube" action:@selector(x86Cube)],
-                                   [self button:@"OpenGL" action:@selector(openGL)]];
-    NSArray<UIButton *> *settings = @[[self button:[self renderTitle] action:@selector(renderScale:)],
-                                      [self button:[self scaleTitle] action:@selector(upscaler:)],
-                                      [self button:[self fpsTitle] action:@selector(frameCap:)],
-                                      _frameGenButton = [self button:[self frameGenTitle] action:@selector(frameGeneration:)],
-                                      [self button:@"Bench" action:@selector(bench)]];
-    _buttons = [[tests arrayByAddingObjectsFromArray:steam] arrayByAddingObjectsFromArray:settings];
+    // The games, the tests in a grid, and the settings: each shows its value and its menu sets it.
+    NSArray<UIButton *> *play = @[[self playButton:@"Minecraft" image:@"cube.fill" action:@selector(minecraft)],
+                                  [self playButton:@"Steam" image:@"gamecontroller.fill" action:@selector(steam)],
+                                  [self playButton:@"Bench" image:@"speedometer" action:@selector(bench)]];
+    NSArray<UIButton *> *tests = @[[self testButton:@"Self-test" action:@selector(selfTest)],
+                                   [self testButton:@"FEX test" action:@selector(fexTest)],
+                                   [self testButton:@"Vulkan" action:@selector(vulkanTest)],
+                                   [self testButton:@"OpenGL" action:@selector(openGL)],
+                                   [self testButton:@"GL gears" action:@selector(gears)],
+                                   [self testButton:@"Cube" action:@selector(cube)],
+                                   [self testButton:@"x86 cube" action:@selector(x86Cube)],
+                                   [self testButton:@"Mines" action:@selector(mines)],
+                                   [self testButton:@"Java" action:@selector(java)],
+                                   [self testButton:@"Godot game" action:@selector(godot)],
+                                   [self testButton:@"Desktop" action:@selector(desktop)],
+                                   [self testButton:@"Install Steam" action:@selector(installSteam)]];
+    __weak Home *weakHome = self;
+    _renderPicker = [self picker:^NSArray<UIMenuElement *> *{ return [weakHome renderItems] ?: @[]; }];
+    _scalePicker = [self picker:^NSArray<UIMenuElement *> *{ return [weakHome scaleItems] ?: @[]; }];
+    _fpsPicker = [self picker:^NSArray<UIMenuElement *> *{ return [weakHome fpsItems] ?: @[]; }];
+    _frameGenPicker = [self picker:^NSArray<UIMenuElement *> *{ return [weakHome frameGenItems] ?: @[]; }];
+    [self updateSettings];
+    _buttons = [play arrayByAddingObjectsFromArray:tests];
     UIStackView *actions = [[UIStackView alloc] init];
     actions.axis = UILayoutConstraintAxisVertical;
-    actions.spacing = 8;
-    for (NSArray<UIButton *> *row in @[tests, steam, settings]) {
-        UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:row];
-        line.axis = UILayoutConstraintAxisHorizontal;
-        line.distribution = UIStackViewDistributionFillEqually;
-        line.spacing = 8;
-        [actions addArrangedSubview:line];
-    }
+    actions.spacing = 6;
+    [actions addArrangedSubview:section_label(@"Play")];
+    [actions addArrangedSubview:button_grid(play, 3, 8)];
+    [actions setCustomSpacing:12 afterView:actions.arrangedSubviews.lastObject];
+    [actions addArrangedSubview:section_label(@"Tests")];
+    [actions addArrangedSubview:button_grid(tests, 4, 6)];
+    [actions setCustomSpacing:12 afterView:actions.arrangedSubviews.lastObject];
+    [actions addArrangedSubview:section_label(@"Settings")];
+    [actions addArrangedSubview:button_grid(@[_renderPicker, _scalePicker, _fpsPicker, _frameGenPicker], 2, 6)];
 
     _screen = [Screen new];
     md_native_set_presenter(present_frame, (__bridge void *)_screen);
@@ -1685,19 +1939,39 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     // While frames are generated (the Frame gen button): the preset that makes them, at once, or none (the game's
     // frames alone, each for two refreshes), to compare. A preset chosen here is also the next sessions'.
     Screen *screen = _screen;
-    NSMutableArray<UIAction *> *presets = [NSMutableArray array];
+    NSMutableArray<UIMenuElement *> *presets = [NSMutableArray array];
     for (int mode = 0; mode < GenerationModes; mode++) {
         UIAction *preset = [UIAction actionWithTitle:GenerationTitles[mode] image:nil identifier:nil
                                              handler:^(UIAction *action) {
             screen.shownGeneration = mode;
             if (mode != GenerationOff) [defaults setInteger:mode forKey:PinguinFrameGenerationPresetKey];
             [weak updateHUDMenu];
-            [weak updateFrameGenButton];
+            [weak updateSettings];
         }];
         preset.state = screen.generating && screen.shownGeneration == mode ? UIMenuElementStateOn : UIMenuElementStateOff;
         if (!screen.generating) preset.attributes = UIMenuElementAttributesDisabled;
         [presets addObject:preset];
     }
+    // The multiplier, at once (the game's rate changes with it), and the next sessions'.
+    NSMutableArray<UIAction *> *multipliers = [NSMutableArray array];
+    static const int MultiplierChoices[] = {2, 3, 4, 0};
+    for (int i = 0; i < 4; i++) {
+        int multiplier = MultiplierChoices[i];
+        NSString *title = multiplier ? [NSString stringWithFormat:@"x%d", multiplier]
+                        : screen.generating && screen.multiplier == 0 ? [NSString stringWithFormat:@"Auto (now x%d)", screen.factor]
+                                                                      : @"Auto";
+        UIAction *choice = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
+            [defaults setInteger:multiplier forKey:PinguinFrameGenerationMultiplierKey];
+            [screen useMultiplier:multiplier];
+            [weak updateHUDMenu];
+            [weak updateSettings];
+        }];
+        choice.state = screen.generating && screen.multiplier == multiplier ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (!screen.generating) choice.attributes = UIMenuElementAttributesDisabled;
+        [multipliers addObject:choice];
+    }
+    [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                                    children:multipliers]];
     UIMenu *made = [UIMenu menuWithTitle:@"Made frames" children:presets];
     static NSString *const titles[] = {
         @"Displayed FPS", @"Frame interval", @"Frame interval graph (30 s)", @"Process RAM",
@@ -1827,7 +2101,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     [_bench abandon:@"the session was stopped"];
     _bench = nil;
     [_screen showUnpaced:NO];
-    [_screen generateFrames:NO gameRate:0 cycle:NO];
+    [_screen generateFrames:NO screenRate:0 cycle:NO];
     _screen.dumpDirectory = nil;
     [self updateHUDMenu];
     if (_screen.benchFrameRate) [_screen setHUDFrameTracking:NO];
@@ -1886,16 +2160,21 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         if (check) [view->_engine record:check];
         [view attachScreen:fd];
     };
-    // Frame generation while playing (the Frame gen button): the engine paces the game to half the screen's rate
-    // (PinguinFrameGeneration); the HUD menu shows the made frames or not.
+    // Frame generation while playing (the Frame gen setting): the engine paces the game to the screen's rate divided
+    // by the multiplier (PinguinFrameGeneration; auto starts at 2); the HUD menu changes the preset and the multiplier.
     if (!bench && PinguinFrameGeneration()) {
         NSInteger fastest = (self.view.window.screen ?: UIScreen.mainScreen).maximumFramesPerSecond;
-        [self append:[_screen generateFrames:YES gameRate:fastest / 2 cycle:NO]
-                         ? [NSString stringWithFormat:@"Frame generation, %@: games draw %ld frames a second and one "
-                                                      @"is made between each two (HUD menu: Made frames).",
-                                                      GenerationTitles[PinguinFrameGenerationPreset()].lowercaseString,
-                                                      (long)fastest / 2]
-                         : @"Frame generation: its shaders do not build on this device; games draw at half the rate."];
+        NSInteger multiplier = PinguinFrameGenerationMultiplier(), factor = multiplier ?: 2;
+        NSString *line = [_screen generateFrames:YES screenRate:fastest cycle:NO]
+            ? [NSString stringWithFormat:@"Frame generation %@, %@: games draw %ld frames a second and %ld %@ made "
+                                         @"between each two (HUD menu: Made frames).",
+                                         multiplier ? [NSString stringWithFormat:@"x%ld", (long)factor]
+                                                    : @"auto (from x2)",
+                                         GenerationTitles[PinguinFrameGenerationPreset()].lowercaseString,
+                                         (long)(fastest / factor), (long)(factor - 1), factor > 2 ? @"are" : @"is"]
+            : @"Frame generation: its shaders do not build on this device; games draw at a fraction of the rate.";
+        [self append:line];
+        [_engine record:line];
         [self updateHUDMenu];
     }
     if (kind == 3) _engine.steamGeometry = [self steamGeometry];
@@ -2171,7 +2450,7 @@ static NSArray<NSString *> *benchOutputs(void) {
     [_screen setBenchOutput:output sourceSize:source targetSize:target];
     _screen.benchFrameRate = rate;
     [_screen showUnpaced:!rate];
-    [_screen generateFrames:generate gameRate:generate ? rate / 2 : rate cycle:generate];
+    [_screen generateFrames:generate screenRate:rate cycle:generate];
     _screen.dumpDirectory = generate ? support.path : nil;
     if (rate) {
         [_screen setHUDFrameTracking:YES];
@@ -2206,99 +2485,221 @@ static NSArray<NSString *> *benchOutputs(void) {
     [self append:shown];
 }
 
-// The render scale of the next session's X screen (PinguinEngine's screen_geometry): 100, 75 and 50% in turn. Fewer
-// pixels tell whether a game waits on them (fill rate) or on its draw calls.
-- (NSString *)renderTitle {
-    NSInteger percent = [NSUserDefaults.standardUserDefaults integerForKey:@"renderScale"] ?: 100;
-    return [NSString stringWithFormat:@"Render %ld%%", (long)percent];
+// The render scale of the next session's X screen (PinguinEngine's screen_geometry): DLSS's presets, by the same
+// names and shares of the screen's width and height, and the screen's own size. Fewer pixels tell whether a game waits
+// on them (fill rate) or on its draw calls.
+static NSString *const RenderNames[] = {@"Native", @"Ultra Quality", @"Quality", @"Balanced", @"Performance",
+                                        @"Ultra Performance"};
+static const double RenderPercents[] = {100, 77, 200.0 / 3, 58, 50, 100.0 / 3};
+enum { RenderPresets = sizeof(RenderPercents) / sizeof(RenderPercents[0]) };
+
+static double render_setting(void) {
+    double percent = [NSUserDefaults.standardUserDefaults doubleForKey:@"renderScale"];
+    return percent >= 25 && percent <= 100 ? percent : 100;
 }
 
-- (void)renderScale:(UIButton *)sender {
-    NSInteger percent = [NSUserDefaults.standardUserDefaults integerForKey:@"renderScale"] ?: 100;
-    percent = percent > 75 ? 75 : percent > 50 ? 50 : 100;
-    [NSUserDefaults.standardUserDefaults setInteger:percent forKey:@"renderScale"];
-    UIButtonConfiguration *config = sender.configuration;
-    config.title = [self renderTitle];
-    sender.configuration = config;
-    [self append:[NSString stringWithFormat:@"Render scale %ld%%: the next session renders that share of the screen's "
-                                            @"width and height, scaled up to fill it.", (long)percent]];
+static NSString *percent_text(double percent) {
+    return fabs(percent - round(percent)) < 0.05 ? [NSString stringWithFormat:@"%.0f%%", percent]
+                                                 : [NSString stringWithFormat:@"%.1f%%", percent];
 }
 
-// How a frame rendered smaller than the screen (Render under 100%) is enlarged, in turn: MetalFX's spatial scaler,
-// which sharpens edges; the display's own smooth stretching; or that stretching after the app's sharpening pass
-// (Screen sharpen:), much cheaper than MetalFX. Takes effect at once.
-- (NSString *)scaleTitle {
-    NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
-    return upscaler == 1 ? @"Scale: linear" : upscaler == 2 ? @"Scale: sharp" : @"Scale: MetalFX";
+// The screen's pixels in landscape, as the X screen takes them.
+static CGSize native_landscape(void) {
+    CGSize pixels = UIScreen.mainScreen.nativeBounds.size;
+    return CGSizeMake(MAX(pixels.width, pixels.height), MIN(pixels.width, pixels.height));
 }
 
-- (void)upscaler:(UIButton *)sender {
-    NSInteger upscaler = ([NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] + 1) % 3;
-    [NSUserDefaults.standardUserDefaults setInteger:upscaler forKey:@"upscaler"];
-    [_screen useUpscaler:(int)upscaler];
-    UIButtonConfiguration *config = sender.configuration;
-    config.title = [self scaleTitle];
-    sender.configuration = config;
-    [self append:upscaler == 1 ? @"Frames rendered smaller than the screen are stretched by the display."
-               : upscaler == 2 ? @"Frames rendered smaller than the screen are sharpened, then stretched by the display."
-                               : @"Frames rendered smaller than the screen are enlarged by MetalFX."];
+- (NSString *)renderValue {
+    double percent = render_setting();
+    CGSize size = PinguinRenderSizeAt(native_landscape(), percent);
+    for (int i = 0; i < RenderPresets; i++)
+        if (fabs(percent - RenderPercents[i]) < 0.05)
+            return [NSString stringWithFormat:@"%@ %@ · %.0fx%.0f", RenderNames[i], percent_text(percent), size.width,
+                                              size.height];
+    return [NSString stringWithFormat:@"%@ · %.0fx%.0f", percent_text(percent), size.width, size.height];
 }
 
-// The most frames a second the next session shows (PinguinEngine's frame_rate): the screen's highest, 60 or 30 in
-// turn. A game that could draw more waits, and the GPU does less work and heats less.
-- (NSString *)fpsTitle {
-    NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
-    return cap ? [NSString stringWithFormat:@"FPS max %ld", (long)cap] : @"FPS max";
-}
-
-- (void)frameCap:(UIButton *)sender {
-    NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
-    cap = !cap ? 60 : cap > 30 ? 30 : 0;
-    [NSUserDefaults.standardUserDefaults setInteger:cap forKey:@"maxFps"];
-    UIButtonConfiguration *config = sender.configuration;
-    config.title = [self fpsTitle];
-    sender.configuration = config;
-    [self append:cap ? [NSString stringWithFormat:@"At most %ld frames a second from the next session.", (long)cap]
-                     : @"Frames as fast as the screen refreshes from the next session."];
-}
-
-// Frame generation from the next session (NSUserDefaults "frameGeneration", PinguinFrameGeneration): on a 120 Hz
-// screen, games draw 60 frames a second and a frame is made between each two of theirs, so 120 are shown. The button
-// goes through off and each preset (PinguinFrameGenerationPreset) in turn.
-- (NSString *)frameGenTitle {
-    static NSString *const titles[GenerationOff] = {@"Frame gen perf", @"Frame gen bal", @"Frame gen qual"};
-    return [NSUserDefaults.standardUserDefaults boolForKey:@"frameGeneration"] ? titles[PinguinFrameGenerationPreset()]
-                                                                               : @"Frame gen off";
-}
-
-- (void)updateFrameGenButton {
-    UIButtonConfiguration *config = _frameGenButton.configuration;
-    config.title = [self frameGenTitle];
-    _frameGenButton.configuration = config;
-}
-
-- (void)frameGeneration:(UIButton *)sender {
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    BOOL on = [defaults boolForKey:@"frameGeneration"];
-    int preset = (int)PinguinFrameGenerationPreset();
-    if (!on) {
-        on = YES;
-        preset = GenerationPerformance;
-    } else if (preset + 1 < GenerationOff) {
-        preset++;
-    } else {
-        on = NO;
+- (NSArray<UIMenuElement *> *)renderItems {
+    double now = render_setting();
+    CGSize native = native_landscape();
+    __weak Home *weak = self;
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+    for (int i = 0; i < RenderPresets; i++) {
+        double percent = RenderPercents[i];
+        NSString *name = RenderNames[i];
+        CGSize size = PinguinRenderSizeAt(native, percent);
+        UIAction *item = [UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *action) {
+            [NSUserDefaults.standardUserDefaults setDouble:percent forKey:@"renderScale"];
+            [weak updateSettings];
+            [weak append:[NSString stringWithFormat:@"Render %@ (%@, %.0fx%.0f) from the next session, scaled up to "
+                                                    @"fill the screen.", name, percent_text(percent), size.width,
+                                                    size.height]];
+        }];
+        item.subtitle = [NSString stringWithFormat:@"%@ · %.0fx%.0f", percent_text(percent), size.width, size.height];
+        item.state = fabs(now - percent) < 0.05 ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [items addObject:item];
     }
-    [defaults setBool:on forKey:@"frameGeneration"];
-    [defaults setInteger:preset forKey:PinguinFrameGenerationPresetKey];
-    [self updateFrameGenButton];
-    [self append:!on ? @"No frame generation from the next session."
-                 : PinguinFrameGeneration()
-                     ? [NSString stringWithFormat:@"Frame generation from the next session, %@: games draw at half the "
-                                                  @"screen's rate (FPS max is not used) and a frame is made between each "
-                                                  @"two. In game, the HUD menu's Made frames changes the preset or turns "
-                                                  @"them off.", GenerationTitles[preset].lowercaseString]
-                     : @"Frame generation needs a screen of 120 Hz or more: this one is slower, so it stays off."];
+    return @[[UIMenu menuWithTitle:@"Render scale, from the next session" image:nil identifier:nil
+                           options:UIMenuOptionsDisplayInline children:items]];
+}
+
+// How a frame rendered smaller than the screen is enlarged: MetalFX's spatial scaler, which sharpens edges; the
+// display's own smooth stretching; or that stretching after the app's sharpening pass (Screen sharpen:), much cheaper
+// than MetalFX. Takes effect at once.
+static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
+
+- (NSString *)scaleValue {
+    NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
+    return ScaleNames[upscaler >= 0 && upscaler <= 2 ? upscaler : 0];
+}
+
+- (NSArray<UIMenuElement *> *)scaleItems {
+    static NSString *const notes[] = {@"Apple's upscaler: sharp edges, about 3 ms of GPU a frame",
+                                      @"The display stretches the frame: no GPU work",
+                                      @"Sharpened, then stretched by the display: cheap"};
+    static NSString *const lines[] = {@"Frames rendered smaller than the screen are enlarged by MetalFX.",
+                                      @"Frames rendered smaller than the screen are stretched by the display.",
+                                      @"Frames rendered smaller than the screen are sharpened, then stretched by the display."};
+    NSInteger now = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
+    __weak Home *weak = self;
+    Screen *screen = _screen;
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+    for (int i = 0; i < 3; i++) {
+        UIAction *item = [UIAction actionWithTitle:ScaleNames[i] image:nil identifier:nil handler:^(UIAction *action) {
+            [NSUserDefaults.standardUserDefaults setInteger:i forKey:@"upscaler"];
+            [screen useUpscaler:i];
+            [weak updateSettings];
+            [weak append:lines[i]];
+        }];
+        item.subtitle = notes[i];
+        item.state = now == i ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [items addObject:item];
+    }
+    return @[[UIMenu menuWithTitle:@"Scaling under Native, at once" image:nil identifier:nil
+                           options:UIMenuOptionsDisplayInline children:items]];
+}
+
+// The most frames a second the next session shows (PinguinEngine's frame_rate): the screen's highest, 60 or 30. A game
+// that could draw more waits, and the GPU does less work and heats less. Frame generation sets the rate itself.
+- (NSString *)fpsValue {
+    NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    NSString *value = cap ? [NSString stringWithFormat:@"%ld", (long)cap]
+                          : [NSString stringWithFormat:@"Screen's (%ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond];
+    return PinguinFrameGeneration() ? [value stringByAppendingString:@" · frame gen sets it"] : value;
+}
+
+- (NSArray<UIMenuElement *> *)fpsItems {
+    NSInteger now = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    __weak Home *weak = self;
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+    for (NSNumber *choice in @[@0, @60, @30]) {
+        NSInteger cap = choice.integerValue;
+        NSString *title = cap ? [NSString stringWithFormat:@"%ld", (long)cap]
+                              : [NSString stringWithFormat:@"Screen's (%ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond];
+        UIAction *item = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
+            [NSUserDefaults.standardUserDefaults setInteger:cap forKey:@"maxFps"];
+            [weak updateSettings];
+            [weak append:cap ? [NSString stringWithFormat:@"At most %ld frames a second from the next session.", (long)cap]
+                             : @"Frames as fast as the screen refreshes from the next session."];
+        }];
+        if (PinguinFrameGeneration()) item.subtitle = @"Not used while frame generation is on";
+        item.state = now == cap ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [items addObject:item];
+    }
+    return @[[UIMenu menuWithTitle:@"Frame cap, from the next session" image:nil identifier:nil
+                           options:UIMenuOptionsDisplayInline children:items]];
+}
+
+// Frame generation (NSUserDefaults "frameGeneration", PinguinFrameGeneration), on a 120 Hz screen: off, or the
+// multiplier (x2, x3, x4: the game draws the screen's rate divided by it and the others are made; auto: from x2, more
+// when the game falls short) and the preset that finds the motion. On or off from the next session; the multiplier and
+// the preset also at once in a session making frames, as in the HUD menu.
+- (NSString *)frameGenValue {
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"frameGeneration"]) return @"Off";
+    NSInteger multiplier = PinguinFrameGenerationMultiplier();
+    NSString *preset = GenerationNames[PinguinFrameGenerationPreset()];
+    if (multiplier) return [NSString stringWithFormat:@"x%ld · %@", (long)multiplier, preset];
+    if (_screen.generating && _screen.multiplier == 0)
+        return [NSString stringWithFormat:@"Auto, x%d now · %@", _screen.factor, preset];
+    return [NSString stringWithFormat:@"Auto · %@", preset];
+}
+
+- (NSArray<UIMenuElement *> *)frameGenItems {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSInteger fastest = UIScreen.mainScreen.maximumFramesPerSecond;
+    BOOL possible = fastest >= 120;
+    BOOL on = [defaults boolForKey:@"frameGeneration"];
+    NSInteger now = PinguinFrameGenerationMultiplier();
+    __weak Home *weak = self;
+    Screen *screen = _screen;
+    NSMutableArray<UIMenuElement *> *multipliers = [NSMutableArray array];
+    UIAction *off = [UIAction actionWithTitle:@"Off" image:nil identifier:nil handler:^(UIAction *action) {
+        [defaults setBool:NO forKey:@"frameGeneration"];
+        [weak updateSettings];
+        [weak append:@"No frame generation from the next session."];
+    }];
+    off.subtitle = @"The game's frames only";
+    off.state = on ? UIMenuElementStateOff : UIMenuElementStateOn;
+    [multipliers addObject:off];
+    for (NSNumber *choice in @[@2, @3, @4, @0]) {
+        int multiplier = choice.intValue;
+        NSString *title = multiplier ? [NSString stringWithFormat:@"x%d", multiplier] : @"Auto";
+        UIAction *item = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
+            [defaults setBool:YES forKey:@"frameGeneration"];
+            [defaults setInteger:multiplier forKey:PinguinFrameGenerationMultiplierKey];
+            BOOL live = screen.generating;
+            if (live) [screen useMultiplier:multiplier];
+            [weak updateSettings];
+            [weak updateHUDMenu];
+            NSString *what = multiplier ? [NSString stringWithFormat:@"x%d: the game draws %ld frames a second and %d "
+                                                                      @"are made between each two",
+                                                                      multiplier, (long)(fastest / multiplier), multiplier - 1]
+                                        : @"auto: x2 to x4, more made frames when the game falls short of the screen's rate";
+            [weak append:[NSString stringWithFormat:@"Frame generation %@, from the next session%@.", what,
+                                                    live ? @" and now in this one" : @""]];
+        }];
+        item.subtitle = !possible ? @"Needs a screen of 120 Hz or more"
+                      : multiplier ? [NSString stringWithFormat:@"%ld drawn + %ld made a second", (long)(fastest / multiplier),
+                                                                (long)(fastest - fastest / multiplier)]
+                                   : [NSString stringWithFormat:@"x2 to x4, to keep %ld a second", (long)fastest];
+        item.state = on && now == multiplier ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (!possible) item.attributes = UIMenuElementAttributesDisabled;
+        [multipliers addObject:item];
+    }
+    NSMutableArray<UIMenuElement *> *presets = [NSMutableArray array];
+    static NSString *const notes[] = {@"Cheapest: motion for 16x16 pixels", @"16x16 pixels, checks bad matches",
+                                      @"8x8 pixels and both checks: sharpest"};
+    for (int mode = 0; mode < GenerationOff; mode++) {
+        UIAction *item = [UIAction actionWithTitle:GenerationTitles[mode] image:nil identifier:nil
+                                           handler:^(UIAction *action) {
+            [defaults setInteger:mode forKey:PinguinFrameGenerationPresetKey];
+            if (screen.generating) screen.shownGeneration = mode;
+            [weak updateSettings];
+            [weak updateHUDMenu];
+            [weak append:[NSString stringWithFormat:@"Frame generation preset %@.", GenerationNames[mode]]];
+        }];
+        item.subtitle = notes[mode];
+        item.state = PinguinFrameGenerationPreset() == mode ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (!possible) item.attributes = UIMenuElementAttributesDisabled;
+        [presets addObject:item];
+    }
+    return @[[UIMenu menuWithTitle:@"Frames shown for each of the game's" image:nil identifier:nil
+                           options:UIMenuOptionsDisplayInline children:multipliers],
+             [UIMenu menuWithTitle:@"How motion is found" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                          children:presets]];
+}
+
+// Each setting's button: its name, and its value under it.
+- (void)updateSettings {
+    NSArray<UIButton *> *pickers = @[_renderPicker, _scalePicker, _fpsPicker, _frameGenPicker];
+    NSArray<NSString *> *names = @[@"Render", @"Scale", @"FPS max", @"Frame gen"];
+    NSArray<NSString *> *values = @[[self renderValue], [self scaleValue], [self fpsValue], [self frameGenValue]];
+    for (NSUInteger i = 0; i < pickers.count; i++) {
+        UIButtonConfiguration *config = pickers[i].configuration;
+        config.title = names[i];
+        config.subtitle = values[i];
+        pickers[i].configuration = config;
+    }
 }
 
 - (void)steam {

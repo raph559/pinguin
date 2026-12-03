@@ -52,18 +52,21 @@ static BOOL engine_started;
 // The screen's highest refresh rate (120 with ProMotion): guest Vulkan presentation paces itself to it (MD_DISPLAY_HZ).
 static NSInteger display_hz = 60;
 // The X screen's size when a session does not choose one: the phone's screen in landscape, all its pixels (2622x1206 on
-// an iPhone 16 Pro), times the render scale (the app's Render button: NSUserDefaults "renderScale", in percent). A
+// an iPhone 16 Pro), times the render scale (the app's Render setting: NSUserDefaults "renderScale", in percent). A
 // Vulkan program's window that fills it goes to the display straight from the GPU (md_native_set_presenter), with no
 // copy through the CPU, and the display scales it to the screen. Fewer pixels tell whether a game waits on them or on
 // its draw calls.
 static long native_width = 854, native_height = 480;
-static long render_percent(void) {
-    long percent = [NSUserDefaults.standardUserDefaults integerForKey:@"renderScale"];
+static double render_percent(void) {
+    double percent = [NSUserDefaults.standardUserDefaults doubleForKey:@"renderScale"];
     return percent >= 25 && percent <= 100 ? percent : 100;
 }
+CGSize PinguinRenderSizeAt(CGSize target, double percent) {
+    double share = percent / 100;
+    return CGSizeMake((long)((long)target.width * share) & ~1L, (long)((long)target.height * share) & ~1L);
+}
 CGSize PinguinRenderSize(CGSize target, NSInteger percent) {
-    if (!percent) percent = render_percent();
-    return CGSizeMake(((long)target.width * percent / 100) & ~1L, ((long)target.height * percent / 100) & ~1L);
+    return PinguinRenderSizeAt(target, percent ? (double)percent : render_percent());
 }
 static long screen_width(void) { return (long)PinguinRenderSize(CGSizeMake(native_width, native_height), 0).width; }
 static long screen_height(void) { return (long)PinguinRenderSize(CGSizeMake(native_width, native_height), 0).height; }
@@ -106,11 +109,21 @@ NSInteger PinguinFrameGenerationPreset(void) {
     return preset >= 0 && preset <= 2 ? preset : 0;
 }
 
+NSString *const PinguinFrameGenerationMultiplierKey = @"frameGenerationMultiplier";
+
+NSInteger PinguinFrameGenerationMultiplier(void) {
+    NSNumber *multiplier = [NSUserDefaults.standardUserDefaults objectForKey:PinguinFrameGenerationMultiplierKey];
+    if (![multiplier isKindOfClass:NSNumber.class]) return 2;
+    NSInteger n = multiplier.integerValue;
+    return n == 0 || (n >= 2 && n <= 4) ? n : 2;
+}
+
 // The frames a second guest Vulkan presentation paces itself to (MD_DISPLAY_HZ): the screen's highest refresh rate, or
 // less when the app's FPS button caps it (NSUserDefaults "maxFps"). A game that could draw more draws no more, so the GPU
-// does that much less work and the phone heats less. With frame generation, half the screen's rate, whatever the cap.
+// does that much less work and the phone heats less. With frame generation, the screen's rate divided by the multiplier
+// (auto starts at 2; the app changes the rate as it goes, md_native_set_pace), whatever the cap.
 static long frame_rate(void) {
-    if (PinguinFrameGeneration()) return (long)display_hz / 2;
+    if (PinguinFrameGeneration()) return (long)display_hz / (PinguinFrameGenerationMultiplier() ?: 2);
     long cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
     return cap >= 24 && cap < display_hz ? cap : (long)display_hz;
 }

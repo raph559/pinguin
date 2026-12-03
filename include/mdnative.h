@@ -44,6 +44,10 @@ void md_native_set_gpu_paused(int paused);
 // swapchain then puts its frames into the X window, as without a presenter. NULL removes it.
 typedef int (*md_native_present_fn)(void *texture, unsigned width, unsigned height, void *context);
 void md_native_set_presenter(md_native_present_fn present, void *context);
+// The frames a second those programs are paced to from their next shown frame on (24 to 240), in place of the rate
+// they were started with (MD_DISPLAY_HZ): frame generation changing how many frames it makes between two of theirs.
+// 0 leaves programs started from now on at their own rate.
+void md_native_set_pace(unsigned hz);
 
 // A host function guest code can call; `sig` is described in core/hostcall.h.
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;

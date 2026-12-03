@@ -139,6 +139,8 @@ static VkResult new_surface(xcb_connection_t *connection, uint32_t window, VkSur
 
 static struct surface *surface_of(VkSurfaceKHR handle) { return (struct surface *)(uintptr_t)handle; }
 
+// 0 when the host app will not show the frame; 1 when it showed it; 24 to 240 when it showed it and asks for frames at
+// that rate from now on (md_native_set_pace: frame generation's multiplier changed while the program runs).
 uint32_t mdh_vk_present(VkImage image, uint32_t width, uint32_t height);
 
 // Whether the window is as large as its screen: then the host app shows its frames itself.
@@ -299,6 +301,7 @@ struct swapchain {
     uint64_t last_frame, longest_gap, slow_frames;  // between presents: the last one's time, the longest wait, and how
                                                     // many waits passed 100 ms (freezes an average hides)
     int direct;  // frames go to the host app from the GPU (fills_screen), not through the X server
+    uint32_t paced_hz;  // the rate the host app last asked frames to be paced to (mdh_vk_present), 0: display_hz()
     int eager_readback;  // the previous allocation and recording behavior, for benchmark comparisons
     int present_lost;  // a present fence failed; its image and wait semaphores must not be used again
     // Once the first such frame was shown (on the program's thread), the others are shown by a thread of the
@@ -666,9 +669,12 @@ static unsigned display_hz(void) {
 
 // FIFO presentation: at most one frame per refresh of the screen, so a program does not draw frames nobody sees.
 // Frames are due on a fixed schedule: a late wake-up does not push the later ones back, which lowered the rate to
-// about 53 a second on the iPhone. A frame a whole period late starts the schedule over.
+// about 53 a second on the iPhone. A frame a whole period late starts the schedule over. The host app can ask for
+// another rate while the program runs (paced_hz).
 static void pace(struct swapchain *s) {
-    const uint64_t period = display_hz() == UNPACED ? 0 : 1000000000u / display_hz();
+    unsigned hz = __atomic_load_n(&s->paced_hz, __ATOMIC_RELAXED);
+    if (!hz) hz = display_hz();
+    const uint64_t period = hz == UNPACED ? 0 : 1000000000u / hz;
     uint64_t due = s->presented_at + period, now = now_ns();
     if (now < due) {
         struct timespec until = {(time_t)(due / 1000000000u), (long)(due % 1000000000u)};
@@ -718,6 +724,11 @@ static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
     return VK_ERROR_DEVICE_LOST;
 }
 
+// mdh_vk_present's answer: a rate to pace to from now on, when it gives one.
+static void note_pace(struct swapchain *s, uint32_t shown) {
+    if (shown >= 24 && shown <= 240) __atomic_store_n(&s->paced_hz, shown, __ATOMIC_RELAXED);
+}
+
 // The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU; then its image is free.
 static void *show_frames(void *argument) {
     struct swapchain *s = argument;
@@ -734,8 +745,7 @@ static void *show_frames(void *argument) {
         pthread_mutex_unlock(&s->lock);
         uint64_t began = now_ns();
         VkResult result = wait_present_fence(s, image->rendered);
-        if (!result)
-            mdh_vk_present(image->image, s->width, s->height);
+        if (!result) note_pace(s, mdh_vk_present(image->image, s->width, s->height));
         __atomic_fetch_add(&s->presenting, now_ns() - began, __ATOMIC_RELAXED);
         if (!result) free_image(image);
     }
@@ -786,7 +796,9 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         if (wait_present_fence(first, first->fence)) return VK_ERROR_DEVICE_LOST;
         semaphores_consumed = waits != 0;
         waits = 0;
-        if (mdh_vk_present(image->image, first->width, first->height)) {
+        uint32_t shown = mdh_vk_present(image->image, first->width, first->height);
+        note_pace(first, shown);
+        if (shown) {
             free_image(image);
             if (info->pResults) info->pResults[0] = VK_SUCCESS;
             first->shower_running = !pthread_create(&first->shower, NULL, show_frames, first);

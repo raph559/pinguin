@@ -1,13 +1,22 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CGGeometry.h>
 
+// The X screen's size for a render scale in percent; 0 for the Render setting's (NSUserDefaults "renderScale", a
+// percent that need not be whole: DLSS's presets are 77, 66.7, 58, 50 and 33.3).
 CGSize PinguinRenderSize(CGSize target, NSInteger percent);
-// Frame generation while playing (the app's Frame gen button: NSUserDefaults "frameGeneration"), on a screen of 120 Hz
-// or more: a game then draws at half the screen's rate (MD_DISPLAY_HZ) and the app makes a frame between each two.
+CGSize PinguinRenderSizeAt(CGSize target, double percent);  // the same for any percent
+// Frame generation while playing (the app's Frame gen setting: NSUserDefaults "frameGeneration"), on a screen of 120 Hz
+// or more: a game then draws at the screen's rate divided by the multiplier (MD_DISPLAY_HZ) and the app makes the
+// other frames, between each two of the game's.
 BOOL PinguinFrameGeneration(void);
 // Its preset (NSUserDefaults PinguinFrameGenerationPresetKey): 0 performance (the default), 1 balanced, 2 quality.
 extern NSString *const PinguinFrameGenerationPresetKey;
 NSInteger PinguinFrameGenerationPreset(void);
+// Its multiplier (NSUserDefaults PinguinFrameGenerationMultiplierKey): the frames shown for each of the game's, 2 (the
+// default), 3 or 4; or 0, auto: from 2, the app adds frames when the game falls short of the screen's rate, and tries
+// fewer again later (Screen useMultiplier:).
+extern NSString *const PinguinFrameGenerationMultiplierKey;
+NSInteger PinguinFrameGenerationMultiplier(void);
 
 typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchLightCounters = 1 << 0,

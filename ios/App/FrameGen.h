@@ -49,6 +49,10 @@ typedef struct {
 // Encodes stages of the frame halfway between previous and latest into output: all of them, or each in turn in its
 // own command buffer to time them one by one (in the order of FrameGenStage). Returns output.
 - (nullable id<MTLTexture>)encode:(FrameGenStage)stages in:(id<MTLCommandBuffer>)buffer;
+// The same for the frame at `at` of the way from previous to latest (0 to 1; 0.5 is encode:in:'s). Several frames
+// between the same two: all stages for the first, then FrameGenCompose alone for each other, from the motion found
+// once; output is written again each time, so the frame made before must have been used by work committed earlier.
+- (nullable id<MTLTexture>)encode:(FrameGenStage)stages at:(float)at in:(id<MTLCommandBuffer>)buffer;
 // The buffer the last search added its totals up in: read it with totalsIn: once that command buffer has completed
 // (four searches later it is used again).
 @property(nonatomic, readonly) id<MTLBuffer> lastTotals;

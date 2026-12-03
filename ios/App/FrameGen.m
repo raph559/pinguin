@@ -482,7 +482,7 @@ static NSString *const FrameGenSource =
      "    dest.write(float4(best, 0.0f, 0.0f), gid);\n"
      "}\n"
      "\n"
-     "struct Compose { float cut; int sharp; float hold; float unused; };\n"
+     "struct Compose { float cut; int sharp; float hold; float at; };\n"
      "\n"
      "kernel void compose(texture2d<float, access::sample> a [[texture(0)]],\n"
      "                    texture2d<float, access::sample> b [[texture(1)]],\n"
@@ -512,12 +512,23 @@ static NSString *const FrameGenSource =
      "            }\n"
      "        }\n"
      "    }\n"
-     "    uint2 h = min(gid / 2u, uint2(field.get_width() - 1, field.get_height() - 1));\n"
-     "    float2 d = field.read(h).xy;\n"
+     "    uint2 end = uint2(field.get_width() - 1, field.get_height() - 1);\n"
+     "    float2 d = field.read(min(gid / 2u, end)).xy;\n"
      "    float2 p = float2(gid) + 0.5f;\n"
-     "    float4 ca = a.sample(bilinear, p - d);\n"
-     "    float4 cb = b.sample(bilinear, p + d);\n"
-     "    dest.write(float4(0.5f * (ca.rgb + cb.rgb), 1.0f), gid);\n"
+     "    if (s.at == 0.5f) {\n"
+     "        float4 ca = a.sample(bilinear, p - d);\n"
+     "        float4 cb = b.sample(bilinear, p + d);\n"
+     "        dest.write(float4(0.5f * (ca.rgb + cb.rgb), 1.0f), gid);\n"
+     "        return;\n"
+     "    }\n"
+     // Another time: d (half the motion from A to B) was found for the points of the frame halfway, and a point at p
+     // at time `at` is at p + (1 - 2 at) d halfway, so the motion is read there (one step). A is then taken 2 at d
+     // before and B 2 (1 - at) d after, mixed by how near each is.
+     "    float2 halfway = p + (1.0f - 2.0f * s.at) * d;\n"
+     "    d = field.read(uint2(clamp(int2(floor(halfway * 0.5f)), int2(0), int2(end)))).xy;\n"
+     "    float4 ca = a.sample(bilinear, p - 2.0f * s.at * d);\n"
+     "    float4 cb = b.sample(bilinear, p + 2.0f * (1.0f - s.at) * d);\n"
+     "    dest.write(float4(mix(ca.rgb, cb.rgb, s.at), 1.0f), gid);\n"
      "}\n"
      "\n"
      // A fixed chain of dependent arithmetic: its time follows the GPU's clock.
@@ -612,7 +623,7 @@ typedef struct {
 typedef struct {
     float cut;
     int sharp;
-    float hold, unused;
+    float hold, at;
 } ComposeParams;
 typedef struct { simd_int2 offset, barOrigin, barSize, barSource, centre, patchOrigin, patchSize, patchSource, patchOffset; } TestParams;
 typedef struct { simd_int2 lo, hi, barOrigin, barSize, centre, patchOrigin, patchSize; int band; } RegionParams;
@@ -893,6 +904,10 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
 }
 
 - (id<MTLTexture>)encode:(FrameGenStage)stages in:(id<MTLCommandBuffer>)buffer {
+    return [self encode:stages at:0.5f in:buffer];
+}
+
+- (id<MTLTexture>)encode:(FrameGenStage)stages at:(float)at in:(id<MTLCommandBuffer>)buffer {
     if (!self.ready) return nil;
     int a = _latest ^ 1, b = _latest;
     BOOL sharp = _setting != FrameGenSetting199;  // a preset or build 201's setting
@@ -1002,7 +1017,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         }
     }
     if (stages & FrameGenCompose) {
-        ComposeParams p = {CutCost, sharp && _heldValid, HoldFrames, 0};
+        ComposeParams p = {CutCost, sharp && _heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
         [encoder setTexture:_frames[a] atIndex:0];
         [encoder setTexture:_frames[b] atIndex:1];
         [encoder setTexture:_selected atIndex:2];
