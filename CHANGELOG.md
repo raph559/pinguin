@@ -12,7 +12,17 @@ All notable changes to Pinguin are documented in this file.
   - The only limit left keeps the game at 10 frames a second or more (`PinguinFactor`).
 - The 120 Hz rule dated from build 199, when the goal was a game at 60 under generation; nothing in the presenter depended on it. Its pacing counts refreshes at the rate the screen gives.
 - Code: `PinguinFrameGeneration` (`ios/App/PinguinEngine.m`) no longer checks the screen's rate, and the Frame gen menu no longer greys out its multipliers and presets below 120 Hz (`ios/App/main.m`). On the iPhone nothing changes.
-- Installed on the iPad; not yet tried there.
+- First run on the iPad, 2026-12-03 (A16, Minecraft with OptiFine and Sildur's Vibrant Lite, Render 50% = 1180x820, x2 performance), about 4 minutes, heat nominal throughout:
+  - Title screen: 30 game + 30 made = 60 shown, steady.
+  - In the world:
+    - The game drew 30 in light views and 22-28 in heavier ones, as the chunks loaded (400 to 2,400 draws a frame). That showed 44-60 a second.
+    - The game's own passes took 27-33 ms a frame, against 33.3 for 30.
+    - Made frames cost 1.6-3.3 ms each.
+  - The largest passes in a heavy view (188 s):
+    - Sildur's full-screen deferred pass: 14.9 ms of fragment work.
+    - The shadow pass: 5.7 ms of vertex work, 899 draws, 2.0M vertices.
+    - Terrain: 4.7 ms of vertex work.
+  - The saved made frames are clean except a fast turn past a nearby block, which tore the block's edge. At 30 game frames a second the motion between two frames is twice the iPhone's.
 
 ### Build 218
 
@@ -26,7 +36,10 @@ All notable changes to Pinguin are documented in this file.
 - Not changed:
   - Frame generation's own cost. In the 216 logs the game ran at 16 to 19.6 frames a second with it Off and 15 to 20 with x2 or x3: no difference that can be told apart, with the heat not held the same. The report's 2 to 6 ms of GPU for the made frames is probably time shared with the game's own work (an inference, not measured). Its check measured a made frame at 1.84 (performance) to 3.22 ms (quality) back to back at 1966x904; scaled to the play size's pixels (1310x602, 44% of them) that is about 0.8 to 1.4 ms.
   - OptiFine E7 reads the depth at the centre of the screen back to the CPU every frame, because its shader scan ignores the preprocessor. That is the game's own GL call, so the engine cannot remove it without breaking what GL promises. Its cost is small next to the GPU limit.
-- Installed on the iPhone; not yet run there (a short bench with `passes` is next).
+- Installed on the iPhone; not yet run there (a short bench with `passes` is next). The draw hooks did run on the iPad under build 219, which has the same `GPUPasses.m`:
+  - "8 of 8 draw calls hooked on AGXG15FamilyRenderContext";
+  - draws counted in every window, timed and not;
+  - no crash in about 4 minutes of play.
 
 ### Build 217
 
