@@ -83,7 +83,7 @@ static const double AutoFirstWait = 15, AutoLongestWait = 120;
 // Playing: the frames shown for each of the game's, 2, 3 or 4, or 0 for auto, from the next game frame. The game is
 // then paced to the screen's rate divided by it (md_native_set_pace). Every change is logged, auto's too.
 - (void)useMultiplier:(int)multiplier;
-// Playing: the frames a second to show (the FPS button: 90 or 60 rather than the screen's 120), from the next game
+// Playing: the frames a second to show (the FPS button: 80 or 60 rather than the screen's 120), from the next game
 // frame. The game is then paced to it divided by the multiplier. Logged.
 - (void)useShownRate:(long)rate;
 @property(atomic, readonly) int multiplier;  // the setting: 2, 3, 4, or 0 (auto)
@@ -881,15 +881,15 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     // Playing, the multiplier chosen (auto starts at 2): the engine started the game at the screen's rate divided by
     // it (MD_DISPLAY_HZ). The bench makes one frame between each two, as always.
     int multiplier = cycle ? 2 : (int)PinguinFrameGenerationMultiplier();
-    int factor = multiplier ?: 2;
     long shown = MAX((long)screenRate, 2);
+    int factor = (int)PinguinFactor(shown, multiplier);
     atomic_store(&_screenRate, shown);
     atomic_store(&_screenRateWanted, 0);
     atomic_store(&_multiplier, multiplier);
     atomic_store(&_factor, factor);
     atomic_store(&_factorWanted, -1);
     atomic_store(&_startNoted, NO);
-    atomic_store(&_gameRate, generate ? shown / factor : (long)screenRate);
+    atomic_store(&_gameRate, generate ? (long)PinguinGameRate(shown, factor) : (long)screenRate);
     [self restartAuto:0];
     if (!generate || cycle) md_native_set_pace(0);
     _generationReports = 0;
@@ -945,8 +945,10 @@ static NSString *heat_name(void) {
 // The presenter thread: from the next frame, `factor` frames are shown for each of the game's, and the game is paced
 // to the screen's rate divided by it. Logged with why.
 - (void)changeFactor:(int)factor because:(NSString *)why {
+    long shown = atomic_load(&_screenRate);
+    factor = (int)PinguinFactor(shown, factor);
     int was = atomic_exchange(&_factor, factor);
-    long shown = atomic_load(&_screenRate), rate = shown / factor;
+    long rate = (long)PinguinGameRate(shown, factor);
     atomic_store(&_gameRate, rate);
     _gameInterval = 0;
     _windowStart = 0;
@@ -1051,7 +1053,7 @@ static NSString *heat_name(void) {
         return;
     }
     if (slow) {
-        if (factor < 4 && ++_slowWindows >= 2) {
+        if (factor < PinguinFactor(atomic_load(&_screenRate), 4) && ++_slowWindows >= 2) {
             _slowWindows = 0;
             _tryFewerAt = now + (uint64_t)(_autoWait * 1e9);
             [self changeFactor:factor + 1
@@ -1285,8 +1287,8 @@ static double wait_before(int j, double total, int factor, double display) {
     // it is, frames spread over more refreshes than the game takes to draw them, the game waits for the screen (its
     // images come back once shown), its interval grows to the presenter's, and it stays held there (build 211: x4
     // held Minecraft at 24.0 frames a second, five refreshes of 120 Hz, its main thread 40% busy).
-    // At least a refresh each, and as many as the frames a second to show leave them (90 shown on a 120 Hz screen: x3's
-    // three frames share four refreshes).
+    // At least a refresh each, and as many as the frames a second to show leave them (80 shown while the screen stays at
+    // 120 Hz: x3's three frames share four or five refreshes).
     double total = MAX(MAX((double)factor, factor * display / shownRate), floor(_gameInterval * display - 0.5));
     atomic_fetch_add(&_sharedMilli, (uint64_t)(total * 1e3));
     int shownMade = 0;
@@ -1450,10 +1452,10 @@ static double wait_before(int j, double total, int factor, double display) {
     BOOL create = _rateLink == nil;
     if (create) _rateLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(refreshTick:)];
     long want = atomic_load(&_frameRate);
-    // A rate that does not divide the screen's fastest (90 of 120) may not be given: then up to the fastest, not down to
-    // 60 (the frames are then spread over the refreshes there are, refreshTick: measuring them).
-    float most = (float)(_fastestRate % want ? _fastestRate : want);
-    _rateLink.preferredFrameRateRange = CAFrameRateRangeMake(want > 80 ? 80 : (float)want, most, (float)want);
+    // No more than the rate wanted: asked for 80 to 120 preferring 90, iOS gave 80 and later 120 (build 213), which spreads
+    // x3's frames unevenly. ProMotion's own rates (120, 80, 60...) are asked for exactly; any other is still spread over
+    // the refreshes there are (refreshTick: measures them).
+    _rateLink.preferredFrameRateRange = CAFrameRateRangeMake(want > 80 ? 80 : (float)want, (float)want, (float)want);
     if (create) [_rateLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
@@ -2057,7 +2059,9 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
         if (!screen.generating) preset.attributes = UIMenuElementAttributesDisabled;
         [presets addObject:preset];
     }
-    // The multiplier, at once (the game's rate changes with it), and the next sessions'.
+    // The multiplier, at once (the game's rate changes with it), and the next sessions'; not one that would leave the
+    // game under 10 frames a second (x4 for 30 shown).
+    NSInteger fastest = UIScreen.mainScreen.maximumFramesPerSecond, shown = PinguinShownRate();
     NSMutableArray<UIAction *> *multipliers = [NSMutableArray array];
     static const int MultiplierChoices[] = {2, 3, 4, 0};
     for (int i = 0; i < 4; i++) {
@@ -2072,15 +2076,15 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
             [weak updateSettings];
         }];
         choice.state = screen.generating && screen.multiplier == multiplier ? UIMenuElementStateOn : UIMenuElementStateOff;
-        if (!screen.generating) choice.attributes = UIMenuElementAttributesDisabled;
+        if (!screen.generating || (multiplier && PinguinFactor(shown, multiplier) < multiplier))
+            choice.attributes = UIMenuElementAttributesDisabled;
         [multipliers addObject:choice];
     }
     [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                     children:multipliers]];
     // The frames a second to show, at once (the game's rate changes with it), and the next sessions' (the FPS button).
     NSMutableArray<UIAction *> *rates = [NSMutableArray array];
-    NSInteger fastest = UIScreen.mainScreen.maximumFramesPerSecond, shown = PinguinShownRate();
-    for (NSNumber *choice in @[@0, @90, @60]) {
+    for (NSNumber *choice in @[@0, @80, @60]) {
         NSInteger cap = choice.integerValue, rate = cap ?: fastest;
         if (rate > fastest) continue;
         UIAction *item = [UIAction actionWithTitle:[NSString stringWithFormat:@"%ld shown a second", (long)rate] image:nil
@@ -2290,14 +2294,15 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     // the last session's only), to see what generation does where it goes wrong.
     if (!bench && PinguinFrameGeneration()) {
         NSInteger shown = PinguinShownRate();
-        NSInteger multiplier = PinguinFrameGenerationMultiplier(), factor = multiplier ?: 2;
+        NSInteger multiplier = PinguinFrameGenerationMultiplier(), factor = PinguinFactor(shown, multiplier);
         NSString *line = [_screen generateFrames:YES screenRate:shown cycle:NO]
             ? [NSString stringWithFormat:@"Frame generation %@, %@, for %ld frames shown a second: games draw %ld and "
                                          @"%ld %@ made between each two (HUD menu: Made frames).",
                                          multiplier ? [NSString stringWithFormat:@"x%ld", (long)factor]
                                                     : @"auto (from x2)",
                                          GenerationTitles[PinguinFrameGenerationPreset()].lowercaseString, (long)shown,
-                                         (long)(shown / factor), (long)(factor - 1), factor > 2 ? @"are" : @"is"]
+                                         (long)PinguinGameRate(shown, factor), (long)(factor - 1),
+                                         factor > 2 ? @"are" : @"is"]
             : @"Frame generation: its shaders do not build on this device; games draw at a fraction of the rate.";
         NSURL *support = _engine.supportDirectory;
         NSFileManager *files = NSFileManager.defaultManager;
@@ -2709,7 +2714,7 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
                            options:UIMenuOptionsDisplayInline children:items]];
 }
 
-// The frames a second the screen shows (PinguinShownRate, NSUserDefaults "maxFps"): the screen's highest, 90, 60 or 30.
+// The frames a second the screen shows (PinguinShownRate, NSUserDefaults "maxFps"): the screen's highest, 80, 60 or 30.
 // Without frame generation a game that could draw more waits, and the GPU does less work and heats less; with it, the
 // game draws that divided by the multiplier and the others are made. From the next session; while frames are made, at
 // once too, as in the HUD menu.
@@ -2717,7 +2722,8 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
     NSInteger shown = PinguinShownRate(), multiplier = PinguinFrameGenerationMultiplier();
     NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
     if (PinguinFrameGeneration())
-        return multiplier ? [NSString stringWithFormat:@"%ld (game %ld)", (long)shown, (long)(shown / multiplier)]
+        return multiplier ? [NSString stringWithFormat:@"%ld (game %ld)", (long)shown,
+                                                       (long)PinguinGameRate(shown, PinguinFactor(shown, multiplier))]
                           : [NSString stringWithFormat:@"%ld (game auto)", (long)shown];
     return cap ? [NSString stringWithFormat:@"%ld", (long)cap]
                : [NSString stringWithFormat:@"Screen's (%ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond];
@@ -2730,7 +2736,7 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
     __weak Home *weak = self;
     Screen *screen = _screen;
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
-    for (NSNumber *choice in @[@0, @90, @60, @30]) {
+    for (NSNumber *choice in @[@0, @80, @60, @30]) {
         NSInteger cap = choice.integerValue, rate = cap ?: fastest;
         if (rate > fastest) continue;
         NSString *title = cap ? [NSString stringWithFormat:@"%ld", (long)cap]
@@ -2744,10 +2750,13 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
             [weak append:[NSString stringWithFormat:@"%ld frames shown a second from the next session%@.", (long)rate,
                                                     live ? @" and now in this one" : @""]];
         }];
+        NSInteger factor = PinguinFactor(rate, multiplier), game = PinguinGameRate(rate, factor);
         if (generation)
-            item.subtitle = multiplier ? [NSString stringWithFormat:@"The game draws %ld, %ld made", (long)(rate / multiplier),
-                                                                    (long)(rate - rate / multiplier)]
-                                       : [NSString stringWithFormat:@"The game draws %ld or fewer (auto)", (long)(rate / 2)];
+            item.subtitle = !multiplier ? [NSString stringWithFormat:@"The game draws %ld or fewer (auto)", (long)game]
+                          : factor < multiplier
+                              ? [NSString stringWithFormat:@"x%ld here: the game draws %ld, %ld made", (long)factor,
+                                                           (long)game, (long)(rate - game)]
+                              : [NSString stringWithFormat:@"The game draws %ld, %ld made", (long)game, (long)(rate - game)];
         else if (fastest % rate)
             item.subtitle = @"Uneven if the screen stays at its fastest";
         item.state = now == cap ? UIMenuElementStateOn : UIMenuElementStateOff;
@@ -2791,6 +2800,8 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
     for (NSNumber *choice in @[@2, @3, @4, @0]) {
         int multiplier = choice.intValue;
         NSString *title = multiplier ? [NSString stringWithFormat:@"x%d", multiplier] : @"Auto";
+        NSInteger game = PinguinGameRate(fastest, multiplier ?: 2);
+        BOOL fits = !multiplier || PinguinFactor(fastest, multiplier) == multiplier;
         UIAction *item = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
             [defaults setBool:YES forKey:@"frameGeneration"];
             [defaults setInteger:multiplier forKey:PinguinFrameGenerationMultiplierKey];
@@ -2800,17 +2811,19 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
             [weak updateHUDMenu];
             NSString *what = multiplier ? [NSString stringWithFormat:@"x%d: the game draws %ld frames a second and %d "
                                                                       @"are made between each two",
-                                                                      multiplier, (long)(fastest / multiplier), multiplier - 1]
+                                                                      multiplier, (long)game, multiplier - 1]
                                         : @"auto: x2 to x4, more made frames when the game falls short of the screen's rate";
             [weak append:[NSString stringWithFormat:@"Frame generation %@, from the next session%@.", what,
                                                     live ? @" and now in this one" : @""]];
         }];
         item.subtitle = !possible ? @"Needs a screen of 120 Hz or more"
-                      : multiplier ? [NSString stringWithFormat:@"%ld drawn + %ld made a second", (long)(fastest / multiplier),
-                                                                (long)(fastest - fastest / multiplier)]
-                                   : [NSString stringWithFormat:@"x2 to x4, to keep %ld a second", (long)fastest];
+                      : !fits ? [NSString stringWithFormat:@"Not at %ld shown: the game would draw under 10", (long)fastest]
+                      : multiplier ? [NSString stringWithFormat:@"%ld drawn + %ld made a second", (long)game,
+                                                                (long)(fastest - game)]
+                                   : [NSString stringWithFormat:@"x2 to x%ld, to keep %ld a second",
+                                                                (long)PinguinFactor(fastest, 4), (long)fastest];
         item.state = on && now == multiplier ? UIMenuElementStateOn : UIMenuElementStateOff;
-        if (!possible) item.attributes = UIMenuElementAttributesDisabled;
+        if (!possible || !fits) item.attributes = UIMenuElementAttributesDisabled;
         [multipliers addObject:item];
     }
     NSMutableArray<UIMenuElement *> *presets = [NSMutableArray array];

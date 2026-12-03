@@ -4,6 +4,19 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 214
+
+- The code memory is reserved and authorised as the app opens (`md_native_prepare`, called from `PinguinEngine` init while a debugger is attached), not at the first Play.
+  - Until StikDebug has answered the `brk #0x69`, it runs a core flat out. In the 213 test it ran at 98% for 48 s while the home screen was open: about 7 W, battery from 25.3 to 28.9 C. iOS then killed it for its CPU use, and the first Play ended the app on a `brk #0x69` that nothing answered (crash reports at 05:08, 05:43 and 06:19; the 211 test's first session too).
+  - StikDebug now answers within seconds of the app opening and leaves. A game started before that waits for it. Without a debugger nothing changes: the first run reports it.
+  - `jitAttached` waits for that reservation, and counts it as JIT once the debugger has gone.
+  - The app's log (NativeHost.log) says how long it took.
+- 80 frames shown a second replaces 90: asked for 90, iOS gave 80 (213 test: the screen at 80-83 Hz, x3 holding the game at 26.7 with no frame over 25 ms for a minute). A saved 90 becomes 80.
+  - The app asks iOS for exactly the rate wanted (80-80, preferring 80), not up to 120: in the 213 test the screen went to 120 after two minutes and stayed there.
+  - The game's rate is the rate shown divided by the multiplier, rounded up (`PinguinGameRate`): x3 for 80 paces it to 27, and the screen holds it at 26.7.
+- The multiplier is at most what keeps the game at 10 frames a second or more (`PinguinFactor`): x4 is not offered for 30 shown, auto stops at x3 there, and a change to 30 while at x4 goes to x3.
+- Not yet run.
+
 ### Build 213
 
 - The FPS button sets the frames shown a second for frame generation too: the screen's (120), 90, 60 or 30 (`PinguinShownRate`).

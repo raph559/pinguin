@@ -49,6 +49,26 @@ static NSArray<NSString *> *with_x86_root(NSArray<NSString *> *env) {
 // Set once guest code has run: the JIT region is authorized for the rest of the launch, though the debugger that
 // authorized it has detached (StikDebug's script answers one brk #0x69).
 static BOOL engine_started;
+// The code memory reserved as the app opens (PinguinEngine init), while the debugger is attached, and whether it was
+// authorised then. Until StikDebug has answered, it runs a core flat out: 98% for 48 s in build 213, until iOS killed
+// it for that, and the first Play then ended the app on a brk #0x69 nothing answered.
+static dispatch_group_t code_memory;
+static _Atomic BOOL code_memory_authorised;
+
+static BOOL process_traced(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info = {0};
+    size_t size = sizeof(info);
+    return !sysctl(mib, 4, &info, &size, NULL, 0) && (info.kp_proc.p_flag & P_TRACED);
+}
+
+// 384 MiB authorised in all, as before FEX's code ran as it is: the debugger writes every page of it, which the app
+// then keeps. With FEX's code memory (272 MiB, the end of the region) the translator only holds FEX's C++, which took
+// 60-70 MiB in Minecraft.
+static size_t jit_bytes(void) {
+    const char *fexJit = getenv("MD_NATIVE_FEX_JIT");
+    return fexJit && !strcmp(fexJit, "native") ? 112u << 20 : 384u << 20;
+}
 // The screen's highest refresh rate (120 with ProMotion): guest Vulkan presentation paces itself to it (MD_DISPLAY_HZ).
 static NSInteger display_hz = 60;
 // The X screen's size when a session does not choose one: the phone's screen in landscape, all its pixels (2622x1206 on
@@ -123,13 +143,22 @@ NSInteger PinguinShownRate(void) {
     return cap >= 24 && cap < display_hz ? cap : display_hz;
 }
 
+NSInteger PinguinFactor(NSInteger shown, NSInteger multiplier) {
+    return MIN(multiplier ?: 2, MAX(2, MIN(4, shown / 10)));
+}
+
+NSInteger PinguinGameRate(NSInteger shown, NSInteger factor) {
+    return factor > 1 ? (shown + factor - 1) / factor : shown;
+}
+
 // The frames a second guest Vulkan presentation paces itself to (MD_DISPLAY_HZ): the screen's highest refresh rate, or
 // less when the app's FPS button caps it (NSUserDefaults "maxFps"). A game that could draw more draws no more, so the GPU
 // does that much less work and the phone heats less. With frame generation, that rate divided by the multiplier (auto
-// starts at 2; the app changes the rate as it goes, md_native_set_pace): 30 with x3 for 90 shown.
+// starts at 2; the app changes the rate as it goes, md_native_set_pace): 27 with x3 for 80 shown.
 static long frame_rate(void) {
-    if (PinguinFrameGeneration()) return (long)PinguinShownRate() / (PinguinFrameGenerationMultiplier() ?: 2);
-    return (long)PinguinShownRate();
+    NSInteger shown = PinguinShownRate();
+    if (PinguinFrameGeneration()) return (long)PinguinGameRate(shown, PinguinFactor(shown, PinguinFrameGenerationMultiplier()));
+    return (long)shown;
 }
 
 @implementation PinguinEngine {
@@ -162,6 +191,24 @@ static long frame_rate(void) {
     else dispatch_sync(dispatch_get_main_queue(), readHz);
     // Two of FEX's largest code buffers (128 MiB) at once: the new one and the old one its idle threads still hold.
     setenv("MD_NATIVE_FEX_JIT_MB", "272", 0);
+    // 90 shown a second (build 213) is 80 now: iOS gave 80 for it.
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([defaults integerForKey:@"maxFps"] == 90) [defaults setInteger:80 forKey:@"maxFps"];
+    // The code memory now, while the debugger is attached, so StikDebug answers within seconds of the app opening and
+    // leaves, rather than at the first Play (md_native_run waits for this if a game starts first). Not without a
+    // debugger: the first run reports that as before.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (!process_traced()) return;
+        code_memory = dispatch_group_create();
+        dispatch_group_async(code_memory, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            int status = md_native_prepare(jit_bytes());
+            if (!status) code_memory_authorised = YES;
+            fprintf(stderr, "Pinguin: code memory reserved and authorised as the app opened, in %.0f ms%s\n",
+                    (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1e6, status ? " (it failed)" : "");
+        });
+    });
     return self;
 }
 
@@ -276,10 +323,9 @@ static long frame_rate(void) {
 
 - (BOOL)jitAttached {
     if (engine_started) return YES;
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
-    struct kinfo_proc info = {0};
-    size_t size = sizeof(info);
-    if (!sysctl(mib, 4, &info, &size, NULL, 0) && (info.kp_proc.p_flag & P_TRACED)) return YES;
+    // The debugger leaves once it has authorised the code memory reserved as the app opened: wait for that.
+    if (code_memory) dispatch_group_wait(code_memory, DISPATCH_TIME_FOREVER);
+    if (code_memory_authorised || process_traced()) return YES;
     [self emit:@"FAIL jit: reopen Pinguin with Launch with JIT in LiveContainer"];
     return NO;
 }
@@ -323,14 +369,9 @@ static long frame_rate(void) {
     const char **env = calloc(all.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < all.count; i++) env[i] = all[i].UTF8String;
     int devnull = open("/dev/null", O_RDONLY);
-    // 384 MiB authorised in all, as before FEX's code ran as it is: the debugger writes every page of it, which the
-    // app then keeps. With FEX's code memory (272 MiB, the end of the region) the translator only holds FEX's C++,
-    // which took 60-70 MiB in Minecraft.
-    const char *fexJit = getenv("MD_NATIVE_FEX_JIT");
-    size_t jitBytes = fexJit && !strcmp(fexJit, "native") ? 112u << 20 : 384u << 20;
     md_native_config cfg = {
         .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = "/home/deck",
-        .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = jitBytes, .x18_raw = raw,
+        .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = jit_bytes(), .x18_raw = raw,
     };
     engine_started = YES;
     _running++;

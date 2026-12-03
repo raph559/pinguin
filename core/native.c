@@ -294,7 +294,8 @@ static void initialize_once(void) {
     md_sys_init_all();
     struct timespec before, after;
     clock_gettime(CLOCK_MONOTONIC, &before);
-    init_status = md_cache_init(init_jit_bytes ? init_jit_bytes : (size_t)256 << 20);
+    size_t jit_bytes = __atomic_load_n(&init_jit_bytes, __ATOMIC_RELAXED);
+    init_status = md_cache_init(jit_bytes ? jit_bytes : (size_t)256 << 20);
     clock_gettime(CLOCK_MONOTONIC, &after);
     md_stats.cache_init_ms = (uint64_t)((after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000);
     if (init_status) return;
@@ -322,12 +323,20 @@ static void initialize_once(void) {
     signal(SIGPIPE, SIG_IGN);  // a guest write to a closed host pipe must fail with EPIPE, not end the app
 }
 
-int md_native_run(const md_native_config *cfg) {
-    // Several programs may start at once (an X server and its clients): initialize exactly once.
+// Several programs may start at once (an X server and its clients), and a host may prepare before any: initialize
+// exactly once, with the first caller's code memory size.
+static int initialize(size_t jit_bytes) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
-    init_jit_bytes = cfg->jit_bytes;
+    size_t unset = 0;
+    __atomic_compare_exchange_n(&init_jit_bytes, &unset, jit_bytes, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
     pthread_once(&once, initialize_once);
-    if (init_status) return 127 << 8;
+    return init_status;
+}
+
+int md_native_prepare(size_t jit_bytes) { return initialize(jit_bytes); }
+
+int md_native_run(const md_native_config *cfg) {
+    if (initialize(cfg->jit_bytes)) return 127 << 8;
     if (md_x18_raw != (cfg->x18_raw != 0)) {
         md_cache_invalidate_all();
         md_x18_raw = cfg->x18_raw != 0;

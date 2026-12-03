@@ -17,10 +17,16 @@ NSInteger PinguinFrameGenerationPreset(void);
 // fewer again later (Screen useMultiplier:).
 extern NSString *const PinguinFrameGenerationMultiplierKey;
 NSInteger PinguinFrameGenerationMultiplier(void);
-// The frames a second the screen is to show (the FPS button, NSUserDefaults "maxFps"): the screen's highest, or 90, 60
-// or 30. Without frame generation a game draws at most that many; with it, that divided by the multiplier, and the app
-// makes the rest.
+// The frames a second the screen is to show (the FPS button, NSUserDefaults "maxFps"): the screen's highest, or 80, 60
+// or 30 (ProMotion's rates: asked for 90, iOS gave 80). Without frame generation a game draws at most that many; with
+// it, that divided by the multiplier, and the app makes the rest.
 NSInteger PinguinShownRate(void);
+// The frames shown for each of the game's at `shown` a second: the multiplier (0, auto, counts as its start, 2), but no
+// more than keeps the game at 10 a second or more (guest pacing starts there): x3 at most for 30 shown.
+NSInteger PinguinFactor(NSInteger shown, NSInteger multiplier);
+// The game's rate for that, rounded up: with x3 for 80 shown the game is paced to 27 and the screen holds it at 26.7;
+// paced to 26, a frame would be shown twice now and then.
+NSInteger PinguinGameRate(NSInteger shown, NSInteger factor);
 
 typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchLightCounters = 1 << 0,

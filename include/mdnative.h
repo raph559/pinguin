@@ -16,6 +16,12 @@ typedef struct {
 // Runs the guest program and every process it starts; returns the first process's wait status.
 int md_native_run(const md_native_config *cfg);
 
+// Does now what the first md_native_run does otherwise: reserves the code memory (jit_bytes as in md_native_config)
+// and, on iOS under a debugger, has it authorised. A host calls it at launch, while the debugger that gives JIT is
+// still attached (StikDebug answers one request and leaves). Returns 0 or a negative Linux errno; once only, later
+// calls return the first's result.
+int md_native_prepare(size_t jit_bytes);
+
 // Connects to the guest AF_UNIX stream socket bound at guest_path (absolute, no symlinks).
 // Returns a host socket fd, or -1 with errno set while nothing listens there.
 int md_native_connect_unix(const char *guest_path);
