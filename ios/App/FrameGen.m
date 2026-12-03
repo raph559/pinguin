@@ -1376,8 +1376,8 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         for (int i = 0; i < 4; i++) _turnStates[i] = nil;
         return;
     }
-    // Minecraft's 70 degrees up and down: a focal length of 1.43 times the height. Started lower (1.25), as the PC's
-    // tests found it sooner from below.
+    // The first frames' focal length: 1.25 times the height (about 500 px at 402), where the PC's tests started. The fit
+    // moves it from there (Minecraft's 70 degrees up and down are 0.71 times the height, 287 px at 402).
     TurnKeepState keep = {logf(1.25f), 0, 0, 0};
     memcpy(_turnKeep.contents, &keep, sizeof(keep));
     _turnShift = states[0];
