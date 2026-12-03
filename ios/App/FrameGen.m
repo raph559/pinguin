@@ -1268,8 +1268,6 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     id<MTLTexture> _turnDiff, _turnFlag;
     NSString *_turnError;
     BOOL _turnUsed;  // the last frame searched with the turn (its compositions follow it)
-    id<MTLComputePipelineState> _motionOut;  // encodeMotion:'s, made at its first use
-    BOOL _motionFailed;
 }
 
 + (instancetype)generatorWithDevice:(id<MTLDevice>)device error:(NSString **)error {
@@ -1387,44 +1385,6 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     _takeTurn = states[4];
     _composeTurn = states[5];
     _turnThreads = threads;
-}
-
-// encodeMotion:'s shader: select's motion (one per 2x2 pixels) for every pixel, scaled; none on a cut (compose's test).
-static NSString *const MotionSource =
-    @"#include <metal_stdlib>\n"
-     "using namespace metal;\n"
-     "kernel void motionOut(texture2d<float, access::read> field [[texture(0)]],\n"
-     "                      texture2d<float, access::write> dest [[texture(1)]],\n"
-     "                      constant float2 &k [[buffer(0)]],\n"
-     "                      device const uint *totals [[buffer(1)]],\n"
-     "                      uint2 gid [[thread_position_in_grid]]) {\n"
-     "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
-     "    bool cut = totals[2] > 0u && float(totals[0]) / 1024.0f > k.y * float(totals[2]);\n"
-     "    uint2 end = uint2(field.get_width() - 1, field.get_height() - 1);\n"
-     "    float2 d = cut ? float2(0.0f) : field.read(min(gid / 2u, end)).xy * k.x;\n"
-     "    dest.write(float4(d, 0.0f, 0.0f), gid);\n"
-     "}\n";
-
-- (BOOL)encodeMotion:(id<MTLTexture>)dest scale:(float)scale in:(id<MTLCommandBuffer>)buffer {
-    if (!dest || dest.width != _width || dest.height != _height || !_width) return NO;
-    if (!_motionOut && !_motionFailed) {
-        NSError *failure = nil;
-        id<MTLLibrary> library = [_device newLibraryWithSource:MotionSource options:nil error:&failure];
-        id<MTLFunction> function = [library newFunctionWithName:@"motionOut"];
-        _motionOut = function ? [_device newComputePipelineStateWithFunction:function error:&failure] : nil;
-        _motionFailed = _motionOut == nil;
-    }
-    if (!_motionOut) return NO;
-    id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
-    if (!encoder) return NO;
-    simd_float2 k = {scale, CutCost};
-    [encoder setTexture:_selected atIndex:0];
-    [encoder setTexture:dest atIndex:1];
-    [encoder setBytes:&k length:sizeof(k) atIndex:0];
-    [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
-    dispatch2D(encoder, _motionOut, dest.width, dest.height);
-    [encoder endEncoding];
-    return YES;
 }
 
 - (BOOL)turnAvailable { return _composeTurn != nil; }

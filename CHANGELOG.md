@@ -4,6 +4,18 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 217
+
+- Where the game's GPU time goes, pass by pass (`ios/App/GPUPasses.m`). The 216 test (Minecraft with Sildur's Vibrant Lite, Render 50%) had the game's own frames at 13 to 51 ms of GPU each, about 23 render passes a frame, the GPU 85% busy without made frames and the phone at serious heat. To reach a steady 60 shown (x2), each game frame needs to cost about 28 ms or less, so the question is which passes cost what.
+  - MoltenVK's Metal command buffers are hooked where their encoders are made, beside the existing `commit` hook. Each render pass gets GPU timestamps at the start and end of its vertex and fragment work, and each blit and compute pass at its start and end. These are `MTLCounterSampleBuffer` samples at stage boundaries, put on a copy of MoltenVK's own descriptor. No encoder is added and no pass is split.
+  - Passes are grouped by what they draw into: size, colour attachments (count, first format, how many loaded, cleared and stored), and depth (format, load, store).
+  - Each command buffer's own GPU time is reported too, with the passes it holds in order. This works even where the timestamps do not.
+  - A line `MD NATIVE screen: GPU passes, 5 s, ...` follows each 5 s screen report, per game frame. Passes are timed in every other window; the windows between show what the timing itself costs. GPU ticks are calibrated against the host clock, and a timestamp outside its command buffer's time is counted as bad, not used.
+  - Off on the bench. If the GPU cannot sample, the line says why and the per-buffer times remain.
+- MetalFX temporal is removed. In the 216 test it showed no visible gain, and its pictures were softer in motion than the spatial scaler's: with no jitter from the game, it has no extra samples to work from. It also cost about as much: MetalFX of either kind took about 2 to 4 ms of GPU per frame shown at 2622x1206. A Scale of 3 saved by 215 or 216 now reads as MetalFX. `Play-scale-*.png` files are still deleted at session start.
+- The HUD's "Follow the camera's turn (test)" is now first in Made frames. In landscape the menu is taller than the screen, and in the 216 test it was never found below the multipliers.
+- Not yet run on the phone.
+
 ### Build 216
 
 - The HUD menu has a Scale submenu (MetalFX, Linear, Sharp, MetalFX temporal), so the upscaler can be changed during a session; the home screen's Settings buttons are hidden while a game fills the screen. It takes effect at once and for the next sessions (NSUserDefaults `upscaler`), as the home screen's Scale button already did. The two menus show the same choice.

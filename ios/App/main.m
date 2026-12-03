@@ -8,6 +8,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "Bench.h"
 #import "FrameGen.h"
+#import "GPUPasses.h"
 #import "PerformanceHUD.h"
 #import "PinguinEngine.h"
 #include "mdnative.h"
@@ -46,16 +47,14 @@ static const FrameGenSetting GenerationSettings[GenerationOff] = {FrameGenSettin
 static const double AutoFirstWait = 15, AutoLongestWait = 120;
 // Frame generation follows the camera's turn (FrameGen.h turn): a test, off unless chosen in the HUD menu.
 static NSString *const FrameGenTurnKey = @"frameGenerationTurn";
-// The Scale button's choices (NSUserDefaults "upscaler"): MetalFX's spatial scaler, the display's stretching, the same
-// after the app's sharpening, and MetalFX's temporal scaler fed the made frames' motion (a test; the spatial one when no
-// frames are made).
-enum { UpscalerMetalFX, UpscalerLinear, UpscalerSharp, UpscalerTemporal, Upscalers };
+// The Scale button's choices (NSUserDefaults "upscaler"): MetalFX's spatial scaler, the display's stretching, and the
+// same after the app's sharpening. Builds 215-216 had a fourth, MetalFX's temporal scaler: a saved 3 now reads as MetalFX.
+enum { UpscalerMetalFX, UpscalerLinear, UpscalerSharp, Upscalers };
 // Their names and what each costs, on the home screen's Scale button and in the HUD menu.
-static NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp", @"MetalFX temporal"};
-static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler: sharp edges, about 3 ms of GPU a frame",
+static NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp"};
+static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler: sharp edges, 2 to 4 ms of GPU a frame shown",
                                                 @"The display stretches the frame: no GPU work",
-                                                @"Sharpened, then stretched by the display: cheap",
-                                                @"Test: Apple's temporal upscaler, with Frame gen on"};
+                                                @"Sharpened, then stretched by the display: cheap"};
 
 @interface Screen : UIView <UIKeyInput, PerformanceHUDSource>
 @property(nonatomic) MDRFB *rfb;
@@ -137,6 +136,7 @@ static int gpu_part(NSString *label) {
 }
 
 static void timed_commit(id buffer, SEL selector) {
+    GPUPassesCommit(buffer);  // the game's passes, timed one by one (GPUPasses.h)
     [(id<MTLCommandBuffer>)buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
         CFTimeInterval start = done.GPUStartTime, end = done.GPUEndTime;
         if (start <= 0 || end <= start) return;
@@ -161,6 +161,7 @@ static void time_gpu(id<MTLCommandQueue> queue) {
         Method commit = class_getInstanceMethod(object_getClass([queue commandBuffer]), @selector(commit));
         if (commit) original_commit = (void (*)(id, SEL))method_setImplementation(commit, (IMP)timed_commit);
     });
+    GPUPassesInstall(queue);
 }
 
 // The GPU's busy time and command buffers since the last call.
@@ -200,7 +201,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     _Atomic uint64_t _viewPixels;             // the view's size in pixels, width << 32 | height (layoutSubviews)
     _Atomic uint64_t _pendingDrawableSize;    // shared by the RFB and direct presenters
     _Atomic int _upscaler;                    // the Scale button (Upscalers): MetalFX, the display's own stretching,
-                                              // the same after a sharpening pass, or MetalFX temporal
+                                              // or the same after a sharpening pass
     id<MTLRenderPipelineState> _sharpenPipeline;
     atomic_bool _sharpenFailed;               // the pass could not be built: frames are copied as they are
     _Atomic ScreenBenchOutput _benchOutput;
@@ -272,18 +273,6 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     atomic_bool _turnWanted;
     unsigned _turnFound, _turnValid;
     double _turnYawSum, _turnPitchSum, _turnYawMax, _turnFitsSum, _turnTakenSum, _turnFocalSum;
-    // MetalFX's temporal scaler (Scale: MetalFX temporal), on the presenter thread: the scaler for _temporalIn to
-    // _temporalOut, the made frames' motion for it and a flat depth, its output when the drawable cannot take it; the
-    // motion for this game frame's frames was encoded; the next frame starts its history over; why it failed (once).
-    id _temporalScaler;  // id<MTLFXTemporalScaler>
-    CGSize _temporalIn, _temporalOut;
-    id<MTLTexture> _temporalMotion, _temporalDepth, _temporalTarget, _compareTarget;
-    BOOL _temporalMotionReady, _temporalReset, _temporalUsed;
-    NSString *_temporalFailed;
-    double _temporalMaxScale;  // temporalMaxScale, once asked
-    _Atomic uint64_t _temporalFrames;
-    unsigned _scaleCompares;  // spatial and temporal pictures of one frame saved this session (Play-scale-*.png)
-    double _lastCompareAt;
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -401,19 +390,18 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 // A frame rendered smaller than the view (the Render button) is enlarged to the view's pixels by MetalFX's spatial
 // scaler, which sharpens edges, unless the Scale button says linear or sharp (NSUserDefaults "upscaler" 1 or 2): the
 // frame then keeps its size in the drawable (copied, or sharpened: placeFrame:) and the display stretches it. MetalFX
-// needs iOS 16 and a frame the GPU can read in a shader. Scale: MetalFX temporal enlarges to the same size.
+// needs iOS 16 and a frame the GPU can read in a shader.
 - (CGSize)outputFor:(unsigned)width height:(unsigned)height texture:(id<MTLTexture>)texture {
     CGSize same = CGSizeMake(width, height);
     // Not for the bench, whose frames compare from one device to another.
     int upscaler = atomic_load(&_upscaler);
-    if ((upscaler != UpscalerMetalFX && upscaler != UpscalerTemporal) || atomic_load(&_unpaced) || self.benchFrameRate ||
+    if (upscaler != UpscalerMetalFX || atomic_load(&_unpaced) || self.benchFrameRate ||
         !(texture.usage & MTLTextureUsageShaderRead)) return same;
     uint64_t view = atomic_load(&_viewPixels);
     double k = MIN((double)(view >> 32) / width, (double)(view & 0xffffffffu) / height);
     if (k < 1.05) return same;
     if (@available(iOS 16.0, *)) {
         if (![MTLFXSpatialScalerDescriptor supportsDevice:_device]) return same;
-        if (upscaler == UpscalerTemporal && !_temporalFailed) k = MIN(k, [self temporalMaxScale]);
     } else {
         return same;
     }
@@ -471,154 +459,6 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
     [scaler encodeToCommandBuffer:buffer];
     scaler.colorTexture = nil;
     scaler.outputTexture = nil;
-    return target == output || copy_texture(buffer, target, output, output.width, output.height);
-}
-
-// Scale: MetalFX temporal (a test), while frames are made. The temporal scaler keeps a history of the frames shown and
-// takes, for each, a depth and how far each pixel moved since the frame shown before. Games give it both; here the
-// motion is the generator's (FrameGenerator encodeMotion:), as the frames between two of the game's move by a share of
-// it each, and the depth is flat. No jitter: the game does not move its samples from frame to frame. NO (logged once:
-// the spatial scaler then takes over for the session) when MetalFX will not make it for these sizes.
-// The most the temporal scaler enlarges on this GPU (iOS 17 says; before it, 2, as in Apple's examples): the drawable
-// is no larger, and the display stretches the rest.
-- (double)temporalMaxScale API_AVAILABLE(ios(16.0)) {
-    if (_temporalMaxScale <= 0) {
-        double most = 2.0;
-        if (@available(iOS 17.0, *)) {
-            float m = [MTLFXTemporalScalerDescriptor supportedInputContentMaxScaleForDevice:_device];
-            if (m >= 1.0f && m <= 8.0f) most = m;
-        }
-        _temporalMaxScale = most;
-    }
-    return _temporalMaxScale;
-}
-
-- (void)failTemporal:(NSString *)why {
-    _temporalFailed = why;
-    _temporalScaler = nil;
-    [self note:[@"MD NATIVE screen: MetalFX temporal: " stringByAppendingFormat:@"%@; MetalFX's spatial scaler instead", why]];
-}
-
-- (BOOL)prepareTemporalWidth:(unsigned)width height:(unsigned)height output:(CGSize)output
-                      format:(MTLPixelFormat)format in:(id<MTLCommandBuffer>)buffer API_AVAILABLE(ios(16.0)) {
-    if (_temporalFailed) return NO;
-    if (_temporalScaler && CGSizeEqualToSize(_temporalIn, CGSizeMake(width, height)) &&
-        CGSizeEqualToSize(_temporalOut, output))
-        return YES;
-    _temporalScaler = nil;
-    _temporalMotion = _temporalDepth = _temporalTarget = _compareTarget = nil;
-    if (![MTLFXTemporalScalerDescriptor supportsDevice:_device]) {
-        [self failTemporal:@"not on this GPU"];
-        return NO;
-    }
-    MTLFXTemporalScalerDescriptor *d = [MTLFXTemporalScalerDescriptor new];
-    d.colorTextureFormat = format;
-    d.depthTextureFormat = MTLPixelFormatDepth32Float;
-    d.motionTextureFormat = MTLPixelFormatRG16Float;
-    d.outputTextureFormat = ((CAMetalLayer *)self.layer).pixelFormat;
-    d.inputWidth = width;
-    d.inputHeight = height;
-    d.outputWidth = (NSUInteger)output.width;
-    d.outputHeight = (NSUInteger)output.height;
-    d.autoExposureEnabled = NO;
-    // No documented limits on the sizes (Apple's sample keeps 1280x720 or more): a refusal may come as an exception.
-    id<MTLFXTemporalScaler> scaler = nil;
-    @try {
-        scaler = [d newTemporalScalerWithDevice:_device];
-    } @catch (NSException *exception) {
-        [self failTemporal:[NSString stringWithFormat:@"no scaler from %ux%u to %.0fx%.0f: %@", width, height,
-                                                      output.width, output.height, exception.reason ?: exception.name]];
-        return NO;
-    }
-    if (!scaler) {
-        float most = 0;
-        if (@available(iOS 17.0, *)) most = [MTLFXTemporalScalerDescriptor supportedInputContentMaxScaleForDevice:_device];
-        [self failTemporal:[NSString stringWithFormat:@"no scaler from %ux%u to %.0fx%.0f (%.2fx; this GPU takes up to "
-                                                      @"%.2fx)", width, height, output.width, output.height,
-                                                      output.width / width, most]];
-        return NO;
-    }
-    MTLTextureDescriptor *m = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float
-                                                                                 width:width height:height mipmapped:NO];
-    m.storageMode = MTLStorageModePrivate;
-    m.usage = scaler.motionTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    MTLTextureDescriptor *z = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
-                                                                                 width:width height:height mipmapped:NO];
-    z.storageMode = MTLStorageModePrivate;
-    z.usage = scaler.depthTextureUsage | MTLTextureUsageRenderTarget;
-    _temporalMotion = [_device newTextureWithDescriptor:m];
-    _temporalDepth = [_device newTextureWithDescriptor:z];
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.depthAttachment.texture = _temporalDepth;
-    pass.depthAttachment.loadAction = MTLLoadActionClear;
-    pass.depthAttachment.clearDepth = 1.0;
-    pass.depthAttachment.storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> clear = _temporalDepth ? [buffer renderCommandEncoderWithDescriptor:pass] : nil;
-    if (!_temporalMotion || !clear) {
-        [self failTemporal:@"no memory for its motion and depth"];
-        return NO;
-    }
-    [clear endEncoding];
-    _temporalScaler = scaler;
-    _temporalIn = CGSizeMake(width, height);
-    _temporalOut = output;
-    _temporalReset = YES;
-    [self note:[NSString stringWithFormat:@"MD NATIVE screen: MetalFX temporal from %ux%u to %.0fx%.0f (it takes up to "
-                                          @"%.2fx here), the made frames' motion (color usage 0x%lx, motion 0x%lx, depth "
-                                          @"0x%lx, output 0x%lx)",
-                                          width, height, output.width, output.height, [self temporalMaxScale],
-                                          (unsigned long)scaler.colorTextureUsage, (unsigned long)scaler.motionTextureUsage,
-                                          (unsigned long)scaler.depthTextureUsage, (unsigned long)scaler.outputTextureUsage]];
-    return YES;
-}
-
-- (BOOL)upscaleTemporal:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height
-                     to:(id<MTLTexture>)output in:(id<MTLCommandBuffer>)buffer API_AVAILABLE(ios(16.0)) {
-    id<MTLFXTemporalScaler> scaler = _temporalScaler;
-    if (!scaler || _temporalIn.width != width || _temporalIn.height != height || _temporalOut.width != output.width ||
-        _temporalOut.height != output.height)
-        return NO;
-    if ((texture.usage & scaler.colorTextureUsage) != scaler.colorTextureUsage) {
-        [self failTemporal:[NSString stringWithFormat:@"the frames' usage 0x%lx lacks 0x%lx", (unsigned long)texture.usage,
-                                                      (unsigned long)scaler.colorTextureUsage]];
-        return NO;
-    }
-    id<MTLTexture> target = output;
-    if (output.storageMode != MTLStorageModePrivate ||
-        (output.usage & scaler.outputTextureUsage) != scaler.outputTextureUsage) {
-        if (!_temporalTarget) {
-            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:output.pixelFormat
-                                            width:output.width height:output.height mipmapped:NO];
-            d.storageMode = MTLStorageModePrivate;
-            d.usage = scaler.outputTextureUsage;
-            _temporalTarget = [_device newTextureWithDescriptor:d];
-            if (!_temporalTarget) return NO;
-        }
-        target = _temporalTarget;
-    }
-    scaler.colorTexture = texture;
-    scaler.depthTexture = _temporalDepth;
-    scaler.motionTexture = _temporalMotion;
-    scaler.outputTexture = target;
-    scaler.inputContentWidth = width;
-    scaler.inputContentHeight = height;
-    scaler.jitterOffsetX = 0;
-    scaler.jitterOffsetY = 0;
-    scaler.motionVectorScaleX = 1;  // the motion is in the frame's pixels, from this frame to the one shown before
-    scaler.motionVectorScaleY = 1;
-    scaler.depthReversed = NO;
-    scaler.reset = _temporalReset;
-    @try {
-        [scaler encodeToCommandBuffer:buffer];
-    } @catch (NSException *exception) {
-        [self failTemporal:[@"it would not encode: " stringByAppendingString:exception.reason ?: exception.name]];
-        return NO;
-    }
-    scaler.colorTexture = nil;
-    scaler.depthTexture = nil;
-    scaler.motionTexture = nil;
-    scaler.outputTexture = nil;
-    _temporalReset = NO;
     return target == output || copy_texture(buffer, target, output, output.width, output.height);
 }
 
@@ -1082,10 +922,6 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     if (!generate || cycle) md_native_set_pace(0);
     _generationReports = 0;
     atomic_store(&_turnWanted, !cycle && [NSUserDefaults.standardUserDefaults boolForKey:FrameGenTurnKey]);
-    _scaleCompares = 0;
-    _lastCompareAt = 0;
-    _temporalReset = YES;
-    _temporalFailed = nil;  // tried again each session
     for (int i = 0; i < GenerationOff; i++) atomic_store(&_dumps[i], 0);
     _madeSinceProbe = 0;
     _lastDumpAt = 0;
@@ -1186,8 +1022,7 @@ static NSString *heat_name(void) {
                                                   atomic_load(&_turnWanted) ? @"on (test)" : @"off",
                                                   !_generator ? @"not made" : _generator.turnAvailable ? @"built"
                                                   : [@"did not build: " stringByAppendingString:_generator.turnError ?: @"?"]],
-                                              atomic_load(&_upscaler) == UpscalerTemporal ? @"MetalFX temporal (test)"
-                                              : atomic_load(&_upscaler) == UpscalerMetalFX ? @"MetalFX" : @"the display's",
+                                              atomic_load(&_upscaler) == UpscalerMetalFX ? @"MetalFX" : @"the display's",
                                               heat_name()]];
     }
     long shownWanted = atomic_exchange(&_screenRateWanted, 0);
@@ -1289,21 +1124,9 @@ static NSString *heat_name(void) {
 // a larger drawable.
 - (BOOL)show:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height to:(id<CAMetalDrawable>)drawable
           in:(id<MTLCommandBuffer>)buffer {
-    _temporalUsed = NO;
-    if (drawable.texture.width == width && drawable.texture.height == height) {
-        _temporalReset = YES;
+    if (drawable.texture.width == width && drawable.texture.height == height)
         return [self placeFrame:source width:width height:height to:drawable.texture in:buffer];
-    }
     if (@available(iOS 16.0, *)) {
-        // MetalFX temporal follows the frames as shown: one shown another way breaks its history.
-        if (atomic_load(&_upscaler) == UpscalerTemporal && _temporalMotionReady &&
-            [self upscaleTemporal:source width:width height:height to:drawable.texture in:buffer]) {
-            _temporalUsed = YES;
-            atomic_fetch_add(&_scaledFrames, 1);
-            atomic_fetch_add(&_temporalFrames, 1);
-            return YES;
-        }
-        _temporalReset = YES;
         if ([self upscale:source width:width height:height to:drawable.texture in:buffer]) {
             atomic_fetch_add(&_scaledFrames, 1);
             return YES;
@@ -1420,40 +1243,6 @@ enum { DumpsEach = 2, DumpsPlaying = 6, WarmFrames = 30 };
     [buffer commit];
 }
 
-// Scale: MetalFX temporal, with dumpDirectory set: now and then (ScaleCompares a session, 8 s apart, once the game moves
-// and the generator has run a while), a game frame as shown (by the temporal scaler) and as MetalFX's spatial scaler
-// makes it, with the frame itself (Play-scale-N-0-game.png, -1-spatial.png, -2-temporal.png).
-enum { ScaleCompares = 4 };
-- (void)compareScalers:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height
-                 shown:(id<MTLTexture>)shown entered:(double)entered in:(id<MTLCommandBuffer>)buffer {
-    NSString *directory = self.dumpDirectory;
-    if (!directory || _scaleCompares >= ScaleCompares || entered - _lastCompareAt < 8 || _madeSinceReset < WarmFrames ||
-        atomic_load(&_lastMotionMilli) < 2000)
-        return;
-    if (@available(iOS 16.0, *)) {
-        if (!_compareTarget) {
-            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:shown.pixelFormat
-                                            width:shown.width height:shown.height mipmapped:NO];
-            d.storageMode = MTLStorageModePrivate;
-            d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
-            _compareTarget = [_device newTextureWithDescriptor:d];
-        }
-        if (!_compareTarget || ![self upscale:source width:width height:height to:_compareTarget in:buffer]) return;
-    } else {
-        return;
-    }
-    _lastCompareAt = entered;
-    unsigned n = ++_scaleCompares;
-    NSString *stem = [directory stringByAppendingPathComponent:[NSString stringWithFormat:@"Play-scale-%u", n]];
-    [self save:@[source] to:@[[stem stringByAppendingString:@"-0-game.png"]] width:width height:height in:buffer];
-    [self save:@[_compareTarget, shown]
-            to:@[[stem stringByAppendingString:@"-1-spatial.png"], [stem stringByAppendingString:@"-2-temporal.png"]]
-         width:(unsigned)shown.width height:(unsigned)shown.height in:buffer];
-    [self note:[NSString stringWithFormat:@"MD NATIVE screen: Play-scale-%u: a game frame as MetalFX temporal and spatial "
-                                          @"make it, the game moving %.1f px a frame", n,
-                                          atomic_load(&_lastMotionMilli) / 1e3]];
-}
-
 // When the display showed each frame: the intervals before game frames and before made ones, and how long a game frame
 // took from the presenter to the screen.
 - (void)watchShown:(id<MTLDrawable>)drawable made:(BOOL)made entered:(double)entered {
@@ -1538,8 +1327,6 @@ static double wait_before(int j, double total, int factor, double display) {
                                                   ? [@", but unavailable: its shaders " stringByAppendingString:generator.turnError ?: @"?"]
                                                   : @""]];
     }
-    _temporalMotionReady = NO;
-    BOOL temporal = atomic_load(&_upscaler) == UpscalerTemporal && (output.width != width || output.height != height);
     id<MTLCommandBuffer> copy = nil;
     id<MTLTexture> latest = texture, dumped = nil;  // dumped: the made frame, when it is dumped (after the game's frame)
     BOOL made = NO;
@@ -1576,14 +1363,6 @@ static double wait_before(int j, double total, int factor, double display) {
         [self timeSpan:1 buffer:work];
         if (k == 1) {
             id<MTLBuffer> totals = generator.lastTotals, turnState = generator.lastTurn;
-            // MetalFX temporal: each frame shown for this game frame (the made ones, then the game's) moves by
-            // 1/factor of the way from the previous game frame, twice select's motion: from this one to the one before,
-            // -2/factor of it.
-            if (@available(iOS 16.0, *))
-                if (between && temporal)
-                    _temporalMotionReady = [self prepareTemporalWidth:width height:height output:output
-                                                               format:between.pixelFormat in:work] &&
-                                           [generator encodeMotion:_temporalMotion scale:-2.0f / factor in:work];
             if (between) _madeSinceReset++;
             if (between && self.dumpDirectory && atomic_load(&_dumps[mode]) < (cycle ? DumpsEach : DumpsPlaying) &&
                 !atomic_load(&_dumping) && _madeSinceReset >= WarmFrames && entered - _lastDumpAt >= 3 &&
@@ -1659,8 +1438,6 @@ static double wait_before(int j, double total, int factor, double display) {
             _snapshotPath = nil;
             os_unfair_lock_unlock(&_snapshotLock);
             if (snapshot) [self save:@[latest] to:@[snapshot] width:width height:height in:buffer];
-            if (_temporalUsed)
-                [self compareScalers:latest width:width height:height shown:drawable.texture entered:entered in:buffer];
             if (traceEntered) {
                 double encoded = CACurrentMediaTime();
                 [drawable addPresentedHandler:^(id<MTLDrawable> displayed) {
@@ -1734,10 +1511,6 @@ static double wait_before(int j, double total, int factor, double display) {
                                                     @"%.1f, focal length %.0f px, %.0f%% of the pixels made along it",
                                                     turnValid, turnFound, fits * 100, yaw, yawMax, pitch, focal,
                                                     taken * 100];
-    uint64_t temporal = atomic_exchange(&_temporalFrames, 0);
-    if (atomic_load(&_upscaler) == UpscalerTemporal)
-        turn = [turn stringByAppendingFormat:@"; MetalFX temporal %.1f frames/s%@", temporal / seconds,
-                                             _temporalFailed ? [@", failed: " stringByAppendingString:_temporalFailed] : @""];
     return [[NSString stringWithFormat:
         @"; frame generation %@: %.1f made/s, their GPU %.2f ms each from start to end (copy %.2f), motion %.1f px, "
         @"match %.3f, %llu cuts; GPU busy by part %.2f game, %.2f copy, %.2f made, %.2f made shown, %.2f game shown, "
@@ -1854,6 +1627,9 @@ static double wait_before(int j, double total, int factor, double display) {
         _ticks = 1;
         _ticksSince = link.timestamp;
         if (self.log) self.log(line);
+        // The game's GPU time by pass (GPUPasses.h), timed every other window; never on the bench.
+        NSString *passes = GPUPassesReport(seconds, frames, !self.benchFrameRate && !mode);
+        if (passes && self.log) self.log([@"MD NATIVE screen: " stringByAppendingString:passes]);
     }
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 1000000000u) return;
     [_rateLink invalidate];
@@ -1869,6 +1645,7 @@ static double wait_before(int j, double total, int factor, double display) {
     atomic_store(&_benchCompletionNs, 0);
     uint64_t busy_ns, buffers;
     gpu_take(&busy_ns, &buffers);  // the next measure starts with the next direct frames
+    GPUPassesReport(0, 0, NO);     // no passes recorded until the next session's first report (none on a bench)
     atomic_store(&_rateWanted, false);
 }
 
@@ -2403,7 +2180,8 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     if (screen.generating && screen.shownGeneration != GenerationOff) {
         [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                         children:multipliers]];
-        // The camera's turn (a test), at once and for the next sessions.
+        // The camera's turn (a test), at once and for the next sessions: first in the menu, which in landscape is
+        // taller than the screen (build 216's test never found it below the multipliers).
         BOOL turnOn = [defaults boolForKey:FrameGenTurnKey];
         UIAction *turn = [UIAction actionWithTitle:@"Follow the camera's turn (test)" image:nil identifier:nil
                                            handler:^(UIAction *action) {
@@ -2417,8 +2195,9 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
                                 : @"For the sides in fast turns; may ghost by near things";
         turn.state = turnOn ? UIMenuElementStateOn : UIMenuElementStateOff;
         if (problem) turn.attributes = UIMenuElementAttributesDisabled;
-        [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
-                                        children:@[turn]]];
+        [presets insertObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                                           children:@[turn]]
+                      atIndex:0];
     }
     // The frames a second to show, at once (the game's rate changes with it), and the next sessions' (the FPS button).
     NSMutableArray<UIAction *> *rates = [NSMutableArray array];
@@ -3036,8 +2815,7 @@ static CGSize native_landscape(void) {
 
 // How a frame rendered smaller than the screen is enlarged: MetalFX's spatial scaler, which sharpens edges; the
 // display's own smooth stretching; that stretching after the app's sharpening pass (Screen sharpen:), much cheaper
-// than MetalFX; or, a test, MetalFX's temporal scaler fed the made frames' motion. Takes effect at once, also from the
-// HUD menu during a session.
+// than MetalFX. Takes effect at once, also from the HUD menu during a session.
 - (NSString *)scaleValue {
     NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
     return ScaleNames[upscaler >= 0 && upscaler < Upscalers ? upscaler : 0];
@@ -3047,10 +2825,9 @@ static CGSize native_landscape(void) {
     static NSString *const lines[Upscalers] = {
         @"Frames rendered smaller than the screen are enlarged by MetalFX.",
         @"Frames rendered smaller than the screen are stretched by the display.",
-        @"Frames rendered smaller than the screen are sharpened, then stretched by the display.",
-        @"Frames rendered smaller than the screen are enlarged by MetalFX's temporal scaler while frames are made "
-        @"(by its spatial one otherwise). A test: a few frames are saved both ways (Play-scale-*.png)."};
+        @"Frames rendered smaller than the screen are sharpened, then stretched by the display."};
     NSInteger now = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
+    if (now < 0 || now >= Upscalers) now = UpscalerMetalFX;  // 3, MetalFX temporal until build 216, reads as MetalFX
     __weak Home *weak = self;
     Screen *screen = _screen;
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];

@@ -77,10 +77,6 @@ typedef struct {
 // The buffer the last search's turn was written to, like lastTotals (nil when the last search had no turn).
 @property(nonatomic, readonly, nullable) id<MTLBuffer> lastTurn;
 + (FrameGenTurn)turnIn:(nullable id<MTLBuffer>)buffer;
-// The last search's motion as MetalFX's temporal scaler takes it: for each pixel of dest (the frames' size, RG16Float),
-// the motion select found there (half the way from previous to latest, in pixels) times scale; none on a cut. Encoded
-// after an encode with FrameGenSelect. NO when its shader did not build or dest is not the frames' size.
-- (BOOL)encodeMotion:(id<MTLTexture>)dest scale:(float)scale in:(id<MTLCommandBuffer>)buffer;
 // A fixed chain of arithmetic on one SIMD group, whose GPU time follows the GPU's clock alone: encoded into its own
 // command buffer, it shows how fast the GPU runs at that moment.
 - (void)encodeProbe:(id<MTLCommandBuffer>)buffer;
