@@ -118,14 +118,18 @@ NSInteger PinguinFrameGenerationMultiplier(void) {
     return n == 0 || (n >= 2 && n <= 4) ? n : 2;
 }
 
+NSInteger PinguinShownRate(void) {
+    NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    return cap >= 24 && cap < display_hz ? cap : display_hz;
+}
+
 // The frames a second guest Vulkan presentation paces itself to (MD_DISPLAY_HZ): the screen's highest refresh rate, or
 // less when the app's FPS button caps it (NSUserDefaults "maxFps"). A game that could draw more draws no more, so the GPU
-// does that much less work and the phone heats less. With frame generation, the screen's rate divided by the multiplier
-// (auto starts at 2; the app changes the rate as it goes, md_native_set_pace), whatever the cap.
+// does that much less work and the phone heats less. With frame generation, that rate divided by the multiplier (auto
+// starts at 2; the app changes the rate as it goes, md_native_set_pace): 30 with x3 for 90 shown.
 static long frame_rate(void) {
-    if (PinguinFrameGeneration()) return (long)display_hz / (PinguinFrameGenerationMultiplier() ?: 2);
-    long cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
-    return cap >= 24 && cap < display_hz ? cap : (long)display_hz;
+    if (PinguinFrameGeneration()) return (long)PinguinShownRate() / (PinguinFrameGenerationMultiplier() ?: 2);
+    return (long)PinguinShownRate();
 }
 
 @implementation PinguinEngine {

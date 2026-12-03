@@ -4,6 +4,21 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 213
+
+- The FPS button sets the frames shown a second for frame generation too: the screen's (120), 90, 60 or 30 (`PinguinShownRate`).
+  - With frame generation, the game is paced to that rate divided by the multiplier: x3 for 90 shown draws 30, and two frames are made between each two of its frames.
+  - It can be changed in game from the HUD menu (Made frames, "N shown a second") or from the home screen while a session makes frames. The change is logged like a multiplier change, with the rate shown and the screen's refresh.
+  - The app asks iOS for that refresh, from the rate down to 80 and up to the screen's fastest. A rate that does not divide 120 (90) may not be given.
+  - The display link measures the refresh iOS gives (`targetTimestamp - timestamp`). The made frames are spread over the refreshes there are: on a screen kept at 120 Hz, x3 for 90 shows its three frames over four refreshes, one held two.
+  - Without frame generation, 90 on a screen kept at 120 Hz is paced by the game alone (each frame at the next refresh), not by a minimum of 1/90 s, which would have shown 60.
+  - Guest pacing takes rates from 10 frames a second (was 24): x4 for 90 is 22, x4 for 60 is 15 (`vk/guest_wsi.c`, `vk/host_vk.c`).
+  - The 5 s report ends with the rate wanted and the screen's refresh, and gives the shortest interval between two frames shown (11.1 ms means the screen ran at 90; 8.3 ms means 120).
+- Made frames at the picture's edges: a point whose source lies outside one of the two game frames takes the other frame alone. Before, it was mixed with the edge pixel the sampler clamps to, which smeared what comes into the picture or leaves it at the sides. This applies to every game and to the bench (`compose` in `ios/App/FrameGen.m`).
+- While playing with frame generation, up to six made frames per preset are saved with their two game frames: `Play-fg-<preset>-x<n>-<k>-1-before.png`, `-2-shown.png` and `-3-after.png` in the app's Pinguin folder, from the last session only.
+  - They are taken at most every 3 s, only when the picture moved 3 px or more.
+  - The saved made frame is the last one between the two game frames (2/3 of the way with x3).
+
 ### Build 212
 
 - The presenter no longer holds the game under its own rate. A game frame's frames are spread over half a refresh less than the game's recent interval, rounded down to whole refreshes (`presentGenerating:` in `ios/App/main.m`).

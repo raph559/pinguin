@@ -83,6 +83,9 @@ static const double AutoFirstWait = 15, AutoLongestWait = 120;
 // Playing: the frames shown for each of the game's, 2, 3 or 4, or 0 for auto, from the next game frame. The game is
 // then paced to the screen's rate divided by it (md_native_set_pace). Every change is logged, auto's too.
 - (void)useMultiplier:(int)multiplier;
+// Playing: the frames a second to show (the FPS button: 90 or 60 rather than the screen's 120), from the next game
+// frame. The game is then paced to it divided by the multiplier. Logged.
+- (void)useShownRate:(long)rate;
 @property(atomic, readonly) int multiplier;  // the setting: 2, 3, 4, or 0 (auto)
 @property(atomic, readonly) int factor;      // the frames shown for each of the game's now (auto's choice): 2 to 4
 @property(atomic, copy) NSString *dumpDirectory;  // where a few made frames go with their neighbours (Bench-fg-*.png)
@@ -171,6 +174,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     CGSize _directSize;
     NSInteger _fastestRate;    // the screen's highest refresh rate
     _Atomic long _frameRate;   // the rate frames are shown at: the fastest, or the FPS button's cap
+    _Atomic long _refreshRate;  // the screen's refresh as the link last saw it (iOS may not give the rate asked for)
     CADisplayLink *_rateLink;  // asks iOS for it while frames come from the GPU (askForFastRefresh)
     atomic_bool _rateWanted;
     unsigned _ticks;           // the link's calls since _ticksSince (its timestamps): how often the screen refreshed
@@ -216,7 +220,8 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     atomic_bool _generate, _generationCycles;
     _Atomic int _generationMode;  // the GenerationMode now (on the bench, in this 5 s)
     _Atomic long _gameRate;       // the rate the game is paced to: the screen's divided by _factor
-    long _screenRate;             // the screen's rate while generating (generateFrames:)
+    _Atomic long _screenRate;     // the frames a second to show while generating (generateFrames:, useShownRate:)
+    _Atomic long _screenRateWanted;  // a rate chosen since the last game frame (useShownRate:), 0 for none
     _Atomic int _multiplier;      // the setting (useMultiplier:): 2 to 4, or 0 for auto
     _Atomic int _factor;          // the frames shown for each of the game's now, 2 to 4: only the presenter thread
                                   // changes it once frames are made (changeFactor:)
@@ -243,7 +248,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     _Atomic uint64_t _spanNs[2];  // the GPU spans of the copies and of the made frames' work
     _Atomic uint64_t _lastMotionMilli;
     os_unfair_lock _cadenceLock;  // what the display did with each frame, from its presented handlers; the probe
-    double _lastShownAt, _gapSum[2], _gapMax, _latencySum;  // [0] before a game frame, [1] before a made one
+    double _lastShownAt, _gapSum[2], _gapMax, _gapMin, _latencySum;  // [0] before a game frame, [1] before a made one
     unsigned _gapCount[2], _gapLong, _latencyCount, _notShown;
     double _probeSum, _probeMin;  // microseconds
     unsigned _probeCount;
@@ -258,6 +263,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         if (_commands) time_gpu(_commands);
         _fastestRate = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         atomic_store(&_frameRate, (long)_fastestRate);
+        atomic_store(&_refreshRate, (long)_fastestRate);
         NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
         atomic_store(&_upscaler, upscaler == 1 || upscaler == 2 ? (int)upscaler : 0);
         _snapshotLock = OS_UNFAIR_LOCK_INIT;
@@ -825,9 +831,12 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         [buffer presentDrawable:drawable];
     } else {
         [self trackHUDDrawable:drawable];
-        long hz = atomic_load(&_frameRate);
+        long hz = atomic_load(&_frameRate), refresh = atomic_load(&_refreshRate);
         // On a 60 Hz panel at full rate, Vulkan already paces the producer and the next refresh is the earliest slot.
+        // A cap the refresh is not a whole multiple of (90 while the screen keeps 120 Hz): the next refresh too, the
+        // guest pacing the frames (a minimum of 1/90 s would wait two refreshes each, 60 a second).
         if (_fastestRate == 60 && hz == 60) [buffer presentDrawable:drawable];
+        else if (hz < refresh && refresh % hz) [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)refresh];
         else [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)hz];
     }
     [buffer commit];
@@ -873,12 +882,14 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     // it (MD_DISPLAY_HZ). The bench makes one frame between each two, as always.
     int multiplier = cycle ? 2 : (int)PinguinFrameGenerationMultiplier();
     int factor = multiplier ?: 2;
-    _screenRate = MAX(screenRate, 2);
+    long shown = MAX((long)screenRate, 2);
+    atomic_store(&_screenRate, shown);
+    atomic_store(&_screenRateWanted, 0);
     atomic_store(&_multiplier, multiplier);
     atomic_store(&_factor, factor);
     atomic_store(&_factorWanted, -1);
     atomic_store(&_startNoted, NO);
-    atomic_store(&_gameRate, generate ? _screenRate / factor : (long)screenRate);
+    atomic_store(&_gameRate, generate ? shown / factor : (long)screenRate);
     [self restartAuto:0];
     if (!generate || cycle) md_native_set_pace(0);
     _generationReports = 0;
@@ -903,6 +914,11 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     if (multiplier != 0 && (multiplier < 2 || multiplier > 4)) multiplier = 2;
     atomic_store(&_multiplier, multiplier);
     if (atomic_load(&_generate) && !atomic_load(&_generationCycles)) atomic_store(&_factorWanted, multiplier);
+}
+
+- (void)useShownRate:(long)rate {
+    if (rate < 24 || rate > _fastestRate) rate = _fastestRate;
+    if (atomic_load(&_generate) && !atomic_load(&_generationCycles)) atomic_store(&_screenRateWanted, rate);
 }
 
 // A line for the log from any thread (the screen's log block runs on the main thread).
@@ -930,16 +946,17 @@ static NSString *heat_name(void) {
 // to the screen's rate divided by it. Logged with why.
 - (void)changeFactor:(int)factor because:(NSString *)why {
     int was = atomic_exchange(&_factor, factor);
-    long rate = _screenRate / factor;
+    long shown = atomic_load(&_screenRate), rate = shown / factor;
     atomic_store(&_gameRate, rate);
     _gameInterval = 0;
     _windowStart = 0;
     md_native_set_pace((unsigned)rate);
     int multiplier = atomic_load(&_multiplier);
     [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation x%d -> x%d (%@): the game is paced to %ld "
-                                          @"frames a second, %d made between each two of its frames; %@; heat %@",
-                                          was, factor, multiplier ? @"chosen" : @"auto", rate, factor - 1, why,
-                                          heat_name()]];
+                                          @"frames a second, %d made between each two of its frames, for %ld shown a "
+                                          @"second (the screen refreshing %ld times a second); %@; heat %@",
+                                          was, factor, multiplier ? @"chosen" : @"auto", rate, factor - 1, shown,
+                                          atomic_load(&_refreshRate), why, heat_name()]];
 }
 
 // The presenter thread, at each game frame while playing: a setting chosen since the last frame, then auto's choice.
@@ -957,11 +974,22 @@ static NSString *heat_name(void) {
         int factor = atomic_load(&_factor), mode = atomic_load(&_generationMode);
         [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation x%d (%@) from the game's first "
                                               @"frame: the game is paced to %ld frames a second, %d made between each "
-                                              @"two of its frames; preset %@; heat %@",
+                                              @"two of its frames, for %ld shown a second (the screen refreshing %ld "
+                                              @"times a second); preset %@; heat %@",
                                               factor, atomic_load(&_multiplier) ? @"chosen" : @"auto, which starts at x2",
-                                              atomic_load(&_gameRate), factor - 1,
+                                              atomic_load(&_gameRate), factor - 1, atomic_load(&_screenRate),
+                                              atomic_load(&_refreshRate),
                                               mode >= 0 && mode < GenerationModes ? GenerationNames[mode] : @"?",
                                               heat_name()]];
+    }
+    long shownWanted = atomic_exchange(&_screenRateWanted, 0);
+    if (shownWanted) {
+        atomic_store(&_screenRate, shownWanted);
+        dispatch_async(dispatch_get_main_queue(), ^{ [self askForFastRefresh]; });
+        [self restartAuto:0];
+        [self changeFactor:atomic_load(&_factor)
+                   because:[NSString stringWithFormat:@"%ld frames a second to show, set in the menu", shownWanted]];
+        return;
     }
     int wanted = atomic_exchange(&_factorWanted, -1);
     if (wanted >= 0) {
@@ -1003,7 +1031,7 @@ static NSString *heat_name(void) {
     _windowBroken = NO;
     if (broken) return;
     int factor = atomic_load(&_factor);
-    double cap = (double)_screenRate / factor;
+    double cap = (double)atomic_load(&_screenRate) / factor;
     BOOL slow = rate < cap * 0.9;
     if (_tryingFewer) {
         if (slow) {
@@ -1038,7 +1066,7 @@ static NSString *heat_name(void) {
         _heldWindows = 0;
         [self changeFactor:factor - 1
                    because:[NSString stringWithFormat:@"trying whether the game holds %.0f frames a second (it drew "
-                                                      @"%.1f of %.0f)", (double)_screenRate / (factor - 1), rate, cap]];
+                                                      @"%.1f of %.0f)", (double)atomic_load(&_screenRate) / (factor - 1), rate, cap]];
     }
 }
 
@@ -1115,14 +1143,15 @@ static NSUInteger pixel_row_bytes(unsigned width) { return ((NSUInteger)width * 
     }];
 }
 
-// On the bench (dumpDirectory set): the two game frames a made frame came from and the made frame as shown, for
-// DumpsEach made frames of each preset. Only frames made with motion carried from earlier ones are taken (WarmFrames
+// With dumpDirectory set: the two game frames a made frame came from and the made frame as shown, for DumpsEach made
+// frames of each preset on the bench (Bench-fg-*.png), DumpsPlaying while playing (Play-fg-<preset>-x<n>-*.png, the
+// last of the frames made between the two: at 2/3 of the way with x3). Only frames made with motion carried from earlier ones are taken (WarmFrames
 // since the generator last started over: the first after a start shows what playing rarely does), and the files are
 // written only when that frame's pair moved (3 px or more, not a cut). Encoded in a command buffer of its own after the
 // made frame's.
-enum { DumpsEach = 2, WarmFrames = 30 };
-- (void)dumpFrom:(FrameGenerator *)generator made:(id<MTLTexture>)made mode:(int)mode width:(unsigned)width
-          height:(unsigned)height {
+enum { DumpsEach = 2, DumpsPlaying = 6, WarmFrames = 30 };
+- (void)dumpFrom:(FrameGenerator *)generator made:(id<MTLTexture>)made mode:(int)mode factor:(int)factor
+           width:(unsigned)width height:(unsigned)height {
     id<MTLTexture> previous = generator.previous, latest = generator.latest;
     NSString *directory = self.dumpDirectory;
     if (!previous || !latest || !directory || mode < 0 || mode >= GenerationOff) return;
@@ -1135,7 +1164,9 @@ enum { DumpsEach = 2, WarmFrames = 30 };
     [blit copyFromBuffer:generator.lastTotals sourceOffset:0 toBuffer:totals destinationOffset:0 size:16];
     [blit endEncoding];
     NSArray<NSString *> *parts = @[@"1-before", @"2-shown", @"3-after"];
-    NSString *name = GenerationNames[mode];
+    NSString *name = atomic_load(&_generationCycles)
+                         ? [@"Bench-fg-" stringByAppendingString:GenerationNames[mode]]
+                         : [NSString stringWithFormat:@"Play-fg-%@-x%d", GenerationNames[mode], factor];
     atomic_store(&_dumping, YES);
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
         FrameGenTotals t = [FrameGenerator totalsIn:totals];
@@ -1146,7 +1177,7 @@ enum { DumpsEach = 2, WarmFrames = 30 };
         unsigned n = atomic_fetch_add(&self->_dumps[mode], 1) + 1;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             for (NSUInteger i = 0; i < pixels.count; i++) {
-                NSString *file = [NSString stringWithFormat:@"Bench-fg-%@-%u-%@.png", name, n, parts[i]];
+                NSString *file = [NSString stringWithFormat:@"%@-%u-%@.png", name, n, parts[i]];
                 write_png(pixels[i], width, height, pixel_row_bytes(width),
                           [directory stringByAppendingPathComponent:file]);
             }
@@ -1170,6 +1201,7 @@ enum { DumpsEach = 2, WarmFrames = 30 };
                 self->_gapSum[made] += gap;
                 self->_gapCount[made]++;
                 self->_gapMax = MAX(self->_gapMax, gap);
+                self->_gapMin = self->_gapMin > 0 ? MIN(self->_gapMin, gap) : gap;
                 if (gap > 0.025) self->_gapLong++;
             }
             self->_lastShownAt = MAX(self->_lastShownAt, at);
@@ -1204,8 +1236,10 @@ static double wait_before(int j, double total, int factor, double display) {
     int mode = atomic_load(&_generationMode);
     BOOL on = generator && mode != GenerationOff;
     BOOL cycle = atomic_load(&_generationCycles);
-    double display = (double)MAX(atomic_load(&_frameRate), 1);
+    // Refreshes are counted at the rate the screen really refreshes while playing: asked for 90, iOS may keep 120.
+    double display = (double)MAX(atomic_load(cycle ? &_frameRate : &_refreshRate), 1);
     double game = (double)MAX(atomic_load(&_gameRate), 1);
+    double shownRate = (double)MAX(atomic_load(&_screenRate), 1);
     // A frame long after the previous one (the game loading, or compiling) is not joined to it.
     BOOL steady = _lastGameFrameAt && start - _lastGameFrameAt < (uint64_t)(2.5e9 / game);
     double sinceLast = _lastGameFrameAt ? (start - _lastGameFrameAt) / 1e9 : 0;
@@ -1251,7 +1285,9 @@ static double wait_before(int j, double total, int factor, double display) {
     // it is, frames spread over more refreshes than the game takes to draw them, the game waits for the screen (its
     // images come back once shown), its interval grows to the presenter's, and it stays held there (build 211: x4
     // held Minecraft at 24.0 frames a second, five refreshes of 120 Hz, its main thread 40% busy).
-    double total = MAX((double)factor, floor(_gameInterval * display - 0.5));
+    // At least a refresh each, and as many as the frames a second to show leave them (90 shown on a 120 Hz screen: x3's
+    // three frames share four refreshes).
+    double total = MAX(MAX((double)factor, factor * display / shownRate), floor(_gameInterval * display - 0.5));
     atomic_fetch_add(&_sharedMilli, (uint64_t)(total * 1e3));
     int shownMade = 0;
     for (int k = 1; made && k < factor; k++) {
@@ -1264,7 +1300,7 @@ static double wait_before(int j, double total, int factor, double display) {
         if (k == 1) {
             id<MTLBuffer> totals = generator.lastTotals;
             if (between) _madeSinceReset++;
-            if (between && factor == 2 && self.dumpDirectory && atomic_load(&_dumps[mode]) < DumpsEach &&
+            if (between && self.dumpDirectory && atomic_load(&_dumps[mode]) < (cycle ? DumpsEach : DumpsPlaying) &&
                 !atomic_load(&_dumping) && _madeSinceReset >= WarmFrames && entered - _lastDumpAt >= 3 &&
                 atomic_load(&_lastMotionMilli) >= 3000)
                 dumped = between;
@@ -1346,7 +1382,7 @@ static double wait_before(int j, double total, int factor, double display) {
     }
     if (dumped) {
         _lastDumpAt = entered;
-        [self dumpFrom:generator made:dumped mode:mode width:width height:height];
+        [self dumpFrom:generator made:dumped mode:mode factor:factor width:width height:height];
     }
     if (latest == texture) [buffer waitUntilCompleted];  // the guest's own image was read: it may draw into it after
     [copy waitUntilCompleted];
@@ -1372,10 +1408,10 @@ static double wait_before(int j, double total, int factor, double display) {
     for (int i = 0; i < GPUParts; i++) part[i] = frames ? gpu_taken_parts[i] / 1e6 / frames : 0;
     os_unfair_lock_lock(&_cadenceLock);
     double beforeGame = _gapCount[0] ? _gapSum[0] / _gapCount[0] : 0, beforeMade = _gapCount[1] ? _gapSum[1] / _gapCount[1] : 0;
-    double longest = _gapMax, latency = _latencyCount ? _latencySum / _latencyCount : 0;
+    double longest = _gapMax, shortest = _gapMin, latency = _latencyCount ? _latencySum / _latencyCount : 0;
     unsigned over = _gapLong, missed = _notShown, shownGame = _gapCount[0], shownMade = _gapCount[1];
     double probeMin = _probeCount ? _probeMin : 0, probeMean = _probeCount ? _probeSum / _probeCount : 0;
-    _gapSum[0] = _gapSum[1] = _gapMax = _latencySum = 0;
+    _gapSum[0] = _gapSum[1] = _gapMax = _gapMin = _latencySum = 0;
     _gapCount[0] = _gapCount[1] = _gapLong = _notShown = _latencyCount = 0;
     _probeSum = _probeMin = 0;
     _probeCount = 0;
@@ -1385,37 +1421,47 @@ static double wait_before(int j, double total, int factor, double display) {
         @"match %.3f, %llu cuts; GPU busy by part %.2f game, %.2f copy, %.2f made, %.2f made shown, %.2f game shown, "
         @"%.2f probe ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
         @"shown %.1f game and %.1f made frames/s, %.1f ms after the frame before for game frames, %.1f for made ones, "
-        @"longest %.0f ms, %u over 25 ms, %u not shown; game frame to screen %.1f ms; presenter %.2f ms a game frame "
-        @"(GPU busy above is per game frame), %.2f ms waiting for the next (near 0: the game waits for the screen), its "
-        @"frames over %.2f refreshes; multiplier x%d%@, game paced to %ld",
+        @"longest %.0f ms, shortest %.1f, %u over 25 ms, %u not shown; game frame to screen %.1f ms; presenter %.2f ms "
+        @"a game frame (GPU busy above is per game frame), %.2f ms waiting for the next (near 0: the game waits for the "
+        @"screen), its frames over %.2f refreshes; multiplier x%d%@, game paced to %ld, %ld shown a second wanted, the "
+        @"screen at %ld Hz",
         GenerationNames[mode], made / seconds, span[1], span[0],
         measured ? motion / 1e3 / measured : 0.0, measured ? cost / 1e6 / measured : 0.0, cuts,
         part[0], part[1 + PartCopy], part[1 + PartMade], part[1 + PartMadeShown], part[1 + PartGameShown],
         part[1 + PartProbe],
         probeMin, probeMean, _generator.checkProbeUs,
-        shownGame / seconds, shownMade / seconds, beforeGame * 1e3, beforeMade * 1e3, longest * 1e3, over, missed,
+        shownGame / seconds, shownMade / seconds, beforeGame * 1e3, beforeMade * 1e3, longest * 1e3, shortest * 1e3,
+        over, missed,
         latency * 1e3, frames ? presenter / 1e6 / frames : 0.0, frames ? idle / 1e6 / frames : 0.0,
         frames ? shared / 1e3 / frames : 0.0, atomic_load(&_factor), atomic_load(&_generationCycles) ? @" (bench)" : atomic_load(&_multiplier) ? @"" : @" (auto)",
-        atomic_load(&_gameRate)];
+        atomic_load(&_gameRate), atomic_load(&_screenRate), atomic_load(&_refreshRate)];
 }
 
 // A display link asking for the screen's fastest refresh (ProMotion's 120 Hz) while frames come from the GPU: iOS
 // otherwise keeps an app's display at 60 Hz. It goes once they stop for a second, to spare the battery.
 - (void)askForFastRefresh {
     // The FPS button's cap (NSUserDefaults "maxFps", which the engine passes on as MD_DISPLAY_HZ): the screen then
-    // refreshes at that rate too.
-    // Generating frames, the screen runs at its fastest (the game at half that).
+    // refreshes at that rate too. Generating frames, the frames a second to show (useShownRate:; the game at a fraction
+    // of that); on the bench, the screen's fastest.
     NSInteger cap = self.benchFrameRate ?: [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
-    if (atomic_load(&_unpaced) || atomic_load(&_generate)) cap = _fastestRate;
+    if (atomic_load(&_unpaced) || (atomic_load(&_generate) && atomic_load(&_generationCycles))) cap = _fastestRate;
+    else if (atomic_load(&_generate)) cap = atomic_load(&_screenRate);
     atomic_store(&_frameRate, cap >= 24 && cap < _fastestRate ? cap : _fastestRate);
     BOOL create = _rateLink == nil;
     if (create) _rateLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(refreshTick:)];
-    float fastest = (float)atomic_load(&_frameRate);
-    _rateLink.preferredFrameRateRange = CAFrameRateRangeMake(fastest > 80 ? 80 : fastest, fastest, fastest);
+    long want = atomic_load(&_frameRate);
+    // A rate that does not divide the screen's fastest (90 of 120) may not be given: then up to the fastest, not down to
+    // 60 (the frames are then spread over the refreshes there are, refreshTick: measuring them).
+    float most = (float)(_fastestRate % want ? _fastestRate : want);
+    _rateLink.preferredFrameRateRange = CAFrameRateRangeMake(want > 80 ? 80 : (float)want, most, (float)want);
     if (create) [_rateLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
 - (void)refreshTick:(CADisplayLink *)link {
+    // The refresh now (iOS gives a rate near the one asked for, as it can, and lowers it when hot or in Low Power Mode).
+    CFTimeInterval period = link.targetTimestamp - link.timestamp;
+    long hz = period > 0 ? lround(1.0 / period) : 0;
+    if (hz >= 10 && hz <= 240) atomic_store(&_refreshRate, hz);
     // Every 5 seconds: how often the screen really refreshed, and whether iOS holds the phone back (heat and Low Power
     // Mode both lower the refresh rate and the processors' speed).
     _ticks++;
@@ -2031,6 +2077,25 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     }
     [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                     children:multipliers]];
+    // The frames a second to show, at once (the game's rate changes with it), and the next sessions' (the FPS button).
+    NSMutableArray<UIAction *> *rates = [NSMutableArray array];
+    NSInteger fastest = UIScreen.mainScreen.maximumFramesPerSecond, shown = PinguinShownRate();
+    for (NSNumber *choice in @[@0, @90, @60]) {
+        NSInteger cap = choice.integerValue, rate = cap ?: fastest;
+        if (rate > fastest) continue;
+        UIAction *item = [UIAction actionWithTitle:[NSString stringWithFormat:@"%ld shown a second", (long)rate] image:nil
+                                        identifier:nil handler:^(UIAction *action) {
+            [defaults setInteger:cap forKey:@"maxFps"];
+            [screen useShownRate:rate];
+            [weak updateHUDMenu];
+            [weak updateSettings];
+        }];
+        item.state = screen.generating && shown == rate ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (!screen.generating) item.attributes = UIMenuElementAttributesDisabled;
+        [rates addObject:item];
+    }
+    [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                                    children:rates]];
     UIMenu *made = [UIMenu menuWithTitle:@"Made frames" children:presets];
     static NSString *const titles[] = {
         @"Displayed FPS", @"Frame interval", @"Frame interval graph (30 s)", @"Process RAM",
@@ -2219,19 +2284,27 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
         if (check) [view->_engine record:check];
         [view attachScreen:fd];
     };
-    // Frame generation while playing (the Frame gen setting): the engine paces the game to the screen's rate divided
-    // by the multiplier (PinguinFrameGeneration; auto starts at 2); the HUD menu changes the preset and the multiplier.
+    // Frame generation while playing (the Frame gen setting): the engine paces the game to the frames a second to show
+    // (the FPS button) divided by the multiplier (PinguinFrameGeneration; auto starts at 2); the HUD menu changes the
+    // preset, the multiplier and the frames to show. A few made frames are saved with their game frames (Play-fg-*.png,
+    // the last session's only), to see what generation does where it goes wrong.
     if (!bench && PinguinFrameGeneration()) {
-        NSInteger fastest = (self.view.window.screen ?: UIScreen.mainScreen).maximumFramesPerSecond;
+        NSInteger shown = PinguinShownRate();
         NSInteger multiplier = PinguinFrameGenerationMultiplier(), factor = multiplier ?: 2;
-        NSString *line = [_screen generateFrames:YES screenRate:fastest cycle:NO]
-            ? [NSString stringWithFormat:@"Frame generation %@, %@: games draw %ld frames a second and %ld %@ made "
-                                         @"between each two (HUD menu: Made frames).",
+        NSString *line = [_screen generateFrames:YES screenRate:shown cycle:NO]
+            ? [NSString stringWithFormat:@"Frame generation %@, %@, for %ld frames shown a second: games draw %ld and "
+                                         @"%ld %@ made between each two (HUD menu: Made frames).",
                                          multiplier ? [NSString stringWithFormat:@"x%ld", (long)factor]
                                                     : @"auto (from x2)",
-                                         GenerationTitles[PinguinFrameGenerationPreset()].lowercaseString,
-                                         (long)(fastest / factor), (long)(factor - 1), factor > 2 ? @"are" : @"is"]
+                                         GenerationTitles[PinguinFrameGenerationPreset()].lowercaseString, (long)shown,
+                                         (long)(shown / factor), (long)(factor - 1), factor > 2 ? @"are" : @"is"]
             : @"Frame generation: its shaders do not build on this device; games draw at a fraction of the rate.";
+        NSURL *support = _engine.supportDirectory;
+        NSFileManager *files = NSFileManager.defaultManager;
+        for (NSString *name in [files contentsOfDirectoryAtPath:support.path error:nil])
+            if ([name hasPrefix:@"Play-fg-"] && [name hasSuffix:@".png"])
+                [files removeItemAtURL:[support URLByAppendingPathComponent:name] error:nil];
+        _screen.dumpDirectory = support.path;
         [self append:line];
         [_engine record:line];
         [self updateHUDMenu];
@@ -2636,34 +2709,51 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
                            options:UIMenuOptionsDisplayInline children:items]];
 }
 
-// The most frames a second the next session shows (PinguinEngine's frame_rate): the screen's highest, 60 or 30. A game
-// that could draw more waits, and the GPU does less work and heats less. Frame generation sets the rate itself.
+// The frames a second the screen shows (PinguinShownRate, NSUserDefaults "maxFps"): the screen's highest, 90, 60 or 30.
+// Without frame generation a game that could draw more waits, and the GPU does less work and heats less; with it, the
+// game draws that divided by the multiplier and the others are made. From the next session; while frames are made, at
+// once too, as in the HUD menu.
 - (NSString *)fpsValue {
+    NSInteger shown = PinguinShownRate(), multiplier = PinguinFrameGenerationMultiplier();
     NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
-    if (PinguinFrameGeneration()) return @"Set by frame gen";
+    if (PinguinFrameGeneration())
+        return multiplier ? [NSString stringWithFormat:@"%ld (game %ld)", (long)shown, (long)(shown / multiplier)]
+                          : [NSString stringWithFormat:@"%ld (game auto)", (long)shown];
     return cap ? [NSString stringWithFormat:@"%ld", (long)cap]
                : [NSString stringWithFormat:@"Screen's (%ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond];
 }
 
 - (NSArray<UIMenuElement *> *)fpsItems {
     NSInteger now = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    NSInteger fastest = UIScreen.mainScreen.maximumFramesPerSecond, multiplier = PinguinFrameGenerationMultiplier();
+    BOOL generation = PinguinFrameGeneration();
     __weak Home *weak = self;
+    Screen *screen = _screen;
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
-    for (NSNumber *choice in @[@0, @60, @30]) {
-        NSInteger cap = choice.integerValue;
+    for (NSNumber *choice in @[@0, @90, @60, @30]) {
+        NSInteger cap = choice.integerValue, rate = cap ?: fastest;
+        if (rate > fastest) continue;
         NSString *title = cap ? [NSString stringWithFormat:@"%ld", (long)cap]
-                              : [NSString stringWithFormat:@"Screen's (%ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond];
+                              : [NSString stringWithFormat:@"Screen's (%ld)", (long)fastest];
         UIAction *item = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
             [NSUserDefaults.standardUserDefaults setInteger:cap forKey:@"maxFps"];
+            BOOL live = screen.generating;
+            if (live) [screen useShownRate:rate];
             [weak updateSettings];
-            [weak append:cap ? [NSString stringWithFormat:@"At most %ld frames a second from the next session.", (long)cap]
-                             : @"Frames as fast as the screen refreshes from the next session."];
+            [weak updateHUDMenu];
+            [weak append:[NSString stringWithFormat:@"%ld frames shown a second from the next session%@.", (long)rate,
+                                                    live ? @" and now in this one" : @""]];
         }];
-        if (PinguinFrameGeneration()) item.subtitle = @"Not used while frame generation is on";
+        if (generation)
+            item.subtitle = multiplier ? [NSString stringWithFormat:@"The game draws %ld, %ld made", (long)(rate / multiplier),
+                                                                    (long)(rate - rate / multiplier)]
+                                       : [NSString stringWithFormat:@"The game draws %ld or fewer (auto)", (long)(rate / 2)];
+        else if (fastest % rate)
+            item.subtitle = @"Uneven if the screen stays at its fastest";
         item.state = now == cap ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:item];
     }
-    return @[[UIMenu menuWithTitle:@"Frame cap, from the next session" image:nil identifier:nil
+    return @[[UIMenu menuWithTitle:@"Frames shown a second" image:nil identifier:nil
                            options:UIMenuOptionsDisplayInline children:items]];
 }
 
@@ -2683,8 +2773,8 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
 
 - (NSArray<UIMenuElement *> *)frameGenItems {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    NSInteger fastest = UIScreen.mainScreen.maximumFramesPerSecond;
-    BOOL possible = fastest >= 120;
+    NSInteger fastest = PinguinShownRate();  // the frames a second to show (the FPS button)
+    BOOL possible = UIScreen.mainScreen.maximumFramesPerSecond >= 120;
     BOOL on = [defaults boolForKey:@"frameGeneration"];
     NSInteger now = PinguinFrameGenerationMultiplier();
     __weak Home *weak = self;

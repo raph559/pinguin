@@ -139,7 +139,7 @@ static VkResult new_surface(xcb_connection_t *connection, uint32_t window, VkSur
 
 static struct surface *surface_of(VkSurfaceKHR handle) { return (struct surface *)(uintptr_t)handle; }
 
-// 0 when the host app will not show the frame; 1 when it showed it; 24 to 240 when it showed it and asks for frames at
+// 0 when the host app will not show the frame; 1 when it showed it; 10 to 240 when it showed it and asks for frames at
 // that rate from now on (md_native_set_pace: frame generation's multiplier changed while the program runs).
 uint32_t mdh_vk_present(VkImage image, uint32_t width, uint32_t height);
 
@@ -655,14 +655,15 @@ static uint64_t now_ns(void) {
 }
 
 // The screen's refresh rate: MD_DISPLAY_HZ, which the app sets (120 on iPhones with ProMotion), else 60. 0 (the app's
-// bench) presents without waiting, so a program draws as fast as it can whatever the screen's rate.
+// bench) presents without waiting, so a program draws as fast as it can whatever the screen's rate. From 10: frame
+// generation can ask for 22 (x4 for 90 shown) or 15 (x4 for 60).
 #define UNPACED 0xffffffffu
 static unsigned display_hz(void) {
     static unsigned hz;
     if (!hz) {
         const char *v = getenv("MD_DISPLAY_HZ");
         unsigned n = v ? (unsigned)strtoul(v, NULL, 10) : 0;
-        hz = v && v[0] == '0' && !v[1] ? UNPACED : n >= 24 && n <= 240 ? n : 60;
+        hz = v && v[0] == '0' && !v[1] ? UNPACED : n >= 10 && n <= 240 ? n : 60;
     }
     return hz;
 }
@@ -726,7 +727,7 @@ static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
 
 // mdh_vk_present's answer: a rate to pace to from now on, when it gives one.
 static void note_pace(struct swapchain *s, uint32_t shown) {
-    if (shown >= 24 && shown <= 240) __atomic_store_n(&s->paced_hz, shown, __ATOMIC_RELAXED);
+    if (shown >= 10 && shown <= 240) __atomic_store_n(&s->paced_hz, shown, __ATOMIC_RELAXED);
 }
 
 // The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU; then its image is free.

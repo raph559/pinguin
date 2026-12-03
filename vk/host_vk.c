@@ -518,7 +518,7 @@ void md_native_set_presenter(md_native_present_fn present, void *context) {
 static uint32_t pace_hz;
 
 void md_native_set_pace(unsigned hz) {
-    __atomic_store_n(&pace_hz, hz >= 24 && hz <= 240 ? hz : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&pace_hz, hz >= 10 && hz <= 240 ? hz : 0, __ATOMIC_RELAXED);
 }
 
 static void note_present(uint64_t image, uint32_t width, uint32_t height);

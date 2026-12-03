@@ -484,6 +484,15 @@ static NSString *const FrameGenSource =
      "\n"
      "struct Compose { float cut; int sharp; float hold; float at; };\n"
      "\n"
+     // B's share of a made point: as near as its time is to B's, unless one of the two points it is taken from lies
+     // outside its frame (what comes into the picture or leaves it at an edge): then the other frame alone, rather than
+     // the edge pixel the sampler clamps to, which smeared the sides of the picture.
+     "static float weight_b(float at, float2 from, float2 to, float2 size) {\n"
+     "    bool inA = all(from >= 0.0f) && all(from <= size);\n"
+     "    bool inB = all(to >= 0.0f) && all(to <= size);\n"
+     "    return inA == inB ? at : inB ? 1.0f : 0.0f;\n"
+     "}\n"
+     "\n"
      "kernel void compose(texture2d<float, access::sample> a [[texture(0)]],\n"
      "                    texture2d<float, access::sample> b [[texture(1)]],\n"
      "                    texture2d<float, access::read> field [[texture(2)]],\n"
@@ -515,10 +524,12 @@ static NSString *const FrameGenSource =
      "    uint2 end = uint2(field.get_width() - 1, field.get_height() - 1);\n"
      "    float2 d = field.read(min(gid / 2u, end)).xy;\n"
      "    float2 p = float2(gid) + 0.5f;\n"
+     "    float2 size = float2(a.get_width(), a.get_height());\n"
      "    if (s.at == 0.5f) {\n"
-     "        float4 ca = a.sample(bilinear, p - d);\n"
-     "        float4 cb = b.sample(bilinear, p + d);\n"
-     "        dest.write(float4(0.5f * (ca.rgb + cb.rgb), 1.0f), gid);\n"
+     "        float2 from = p - d, to = p + d;\n"
+     "        float4 ca = a.sample(bilinear, from);\n"
+     "        float4 cb = b.sample(bilinear, to);\n"
+     "        dest.write(float4(mix(ca.rgb, cb.rgb, weight_b(0.5f, from, to, size)), 1.0f), gid);\n"
      "        return;\n"
      "    }\n"
      // Another time: d (half the motion from A to B) was found for the points of the frame halfway, and a point at p
@@ -526,9 +537,10 @@ static NSString *const FrameGenSource =
      // before and B 2 (1 - at) d after, mixed by how near each is.
      "    float2 halfway = p + (1.0f - 2.0f * s.at) * d;\n"
      "    d = field.read(uint2(clamp(int2(floor(halfway * 0.5f)), int2(0), int2(end)))).xy;\n"
-     "    float4 ca = a.sample(bilinear, p - 2.0f * s.at * d);\n"
-     "    float4 cb = b.sample(bilinear, p + 2.0f * (1.0f - s.at) * d);\n"
-     "    dest.write(float4(mix(ca.rgb, cb.rgb, s.at), 1.0f), gid);\n"
+     "    float2 from = p - 2.0f * s.at * d, to = p + 2.0f * (1.0f - s.at) * d;\n"
+     "    float4 ca = a.sample(bilinear, from);\n"
+     "    float4 cb = b.sample(bilinear, to);\n"
+     "    dest.write(float4(mix(ca.rgb, cb.rgb, weight_b(s.at, from, to, size)), 1.0f), gid);\n"
      "}\n"
      "\n"
      // A fixed chain of dependent arithmetic: its time follows the GPU's clock.
