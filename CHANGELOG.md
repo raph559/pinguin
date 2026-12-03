@@ -4,6 +4,25 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 220
+
+- Frame generation follows faster motion, and shows the game's frame where it cannot. The 219 run on the iPad (x2, the game at 30 frames a second) tore whenever the user moved fast. Build 219's search reached 128 px between two game frames (64 each way from the frame halfway), and a fast turn at 30 frames a second goes past that.
+- Wide search (`ios/App/FrameGen.m`): a fifth luma level at a thirty-second of the size is searched first, every motion up to 256 px. The sixteenth's search then also tries that answer and the 3x3 around it, 16 px apart (one pixel at that size), so motion up to 288 px can be found. A motion past 219's reach pays a fixed cost (`FarCost`, 0.015 of mean luma difference), so it wins only where it matches clearly better. Without that cost the wide answer punched holes into a cloud in one of the iPad's frames.
+- Hold: a made frame whose mean match along the motion found is worse than 0.026 is the later game frame, as a cut already was (`HoldCost`). That gives a short stop instead of a scrambled picture.
+- Measured on a PC port of the shaders, which matches the iPad's made frames to 1-2.5 levels of 255:
+  - A picture shifted 180 px: error 16.2 against 219's 21.9 (repeating the frame: 27.5).
+  - Shifted 260 px: 7.9 against 24.4.
+  - Shifts of 60 and 120 px: unchanged.
+  - Shifts of 300 px and more match at 0.029-0.037 and are held. The six made frames saved on the iPad match at 0.018 or better and are not held.
+  - On those six, 220 changes 0.7% of one frame's pixels (the cloud) and 6% of the near block's frame. The near block (build 219's worst frame) is as torn as before: its motion is parallax a single motion per cell cannot follow, and its match (0.018) is no worse than good frames'.
+- Not in 220: a per-pixel fallback where the match is bad. A wrong motion still matches locally, so the per-cell match does not single it out. A test on cells whose motion disagrees with their neighbours' also flagged correct frames.
+- HUD menu, Made frames: "Wide search" and "Hold when lost" come first, on by default (NSUserDefaults `frameGenerationWide`, `frameGenerationHold`). They take effect at the next made frame and for the next sessions. A change goes to the session log, and the session's first line gives both.
+- Saved made frames are now the worst, not the first: up to the usual count, one at most every half second and only with motion of 3 px or more. A new one replaces the best-matched saved one when it matches worse. Each save logs its match, mean and largest motion, the share of coarse cells at 128 px or more, and whether it was held, wide and hold.
+- Each 5 s frame generation report adds how many frames were held, the largest motion and the share of coarse cells that moved 128 px or more.
+- The generator's check adds two tests that move the picture 200 px, past 219's reach. Without the wide search the result is reported only; with it, it is judged. The check also runs by itself, aside on its own GPU queue, at the first launch of each build that has no test to run, on the newest saved game frame at the play size (or device.py's `fgcheck`). Its result goes to the log and to `FrameGen-check.txt`.
+- The wide search's GPU cost is not yet measured on a device; the check's timings will show it.
+- Installed on the iPad (from 219) and the iPhone (from 218) on 2026-12-03; not yet run on either.
+
 ### Build 219
 
 - Frame generation now works on every screen, not only on screens of 120 Hz or more. On a 60 Hz screen, such as the A16 iPad's:
@@ -22,7 +41,8 @@ All notable changes to Pinguin are documented in this file.
     - Sildur's full-screen deferred pass: 14.9 ms of fragment work.
     - The shadow pass: 5.7 ms of vertex work, 899 draws, 2.0M vertices.
     - Terrain: 4.7 ms of vertex work.
-  - The saved made frames are clean except a fast turn past a nearby block, which tore the block's edge. At 30 game frames a second the motion between two frames is twice the iPhone's.
+  - In the six saved made frames, the worst fault is a dirt block right in front of the camera, seen from above in one game frame and from the side in the next: the made frame tore its top into the sky. The left edge and the distant scene barely change and the hotbar holds 10 dirt in both, so no block was placed; most likely the camera moved down beside it. (An earlier version of this entry called it a fast turn past the block.) At 30 game frames a second the motion between two frames is twice the iPhone's.
+  - The user saw the picture tear whenever they moved fast. None of that was saved: the dumps are the first moving frames of a session.
 
 ### Build 218
 

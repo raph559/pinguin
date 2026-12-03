@@ -45,6 +45,9 @@ static const FrameGenSetting GenerationSettings[GenerationOff] = {FrameGenSettin
                                                                   FrameGenSettingQuality};
 // Auto's multiplier (Screen pace:gap:): seconds after adding frames before trying fewer, and the most it waits.
 static const double AutoFirstWait = 15, AutoLongestWait = 120;
+// The generator's wide search and hold (FrameGen.h), on by default (registered in Home): the HUD menu's Made frames.
+static NSString *const FrameGenWideKey = @"frameGenerationWide", *const FrameGenHoldKey = @"frameGenerationHold";
+static NSString *const FrameGenCheckedBuildKey = @"frameGenerationCheckedBuild";  // the last build checked at launch
 // The Scale button's choices (NSUserDefaults "upscaler"): MetalFX's spatial scaler, the display's stretching, and the
 // same after the app's sharpening. Builds 215-216 had a fourth, MetalFX's temporal scaler: a saved 3 now reads as MetalFX.
 enum { UpscalerMetalFX, UpscalerLinear, UpscalerSharp, Upscalers };
@@ -98,6 +101,13 @@ static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler: sharp edges,
 - (void)useShownRate:(long)rate;
 @property(atomic, readonly) int multiplier;  // the setting: 2, 3, 4, or 0 (auto)
 @property(atomic, readonly) int factor;      // the frames shown for each of the game's now (auto's choice): 2 to 4
+// The generator's wide search and hold (FrameGen.h), from the next frame made, playing or on the bench; logged.
+// Sessions start with the saved ones (FrameGenWideKey, FrameGenHoldKey).
+- (void)useWideSearch:(BOOL)wide hold:(BOOL)hold;
+@property(atomic, readonly) BOOL wideSearch, hold;
+// The generator's check on a generator of its own, off the main thread (it takes a few seconds), at size on the
+// picture at path (or made-up blocks); done on the main queue with the report. Safe while frames are made.
+- (void)checkFrameGenerationAside:(CGSize)size picture:(NSString *)path done:(void (^)(NSString *report, BOOL passed))done;
 @property(atomic, copy) NSString *dumpDirectory;  // where a few made frames go with their neighbours (Bench-fg-*.png)
 - (NSString *)frameGenerationCheck;               // the check's report while generating, else nil
 @end
@@ -257,6 +267,11 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     _Atomic unsigned _dumps[GenerationOff];  // written, for each preset (once the pair is known to have moved)
     atomic_bool _dumping;                    // one is being made
     _Atomic uint64_t _generatedFrames, _measuredFrames, _motionMilli, _costMicro, _cutFrames, _presenterNs;
+    _Atomic uint64_t _heldFrames, _farMicro, _peakMilli;  // frames held, the far share's sum, the largest motion
+    _Atomic uint64_t _lastCostMicro;                       // the last made frame's match
+    _Atomic uint64_t _dumpFloorMicro;                      // the best match among the dumps saved, 0 with a slot free
+    atomic_bool _wideSearch, _hold;                        // useWideSearch:hold:
+    double _worstCost[GenerationOff][8];                   // each saved dump's match, by slot (dumpFrom:); -1 empty
     _Atomic uint64_t _spanNs[2];  // the GPU spans of the copies and of the made frames' work
     _Atomic uint64_t _lastMotionMilli;
     os_unfair_lock _cadenceLock;  // what the display did with each frame, from its presented handlers; the probe
@@ -894,8 +909,52 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     return _generatorCheck;
 }
 
+- (void)checkFrameGenerationAside:(CGSize)size picture:(NSString *)path done:(void (^)(NSString *report, BOOL passed))done {
+    // Its own queue, so a session starting meanwhile does not wait behind it; the picture read now, before a session
+    // deletes it.
+    id<MTLDevice> device = _device;
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    NSData *data = path ? [NSData dataWithContentsOfFile:path] : nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *error = nil, *report = nil;
+        BOOL passed = NO;
+        FrameGenerator *checker = queue ? [FrameGenerator generatorWithDevice:device error:&error] : nil;
+        if (!checker) {
+            report = [@"frame generation check: " stringByAppendingString:error ?: @"no generator"];
+        } else {
+            UIImage *image = data ? [UIImage imageWithData:data] : nil;
+            report = [checker checkWithQueue:queue width:(unsigned)size.width height:(unsigned)size.height
+                                     picture:image.CGImage budget:INFINITY passed:&passed];
+            report = [report stringByAppendingString:image ? [@" (on " stringByAppendingFormat:@"%@)", path.lastPathComponent]
+                                                           : @" (on made-up blocks: no saved frame)"];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ done(report, passed); });
+    });
+}
+
+- (void)useWideSearch:(BOOL)wide hold:(BOOL)hold {
+    BOOL wasWide = atomic_exchange(&_wideSearch, wide), wasHold = atomic_exchange(&_hold, hold);
+    if (wasWide != wide || wasHold != hold)
+        [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation's wide search %@, hold %@ from now",
+                                              wide ? @"on" : @"off", hold ? @"on" : @"off"]];
+}
+
+- (BOOL)wideSearch { return atomic_load(&_wideSearch); }
+- (BOOL)hold { return atomic_load(&_hold); }
+
 - (BOOL)generateFrames:(BOOL)generate screenRate:(NSInteger)screenRate cycle:(BOOL)cycle {
-    if (generate && !_generator) _generator = [FrameGenerator generatorWithDevice:_device error:NULL];
+    if (generate && !_generator) {
+        NSString *error = nil;
+        _generator = [FrameGenerator generatorWithDevice:_device error:&error];
+        if (!_generator) [self note:[@"MD NATIVE screen: no frame generation: " stringByAppendingString:error ?: @"?"]];
+    }
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    atomic_store(&_wideSearch, [defaults boolForKey:FrameGenWideKey]);
+    atomic_store(&_hold, [defaults boolForKey:FrameGenHoldKey]);
+    for (int i = 0; i < GenerationOff; i++)
+        for (int slot = 0; slot < 8; slot++) _worstCost[i][slot] = -1;
+    atomic_store(&_dumpFloorMicro, 0);
+    atomic_store(&_lastCostMicro, 0);
     // Playing, the multiplier chosen (auto starts at 2): the engine started the game at the screen's rate divided by
     // it (MD_DISPLAY_HZ). The bench makes one frame between each two, as always.
     int multiplier = cycle ? 2 : (int)PinguinFrameGenerationMultiplier();
@@ -995,11 +1054,13 @@ static NSString *heat_name(void) {
         [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation x%d (%@) from the game's first "
                                               @"frame: the game is paced to %ld frames a second, %d made between each "
                                               @"two of its frames, for %ld shown a second (the screen refreshing %ld "
-                                              @"times a second); preset %@; scale %@; heat %@",
+                                              @"times a second); preset %@; wide search %@, hold %@; scale %@; heat %@",
                                               factor, atomic_load(&_multiplier) ? @"chosen" : @"auto, which starts at x2",
                                               atomic_load(&_gameRate), factor - 1, atomic_load(&_screenRate),
                                               atomic_load(&_refreshRate),
                                               mode >= 0 && mode < GenerationModes ? GenerationNames[mode] : @"?",
+                                              atomic_load(&_wideSearch) ? @"on" : @"off",
+                                              atomic_load(&_hold) ? @"on" : @"off",
                                               atomic_load(&_upscaler) == UpscalerMetalFX ? @"MetalFX" : @"the display's",
                                               heat_name()]];
     }
@@ -1164,13 +1225,16 @@ static NSUInteger pixel_row_bytes(unsigned width) { return ((NSUInteger)width * 
     }];
 }
 
-// With dumpDirectory set: the two game frames a made frame came from and the made frame as shown, for DumpsEach made
-// frames of each preset on the bench (Bench-fg-*.png), DumpsPlaying while playing (Play-fg-<preset>-x<n>-*.png, the
-// last of the frames made between the two: at 2/3 of the way with x3). Only frames made with motion carried from earlier ones are taken (WarmFrames
-// since the generator last started over: the first after a start shows what playing rarely does), and the files are
-// written only when that frame's pair moved (3 px or more, not a cut). Encoded in a command buffer of its own after the
-// made frame's.
+// With dumpDirectory set: the two game frames a made frame came from and the made frame as shown, kept for the made
+// frames that matched worst (FrameGenTotals cost: where generation goes wrong), DumpsEach of each preset on the bench
+// (Bench-fg-*.png), DumpsPlaying while playing (Play-fg-<preset>-x<n>-<slot>-*.png, the last of the frames made between
+// the two: at 2/3 of the way with x3). A candidate is copied at most every DumpEvery seconds, when the frame before
+// matched no better than the best-matched one kept; once it is known to match worse (and to have moved 3 px or more, not
+// a cut), its files replace that one's, or fill a free slot, and a line in the log gives its numbers. Only frames made
+// with motion carried from earlier ones are taken (WarmFrames since the generator last started over: the first after a
+// start shows what playing rarely does). Encoded in a command buffer of its own after the made frame's.
 enum { DumpsEach = 2, DumpsPlaying = 6, WarmFrames = 30 };
+static const double DumpEvery = 0.5;
 - (void)dumpFrom:(FrameGenerator *)generator made:(id<MTLTexture>)made mode:(int)mode factor:(int)factor
            width:(unsigned)width height:(unsigned)height {
     id<MTLTexture> previous = generator.previous, latest = generator.latest;
@@ -1179,26 +1243,42 @@ enum { DumpsEach = 2, DumpsPlaying = 6, WarmFrames = 30 };
     id<MTLCommandBuffer> buffer = [_commands commandBuffer];
     NSArray<id<MTLBuffer>> *pixels = [self copyOut:@[previous, made, latest] width:width height:height in:buffer];
     // The made frame's totals, copied before the generator uses their buffer again.
-    id<MTLBuffer> totals = [_device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> totals = [_device newBufferWithLength:FrameGenTotalsBytes options:MTLResourceStorageModeShared];
     id<MTLBlitCommandEncoder> blit = pixels && totals ? [buffer blitCommandEncoder] : nil;
     if (!blit) return;  // the buffer is dropped unsent
-    [blit copyFromBuffer:generator.lastTotals sourceOffset:0 toBuffer:totals destinationOffset:0 size:16];
+    [blit copyFromBuffer:generator.lastTotals sourceOffset:0 toBuffer:totals destinationOffset:0 size:FrameGenTotalsBytes];
     [blit endEncoding];
     NSArray<NSString *> *parts = @[@"1-before", @"2-shown", @"3-after"];
-    NSString *name = atomic_load(&_generationCycles)
-                         ? [@"Bench-fg-" stringByAppendingString:GenerationNames[mode]]
-                         : [NSString stringWithFormat:@"Play-fg-%@-x%d", GenerationNames[mode], factor];
+    BOOL cycle = atomic_load(&_generationCycles);
+    NSString *name = cycle ? [@"Bench-fg-" stringByAppendingString:GenerationNames[mode]]
+                           : [NSString stringWithFormat:@"Play-fg-%@-x%d", GenerationNames[mode], factor];
+    int slots = cycle ? DumpsEach : DumpsPlaying;
+    BOOL wide = generator.wide, hold = generator.hold;
     atomic_store(&_dumping, YES);
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
         FrameGenTotals t = [FrameGenerator totalsIn:totals];
-        if (done.status != MTLCommandBufferStatusCompleted || t.cut || t.motion < 3.0) {
+        // The slot to fill: a free one, else the best-matched; only for a frame that matched worse.
+        int slot = 0;
+        for (int i = 1; i < slots; i++)
+            if (self->_worstCost[mode][i] < self->_worstCost[mode][slot]) slot = i;
+        if (done.status != MTLCommandBufferStatusCompleted || t.cut || t.motion < 3.0 ||
+            t.cost <= self->_worstCost[mode][slot]) {
             atomic_store(&self->_dumping, NO);
             return;
         }
-        unsigned n = atomic_fetch_add(&self->_dumps[mode], 1) + 1;
+        self->_worstCost[mode][slot] = t.cost;
+        double least = INFINITY;
+        for (int i = 0; i < slots; i++) least = MIN(least, self->_worstCost[mode][i]);
+        atomic_store(&self->_dumpFloorMicro, least > 0 ? (uint64_t)(least * 1e6) : 0);
+        atomic_fetch_add(&self->_dumps[mode], 1);
+        [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation dump %@-%d: match %.4f, motion %.1f px "
+                                              @"(largest %.0f), %.1f%% of the coarse cells 128 px or more%@; wide search "
+                                              @"%@, hold %@", name, slot + 1, t.cost, t.motion, t.peak, t.far * 100,
+                                              t.held ? @", held (the later game frame shown)" : @"", wide ? @"on" : @"off",
+                                              hold ? @"on" : @"off"]];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             for (NSUInteger i = 0; i < pixels.count; i++) {
-                NSString *file = [NSString stringWithFormat:@"%@-%u-%@.png", name, n, parts[i]];
+                NSString *file = [NSString stringWithFormat:@"%@-%d-%@.png", name, slot + 1, parts[i]];
                 write_png(pixels[i], width, height, pixel_row_bytes(width),
                           [directory stringByAppendingPathComponent:file]);
             }
@@ -1284,6 +1364,8 @@ static double wait_before(int j, double total, int factor, double display) {
         _madeSinceReset = 0;
     }
     _generatorWasMode = mode;
+    generator.wide = atomic_load(&_wideSearch);
+    generator.hold = atomic_load(&_hold);
     id<MTLCommandBuffer> copy = nil;
     id<MTLTexture> latest = texture, dumped = nil;  // dumped: the made frame, when it is dumped (after the game's frame)
     BOOL made = NO;
@@ -1321,9 +1403,10 @@ static double wait_before(int j, double total, int factor, double display) {
         if (k == 1) {
             id<MTLBuffer> totals = generator.lastTotals;
             if (between) _madeSinceReset++;
-            if (between && self.dumpDirectory && atomic_load(&_dumps[mode]) < (cycle ? DumpsEach : DumpsPlaying) &&
-                !atomic_load(&_dumping) && _madeSinceReset >= WarmFrames && entered - _lastDumpAt >= 3 &&
-                atomic_load(&_lastMotionMilli) >= 3000)
+            // A candidate for the dumps when the frame before matched no better than the best-matched one saved.
+            if (between && self.dumpDirectory && !atomic_load(&_dumping) && _madeSinceReset >= WarmFrames &&
+                entered - _lastDumpAt >= DumpEvery && atomic_load(&_lastMotionMilli) >= 3000 &&
+                atomic_load(&_lastCostMicro) >= atomic_load(&_dumpFloorMicro))
                 dumped = between;
             [work addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 if (done.status != MTLCommandBufferStatusCompleted) return;
@@ -1332,7 +1415,12 @@ static double wait_before(int j, double total, int factor, double display) {
                 atomic_fetch_add(&self->_motionMilli, (uint64_t)(t.motion * 1e3));
                 atomic_fetch_add(&self->_costMicro, (uint64_t)(t.cost * 1e6));
                 if (t.cut) atomic_fetch_add(&self->_cutFrames, 1);
+                if (t.held) atomic_fetch_add(&self->_heldFrames, 1);
+                atomic_fetch_add(&self->_farMicro, (uint64_t)(t.far * 1e6));
+                uint64_t peak = (uint64_t)(t.peak * 1e3), seen = atomic_load(&self->_peakMilli);
+                while (peak > seen && !atomic_compare_exchange_weak(&self->_peakMilli, &seen, peak)) {}
                 atomic_store(&self->_lastMotionMilli, (uint64_t)(t.motion * 1e3));
+                atomic_store(&self->_lastCostMicro, (uint64_t)(t.cost * 1e6));
             }];
         }
         [work commit];
@@ -1418,6 +1506,8 @@ static double wait_before(int j, double total, int factor, double display) {
     uint64_t made = atomic_exchange(&_generatedFrames, 0);
     uint64_t measured = atomic_exchange(&_measuredFrames, 0), motion = atomic_exchange(&_motionMilli, 0);
     uint64_t cost = atomic_exchange(&_costMicro, 0), cuts = atomic_exchange(&_cutFrames, 0);
+    uint64_t held = atomic_exchange(&_heldFrames, 0), far = atomic_exchange(&_farMicro, 0);
+    uint64_t peak = atomic_exchange(&_peakMilli, 0);
     uint64_t presenter = atomic_exchange(&_presenterNs, 0), idle = atomic_exchange(&_presenterIdleNs, 0);
     uint64_t shared = atomic_exchange(&_sharedMilli, 0);
     double span[2];  // ms a game frame: the copy, and the made frames' work (search once, then each composed)
@@ -1439,7 +1529,8 @@ static double wait_before(int j, double total, int factor, double display) {
     os_unfair_lock_unlock(&_cadenceLock);
     return [NSString stringWithFormat:
         @"; frame generation %@: %.1f made/s, their GPU %.2f ms each from start to end (copy %.2f), motion %.1f px, "
-        @"match %.3f, %llu cuts; GPU busy by part %.2f game, %.2f copy, %.2f made, %.2f made shown, %.2f game shown, "
+        @"match %.3f, %llu cuts, %llu held (wide search %@, hold %@), largest motion %.0f px, %.2f%% of the coarse "
+        @"cells 128 px or more; GPU busy by part %.2f game, %.2f copy, %.2f made, %.2f made shown, %.2f game shown, "
         @"%.2f probe ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
         @"shown %.1f game and %.1f made frames/s, %.1f ms after the frame before for game frames, %.1f for made ones, "
         @"longest %.0f ms, shortest %.1f, %u over 25 ms, %u not shown; game frame to screen %.1f ms; presenter %.2f ms "
@@ -1447,7 +1538,9 @@ static double wait_before(int j, double total, int factor, double display) {
         @"screen), its frames over %.2f refreshes; multiplier x%d%@, game paced to %ld, %ld shown a second wanted, the "
         @"screen at %ld Hz",
         GenerationNames[mode], made / seconds, span[1], span[0],
-        measured ? motion / 1e3 / measured : 0.0, measured ? cost / 1e6 / measured : 0.0, cuts,
+        measured ? motion / 1e3 / measured : 0.0, measured ? cost / 1e6 / measured : 0.0, cuts, held,
+        atomic_load(&_wideSearch) ? @"on" : @"off", atomic_load(&_hold) ? @"on" : @"off", peak / 1e3,
+        measured ? far / 1e4 / measured : 0.0,
         part[0], part[1 + PartCopy], part[1 + PartMade], part[1 + PartMadeShown], part[1 + PartGameShown],
         part[1 + PartProbe],
         probeMin, probeMean, _generator.checkProbeUs,
@@ -1892,7 +1985,8 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     _screen.backgroundColor = UIColor.blackColor;
     _screen.userInteractionEnabled = YES;
     _screen.input = dispatch_queue_create("pinguin.input", DISPATCH_QUEUE_SERIAL);
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{HUDMetricsKey: @(HUDDefaultMetrics)}];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{HUDMetricsKey: @(HUDDefaultMetrics), FrameGenWideKey: @YES,
+                                                            FrameGenHoldKey: @YES}];
     _hud = [[PerformanceHUD alloc] initWithSource:_screen];
     _hudButton = [[UIBarButtonItem alloc] initWithTitle:@"HUD" style:UIBarButtonItemStylePlain target:nil action:NULL];
     _hudButton.accessibilityLabel = @"Performance HUD settings";
@@ -2006,6 +2100,48 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     else if ([test isEqualToString:@"minecraft"]) [self minecraft];
     else if ([test isEqualToString:@"bench"]) [self bench];
     else if ([test isEqualToString:@"steam"]) [self steam];
+    else if ([test isEqualToString:@"fgcheck"]) [self checkFrameGenerationForBuild:YES];
+    if (!test) [self checkFrameGenerationForBuild:NO];
+}
+
+// The frame generator's check, aside on its own queue, at the first launch of each build (not under another test) and
+// for device.py's fgcheck: on the newest saved game frame (Play-fg-*-1-before.png, else the bench's, else made-up
+// blocks) at the size games draw at, so its tests run on this device without a bench (build 220: motion past build
+// 219's reach). The report goes to the log here and to FrameGen-check.txt.
+- (void)checkFrameGenerationForBuild:(BOOL)always {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *build = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] ?: @"?";
+    if (!always && [[defaults stringForKey:FrameGenCheckedBuildKey] isEqualToString:build]) return;
+    [defaults setObject:build forKey:FrameGenCheckedBuildKey];
+    NSURL *support = _engine.supportDirectory;
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *picture = nil;
+    NSDate *newest = nil;
+    for (NSString *name in [files contentsOfDirectoryAtPath:support.path error:nil]) {
+        if (![name hasPrefix:@"Play-fg-"] || ![name hasSuffix:@"-1-before.png"]) continue;
+        NSString *path = [support URLByAppendingPathComponent:name].path;
+        NSDate *date = [files attributesOfItemAtPath:path error:nil].fileModificationDate;
+        if (!picture || (date && newest && [date compare:newest] == NSOrderedDescending)) {
+            picture = path;
+            newest = date;
+        }
+    }
+    NSString *world = [support URLByAppendingPathComponent:@"Bench-world-2.png"].path;
+    if (!picture && [files fileExistsAtPath:world]) picture = world;
+    CGSize pixels = UIScreen.mainScreen.nativeBounds.size;
+    CGSize size = PinguinRenderSize(CGSizeMake(MAX(pixels.width, pixels.height), MIN(pixels.width, pixels.height)), 0);
+    [self append:[NSString stringWithFormat:@"Checking frame generation at %.0fx%.0f (a few seconds)...", size.width,
+                                            size.height]];
+    __weak Home *weak = self;
+    [_screen checkFrameGenerationAside:size picture:picture done:^(NSString *report, BOOL passed) {
+        NSString *line = [NSString stringWithFormat:@"build %@ at %.0f (%@, %s): %@\n", build,
+                                                    NSDate.date.timeIntervalSince1970,
+                                                    always ? @"fgcheck" : @"first launch", passed ? "passed" : "failed",
+                                                    report];
+        [line writeToURL:[support URLByAppendingPathComponent:@"FrameGen-check.txt"] atomically:YES
+                encoding:NSUTF8StringEncoding error:nil];
+        [weak append:report];
+    }];
 }
 
 // The home screen's buttons: in a tall view, under headers, tests four to a row and settings two; in a wide one (a
@@ -2070,6 +2206,24 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     // frames alone, each for two refreshes), to compare. A preset chosen here is also the next sessions'.
     Screen *screen = _screen;
     NSMutableArray<UIMenuElement *> *presets = [NSMutableArray array];
+    // The generator's wide search and hold (build 220), at once and for the next sessions; first, to be seen.
+    NSMutableArray<UIAction *> *switches = [NSMutableArray array];
+    for (int i = 0; i < 2; i++) {
+        NSString *key = i ? FrameGenHoldKey : FrameGenWideKey;
+        UIAction *item = [UIAction actionWithTitle:i ? @"Hold when lost" : @"Wide search" image:nil identifier:nil
+                                           handler:^(UIAction *action) {
+            [defaults setBool:![defaults boolForKey:key] forKey:key];
+            [screen useWideSearch:[defaults boolForKey:FrameGenWideKey] hold:[defaults boolForKey:FrameGenHoldKey]];
+            [weak updateHUDMenu];
+        }];
+        item.subtitle = i ? @"The game's frame where the motion cannot be followed, not a scrambled one"
+                          : @"Follows up to 256 px between game frames, not 128: fast turns";
+        item.state = [defaults boolForKey:key] ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (!screen.generating) item.attributes = UIMenuElementAttributesDisabled;
+        [switches addObject:item];
+    }
+    [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                                    children:switches]];
     for (int mode = 0; mode < GenerationModes; mode++) {
         UIAction *preset = [UIAction actionWithTitle:GenerationTitles[mode] image:nil identifier:nil
                                              handler:^(UIAction *action) {

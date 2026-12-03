@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_OPTIONS(unsigned, FrameGenStage) {
     FrameGenCoarse = 1 << 0,   // every motion up to 64 pixels each way, for 16x16 cells, at a sixteenth of the size
+                               // (and with wide, up to 128 for 32x32 cells at a thirty-second first)
     FrameGenFine = 1 << 1,     // cells at an eighth then a quarter of the size, from the coarser answer
     FrameGenRefine = 1 << 2,   // the quarter size's cells at half the size, to a fraction of a pixel (not in 199)
     FrameGenSelect = 1 << 3,   // for each 2x2 pixels, the cells' motion blended, the best nearby one at edges, or none
@@ -33,12 +34,25 @@ typedef struct {
     double cost;    // how badly the two frames matched along the motion found: mean luma difference, 0 to 1
     double motion;  // mean distance moved between the two frames, in pixels
     BOOL cut;       // they did not match anywhere (a menu, a new scene): the in-between frame is the later one
+    BOOL held;      // with hold, not a cut but matched too poorly: the in-between frame is the later one too
+    double far;     // the share of the coarse cells that moved 128 pixels or more each way between the two frames
+                    // (where build 219's search stopped)
+    double peak;    // the largest motion found, in pixels
 } FrameGenTotals;
+
+// The size of the buffer the totals are added up in (lastTotals).
+enum { FrameGenTotalsBytes = 32 };
 
 @interface FrameGenerator : NSObject
 // Compiles the generator's shaders; nil with the reason when they do not build on this device.
 + (nullable instancetype)generatorWithDevice:(id<MTLDevice>)device error:(NSString *_Nullable *_Nullable)error;
 @property(nonatomic) FrameGenSetting setting;
+// The wide search (YES by default, build 220): motion up to 128 pixels each way at a thirty-second of the size, so a
+// fast turn of a game at 30 frames a second is still followed. Takes effect at the next frame made.
+@property(nonatomic) BOOL wide;
+// Hold (YES by default, build 220): a frame whose mean match is worse than the search manages when it follows the
+// motion is the later game frame, as a cut is: a short stop instead of a scrambled picture.
+@property(nonatomic) BOOL hold;
 // Forgets the frames and motion so far: the next frame starts over (a pause, a size change).
 - (void)reset;
 // Encodes a copy of the game's frame (its top-left width x height) and its luminance at four scales. NO when the
@@ -64,9 +78,11 @@ typedef struct {
 @property(nonatomic, readonly) double checkProbeUs;
 // Moves a picture by known amounts over four frames, with a still bar and cross on top, and compares the frame made
 // between the last two with the true one, for each setting; a third test moves a patch of the picture over it another
-// way and measures the band around the patch. Each stage is timed back to back on a warm GPU, then paced as in a game
-// at 60 frames a second. *passed says whether every preset beat both repeating and blending the frames (blending around
-// the patch) and kept the bar and cross still, and quality took at most budget ms back to back. Waits for the GPU.
+// way and measures the band around the patch; the last two move the picture 200 pixels, past build 219's reach, without
+// the wide search (reported only) and with it. Each stage is timed back to back on a warm GPU, then paced as in a game
+// at 60 frames a second (the first two tests). *passed says whether every preset beat both repeating and blending the
+// frames (blending around the patch) and kept the bar and cross still, and quality took at most budget ms back to back.
+// Waits for the GPU.
 - (NSString *)checkWithQueue:(id<MTLCommandQueue>)queue width:(unsigned)width height:(unsigned)height
                      picture:(nullable CGImageRef)picture budget:(double)budget passed:(BOOL *)passed;
 @end

@@ -5,7 +5,10 @@
 // frame is then the mean of the two. This symmetric search leaves no holes, unlike moving A's pixels forward.
 //
 // The motion is searched on the frames' luminance. At a sixteenth of the size, every motion up to 64 pixels each way is
-// tried for 16x16 cells (from a tile in threadgroup memory: neighbouring cells compare the same pixels). At an eighth
+// tried for 16x16 cells (from a tile in threadgroup memory: neighbouring cells compare the same pixels). With the wide
+// search (build 220), every motion up to 128 pixels each way is first tried at a thirty-second of the size, and its
+// answer and the 3x3 around it are tried at the sixteenth as well; one beyond the sixteenth's own reach must match
+// clearly better to win (FarCost), or on a flat cloud a far motion that happens to match punches holes. At an eighth
 // (16x16 cells) and a quarter of the size (8x8 cells, or 16x16 in the balanced and performance presets), cells try the
 // coarser answer and its neighbours, the previous frame's motion and no motion, then the steps around the best. At half
 // the size, each of those cells steps by two pixels of motion, then one, and ends between steps, so fine textures line
@@ -111,7 +114,8 @@ static NSString *const FrameGenSource =
      "    int temporal;     // the previous frame's motion is tried\n"
      "    int stats;        // the frame's totals are added up\n"
      "    float flat;       // cost per unit of detail a motion loses (flatLoss; 0: none)\n"
-     "    float unused1;\n"
+     "    float wideCell;   // coarse: frame pixels per cell of the wider search's motion, also tried (0: none)\n"
+     "    float farCost;    // coarse: cost added to one of those beyond this level's own reach\n"
      "};\n"
      "\n"
      "struct Best { float2 d; float cost; float match; };\n"
@@ -150,10 +154,13 @@ static NSString *const FrameGenSource =
      "    if (c < best.cost) { best.d = d; best.cost = c; best.match = m; }\n"
      "}\n"
      "\n"
+     // The totals (FrameGenerator totalsIn:): match, motion and cells here; [7] the largest motion.
      "static void addTotals(device atomic_uint *totals, float match, float2 d) {\n"
+     "    uint moved = uint(min(length(d) * 2.0f, 4096.0f) * 16.0f);\n"
      "    atomic_fetch_add_explicit(&totals[0], uint(clamp(match, 0.0f, 1.0f) * 1024.0f), memory_order_relaxed);\n"
-     "    atomic_fetch_add_explicit(&totals[1], uint(min(length(d) * 2.0f, 4096.0f) * 16.0f), memory_order_relaxed);\n"
+     "    atomic_fetch_add_explicit(&totals[1], moved, memory_order_relaxed);\n"
      "    atomic_fetch_add_explicit(&totals[2], 1u, memory_order_relaxed);\n"
+     "    atomic_fetch_max_explicit(&totals[7], moved, memory_order_relaxed);\n"
      "}\n"
      "\n"
      // The coarsest level: one cell per pixel of a sixteenth of the size, every motion of up to 4 of its pixels each way
@@ -164,11 +171,43 @@ static NSString *const FrameGenSource =
      "constant constexpr int Reach = Radius + Window;\n"
      "constant constexpr int Span = Tile + 2 * Reach;\n"
      "\n"
+     // The wide search: the thirty-second size's motion for this cell and the 3x3 around it, a pixel of this level
+     // apart, compared as consider does; one beyond this level's own reach (Radius pixels) pays s.farCost.
+     "static void considerWider(thread Best &best, texture2d<float, access::read> wider, constant Search &s,\n"
+     "                          texture2d<float, access::sample> a, texture2d<float, access::sample> b,\n"
+     "                          texture2d<float, access::sample> sa, texture2d<float, access::sample> sb,\n"
+     "                          float2 at, float here) {\n"
+     "    int2 end = int2(wider.get_width() - 1, wider.get_height() - 1);\n"
+     "    float2 from = wider.read(uint2(clamp(int2(at / s.wideCell), int2(0), end))).xy;\n"
+     "    float step = 1.0f / s.scale, reach = float(Radius) * step;\n"
+     "    float2 centre = at * s.scale;\n"
+     "    for (int y = -1; y <= 1; y++)\n"
+     "        for (int x = -1; x <= 1; x++) {\n"
+     "            float2 d = from + float2(float(x), float(y)) * step;\n"
+     "            float m = match(a, b, centre, d * s.scale, s.window);\n"
+     "            float c = m + s.smooth * (fabs(d.x) + fabs(d.y));\n"
+     "            if (s.flat > 0.0f) c += flatLoss(here, kept(sa, sb, centre, d * s.scale), s.flat);\n"
+     "            if (d.x == 0.0f && d.y == 0.0f) c -= s.still;\n"
+     "            if (max(fabs(d.x), fabs(d.y)) > reach) c += s.farCost;\n"
+     "            if (c < best.cost) { best.d = d; best.cost = c; best.match = m; }\n"
+     "        }\n"
+     "}\n"
+     "\n"
+     // The cells whose motion reaches 64 pixels or more each way (128 between the frames), where build 219's search
+     // stopped: totals[3] (s.stats).
+     "static void countFar(device atomic_uint *totals, constant Search &s, float2 d) {\n"
+     "    if (s.stats != 0 && max(fabs(d.x), fabs(d.y)) >= float(Radius) * 16.0f)\n"
+     "        atomic_fetch_add_explicit(&totals[3], 1u, memory_order_relaxed);\n"
+     "}\n"
+     "\n"
+     // wider: the thirty-second size's motion (read only when s.wideCell is above 0).
      "kernel void coarse(texture2d<float, access::sample> a [[texture(0)]],\n"
      "                   texture2d<float, access::sample> b [[texture(1)]],\n"
+     "                   texture2d<float, access::read> wider [[texture(2)]],\n"
      "                   texture2d<float, access::read> past [[texture(3)]],\n"
      "                   texture2d<float, access::write> dest [[texture(4)]],\n"
      "                   constant Search &s [[buffer(0)]],\n"
+     "                   device atomic_uint *totals [[buffer(1)]],\n"
      "                   uint2 gid [[thread_position_in_grid]],\n"
      "                   uint2 tid [[thread_position_in_threadgroup]],\n"
      "                   uint2 group [[threadgroup_position_in_grid]]) {\n"
@@ -204,18 +243,22 @@ static NSString *const FrameGenSource =
      "        float2 d = past.read(uint2(clamp(int2(at / s.pastCell), int2(0), end))).xy;\n"
      "        consider(best, d, float2(0.0f), s, a, b, a, b, at * s.scale, 0.0f);\n"
      "    }\n"
+     "    if (s.wideCell > 0.0f) considerWider(best, wider, s, a, b, a, b, (float2(gid) + 0.5f) * s.cell, 0.0f);\n"
      "    dest.write(float4(best.d, 0.0f, 0.0f), gid);\n"
+     "    countFar(totals, s, best.d);\n"
      "}\n"
      "\n"
      // The same with the detail rule (quality): the detail spread over 5x5 pixels (sa, sb) held in two
      // more tiles.
      "kernel void coarseDetail(texture2d<float, access::sample> a [[texture(0)]],\n"
      "                         texture2d<float, access::sample> b [[texture(1)]],\n"
+     "                         texture2d<float, access::read> wider [[texture(2)]],\n"
      "                         texture2d<float, access::read> past [[texture(3)]],\n"
      "                         texture2d<float, access::write> dest [[texture(4)]],\n"
      "                         texture2d<float, access::sample> sa [[texture(5)]],\n"
      "                         texture2d<float, access::sample> sb [[texture(6)]],\n"
      "                         constant Search &s [[buffer(0)]],\n"
+     "                         device atomic_uint *totals [[buffer(1)]],\n"
      "                         uint2 gid [[thread_position_in_grid]],\n"
      "                         uint2 tid [[thread_position_in_threadgroup]],\n"
      "                         uint2 group [[threadgroup_position_in_grid]]) {\n"
@@ -257,7 +300,9 @@ static NSString *const FrameGenSource =
      "        float2 d = past.read(uint2(clamp(int2(at / s.pastCell), int2(0), end))).xy;\n"
      "        consider(best, d, float2(0.0f), s, a, b, sa, sb, at * s.scale, here);\n"
      "    }\n"
+     "    if (s.wideCell > 0.0f) considerWider(best, wider, s, a, b, sa, sb, (float2(gid) + 0.5f) * s.cell, here);\n"
      "    dest.write(float4(best.d, 0.0f, 0.0f), gid);\n"
+     "    countFar(totals, s, best.d);\n"
      "}\n"
      "\n"
      // A list of the motions a cell has tried: the same one twice costs the same and is not compared again.
@@ -620,7 +665,7 @@ typedef struct {
     int window;
     float smooth, still, refine;
     int temporal, stats;
-    float flat, unused1;
+    float flat, wideCell, farCost;
 } SearchParams;
 typedef struct {
     float cell;
@@ -642,6 +687,14 @@ typedef struct { simd_int2 lo, hi, barOrigin, barSize, centre, patchOrigin, patc
 
 // Mean match cost above which two frames are taken not to show the same scene (compose's cut).
 static const float CutCost = 0.12f;
+// With hold on, the mean match cost above which the frame is the later game frame too (the same as a cut): the search
+// could not follow the motion. On a game frame moved as one by known amounts (a numpy copy of these shaders, on frames
+// saved from the iPad), the made frame went from right to scrambled between 260 and 300 pixels of motion, where this
+// mean went from 0.017 to 0.029; six frames saved while playing had 0.009 to 0.018.
+static const float HoldCost = 0.026f;
+// The wide search's extra cost for a motion beyond the sixteenth size's own reach: without it, far motions that
+// happened to match punched holes in a flat cloud (the same copy, on a saved frame).
+static const float FarCost = 0.015f;
 // The detail rule's cost per unit of detail a motion loses (flatLoss), and the match above which select looks
 // further (Select.verify). Both were chosen on frames saved from the game, with a copy of these shaders.
 static const float FlatCost = 1.0f;
@@ -672,13 +725,14 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     id<MTLComputePipelineState> _makeFrame, _measure, _coarseDetail, _detailHalf, _detailDown, _spread;
     unsigned _width, _height;
     id<MTLTexture> _frames[2];
-    id<MTLTexture> _luma[2][4];  // a half, a quarter, an eighth and a sixteenth of each frame's size
+    id<MTLTexture> _luma[2][5];  // a half, a quarter, an eighth, a sixteenth and a thirty-second of each frame's size
     // The detail rule (flatLoss, quality), for each frame: the detail under each pixel of each level;
     // spread over 5x5 pixels (at half the size, over refine's 13 of them); and at half the size, over select's cross.
     // Made when the detail rule first needs them for a frame (spreadFor:).
     id<MTLTexture> _detail[2][4], _spreadMap[2][4], _crossMap[2];
     BOOL _spreadMade[2];
     id<MTLTexture> _coarse;      // the coarsest level's motion, one per 16x16 pixels
+    id<MTLTexture> _coarse32;    // the wide search's, one per 32x32 pixels
     id<MTLTexture> _mid;         // the eighth size's, one per 16x16 pixels (all but 199)
     id<MTLTexture> _fields[3];   // the finer levels' motion, one per _cell pixels square; one holds the previous frame's
     unsigned _cell;              // fieldCell of the setting _fields were made for
@@ -741,13 +795,15 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     generator->_detailDown = states[12];
     generator->_spread = states[13];
     for (int i = 0; i < 4; i++) {
-        generator->_totals[i] = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        generator->_totals[i] = [device newBufferWithLength:FrameGenTotalsBytes options:MTLResourceStorageModeShared];
         if (!generator->_totals[i]) {
             if (error) *error = @"no memory for the totals";
             return nil;
         }
-        memset(generator->_totals[i].contents, 0, 16);
+        memset(generator->_totals[i].contents, 0, FrameGenTotalsBytes);
     }
+    generator->_wide = YES;
+    generator->_hold = YES;
     generator->_probeOut = [device newBufferWithLength:32 * sizeof(float) options:MTLResourceStorageModePrivate];
     if (!generator->_probeOut) {
         if (error) *error = @"no memory for the probe";
@@ -774,13 +830,15 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         _frames[slot] = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:MTLTextureUsageShaderRead];
         ok &= _frames[slot] != nil;
         NSUInteger w = width, h = height;
-        for (int level = 0; level < 4; level++) {
+        for (int level = 0; level < 5; level++) {
             w = (w + 1) / 2;
             h = (h + 1) / 2;
             _luma[slot][level] = [self texture:MTLPixelFormatR16Float width:w height:h usage:rw];
+            ok &= _luma[slot][level] != nil;
+            if (level == 4) break;  // the detail rule has no thirty-second size
             _detail[slot][level] = [self texture:MTLPixelFormatR16Float width:w height:h usage:rw];
             _spreadMap[slot][level] = [self texture:MTLPixelFormatR16Float width:w height:h usage:rw];
-            ok &= _luma[slot][level] && _detail[slot][level] && _spreadMap[slot][level];
+            ok &= _detail[slot][level] && _spreadMap[slot][level];
         }
         _crossMap[slot] = [self texture:MTLPixelFormatR16Float width:_luma[slot][0].width
                                  height:_luma[slot][0].height usage:rw];
@@ -790,11 +848,12 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         ok &= _held[slot] != nil;
     }
     _coarse = [self texture:MTLPixelFormatRG16Float width:(width + 15) / 16 height:(height + 15) / 16 usage:rw];
+    _coarse32 = [self texture:MTLPixelFormatRG16Float width:_luma[0][4].width height:_luma[0][4].height usage:rw];
     _mid = [self texture:MTLPixelFormatRG16Float width:(width + 15) / 16 height:(height + 15) / 16 usage:rw];
     ok &= [self allocateFieldsWidth:width height:height];
     _selected = [self texture:MTLPixelFormatRG16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
     _output = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:rw];
-    ok &= _coarse && _mid && _selected && _output;
+    ok &= _coarse && _coarse32 && _mid && _selected && _output;
     if (ok) {
         _width = width;
         _height = height;
@@ -860,7 +919,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     [encoder setTexture:_frames[slot] atIndex:0];
     [encoder setTexture:_luma[slot][0] atIndex:1];
     dispatch2D(encoder, _lumaHalf, _luma[slot][0].width, _luma[slot][0].height);
-    for (int level = 1; level < 4; level++) {
+    for (int level = 1; level < 5; level++) {
         [encoder setTexture:_luma[slot][level - 1] atIndex:0];
         [encoder setTexture:_luma[slot][level] atIndex:1];
         dispatch2D(encoder, _lumaDown, _luma[slot][level].width, _luma[slot][level].height);
@@ -899,10 +958,10 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
 
 - (id<MTLBuffer>)lastTotals { return _totals[_totalsIndex]; }
 
-// A search level's parameters: level is the _luma index (3 is a sixteenth of the size); cell, priorCell and pastCell
-// (the previous frame's motion) in pixels.
+// A search level's parameters: level is the _luma index (3 is a sixteenth of the size, 4 the wide search's
+// thirty-second); cell, priorCell and pastCell (the previous frame's motion) in pixels.
 static SearchParams levelParams(int level, float cell, float priorCell, float pastCell) {
-    BOOL coarsest = level == 3;
+    BOOL coarsest = level >= 3;
     SearchParams p = {0};
     p.scale = 1.0f / (float)(2 << level);
     p.cell = cell;
@@ -940,20 +999,45 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     }
     if (stages & FrameGenCoarse) {
         _totalsIndex = _encodes++ % 4;
-        memset(_totals[_totalsIndex].contents, 0, 16);
+        uint32_t *t = _totals[_totalsIndex].contents;
+        memset(t, 0, FrameGenTotalsBytes);
+        t[4] = (uint32_t)(_coarse.width * _coarse.height);  // the cells countFar looks at
+        t[5] = _hold;                                       // totalsIn: tells a held frame
         int n = 0;
         for (int i = 0; i < 3 && n < 2; i++)
             if (i != _past) _scratch[n++] = i;
+        // The wide search first: every motion up to 4 pixels each way at a thirty-second of the size (128 pixels),
+        // without the detail rule (it has no maps at that size).
+        if (_wide) {
+            SearchParams w = levelParams(4, 32, 32, cell);
+            w.temporal = _past >= 0;
+            [encoder setTexture:_luma[a][4] atIndex:0];
+            [encoder setTexture:_luma[b][4] atIndex:1];
+            [encoder setTexture:_coarse atIndex:2];  // not read (no wider search for this one)
+            [encoder setTexture:past atIndex:3];
+            [encoder setTexture:_coarse32 atIndex:4];
+            [encoder setBytes:&w length:sizeof(w) atIndex:0];
+            [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
+            [encoder setComputePipelineState:_coarseSearch];
+            [encoder dispatchThreadgroups:MTLSizeMake((_coarse32.width + CoarseTile - 1) / CoarseTile,
+                                                      (_coarse32.height + CoarseTile - 1) / CoarseTile, 1)
+                    threadsPerThreadgroup:MTLSizeMake(CoarseTile, CoarseTile, 1)];
+        }
         SearchParams p = levelParams(3, 16, 16, cell);
         p.temporal = _past >= 0;
         p.flat = flat;
+        p.stats = 1;  // countFar
+        p.wideCell = _wide ? 32 : 0;
+        p.farCost = FarCost;
         [encoder setTexture:_luma[a][3] atIndex:0];
         [encoder setTexture:_luma[b][3] atIndex:1];
+        [encoder setTexture:_coarse32 atIndex:2];
         [encoder setTexture:past atIndex:3];
         [encoder setTexture:_coarse atIndex:4];
         [encoder setTexture:rule ? _spreadMap[a][3] : _luma[a][3] atIndex:5];
         [encoder setTexture:rule ? _spreadMap[b][3] : _luma[b][3] atIndex:6];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
+        [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
         [encoder setComputePipelineState:rule ? _coarseDetail : _coarseSearch];
         [encoder dispatchThreadgroups:MTLSizeMake((_coarse.width + CoarseTile - 1) / CoarseTile,
                                                   (_coarse.height + CoarseTile - 1) / CoarseTile, 1)
@@ -1029,7 +1113,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         }
     }
     if (stages & FrameGenCompose) {
-        ComposeParams p = {CutCost, sharp && _heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
+        // A frame whose match is too poor is the later game frame: a cut, or with hold one the search could not follow.
+        ComposeParams p = {_hold ? HoldCost : CutCost, sharp && _heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
         [encoder setTexture:_frames[a] atIndex:0];
         [encoder setTexture:_frames[b] atIndex:1];
         [encoder setTexture:_selected atIndex:2];
@@ -1043,6 +1128,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     return _output;
 }
 
+// The words: [0] match x 1024, [1] motion x 16 and [2] cells, added up by the search's last level; [3] coarse cells
+// whose motion reached 64 pixels each way (countFar) out of [4]; [5] hold was on; [7] the largest motion x 16.
 + (FrameGenTotals)totalsIn:(id<MTLBuffer>)buffer {
     const uint32_t *t = buffer.contents;
     FrameGenTotals totals = {0};
@@ -1050,6 +1137,9 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     totals.cost = t[0] / 1024.0 / t[2];
     totals.motion = t[1] / 16.0 / t[2];
     totals.cut = totals.cost > CutCost;
+    totals.held = !totals.cut && t[5] && totals.cost > HoldCost;
+    totals.far = t[4] ? (double)t[3] / t[4] : 0;
+    totals.peak = t[7] / 16.0;
     return totals;
 }
 
@@ -1125,8 +1215,12 @@ static NSString *stageList(const double ms[6]) {
     simd_int2 barSource = {(int)width / 4, (int)height / 4};
     // Pixels moved from one frame to the next, even, and not multiples of 4 (build 199's steps). The third test moves
     // the picture slowly and a patch of it (from lower down, over the top of the picture, where the sky usually is)
-    // quickly another way: the band around the patch is where one frame shows what the other does not.
-    const int motions[3][2] = {{26, 6}, {-70, 10}, {-6, 0}};
+    // quickly another way: the band around the patch is where one frame shows what the other does not. The last two
+    // move it 200 pixels, beyond build 219's reach of 128: without the wide search (reported, not judged), then with
+    // it. The first three run with the wide search, as frames are made by default.
+    enum { Tests = 5 };
+    const int motions[Tests][2] = {{26, 6}, {-70, 10}, {-6, 0}, {-200, 8}, {-200, 8}};
+    const BOOL wideTest[Tests] = {YES, YES, YES, NO, YES};
     const int patchMotion[2] = {24, 8};
     simd_int2 patchSize = {(int)(width * 0.13), (int)(height * 0.22)};
     simd_int2 patchOrigin = {(int)(width * 0.36), (int)(height * 0.13)};
@@ -1145,8 +1239,9 @@ static NSString *stageList(const double ms[6]) {
         self.setting = settings[setting];
         NSString *name = names[setting];
         double hotMs[6] = {0}, pacedMs[6] = {0};
-        for (int k = 0; k < 3; k++) {
-            BOOL cover = k == 2;
+        for (int k = 0; k < Tests; k++) {
+            BOOL cover = k == 2, timed = k < 2, judged = wideTest[k];
+            self.wide = wideTest[k];
             // Frame t shows the picture moved by (t - 2.5) motions: the truth is halfway between frames 2 and 3.
             id<MTLCommandBuffer> make = [queue commandBuffer];
             id<MTLComputeCommandEncoder> encoder = [make computeCommandEncoder];
@@ -1163,11 +1258,11 @@ static NSString *stageList(const double ms[6]) {
             [encoder endEncoding];
             if (run(make) < 0) return @"frame generation check: the GPU failed making the test frames";
             // Twelve passes back to back, so the GPU's clock rises (the fastest of the last three counts); then twelve
-            // with the GPU left idle 15 ms before each, as at 60 frames a second (the mean of the last six). The third
-            // test is not timed: one pass.
-            for (int round = 0; round < (cover ? 1 : 2); round++) {
+            // with the GPU left idle 15 ms before each, as at 60 frames a second (the mean of the last six). The other
+            // tests are not timed: one pass.
+            for (int round = 0; round < (timed ? 2 : 1); round++) {
                 double best[6] = {INFINITY, INFINITY, INFINITY, INFINITY, INFINITY, INFINITY}, sum[6] = {0};
-                for (int pass = cover ? 11 : 0; pass < 12; pass++) {
+                for (int pass = timed ? 0 : 11; pass < 12; pass++) {
                     [self reset];
                     id<MTLCommandBuffer> warm = [queue commandBuffer];
                     BOOL ok = [self addFrame:frames[0] width:width height:height in:warm] &&
@@ -1192,7 +1287,7 @@ static NSString *stageList(const double ms[6]) {
                         if (pass >= 6) sum[s] += ms[s] / 6;
                     }
                 }
-                for (int s = 0; s < 6 && !cover; s++) {
+                for (int s = 0; s < 6 && timed; s++) {
                     if (round == 0) hotMs[s] = MAX(hotMs[s], best[s]);
                     else pacedMs[s] = MAX(pacedMs[s], sum[s]);
                 }
@@ -1218,18 +1313,21 @@ static NSString *stageList(const double ms[6]) {
             double edges = v[8] / 8.0 / nb, edgesAgain = v[9] / 8.0 / nb, edgesMixed = v[10] / 8.0 / nb;
             FrameGenTotals totals = [FrameGenerator totalsIn:self.lastTotals];
             // On a picture moved as one, the made frame must beat both repeating and blending, and the bar and cross
-            // must stay as they are; around the patch, it must beat blending.
-            if (still > 3.0 || totals.cut) good[setting] = NO;
+            // must stay as they are; around the patch, it must beat blending. A held frame is the later one: as good
+            // as repeating at best, so it fails.
+            if (judged && (still > 3.0 || totals.cut)) good[setting] = NO;
+            NSString *how = [NSString stringWithFormat:@"%@%@", wideTest[k] ? @"" : @" without the wide search",
+                                                       totals.cut ? @" (cut)" : totals.held ? @" (held)" : @""];
             if (cover) {
                 if (!(edges < edgesMixed)) good[setting] = NO;
-                [report appendFormat:@" %@ patch %d,%d over %d,%d: edges %.2f (repeat %.2f, blend %.2f), all %.2f, still bar "
-                                     @"and cross %.2f;", name, patchMotion[0], patchMotion[1], motions[k][0], motions[k][1],
-                                     edges, edgesAgain, edgesMixed, error, still];
+                [report appendFormat:@" %@ patch %d,%d over %d,%d%@: edges %.2f (repeat %.2f, blend %.2f), all %.2f, still "
+                                     @"bar and cross %.2f;", name, patchMotion[0], patchMotion[1], motions[k][0],
+                                     motions[k][1], how, edges, edgesAgain, edgesMixed, error, still];
             } else {
-                if (!(error < again && error < mixed)) good[setting] = NO;
-                [report appendFormat:@" %@ motion %d,%d: error %.2f (repeat %.2f, blend %.2f), still bar and cross %.2f, "
-                                     @"found %.1f px;", name, motions[k][0], motions[k][1], error, again, mixed, still,
-                                     totals.motion];
+                if (judged && !(error < again && error < mixed)) good[setting] = NO;
+                [report appendFormat:@" %@ motion %d,%d%@: error %.2f (repeat %.2f, blend %.2f), still bar and cross %.2f, "
+                                     @"found %.1f px, match %.3f;", name, motions[k][0], motions[k][1], how, error, again,
+                                     mixed, still, totals.motion, totals.cost];
             }
         }
         hotTotal[setting] = hotMs[0] + hotMs[1] + hotMs[2] + hotMs[3] + hotMs[4] + hotMs[5];
@@ -1249,6 +1347,7 @@ static NSString *stageList(const double ms[6]) {
     [report appendFormat:@" clock probe %.0f us back to back, %.0f us paced;", probe[0], probe[1]];
     [self reset];
     self.setting = FrameGenSettingQuality;
+    self.wide = YES;
     NSMutableArray<NSString *> *wrong = [NSMutableArray array];
     for (int setting = 0; setting < 3; setting++)
         if (!good[setting]) [wrong addObject:names[setting]];
