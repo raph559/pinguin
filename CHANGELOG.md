@@ -4,6 +4,16 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 211
+
+- Auto frame generation starts over from x2 after a break of half a second or more: loading a world, a pause, the app in the background.
+  - Why: Minecraft caps its menus at exactly 30 frames a second (`play208`: "presented 151 frames, 30.0 per second"). That takes auto to x4 in the menu, and each failed try there doubled its wait.
+  - Without this, the world could start at x4 and stay there up to two minutes. Loading the world has waits of 1 to 2.3 s (953 and 2301 ms in `play208`), so the world now starts at x2.
+  - Logged as "frame generation x4 -> x2 (auto): the game stopped for N s (loading or a pause)".
+- Home screen in landscape: no headers, tests six to a row and settings four, so the screen and the log keep some height. Portrait keeps the headers, tests four to a row and settings two.
+- Shorter setting values on the buttons: Render shows the preset and its percent (the menu gives the pixel size), and FPS max says "Set by frame gen" while that is on.
+- Not yet run on the phone.
+
 ### Build 210
 
 - Render has DLSS's presets, by the same names and shares of the screen's width and height: Native 100%, Ultra Quality 77%, Quality 66.7%, Balanced 58%, Performance 50%, Ultra Performance 33.3%.

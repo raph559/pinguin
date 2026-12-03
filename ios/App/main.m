@@ -42,7 +42,7 @@ static NSString *const GenerationNames[GenerationModes] = {@"performance", @"bal
 static NSString *const GenerationTitles[GenerationModes] = {@"Performance", @"Balanced", @"Quality", @"Off"};
 static const FrameGenSetting GenerationSettings[GenerationOff] = {FrameGenSettingPerformance, FrameGenSettingBalanced,
                                                                   FrameGenSettingQuality};
-// Auto's multiplier (Screen pace:joined:): seconds after adding frames before trying fewer, and the most it waits.
+// Auto's multiplier (Screen pace:gap:): seconds after adding frames before trying fewer, and the most it waits.
 static const double AutoFirstWait = 15, AutoLongestWait = 120;
 
 @interface Screen : UIView <UIKeyInput, PerformanceHUDSource>
@@ -938,8 +938,11 @@ static NSString *heat_name(void) {
 // Auto adds a frame when the game drew under 90% of its rate for two windows of a second in a row, and after a while
 // (AutoFirstWait, doubled after each try that failed, up to AutoLongestWait) tries one frame fewer, unless the phone is
 // hot (serious or critical): kept if the game holds the higher rate for three windows, given up at its first window
-// under it. Windows with a break (a frame 150 ms or more after the one before: loading, a pause) do not count.
-- (void)pace:(uint64_t)now joined:(BOOL)joined {
+// under it. Windows with a break (a frame 150 ms or more after the one before) do not count, and a break of half a
+// second or more (loading a world, a pause, the app in the background) starts auto over from x2: what came before
+// says nothing of what comes next. Minecraft caps its menus at 30 frames a second, which takes auto to x4 there.
+// gap: seconds since the game's frame before, 0 for its first.
+- (void)pace:(uint64_t)now gap:(double)gap {
     int wanted = atomic_exchange(&_factorWanted, -1);
     if (wanted >= 0) {
         int factor = wanted ?: atomic_load(&_factor);
@@ -953,6 +956,16 @@ static NSString *heat_name(void) {
         _windowStart = 0;
         return;
     }
+    if (gap >= 0.5) {
+        int factor = atomic_load(&_factor);
+        [self restartAuto:0];
+        if (factor != 2)
+            [self changeFactor:2
+                       because:[NSString stringWithFormat:@"the game stopped for %.1f s (loading or a pause): auto "
+                                                          @"starts again from x2", gap]];
+        return;
+    }
+    BOOL joined = gap > 0 && gap < 0.15;
     if (!_windowStart) {
         _windowStart = now;
         _windowFrames = 0;
@@ -1175,7 +1188,7 @@ static double wait_before(int j, double total, int factor, double display) {
     double game = (double)MAX(atomic_load(&_gameRate), 1);
     // A frame long after the previous one (the game loading, or compiling) is not joined to it.
     BOOL steady = _lastGameFrameAt && start - _lastGameFrameAt < (uint64_t)(2.5e9 / game);
-    BOOL joined = _lastGameFrameAt && start - _lastGameFrameAt < 150000000u;
+    double sinceLast = _lastGameFrameAt ? (start - _lastGameFrameAt) / 1e9 : 0;
     if (steady) {
         double gap = (start - _lastGameFrameAt) / 1e9;
         _gameInterval = _gameInterval > 0 ? _gameInterval * 0.875 + gap * 0.125 : gap;
@@ -1184,7 +1197,7 @@ static double wait_before(int j, double total, int factor, double display) {
     }
     _lastGameFrameAt = start;
     if (!cycle) {
-        [self pace:start joined:joined];  // may change the factor and the game's rate from this frame on
+        [self pace:start gap:sinceLast];  // may change the factor and the game's rate from this frame on
         game = (double)MAX(atomic_load(&_gameRate), 1);
     }
     int factor = cycle ? 2 : MIN(MAX(atomic_load(&_factor), 2), 4);
@@ -1613,6 +1626,8 @@ static const PerformanceHUDMetrics HUDDefaultMetrics =
     NSArray<NSLayoutConstraint *> *_normalLayout, *_fullLayout, *_rotatedLayout;
     UIButton *_keyboardButton, *_fullHUDButton;
     UIButton *_renderPicker, *_scalePicker, *_fpsPicker, *_frameGenPicker;  // the settings (updateSettings)
+    NSArray<UIButton *> *_playButtons, *_testButtons;
+    BOOL _actionsWide;  // the buttons are arranged for a wide view (arrangeActions:)
     UIBarButtonItem *_hudButton, *_keyboardItem;
     PerformanceHUD *_hud;
     BOOL _fullScreen, _rotatedScreen, _benchUsesPanel;
@@ -1764,17 +1779,13 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     _frameGenPicker = [self picker:^NSArray<UIMenuElement *> *{ return [weakHome frameGenItems] ?: @[]; }];
     [self updateSettings];
     _buttons = [play arrayByAddingObjectsFromArray:tests];
+    _playButtons = play;
+    _testButtons = tests;
     UIStackView *actions = [[UIStackView alloc] init];
     actions.axis = UILayoutConstraintAxisVertical;
     actions.spacing = 6;
-    [actions addArrangedSubview:section_label(@"Play")];
-    [actions addArrangedSubview:button_grid(play, 3, 8)];
-    [actions setCustomSpacing:12 afterView:actions.arrangedSubviews.lastObject];
-    [actions addArrangedSubview:section_label(@"Tests")];
-    [actions addArrangedSubview:button_grid(tests, 4, 6)];
-    [actions setCustomSpacing:12 afterView:actions.arrangedSubviews.lastObject];
-    [actions addArrangedSubview:section_label(@"Settings")];
-    [actions addArrangedSubview:button_grid(@[_renderPicker, _scalePicker, _fpsPicker, _frameGenPicker], 2, 6)];
+    _actions = actions;
+    [self arrangeActions:NO];
 
     _screen = [Screen new];
     md_native_set_presenter(present_frame, (__bridge void *)_screen);
@@ -1797,7 +1808,6 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [self.view addSubview:v];
     }
-    _actions = actions;
     // In landscape with a session running, the Linux screen takes the whole display; this button shows the keyboard.
     UIButtonConfiguration *keys = [UIButtonConfiguration grayButtonConfiguration];
     keys.image = [UIImage systemImageNamed:@"keyboard"];
@@ -1898,9 +1908,29 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     else if ([test isEqualToString:@"steam"]) [self steam];
 }
 
+// The home screen's buttons: in a tall view, under headers, tests four to a row and settings two; in a wide one (a
+// phone in landscape, which leaves the screen and the log little height otherwise), without headers, tests six to a
+// row and settings four.
+- (void)arrangeActions:(BOOL)wide {
+    _actionsWide = wide;
+    for (UIView *view in _actions.arrangedSubviews) {
+        [_actions removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    NSArray<UIView *> *settings = @[_renderPicker, _scalePicker, _fpsPicker, _frameGenPicker];
+    NSArray<NSArray *> *groups = @[@[@"Play", _playButtons, @3, @3], @[@"Tests", _testButtons, @4, @6],
+                                   @[@"Settings", settings, @2, @4]];
+    for (NSArray *group in groups) {
+        if (!wide) [_actions addArrangedSubview:section_label(group[0])];
+        [_actions addArrangedSubview:button_grid(group[1], [group[wide ? 3 : 2] unsignedIntegerValue], 6)];
+        if (group != groups.lastObject) [_actions setCustomSpacing:wide ? 8 : 12 afterView:_actions.arrangedSubviews.lastObject];
+    }
+}
+
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     BOOL landscape = self.view.bounds.size.width > self.view.bounds.size.height;
+    if (landscape != _actionsWide) [self arrangeActions:landscape];
     BOOL full = _sessionStarted && _screen.rfb && (landscape || _benchUsesPanel);
     BOOL rotated = full && !landscape;
     if (full == _fullScreen && rotated == _rotatedScreen) return;
@@ -2511,12 +2541,10 @@ static CGSize native_landscape(void) {
 
 - (NSString *)renderValue {
     double percent = render_setting();
-    CGSize size = PinguinRenderSizeAt(native_landscape(), percent);
     for (int i = 0; i < RenderPresets; i++)
         if (fabs(percent - RenderPercents[i]) < 0.05)
-            return [NSString stringWithFormat:@"%@ %@ · %.0fx%.0f", RenderNames[i], percent_text(percent), size.width,
-                                              size.height];
-    return [NSString stringWithFormat:@"%@ · %.0fx%.0f", percent_text(percent), size.width, size.height];
+            return [NSString stringWithFormat:@"%@ %@", RenderNames[i], percent_text(percent)];
+    return percent_text(percent);
 }
 
 - (NSArray<UIMenuElement *> *)renderItems {
@@ -2583,9 +2611,9 @@ static NSString *const ScaleNames[] = {@"MetalFX", @"Linear", @"Sharp"};
 // that could draw more waits, and the GPU does less work and heats less. Frame generation sets the rate itself.
 - (NSString *)fpsValue {
     NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
-    NSString *value = cap ? [NSString stringWithFormat:@"%ld", (long)cap]
-                          : [NSString stringWithFormat:@"Screen's (%ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond];
-    return PinguinFrameGeneration() ? [value stringByAppendingString:@" · frame gen sets it"] : value;
+    if (PinguinFrameGeneration()) return @"Set by frame gen";
+    return cap ? [NSString stringWithFormat:@"%ld", (long)cap]
+               : [NSString stringWithFormat:@"Screen's (%ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond];
 }
 
 - (NSArray<UIMenuElement *> *)fpsItems {
