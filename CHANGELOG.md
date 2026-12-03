@@ -18,6 +18,8 @@ All notable changes to Pinguin are documented in this file.
 - While playing with frame generation, up to six made frames per preset are saved with their two game frames: `Play-fg-<preset>-x<n>-<k>-1-before.png`, `-2-shown.png` and `-3-after.png` in the app's Pinguin folder, from the last session only.
   - They are taken at most every 3 s, only when the picture moved 3 px or more.
   - The saved made frame is the last one between the two game frames (2/3 of the way with x3).
+- Known gap: 30 shown with x4 would pace the game at 7, under the guest's floor of 10. The guest then keeps its last rate, or 60 at the start. It is to be hidden or clamped in the next build.
+- Not yet run, and neither is build 212's fix.
 
 ### Build 212
 
