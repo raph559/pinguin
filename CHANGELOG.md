@@ -4,6 +4,20 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 218
+
+- The camera turn (215's test) is removed: the 217 test showed no visible difference with it. `ios/App/FrameGen.m` and `FrameGen.h` are back to build 214's exactly (the shaders `FrameGenSource` were never changed by it), the HUD item and the turn's log lines are gone, and a saved `frameGenerationTurn` is no longer read.
+- The game's passes now carry their draws (`ios/App/GPUPasses.m`). This tells apart a pass that costs because it has many draws from one that costs because of its geometry or its pixels.
+  - The draw calls MoltenVK makes (the 8 `drawPrimitives`/`drawIndexedPrimitives` variants in its binary) are hooked on the class of the game's first render encoder. The hooks go in when the first game pass is recorded and stay until the app quits. A bench without `passes` in a freshly opened app never has them; after a play session they are there but count nothing, each draw then costing one check. Each hook counts the draw when its encoder is the game's pass that this thread is encoding, then calls the driver's own. A draw the driver makes from inside another is counted once.
+  - Per kind of pass, per game frame: draws, vertices (index or vertex count times instances; indirect draws are counted apart because their counts are on the GPU), and passes that drew nothing. Timed, there is also the time per draw.
+  - Render passes are ranked by vertex + fragment time, and their span is no longer shown. In 217 the span also took in the other passes the GPU ran at the same time, while vertex + fragment added up to the command buffers' own time.
+  - Refused timestamps are counted by kind and by reason: none read, outside the command buffer's time, or ending before they start. A render pass that drew nothing is counted apart, since it has no vertex or fragment work to time. In 217, about 13 passes a game frame were refused under a single count.
+- A bench profile can ask for the passes with `passes` (for example `default+repeat-world+120+no-pc-sampler+passes`). Its numbers then carry the hooks' cost, so it is not for comparing frame rates.
+- Not changed:
+  - Frame generation's own cost. In the 216 logs the game ran at 16 to 19.6 frames a second with it Off and 15 to 20 with x2 or x3: no difference that can be told apart, with the heat not held the same. The report's 2 to 6 ms of GPU for the made frames is probably time shared with the game's own work (an inference, not measured). Its check measured a made frame at 1.84 (performance) to 3.22 ms (quality) back to back at 1966x904; scaled to the play size's pixels (1310x602, 44% of them) that is about 0.8 to 1.4 ms.
+  - OptiFine E7 reads the depth at the centre of the screen back to the CPU every frame, because its shader scan ignores the preprocessor. That is the game's own GL call, so the engine cannot remove it without breaking what GL promises. Its cost is small next to the GPU limit.
+- Installed on the iPhone; not yet run there (a short bench with `passes` is next).
+
 ### Build 217
 
 - Where the game's GPU time goes, pass by pass (`ios/App/GPUPasses.m`). The 216 test (Minecraft with Sildur's Vibrant Lite, Render 50%) had the game's own frames at 13 to 51 ms of GPU each, about 23 render passes a frame, the GPU 85% busy without made frames and the phone at serious heat. To reach a steady 60 shown (x2), each game frame needs to cost about 28 ms or less, so the question is which passes cost what.

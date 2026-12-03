@@ -9,7 +9,8 @@ void GPUPassesInstall(id<MTLCommandQueue> appQueue);
 // From the command buffers' commit hook, before the commit: the buffer's passes are read once the GPU is done with it.
 void GPUPassesCommit(id<MTLCommandBuffer> buffer);
 
-// Every report window (the screen's 5 s): one line on the window's passes, per game frame, or nil before any game
-// pass. Each call also decides the next window: passes are timed in every other one (the windows between show what
-// the timing itself costs), and never unless `timing` (NO on the bench, whose numbers stay comparable).
+// Every report window (the screen's 5 s): one line on the window's passes and their draws, per game frame, or nil
+// before any game pass. Each call also decides the next window: passes are timed in every other one (the windows
+// between show what the timing itself costs), and nothing is recorded unless `timing` (NO on the bench, whose numbers
+// stay comparable, unless its plan asks for the passes). The draw hooks go in with the first game pass recorded.
 NSString *GPUPassesReport(double seconds, uint64_t gameFrames, BOOL timing);

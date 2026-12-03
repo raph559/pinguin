@@ -4,7 +4,9 @@
 // (MTLCounterSampleBuffer at stage boundaries, Apple GPUs' sampling point). The pass is known by what it draws into, read
 // from its descriptor. Nothing is added to the game's work: no encoder, no split pass, the same descriptor otherwise.
 // Whatever the timestamps give, each command buffer's own GPU time (GPUStartTime, GPUEndTime) is reported with the
-// passes it holds, which already shows where the time goes when the timestamps do not.
+// passes it holds, which already shows where the time goes when the timestamps do not. The draws of each render pass
+// (and the vertices they draw) are counted by hooks on its encoder's class, so a pass's time can be told apart into
+// what each draw costs and what its geometry costs.
 #import "GPUPasses.h"
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -36,6 +38,10 @@ _Static_assert(sizeof(PassKey) == 20, "PassKey has no padding");
 typedef struct {
     PassKey key;
     uint64_t passes, timed, span, vertex, fragment, pixels;  // this window's; span, vertex and fragment in GPU ticks
+    // Render passes whose draws were counted, those of them that drew nothing, and their draws (indirect ones too)
+    // and vertices (indices for indexed draws, times instances; an indirect draw's are not known).
+    uint64_t counted, empty, draws, indirect, vertices;
+    uint64_t timedDraws;  // the draws of the passes timed (for the time a draw)
 } PassClass;
 
 typedef struct {
@@ -43,6 +49,7 @@ typedef struct {
     int32_t sample;   // its first timestamp sample, or -1
     uint16_t cls;
     uint8_t kind;
+    uint8_t counted;  // a render pass whose encoder has the draw hooks
 } PassRecord;
 
 typedef struct {
@@ -62,9 +69,15 @@ static PassClass classes[CLASSES];
 static unsigned class_count;
 static PassRecord records[RECORDS];
 static uint32_t record_next;
+// Each record's draws, added by the draw hooks on the thread encoding its pass (without the lock); zeroed with it.
+static _Atomic uint32_t record_draws[RECORDS], record_indirect[RECORDS];
+static _Atomic uint64_t record_vertices[RECORDS];
 static BufferKind buffer_kinds[BUFFER_KINDS];
 static unsigned buffer_kind_count;
-static uint64_t lost_records, bad_samples, untimed[Kinds];
+// Passes whose timestamps were refused, by kind: none read (0 or an error), outside their command buffer's time on the
+// GPU, or ending before they start. Render passes that drew nothing are counted apart (they need not be timed).
+enum { RejectNone, RejectOutside, RejectReversed, Rejects };
+static uint64_t lost_records, rejected[Kinds][Rejects], untimed[Kinds], empty_untimed;
 static atomic_bool active, timing;  // active: the hooks record passes; timing: this window's passes get timestamps
 static atomic_bool broken;          // a pass would not take its timestamps: none are taken from then on
 // The GPU's clock against the host's (CACurrentMediaTime, the base of GPUStartTime): the last sample of both, and the
@@ -73,6 +86,15 @@ static double calibrated_host, seconds_per_tick;
 static MTLTimestamp calibrated_tick;
 static char list_key;
 static _Thread_local int in_hook;
+// The game's render encoder this thread is encoding into and its record: the draw hooks count the draws made on it.
+// Cleared by any other encoder made on the thread (an encoder's address can come back for the next one).
+static _Thread_local struct {
+    void *encoder;
+    uint32_t serial;
+    int inside;  // in a counted draw: one the driver makes from it through another hooked call is not counted again
+} draw_state;
+static _Atomic uintptr_t draw_class;  // the render encoder class whose draws are hooked (a Class), 0 before
+static unsigned draw_hooks;           // how many of its draw calls are (set before draw_class)
 
 static id (*original_render)(id, SEL, MTLRenderPassDescriptor *);
 static id (*original_blit)(id, SEL);
@@ -113,7 +135,10 @@ static int32_t record_pass(id buffer, const PassKey *key, unsigned wanted, uint3
         sample_next += wanted;
     }
     *serial = record_next++;
-    records[*serial % RECORDS] = (PassRecord){*serial, sample, cls, key->kind};
+    records[*serial % RECORDS] = (PassRecord){*serial, sample, cls, key->kind, 0};
+    atomic_store_explicit(&record_draws[*serial % RECORDS], 0, memory_order_relaxed);
+    atomic_store_explicit(&record_indirect[*serial % RECORDS], 0, memory_order_relaxed);
+    atomic_store_explicit(&record_vertices[*serial % RECORDS], 0, memory_order_relaxed);
     os_unfair_lock_unlock(&lock);
     NSMutableData *list = objc_getAssociatedObject(buffer, &list_key);
     if (!list) {
@@ -184,7 +209,141 @@ static BOOL ours(id buffer) {
            [(id<MTLCommandBuffer>)buffer commandQueue] == app_queue;
 }
 
+// A draw on `encoder`: counted into the pass's record when it is the game's pass this thread encodes (and not made from
+// a draw already counted). Returns whether it was, the hook then clearing `inside` after the driver's draw.
+static inline BOOL count_draw(void *encoder, uint64_t vertices, BOOL indirect) {
+    if (encoder != draw_state.encoder || draw_state.inside) return NO;
+    uint32_t slot = draw_state.serial % RECORDS;
+    atomic_fetch_add_explicit(&record_draws[slot], 1, memory_order_relaxed);
+    if (indirect) atomic_fetch_add_explicit(&record_indirect[slot], 1, memory_order_relaxed);
+    else atomic_fetch_add_explicit(&record_vertices[slot], vertices, memory_order_relaxed);
+    draw_state.inside = 1;
+    return YES;
+}
+
+// The draw calls MoltenVK makes (its binary's selectors; patches and mesh draws are not counted). Vertices: the vertex
+// or index count times the instances; an indirect draw's are in a GPU buffer, so not known.
+static void (*o_draw)(__unsafe_unretained id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger);
+static void (*o_draw_instanced)(__unsafe_unretained id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger, NSUInteger);
+static void (*o_draw_base)(__unsafe_unretained id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger, NSUInteger, NSUInteger);
+static void (*o_draw_indirect)(__unsafe_unretained id, SEL, MTLPrimitiveType, __unsafe_unretained id<MTLBuffer>,
+                               NSUInteger);
+static void (*o_indexed)(__unsafe_unretained id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType,
+                         __unsafe_unretained id<MTLBuffer>, NSUInteger);
+static void (*o_indexed_instanced)(__unsafe_unretained id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType,
+                                   __unsafe_unretained id<MTLBuffer>, NSUInteger, NSUInteger);
+static void (*o_indexed_base)(__unsafe_unretained id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType,
+                              __unsafe_unretained id<MTLBuffer>, NSUInteger, NSUInteger, NSInteger, NSUInteger);
+static void (*o_indexed_indirect)(__unsafe_unretained id, SEL, MTLPrimitiveType, MTLIndexType,
+                                  __unsafe_unretained id<MTLBuffer>, NSUInteger, __unsafe_unretained id<MTLBuffer>,
+                                  NSUInteger);
+
+static void h_draw(__unsafe_unretained id e, SEL s, MTLPrimitiveType type, NSUInteger start, NSUInteger count) {
+    BOOL counted = count_draw((__bridge void *)e, count, NO);
+    o_draw(e, s, type, start, count);
+    if (counted) draw_state.inside = 0;
+}
+
+static void h_draw_instanced(__unsafe_unretained id e, SEL s, MTLPrimitiveType type, NSUInteger start,
+                             NSUInteger count, NSUInteger instances) {
+    BOOL counted = count_draw((__bridge void *)e, (uint64_t)count * instances, NO);
+    o_draw_instanced(e, s, type, start, count, instances);
+    if (counted) draw_state.inside = 0;
+}
+
+static void h_draw_base(__unsafe_unretained id e, SEL s, MTLPrimitiveType type, NSUInteger start, NSUInteger count,
+                        NSUInteger instances, NSUInteger baseInstance) {
+    BOOL counted = count_draw((__bridge void *)e, (uint64_t)count * instances, NO);
+    o_draw_base(e, s, type, start, count, instances, baseInstance);
+    if (counted) draw_state.inside = 0;
+}
+
+static void h_draw_indirect(__unsafe_unretained id e, SEL s, MTLPrimitiveType type,
+                            __unsafe_unretained id<MTLBuffer> buffer, NSUInteger offset) {
+    BOOL counted = count_draw((__bridge void *)e, 0, YES);
+    o_draw_indirect(e, s, type, buffer, offset);
+    if (counted) draw_state.inside = 0;
+}
+
+static void h_indexed(__unsafe_unretained id e, SEL s, MTLPrimitiveType type, NSUInteger count, MTLIndexType indexType,
+                      __unsafe_unretained id<MTLBuffer> indices, NSUInteger offset) {
+    BOOL counted = count_draw((__bridge void *)e, count, NO);
+    o_indexed(e, s, type, count, indexType, indices, offset);
+    if (counted) draw_state.inside = 0;
+}
+
+static void h_indexed_instanced(__unsafe_unretained id e, SEL s, MTLPrimitiveType type, NSUInteger count,
+                                MTLIndexType indexType, __unsafe_unretained id<MTLBuffer> indices, NSUInteger offset,
+                                NSUInteger instances) {
+    BOOL counted = count_draw((__bridge void *)e, (uint64_t)count * instances, NO);
+    o_indexed_instanced(e, s, type, count, indexType, indices, offset, instances);
+    if (counted) draw_state.inside = 0;
+}
+
+static void h_indexed_base(__unsafe_unretained id e, SEL s, MTLPrimitiveType type, NSUInteger count,
+                           MTLIndexType indexType, __unsafe_unretained id<MTLBuffer> indices, NSUInteger offset,
+                           NSUInteger instances, NSInteger baseVertex, NSUInteger baseInstance) {
+    BOOL counted = count_draw((__bridge void *)e, (uint64_t)count * instances, NO);
+    o_indexed_base(e, s, type, count, indexType, indices, offset, instances, baseVertex, baseInstance);
+    if (counted) draw_state.inside = 0;
+}
+
+static void h_indexed_indirect(__unsafe_unretained id e, SEL s, MTLPrimitiveType type, MTLIndexType indexType,
+                               __unsafe_unretained id<MTLBuffer> indices, NSUInteger offset,
+                               __unsafe_unretained id<MTLBuffer> buffer, NSUInteger bufferOffset) {
+    BOOL counted = count_draw((__bridge void *)e, 0, YES);
+    o_indexed_indirect(e, s, type, indexType, indices, offset, buffer, bufferOffset);
+    if (counted) draw_state.inside = 0;
+}
+
+// `hook` for `selector` on `cls`, its current implementation kept in `original` first (a draw can come in on another
+// thread as soon as it is in place).
+static void hook_draw(Class cls, SEL selector, IMP hook, IMP *original) {
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method) return;
+    *original = method_getImplementation(method);
+    atomic_thread_fence(memory_order_release);
+    if (!class_addMethod(cls, selector, hook, method_getTypeEncoding(method))) method_setImplementation(method, hook);
+    draw_hooks++;
+}
+
+// The draw hooks, on the class of the first of the game's render encoders (once; only while passes are recorded).
+static void install_draws(Class cls) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        hook_draw(cls, @selector(drawPrimitives:vertexStart:vertexCount:), (IMP)h_draw, (IMP *)&o_draw);
+        hook_draw(cls, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:), (IMP)h_draw_instanced,
+                  (IMP *)&o_draw_instanced);
+        hook_draw(cls, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:), (IMP)h_draw_base,
+                  (IMP *)&o_draw_base);
+        hook_draw(cls, @selector(drawPrimitives:indirectBuffer:indirectBufferOffset:), (IMP)h_draw_indirect,
+                  (IMP *)&o_draw_indirect);
+        hook_draw(cls, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:),
+                  (IMP)h_indexed, (IMP *)&o_indexed);
+        hook_draw(cls, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:),
+                  (IMP)h_indexed_instanced, (IMP *)&o_indexed_instanced);
+        SEL base = @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:);
+        hook_draw(cls, base, (IMP)h_indexed_base, (IMP *)&o_indexed_base);
+        SEL indirect = @selector(drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:);
+        hook_draw(cls, indirect, (IMP)h_indexed_indirect, (IMP *)&o_indexed_indirect);
+        if (draw_hooks) atomic_store_explicit(&draw_class, (uintptr_t)(__bridge void *)cls, memory_order_release);
+    });
+}
+
+// The game's render pass `serial` got `encoder`: its draws are counted when the encoder's class has the hooks.
+static void watch_draws(id encoder, uint32_t serial) {
+    Class cls = object_getClass(encoder);
+    install_draws(cls);
+    if ((uintptr_t)(__bridge void *)cls != atomic_load_explicit(&draw_class, memory_order_acquire)) return;
+    os_unfair_lock_lock(&lock);
+    if (records[serial % RECORDS].serial == serial) records[serial % RECORDS].counted = 1;
+    os_unfair_lock_unlock(&lock);
+    draw_state.serial = serial;
+    draw_state.encoder = (__bridge void *)encoder;
+}
+
 static id hook_render(id buffer, SEL selector, MTLRenderPassDescriptor *descriptor) {
+    draw_state.encoder = NULL;
     if (ours(buffer) || !descriptor) return original_render(buffer, selector, descriptor);
     PassKey key = render_key(descriptor);
     uint32_t serial;
@@ -215,7 +374,9 @@ static id hook_render(id buffer, SEL selector, MTLRenderPassDescriptor *descript
             os_unfair_lock_unlock(&lock);
         }
     }
-    return original_render(buffer, selector, used);
+    id encoder = original_render(buffer, selector, used);
+    if (encoder) watch_draws(encoder, serial);
+    return encoder;
 }
 
 // A blit or compute pass made through its descriptor, which carries the timestamps; nil (the caller then makes it as
@@ -268,6 +429,7 @@ static void record_untimed(id buffer, uint8_t kind) {
 }
 
 static id hook_blit(id buffer, SEL selector) {
+    draw_state.encoder = NULL;
     if (ours(buffer)) return original_blit(buffer, selector);
     if (can_time()) {
         id encoder = timed_pass(buffer, KindBlit, MTLDispatchTypeSerial);
@@ -278,6 +440,7 @@ static id hook_blit(id buffer, SEL selector) {
 }
 
 static id hook_compute(id buffer, SEL selector) {
+    draw_state.encoder = NULL;
     if (ours(buffer)) return original_compute(buffer, selector);
     if (can_time()) {
         id encoder = timed_pass(buffer, KindCompute, MTLDispatchTypeSerial);
@@ -288,6 +451,7 @@ static id hook_compute(id buffer, SEL selector) {
 }
 
 static id hook_compute_type(id buffer, SEL selector, MTLDispatchType type) {
+    draw_state.encoder = NULL;
     if (ours(buffer)) return original_compute_type(buffer, selector, type);
     if (can_time()) {
         id encoder = timed_pass(buffer, KindCompute, type);
@@ -366,6 +530,13 @@ static BOOL valid_tick(uint64_t tick, double from, double to) {
     return host >= from - 0.002 && host <= to + 0.002;  // within its command buffer's time on the GPU
 }
 
+// Why a pass's start and end timestamps are refused (Reject...), or -1 when they are good.
+static int refused(uint64_t start, uint64_t end, double from, double to) {
+    if (!start || !end || start == MTLCounterErrorValue || end == MTLCounterErrorValue) return RejectNone;
+    if (!valid_tick(start, from, to) || !valid_tick(end, from, to)) return RejectOutside;
+    return end < start ? RejectReversed : -1;
+}
+
 // A finished command buffer of the game's: its passes' times and its own, into this window's totals.
 static void settle(id<MTLCommandBuffer> done, NSData *list) {
     if (done.status != MTLCommandBufferStatusCompleted) return;
@@ -394,34 +565,51 @@ static void settle(id<MTLCommandBuffer> done, NSData *list) {
         }
         os_unfair_lock_lock(&lock);
         for (NSUInteger i = 0; i < n; i++) {
-            if (copies[i].serial != serials[base + i]) {
+            uint32_t serial = serials[base + i], slot = serial % RECORDS;
+            if (copies[i].serial != serial || records[slot].serial != serial) {
                 lost_records++;
                 continue;
             }
             PassClass *c = &classes[copies[i].cls];
             c->passes++;
             c->pixels += (uint64_t)c->key.width * c->key.height;
+            uint32_t draws = 0;
+            if (copies[i].counted) {
+                draws = atomic_load_explicit(&record_draws[slot], memory_order_relaxed);
+                c->counted++;
+                c->draws += draws;
+                c->indirect += atomic_load_explicit(&record_indirect[slot], memory_order_relaxed);
+                c->vertices += atomic_load_explicit(&record_vertices[slot], memory_order_relaxed);
+                if (!draws) c->empty++;
+            }
+            unsigned kind = copies[i].kind < Kinds ? copies[i].kind : KindRender;
             if (copies[i].sample < 0) {
-                if (copies[i].kind < Kinds) untimed[copies[i].kind]++;
+                untimed[kind]++;
                 continue;
             }
             uint64_t *t = ticks[i];
             uint64_t span = 0, vertex = 0, fragment = 0;
+            int reason;
             if (copies[i].kind == KindRender) {
-                BOOL v = valid_tick(t[0], from, to) && valid_tick(t[1], from, to) && t[1] >= t[0];
-                BOOL f = valid_tick(t[2], from, to) && valid_tick(t[3], from, to) && t[3] >= t[2];
+                int rv = refused(t[0], t[1], from, to), rf = refused(t[2], t[3], from, to);
+                BOOL v = rv < 0, f = rf < 0;
                 if (v) vertex = t[1] - t[0];
                 if (f) fragment = t[3] - t[2];
                 uint64_t start = v && f ? MIN(t[0], t[2]) : v ? t[0] : t[2], end = v && f ? MAX(t[1], t[3]) : v ? t[1] : t[3];
                 if (v || f) span = end - start;
-            } else if (valid_tick(t[0], from, to) && valid_tick(t[1], from, to) && t[1] >= t[0]) {
-                span = t[1] - t[0];
+                reason = v || f ? -1 : MAX(rv, rf);
+            } else {
+                reason = refused(t[0], t[1], from, to);
+                if (reason < 0) span = t[1] - t[0];
             }
-            if (!span) {
-                bad_samples++;
+            if (reason >= 0) {
+                // A pass that drew nothing runs no vertex or fragment work to time.
+                if (copies[i].counted && !draws) empty_untimed++;
+                else rejected[kind][reason]++;
                 continue;
             }
             c->timed++;
+            c->timedDraws += draws;
             c->span += span;
             c->vertex += vertex;
             c->fragment += fragment;
@@ -515,7 +703,7 @@ NSString *GPUPassesReport(double seconds, uint64_t frames, BOOL allow) {
     PassClass window[CLASSES];
     BufferKind kinds[BUFFER_KINDS];
     unsigned classesUsed;
-    uint64_t lost, bad, notTimed[Kinds];
+    uint64_t lost, refusedBy[Kinds][Rejects], emptyUntimed, notTimed[Kinds];
     double tick;
     os_unfair_lock_lock(&lock);
     if (samples) calibrate();
@@ -530,9 +718,11 @@ NSString *GPUPassesReport(double seconds, uint64_t frames, BOOL allow) {
     memcpy(kinds, buffer_kinds, sizeof(kinds));
     buffer_kind_count = 0;
     memset(buffer_kinds, 0, sizeof(buffer_kinds));
-    lost = lost_records, bad = bad_samples;
+    lost = lost_records, emptyUntimed = empty_untimed;
+    memcpy(refusedBy, rejected, sizeof(refusedBy));
     memcpy(notTimed, untimed, sizeof(notTimed));
-    lost_records = bad_samples = 0;
+    lost_records = empty_untimed = 0;
+    memset(rejected, 0, sizeof(rejected));
     memset(untimed, 0, sizeof(untimed));
     NSString *why = unavailable;
     BOOL hadSamples = samples && !atomic_load(&broken);
@@ -547,12 +737,15 @@ NSString *GPUPassesReport(double seconds, uint64_t frames, BOOL allow) {
 
     double f = (double)frames, ms = tick * 1e3 / f;  // GPU ticks to ms a game frame
     uint64_t kindPasses[Kinds] = {0}, kindSpan[Kinds] = {0}, kindVertex[Kinds] = {0}, kindFragment[Kinds] = {0};
+    uint64_t counted = 0, empty = 0, draws = 0, indirect = 0, vertices = 0;
     for (unsigned i = 0; i < classesUsed; i++) {
         unsigned kind = window[i].key.kind < Kinds ? window[i].key.kind : KindRender;
         kindPasses[kind] += window[i].passes;
         kindSpan[kind] += window[i].span;
         kindVertex[kind] += window[i].vertex;
         kindFragment[kind] += window[i].fragment;
+        counted += window[i].counted, empty += window[i].empty, draws += window[i].draws;
+        indirect += window[i].indirect, vertices += window[i].vertices;
     }
     NSMutableString *line = [NSMutableString stringWithFormat:@"GPU passes, %.0f s, %llu game frames, ", seconds,
                                                               (unsigned long long)frames];
@@ -563,26 +756,54 @@ NSString *GPUPassesReport(double seconds, uint64_t frames, BOOL allow) {
                            @"frame:"];
     else
         [line appendFormat:@"not timed: %@; per game frame:", why];
+    // A render pass's cost is its vertex and its fragment time: its span from first to last timestamp also takes in the
+    // other passes the GPU runs at the same time.
     for (unsigned k = 0; k < Kinds; k++) {
         if (!kindPasses[k]) continue;
         [line appendFormat:@" %s %.1f", KindNames[k], kindPasses[k] / f];
         if (wasTiming) {
-            [line appendFormat:@" (%.2f ms", kindSpan[k] * ms];
-            if (k == KindRender) [line appendFormat:@", vertex %.2f, fragment %.2f", kindVertex[k] * ms, kindFragment[k] * ms];
+            if (k == KindRender)
+                [line appendFormat:@" (vertex %.2f + fragment %.2f = %.2f ms", kindVertex[k] * ms, kindFragment[k] * ms,
+                                   (kindVertex[k] + kindFragment[k]) * ms];
+            else
+                [line appendFormat:@" (%.2f ms", kindSpan[k] * ms];
             [line appendFormat:@"%@)", notTimed[k] ? [NSString stringWithFormat:@", %.1f not timed", notTimed[k] / f] : @""];
         }
         [line appendString:@","];
     }
-    if (wasTiming && (lost || bad))
-        [line appendFormat:@" %llu passes lost, %llu with timestamps outside their command buffer,",
-                           (unsigned long long)lost, (unsigned long long)bad];
+    uintptr_t hooked = atomic_load_explicit(&draw_class, memory_order_acquire);
+    if (hooked)
+        [line appendFormat:@" draws (%u of 8 draw calls hooked on %s): %.0f a frame, %.1fk vertices, %.1f indirect, in %.1f "
+                           @"render passes counted (%.1f not), %.1f of them drew nothing,",
+                           draw_hooks, class_getName((__bridge Class)(void *)hooked), draws / f, vertices / f / 1e3,
+                           indirect / f, counted / f, kindPasses[KindRender] > counted ? (kindPasses[KindRender] - counted) / f : 0.0,
+                           empty / f];
+    if (wasTiming) {
+        if (lost) [line appendFormat:@" %llu passes lost,", (unsigned long long)lost];
+        uint64_t anyRefused = 0;
+        for (unsigned k = 0; k < Kinds; k++)
+            for (unsigned r = 0; r < Rejects; r++) anyRefused += refusedBy[k][r];
+        if (anyRefused) {
+            [line appendString:@" timestamps refused a frame (none read / outside the command buffer / reversed):"];
+            for (unsigned k = 0; k < Kinds; k++)
+                if (refusedBy[k][RejectNone] + refusedBy[k][RejectOutside] + refusedBy[k][RejectReversed])
+                    [line appendFormat:@" %s %.1f/%.1f/%.1f", KindNames[k], refusedBy[k][RejectNone] / f,
+                                       refusedBy[k][RejectOutside] / f, refusedBy[k][RejectReversed] / f];
+            [line appendString:@","];
+        }
+        if (emptyUntimed)
+            [line appendFormat:@" %.1f render passes a frame without timestamps drew nothing,", emptyUntimed / f];
+    }
     // The kinds of pass, the costliest first (timed) or the most pixels first.
+    uint64_t sortKey[CLASSES];
+    for (unsigned i = 0; i < classesUsed; i++)
+        sortKey[i] = !wasTiming ? window[i].pixels
+                     : window[i].key.kind == KindRender ? window[i].vertex + window[i].fragment : window[i].span;
     unsigned order[CLASSES];
     for (unsigned i = 0; i < classesUsed; i++) order[i] = i;
     for (unsigned i = 1; i < classesUsed; i++) {
         unsigned x = order[i], j = i;
-        uint64_t key = wasTiming ? window[x].span : window[x].pixels;
-        while (j > 0 && (wasTiming ? window[order[j - 1]].span : window[order[j - 1]].pixels) < key) {
+        while (j > 0 && sortKey[order[j - 1]] < sortKey[x]) {
             order[j] = order[j - 1];
             j--;
         }
@@ -594,8 +815,21 @@ NSString *GPUPassesReport(double seconds, uint64_t frames, BOOL allow) {
         const PassClass *c = &window[order[i]];
         if (!c->passes) continue;
         [line appendFormat:@"%@ %@ %.2f a frame", shown ? @";" : @"", describe(order[i], &c->key), c->passes / f];
-        if (wasTiming && c->timed)
-            [line appendFormat:@" %.2f ms (vertex %.2f, fragment %.2f)", c->span * ms, c->vertex * ms, c->fragment * ms];
+        if (c->counted) {
+            [line appendFormat:@", %.0f draws, %.1fk vertices", c->draws / f, c->vertices / f / 1e3];
+            if (c->indirect) [line appendFormat:@", %.0f indirect", c->indirect / f];
+            if (c->empty) [line appendFormat:@", %.2f drew nothing", c->empty / f];
+        }
+        if (wasTiming && c->timed) {
+            if (c->key.kind == KindRender) {
+                [line appendFormat:@"; vertex %.2f + fragment %.2f ms", c->vertex * ms, c->fragment * ms];
+                if (c->timedDraws)
+                    [line appendFormat:@", %.1f us a draw", (c->vertex + c->fragment) * tick * 1e6 / c->timedDraws];
+            } else {
+                [line appendFormat:@"; %.2f ms", c->span * ms];
+            }
+            if (c->timed < c->passes) [line appendFormat:@" (%.2f a frame timed)", c->timed / f];
+        }
         shown++;
     }
     // The command buffers, the costliest first: their GPU time and the passes they hold, in order.

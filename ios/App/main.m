@@ -45,8 +45,6 @@ static const FrameGenSetting GenerationSettings[GenerationOff] = {FrameGenSettin
                                                                   FrameGenSettingQuality};
 // Auto's multiplier (Screen pace:gap:): seconds after adding frames before trying fewer, and the most it waits.
 static const double AutoFirstWait = 15, AutoLongestWait = 120;
-// Frame generation follows the camera's turn (FrameGen.h turn): a test, off unless chosen in the HUD menu.
-static NSString *const FrameGenTurnKey = @"frameGenerationTurn";
 // The Scale button's choices (NSUserDefaults "upscaler"): MetalFX's spatial scaler, the display's stretching, and the
 // same after the app's sharpening. Builds 215-216 had a fourth, MetalFX's temporal scaler: a saved 3 now reads as MetalFX.
 enum { UpscalerMetalFX, UpscalerLinear, UpscalerSharp, Upscalers };
@@ -62,6 +60,7 @@ static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler: sharp edges,
 @property(nonatomic, copy) void (^log)(NSString *line);
 @property(atomic) CGSize frameSize;  // the X screen's size in pixels, (0, 0) before the first frame
 @property(atomic) NSInteger benchFrameRate;
+@property(atomic) BOOL benchPasses;  // the bench's plan asks for the game's passes and draws (GPUPasses.h)
 - (void)askForFastRefresh;
 // Called on the RFB thread for each frame; returns NO when the frame was dropped.
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height;
@@ -99,9 +98,6 @@ static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler: sharp edges,
 - (void)useShownRate:(long)rate;
 @property(atomic, readonly) int multiplier;  // the setting: 2, 3, 4, or 0 (auto)
 @property(atomic, readonly) int factor;      // the frames shown for each of the game's now (auto's choice): 2 to 4
-// Playing: frame generation follows the camera's turn (FrameGen.h turn, a test), from the next game frame; logged.
-- (void)useTurn:(BOOL)on;
-- (NSString *)turnProblem;  // why the turn cannot be used on this device (once frames have been made), else nil
 @property(atomic, copy) NSString *dumpDirectory;  // where a few made frames go with their neighbours (Bench-fg-*.png)
 - (NSString *)frameGenerationCheck;               // the check's report while generating, else nil
 @end
@@ -268,11 +264,6 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     unsigned _gapCount[2], _gapLong, _latencyCount, _notShown;
     double _probeSum, _probeMin;  // microseconds
     unsigned _probeCount;
-    // The camera's turn (useTurn:): wanted, and for the report (under _cadenceLock) the searches that looked for one,
-    // those that offered it, and the sums over those (degrees, share, pixels).
-    atomic_bool _turnWanted;
-    unsigned _turnFound, _turnValid;
-    double _turnYawSum, _turnPitchSum, _turnYawMax, _turnFitsSum, _turnTakenSum, _turnFocalSum;
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -896,7 +887,6 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         _generatorCheck = [@"frame generation check: " stringByAppendingString:error ?: @"no generator"];
         return _generatorCheck;
     }
-    _generator.turn = NO;  // the bench's check is the generator as it has been (the turn is a test)
     UIImage *image = path ? [UIImage imageWithContentsOfFile:path] : nil;
     NSString *report = [_generator checkWithQueue:_commands width:(unsigned)size.width height:(unsigned)size.height
                                           picture:image.CGImage budget:4.0 passed:passed];
@@ -921,7 +911,6 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     [self restartAuto:0];
     if (!generate || cycle) md_native_set_pace(0);
     _generationReports = 0;
-    atomic_store(&_turnWanted, !cycle && [NSUserDefaults.standardUserDefaults boolForKey:FrameGenTurnKey]);
     for (int i = 0; i < GenerationOff; i++) atomic_store(&_dumps[i], 0);
     _madeSinceProbe = 0;
     _lastDumpAt = 0;
@@ -938,13 +927,6 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
 - (BOOL)generating { return atomic_load(&_generate); }
 - (int)multiplier { return atomic_load(&_multiplier); }
 - (int)factor { return atomic_load(&_factor); }
-
-- (void)useTurn:(BOOL)on { atomic_store(&_turnWanted, on); }
-
-- (NSString *)turnProblem {
-    FrameGenerator *generator = _generator;
-    return !generator || generator.turnAvailable ? nil : generator.turnError ?: @"its shaders did not build";
-}
 
 - (void)useMultiplier:(int)multiplier {
     if (multiplier != 0 && (multiplier < 2 || multiplier > 4)) multiplier = 2;
@@ -1013,15 +995,11 @@ static NSString *heat_name(void) {
         [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation x%d (%@) from the game's first "
                                               @"frame: the game is paced to %ld frames a second, %d made between each "
                                               @"two of its frames, for %ld shown a second (the screen refreshing %ld "
-                                              @"times a second); preset %@; camera turn %@; scale %@; heat %@",
+                                              @"times a second); preset %@; scale %@; heat %@",
                                               factor, atomic_load(&_multiplier) ? @"chosen" : @"auto, which starts at x2",
                                               atomic_load(&_gameRate), factor - 1, atomic_load(&_screenRate),
                                               atomic_load(&_refreshRate),
                                               mode >= 0 && mode < GenerationModes ? GenerationNames[mode] : @"?",
-                                              [NSString stringWithFormat:@"%@ (its shaders %@)",
-                                                  atomic_load(&_turnWanted) ? @"on (test)" : @"off",
-                                                  !_generator ? @"not made" : _generator.turnAvailable ? @"built"
-                                                  : [@"did not build: " stringByAppendingString:_generator.turnError ?: @"?"]],
                                               atomic_load(&_upscaler) == UpscalerMetalFX ? @"MetalFX" : @"the display's",
                                               heat_name()]];
     }
@@ -1205,16 +1183,11 @@ enum { DumpsEach = 2, DumpsPlaying = 6, WarmFrames = 30 };
     id<MTLBlitCommandEncoder> blit = pixels && totals ? [buffer blitCommandEncoder] : nil;
     if (!blit) return;  // the buffer is dropped unsent
     [blit copyFromBuffer:generator.lastTotals sourceOffset:0 toBuffer:totals destinationOffset:0 size:16];
-    // With the camera's turn, the turn found for it too (the files are named -turn).
-    id<MTLBuffer> turnSource = generator.lastTurn;
-    id<MTLBuffer> turnCopy = turnSource ? [_device newBufferWithLength:turnSource.length options:MTLResourceStorageModeShared] : nil;
-    if (turnCopy) [blit copyFromBuffer:turnSource sourceOffset:0 toBuffer:turnCopy destinationOffset:0 size:turnSource.length];
     [blit endEncoding];
     NSArray<NSString *> *parts = @[@"1-before", @"2-shown", @"3-after"];
     NSString *name = atomic_load(&_generationCycles)
                          ? [@"Bench-fg-" stringByAppendingString:GenerationNames[mode]]
-                         : [NSString stringWithFormat:@"Play-fg-%@%@-x%d", GenerationNames[mode], turnCopy ? @"-turn" : @"",
-                                                      factor];
+                         : [NSString stringWithFormat:@"Play-fg-%@-x%d", GenerationNames[mode], factor];
     atomic_store(&_dumping, YES);
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
         FrameGenTotals t = [FrameGenerator totalsIn:totals];
@@ -1223,14 +1196,6 @@ enum { DumpsEach = 2, DumpsPlaying = 6, WarmFrames = 30 };
             return;
         }
         unsigned n = atomic_fetch_add(&self->_dumps[mode], 1) + 1;
-        if (turnCopy) {
-            FrameGenTurn r = [FrameGenerator turnIn:turnCopy];
-            [self note:[NSString stringWithFormat:@"MD NATIVE screen: %@-%u: motion %.1f px, match %.3f; camera turn %@, "
-                                                  @"yaw %.2f deg, pitch %.2f, roll %.2f, focal length %.0f px, %.0f%% of "
-                                                  @"the pixels matching once turned, %.0f%% made along it",
-                                                  name, n, t.motion, t.cost, r.valid ? @"offered" : @"not offered",
-                                                  r.yaw, r.pitch, r.roll, r.focal, r.fits * 100, r.taken * 100]];
-        }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             for (NSUInteger i = 0; i < pixels.count; i++) {
                 NSString *file = [NSString stringWithFormat:@"%@-%u-%@.png", name, n, parts[i]];
@@ -1319,14 +1284,6 @@ static double wait_before(int j, double total, int factor, double display) {
         _madeSinceReset = 0;
     }
     _generatorWasMode = mode;
-    BOOL turn = atomic_load(&_turnWanted);
-    if (generator && generator.turn != turn) {
-        generator.turn = turn;
-        [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation's camera turn %@%@", turn ? @"on (test)" : @"off",
-                                              turn && !generator.turnAvailable
-                                                  ? [@", but unavailable: its shaders " stringByAppendingString:generator.turnError ?: @"?"]
-                                                  : @""]];
-    }
     id<MTLCommandBuffer> copy = nil;
     id<MTLTexture> latest = texture, dumped = nil;  // dumped: the made frame, when it is dumped (after the game's frame)
     BOOL made = NO;
@@ -1362,7 +1319,7 @@ static double wait_before(int j, double total, int factor, double display) {
         id<MTLTexture> between = [generator encode:k == 1 ? FrameGenAll : FrameGenCompose at:(float)k / factor in:work];
         [self timeSpan:1 buffer:work];
         if (k == 1) {
-            id<MTLBuffer> totals = generator.lastTotals, turnState = generator.lastTurn;
+            id<MTLBuffer> totals = generator.lastTotals;
             if (between) _madeSinceReset++;
             if (between && self.dumpDirectory && atomic_load(&_dumps[mode]) < (cycle ? DumpsEach : DumpsPlaying) &&
                 !atomic_load(&_dumping) && _madeSinceReset >= WarmFrames && entered - _lastDumpAt >= 3 &&
@@ -1376,20 +1333,6 @@ static double wait_before(int j, double total, int factor, double display) {
                 atomic_fetch_add(&self->_costMicro, (uint64_t)(t.cost * 1e6));
                 if (t.cut) atomic_fetch_add(&self->_cutFrames, 1);
                 atomic_store(&self->_lastMotionMilli, (uint64_t)(t.motion * 1e3));
-                if (!turnState) return;
-                FrameGenTurn r = [FrameGenerator turnIn:turnState];
-                os_unfair_lock_lock(&self->_cadenceLock);
-                self->_turnFound++;
-                self->_turnFitsSum += r.fits;
-                if (r.valid) {
-                    self->_turnValid++;
-                    self->_turnYawSum += fabs(r.yaw);
-                    self->_turnPitchSum += fabs(r.pitch);
-                    self->_turnYawMax = MAX(self->_turnYawMax, fabs(r.yaw));
-                    self->_turnTakenSum += r.taken;
-                    self->_turnFocalSum += r.focal;
-                }
-                os_unfair_lock_unlock(&self->_cadenceLock);
             }];
         }
         [work commit];
@@ -1493,25 +1436,8 @@ static double wait_before(int j, double total, int factor, double display) {
     _gapCount[0] = _gapCount[1] = _gapLong = _notShown = _latencyCount = 0;
     _probeSum = _probeMin = 0;
     _probeCount = 0;
-    unsigned turnFound = _turnFound, turnValid = _turnValid;
-    double yaw = turnValid ? _turnYawSum / turnValid : 0, pitch = turnValid ? _turnPitchSum / turnValid : 0;
-    double yawMax = _turnYawMax, fits = turnFound ? _turnFitsSum / turnFound : 0;
-    double taken = turnValid ? _turnTakenSum / turnValid : 0, focal = turnValid ? _turnFocalSum / turnValid : 0;
-    _turnFound = _turnValid = 0;
-    _turnYawSum = _turnPitchSum = _turnYawMax = _turnFitsSum = _turnTakenSum = _turnFocalSum = 0;
     os_unfair_lock_unlock(&_cadenceLock);
-    // The camera's turn: in how many searches it matched well enough to be offered, how far the camera turned, the
-    // focal length found, and the share of the pixels made along it.
-    NSString *turn = @"";
-    NSString *problem = self.turnProblem;
-    if (atomic_load(&_turnWanted))
-        turn = problem ? [@"; camera turn unavailable: " stringByAppendingString:problem]
-                       : [NSString stringWithFormat:@"; camera turn offered in %u of %u searches (%.0f%% of the pixels "
-                                                    @"matching once turned), yaw %.1f deg mean and %.1f most, pitch "
-                                                    @"%.1f, focal length %.0f px, %.0f%% of the pixels made along it",
-                                                    turnValid, turnFound, fits * 100, yaw, yawMax, pitch, focal,
-                                                    taken * 100];
-    return [[NSString stringWithFormat:
+    return [NSString stringWithFormat:
         @"; frame generation %@: %.1f made/s, their GPU %.2f ms each from start to end (copy %.2f), motion %.1f px, "
         @"match %.3f, %llu cuts; GPU busy by part %.2f game, %.2f copy, %.2f made, %.2f made shown, %.2f game shown, "
         @"%.2f probe ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
@@ -1529,7 +1455,7 @@ static double wait_before(int j, double total, int factor, double display) {
         over, missed,
         latency * 1e3, frames ? presenter / 1e6 / frames : 0.0, frames ? idle / 1e6 / frames : 0.0,
         frames ? shared / 1e3 / frames : 0.0, atomic_load(&_factor), atomic_load(&_generationCycles) ? @" (bench)" : atomic_load(&_multiplier) ? @"" : @" (auto)",
-        atomic_load(&_gameRate), atomic_load(&_screenRate), atomic_load(&_refreshRate)] stringByAppendingString:turn];
+        atomic_load(&_gameRate), atomic_load(&_screenRate), atomic_load(&_refreshRate)];
 }
 
 // A display link asking for the screen's fastest refresh (ProMotion's 120 Hz) while frames come from the GPU: iOS
@@ -1627,8 +1553,8 @@ static double wait_before(int j, double total, int factor, double display) {
         _ticks = 1;
         _ticksSince = link.timestamp;
         if (self.log) self.log(line);
-        // The game's GPU time by pass (GPUPasses.h), timed every other window; never on the bench.
-        NSString *passes = GPUPassesReport(seconds, frames, !self.benchFrameRate && !mode);
+        // The game's GPU time by pass (GPUPasses.h), timed every other window; on the bench only when its plan asks.
+        NSString *passes = GPUPassesReport(seconds, frames, (!self.benchFrameRate || self.benchPasses) && !mode);
         if (passes && self.log) self.log([@"MD NATIVE screen: " stringByAppendingString:passes]);
     }
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 1000000000u) return;
@@ -1645,7 +1571,7 @@ static double wait_before(int j, double total, int factor, double display) {
     atomic_store(&_benchCompletionNs, 0);
     uint64_t busy_ns, buffers;
     gpu_take(&busy_ns, &buffers);  // the next measure starts with the next direct frames
-    GPUPassesReport(0, 0, NO);     // no passes recorded until the next session's first report (none on a bench)
+    GPUPassesReport(0, 0, NO);     // no passes recorded until the next session's first report
     atomic_store(&_rateWanted, false);
 }
 
@@ -2180,24 +2106,6 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     if (screen.generating && screen.shownGeneration != GenerationOff) {
         [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                         children:multipliers]];
-        // The camera's turn (a test), at once and for the next sessions: first in the menu, which in landscape is
-        // taller than the screen (build 216's test never found it below the multipliers).
-        BOOL turnOn = [defaults boolForKey:FrameGenTurnKey];
-        UIAction *turn = [UIAction actionWithTitle:@"Follow the camera's turn (test)" image:nil identifier:nil
-                                           handler:^(UIAction *action) {
-            BOOL on = ![defaults boolForKey:FrameGenTurnKey];
-            [defaults setBool:on forKey:FrameGenTurnKey];
-            [screen useTurn:on];
-            [weak updateHUDMenu];
-        }];
-        NSString *problem = screen.turnProblem;
-        turn.subtitle = problem ? [@"Unavailable: " stringByAppendingString:problem]
-                                : @"For the sides in fast turns; may ghost by near things";
-        turn.state = turnOn ? UIMenuElementStateOn : UIMenuElementStateOff;
-        if (problem) turn.attributes = UIMenuElementAttributesDisabled;
-        [presets insertObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
-                                           children:@[turn]]
-                      atIndex:0];
     }
     // The frames a second to show, at once (the game's rate changes with it), and the next sessions' (the FPS button).
     NSMutableArray<UIAction *> *rates = [NSMutableArray array];
@@ -2368,6 +2276,7 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     [self updateHUDMenu];
     if (_screen.benchFrameRate) [_screen setHUDFrameTracking:NO];
     _screen.benchFrameRate = 0;
+    _screen.benchPasses = NO;
     [_hud showMetrics:0];
     _hudButton.enabled = _fullHUDButton.enabled = NO;
     [_stall invalidate];
@@ -2486,7 +2395,7 @@ static NSArray<NSString *> *benchOutputs(void) {
         NSSet *allowed = [NSSet setWithArray:[benchOutputs() arrayByAddingObjectsFromArray:
             @[@"default", @"control", @"light", @"mesa", @"async", @"pools", @"push", @"60", @"120", @"eager", @"no-fbo", @"long",
               @"repeat-quay", @"repeat-world", @"cache-endurance", @"cache192", @"no-pc-sampler", @"pass-trace",
-              @"zs-predict", @"framegen"]]];
+              @"zs-predict", @"framegen", @"passes"]]];
         for (NSString *entry in [plan componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
             if (!entry.length) continue;
             if (![[NSSet setWithArray:[entry componentsSeparatedByString:@"+"]] isSubsetOfSet:allowed]) {
@@ -2721,6 +2630,9 @@ static NSArray<NSString *> *benchOutputs(void) {
                   worldCopy ? @"Saved-world replay" : @"Pinguin Port", source.width, source.height, target.width, target.height, route]];
     [_screen setBenchOutput:output sourceSize:source targetSize:target];
     _screen.benchFrameRate = rate;
+    // "passes": the game's passes and draws are recorded (and timed every other window) as in play; the bench's own
+    // numbers then carry that cost.
+    _screen.benchPasses = [options containsObject:@"passes"];
     [_screen showUnpaced:!rate];
     [_screen generateFrames:generate screenRate:rate cycle:generate];
     _screen.dumpDirectory = generate ? support.path : nil;
