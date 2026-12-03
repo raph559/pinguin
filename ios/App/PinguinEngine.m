@@ -118,8 +118,10 @@ static NSArray<NSString *> *glx_environment(NSString *libraries, PinguinBenchSet
     return env;
 }
 
+// On every screen since build 219: a 60 Hz one (the iPad's) shows 60 with the game at 30 for x2. The multipliers are
+// limited by PinguinFactor alone, which keeps the game at 10 frames a second or more.
 BOOL PinguinFrameGeneration(void) {
-    return [NSUserDefaults.standardUserDefaults boolForKey:@"frameGeneration"] && display_hz >= 120;
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"frameGeneration"];
 }
 
 NSString *const PinguinFrameGenerationPresetKey = @"frameGenerationPreset";

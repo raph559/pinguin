@@ -4,6 +4,16 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 219
+
+- Frame generation now works on every screen, not only on screens of 120 Hz or more. On a 60 Hz screen, such as the A16 iPad's:
+  - x2 has the game draw 30 frames a second and the app make the other 30.
+  - x3 and x4 draw 20 and 15.
+  - The only limit left keeps the game at 10 frames a second or more (`PinguinFactor`).
+- The 120 Hz rule dated from build 199, when the goal was a game at 60 under generation; nothing in the presenter depended on it. Its pacing counts refreshes at the rate the screen gives.
+- Code: `PinguinFrameGeneration` (`ios/App/PinguinEngine.m`) no longer checks the screen's rate, and the Frame gen menu no longer greys out its multipliers and presets below 120 Hz (`ios/App/main.m`). On the iPhone nothing changes.
+- Installed on the iPad; not yet tried there.
+
 ### Build 218
 
 - The camera turn (215's test) is removed: the 217 test showed no visible difference with it. `ios/App/FrameGen.m` and `FrameGen.h` are back to build 214's exactly (the shaders `FrameGenSource` were never changed by it), the HUD item and the turn's log lines are gone, and a saved `frameGenerationTurn` is no longer read.

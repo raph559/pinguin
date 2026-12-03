@@ -2811,7 +2811,7 @@ static CGSize native_landscape(void) {
                            options:UIMenuOptionsDisplayInline children:items]];
 }
 
-// Frame generation (NSUserDefaults "frameGeneration", PinguinFrameGeneration), on a 120 Hz screen: off, or the
+// Frame generation (NSUserDefaults "frameGeneration", PinguinFrameGeneration), on any screen: off, or the
 // multiplier (x2, x3, x4: the game draws the screen's rate divided by it and the others are made; auto: from x2, more
 // when the game falls short) and the preset that finds the motion. On or off from the next session; the multiplier and
 // the preset also at once in a session making frames, as in the HUD menu.
@@ -2828,7 +2828,6 @@ static CGSize native_landscape(void) {
 - (NSArray<UIMenuElement *> *)frameGenItems {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSInteger fastest = PinguinShownRate();  // the frames a second to show (the FPS button)
-    BOOL possible = UIScreen.mainScreen.maximumFramesPerSecond >= 120;
     BOOL on = [defaults boolForKey:@"frameGeneration"];
     NSInteger now = PinguinFrameGenerationMultiplier();
     __weak Home *weak = self;
@@ -2861,14 +2860,13 @@ static CGSize native_landscape(void) {
             [weak append:[NSString stringWithFormat:@"Frame generation %@, from the next session%@.", what,
                                                     live ? @" and now in this one" : @""]];
         }];
-        item.subtitle = !possible ? @"Needs a screen of 120 Hz or more"
-                      : !fits ? [NSString stringWithFormat:@"Not at %ld shown: the game would draw under 10", (long)fastest]
+        item.subtitle = !fits ? [NSString stringWithFormat:@"Not at %ld shown: the game would draw under 10", (long)fastest]
                       : multiplier ? [NSString stringWithFormat:@"%ld drawn + %ld made a second", (long)game,
                                                                 (long)(fastest - game)]
                                    : [NSString stringWithFormat:@"x2 to x%ld, to keep %ld a second",
                                                                 (long)PinguinFactor(fastest, 4), (long)fastest];
         item.state = on && now == multiplier ? UIMenuElementStateOn : UIMenuElementStateOff;
-        if (!possible || !fits) item.attributes = UIMenuElementAttributesDisabled;
+        if (!fits) item.attributes = UIMenuElementAttributesDisabled;
         [multipliers addObject:item];
     }
     NSMutableArray<UIMenuElement *> *presets = [NSMutableArray array];
@@ -2885,7 +2883,6 @@ static CGSize native_landscape(void) {
         }];
         item.subtitle = notes[mode];
         item.state = PinguinFrameGenerationPreset() == mode ? UIMenuElementStateOn : UIMenuElementStateOff;
-        if (!possible) item.attributes = UIMenuElementAttributesDisabled;
         [presets addObject:item];
     }
     return @[[UIMenu menuWithTitle:@"Frames shown for each of the game's" image:nil identifier:nil

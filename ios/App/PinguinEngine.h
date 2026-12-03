@@ -5,9 +5,9 @@
 // percent that need not be whole: DLSS's presets are 77, 66.7, 58, 50 and 33.3).
 CGSize PinguinRenderSize(CGSize target, NSInteger percent);
 CGSize PinguinRenderSizeAt(CGSize target, double percent);  // the same for any percent
-// Frame generation while playing (the app's Frame gen setting: NSUserDefaults "frameGeneration"), on a screen of 120 Hz
-// or more: a game then draws at the screen's rate divided by the multiplier (MD_DISPLAY_HZ) and the app makes the
-// other frames, between each two of the game's.
+// Frame generation while playing (the app's Frame gen setting: NSUserDefaults "frameGeneration"), on any screen: a game
+// then draws at the screen's rate divided by the multiplier (MD_DISPLAY_HZ) and the app makes the other frames, between
+// each two of the game's (on a 60 Hz screen, x2 has the game draw 30).
 BOOL PinguinFrameGeneration(void);
 // Its preset (NSUserDefaults PinguinFrameGenerationPresetKey): 0 performance (the default), 1 balanced, 2 quality.
 extern NSString *const PinguinFrameGenerationPresetKey;
