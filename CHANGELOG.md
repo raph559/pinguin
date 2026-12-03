@@ -4,6 +4,13 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 216
+
+- The HUD menu has a Scale submenu (MetalFX, Linear, Sharp, MetalFX temporal), so the upscaler can be changed during a session; the home screen's Settings buttons are hidden while a game fills the screen. It takes effect at once and for the next sessions (NSUserDefaults `upscaler`), as the home screen's Scale button already did. The two menus show the same choice.
+- A change of Scale goes to the session log (`MD NATIVE screen: Scale ... from now`), so the 5 s reports can be read against it.
+- Nothing else changed: the drawable size and the scaler are already chosen frame by frame (`outputFor:`, `show:`), and MetalFX temporal starts with a fresh history when it is chosen. The bench is not affected: its HUD menu is disabled and its frames have their own output.
+- Not yet run on the phone.
+
 ### Build 215
 
 - Frame generation can follow the camera's turn, as a test. It is off by default; the switch is in the HUD menu (Made frames, "Follow the camera's turn (test)"), at once and for the next sessions (NSUserDefaults `frameGenerationTurn`).

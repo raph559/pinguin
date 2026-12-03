@@ -50,6 +50,12 @@ static NSString *const FrameGenTurnKey = @"frameGenerationTurn";
 // after the app's sharpening, and MetalFX's temporal scaler fed the made frames' motion (a test; the spatial one when no
 // frames are made).
 enum { UpscalerMetalFX, UpscalerLinear, UpscalerSharp, UpscalerTemporal, Upscalers };
+// Their names and what each costs, on the home screen's Scale button and in the HUD menu.
+static NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp", @"MetalFX temporal"};
+static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler: sharp edges, about 3 ms of GPU a frame",
+                                                @"The display stretches the frame: no GPU work",
+                                                @"Sharpened, then stretched by the display: cheap",
+                                                @"Test: Apple's temporal upscaler, with Frame gen on"};
 
 @interface Screen : UIView <UIKeyInput, PerformanceHUDSource>
 @property(nonatomic) MDRFB *rfb;
@@ -753,7 +759,12 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
     atomic_store(&_viewPixels, width << 32 | height);
 }
 
-- (void)useUpscaler:(int)upscaler { atomic_store(&_upscaler, upscaler); }
+// The Scale choice, at once (from the home screen or the HUD menu); a change goes to the session log, for the reports.
+- (void)useUpscaler:(int)upscaler {
+    if (upscaler < 0 || upscaler >= Upscalers) return;
+    if (atomic_exchange(&_upscaler, upscaler) != upscaler)
+        [self note:[NSString stringWithFormat:@"MD NATIVE screen: Scale %@ from now", ScaleNames[upscaler]]];
+}
 
 - (BOOL)drawableSizeReady:(CGSize)size {
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
@@ -2428,6 +2439,23 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     [presets addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                     children:rates]];
     UIMenu *made = [UIMenu menuWithTitle:@"Made frames" children:presets];
+    // How a frame rendered smaller than the screen is enlarged (the Scale button), at once and for the next sessions.
+    NSInteger upscaler = [defaults integerForKey:@"upscaler"];
+    if (upscaler < 0 || upscaler >= Upscalers) upscaler = UpscalerMetalFX;
+    NSMutableArray<UIAction *> *scales = [NSMutableArray array];
+    for (int i = 0; i < Upscalers; i++) {
+        UIAction *item = [UIAction actionWithTitle:ScaleNames[i] image:nil identifier:nil handler:^(UIAction *action) {
+            [defaults setInteger:i forKey:@"upscaler"];
+            [screen useUpscaler:i];
+            [weak updateHUDMenu];
+            [weak updateSettings];
+        }];
+        item.subtitle = ScaleNotes[i];
+        item.state = upscaler == i ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [scales addObject:item];
+    }
+    UIMenu *scale = [UIMenu menuWithTitle:@"Scale" children:scales];
+    scale.subtitle = ScaleNames[upscaler];
     static NSString *const titles[] = {
         @"Displayed FPS", @"Frame interval", @"Frame interval graph (30 s)", @"Process RAM",
         @"RAM graph (30 s)", @"RAM headroom", @"GPU busy time per displayed frame", @"Thermal state",
@@ -2449,7 +2477,7 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     }
     UIMenu *choices = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                   children:metricActions];
-    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, made, choices]];
+    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, made, scale, choices]];
     _hudButton.menu = _fullHUDButton.menu = menu;
 }
 
@@ -3008,19 +3036,14 @@ static CGSize native_landscape(void) {
 
 // How a frame rendered smaller than the screen is enlarged: MetalFX's spatial scaler, which sharpens edges; the
 // display's own smooth stretching; that stretching after the app's sharpening pass (Screen sharpen:), much cheaper
-// than MetalFX; or, a test, MetalFX's temporal scaler fed the made frames' motion. Takes effect at once.
-static NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp", @"MetalFX temporal"};
-
+// than MetalFX; or, a test, MetalFX's temporal scaler fed the made frames' motion. Takes effect at once, also from the
+// HUD menu during a session.
 - (NSString *)scaleValue {
     NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
     return ScaleNames[upscaler >= 0 && upscaler < Upscalers ? upscaler : 0];
 }
 
 - (NSArray<UIMenuElement *> *)scaleItems {
-    static NSString *const notes[Upscalers] = {@"Apple's upscaler: sharp edges, about 3 ms of GPU a frame",
-                                               @"The display stretches the frame: no GPU work",
-                                               @"Sharpened, then stretched by the display: cheap",
-                                               @"Test: Apple's temporal upscaler, with Frame gen on"};
     static NSString *const lines[Upscalers] = {
         @"Frames rendered smaller than the screen are enlarged by MetalFX.",
         @"Frames rendered smaller than the screen are stretched by the display.",
@@ -3036,9 +3059,10 @@ static NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp",
             [NSUserDefaults.standardUserDefaults setInteger:i forKey:@"upscaler"];
             [screen useUpscaler:i];
             [weak updateSettings];
+            [weak updateHUDMenu];
             [weak append:lines[i]];
         }];
-        item.subtitle = notes[i];
+        item.subtitle = ScaleNotes[i];
         item.state = now == i ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:item];
     }
