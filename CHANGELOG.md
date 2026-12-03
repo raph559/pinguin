@@ -4,6 +4,36 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 215
+
+- Frame generation can follow the camera's turn, as a test. It is off by default; the switch is in the HUD menu (Made frames, "Follow the camera's turn (test)"), at once and for the next sessions (NSUserDefaults `frameGenerationTurn`).
+  - Why: in a first-person view, a turn moves the sides much further than the middle. At Minecraft's 70 degrees up and down at 874x402 (a focal length of about 287 px, 113 degrees across), the sides move about 3.3 times as far as the middle and stretch by about 37% for a 6 degree turn. Fast turns in the 213 frames were 10 to 12 degrees a game frame: the sides move up to about 300 px between two game frames, beyond what the searches reach. That is the "mush" at the sides seen in 211.
+  - How, with a preset (`ios/App/FrameGen.m`, `TurnSource`):
+    - The middle of the frame is shifted every way at a sixteenth of the size (`turnShift`). The best shift gives a first turn, with the focal length kept from earlier frames.
+    - The rotation (pitch, yaw, roll) and the focal length are then fitted by lining the two frames up at a sixteenth, an eighth and a quarter of the size. Pixels that match badly (things moving on their own) count little (`turnFit`, one threadgroup).
+    - When 40% or more of the pixels match once turned, the turn's motion is offered to every cell of the eighth- and quarter-size searches (`searchTurn`) and, after select, to blocks of 4x4 pixels at half the size (`chooseTurn`, `takeTurn`).
+    - The pixels that take it are made along the camera's exact turn, not along a straight line (`composeTurn`).
+    - The focal length found is kept from frame to frame when the turn is 3 degrees or more.
+  - The turn's shaders are built in a library of their own. If they do not build, the switch is disabled and gives the reason, and frames are made as in 214. The session's first line on frame generation says whether they built.
+  - What was checked, on the PC only, with a Python copy of these shaders:
+    - Frames turned synthetically (a pure rotation): the turn and the focal length are found exactly, and the sides are made far better.
+    - The 213 play frames (real turns while walking): the turn is found (focal length 253 to 421 px for the large turns). Frames made from the turn alone ghost by near things, which move differently when the player walks. The turn was taken on 10 to 32% of the pixels.
+    - Hence a test, off by default.
+  - Logged:
+    - The 5 s report adds how many searches offered the turn, how far the camera turned, the focal length and the share of pixels made along it.
+    - Saved frames are named `Play-fg-<preset>-turn-x<n>-...`, with a log line giving the turn found for each.
+- Scale has a fourth choice, MetalFX temporal, as a test. It applies while frames are made; otherwise MetalFX's spatial scaler is used.
+  - MetalFX's temporal scaler needs, for each frame shown, how far each pixel moved since the frame shown before, and a depth. Games give it both. Here the motion comes from the generator: each frame shown moves by a share of the motion found between the two game frames (`encodeMotion:scale:in:`, -2/multiplier times select's motion). The depth is flat and there is no jitter.
+  - Its history starts over whenever a frame is shown another way.
+  - The drawable is no larger than the temporal scaler takes, as iOS 17 reports it (2x assumed before); the display stretches the rest.
+  - If MetalFX will not make the scaler for these sizes, or will not encode it, that is logged once and the spatial scaler is used for the session.
+  - Every 8 s or more, up to four times a session and while the game moves, a game frame is saved three ways: as the game drew it, as the spatial scaler makes it, and as the temporal scaler made it (`Play-scale-<n>-0-game.png`, `-1-spatial.png`, `-2-temporal.png`).
+  - The 5 s report gives the frames a second made by the temporal scaler.
+  - Known limits: no jitter (Minecraft does not move its samples), so less gain in detail than in games made for it; a flat depth; a cut sets the motion to zero but does not start the history over; the frames' sRGB values go in as they are.
+- HUD menu: the multipliers (x2, x3, x4, Auto) are shown only while a preset makes frames, not with Off.
+- The bench is unchanged; its check runs with the turn off.
+- Not yet run: none of the new shaders has run on a GPU. Build 214's JIT at launch is not yet run either.
+
 ### Build 214
 
 - The code memory is reserved and authorised as the app opens (`md_native_prepare`, called from `PinguinEngine` init while a debugger is attached), not at the first Play.

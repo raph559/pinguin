@@ -35,6 +35,16 @@ typedef struct {
     BOOL cut;       // they did not match anywhere (a menu, a new scene): the in-between frame is the later one
 } FrameGenTotals;
 
+// The camera's turn found between two frames (turn).
+typedef struct {
+    BOOL found;                // a turn was looked for (the turn on, a preset)
+    BOOL valid;                // it matched well enough to be offered
+    double yaw, pitch, roll;   // degrees, from the earlier frame's camera to the later one's
+    double focal;              // the focal length found, in frame pixels
+    double fits;               // the share of the pixels both frames see that match once turned
+    double taken;              // the share of the pixels made along the turn
+} FrameGenTurn;
+
 @interface FrameGenerator : NSObject
 // Compiles the generator's shaders; nil with the reason when they do not build on this device.
 + (nullable instancetype)generatorWithDevice:(id<MTLDevice>)device error:(NSString *_Nullable *_Nullable)error;
@@ -57,6 +67,20 @@ typedef struct {
 // (four searches later it is used again).
 @property(nonatomic, readonly) id<MTLBuffer> lastTotals;
 + (FrameGenTotals)totalsIn:(id<MTLBuffer>)buffer;
+// The camera's turn (a test, off by default): with a preset, the rotation of the camera between the two frames and its
+// focal length are found by lining the frames up, then offered as one more motion to every cell and pixel; the pixels
+// that take it are made along the camera's turn (the sides of a wide view move far more than the middle). Taken up
+// from the next search.
+@property(nonatomic) BOOL turn;
+@property(nonatomic, readonly) BOOL turnAvailable;           // its shaders built
+@property(nonatomic, readonly, nullable) NSString *turnError;  // why they did not
+// The buffer the last search's turn was written to, like lastTotals (nil when the last search had no turn).
+@property(nonatomic, readonly, nullable) id<MTLBuffer> lastTurn;
++ (FrameGenTurn)turnIn:(nullable id<MTLBuffer>)buffer;
+// The last search's motion as MetalFX's temporal scaler takes it: for each pixel of dest (the frames' size, RG16Float),
+// the motion select found there (half the way from previous to latest, in pixels) times scale; none on a cut. Encoded
+// after an encode with FrameGenSelect. NO when its shader did not build or dest is not the frames' size.
+- (BOOL)encodeMotion:(id<MTLTexture>)dest scale:(float)scale in:(id<MTLCommandBuffer>)buffer;
 // A fixed chain of arithmetic on one SIMD group, whose GPU time follows the GPU's clock alone: encoded into its own
 // command buffer, it shows how fast the GPU runs at that moment.
 - (void)encodeProbe:(id<MTLCommandBuffer>)buffer;
