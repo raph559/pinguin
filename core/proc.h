@@ -33,6 +33,7 @@ struct md_file;
 struct md_fdtable;
 
 struct md_proc {
+    unsigned references;
     int pid, ppid, pgid, sid;
     int root_fd;                // host directory fd of the guest root
     char root_path[MD_PATH_MAX]; // host path of the guest root, for Unix socket addresses
@@ -125,5 +126,7 @@ int md_next_pid(void);
 // Asks every thread of p to leave translated code at its next check (signals, exit_group).
 void md_request_exits(struct md_proc *p);
 struct md_proc *md_proc_new(int log_fd);
-void md_proc_free(struct md_proc *p);
+struct md_proc *md_proc_ref(struct md_proc *p);
+void md_proc_unref(struct md_proc *p);
+static inline void md_proc_drop(struct md_proc **p) { md_proc_unref(*p); }
 void md_log(struct md_proc *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

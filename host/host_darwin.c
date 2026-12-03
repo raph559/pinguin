@@ -63,9 +63,9 @@ int md_host_jit_reserve(size_t size, md_jit_region *out) {
     pthread_once(&key_once, make_key);
     int first_prot = PROT_READ | PROT_WRITE;
     if (__builtin_available(iOS 26, *)) first_prot = PROT_READ | PROT_EXEC;
-    void *rw = mmap(NULL, size, first_prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *rw = md_host_map_anywhere(size, 0, 0, first_prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (rw == MAP_FAILED) return -md_host_errno_to_linux(errno);
-    mach_vm_address_t rx = 0;
+    mach_vm_address_t rx = md_host_va_bottom();
     vm_prot_t cur, max;
     kern_return_t kr = mach_vm_remap(mach_task_self(), &rx, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
                                      (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE);
@@ -129,15 +129,16 @@ int md_host_write_through(uint64_t addr, const void *data, size_t len) {
     return r;
 }
 
-uint64_t md_host_sample_pc(pthread_t thread) {
+uint64_t md_host_sample_pc(pthread_t thread, uint64_t *x28) {
+    if (x28) *x28 = 0;
     if (!thread || pthread_equal(thread, pthread_self())) return 0;
     mach_port_t port = pthread_mach_thread_np(thread);
     if (thread_suspend(port) != KERN_SUCCESS) return 0;
     arm_thread_state64_t state;
     mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
-    uint64_t pc = thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&state, &n) == KERN_SUCCESS
-                      ? (uint64_t)__darwin_arm_thread_state64_get_pc(state)
-                      : 0;
+    bool read = thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&state, &n) == KERN_SUCCESS;
+    uint64_t pc = read ? (uint64_t)__darwin_arm_thread_state64_get_pc(state) : 0;
+    if (read && x28) *x28 = state.__x[28];
     thread_resume(port);
     return pc;
 }
@@ -619,6 +620,14 @@ extern kern_return_t mach_vm_region(vm_map_t task, mach_vm_address_t *address, m
                                     vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t *count,
                                     mach_port_t *object_name);
 
+static kern_return_t region_info(mach_vm_address_t *at, mach_vm_size_t *size, vm_region_flavor_t flavor,
+                                 vm_region_info_t info, mach_msg_type_number_t *count) {
+    mach_port_t object = MACH_PORT_NULL;
+    kern_return_t result = mach_vm_region(mach_task_self(), at, size, flavor, info, count, &object);
+    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+    return result;
+}
+
 int md_host_page_presence(const void *addr, size_t len, unsigned char *present) {
     if (mincore(addr, len, (char *)present)) return -1;
     for (size_t i = 0, n = len / (size_t)getpagesize(); i < n; i++)
@@ -631,9 +640,7 @@ int md_host_page_protection(uint64_t addr) {
     mach_vm_size_t size = 0;
     vm_region_basic_info_data_64_t info;
     mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
-    mach_port_t object = MACH_PORT_NULL;
-    if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n,
-                       &object) != KERN_SUCCESS || at > addr)
+    if (region_info(&at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n) != KERN_SUCCESS || at > addr)
         return -1;
     return (info.protection & VM_PROT_READ ? PROT_READ : 0) | (info.protection & VM_PROT_WRITE ? PROT_WRITE : 0) |
            (info.protection & VM_PROT_EXECUTE ? PROT_EXEC : 0);
@@ -641,10 +648,36 @@ int md_host_page_protection(uint64_t addr) {
 
 uint64_t md_host_memory_available(void) {
 #if TARGET_OS_IPHONE
-    size_t available = os_proc_available_memory();  // 0 when the process has no limit
-    if (available) return available;
-#endif
+    return os_proc_available_memory();
+#else
     return UINT64_MAX;
+#endif
+}
+
+void md_host_memory_info(uint64_t *total, uint64_t *available) {
+    uint64_t physical = 0;
+    size_t size = sizeof(physical);
+    sysctlbyname("hw.memsize", &physical, &size, NULL, 0);
+    *available = md_host_memory_available();
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (*available != UINT64_MAX &&
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS &&
+        count >= TASK_VM_INFO_REV1_COUNT) {
+        *total = vm.phys_footprint + *available;
+        if (physical && *total > physical) *total = physical;
+    } else {
+        *total = physical;
+    }
+    if (*available == UINT64_MAX) {
+        mach_port_t host = mach_host_self();
+        vm_statistics64_data_t stats;
+        count = HOST_VM_INFO64_COUNT;
+        *available = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&stats, &count) == KERN_SUCCESS
+            ? (uint64_t)stats.free_count * md_host_page_size() : 0;
+        mach_port_deallocate(mach_task_self(), host);
+    }
+    if (*available > *total) *available = *total;
 }
 
 void md_host_address_space(char *out, size_t cap) {
@@ -662,9 +695,7 @@ void md_host_address_space(char *out, size_t cap) {
         mach_vm_size_t size = 0;
         vm_region_basic_info_data_64_t info;
         mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t object = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n,
-                           &object) != KERN_SUCCESS)
+        if (region_info(&at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n) != KERN_SUCCESS)
             break;
         if (at > prev_end && at - prev_end > gap) { gap = at - prev_end; gap_at = prev_end; }
         prev_end = at + size;
@@ -779,6 +810,35 @@ uint64_t md_host_va_top(void) {
     return 1ull << 39;
 }
 
+void *md_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int prot, int flags, int fd, off_t offset) {
+    uint64_t bottom = md_host_va_bottom();
+    if (!align) {
+        // Darwin first searches upward from a hint. Pack ordinary mappings at the low end so large holes survive.
+        return mmap((void *)(uintptr_t)bottom, size, prot, flags, fd, offset);
+    }
+
+    uint64_t top = md_host_va_top(), end = bottom;
+    while (end < top) {
+        mach_vm_address_t next = end;
+        mach_vm_size_t length = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        kern_return_t result = region_info(&next, &length, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count);
+        uint64_t stop = result == KERN_SUCCESS && next < top ? next : top;
+        uint64_t address = end + ((residue - end) & (align - 1));
+        while (address <= stop && size <= stop - address) {
+            // A hint cannot overwrite a mapping that appeared after mach_vm_region.
+            void *mapping = mmap((void *)(uintptr_t)address, size, prot, flags, fd, offset);
+            if (mapping == (void *)(uintptr_t)address) return mapping;
+            if (mapping != MAP_FAILED) munmap(mapping, size);
+            address += align;
+        }
+        if (stop == top || next + length <= end) break;
+        end = next + length;
+    }
+    return mmap((void *)(uintptr_t)bottom, size, prot, flags, fd, offset);
+}
+
 void md_host_va_free(uint64_t *total, uint64_t *largest) {
     uint64_t bottom = md_host_va_bottom(), top = md_host_va_top(), prev_end = bottom;
     *total = *largest = 0;
@@ -787,9 +847,7 @@ void md_host_va_free(uint64_t *total, uint64_t *largest) {
         mach_vm_size_t size = 0;
         vm_region_basic_info_data_64_t info;
         mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t object = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n,
-                           &object) != KERN_SUCCESS || at >= top)
+        if (region_info(&at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n) != KERN_SUCCESS || at >= top)
             break;
         if (at > prev_end) {
             *total += at - prev_end;
@@ -814,9 +872,7 @@ void md_host_address_map(char *out, size_t cap) {
         mach_vm_size_t size = 0;
         vm_region_extended_info_data_t info;
         mach_msg_type_number_t n = VM_REGION_EXTENDED_INFO_COUNT;
-        mach_port_t object = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&info, &n,
-                           &object) != KERN_SUCCESS)
+        if (region_info(&at, &size, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&info, &n) != KERN_SUCCESS)
             break;
         by_tag[info.user_tag & 255] += size;
         for (int i = 0; i < 6; i++)

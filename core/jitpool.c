@@ -5,6 +5,7 @@
 #include "mm.h"
 #include "proc.h"
 #include "procs.h"
+#include "profile.h"
 #include "translate.h"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -216,9 +217,64 @@ static long release(md_ctx *ctx, uint64_t rx) {
 
 enum { STAT_VERSION, STAT_COMPILED, STAT_COMPILE_NS, STAT_CODE_BYTES, STAT_REUSED, STAT_WRITE_FAULTS, STAT_CLEARS,
        STAT_LEFT_OLD, STAT_WORDS = 8, MAX_COUNTED = 64 };
-static struct counted { struct md_proc *p; uint64_t addr, last[STAT_WORDS]; } counted[MAX_COUNTED];
+static struct counted {
+    struct md_proc *p;
+    uint64_t addr, last[STAT_WORDS];
+    uint64_t sample_before_ns, sample_clears;
+} counted[MAX_COUNTED];
 static size_t ncounted;
 static uint64_t last_report_ns;
+static atomic_bool trace_compiler;
+
+static uint64_t monotonic_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+void md_jit_trace_compiler(bool enabled) {
+    pthread_mutex_lock(&lock);
+    if (atomic_load_explicit(&trace_compiler, memory_order_relaxed) != enabled) {
+        for (size_t i = 0; i < ncounted; i++) counted[i].sample_before_ns = 0;
+        atomic_store_explicit(&trace_compiler, enabled, memory_order_relaxed);
+    }
+    pthread_mutex_unlock(&lock);
+    if (enabled) md_profile_start();
+}
+
+void md_jit_sample_compiler(void) {
+    if (!atomic_load_explicit(&trace_compiler, memory_order_relaxed) || pthread_mutex_trylock(&lock)) return;
+    struct event { struct md_proc *p; uint64_t lo, hi, total, delta; } events[MAX_COUNTED];
+    size_t nevents = 0;
+    for (size_t i = 0; i < ncounted && atomic_load_explicit(&trace_compiler, memory_order_relaxed); i++) {
+        struct counted *c = &counted[i];
+        if (pthread_mutex_trylock(&c->p->lock)) continue;
+        if (md_mm_readable_locked(c->p, c->addr, STAT_WORDS * 8)) {
+            const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
+            if (__atomic_load_n(&v[STAT_VERSION], __ATOMIC_RELAXED) == 1) {
+                uint64_t before = monotonic_ns();
+                uint64_t cur = __atomic_load_n(&v[STAT_CLEARS], __ATOMIC_RELAXED);
+                bool baseline = !c->sample_before_ns || cur < c->sample_clears;
+                if (baseline || cur != c->sample_clears) {
+                    // The preceding observation could occur anywhere after its clock read; this one completes by hi.
+                    events[nevents++] = (struct event){md_proc_ref(c->p), baseline ? before : c->sample_before_ns,
+                        monotonic_ns(), cur, baseline ? 0 : cur - c->sample_clears};
+                }
+                c->sample_before_ns = before;
+                c->sample_clears = cur;
+            } else c->sample_before_ns = 0;
+        } else c->sample_before_ns = 0;
+        pthread_mutex_unlock(&c->p->lock);
+    }
+    pthread_mutex_unlock(&lock);
+    for (size_t i = 0; i < nevents; i++) {
+        struct event *e = &events[i];
+        md_log(e->p, "FEX clear trace pid=%d kind=%s lo_ns=%llu hi_ns=%llu delta=%llu total=%llu",
+               e->p->pid, e->delta ? "clear" : "baseline", (unsigned long long)e->lo, (unsigned long long)e->hi,
+               (unsigned long long)e->delta, (unsigned long long)e->total);
+        md_proc_unref(e->p);
+    }
+}
 
 static long count_stats(md_ctx *ctx, uint64_t addr) {
     struct md_proc *p = ctx->thread->proc;
@@ -234,19 +290,19 @@ static long count_stats(md_ctx *ctx, uint64_t addr) {
 
 void md_jit_compiler_report(char *out, size_t cap) {
     out[0] = 0;
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    uint64_t now = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec, sum[STAT_WORDS] = {0};
+    uint64_t now = monotonic_ns(), sum[STAT_WORDS] = {0};
     pthread_mutex_lock(&lock);
     for (size_t i = 0; i < ncounted; i++) {
         struct counted *c = &counted[i];
-        if (!md_mm_readable(c->p, c->addr, STAT_WORDS * 8)) continue;
+        pthread_mutex_lock(&c->p->lock);
+        if (!md_mm_readable_locked(c->p, c->addr, STAT_WORDS * 8)) { pthread_mutex_unlock(&c->p->lock); continue; }
         const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
         for (int k = 1; k < STAT_WORDS; k++) {
             uint64_t cur = __atomic_load_n(&v[k], __ATOMIC_RELAXED);
             sum[k] += cur - c->last[k];
             c->last[k] = cur;
         }
+        pthread_mutex_unlock(&c->p->lock);
     }
     uint64_t since = last_report_ns ? now - last_report_ns : 0;
     last_report_ns = now;

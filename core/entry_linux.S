@@ -303,7 +303,7 @@ md_lookup_ret:
 // x16 (the call's index) and x17; the arguments are in x0-x7 and d0-d7 as the guest left them. It runs on the host's
 // stack with the host's thread pointer (TPIDR_EL0 holds the context in guest code) and x18 kept, and returns
 // w17 = 0, the result in x0 or d0, x16 still the context. Any other call returns w17 = 1 and changes nothing else: the
-// block then exits to the dispatcher as for any svc. Each call made is counted with the counter ticks it took.
+// block then exits to the dispatcher as for any svc. With timing enabled each call is counted with its elapsed ticks.
 md_fast_hostcall:
     ldr x17, [x16, #CTX_X16]
     adrp x9, md_hostcall_count
@@ -326,6 +326,9 @@ md_fast_hostcall:
     mov sp, x11
     stp x10, x30, [sp]
     stp x16, x17, [sp, #16]
+    adrp x11, md_fast_hostcall_timing
+    ldrb w11, [x11, :lo12:md_fast_hostcall_timing]
+    cbz w11, .Lfast_untimed
     mrs x10, cntvct_el0
     stp x10, x18, [sp, #32]
     ldr x10, [x16, #CTX_HOST_TPIDR]
@@ -343,10 +346,20 @@ md_fast_hostcall:
     stadd x12, [x11]
     add x11, x11, #8
     stadd x10, [x11]
+.Lfast_restore:
     ldp x10, x30, [sp]
     mov sp, x10
     mov w17, #0
     ret
+.Lfast_untimed:
+    str x18, [sp, #40]
+    ldr x10, [x16, #CTX_HOST_TPIDR]
+    msr tpidr_el0, x10
+    blr x9
+    ldr x16, [sp, #16]
+    msr tpidr_el0, x16
+    ldr x18, [sp, #40]
+    b .Lfast_restore
 1:
     mov w17, #1
     ret

@@ -109,6 +109,22 @@ int md_cache_init(size_t jit_bytes) {
     // launch, and then leaves.
     jit_bytes = (jit_bytes + 0xffff) & ~(size_t)0xffff;
     size_t pool = md_jit_pool_bytes();
+    uint64_t available = md_host_memory_available();
+    size_t wanted = jit_bytes + pool;
+    if (available != UINT64_MAX && wanted > available / 8) {
+        const size_t minimum_cache = 32u << 20, minimum_pool = 128u << 20;
+        size_t cache_floor = jit_bytes < minimum_cache ? jit_bytes : minimum_cache;
+        size_t pool_floor = pool < minimum_pool ? pool : minimum_pool;
+        size_t floor = cache_floor + pool_floor;
+        if (floor > available / 2) return -MD_ENOMEM;
+        // The iOS debugger touches every page of the code region. Budget both caches together.
+        size_t budget = (size_t)(available / 8) & ~(size_t)0xffff;
+        if (budget < floor) budget = floor;
+        size_t extra = budget - floor;
+        size_t cache_extra = extra ? (size_t)((__uint128_t)extra * (jit_bytes - cache_floor) / (wanted - floor)) : 0;
+        jit_bytes = cache_floor + (cache_extra & ~(size_t)0xffff);
+        pool = budget - jit_bytes;
+    }
     int r = md_host_jit_reserve(jit_bytes + pool, &jit);
     if (r) return r;
     jit.size = jit_bytes;

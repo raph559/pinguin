@@ -169,7 +169,15 @@ static void proc_ended(struct md_proc *p) {
     md_proc_on_ended(p);
 }
 
-void md_proc_free(struct md_proc *p) {
+struct md_proc *md_proc_ref(struct md_proc *p) {
+    if (p) __atomic_add_fetch(&p->references, 1, __ATOMIC_RELAXED);
+    return p;
+}
+
+void md_proc_unref(struct md_proc *p) {
+    if (!p || __atomic_sub_fetch(&p->references, 1, __ATOMIC_ACQ_REL)) return;
+    if (p->root_fd >= 0) close(p->root_fd);
+    if (p->log_fd >= 0) close(p->log_fd);
     if (p->serial) {
         pthread_mutex_destroy(&p->serial->m);
         free(p->serial);
@@ -187,7 +195,9 @@ struct md_proc *md_proc_new(int log_fd) {
     if (!p) return NULL;
     p->maps = calloc(MD_MAX_MAPS, sizeof(*p->maps));
     p->fds = md_fdtable_new();
-    if (!p->maps || !p->fds) { free(p->maps); free(p); return NULL; }
+    if (!p->maps || !p->fds) { md_fdtable_release(p->fds); free(p->maps); free(p); return NULL; }
+    p->references = 1;
+    p->root_fd = -1;
     pthread_mutexattr_t attr;
     pthread_mutexattr_init(&attr);
     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
@@ -196,7 +206,8 @@ struct md_proc *md_proc_new(int log_fd) {
     pthread_cond_init(&p->ended_cv, NULL);
     p->pid = p->pgid = p->sid = md_next_pid();
     p->umask = 022;
-    p->log_fd = log_fd;
+    p->log_fd = log_fd < 0 ? -1 : fcntl(log_fd, F_DUPFD_CLOEXEC, 0);
+    if (log_fd >= 0 && p->log_fd < 0) { md_proc_unref(p); return NULL; }
     strcpy(p->cwd, "/");
     return p;
 }
@@ -326,7 +337,11 @@ int md_native_run(const md_native_config *cfg) {
     p->ppid = 1;
     p->root_fd = open(cfg->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (!realpath(cfg->root, p->root_path)) snprintf(p->root_path, sizeof(p->root_path), "%s", cfg->root);
-    if (p->root_fd < 0) { md_log(p, "cannot open guest root %s", cfg->root); return 127 << 8; }
+    if (p->root_fd < 0) {
+        md_log(p, "cannot open guest root %s", cfg->root);
+        md_proc_unref(p);
+        return 127 << 8;
+    }
     if (cfg->cwd) snprintf(p->cwd, sizeof(p->cwd), "%s", cfg->cwd);
     for (int i = 0; i < 3; i++) {
         int fd = dup(cfg->stdio[i]);
@@ -334,18 +349,21 @@ int md_native_run(const md_native_config *cfg) {
         fcntl(fd, F_SETFD, FD_CLOEXEC);
         struct md_file *f = md_file_host(fd, i == 0 ? 0 : 1, NULL);
         if (f) md_fd_install_at(p, f, i, false);
+        else close(fd);
     }
     struct md_thread *t = md_thread_new(p, p->pid);
-    if (!t) return 127 << 8;
+    if (!t) { md_proc_unref(p); return 127 << 8; }
     p->main_thread = t;
     p->runner_owned = true;
-    md_procs_register(p);
     uint64_t entry = 0, sp = 0;
     int r = md_elf_load(p, cfg->argv[0], cfg->argv, cfg->envp, &entry, &sp);
     if (r) {
         md_log(p, "cannot run %s: error %d", cfg->argv[0], -r);
+        md_mm_release_own(p);
+        md_proc_unref(p);
         return (r == -MD_ENOENT ? 127 : 126) << 8;
     }
+    md_procs_register(p);
     t->ctx.pc = entry;
     t->ctx.sp = sp;
     md_signal_init_thread(&t->ctx);
@@ -353,6 +371,7 @@ int md_native_run(const md_native_config *cfg) {
     t->host = pthread_self();
     md_thread_running(1);
     md_run_thread(&t->ctx, md_syscall);
+    md_host_thread_exit();
     md_thread_finished(t);
     pthread_mutex_lock(&p->lock);
     while (!p->ended) pthread_cond_wait(&p->ended_cv, &p->lock);
@@ -376,7 +395,9 @@ int md_native_run(const md_native_config *cfg) {
                (unsigned long long)md_stats.dispatch_translated, (unsigned long long)md_stats.forwards,
                (unsigned long long)md_stats.x18_insns);
     }
-    return p->exit_status;
+    int status = p->exit_status;
+    md_proc_unref(p);
+    return status;
 }
 
 bool md_fault_from_host(uint64_t addr) {

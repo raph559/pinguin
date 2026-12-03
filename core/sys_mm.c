@@ -184,30 +184,30 @@ void md_mm_record_borrowed(struct md_proc *p, uint64_t start, uint64_t end, int 
     pthread_mutex_unlock(&p->lock);
 }
 
-void md_mm_forget_all(struct md_proc *p) {
-    pthread_mutex_lock(&p->lock);
-    for (size_t i = 0; i < p->nmaps; i++)
-        if (!p->maps[i].inherited) account(-(int64_t)(p->maps[i].end - p->maps[i].start));
-    p->nmaps = 0;
-    pthread_mutex_unlock(&p->lock);
-}
-
-void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end) {
+static void release_range(struct md_proc *p, uint64_t start, uint64_t end) {
     munmap((void *)(uintptr_t)down(start), up(end) - down(start));
     forget_code(start, end);
     md_watch_range_changed_in(p, start, end, true, 0);
 }
 
+void md_mm_release_mappings(struct md_proc *p, struct md_mapping *maps, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        const struct md_mapping *map = &maps[i];
+        if (map->inherited) continue;
+        account(-(int64_t)(map->end - map->start));
+        if (!map->pool) release_range(p, map->start, map->end);
+    }
+    free(maps);
+}
+
 void md_mm_release_own(struct md_proc *p) {
     pthread_mutex_lock(&p->lock);
     size_t n = p->nmaps;
-    struct md_mapping *copy = malloc(n * sizeof(*copy) + 1);
-    if (copy) memcpy(copy, p->maps, n * sizeof(*copy));
+    struct md_mapping *maps = p->maps;
+    p->maps = NULL;
+    p->nmaps = 0;
     pthread_mutex_unlock(&p->lock);
-    md_mm_forget_all(p);
-    for (size_t i = 0; copy && i < n; i++)
-        if (!copy[i].inherited && !copy[i].pool) md_mm_release_range(p, copy[i].start, copy[i].end);
-    free(copy);
+    md_mm_release_mappings(p, maps, n);
     if (p->brk_room) munmap((void *)(uintptr_t)p->brk_start, MD_BRK_ROOM);
     p->brk_room = false;
 }
@@ -235,11 +235,14 @@ static bool owned(struct md_proc *p, uint64_t start, uint64_t end) {
     return at >= end;
 }
 
-bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len) {
-    bool ok = false;
-    pthread_mutex_lock(&p->lock);
+bool md_mm_readable_locked(struct md_proc *p, uint64_t addr, uint64_t len) {
     size_t i = first_after(p, addr);
-    ok = i < p->nmaps && p->maps[i].start <= addr && addr + len <= p->maps[i].end && (p->maps[i].prot & MD_PROT_READ);
+    return i < p->nmaps && p->maps[i].start <= addr && len <= p->maps[i].end - addr && (p->maps[i].prot & MD_PROT_READ);
+}
+
+bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len) {
+    pthread_mutex_lock(&p->lock);
+    bool ok = md_mm_readable_locked(p, addr, len);
     pthread_mutex_unlock(&p->lock);
     return ok;
 }
@@ -352,32 +355,6 @@ static bool page_free(uint64_t pg, uint64_t len) {
     return free_space;
 }
 
-// Large anonymous reservations are placed on a boundary of their own size (a power of two, at most 16 GiB).
-// Allocators such as Chromium's PartitionAlloc need pools aligned to their size: given an unaligned range they unmap
-// it and reserve twice the size to trim, which needs twice the free space. Every guest process shares the host's
-// address space, and on the iPhone about 64 GiB of it is left for guest memory.
-static void *place_aligned(uint64_t size, int hprot, int hflags) {
-    uint64_t align = 1ull << 30;
-    while (align * 2 <= size && align < (16ull << 30)) align *= 2;
-    void *first = mmap(NULL, size, hprot, hflags, -1, 0);
-    if (first == MAP_FAILED) return MAP_FAILED;
-    uint64_t got = (uint64_t)(uintptr_t)first;
-    if (!(got & (align - 1))) return first;
-    munmap(first, size);
-    // Aligned addresses upward from where the host put it, then from the bottom. Without MAP_FIXED an address is
-    // only a hint, so occupied ranges are never replaced.
-    uint64_t top = md_host_va_top(), from = (got + align - 1) & ~(align - 1);
-    for (int pass = 0; pass < 2; pass++) {
-        uint64_t c = pass ? align : from, stop = pass ? from : top;
-        for (int tries = 0; c + size <= stop && tries < 1024; c += align, tries++) {
-            void *at = mmap((void *)(uintptr_t)c, size, hprot, hflags, -1, 0);
-            if (at == (void *)(uintptr_t)c) return at;
-            if (at != MAP_FAILED) munmap(at, size);
-        }
-    }
-    return MAP_FAILED;
-}
-
 // FEX's shadow return stack: 4 MiB with a 4 KiB wall of no access at each end, made as one mapping of no access and
 // then opened in the middle. Running into a wall makes FEX reset the stack. On larger host pages each wall would
 // share a page with the stack and hold nothing (Minecraft then got the fault FEX's next step past the end raised);
@@ -408,14 +385,21 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     if (fixed && (addr & 4095)) return -MD_EINVAL;
     uint64_t head = fixed ? addr - down(addr) : 0;
     uint64_t start = fixed ? down(addr) : 0;
-    uint64_t lead = wall_lead(p, addr, len, prot, flags);
-    uint64_t size = up(len + head + lead);
-    uint64_t lo = addr, hi = up4(addr + len);
     bool anon = flags & MD_MAP_ANONYMOUS;
     bool shared = flags & MD_MAP_SHARED;
     // A host mapping needs the file offset congruent with the address modulo the host page. A simulated large
     // page (MD_NATIVE_PAGE_SIZE) copies file data too: past the end of a file, the real smaller pages fault.
     bool simulated = page != (uint64_t)getpagesize();
+    uint64_t align = 0;
+    if (!fixed && anon && !simulated && len >= (1ull << 30)) align = 1ull << (63 - __builtin_clzll(len));
+    // A runtime can align the interior of a reservation, with a guest page at the front for metadata.
+    // Keep that offset even when the hinted address itself lies outside the host's available regions.
+    bool keep_offset = align && !shared && !prot && addr && !(addr & 4095);
+    uint64_t residue = keep_offset ? down(addr) & (align - 1) : 0;
+    uint64_t lead = keep_offset ? addr - down(addr) : wall_lead(p, addr, len, prot, flags);
+    if (len > UINT64_MAX - head - lead - page) return -MD_ENOMEM;
+    uint64_t size = up(len + head + lead);
+    uint64_t lo = addr, hi = up4(addr + len);
     bool copy = !anon && (((offset - head) & (page - 1)) || (simulated && !shared));
     // A shared mapping that only reads can be a copy as well (later changes to the file do not show): Java maps the
     // directory of a .jar so, at a 4 KiB offset. One that writes cannot.
@@ -486,21 +470,20 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     if (anon || copy) hflags |= MAP_ANONYMOUS;
     if (fixed) hflags |= MAP_FIXED;
     int hprot = host_prot(prot);
+    int wanted = copy ? PROT_READ | PROT_WRITE : hprot, file = anon || copy ? -1 : host_fd;
+    off_t from = anon || copy ? 0 : (off_t)(offset - head);
+    size_t length = size + (simulated && !fixed ? page : 0);
+    // A runtime can ask for space near its code. Keep the existing limit for guest hints.
+    bool preferred = !fixed && !simulated && addr && size < (256u << 20) && addr <= md_host_va_top() - size;
     void *at = MAP_FAILED;
-    if (!fixed && anon && !simulated && size >= (1ull << 30)) at = place_aligned(size, hprot, hflags);
-    // Linux uses a preferred address when it can: Mono asks near its own code, which it needs within 1 GiB. Only
-    // small requests: large ones are placed by their size.
-    bool preferred = !fixed && !simulated && addr && size < (256u << 20) && addr + size <= md_host_va_top();
-    if (at == MAP_FAILED) {
-        int wanted = copy ? PROT_READ | PROT_WRITE : hprot, file = anon || copy ? -1 : host_fd;
-        off_t from = anon || copy ? 0 : (off_t)(offset - head);
-        void *hint = fixed ? (void *)(uintptr_t)start : preferred ? (void *)(uintptr_t)down(addr) : NULL;
-        size_t length = size + (simulated && !fixed ? page : 0);
+    if (fixed || preferred) {
+        void *hint = (void *)(uintptr_t)(fixed ? start : down(addr));
         at = mmap(hint, length, wanted, hflags, file, from);
-        if (at == MAP_FAILED && preferred) at = mmap(NULL, length, wanted, hflags, file, from);
-        if (at != MAP_FAILED) md_prot_note(at, length, wanted, 0, "mmap");
     }
+    if (at == MAP_FAILED && !fixed)
+        at = md_host_map_anywhere(length, align, residue, wanted, hflags, file, from);
     if (at == MAP_FAILED) { int e = HOSTERR(); pthread_mutex_unlock(&p->lock); return e; }
+    md_prot_note(at, length, wanted, 0, "mmap");
     if (simulated && !fixed) {
         // Real hosts with large pages align every mapping to them.
         uint64_t raw = (uint64_t)(uintptr_t)at, aligned = (raw + page - 1) & ~(page - 1);
@@ -546,7 +529,8 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     pthread_mutex_unlock(&p->lock);
     if (fixed) md_watch_range_changed(lo, hi, true, prot);
     // Said aloud: a fault past FEX's return stack looks the same whether or not the walls were placed.
-    if (lead) md_log(p, "pid %d: return stack walls placed, from 0x%llx", p->pid, (unsigned long long)lo);
+    if (lead && !keep_offset)
+        md_log(p, "pid %d: return stack walls placed, from 0x%llx", p->pid, (unsigned long long)lo);
     return (int64_t)(base + head + lead);
 }
 
@@ -716,11 +700,17 @@ static void mapping_text(const struct md_mapping *m, char *out, size_t cap) {
 }
 
 bool md_mm_describe_page(struct md_proc *p, uint64_t addr, char *out, size_t cap) {
+    pthread_mutex_lock(&p->lock);
+    bool writable = md_mm_describe_page_locked(p, addr, out, cap);
+    pthread_mutex_unlock(&p->lock);
+    return writable;
+}
+
+bool md_mm_describe_page_locked(struct md_proc *p, uint64_t addr, char *out, size_t cap) {
     uint64_t page = md_mm_page(), pg = addr & ~(page - 1);
     size_t n = 0;
     bool writable = false;
     out[0] = 0;
-    pthread_mutex_lock(&p->lock);
     for (size_t i = 0; i < p->nmaps; i++) {
         const struct md_mapping *m = &p->maps[i];
         if (!overlaps(m, pg, pg + page)) continue;
@@ -731,7 +721,6 @@ bool md_mm_describe_page(struct md_proc *p, uint64_t addr, char *out, size_t cap
                                   m->prot & MD_PROT_WRITE ? 'w' : '-', m->prot & MD_PROT_EXEC ? 'x' : '-',
                                   m->wx ? " wx" : "", m->inherited ? " inherited" : "");
     }
-    pthread_mutex_unlock(&p->lock);
     return writable;
 }
 
@@ -821,9 +810,9 @@ SYS(mmap) {
         char caller[256] = "";
         if (!md_mm_describe_pc(ctx->x[30], caller, sizeof(caller))) snprintf(caller, sizeof(caller), "%s", p->exe);
         if (r >= 0)
-            md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s at 0x%llx; %lld MiB mapped", p->pid,
+            md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s at 0x%llx; hint 0x%llx; %lld MiB mapped", p->pid,
                    (unsigned long long)(a1 >> 20), (int)a2, flags, caller, (unsigned long long)r,
-                   (long long)(mapped >> 20));
+                   (unsigned long long)a0, (long long)(mapped >> 20));
         else {
             char host[256], limits[256];
             md_host_address_space(host, sizeof(host));

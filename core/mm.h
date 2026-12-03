@@ -21,8 +21,6 @@ void md_mm_record_borrowed(struct md_proc *p, uint64_t start, uint64_t end, int 
 // re-protect or replace it, and it is never unmapped with the process's memory.
 void md_mm_record_pool(struct md_proc *p, uint64_t start, uint64_t end, int prot);
 void md_mm_forget_pool(struct md_proc *p, uint64_t start, uint64_t end);
-// Forgets mappings without unmapping them (fork children that exec over memory owned by the parent).
-void md_mm_forget_all(struct md_proc *p);
 uint64_t md_mm_page(void);
 // Where a fault on writing `addr` is to be reported to the program (see core/sys_mm.c).
 uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr);
@@ -30,8 +28,8 @@ uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr);
 // host page that holds one it protects (so the write faulted only for that neighbour); false, writing nothing,
 // otherwise. The check and the write hold the process lock that protection changes take.
 bool md_mm_neighbour_write(struct md_proc *p, uint64_t addr, uint64_t len, const void *data, bool release);
-// Unmaps host pages without touching the map (callers already dropped the ranges from it).
-void md_mm_release_range(struct md_proc *p, uint64_t start, uint64_t end);
+// Releases an old map table after it has been detached from p, leaving inherited mappings alone.
+void md_mm_release_mappings(struct md_proc *p, struct md_mapping *maps, size_t count);
 // Unmaps everything the process owns (not memory borrowed from a frozen parent) and empties its map.
 void md_mm_release_own(struct md_proc *p);
 void md_mm_stats(int64_t *mapped, int64_t *peak);
@@ -43,6 +41,8 @@ void md_mm_note_code(uint64_t start, uint64_t len, uint64_t offset, const char *
 // Lists into out what the host page holding addr is made of. True if addr itself is in memory the program may write:
 // a refused access there means the host's protection disagrees with the program's.
 bool md_mm_describe_page(struct md_proc *p, uint64_t addr, char *out, size_t cap);
+bool md_mm_describe_page_locked(struct md_proc *p, uint64_t addr, char *out, size_t cap);  // caller holds p->lock
 void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap);
 // Whether [addr, addr + len) lies in one readable guest mapping of p.
 bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len);
+bool md_mm_readable_locked(struct md_proc *p, uint64_t addr, uint64_t len);  // caller holds p->lock through the read

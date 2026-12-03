@@ -287,6 +287,7 @@ struct image {
 
 struct swapchain {
     VkDevice device;
+    VkPhysicalDevice physical;
     struct surface *surface;
     uint32_t width, height, count, next;
     uint8_t depth;
@@ -298,6 +299,8 @@ struct swapchain {
     uint64_t last_frame, longest_gap, slow_frames;  // between presents: the last one's time, the longest wait, and how
                                                     // many waits passed 100 ms (freezes an average hides)
     int direct;  // frames go to the host app from the GPU (fills_screen), not through the X server
+    int eager_readback;  // the previous allocation and recording behavior, for benchmark comparisons
+    int present_lost;  // a present fence failed; its image and wait semaphores must not be used again
     // Once the first such frame was shown (on the program's thread), the others are shown by a thread of the
     // swapchain's own, in order, as each is rendered: the program draws the next frame meanwhile.
     int shower_running, stopping;
@@ -332,8 +335,7 @@ static VkResult allocate(VkDevice device, VkPhysicalDevice physical, const VkMem
     return vkAllocateMemory(device, &info, NULL, out);
 }
 
-static VkResult make_image(struct swapchain *s, VkPhysicalDevice physical, const VkSwapchainCreateInfoKHR *info,
-                           struct image *out) {
+static VkResult make_image(struct swapchain *s, const VkSwapchainCreateInfoKHR *info, struct image *out) {
     VkImageCreateInfo image = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = info->imageFormat,
         .extent = {s->width, s->height, 1}, .mipLevels = 1, .arrayLayers = info->imageArrayLayers,
@@ -342,28 +344,64 @@ static VkResult make_image(struct swapchain *s, VkPhysicalDevice physical, const
         .usage = info->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         .sharingMode = info->imageSharingMode,
         .queueFamilyIndexCount = info->queueFamilyIndexCount, .pQueueFamilyIndices = info->pQueueFamilyIndices};
-    VkResult r = vkCreateImage(s->device, &image, NULL, &out->image);
+    VkImage handle;
+    VkResult r = vkCreateImage(s->device, &image, NULL, &handle);
     if (r) return r;
+    out->image = handle;
     VkMemoryRequirements needs;
     vkGetImageMemoryRequirements(s->device, out->image, &needs);
     VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    r = vkCreateFence(s->device, &fence, NULL, &out->rendered);
+    VkFence rendered;
+    r = vkCreateFence(s->device, &fence, NULL, &rendered);
     if (r) return r;
-    r = allocate(s->device, physical, &needs, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &out->memory);
-    if (!r) r = vkBindImageMemory(s->device, out->image, out->memory, 0);
+    out->rendered = rendered;
+    VkDeviceMemory memory;
+    r = allocate(s->device, s->physical, &needs, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &memory);
     if (r) return r;
+    out->memory = memory;
+    return vkBindImageMemory(s->device, out->image, out->memory, 0);
+}
+
+static void destroy_readback(VkDevice device, struct image *image) {
+    if (image->pixels) vkUnmapMemory(device, image->copy_memory);
+    if (image->copy) vkDestroyBuffer(device, image->copy, NULL);
+    if (image->copy_memory) vkFreeMemory(device, image->copy_memory, NULL);
+    image->pixels = NULL;
+    image->copy = VK_NULL_HANDLE;
+    image->copy_memory = VK_NULL_HANDLE;
+}
+
+// Only images sent to X need pixel storage in memory visible to the CPU.
+static VkResult make_readback(struct swapchain *s, struct image *image) {
+    if (image->pixels) return VK_SUCCESS;
     VkBufferCreateInfo buffer = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                  .size = (VkDeviceSize)s->width * s->height * 4,
                                  .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-    r = vkCreateBuffer(s->device, &buffer, NULL, &out->copy);
+    VkBuffer copy;
+    VkResult r = vkCreateBuffer(s->device, &buffer, NULL, &copy);
     if (r) return r;
-    vkGetBufferMemoryRequirements(s->device, out->copy, &needs);
+    image->copy = copy;
+    VkMemoryRequirements needs;
+    vkGetBufferMemoryRequirements(s->device, copy, &needs);
     // Cached memory, since the CPU reads every pixel of it.
-    r = allocate(s->device, physical, &needs,
+    VkDeviceMemory memory;
+    r = allocate(s->device, s->physical, &needs,
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &out->copy_memory);
-    if (!r) r = vkBindBufferMemory(s->device, out->copy, out->copy_memory, 0);
-    if (!r) r = vkMapMemory(s->device, out->copy_memory, 0, VK_WHOLE_SIZE, 0, (void **)&out->pixels);
+                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &memory);
+    if (!r) {
+        image->copy_memory = memory;
+        r = vkBindBufferMemory(s->device, copy, memory, 0);
+    }
+    if (!r) {
+        void *pixels;
+        r = vkMapMemory(s->device, memory, 0, VK_WHOLE_SIZE, 0, &pixels);
+        if (!r) image->pixels = pixels;
+        if (r == VK_ERROR_MEMORY_MAP_FAILED) r = VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    if (r) destroy_readback(s->device, image);
+    else if (getenv("MD_VK_STATS"))
+        fprintf(stderr, "vulkan: X11 readback ready for %ux%u swapchain image (%llu bytes, %s)\n", s->width, s->height,
+                (unsigned long long)needs.size, s->eager_readback ? "eager" : "lazy");
     return r;
 }
 
@@ -379,16 +417,15 @@ void vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR handle, const VkAlloc
     }
     pthread_cond_destroy(&s->queued);
     pthread_mutex_destroy(&s->lock);
+    for (int i = 0; i < MAX_POOLS; i++)
+        if (s->pools[i].pool) vkDestroyCommandPool(device, s->pools[i].pool, NULL);
     for (uint32_t i = 0; i < s->count; i++) {
         struct image *image = &s->images[i];
         vkDestroyFence(device, image->rendered, NULL);
-        vkDestroyBuffer(device, image->copy, NULL);
-        vkFreeMemory(device, image->copy_memory, NULL);
+        destroy_readback(device, image);
         vkDestroyImage(device, image->image, NULL);
         vkFreeMemory(device, image->memory, NULL);
     }
-    for (int i = 0; i < MAX_POOLS; i++)
-        if (s->pools[i].pool) vkDestroyCommandPool(device, s->pools[i].pool, NULL);
     vkDestroyFence(device, s->fence, NULL);
     free(s);
 }
@@ -400,15 +437,20 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
     struct swapchain *s = calloc(1, sizeof(*s));
     if (!s) return VK_ERROR_OUT_OF_HOST_MEMORY;
     s->device = device;
+    s->physical = d.physical;
     pthread_mutex_init(&s->lock, NULL);
     pthread_cond_init(&s->queued, NULL);
     s->surface = surface_of(info->surface);
     s->width = info->imageExtent.width;
     s->height = info->imageExtent.height;
+    const char *eager = getenv("MD_VK_EAGER_READBACK");
+    s->eager_readback = eager && !strcmp(eager, "1");
     s->count = info->minImageCount < MIN_IMAGES ? MIN_IMAGES
              : info->minImageCount > MAX_IMAGES ? MAX_IMAGES : info->minImageCount;
     uint32_t width, height;
     if (!window_size(s->surface, &width, &height, &s->depth)) {
+        pthread_cond_destroy(&s->queued);
+        pthread_mutex_destroy(&s->lock);
         free(s);
         return VK_ERROR_SURFACE_LOST_KHR;
     }
@@ -417,8 +459,13 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
         X.create_gc(s->surface->connection, s->surface->gc, s->surface->window, 0, NULL);
     }
     VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    VkResult r = vkCreateFence(device, &fence, NULL, &s->fence);
-    for (uint32_t i = 0; !r && i < s->count; i++) r = make_image(s, d.physical, info, &s->images[i]);
+    VkFence handle;
+    VkResult r = vkCreateFence(device, &fence, NULL, &handle);
+    if (!r) s->fence = handle;
+    for (uint32_t i = 0; !r && i < s->count; i++) {
+        r = make_image(s, info, &s->images[i]);
+        if (!r && s->eager_readback) r = make_readback(s, &s->images[i]);
+    }
     if (r) {
         vkDestroySwapchainKHR(device, (VkSwapchainKHR)(uintptr_t)s, NULL);
         return r;
@@ -445,16 +492,21 @@ VkResult vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR handle, uint32_
 static pthread_mutex_t images_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t image_freed = PTHREAD_COND_INITIALIZER;
 
-// Takes a free image, waiting up to `timeout` nanoseconds for one to be presented. Returns -1 when there is none.
-static int take_image(struct swapchain *s, uint64_t timeout) {
+// Takes a free image, waiting up to `timeout` nanoseconds for one to be presented.
+static VkResult take_image(struct swapchain *s, uint64_t timeout, uint32_t *index) {
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     uint64_t nanoseconds = (uint64_t)until.tv_nsec + timeout % 1000000000u;
     until.tv_sec += (time_t)(timeout / 1000000000u + nanoseconds / 1000000000u);
     until.tv_nsec = (long)(nanoseconds % 1000000000u);
     int found = -1, expired = !timeout;
+    VkResult result = timeout ? VK_TIMEOUT : VK_NOT_READY;
     pthread_mutex_lock(&images_lock);
     for (;;) {
+        if (__atomic_load_n(&s->present_lost, __ATOMIC_RELAXED)) {
+            result = VK_ERROR_DEVICE_LOST;
+            break;
+        }
         for (uint32_t i = 0; i < s->count && found < 0; i++) {
             uint32_t k = (s->next + i) % s->count;
             if (!s->images[k].acquired) found = (int)k;
@@ -467,9 +519,11 @@ static int take_image(struct swapchain *s, uint64_t timeout) {
     if (found >= 0) {
         s->images[found].acquired = 1;
         s->next = ((uint32_t)found + 1) % s->count;
+        *index = (uint32_t)found;
+        result = VK_SUCCESS;
     }
     pthread_mutex_unlock(&images_lock);
-    return found;
+    return result;
 }
 
 static void free_image(struct image *image) {
@@ -484,8 +538,9 @@ static void free_image(struct image *image) {
 VkResult vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handle, uint64_t timeout, VkSemaphore semaphore,
                                VkFence fence, uint32_t *index) {
     struct swapchain *s = swapchain_of(handle);
-    int k = take_image(s, timeout);
-    if (k < 0) return timeout ? VK_TIMEOUT : VK_NOT_READY;
+    uint32_t k;
+    VkResult acquired = take_image(s, timeout, &k);
+    if (acquired) return acquired;
     if (semaphore || fence) {
         struct device d = find_device(device);
         VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .signalSemaphoreCount = 1,
@@ -496,7 +551,7 @@ VkResult vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handle, uint64_t 
             return r;
         }
     }
-    *index = (uint32_t)k;
+    *index = k;
     return VK_SUCCESS;
 }
 
@@ -504,33 +559,45 @@ VkResult vkAcquireNextImage2KHR(VkDevice device, const VkAcquireNextImageInfoKHR
     return vkAcquireNextImageKHR(device, info->swapchain, info->timeout, info->semaphore, info->fence, index);
 }
 
-static VkCommandPool pool_for(struct swapchain *s, uint32_t family) {
+static VkResult pool_for(struct swapchain *s, uint32_t family, VkCommandPool *out) {
     for (int i = 0; i < MAX_POOLS; i++) {
-        if (s->pools[i].pool && s->pools[i].family == family) return s->pools[i].pool;
-        if (s->pools[i].pool) continue;
-        VkCommandPoolCreateInfo info = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-                                        .queueFamilyIndex = family};
-        if (vkCreateCommandPool(s->device, &info, NULL, &s->pools[i].pool)) return VK_NULL_HANDLE;
-        s->pools[i].family = family;
-        return s->pools[i].pool;
+        if (!s->pools[i].pool) {
+            VkCommandPoolCreateInfo info = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                            .queueFamilyIndex = family};
+            VkResult r = vkCreateCommandPool(s->device, &info, NULL, out);
+            if (r) return r;
+            s->pools[i].pool = *out;
+            s->pools[i].family = family;
+            return VK_SUCCESS;
+        }
+        if (s->pools[i].family == family) {
+            *out = s->pools[i].pool;
+            return VK_SUCCESS;
+        }
     }
-    return VK_NULL_HANDLE;
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
 }
 
 // The commands copying image `image` into its buffer. The app leaves it ready to present and gets it back so.
 static VkResult record(struct swapchain *s, struct image *image, uint32_t family) {
     if (image->commands && image->family == family) return VK_SUCCESS;
-    VkCommandPool pool = pool_for(s, family);
-    if (!pool) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult r = make_readback(s, image);
+    if (r) return r;
+    VkCommandPool pool;
+    r = pool_for(s, family, &pool);
+    if (r) return r;
     VkCommandBufferAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
                                               .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
                                               .commandBufferCount = 1};
     VkCommandBuffer commands;
-    VkResult r = vkAllocateCommandBuffers(s->device, &allocation, &commands);
+    r = vkAllocateCommandBuffers(s->device, &allocation, &commands);
     if (r) return r;
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     r = vkBeginCommandBuffer(commands, &begin);
-    if (r) return r;
+    if (r) {
+        vkFreeCommandBuffers(s->device, pool, 1, &commands);
+        return r;
+    }
     VkImageMemoryBarrier to_source = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT, .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -555,7 +622,10 @@ static VkResult record(struct swapchain *s, struct image *image, uint32_t family
                          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &to_host, 1,
                          &to_present);
     r = vkEndCommandBuffer(commands);
-    if (r) return r;
+    if (r) {
+        vkFreeCommandBuffers(s->device, pool, 1, &commands);
+        return r;
+    }
     image->commands = commands;
     image->family = family;
     return VK_SUCCESS;
@@ -636,6 +706,18 @@ static void pace(struct swapchain *s) {
     s->slow_frames = 0;
 }
 
+static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
+    if (!vkWaitForFences(s->device, 1, &fence, VK_TRUE, 5000000000u) &&
+        !vkResetFences(s->device, 1, &fence)) return VK_SUCCESS;
+    // Reacquiring an image tells the client it can reuse the previous present's binary wait semaphores.
+    // A failed wait cannot give that guarantee, even if the app stops producing any more frames.
+    pthread_mutex_lock(&images_lock);
+    __atomic_store_n(&s->present_lost, 1, __ATOMIC_RELAXED);
+    pthread_cond_broadcast(&image_freed);
+    pthread_mutex_unlock(&images_lock);
+    return VK_ERROR_DEVICE_LOST;
+}
+
 // The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU; then its image is free.
 static void *show_frames(void *argument) {
     struct swapchain *s = argument;
@@ -651,12 +733,11 @@ static void *show_frames(void *argument) {
         s->length--;
         pthread_mutex_unlock(&s->lock);
         uint64_t began = now_ns();
-        if (!vkWaitForFences(s->device, 1, &image->rendered, VK_TRUE, 5000000000u)) {
-            vkResetFences(s->device, 1, &image->rendered);
+        VkResult result = wait_present_fence(s, image->rendered);
+        if (!result)
             mdh_vk_present(image->image, s->width, s->height);
-        }
         __atomic_fetch_add(&s->presenting, now_ns() - began, __ATOMIC_RELAXED);
-        free_image(image);
+        if (!result) free_image(image);
     }
 }
 
@@ -669,13 +750,15 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
     for (uint32_t i = 0; i < waits; i++) stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     for (uint32_t i = 0; i < n; i++) {
         struct swapchain *s = swapchain_of(info->pSwapchains[i]);
-        struct image *image = &s->images[info->pImageIndices[i]];
-        VkResult r = record(s, image, q.family);
-        if (r) return r;
-        commands[i] = image->commands;
+        if (__atomic_load_n(&s->present_lost, __ATOMIC_RELAXED)) return VK_ERROR_DEVICE_LOST;
     }
     struct swapchain *first = swapchain_of(info->pSwapchains[0]);
+    if (n == 1 && first->direct && first->eager_readback) {
+        VkResult r = record(first, &first->images[info->pImageIndices[0]], q.family);
+        if (r) return r;
+    }
     uint64_t began = now_ns();
+    int semaphores_consumed = 0;
     if (n == 1 && first->direct && first->shower_running) {
         // Rendered once the queue gets past the waits; the shower then has the app copy it on the GPU.
         struct image *image = &first->images[info->pImageIndices[0]];
@@ -699,10 +782,10 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         VkSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
                              .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages};
         VkResult r = vkQueueSubmit(queue, 1, &wait, first->fence);
-        if (!r) r = vkWaitForFences(first->device, 1, &first->fence, VK_TRUE, 5000000000u);
-        if (r) return r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r;
-        vkResetFences(first->device, 1, &first->fence);
-        waits = 0;  // waited for already, should the frame go through X after all
+        if (r) return r;
+        if (wait_present_fence(first, first->fence)) return VK_ERROR_DEVICE_LOST;
+        semaphores_consumed = waits != 0;
+        waits = 0;
         if (mdh_vk_present(image->image, first->width, first->height)) {
             free_image(image);
             if (info->pResults) info->pResults[0] = VK_SUCCESS;
@@ -713,13 +796,21 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         }
         first->direct = 0;  // no app shows frames (the PC's tests): through the X server from now on
     }
+    // The first direct attempt may already have consumed the app's semaphores. In that case the caller cannot retry
+    // the same present on allocation or submission failure.
+    for (uint32_t i = 0; i < n; i++) {
+        struct swapchain *s = swapchain_of(info->pSwapchains[i]);
+        struct image *image = &s->images[info->pImageIndices[i]];
+        VkResult r = record(s, image, q.family);
+        if (r) return semaphores_consumed ? VK_ERROR_DEVICE_LOST : r;
+        commands[i] = image->commands;
+    }
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
                            .pWaitSemaphores = waits ? info->pWaitSemaphores : NULL, .pWaitDstStageMask = stages,
                            .commandBufferCount = n, .pCommandBuffers = commands};
     VkResult r = vkQueueSubmit(queue, 1, &submit, first->fence);
-    if (!r) r = vkWaitForFences(first->device, 1, &first->fence, VK_TRUE, 5000000000u);
-    if (r) return r == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : r;
-    vkResetFences(first->device, 1, &first->fence);
+    if (r) return semaphores_consumed ? VK_ERROR_DEVICE_LOST : r;
+    if (wait_present_fence(first, first->fence)) return VK_ERROR_DEVICE_LOST;
     VkResult result = VK_SUCCESS;
     for (uint32_t i = 0; i < n; i++) {
         struct swapchain *s = swapchain_of(info->pSwapchains[i]);

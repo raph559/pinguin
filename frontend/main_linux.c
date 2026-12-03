@@ -252,6 +252,7 @@ int main(int argc, char **argv) {
         static const uint8_t test_fast[] = {1, 1};
         md_native_set_hostcalls(test_hostcalls, 2);
         if (!getenv("MD_TEST_SLOW_HOSTCALLS")) md_native_set_fast_hostcalls(test_fast, 2);
+        if (getenv("MD_TEST_UNTIMED_HOSTCALLS")) md_native_set_fast_hostcall_timing(0);
     }
     if (getenv("MD_TEST_DEVICES")) {
         md_native_set_audio_sink(audio_opened, NULL);

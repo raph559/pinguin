@@ -57,5 +57,7 @@ void md_jit_release_proc(struct md_proc *p);
 void md_jit_report(char *out, size_t cap);
 // What FEX's compiler did since the last call, from the counters each FEX process registered (0x4d46(4, &stats)).
 void md_jit_compiler_report(char *out, size_t cap);
+void md_jit_trace_compiler(bool enabled);
+void md_jit_sample_compiler(void);  // bounds changes of FEX's cache-clear counter on the profiler sampler
 // Threads were asked to leave guest code (md_request_exits): those running FEX's code are made to.
 void md_jit_kick_request(void);

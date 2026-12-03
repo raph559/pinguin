@@ -80,7 +80,26 @@ const md_native_hostcall *md_hostcall_table;
 size_t md_hostcall_count;
 const uint8_t *md_hostcall_fast;
 uint64_t md_fast_hostcall_stats[TIMED][2];
+_Atomic uint8_t md_fast_hostcall_timing = 1;
 static uint8_t fast_flags[TIMED];
+static _Atomic(const md_native_hostcall_lifecycle *) lifecycle;
+
+void md_native_set_hostcall_lifecycle(const md_native_hostcall_lifecycle *hooks) {
+    atomic_store(&lifecycle, hooks);
+}
+
+int md_native_hostcall_owner_pid(const void *owner) {
+    return ((const struct md_proc *)owner)->pid;
+}
+
+void md_hostcall_release_owner(const void *owner) {
+    const md_native_hostcall_lifecycle *hooks = atomic_load(&lifecycle);
+    if (hooks && hooks->ended) hooks->ended(owner);
+}
+
+void md_native_set_fast_hostcall_timing(int enabled) {
+    atomic_store_explicit(&md_fast_hostcall_timing, enabled != 0, memory_order_relaxed);
+}
 
 // Arguments that travel the same way on Linux and Darwin: in registers, none narrower than 32 bits (a Darwin callee
 // relies on its caller to extend those).
@@ -100,8 +119,10 @@ void md_native_set_fast_hostcalls(const uint8_t *fast, size_t count) {
     const md_native_hostcall *calls = atomic_load(&table);
     size_t n = atomic_load(&table_count);
     if (!fast || !calls) return;
+    const md_native_hostcall_lifecycle *hooks = atomic_load(&lifecycle);
     for (size_t i = 0; i < TIMED; i++)
-        fast_flags[i] = i < count && i < n && fast[i] && simple_signature(calls[i].sig);
+        fast_flags[i] = i < count && i < n && fast[i] && simple_signature(calls[i].sig) &&
+                        !(hooks && i < hooks->count && hooks->tracked[i]);
     __atomic_store_n(&md_hostcall_fast, fast_flags, __ATOMIC_RELEASE);
 }
 
@@ -186,8 +207,12 @@ long md_hostcall(md_ctx *ctx) {
     if (md_hostcall_frame(calls[index].sig, ctx->x, gd, (const uint8_t *)(uintptr_t)ctx->sp, darwin, &frame))
         return -MD_E2BIG;
     uint64_t ret[2];
+    const md_native_hostcall_lifecycle *hooks = atomic_load_explicit(&lifecycle, memory_order_acquire);
+    bool tracked = hooks && index < hooks->count && hooks->tracked[index];
+    if (tracked && hooks->before) hooks->before(ctx->thread->proc, index, ctx->x);
     uint64_t began = now_ns();
     md_hostcall_invoke(calls[index].fn, &frame, ret);
+    if (tracked && hooks->complete) hooks->complete(ctx->thread->proc, index, ctx->x, ret[0]);
     if (index < TIMED) {
         uint64_t took = now_ns() - began;
         atomic_fetch_add(&timing[index].calls, 1);

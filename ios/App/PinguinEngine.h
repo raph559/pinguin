@@ -1,4 +1,28 @@
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CGGeometry.h>
+
+CGSize PinguinRenderSize(CGSize target, NSInteger percent);
+// Frame generation while playing (the app's Frame gen button: NSUserDefaults "frameGeneration"), on a screen of 120 Hz
+// or more: a game then draws at half the screen's rate (MD_DISPLAY_HZ) and the app makes a frame between each two.
+BOOL PinguinFrameGeneration(void);
+// Its preset (NSUserDefaults PinguinFrameGenerationPresetKey): 0 performance (the default), 1 balanced, 2 quality.
+extern NSString *const PinguinFrameGenerationPresetKey;
+NSInteger PinguinFrameGenerationPreset(void);
+
+typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
+    PinguinBenchLightCounters = 1 << 0,
+    PinguinBenchAsyncPresent = 1 << 1,
+    PinguinBenchPushDescriptors = 1 << 2,  // zink with push descriptors, as before build 198 (pools by default)
+    PinguinBenchEagerReadback = 1 << 4,
+    PinguinBenchMesa = 1 << 5,
+    PinguinBenchNoFramebuffer = 1 << 6,
+    PinguinBenchQuayTrace = 1 << 7,
+    PinguinBenchWorldCopy = 1 << 8,
+    PinguinBenchNoPCSampling = 1 << 10,
+    PinguinBenchPassTrace = 1 << 11,
+    PinguinBenchDepthPredict = 1 << 12,
+    PinguinBenchFrameGeneration = 1 << 13,  // the screen makes a frame between each two (FrameGen.h); set by the app
+};
 
 // Runs Linux programs from the bundled NativeRoot through Pinguin. Output lines are prefixed "MD NATIVE " and go to
 // `line` on the main queue and to a log file in Application Support/Pinguin.
@@ -30,8 +54,15 @@
 // Minecraft 1.7.10, as a Linux PC runs it, on that Java (NativeSession.log).
 - (void)startMinecraftWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // The next Minecraft start is a bench (Bench.h): its game folder is mc1710/bench, with a fresh copy of the bench world
-// (the newest world when the first bench ran, kept in mc1710/bench-template) and fixed options.
+// and fixed options.
 @property(nonatomic) BOOL benchMinecraft;
+// Invoked on the client's runner queue with the Linux wait status, only for the next Minecraft bench.
+@property(nonatomic, copy) void (^benchClientDidExit)(int status);
+@property(nonatomic, readonly) BOOL hasRunningGuests;
+@property(nonatomic) PinguinBenchSettings benchSettings;
+@property(nonatomic) NSInteger benchFrameRate;
+@property(nonatomic) CGSize benchRenderSize;
+- (PinguinBenchSettings)defaultGLXSettings;
 // Application Support/Pinguin, where the logs are.
 - (NSURL *)supportDirectory;
 // Downloads and unpacks Valve's ARM64 Linux Steam client into the guest's home (SteamInstall.log). Runs no guest

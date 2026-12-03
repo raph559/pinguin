@@ -7,14 +7,18 @@
 #undef log
 #import <QuartzCore/QuartzCore.h>
 #import "Bench.h"
+#import "FrameGen.h"
+#import "PerformanceHUD.h"
 #import "PinguinEngine.h"
 #include "mdnative.h"
 #include "RFB.h"
 #include <stdatomic.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <objc/runtime.h>
 #include <os/lock.h>
 #include <stdio.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // The X server's screen, drawn with Metal. A frame is copied into one texture, the GPU copies that into the layer's
@@ -23,11 +27,29 @@
 // frame piled up at 1280x800 until backboardd aborted). Touches become pointer events, typed text key events. The
 // screen comes without the pointer, which a layer above it draws where the X server says it is, in its shape (a
 // controller moving it in menus must be seen); a program that hides it hides it here too.
-@interface Screen : UIView <UIKeyInput>
+typedef NS_ENUM(int, ScreenBenchOutput) {
+    ScreenBenchOutputDefault, ScreenBenchOutputNative, ScreenBenchOutputLinear, ScreenBenchOutputMetalFX
+};
+
+typedef struct {
+    double entered, beforeDrawable, acquired, encoded, shown;
+} QuayFrame;
+
+// Frame generation's presets (FrameGen.h), and none: the game's frames alone, each for two refreshes. Playing, the one
+// chosen (PinguinFrameGenerationPreset, in the same order) or none, from the HUD menu; on the bench, each in turn.
+typedef enum { GenerationPerformance, GenerationBalanced, GenerationQuality, GenerationOff, GenerationModes } GenerationMode;
+static NSString *const GenerationNames[GenerationModes] = {@"performance", @"balanced", @"quality", @"off"};
+static NSString *const GenerationTitles[GenerationModes] = {@"Performance", @"Balanced", @"Quality", @"Off"};
+static const FrameGenSetting GenerationSettings[GenerationOff] = {FrameGenSettingPerformance, FrameGenSettingBalanced,
+                                                                  FrameGenSettingQuality};
+
+@interface Screen : UIView <UIKeyInput, PerformanceHUDSource>
 @property(nonatomic) MDRFB *rfb;
 @property(nonatomic, strong) dispatch_queue_t input;
 @property(nonatomic, copy) void (^log)(NSString *line);
 @property(atomic) CGSize frameSize;  // the X screen's size in pixels, (0, 0) before the first frame
+@property(atomic) NSInteger benchFrameRate;
+- (void)askForFastRefresh;
 // Called on the RFB thread for each frame; returns NO when the frame was dropped.
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height;
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height;
@@ -36,11 +58,27 @@
 - (void)clickAtX:(unsigned)x y:(unsigned)y times:(unsigned)times;
 // The next frame straight from the GPU is saved as a PNG file at path (the bench's look at the menus).
 - (void)snapshotTo:(NSString *)path;
+- (void)startQuayTrace;
+- (NSData *)finishQuayTrace;
 // MetalFX (0) or the display's own stretching (1) for frames rendered smaller than the view, from the next frame.
 - (void)useUpscaler:(int)upscaler;
+- (void)setBenchOutput:(ScreenBenchOutput)output sourceSize:(CGSize)sourceSize targetSize:(CGSize)targetSize;
+- (NSString *)metalFXCapabilities;
 // The bench's frames: shown when the display can take one at once, else dropped, so a program draws as fast as it can
 // whatever the screen's refresh rate (60 Hz on an iPad, 120 on an iPhone 16 Pro), and devices compare.
 - (void)showUnpaced:(BOOL)unpaced;
+// The bench's frame generation (FrameGen.h). The check runs before the game, at its size, on the picture at path (or
+// made-up blocks when there is none); NO in *passed when it failed or was too slow.
+- (NSString *)checkFrameGeneration:(CGSize)size picture:(NSString *)path passed:(BOOL *)passed;
+// A frame made between each two of the game's, which draws at gameRate (half the screen's rate). With cycle (the
+// bench), the presets and none in turn, a screen report (5 s) each, so each 20 s of the run holds all four on much the
+// same scene; without, the chosen preset (playing). NO ends it. NO when the generator's shaders do not build on this
+// device.
+- (BOOL)generateFrames:(BOOL)generate gameRate:(NSInteger)gameRate cycle:(BOOL)cycle;
+@property(atomic, readonly) BOOL generating;      // frames are being made this session (generateFrames:)
+@property(atomic) int shownGeneration;            // while generating without cycle: the GenerationMode shown
+@property(atomic, copy) NSString *dumpDirectory;  // where a few made frames go with their neighbours (Bench-fg-*.png)
+- (NSString *)frameGenerationCheck;               // the check's report while generating, else nil
 @end
 
 // md_native_set_presenter's callback: guest Vulkan frames for the screen.
@@ -52,19 +90,38 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
 
 // The GPU's real time on everything the app commits, MoltenVK's work for guest Vulkan included: every command buffer
 // of the device's class gets a completion handler reading GPUStartTime and GPUEndTime (time_gpu replaces commit).
-// Buffers that overlap on the GPU count once: busy is the union of their spans, in completion order.
+// Buffers that overlap on the GPU count once: busy is the union of their spans, in completion order. The app's own
+// buffers for frame generation name their part (GPUPartNames); the busy time is also split by part, the rest being the
+// game's (MoltenVK's buffers), so the parts add up to the whole.
+enum { PartCopy, PartMade, PartMadeShown, PartGameShown, PartProbe };  // GPUPartNames' order
+static NSString *const GPUPartNames[] = {@"fg copy", @"fg made", @"fg made shown", @"fg game shown", @"fg probe"};
+enum { GPUParts = 1 + sizeof(GPUPartNames) / sizeof(GPUPartNames[0]) };  // [0]: the game's, [1 + PartCopy]...
 static os_unfair_lock gpu_lock = OS_UNFAIR_LOCK_INIT;
-static uint64_t gpu_busy_ns, gpu_buffers;
+static uint64_t gpu_busy_ns, gpu_buffers, gpu_part_ns[GPUParts];
+static uint64_t gpu_reported_ns, gpu_reported_buffers, gpu_reported_parts[GPUParts];
+static uint64_t gpu_taken_parts[GPUParts];  // the parts of what gpu_take last returned (its caller's thread)
 static CFTimeInterval gpu_last_end;
 static void (*original_commit)(id, SEL);
+
+static int gpu_part(NSString *label) {
+    if (![label hasPrefix:@"fg "]) return 0;
+    for (int i = 0; i < GPUParts - 1; i++)
+        if ([label isEqualToString:GPUPartNames[i]]) return i + 1;
+    return 0;
+}
 
 static void timed_commit(id buffer, SEL selector) {
     [(id<MTLCommandBuffer>)buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
         CFTimeInterval start = done.GPUStartTime, end = done.GPUEndTime;
         if (start <= 0 || end <= start) return;
+        int part = gpu_part(done.label);
         os_unfair_lock_lock(&gpu_lock);
         if (start < gpu_last_end) start = gpu_last_end;
-        if (end > start) gpu_busy_ns += (uint64_t)((end - start) * 1e9);
+        if (end > start) {
+            uint64_t ns = (uint64_t)((end - start) * 1e9);
+            gpu_busy_ns += ns;
+            gpu_part_ns[part] += ns;
+        }
         if (end > gpu_last_end) gpu_last_end = end;
         gpu_buffers++;
         os_unfair_lock_unlock(&gpu_lock);
@@ -83,11 +140,17 @@ static void time_gpu(id<MTLCommandQueue> queue) {
 // The GPU's busy time and command buffers since the last call.
 static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     os_unfair_lock_lock(&gpu_lock);
-    *busy_ns = gpu_busy_ns;
-    *buffers = gpu_buffers;
-    gpu_busy_ns = gpu_buffers = 0;
+    *busy_ns = gpu_busy_ns - gpu_reported_ns;
+    *buffers = gpu_buffers - gpu_reported_buffers;
+    gpu_reported_ns = gpu_busy_ns;
+    gpu_reported_buffers = gpu_buffers;
+    for (int i = 0; i < GPUParts; i++) {
+        gpu_taken_parts[i] = gpu_part_ns[i] - gpu_reported_parts[i];
+        gpu_reported_parts[i] = gpu_part_ns[i];
+    }
     os_unfair_lock_unlock(&gpu_lock);
 }
+
 
 @implementation Screen {
     uint8_t _buttons;
@@ -106,8 +169,20 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     CFTimeInterval _ticksSince;
     _Atomic uint64_t _directFrames, _copyNs;  // frames shown straight from the GPU, and the GPU's time copying them
     _Atomic uint64_t _scaledFrames;           // of those, enlarged by MetalFX
+    _Atomic uint64_t _sharpenedFrames;        // of those, sharpened before the display stretched them
     _Atomic uint64_t _viewPixels;             // the view's size in pixels, width << 32 | height (layoutSubviews)
-    _Atomic int _upscaler;                    // 0 MetalFX, 1 the display's own stretching (the Scale button)
+    _Atomic uint64_t _pendingDrawableSize;    // shared by the RFB and direct presenters
+    _Atomic int _upscaler;                    // the Scale button: 0 MetalFX, 1 the display's own stretching, 2 the
+                                              // same after a sharpening pass
+    id<MTLRenderPipelineState> _sharpenPipeline;
+    atomic_bool _sharpenFailed;               // the pass could not be built: frames are copied as they are
+    _Atomic ScreenBenchOutput _benchOutput;
+    CGSize _benchSourceSize, _benchTargetSize;  // configured between sessions before publishing _benchOutput
+    _Atomic uint64_t _benchFrames;            // successful requested path (high 32), direct frames (low 32)
+    _Atomic uint64_t _benchDrawableNs, _benchCompletionNs;
+    atomic_bool _benchScaleFailed;
+    id<MTLRenderPipelineState> _linearPipeline;
+    id<MTLTexture> _scaleTarget;              // private output when the drawable cannot be used directly
     atomic_bool _unpaced;                     // showUnpaced:
     _Atomic int _waiting;                     // frames handed to the display and not yet on screen (when unpaced)
     _Atomic uint64_t _dropped;                // frames not shown, unpaced, because the display had one waiting
@@ -116,10 +191,40 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     CGSize _scalerIn, _scalerOut;
     os_unfair_lock _snapshotLock;
     NSString *_snapshotPath;  // where the next direct frame goes as a PNG file (snapshotTo:)
+    os_unfair_lock _hudFrameLock;
+    atomic_uint _hudEpoch;
+    double _hudLastPresent;
+    PerformanceFrameSample _hudFrames;
+    atomic_bool _traceQuay;
+    NSMutableData *_quayFrames;  // guarded by _hudFrameLock, written to disk after the walk
     CALayer *_pointer;
     dispatch_source_t _pointerTimer;
     uint32_t _pointerSerial;
     BOOL _pointerShown;
+    // Frame generation (generateFrames:). The presenter thread alone uses _generatorWasMode, _lastGameFrameAt, the
+    // dump and probe counters; the 5 s report reads the rest.
+    FrameGenerator *_generator;
+    NSString *_generatorCheck;
+    atomic_bool _generate, _generationCycles;
+    _Atomic int _generationMode;  // the GenerationMode now (on the bench, in this 5 s)
+    _Atomic long _gameRate;
+    unsigned _generationReports;
+    int _generatorWasMode;
+    uint64_t _lastGameFrameAt;
+    double _gameInterval;      // the game's recent frame interval in seconds (a running mean), 0 after a break
+    unsigned _madeSinceReset;  // made frames since the generator last started over (with no motion from before)
+    double _lastDumpAt;
+    unsigned _madeSinceProbe;
+    _Atomic unsigned _dumps[GenerationOff];  // written, for each preset (once the pair is known to have moved)
+    atomic_bool _dumping;                    // one is being made
+    _Atomic uint64_t _generatedFrames, _measuredFrames, _motionMilli, _costMicro, _cutFrames, _presenterNs;
+    _Atomic uint64_t _spanNs[2];  // the GPU spans of the copies and of the made frames' work
+    _Atomic uint64_t _lastMotionMilli;
+    os_unfair_lock _cadenceLock;  // what the display did with each frame, from its presented handlers; the probe
+    double _lastShownAt, _gapSum[2], _gapMax, _latencySum;  // [0] before a game frame, [1] before a made one
+    unsigned _gapCount[2], _gapLong, _latencyCount, _notShown;
+    double _probeSum, _probeMin;  // microseconds
+    unsigned _probeCount;
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -131,8 +236,12 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         if (_commands) time_gpu(_commands);
         _fastestRate = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         atomic_store(&_frameRate, (long)_fastestRate);
-        atomic_store(&_upscaler, [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] == 1 ? 1 : 0);
+        NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
+        atomic_store(&_upscaler, upscaler == 1 || upscaler == 2 ? (int)upscaler : 0);
         _snapshotLock = OS_UNFAIR_LOCK_INIT;
+        _hudFrameLock = OS_UNFAIR_LOCK_INIT;
+        _cadenceLock = OS_UNFAIR_LOCK_INIT;
+        atomic_init(&_hudEpoch, 0);
         CAMetalLayer *layer = (CAMetalLayer *)self.layer;
         layer.device = _device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -230,12 +339,14 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 // pass through the X server or the CPU. Called on the guest's presenting thread; returns once the copy is done, or NO
 // for a texture this layer cannot take (that program's frames then go through the X server).
 // A frame rendered smaller than the view (the Render button) is enlarged to the view's pixels by MetalFX's spatial
-// scaler, which sharpens edges, unless the Scale button says linear (NSUserDefaults "upscaler" 1): the frame is then
-// copied as it is and the display stretches it. MetalFX needs iOS 16 and a frame the GPU can read in a shader.
+// scaler, which sharpens edges, unless the Scale button says linear or sharp (NSUserDefaults "upscaler" 1 or 2): the
+// frame then keeps its size in the drawable (copied, or sharpened: placeFrame:) and the display stretches it. MetalFX
+// needs iOS 16 and a frame the GPU can read in a shader.
 - (CGSize)outputFor:(unsigned)width height:(unsigned)height texture:(id<MTLTexture>)texture {
     CGSize same = CGSizeMake(width, height);
     // Not for the bench, whose frames compare from one device to another.
-    if (atomic_load(&_upscaler) != 0 || atomic_load(&_unpaced) || !(texture.usage & MTLTextureUsageShaderRead)) return same;
+    if (atomic_load(&_upscaler) != 0 || atomic_load(&_unpaced) || self.benchFrameRate ||
+        !(texture.usage & MTLTextureUsageShaderRead)) return same;
     uint64_t view = atomic_load(&_viewPixels);
     double k = MIN((double)(view >> 32) / width, (double)(view & 0xffffffffu) / height);
     if (k < 1.05) return same;
@@ -245,6 +356,17 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         return same;
     }
     return CGSizeMake((double)(((unsigned)lround(width * k)) & ~1u), (double)(((unsigned)lround(height * k)) & ~1u));
+}
+
+static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<MTLTexture> dest,
+                         NSUInteger width, NSUInteger height) {
+    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+    if (!blit) return NO;
+    [blit copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(width, height, 1) toTexture:dest destinationSlice:0
+         destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    return YES;
 }
 
 - (BOOL)upscale:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height
@@ -260,20 +382,164 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         d.outputTextureFormat = output.pixelFormat;
         d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;  // sRGB values in a UNORM texture
         _scaler = [d newSpatialScalerWithDevice:_device];
+        _scaleTarget = nil;
         _scalerIn = CGSizeMake(width, height);
         _scalerOut = CGSizeMake(output.width, output.height);
         if (!_scaler) return NO;
     }
     id<MTLFXSpatialScaler> scaler = _scaler;
-    if ((texture.usage & scaler.colorTextureUsage) != scaler.colorTextureUsage ||
-        (output.usage & scaler.outputTextureUsage) != scaler.outputTextureUsage)
-        return NO;
+    if ((texture.usage & scaler.colorTextureUsage) != scaler.colorTextureUsage) return NO;
+    id<MTLTexture> target = output;
+    if (output.storageMode != MTLStorageModePrivate ||
+        (output.usage & scaler.outputTextureUsage) != scaler.outputTextureUsage) {
+        if (!_scaleTarget) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:output.pixelFormat
+                                            width:output.width height:output.height mipmapped:NO];
+            d.storageMode = MTLStorageModePrivate;
+            d.usage = scaler.outputTextureUsage;
+            _scaleTarget = [_device newTextureWithDescriptor:d];
+            if (!_scaleTarget) return NO;
+        }
+        target = _scaleTarget;
+    }
     scaler.colorTexture = texture;
-    scaler.outputTexture = output;
+    scaler.outputTexture = target;
     scaler.inputContentWidth = width;
     scaler.inputContentHeight = height;
     [scaler encodeToCommandBuffer:buffer];
+    scaler.colorTexture = nil;
+    scaler.outputTexture = nil;
+    return target == output || copy_texture(buffer, target, output, output.width, output.height);
+}
+
+- (BOOL)linearScale:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height
+                 to:(id<MTLTexture>)output in:(id<MTLCommandBuffer>)buffer {
+    if (!(source.usage & MTLTextureUsageShaderRead)) return NO;
+    if (!_linearPipeline) {
+        NSString *code = @"#include <metal_stdlib>\nusing namespace metal;\n"
+            @"vertex float4 scaleVertex(uint v [[vertex_id]]) {\n"
+            @"    float2 p = float2((v << 1) & 2, v & 2);\n"
+            @"    return float4(p * 2.0f - 1.0f, 0.0f, 1.0f);\n"
+            @"}\n"
+            @"fragment float4 scaleFragment(float4 pos [[position]], texture2d<float> image [[texture(0)]],\n"
+            @"                              constant float2 &ratio [[buffer(0)]]) {\n"
+            @"    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);\n"
+            @"    return image.sample(s, pos.xy * ratio);\n"
+            @"}";
+        NSError *error = nil;
+        id<MTLLibrary> library = [_device newLibraryWithSource:code options:nil error:&error];
+        if (library) {
+            MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+            desc.vertexFunction = [library newFunctionWithName:@"scaleVertex"];
+            desc.fragmentFunction = [library newFunctionWithName:@"scaleFragment"];
+            desc.colorAttachments[0].pixelFormat = output.pixelFormat;
+            _linearPipeline = [_device newRenderPipelineStateWithDescriptor:desc error:&error];
+        }
+        if (!_linearPipeline) {
+            [self failBenchScale:error.localizedDescription ?: @"could not build the bilinear pipeline"];
+            return NO;
+        }
+    }
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = output;
+    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> draw = [buffer renderCommandEncoderWithDescriptor:pass];
+    if (!draw) return NO;
+    float ratio[2] = {(float)width / output.width, (float)height / output.height};
+    [draw setRenderPipelineState:_linearPipeline];
+    [draw setFragmentTexture:source atIndex:0];
+    [draw setFragmentBytes:ratio length:sizeof(ratio) atIndex:0];
+    [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [draw endEncoding];
     return YES;
+}
+
+// Scale: sharp. A frame rendered smaller than the view keeps its size, as with linear, and the display stretches it,
+// which softens it; on its way into the drawable it is sharpened first, so it looks less blurred once stretched. Each
+// pixel moves away from its four neighbours (an unsharp mask), by less where they already differ much (contrast
+// adaptive, the idea of AMD's CAS): flat areas and soft edges gain detail, hard edges get no halo or clipping. One
+// pass at the rendered size, five reads a pixel. Not for the bench, whose frames compare from one device to another.
+- (BOOL)sharpens:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height {
+    if (atomic_load(&_upscaler) != 2 || atomic_load(&_sharpenFailed) || atomic_load(&_unpaced) || self.benchFrameRate ||
+        atomic_load(&_benchOutput) || !(source.usage & MTLTextureUsageShaderRead) || !width || !height) return NO;
+    uint64_t view = atomic_load(&_viewPixels);
+    return MIN((double)(view >> 32) / width, (double)(view & 0xffffffffu) / height) >= 1.05;
+}
+
+- (BOOL)sharpen:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height to:(id<MTLTexture>)output
+             in:(id<MTLCommandBuffer>)buffer {
+    if (!_sharpenPipeline) {
+        NSString *code = @"#include <metal_stdlib>\nusing namespace metal;\n"
+            @"struct Sharpen { int2 last; float peak; };\n"
+            @"vertex float4 sharpenVertex(uint v [[vertex_id]]) {\n"
+            @"    float2 p = float2((v << 1) & 2, v & 2);\n"
+            @"    return float4(p * 2.0f - 1.0f, 0.0f, 1.0f);\n"
+            @"}\n"
+            @"fragment float4 sharpenFragment(float4 pos [[position]], texture2d<float, access::read> image [[texture(0)]],\n"
+            @"                                constant Sharpen &k [[buffer(0)]]) {\n"
+            @"    int2 p = int2(pos.xy);\n"
+            @"    float3 c = image.read(uint2(p)).rgb;\n"
+            @"    float3 n = image.read(uint2(clamp(p + int2(0, -1), int2(0), k.last))).rgb;\n"
+            @"    float3 s = image.read(uint2(clamp(p + int2(0, 1), int2(0), k.last))).rgb;\n"
+            @"    float3 w = image.read(uint2(clamp(p + int2(-1, 0), int2(0), k.last))).rgb;\n"
+            @"    float3 e = image.read(uint2(clamp(p + int2(1, 0), int2(0), k.last))).rgb;\n"
+            @"    float3 lo = min(c, min(min(n, s), min(w, e)));\n"
+            @"    float3 hi = max(c, max(max(n, s), max(w, e)));\n"
+            // How far the pixel can move before it clips, against the local range: 1 where the five agree, 0 on a hard edge.
+            @"    float3 room = sqrt(saturate(min(lo, 1.0f - hi) / max(hi, float3(1.0f / 256.0f))));\n"
+            @"    float3 weight = room * k.peak;\n"
+            @"    return float4(saturate((c + weight * (n + s + w + e)) / (1.0f + 4.0f * weight)), 1.0f);\n"
+            @"}";
+        NSError *error = nil;
+        id<MTLLibrary> library = [_device newLibraryWithSource:code options:nil error:&error];
+        if (library) {
+            MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+            desc.vertexFunction = [library newFunctionWithName:@"sharpenVertex"];
+            desc.fragmentFunction = [library newFunctionWithName:@"sharpenFragment"];
+            desc.colorAttachments[0].pixelFormat = output.pixelFormat;
+            _sharpenPipeline = [_device newRenderPipelineStateWithDescriptor:desc error:&error];
+        }
+        if (!_sharpenPipeline) {
+            atomic_store(&_sharpenFailed, true);
+            NSString *why = error.localizedDescription ?: @"no pipeline";
+            void (^log)(NSString *) = self.log;
+            if (log)
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    log([@"MD NATIVE screen: the sharpening pass could not be built; frames are copied as they are: "
+                         stringByAppendingString:why]);
+                });
+            return NO;
+        }
+    }
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = output;
+    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> draw = [buffer renderCommandEncoderWithDescriptor:pass];
+    if (!draw) return NO;
+    // The strength: the neighbours' weight where the five agree, -1/8 (light) to -1/5 (strong); here the middle.
+    // Laid out as the shader's Sharpen, padded to its 16 bytes.
+    struct { int32_t last[2]; float peak, pad; } k = {{(int32_t)width - 1, (int32_t)height - 1}, -1.0f / 6.5f, 0};
+    [draw setRenderPipelineState:_sharpenPipeline];
+    [draw setViewport:(MTLViewport){0, 0, width, height, 0, 1}];
+    [draw setFragmentTexture:source atIndex:0];
+    [draw setFragmentBytes:&k length:sizeof(k) atIndex:0];
+    [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [draw endEncoding];
+    return YES;
+}
+
+// A frame into a drawable of its own size (Render 100%, or Scale linear or sharp): sharpened when Scale says so and
+// the display will stretch it, else copied.
+- (BOOL)placeFrame:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height to:(id<MTLTexture>)output
+                in:(id<MTLCommandBuffer>)buffer {
+    if ([self sharpens:source width:width height:height] &&
+        [self sharpen:source width:width height:height to:output in:buffer]) {
+        atomic_fetch_add(&_sharpenedFrames, 1);
+        return YES;
+    }
+    return copy_texture(buffer, source, output, width, height);
 }
 
 - (void)layoutSubviews {
@@ -284,6 +550,57 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 }
 
 - (void)useUpscaler:(int)upscaler { atomic_store(&_upscaler, upscaler); }
+
+- (BOOL)drawableSizeReady:(CGSize)size {
+    CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+    if (!atomic_load(&_pendingDrawableSize) && CGSizeEqualToSize(layer.drawableSize, size)) return YES;
+    uint64_t key = (uint64_t)size.width << 32 | (uint32_t)size.height;
+    if (atomic_exchange(&_pendingDrawableSize, key) != key) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            uint64_t expected = key;
+            if (atomic_compare_exchange_strong(&self->_pendingDrawableSize, &expected, 0))
+                layer.drawableSize = size;
+        });
+    }
+    return NO;
+}
+
+- (void)setBenchOutput:(ScreenBenchOutput)output sourceSize:(CGSize)sourceSize targetSize:(CGSize)targetSize {
+    _benchSourceSize = sourceSize;
+    _benchTargetSize = targetSize;
+    os_unfair_lock_lock(&_snapshotLock);
+    _snapshotPath = nil;
+    os_unfair_lock_unlock(&_snapshotLock);
+    atomic_store(&_benchFrames, 0);
+    atomic_store(&_benchDrawableNs, 0);
+    atomic_store(&_benchCompletionNs, 0);
+    atomic_store(&_benchScaleFailed, false);
+    atomic_store(&_benchOutput, output);
+}
+
+- (NSString *)metalFXCapabilities {
+    BOOL spatial = NO, temporal = NO, interpolation = NO;
+    if (_device) {
+        if (@available(iOS 16.0, *)) {
+            spatial = [MTLFXSpatialScalerDescriptor supportsDevice:_device];
+            temporal = [MTLFXTemporalScalerDescriptor supportsDevice:_device];
+        }
+        if (@available(iOS 26.0, *)) {
+            Class descriptor = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
+            interpolation = [descriptor respondsToSelector:@selector(supportsDevice:)] && [descriptor supportsDevice:_device];
+        }
+    }
+    return [NSString stringWithFormat:@"MD NATIVE MetalFX: %@, spatial %@, temporal %@, frame interpolation %@",
+            _device.name ?: @"no Metal device", spatial ? @"yes" : @"no", temporal ? @"yes" : @"no",
+            interpolation ? @"yes" : @"no"];
+}
+
+- (void)failBenchScale:(NSString *)reason {
+    if (atomic_exchange(&_benchScaleFailed, true)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.log) self.log([@"MD NATIVE FAIL bench: " stringByAppendingString:reason]);
+    });
+}
 
 - (void)showUnpaced:(BOOL)unpaced {
     atomic_store(&_unpaced, unpaced);
@@ -296,9 +613,9 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     os_unfair_lock_unlock(&_snapshotLock);
 }
 
-static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSString *path) {
+static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSUInteger rowBytes, NSString *path) {
     CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate(pixels.contents, width, height, 8, width * 4, rgb,
+    CGContextRef context = CGBitmapContextCreate(pixels.contents, width, height, 8, rowBytes, rgb,
                                                  kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
     CGImageRef image = context ? CGBitmapContextCreateImage(context) : NULL;
     if (image) [UIImagePNGRepresentation([UIImage imageWithCGImage:image]) writeToFile:path atomically:YES];
@@ -307,36 +624,136 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
     CGColorSpaceRelease(rgb);
 }
 
+- (void)setHUDFrameTracking:(BOOL)enabled {
+    os_unfair_lock_lock(&_hudFrameLock);
+    unsigned epoch = atomic_load(&_hudEpoch);
+    if ((epoch & 1) != enabled) {
+        _hudFrames = (PerformanceFrameSample){0};
+        _hudLastPresent = 0;
+        atomic_store(&_hudEpoch, epoch + 1);
+    }
+    os_unfair_lock_unlock(&_hudFrameLock);
+}
+
+- (PerformanceFrameSample)takeHUDFrameSample {
+    os_unfair_lock_lock(&_hudFrameLock);
+    PerformanceFrameSample sample = _hudFrames;
+    _hudFrames = (PerformanceFrameSample){0};
+    os_unfair_lock_unlock(&_hudFrameLock);
+    return sample;
+}
+
+- (void)startQuayTrace {
+    os_unfair_lock_lock(&_hudFrameLock);
+    _quayFrames = [NSMutableData dataWithCapacity:120 * 120 * sizeof(QuayFrame)];
+    atomic_store(&_traceQuay, true);
+    os_unfair_lock_unlock(&_hudFrameLock);
+}
+
+- (NSData *)finishQuayTrace {
+    atomic_store(&_traceQuay, false);
+    os_unfair_lock_lock(&_hudFrameLock);
+    NSData *frames = _quayFrames;
+    _quayFrames = nil;
+    os_unfair_lock_unlock(&_hudFrameLock);
+    return frames;
+}
+
+- (uint64_t)hudGPUBusyNanoseconds {
+    os_unfair_lock_lock(&gpu_lock);
+    uint64_t total = gpu_busy_ns;
+    os_unfair_lock_unlock(&gpu_lock);
+    return total;
+}
+
+- (void)trackHUDDrawable:(id<MTLDrawable>)drawable {
+    unsigned epoch = atomic_load_explicit(&_hudEpoch, memory_order_relaxed);
+    if (!(epoch & 1)) return;
+    [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+        double now = shown.presentedTime;
+        if (now <= 0) return;
+        os_unfair_lock_lock(&self->_hudFrameLock);
+        if (epoch == atomic_load(&self->_hudEpoch) && now > self->_hudLastPresent) {
+            self->_hudFrames.frames++;
+            if (self->_hudLastPresent) {
+                double interval = now - self->_hudLastPresent;
+                self->_hudFrames.intervals++;
+                self->_hudFrames.intervalSeconds += interval;
+                self->_hudFrames.longestSeconds = MAX(interval, self->_hudFrames.longestSeconds);
+            }
+            self->_hudLastPresent = now;
+        }
+        os_unfair_lock_unlock(&self->_hudFrameLock);
+    }];
+}
+
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height {
+    double entered = atomic_load_explicit(&_traceQuay, memory_order_relaxed) ? CACurrentMediaTime() : 0;
+    ScreenBenchOutput mode = atomic_load(&_benchOutput);
     if (!_device || texture.device != _device || texture.pixelFormat != MTLPixelFormatBGRA8Unorm ||
-        texture.width < width || texture.height < height)
+        texture.width < width || texture.height < height) {
+        if (mode) [self failBenchScale:@"the swapchain texture is incompatible with the direct presenter"];
         return NO;
+    }
     atomic_store(&_directAt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
     if (!atomic_exchange(&_rateWanted, true)) dispatch_async(dispatch_get_main_queue(), ^{ [self askForFastRefresh]; });
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
-    CGSize size = CGSizeMake(width, height), output = [self outputFor:width height:height texture:texture];
-    if (!CGSizeEqualToSize(_directSize, size) || !CGSizeEqualToSize(_outputSize, output)) {
-        _directSize = size;
-        _outputSize = output;
-        self.frameSize = size;  // the X screen's: touches map to it
-        dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = output; });
-        return YES;  // dropped: the drawables get the new size first
+    CGSize size = CGSizeMake(width, height);
+    CGSize output = mode ? _benchTargetSize : [self outputFor:width height:height texture:texture];
+    if (mode) {
+        if (!CGSizeEqualToSize(size, _benchSourceSize)) {
+            [self failBenchScale:[NSString stringWithFormat:@"unexpected input texture %ux%u, expected %.0fx%.0f",
+                                  width, height, _benchSourceSize.width, _benchSourceSize.height]];
+            return YES;
+        }
+        if (mode == ScreenBenchOutputNative && !CGSizeEqualToSize(size, output)) {
+            [self failBenchScale:@"the native copy requires equal render and output dimensions"];
+            return YES;
+        }
     }
+    _directSize = size;
+    _outputSize = output;
+    if (!CGSizeEqualToSize(self.frameSize, size)) self.frameSize = size;
+    if (![self drawableSizeReady:output]) return YES;
     // Unpaced (the bench), a frame the display cannot take at once is dropped rather than waited for: one handed over
     // and not yet on screen is the most, so a drawable is always free.
     BOOL unpaced = atomic_load(&_unpaced);
     if (unpaced && atomic_load(&_waiting) > 0) {
         atomic_fetch_add(&_dropped, 1);
         atomic_fetch_add(&_directFrames, 1);
+        if (mode) atomic_fetch_add(&_benchFrames, 1);
         return YES;
     }
+    if (atomic_load(&_generate) && !unpaced && mode == ScreenBenchOutputDefault) {
+        [self presentGenerating:texture width:width height:height output:output tracing:entered];
+        return YES;
+    }
+    uint64_t drawableStart = mode ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+    double beforeDrawable = entered ? CACurrentMediaTime() : 0;
     id<CAMetalDrawable> drawable = [layer nextDrawable];
-    if (!drawable || drawable.texture.width != output.width || drawable.texture.height != output.height) return YES;
+    double acquired = entered ? CACurrentMediaTime() : 0;
+    uint64_t drawableNs = mode ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - drawableStart : 0;
+    if (!drawable || drawable.texture.width != output.width || drawable.texture.height != output.height) {
+        if (mode) atomic_fetch_add(&_benchFrames, 1);
+        return YES;
+    }
     id<MTLCommandBuffer> buffer = [_commands commandBuffer];
     BOOL scaled = NO;
-    if (output.width != width) {
+    if (mode == ScreenBenchOutputLinear) {
+        if (![self linearScale:texture width:width height:height to:drawable.texture in:buffer]) {
+            [self failBenchScale:@"could not encode bilinear scaling"];
+            return YES;
+        }
+    } else if (mode == ScreenBenchOutputMetalFX || output.width != width || output.height != height) {
         if (@available(iOS 16.0, *)) scaled = [self upscale:texture width:width height:height to:drawable.texture in:buffer];
         if (!scaled) {
+            if (mode) {
+                [self failBenchScale:[NSString stringWithFormat:
+                    @"MetalFX could not encode %ux%u to %lux%lu (texture usages 0x%lx/0x%lx)",
+                    width, height, (unsigned long)drawable.texture.width, (unsigned long)drawable.texture.height,
+                    (unsigned long)texture.usage, (unsigned long)drawable.texture.usage]];
+                return YES;
+            }
             // MetalFX would not take these textures: the frame is copied as it is from the next one on.
             atomic_store(&_upscaler, 1);
             void (^log)(NSString *) = self.log;
@@ -346,26 +763,38 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
                 });
             return YES;
         }
-        atomic_fetch_add(&_scaledFrames, 1);
-    } else {
-        id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
-        [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0
-             destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-        [blit endEncoding];
+    } else if (!(mode ? copy_texture(buffer, texture, drawable.texture, width, height)
+                      : [self placeFrame:texture width:width height:height to:drawable.texture in:buffer])) {
+        if (mode) [self failBenchScale:@"could not encode the native frame copy"];
+        return YES;
     }
     os_unfair_lock_lock(&_snapshotLock);
     NSString *snapshot = _snapshotPath;
     _snapshotPath = nil;
     os_unfair_lock_unlock(&_snapshotLock);
-    id<MTLBuffer> pixels = snapshot ? [_device newBufferWithLength:(NSUInteger)width * height * 4
+    id<MTLTexture> captured = mode ? drawable.texture : texture;
+    unsigned pngW = mode ? (unsigned)output.width : width, pngH = mode ? (unsigned)output.height : height;
+    NSUInteger rowBytes = ((NSUInteger)pngW * 4 + 255) & ~(NSUInteger)255;
+    id<MTLBuffer> pixels = snapshot ? [_device newBufferWithLength:rowBytes * pngH
                                                            options:MTLResourceStorageModeShared] : nil;
+    if (mode && snapshot && !pixels) [self failBenchScale:@"could not allocate the output capture"];
     if (pixels) {
         id<MTLBlitCommandEncoder> copy = [buffer blitCommandEncoder];
-        [copy copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake(width, height, 1) toBuffer:pixels destinationOffset:0
-       destinationBytesPerRow:width * 4 destinationBytesPerImage:(NSUInteger)width * height * 4];
+        if (mode && !copy) [self failBenchScale:@"could not encode the output capture"];
+        [copy copyFromTexture:captured sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(pngW, pngH, 1) toBuffer:pixels destinationOffset:0
+       destinationBytesPerRow:rowBytes destinationBytesPerImage:rowBytes * pngH];
         [copy endEncoding];
+    }
+    if (entered) {
+        double encoded = CACurrentMediaTime();
+        [drawable addPresentedHandler:^(id<MTLDrawable> displayed) {
+            QuayFrame frame = {entered, beforeDrawable, acquired, encoded, displayed.presentedTime};
+            if (frame.shown <= 0) return;
+            os_unfair_lock_lock(&self->_hudFrameLock);
+            [self->_quayFrames appendBytes:&frame length:sizeof(frame)];
+            os_unfair_lock_unlock(&self->_hudFrameLock);
+        }];
     }
     if (unpaced) {
         _Atomic int *waiting = &_waiting;
@@ -373,31 +802,403 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
         [drawable addPresentedHandler:^(id<MTLDrawable> shown) { atomic_fetch_sub(waiting, 1); }];
         [buffer presentDrawable:drawable];
     } else {
-        // At the screen's fastest rate: without saying so, iOS kept the display at 60 Hz for these frames.
-        [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)atomic_load(&_frameRate)];
+        [self trackHUDDrawable:drawable];
+        long hz = atomic_load(&_frameRate);
+        // On a 60 Hz panel at full rate, Vulkan already paces the producer and the next refresh is the earliest slot.
+        if (_fastestRate == 60 && hz == 60) [buffer presentDrawable:drawable];
+        else [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)hz];
     }
     [buffer commit];
+    uint64_t completionStart = mode ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
     [buffer waitUntilCompleted];  // the guest may draw into its image again once this returns
+    if (mode) {
+        uint64_t completionNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - completionStart;
+        if (buffer.status != MTLCommandBufferStatusCompleted) {
+            [self failBenchScale:buffer.error.localizedDescription ?: @"the GPU failed the output command buffer"];
+            return YES;
+        }
+        atomic_fetch_add(&_benchDrawableNs, drawableNs);
+        atomic_fetch_add(&_benchCompletionNs, completionNs);
+        atomic_fetch_add(&_benchFrames, (UINT64_C(1) << 32) + 1);
+    }
+    if (scaled) atomic_fetch_add(&_scaledFrames, 1);
     if (buffer.GPUEndTime > buffer.GPUStartTime)
         atomic_fetch_add(&_copyNs, (uint64_t)((buffer.GPUEndTime - buffer.GPUStartTime) * 1e9));
     atomic_fetch_add(&_directFrames, 1);
     if (pixels)
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ write_png(pixels, width, height, snapshot); });
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ write_png(pixels, pngW, pngH, rowBytes, snapshot); });
     return YES;
+}
+
+- (NSString *)checkFrameGeneration:(CGSize)size picture:(NSString *)path passed:(BOOL *)passed {
+    *passed = NO;
+    NSString *error = nil;
+    if (!_generator) _generator = [FrameGenerator generatorWithDevice:_device error:&error];
+    if (!_generator) {
+        _generatorCheck = [@"frame generation check: " stringByAppendingString:error ?: @"no generator"];
+        return _generatorCheck;
+    }
+    UIImage *image = path ? [UIImage imageWithContentsOfFile:path] : nil;
+    NSString *report = [_generator checkWithQueue:_commands width:(unsigned)size.width height:(unsigned)size.height
+                                          picture:image.CGImage budget:4.0 passed:passed];
+    _generatorCheck = image ? report : [report stringByAppendingString:@" (on made-up blocks: no saved frame)"];
+    return _generatorCheck;
+}
+
+- (BOOL)generateFrames:(BOOL)generate gameRate:(NSInteger)gameRate cycle:(BOOL)cycle {
+    if (generate && !_generator) _generator = [FrameGenerator generatorWithDevice:_device error:NULL];
+    atomic_store(&_gameRate, (long)gameRate);
+    _generationReports = 0;
+    for (int i = 0; i < GenerationOff; i++) atomic_store(&_dumps[i], 0);
+    _madeSinceProbe = 0;
+    _lastDumpAt = 0;
+    _lastGameFrameAt = 0;
+    atomic_store(&_generationCycles, cycle);
+    atomic_store(&_generationMode, cycle ? 0 : (int)PinguinFrameGenerationPreset());
+    atomic_store(&_generate, generate && _generator != nil);
+    return !generate || _generator != nil;
+}
+
+- (BOOL)generating { return atomic_load(&_generate); }
+- (int)shownGeneration { return atomic_load(&_generationMode); }
+- (void)setShownGeneration:(int)mode {
+    if (!atomic_load(&_generationCycles) && mode >= 0 && mode < GenerationModes) atomic_store(&_generationMode, mode);
+}
+
+- (NSString *)frameGenerationCheck { return atomic_load(&_generate) ? _generatorCheck : nil; }
+
+// The frame (or one made between two) into the drawable: copied or sharpened (placeFrame:), or enlarged by MetalFX into
+// a larger drawable.
+- (BOOL)show:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height to:(id<CAMetalDrawable>)drawable
+          in:(id<MTLCommandBuffer>)buffer {
+    if (drawable.texture.width == width && drawable.texture.height == height)
+        return [self placeFrame:source width:width height:height to:drawable.texture in:buffer];
+    if (@available(iOS 16.0, *)) {
+        if ([self upscale:source width:width height:height to:drawable.texture in:buffer]) {
+            atomic_fetch_add(&_scaledFrames, 1);
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)timeCopy:(id<MTLCommandBuffer>)buffer {
+    _Atomic uint64_t *ns = &_copyNs;
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.GPUEndTime > done.GPUStartTime) atomic_fetch_add(ns, (uint64_t)((done.GPUEndTime - done.GPUStartTime) * 1e9));
+    }];
+}
+
+// Frame generation's copy (0) or a made frame's work (1): its GPU span goes to _spanNs.
+- (void)timeSpan:(int)which buffer:(id<MTLCommandBuffer>)buffer {
+    _Atomic uint64_t *ns = &_spanNs[which];
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.GPUEndTime > done.GPUStartTime) atomic_fetch_add(ns, (uint64_t)((done.GPUEndTime - done.GPUStartTime) * 1e9));
+    }];
+}
+
+static NSUInteger pixel_row_bytes(unsigned width) { return ((NSUInteger)width * 4 + 255) & ~(NSUInteger)255; }
+
+// Encodes copies of the textures' top-left width x height (BGRA) into new shared buffers, rows pixel_row_bytes apart;
+// nil when they could not all be made.
+- (NSArray<id<MTLBuffer>> *)copyOut:(NSArray<id<MTLTexture>> *)textures width:(unsigned)width height:(unsigned)height
+                                 in:(id<MTLCommandBuffer>)buffer {
+    NSUInteger rowBytes = pixel_row_bytes(width);
+    NSMutableArray<id<MTLBuffer>> *pixels = [NSMutableArray array];
+    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+    if (!blit) return nil;
+    for (id<MTLTexture> texture in textures) {
+        id<MTLBuffer> bytes = [_device newBufferWithLength:rowBytes * height options:MTLResourceStorageModeShared];
+        if (!bytes) break;
+        [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(width, height, 1) toBuffer:bytes destinationOffset:0
+       destinationBytesPerRow:rowBytes destinationBytesPerImage:rowBytes * height];
+        [pixels addObject:bytes];
+    }
+    [blit endEncoding];
+    return pixels.count == textures.count ? pixels : nil;
+}
+
+// PNG files of the textures' top-left width x height, written once the buffer has completed.
+- (void)save:(NSArray<id<MTLTexture>> *)textures to:(NSArray<NSString *> *)paths width:(unsigned)width
+      height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
+    NSArray<id<MTLBuffer>> *pixels = [self copyOut:textures width:width height:height in:buffer];
+    if (!pixels) return;
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status != MTLCommandBufferStatusCompleted) return;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            for (NSUInteger i = 0; i < pixels.count; i++)
+                write_png(pixels[i], width, height, pixel_row_bytes(width), paths[i]);
+        });
+    }];
+}
+
+// On the bench (dumpDirectory set): the two game frames a made frame came from and the made frame as shown, for
+// DumpsEach made frames of each preset. Only frames made with motion carried from earlier ones are taken (WarmFrames
+// since the generator last started over: the first after a start shows what playing rarely does), and the files are
+// written only when that frame's pair moved (3 px or more, not a cut). Encoded in a command buffer of its own after the
+// made frame's.
+enum { DumpsEach = 2, WarmFrames = 30 };
+- (void)dumpFrom:(FrameGenerator *)generator made:(id<MTLTexture>)made mode:(int)mode width:(unsigned)width
+          height:(unsigned)height {
+    id<MTLTexture> previous = generator.previous, latest = generator.latest;
+    NSString *directory = self.dumpDirectory;
+    if (!previous || !latest || !directory || mode < 0 || mode >= GenerationOff) return;
+    id<MTLCommandBuffer> buffer = [_commands commandBuffer];
+    NSArray<id<MTLBuffer>> *pixels = [self copyOut:@[previous, made, latest] width:width height:height in:buffer];
+    // The made frame's totals, copied before the generator uses their buffer again.
+    id<MTLBuffer> totals = [_device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> blit = pixels && totals ? [buffer blitCommandEncoder] : nil;
+    if (!blit) return;  // the buffer is dropped unsent
+    [blit copyFromBuffer:generator.lastTotals sourceOffset:0 toBuffer:totals destinationOffset:0 size:16];
+    [blit endEncoding];
+    NSArray<NSString *> *parts = @[@"1-before", @"2-shown", @"3-after"];
+    NSString *name = GenerationNames[mode];
+    atomic_store(&_dumping, YES);
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        FrameGenTotals t = [FrameGenerator totalsIn:totals];
+        if (done.status != MTLCommandBufferStatusCompleted || t.cut || t.motion < 3.0) {
+            atomic_store(&self->_dumping, NO);
+            return;
+        }
+        unsigned n = atomic_fetch_add(&self->_dumps[mode], 1) + 1;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            for (NSUInteger i = 0; i < pixels.count; i++) {
+                NSString *file = [NSString stringWithFormat:@"Bench-fg-%@-%u-%@.png", name, n, parts[i]];
+                write_png(pixels[i], width, height, pixel_row_bytes(width),
+                          [directory stringByAppendingPathComponent:file]);
+            }
+            atomic_store(&self->_dumping, NO);
+        });
+    }];
+    [buffer commit];
+}
+
+// When the display showed each frame: the intervals before game frames and before made ones, and how long a game frame
+// took from the presenter to the screen.
+- (void)watchShown:(id<MTLDrawable>)drawable made:(BOOL)made entered:(double)entered {
+    [drawable addPresentedHandler:^(id<MTLDrawable> done) {
+        double at = done.presentedTime;
+        os_unfair_lock_lock(&self->_cadenceLock);
+        if (at <= 0) {
+            self->_notShown++;
+        } else {
+            if (self->_lastShownAt > 0 && at > self->_lastShownAt) {
+                double gap = at - self->_lastShownAt;
+                self->_gapSum[made] += gap;
+                self->_gapCount[made]++;
+                self->_gapMax = MAX(self->_gapMax, gap);
+                if (gap > 0.025) self->_gapLong++;
+            }
+            self->_lastShownAt = MAX(self->_lastShownAt, at);
+            if (!made) {
+                self->_latencySum += at - entered;
+                self->_latencyCount++;
+            }
+        }
+        os_unfair_lock_unlock(&self->_cadenceLock);
+    }];
+}
+
+// With generation on: the game's frame is copied (the guest waits for that copy alone), a frame halfway between it and
+// the previous one is made and shown for a refresh, then the game's frame for a refresh. Off: the game's frame alone,
+// for two refreshes, as without generation.
+- (void)presentGenerating:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height output:(CGSize)output
+                  tracing:(double)traceEntered {
+    double entered = CACurrentMediaTime();
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+    FrameGenerator *generator = _generator;
+    int mode = atomic_load(&_generationMode);
+    BOOL on = generator && mode != GenerationOff;
+    double game = (double)MAX(atomic_load(&_gameRate), 1), display = (double)MAX(atomic_load(&_frameRate), 1);
+    // A frame long after the previous one (the game loading, or compiling) is not joined to it.
+    BOOL steady = _lastGameFrameAt && start - _lastGameFrameAt < (uint64_t)(2.5e9 / game);
+    if (steady) {
+        double gap = (start - _lastGameFrameAt) / 1e9;
+        _gameInterval = _gameInterval > 0 ? _gameInterval * 0.875 + gap * 0.125 : gap;
+    } else {
+        _gameInterval = 0;
+    }
+    _lastGameFrameAt = start;
+    if (mode != _generatorWasMode || !steady) {
+        [generator reset];
+        if (mode < GenerationOff) generator.setting = GenerationSettings[mode];
+        _madeSinceReset = 0;
+    }
+    _generatorWasMode = mode;
+    id<MTLCommandBuffer> copy = nil;
+    id<MTLTexture> latest = texture, dumped = nil;  // dumped: the made frame, when it is dumped (after the game's frame)
+    BOOL made = NO;
+    if (on) {
+        copy = [_commands commandBuffer];
+        copy.label = GPUPartNames[PartCopy];
+        if ([generator addFrame:texture width:width height:height in:copy]) {
+            latest = generator.latest;
+        } else {
+            [generator reset];
+            _madeSinceReset = 0;
+        }
+        [self timeSpan:0 buffer:copy];
+        [copy commit];
+        made = latest != texture && generator.ready;
+    }
+    if (made) {
+        // All stages in one command buffer, which carries the totals and any dump.
+        id<MTLCommandBuffer> work = [_commands commandBuffer];
+        work.label = GPUPartNames[PartMade];
+        id<MTLTexture> between = [generator encode:FrameGenAll in:work];
+        [self timeSpan:1 buffer:work];
+        id<MTLBuffer> totals = generator.lastTotals;
+        if (between) _madeSinceReset++;
+        if (between && self.dumpDirectory && atomic_load(&_dumps[mode]) < DumpsEach && !atomic_load(&_dumping) &&
+            _madeSinceReset >= WarmFrames && entered - _lastDumpAt >= 3 && atomic_load(&_lastMotionMilli) >= 3000)
+            dumped = between;
+        [work addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            if (done.status != MTLCommandBufferStatusCompleted) return;
+            FrameGenTotals t = [FrameGenerator totalsIn:totals];
+            atomic_fetch_add(&self->_measuredFrames, 1);
+            atomic_fetch_add(&self->_motionMilli, (uint64_t)(t.motion * 1e3));
+            atomic_fetch_add(&self->_costMicro, (uint64_t)(t.cost * 1e6));
+            if (t.cut) atomic_fetch_add(&self->_cutFrames, 1);
+            atomic_store(&self->_lastMotionMilli, (uint64_t)(t.motion * 1e3));
+        }];
+        [work commit];
+        // On the bench, about once a second, the clock probe right after the made frame's work.
+        if (atomic_load(&_generationCycles) && ++_madeSinceProbe >= 60) {
+            _madeSinceProbe = 0;
+            id<MTLCommandBuffer> probe = [_commands commandBuffer];
+            probe.label = GPUPartNames[PartProbe];
+            [generator encodeProbe:probe];
+            [probe addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                if (done.status != MTLCommandBufferStatusCompleted || done.GPUEndTime <= done.GPUStartTime) return;
+                double us = (done.GPUEndTime - done.GPUStartTime) * 1e6;
+                os_unfair_lock_lock(&self->_cadenceLock);
+                self->_probeMin = self->_probeCount ? MIN(self->_probeMin, us) : us;
+                self->_probeSum += us;
+                self->_probeCount++;
+                os_unfair_lock_unlock(&self->_cadenceLock);
+            }];
+            [probe commit];
+        }
+        id<CAMetalDrawable> drawable = between ? [layer nextDrawable] : nil;
+        made = drawable && drawable.texture.width == output.width && drawable.texture.height == output.height;
+        if (made) {
+            id<MTLCommandBuffer> buffer = [_commands commandBuffer];
+            buffer.label = GPUPartNames[PartMadeShown];
+            made = [self show:between width:width height:height to:drawable in:buffer];
+            if (made) {
+                [self trackHUDDrawable:drawable];
+                [self watchShown:drawable made:YES entered:0];
+                [buffer presentDrawable:drawable afterMinimumDuration:1.0 / display];
+                [self timeCopy:buffer];
+                [buffer commit];
+                atomic_fetch_add(&_generatedFrames, 1);
+            }
+        }
+    }
+    double beforeDrawable = CACurrentMediaTime();
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    double acquired = CACurrentMediaTime();
+    id<MTLCommandBuffer> buffer = nil;
+    if (drawable && drawable.texture.width == output.width && drawable.texture.height == output.height) {
+        buffer = [_commands commandBuffer];
+        buffer.label = GPUPartNames[PartGameShown];
+        if ([self show:latest width:width height:height to:drawable in:buffer]) {
+            os_unfair_lock_lock(&_snapshotLock);
+            NSString *snapshot = _snapshotPath;
+            _snapshotPath = nil;
+            os_unfair_lock_unlock(&_snapshotLock);
+            if (snapshot) [self save:@[latest] to:@[snapshot] width:width height:height in:buffer];
+            if (traceEntered) {
+                double encoded = CACurrentMediaTime();
+                [drawable addPresentedHandler:^(id<MTLDrawable> displayed) {
+                    QuayFrame frame = {traceEntered, beforeDrawable, acquired, encoded, displayed.presentedTime};
+                    if (frame.shown <= 0) return;
+                    os_unfair_lock_lock(&self->_hudFrameLock);
+                    [self->_quayFrames appendBytes:&frame length:sizeof(frame)];
+                    os_unfair_lock_unlock(&self->_hudFrameLock);
+                }];
+            }
+            [self trackHUDDrawable:drawable];
+            [self watchShown:drawable made:NO entered:entered];
+            // After a made frame, the game's frame waits about half the game's recent interval, in whole refreshes
+            // (at least one), so the two stay on screen about as long. At 32 game frames a second on a 120 Hz screen
+            // that is 2 refreshes each (16.7 ms, then the rest of the ~31 ms) rather than 8.3 ms then 23 ms, which
+            // looks like stutter. At 60 game frames it is one refresh, as before.
+            long refreshes = made ? MAX(1L, lround(_gameInterval * display / 2)) : 0;
+            double after = !made ? 1.0 / game : refreshes == 1 ? 1.0 / display : (refreshes - 0.5) / display;
+            [buffer presentDrawable:drawable afterMinimumDuration:after];
+            [self timeCopy:buffer];
+            [buffer commit];
+        } else {
+            buffer = nil;
+        }
+    }
+    if (dumped) {
+        _lastDumpAt = entered;
+        [self dumpFrom:generator made:dumped mode:mode width:width height:height];
+    }
+    if (latest == texture) [buffer waitUntilCompleted];  // the guest's own image was read: it may draw into it after
+    [copy waitUntilCompleted];
+    atomic_fetch_add(&_directFrames, 1);
+    atomic_fetch_add(&_presenterNs, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start);
+}
+
+// The 5 s report's part on frame generation, for the window that ended (then the counts start over).
+- (NSString *)generationReport:(double)seconds gameFrames:(uint64_t)frames {
+    int mode = atomic_load(&_generationMode);
+    uint64_t made = atomic_exchange(&_generatedFrames, 0);
+    uint64_t measured = atomic_exchange(&_measuredFrames, 0), motion = atomic_exchange(&_motionMilli, 0);
+    uint64_t cost = atomic_exchange(&_costMicro, 0), cuts = atomic_exchange(&_cutFrames, 0);
+    uint64_t presenter = atomic_exchange(&_presenterNs, 0);
+    double span[2];  // ms a made frame: the copy, and the made frame's work
+    for (int i = 0; i < 2; i++) {
+        uint64_t ns = atomic_exchange(&_spanNs[i], 0);
+        span[i] = measured ? ns / 1e6 / measured : 0;
+    }
+    double part[GPUParts];  // gpu_take's split of the GPU busy time, ms a game frame
+    for (int i = 0; i < GPUParts; i++) part[i] = frames ? gpu_taken_parts[i] / 1e6 / frames : 0;
+    os_unfair_lock_lock(&_cadenceLock);
+    double beforeGame = _gapCount[0] ? _gapSum[0] / _gapCount[0] : 0, beforeMade = _gapCount[1] ? _gapSum[1] / _gapCount[1] : 0;
+    double longest = _gapMax, latency = _latencyCount ? _latencySum / _latencyCount : 0;
+    unsigned over = _gapLong, missed = _notShown, shownGame = _gapCount[0], shownMade = _gapCount[1];
+    double probeMin = _probeCount ? _probeMin : 0, probeMean = _probeCount ? _probeSum / _probeCount : 0;
+    _gapSum[0] = _gapSum[1] = _gapMax = _latencySum = 0;
+    _gapCount[0] = _gapCount[1] = _gapLong = _notShown = _latencyCount = 0;
+    _probeSum = _probeMin = 0;
+    _probeCount = 0;
+    os_unfair_lock_unlock(&_cadenceLock);
+    return [NSString stringWithFormat:
+        @"; frame generation %@: %.1f made/s, their GPU %.2f ms each from start to end (copy %.2f), motion %.1f px, "
+        @"match %.3f, %llu cuts; GPU busy by part %.2f game, %.2f copy, %.2f made, %.2f made shown, %.2f game shown, "
+        @"%.2f probe ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
+        @"shown %.1f game and %.1f made frames/s, %.1f ms after the frame before for game frames, %.1f for made ones, "
+        @"longest %.0f ms, %u over 25 ms, %u not shown; game frame to screen %.1f ms; presenter %.2f ms a game frame "
+        @"(GPU busy above is per game frame)",
+        GenerationNames[mode], made / seconds, span[1], span[0],
+        measured ? motion / 1e3 / measured : 0.0, measured ? cost / 1e6 / measured : 0.0, cuts,
+        part[0], part[1 + PartCopy], part[1 + PartMade], part[1 + PartMadeShown], part[1 + PartGameShown],
+        part[1 + PartProbe],
+        probeMin, probeMean, _generator.checkProbeUs,
+        shownGame / seconds, shownMade / seconds, beforeGame * 1e3, beforeMade * 1e3, longest * 1e3, over, missed,
+        latency * 1e3, frames ? presenter / 1e6 / frames : 0.0];
 }
 
 // A display link asking for the screen's fastest refresh (ProMotion's 120 Hz) while frames come from the GPU: iOS
 // otherwise keeps an app's display at 60 Hz. It goes once they stop for a second, to spare the battery.
 - (void)askForFastRefresh {
-    if (_rateLink) return;
     // The FPS button's cap (NSUserDefaults "maxFps", which the engine passes on as MD_DISPLAY_HZ): the screen then
     // refreshes at that rate too.
-    NSInteger cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    // Generating frames, the screen runs at its fastest (the game at half that).
+    NSInteger cap = self.benchFrameRate ?: [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    if (atomic_load(&_unpaced) || atomic_load(&_generate)) cap = _fastestRate;
     atomic_store(&_frameRate, cap >= 24 && cap < _fastestRate ? cap : _fastestRate);
-    _rateLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(refreshTick:)];
+    BOOL create = _rateLink == nil;
+    if (create) _rateLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(refreshTick:)];
     float fastest = (float)atomic_load(&_frameRate);
     _rateLink.preferredFrameRateRange = CAFrameRateRangeMake(fastest > 80 ? 80 : fastest, fastest, fastest);
-    [_rateLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    if (create) [_rateLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
 - (void)refreshTick:(CADisplayLink *)link {
@@ -417,11 +1218,49 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
         // frame's whole time: near 100% busy, the GPU sets the rate.
         double per_frame = frames ? busy_ns / 1e6 / (double)frames : 0;
         uint64_t scaled = atomic_exchange(&_scaledFrames, 0), dropped = atomic_exchange(&_dropped, 0);
+        uint64_t sharpened = atomic_exchange(&_sharpenedFrames, 0);
         NSString *shown = scaled ? [NSString stringWithFormat:@", shown at %.0fx%.0f by MetalFX", _outputSize.width,
                                                               _outputSize.height]
-                                 : @"";
+                        : sharpened ? [NSString stringWithFormat:@", sharpened at %.0fx%.0f (%.1f/s) and stretched by the display",
+                                                                 _outputSize.width, _outputSize.height, sharpened / seconds]
+                                    : @"";
         if (atomic_load(&_unpaced))
             shown = [shown stringByAppendingFormat:@", unpaced: %.1f/s not shown", dropped / seconds];
+        if (atomic_load(&_generate)) {
+            shown = [shown stringByAppendingString:[self generationReport:seconds gameFrames:frames]];
+            _generationReports++;
+            if (atomic_load(&_generationCycles))
+                atomic_store(&_generationMode, (int)(_generationReports % GenerationModes));
+        }
+        ScreenBenchOutput mode = atomic_load(&_benchOutput);
+        if (atomic_load(&_traceQuay)) {
+            uint64_t view = atomic_load(&_viewPixels);
+            shown = [shown stringByAppendingFormat:@"; game drawable %.0fx%.0f, view %ux%u, MetalFX frames %llu",
+                     _outputSize.width, _outputSize.height, (unsigned)(view >> 32), (unsigned)view, scaled];
+        }
+        if (mode) {
+            uint64_t counts = atomic_exchange(&_benchFrames, 0);
+            unsigned completed = (unsigned)(counts >> 32);
+            uint64_t drawableNs = atomic_exchange(&_benchDrawableNs, 0);
+            uint64_t completionNs = atomic_exchange(&_benchCompletionNs, 0);
+            NSString *filter = mode == ScreenBenchOutputNative ? @"native"
+                             : mode == ScreenBenchOutputLinear ? @"linear" : @"MetalFX";
+            UIScreen *display = self.window.screen;
+            CGRect surface = display ? [self convertRect:self.bounds toCoordinateSpace:display.coordinateSpace] : CGRectZero;
+            CGRect bounds = display.coordinateSpace.bounds;
+            CGFloat tolerance = 0.51 / (display.nativeScale ?: 1);
+            BOOL full = display && fabs(surface.origin.x - bounds.origin.x) <= tolerance &&
+                        fabs(surface.origin.y - bounds.origin.y) <= tolerance &&
+                        fabs(surface.size.width - bounds.size.width) <= tolerance &&
+                        fabs(surface.size.height - bounds.size.height) <= tolerance;
+            uint64_t view = atomic_load(&_viewPixels);
+            shown = [shown stringByAppendingFormat:@"; bench output %.0fx%.0f by %@, %u/%u frames"
+                                                   @"; host wait for drawable %.2f ms, GPU completion %.2f ms"
+                                                   @"; view %ux%u pixels, full display %@",
+                     _outputSize.width, _outputSize.height, filter, completed, (unsigned)counts,
+                     completed ? drawableNs / 1e6 / completed : 0, completed ? completionNs / 1e6 / completed : 0,
+                     (unsigned)(view >> 32), (unsigned)view, full ? @"yes" : @"no"];
+        }
         NSString *line = [NSString stringWithFormat:@"MD NATIVE screen: refreshed %.1f times/s; heat %@%@; %.1f frames/s "
                                                     @"from the GPU at %.0fx%.0f, the GPU busy %.1f ms a frame (%.0f%% of "
                                                     @"the time, %.0f command buffers/s), the app's copy %.2f ms%@",
@@ -442,6 +1281,10 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
     atomic_store(&_directFrames, 0);
     atomic_store(&_copyNs, 0);
     atomic_store(&_scaledFrames, 0);
+    atomic_store(&_sharpenedFrames, 0);
+    atomic_store(&_benchFrames, 0);
+    atomic_store(&_benchDrawableNs, 0);
+    atomic_store(&_benchCompletionNs, 0);
     uint64_t busy_ns, buffers;
     gpu_take(&busy_ns, &buffers);  // the next measure starts with the next direct frames
     atomic_store(&_rateWanted, false);
@@ -459,11 +1302,12 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
         d.storageMode = MTLStorageModeShared;
         d.usage = MTLTextureUsageShaderRead;
         _texture = [_device newTextureWithDescriptor:d];
-        CGSize size = CGSizeMake(width, height);
-        self.frameSize = size;
-        dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = size; });
+    }
+    CGSize size = CGSizeMake(width, height);
+    if (!CGSizeEqualToSize(self.frameSize, size)) self.frameSize = size;
+    if (!_texture || ![self drawableSizeReady:size]) {
         atomic_store(&_inFlight, false);
-        return NO;  // the drawables get the new size first
+        return NO;
     }
     // The texture is free: the previous frame's copy completed before _inFlight was cleared.
     [_texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:bgra bytesPerRow:width * 4];
@@ -478,6 +1322,7 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
                sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
         destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
+    [self trackHUDDrawable:drawable];
     [buffer presentDrawable:drawable];
     atomic_bool *flag = &_inFlight;
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) { atomic_store(flag, false); }];
@@ -578,6 +1423,11 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
 @interface Home : UIViewController
 @end
 
+static NSString *const HUDEnabledKey = @"performanceHUDEnabled";
+static NSString *const HUDMetricsKey = @"performanceHUDMetrics";
+static const PerformanceHUDMetrics HUDDefaultMetrics =
+    PerformanceHUDFPS | PerformanceHUDFrameInterval | PerformanceHUDMemory | PerformanceHUDMemoryGraph;
+
 @implementation Home {
     PinguinEngine *_engine;
     Screen *_screen;
@@ -588,10 +1438,14 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSS
     BOOL _logPending;
     NSTimer *_stall;  // watches for a screen that stops changing
     UIStackView *_actions;
-    NSArray<NSLayoutConstraint *> *_normalLayout, *_fullLayout;
-    UIButton *_keyboardButton;
-    BOOL _fullScreen;
+    NSArray<NSLayoutConstraint *> *_normalLayout, *_fullLayout, *_rotatedLayout;
+    UIButton *_keyboardButton, *_fullHUDButton;
+    UIButton *_frameGenButton;  // its title follows the preset the HUD menu chooses
+    UIBarButtonItem *_hudButton, *_keyboardItem;
+    PerformanceHUD *_hud;
+    BOOL _fullScreen, _rotatedScreen, _benchUsesPanel;
     Bench *_bench;  // the bench running, which sees every line of the session
+    NSMutableArray<NSString *> *_benchPlan;
 }
 
 static _Atomic unsigned frames_received;
@@ -602,7 +1456,10 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     static double last;
     frames++;
     atomic_fetch_add(&frames_received, 1);
-    if ([screen showFrame:bgra width:width height:height]) shown++;
+    // The RFB reader stays on one dispatch block until disconnect. Release its Metal drawables after each frame.
+    @autoreleasepool {
+        if ([screen showFrame:bgra width:width height:height]) shown++;
+    }
     // Every 5 seconds: frames received from the X server and frames shown, per second.
     double now = CFAbsoluteTimeGetCurrent();
     if (frames == 1 || now - last >= 5) {
@@ -651,6 +1508,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     NSArray<UIButton *> *settings = @[[self button:[self renderTitle] action:@selector(renderScale:)],
                                       [self button:[self scaleTitle] action:@selector(upscaler:)],
                                       [self button:[self fpsTitle] action:@selector(frameCap:)],
+                                      _frameGenButton = [self button:[self frameGenTitle] action:@selector(frameGeneration:)],
                                       [self button:@"Bench" action:@selector(bench)]];
     _buttons = [[tests arrayByAddingObjectsFromArray:steam] arrayByAddingObjectsFromArray:settings];
     UIStackView *actions = [[UIStackView alloc] init];
@@ -669,6 +1527,11 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     _screen.backgroundColor = UIColor.blackColor;
     _screen.userInteractionEnabled = YES;
     _screen.input = dispatch_queue_create("pinguin.input", DISPATCH_QUEUE_SERIAL);
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{HUDMetricsKey: @(HUDDefaultMetrics)}];
+    _hud = [[PerformanceHUD alloc] initWithSource:_screen];
+    _hudButton = [[UIBarButtonItem alloc] initWithTitle:@"HUD" style:UIBarButtonItemStylePlain target:nil action:NULL];
+    _hudButton.accessibilityLabel = @"Performance HUD settings";
+    self.navigationItem.rightBarButtonItems = @[_hudButton];
 
     _log = [UITextView new];
     _log.editable = NO;
@@ -676,7 +1539,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     _log.backgroundColor = UIColor.secondarySystemBackgroundColor;
     _log.layer.cornerRadius = 8;
 
-    for (UIView *v in @[actions, _screen, _log]) {
+    for (UIView *v in @[actions, _screen, _log, _hud]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [self.view addSubview:v];
     }
@@ -685,12 +1548,29 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     UIButtonConfiguration *keys = [UIButtonConfiguration grayButtonConfiguration];
     keys.image = [UIImage systemImageNamed:@"keyboard"];
     _keyboardButton = [UIButton buttonWithConfiguration:keys primaryAction:nil];
-    [_keyboardButton addTarget:self action:@selector(toggleKeyboard) forControlEvents:UIControlEventTouchUpInside];
+    [_keyboardButton addTarget:self action:@selector(fullScreenControl) forControlEvents:UIControlEventTouchUpInside];
     _keyboardButton.alpha = 0.6;
     _keyboardButton.hidden = YES;
     _keyboardButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_keyboardButton];
+    UIButtonConfiguration *hudConfig = [UIButtonConfiguration grayButtonConfiguration];
+    hudConfig.title = @"HUD";
+    hudConfig.baseForegroundColor = UIColor.whiteColor;
+    hudConfig.baseBackgroundColor = [UIColor colorWithWhite:0 alpha:0.80];
+    _fullHUDButton = [UIButton buttonWithConfiguration:hudConfig primaryAction:nil];
+    _fullHUDButton.showsMenuAsPrimaryAction = YES;
+    _fullHUDButton.accessibilityLabel = @"Performance HUD settings";
+    _fullHUDButton.hidden = YES;
+    _fullHUDButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_fullHUDButton];
+    [self updateHUDMenu];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(hudSceneActivated:)
+                                                name:UISceneDidActivateNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(hudSceneDeactivated:)
+                                                name:UISceneWillDeactivateNotification object:nil];
     UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    NSLayoutConstraint *hudWidth = [_hud.widthAnchor constraintEqualToConstant:206];
+    hudWidth.priority = UILayoutPriorityDefaultHigh;
     // The whole display, past the safe area: the X screen has the display's shape and size (2622x1206 on an iPhone
     // 16 Pro), and inside the safe area it was shown 2250 wide, smaller than it was drawn.
     UIView *all = self.view;
@@ -699,10 +1579,25 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [_screen.leadingAnchor constraintEqualToAnchor:all.leadingAnchor],
         [_screen.trailingAnchor constraintEqualToAnchor:all.trailingAnchor],
         [_screen.bottomAnchor constraintEqualToAnchor:all.bottomAnchor],
+        [_hud.topAnchor constraintEqualToAnchor:g.topAnchor constant:8],
+    ];
+    _rotatedLayout = @[
+        [_screen.centerXAnchor constraintEqualToAnchor:all.centerXAnchor],
+        [_screen.centerYAnchor constraintEqualToAnchor:all.centerYAnchor],
+        [_screen.widthAnchor constraintEqualToAnchor:all.heightAnchor],
+        [_screen.heightAnchor constraintEqualToAnchor:all.widthAnchor],
+        [_hud.topAnchor constraintEqualToAnchor:g.topAnchor constant:8],
     ];
     [NSLayoutConstraint activateConstraints:@[
         [_keyboardButton.topAnchor constraintEqualToAnchor:g.topAnchor constant:4],
         [_keyboardButton.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-4],
+        [_fullHUDButton.topAnchor constraintEqualToAnchor:g.topAnchor constant:4],
+        [_fullHUDButton.trailingAnchor constraintEqualToAnchor:_keyboardButton.leadingAnchor constant:-6],
+        [_fullHUDButton.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        [_fullHUDButton.widthAnchor constraintGreaterThanOrEqualToConstant:44],
+        [_hud.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:8],
+        [_hud.trailingAnchor constraintLessThanOrEqualToAnchor:g.trailingAnchor constant:-8],
+        hudWidth,
     ]];
     // The screen is 854x480's shape when there is room. On a wide display (an iPad in landscape) that is taller than
     // what the buttons and the log leave, and the broken constraint let the screen cover the buttons: it then gets
@@ -716,6 +1611,7 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [_screen.topAnchor constraintEqualToAnchor:actions.bottomAnchor constant:8],
         [_screen.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
         [_screen.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+        [_hud.topAnchor constraintEqualToAnchor:_screen.topAnchor constant:8],
         shape,
         [_screen.heightAnchor constraintLessThanOrEqualToAnchor:_screen.widthAnchor multiplier:480.0 / 854.0],
         [_log.heightAnchor constraintGreaterThanOrEqualToConstant:100],
@@ -744,17 +1640,28 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     else if ([test isEqualToString:@"godot"]) [self godot];
     else if ([test isEqualToString:@"java"]) [self java];
     else if ([test isEqualToString:@"minecraft"]) [self minecraft];
+    else if ([test isEqualToString:@"bench"]) [self bench];
+    else if ([test isEqualToString:@"steam"]) [self steam];
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
-    BOOL full = _sessionStarted && _screen.rfb && self.view.bounds.size.width > self.view.bounds.size.height;
-    if (full == _fullScreen) return;
+    BOOL landscape = self.view.bounds.size.width > self.view.bounds.size.height;
+    BOOL full = _sessionStarted && _screen.rfb && (landscape || _benchUsesPanel);
+    BOOL rotated = full && !landscape;
+    if (full == _fullScreen && rotated == _rotatedScreen) return;
+    [NSLayoutConstraint deactivateConstraints:_rotatedScreen ? _rotatedLayout : _fullScreen ? _fullLayout : _normalLayout];
     _fullScreen = full;
-    [NSLayoutConstraint deactivateConstraints:full ? _normalLayout : _fullLayout];
-    [NSLayoutConstraint activateConstraints:full ? _fullLayout : _normalLayout];
+    _rotatedScreen = rotated;
+    _screen.transform = rotated ? CGAffineTransformMakeRotation(M_PI_2) : CGAffineTransformIdentity;
+    [NSLayoutConstraint activateConstraints:rotated ? _rotatedLayout : full ? _fullLayout : _normalLayout];
     _actions.hidden = _log.hidden = full;
     _keyboardButton.hidden = !full;
+    UIButtonConfiguration *control = _keyboardButton.configuration;
+    control.image = [UIImage systemImageNamed:_bench ? @"stop.fill" : @"keyboard"];
+    _keyboardButton.configuration = control;
+    _keyboardButton.accessibilityLabel = _bench ? @"Stop benchmark" : @"Keyboard";
+    _fullHUDButton.hidden = !full || _bench != nil;
     self.view.backgroundColor = full ? UIColor.blackColor : UIColor.systemBackgroundColor;
     [self.navigationController setNavigationBarHidden:full animated:NO];
     [self setNeedsStatusBarAppearanceUpdate];
@@ -763,6 +1670,74 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 
 - (BOOL)prefersStatusBarHidden { return _fullScreen; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return _fullScreen; }
+
+- (void)updateHUDMenu {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL enabled = [defaults boolForKey:HUDEnabledKey];
+    PerformanceHUDMetrics metrics = [defaults integerForKey:HUDMetricsKey];
+    __weak Home *weak = self;
+    UIAction *toggle = [UIAction actionWithTitle:@"Show in game" image:nil identifier:nil handler:^(UIAction *action) {
+        [defaults setBool:![defaults boolForKey:HUDEnabledKey] forKey:HUDEnabledKey];
+        [weak updateHUDMenu];
+        [weak updateHUDVisibility];
+    }];
+    toggle.state = enabled ? UIMenuElementStateOn : UIMenuElementStateOff;
+    // While frames are generated (the Frame gen button): the preset that makes them, at once, or none (the game's
+    // frames alone, each for two refreshes), to compare. A preset chosen here is also the next sessions'.
+    Screen *screen = _screen;
+    NSMutableArray<UIAction *> *presets = [NSMutableArray array];
+    for (int mode = 0; mode < GenerationModes; mode++) {
+        UIAction *preset = [UIAction actionWithTitle:GenerationTitles[mode] image:nil identifier:nil
+                                             handler:^(UIAction *action) {
+            screen.shownGeneration = mode;
+            if (mode != GenerationOff) [defaults setInteger:mode forKey:PinguinFrameGenerationPresetKey];
+            [weak updateHUDMenu];
+            [weak updateFrameGenButton];
+        }];
+        preset.state = screen.generating && screen.shownGeneration == mode ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (!screen.generating) preset.attributes = UIMenuElementAttributesDisabled;
+        [presets addObject:preset];
+    }
+    UIMenu *made = [UIMenu menuWithTitle:@"Made frames" children:presets];
+    static NSString *const titles[] = {
+        @"Displayed FPS", @"Frame interval", @"Frame interval graph (30 s)", @"Process RAM",
+        @"RAM graph (30 s)", @"RAM headroom", @"GPU busy time per displayed frame", @"Thermal state",
+    };
+    static const PerformanceHUDMetrics flags[] = {
+        PerformanceHUDFPS, PerformanceHUDFrameInterval, PerformanceHUDFrameGraph, PerformanceHUDMemory,
+        PerformanceHUDMemoryGraph, PerformanceHUDMemoryHeadroom, PerformanceHUDGPU, PerformanceHUDThermal,
+    };
+    NSMutableArray<UIAction *> *metricActions = [NSMutableArray array];
+    for (NSUInteger index = 0; index < sizeof(flags) / sizeof(*flags); index++) {
+        PerformanceHUDMetrics flag = flags[index];
+        UIAction *metric = [UIAction actionWithTitle:titles[index] image:nil identifier:nil handler:^(UIAction *action) {
+            [defaults setInteger:[defaults integerForKey:HUDMetricsKey] ^ flag forKey:HUDMetricsKey];
+            [weak updateHUDMenu];
+            [weak updateHUDVisibility];
+        }];
+        metric.state = metrics & flag ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [metricActions addObject:metric];
+    }
+    UIMenu *choices = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                                  children:metricActions];
+    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, made, choices]];
+    _hudButton.menu = _fullHUDButton.menu = menu;
+}
+
+- (void)updateHUDVisibility {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL active = _sessionStarted && _screen.rfb && _hudButton.enabled &&
+                  self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
+    [_hud showMetrics:active && [defaults boolForKey:HUDEnabledKey] ? [defaults integerForKey:HUDMetricsKey] : 0];
+}
+
+- (void)hudSceneActivated:(NSNotification *)notification {
+    if (notification.object == self.view.window.windowScene) [self updateHUDVisibility];
+}
+
+- (void)hudSceneDeactivated:(NSNotification *)notification {
+    if (notification.object == self.view.window.windowScene) [_hud showMetrics:0];
+}
 
 // Steam's X screen in the phone's landscape shape and 600 pixels high (its windows' minimum), so its interface is
 // drawn as large as possible.
@@ -844,23 +1819,49 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 }
 
 - (void)stop {
+    _benchPlan = nil;
+    [self stopThen:nil];
+}
+
+- (void)stopThen:(dispatch_block_t)after {
     [_bench abandon:@"the session was stopped"];
     _bench = nil;
     [_screen showUnpaced:NO];
+    [_screen generateFrames:NO gameRate:0 cycle:NO];
+    _screen.dumpDirectory = nil;
+    [self updateHUDMenu];
+    if (_screen.benchFrameRate) [_screen setHUDFrameTracking:NO];
+    _screen.benchFrameRate = 0;
+    [_hud showMetrics:0];
+    _hudButton.enabled = _fullHUDButton.enabled = NO;
     [_stall invalidate];
     self.navigationItem.leftBarButtonItems = nil;
-    self.navigationItem.rightBarButtonItem = nil;
+    _keyboardItem = nil;
+    self.navigationItem.rightBarButtonItems = @[_hudButton];
     [_screen resignFirstResponder];
     [self append:@"Stopping the session..."];
     __weak Home *weak = self;
     [_engine stopWithDone:^{
         Home *view = weak;
         if (!view) return;
+        [view->_screen setBenchOutput:ScreenBenchOutputDefault sourceSize:CGSizeZero targetSize:CGSizeZero];
+        view->_benchUsesPanel = NO;
         view->_sessionStarted = NO;
+        view->_engine.benchSettings = 0;
+        view->_engine.benchFrameRate = 0;
         [view.view setNeedsLayout];
         [view->_screen clear];
+        view->_hudButton.enabled = view->_fullHUDButton.enabled = YES;
         [view enableButtons];
+        if (after) after();
     }];
+}
+
+- (void)recordBenchFootprint:(NSString *)phase {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+        [_engine record:[NSString stringWithFormat:@"bench shutdown %@, footprint %llu MiB", phase, info.phys_footprint >> 20]];
 }
 
 - (void)startSession:(int)kind {
@@ -878,7 +1879,25 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [bench saw:text];
         [weak append:text];
     };
-    void (^attach)(int) = ^(int fd) { [weak attachScreen:fd]; };
+    void (^attach)(int) = ^(int fd) {
+        Home *view = weak;
+        if (bench && view) [view->_engine record:[view->_screen metalFXCapabilities]];
+        NSString *check = bench && view ? [view->_screen frameGenerationCheck] : nil;
+        if (check) [view->_engine record:check];
+        [view attachScreen:fd];
+    };
+    // Frame generation while playing (the Frame gen button): the engine paces the game to half the screen's rate
+    // (PinguinFrameGeneration); the HUD menu shows the made frames or not.
+    if (!bench && PinguinFrameGeneration()) {
+        NSInteger fastest = (self.view.window.screen ?: UIScreen.mainScreen).maximumFramesPerSecond;
+        [self append:[_screen generateFrames:YES gameRate:fastest / 2 cycle:NO]
+                         ? [NSString stringWithFormat:@"Frame generation, %@: games draw %ld frames a second and one "
+                                                      @"is made between each two (HUD menu: Made frames).",
+                                                      GenerationTitles[PinguinFrameGenerationPreset()].lowercaseString,
+                                                      (long)fastest / 2]
+                         : @"Frame generation: its shaders do not build on this device; games draw at half the rate."];
+        [self updateHUDMenu];
+    }
     if (kind == 3) _engine.steamGeometry = [self steamGeometry];
     if (kind == 3) [_engine startSteamWithLine:line attach:attach];
     else if (kind == 2) [_engine startDesktopWithLine:line attach:attach];
@@ -902,15 +1921,152 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
 - (void)java { [self startSession:8]; }
 - (void)minecraft { [self startSession:9]; }
 
-// Minecraft played by itself on the bench world (Bench.h), the same on every device: Pinguin's own world, 1280x720,
-// frames as fast as the device draws them, whatever the Render, Scale and FPS settings. The summary goes to the log and
-// to Bench.log, under the earlier ones, so builds and devices compare.
+static NSArray<NSString *> *benchOutputs(void) {
+    return @[@"play", @"panelNative", @"panelLinear50", @"panelMetalFX50", @"panelLinear75", @"panelMetalFX75",
+             @"reference720", @"native720", @"linear75", @"metalfx75"];
+}
+
 - (void)bench {
     if (_sessionStarted) { [self append:@"A session is already running: tap Stop first."]; return; }
+    NSURL *file = [_engine.supportDirectory URLByAppendingPathComponent:@"BenchPlan.txt"];
+    NSString *plan = [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil];
+    if (plan) {
+        _benchPlan = [NSMutableArray array];
+        // Older saved plans specify cache192 explicitly. The bundled FEX now uses it for every session.
+        NSSet *allowed = [NSSet setWithArray:[benchOutputs() arrayByAddingObjectsFromArray:
+            @[@"default", @"control", @"light", @"mesa", @"async", @"pools", @"push", @"60", @"120", @"eager", @"no-fbo", @"long",
+              @"repeat-quay", @"repeat-world", @"cache-endurance", @"cache192", @"no-pc-sampler", @"pass-trace",
+              @"zs-predict", @"framegen"]]];
+        for (NSString *entry in [plan componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+            if (!entry.length) continue;
+            if (![[NSSet setWithArray:[entry componentsSeparatedByString:@"+"]] isSubsetOfSet:allowed]) {
+                [self append:[@"Unknown bench profile: " stringByAppendingString:entry]];
+                _benchPlan = nil;
+                return;
+            }
+            [_benchPlan addObject:entry];
+        }
+        [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+    }
+    [self runBenchProfile];
+}
+
+- (void)runBenchProfile {
+    NSString *profile = _benchPlan.firstObject ?: @"default+play";
+    if (_benchPlan.count) [_benchPlan removeObjectAtIndex:0];
+    NSArray *options = [profile componentsSeparatedByString:@"+"];
+    BOOL repeatQuay = [options containsObject:@"repeat-quay"];
+    BOOL worldCopy = [options containsObject:@"repeat-world"];
+    BOOL endurance = [options containsObject:@"cache-endurance"];
+    if (!worldCopy && (endurance || [options containsObject:@"cache192"])) {
+        [self append:@"The cache diagnostics require the repeat-world profile."];
+        _benchPlan = nil;
+        return;
+    }
+    BOOL traceFrames = repeatQuay || worldCopy;
+    NSDictionary *routeConfig = nil;
+    if (worldCopy) {
+        NSURL *config = [_engine.supportDirectory URLByAppendingPathComponent:@"BenchWorldInput/config.json"];
+        NSData *bytes = [NSData dataWithContentsOfURL:config];
+        routeConfig = bytes ? [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil] : nil;
+        NSArray *start = [routeConfig isKindOfClass:NSDictionary.class] ? routeConfig[@"start"] : nil;
+        BOOL valid = !repeatQuay && [start isKindOfClass:NSArray.class] && start.count == 4;
+        if (valid) for (id coord in start) valid &= [coord isKindOfClass:NSNumber.class] && isfinite([coord doubleValue]);
+        if (!valid || ![@[@5, @10, @40] containsObject:routeConfig[@"legSeconds"]]) {
+            [self append:@"The saved-world replay needs a prepared copy and valid starting coordinates."];
+            _benchPlan = nil;
+            return;
+        }
+    }
+    PinguinBenchSettings settings = [options containsObject:@"default"] ? _engine.defaultGLXSettings : 0;
+    if ([options containsObject:@"light"]) settings |= PinguinBenchLightCounters;
+    // Descriptor pools are zink's default since build 198: "pools" stays accepted, "push" measures the old way.
+    if ([options containsObject:@"push"]) settings |= PinguinBenchPushDescriptors;
+    if ([options containsObject:@"async"]) settings |= PinguinBenchAsyncPresent;
+    if ([options containsObject:@"mesa"] || [options containsObject:@"async"]) settings |= PinguinBenchMesa;
+    if ([options containsObject:@"control"]) settings &= ~(PinguinBenchMesa | PinguinBenchAsyncPresent);
+    NSMutableSet *outputs = [NSMutableSet setWithArray:options];
+    [outputs intersectSet:[NSSet setWithArray:benchOutputs()]];
+    if (outputs.count > 1 || ([options containsObject:@"120"] && [options containsObject:@"60"])) {
+        [self append:@"Choose one benchmark output and one refresh rate."];
+        _benchPlan = nil;
+        return;
+    }
+    NSString *choice = outputs.anyObject ?: (traceFrames ? @"panelLinear75" : @"play");
+    if (traceFrames && ![choice isEqualToString:@"panelLinear75"]) {
+        [self append:@"The repeated walk uses the game's 75% linear display setting."];
+        _benchPlan = nil;
+        return;
+    }
+    BOOL play = [choice isEqualToString:@"play"], panel = play || [choice hasPrefix:@"panel"];
+    BOOL reference = [choice isEqualToString:@"reference720"];
+    UIScreen *display = self.view.window.screen ?: UIScreen.mainScreen;
+    NSInteger maxRate = display.maximumFramesPerSecond;
+    NSInteger gameRate = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    NSInteger rate = [options containsObject:@"120"] ? 120 : [options containsObject:@"60"] ? 60
+                     : reference ? 0 : gameRate > 0 ? MIN(gameRate, maxRate) : maxRate;
+    if (rate > maxRate) {
+        [self append:[NSString stringWithFormat:@"Bench needs a %ld Hz screen for this profile.", (long)rate]];
+        _benchPlan = nil;
+        return;
+    }
+    if ([options containsObject:@"eager"]) settings |= PinguinBenchEagerReadback;
+    if (traceFrames) settings |= PinguinBenchQuayTrace;
+    if (worldCopy) settings |= PinguinBenchWorldCopy;
+    if ([options containsObject:@"no-pc-sampler"]) settings |= PinguinBenchNoPCSampling;
+    if ([options containsObject:@"pass-trace"]) settings |= PinguinBenchPassTrace;
+    if ([options containsObject:@"zs-predict"]) settings |= PinguinBenchDepthPredict;
+    if ([options containsObject:@"no-fbo"]) settings |= PinguinBenchNoFramebuffer;
+    CGSize pixels = display.nativeBounds.size;
+    CGSize target = panel ? CGSizeMake(MAX(pixels.width, pixels.height), MIN(pixels.width, pixels.height)) : CGSizeMake(1280, 720);
+    NSInteger percent = play ? 0 : [choice hasSuffix:@"75"] ? 75 : [choice hasSuffix:@"50"] ? 50 : 100;
+    CGSize source = PinguinRenderSize(target, percent);
+    BOOL linear = play ? [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] != 0
+                       : [choice.lowercaseString containsString:@"linear"];
+    ScreenBenchOutput output = reference || traceFrames ? ScreenBenchOutputDefault : CGSizeEqualToSize(source, target) ? ScreenBenchOutputNative
+                               : linear ? ScreenBenchOutputLinear : ScreenBenchOutputMetalFX;
+    // Frame generation: the game draws at half the screen's rate and a frame is made between each two of its frames,
+    // by each preset in turn, then none, 5 s each. Its check runs first, on the last run's frame from the world (deleted below), so a
+    // generator that does not build, makes wrong frames or is too slow stops the bench before Minecraft starts. Its
+    // result also goes to FrameGen-check.txt, since the session log only begins with the session.
+    BOOL generate = [options containsObject:@"framegen"];
+    if (generate) {
+        if (!worldCopy || rate != 120) {
+            [self append:@"Frame generation is measured on the saved-world replay at 120 Hz."];
+            _benchPlan = nil;
+            return;
+        }
+        BOOL passed = NO;
+        NSURL *support = _engine.supportDirectory;
+        NSString *check = [_screen checkFrameGeneration:source
+                                                picture:[support URLByAppendingPathComponent:@"Bench-world-2.png"].path
+                                                 passed:&passed];
+        NSString *build = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] ?: @"?";
+        NSString *file = [NSString stringWithFormat:@"build %@ at %.0f: %@\n", build, NSDate.date.timeIntervalSince1970, check];
+        [file writeToURL:[support URLByAppendingPathComponent:@"FrameGen-check.txt"] atomically:YES
+                encoding:NSUTF8StringEncoding error:nil];
+        [self append:check];
+        if (!passed) {
+            _benchPlan = nil;
+            return;
+        }
+        settings |= PinguinBenchFrameGeneration;
+    }
+    _benchUsesPanel = panel;
+    _engine.benchRenderSize = source;
+    _engine.benchSettings = settings;
+    _engine.benchFrameRate = generate ? rate / 2 : rate;  // the game's rate (MD_DISPLAY_HZ); the screen's stays rate
     __weak Home *weak = self;
     __block Bench *bench = nil;
+    dispatch_semaphore_t client = dispatch_semaphore_create(0);
+    __block int clientStatus = -1;
+    _engine.benchClientDidExit = ^(int status) {
+        clientStatus = status;
+        dispatch_semaphore_signal(client);
+    };
     // The frames the bench saves while it gets into the world (Bench-*.png): the last run's only.
     NSURL *support = _engine.supportDirectory;
+    NSURL *traceFile = [support URLByAppendingPathComponent:worldCopy ? @"Bench-world-frames.csv" : @"Bench-quay-frames.csv"];
     NSFileManager *files = NSFileManager.defaultManager;
     for (NSString *name in [files contentsOfDirectoryAtPath:support.path error:nil])
         if ([name hasPrefix:@"Bench-"] && [name hasSuffix:@".png"])
@@ -921,19 +2077,108 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [[weak screen] snapshotTo:[support URLByAppendingPathComponent:
                                                [NSString stringWithFormat:@"Bench-%@.png", name]].path];
     } finish:^(NSString *summary, BOOL ok) {
+        Bench *finished = bench;
+        bench = nil;
         Home *view = weak;
         if (!view) return;
-        [view benchEnded:summary];
-        if (view->_bench == bench) {
-            view->_bench = nil;
-            [view stop];
+        if (traceFrames) {
+            NSData *data = [view->_screen finishQuayTrace];
+            const QuayFrame *frames = data.bytes;
+            NSMutableString *csv = [NSMutableString stringWithString:@"presenter_enter_s,before_drawable_s,drawable_acquired_s,encoded_s,displayed_s\n"];
+            for (NSUInteger i = 0; i < data.length / sizeof(QuayFrame); i++) {
+                QuayFrame f = frames[i];
+                [csv appendFormat:@"%.6f,%.6f,%.6f,%.6f,%.6f\n", f.entered, f.beforeDrawable, f.acquired, f.encoded, f.shown];
+            }
+            NSError *error = nil;
+            if (!data.length || ![csv writeToURL:traceFile atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+                ok = NO;
+                summary = [summary stringByAppendingFormat:@"; NOT FINISHED: %@", error.localizedDescription ?: @"no displayed frames recorded"];
+            }
         }
-        bench = nil;
+        [view benchEnded:summary];
+        if (view->_bench != finished) return;
+        if (!ok) {
+            view->_benchPlan = nil;
+            [view stopThen:nil];
+            return;
+        }
+        [view recordBenchFootprint:@"before closing Minecraft"];
+        // Tie this request to the current X server before dispatching it. Stop can run while the worker is waiting.
+        int fd = md_native_connect_unix("/tmp/.X11-unix/X0");
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            BOOL ended = dispatch_semaphore_wait(client, DISPATCH_TIME_NOW) == 0;
+            BOOL sent = !ended && md_native_x11_close_window(fd, "Minecraft 1.7.10") == 0;
+            if (fd >= 0) close(fd);
+            if (!ended)
+                ended = dispatch_semaphore_wait(client, sent ? dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)
+                                                             : DISPATCH_TIME_NOW) == 0;
+            int status = ended ? clientStatus : -1;
+            BOOL graceful = ended && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                Home *view = weak;
+                if (!view || view->_bench != finished) return;
+                if (graceful) [view recordBenchFootprint:@"after Minecraft exited normally"];
+                else {
+                    NSString *reason = ended ? [NSString stringWithFormat:@"Minecraft returned status %d", status]
+                        : sent ? @"Minecraft did not exit within 15 s" : @"no Minecraft window accepted a close request";
+                    [view->_engine record:[NSString stringWithFormat:@"bench shutdown forced (%@), bench plan halted", reason]];
+                    view->_benchPlan = nil;
+                }
+                [view stopThen:^{
+                    [view recordBenchFootprint:@"after stopping the session"];
+                    if (view->_engine.hasRunningGuests) {
+                        view->_benchPlan = nil;
+                        return;
+                    }
+                    if (view->_benchPlan.count) [view runBenchProfile];
+                }];
+            });
+        });
     }];
     _bench = bench;
-    [self append:@"Bench: Minecraft starts on Pinguin's bench world at 1280x720, goes into it by itself, and plays "
-                 @"three parts measured 30 s each. Leave the device alone until it stops."];
-    [_screen showUnpaced:YES];
+    bench.profile = profile;
+    bench.frameRate = rate;
+    if (worldCopy) {
+        bench.personalStart = routeConfig[@"start"];
+        bench.personalLegSeconds = [routeConfig[@"legSeconds"] integerValue];
+        NSURL *path = [support URLByAppendingPathComponent:@"BenchWorldInput/options.txt"];
+        NSString *prefs = [NSString stringWithContentsOfURL:path encoding:NSUTF8StringEncoding error:nil];
+        for (NSString *line in [prefs componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])
+            if ([line hasPrefix:@"guiScale:"]) bench.personalGuiScale = [[line substringFromIndex:9] integerValue];
+    }
+    if (traceFrames) {
+        [_screen startQuayTrace];
+        PinguinEngine *engine = _engine;
+        bench.record = ^(NSString *line) { [engine record:line]; };
+        bench.quayBoundary = ^(NSUInteger pass, BOOL begin) {
+            double host = CACurrentMediaTime();
+            double mono = clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9;
+            double unixTime = NSDate.date.timeIntervalSince1970;
+            [engine record:[NSString stringWithFormat:@"%@-window pass=%lu edge=%@ host_s=%.6f monotonic_s=%.6f unix_s=%.6f",
+                            worldCopy ? @"world" : @"quay", (unsigned long)pass, begin ? @"begin" : @"end", host, mono, unixTime]];
+        };
+    } else if (!reference) {
+        NSString *filter = output == ScreenBenchOutputNative ? @"native" : output == ScreenBenchOutputLinear ? @"linear" : @"MetalFX";
+        [bench expectPresenter:filter sourceSize:source targetSize:target fullDisplay:panel];
+    }
+    _hudButton.enabled = NO;
+    _fullHUDButton.hidden = YES;
+    [_hud showMetrics:0];
+    NSString *route = endurance ? @"six passes of 20 s stationary and 40 s walking"
+                     : worldCopy ? @"two passes of 20 s stationary and 40 s walking" : repeatQuay ? @"two 20 s walks on the quay" : [options containsObject:@"long"] ? @"three 30 s scenes" : @"three 12 s scenes";
+    [self append:[NSString stringWithFormat:@"%@: %.0fx%.0f rendered, %.0fx%.0f output; %@.",
+                  worldCopy ? @"Saved-world replay" : @"Pinguin Port", source.width, source.height, target.width, target.height, route]];
+    [_screen setBenchOutput:output sourceSize:source targetSize:target];
+    _screen.benchFrameRate = rate;
+    [_screen showUnpaced:!rate];
+    [_screen generateFrames:generate gameRate:generate ? rate / 2 : rate cycle:generate];
+    _screen.dumpDirectory = generate ? support.path : nil;
+    if (rate) {
+        [_screen setHUDFrameTracking:YES];
+        Screen *display = _screen;
+        bench.takeDisplayedFrames = ^uint64_t { return [display takeHUDFrameSample].frames; };
+    }
+    [_screen askForFastRefresh];
     _engine.benchMinecraft = YES;
     [self startSession:9];
 }
@@ -979,21 +2224,24 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
                                             @"width and height, scaled up to fill it.", (long)percent]];
 }
 
-// How a frame rendered smaller than the screen (Render under 100%) is enlarged: MetalFX's spatial scaler, which
-// sharpens edges, or the display's own smooth stretching. Takes effect at once.
+// How a frame rendered smaller than the screen (Render under 100%) is enlarged, in turn: MetalFX's spatial scaler,
+// which sharpens edges; the display's own smooth stretching; or that stretching after the app's sharpening pass
+// (Screen sharpen:), much cheaper than MetalFX. Takes effect at once.
 - (NSString *)scaleTitle {
-    return [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] == 1 ? @"Scale: linear" : @"Scale: MetalFX";
+    NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
+    return upscaler == 1 ? @"Scale: linear" : upscaler == 2 ? @"Scale: sharp" : @"Scale: MetalFX";
 }
 
 - (void)upscaler:(UIButton *)sender {
-    NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] == 1 ? 0 : 1;
+    NSInteger upscaler = ([NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"] + 1) % 3;
     [NSUserDefaults.standardUserDefaults setInteger:upscaler forKey:@"upscaler"];
     [_screen useUpscaler:(int)upscaler];
     UIButtonConfiguration *config = sender.configuration;
     config.title = [self scaleTitle];
     sender.configuration = config;
-    [self append:upscaler ? @"Frames rendered smaller than the screen are stretched by the display."
-                          : @"Frames rendered smaller than the screen are enlarged by MetalFX."];
+    [self append:upscaler == 1 ? @"Frames rendered smaller than the screen are stretched by the display."
+               : upscaler == 2 ? @"Frames rendered smaller than the screen are sharpened, then stretched by the display."
+                               : @"Frames rendered smaller than the screen are enlarged by MetalFX."];
 }
 
 // The most frames a second the next session shows (PinguinEngine's frame_rate): the screen's highest, 60 or 30 in
@@ -1012,6 +2260,45 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     sender.configuration = config;
     [self append:cap ? [NSString stringWithFormat:@"At most %ld frames a second from the next session.", (long)cap]
                      : @"Frames as fast as the screen refreshes from the next session."];
+}
+
+// Frame generation from the next session (NSUserDefaults "frameGeneration", PinguinFrameGeneration): on a 120 Hz
+// screen, games draw 60 frames a second and a frame is made between each two of theirs, so 120 are shown. The button
+// goes through off and each preset (PinguinFrameGenerationPreset) in turn.
+- (NSString *)frameGenTitle {
+    static NSString *const titles[GenerationOff] = {@"Frame gen perf", @"Frame gen bal", @"Frame gen qual"};
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"frameGeneration"] ? titles[PinguinFrameGenerationPreset()]
+                                                                               : @"Frame gen off";
+}
+
+- (void)updateFrameGenButton {
+    UIButtonConfiguration *config = _frameGenButton.configuration;
+    config.title = [self frameGenTitle];
+    _frameGenButton.configuration = config;
+}
+
+- (void)frameGeneration:(UIButton *)sender {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL on = [defaults boolForKey:@"frameGeneration"];
+    int preset = (int)PinguinFrameGenerationPreset();
+    if (!on) {
+        on = YES;
+        preset = GenerationPerformance;
+    } else if (preset + 1 < GenerationOff) {
+        preset++;
+    } else {
+        on = NO;
+    }
+    [defaults setBool:on forKey:@"frameGeneration"];
+    [defaults setInteger:preset forKey:PinguinFrameGenerationPresetKey];
+    [self updateFrameGenButton];
+    [self append:!on ? @"No frame generation from the next session."
+                 : PinguinFrameGeneration()
+                     ? [NSString stringWithFormat:@"Frame generation from the next session, %@: games draw at half the "
+                                                  @"screen's rate (FPS max is not used) and a frame is made between each "
+                                                  @"two. In game, the HUD menu's Made frames changes the preset or turns "
+                                                  @"them off.", GenerationTitles[preset].lowercaseString]
+                     : @"Frame generation needs a screen of 120 Hz or more: this one is slower, so it stays off."];
 }
 
 - (void)steam {
@@ -1043,10 +2330,16 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
     else [_screen becomeFirstResponder];
 }
 
+- (void)fullScreenControl {
+    if (_bench) [self stop];
+    else [self toggleKeyboard];
+}
+
 - (void)attachScreen:(int)fd {
     MDRFB *rfb = md_rfb_new(fd);
     if (!rfb) { close(fd); [self append:@"MD NATIVE FAIL display: out of memory"]; return; }
     _screen.rfb = rfb;
+    [self updateHUDVisibility];
     [self.view setNeedsLayout];
     __weak Home *weakSelf = self;
     _screen.log = ^(NSString *line) {
@@ -1057,9 +2350,9 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         [strong->_engine record:line];
     };
     // The keyboard only comes up on request: most sessions need only touches.
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"keyboard"] style:UIBarButtonItemStylePlain
-                                        target:self action:@selector(toggleKeyboard)];
+    _keyboardItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"keyboard"] style:UIBarButtonItemStylePlain
+                                                  target:self action:@selector(toggleKeyboard)];
+    self.navigationItem.rightBarButtonItems = @[_keyboardItem, _hudButton];
     Screen *screen = _screen;
     __weak Home *weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1068,8 +2361,12 @@ static void receive_frame(void *context, unsigned width, unsigned height, const 
         NSString *line = [NSString stringWithFormat:@"MD NATIVE display closed: %s", message];
         // Input stops going to this connection before it is freed.
         dispatch_sync(dispatch_get_main_queue(), ^{
-            if (screen.rfb == rfb) screen.rfb = NULL;
-            [weak append:line];
+            Home *view = weak;
+            if (screen.rfb == rfb) {
+                screen.rfb = NULL;
+                [view updateHUDVisibility];
+            }
+            [view append:line];
         });
         dispatch_async(screen.input, ^{ close(rfb->fd); md_rfb_free(rfb); });
     });

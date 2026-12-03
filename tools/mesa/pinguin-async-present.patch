@@ -1,0 +1,150 @@
+--- a/src/gallium/drivers/zink/zink_kopper.h
++++ b/src/gallium/drivers/zink/zink_kopper.h
+@@ -49,6 +49,7 @@
+    struct zink_resource *acquired;
+    struct pipe_resource *readback;
+    VkSemaphore acquire;
++   VkSemaphore pinguin_present;
+    VkImageLayout layout;
+ 
+    struct set surface_cache;
+@@ -61,6 +62,7 @@
+    unsigned last_present;
+    unsigned num_images;
+    uint32_t last_present_prune;
++   bool pinguin_async_present;
+    struct hash_table *presents;
+    VkSwapchainCreateInfoKHR scci;
+    unsigned num_acquires;
+--- a/src/gallium/drivers/zink/zink_kopper.c
++++ b/src/gallium/drivers/zink/zink_kopper.c
+@@ -23,6 +23,7 @@
+  */
+ 
+ #include "util/detect_os.h"
++#include "util/u_debug.h"
+ 
+ #include "zink_context.h"
+ #include "zink_screen.h"
+@@ -158,6 +159,18 @@
+ {
+    if (!cswap)
+       return;
++   bool present_done = true;
++   if (cswap->pinguin_async_present) {
++      /* Pinguin consumes the wait in a fenced VkQueueSubmit, even for X11 readback.
++       * This also covers a render signal when QueuePresentKHR failed before submitting its wait.
++       */
++      util_queue_fence_wait(&cswap->present_fence);
++      simple_mtx_lock(screen->queue_lock);
++      VkResult result = VKSCR(QueueWaitIdle)(screen->queue);
++      simple_mtx_unlock(screen->queue_lock);
++      present_done = result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST;
++      zink_screen_handle_vkresult(screen, result);
++   }
+    util_queue_fence_destroy(&cswap->present_fence);
+    for (unsigned i = 0; i < cswap->num_images; i++) {
+       /* Destroy the acquire semaphore directly, if any.  If acquire != NULL
+@@ -167,6 +180,8 @@
+        */
+       if (cswap->images[i].acquire != VK_NULL_HANDLE)
+          VKSCR(DestroySemaphore)(screen->dev, cswap->images[i].acquire, NULL);
++      if (present_done && cswap->images[i].pinguin_present)
++         VKSCR(DestroySemaphore)(screen->dev, cswap->images[i].pinguin_present, NULL);
+ 
+       pipe_resource_reference(&cswap->images[i].readback, NULL);
+       zink_destroy_resource_surface_cache(screen, &cswap->images[i].surface_cache, false);
+@@ -364,6 +379,10 @@
+        return NULL;
+    }
+    cswap->last_present = UINT32_MAX;
++   cswap->pinguin_async_present = cdt->type == KOPPER_X11 &&
++                                  debug_get_bool_option("ZINK_PINGUIN_ASYNC_PRESENT", false);
++   if (cswap->pinguin_async_present)
++      mesa_logi("ZINK: Pinguin present waits use swapchain image semaphores");
+ 
+    *result = VK_SUCCESS;
+    return cswap;
+@@ -740,8 +759,37 @@
+    assert(res->obj->dt);
+    assert(!res->obj->present);
+    assert(zink_kopper_acquired(res->obj->dt, res->obj->dt_idx));
+-   res->obj->present = zink_create_semaphore(screen);
++   struct kopper_swapchain *swapchain = res->obj->dt->swapchain;
++   if (swapchain->pinguin_async_present) {
++      /* Waiting for acquisition of this same image orders the next signal
++       * after the previous presentation wait. A render batch's age does not.
++       */
++      struct kopper_swapchain_image *image = &swapchain->images[res->obj->dt_idx];
++      if (!image->pinguin_present)
++         image->pinguin_present = zink_create_semaphore(screen);
++      res->obj->present = image->pinguin_present;
++   } else {
++      res->obj->present = zink_create_semaphore(screen);
++   }
+    return res->obj->present;
++}
++
++static void
++kopper_present_done(struct zink_kopper_present_info *cpi, bool queued)
++{
++   if (queued) {
++      p_atomic_dec(&cpi->swapchain->async_presents);
++      struct pipe_resource *pres = &cpi->res->base.b;
++      pipe_resource_reference(&pres, NULL);
++   }
++   free(cpi);
++}
++
++static void
++kopper_pinguin_present_cleanup(void *data, void *gdata, int thread_idx)
++{
++   /* Destruction can follow the last present's reference. Release it once the queue signaled the job fence. */
++   kopper_present_done(data, true);
+ }
+ 
+ static void
+@@ -755,7 +803,8 @@
+    cpi->info.pResults = &error;
+ 
+    simple_mtx_lock(screen->queue_lock);
+-   if (screen->driver_workarounds.implicit_sync && cdt->type != KOPPER_WIN32) {
++   if (screen->driver_workarounds.implicit_sync && cdt->type != KOPPER_WIN32 &&
++       !swapchain->pinguin_async_present) {
+       if (!screen->fence) {
+          VkFenceCreateInfo fci = {0};
+          fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+@@ -793,6 +842,8 @@
+       p_atomic_dec(&swapchain->num_acquires);
+    if (error2 == VK_SUBOPTIMAL_KHR && cdt->swapchain == swapchain)
+       cpi->res->obj->new_dt = true;
++   if (swapchain->pinguin_async_present)
++      goto out;
+ 
+    /* it's illegal to destroy semaphores if they're in use by a cmdbuf.
+     * but what does "in use" actually mean?
+@@ -837,12 +888,8 @@
+    }
+    util_dynarray_append(arr, cpi->sem);
+ out:
+-   if (thread_idx != -1) {
+-      p_atomic_dec(&swapchain->async_presents);
+-      struct pipe_resource *pres = &cpi->res->base.b;
+-      pipe_resource_reference(&pres, NULL);
+-   }
+-   free(cpi);
++   if (!swapchain->pinguin_async_present || thread_idx == -1)
++      kopper_present_done(cpi, thread_idx != -1);
+ }
+ 
+ void
+@@ -923,7 +970,8 @@
+       struct pipe_resource *pres = NULL;
+       pipe_resource_reference(&pres, &res->base.b);
+       util_queue_add_job(&screen->flush_queue, cpi, &cdt->swapchain->present_fence,
+-                         kopper_present, NULL, 0);
++                         kopper_present, cpi->swapchain->pinguin_async_present ?
++                         kopper_pinguin_present_cleanup : NULL, 0);
+    } else {
+       if (screen->threaded_submit)
+          util_queue_finish(&screen->flush_queue);

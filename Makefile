@@ -33,6 +33,9 @@ $(BUILD)/%.o: %.S
 $(BUILD)/mdlinux: $(BUILD)/frontend/main_linux.o $(BUILD)/gl/host_gl.o $(BUILD)/vk/host_vk.o $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
 
+$(BUILD)/runner-lifetime: $(BUILD)/tests/runner_lifetime.o $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
+
 $(BUILD)/gl/host_gl.o: gl/host_gl.c gl/host_gl.h gl/generated/gl_functions.h include/mdnative.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Igl -c $< -o $@
@@ -68,6 +71,9 @@ $(BUILD)/vk/gldepth: selftest/gldepth.c
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $< -ldl
 
 $(BUILD)/vk/vkprobe: selftest/vkprobe.c $(BUILD)/vk/libvulkan.so.1
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(MD_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
+
+$(BUILD)/vk/vk-orphan: tests/fixtures/vk_orphan.c $(BUILD)/vk/libvulkan.so.1
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(MD_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
 
 # The guest GLES/EGL libraries that forward to the host (gl/gen.py writes gl/generated).

@@ -44,9 +44,42 @@ class MemoryTests(unittest.TestCase):
         # Chromium's allocator needs its pools aligned to their size and otherwise reserves twice the size to trim.
         code = ("import ctypes; l = ctypes.CDLL(None); l.mmap.restype = ctypes.c_void_p; "
                 "l.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]; "
-                "print([l.mmap(None, n << 30, 0, 0x22, -1, 0) % (min(n, 16) << 30) for n in (4, 8, 32)])")
+                "print([l.mmap(None, n << 30, 0, 0x22, -1, 0) % (n << 30) for n in (4, 8, 32)])")
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600)
         self.assertEqual(result.stdout, b"[0, 0, 0]\n", result.stderr)
+
+    def test_guest_ram_reports_use_the_host_budget(self):
+        code = (
+            "import ctypes\n"
+            "libc = ctypes.CDLL(None)\n"
+            "stats = (ctypes.c_uint64 * 16)()\n"
+            "assert libc.sysinfo(ctypes.byref(stats)) == 0\n"
+            "with open('/proc/meminfo') as file:\n"
+            "    mem = {key: int(value.split()[0]) * 1024 for key, value in (line.split(':') for line in file)}\n"
+            "assert stats[4] // 1024 * 1024 == mem['MemTotal'] > mem['MemAvailable']\n"
+            "assert stats[5] == mem['MemFree'] == mem['MemAvailable']\n"
+            "print(mem['MemAvailable'] >> 20)\n"
+        )
+        for limit in ("512", "768"):
+            result = run_guest(["/usr/bin/python3", "-c", code], host_env={"MD_NATIVE_MEMORY_MB": limit})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), limit.encode(), result.stderr)
+
+    @unittest.skipIf(os.environ.get("MD_NATIVE_PAGE_SIZE"), "a simulated page size keeps the host's placement")
+    def test_large_reservation_preserves_the_hint_alignment_offset(self):
+        code = (
+            "import ctypes\n"
+            "mmap = ctypes.CDLL(None).mmap\n"
+            "mmap.restype = ctypes.c_void_p\n"
+            "mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]\n"
+            "align = 16 << 30\n"
+            "page = 4096\n"
+            "address = mmap(14 * align - page, align + page, 0, 0x22, -1, 0)\n"
+            "assert address != ctypes.c_void_p(-1).value\n"
+            "assert (address + page) % align == 0, hex(address)\n"
+        )
+        result = run_guest(["/usr/bin/python3", "-c", code])
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_fork_without_the_memory_to_copy_the_parent_is_refused(self):
         # The copy needs as much memory as the parent has writable; over its limit iOS kills the whole app.

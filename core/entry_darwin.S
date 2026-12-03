@@ -285,7 +285,7 @@ _md_lookup_ret:
 // x16 (the call's index) and x17; the arguments are in x0-x7 and d0-d7 as the guest left them. It runs on the host's
 // stack and returns w17 = 0, the result in x0 or d0, x16 still the context. Any other call returns w17 = 1 and changes
 // nothing else: the block then exits to the dispatcher as for any svc. The guest called the stub, so its caller-saved
-// registers may change. Each call made is counted with the counter ticks it took (md_fast_hostcall_stats).
+// registers may change. With timing enabled the call and its elapsed ticks go into md_fast_hostcall_stats.
 _md_fast_hostcall:
     ldr x17, [x16, #CTX_X16]
     adrp x9, _md_hostcall_count@PAGE
@@ -308,6 +308,9 @@ _md_fast_hostcall:
     mov sp, x11
     stp x10, x30, [sp]
     stp x16, x17, [sp, #16]
+    adrp x11, _md_fast_hostcall_timing@PAGE
+    ldrb w11, [x11, _md_fast_hostcall_timing@PAGEOFF]
+    cbz w11, Lfast_untimed
     mrs x10, cntvct_el0
     str x10, [sp, #32]
     blr x9
@@ -322,10 +325,15 @@ _md_fast_hostcall:
     stadd x12, [x11]
     add x11, x11, #8
     stadd x10, [x11]
+Lfast_restore:
     ldp x10, x30, [sp]
     mov sp, x10
     mov w17, #0
     ret
+Lfast_untimed:
+    blr x9
+    ldr x16, [sp, #16]
+    b Lfast_restore
 1:
     mov w17, #1
     ret

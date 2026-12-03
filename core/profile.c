@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 
 enum { SLOTS = 512, TOP = 8, RECENT = 1024 };  // RECENT: about 4 s of samples
@@ -27,8 +28,33 @@ struct md_profile {
     uint64_t fex_added;       // of those, the translator's own words (thousandths, md_cache_added_share)
     uint32_t from_files;      // samples in translated code from files: FEX's C++ (its compiler) and libraries
     uint64_t files_added;     // of those, the translator's own words (thousandths)
+    uint64_t pool_x28;        // x28 at the last sample in FEX's code run as it is: FEX's x86 state
     struct { uint64_t key; uint32_t n; } slot[SLOTS];
 };
+
+static atomic_bool pc_sampling = true;
+static pthread_mutex_t pc_sampling_lock = PTHREAD_MUTEX_INITIALIZER;
+
+bool md_profile_pc_sampling(void) {
+    return atomic_load_explicit(&pc_sampling, memory_order_relaxed);
+}
+
+static void discard_pc_samples(struct md_proc *p, void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&p->lock);
+    for (struct md_thread *t = p->threads; t; t = t->next) {
+        free(t->profile);
+        t->profile = NULL;
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+void md_profile_set_pc_sampling(bool enabled) {
+    pthread_mutex_lock(&pc_sampling_lock);
+    if (md_profile_pc_sampling() && !enabled) md_procs_for_each(discard_pc_samples, NULL);
+    atomic_store_explicit(&pc_sampling, enabled, memory_order_relaxed);
+    pthread_mutex_unlock(&pc_sampling_lock);
+}
 
 static void add(struct md_profile *prof, uint64_t key) {
     prof->samples++;
@@ -51,13 +77,15 @@ static void sample_proc(struct md_proc *p, void *arg) {
     pthread_mutex_lock(&p->lock);
     for (struct md_thread *t = p->threads; t; t = t->next) {
         if (!t->profile_hot || !t->host) continue;
-        uint64_t pc = md_host_sample_pc(t->host);
+        uint64_t x28;
+        uint64_t pc = md_host_sample_pc(t->host, &x28);
         if (!pc) continue;
         bool translated = md_cache_contains(pc);
         uint64_t key = translated ? (md_cache_guest_pc(pc) & ~63ull) | KIND_GUEST : (pc & ~63ull) | KIND_HOST;
         if (!t->profile) t->profile = calloc(1, sizeof(*t->profile));
         if (!t->profile) continue;
         add(t->profile, key);
+        if (md_jit_native(pc)) t->profile->pool_x28 = x28;
         t->profile->recent[t->profile->recent_at % RECENT].at_ns = now_ns();
         t->profile->recent[t->profile->recent_at % RECENT].key = key;
         t->profile->recent_at++;
@@ -78,7 +106,10 @@ static void *sampler(void *arg) {
     for (;;) {
         struct timespec t = {0, 4000000};
         nanosleep(&t, NULL);
-        md_procs_for_each(sample_proc, NULL);
+        md_jit_sample_compiler();
+        pthread_mutex_lock(&pc_sampling_lock);
+        if (md_profile_pc_sampling()) md_procs_for_each(sample_proc, NULL);
+        pthread_mutex_unlock(&pc_sampling_lock);
     }
     return NULL;
 }
@@ -116,6 +147,42 @@ static int classify(uint64_t key, char *where, size_t cap) {
     if (!strncmp(where, "Pinguin+", 8) || !strncmp(where, "mdlinux+", 8)) return PINGUIN;
     if (!strncmp(where, "libsystem_kernel", 16)) return KERNEL;
     return HOSTLIBS;
+}
+
+// FEX's CpuStateFrame starts with its CPUState, whose rip follows InlineJITBlockHeader, DeferredSignalRefCount, pf_raw
+// and af_raw (FEXCore/include/FEXCore/Core/CoreState.h; the fill after a call loads gregs from x28 + 0x20). It holds the
+// x86 address the thread last looked up in FEX's dispatcher (exits linked to their block do not store it): for a thread
+// that went from there into a loop on HotSpot's `jmp $` (eb fe), the jump's address. Other bytes there now mean the
+// rewrite never reached FEX's code.
+enum { FEX_STATE_RIP = 0x18 };
+
+// Whether the host may read [addr, addr + len) of p's memory: the program's map says so, and so does the host page (a
+// page the layer protects for a neighbour must not be read from here).
+static bool host_readable(struct md_proc *p, uint64_t addr, uint64_t len) {
+    if (!md_mm_readable_locked(p, addr, len)) return false;
+    int a = md_host_page_protection(addr), b = md_host_page_protection(addr + len - 1);
+    return a >= 0 && b >= 0 && (a & PROT_READ) && (b & PROT_READ);
+}
+
+void md_profile_describe_x86(struct md_proc *p, uint64_t x28, char *out, size_t cap) {
+    if (!x28 || !host_readable(p, x28 + FEX_STATE_RIP, 8)) {
+        snprintf(out, cap, "x86 state at 0x%llx, unreadable", (unsigned long long)x28);
+        return;
+    }
+    uint64_t rip = *(const uint64_t *)(uintptr_t)(x28 + FEX_STATE_RIP);
+    int n = snprintf(out, cap, "x86 rip 0x%llx", (unsigned long long)rip);
+    if (host_readable(p, rip, 16)) {
+        const uint8_t *b = (const uint8_t *)(uintptr_t)rip;
+        n += snprintf(out + n, cap - (size_t)n, ", bytes");
+        for (int k = 0; k < 16 && n > 0 && (size_t)n < cap - 4; k++) n += snprintf(out + n, cap - (size_t)n, " %02x", b[k]);
+    } else {
+        n += snprintf(out + n, cap - (size_t)n, ", bytes unreadable");
+    }
+    char holds[256];
+    md_mm_describe_page_locked(p, rip, holds, sizeof(holds));
+    if (n > 0 && (size_t)n < cap)
+        snprintf(out + n, cap - (size_t)n, "; its host page holds%s, host protection %d", holds[0] ? holds : " nothing",
+                 md_host_page_protection(rip));
 }
 
 void md_profile_report(struct md_proc *p, struct md_thread *t) {
@@ -166,6 +233,9 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
         n = snprintf(line, sizeof(line), "profile tid %d spins in FEX's code at 0x%llx:", t->tid, (unsigned long long)hot);
         for (int k = 0; k < 16 && n < (int)sizeof(line) - 10; k++) n += snprintf(line + n, sizeof(line) - (size_t)n, " %08x", w[k]);
         md_log(p, "%s", line);
+        char x86[400];
+        md_profile_describe_x86(p, prof->pool_x28, x86, sizeof(x86));
+        md_log(p, "profile tid %d spins with %s", t->tid, x86);
     }
     prof->samples = prof->dropped = prof->fex_output = prof->from_files = 0;
     prof->fex_added = prof->files_added = 0;

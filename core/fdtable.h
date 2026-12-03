@@ -46,6 +46,7 @@ struct md_fdtable *md_fdtable_new(void);
 struct md_fdtable *md_fdtable_copy(struct md_fdtable *t);
 void md_fdtable_release(struct md_fdtable *t);
 void md_fdtable_close_on_exec(struct md_fdtable *t);
+void md_fdtable_close_all(struct md_fdtable *t);
 
 struct md_file *md_file_host(int host_fd, int status_flags, const char *guest_path);
 void md_file_ref(struct md_file *f);

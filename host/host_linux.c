@@ -30,8 +30,9 @@ int md_host_write_through(uint64_t addr, const void *data, size_t len) {
     return 0;
 }
 
-uint64_t md_host_sample_pc(pthread_t thread) {
+uint64_t md_host_sample_pc(pthread_t thread, uint64_t *x28) {
     (void)thread;
+    if (x28) *x28 = 0;
     // Not on the PC: under qemu a signal only lands between its translation blocks, so samples piled up at block starts
     // (and the signals themselves upset Java runs). The profiler is for the phone, which stops the thread where it is.
     return 0;
@@ -53,6 +54,7 @@ uint64_t md_host_thread_cpu_ns(pthread_t thread) {
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/sysinfo.h>
 #include <sys/sysmacros.h>
 #include <sys/xattr.h>
 #include <sys/syscall.h>
@@ -219,6 +221,8 @@ static bool store_in_place(void *ctx, ucontext_t *uc, uint64_t addr) {
 #define ALT_MAGIC 0x4d44414c54435458ull
 struct alt_head { uint64_t magic; void *ctx; };
 static _Thread_local void *bound;
+static _Thread_local struct alt_head *guest_altstack;
+static _Thread_local stack_t previous_altstack;
 
 static void *bound_ctx(void) {  // async-signal-safe
     stack_t ss;
@@ -380,6 +384,15 @@ uint64_t md_host_memory_available(void) {
     return mib ? strtoull(mib, NULL, 10) << 20 : UINT64_MAX;
 }
 
+void md_host_memory_info(uint64_t *total, uint64_t *available) {
+    struct sysinfo info = {0};
+    sysinfo(&info);
+    *total = (uint64_t)info.totalram * info.mem_unit;
+    uint64_t limit = md_host_memory_available();
+    *available = limit == UINT64_MAX ? (uint64_t)info.freeram * info.mem_unit : limit;
+    if (*available > *total) *available = *total;
+}
+
 void md_host_address_space(char *out, size_t cap) {
     // The largest hole between the mappings listed in /proc/self/maps.
     FILE *f = fopen("/proc/self/maps", "r");
@@ -419,6 +432,24 @@ uint64_t md_host_va_top(void) { return 1ull << 47; }
 void md_host_va_free(uint64_t *total, uint64_t *largest) { *total = *largest = 0; }
 uint64_t md_host_va_bottom(void) { return 64 << 10; }  // vm.mmap_min_addr
 
+void *md_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int prot, int flags, int fd, off_t offset) {
+    void *first = mmap(NULL, size, prot, flags, fd, offset);
+    if (!align || first == MAP_FAILED || ((uintptr_t)first & (align - 1)) == residue) return first;
+    uintptr_t from = (uintptr_t)first + ((residue - (uintptr_t)first) & (align - 1));
+    munmap(first, size);
+    uint64_t bottom = md_host_va_bottom(), top = md_host_va_top();
+    for (int pass = 0; pass < 2; pass++) {
+        uint64_t address = pass ? bottom + ((residue - bottom) & (align - 1)) : from;
+        uint64_t stop = pass ? from : top;
+        for (unsigned i = 0; i < 1024 && address <= stop && size <= stop - address; i++, address += align) {
+            void *mapping = mmap((void *)(uintptr_t)address, size, prot, flags, fd, offset);
+            if (mapping == (void *)(uintptr_t)address) return mapping;
+            if (mapping != MAP_FAILED) munmap(mapping, size);
+        }
+    }
+    return mmap(NULL, size, prot, flags, fd, offset);
+}
+
 void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg) { (void)line; (void)arg; }
 
 void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
@@ -451,16 +482,19 @@ void md_host_thread_init(void) {
     if (!h) return;
     *h = (struct alt_head){ALT_MAGIC, bound};
     ss.ss_sp = h + 1;
-    sigaltstack(&ss, NULL);
+    if (sigaltstack(&ss, &previous_altstack)) free(h);
+    else guest_altstack = h;
 }
 
 // md_enter sets TPIDR_EL0 itself; the fault handlers find the context in front of the signal stack (bound_ctx).
 void md_host_bind_ctx(void *ctx) {
     bound = ctx;
-    stack_t ss;
-    if (sigaltstack(NULL, &ss) || !ss.ss_sp) return;
-    struct alt_head *h = (struct alt_head *)ss.ss_sp - 1;
-    if (h->magic == ALT_MAGIC) h->ctx = ctx;
+    if (guest_altstack) guest_altstack->ctx = ctx;
 }
 
-void md_host_thread_exit(void) {}
+void md_host_thread_exit(void) {
+    if (guest_altstack && !sigaltstack(&previous_altstack, NULL)) {
+        free(guest_altstack);
+        guest_altstack = NULL;
+    }
+}

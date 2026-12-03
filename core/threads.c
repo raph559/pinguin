@@ -41,14 +41,13 @@ void md_thread_finished(struct md_thread *t) {
     for (struct md_thread **at = &p->threads; *at; at = &(*at)->next) {
         if (*at == t) { *at = t->next; break; }
     }
-    bool last = --p->nthreads == 0;
-    if (last && !p->exiting) p->exit_status = (t->exit_code & 0xff) << 8;
-    pthread_mutex_unlock(&p->lock);
-    // Its context lives in t: what runs on this host thread from here on (the process's end) must not reach it.
     md_signal_forget_thread();
     free(t->profile);
     t->profile = NULL;
+    bool last = --p->nthreads == 0;
+    if (last && !p->exiting) p->exit_status = (t->exit_code & 0xff) << 8;
     if (t != p->main_thread) free(t);
+    pthread_mutex_unlock(&p->lock);
     if (last) md_proc_ended(p);
 }
 

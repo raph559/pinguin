@@ -31,7 +31,7 @@ SYS(execveat) {
 SYS(wait4) {
     UNUSED_ARGS;
     int status = 0;
-    long r = md_proc_wait(ctx, (int)a0, &status, (int)a2, NULL);
+    long r = md_proc_wait(ctx, (int)a0, &status, (int)a2);
     if (r > 0 && a1) *(int *)G(a1) = status;
     if (r >= 0 && a3) memset(G(a3), 0, 144);
     return r;
@@ -49,8 +49,7 @@ SYS(waitid) {
     default: return -MD_EINVAL;
     }
     int status = 0;
-    struct md_proc *info = NULL;
-    long r = md_proc_wait(ctx, pid, &status, (int)a3 & (1 | 0x01000000), &info);
+    long r = md_proc_wait(ctx, pid, &status, (int)a3 & (1 | 0x01000000));
     struct linux_siginfo *si = G(a2);
     if (si) memset(si, 0, sizeof(*si));
     if (r > 0 && si) {
@@ -60,20 +59,19 @@ SYS(waitid) {
         if (status & 0x7f) { si->code = 2; si->status = status & 0x7f; }  // CLD_KILLED
         else { si->code = 1; si->status = (status >> 8) & 0xff; }       // CLD_EXITED
     }
-    if (info && !((int)a3 & 0x01000000)) md_proc_free(info);
     return r > 0 ? 0 : r;
 }
 
 SYS(getpgid) {
     UNUSED_ARGS;
     if (!a0) return PROC(ctx)->pgid;
-    struct md_proc *p = md_procs_find((int)a0);
+    struct md_proc *p __attribute__((cleanup(md_proc_drop))) = md_procs_find((int)a0);
     return p ? p->pgid : -MD_ESRCH;
 }
 
 SYS(setpgid) {
     UNUSED_ARGS;
-    struct md_proc *p = a0 ? md_procs_find((int)a0) : PROC(ctx);
+    struct md_proc *p __attribute__((cleanup(md_proc_drop))) = a0 ? md_procs_find((int)a0) : md_proc_ref(PROC(ctx));
     if (!p) return -MD_ESRCH;
     p->pgid = a1 ? (int)a1 : p->pid;
     return 0;
@@ -82,7 +80,7 @@ SYS(setpgid) {
 SYS(getsid) {
     UNUSED_ARGS;
     if (!a0) return PROC(ctx)->sid;
-    struct md_proc *p = md_procs_find((int)a0);
+    struct md_proc *p __attribute__((cleanup(md_proc_drop))) = md_procs_find((int)a0);
     return p ? p->sid : -MD_ESRCH;
 }
 
@@ -111,7 +109,7 @@ SYS(kill) {
     struct md_proc *self = PROC(ctx);
     if (sig && getenv("MD_NATIVE_LOG_EXITS")) md_log(self, "pid %d sends signal %d to %d", self->pid, sig, pid);
     if (pid > 0) {
-        struct md_proc *p = pid == self->pid ? self : md_procs_find(pid);
+        struct md_proc *p __attribute__((cleanup(md_proc_drop))) = pid == self->pid ? md_proc_ref(self) : md_procs_find(pid);
         if (!p || p->state == MD_PROC_ZOMBIE) return p ? 0 : -MD_ESRCH;
         return md_signal_send(p, sig, 0, self->pid);
     }

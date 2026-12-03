@@ -26,14 +26,14 @@
 # is built for this PC (thunkgen/CMakeLists.txt) and given to the ARM64 build (2a88c30a9); the guest side is x86-64,
 # this PC's own architecture.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
-# $MD_NATIVE_CACHE/fex-pinguin (default ~/.cache/pinguin-native), the thunks in its usr/ as FEX lays them out, where
+# $MD_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin-native), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
 COMMIT=30342e953f2994e1f1886cfe235d752ddbcb843d
-OUT=$CACHE/fex-pinguin
+OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
     git clone https://github.com/raph559/FEX "$SRC"
@@ -42,8 +42,12 @@ git -C "$SRC" fetch -q origin pinguin
 git -C "$SRC" checkout -q "$COMMIT"
 git -C "$SRC" submodule update -q --init --recursive
 
+backend=FEXCore/Source/Interface/Core/CPUBackend.cpp
+patched=$(mktemp)
+trap 'rm -f "$patched"' EXIT
+patch --silent --fuzz=0 -o "$patched" "$SRC/$backend" "$HERE/code-cache-192.patch"
 docker build -q -t pinguin-fexbuild "$HERE" > /dev/null
-docker run --rm --user "$(id -u):$(id -g)" -v "$SRC:/src" -v "$HERE:/tc:ro" -w /src pinguin-fexbuild bash -c '
+docker run --rm --user "$(id -u):$(id -g)" -v "$SRC:/src" -v "$patched:/src/$backend:ro" -v "$HERE:/tc:ro" -w /src pinguin-fexbuild bash -c '
 set -e
 if [ ! -f build-thunkgen/build.ninja ]; then
     cmake -S /tc/thunkgen -B build-thunkgen -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 \

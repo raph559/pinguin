@@ -31,3 +31,4 @@ void md_hostcall_invoke(const void *fn, const struct md_call_frame *frame, uint6
 
 // Serves MD_SYS_HOSTCALL for a guest thread.
 long md_hostcall(struct md_ctx *ctx);
+void md_hostcall_release_owner(const void *owner);

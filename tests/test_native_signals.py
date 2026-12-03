@@ -66,6 +66,51 @@ class SignalTests(unittest.TestCase):
         result = bash(f"python3 -c '{script}'", timeout=300)
         self.assertEqual(result.stdout, b"-1 4 True\n", result.stderr)
 
+    def test_guest_exit_releases_posix_timer_slots(self):
+        script = """
+import ctypes, os, signal
+libc = ctypes.CDLL(None, use_errno=True)
+for _ in range(17):
+    pid = os.fork()
+    if pid == 0:
+        # Together the children create more than the native layer's 256 POSIX timer slots.
+        for _ in range(16):
+            timer = ctypes.c_int()
+            assert libc.syscall(107, 1, None, ctypes.byref(timer)) == 0, ctypes.get_errno()
+        assert libc.syscall(110, timer.value, 0, (ctypes.c_long * 4)(0, 0, 120, 0), None) == 0
+        signal.setitimer(signal.ITIMER_REAL, 120)
+        os._exit(0)
+    assert os.waitpid(pid, 0)[1] == 0
+print('timer slots recycled')
+"""
+        result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"timer slots recycled\n", result.stderr)
+
+    def test_exec_clears_posix_timers_and_keeps_real_timer(self):
+        after = """
+import ctypes, errno, signal, sys
+libc = ctypes.CDLL(None, use_errno=True)
+assert libc.syscall(108, int(sys.argv[1]), (ctypes.c_long * 4)()) == -1
+assert ctypes.get_errno() == errno.EINVAL
+left, interval = signal.getitimer(signal.ITIMER_REAL)
+assert 0 < left <= 120 and interval == 120, (left, interval)
+print('retained interval timer')
+"""
+        script = f"""
+import ctypes, errno, os, signal
+libc = ctypes.CDLL(None, use_errno=True)
+signal.setitimer(signal.ITIMER_REAL, 120, 120)
+assert libc.syscall(111, 0) == -1 and ctypes.get_errno() == errno.EINVAL
+timer = ctypes.c_int()
+assert libc.syscall(107, 1, None, ctypes.byref(timer)) == 0
+# Bash is PIE and can load while the old fixed-address Python image is still mapped.
+os.execv('/usr/bin/bash', ['bash', '-c', 'exec /usr/bin/python3 -c "$1" "$2"', 'timer-check', {after!r}, str(timer.value)])
+"""
+        result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"retained interval timer\n", result.stderr)
+
     def test_a_fork_child_keeps_the_signal_stack(self):
         # Linux copies the alternate signal stack on fork. FEX reads its thread just below that stack in its SIGSEGV
         # handler, so a program started from Java crashed there when the child had none.

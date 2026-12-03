@@ -156,9 +156,10 @@ static long self_pid(const char *abs, const char **rest, struct md_proc *p) {
 // The process a /proc/<pid> path names: the caller, another live guest process, or NULL.
 static struct md_proc *proc_of(struct md_proc *p, long pid) {
     if (pid < 0) return NULL;
-    if (pid == p->pid) return p;
+    if (pid == p->pid) return md_proc_ref(p);
     struct md_proc *q = md_procs_find((int)pid);
-    return q && q->state != MD_PROC_ZOMBIE ? q : NULL;
+    if (q && q->state == MD_PROC_ZOMBIE) { md_proc_unref(q); return NULL; }
+    return q;
 }
 
 static bool is_socket(struct md_file *f) {
@@ -278,7 +279,7 @@ static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
     if (!strcmp(abs, "/proc/net/tcp6") || (pid >= 0 && !strcmp(rest, "/net/tcp6"))) return format_tcp(true, len);
     if (pid >= 0) {
         // Files under /proc/<pid> describe that process (lsof reads other processes' stat and fd links).
-        struct md_proc *q = proc_of(p, pid);
+        struct md_proc *q __attribute__((cleanup(md_proc_drop))) = proc_of(p, pid);
         if (!q) return NULL;
         const char *comm = strrchr(q->exe, '/') ? strrchr(q->exe, '/') + 1 : q->exe;
         if (!strcmp(rest, "/maps")) return format_maps(q, len);
@@ -308,9 +309,13 @@ static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
                                   "dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp flagm2 frint\nCPU implementer\t: 0x61\n"
                                   "CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x000\nCPU revision\t: 0\n\n", i);
     } else if (!strcmp(abs, "/proc/meminfo")) {
-        snprintf(buf, sizeof(buf), "MemTotal:        4194304 kB\nMemFree:         2097152 kB\n"
-                 "MemAvailable:    2097152 kB\nBuffers:               0 kB\nCached:                0 kB\n"
-                 "SwapTotal:             0 kB\nSwapFree:              0 kB\n");
+        uint64_t total, available;
+        md_host_memory_info(&total, &available);
+        snprintf(buf, sizeof(buf), "MemTotal:      %9llu kB\nMemFree:       %9llu kB\n"
+                 "MemAvailable:  %9llu kB\nBuffers:               0 kB\nCached:                0 kB\n"
+                 "SwapTotal:             0 kB\nSwapFree:              0 kB\n",
+                 (unsigned long long)(total >> 10), (unsigned long long)(available >> 10),
+                 (unsigned long long)(available >> 10));
     } else if (!strcmp(abs, "/proc/sys/kernel/osrelease")) {
         snprintf(buf, sizeof(buf), "6.6.0-pinguin\n");
     } else if (!strcmp(abs, "/proc/sys/kernel/pid_max")) {
@@ -363,6 +368,7 @@ static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
     const char *rest = "";
     long pid = !strncmp(abs, "/proc/", 6) ? self_pid(abs, &rest, p) : -1;
     char name[16];
+    struct md_proc *q __attribute__((cleanup(md_proc_drop))) = proc_of(p, pid);
     if (!strcmp(abs, "/proc")) {
         static const char *const fixed[] = {"self", "thread-self", "cpuinfo", "meminfo", "stat", "uptime", "loadavg",
                                             "mounts", "filesystems", "sys", "net"};
@@ -371,14 +377,13 @@ static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
     } else if (!strcmp(abs, "/proc/net")) {
         add_name(&l, "tcp");
         add_name(&l, "tcp6");
-    } else if (pid >= 0 && !proc_of(p, pid)) {
+    } else if (pid >= 0 && !q) {
         return NULL;
     } else if (pid >= 0 && !*rest) {
         static const char *const fixed[] = {"exe", "cwd", "fd", "task", "maps", "stat", "status", "cmdline",
                                             "environ", "limits", "mountinfo"};
         for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
     } else if (pid >= 0 && !strcmp(rest, "/task")) {
-        struct md_proc *q = proc_of(p, pid);
         pthread_mutex_lock(&q->lock);
         for (struct md_thread *t = q->threads; t; t = t->next) {
             snprintf(name, sizeof(name), "%d", t->tid);
@@ -386,7 +391,6 @@ static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
         }
         pthread_mutex_unlock(&q->lock);
     } else if (pid >= 0 && !strcmp(rest, "/fd")) {
-        struct md_proc *q = proc_of(p, pid);
         pthread_mutex_lock(&q->fds->lock);
         for (int fd = 0; fd < MD_MAX_FDS; fd++) {
             if (!q->fds->files[fd]) continue;
@@ -414,7 +418,7 @@ int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_
         }
         return 0;
     }
-    struct md_proc *q = proc_of(p, pid);
+    struct md_proc *q __attribute__((cleanup(md_proc_drop))) = proc_of(p, pid);
     if (!q) {
         if (!strcmp(rest, "/exe") || !strcmp(rest, "/cwd") || !strcmp(rest, "/root") || !strncmp(rest, "/fd/", 4)) {
             *handled = true;
@@ -472,7 +476,8 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
     const char *rest = "";
     if (!strncmp(abs, "/dev/fd/", 8) || (!strncmp(abs, "/proc/", 6) && self_pid(abs, &rest, p) >= 0 && !strncmp(rest, "/fd/", 4))) {
         int fd = atoi(!strncmp(abs, "/dev/fd/", 8) ? abs + 8 : rest + 4);
-        struct md_proc *q = !strncmp(abs, "/dev/fd/", 8) ? p : proc_of(p, self_pid(abs, &rest, p));
+        struct md_proc *q __attribute__((cleanup(md_proc_drop))) =
+            !strncmp(abs, "/dev/fd/", 8) ? md_proc_ref(p) : proc_of(p, self_pid(abs, &rest, p));
         if (!q) return -MD_ENOENT;
         struct md_file *f = md_fd_get(q, fd);
         if (!f) return -MD_ENOENT;
@@ -537,7 +542,7 @@ int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat
     st->st_blksize = 4096;
     const char *rest = "";
     long pid = self_pid(abs, &rest, p);
-    struct md_proc *q = proc_of(p, pid);
+    struct md_proc *q __attribute__((cleanup(md_proc_drop))) = proc_of(p, pid);
     if (pid >= 0 && !q) return -MD_ENOENT;
     if (follow && q && !strncmp(rest, "/fd/", 4)) {
         // The file a descriptor link refers to; sockets, pipes and epoll/eventfd files carry their serial as the

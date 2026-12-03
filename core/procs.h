@@ -3,7 +3,7 @@
 
 // Process table, fork with a frozen parent, exec, exit and wait (design model B).
 void md_procs_register(struct md_proc *p);
-struct md_proc *md_procs_find(int pid);  // returns with no reference; valid while the table lock rules allow
+struct md_proc *md_procs_find(int pid);  // returns a reference, or NULL
 void md_procs_for_each(void (*fn)(struct md_proc *p, void *arg), void *arg);
 
 // A fork child is about to get access to a host page its parent does not have open: keeps what the page holds, which
@@ -13,7 +13,7 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
 long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *const envp[]);
 // Records that the last thread ended: releases a frozen parent, makes the process a zombie, notifies.
 void md_proc_on_ended(struct md_proc *p);
-long md_proc_wait(md_ctx *ctx, int pid, int *status, int options, struct md_proc **reaped_info);
+long md_proc_wait(md_ctx *ctx, int pid, int *status, int options);
 
 // Polled during untimed waits (md_wait_interrupted): signals, then deadlock detection.
 int md_wait_check(void);
@@ -30,3 +30,5 @@ void md_proc_park(md_ctx *ctx);
 bool md_snapshot_fault(uint64_t addr);
 // True while p or one of its ancestors runs in the memory of a parent frozen by fork.
 bool md_proc_borrows_parent(struct md_proc *p);
+// Stop and join timer workers before the process is freed. A successful exec keeps ITIMER_REAL.
+void md_timers_release(struct md_proc *p, bool exec);

@@ -185,7 +185,7 @@ static void dump_proc(struct md_proc *p, void *arg) {
         struct timespec t = {0, 5000000};
         nanosleep(&t, NULL);
     }
-    struct { int tid; uint64_t pc; } running[16];
+    struct { int tid; uint64_t pc, x28; } running[16];
     unsigned nrunning = 0;
     md_log(p, "dump pid %d ppid %d exiting %d running in parent %d", p->pid, p->ppid, p->exiting,
            p->frozen_parent ? p->frozen_parent->pid : 0);
@@ -202,12 +202,22 @@ static void dump_proc(struct md_proc *p, void *arg) {
                t->waiting ? " (untimed wait)" : "", (unsigned long long)t->faults_delivered,
                (unsigned long long)t->fault_addr);
         if (nr < 0) {
-            // Asked to step out of translated code, so that the next dump shows where it now runs, with its code.
+            // Asked to step out of guest code, so that the next dump shows where it now runs, with its code. FEX's code
+            // run as it is never looks at the request: the kick below moves a thread found there.
             __atomic_store_n(&t->ctx.exit_request, 1, __ATOMIC_RELEASE);
-            if (nrunning < 16) running[nrunning].tid = t->tid, running[nrunning++].pc = t->ctx.pc & ~3ull;
+            if (nrunning < 16)
+                running[nrunning].tid = t->tid, running[nrunning].x28 = t->ctx.x[28], running[nrunning++].pc = t->ctx.pc & ~3ull;
         }
     }
+    // For a thread that left FEX's code run as it is, the x86 code it ran there (FEX's state is at x28 in that code).
+    for (unsigned i = 0; i < nrunning; i++) {
+        if (!md_jit_native(running[i].pc)) continue;
+        char x86[400];
+        md_profile_describe_x86(p, running[i].x28, x86, sizeof(x86));
+        md_log(p, "dump   tid %d in FEX's code with %s", running[i].tid, x86);
+    }
     pthread_mutex_unlock(&p->lock);
+    if (nrunning) md_jit_kick_request();
     for (unsigned i = 0; i < nrunning; i++) {
         if (!md_mm_readable(p, running[i].pc, 64)) continue;
         const uint32_t *w = (const uint32_t *)(uintptr_t)running[i].pc;
@@ -238,7 +248,7 @@ static void dump_proc(struct md_proc *p, void *arg) {
 
 static void first_proc(struct md_proc *p, void *arg) {
     struct md_proc **first = arg;
-    if (!*first) *first = p;
+    if (!*first) *first = md_proc_ref(p);
 }
 
 static void log_host_thread(const char *text, void *arg) { md_log(arg, "dump %s", text); }
@@ -253,6 +263,7 @@ struct report {
     struct { int pid; char name[32]; uint64_t anon, file; } procs[REPORT_PROCS];
     int nprocs;
     uint64_t cache_rx, cache_rw, cache_size, cache, guest_other, malloc_bytes, stacks, other, total;
+    uint64_t other_tags[256];
 };
 
 static void collect_ranges(struct md_proc *p, void *arg) {
@@ -306,28 +317,38 @@ static void count_region(uint64_t start, uint64_t size, uint64_t dirty, unsigned
         r->stacks += dirty;
     } else {
         r->other += dirty;
+        if (tag < 256) r->other_tags[tag] += dirty;
     }
 }
 
 void md_native_memory_report(void) {
     struct report *r = calloc(1, sizeof(*r));
     if (!r) return;
-    struct md_proc *first = NULL;
+    struct md_proc *first __attribute__((cleanup(md_proc_drop))) = NULL;
     md_procs_for_each(first_proc, &first);
     size_t cache_size;
     md_cache_mappings(&r->cache_rx, &r->cache_rw, &cache_size);
     r->cache_size = cache_size;
     md_procs_for_each(collect_ranges, r);
-    qsort(r->ranges, r->n, sizeof(*r->ranges), by_start);
+    if (r->n > 1) qsort(r->ranges, r->n, sizeof(*r->ranges), by_start);
     md_host_regions(count_region, r);
     if (r->total) {
         char line[900];
         size_t len = (size_t)snprintf(line, sizeof(line),
             "memory: %llu MB written or compressed: translation cache %llu, host malloc %llu, stacks %llu, "
-            "other %llu; guest",
+            "other %llu",
             (unsigned long long)(r->total >> 20), (unsigned long long)(r->cache >> 20),
             (unsigned long long)(r->malloc_bytes >> 20), (unsigned long long)(r->stacks >> 20),
             (unsigned long long)(r->other >> 20));
+        for (int i = 0; i < 3 && len < sizeof(line); i++) {
+            unsigned tag = 0;
+            for (unsigned j = 1; j < 256; j++) if (r->other_tags[j] > r->other_tags[tag]) tag = j;
+            if (r->other_tags[tag] < (1u << 20)) break;
+            len += (size_t)snprintf(line + len, sizeof(line) - len, " tag[%u]=%llu", tag,
+                                    (unsigned long long)(r->other_tags[tag] >> 20));
+            r->other_tags[tag] = 0;
+        }
+        if (len < sizeof(line)) len += (size_t)snprintf(line + len, sizeof(line) - len, "; guest");
         for (int i = 0; i < r->nprocs && len < sizeof(line); i++) {
             if (r->procs[i].anon + r->procs[i].file < (8u << 20)) continue;
             len += (size_t)snprintf(line + len, sizeof(line) - len, " %s(%d) %llu+%llu file,", r->procs[i].name,
@@ -388,7 +409,7 @@ void md_native_thread_report(void) {
 }
 
 void md_native_dump(void) {
-    struct md_proc *first = NULL;
+    struct md_proc *first __attribute__((cleanup(md_proc_drop))) = NULL;
     md_procs_for_each(first_proc, &first);
     md_host_dump_threads(log_host_thread, first);
     md_procs_for_each(dump_proc, NULL);

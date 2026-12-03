@@ -1,5 +1,6 @@
 #import "PinguinEngine.h"
 #import <UIKit/UIKit.h>
+#import <Metal/Metal.h>
 #import "AudioOut.h"
 #import "Gamepad.h"
 #include "Probe.h"
@@ -11,6 +12,7 @@
 #include "host.h"
 #include "translate.h"
 #include "jitpool.h"
+#include "profile.h"
 #import "SteamInstaller.h"
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -59,8 +61,12 @@ static long render_percent(void) {
     long percent = [NSUserDefaults.standardUserDefaults integerForKey:@"renderScale"];
     return percent >= 25 && percent <= 100 ? percent : 100;
 }
-static long screen_width(void) { return (native_width * render_percent() / 100) & ~1L; }
-static long screen_height(void) { return (native_height * render_percent() / 100) & ~1L; }
+CGSize PinguinRenderSize(CGSize target, NSInteger percent) {
+    if (!percent) percent = render_percent();
+    return CGSizeMake(((long)target.width * percent / 100) & ~1L, ((long)target.height * percent / 100) & ~1L);
+}
+static long screen_width(void) { return (long)PinguinRenderSize(CGSizeMake(native_width, native_height), 0).width; }
+static long screen_height(void) { return (long)PinguinRenderSize(CGSizeMake(native_width, native_height), 0).height; }
 static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ldx%ld", screen_width(), screen_height()]; }
 
 // zink's render pass tracking, which Mesa turns on for tiled GPUs (Qualcomm, ARM, Imagination, and Apple's own GPU with
@@ -69,10 +75,42 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
 // buffer into the tiles, or write them back, for nothing, and fewer passes are split.
 static NSString *const ZinkTilerTracking = @"ZINK_DEBUG=rp";
 
+// Mesa's option (driconf, read from the environment) that has every shader start as if it said "#extension all : warn":
+// the GLSL of programs written against NVIDIA's and AMD's drivers, which do not ask for the extensions whose functions
+// they call, compiles here too. Mesa otherwise refuses it, for example texture2DLod in a GLSL 1.20 fragment shader
+// without ARB_shader_texture_lod (OptiFine's shader packs, 2026-12-03).
+static NSString *const GLSLExtensionsByDefault = @"force_glsl_extensions_warn=true";
+
+static NSArray<NSString *> *glx_environment(NSString *libraries, PinguinBenchSettings settings) {
+    NSMutableArray<NSString *> *env = [NSMutableArray arrayWithArray:@[
+        @"MESA_LOADER_DRIVER_OVERRIDE=zink", @"GALLIUM_DRIVER=zink",
+        @"LIBGL_KOPPER_DRI2=1",  // Xtigervnc has no DRI3.
+        ZinkTilerTracking, GLSLExtensionsByDefault]];
+    if (settings & PinguinBenchMesa) {
+        libraries = [@"/opt/pinguin/mesa/lib:" stringByAppendingString:libraries];
+        [env addObject:@"LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri"];
+        if (settings & PinguinBenchAsyncPresent) [env addObject:@"ZINK_PINGUIN_ASYNC_PRESENT=1"];
+    }
+    [env addObject:[@"LD_LIBRARY_PATH=" stringByAppendingString:libraries]];
+    return env;
+}
+
+BOOL PinguinFrameGeneration(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"frameGeneration"] && display_hz >= 120;
+}
+
+NSString *const PinguinFrameGenerationPresetKey = @"frameGenerationPreset";
+
+NSInteger PinguinFrameGenerationPreset(void) {
+    NSInteger preset = [NSUserDefaults.standardUserDefaults integerForKey:PinguinFrameGenerationPresetKey];
+    return preset >= 0 && preset <= 2 ? preset : 0;
+}
+
 // The frames a second guest Vulkan presentation paces itself to (MD_DISPLAY_HZ): the screen's highest refresh rate, or
 // less when the app's FPS button caps it (NSUserDefaults "maxFps"). A game that could draw more draws no more, so the GPU
-// does that much less work and the phone heats less.
+// does that much less work and the phone heats less. With frame generation, half the screen's rate, whatever the cap.
 static long frame_rate(void) {
+    if (PinguinFrameGeneration()) return (long)display_hz / 2;
     long cap = [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
     return cap >= 24 && cap < display_hz ? cap : (long)display_hz;
 }
@@ -93,9 +131,9 @@ static long frame_rate(void) {
     // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
     // debugger authorises at start.
     setenv("MD_NATIVE_FEX_JIT", "native", 0);
-    // Off while a hang is looked into: Minecraft on 166 froze 35 s in with a thread spinning in FEX's code and another
-    // in sched_yield, as one Java run of 18 did on the PC, both with returns predicted (core/translate.c emit_call).
-    setenv("MD_NATIVE_PREDICT_RETURNS", "0", 0);
+    // Returns predicted again from 206 (core/translate.c emit_call; off from 167 to 205 after a hang on 166). The
+    // translated code was found to do the same thing with or without; if a thread spins in FEX's code again, the
+    // profile logs the x86 code it spins on ("spins with x86 rip").
     void (^readHz)(void) = ^{
         display_hz = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         CGSize pixels = UIScreen.mainScreen.nativeBounds.size;
@@ -490,7 +528,7 @@ static long frame_rate(void) {
              // x86 keeps every store and load in order, and programs with threads rely on it. By default FEX keeps
              // that order for plain moves only; these extend it to vector moves and to rep movs/stos, which programs'
              // copies and other threads' reads rely on as well (Java's memory got corrupted at random without them).
-             // Correct before fast, for every program. (LD_LIBRARY_PATH stays last: fexVulkanEnvironment replaces it.)
+             // Correct before fast, for every program. (LD_LIBRARY_PATH stays last for fexGraphicsEnvironment.)
              @"FEX_VECTORTSOENABLED=1", @"FEX_MEMCPYSETTSOENABLED=1",
              // Blocks of at most 100 x86 instructions instead of 5000 (whole functions). A program that writes next
              // to its own code (Java's compilers) makes FEX compile again what the write's page held: Minecraft made it
@@ -500,19 +538,24 @@ static long frame_rate(void) {
              [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", FEXDirectory]];
 }
 
-// With FEX's Vulkan thunk: x86 programs' libvulkan is FEX's own (GuestThunks), which calls the ARM64 libvulkan in
-// /opt/pinguin/vk through FEX's host side. The x86 loader skips the ARM64 library it also finds on that path.
-- (NSArray<NSString *> *)fexVulkanEnvironment {
+// FEX's host thunks use the ARM64 libraries. The x86 loader skips ARM64 files on its search path.
+- (NSArray<NSString *> *)fexGraphicsEnvironment:(BOOL)glx settings:(PinguinBenchSettings)settings {
     NSMutableArray<NSString *> *env = [[self fexEnvironment] mutableCopy];
     [env removeLastObject];
+    NSString *libraries = [NSString stringWithFormat:@"%@/usr/lib:/opt/pinguin/vk", FEXDirectory];
+    if (glx) [env addObjectsFromArray:glx_environment(libraries, settings)];
+    else [env addObject:[@"LD_LIBRARY_PATH=" stringByAppendingString:libraries]];
     [env addObjectsFromArray:@[
-        [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib:/opt/pinguin/vk", FEXDirectory],
         // An x86 program that dies says where (FEX's own ARM64 loader ignores this, with a message).
         @"LD_PRELOAD=/opt/pinguin/x86/crash.so",
-        @"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json",
+        glx ? @"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json" : @"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json",
         [NSString stringWithFormat:@"FEX_THUNKHOSTLIBS=%@/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks", FEXDirectory],
         [NSString stringWithFormat:@"FEX_THUNKGUESTLIBS=%@/usr/share/fex-emu/GuestThunks", FEXDirectory]]];
     return env;
+}
+
+- (NSArray<NSString *> *)fexVulkanEnvironment {
+    return [self fexGraphicsEnvironment:NO settings:0];
 }
 
 // Sets up the folder Pinguin runs FEX from: the app's own FEX, FEXServer and thunk libraries (tools/fex/build-fex.sh),
@@ -697,6 +740,8 @@ static long frame_rate(void) {
 // Ends the session: every guest process gets SIGKILL until none runs (clients a session starts later are skipped).
 - (void)stopWithDone:(void (^)(void))done {
     _generation++;
+    md_jit_trace_compiler(false);
+    md_vk_set_pass_options(0, 0);
     if (_stats) { dispatch_source_cancel(_stats); _stats = nil; }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDate *start = NSDate.date;
@@ -710,9 +755,21 @@ static long frame_rate(void) {
             md_native_kill_all();
             usleep(200 * 1000);
         }
-        [self emit:self->_running ? @"FAIL stop: guest processes still running after 30 s"
-                                  : [NSString stringWithFormat:@"session stopped after %.1f s", -start.timeIntervalSinceNow]];
+        if (self->_running) {
+            [self emit:@"FAIL stop: guest processes still running after 30 s"];
+        } else {
+            NSMutableString *status = [NSMutableString stringWithFormat:@"session stopped after %.1f s", -start.timeIntervalSinceNow];
+            task_vm_info_data_t vm;
+            mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+            if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS)
+                [status appendFormat:@", footprint %llu MiB, internal %llu MiB, compressed %llu MiB, Metal allocations %llu MiB",
+                                     vm.phys_footprint >> 20, vm.internal >> 20, vm.compressed >> 20,
+                                     (unsigned long long)(MTLCreateSystemDefaultDevice().currentAllocatedSize >> 20)];
+            [self emit:status];
+            md_native_memory_report();
+        }
         self->_geometry = nil;
+        md_profile_set_pc_sampling(true);
         dispatch_async(dispatch_get_main_queue(), done);
     });
 }
@@ -721,6 +778,7 @@ static long frame_rate(void) {
 // /opt/pinguin/vk with the bundled MoltenVK; both draw with Metal. Returns NO without ANGLE.
 - (BOOL)registerHostGraphics {
     static BOOL registered;
+    md_native_set_fast_hostcall_timing(!(self.benchSettings & PinguinBenchLightCounters));
     if (registered) return YES;
     NSString *frameworks = NSBundle.mainBundle.privateFrameworksPath;
     void *egl = dlopen([frameworks stringByAppendingPathComponent:@"EGL.framework/EGL"].fileSystemRepresentation, RTLD_NOW);
@@ -769,6 +827,12 @@ static long frame_rate(void) {
 - (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients together:(BOOL)together env:(NSArray<NSString *> *)env
                      gl:(BOOL)gl prepare:(BOOL (^)(NSURL *root))prepare line:(void (^)(NSString *))line
                  attach:(void (^)(int))attach {
+    [self startX11Clients:clients together:together env:env gl:gl prepare:prepare line:line attach:attach clientExit:nil];
+}
+
+- (void)startX11Clients:(NSArray<NSArray<NSString *> *> *)clients together:(BOOL)together env:(NSArray<NSString *> *)env
+                     gl:(BOOL)gl prepare:(BOOL (^)(NSURL *root))prepare line:(void (^)(NSString *))line
+                 attach:(void (^)(int))attach clientExit:(void (^)(int))clientExit {
     _line = [line copy];
     unsigned session = _generation;  // a stop bumps it: this session then starts nothing more
     pinguin_audio_start();
@@ -823,8 +887,8 @@ static long frame_rate(void) {
                                             @"SDL_AUDIODRIVER=alsa", @"SDL_JOYSTICK_DEVICE=/dev/input/event0",
                                             @"SDL_JOYSTICK_DISABLE_UDEV=1"] arrayByAddingObjectsFromArray:env];
         unsigned generation = session;
-        void (^runClient)(NSArray<NSString *> *) = ^(NSArray<NSString *> *client) {
-            if (self->_generation != generation) return;  // stopped before this client started
+        int (^runClient)(NSArray<NSString *> *) = ^int(NSArray<NSString *> *client) {
+            if (self->_generation != generation) return -1;  // stopped before this client started
             // Steam's client exits with 42 to be started again (after its updater installed files), which Valve's
             // steam.sh launcher does; the session starts the client directly, so it restarts it here.
             for (int restarts = 0;; restarts++) {
@@ -832,7 +896,8 @@ static long frame_rate(void) {
                 int status = [self run:client root:root x18Raw:NO extraEnv:clientEnv];
                 [self emit:[NSString stringWithFormat:@"%@ exited with status %d", client.firstObject.lastPathComponent,
                                                       status]];
-                if (!WIFEXITED(status) || WEXITSTATUS(status) != 42 || restarts == 5 || self->_generation != generation) break;
+                if (!WIFEXITED(status) || WEXITSTATUS(status) != 42 || restarts == 5 || self->_generation != generation)
+                    return status;
             }
         };
         NSArray<NSString *> *manager = @[@"/usr/bin/matchbox-window-manager", @"-use_titlebar", @"no"];
@@ -847,8 +912,10 @@ static long frame_rate(void) {
         if (together) {
             for (NSUInteger i = 0; i < programs.count; i++) {
                 NSArray<NSString *> *client = programs[i];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i ? 3 * second : 3 * second / 2), queue,
-                               ^{ runClient(client); });
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i ? 3 * second : 3 * second / 2), queue, ^{
+                    int status = runClient(client);
+                    if (clientExit && programs.count == 1) clientExit(status);
+                });
             }
             return;
         }
@@ -857,6 +924,8 @@ static long frame_rate(void) {
         });
     });
 }
+
+- (BOOL)hasRunningGuests { return _running > 0; }
 
 - (void)startMinesWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startX11Clients:@[@[@"/opt/pinguin/xdemineur", @"-geometry", @"24x14+135+50", @"-m", @"45"]] env:@[]
@@ -938,6 +1007,7 @@ static long frame_rate(void) {
 // for a hang), the app's memory footprint (iOS ends apps over it without a log) and translator resets. With a
 // `follow` file (Steam's bootstrap_log.txt), its new lines are copied into the log as they appear.
 - (void)startStatsFollowing:(NSString *)follow {
+    BOOL drawCounters = !(self.benchSettings & PinguinBenchLightCounters);
     if (_stats) return;
     __block uint64_t last_syscalls = md_stats.syscall_exits, last_blocks = md_stats.blocks_translated;
     __block uint64_t last_pages = md_stats.pages_invalidated, last_dropped = md_stats.blocks_invalidated;
@@ -1054,8 +1124,13 @@ static long frame_rate(void) {
         if (calls[0]) [self emit:[@"host calls, 10 s: " stringByAppendingString:@(calls)]];
         // What the frames ask of the GPU besides pixels: submits, passes and what those load and store, barriers.
         char vk[600];
-        md_vk_call_report(vk, sizeof(vk), 10);
-        if (calls[0] && vk[0]) [self emit:@(vk)];
+        if (drawCounters && calls[0]) {
+            md_vk_call_report(vk, sizeof(vk), 10);
+            if (vk[0]) [self emit:@(vk)];
+            md_vk_store_report(vk, sizeof(vk), 10);
+            if (vk[0]) [self emit:@(vk)];
+            while (md_vk_pass_trace_line(vk, sizeof(vk))) [self emit:@(vk)];
+        }
         char jit[400];
         md_jit_report(jit, sizeof(jit));
         if (jit[0]) [self emit:@(jit)];
@@ -1143,20 +1218,33 @@ static long frame_rate(void) {
                       env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk", @"MD_VK_STATS=1"] gl:YES line:line attach:attach];
 }
 
+- (PinguinBenchSettings)defaultGLXSettings {
+    return [[NSBundle.mainBundle objectForInfoDictionaryKey:@"PinguinIncludesMesa"] boolValue]
+        ? PinguinBenchMesa | PinguinBenchAsyncPresent : 0;
+}
+
+- (BOOL)checkGLXSettings:(PinguinBenchSettings)settings root:(NSURL *)root {
+    if (!(settings & PinguinBenchMesa)) return YES;
+    for (NSString *library in @[@"/opt/pinguin/mesa/lib/libGLX_mesa.so.0", @"/opt/pinguin/mesa/lib/dri/zink_dri.so"]) {
+        if ([NSFileManager.defaultManager fileExistsAtPath:[root.path stringByAppendingString:library]]) continue;
+        [self emit:[NSString stringWithFormat:@"FAIL GLX: missing bundled Mesa library %@", library]];
+        return NO;
+    }
+    return YES;
+}
+
 // OpenGL is Mesa's, with zink drawing it on the guest's Vulkan. glxinfo says what that gives and glxgears draws,
 // first as ARM64 programs for 10 s, then as PC programs under FEX, whose libGL is FEX's thunk to the same Mesa. The
 // PC glxgears stays on screen until Stop.
 - (void)startOpenGLWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
-    NSMutableArray<NSString *> *env = [[self fexVulkanEnvironment] mutableCopy];
-    [env removeObject:@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json"];
-    [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json",
-                               @"MESA_LOADER_DRIVER_OVERRIDE=zink", @"GALLIUM_DRIVER=zink", @"LIBGL_DEBUG=verbose",
-                               // The X server has no DRI3: without this, GLX gives up before trying zink.
-                               @"LIBGL_KOPPER_DRI2=1", ZinkTilerTracking]];
+    PinguinBenchSettings settings = self.defaultGLXSettings;
+    NSArray<NSString *> *env = [[self fexGraphicsEnvironment:YES settings:settings]
+                                  arrayByAddingObject:@"LIBGL_DEBUG=verbose"];
     // The ARM64 programs: none of FEX's libraries, nor the x86 crash reporter.
-    NSArray<NSString *> *arm = @[@"/usr/bin/env", @"-u", @"LD_PRELOAD", @"LD_LIBRARY_PATH=/opt/pinguin/vk"];
+    NSArray<NSString *> *arm = [@[@"/usr/bin/env", @"-u", @"LD_PRELOAD"]
+        arrayByAddingObjectsFromArray:glx_environment(@"/opt/pinguin/vk", settings)];
     NSArray<NSString *> *gears = @[@"-geometry", @"360x360+247+60"];
     // Bash counts the 10 s: Ubuntu's timeout is a Rust program, whose way of starting another does not work inside the
     // layer yet.
@@ -1174,6 +1262,7 @@ static long frame_rate(void) {
                       env:env
                        gl:YES
                   prepare:^BOOL(NSURL *root) {
+                      if (![self checkGLXSettings:settings root:root]) return NO;
                       // Without FEX, the ARM64 half still runs.
                       if (![self fexInstalled:root] || ![self prepareFEXRoot:root path:FEXRootPath]) {
                           [self emit:@"x86 OpenGL not checked: FEX could not be set up"];
@@ -1368,56 +1457,84 @@ static long frame_rate(void) {
 // Minecraft 1.7.10 from minecraft.tar (Mojang's own files for x86-64 Linux), on that Java under FEX, its OpenGL passed
 // through FEX's thunk to zink. It starts offline under a placeholder name, without an account.
 
-// The bench's own game folder (Bench.h): a fresh copy of Pinguin's bench world and fixed options, so that runs compare
-// from one build or device to the next. The world (tools/bench-world) is Minecraft's from a fixed seed, made by its
-// official server: noon with no daylight cycle, clear weather, no mobs spawning, creative mode, commands allowed, and
-// the player standing at the spawn. Benches before build 178 copied the player's newest world, whose copy goes.
 - (BOOL)prepareBench:(NSString *)game root:(NSURL *)root {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *base = [root.path stringByAppendingString:game];
     NSString *bench = [base stringByAppendingString:@"/bench"];
     NSString *world = [root.path stringByAppendingString:@"/opt/pinguin/bench-world"];
+    BOOL worldCopy = (self.benchSettings & PinguinBenchWorldCopy) != 0;
+    NSURL *input = [self.supportDirectory URLByAppendingPathComponent:@"BenchWorldInput"];
+    if (worldCopy) world = [input URLByAppendingPathComponent:@"world"].path;
     NSError *error = nil;
     [files removeItemAtPath:[base stringByAppendingString:@"/bench-template"] error:nil];
     [files removeItemAtPath:bench error:nil];
     [files createDirectoryAtPath:[bench stringByAppendingString:@"/saves"] withIntermediateDirectories:YES attributes:nil
                            error:nil];
-    if (![files copyItemAtPath:world toPath:[bench stringByAppendingString:@"/saves/Pinguin Bench"] error:&error]) {
+    NSString *save = [bench stringByAppendingString:worldCopy ? @"/saves/Replay" : @"/saves/Pinguin Port"];
+    if (![files copyItemAtPath:world toPath:save error:&error]) {
         [self emit:[NSString stringWithFormat:@"FAIL bench: copying the bench world: %@", error.localizedDescription]];
+        return NO;
+    }
+    if (worldCopy) {
+        NSString *original = [NSString stringWithContentsOfURL:[input URLByAppendingPathComponent:@"options.txt"]
+                                                     encoding:NSUTF8StringEncoding error:&error];
+        if (original) {
+            NSMutableArray *options = [NSMutableArray array];
+            for (NSString *line in [original componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+                if (line.length && ![line hasPrefix:@"lang:"] &&
+                    ![line hasPrefix:@"pauseOnLostFocus:"] && ![line hasPrefix:@"fullscreen:"]) [options addObject:line];
+            }
+            [options addObjectsFromArray:@[@"lang:en_US", @"pauseOnLostFocus:false", @"fullscreen:false", @""]];
+            if ([[options componentsJoinedByString:@"\n"] writeToFile:[bench stringByAppendingString:@"/options.txt"]
+                                                           atomically:YES encoding:NSUTF8StringEncoding error:&error]) return YES;
+        }
+        [self emit:[NSString stringWithFormat:@"FAIL bench: preparing replay options: %@", error.localizedDescription]];
         return NO;
     }
     // The player's usual settings, with the GUI scale the bench's clicks expect, no pause when the window loses focus,
     // and no music (which plays at random).
     NSString *options = @"invertYMouse:false\nmouseSensitivity:0.5\nfov:0.575\ngamma:1.0\nsaturation:0.0\n"
                         @"renderDistance:8\nguiScale:2\nparticles:1\nbobView:true\nanaglyph3d:false\nadvancedOpengl:false\n"
-                        @"maxFps:260\nfboEnable:true\ndifficulty:2\nfancyGraphics:false\nao:2\nclouds:false\n"
+                        @"maxFps:260\ndifficulty:2\nfancyGraphics:false\nao:2\nclouds:false\n"
                         @"resourcePacks:[]\nlastServer:\nlang:en_US\nsnooperEnabled:false\nfullscreen:false\n"
                         @"enableVsync:false\npauseOnLostFocus:false\nshowInventoryAchievementHint:false\n"
                         @"mipmapLevels:0\nanisotropicFiltering:1\nforceUnicodeFont:false\nsoundCategory_master:1.0\n"
                         @"soundCategory_music:0.0\n";
+    options = [options stringByAppendingString:self.benchSettings & PinguinBenchNoFramebuffer
+                                              ? @"fboEnable:false\n" : @"fboEnable:true\n"];
     return [options writeToFile:[bench stringByAppendingString:@"/options.txt"] atomically:YES
                        encoding:NSUTF8StringEncoding error:nil];
 }
 
 - (void)startMinecraftWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     BOOL bench = self.benchMinecraft;
+    void (^clientExit)(int) = nil;
+    if (bench) clientExit = self.benchClientDidExit;
+    self.benchClientDidExit = nil;
+    PinguinBenchSettings settings = bench ? self.benchSettings : self.defaultGLXSettings;
+    md_profile_set_pc_sampling(!(settings & PinguinBenchNoPCSampling));
+    md_jit_trace_compiler(bench && (settings & PinguinBenchQuayTrace));
+    md_vk_set_pass_options(bench && (settings & PinguinBenchPassTrace), bench && (settings & PinguinBenchDepthPredict));
+    NSInteger benchRate = bench ? self.benchFrameRate : 0;
     self.benchMinecraft = NO;
     [self startStatsFollowing:nil];
     setenv("MD_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
-    NSMutableArray<NSString *> *env = [with_x86_root([self fexVulkanEnvironment]) mutableCopy];
-    [env removeObject:@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json"];
+    NSMutableArray<NSString *> *env = [with_x86_root([self fexGraphicsEnvironment:YES settings:settings]) mutableCopy];
     // Java hands a fault it cannot explain to whoever caught its signal before it: with the crash helper preloaded,
     // that dies without Java's own report, which names the compiled method and its instructions.
     [env removeObject:@"LD_PRELOAD=/opt/pinguin/x86/crash.so"];
-    [env addObjectsFromArray:@[@"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json", @"MESA_LOADER_DRIVER_OVERRIDE=zink",
-                               @"GALLIUM_DRIVER=zink", @"LIBGL_KOPPER_DRI2=1", @"MD_VK_STATS=1", ZinkTilerTracking]];
-    // The bench is the same on every device: 1280x720 whatever the screen and the Render button, and frames as fast as
-    // the device draws them, not paced to the screen's refresh rate (Home has the display drop those it cannot take).
-    long width = bench ? 1280 : screen_width(), height = bench ? 720 : screen_height();
+    [env addObject:@"MD_VK_STATS=1"];
+    long width = screen_width(), height = screen_height();
     if (bench) {
-        [env addObject:@"MD_DISPLAY_HZ=0"];
+        if (self.benchRenderSize.width > 0 && self.benchRenderSize.height > 0) {
+            width = (long)self.benchRenderSize.width;
+            height = (long)self.benchRenderSize.height;
+        }
+        [env addObject:[NSString stringWithFormat:@"MD_DISPLAY_HZ=%ld", (long)benchRate]];
+        if (settings & PinguinBenchPushDescriptors) [env addObject:@"MD_ZINK_PUSH_DESCRIPTORS=1"];
+        if (settings & PinguinBenchEagerReadback) [env addObject:@"MD_VK_EAGER_READBACK=1"];
         _geometry = [NSString stringWithFormat:@"%ldx%ld", width, height];
     }
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
@@ -1426,7 +1543,18 @@ static long frame_rate(void) {
                       env:env
                        gl:YES
                   prepare:^BOOL(NSURL *root) {
-                      if (![self fexInstalled:root] || ![self x86RootPresent:root] ||
+                      if (bench) [self emit:[NSString stringWithFormat:@"bench settings: Mesa %@, async present %@, "
+                                               "descriptor pools %@, fast call timing %@, cap %ld, guest PC sampling %@, "
+                                               "frame generation %@",
+                          settings & PinguinBenchMesa ? @"comparison" : @"stock",
+                          settings & PinguinBenchAsyncPresent ? @"on" : @"off",
+                          settings & PinguinBenchPushDescriptors ? @"off" : @"on",
+                          settings & PinguinBenchLightCounters ? @"off" : @"on", (long)benchRate,
+                          md_profile_pc_sampling() ? @"on" : @"off",
+                          settings & PinguinBenchFrameGeneration
+                              ? @"performance, balanced, quality and off in turn, 5 s each" : @"off"]];
+                      if (![self checkGLXSettings:settings root:root] ||
+                          ![self fexInstalled:root] || ![self x86RootPresent:root] ||
                           ![self prepareJava:root archive:@"java-test.tar" folders:@[@"jre", @"probe"]
                                       needed:@"jre/bin/java"] ||
                           ![self prepareJavaLauncher:root] ||
@@ -1435,7 +1563,12 @@ static long frame_rate(void) {
                                       needed:@"mc1710/client.jar"])
                           return NO;
                       NSString *at = [root.path stringByAppendingString:game];
-                      NSData *data = [NSData dataWithContentsOfFile:[at stringByAppendingString:@"/launch.json"]];
+                      // Outside the bench, mc1710/launch-play.json says what to run when it is there: the player's own
+                      // setup, such as a client jar with a mod like OptiFine merged in. The bench always runs
+                      // launch.json, Mojang's own jars, so its runs stay comparable from one build to the next.
+                      NSData *data = bench ? nil : [NSData dataWithContentsOfFile:[at stringByAppendingString:@"/launch-play.json"]];
+                      if (data) [self emit:@"Minecraft: launching the player's setup (launch-play.json)"];
+                      else data = [NSData dataWithContentsOfFile:[at stringByAppendingString:@"/launch.json"]];
                       NSDictionary *launch = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
                       NSMutableArray<NSString *> *jars = [NSMutableArray array];
                       for (NSString *jar in launch[@"classpath"])
@@ -1449,8 +1582,23 @@ static long frame_rate(void) {
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
-                      // Java as Minecraft's own launcher starts it: a heap limit, Java's defaults for the rest.
-                      [clients addObject:@[fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m",
+                      NSMutableArray<NSString *> *java = [NSMutableArray arrayWithObjects:
+                          fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m", nil];
+                      if (bench && (settings & PinguinBenchQuayTrace)) {
+                          [java addObjectsFromArray:@[@"-XX:+PrintGC", @"-XX:+PrintGCTimeStamps",
+                                                      @"-XX:+PrintGCDateStamps", @"-XX:+PrintGCApplicationStoppedTime"]];
+                          BOOL worldCopy = (settings & PinguinBenchWorldCopy) != 0;
+                          if (worldCopy) [java addObject:@"-Dpinguin.bench.trackPlayer=true"];
+                          NSString *agent = [game stringByAppendingPathComponent:worldCopy ? @"world-trace.jar" : @"quay-trace.jar"];
+                          if ([NSFileManager.defaultManager fileExistsAtPath:[root.path stringByAppendingString:agent]])
+                              [java addObject:[NSString stringWithFormat:@"-javaagent:%@=%@", agent, game]];
+                          else if (worldCopy) {
+                              [self emit:@"FAIL bench: missing world-trace.jar"];
+                              return NO;
+                          } else
+                              [self emit:@"quay trace: missing quay-trace.jar, recording JVM pauses only"];
+                      }
+                      [java addObjectsFromArray:@[
                                            [@"-Djava.library.path=" stringByAppendingString:
                                                [game stringByAppendingString:@"/natives"]],
                                            @"-Dorg.lwjgl.util.Debug=true",
@@ -1462,10 +1610,12 @@ static long frame_rate(void) {
                                            @"--uuid", @"00000000000000000000000000000000", @"--accessToken", @"0",
                                            @"--userProperties", @"{}", @"--userType", @"legacy",
                                            @"--width", @(width).stringValue, @"--height", @(height).stringValue]];
+                      [clients addObject:java];
                       return YES;
                   }
                      line:line
-                   attach:attach];
+                   attach:attach
+               clientExit:clientExit];
 }
 
 // The PC's own vkcube through FEX and its Vulkan thunk. FEX's helper is the first client; vkcube starts 1.5 s later

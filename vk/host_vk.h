@@ -14,3 +14,12 @@ const uint8_t *md_vk_fast_hostcalls(void);
 // "vulkan per second: submits N, render passes N, ..." over the last host call report's window of `seconds`, with what
 // dynamic render passes loaded and stored, into out (empty for no window). Call after md_native_hostcall_report.
 void md_vk_call_report(char *out, size_t cap, double seconds);
+// "stores, Mpx/s, by next use: ..." over the last `seconds`: what each stored attachment was used for next (loaded by a
+// pass, read, shown, or overwritten unused), and what the depth store prediction removed.
+void md_vk_store_report(char *out, size_t cap, double seconds);
+// For the next session: trace the commands around passes (twice, about 70 and 110 s in), and with
+// `predict_depth_stores` turn a depth store that has always been overwritten unused into DONT_CARE (bench only: a
+// wrong guess draws a frame with a stale depth buffer).
+void md_vk_set_pass_options(int trace_passes, int predict_depth_stores);
+// The next line of a finished trace ("pass trace N ..."), 1 when there was one.
+int md_vk_pass_trace_line(char *out, size_t cap);

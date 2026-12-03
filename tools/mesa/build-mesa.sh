@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Builds a separate ARM64 Mesa GLX for Minecraft. Both present modes use this library.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+cache=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
+version=26.0.8
+sha256=caf1c0061a68e88dfa74967a7e780c0e85d65b6c4e334cd69095a5dc54ad78bc
+name=mesa-$version.tar.xz
+source_url=https://archive.mesa3d.org/$name
+source_cache=$cache/mesa-pinguin
+archive=$source_cache/$name
+output=$cache/mesa-pinguin.tar
+release_revision=f524ffc3d64eb8b88739cfe1b4f6035f9bfdff31
+ubuntu_version=$version-1ubuntu0.3
+ubuntu_sha256=fd7e379e86b8e4bc58b9910006ce4fce102722a9fb711f292c1d20b0301a77ff
+ubuntu_name=mesa_$ubuntu_version.debian.tar.xz
+ubuntu_url=https://archive.ubuntu.com/ubuntu/pool/main/m/mesa/$ubuntu_name
+patches=()
+case "${1:-}" in
+    '') ;;
+    --release)
+        output=$cache/mesa-pinguin-release.tar
+        patches=("$here"/patches/*.patch)
+        ;;
+    *) printf 'usage: %s [--release]\n' "${0##*/}" >&2; exit 2 ;;
+esac
+
+mkdir -p "$source_cache"
+exec 9>"$source_cache/build.lock"
+flock 9
+
+fetch_source() {
+    local url=$1 checksum=$2 target=$3 partial
+    if test -f "$target"; then
+        printf '%s  %s\n' "$checksum" "$target" | sha256sum -c -
+        return
+    fi
+    partial=$(mktemp "$target.XXXXXX")
+    curl --fail --location --retry 2 -o "$partial" "$url"
+    printf '%s  %s\n' "$checksum" "$partial" | sha256sum -c -
+    mv "$partial" "$target"
+}
+fetch_source "$source_url" "$sha256" "$archive"
+if ((${#patches[@]})); then
+    ubuntu_archive=$source_cache/$ubuntu_name
+    fetch_source "$ubuntu_url" "$ubuntu_sha256" "$ubuntu_archive"
+fi
+
+key=$(sha256sum "$here"/{Dockerfile,aarch64.ini,build-mesa.sh,pinguin-async-present.patch} "${patches[@]}" |
+      sha256sum | cut -c1-16)
+work=$source_cache/$key
+mkdir -p "$work"
+if ! test -d "$work/src"; then
+    partial=$(mktemp -d "$work/src.XXXXXX")
+    tar -xf "$archive" -C "$partial" --strip-components=1
+    if ((${#patches[@]})); then
+        tar -xf "$ubuntu_archive" -C "$partial"
+        while read -r patch_name; do
+            test -n "$patch_name" || continue
+            patch --directory "$partial" --strip 1 --forward < "$partial/debian/patches/$patch_name"
+        done < "$partial/debian/patches/series"
+        for driver_patch in "${patches[@]}"; do
+            patch --directory "$partial" --strip 1 --forward < "$driver_patch"
+        done
+    fi
+    patch --directory "$partial" --strip 1 --forward < "$here/pinguin-async-present.patch"
+    mv "$partial" "$work/src"
+fi
+
+docker build --platform linux/amd64 -t pinguin-mesa-build "$here"
+docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
+    -v "$work:/work" -v "$here:/recipe:ro" -w /work pinguin-mesa-build bash -euc '
+    if ! test -f out/build.ninja; then
+        meson setup out src --cross-file /recipe/aarch64.ini --prefix=/opt/pinguin/mesa --libdir=lib \
+            --buildtype=release -Dplatforms=x11 -Dgallium-drivers=zink,softpipe -Dvulkan-drivers= \
+            -Dglx=dri -Dglvnd=enabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dgbm=enabled \
+            -Dllvm=disabled -Dgallium-va=disabled -Dgallium-mediafoundation=disabled -Dvideo-codecs= \
+            -Dspirv-tools=disabled -Dvalgrind=disabled -Dbuild-tests=false
+    fi
+    ninja -C out -j "$1"
+    DESTDIR=/work/stage meson install -C out --no-rebuild --strip
+    ' bash "${JOBS:-8}"
+
+stage=$work/stage/opt/pinguin/mesa
+test -e "$stage/lib/dri/zink_dri.so"
+test -e "$stage/lib/libGLX_mesa.so.0"
+cp "$work/src/docs/license.rst" "$stage/Mesa-license.rst"
+printf 'Mesa %s\n%s\nSHA256 %s\nPatch: tools/mesa/pinguin-async-present.patch\n' \
+    "$version" "$source_url" "$sha256" > "$stage/Mesa-source.txt"
+if ((${#patches[@]})); then
+    printf 'Ubuntu source patches: %s\nSHA256 %s\nupstream Zink patches: %s\n' \
+        "$ubuntu_url" "$ubuntu_sha256" \
+        "tools/mesa/patches" >> "$stage/Mesa-source.txt"
+fi
+printf 'Build: GCC 15 ARM64 cross, Meson release, Zink and softpipe; GLX/GBM, no bundled Vulkan or LLVM.\n' \
+    >> "$stage/Mesa-source.txt"
+partial=$(mktemp "$output.XXXXXX")
+tar --sort=name --mtime=@0 --owner=1000 --group=1000 -cf "$partial" -C "$stage" lib Mesa-license.rst Mesa-source.txt
+mv "$partial" "$output"
+printf '%s\n' "$output"

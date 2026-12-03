@@ -20,7 +20,10 @@ void md_signal_init_thread(md_ctx *ctx) {
     md_host_bind_ctx(ctx);
 }
 md_ctx *md_current_ctx(void) { return current_ctx; }
-void md_signal_forget_thread(void) { current_ctx = NULL; }
+void md_signal_forget_thread(void) {
+    md_host_bind_ctx(NULL);
+    current_ctx = NULL;
+}
 
 void md_signal_raise_thread(md_ctx *ctx, int sig) {
     __atomic_or_fetch(&ctx->thread->pending, MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);

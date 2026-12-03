@@ -81,14 +81,18 @@ static int map_image(struct md_proc *p, int fd, image *im, const char *path, uin
         // For the program itself, `room` bytes after the image are held too (and stay unrecorded, so the guest sees
         // them free): Linux keeps the area past a program's break clear, and FEX-Emu claims it at startup and gave up
         // on iOS, which places the next mapping right there.
-        void *res = mmap(NULL, hi - lo + room + page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void *res = md_host_map_anywhere(hi - lo + room + page, 0, 0, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (res == MAP_FAILED) return -MD_ENOMEM;
         uint64_t raw = (uint64_t)(uintptr_t)res, aligned = (raw + page - 1) & ~(page - 1);
         uint64_t end = aligned + (hi - lo) + room;
         if (aligned > raw) munmap(res, aligned - raw);
         if (end < raw + hi - lo + room + page) munmap((void *)(uintptr_t)end, raw + hi - lo + room + page - end);
         base = aligned - lo;
-        if (room) p->brk_room = true;
+        if (room) {
+            // Record the reservation before loading the segments or looking for the interpreter can fail.
+            p->brk_start = base + hi;
+            p->brk_room = true;
+        }
     } else {
         // A fixed-address image needs exactly its range free: never map over what is already there.
         void *res = mmap((void *)(uintptr_t)lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

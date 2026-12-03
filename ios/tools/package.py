@@ -25,6 +25,7 @@ REPO = IOS.parent
 BUILD = IOS / "build"
 CACHE = Path(os.environ.get("PINGUIN_CACHE", Path.home() / ".cache/pinguin-port"))
 NATIVE_CACHE = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin-native"))
+RELEASE_MESA = NATIVE_CACHE / "mesa-pinguin-release.tar"
 # ANGLE's EGL and GLESv2 frameworks and MoltenVK are taken from UTM's release: only they are embedded, not UTM or
 # QEMU.
 UTM_IPA = ("UTM-JIT.ipa", "https://github.com/utmapp/UTM/releases/download/v5.0.9-2/UTM.ipa",
@@ -137,7 +138,34 @@ def standalone_python():
     return target / "python"
 
 
-def guest_root(app):
+def mesa_digest(archive):
+    if not archive.is_file():
+        raise RuntimeError(f"Mesa archive missing: {archive}. Build it with bash tools/mesa/build-mesa.sh --release, "
+                           "or select the system driver with --stock-mesa.")
+    with tarfile.open(archive) as tar:
+        names = {member.name.removeprefix("./"): member for member in tar}
+        for library in ("lib/dri/zink_dri.so", "lib/libGLX_mesa.so.0"):
+            member = names.get(library)
+            if not member or not (member.isfile() or member.issym()):
+                raise RuntimeError(f"Mesa archive is missing {library}: {archive}")
+            try:
+                with tar.extractfile(member) as elf:
+                    header = elf.read(20)
+            except (KeyError, TypeError) as error:
+                raise RuntimeError(f"Mesa archive has an invalid link at {library}: {archive}") from error
+            # ELF64 little-endian ET_DYN for AArch64.
+            if header[:6] != b"\x7fELF\x02\x01" or header[16:20] != b"\x03\x00\xb7\x00":
+                raise RuntimeError(f"Mesa archive does not have an ARM64 shared library at {library}: {archive}")
+        if archive == RELEASE_MESA:
+            source = names.get("Mesa-source.txt")
+            if not source or not source.isfile() or b"upstream Zink patches:" not in tar.extractfile(source).read():
+                raise RuntimeError(f"The release Mesa archive needs the distro patches. Rebuild {archive} with "
+                                   "bash tools/mesa/build-mesa.sh --release.")
+    with archive.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def guest_root(app, mesa_archive=None):
     env = NATIVE_CACHE / "env.sh"
     if not env.exists():
         raise RuntimeError("Run tools/host-toolchain.sh first: it prepares the guest root and the cross toolchain.")
@@ -191,15 +219,15 @@ def guest_root(app):
     guests, gl, vk = (REPO / "build/linux" / name for name in ("guest", "gl", "vk"))
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     mesa_x86 = NATIVE_CACHE / "mesa-utils-x86/usr/bin"
-    fex = NATIVE_CACHE / "fex-pinguin"
+    fex = NATIVE_CACHE / "fex-pinguin-192"
     if not (fex / "usr/share/fex-emu/ThunksDB.json").exists():
         raise RuntimeError("Run tools/fex/build-fex.sh first: it builds the app's FEX and its thunks.")
     x86root = NATIVE_CACHE / "x86root.tar"
     if not x86root.exists():
         raise RuntimeError("Run tools/x86root/build-x86root.sh first: it builds the x86 libraries Java runs with.")
-    bench_world = NATIVE_CACHE / "bench-world.tar"
+    bench_world = NATIVE_CACHE / "pinguin-port-v1.tar"
     if not bench_world.exists():
-        raise RuntimeError("Run tools/bench-world/bench_world.py first: it makes the Bench button's Minecraft world.")
+        raise RuntimeError(f"Run python3 tools/bench-world/bench_world.py {bench_world} to build the benchmark map.")
     extras = {"/opt/pinguin/m1-selftest.sh": REPO / "selftest/m1-selftest.sh",
               "/opt/pinguin/segv": guests / "segv", "/opt/pinguin/x18probe": guests / "x18probe",
               "/opt/pinguin/alignfault": guests / "alignfault", "/opt/pinguin/churncost": guests / "churncost",
@@ -240,13 +268,17 @@ def guest_root(app):
     native_root(root, app / "NativeRoot.tar", python=standalone_python())
     # Pinguin's x86 root (tools/x86root): the libraries of the x86 programs that are not Steam's, such as Java.
     # And the Bench button's Minecraft world (tools/bench-world), the same on every device.
-    native_extras(extras, app / "NativeExtras.tar",
-                  trees={"/opt/pinguin/x86root": x86root, "/opt/pinguin/bench-world": bench_world})
+    trees = {"/opt/pinguin/x86root": x86root, "/opt/pinguin/bench-world": bench_world}
+    if mesa_archive:
+        trees["/opt/pinguin/mesa"] = mesa_archive
+    native_extras(extras, app / "NativeExtras.tar", trees=trees)
     shutil.copyfile(NATIVE_CACHE / "vulkan-tools/usr/share/doc/vulkan-tools/copyright", app / "vkcube-copyright")
     shutil.copyfile(NATIVE_CACHE / "mesa-utils-x86/usr/share/doc/mesa-utils-bin/copyright", app / "mesa-utils-copyright")
 
 
-def package(version, build):
+def package(version, build, mesa=RELEASE_MESA):
+    digest = mesa_digest(mesa) if mesa else None
+    print(f"GLX Mesa: {mesa} (SHA-256 {digest})" if mesa else "GLX Mesa: system driver", flush=True)
     BUILD.mkdir(parents=True, exist_ok=True)
     output = BUILD / f"Pinguin-{version}.ipa"
     with tempfile.TemporaryDirectory(prefix="pinguin-ipa-") as tmp:
@@ -255,7 +287,7 @@ def package(version, build):
         app.mkdir(parents=True)
         compile_app(app)
         embed_graphics(app)
-        guest_root(app)
+        guest_root(app, mesa)
         shutil.copyfile(REPO / "LICENSE", app / "LICENSE")
         shutil.copyfile(IOS / "external/libarchive/COPYING", app / "libarchive-LICENSE")
         # UTM's own list (Graphics-Licenses.plist) does not name them.
@@ -264,6 +296,9 @@ def package(version, build):
         with (IOS / "App/Info.plist").open("rb") as source:
             info = plistlib.load(source)
         info["CFBundleShortVersionString"], info["CFBundleVersion"] = version, build
+        info["PinguinIncludesMesa"] = bool(mesa)
+        if digest:
+            info["PinguinMesaSHA256"] = digest
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         partial = output.with_suffix(".part")
         with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
@@ -282,5 +317,9 @@ if __name__ == "__main__":
     parser.add_argument("--version", default=defaults["CFBundleShortVersionString"])
     parser.add_argument("--build", default=defaults["CFBundleVersion"],
                         help="CFBundleVersion; raise it with every install, the app unpacks its root once per build")
+    mesa = parser.add_mutually_exclusive_group()
+    mesa.add_argument("--mesa", type=Path, default=RELEASE_MESA, metavar="ARCHIVE",
+                      help=f"use the Mesa overlay in ARCHIVE (default: {RELEASE_MESA})")
+    mesa.add_argument("--stock-mesa", action="store_true", help="use the guest's system Mesa for GLX programs")
     options = parser.parse_args()
-    package(options.version, options.build)
+    package(options.version, options.build, None if options.stock_mesa else options.mesa)

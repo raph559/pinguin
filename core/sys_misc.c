@@ -245,8 +245,7 @@ SYS(sysinfo) {
     struct linux_sysinfo *s = G(a0);
     memset(s, 0, sizeof(*s));
     s->uptime = now_ns(false) / 1000000000;
-    s->totalram = 4ull << 30;
-    s->freeram = 2ull << 30;
+    md_host_memory_info(&s->totalram, &s->freeram);
     s->procs = 1;
     s->mem_unit = 1;
     return 0;

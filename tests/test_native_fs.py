@@ -1,6 +1,8 @@
 import os
 import shutil
+import tempfile
 import unittest
+from pathlib import Path
 
 from native_helpers import BUILD, ROOT, TempRoot, build, run_guest
 
@@ -117,6 +119,35 @@ print('beneath', openat2(d, 'etc/name', 0x08))
         # FEX starts every new x86 program by executing itself again as /proc/self/exe.
         result = run_guest(["/usr/bin/bash", "-c", 'exec /proc/self/exe -c "echo again"'])
         self.assertEqual(result.stdout, b"again\n", result.stderr)
+
+    def test_exec_with_missing_interpreter_rolls_back_mappings(self):
+        # A PIE maps its main image before the loader tries to open PT_INTERP.
+        interpreter = b"/lib/ld-linux-aarch64.so.1\0"
+        binary = (ROOT / "usr/bin/bash").read_bytes()
+        self.assertIn(interpreter, binary)
+        script = """
+import errno, mmap, os, sys
+memory = mmap.mmap(-1, 4096)
+memory[:4] = b'kept'
+image = os.readlink('/proc/self/exe')
+for _ in range(8):
+    try:
+        os.execv(sys.argv[1], [sys.argv[1]])
+    except OSError as error:
+        assert error.errno == errno.ENOENT, error
+    assert memory[:4] == b'kept'
+    assert os.readlink('/proc/self/exe') == image
+print('exec rolled back')
+"""
+        with tempfile.TemporaryDirectory(prefix="md-bad-exec-", dir=ROOT / "tmp") as directory:
+            target = Path(directory) / "missing-interpreter"
+            target.write_bytes(binary.replace(interpreter, interpreter.replace(b"ld-linux", b"xx-linux"), 1))
+            target.chmod(0o755)
+            guest_path = "/" + target.relative_to(ROOT).as_posix()
+            result = run_guest(["/usr/bin/python3", "-c", script, guest_path], host_env={"MD_NATIVE_STATS": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"exec rolled back\n", result.stderr)
+        self.assertIn(b"mapped_mib=0 ", result.stderr)
 
     def test_execute_permission_comes_from_the_mode(self):
         # iOS refuses to say a file in the app's data may be executed: the layer answers from the mode, as Linux does.

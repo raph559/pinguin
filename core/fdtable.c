@@ -34,10 +34,10 @@ void md_fdtable_release(struct md_fdtable *t) {
     free(t);
 }
 
-void md_fdtable_close_on_exec(struct md_fdtable *t) {
+static void close_files(struct md_fdtable *t, bool all) {
     pthread_mutex_lock(&t->lock);
     for (int i = 0; i < MD_MAX_FDS; i++) {
-        if (t->files[i] && t->cloexec[i]) {
+        if (t->files[i] && (all || t->cloexec[i])) {
             md_file_unref(t->files[i]);
             t->files[i] = NULL;
             t->cloexec[i] = 0;
@@ -45,6 +45,9 @@ void md_fdtable_close_on_exec(struct md_fdtable *t) {
     }
     pthread_mutex_unlock(&t->lock);
 }
+
+void md_fdtable_close_on_exec(struct md_fdtable *t) { close_files(t, false); }
+void md_fdtable_close_all(struct md_fdtable *t) { close_files(t, true); }
 
 struct md_file *md_file_host(int host_fd, int status_flags, const char *guest_path) {
     struct md_file *f = calloc(1, sizeof(*f));

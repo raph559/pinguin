@@ -1,0 +1,70 @@
+// Frames made between a game's frames, from the two frames alone (no help from the game): how each part of the
+// picture moved is estimated, and the frame halfway is drawn from both, each moved half way. A game drawing at half
+// the screen's rate is then shown at its full rate.
+#import <CoreGraphics/CoreGraphics.h>
+#import <Metal/Metal.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+typedef NS_OPTIONS(unsigned, FrameGenStage) {
+    FrameGenCoarse = 1 << 0,   // every motion up to 64 pixels each way, for 16x16 cells, at a sixteenth of the size
+    FrameGenFine = 1 << 1,     // cells at an eighth then a quarter of the size, from the coarser answer
+    FrameGenRefine = 1 << 2,   // the quarter size's cells at half the size, to a fraction of a pixel (not in 199)
+    FrameGenSelect = 1 << 3,   // for each 2x2 pixels, the cells' motion blended, the best nearby one at edges, or none
+    FrameGenCompose = 1 << 4,  // the frame halfway
+    FrameGenAll = 31,
+};
+
+// The presets (quality, balanced, performance) and two earlier settings kept to compare with. The presets find motion
+// to a fraction of a pixel, and keep pixels still only where they have not changed.
+typedef NS_ENUM(unsigned, FrameGenSetting) {
+    FrameGenSettingQuality = 0,      // motion for each 8x8 pixels; a motion that would wipe out detail both frames show
+                                     // pays for it, and a bad match in select is checked against no motion and cells
+                                     // further out (build 203's sharp setting)
+    FrameGenSetting199 = 1,          // build 199's: motion in 4 pixel steps, each pixel kept still when that matches better
+    FrameGenSetting201 = 2,          // build 201's sharp setting: quality's, without those two checks
+    FrameGenSettingBalanced = 3,     // motion for each 16x16 pixels below the eighth size, with quality's select check
+                                     // but not its detail rule (build 205; in 204 it had both, and cost nearly as
+                                     // much as quality: the larger cells make only refine cheaper)
+    FrameGenSettingPerformance = 4,  // balanced's cells, without either check
+};
+
+typedef struct {
+    double cost;    // how badly the two frames matched along the motion found: mean luma difference, 0 to 1
+    double motion;  // mean distance moved between the two frames, in pixels
+    BOOL cut;       // they did not match anywhere (a menu, a new scene): the in-between frame is the later one
+} FrameGenTotals;
+
+@interface FrameGenerator : NSObject
+// Compiles the generator's shaders; nil with the reason when they do not build on this device.
++ (nullable instancetype)generatorWithDevice:(id<MTLDevice>)device error:(NSString *_Nullable *_Nullable)error;
+@property(nonatomic) FrameGenSetting setting;
+// Forgets the frames and motion so far: the next frame starts over (a pause, a size change).
+- (void)reset;
+// Encodes a copy of the game's frame (its top-left width x height) and its luminance at four scales. NO when the
+// textures could not be made.
+- (BOOL)addFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer;
+@property(nonatomic, readonly) BOOL ready;  // two frames of the same size are held
+@property(nonatomic, readonly, nullable) id<MTLTexture> latest, previous, output;
+// Encodes stages of the frame halfway between previous and latest into output: all of them, or each in turn in its
+// own command buffer to time them one by one (in the order of FrameGenStage). Returns output.
+- (nullable id<MTLTexture>)encode:(FrameGenStage)stages in:(id<MTLCommandBuffer>)buffer;
+// The buffer the last search added its totals up in: read it with totalsIn: once that command buffer has completed
+// (four searches later it is used again).
+@property(nonatomic, readonly) id<MTLBuffer> lastTotals;
++ (FrameGenTotals)totalsIn:(id<MTLBuffer>)buffer;
+// A fixed chain of arithmetic on one SIMD group, whose GPU time follows the GPU's clock alone: encoded into its own
+// command buffer, it shows how fast the GPU runs at that moment.
+- (void)encodeProbe:(id<MTLCommandBuffer>)buffer;
+// The probe's fastest time in the check, in microseconds (0 before the check).
+@property(nonatomic, readonly) double checkProbeUs;
+// Moves a picture by known amounts over four frames, with a still bar and cross on top, and compares the frame made
+// between the last two with the true one, for each setting; a third test moves a patch of the picture over it another
+// way and measures the band around the patch. Each stage is timed back to back on a warm GPU, then paced as in a game
+// at 60 frames a second. *passed says whether every preset beat both repeating and blending the frames (blending around
+// the patch) and kept the bar and cross still, and quality took at most budget ms back to back. Waits for the GPU.
+- (NSString *)checkWithQueue:(id<MTLCommandQueue>)queue width:(unsigned)width height:(unsigned)height
+                     picture:(nullable CGImageRef)picture budget:(double)budget passed:(BOOL *)passed;
+@end
+
+NS_ASSUME_NONNULL_END

@@ -2,6 +2,7 @@
 // memory segment is one host region that each attaching process records as borrowed memory: fork snapshots skip it
 // and detaching never unmaps it.
 #define _GNU_SOURCE
+#include "host.h"
 #include "linux_abi.h"
 #include "md_signal.h"
 #include "mm.h"
@@ -233,7 +234,7 @@ SYS(shmget) {
     for (int i = 0; i < MAX_SETS; i++) {
         if (shms[i].used) continue;
         uint64_t page = md_mm_page(), mapped = (size + page - 1) & ~(page - 1);
-        void *addr = mmap(NULL, mapped, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        void *addr = md_host_map_anywhere(mapped, 0, 0, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
         if (addr == MAP_FAILED) { r = -MD_ENOMEM; goto out; }
         shms[i] = (struct shm_seg){true, false, key, (uint32_t)flags, size, mapped, addr, 0, PROC(ctx)->pid, 0,
                                    now(), 0, 0};

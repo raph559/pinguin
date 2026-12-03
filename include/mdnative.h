@@ -47,6 +47,17 @@ void md_native_set_presenter(md_native_present_fn present, void *context);
 
 // A host function guest code can call; `sig` is described in core/hostcall.h.
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;
+// Resource ownership belongs to one guest process image. Register a static table before launching its clients.
+// Tracked calls use the dispatcher. args contains the eight guest integer argument registers.
+typedef struct {
+    const uint8_t *tracked;
+    size_t count;
+    void (*before)(const void *owner, size_t index, const uint64_t args[8]);
+    void (*complete)(const void *owner, size_t index, const uint64_t args[8], uint64_t result);
+    void (*ended)(const void *owner);
+} md_native_hostcall_lifecycle;
+void md_native_set_hostcall_lifecycle(const md_native_hostcall_lifecycle *hooks);
+int md_native_hostcall_owner_pid(const void *owner);  // only during a lifecycle callback
 // Guest code reaches calls[i] with `mov x16, #i; mov x8, #0x4d44; svc #0`. The table must stay valid.
 void md_native_set_hostcalls(const md_native_hostcall *calls, size_t count);
 // Calls the host marks fast (fast[i] nonzero; set after the table): short, never blocking, never calling back into
@@ -54,6 +65,9 @@ void md_native_set_hostcalls(const md_native_hostcall *calls, size_t count);
 // and the host (no 8- or 16-bit integer, at most eight of each kind) are made from translated code on the host's
 // stack, without leaving it for the dispatcher, which saves and restores every register. NULL clears them.
 void md_native_set_fast_hostcalls(const uint8_t *fast, size_t count);
+// Enabled by default. When disabled, calls made from translated code skip the per-call count and timer.
+// The setting takes effect on the next call. Dispatcher calls, GPU and frame measurements keep their own counters.
+void md_native_set_fast_hostcall_timing(int enabled);
 // The four host functions guest code spent the most time in since the last report: "name N x, T ms in all, longest
 // L ms; ..." (name_of(index) names them, or NULL), into out. Empty when none was called.
 void md_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(size_t index));
@@ -83,6 +97,9 @@ int md_native_gamepad_readers(void);
 // open or the keysym has no key.
 int md_native_x11_input_open(const char *socket_path);
 void md_native_x11_input_close(void);
+// Requests WM_DELETE_WINDOW on a unique viewable client window with this exact title. Use a fresh connected X11 fd.
+// Returns 0 after the server accepts the event, -1 if unsafe, unsupported, or unanswered within one second.
+int md_native_x11_close_window(int fd, const char *title);
 int md_native_x11_key(uint32_t keysym, int pressed);
 int md_native_x11_button(int button, int pressed);
 int md_native_x11_motion(int dx, int dy);

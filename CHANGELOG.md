@@ -4,6 +4,242 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 208
+
+- Minecraft outside the bench runs `mc1710/launch-play.json` when it is there, and `launch.json` otherwise; the session log says so. The bench always runs `launch.json`, Mojang's own jars, so its runs stay comparable.
+- On the user's iPhone (not in the app or this repository; the user's own downloads):
+  - `launch-play.json` names `client-optifine.jar`: Mojang's 1.7.10 client with OptiFine 1.7.10 HD_U_E7 merged in. That is OptiFine's patcher output put over the jar, with Mojang's signature files left out.
+  - `game/shaderpacks` holds Sildur's Vibrant Shaders 2.02 Lite and Medium. They use GLSL 1.20 and no geometry shaders, which zink is not offered here.
+  - `game/optionsshaders.txt` starts the game with Lite on.
+  - The goal: a load that costs per pixel, to measure Render scale, Scale and frame generation where they matter.
+- On the phone, 2026-12-03 at 04:57 (Render 50% at 1310x602, Scale linear, frame generation Performance):
+  - OptiFine started on zink, as "OpenGL 3.1 Mesa 26.0.8", Shaders capabilities 2.0, 2.1 and 3.0, with 8 draw buffers.
+  - Two of Sildur's Lite programs did not compile:
+    - `composite1`, the lighting pass for bloom, god rays and fog: it calls `texture2DLod` in a GLSL 1.20 fragment shader without `ARB_shader_texture_lod`, which Mesa refuses (12 calls).
+    - `gbuffers_hand_water`: an `#include` that OptiFine E7 does not know.
+  - The other 14 programs loaded.
+  - In the world's first 30 s, the game ran at 54-57 fps (plus as many made frames), the GPU at 10 ms per game frame (58-65% busy), and the whole phone drew 9.6-12.5 W. The battery went from 30.8 to 39.3 C in about a minute.
+  - Heat was fair at 98 s and serious at 123 s. From then on the GPU took 18-24 ms per game frame for the same picture, the game ran at 27-36 fps, and the phone drew 5-6 W.
+  - Below 60 game frames, generation was uneven: at 32 game fps a made frame stayed 8.3 ms on screen and the game's frame ~22 ms, with 96 gaps over 25 ms in 5 s.
+
+### Build 209
+
+- Every OpenGL session starts Mesa with `force_glsl_extensions_warn=true`, Mesa's own option (`GLSLExtensionsByDefault` in `ios/App/PinguinEngine.m`).
+  - Every shader then starts as if it said `#extension all : warn`, so GLSL written against NVIDIA's and AMD's drivers, which do not ask for the extensions they use, compiles here too.
+  - This is for all programs, not one game.
+  - It is meant to fix Sildur's `composite1` (above).
+- Frame generation spaces its frames by the game's own rate (`presentGenerating:` in `ios/App/main.m`).
+  - After a made frame, the game's frame now waits about half the game's recent frame interval, in whole refreshes and at least one, before it is shown. Both then stay on screen about as long: at 32 game fps on 120 Hz, 2 refreshes each instead of 1 and ~3.
+  - At 60 game fps, nothing changes (one refresh).
+  - The cost is up to half a game frame of extra delay, only when the game is slower than half the screen's rate.
+- Not yet run on the phone.
+
+### Build 207
+
+- The Scale button has a third choice, "Scale: sharp", for Render under 100%.
+  - As with linear, the frame keeps its rendered size and the display stretches it. On its way into the drawable it is sharpened first (`sharpen:` in `ios/App/main.m`), so it looks less blurred once stretched.
+  - Each pixel moves away from its four neighbours, by less where they already differ much (contrast adaptive, the idea of AMD's CAS). Flat areas and soft edges gain detail; hard edges get no halo or clipping.
+  - It is one pass at the rendered size with five reads a pixel, for game frames and made frames alike, and never on the bench.
+  - The 5 s screen report says "sharpened at WxH (N/s) and stretched by the display".
+  - Why: on 2026-12-03 the user played Render 50% with Linear and with MetalFX and saw no difference, while MetalFX cost 3.1-3.5 ms of GPU per game frame against 0.36 ms for linear (`play206`, `play206b`). The user found 50% "un peu flou".
+  - On a Bench frame halved then stretched 2x, the CPU version of the same pass raised the mean edge gradient from 0.0164 to 0.0225 (the full-size frame has 0.0272), with almost no more pixels at 0 or 1 (72801 against 72741).
+- Not yet run on the phone.
+
+### Build 206
+
+- Guest returns use the host's return predictor again (`emit_call` and `md_lookup_ret` in `core/translate.c`). The app turned this off in build 167, after Minecraft froze 35 s in on build 166: one thread spun in FEX's code and another called `sched_yield` in a loop.
+- What the PC hangs show, reread: 2 Java runs in 27 hung with prediction on, 0 in 15 with it off. With rates this low, the difference proves little.
+  - In both hangs the threads that spin had last come back from FEX's `CompileBlock` (the dispatcher's call at +0x268). In one hang, four threads came back with the same block.
+  - Their fault counts did not change between the two dumps.
+  - This matches the HotSpot `jmp $` family: x86 code rewritten while threads run it, and FEX's code for it never retired. It does not point to the translated returns.
+  - Read side by side, the translated code does the same with or without prediction: the host `bl` over a landing only sets x30 before the guest value replaces it, and `ret x17` jumps where `br x17` did.
+- The dump (SIGUSR2 to `mdlinux`) now makes threads running FEX's code leave it (`md_jit_kick_request`). Before, the dump only asked, and FEX's code never looks at the request, so both dumps showed the place each thread last left guest code. The second dump now shows where they spin.
+- For such a thread, the dump and the profiler's "spins in FEX's code" line add:
+  - the x86 address in FEX's state at x28 (`rip`, at +0x18);
+  - the 16 bytes there now;
+  - what the host page holding them is made of.
+  If the bytes there are no longer the `eb fe` the thread spins on, FEX missed the rewrite. On the phone the sampler reads x28 along with the pc (`md_host_sample_pc`).
+- On the iPhone: three Bench sessions on 206 with no hang (two finished; one stopped on the Bench's camera check during the first walk, a known intermittent failure that also hit builds 195 and 197).
+- Process CPU in cores, Bench profile `default+repeat-world+120+no-pc-sampler+framegen`; the 205 run is from the same evening, with the battery at 30.0 C at the start:
+
+  | Phase | 206 (two runs) | 205 | 201, 203, 204 |
+  |---|---|---|---|
+  | First still | 0.88, 0.82 | 0.97 | 1.34 to 1.40 |
+  | First walk | 1.53, 1.52 | 1.73 | 1.57 to 1.72 |
+  | Second still | 1.15, 1.14 | 1.04 | 1.08 to 1.14 |
+  | Second walk | 1.01, 1.06 | 1.02 | 1.04 to 1.08 |
+
+  - The first walk is the lowest of all six runs.
+  - The second still is at the top of the earlier range.
+  - Over the whole 120 s, 206 uses about 5% less CPU than 205.
+  - GPU time per frame varied by about 10% between runs, and the return predictor does not touch the GPU, so that is the noise between runs.
+  - Whole-phone power (one reading every ~20 s) averaged 5.4 and 5.8 W on 206 against 5.7 W on 205: no difference shows.
+
+### Build 205
+
+- Balanced frame generation keeps the select check and drops the detail rule. In build 204 it had both and cost nearly as much as Quality, because the larger cells make only refine cheaper. The select check is the cheaper of the two checks: 0.27 ms back to back in build 204's check, against 0.53 ms for the detail maps. It also tries no motion, which suits things that stay put on the screen, such as the held item that Performance renders ragged.
+- Quality and Performance are unchanged.
+- Not yet measured on the phone.
+
+### Build 204
+
+- Frame generation has three presets, chosen like a game's upscaler quality setting.
+  - Quality: build 203's sharp setting. Motion is found for each 8x8 pixels, with the detail rule and the select check.
+  - Balanced: Quality's checks, with motion for each 16x16 pixels below the eighth size. That is a quarter of the cells, each four times larger, so the search costs the same; only refine got cheaper.
+  - Performance: Balanced's cells without the two checks.
+  - Builds 199's and 201's settings stay in the code, to compare with in the check.
+- The home screen's frame generation button cycles off, Performance, Balanced and Quality. It takes effect from the next session. The preset is kept in NSUserDefaults `frameGenerationPreset`; the default is Performance.
+- The HUD menu has a Made frames submenu: Performance, Balanced, Quality or Off. The choice applies at once and is kept for the next session. It is available only in sessions started with frame generation on.
+- The motion fields are sized for the preset, and made again when the preset changes.
+- The check before a session runs the three presets and 201's setting. It passes when every preset passes and Quality takes no more than the budget back to back. 201's result is reported but does not decide.
+- All the work for a made frame is in one command buffer, as in play.
+- The bench option `framegen` now cycles Performance, Balanced, Quality and off, 5 s each. Its report gives the made frame's time from start to end and the GPU busy time of the copy, the made frame and each shown frame.
+- Up to two dumps a preset, all from a generator with at least 30 made frames of history and a pair that moved 3 px or more: `Bench-fg-<preset>-<n>-{1-before,2-shown,3-after}.png`.
+- Build 204's check on an iPhone 16 Pro, at 1966x904, passed with a 4.0 ms budget.
+
+  | Setting | Back to back | Errors (shift tests) | Patch edges | Bar and cross |
+  |---|---|---|---|---|
+  | Quality | 3.21 ms | 1.80 and 4.71 | 1.58 | 0.00 |
+  | Balanced | 2.82 ms | 1.48 and 3.92 | 1.39 | 0.00 |
+  | Performance | 1.98 ms | 1.57 and 4.25 | 2.97 | 0.00 to 0.02 |
+  | 201 | 2.17 ms | 1.99 and 5.09 | 6.89 | 0.00 to 0.02 |
+
+  - Quality's times and errors match build 203's sharp setting.
+  - Balanced is only 12% cheaper than Quality: refine went from 0.86 to 0.48 ms, and fine and select did not change. Performance's saving comes from leaving out the two checks: coarse 0.72 to 0.19 ms (the detail maps) and select 0.54 to 0.27 ms.
+  - The paced times (4.60, 5.34 and 4.79 ms) do not follow the work, so they are not used to rank the presets.
+- The bench in Minecraft (run F6, 1966x904, nominal heat) could not rank the presets by cost.
+  - The game held 59 to 60 frames/s under every preset, apart from the first walking pass (53.4 to 56.2), where every setting also dipped in build 203's run.
+  - The two per-frame measures disagree. From start to end, Performance's made frame took 8.1 ms against 13.5 (Balanced) and 13.9 (Quality). By GPU busy time per part, Performance's made frame held the most: 3.75 ms against 1.27 and 1.05.
+  - From about 90 s, Balanced and Quality ran at 85 to 89% GPU busy (71% in the last report), Performance at 68 to 86%, and off at 21 to 71%. The game's own load changes along the walk, so these do not rank the presets either.
+  - The effect on heat was not measured.
+- Played in hand at Render 100% (2622x1206), Minecraft, Performance from the start.
+  - From 40 to 360 s, the game ran at a median of 59.8 frames/s (10th percentile 56.8), with 117.8 shown a second, GPU busy around 80% while moving and 1.1 to 1.4 frames over 25 ms per 5 s report.
+  - Heat reached fair at 112 s and serious at 332 s, as in build 203's sessions (serious at about 295 s), but the starting heat and how much the player moved were not the same.
+  - At serious heat, the HUD menu switched between the presets in the same session. Performance held 57 to 60 game frames/s, Quality then fell to 39 to 48 at 95 to 98% GPU busy, and Performance afterwards held 52 to 56. Reports that straddle a switch are left out.
+  - The app's CPU use was 125% of a core (Java 93%), against 130% with generation off and 143% with Quality in build 203. Drawing half as many game frames did not lower Java's CPU use.
+  - With generation off in build 203, the game ran 62 to 110 real frames/s even at serious heat.
+- The dumps come from different frames for each preset, so only the held pickaxe compares like for like. In both Performance dumps its handle and edges are ragged. In the four Balanced and Quality dumps they are clean, apart from the smear where the pickaxe uncovers the ground, as in build 203.
+- The report for off still carries the last made frame's time and motion. Ignore those fields on off rows.
+
+### Builds 202 and 203
+
+- Frame generation can be used while playing.
+  - The home screen has a Frame gen button (NSUserDefaults `frameGeneration`). It takes effect from the next session, on screens of 120 Hz or more.
+  - With it on, games draw at half the screen's rate (`MD_DISPLAY_HZ`) whatever the FPS max setting. A frame is made between each two of theirs with the sharp setting, all stages in one command buffer.
+  - The HUD menu's Show made frames turns the made frames off and on during the session, for comparison.
+  - This path was not run on the phone in these builds. The bench below ran instead.
+- The sharp setting has two new checks against a defect seen in build 201. There, a leaf block moving against the sky lost a corner to sky, and leaves spilled into the sky.
+  - The cause: at the coarse levels, a motion that takes both of its samples from flat sky matches almost perfectly, and wins over the true motion along a high-contrast edge.
+  - Detail rule: a motion pays for the detail it removes. The penalty is `FlatCost` times the detail both frames show at the point, less that of the flatter of the two compared squares.
+  - Select check: when the chosen motion still matches badly (above `VerifyCost`), select also tries no motion and cells two to three away.
+  - Build 201's sharp setting stays as `FrameGenSetting201`. Both values were chosen on saved game frames with a numpy copy of the shaders, which reproduces the phone's frames to within 0.15/255.
+- Build 202 kept the detail beside the luminance, in two-channel textures. Its check failed for being too slow: sharp took 4.46 ms back to back against a 4.0 ms budget. Build 201's setting also took 3.74 ms there, against 2.26 ms in build 201, so the two-channel format slowed every setting.
+- Build 203 restores one-channel luminance.
+  - The detail goes in its own textures, made only for the sharp setting and once per frame.
+  - These are spread over each stage's window, so a motion's penalty is one sample per frame, not a sum over the window. By linearity this is the same away from the frame's edges. The numpy copy gives identical results on its known-answer tests, and differences only within 40 px of the edges on game frames.
+- The bench option `framegen` now cycles through sharp, sharp-one (sharp with all stages in one command buffer, as when playing), 201 and off, 10 s each.
+  - The 5 s report gains the one-buffer time.
+  - The arithmetic timing runs on the bench only.
+  - Up to six same-pair dumps are written: the two game frames, the made frame as shown, the frames made afresh from the same pair by sharp and by 201, and nothing when the pair moved less than 3 px.
+- Build 203's check on an iPhone 16 Pro, at 1966x904, passed with a 4.0 ms budget.
+
+  | Setting | Back to back | Paced | Errors (shift tests) | Patch edges | Bar and cross |
+  |---|---|---|---|---|---|
+  | Sharp | 3.21 ms | 5.04 ms | 1.80 and 4.70 | 1.58 | 0.00 |
+  | 201 | 2.28 ms | 4.83 ms | 1.99 and 5.09 | 6.89 | 0.01 to 0.02 |
+  | 199 | 1.81 ms | 4.22 ms | 6.58 and 9.26 | 7.27 | 0.11 to 0.26 |
+
+  - The patch test moves part of the picture over the rest, a different way. Blending the two frames scores 25.91 at its edges.
+  - 201's and 199's times and errors match build 201's check, so they are again true controls.
+  - Sharp's coarse stage, which now includes the detail maps, took 0.72 ms against 0.17 ms for 201.
+- Measured in Minecraft with build 203, on the saved-world replay, thermal state nominal. The means below are over the replay's two walking passes only, 3 or 4 reports of 5 s per setting. The settings take turns, so each ran on different parts of the walk and the game's own load differs between them. The reports outside the replay, while the world loads, are left out.
+
+  | Setting | Made frame GPU time | Game frames/s | Shown frames/s | GPU busy |
+  |---|---|---|---|---|
+  | Sharp, separate buffers | 12.9 ms + 0.8 ms copy | 58.4 (56.2 to 60.0) | 116.2 | 80% |
+  | Sharp, one buffer | 12.7 ms + 0.7 ms copy | 59.0 (56.4 to 60.0) | 117.6 | 77% |
+  | 201 | 8.5 ms + 0.9 ms copy | 59.6 (58.8 to 60.0) | 119.0 | 88% |
+  | Off | | 60.0 | 60.0 | 47% (19 to 67%) |
+
+  - One buffer is no cheaper than separate ones: its reports range 11.1 to 13.9 ms, those with separate buffers 12.0 to 13.6 ms.
+  - Sharp costs 1.15 to 1.5 times what 201 costs while walking. The made frame times above run from each stage's start to its end, so they include time the GPU spends on the game's work in between: 12.9 against 8.5 ms. The GPU time each stage holds is 9.4 against 8.2 ms a game frame. In the still windows, one-buffer sharp took 9.7 ms and 201 5.2 ms from start to end.
+  - Sharp's stages took coarse 3.1, fine 2.3, refine 3.1, select 2.7 and compose 1.7 ms, about 4 times the check's back-to-back times. Select ranged from 1.7 to 3.4 ms between reports. Fine and refine cost the same as 201's. Sharp's extra time is in coarse, 2.4 ms more, which makes the detail maps, and select, 1.7 ms more.
+  - The game dropped below 59 frames/s only in the first walking pass, between 69 and 89 s: 56.2 and 58.0 with sharp, 56.4 with sharp-one and 58.8 with 201. In the second pass every setting held 59.4 to 60. The first pass may still have been warming up, so these dips are not put down to a setting.
+  - GPU busy follows the game's own load as much as the setting: off ranged from 19 to 67% across its walking reports.
+  - A game frame reached the screen in about 41 ms with generation and 40 to 54 ms without.
+- The six same-pair dumps, with the pair moving 10 to 16 px.
+  - Frames made afresh by sharp and by 201 from the same pair differ by more than 16/255 on 1.5 to 6% of the pixels. Made afresh, neither has the history of the frames before (how many frames in a row each spot has stayed the same, and the motion found the frame before).
+  - Where they differ most, sharp keeps the outline of leaf blocks against the sky, where 201 reshapes it, and has fewer dark blotches on the held pickaxe.
+  - The generator starts again with no history whenever the setting changes and after a late game frame. Five dumps showed a sharp frame:
+    - Dumps 3 and 6 fell on the first made frame after a setting change, so the shown frame is identical to the fresh one. Leaf blocks against the sky keep their outline, with one or two leaf specks in the sky near a corner. Inside the blocks the leaf pattern is scrambled in patches.
+    - Dumps 1, 2 and 4 had history; their shown frames differ from the fresh ones by 1.4 to 2.0 on average.
+    - Dump 2, a wall of leaves close up: fresh sharp and fresh 201 are both scrambled there in the same way as dumps 3 and 6, while the shown frame has only a few specks. With history, the scrambled leaves mostly go.
+    - Dumps 1 and 4: the large blotches that the fresh sharp frame has on the pickaxe's flat faces are not in the shown frame. Small specks remain along its edges, and where the pickaxe uncovers ground, the ground's texture is smeared along the uncovered edge.
+    - So scrambled leaves have been seen only on frames without history: after a setting change, which play does not do, and after a late game frame.
+
+### Builds 200 and 201
+
+- A sharper frame generation setting, used by default. Build 199's setting is kept as `FrameGenSetting199`.
+  - It searches every motion up to 64 px at a sixteenth of the size, on tiles held in threadgroup memory.
+  - It then narrows the motion at an eighth of the size in 16-px cells and at a quarter in 8-px cells, skipping candidates already tried.
+  - It refines the motion at half size to a fraction of a pixel.
+  - For each 2x2 pixels, it blends the motion of the neighbouring cells when they agree within 0.75 px. At edges, it takes the best of five. It keeps a pixel still only where its block has not changed for three game frames, and only where the pixel is identical in both frames.
+- The bench option `framegen` now cycles through sharp, 199 and off, 10 s each. Each stage runs in its own labelled command buffer. The 5 s report splits GPU busy time by stage and by game. Every 60 made frames it also times a fixed chain of arithmetic, which was meant to show how fast the GPU runs. The results below show that this timing does not follow the generator's cost.
+- The pre-game check now runs both settings, back to back and also paced at 60 frames a second.
+  - Build 200's sharp setting took 3.17 ms back to back. That was over its 2.5 ms budget, so the check failed.
+  - Build 201 makes refine, select and the eighth-size level cheaper. Sharp then took 2.26 ms back to back, under the new 3.0 ms budget, and the check passed.
+  - Errors against the true frame:
+    - Sharp: 2.0 and 4.8, with the still bar and cross at 0.00.
+    - 199: 6.5 and 8.7, with the bar and cross at 0.07 to 0.09.
+    - Repeating a frame: 15 to 20.
+  - Paced, the same work took 5.12 ms for sharp and 3.99 ms for 199, about twice as long as back to back. Why is not established. The arithmetic timing stayed at 447 µs both ways.
+- Measured in Minecraft with build 201, on an iPhone 16 Pro, thermal state nominal.
+  - Each setting ran on a different 10 s of the replayed world. The game's own GPU time per frame ranged from 2.3 to 11.4 ms across the off windows, so comparisons between settings are rough.
+  - The made-frame stages took 5.8 ms of GPU with sharp and 4.7 ms with 199. Copying the game frame and its luminance added 0.8 to 1.0 ms. Counted the same way as the check, that is 6.6 ms for sharp, against 5.1 paced and 2.3 back to back, and 5.6 ms for 199.
+  - Sharp's stages split into refine 2.3, fine 1.7, compose 0.8, coarse 0.6 and select 0.5 ms.
+  - In another run, build 199 measured 5.9 ms for the same stages in a single command buffer. So the separate buffers do not appear to add time.
+  - The arithmetic timing ran at 1400 to 2100 µs in the game, against 447 in the check. It does not explain the generator's cost.
+  - Per game frame, the game used 4.8 ms of GPU while sharp was on. Generation used about 6 ms, counting the copy and showing the made frame. GPU busy was 68% with sharp, 64% with 199 and 40% with generation off.
+  - The screen showed 118 to 120 frames a second.
+  - A game frame reached the screen 41 ms after the presenter got it, against 48 ms with generation off. A made frame is shown before each game frame, so the game frame should arrive later, not sooner. This difference is measured but not explained.
+  - Four of the eight saved frame triples come from still scenes. That leaves two moving triples per setting, taken at different moments.
+  - In those, sharp keeps a moving leaf canopy clean, where 199 leaves swirls.
+  - In one, a leaf block moves about 10 px against the sky. Sharp's made frame loses the block's top-left corner, about 35x25 px, to sky. It also spills a leaf patch about 20 px into the sky lower down and leaves dark specks in the sky.
+
+### Build 199
+
+- Frame generation in the Metal presenter (`ios/App/FrameGen.m`). The game renders at half the screen rate. Between two game frames, the presenter shows a frame made from both. Motion is searched in both directions from the midpoint on a luma pyramid, a vector is chosen for every 2x2 pixels, and the two frames are averaged along it. When the two frames match badly, as at a cut, the newer game frame is shown instead. For now, generation runs only with the bench option `framegen`. That option needs 120 Hz and switches generation on and off every 10 s.
+- Before Minecraft starts, the bench checks the generator on a shifted copy of a world screenshot and writes `FrameGen-check.txt`. On an iPhone 16 Pro at 1966x904, the full setting took 8.0 ms of GPU a frame, which is too slow. The cheap setting searches three levels down to quarter size and has no per-pixel window. It took 1.8 ms. Its errors were 6.3 and 8.7, against 15 to 20 for repeating a frame.
+- Measured in Minecraft, in the player's world on an iPhone 16 Pro, with the cheap setting (thermal state nominal throughout). With generation on, the game drew 59.7 frames a second and the screen showed 119.1, 8.3 ms apart. Intervals over 25 ms fell from 1.4 to 0.8 per 5 s. A game frame reached the screen in 41 ms, against 48 ms with generation off. Each made frame took 5.9 ms of GPU in the game, against 1.8 ms in the check; the difference is not explained yet. GPU busy rose from 39% to 69%. Slow scenes look clean. A fast turn over leaves blurs their texture and roughens their edge against the sky.
+
+### Build 198
+
+- Zink keeps descriptor sets in pools and updates them with templates instead of pushing descriptors: guest Vulkan no longer offers it `VK_KHR_push_descriptor` (`MD_ZINK_PUSH_DESCRIPTORS=1` does, bench option `push`). On an iPhone 16 Pro in the player's world, MoltenVK spent 1,864 ms of every 10 s in 994,000 `vkCmdPushDescriptorSetWithTemplateKHR` calls in build 196. In build 197 with pools, it spent 102 ms in 1,047,000 `vkUpdateDescriptorSetWithTemplate` calls for the same scenes. That is MoltenVK's time alone. The pools runs held 118.7 to 120 FPS in their second pass at 10.1 to 11.9 ms of process CPU a frame, against 12.9 to 16.1 ms in build 196's runs without them. Those runs differ in build, heat state and FEX code memory, so this is not a same-build comparison.
+- Every 10 s the log tells what happened next to what render passes stored: loaded by a later pass, read (a copy, a barrier making it readable, presenting it) or overwritten unused (`md_vk_store_report`), and the Vulkan line counts depth clears. The bench option `pass-trace` records the commands around passes twice in a session; `zs-predict` turns depth stores that have always been overwritten unused into `DONT_CARE` every other 10 s window, to measure what they cost the GPU. A wrong guess leaves one frame with a stale depth buffer, so this option is for measurement only.
+- Measured in Minecraft, in the player's world on an iPhone 16 Pro (thermal state nominal throughout). A frame has three passes. The first clears the window and its depth buffer without drawing. The second clears Minecraft's framebuffer and draws the world into it. The third loads the window's colour and depth, draws Minecraft's framebuffer onto it, and is copied for presentation. Every colour store is read later. Of three depth stores a frame, the first pass's is loaded by the third pass, and the other two are overwritten unused at the next frame's clears (about 420 Mpx/s at 118 FPS). The prediction removed them without a wrong guess. In one run, the GPU time per frame showed no difference beyond the noise of about 0.5 ms. The last four 5 s readings averaged 5.5 ms with the stores removed and 5.6 ms with them. Removing them does not justify the risk of a wrong guess, so they stay. Not yet measured: the first pass only clears the window, then stores what the third pass loads.
+
+### Build 191
+
+- The X11 and direct GPU presenters now check the Metal layer's drawable size before acquiring a frame. The X11 reader releases temporary Metal objects after each frame. On the iPhone 16 Pro, two consecutive clear-weather runs displayed 103.6 and 101.1 FPS on the quay with 75% linear scaling at 120 Hz. The second clear-weather run on build 190 displayed 47.8 FPS.
+
+### Build 190
+
+- Bench follows the current render scale, filter and FPS limit. It presents at the device's landscape resolution and checks that the image covers the whole display during each scene. The fixed 720p profiles remain available for earlier comparisons.
+- The default route now measures each scene for 12 seconds. Add `long` to a bench plan to use the original 30-second scenes.
+
+### Build 189
+
+- On a 60 Hz screen at its maximum rate, the direct Metal presenter requests the next refresh. The Vulkan swapchain already paces the producer. On the A16 iPad the bilinear benchmark had been showing one image every two refreshes with the additional minimum display duration.
+
+### Build 188
+
+- The paced benchmark can present at 1280 × 720 using a native copy (`native720`), bilinear scaling (`linear75`) or MetalFX spatial scaling (`metalfx75`). Both scalers take a 960 × 540 input. Each scene records the GPU time spent presenting and checks which filter completed. The benchmark captures the final output for image comparisons.
+
+### Build 187
+
+- The engine releases the Vulkan objects a guest leaves behind at exit. It drains pending work for that guest independently of other running programs. On an A16 iPad, three runs of Pinguin Port in one app process used 893, 788 and 788 MiB after Stop. Build 185 used 1,220, 1,922 and 2,447 MiB on the same route.
+- Guest exit also releases process descriptors, host thread state and POSIX timers. Failed program loads free their partial mappings. GLX programs now share the bundled Mesa driver and its asynchronous presentation setting across ARM64 and FEX.
+
 ### FEX
 - FEX's loader looks for room for the guest's stack and vDSO in large steps (the stack's 128 MiB, 1 MiB for the vDSO) rather than a page at a time (fork commit 30342e953): where iOS gives no address space up to the top FEX computes (58 GiB short of 2^39 for an app without the increased memory limit), each search took 15 million tries, 18 and 20 s at every start of an x86 program.
 - The app builds FEX's OpenGL and Vulkan thunks and its x86 vDSO itself (`tools/fex/build-fex.sh`), from the fork, whose thunk sources are Steam's (FEX-2607-76-g37265b1): the guest libraries' code is identical to Steam's, the host libraries' functions are the same with the same sizes, in another order. FEX's generator (thunkgen), which writes their code at build time, is built for the PC and given to the ARM64 build (fork commit 2a88c30a9). No x86 program needs Steam's FEX-Emu any more.
@@ -21,6 +257,8 @@ All notable changes to Pinguin are documented in this file.
 - Calls the host marks fast are made from translated code (`md_fast_hostcall` in `core/entry_*.S`, `emit_fast_hostcall` in `core/translate.c`): the translator recognises a generated stub's `mov x8, #0x4d44; svc #0` and calls the host function on the host's stack, with no exit to the dispatcher, which saves and restores every register, vector registers included. The Vulkan table marks command recording (`vkCmd*`) and descriptor updates (`md_vk_fast_hostcalls`); a call is made so only when its arguments travel the same way on Linux and Darwin (all in registers, none narrower than 32 bits), otherwise, or for any other call, the block exits as before. Minecraft made about 200,000 host calls a second through the dispatcher. Each fast call is counted with the time it took, so the host call report still shows them. `MD_TEST_SLOW_HOSTCALLS=1` turns them off in `mdlinux`.
 
 ### GPU work
+- Minecraft uses a bundled build of Mesa with one Vulkan presentation semaphore per swapchain image. Zink can submit the next frame while Pinguin waits for the previous one. The benchmark can toggle this path with the same Mesa binary.
+- Vulkan allocates CPU-readable pixel buffers the first time a swapchain image needs X11 presentation. Two 1280 × 720 images shown directly by Metal avoid 7.03 MiB of buffer allocations.
 - zink's render pass tracking is on for every zink session (`ZINK_DEBUG=rp`): Mesa turns it on for tiled GPUs (Qualcomm, ARM, Imagination, Apple's with its Mesa driver Honeykrisp) but not for MoltenVK, though Apple's GPUs are tiled too. It chooses each attachment's load and store from what the program did, so a pass does not read the image and the depth buffer into the tiles, or write them back, for nothing.
 - An FPS button caps the next session's frame rate (60 or 30; by default the screen's highest): guest Vulkan presentation paces itself to it (`MD_DISPLAY_HZ`) and the screen refreshes at it, so a game that could draw more does not, and the GPU heats less.
 - Every 10 s the log gives the Vulkan calls of each kind a second (submits, command buffers, render passes, barriers, draws, pipeline binds, push descriptors, clears, copies, blits) and what dynamic render passes loaded, cleared and stored, in megapixels a second (`md_vk_call_report`).
@@ -29,8 +267,9 @@ All notable changes to Pinguin are documented in this file.
 - Java and Minecraft run with Pinguin's own x86 root (`/opt/pinguin/x86root`, built by `tools/x86root/build-x86root.sh`): Debian trixie's glibc, X11 client libraries, ALSA and FreeType, 14 MB in the app with each package's copyright notice, checked against Java's and LWJGL's libraries when built. Minecraft no longer needs Steam installed (Steam's FEX-Emu and its Linux runtime came with Steam's first PC game). Steam's games keep the root made from Steam's runtime.
 
 ### App
-- The bench runs on Pinguin's own world, the same on every device, instead of a copy of the player's newest one: `tools/bench-world/bench_world.py` has Mojang's 1.7.10 server make it from a fixed seed (20261202), with the area around the spawn, noon and no daylight cycle, clear weather, no mobs spawning, creative mode and commands, and the player standing at the spawn looking north; the app ships it (`/opt/pinguin/bench-world`) and copies it fresh for each run, so no setup is typed in the chat. The game runs at 1280x720 whatever the screen or the Render button, with frames not paced to the screen (the display drops those it cannot take at once, and MetalFX is off), so a 60 Hz iPad and a 120 Hz iPhone compare; the summary starts with the device (`hw.machine`).
-- A Bench button plays Minecraft by itself for numbers that compare from one build or setting to the next (`ios/App/Bench.m`): Minecraft starts on a fresh copy of the bench world (the newest world the first time, kept in `mc1710/bench-template`) in its own game folder with fixed options, the bench clicks Singleplayer, the world and Play once the menu is up, waits 20 s in the world, types its setup in the chat (creative mode, noon, clear weather, no daylight cycle, no mobs spawning; the copy's `level.dat` allows commands), then plays three parts measured 30 s each: a walk (forward, jumping, turning a full circle every 15 s), a panorama for the GPU (on a glass block 40 above the ground, looking 25 degrees down, turning slowly) and new land for the CPU (flying straight at a sprint, so the game generates and builds terrain all the time). Keys and mouse motion go through the X server as the game controller's do. Per part: frames a second (median and range of 5 s windows), waits over 100 ms, GPU time per frame and busy share, heat, the game's CPU, FEX compiling, syscalls and the Vulkan calls a second, plus how long the menu and the world took to come. The summary goes to the log and to `Bench.log`, shown under the earlier ones.
+- Bench ships **Pinguin Port**, a Minecraft 1.7.10 map constructed in `tools/bench-world/bench_world.py`. Each run starts from a fresh copy and measures 30 seconds each on the quay, from the lookout, and over the freight district. The entire route and its render-distance buffer are saved in the map. The benchmark checks its waypoints and includes the map revision and device model in `Bench.log`.
+- Bench fixes the rendering size at 1280 × 720, disables MetalFX, and runs unpaced so the iPad and iPhone use the same workload. Per phase it logs FPS, waits over 100 ms, GPU time and busy share, CPU time, FEX compilation and syscalls when available.
+- The HUD menu controls an in-game overlay with displayed FPS, frame intervals, process RAM, GPU time and thermal state. Frame-time and RAM history graphs cover the latest 30 seconds. Metric selections are saved and the HUD is disabled during Bench runs.
 - While frames come straight from the GPU, the log gives the screen's real refresh rate every 5 seconds, with the phone's heat state and Low Power Mode (both lower the refresh rate and the processors' speed), the frame size, and the GPU's real time per frame: every Metal command buffer the app commits, MoltenVK's for guest Vulkan included, gets a completion handler reading `GPUStartTime`/`GPUEndTime` (overlapping buffers count once), with the app's own copy apart.
 - A session in landscape takes the whole display, past the safe area: the X screen has the display's size, and inside the safe area it was shown smaller than it was drawn (2250 pixels wide of 2622 on an iPhone 16 Pro).
 - On a wide display (an iPad in landscape) the home screen's Linux screen gets shorter instead of covering the buttons, and the log keeps a few lines.

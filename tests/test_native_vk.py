@@ -49,6 +49,61 @@ class VulkanTests(unittest.TestCase):
     def setUpClass(cls):
         install()
 
+    def run_lifetime_probe(self, script, *arguments):
+        fixture = BUILD / "vk/vk-orphan"
+        subprocess.run(["make", "-s", "-C", str(NATIVE), str(fixture.relative_to(NATIVE))], check=True)
+        shutil.copy2(fixture, ROOT / "opt/pinguin/vk/vk-orphan")
+        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
+            session = mdlinux(
+                [["/usr/bin/bash", "-c", script, "vk-orphan-test", *arguments]], env=["LD_LIBRARY_PATH=/opt/pinguin/vk"],
+                host_libs=ROOT, host_env={**host_vulkan(tmp), "LP_NUM_THREADS": "2"})
+            try:
+                output = session.communicate(timeout=180)[0].decode(errors="replace")
+            finally:
+                session.kill()
+        self.assertEqual(session.returncode, 0, output[-5000:])
+        return output
+
+    def test_guest_exit_reclaims_only_its_own_vulkan_objects(self):
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="md-vk-lifetime-", dir=ROOT / "tmp") as coordination:
+            path = "/tmp/" + Path(coordination).name
+            output = self.run_lifetime_probe("""
+                set -e
+                probe=/opt/pinguin/vk/vk-orphan
+                "$probe" active "$1" "$2" &
+                active=$!
+                for ((i=0; i<200 && !ready; i++)); do
+                    if test -f "$1"; then ready=1; else sleep .05; fi
+                done
+                test -f "$1"
+                "$probe" orphan
+                "$probe" orphan
+                "$probe" pending
+                "$probe" clean
+                touch "$2"
+                wait "$active"
+                sleep 1
+            """, path + "/ready", path + "/release")
+        reclaimed = "reclaimed 7/7 objects, 1/1 devices, 1/1 instances"
+        self.assertEqual(output.count(reclaimed), 3, output)
+        self.assertIn("defers 7 objects, 1 devices, 1 instances", output)
+        self.assertLess(output.index("active before peer exit"), output.index(reclaimed))
+        self.assertLess(output.index(reclaimed), output.index("active finished"))
+
+    def test_an_unsignalled_guest_queue_does_not_block_another_guest(self):
+        output = self.run_lifetime_probe("""
+            set -e
+            probe=/opt/pinguin/vk/vk-orphan
+            "$probe" waiting
+            "$probe" orphan
+            "$probe" clean
+        """)
+        self.assertIn("queued work with an unsignalled timeline semaphore", output)
+        self.assertIn("defers 8 objects, 1 devices, 1 instances", output)
+        self.assertIn("reclaimed 7/7 objects, 1/1 devices, 1/1 instances", output)
+        self.assertIn("clean finished", output)
+
     def test_lists_and_uses_a_gpu(self):
         with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
             session = mdlinux(
@@ -76,14 +131,17 @@ class VulkanTests(unittest.TestCase):
         self.assertLess(output.index("graphics work resumes"), output.index("filled 16384"), output[-3000:])
 
     def test_vkcube_draws_in_a_window(self):
-        self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", "300",
-                   "--height", "300"])
+        said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", "300",
+                          "--height", "300"])
+        self.assertIn("X11 readback ready for 300x300 swapchain image", said)
 
     def test_a_window_filling_the_screen_draws_without_an_app_to_show_it(self):
         # Its frames would go to the app straight from the GPU; with no app (mdlinux) the first one has already
         # waited for its semaphores when it falls back to the X server.
-        self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", str(WIDTH),
-                   "--height", str(HEIGHT)])
+        said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", str(WIDTH),
+                          "--height", str(HEIGHT)])
+        self.assertIn("shown by the app from the GPU", said)
+        self.assertIn(f"X11 readback ready for {WIDTH}x{HEIGHT} swapchain image", said)
 
     def test_opengl_gears_draw_in_a_window(self):
         # OpenGL through Mesa's zink, which draws with the guest libvulkan. LIBGL_ALWAYS_SOFTWARE is only for the PC:
@@ -103,6 +161,19 @@ class VulkanTests(unittest.TestCase):
     def test_frames_of_a_window_filling_the_screen_go_to_the_app(self):
         # mdlinux's presenter (MD_TEST_PRESENTER) stands for the app's: the first frame is shown on vkcube's thread,
         # the others by the swapchain's shower while vkcube draws the next; then the swapchain goes away cleanly.
+        for eager in (False, True):
+            with self.subTest(eager_readback=eager):
+                said = self.direct_presentation(eager)
+                self.assertIn("shown by the app from the GPU", said)
+                self.assertIn("the presenter got 150 frames", said)
+                self.assertIn("vkcube) exits with status 0x0", said)
+                if eager:
+                    self.assertRegex(said, rf"X11 readback ready for {WIDTH}x{HEIGHT} swapchain image \([1-9]\d* bytes, eager\)")
+                else:
+                    self.assertNotIn("X11 readback ready", said)
+
+    def direct_presentation(self, eager):
+        settings = ["MD_VK_EAGER_READBACK=1"] if eager else []
         with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
             for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
                 (ROOT / stale).unlink(missing_ok=True)
@@ -110,7 +181,7 @@ class VulkanTests(unittest.TestCase):
                 [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
                   "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
                   "tcp"],
-                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MD_VK_STATS=1", "/opt/pinguin/vk/vkcube",
+                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MD_VK_STATS=1", *settings, "/opt/pinguin/vk/vkcube",
                   "--wsi", "xcb", "--width", str(WIDTH), "--height", str(HEIGHT), "--c", "160"]],
                 env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
                 host_env={**host_vulkan(tmp), "MD_TEST_PRESENTER": "1", "MD_NATIVE_LOG_EXITS": "all"})
@@ -127,10 +198,7 @@ class VulkanTests(unittest.TestCase):
                 session.terminate()
                 session.wait(timeout=30)
                 reader.join(timeout=5)
-        said = b"".join(output).decode(errors="replace")
-        self.assertIn("shown by the app from the GPU", said)
-        self.assertIn("the presenter got 150 frames", said)
-        self.assertIn("vkcube) exits with status 0x0", said)
+        return b"".join(output).decode(errors="replace")
 
     def gldepth(self, settings, arguments, last):
         """What gldepth says on an X screen, up to the line holding `last`."""
@@ -214,6 +282,7 @@ class VulkanTests(unittest.TestCase):
                 reader.join(timeout=5)
                 if os.environ.get("MD_VK_OUTPUT"):
                     Path(os.environ["MD_VK_OUTPUT"]).write_bytes(b"".join(output))
+        return b"".join(output).decode(errors="replace")
 
 
 if __name__ == "__main__":

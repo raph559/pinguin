@@ -65,8 +65,12 @@ uint64_t md_host_va_top(void);
 uint64_t md_host_va_bottom(void);
 // The free address space between those two: in all, and the largest range. Both 0 where the host cannot tell.
 void md_host_va_free(uint64_t *total, uint64_t *largest);
+// Place a mapping with no exact address. If align is nonzero, prefer addresses congruent to residue modulo align.
+void *md_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int prot, int flags, int fd, off_t offset);
 // How much more memory the process may use before the system kills it; UINT64_MAX where that is unknown.
 uint64_t md_host_memory_available(void);
+// Memory budget and remaining bytes visible to guest programs.
+void md_host_memory_info(uint64_t *total, uint64_t *available);
 // For each host page of [addr, addr + len), whether it holds anything, in memory or compressed: anonymous memory never
 // written holds nothing. addr and len are multiples of md_host_page_size(): the answer has len / that many bytes.
 // Returns 0, or -1 where the host cannot tell.
@@ -78,8 +82,8 @@ void md_host_thread_init(void);
 // Processor time a host thread has used, in ns (0 when the host cannot tell).
 uint64_t md_host_thread_cpu_ns(pthread_t thread);
 // Where another host thread is running, for the profiler: its pc, read while it is stopped for a moment (0 when the
-// host cannot tell).
-uint64_t md_host_sample_pc(pthread_t thread);
+// host cannot tell), and its x28 into *x28 when x28 is not NULL (FEX's code keeps its x86 state there).
+uint64_t md_host_sample_pc(pthread_t thread, uint64_t *x28);
 // Names the host code at pc as "image+0xoffset" (the image's base name); false when it is in no loaded image.
 bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap);
 // Releases per-thread state from md_host_thread_init when a guest thread ends.

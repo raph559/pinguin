@@ -1,4 +1,6 @@
 #pragma once
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 // Sampling profiler for guest threads (core/profile.c), driven by md_native_thread_report.
 struct md_proc;
@@ -6,7 +8,13 @@ struct md_thread;
 
 // Starts the sampling thread, once.
 void md_profile_start(void);
+// Disabling PC sampling drains the current sweep and discards its history. FEX counter tracing runs independently.
+void md_profile_set_pc_sampling(bool enabled);
+bool md_profile_pc_sampling(void);
 // Logs where thread t of p was found since the last report and starts over; called with p->lock held.
 void md_profile_report(struct md_proc *p, struct md_thread *t);
 // Logs what p's sampled threads did over the last `waited` nanoseconds, a frame t waited that long for.
 void md_profile_stall(struct md_proc *p, struct md_thread *t, uint64_t waited);
+// For a thread found in FEX's code run as it is, with x28 as it held there (FEX's x86 state): the x86 address the
+// thread last stored, the bytes there now and what the host page holding them is made of. Called with p->lock held.
+void md_profile_describe_x86(struct md_proc *p, uint64_t x28, char *out, size_t cap);

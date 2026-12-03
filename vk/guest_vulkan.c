@@ -45,6 +45,7 @@ static int tracing(void) {
 
 // Set once zink (Mesa's OpenGL on Vulkan) has made an instance: it names itself as the engine.
 static int zink;
+static int zink_descriptor_pools;  // zink is not offered push descriptors (vkCreateInstance)
 
 // The instance extensions the guest implements, which the host never sees (vk/guest_wsi.c, vk/guest_debug.c). The
 // host does get VK_KHR_surface and VK_KHR_swapchain: it knows the image layout presented images are left in.
@@ -89,6 +90,7 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
         const VkExtensionProperties *one = i < total ? &all[i] : &guest_extensions[i - total];
         if (i < total && (hidden_extension(one->extensionName) || guest_extension(one->extensionName))) continue;
         if (device && zink && !strcmp(one->extensionName, "VK_EXT_host_image_copy")) continue;
+        if (device && zink_descriptor_pools && !strcmp(one->extensionName, "VK_KHR_push_descriptor")) continue;
         if (out && written < *count) out[written++] = *one;
         kept++;
     }
@@ -183,6 +185,12 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
     if (info->pApplicationInfo && info->pApplicationInfo->pEngineName &&
         !strcmp(info->pApplicationInfo->pEngineName, "mesa zink")) {
         zink = 1;
+        // Without push descriptors zink keeps its descriptor sets in pools and updates them with templates. MoltenVK's
+        // vkCmdPushDescriptorSetWithTemplateKHR cost about 1.9 us a call on an iPhone 16 Pro, its
+        // vkUpdateDescriptorSetWithTemplate 0.1 us: Minecraft makes some 100,000 a second, 18% of a core in MoltenVK.
+        // MD_ZINK_PUSH_DESCRIPTORS=1 offers them again.
+        zink_descriptor_pools = getenv("MD_ZINK_PUSH_DESCRIPTORS") == NULL;
+        fprintf(stderr, "vulkan: zink using %s\n", zink_descriptor_pools ? "descriptor pools" : "push descriptors");
         keep_bridged_programs_alive();
     }
     VkResult result = mdh_vkCreateInstance(&host, NULL, instance);
@@ -207,8 +215,11 @@ static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
             ((VkPhysicalDeviceRobustness2FeaturesEXT *)at)->robustBufferAccess2 = VK_FALSE;
         if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES)
             ((VkPhysicalDeviceHostImageCopyFeatures *)at)->hostImageCopy = VK_FALSE;
-        if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES)
-            ((VkPhysicalDeviceVulkan14Features *)at)->hostImageCopy = VK_FALSE;
+        if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
+            VkPhysicalDeviceVulkan14Features *v14 = (VkPhysicalDeviceVulkan14Features *)at;
+            v14->hostImageCopy = VK_FALSE;
+            if (zink_descriptor_pools) v14->pushDescriptor = VK_FALSE;
+        }
     }
 }
 

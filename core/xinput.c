@@ -10,6 +10,7 @@
 // sends afterwards and hands over the one reply waited for.
 #include "mdnative.h"
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -61,6 +62,138 @@ static int write_all(int fd, const void *buf, size_t n) {
         n -= (size_t)r;
     }
     return 0;
+}
+
+// Requesting a window close uses a separate connection so it has its own deadline and never queues behind input.
+struct close_connection {
+    int fd;
+    int64_t deadline_ms;
+};
+
+static int64_t monotonic_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static bool close_transfer(struct close_connection *c, void *data, size_t length, bool sending) {
+    int flags = MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
+    uint8_t *bytes = data;
+    struct pollfd ready = {.fd = c->fd, .events = sending ? POLLOUT : POLLIN};
+    while (length) {
+        int64_t remaining = c->deadline_ms - monotonic_ms();
+        if (remaining <= 0) return false;
+        int result = poll(&ready, 1, (int)remaining);
+        if (result < 0 && errno == EINTR) continue;
+        if (result <= 0 || !(ready.revents & ready.events)) return false;
+        ssize_t used = sending ? send(c->fd, bytes, length, flags) : recv(c->fd, bytes, length, MSG_DONTWAIT);
+        if (used < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+        if (used <= 0) return false;
+        bytes += used;
+        length -= (size_t)used;
+    }
+    return true;
+}
+
+static uint32_t x11_word(const uint8_t *bytes) {
+    uint32_t value;
+    memcpy(&value, bytes, sizeof(value));
+    return value;
+}
+
+static uint32_t close_setup(struct close_connection *c) {
+    uint8_t setup[12] = {'l', 0, 11};  // X11, little-endian, no authentication on the guest display
+    uint8_t head[8];
+    if (!close_transfer(c, setup, sizeof(setup), true) || !close_transfer(c, head, sizeof(head), false) || head[0] != 1)
+        return 0;
+    size_t length = ((size_t)head[6] | (size_t)head[7] << 8) * 4;
+    if (length < 36) return 0;
+    uint8_t *info = malloc(length);
+    if (!info) return 0;
+    uint32_t root = 0;
+    if (close_transfer(c, info, length, false)) {
+        size_t vendor = (size_t)info[16] | (size_t)info[17] << 8;
+        size_t offset = 32 + ((vendor + 3) & ~(size_t)3) + (size_t)info[21] * 8;
+        if (info[20] && offset + 4 <= length) root = x11_word(info + offset);
+    }
+    free(info);
+    return root;
+}
+
+static bool close_query(struct close_connection *c, void *request, size_t bytes, uint8_t *head, void *extra, size_t cap) {
+    if (!close_transfer(c, request, bytes, true) || !close_transfer(c, head, 32, false) || head[0] != 1) return false;
+    uint32_t words = x11_word(head + 4);
+    return words <= cap / 4 && close_transfer(c, extra, (size_t)words * 4, false);
+}
+
+static uint32_t close_atom(struct close_connection *c, const char *name) {
+    size_t length = strlen(name), bytes = 8 + ((length + 3) & ~(size_t)3);
+    uint8_t request[32] = {16, 1}, reply[32];  // InternAtom, only-if-exists
+    if (bytes > sizeof(request)) return 0;
+    request[2] = (uint8_t)(bytes / 4);
+    request[4] = (uint8_t)length;
+    memcpy(request + 8, name, length);
+    return close_query(c, request, bytes, reply, NULL, 0) ? x11_word(reply + 8) : 0;
+}
+
+static unsigned close_property(struct close_connection *c, uint32_t window, uint32_t property, uint32_t type,
+                               uint8_t format, void *data, size_t cap) {
+    uint32_t request[6] = {20 | (6u << 16), window, property, type, 0, (uint32_t)(cap / 4)};  // GetProperty
+    uint8_t reply[32];
+    if (!property || !close_query(c, request, sizeof(request), reply, data, cap) || reply[1] != format ||
+        (type && x11_word(reply + 8) != type) || x11_word(reply + 12)) return 0;
+    uint32_t count = x11_word(reply + 16);
+    return (uint64_t)count * (format / 8) <= (uint64_t)x11_word(reply + 4) * 4 ? count : 0;
+}
+
+int md_native_x11_close_window(int fd, const char *title) {
+    if (fd < 0 || !title || !*title) return -1;
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+    struct close_connection c = {.fd = fd, .deadline_ms = monotonic_ms() + 1000};
+    uint32_t root = close_setup(&c);
+    if (!root) return -1;
+    uint32_t client_list = close_atom(&c, "_NET_CLIENT_LIST");
+    uint32_t wm_protocols = close_atom(&c, "WM_PROTOCOLS"), wm_delete = close_atom(&c, "WM_DELETE_WINDOW");
+    if (!client_list || !wm_protocols || !wm_delete) return -1;
+    uint32_t net_wm_name = close_atom(&c, "_NET_WM_NAME"), utf8_string = close_atom(&c, "UTF8_STRING");
+    enum { X_ATOM = 4, X_STRING = 31, X_WINDOW = 33, X_WM_NAME = 39 };
+    uint32_t windows[64], target = 0;
+    unsigned n = close_property(&c, root, client_list, X_WINDOW, 32, windows, sizeof(windows));
+    size_t title_len = strlen(title);
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t window = windows[i];
+        uint8_t name[256];
+        unsigned length = utf8_string ? close_property(&c, window, net_wm_name, utf8_string, 8, name, sizeof(name)) : 0;
+        if (!length) length = close_property(&c, window, X_WM_NAME, X_STRING, 8, name, sizeof(name));
+        if (length < title_len || memcmp(name, title, title_len)) continue;
+        // Matchbox appends " <2>" to the second of two windows with the same title.
+        if (length > title_len + 2 && name[title_len] == ' ' && name[title_len + 1] == '<') return -1;
+        if (length != title_len) continue;
+        if (target) return -1;
+        target = window;
+    }
+    if (!target) return -1;
+    uint32_t attributes[2] = {3 | (2u << 16), target};  // GetWindowAttributes
+    uint8_t reply[32], extra[12];
+    if (!close_query(&c, attributes, sizeof(attributes), reply, extra, sizeof(extra)) || reply[26] != 2) return -1;
+
+    uint32_t protocols[64];
+    n = close_property(&c, target, wm_protocols, X_ATOM, 32, protocols, sizeof(protocols));
+    unsigned i = 0;
+    while (i < n && protocols[i] != wm_delete) i++;
+    if (i == n) return -1;
+
+    // SendEvent without propagation or an event mask delivers WM_DELETE_WINDOW only to the client that owns target.
+    uint32_t event[11] = {25 | (11u << 16), target, 0, 33 | (32u << 8), target, wm_protocols, wm_delete};
+    if (!close_transfer(&c, event, sizeof(event), true)) return -1;
+    uint8_t sync[4] = {43, 0, 1, 0};  // GetInputFocus confirms the server processed SendEvent.
+    return close_query(&c, sync, sizeof(sync), reply, NULL, 0) ? 0 : -1;
 }
 
 // Reads one reply (32 bytes and what it says follows); *extra gets the rest, which the caller frees. -1 on an error

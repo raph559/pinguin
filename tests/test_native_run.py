@@ -1,12 +1,26 @@
+import subprocess
 import unittest
 
-from native_helpers import BUILD, build, run_guest, TempRoot
+from native_helpers import BUILD, NATIVE, QEMU, SYSROOT, build, run_guest, TempRoot
 
 
 class RunTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build()
+
+    def test_runner_releases_host_resources_after_success_and_load_failure(self):
+        subprocess.run(["make", "-s", "-C", str(NATIVE), "build/linux/runner-lifetime"], check=True)
+        root = TempRoot()
+        try:
+            target = root.path / "hello"
+            target.write_bytes((BUILD / "guest/hello_static").read_bytes())
+            target.chmod(0o755)
+            result = subprocess.run([QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"),
+                                     str(BUILD / "runner-lifetime"), str(root.path)], capture_output=True, timeout=90)
+        finally:
+            root.cleanup()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_hostcall(self):
         root = TempRoot()
@@ -17,6 +31,9 @@ class RunTests(unittest.TestCase):
             result = run_guest(["/hostcall"], root=root.path, host_env={"MD_TEST_HOSTCALLS": "1"})
             slow = run_guest(["/hostcall"], root=root.path,
                              host_env={"MD_TEST_HOSTCALLS": "1", "MD_TEST_SLOW_HOSTCALLS": "1"})
+            untimed = run_guest(["/hostcall"], root=root.path,
+                                host_env={"MD_TEST_HOSTCALLS": "1", "MD_TEST_UNTIMED_HOSTCALLS": "1",
+                                          "MD_NATIVE_TRACE_HOSTCALLS": "1"})
         finally:
             root.cleanup()
         self.assertEqual(result.stdout, b"HOSTCALL ok\n", result.stderr)
@@ -25,6 +42,10 @@ class RunTests(unittest.TestCase):
         self.assertIn(b"fast host calls: 1\n", result.stderr)
         self.assertEqual(slow.stdout, b"HOSTCALL ok\n", slow.stderr)
         self.assertIn(b"fast host calls: 0\n", slow.stderr)
+        self.assertEqual(untimed.stdout, b"HOSTCALL ok\n", untimed.stderr)
+        self.assertIn(b"fast host calls: 0\n", untimed.stderr)
+        self.assertIn(b"hostcall 0 (", untimed.stderr)
+        self.assertNotIn(b"hostcall 1 (", untimed.stderr)  # hc_halve still bypasses the dispatcher
 
     def test_fault_with_bad_stack_kills_only_the_guest(self):
         root = TempRoot()
