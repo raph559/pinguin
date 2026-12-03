@@ -4,6 +4,21 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 212
+
+- The presenter no longer holds the game under its own rate. A game frame's frames are spread over half a refresh less than the game's recent interval, rounded down to whole refreshes (`presentGenerating:` in `ios/App/main.m`).
+  - Before, they were spread over the interval as it was, which often comes to a refresh more than the game takes. The game then waits for the screen, because its images come back only once shown. Its interval grows to the presenter's and stays there until a break.
+  - Seen in build 211 (`play211`, x4, Sildur's Vibrant Lite at 874x402):
+    - The game drew 24.0 frames a second for ten 5 s windows in a row: five refreshes of 120 Hz.
+    - Its main thread used 40% of a core, and the GPU was busy 48% of the time.
+    - A game frame took 74 ms to reach the screen, against 50 ms in the menu.
+  - A model of the pacing reproduces it: a game able to draw 25 to 27 frames a second is held at 24 after a dozen slower frames, and at x3 one able to draw 32 is held at 30. With the change it goes back to its own rate in every case tried.
+  - The bench spreads its frames the same way. Paced to 60 with x2, nothing changes for it.
+- The session log gives the setting in use at the game's first frame: "frame generation x4 (chosen) from the game's first frame: the game is paced to 30 frames a second, ...". The line on the home screen is written before the log file is open, so it never reached the log.
+- The 5 s report adds two figures after the presenter's time:
+  - how long it waited for the game's next frame (near 0 means the game is waiting for the screen);
+  - how many refreshes each game frame's frames shared.
+
 ### Build 211
 
 - Auto frame generation starts over from x2 after a break of half a second or more: loading a world, a pause, the app in the background.
@@ -12,7 +27,13 @@ All notable changes to Pinguin are documented in this file.
   - Logged as "frame generation x4 -> x2 (auto): the game stopped for N s (loading or a pause)".
 - Home screen in landscape: no headers, tests six to a row and settings four, so the screen and the log keep some height. Portrait keeps the headers, tests four to a row and settings two.
 - Shorter setting values on the buttons: Render shows the preset and its percent (the menu gives the pixel size), and FPS max says "Set by frame gen" while that is on.
-- Not yet run on the phone.
+- Run once on the phone (`play211`): Minecraft with Sildur's Vibrant Lite, Ultra Performance (874x402), Sharp, x4 chosen, performance preset, about 3 minutes.
+  - Frames were made at each quarter, 72 a second, and the compose shader built.
+  - composite1 now loads, with god rays and fog. `gbuffers_hand_water` still fails to compile ("#version must appear on the first line"), as it did in 208.
+  - Heat stayed nominal: 3.8 to 5.3 W in the world, battery 34 to 35 °C.
+  - The game was held at 24 frames a second (fixed in 212), so 96 frames a second were shown.
+  - Player's verdict: barely playable. 33% is far too blurred even with Sharp. With x4, the sides of the screen turn to mush; the middle is acceptable.
+  - Not seen in this run: auto, x2 and x3, a change of multiplier, and the home screen in the log.
 
 ### Build 210
 

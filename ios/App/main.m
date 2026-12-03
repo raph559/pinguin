@@ -221,6 +221,10 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     _Atomic int _factor;          // the frames shown for each of the game's now, 2 to 4: only the presenter thread
                                   // changes it once frames are made (changeFactor:)
     _Atomic int _factorWanted;    // a setting chosen since the last game frame (useMultiplier:), -1 for none
+    atomic_bool _startNoted;      // the setting in use was logged at this session's first game frame (pace:gap:)
+    uint64_t _presenterLeftAt;    // presenter thread: uptime ns when it last finished a game frame's frames
+    _Atomic uint64_t _presenterIdleNs, _sharedMilli;  // for the report: its waits for the game's next frame, and the
+                                                      // refreshes each game frame's frames shared (thousandths)
     // Auto, on the presenter thread: the game's rate over windows of about a second in which it drew without a break.
     uint64_t _windowStart, _tryFewerAt;  // uptime ns; when auto next tries fewer frames
     unsigned _windowFrames, _slowWindows, _heldWindows;
@@ -873,6 +877,7 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     atomic_store(&_multiplier, multiplier);
     atomic_store(&_factor, factor);
     atomic_store(&_factorWanted, -1);
+    atomic_store(&_startNoted, NO);
     atomic_store(&_gameRate, generate ? _screenRate / factor : (long)screenRate);
     [self restartAuto:0];
     if (!generate || cycle) md_native_set_pace(0);
@@ -881,6 +886,9 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     _madeSinceProbe = 0;
     _lastDumpAt = 0;
     _lastGameFrameAt = 0;
+    _presenterLeftAt = 0;
+    atomic_store(&_presenterIdleNs, 0);
+    atomic_store(&_sharedMilli, 0);
     atomic_store(&_generationCycles, cycle);
     atomic_store(&_generationMode, cycle ? 0 : (int)PinguinFrameGenerationPreset());
     atomic_store(&_generate, generate && _generator != nil);
@@ -943,6 +951,18 @@ static NSString *heat_name(void) {
 // says nothing of what comes next. Minecraft caps its menus at 30 frames a second, which takes auto to x4 there.
 // gap: seconds since the game's frame before, 0 for its first.
 - (void)pace:(uint64_t)now gap:(double)gap {
+    // The setting the session starts with, in the session's log (the line on the home screen is written before the
+    // log file is open): the changes that follow are logged from it.
+    if (!atomic_exchange(&_startNoted, YES)) {
+        int factor = atomic_load(&_factor), mode = atomic_load(&_generationMode);
+        [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation x%d (%@) from the game's first "
+                                              @"frame: the game is paced to %ld frames a second, %d made between each "
+                                              @"two of its frames; preset %@; heat %@",
+                                              factor, atomic_load(&_multiplier) ? @"chosen" : @"auto, which starts at x2",
+                                              atomic_load(&_gameRate), factor - 1,
+                                              mode >= 0 && mode < GenerationModes ? GenerationNames[mode] : @"?",
+                                              heat_name()]];
+    }
     int wanted = atomic_exchange(&_factorWanted, -1);
     if (wanted >= 0) {
         int factor = wanted ?: atomic_load(&_factor);
@@ -1189,6 +1209,8 @@ static double wait_before(int j, double total, int factor, double display) {
     // A frame long after the previous one (the game loading, or compiling) is not joined to it.
     BOOL steady = _lastGameFrameAt && start - _lastGameFrameAt < (uint64_t)(2.5e9 / game);
     double sinceLast = _lastGameFrameAt ? (start - _lastGameFrameAt) / 1e9 : 0;
+    if (steady && _presenterLeftAt && start > _presenterLeftAt)
+        atomic_fetch_add(&_presenterIdleNs, start - _presenterLeftAt);
     if (steady) {
         double gap = (start - _lastGameFrameAt) / 1e9;
         _gameInterval = _gameInterval > 0 ? _gameInterval * 0.875 + gap * 0.125 : gap;
@@ -1223,10 +1245,14 @@ static double wait_before(int j, double total, int factor, double display) {
         [copy commit];
         made = latest != texture && generator.ready;
     }
-    // The refreshes this game frame's frames share: one each, or the game's recent interval when it is slower, so a
-    // game at 32 frames a second with x2 has each shown 2 refreshes (16.7 ms, then the rest) rather than 8.3 ms then
-    // 23 ms, which looks like stutter.
-    double total = MAX((double)factor, _gameInterval * display);
+    // The refreshes this game frame's frames share: one each, or the whole refreshes the game's recent interval holds
+    // when it is slower, so a game at 32 frames a second with x2 has each shown about 2 refreshes rather than 8.3 ms
+    // then 23 ms, which looks like stutter. Half a refresh short of the interval, rounded down: with the interval as
+    // it is, frames spread over more refreshes than the game takes to draw them, the game waits for the screen (its
+    // images come back once shown), its interval grows to the presenter's, and it stays held there (build 211: x4
+    // held Minecraft at 24.0 frames a second, five refreshes of 120 Hz, its main thread 40% busy).
+    double total = MAX((double)factor, floor(_gameInterval * display - 0.5));
+    atomic_fetch_add(&_sharedMilli, (uint64_t)(total * 1e3));
     int shownMade = 0;
     for (int k = 1; made && k < factor; k++) {
         // The first with all stages, in one command buffer that carries the totals and any dump; the others composed
@@ -1325,7 +1351,8 @@ static double wait_before(int j, double total, int factor, double display) {
     if (latest == texture) [buffer waitUntilCompleted];  // the guest's own image was read: it may draw into it after
     [copy waitUntilCompleted];
     atomic_fetch_add(&_directFrames, 1);
-    atomic_fetch_add(&_presenterNs, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start);
+    _presenterLeftAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    atomic_fetch_add(&_presenterNs, _presenterLeftAt - start);
 }
 
 // The 5 s report's part on frame generation, for the window that ended (then the counts start over).
@@ -1334,7 +1361,8 @@ static double wait_before(int j, double total, int factor, double display) {
     uint64_t made = atomic_exchange(&_generatedFrames, 0);
     uint64_t measured = atomic_exchange(&_measuredFrames, 0), motion = atomic_exchange(&_motionMilli, 0);
     uint64_t cost = atomic_exchange(&_costMicro, 0), cuts = atomic_exchange(&_cutFrames, 0);
-    uint64_t presenter = atomic_exchange(&_presenterNs, 0);
+    uint64_t presenter = atomic_exchange(&_presenterNs, 0), idle = atomic_exchange(&_presenterIdleNs, 0);
+    uint64_t shared = atomic_exchange(&_sharedMilli, 0);
     double span[2];  // ms a game frame: the copy, and the made frames' work (search once, then each composed)
     for (int i = 0; i < 2; i++) {
         uint64_t ns = atomic_exchange(&_spanNs[i], 0);
@@ -1358,15 +1386,16 @@ static double wait_before(int j, double total, int factor, double display) {
         @"%.2f probe ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
         @"shown %.1f game and %.1f made frames/s, %.1f ms after the frame before for game frames, %.1f for made ones, "
         @"longest %.0f ms, %u over 25 ms, %u not shown; game frame to screen %.1f ms; presenter %.2f ms a game frame "
-        @"(GPU busy above is per game frame); multiplier x%d%@, game paced to %ld",
+        @"(GPU busy above is per game frame), %.2f ms waiting for the next (near 0: the game waits for the screen), its "
+        @"frames over %.2f refreshes; multiplier x%d%@, game paced to %ld",
         GenerationNames[mode], made / seconds, span[1], span[0],
         measured ? motion / 1e3 / measured : 0.0, measured ? cost / 1e6 / measured : 0.0, cuts,
         part[0], part[1 + PartCopy], part[1 + PartMade], part[1 + PartMadeShown], part[1 + PartGameShown],
         part[1 + PartProbe],
         probeMin, probeMean, _generator.checkProbeUs,
         shownGame / seconds, shownMade / seconds, beforeGame * 1e3, beforeMade * 1e3, longest * 1e3, over, missed,
-        latency * 1e3, frames ? presenter / 1e6 / frames : 0.0,
-        atomic_load(&_factor), atomic_load(&_generationCycles) ? @" (bench)" : atomic_load(&_multiplier) ? @"" : @" (auto)",
+        latency * 1e3, frames ? presenter / 1e6 / frames : 0.0, frames ? idle / 1e6 / frames : 0.0,
+        frames ? shared / 1e3 / frames : 0.0, atomic_load(&_factor), atomic_load(&_generationCycles) ? @" (bench)" : atomic_load(&_multiplier) ? @"" : @" (auto)",
         atomic_load(&_gameRate)];
 }
 
