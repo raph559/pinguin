@@ -61,3 +61,10 @@ void md_jit_trace_compiler(bool enabled);
 void md_jit_sample_compiler(void);  // bounds changes of FEX's cache-clear counter on the profiler sampler
 // Threads were asked to leave guest code (md_request_exits): those running FEX's code are made to.
 void md_jit_kick_request(void);
+
+// Per-thread 3-instruction resume trampoline inside the JIT pool: restores x1 and x0 then branches directly to ctx->pc
+// without triggering a host exception. Returns NULL when no trampoline reaches ctx->pc (caller falls back to trap).
+void *md_jit_prepare_resume(md_ctx *ctx);
+void md_jit_release_resume_slot(int slot);
+// True while pc is inside a resume trampoline chunk (x0/x1 still hold ctx/trampoline; md_host_kick must not interrupt).
+bool md_jit_in_trampoline(uint64_t pc);

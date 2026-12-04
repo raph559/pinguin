@@ -1,5 +1,6 @@
 #include "futex.h"
 #include "host.h"
+#include "jitpool.h"
 #include "linux_abi.h"
 #include "md_signal.h"
 #include "proc.h"
@@ -42,6 +43,8 @@ void md_thread_finished(struct md_thread *t) {
         if (*at == t) { *at = t->next; break; }
     }
     md_signal_forget_thread();
+    md_jit_release_resume_slot(t->resume_slot);
+    t->resume_slot = -1;
     free(t->profile);
     t->profile = NULL;
     bool last = --p->nthreads == 0;
@@ -59,6 +62,7 @@ struct md_thread *md_thread_new(struct md_proc *p, int tid) {
     t->proc = p;
     t->tid = tid;
     t->ctx.thread = t;
+    t->resume_slot = -1;
     pthread_mutex_lock(&p->lock);
     t->next = p->threads;
     p->threads = t;

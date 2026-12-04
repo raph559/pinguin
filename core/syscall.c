@@ -422,6 +422,7 @@ static void kill_proc(struct md_proc *p, void *arg) {
 
 void md_native_kill_all(void) {
     md_procs_for_each(kill_proc, NULL);
+    md_pause_wake();
 }
 
 static void signal_proc(struct md_proc *p, void *arg) {

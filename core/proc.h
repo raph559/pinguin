@@ -118,6 +118,7 @@ struct md_thread {
     uint64_t cpu_ns_seen;   // its host thread's processor time at the last md_native_thread_report
     bool profile_hot;       // busy at the last report: the profiler samples where it runs (core/profile.c)
     struct md_profile *profile;
+    int resume_slot;        // per-thread JIT trampoline slot in core/jitpool.c (-1 when unassigned)
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }

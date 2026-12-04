@@ -458,6 +458,7 @@ extern uint64_t md_native_rec[];
 extern uint64_t md_native_lo, md_native_hi;
 void md_native_resume_trap(void);
 void md_native_fault_counted(void);
+bool md_jit_in_trampoline(uint64_t pc);
 static inline bool in_pool(uint64_t pc) { return pc - md_native_lo < md_native_hi - md_native_lo; }
 static inline bool running(const void *ctx) {
     return __atomic_load_n((const uint32_t *)((const char *)ctx + CTX_RUNNING), __ATOMIC_ACQUIRE) != 0;
@@ -550,7 +551,7 @@ bool md_host_kick(pthread_t thread, void *ctx) {
     mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
     if (thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS) {
         uint64_t pc = __darwin_arm_thread_state64_get_pc(st);
-        if (in_pool(pc) && running(ctx)) {
+        if (in_pool(pc) && !md_jit_in_trampoline(pc) && running(ctx)) {
             leave(&st, ctx, md_native_rec, pc);
             moved = thread_set_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, n) == KERN_SUCCESS;
         }

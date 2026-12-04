@@ -18,6 +18,15 @@ enum { MODE_OFF = 0, MODE_ALLOCATES = 1, MODE_NATIVE = 3 };  // the bits FEX rea
 // The thunks take the region's first chunks: one for each of FEX's functions and of the host libraries' functions its
 // code calls (an OpenGL thunk library alone has hundreds).
 enum { CHUNK = 64 * 1024, MAX_ALLOCS = 1024, THUNK_SIZE = 64, THUNK_CHUNKS = 4, MAX_THUNKS = THUNK_CHUNKS * CHUNK / THUNK_SIZE };
+// Per-thread 3-instruction resume trampolines (ldr x1, [x0,#8]; ldr x0, [x0,#0]; b target) live in dedicated chunks
+// spaced by 128 MiB + 1 chunk so FEX's 128 MiB code buffers still fit contiguously while every address in the pool
+// stays within a direct ARM64 branch's +-128 MiB reach.
+enum {
+    MAX_TRAMP_CHUNKS = 8,
+    TRAMP_SLOT_SIZE = 64,
+    MAX_TRAMP_SLOTS = CHUNK / TRAMP_SLOT_SIZE,
+    TRAMP_STRIDE = (128u << 20) / CHUNK + 1,
+};
 
 uint64_t md_native_lo, md_native_hi;
 // The exit a thread takes when it leaves FEX's code with every register saved (the host fault and kick handlers).
@@ -29,6 +38,9 @@ static int mode = -1;
 static md_jit_region region;  // rx: where code runs (and the guest reads it); rw: where it is written
 static uint8_t *used;         // one byte per CHUNK of the region
 static size_t nchunks;
+static size_t tramp_chunks[MAX_TRAMP_CHUNKS];
+static size_t ntramp_chunks;
+static uint8_t tramp_used[MAX_TRAMP_SLOTS];
 static struct alloc { struct md_proc *p; uint64_t rx, size; } allocs[MAX_ALLOCS];
 static size_t nallocs;
 static uint64_t in_use, peak, refused;
@@ -72,12 +84,88 @@ void md_jit_adopt(const md_jit_region *r) {
     region = *r;
     nchunks = r->size / CHUNK;
     memset(used, 1, THUNK_CHUNKS);  // thunks
+    size_t tcount = 0;
+    if (nchunks > THUNK_CHUNKS) {
+        size_t c = THUNK_CHUNKS;
+        while (tcount < MAX_TRAMP_CHUNKS) {
+            used[c] = 1;
+            tramp_chunks[tcount++] = c;
+            if (nchunks - 1 - c <= (128u << 20) / CHUNK - 2) break;
+            size_t next = c + TRAMP_STRIDE;
+            if (next >= nchunks) next = nchunks - 1;
+            if (next == c) break;
+            c = next;
+        }
+    }
+    __atomic_store_n(&ntramp_chunks, tcount, __ATOMIC_RELEASE);
     md_native_lo = rx_base();
     __atomic_store_n(&md_native_hi, rx_base() + r->size, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&lock);
     pthread_t t;
     pthread_create(&t, NULL, kicker, NULL);
     pthread_detach(t);
+}
+
+static int alloc_resume_slot(void) {
+    pthread_mutex_lock(&lock);
+    int slot = -1;
+    for (int i = 0; i < MAX_TRAMP_SLOTS; i++) {
+        if (!tramp_used[i]) { tramp_used[i] = 1; slot = i; break; }
+    }
+    if (slot >= 0) {
+        size_t n = __atomic_load_n(&ntramp_chunks, __ATOMIC_RELAXED);
+        for (size_t k = 0; k < n; k++) {
+            size_t off = tramp_chunks[k] * CHUNK + (size_t)slot * TRAMP_SLOT_SIZE;
+            uint32_t *w = (uint32_t *)((uint8_t *)region.rw + off);
+            w[0] = 0xf9400401u;  // ldr x1, [x0, #8]
+            w[1] = 0xf9400000u;  // ldr x0, [x0, #0]
+            w[2] = 0xd4200000u;  // brk #0 (overwritten before each resume)
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return slot;
+}
+
+void md_jit_release_resume_slot(int slot) {
+    if (slot < 0 || slot >= MAX_TRAMP_SLOTS) return;
+    pthread_mutex_lock(&lock);
+    tramp_used[slot] = 0;
+    pthread_mutex_unlock(&lock);
+}
+
+void *md_jit_prepare_resume(md_ctx *ctx) {
+    if (!ctx || !ctx->thread || (ctx->pc & 3)) return NULL;
+    size_t n = __atomic_load_n(&ntramp_chunks, __ATOMIC_ACQUIRE);
+    if (!n) return NULL;
+    int slot = ctx->thread->resume_slot;
+    if (slot < 0) {
+        slot = alloc_resume_slot();
+        if (slot < 0) return NULL;
+        ctx->thread->resume_slot = slot;
+    }
+    uint64_t lo = md_native_lo;
+    for (size_t k = 0; k < n; k++) {
+        size_t off = tramp_chunks[k] * CHUNK + (size_t)slot * TRAMP_SLOT_SIZE;
+        uint64_t rx = lo + off;
+        int64_t delta = (int64_t)ctx->pc - (int64_t)(rx + 8);
+        if (delta < -(1ll << 27) || delta >= (1ll << 27)) continue;
+        uint32_t *w = (uint32_t *)((uint8_t *)region.rw + off);
+        w[2] = 0x14000000u | (((uint32_t)((uint64_t)delta >> 2)) & 0x03ffffffu);
+        md_host_jit_flush((void *)(uintptr_t)rx, 16);
+        return (void *)(uintptr_t)rx;
+    }
+    return NULL;
+}
+
+bool md_jit_in_trampoline(uint64_t pc) {
+    uint64_t lo = md_native_lo;
+    if (!lo || pc < lo) return false;
+    size_t n = __atomic_load_n(&ntramp_chunks, __ATOMIC_ACQUIRE);
+    for (size_t i = 0; i < n; i++) {
+        uint64_t base = lo + (uint64_t)tramp_chunks[i] * CHUNK;
+        if (pc - base < CHUNK) return true;
+    }
+    return false;
 }
 
 void md_jit_written(uint64_t addr, size_t len) {
@@ -447,11 +535,12 @@ void md_jit_report(char *out, size_t cap) {
     if (region.size)
         snprintf(out, cap,
                  "FEX code memory: %llu MiB in use (peak %llu of %llu), %llu given, %llu returned, %llu refused; "
-                 "%zu thunks; native: %llu calls, %llu resumes, %llu exits, %llu kicks, %llu faults",
+                 "%zu thunks; native: %llu calls, %llu resumes (%llu fast, %llu trap), %llu exits, %llu kicks, %llu faults",
                  (unsigned long long)(in_use >> 20), (unsigned long long)(peak >> 20),
                  (unsigned long long)(region.size >> 20), (unsigned long long)atomic_load(&given),
                  (unsigned long long)atomic_load(&returned), (unsigned long long)refused, nthunks,
                  (unsigned long long)md_stats.native_calls, (unsigned long long)md_stats.native_resumes,
+                 (unsigned long long)md_stats.native_resumes_fast, (unsigned long long)md_stats.native_resumes_trap,
                  (unsigned long long)atomic_load(&md_stats.native_exits),
                  (unsigned long long)atomic_load(&md_stats.native_kicks),
                  (unsigned long long)atomic_load(&md_stats.native_faults));

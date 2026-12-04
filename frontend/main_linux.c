@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -43,6 +44,27 @@ static void *resume_gpu(void *argument) {
     sleep((unsigned)(intptr_t)argument);
     fprintf(stderr, "mdlinux: graphics work resumes\n");
     md_native_set_gpu_paused(0);
+    return NULL;
+}
+
+static uint64_t self_cpu_us(void) {
+    struct rusage u;
+    if (getrusage(RUSAGE_SELF, &u)) return 0;
+    return (uint64_t)(u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000000ull +
+           (uint64_t)(u.ru_utime.tv_usec + u.ru_stime.tv_usec);
+}
+
+static void *test_pause(void *argument) {
+    unsigned ms = (unsigned)(intptr_t)argument;
+    usleep(100 * 1000);
+    md_native_set_paused(1);
+    usleep(100 * 1000);
+    uint64_t c0 = self_cpu_us();
+    usleep(ms * 1000);
+    uint64_t c1 = self_cpu_us();
+    fprintf(stderr, "mdlinux: paused %u ms, cpu used %llu us\n", ms, (unsigned long long)(c1 - c0));
+    if (getenv("MD_TEST_PAUSE_KILL")) md_native_kill_all();
+    else md_native_set_paused(0);
     return NULL;
 }
 
@@ -130,6 +152,11 @@ static int run(const char *const *argv) {
         uint64_t fast = 0;
         for (int i = 0; i < 4096; i++) fast += __atomic_load_n(&md_fast_hostcall_stats[i][0], __ATOMIC_RELAXED);
         fprintf(stderr, "MD NATIVE fast host calls: %llu\n", (unsigned long long)fast);
+    }
+    if (getenv("MD_NATIVE_STATS")) {
+        char jit[400];
+        md_jit_report(jit, sizeof(jit));
+        if (jit[0]) fprintf(stderr, "MD NATIVE %s\n", jit);
     }
     return status;
 }
@@ -288,6 +315,11 @@ int main(int argc, char **argv) {
         pthread_t resumer;
         pthread_create(&resumer, NULL, resume_gpu, (void *)(intptr_t)atoi(getenv("MD_TEST_GPU_PAUSE")));
         pthread_detach(resumer);
+    }
+    if (getenv("MD_TEST_PAUSE")) {
+        pthread_t pauser;
+        pthread_create(&pauser, NULL, test_pause, (void *)(intptr_t)atoi(getenv("MD_TEST_PAUSE")));
+        pthread_detach(pauser);
     }
     for (int k = 0; k < nexports; k++) {
         pthread_t t;

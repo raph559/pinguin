@@ -38,6 +38,7 @@ int md_signal_send(struct md_proc *p, int sig, int code, int from_pid) {
     pthread_mutex_unlock(&p->lock);
     __atomic_or_fetch(&p->pending, MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
     md_request_exits(p);
+    if (sig == MD_SIGKILL) md_pause_wake();
     return 0;
 }
 

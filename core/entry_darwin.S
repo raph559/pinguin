@@ -72,9 +72,10 @@ _md_enter:
 
     .p2align 4
     .globl _md_native_resume
-// uint32_t md_native_resume(md_ctx *ctx): FEX's code at ctx->pc, run as it is (core/jitpool.c), with every register
-// the context holds. Only the vector and floating-point state is loaded here: the load at md_native_resume_trap faults
-// (x0 is 0), and the fault handler sets x0-x30, sp, the flags and the pc from the context, which x1 points to.
+// uint32_t md_native_resume(md_ctx *ctx, void *trampoline_rx): FEX's code at ctx->pc, run as it is (core/jitpool.c),
+// with every register the context holds. With a per-thread trampoline (x1 != 0), restores sp, nzcv and x2-x30 here and
+// jumps to the trampoline (ldr x1, [x0,#8]; ldr x0, [x0,#0]; b target) with zero host exceptions. Without one (x1 == 0),
+// falls back to the intentional fault at _md_native_resume_trap.
 _md_native_resume:
     stp x29, x30, [sp, #-160]!
     stp x19, x20, [sp, #16]
@@ -109,6 +110,32 @@ _md_native_resume:
     ldp q26, q27, [x2, #416]
     ldp q28, q29, [x2, #448]
     ldp q30, q31, [x2, #480]
+    cbz x1, 2f
+    ldr x2, [x0, #CTX_SP]
+    mov sp, x2
+    ldr x2, [x0, #CTX_NZCV]
+    msr nzcv, x2
+    adrp x2, _md_x18_raw@PAGE
+    ldr w2, [x2, _md_x18_raw@PAGEOFF]
+    cbz w2, 1f
+    ldr x18, [x0, #CTX_X18]
+1:
+    ldp x2, x3, [x0, #16]
+    ldp x4, x5, [x0, #32]
+    ldp x6, x7, [x0, #48]
+    ldp x8, x9, [x0, #64]
+    ldp x10, x11, [x0, #80]
+    ldp x12, x13, [x0, #96]
+    ldp x14, x15, [x0, #112]
+    ldp x16, x17, [x0, #128]
+    ldp x19, x20, [x0, #152]
+    ldp x21, x22, [x0, #168]
+    ldp x23, x24, [x0, #184]
+    ldp x25, x26, [x0, #200]
+    ldp x27, x28, [x0, #216]
+    ldp x29, x30, [x0, #232]
+    br x1
+2:
     mov x1, x0
     mov x0, #0
     .globl _md_native_resume_trap

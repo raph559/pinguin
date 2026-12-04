@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "procs.h"
+#include "mdnative.h"
 #include "protlog.h"
 #include "codewatch.h"
 #include "fdtable.h"
@@ -46,6 +47,58 @@ void md_procs_for_each(void (*fn)(struct md_proc *p, void *arg), void *arg) {
     pthread_mutex_unlock(&table_lock);
 }
 
+// ---- global guest pause (backgrounding) ----
+
+void (*md_on_pause)(int paused);
+static pthread_mutex_t pause_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pause_cv = PTHREAD_COND_INITIALIZER;
+static int guest_paused;
+
+int md_native_is_paused(void) { return __atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE); }
+
+void md_pause_wake(void) {
+    pthread_mutex_lock(&pause_lock);
+    pthread_cond_broadcast(&pause_cv);
+    pthread_mutex_unlock(&pause_lock);
+}
+
+void md_pause_park(md_ctx *ctx) {
+    if (!__atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE) || !ctx || !ctx->thread) return;
+    struct md_proc *p = ctx->thread->proc;
+    if (!p || __atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE) || ctx->terminate) return;
+    pthread_mutex_lock(&pause_lock);
+    while (__atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE) &&
+           !(__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & MD_SIG_BIT(MD_SIGKILL)) &&
+           !ctx->terminate) {
+        pthread_cond_wait(&pause_cv, &pause_lock);
+    }
+    pthread_mutex_unlock(&pause_lock);
+}
+
+static void request_exit_for_pause(struct md_proc *p, void *arg) {
+    (void)arg;
+    md_request_exits(p);
+}
+
+void md_native_set_paused(int paused) {
+    int want = paused ? 1 : 0;
+    if (want) {
+        if (md_on_pause) md_on_pause(1);
+        pthread_mutex_lock(&pause_lock);
+        __atomic_store_n(&guest_paused, 1, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&pause_lock);
+        md_procs_for_each(request_exit_for_pause, NULL);
+        md_jit_kick_request();
+    } else {
+        pthread_mutex_lock(&pause_lock);
+        __atomic_store_n(&guest_paused, 0, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&pause_cv);
+        pthread_mutex_unlock(&pause_lock);
+        if (md_on_pause) md_on_pause(0);
+    }
+}
+
 // ---- deadlock accounting ----
 
 static atomic_int running_threads, waiting_threads, frozen_procs;
@@ -59,6 +112,10 @@ static int64_t now_ms(void) {
 
 int md_proc_deadlock_check(md_ctx *ctx) {
     struct md_thread *t = ctx->thread;
+    if (__atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE)) {
+        t->blocked_since = 0;
+        return 0;
+    }
     // Untimed waits in the layer can only be ended by another guest thread: when every running thread is in
     // one, nothing can progress.
     if (getenv("MD_NATIVE_DEBUG_WAIT")) md_log(t->proc, "wait check pid %d: waiting %d running %d frozen %d", t->proc->pid,
@@ -104,19 +161,21 @@ void md_thread_running(int delta) { atomic_fetch_add(&running_threads, delta); }
 void md_proc_park(md_ctx *ctx) {
     struct md_thread *t = ctx->thread;
     struct md_proc *p = t->proc;
-    if (!__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE) || p->freezer == t) return;
-    pthread_mutex_lock(&p->lock);
-    if (p->freezing && p->freezer != t) {
-        t->parked = true;
-        p->parked++;
-        md_thread_running(-1);
-        pthread_cond_broadcast(&p->ended_cv);
-        while (p->freezing) pthread_cond_wait(&p->ended_cv, &p->lock);
-        md_thread_running(1);
-        p->parked--;
-        t->parked = false;
+    if (__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE) && p->freezer != t) {
+        pthread_mutex_lock(&p->lock);
+        if (p->freezing && p->freezer != t) {
+            t->parked = true;
+            p->parked++;
+            md_thread_running(-1);
+            pthread_cond_broadcast(&p->ended_cv);
+            while (p->freezing) pthread_cond_wait(&p->ended_cv, &p->lock);
+            md_thread_running(1);
+            p->parked--;
+            t->parked = false;
+        }
+        pthread_mutex_unlock(&p->lock);
     }
-    pthread_mutex_unlock(&p->lock);
+    md_pause_park(ctx);
 }
 
 // The child of a fork runs in the parent's memory, which is restored afterwards: every other thread of the parent

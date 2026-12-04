@@ -4,6 +4,18 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 221
+
+- Full guest CPU + GPU pause when the app leaves the foreground (`md_native_set_paused` in `include/mdnative.h`, `core/procs.c`, `core/dispatch.c`, `vk/host_vk.c`, `ios/App/main.m`).
+  - Before, backgrounding paused only Vulkan queue submissions (`md_native_set_gpu_paused`), while guest CPU threads kept running until iOS terminated the app for background CPU use (>80% over 60 s).
+  - Guest threads now park cleanly at safe points (`md_run_thread` and wait slices via `md_proc_park`, holding no host locks), with `md_jit_kick_request` pulling threads out of native FEX code and `md_proc_deadlock_check` suppressed while paused. `SIGKILL` / process exit wakes parked threads so stopping a session never deadlocks.
+  - PC check (`MD_TEST_PAUSE`): a busy-looping guest dropped to ~100 µs CPU over 600 ms paused (0.02%), resumed cleanly, and exited 137 when killed while paused.
+- Per-thread JIT resume trampolines eliminate the intentional fault on `md_native_resume` (`core/jitpool.c`, `core/entry_darwin.S`, `core/entry_linux.S`, `core/dispatch.c`, `host/host_{darwin,linux}.c`).
+  - Before, every exact re-entry into FEX's native code (after a fault, signal or kick) raised a second host exception at `md_native_resume_trap` to reload `x0-x30`, `sp`, `nzcv` and `pc`.
+  - Dedicated 64 KiB trampoline chunks inside the existing JIT pool (spaced by 128 MiB + 1 chunk so two 128 MiB FEX buffers still fit contiguously while covering 100% of the 272 MiB pool within a direct branch's ±128 MiB reach) give each thread a 64-byte slot (`ldr x1, [x0, #8]; ldr x0, [x0, #0]; b target`). `md_host_kick` skips threads inside the 3-instruction trampoline; the trap path remains as a fallback.
+  - `md_jit_report` splits resumes into fast vs trap counts.
+  - PC check (`nativejit`, 272 MiB dual-mapped pool): 1010/1010 resumes fast (0 trap), all register, vector, flag, fault, signal and exit checks pass.
+
 ### Build 220
 
 - Frame generation follows faster motion, and shows the game's frame where it cannot. The 219 run on the iPad (x2, the game at 30 frames a second) tore whenever the user moved fast. Build 219's search reached 128 px between two game frames (64 each way from the frame halfway), and a fast turn at 30 frames a second goes past that.

@@ -157,6 +157,7 @@ static void process_exit(md_ctx *ctx, int wait_status) {
     __atomic_store_n(&p->exiting, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&p->lock);
     md_request_exits(p);
+    md_pause_wake();
     ctx->terminate = 1;
 }
 

@@ -490,6 +490,8 @@ static uint32_t host_device_has(void *device, uint32_t position) {
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t opened = PTHREAD_COND_INITIALIZER;
 static int paused;
+extern void (*md_on_pause)(int paused);
+extern int md_native_is_paused(void);
 
 void md_native_set_gpu_paused(int pause) {
     pthread_mutex_lock(&gate);
@@ -1268,6 +1270,8 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
         fast[MD_VK_FIRST + MD_VK_HELPERS + i] = !strncmp(name, "vkCmd", 5) || !strncmp(name, "vkUpdateDescriptorSet", 21);
     }
     *count = TABLE_SIZE;
+    md_on_pause = md_native_set_gpu_paused;
+    if (md_native_is_paused()) md_native_set_gpu_paused(1);
     track_lifetimes();
     return table;
 }

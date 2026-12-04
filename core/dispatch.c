@@ -31,6 +31,10 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
             if (ctx->pc != pc) exact = true;
             if (ctx->terminate) break;
         }
+        if (md_native_is_paused()) {
+            md_pause_park(ctx);
+            if (ctx->terminate) break;
+        }
         // Counted before looking the block up, so that a reset (which waits for this count to reach zero) cannot
         // reuse the cache during the lookup or between it and the entry. Most lookups find their block, without the
         // translator's lock: every thread used to take it here, hundreds of thousands of times a second.
@@ -68,8 +72,11 @@ void md_run_thread(md_ctx *ctx, md_syscall_fn sys) {
         __atomic_store_n(&ctx->running, 1, __ATOMIC_RELEASE);
         uint32_t reason;
         if (native && exact) {
+            void *trampoline = md_jit_prepare_resume(ctx);
             md_stats.native_resumes++;
-            reason = md_native_resume(ctx);
+            if (trampoline) md_stats.native_resumes_fast++;
+            else md_stats.native_resumes_trap++;
+            reason = md_native_resume(ctx, trampoline);
         } else {
             if (native) md_stats.native_calls++;
             reason = md_enter(ctx, entry);

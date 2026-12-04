@@ -62,10 +62,16 @@ extern void (*md_guest_leave)(md_ctx *ctx);
 
 uint32_t md_enter(md_ctx *ctx, void *rx_entry);
 // Runs FEX's own code at ctx->pc as it is (core/jitpool.c) with every register the context holds: x16 and x17
-// included, which md_enter uses to reach the entry. Its load at md_native_resume_trap faults on purpose, and the fault
-// handler loads the registers and resumes at the pc.
-uint32_t md_native_resume(md_ctx *ctx);
+// included, which md_enter uses to reach the entry. When trampoline_rx is non-NULL, it jumps through a per-thread
+// 3-instruction stub in the JIT pool (no fault); otherwise md_native_resume_trap faults on purpose as a fallback.
+uint32_t md_native_resume(md_ctx *ctx, void *trampoline_rx);
 void md_native_resume_trap(void);
+
+// Optional host hook (vk/host_vk.c) called by md_native_set_paused to pause/resume GPU work alongside guest CPU.
+extern void (*md_on_pause)(int paused);
+int md_native_is_paused(void);
+void md_pause_park(md_ctx *ctx);
+void md_pause_wake(void);
 
 // resets_space and resets_map split resets by cause (translation cache full, block map full); the invalidation
 // counts are pages whose translations a guest write or unmap discarded, and the blocks discarded with them.
@@ -96,9 +102,9 @@ struct md_stats {
     uint64_t exits_indirect, exits_chained, exits_unchained, exits_other, dispatch_translated;
     uint64_t forwards;  // retired blocks made to jump to their pc's new translation
     // FEX's code run as it is (core/jitpool.c): entries at a call or return (registers from md_enter), entries with
-    // every register (md_native_resume), exits it was made to take (a request to leave, or a jump out of FEX's code
-    // that no bridge took), and faults in it.
-    uint64_t native_calls, native_resumes;
+    // every register (md_native_resume, split into fast trampoline vs trap fallback), exits it was made to take (a
+    // request to leave, or a jump out of FEX's code that no bridge took), and faults in it.
+    uint64_t native_calls, native_resumes, native_resumes_fast, native_resumes_trap;
     _Atomic uint64_t native_exits, native_kicks, native_faults;
 };
 extern struct md_stats md_stats;

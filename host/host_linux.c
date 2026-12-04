@@ -233,6 +233,7 @@ static void *bound_ctx(void) {  // async-signal-safe
 
 extern uint64_t md_native_rec[];
 extern uint64_t md_native_lo, md_native_hi;
+bool md_jit_in_trampoline(uint64_t pc);
 static inline bool in_pool(uint64_t pc) { return pc - md_native_lo < md_native_hi - md_native_lo; }
 
 // Leaves guest code through md_fault_exit with the record given, as the exit stubs would: the registers it does not
@@ -314,7 +315,7 @@ static void on_kick(int sig, siginfo_t *info, void *context) {
     ucontext_t *uc = context;
     uint64_t pc = uc->uc_mcontext.pc, thread_reg;
     __asm__ volatile("mrs %0, tpidr_el0" : "=r"(thread_reg));
-    if (!in_pool(pc) || !thread_reg || thread_reg != (uint64_t)(uintptr_t)bound_ctx()) return;
+    if (!in_pool(pc) || md_jit_in_trampoline(pc) || !thread_reg || thread_reg != (uint64_t)(uintptr_t)bound_ctx()) return;
     leave(uc, thread_reg, md_native_rec, pc);
 }
 

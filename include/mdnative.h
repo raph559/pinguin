@@ -43,6 +43,9 @@ void md_native_signal_all(int sig);
 // While paused, guest Vulkan programs wait at their next queue submission. A host app pauses when it stops being in
 // front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.
 void md_native_set_gpu_paused(int paused);
+// Pauses or resumes the whole guest: GPU submissions and guest CPU threads stop cleanly at their next safe point
+// without holding host locks, so backgrounding uses near-zero CPU and iOS does not kill the app.
+void md_native_set_paused(int paused);
 
 // Shows guest Vulkan frames without copying them through the CPU: a program whose window fills the X screen has
 // each frame it presents handed to `present` as a Metal texture (an unretained id<MTLTexture>) of width x height,
