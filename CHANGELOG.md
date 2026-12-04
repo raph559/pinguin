@@ -4,6 +4,13 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 222
+
+- Live X11 screen resizing via RANDR (`md_native_x11_resize` in `include/mdnative.h`, `core/xinput.c`) and Vulkan swapchain resize handling (`vk/guest_wsi.c`, `vk/host_vk.c`).
+  - `md_native_x11_input_open` negotiates RANDR 1.5; `md_native_x11_resize(width, height)` creates/attaches the requested mode on the primary output, shrinks/grows the X screen (`RRSetScreenSize`), and re-enables the CRTC. Tested on PC against the bundled `Xtigervnc` inside Pinguin (`1280x720 -> 800x450 -> 1920x1080 -> 1280x720`, all 0).
+  - `host_present` sets bit 31 on the next return when a host resize occurs; `vk/guest_wsi.c` watches window geometry immediately (plus every 16 acquires for guest-initiated resizes) and returns `VK_ERROR_OUT_OF_DATE_KHR` from `vkAcquireNextImageKHR` when the window size changes, draining any queued `oldSwapchain` shower frames during `vkCreateSwapchainKHR`.
+  - Test app HUD (`ios/App/main.m`): adds a live Render submenu and applies Render scale changes immediately during a running session via `md_native_x11_resize`.
+
 ### Build 221
 
 - Full guest CPU + GPU pause when the app leaves the foreground (`md_native_set_paused` in `include/mdnative.h`, `core/procs.c`, `core/dispatch.c`, `vk/host_vk.c`, `ios/App/main.m`).

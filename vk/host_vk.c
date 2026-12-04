@@ -525,9 +525,12 @@ void md_native_set_pace(unsigned hz) {
 
 static void note_present(uint64_t image, uint32_t width, uint32_t height);
 static void trace_submit(void *queue, uint32_t count, const void *infos, int version2);
+extern unsigned md_native_x11_resize_generation(void);
+static unsigned last_resize_gen;
 
 // The guest's frame in `image`, rendered already: 1 when shown (or dropped while paused), 0 when it must go through X.
 // Shown while a rate is set (md_native_set_pace), that rate instead of 1: the guest paces its frames to it.
+// Bit 31 (0x80000000) notifies guest_wsi that md_native_x11_resize ran, so it checks window geometry right away.
 static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     md_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
     if (!present) return 0;
@@ -540,7 +543,13 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     if (image_texture) image_texture(image, &texture);
     if (!texture || !present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
     uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
-    return hz ? hz : 1;
+    uint32_t ret = hz ? hz : 1;
+    unsigned rgen = md_native_x11_resize_generation();
+    if (rgen != __atomic_load_n(&last_resize_gen, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&last_resize_gen, rgen, __ATOMIC_RELAXED);
+        ret |= 0x80000000u;
+    }
+    return ret;
 }
 
 typedef int (*submit_function)(void *queue, uint32_t count, const void *infos, uint64_t fence);

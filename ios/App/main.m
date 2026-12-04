@@ -2318,7 +2318,8 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     }
     UIMenu *choices = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                   children:metricActions];
-    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, made, scale, choices]];
+    UIMenu *render = [UIMenu menuWithTitle:@"Render" image:nil identifier:nil options:0 children:[self renderItems]];
+    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, made, scale, render, choices]];
     _hudButton.menu = _fullHUDButton.menu = menu;
 }
 
@@ -2867,15 +2868,29 @@ static CGSize native_landscape(void) {
         UIAction *item = [UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *action) {
             [NSUserDefaults.standardUserDefaults setDouble:percent forKey:@"renderScale"];
             [weak updateSettings];
-            [weak append:[NSString stringWithFormat:@"Render %@ (%@, %.0fx%.0f) from the next session, scaled up to "
-                                                    @"fill the screen.", name, percent_text(percent), size.width,
-                                                    size.height]];
+            [weak updateHUDMenu];
+            Home *strong = weak;
+            if (!strong) return;
+            if (strong->_sessionStarted) {
+                int w = (int)size.width, h = (int)size.height;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    int r = md_native_x11_resize(w, h);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [weak append:[NSString stringWithFormat:@"Render %@ (%@, %dx%d) %@.", name, percent_text(percent),
+                                                                w, h, r == 0 ? @"from now" : @"failed to resize X11 (applies next session)"]];
+                    });
+                });
+            } else {
+                [strong append:[NSString stringWithFormat:@"Render %@ (%@, %.0fx%.0f) from the next session, scaled up to "
+                                                          @"fill the screen.", name, percent_text(percent), size.width,
+                                                          size.height]];
+            }
         }];
         item.subtitle = [NSString stringWithFormat:@"%@ · %.0fx%.0f", percent_text(percent), size.width, size.height];
         item.state = fabs(now - percent) < 0.05 ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:item];
     }
-    return @[[UIMenu menuWithTitle:@"Render scale, from the next session" image:nil identifier:nil
+    return @[[UIMenu menuWithTitle:@"Render scale" image:nil identifier:nil
                            options:UIMenuOptionsDisplayInline children:items]];
 }
 

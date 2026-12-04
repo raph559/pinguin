@@ -130,6 +130,9 @@ int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_
 unsigned md_native_x11_cursor_changes(void);
 // Where the pointer is on the X screen: 0, or -1. A round trip, smaller than md_native_x11_cursor's.
 int md_native_x11_pointer_position(int *x, int *y);
+// Resizes the guest X screen live via RANDR (even dimensions, >= 320x200). Fullscreen clients resized by the WM
+// recreate their Vulkan swapchains automatically. Returns 0 on success, -1 on failure.
+int md_native_x11_resize(int width, int height);
 
 // What guest programs write to /dev/pinguin-audio (signed 16-bit little-endian stereo at 48 kHz, as Pinguin's ALSA
 // configuration sends it) can be read from the socket `sink` receives at each open; the receiver closes it. Writes

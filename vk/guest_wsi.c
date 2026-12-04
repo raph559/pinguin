@@ -1,7 +1,8 @@
 // The window system of the guest's Vulkan. The host has no X windows, so surfaces and swapchains are made here: a
 // swapchain's images are ordinary images, and presenting copies one into memory and puts it into the X window, as the
 // guest's libEGL does (gl/guest_egl.c). A window that fills the X screen is shown by the host app instead, straight
-// from the image on the GPU (mdh_vk_present, md_native_set_presenter). Not handled yet: window resizes and Wayland.
+// from the image on the GPU (mdh_vk_present, md_native_set_presenter). Window resizes return VK_ERROR_OUT_OF_DATE_KHR
+// on acquire so clients recreate their swapchain; Wayland is not handled yet.
 #define _GNU_SOURCE
 #include "guest_wsi.h"
 #include <dlfcn.h>
@@ -302,6 +303,8 @@ struct swapchain {
                                                     // many waits passed 100 ms (freezes an average hides)
     int direct;  // frames go to the host app from the GPU (fills_screen), not through the X server
     uint32_t paced_hz;  // the rate the host app last asked frames to be paced to (mdh_vk_present), 0: display_hz()
+    uint32_t acquires;  // periodic window-geometry check for guest-initiated resizes
+    int resize_watch;   // frames remaining to check window geometry on every acquire after a host RANDR resize
     int eager_readback;  // the previous allocation and recording behavior, for benchmark comparisons
     int present_lost;  // a present fence failed; its image and wait semaphores must not be used again
     // Once the first such frame was shown (on the program's thread), the others are shown by a thread of the
@@ -437,6 +440,15 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
                               const VkAllocationCallbacks *allocator, VkSwapchainKHR *out) {
     struct device d = find_device(device);
     if (!d.handle) return VK_ERROR_INITIALIZATION_FAILED;
+    if (info->oldSwapchain) {
+        // Drain any frames queued on the old swapchain's shower thread so old-size frames do not race new-size ones.
+        struct swapchain *old = swapchain_of(info->oldSwapchain);
+        if (old->shower_running) {
+            pthread_mutex_lock(&old->lock);
+            while (old->length > 0 && !old->stopping) pthread_cond_wait(&old->queued, &old->lock);
+            pthread_mutex_unlock(&old->lock);
+        }
+    }
     struct swapchain *s = calloc(1, sizeof(*s));
     if (!s) return VK_ERROR_OUT_OF_HOST_MEMORY;
     s->device = device;
@@ -541,6 +553,13 @@ static void free_image(struct image *image) {
 VkResult vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handle, uint64_t timeout, VkSemaphore semaphore,
                                VkFence fence, uint32_t *index) {
     struct swapchain *s = swapchain_of(handle);
+    int watch = __atomic_load_n(&s->resize_watch, __ATOMIC_RELAXED);
+    if (watch > 0) __atomic_sub_fetch(&s->resize_watch, 1, __ATOMIC_RELAXED);
+    if (watch > 0 || ((++s->acquires & 15u) == 0)) {
+        uint32_t w = 0, h = 0;
+        if (!window_size(s->surface, &w, &h, NULL)) return VK_ERROR_SURFACE_LOST_KHR;
+        if (w > 0 && h > 0 && (w != s->width || h != s->height)) return VK_ERROR_OUT_OF_DATE_KHR;
+    }
     uint32_t k;
     VkResult acquired = take_image(s, timeout, &k);
     if (acquired) return acquired;
@@ -725,9 +744,11 @@ static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
     return VK_ERROR_DEVICE_LOST;
 }
 
-// mdh_vk_present's answer: a rate to pace to from now on, when it gives one.
+// mdh_vk_present's answer: a rate to pace to from now on, when it gives one, plus bit 31 on a host RANDR resize.
 static void note_pace(struct swapchain *s, uint32_t shown) {
-    if (shown >= 10 && shown <= 240) __atomic_store_n(&s->paced_hz, shown, __ATOMIC_RELAXED);
+    if (shown & 0x80000000u) __atomic_store_n(&s->resize_watch, 30, __ATOMIC_RELAXED);
+    uint32_t rate = shown & 0x7fffffffu;
+    if (rate >= 10 && rate <= 240) __atomic_store_n(&s->paced_hz, rate, __ATOMIC_RELAXED);
 }
 
 // The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU; then its image is free.
@@ -743,6 +764,7 @@ static void *show_frames(void *argument) {
         struct image *image = &s->images[s->queue[s->head]];
         s->head = (s->head + 1) % MAX_IMAGES;
         s->length--;
+        if (!s->length) pthread_cond_broadcast(&s->queued);
         pthread_mutex_unlock(&s->lock);
         uint64_t began = now_ns();
         VkResult result = wait_present_fence(s, image->rendered);

@@ -15,6 +15,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -35,7 +36,9 @@ static size_t answer_extra_len;
 static bool have_answer;
 static uint8_t xfixes_opcode;  // 0 without XFIXES
 static uint8_t xfixes_event;   // its first event number (CursorNotify is the next one)
+static uint8_t randr_opcode;   // 0 without RANDR
 static _Atomic unsigned shape_changes;  // counted by the reader as the server reports them
+static _Atomic unsigned resize_gen;     // bumped after each successful md_native_x11_resize
 static uint8_t min_keycode, keysyms_per_keycode;
 static uint32_t *keymap;     // (max - min + 1) * keysyms_per_keycode keysyms
 static unsigned keymap_count;
@@ -364,6 +367,20 @@ int md_native_x11_input_open(const char *socket_path) {
         if (write_all(fd, select, sizeof(select))) fixes = 0;
     }
 
+    // RANDR (QueryExtension "RANDR", then RRQueryVersion 1.5 for live screen resizing).
+    uint8_t randr = 0;
+    uint8_t query_randr[16] = {98, 0, 4, 0, 5, 0, 0, 0, 'R', 'A', 'N', 'D', 'R', 0, 0, 0};
+    extra = NULL;
+    sent++;
+    if (!write_all(fd, query_randr, sizeof(query_randr)) && !read_reply(fd, reply, &extra) && reply[8]) {
+        uint8_t version[12] = {reply[9], 0, 3, 0, 1, 0, 0, 0, 5, 0, 0, 0};
+        free(extra);
+        extra = NULL;
+        sent++;
+        if (!write_all(fd, version, sizeof(version)) && !read_reply(fd, reply, &extra)) randr = version[0];
+    }
+    free(extra);
+
     pthread_mutex_lock(&lock);
     close_locked();
     generation++;
@@ -373,6 +390,7 @@ int md_native_x11_input_open(const char *socket_path) {
     xtest_opcode = opcode;
     xfixes_opcode = fixes;
     xfixes_event = fixes ? fixes_event : 0;
+    randr_opcode = randr;
     atomic_fetch_add(&shape_changes, 1);  // a new server: its shape is to be read
     root_window = root;
     min_keycode = first;
@@ -521,5 +539,132 @@ int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_
     if (n && pixels) memcpy(pixels, extra, n * 4);
     if (!n) cursor->width = cursor->height = 0;
     free(extra);
+    return 0;
+}
+
+unsigned md_native_x11_resize_generation(void) { return atomic_load_explicit(&resize_gen, memory_order_acquire); }
+
+static uint16_t x11_u16(const uint8_t *b) {
+    uint16_t v;
+    memcpy(&v, b, 2);
+    return v;
+}
+
+static void put_u16(uint8_t *b, uint16_t v) { memcpy(b, &v, 2); }
+static void put_u32(uint8_t *b, uint32_t v) { memcpy(b, &v, 4); }
+
+int md_native_x11_resize(int width, int height) {
+    width &= ~1;
+    height &= ~1;
+    if (width < 320 || height < 200 || width > 8192 || height > 8192) return -1;
+    pthread_mutex_lock(&lock);
+    uint8_t op = randr_opcode;
+    uint32_t root = root_window;
+    pthread_mutex_unlock(&lock);
+    if (!op || !root) return -1;
+
+    // 1. RRGetScreenResourcesCurrent (minor 25): CRTC, output, timestamps and existing modes.
+    uint8_t res_req[8] = {op, 25, 2, 0};
+    put_u32(res_req + 4, root);
+    uint8_t head[32], *extra = NULL;
+    size_t extra_len = 0;
+    if (request_reply(res_req, sizeof(res_req), head, &extra, &extra_len)) return -1;
+    uint32_t timestamp = x11_word(head + 8), config_ts = x11_word(head + 12);
+    uint16_t ncrtcs = x11_u16(head + 16), noutputs = x11_u16(head + 18), nmodes = x11_u16(head + 20);
+    size_t off_outputs = (size_t)ncrtcs * 4;
+    size_t off_modes = off_outputs + (size_t)noutputs * 4;
+    if (!ncrtcs || !noutputs || off_modes + (size_t)nmodes * 32 > extra_len) {
+        free(extra);
+        return -1;
+    }
+    uint32_t crtc = x11_word(extra);
+    uint32_t output = x11_word(extra + off_outputs);
+    uint32_t mode_id = 0;
+    for (uint16_t i = 0; i < nmodes; i++) {
+        const uint8_t *m = extra + off_modes + (size_t)i * 32;
+        if (x11_u16(m + 4) == (uint16_t)width && x11_u16(m + 6) == (uint16_t)height) {
+            mode_id = x11_word(m);
+            break;
+        }
+    }
+    free(extra);
+
+    // 2. Create the mode if Xtigervnc does not already list it.
+    if (!mode_id) {
+        char name[32];
+        int nlen = snprintf(name, sizeof(name), "%dx%d", width, height);
+        size_t padded = ((size_t)nlen + 3) & ~(size_t)3;
+        uint8_t create[72] = {0};
+        size_t bytes = 40 + padded;
+        create[0] = op;
+        create[1] = 16;  // RRCreateMode
+        put_u16(create + 2, (uint16_t)(bytes / 4));
+        put_u32(create + 4, root);
+        // xRRModeInfo at offset 8
+        put_u16(create + 12, (uint16_t)width);
+        put_u16(create + 14, (uint16_t)height);
+        put_u32(create + 16, (uint32_t)width * (uint32_t)height * 60u);  // dotClock
+        put_u16(create + 20, (uint16_t)width);   // hSyncStart
+        put_u16(create + 22, (uint16_t)width);   // hSyncEnd
+        put_u16(create + 24, (uint16_t)width);   // hTotal
+        put_u16(create + 28, (uint16_t)height);  // vSyncStart
+        put_u16(create + 30, (uint16_t)height);  // vSyncEnd
+        put_u16(create + 32, (uint16_t)height);  // vTotal
+        put_u16(create + 34, (uint16_t)nlen);    // nameLength
+        memcpy(create + 40, name, (size_t)nlen);
+        if (request_reply(create, bytes, head, NULL, NULL)) return -1;
+        mode_id = x11_word(head + 8);
+        if (!mode_id) return -1;
+    }
+
+    // 3. Attach the mode to the primary output (idempotent).
+    uint8_t add_mode[12] = {op, 18, 3, 0};  // RRAddOutputMode
+    put_u32(add_mode + 4, output);
+    put_u32(add_mode + 8, mode_id);
+    pthread_mutex_lock(&lock);
+    int sent_add = send_locked(add_mode, sizeof(add_mode));
+    pthread_mutex_unlock(&lock);
+    if (sent_add) return -1;
+
+    // 4. Disable CRTC so RRSetScreenSize can shrink below the old mode.
+    uint8_t disable[28] = {0};
+    disable[0] = op;
+    disable[1] = 21;  // RRSetCrtcConfig
+    put_u16(disable + 2, 7);
+    put_u32(disable + 4, crtc);
+    put_u32(disable + 8, timestamp);
+    put_u32(disable + 12, config_ts);
+    put_u16(disable + 24, 1);  // RR_Rotate_0
+    if (request_reply(disable, sizeof(disable), head, NULL, NULL) || head[1] != 0) return -1;
+    timestamp = x11_word(head + 8);
+
+    // 5. Resize the X screen itself (96 DPI nominal).
+    uint32_t mm_w = (uint32_t)(width * 254 / 960), mm_h = (uint32_t)(height * 254 / 960);
+    if (!mm_w) mm_w = 1;
+    if (!mm_h) mm_h = 1;
+    uint8_t set_size[20] = {op, 7, 5, 0};  // RRSetScreenSize
+    put_u32(set_size + 4, root);
+    put_u16(set_size + 8, (uint16_t)width);
+    put_u16(set_size + 10, (uint16_t)height);
+    put_u32(set_size + 12, mm_w);
+    put_u32(set_size + 16, mm_h);
+    pthread_mutex_lock(&lock);
+    int sent_size = send_locked(set_size, sizeof(set_size));
+    pthread_mutex_unlock(&lock);
+    if (sent_size) return -1;
+
+    // 6. Re-enable CRTC at the new mode.
+    uint8_t enable[32] = {0};
+    enable[0] = op;
+    enable[1] = 21;  // RRSetCrtcConfig
+    put_u16(enable + 2, 8);
+    put_u32(enable + 4, crtc);
+    put_u32(enable + 8, timestamp);
+    put_u32(enable + 12, config_ts);
+    put_u32(enable + 20, mode_id);
+    put_u16(enable + 24, 1);  // RR_Rotate_0
+    put_u32(enable + 28, output);
+    if (request_reply(enable, sizeof(enable), head, NULL, NULL) || head[1] != 0) return -1;
+    atomic_fetch_add_explicit(&resize_gen, 1, memory_order_release);
     return 0;
 }
