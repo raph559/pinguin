@@ -103,7 +103,7 @@ def embed_graphics(app):
                else ["llvm-objdump", "--macho", "--dylibs-used"])
     root = "Payload/UTM.app/"
     prefix = root + "Frameworks/"
-    todo, copied = ["EGL", "GLESv2", "MoltenVK"], set()
+    todo, copied = ["EGL", "GLESv2", "MoltenVK", "vulkan_kosmickrisp"], set()
     with zipfile.ZipFile(fetch(*UTM_IPA)) as distribution:
         members = distribution.namelist()
         while todo:

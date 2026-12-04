@@ -153,6 +153,13 @@ NSInteger PinguinGameRate(NSInteger shown, NSInteger factor) {
     return factor > 1 ? (shown + factor - 1) / factor : shown;
 }
 
+NSString *const PinguinVulkanDriverKey = @"vulkanDriver";
+
+NSString *PinguinVulkanDriver(void) {
+    NSString *driver = [NSUserDefaults.standardUserDefaults stringForKey:PinguinVulkanDriverKey];
+    return [driver isEqualToString:@"kosmickrisp"] ? @"kosmickrisp" : @"moltenvk";
+}
+
 // The frames a second guest Vulkan presentation paces itself to (MD_DISPLAY_HZ): the screen's highest refresh rate, or
 // less when the app's FPS button caps it (NSUserDefaults "maxFps"). A game that could draw more draws no more, so the GPU
 // does that much less work and the phone heats less. With frame generation, that rate divided by the multiplier (auto
@@ -337,6 +344,11 @@ static long frame_rate(void) {
     return [self run:argv root:root x18Raw:raw extraEnv:@[]];
 }
 
+- (NSString *)activeVulkanDriver {
+    if (self.benchSettings & PinguinBenchKosmicKrisp) return @"kosmickrisp";
+    return PinguinVulkanDriver();
+}
+
 - (int)run:(NSArray<NSString *> *)argv root:(NSURL *)root x18Raw:(BOOL)raw extraEnv:(NSArray<NSString *> *)extra {
     int out[2];
     if (pipe(out)) return -1;
@@ -358,7 +370,8 @@ static long frame_rate(void) {
     for (NSUInteger i = 0; i < argv.count; i++) args[i] = argv[i].UTF8String;
     NSArray<NSString *> *base = @[@"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                   @"HOME=/home/deck", @"USER=deck", @"LANG=C.UTF-8", @"TERM=dumb",
-                                  [NSString stringWithFormat:@"MD_DISPLAY_HZ=%ld", frame_rate()]];
+                                  [NSString stringWithFormat:@"MD_DISPLAY_HZ=%ld", frame_rate()],
+                                  [NSString stringWithFormat:@"MD_VK_DRIVER=%@", [self activeVulkanDriver]]];
     // An override replaces the base entry with the same name: glibc's getenv returns the first match.
     NSMutableArray<NSString *> *all = [NSMutableArray array];
     for (NSString *entry in base) {
@@ -834,29 +847,92 @@ static long frame_rate(void) {
     });
 }
 
-// Serves the guest libEGL/libGLESv2 in /opt/pinguin/gl with the bundled ANGLE, and the guest libvulkan in
-// /opt/pinguin/vk with the bundled MoltenVK; both draw with Metal. Returns NO without ANGLE.
-- (BOOL)registerHostGraphics {
-    static BOOL registered;
-    md_native_set_fast_hostcall_timing(!(self.benchSettings & PinguinBenchLightCounters));
-    if (registered) return YES;
-    NSString *frameworks = NSBundle.mainBundle.privateFrameworksPath;
-    void *egl = dlopen([frameworks stringByAppendingPathComponent:@"EGL.framework/EGL"].fileSystemRepresentation, RTLD_NOW);
-    void *gles = dlopen([frameworks stringByAppendingPathComponent:@"GLESv2.framework/GLESv2"].fileSystemRepresentation,
-                        RTLD_NOW);
-    if (!egl || !gles) {
-        [self emit:[NSString stringWithFormat:@"FAIL gl: cannot open ANGLE (%s)", dlerror()]];
-        return NO;
+// Wraps a KosmicKrisp MTLHeap slice (VK_EXT_external_memory_metal) as a retained id<MTLTexture> matching
+// KosmicKrisp's kk_image_layout_init descriptor so Screen can present directly from the GPU without X11 readback.
+static void *make_metal_heap_texture(void *mtl_heap, uint64_t offset, uint32_t width, uint32_t height,
+                                     uint32_t vk_format, uint32_t vk_usage, uint32_t vk_flags) {
+    @autoreleasepool {
+        id<MTLHeap> heap = (__bridge id<MTLHeap>)mtl_heap;
+        if (!heap || !width || !height) return NULL;
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor new];
+        desc.textureType = MTLTextureType2D;
+        desc.pixelFormat = vk_format == 50 ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
+        desc.width = width;
+        desc.height = height;
+        desc.depth = 1;
+        desc.mipmapLevelCount = 1;
+        desc.sampleCount = 1;
+        desc.arrayLength = 1;
+        desc.allowGPUOptimizedContents = !(vk_usage & (1u << 19)) && !(vk_flags & 0x80u);
+        MTLTextureUsage usage = MTLTextureUsageUnknown;
+        if (vk_usage & 0x0au) usage |= MTLTextureUsageShaderWrite;
+        if (vk_usage & 0x8du) usage |= MTLTextureUsageShaderRead;
+        if (vk_usage & 0x32u) usage |= MTLTextureUsageRenderTarget;
+        if (vk_flags & 0x08u) usage |= MTLTextureUsagePixelFormatView;
+        desc.usage = usage;
+        desc.resourceOptions = heap.resourceOptions;
+        id<MTLTexture> tex = [heap newTextureWithDescriptor:desc offset:(NSUInteger)offset];
+        return tex ? (__bridge_retained void *)tex : NULL;
     }
-    size_t count;
-    const md_native_hostcall *table = md_gl_host_table(egl, gles, &count);
-    void *vulkan = dlopen([frameworks stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"].fileSystemRepresentation,
-                          RTLD_NOW);
-    if (vulkan) table = md_vk_host_table(vulkan, table, count, &count);
-    else [self emit:[NSString stringWithFormat:@"FAIL vulkan: cannot open MoltenVK (%s)", dlerror()]];
+}
+
+static void release_metal_heap_texture(void *mtl_texture) {
+    if (mtl_texture) CFRelease(mtl_texture);
+}
+
+// Serves the guest libEGL/libGLESv2 in /opt/pinguin/gl with the bundled ANGLE, and the guest libvulkan in
+// /opt/pinguin/vk with MoltenVK or KosmicKrisp; both draw with Metal. Returns NO without ANGLE.
+- (BOOL)registerHostGraphics {
+    static void *egl, *gles, *moltenvk, *kosmickrisp;
+    static const md_native_hostcall *glTable;
+    static size_t glCount;
+    static NSString *loadedDriver;
+    md_native_set_fast_hostcall_timing(!(self.benchSettings & PinguinBenchLightCounters));
+    NSString *frameworks = NSBundle.mainBundle.privateFrameworksPath;
+    if (!egl || !gles) {
+        egl = dlopen([frameworks stringByAppendingPathComponent:@"EGL.framework/EGL"].fileSystemRepresentation, RTLD_NOW);
+        gles = dlopen([frameworks stringByAppendingPathComponent:@"GLESv2.framework/GLESv2"].fileSystemRepresentation,
+                      RTLD_NOW);
+        if (!egl || !gles) {
+            [self emit:[NSString stringWithFormat:@"FAIL gl: cannot open ANGLE (%s)", dlerror()]];
+            return NO;
+        }
+        glTable = md_gl_host_table(egl, gles, &glCount);
+        md_vk_set_metal_heap_bridge(make_metal_heap_texture, release_metal_heap_texture);
+    }
+    NSString *want = [self activeVulkanDriver];
+    if ([loadedDriver isEqualToString:want]) return YES;
+    void *vulkan = NULL;
+    NSString *actual = want;
+    if ([want isEqualToString:@"kosmickrisp"]) {
+        if (!kosmickrisp) {
+            kosmickrisp = dlopen(
+                [frameworks stringByAppendingPathComponent:@"vulkan_kosmickrisp.framework/vulkan_kosmickrisp"]
+                    .fileSystemRepresentation,
+                RTLD_NOW);
+            if (!kosmickrisp)
+                [self emit:[NSString stringWithFormat:@"vulkan: cannot open KosmicKrisp (%s), falling back to MoltenVK",
+                                                      dlerror()]];
+        }
+        vulkan = kosmickrisp;
+        if (!vulkan) actual = @"moltenvk";
+    }
+    if (!vulkan) {
+        if (!moltenvk)
+            moltenvk = dlopen([frameworks stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"]
+                                  .fileSystemRepresentation,
+                              RTLD_NOW);
+        vulkan = moltenvk;
+        if (!vulkan) [self emit:[NSString stringWithFormat:@"FAIL vulkan: cannot open MoltenVK (%s)", dlerror()]];
+    }
+    size_t count = glCount;
+    const md_native_hostcall *table = vulkan ? md_vk_host_table(vulkan, glTable, glCount, &count) : glTable;
     md_native_set_hostcalls(table, count);
-    if (vulkan) md_native_set_fast_hostcalls(md_vk_fast_hostcalls(), count);
-    registered = YES;
+    if (vulkan) {
+        md_native_set_fast_hostcalls(md_vk_fast_hostcalls(), count);
+        [self emit:[NSString stringWithFormat:@"vulkan driver: %@", actual]];
+    }
+    loadedDriver = vulkan ? actual : nil;
     return YES;
 }
 

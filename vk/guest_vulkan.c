@@ -47,6 +47,15 @@ static int tracing(void) {
 static int zink;
 static int zink_descriptor_pools;  // zink is not offered push descriptors (vkCreateInstance)
 
+static int is_kosmickrisp(void) {
+    static int kk = -1;
+    if (kk < 0) {
+        const char *driver = getenv("MD_VK_DRIVER");
+        kk = driver && !strcmp(driver, "kosmickrisp");
+    }
+    return kk;
+}
+
 // The instance extensions the guest implements, which the host never sees (vk/guest_wsi.c, vk/guest_debug.c). The
 // host does get VK_KHR_surface and VK_KHR_swapchain: it knows the image layout presented images are left in.
 static const VkExtensionProperties guest_extensions[] = {{"VK_KHR_xcb_surface", 6}, {"VK_KHR_xlib_surface", 6},
@@ -89,7 +98,7 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
         // A Linux loader as host offers some of the guest's extensions as well: only the guest's own count.
         const VkExtensionProperties *one = i < total ? &all[i] : &guest_extensions[i - total];
         if (i < total && (hidden_extension(one->extensionName) || guest_extension(one->extensionName))) continue;
-        if (device && zink && !strcmp(one->extensionName, "VK_EXT_host_image_copy")) continue;
+        if (device && zink && !is_kosmickrisp() && !strcmp(one->extensionName, "VK_EXT_host_image_copy")) continue;
         if (device && zink_descriptor_pools && !strcmp(one->extensionName, "VK_KHR_push_descriptor")) continue;
         if (out && written < *count) out[written++] = *one;
         kept++;
@@ -188,9 +197,11 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
         // Without push descriptors zink keeps its descriptor sets in pools and updates them with templates. MoltenVK's
         // vkCmdPushDescriptorSetWithTemplateKHR cost about 1.9 us a call on an iPhone 16 Pro, its
         // vkUpdateDescriptorSetWithTemplate 0.1 us: Minecraft makes some 100,000 a second, 18% of a core in MoltenVK.
-        // MD_ZINK_PUSH_DESCRIPTORS=1 offers them again.
-        zink_descriptor_pools = getenv("MD_ZINK_PUSH_DESCRIPTORS") == NULL;
-        fprintf(stderr, "vulkan: zink using %s\n", zink_descriptor_pools ? "descriptor pools" : "push descriptors");
+        // On KosmicKrisp (Vulkan 1.4), push descriptors are fast and stay enabled unless MD_ZINK_DESCRIPTOR_POOLS=1.
+        zink_descriptor_pools = is_kosmickrisp() ? (getenv("MD_ZINK_DESCRIPTOR_POOLS") != NULL)
+                                                 : (getenv("MD_ZINK_PUSH_DESCRIPTORS") == NULL);
+        fprintf(stderr, "vulkan: zink (%s) using %s\n", is_kosmickrisp() ? "kosmickrisp" : "moltenvk",
+                zink_descriptor_pools ? "descriptor pools" : "push descriptors");
         keep_bridged_programs_alive();
     }
     VkResult result = mdh_vkCreateInstance(&host, NULL, instance);
@@ -209,6 +220,14 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
 // Apple systems.
 static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
     if (!zink) return;
+    if (is_kosmickrisp()) {
+        // KosmicKrisp implements robustBufferAccess2 and host_image_copy natively on Metal (Vulkan 1.4).
+        if (!zink_descriptor_pools) return;
+        for (VkBaseOutStructure *at = chain; at; at = at->pNext)
+            if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES)
+                ((VkPhysicalDeviceVulkan14Features *)at)->pushDescriptor = VK_FALSE;
+        return;
+    }
     if (!getenv("MD_VK_GEOMETRY")) features->geometryShader = VK_FALSE;
     for (VkBaseOutStructure *at = chain; at; at = at->pNext) {
         if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT)
@@ -299,7 +318,8 @@ VkResult vkQueueBindSparse(VkQueue queue, uint32_t count, const VkBindSparseInfo
 VkResult vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo *info,
                               const VkAllocationCallbacks *allocator, VkShaderModule *module) {
     size_t words = 0;
-    uint32_t *merged = zink ? md_spirv_merge_inputs(info->pCode, info->codeSize / 4, &words) : NULL;
+    int merge = zink && (!is_kosmickrisp() || getenv("MD_VK_MERGE_INPUTS") != NULL);
+    uint32_t *merged = merge ? md_spirv_merge_inputs(info->pCode, info->codeSize / 4, &words) : NULL;
     VkShaderModuleCreateInfo host = *info;
     if (merged) {
         host.pCode = merged;
@@ -323,6 +343,13 @@ void vkCmdBindPipeline(VkCommandBuffer commands, VkPipelineBindPoint point, VkPi
     mdh_vkCmdBindPipeline(commands, point, pipeline);
 }
 
+// Loader functions implemented directly in this library even when the host is a raw Vulkan ICD (KosmicKrisp) that
+// does not export layer queries or vkGetInstanceProcAddr itself.
+static int guest_loader_function(const char *name) {
+    return !strcmp(name, "vkGetInstanceProcAddr") || !strcmp(name, "vkGetDeviceProcAddr") ||
+           !strcmp(name, "vkEnumerateInstanceLayerProperties") || !strcmp(name, "vkEnumerateDeviceLayerProperties");
+}
+
 // This library's own entry point for a function the host has, or that the guest implements; NULL otherwise. With a
 // device, only what that device has.
 static PFN_vkVoidFunction find(VkDevice device, const char *name) {
@@ -331,7 +358,7 @@ static PFN_vkVoidFunction find(VkDevice device, const char *name) {
         int middle = (low + high) / 2;
         int order = strcmp(name, md_vk_functions[middle].name);
         if (!order) {
-            int there = md_vk_functions[middle].guest ||
+            int there = md_vk_functions[middle].guest || guest_loader_function(name) ||
                         (device ? mdh_vk_device_has(device, middle) : mdh_vk_has(middle));
             return there ? (PFN_vkVoidFunction)mdh_vk_entries[middle] : NULL;
         }

@@ -14,9 +14,6 @@ mdh_eglChooseConfig:
     .globl mdh_eglCopyBuffers
     .hidden mdh_eglCopyBuffers
     .type mdh_eglCopyBuffers, %function
-    .globl eglCopyBuffers
-    .type eglCopyBuffers, %function
-eglCopyBuffers:
 mdh_eglCopyBuffers:
     mov x16, #17
     b .Lhostcall
@@ -95,9 +92,6 @@ mdh_eglGetCurrentDisplay:
     .globl mdh_eglGetCurrentSurface
     .hidden mdh_eglGetCurrentSurface
     .type mdh_eglGetCurrentSurface, %function
-    .globl eglGetCurrentSurface
-    .type eglGetCurrentSurface, %function
-eglGetCurrentSurface:
 mdh_eglGetCurrentSurface:
     mov x16, #27
     b .Lhostcall
@@ -134,9 +128,6 @@ mdh_eglInitialize:
     .globl mdh_eglMakeCurrent
     .hidden mdh_eglMakeCurrent
     .type mdh_eglMakeCurrent, %function
-    .globl eglMakeCurrent
-    .type eglMakeCurrent, %function
-eglMakeCurrent:
 mdh_eglMakeCurrent:
     mov x16, #32
     b .Lhostcall
@@ -161,9 +152,6 @@ mdh_eglQueryString:
     .globl mdh_eglQuerySurface
     .hidden mdh_eglQuerySurface
     .type mdh_eglQuerySurface, %function
-    .globl eglQuerySurface
-    .type eglQuerySurface, %function
-eglQuerySurface:
 mdh_eglQuerySurface:
     mov x16, #35
     b .Lhostcall
@@ -200,27 +188,18 @@ mdh_eglWaitNative:
     .globl mdh_eglBindTexImage
     .hidden mdh_eglBindTexImage
     .type mdh_eglBindTexImage, %function
-    .globl eglBindTexImage
-    .type eglBindTexImage, %function
-eglBindTexImage:
 mdh_eglBindTexImage:
     mov x16, #40
     b .Lhostcall
     .globl mdh_eglReleaseTexImage
     .hidden mdh_eglReleaseTexImage
     .type mdh_eglReleaseTexImage, %function
-    .globl eglReleaseTexImage
-    .type eglReleaseTexImage, %function
-eglReleaseTexImage:
 mdh_eglReleaseTexImage:
     mov x16, #41
     b .Lhostcall
     .globl mdh_eglSurfaceAttrib
     .hidden mdh_eglSurfaceAttrib
     .type mdh_eglSurfaceAttrib, %function
-    .globl eglSurfaceAttrib
-    .type eglSurfaceAttrib, %function
-eglSurfaceAttrib:
 mdh_eglSurfaceAttrib:
     mov x16, #42
     b .Lhostcall

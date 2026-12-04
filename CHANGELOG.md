@@ -4,6 +4,15 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 223
+
+- Optional KosmicKrisp Vulkan 1.4 Metal ICD alongside MoltenVK (`ios/tools/package.py`, `vk/host_vk.{h,c}`, `vk/guest_vulkan.c`, `ios/App/PinguinEngine.{h,m}`, `ios/App/main.m`).
+  - Embeds `vulkan_kosmickrisp.framework` (Mesa's Vulkan 1.4.363 Metal ICD) and its `zstd.1.framework` dependency from the UTM cache.
+  - `vk/host_vk.c` supports Vulkan ICD loading (`vk_icdNegotiateLoaderICDInterfaceVersion` v5, `vk_icdGetInstanceProcAddr`, post-instance/post-device function table resolution, and safe driver reload across sessions), plus universal zero-copy Metal presentation via `VK_EXT_external_memory_metal` (`vkGetMemoryMetalHandleEXT` aliasing the placement `MTLHeap` with `kk_image_layout_init`-matched descriptor) and `VK_EXT_metal_objects` (`vkExportMetalObjectsEXT`), alongside MoltenVK's `vkGetMTLTextureMVK`. Also ensures Vulkan exit lifetime reaping registers for ICDs whose `vkGetDeviceProcAddr` is resolved after `vkCreateInstance`, and releases cached `MTLTexture` handles on `vkDestroyImage` and device teardown.
+  - `vk/guest_vulkan.c` bypasses MoltenVK-only workarounds when `MD_VK_DRIVER=kosmickrisp` (re-enabling `robustBufferAccess2`, `VK_EXT_host_image_copy`, and push descriptors, and skipping SPIR-V input-location merging), and always exposes guest-implemented loader entry points (`vkGetInstanceProcAddr`, `vkGetDeviceProcAddr`, `vkEnumerate{Instance,Device}LayerProperties`) even when the host is a raw Vulkan ICD. `selftest/vkprobe.c` validates driver-appropriate Zink features.
+  - Test app Settings (`Scale` menu) and `BenchPlan.txt` (`kosmickrisp` option) allow switching between MoltenVK (default) and KosmicKrisp cleanly between sessions, with automatic fallback to MoltenVK if KosmicKrisp fails to load.
+- Live window resize support for guest ANGLE/EGL window surfaces (`gl/guest_egl.c`, `gl/gen.py`, `gl/generated/egl_stubs.S`): returns opaque wrapper handles from `eglCreateWindowSurface` / `eglCreatePlatformWindowSurface*`, unwraps surfaces in `eglMakeCurrent`, `eglGetCurrentSurface`, `eglQuerySurface`, `eglSurfaceAttrib`, `eglCopyBuffers`, `eglBindTexImage`, `eglReleaseTexImage`, and `eglDestroySurface`, recreates the host pbuffer and `XImage` (freeing the old `XImage`/GC cleanly via `XDestroyImage`/`XFreeGC`) when `XGetGeometry` changes, and rebinds the current context so apps like `es2gears_x11` fill the full window after `matchbox` maximizes or RANDR resizes it.
+
 ### Build 222
 
 - Live X11 screen resizing via RANDR (`md_native_x11_resize` in `include/mdnative.h`, `core/xinput.c`) and Vulkan swapchain resize handling (`vk/guest_wsi.c`, `vk/host_vk.c`).

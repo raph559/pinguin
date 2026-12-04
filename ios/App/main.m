@@ -2550,7 +2550,7 @@ static NSArray<NSString *> *benchOutputs(void) {
         NSSet *allowed = [NSSet setWithArray:[benchOutputs() arrayByAddingObjectsFromArray:
             @[@"default", @"control", @"light", @"mesa", @"async", @"pools", @"push", @"60", @"120", @"eager", @"no-fbo", @"long",
               @"repeat-quay", @"repeat-world", @"cache-endurance", @"cache192", @"no-pc-sampler", @"pass-trace",
-              @"zs-predict", @"framegen", @"passes"]]];
+              @"zs-predict", @"framegen", @"passes", @"kosmickrisp"]]];
         for (NSString *entry in [plan componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
             if (!entry.length) continue;
             if (![[NSSet setWithArray:[entry componentsSeparatedByString:@"+"]] isSubsetOfSet:allowed]) {
@@ -2631,6 +2631,7 @@ static NSArray<NSString *> *benchOutputs(void) {
     if ([options containsObject:@"pass-trace"]) settings |= PinguinBenchPassTrace;
     if ([options containsObject:@"zs-predict"]) settings |= PinguinBenchDepthPredict;
     if ([options containsObject:@"no-fbo"]) settings |= PinguinBenchNoFramebuffer;
+    if ([options containsObject:@"kosmickrisp"]) settings |= PinguinBenchKosmicKrisp;
     CGSize pixels = display.nativeBounds.size;
     CGSize target = panel ? CGSizeMake(MAX(pixels.width, pixels.height), MIN(pixels.width, pixels.height)) : CGSizeMake(1280, 720);
     NSInteger percent = play ? 0 : [choice hasSuffix:@"75"] ? 75 : [choice hasSuffix:@"50"] ? 50 : 100;
@@ -2899,7 +2900,8 @@ static CGSize native_landscape(void) {
 // than MetalFX. Takes effect at once, also from the HUD menu during a session.
 - (NSString *)scaleValue {
     NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
-    return ScaleNames[upscaler >= 0 && upscaler < Upscalers ? upscaler : 0];
+    NSString *name = ScaleNames[upscaler >= 0 && upscaler < Upscalers ? upscaler : 0];
+    return [PinguinVulkanDriver() isEqualToString:@"kosmickrisp"] ? [name stringByAppendingString:@" · KK"] : name;
 }
 
 - (NSArray<UIMenuElement *> *)scaleItems {
@@ -2924,8 +2926,26 @@ static CGSize native_landscape(void) {
         item.state = now == i ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:item];
     }
+    NSString *driver = PinguinVulkanDriver();
+    NSMutableArray<UIMenuElement *> *drivers = [NSMutableArray array];
+    NSArray<NSArray<NSString *> *> *driverChoices = @[
+        @[@"moltenvk", @"MoltenVK", @"Default Metal translation layer (OpenGL 3.1)"],
+        @[@"kosmickrisp", @"KosmicKrisp", @"Mesa Vulkan 1.4 Metal ICD (Vulkan 1.4, GL 2.1)"]];
+    for (NSArray<NSString *> *choice in driverChoices) {
+        NSString *key = choice[0], *title = choice[1], *note = choice[2];
+        UIAction *item = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
+            [NSUserDefaults.standardUserDefaults setObject:key forKey:PinguinVulkanDriverKey];
+            [weak updateSettings];
+            [weak append:[NSString stringWithFormat:@"Vulkan driver %@ from the next session.", title]];
+        }];
+        item.subtitle = note;
+        item.state = [driver isEqualToString:key] ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [drivers addObject:item];
+    }
     return @[[UIMenu menuWithTitle:@"Scaling under Native, at once" image:nil identifier:nil
-                           options:UIMenuOptionsDisplayInline children:items]];
+                           options:UIMenuOptionsDisplayInline children:items],
+             [UIMenu menuWithTitle:@"Vulkan driver (next session)" image:nil identifier:nil
+                           options:UIMenuOptionsDisplayInline children:drivers]];
 }
 
 // The frames a second the screen shows (PinguinShownRate, NSUserDefaults "maxFps"): the screen's highest, 80, 60 or 30.

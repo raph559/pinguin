@@ -23,8 +23,10 @@ EGL_EXTENSIONS = {"eglGetPlatformDisplayEXT", "eglCreatePlatformWindowSurfaceEXT
 # Functions the guest EGL wrapper implements itself (gl/guest_egl.c).
 EGL_CUSTOM = {"eglGetDisplay", "eglGetPlatformDisplay", "eglGetPlatformDisplayEXT", "eglChooseConfig",
               "eglGetConfigAttrib", "eglCreateWindowSurface", "eglCreatePlatformWindowSurface",
-              "eglCreatePlatformWindowSurfaceEXT", "eglSwapBuffers", "eglSwapBuffersWithDamageKHR",
-              "eglSwapBuffersWithDamageEXT", "eglDestroySurface", "eglGetProcAddress", "eglTerminate"}
+              "eglCreatePlatformWindowSurfaceEXT", "eglMakeCurrent", "eglGetCurrentSurface", "eglQuerySurface",
+              "eglSurfaceAttrib", "eglCopyBuffers", "eglBindTexImage", "eglReleaseTexImage",
+              "eglSwapBuffers", "eglSwapBuffersWithDamageKHR", "eglSwapBuffersWithDamageEXT",
+              "eglDestroySurface", "eglGetProcAddress", "eglTerminate"}
 
 TYPES = {
     "void": "v", "GLenum": "u", "GLboolean": "b", "GLbitfield": "u", "GLbyte": "c", "GLubyte": "b", "GLshort": "h",

@@ -1,6 +1,6 @@
 // Guest libEGL.so.1: forwards EGL to the host's EGL (ANGLE on Metal in Pinguin) through hostcalls.
 // The host has no X11 windows, so a window surface is a host pbuffer of the window's size. eglSwapBuffers reads
-// the pbuffer back and puts it into the X window with XPutImage.
+// the pbuffer back, puts it into the X window with XPutImage, and recreates the pbuffer if the window resized.
 #define _GNU_SOURCE
 #define EGL_NO_X11
 #include <EGL/egl.h>
@@ -20,10 +20,17 @@ EGLBoolean mdh_has(EGLint index);
 EGLBoolean mdh_eglChooseConfig(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
 EGLBoolean mdh_eglGetConfigAttrib(EGLDisplay, EGLConfig, EGLint, EGLint *);
 EGLSurface mdh_eglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint *);
+EGLBoolean mdh_eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+EGLContext mdh_eglGetCurrentContext(void);
+EGLSurface mdh_eglGetCurrentSurface(EGLint);
+EGLBoolean mdh_eglQuerySurface(EGLDisplay, EGLSurface, EGLint, EGLint *);
+EGLBoolean mdh_eglSurfaceAttrib(EGLDisplay, EGLSurface, EGLint, EGLint);
+EGLBoolean mdh_eglCopyBuffers(EGLDisplay, EGLSurface, EGLNativePixmapType);
+EGLBoolean mdh_eglBindTexImage(EGLDisplay, EGLSurface, EGLint);
+EGLBoolean mdh_eglReleaseTexImage(EGLDisplay, EGLSurface, EGLint);
 EGLBoolean mdh_eglSwapBuffers(EGLDisplay, EGLSurface);
 EGLBoolean mdh_eglDestroySurface(EGLDisplay, EGLSurface);
 EGLBoolean mdh_eglTerminate(EGLDisplay);
-EGLSurface mdh_eglGetCurrentSurface(EGLint);
 void mdh_glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
 void mdh_glGetIntegerv(GLenum, GLint *);
 void mdh_glBindFramebuffer(GLenum, GLuint);
@@ -34,7 +41,9 @@ extern void *const mdh_entries[];
 typedef unsigned long XID;
 static struct {
     void *(*CreateGC)(void *, XID, unsigned long, void *);
+    int (*FreeGC)(void *, void *);
     void *(*CreateImage)(void *, void *, unsigned, int, int, char *, unsigned, unsigned, int, int);
+    int (*DestroyImage)(void *);
     int (*PutImage)(void *, XID, void *, void *, int, int, int, int, unsigned, unsigned);
     int (*GetGeometry)(void *, XID, XID *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *);
     int (*DefaultScreen)(void *);
@@ -50,7 +59,9 @@ static void load_x(void) {
     void *lib = dlopen("libX11.so.6", RTLD_NOW | RTLD_GLOBAL);
     if (!lib) return;
     X.CreateGC = dlsym(lib, "XCreateGC");
+    X.FreeGC = dlsym(lib, "XFreeGC");
     X.CreateImage = dlsym(lib, "XCreateImage");
+    X.DestroyImage = dlsym(lib, "XDestroyImage");
     X.PutImage = dlsym(lib, "XPutImage");
     X.GetGeometry = dlsym(lib, "XGetGeometry");
     X.DefaultScreen = dlsym(lib, "XDefaultScreen");
@@ -69,7 +80,10 @@ static int have_x(void) {
 
 struct window_surface {
     struct window_surface *next;
-    EGLSurface surface;
+    pthread_mutex_t mu;
+    EGLDisplay dpy;
+    EGLConfig config;
+    EGLSurface host_surface;
     void *display;  // X Display*
     XID window;
     unsigned width, height;
@@ -133,29 +147,58 @@ EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, EGLint attribute
     return ok;
 }
 
+static void free_image(void *image, uint8_t *pixels) {
+    if (image) {
+        if (X.DestroyImage) X.DestroyImage(image);
+    } else {
+        free(pixels);
+    }
+}
+
+static int alloc_backing(EGLDisplay dpy, EGLConfig config, void *xdisplay, unsigned width, unsigned height,
+                         EGLSurface *out_host, void **out_image, uint8_t **out_rgba, uint8_t **out_pixels) {
+    if (!width || !height || width > 16384 || height > 16384) return 0;
+    size_t bytes = (size_t)width * height * 4;
+    uint8_t *rgba = malloc(bytes);
+    uint8_t *pixels = malloc(bytes);
+    void *image = NULL;
+    if (rgba && pixels) {
+        int screen = X.DefaultScreen(xdisplay);
+        image = X.CreateImage(xdisplay, X.DefaultVisual(xdisplay, screen),
+                              (unsigned)X.DefaultDepth(xdisplay, screen), 2 /* ZPixmap */, 0,
+                              (char *)pixels, width, height, 32, (int)width * 4);
+    }
+    EGLint attribs[] = {EGL_WIDTH, (EGLint)width, EGL_HEIGHT, (EGLint)height, EGL_NONE};
+    EGLSurface host = image ? mdh_eglCreatePbufferSurface(dpy, config, attribs) : EGL_NO_SURFACE;
+    if (host == EGL_NO_SURFACE) {
+        free(rgba);
+        free_image(image, pixels);
+        return 0;
+    }
+    *out_host = host;
+    *out_image = image;
+    *out_rgba = rgba;
+    *out_pixels = pixels;
+    return 1;
+}
+
 static EGLSurface create_window_surface(EGLDisplay dpy, EGLConfig config, XID window) {
     if (!native_display || !have_x()) return EGL_NO_SURFACE;
     XID root;
     int x, y;
     unsigned width, height, border, depth;
     if (!X.GetGeometry(native_display, window, &root, &x, &y, &width, &height, &border, &depth)) return EGL_NO_SURFACE;
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
     struct window_surface *w = calloc(1, sizeof(*w));
     if (!w) return EGL_NO_SURFACE;
-    w->rgba = malloc((size_t)width * height * 4);
-    w->pixels = malloc((size_t)width * height * 4);
-    int screen = X.DefaultScreen(native_display);
-    if (w->rgba && w->pixels)
-        w->image = X.CreateImage(native_display, X.DefaultVisual(native_display, screen),
-                                 (unsigned)X.DefaultDepth(native_display, screen), 2 /* ZPixmap */, 0,
-                                 (char *)w->pixels, width, height, 32, (int)width * 4);
-    EGLint attribs[] = {EGL_WIDTH, (EGLint)width, EGL_HEIGHT, (EGLint)height, EGL_NONE};
-    w->surface = w->image ? mdh_eglCreatePbufferSurface(dpy, config, attribs) : EGL_NO_SURFACE;
-    if (w->surface == EGL_NO_SURFACE) {
-        free(w->rgba);
-        free(w->pixels);
+    if (!alloc_backing(dpy, config, native_display, width, height, &w->host_surface, &w->image, &w->rgba, &w->pixels)) {
         free(w);
         return EGL_NO_SURFACE;
     }
+    pthread_mutex_init(&w->mu, NULL);
+    w->dpy = dpy;
+    w->config = config;
     w->display = native_display;
     w->window = window;
     w->width = width;
@@ -165,7 +208,7 @@ static EGLSurface create_window_surface(EGLDisplay dpy, EGLConfig config, XID wi
     w->next = windows;
     windows = w;
     pthread_mutex_unlock(&lock);
-    return w->surface;
+    return (EGLSurface)w;
 }
 
 EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config, EGLNativeWindowType window, const EGLint *attribs) {
@@ -181,14 +224,124 @@ EGLSurface eglCreatePlatformWindowSurfaceEXT(EGLDisplay dpy, EGLConfig config, v
 }
 
 static struct window_surface *find_window(EGLSurface surface) {
+    if (surface == EGL_NO_SURFACE) return NULL;
     pthread_mutex_lock(&lock);
     struct window_surface *w = windows;
-    while (w && w->surface != surface) w = w->next;
+    while (w && (EGLSurface)w != surface) w = w->next;
     pthread_mutex_unlock(&lock);
     return w;
 }
 
+static EGLSurface host_surface_of(EGLSurface surface) {
+    if (surface == EGL_NO_SURFACE) return EGL_NO_SURFACE;
+    pthread_mutex_lock(&lock);
+    for (struct window_surface *w = windows; w; w = w->next) {
+        if ((EGLSurface)w == surface) {
+            EGLSurface host = w->host_surface;
+            pthread_mutex_unlock(&lock);
+            return host;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return surface;
+}
+
+static void sync_window_size(struct window_surface *w) {
+    XID root;
+    int x, y;
+    unsigned width, height, border, depth;
+    if (!X.GetGeometry(w->display, w->window, &root, &x, &y, &width, &height, &border, &depth)) return;
+    if (!width || !height) return;
+    pthread_mutex_lock(&w->mu);
+    if (width == w->width && height == w->height) {
+        pthread_mutex_unlock(&w->mu);
+        return;
+    }
+    EGLSurface new_host = EGL_NO_SURFACE;
+    void *new_image = NULL;
+    uint8_t *new_rgba = NULL, *new_pixels = NULL;
+    if (!alloc_backing(w->dpy, w->config, w->display, width, height, &new_host, &new_image, &new_rgba, &new_pixels)) {
+        pthread_mutex_unlock(&w->mu);
+        return;
+    }
+    EGLSurface old_host = w->host_surface;
+    EGLSurface cur_draw = mdh_eglGetCurrentSurface(EGL_DRAW);
+    EGLSurface cur_read = mdh_eglGetCurrentSurface(EGL_READ);
+    if (cur_draw == old_host || cur_read == old_host) {
+        EGLContext cur_ctx = mdh_eglGetCurrentContext();
+        EGLSurface new_draw = cur_draw == old_host ? new_host : cur_draw;
+        EGLSurface new_read = cur_read == old_host ? new_host : cur_read;
+        if (!mdh_eglMakeCurrent(w->dpy, new_draw, new_read, cur_ctx)) {
+            mdh_eglDestroySurface(w->dpy, new_host);
+            free(new_rgba);
+            free_image(new_image, new_pixels);
+            pthread_mutex_unlock(&w->mu);
+            return;
+        }
+    }
+    void *old_image = w->image;
+    uint8_t *old_rgba = w->rgba, *old_pixels = w->pixels;
+    pthread_mutex_lock(&lock);
+    w->host_surface = new_host;
+    pthread_mutex_unlock(&lock);
+    w->image = new_image;
+    w->rgba = new_rgba;
+    w->pixels = new_pixels;
+    w->width = width;
+    w->height = height;
+    pthread_mutex_unlock(&w->mu);
+    mdh_eglDestroySurface(w->dpy, old_host);
+    free(old_rgba);
+    free_image(old_image, old_pixels);
+}
+
+EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx) {
+    struct window_surface *wd = find_window(draw);
+    struct window_surface *wr = find_window(read);
+    if (wd) sync_window_size(wd);
+    if (wr && wr != wd) sync_window_size(wr);
+    return mdh_eglMakeCurrent(dpy, host_surface_of(draw), host_surface_of(read), ctx);
+}
+
+EGLSurface eglGetCurrentSurface(EGLint readdraw) {
+    EGLSurface host = mdh_eglGetCurrentSurface(readdraw);
+    if (host == EGL_NO_SURFACE) return EGL_NO_SURFACE;
+    pthread_mutex_lock(&lock);
+    for (struct window_surface *w = windows; w; w = w->next) {
+        if (w->host_surface == host) {
+            pthread_mutex_unlock(&lock);
+            return (EGLSurface)w;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return host;
+}
+
+EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint *value) {
+    struct window_surface *w = find_window(surface);
+    if (!w) return mdh_eglQuerySurface(dpy, surface, attribute, value);
+    if (attribute == EGL_WIDTH || attribute == EGL_HEIGHT) sync_window_size(w);
+    return mdh_eglQuerySurface(dpy, host_surface_of(surface), attribute, value);
+}
+
+EGLBoolean eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint value) {
+    return mdh_eglSurfaceAttrib(dpy, host_surface_of(surface), attribute, value);
+}
+
+EGLBoolean eglCopyBuffers(EGLDisplay dpy, EGLSurface surface, EGLNativePixmapType target) {
+    return mdh_eglCopyBuffers(dpy, host_surface_of(surface), target);
+}
+
+EGLBoolean eglBindTexImage(EGLDisplay dpy, EGLSurface surface, EGLint buffer) {
+    return mdh_eglBindTexImage(dpy, host_surface_of(surface), buffer);
+}
+
+EGLBoolean eglReleaseTexImage(EGLDisplay dpy, EGLSurface surface, EGLint buffer) {
+    return mdh_eglReleaseTexImage(dpy, host_surface_of(surface), buffer);
+}
+
 static void present(struct window_surface *w) {
+    pthread_mutex_lock(&w->mu);
     GLint framebuffer = 0, alignment = 4;
     mdh_glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
     mdh_glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
@@ -210,12 +363,16 @@ static void present(struct window_surface *w) {
     }
     X.PutImage(w->display, w->window, w->gc, w->image, 0, 0, 0, 0, w->width, w->height);
     X.Flush(w->display);
+    pthread_mutex_unlock(&w->mu);
 }
 
 EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     struct window_surface *w = find_window(surface);
-    if (w) present(w);
-    return mdh_eglSwapBuffers(dpy, surface);
+    if (!w) return mdh_eglSwapBuffers(dpy, surface);
+    present(w);
+    EGLBoolean ok = mdh_eglSwapBuffers(dpy, host_surface_of(surface));
+    sync_window_size(w);
+    return ok;
 }
 
 EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, EGLint n) {
@@ -227,19 +384,26 @@ EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay dpy, EGLSurface surface, const
 }
 
 EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface) {
+    EGLSurface host = surface;
+    struct window_surface *removed = NULL;
     pthread_mutex_lock(&lock);
     for (struct window_surface **link = &windows; *link; link = &(*link)->next) {
-        if ((*link)->surface != surface) continue;
-        struct window_surface *w = *link;
-        *link = w->next;
-        // The XImage keeps pointing at `pixels`: both stay allocated, as the image cannot be freed without Xlib's
-        // destroy hook freeing the pixels too.
-        free(w->rgba);
-        free(w);
+        if ((EGLSurface)*link != surface) continue;
+        removed = *link;
+        *link = removed->next;
+        host = removed->host_surface;
         break;
     }
     pthread_mutex_unlock(&lock);
-    return mdh_eglDestroySurface(dpy, surface);
+    EGLBoolean ok = mdh_eglDestroySurface(dpy, host);
+    if (removed) {
+        free_image(removed->image, removed->pixels);
+        if (removed->gc && X.FreeGC) X.FreeGC(removed->display, removed->gc);
+        free(removed->rgba);
+        pthread_mutex_destroy(&removed->mu);
+        free(removed);
+    }
+    return ok;
 }
 
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *name);
@@ -251,6 +415,10 @@ static const struct { const char *name; void *fn; } custom[] = {
     {"eglCreateWindowSurface", (void *)eglCreateWindowSurface},
     {"eglCreatePlatformWindowSurface", (void *)eglCreatePlatformWindowSurface},
     {"eglCreatePlatformWindowSurfaceEXT", (void *)eglCreatePlatformWindowSurfaceEXT},
+    {"eglMakeCurrent", (void *)eglMakeCurrent}, {"eglGetCurrentSurface", (void *)eglGetCurrentSurface},
+    {"eglQuerySurface", (void *)eglQuerySurface}, {"eglSurfaceAttrib", (void *)eglSurfaceAttrib},
+    {"eglCopyBuffers", (void *)eglCopyBuffers}, {"eglBindTexImage", (void *)eglBindTexImage},
+    {"eglReleaseTexImage", (void *)eglReleaseTexImage},
     {"eglSwapBuffers", (void *)eglSwapBuffers}, {"eglSwapBuffersWithDamageKHR", (void *)eglSwapBuffersWithDamageKHR},
     {"eglSwapBuffersWithDamageEXT", (void *)eglSwapBuffersWithDamageEXT},
     {"eglDestroySurface", (void *)eglDestroySurface}, {"eglGetProcAddress", (void *)eglGetProcAddress},

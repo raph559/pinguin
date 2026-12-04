@@ -27,6 +27,10 @@ NSInteger PinguinFactor(NSInteger shown, NSInteger multiplier);
 // The game's rate for that, rounded up: with x3 for 80 shown the game is paced to 27 and the screen holds it at 26.7;
 // paced to 26, a frame would be shown twice now and then.
 NSInteger PinguinGameRate(NSInteger shown, NSInteger factor);
+// The host Vulkan driver (NSUserDefaults "vulkanDriver"): "moltenvk" (default) or "kosmickrisp" (Mesa's Vulkan 1.4
+// Metal ICD). Takes effect on the next session.
+extern NSString *const PinguinVulkanDriverKey;
+NSString *PinguinVulkanDriver(void);
 
 typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchLightCounters = 1 << 0,
@@ -41,6 +45,7 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchPassTrace = 1 << 11,
     PinguinBenchDepthPredict = 1 << 12,
     PinguinBenchFrameGeneration = 1 << 13,  // the screen makes a frame between each two (FrameGen.h); set by the app
+    PinguinBenchKosmicKrisp = 1 << 14,      // override Vulkan driver to KosmicKrisp for this benchmark
 };
 
 // Runs Linux programs from the bundled NativeRoot through Pinguin. Output lines are prefixed "MD NATIVE " and go to

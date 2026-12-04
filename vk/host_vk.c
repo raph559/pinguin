@@ -22,6 +22,18 @@ static uint8_t fast[TABLE_SIZE];
 const uint8_t *md_vk_fast_hostcalls(void) { return fast; }
 static void *(*instance_proc)(void *instance, const char *name);
 static int (*create_instance)(const void *info, const void *allocator, void **instance);
+static int (*create_device)(void *physical, const void *info, const void *allocator, void **device);
+static int (*enum_device_exts)(void *physical, const char *layer, uint32_t *count, void *props);
+static void (*export_metal_objects)(void *device, void *info);
+static int (*get_memory_metal_handle)(void *device, const void *info, void **handle);
+static void *export_device;
+static md_vk_heap_texture_fn metal_heap_texture;
+static md_vk_release_texture_fn metal_release_texture;
+
+void md_vk_set_metal_heap_bridge(md_vk_heap_texture_fn make_texture, md_vk_release_texture_fn release_texture) {
+    metal_heap_texture = make_texture;
+    metal_release_texture = release_texture;
+}
 
 static uint32_t host_has(uint32_t position) {
     return position < MD_VK_COUNT && table[MD_VK_FIRST + MD_VK_HELPERS + position].fn != NULL;
@@ -266,8 +278,10 @@ static void note_device(struct vk_owner *owner, void *handle) {
     struct owned_device *device = calloc(1, sizeof(*device));
     if (!device) { owner->incomplete = true; return; }
     device->handle = handle;
-    device->destroy = (destroy_root)device_proc(handle, "vkDestroyDevice");
-    device->idle = (wait_device)device_proc(handle, "vkDeviceWaitIdle");
+    if (device_proc) {
+        device->destroy = (destroy_root)device_proc(handle, "vkDestroyDevice");
+        device->idle = (wait_device)device_proc(handle, "vkDeviceWaitIdle");
+    }
     device->next = owner->devices;
     owner->devices = device;
 }
@@ -293,7 +307,7 @@ static void note_children(struct owned_device *device, struct life_call call, co
     // Batched pipeline and shader calls may leave valid handles even when the overall result is an error.
     uint32_t count = create->count < 0 ? 1 : (uint32_t)args[create->count];
     destroy_child destroy = device->destroyers[type];
-    if (!destroy) {
+    if (!destroy && device_proc) {
         destroy = (destroy_child)device_proc(device->handle, life->destroy);
         if (!destroy && life->alias) destroy = (destroy_child)device_proc(device->handle, life->alias);
         device->destroyers[type] = destroy;
@@ -357,6 +371,8 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_nsec;
 }
 
+static void release_device_textures(void *device);
+
 static void *reap_owner(void *data) {
     struct vk_owner *owner = data;
     unsigned children = 0, devices = 0, instances = 0, skipped = 0;
@@ -368,6 +384,7 @@ static void *reap_owner(void *data) {
             safe = status == 0 || status == -4;  // VK_ERROR_DEVICE_LOST still permits destroying the device and its objects.
         }
         if (safe) {
+            release_device_textures(device->handle);
             for (int phase = POOLS; phase < PHASES; phase++)
                 for (unsigned i = 0; i < CHILD_BUCKETS; i++)
                     for (struct owned_child *object = device->objects[i]; object; object = object->next)
@@ -477,7 +494,7 @@ static void track_lifetimes(void) {
     static const md_native_hostcall_lifecycle hooks = {
         .tracked = life_tracked, .count = TABLE_SIZE, .before = observe_before, .complete = observe_complete, .ended = observe_ended,
     };
-    if (life_valid && instance_proc && device_proc) md_native_set_hostcall_lifecycle(&hooks);
+    if (life_valid && instance_proc) md_native_set_hostcall_lifecycle(&hooks);
 }
 
 // A device has only the functions of what it enabled. A Linux loader's entry point for one it lacks jumps to nothing,
@@ -528,6 +545,43 @@ static void trace_submit(void *queue, uint32_t count, const void *infos, int ver
 extern unsigned md_native_x11_resize_generation(void);
 static unsigned last_resize_gen;
 
+// VK_EXT_metal_objects (vulkan_metal.h): universal zero-copy MTLTexture export for KosmicKrisp and other Metal ICDs.
+struct export_metal_create_info {
+    uint32_t sType;
+    const void *next;
+    uint32_t export_type;
+};
+struct export_metal_objects_info {
+    uint32_t sType;
+    const void *next;
+};
+struct export_metal_texture_info {
+    uint32_t sType;
+    const void *next;
+    void *image;
+    void *image_view;
+    void *buffer_view;
+    uint32_t plane;
+    void *mtl_texture;
+};
+enum {
+    VK_STYPE_EXPORT_METAL_OBJECT_CREATE_INFO = 1000311000,
+    VK_STYPE_EXPORT_METAL_OBJECTS_INFO = 1000311001,
+    VK_STYPE_EXPORT_METAL_TEXTURE_INFO = 1000311006,
+    VK_EXPORT_METAL_TEXTURE_BIT = 0x00000008,
+    VK_STYPE_MEMORY_GET_METAL_HANDLE_INFO = 1000602002,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT = 0x00040000,
+};
+struct memory_get_metal_handle_info {
+    uint32_t sType;
+    const void *next;
+    uint64_t memory;
+    uint32_t handle_type;
+};
+
+static void *image_device_of(uint64_t image);
+static void *image_heap_texture(uint64_t image, uint32_t width, uint32_t height);
+
 // The guest's frame in `image`, rendered already: 1 when shown (or dropped while paused), 0 when it must go through X.
 // Shown while a rate is set (md_native_set_pace), that rate instead of 1: the guest paces its frames to it.
 // Bit 31 (0x80000000) notifies guest_wsi that md_native_x11_resize ran, so it checks window geometry right away.
@@ -536,11 +590,30 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     if (!present) return 0;
     if (__atomic_load_n(&paused, __ATOMIC_ACQUIRE)) return 1;  // no graphics work in the background
 #ifdef __APPLE__
-    if (!image_texture) return 0;  // a presenter there takes Metal textures only
+    if (!image_texture && !export_metal_objects && !(get_memory_metal_handle && metal_heap_texture))
+        return 0;  // a presenter there takes Metal textures only
 #endif
     note_present((uint64_t)image, width, height);
-    void *texture = image;  // without MoltenVK (the PC's tests), the image itself
-    if (image_texture) image_texture(image, &texture);
+    void *texture = image;  // without MoltenVK/KosmicKrisp (the PC's tests), the image itself
+    if (image_texture) {
+        image_texture(image, &texture);
+    } else if (export_metal_objects) {
+        void *dev = image_device_of((uint64_t)image);
+        if (!dev) dev = __atomic_load_n(&export_device, __ATOMIC_ACQUIRE);
+        texture = NULL;
+        if (dev) {
+            struct export_metal_texture_info tex = {
+                .sType = VK_STYPE_EXPORT_METAL_TEXTURE_INFO, .image = image, .plane = 1 /* COLOR */,
+            };
+            struct export_metal_objects_info info = {
+                .sType = VK_STYPE_EXPORT_METAL_OBJECTS_INFO, .next = &tex,
+            };
+            export_metal_objects(dev, &info);
+            texture = tex.mtl_texture;
+        }
+    } else if (get_memory_metal_handle && metal_heap_texture) {
+        texture = image_heap_texture((uint64_t)image, width, height);
+    }
     if (!texture || !present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
     uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
     uint32_t ret = hz ? hz : 1;
@@ -634,7 +707,10 @@ static struct { uint64_t view, image; } views[1u << VIEW_BITS];
 #define IMAGE_BITS 14
 struct image_state {
     uint64_t image, area;
-    uint32_t usage, format, width, height;
+    void *device;
+    uint64_t memory, memory_offset;
+    void *mtl_texture;  // retained id<MTLTexture> aliased onto KosmicKrisp's exported MTLHeap
+    uint32_t flags, usage, format, width, height;
     uint8_t pending;  // 0, or 1 + COLOUR/DEPTH: stored by a pass and not used since
     uint8_t dropped;  // that store was made DONT_CARE by the prediction
     int16_t key;      // the prediction slot of the pass that stored it, or -1
@@ -990,11 +1066,90 @@ static void host_copy_image_to_buffer2(void *cb, const void *info) {
     copy_image_to_buffer2(cb, info);
 }
 
-// Images and views: what a pass's views name. VkImageCreateInfo and VkImageViewCreateInfo, as far as needed.
+static void *image_device_of(uint64_t image) {
+    pthread_mutex_lock(&pass_lock);
+    struct image_state *e = image_entry(image, 0);
+    void *dev = e ? e->device : NULL;
+    pthread_mutex_unlock(&pass_lock);
+    return dev;
+}
+
+static void release_cached_texture(struct image_state *e) {
+    if (e && e->mtl_texture) {
+        if (metal_release_texture) metal_release_texture(e->mtl_texture);
+        e->mtl_texture = NULL;
+    }
+}
+
+static void release_device_textures(void *device) {
+    if (!device) return;
+    pthread_mutex_lock(&pass_lock);
+    for (size_t i = 0; i < (1u << IMAGE_BITS); i++) {
+        if (images[i].device == device) {
+            release_cached_texture(&images[i]);
+            images[i].memory = 0;
+            images[i].memory_offset = 0;
+            images[i].device = NULL;
+        }
+    }
+    pthread_mutex_unlock(&pass_lock);
+}
+
+static void *image_heap_texture(uint64_t image, uint32_t width, uint32_t height) {
+    pthread_mutex_lock(&pass_lock);
+    struct image_state *e = image_entry(image, 0);
+    if (!e || !e->memory) {
+        pthread_mutex_unlock(&pass_lock);
+        return NULL;
+    }
+    if (e->mtl_texture) {
+        void *tex = e->mtl_texture;
+        pthread_mutex_unlock(&pass_lock);
+        return tex;
+    }
+    void *dev = e->device ? e->device : __atomic_load_n(&export_device, __ATOMIC_ACQUIRE);
+    uint64_t memory = e->memory, offset = e->memory_offset;
+    uint32_t format = e->format, usage = e->usage, flags = e->flags;
+    uint32_t w = e->width ? e->width : width, h = e->height ? e->height : height;
+    pthread_mutex_unlock(&pass_lock);
+    if (!dev || !get_memory_metal_handle || !metal_heap_texture) return NULL;
+    struct memory_get_metal_handle_info info = {
+        .sType = VK_STYPE_MEMORY_GET_METAL_HANDLE_INFO,
+        .memory = memory,
+        .handle_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT,
+    };
+    void *mtl_heap = NULL;
+    if (get_memory_metal_handle(dev, &info, &mtl_heap) != 0 || !mtl_heap) return NULL;
+    void *tex = metal_heap_texture(mtl_heap, offset, w, h, format, usage, flags);
+    if (!tex) return NULL;
+    pthread_mutex_lock(&pass_lock);
+    e = image_entry(image, 0);
+    if (e && e->memory == memory && !e->mtl_texture) {
+        e->mtl_texture = tex;
+    } else if (e && e->mtl_texture) {
+        if (metal_release_texture) metal_release_texture(tex);
+        tex = e->mtl_texture;
+    } else {
+        if (metal_release_texture) metal_release_texture(tex);
+        tex = NULL;
+    }
+    pthread_mutex_unlock(&pass_lock);
+    return tex;
+}
+
+// Images and views: what a pass's views name. Full VkImageCreateInfo (88 bytes) so VK_EXT_metal_objects can be
+// chained onto presentable 2D BGRA8 images for Metal ICDs that support it.
 struct image_create {
     uint32_t sType;
     const void *next;
-    uint32_t flags, type, format, width, height, depth, levels, layers, samples, tiling, usage;
+    uint32_t flags, type, format, width, height, depth, levels, layers, samples, tiling, usage, sharing, queue_count;
+    const uint32_t *queues;
+    uint32_t initial_layout;
+};
+struct bind_image_memory_info {
+    uint32_t sType;
+    const void *next;
+    uint64_t image, memory, memory_offset;
 };
 struct view_create {
     uint32_t sType;
@@ -1002,21 +1157,93 @@ struct view_create {
     uint32_t flags;
     uint64_t image;
 };
+_Static_assert(sizeof(struct image_create) == 88, "VkImageCreateInfo");
+_Static_assert(sizeof(struct bind_image_memory_info) == 40, "VkBindImageMemoryInfo");
 _Static_assert(sizeof(struct rendering_info) == 72 && sizeof(struct rendering_attachment) == 72, "VkRenderingInfo");
 typedef int (*create_function)(void *device, const void *info, const void *allocator, uint64_t *out);
+typedef void (*destroy_image_function)(void *device, uint64_t image, const void *allocator);
+typedef int (*bind_image_function)(void *device, uint64_t image, uint64_t memory, uint64_t offset);
+typedef int (*bind_image2_function)(void *device, uint32_t count, const void *infos);
 static create_function create_image, create_image_view;
+static destroy_image_function destroy_image;
+static bind_image_function bind_image_memory;
+static bind_image2_function bind_image_memory2, bind_image_memory2_khr;
 
 static int host_create_image(void *device, const void *info, const void *allocator, uint64_t *out) {
-    int result = create_image(device, info, allocator, out);
     const struct image_create *c = info;
+    struct image_create copy;
+    struct export_metal_create_info export_ci;
+    const void *use_info = info;
+    if (!image_texture && export_metal_objects && c && c->type == 1 && c->levels == 1 && c->layers == 1 &&
+        (c->usage & 0x05u) == 0x05u && (c->format == 44 || c->format == 50)) {
+        copy = *c;
+        export_ci = (struct export_metal_create_info){
+            .sType = VK_STYPE_EXPORT_METAL_OBJECT_CREATE_INFO, .next = c->next,
+            .export_type = VK_EXPORT_METAL_TEXTURE_BIT,
+        };
+        copy.next = &export_ci;
+        use_info = &copy;
+    }
+    int result = create_image(device, use_info, allocator, out);
     if (result || !c || !out) return result;
     pthread_mutex_lock(&pass_lock);
     struct image_state *image = image_entry(*out, 1);
     if (image) {
-        *image = (struct image_state){.image = *out, .key = -1};
-        image->usage = c->usage, image->format = c->format, image->width = c->width, image->height = c->height;
+        release_cached_texture(image);
+        *image = (struct image_state){.image = *out, .device = device, .flags = c->flags, .usage = c->usage,
+                                      .format = c->format, .width = c->width, .height = c->height, .key = -1};
     }
     pthread_mutex_unlock(&pass_lock);
+    return result;
+}
+
+static void host_destroy_image(void *device, uint64_t image, const void *allocator) {
+    if (image) {
+        pthread_mutex_lock(&pass_lock);
+        struct image_state *e = image_entry(image, 0);
+        if (e) {
+            release_cached_texture(e);
+            e->memory = 0;
+            e->memory_offset = 0;
+            e->device = NULL;
+        }
+        pthread_mutex_unlock(&pass_lock);
+    }
+    destroy_image(device, image, allocator);
+}
+
+static void note_image_bind(uint64_t image, uint64_t memory, uint64_t offset) {
+    pthread_mutex_lock(&pass_lock);
+    struct image_state *e = image_entry(image, 0);
+    if (e) {
+        release_cached_texture(e);
+        e->memory = memory;
+        e->memory_offset = offset;
+    }
+    pthread_mutex_unlock(&pass_lock);
+}
+
+static int host_bind_image_memory(void *device, uint64_t image, uint64_t memory, uint64_t offset) {
+    int result = bind_image_memory(device, image, memory, offset);
+    if (!result) note_image_bind(image, memory, offset);
+    return result;
+}
+
+static int host_bind_image_memory2(void *device, uint32_t count, const void *infos) {
+    int result = bind_image_memory2(device, count, infos);
+    if (!result && infos) {
+        const struct bind_image_memory_info *b = infos;
+        for (uint32_t i = 0; i < count; i++) note_image_bind(b[i].image, b[i].memory, b[i].memory_offset);
+    }
+    return result;
+}
+
+static int host_bind_image_memory2_khr(void *device, uint32_t count, const void *infos) {
+    int result = bind_image_memory2_khr(device, count, infos);
+    if (!result && infos) {
+        const struct bind_image_memory_info *b = infos;
+        for (uint32_t i = 0; i < count; i++) note_image_bind(b[i].image, b[i].memory, b[i].memory_offset);
+    }
     return result;
 }
 
@@ -1109,8 +1336,11 @@ static void trace_submit(void *queue, uint32_t count, const void *infos, int ver
 
 // `function` itself, or for a queue submission the one that waits at the gate before calling it, or for the start of
 // a dynamic render pass, a barrier, a copy, a clear or an image or view creation the one that follows stores.
+static int host_create_device(void *physical, const void *info, const void *allocator, void **device);
+
 static void *gated(const char *name, void *function) {
     if (!function) return NULL;
+    if (!strcmp(name, "vkCreateDevice")) return create_device = (int (*)(void *, const void *, const void *, void **))function, (void *)host_create_device;
     if (!strcmp(name, "vkQueueSubmit")) return submit = (submit_function)function, (void *)host_submit;
     if (!strcmp(name, "vkQueueSubmit2")) return submit2 = (submit_function)function, (void *)host_submit2;
     if (!strcmp(name, "vkQueueSubmit2KHR")) return submit2_khr = (submit_function)function, (void *)host_submit2_khr;
@@ -1136,6 +1366,10 @@ static void *gated(const char *name, void *function) {
     WRAP("vkCmdBlitImage2", blit_image2, info2_function, host_blit_image2);
     WRAP("vkCmdCopyImageToBuffer2", copy_image_to_buffer2, info2_function, host_copy_image_to_buffer2);
     WRAP("vkCreateImage", create_image, create_function, host_create_image);
+    WRAP("vkDestroyImage", destroy_image, destroy_image_function, host_destroy_image);
+    WRAP("vkBindImageMemory", bind_image_memory, bind_image_function, host_bind_image_memory);
+    WRAP("vkBindImageMemory2", bind_image_memory2, bind_image2_function, host_bind_image_memory2);
+    WRAP("vkBindImageMemory2KHR", bind_image_memory2_khr, bind_image2_function, host_bind_image_memory2_khr);
     WRAP("vkCreateImageView", create_image_view, create_function, host_create_image_view);
 #undef WRAP
     return function;
@@ -1241,14 +1475,93 @@ void md_vk_call_report(char *out, size_t cap, double seconds) {
     if (out[n - 1] == ',') out[n - 1] = 0;
 }
 
+struct device_create {
+    uint32_t sType;
+    const void *next;
+    uint32_t flags, queue_count;
+    const void *queues;
+    uint32_t layer_count;
+    const char *const *layers;
+    uint32_t ext_count;
+    const char *const *exts;
+    const void *features;
+};
+_Static_assert(sizeof(struct device_create) == 72, "VkDeviceCreateInfo");
+
+static bool physical_has_ext(void *physical, const char *want) {
+    if (!enum_device_exts) return false;
+    uint32_t n = 0;
+    if (enum_device_exts(physical, NULL, &n, NULL) < 0 || !n) return false;
+    struct { char name[256]; uint32_t spec; } *props = calloc(n, 260);
+    if (!props) return false;
+    bool found = false;
+    if (enum_device_exts(physical, NULL, &n, props) >= 0) {
+        for (uint32_t i = 0; i < n && !found; i++) found = !strcmp(props[i].name, want);
+    }
+    free(props);
+    return found;
+}
+
+static int host_create_device(void *physical, const void *info, const void *allocator, void **device) {
+    const struct device_create *orig = info;
+    struct device_create copy;
+    const char **exts = NULL;
+    const void *use_info = info;
+    const char *metal_ext = NULL;
+    if (!image_texture && orig) {
+        if (physical_has_ext(physical, "VK_EXT_metal_objects")) metal_ext = "VK_EXT_metal_objects";
+        else if (physical_has_ext(physical, "VK_EXT_external_memory_metal")) metal_ext = "VK_EXT_external_memory_metal";
+    }
+    if (metal_ext) {
+        bool already = false;
+        for (uint32_t i = 0; i < orig->ext_count; i++)
+            if (!strcmp(orig->exts[i], metal_ext)) already = true;
+        if (!already) {
+            exts = calloc(orig->ext_count + 1, sizeof(*exts));
+            if (exts) {
+                for (uint32_t i = 0; i < orig->ext_count; i++) exts[i] = orig->exts[i];
+                exts[orig->ext_count] = metal_ext;
+                copy = *orig;
+                copy.ext_count = orig->ext_count + 1;
+                copy.exts = exts;
+                use_info = &copy;
+            }
+        }
+    }
+    int result = create_device(physical, use_info, allocator, device);
+    free(exts);
+    if (!result && device && *device && device_proc) {
+        for (int i = 0; i < MD_VK_COUNT; i++) {
+            md_native_hostcall *call = &table[MD_VK_FIRST + MD_VK_HELPERS + i];
+            if (!call->fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest)
+                call->fn = gated(md_vk_functions[i].name, device_proc(*device, md_vk_functions[i].name));
+        }
+        if (!image_texture) {
+            void *exp = device_proc(*device, "vkExportMetalObjectsEXT");
+            if (exp) export_metal_objects = (void (*)(void *, void *))exp;
+            void *gmh = device_proc(*device, "vkGetMemoryMetalHandleEXT");
+            if (gmh) get_memory_metal_handle = (int (*)(void *, const void *, void **))gmh;
+            if (exp || gmh) __atomic_store_n(&export_device, *device, __ATOMIC_RELEASE);
+        }
+    }
+    return result;
+}
+
 // A Linux loader exports only the core and window system functions: the rest come from its GetInstanceProcAddr once
-// there is an instance. MoltenVK, linked directly, exports what it implements.
+// there is an instance. A Vulkan ICD (KosmicKrisp) exports only vk_icdGetInstanceProcAddr. MoltenVK, linked directly,
+// exports what it implements.
 static int host_create_instance(const void *info, const void *allocator, void **instance) {
     int result = create_instance(info, allocator, instance);
-    for (int i = 0; !result && instance_proc && i < MD_VK_COUNT; i++) {
-        md_native_hostcall *call = &table[MD_VK_FIRST + MD_VK_HELPERS + i];
-        if (!call->fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest)
-            call->fn = gated(md_vk_functions[i].name, instance_proc(*instance, md_vk_functions[i].name));
+    if (!result && instance && *instance && instance_proc) {
+        if (!device_proc) device_proc = (void *(*)(void *, const char *))instance_proc(*instance, "vkGetDeviceProcAddr");
+        if (!enum_device_exts)
+            enum_device_exts = (int (*)(void *, const char *, uint32_t *, void *))instance_proc(
+                *instance, "vkEnumerateDeviceExtensionProperties");
+        for (int i = 0; i < MD_VK_COUNT; i++) {
+            md_native_hostcall *call = &table[MD_VK_FIRST + MD_VK_HELPERS + i];
+            if (!call->fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest)
+                call->fn = gated(md_vk_functions[i].name, instance_proc(*instance, md_vk_functions[i].name));
+        }
     }
     return result;
 }
@@ -1260,15 +1573,40 @@ const char *md_vk_host_call_name(size_t index) {
 
 const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcall *gl, size_t gl_count,
                                            size_t *count) {
+    pthread_mutex_lock(&pass_lock);
+    for (size_t i = 0; i < (1u << IMAGE_BITS); i++) release_cached_texture(&images[i]);
+    memset(images, 0, sizeof(images));
+    memset(views, 0, sizeof(views));
+    pthread_mutex_unlock(&pass_lock);
+    memset(table, 0, sizeof(table));
+    memset(fast, 0, sizeof(fast));
+    image_texture = NULL;
+    instance_proc = NULL;
+    device_proc = NULL;
+    create_instance = NULL;
+    create_device = NULL;
+    enum_device_exts = NULL;
+    export_metal_objects = NULL;
+    get_memory_metal_handle = NULL;
+    __atomic_store_n(&export_device, NULL, __ATOMIC_RELEASE);
     if (gl && gl_count <= MD_VK_FIRST) memcpy(table, gl, gl_count * sizeof(*gl));
     table[MD_VK_FIRST] = (md_native_hostcall){(const void *)host_has, "uu"};
     table[MD_VK_FIRST + 1] = (md_native_hostcall){(const void *)host_device_has, "upu"};
     table[MD_VK_FIRST + 2] = (md_native_hostcall){(const void *)host_present, "upuu"};
+    int (*negotiate)(uint32_t *) = (int (*)(uint32_t *))dlsym(vulkan, "vk_icdNegotiateLoaderICDInterfaceVersion");
+    if (negotiate) {
+        uint32_t ver = 5;
+        negotiate(&ver);
+    }
     image_texture = (void (*)(void *, void **))dlsym(vulkan, "vkGetMTLTextureMVK");
     instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetInstanceProcAddr");
+    if (!instance_proc) instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vk_icdGetInstanceProcAddr");
     device_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetDeviceProcAddr");
+    enum_device_exts = (int (*)(void *, const char *, uint32_t *, void *))dlsym(vulkan, "vkEnumerateDeviceExtensionProperties");
     for (int i = 0; i < MD_VK_COUNT; i++) {
         void *fn = md_vk_functions[i].refused ? NULL : dlsym(vulkan, md_vk_functions[i].name);
+        if (!fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest && instance_proc)
+            fn = instance_proc(NULL, md_vk_functions[i].name);
         if (fn && !strcmp(md_vk_functions[i].name, "vkCreateInstance")) {
             create_instance = (int (*)(const void *, const void *, void **))fn;
             fn = (void *)host_create_instance;
