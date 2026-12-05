@@ -90,6 +90,9 @@ struct md_stats {
     _Atomic uint64_t write_faults, write_fault_ns;
     uint64_t remade;  // blocks translated again from the same instructions as before
     uint64_t x18_insns;  // guest instructions that use x18, each emulated with borrowed registers (x18_begin)
+    // Blocks given a check entry that borrows a register dead on entry (emit_fast_check), and guest addresses made with
+    // adrp from the translation (near) or with a mov sequence (far).
+    uint64_t fast_checks, near_addresses, far_addresses;
     // Cache lines a program that keeps its own instruction cache coherent said it wrote (ic ivau), and the
     // translations that retired.
     _Atomic uint64_t ic_lines, ic_blocks;

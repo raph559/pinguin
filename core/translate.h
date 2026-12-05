@@ -6,7 +6,8 @@
 int md_cache_init(size_t jit_bytes);
 
 // Returns the RX address of the block for guest_pc, translating it when needed.
-// The returned entry loads guest x16/x17 from the context (the dispatcher and lookup path).
+// The returned entry loads guest x16/x17 from the context, which x16 holds on every way in (the dispatcher and lookup
+// path).
 void *md_translate(uint64_t guest_pc);
 
 // Tests: called with every instruction word the translator emits (not exit records or literals).
@@ -50,6 +51,26 @@ uint64_t md_cache_guest_pc(uint64_t host_pc);
 // For the profiler: how much of the translated word at host_pc is the translator's own addition, in thousandths. A word
 // of a guest instruction that took n words counts (n - 1) / n; the prologue, check entries and exit stubs count whole.
 unsigned md_cache_added_share(uint64_t host_pc);
+// Where the translator's words at host_pc come from: what the profiler splits added time by.
+enum md_added_kind {
+    MD_ADDED_NONE,      // a guest instruction copied as it is
+    MD_ADDED_CHECK,     // check entries (backward chains: a loop's way round)
+    MD_ADDED_PROLOGUE,  // block entries and their retiring word
+    MD_ADDED_STUBS,     // exit stubs, self-checks, after the body
+    MD_ADDED_RETURN,    // ret
+    MD_ADDED_INDIRECT,  // br, blr
+    MD_ADDED_CALL,      // bl, its landing included
+    MD_ADDED_BRANCH,    // b, b.cond, cbz, tbz
+    MD_ADDED_X18,       // guest instructions using x18
+    MD_ADDED_ADDRESS,   // adr, adrp, literal loads
+    MD_ADDED_TPIDR,     // mrs/msr tpidr_el0
+    MD_ADDED_SYSCALL,   // svc, host call stubs
+    MD_ADDED_OTHER,     // every other exit (ic ivau, id registers, undefined)
+    MD_ADDED_KINDS
+};
+extern const char *const md_added_kind_name[MD_ADDED_KINDS];
+// md_cache_added_share's share at host_pc, and its kind.
+enum md_added_kind md_cache_added_where(uint64_t host_pc, unsigned *share);
 // For a fault at host_pc, before the registers x (x0 to x30) and sp are saved as the guest's: gives back what the
 // translation of that instruction had borrowed. Safe in a fault handler.
 void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, uint64_t *sp);

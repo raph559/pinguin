@@ -4,6 +4,21 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 225
+
+- Fewer words added by the ARM64 translator (`core/translate.c`, `core/a64.c`, `core/entry_darwin.S`, `core/entry_linux.S`):
+  - Every way into a block now holds the context in x16 (`md_enter`, the lookups, chains). The prologue is one `ldp x16, x17, [x16, #CTX_X16]` instead of two words.
+  - Fast check entry: a register the block writes before reading it is free on entry (`a64_reads_writes`). The block's check entry then loads the exit request into it and branches to the body: 4 words instead of 16 with a spill and reload. Retiring a block and forwarding to its newer translation also patch the check entry. On 73 % of blocks in the Minecraft bench (110 000 of 150 000). `MD_NATIVE_FAST_CHECKS=0` turns it off.
+  - Addresses within 4 GiB (ADR, ADRP, literal loads, the return address of BL and BLR) are made with `adrp` (and `add`, or the load's own offset) instead of up to four `movz`/`movk`. In the bench, 50 000 near and 22 000 far. `MD_NATIVE_FAR_ADDRESSES=1` turns it off.
+  - Fixed: a literal load into xzr was translated to `ldr xzr, [sp]` (a read at the wrong address). It now loads through a scratch register.
+- Profiler (`core/profile.c`, `core/syscall.c`): the words added by the translator are split by kind (check entries, prologues, exit stubs, returns, indirect jumps, calls, branches, x18, addresses, tpidr, syscalls). A thread is profiled from 5 % of a core instead of 25 %, so Mesa's own threads (5-15 % each) are seen.
+- Bench option `moltenvk` (`ios/App/main.m`, `ios/App/PinguinEngine.{h,m}`) forces MoltenVK for one bench, as `kosmickrisp` forces KosmicKrisp. The `vulkanDriver` preference override did not reach the app.
+- PC: unit tests in all modes (both optimizations on and off), Java under FEX 3 min right, native suite 47 of 47.
+- iPhone 16 Pro, Minecraft bench (`default+repeat-world+120`, profiled), against 224:
+  - KosmicKrisp: average 42.9 fps vs 41.9, 1 % low 18.5 vs 13.6, longest frame 192 ms vs 442 ms, guest CPU 134 % vs 143 % of a core, energy per frame 148 mJ vs 160 mJ. 225 started 1.6 °C cooler (30.3 °C vs 31.9 °C).
+  - Added words stay 66-85 % of the samples in translated code. The largest kind is "prologues" (14-61 %), which also counts the word every chain lands on, so it is mostly the cost of entering a block. Then branches (3-39 %), check entries (3-20 %), x18 (1-15 %), returns (3-12 %).
+- MoltenVK against KosmicKrisp, both on 225: 118 fps vs 42.9 (frames every 8.3 ms vs 25 ms), RAM 1.9 GB vs 2.8 GB, energy per frame 53 mJ vs 148 mJ. Under MoltenVK the game holds the 120 Hz cap with the GPU 42-74 % busy. Translated Linux libraries, mostly libgallium (Mesa/Zink), take about 0.1-0.25 of a core of 1.0-1.9. So Mesa is not worth porting to native Mach-O for now (the masterplan's 20 % threshold on a CPU-bound game is not reached).
+
 ### Build 224
 
 - FEX no longer holds its code invalidation lock while it compiles (`tools/fex/build-fex.sh`, fork commit `4890e7d0e`). Before, a write to x86 code (a write fault on a protected code page) waited for every compile in flight. Decoding and ARM64 code generation now run without the lock. A block is committed only if no invalidation recorded since its entry page was protected overlaps its pages; otherwise it is compiled again, with the lock held after three tries. `fork()` waits for compiles in flight.

@@ -346,6 +346,7 @@ static long frame_rate(void) {
 
 - (NSString *)activeVulkanDriver {
     if (self.benchSettings & PinguinBenchKosmicKrisp) return @"kosmickrisp";
+    if (self.benchSettings & PinguinBenchMoltenVK) return @"moltenvk";
     return PinguinVulkanDriver();
 }
 
@@ -1211,9 +1212,15 @@ static void release_metal_heap_texture(void *mtl_texture) {
                                               (lookups - last_lookups) / 10]];
         // The translation cache: how full it is, the chains made through records because their target was out of a
         // direct branch's reach, and how long reserving it took (the debugger prepares its pages then).
-        [self emit:[NSString stringWithFormat:@"cache: %llu MB used, %llu far chains, reserved in %llu ms",
+        // Of the blocks translated, those whose loop check borrows a register they overwrite (cheaper), and the
+        // guest addresses made with adrp from the translation (near) or with a mov sequence (far).
+        [self emit:[NSString stringWithFormat:@"cache: %llu MB used, %llu far chains, reserved in %llu ms; "
+                                              @"%llu of %llu blocks with a fast check entry; addresses %llu near, "
+                                              @"%llu far",
                                               (uint64_t)md_cache_used() >> 20, md_stats.far_chains,
-                                              md_stats.cache_init_ms]];
+                                              md_stats.cache_init_ms, md_stats.fast_checks,
+                                              md_stats.blocks_translated, md_stats.near_addresses,
+                                              md_stats.far_addresses]];
         // Where translation time goes: waiting for the translator's lock, translating while holding it, and of
         // that, write-protecting the source pages. A busy lock is what translating in parallel would help.
         uint64_t wait = md_stats.lock_wait_ns, emit = md_stats.emit_ns, watch = md_stats.watch_ns;

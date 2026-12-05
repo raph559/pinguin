@@ -28,6 +28,7 @@ struct md_profile {
     uint64_t fex_added;       // of those, the translator's own words (thousandths, md_cache_added_share)
     uint32_t from_files;      // samples in translated code from files: FEX's C++ (its compiler) and libraries
     uint64_t files_added;     // of those, the translator's own words (thousandths)
+    uint64_t files_added_by[MD_ADDED_KINDS];  // the same split by what the words translate (md_cache_added_where)
     uint64_t pool_x28;        // x28 at the last sample in FEX's code run as it is: FEX's x86 state
     struct { uint64_t key; uint32_t n; } slot[SLOTS];
 };
@@ -94,8 +95,11 @@ static void sample_proc(struct md_proc *p, void *arg) {
             t->profile->fex_output++;
             t->profile->fex_added += md_cache_added_share(pc);
         } else if (translated) {
+            unsigned share;
+            enum md_added_kind kind = md_cache_added_where(pc, &share);
             t->profile->from_files++;
-            t->profile->files_added += md_cache_added_share(pc);
+            t->profile->files_added += share;
+            t->profile->files_added_by[kind] += share;
         }
     }
     pthread_mutex_unlock(&p->lock);
@@ -217,6 +221,16 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
         n += snprintf(line + n, sizeof(line) - (size_t)n, "; in translated code from files, %u%% on added words",
                       (unsigned)(prof->files_added / 10 / prof->from_files));
     md_log(p, "%s", line);
+    // Which of the translator's patterns those added words belong to, in % of the time in translated code from files.
+    if (prof->from_files >= 20) {
+        n = snprintf(line, sizeof(line), "profile tid %d added words:", t->tid);
+        for (int k = 1; k < MD_ADDED_KINDS && n < (int)sizeof(line) - 40; k++) {
+            unsigned pct = (unsigned)(prof->files_added_by[k] / 10 / prof->from_files);
+            if (pct) n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", md_added_kind_name[k], pct);
+        }
+        if (line[n - 1] == ',') line[--n] = 0;
+        if (line[n - 1] != ':') md_log(p, "%s", line);
+    }
     n = snprintf(line, sizeof(line), "profile tid %d top:", t->tid);
     for (int k = 0; k < TOP && top[k].n && n < (int)sizeof(line) - 80; k++) {
         char where[160];
@@ -239,6 +253,7 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
     }
     prof->samples = prof->dropped = prof->fex_output = prof->from_files = 0;
     prof->fex_added = prof->files_added = 0;
+    memset(prof->files_added_by, 0, sizeof(prof->files_added_by));
     memset(prof->slot, 0, sizeof(prof->slot));
 }
 

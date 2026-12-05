@@ -1,9 +1,11 @@
 #include "mdtest.h"
 #include "dispatch.h"
 #include "translate.h"
+#include <pthread.h>
 #include <sched.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static uint64_t last_nr, last_x0, calls;
 static bool yield_in_syscall;
@@ -454,4 +456,112 @@ MD_TEST(invalidate_range_retires_overlapping_blocks) {
     MD_EXPECT(md_cache_lookup(base + 256) == NULL);
     md_cache_invalidate_all();
     free(code);
+}
+
+// A loop whose block writes a register before reading it gets the cheaper check entry (emit_fast_check), and still
+// adds up right, chained or not.
+MD_TEST(fast_check_entry) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800000,  // mov x0, #0
+        0xd2800c81,  // mov x1, #100
+        0xd2800062,  // L: mov x2, #3      (x2 is dead on entry)
+        0x8b020000,  // add x0, x0, x2
+        0xf1000421,  // subs x1, x1, #1
+        0x54ffffa1,  // b.ne L
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    md_cache_invalidate_all();
+    uint64_t before = md_stats.fast_checks;
+    uint32_t *code = guest_code(words, 8);
+    run(code);
+    MD_EXPECT_EQ(last_x0, 300);
+    const char *fast = getenv("MD_NATIVE_FAST_CHECKS");
+    if (!fast || strcmp(fast, "0")) MD_EXPECT(md_stats.fast_checks > before);
+    uint64_t exits = md_stats.lookup_exits;
+    run(code);
+    MD_EXPECT_EQ(last_x0, 300);
+    MD_EXPECT_EQ(md_stats.lookup_exits - exits, 0);
+    free(code);
+}
+
+// A thread asked to leave (signals, exit_group, resets) leaves a loop through its fast check entry with guest x16 and
+// x17 saved, and goes on with them.
+static _Atomic int exits_served, loop_done;
+static void count_exit(md_ctx *ctx) { (void)ctx; exits_served++; }
+
+static void *keep_asking(void *arg) {
+    md_ctx *ctx = arg;
+    while (!loop_done) {
+        __atomic_store_n(&ctx->exit_request, 1, __ATOMIC_RELEASE);
+        struct timespec t = {0, 2000000};
+        nanosleep(&t, NULL);
+    }
+    return NULL;
+}
+
+MD_TEST(fast_check_entry_leaves_on_request) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800000,  // mov x0, #0
+        0xd2896801,  // mov x1, #0x4b40
+        0xf2a00261,  // movk x1, #0x13, lsl #16   (1264448 turns)
+        0xd28000f0,  // mov x16, #7
+        0xd2800171,  // mov x17, #11
+        0xd2800062,  // L: mov x2, #3      (x2 is dead on entry)
+        0x8b020000,  // add x0, x0, x2
+        0x8b100000,  // add x0, x0, x16
+        0xcb110000,  // sub x0, x0, x17
+        0x91001000,  // add x0, x0, #4     (3 a turn in all)
+        0xf1000421,  // subs x1, x1, #1
+        0x54ffff41,  // b.ne L
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    md_cache_invalidate_all();
+    uint32_t *code = guest_code(words, 14);
+    static md_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.pc = (uint64_t)(uintptr_t)code;
+    ctx.sp = (uint64_t)(uintptr_t)&guest_stack[4096];
+    exits_served = 0;
+    loop_done = 0;
+    md_after_exit = count_exit;
+    pthread_t asker;
+    MD_EXPECT_EQ(pthread_create(&asker, NULL, keep_asking, &ctx), 0);
+    md_run_thread(&ctx, record_syscall);
+    loop_done = 1;
+    pthread_join(asker, NULL);
+    md_after_exit = NULL;
+    MD_EXPECT_EQ(last_x0, 3ull * 1264448);
+    MD_EXPECT_EQ(ctx.x[16], 7);
+    MD_EXPECT_EQ(ctx.x[17], 11);
+    MD_EXPECT(exits_served > 0);
+    free(code);
+}
+
+// Literal loads of every size, aligned or not for an adrp + ldr pair, and one to the zero register, which must not
+// become an access through sp.
+MD_TEST(literal_loads) {
+    setup();
+    static const uint32_t words[] = {
+        0x580000e0,  // ldr x0, +28     (words[7], 4 bytes off 8-byte alignment)
+        0x180000e1,  // ldr w1, +28     (words[8])
+        0x980000e2,  // ldrsw x2, +28   (words[9])
+        0x5800009f,  // ldr xzr, +16    (words[7])
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0x00000000,
+        0x89abcdef, 0x01234567, 0x80000000,
+    };
+    md_cache_invalidate_all();
+    sp_based_words = 0;
+    md_translate_emit_hook = count_sp_based;
+    md_ctx *ctx = run(guest_code(words, 10));
+    md_translate_emit_hook = NULL;
+    MD_EXPECT_EQ(sp_based_words, 0);
+    MD_EXPECT_EQ(ctx->x[0], 0x0123456789abcdefull);
+    MD_EXPECT_EQ(ctx->x[1], 0x01234567);
+    MD_EXPECT_EQ(ctx->x[2], 0xffffffff80000000ull);
 }

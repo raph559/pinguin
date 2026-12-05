@@ -46,6 +46,7 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchDepthPredict = 1 << 12,
     PinguinBenchFrameGeneration = 1 << 13,  // the screen makes a frame between each two (FrameGen.h); set by the app
     PinguinBenchKosmicKrisp = 1 << 14,      // override Vulkan driver to KosmicKrisp for this benchmark
+    PinguinBenchMoltenVK = 1 << 15,         // override Vulkan driver to MoltenVK for this benchmark
 };
 
 // Runs Linux programs from the bundled NativeRoot through Pinguin. Output lines are prefixed "MD NATIVE " and go to

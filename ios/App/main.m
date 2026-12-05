@@ -2550,7 +2550,7 @@ static NSArray<NSString *> *benchOutputs(void) {
         NSSet *allowed = [NSSet setWithArray:[benchOutputs() arrayByAddingObjectsFromArray:
             @[@"default", @"control", @"light", @"mesa", @"async", @"pools", @"push", @"60", @"120", @"eager", @"no-fbo", @"long",
               @"repeat-quay", @"repeat-world", @"cache-endurance", @"cache192", @"no-pc-sampler", @"pass-trace",
-              @"zs-predict", @"framegen", @"passes", @"kosmickrisp"]]];
+              @"zs-predict", @"framegen", @"passes", @"kosmickrisp", @"moltenvk"]]];
         for (NSString *entry in [plan componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
             if (!entry.length) continue;
             if (![[NSSet setWithArray:[entry componentsSeparatedByString:@"+"]] isSubsetOfSet:allowed]) {
@@ -2632,6 +2632,7 @@ static NSArray<NSString *> *benchOutputs(void) {
     if ([options containsObject:@"zs-predict"]) settings |= PinguinBenchDepthPredict;
     if ([options containsObject:@"no-fbo"]) settings |= PinguinBenchNoFramebuffer;
     if ([options containsObject:@"kosmickrisp"]) settings |= PinguinBenchKosmicKrisp;
+    if ([options containsObject:@"moltenvk"]) settings |= PinguinBenchMoltenVK;
     CGSize pixels = display.nativeBounds.size;
     CGSize target = panel ? CGSizeMake(MAX(pixels.width, pixels.height), MIN(pixels.width, pixels.height)) : CGSizeMake(1280, 720);
     NSInteger percent = play ? 0 : [choice hasSuffix:@"75"] ? 75 : [choice hasSuffix:@"50"] ? 50 : 100;

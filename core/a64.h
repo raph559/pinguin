@@ -22,3 +22,8 @@ uint32_t a64_gpr_mask(uint32_t word);
 
 // When the instruction names x18, writes it with every x18 operand replaced by `scratch`.
 bool a64_uses_x18(uint32_t word, uint32_t *rewritten, unsigned scratch);
+
+// For the common integer instructions (arithmetic, logic, moves, bitfields, ordinary loads and stores), the general
+// registers x0..x30 the instruction reads and those it writes whole, and true. False for every other instruction: its
+// registers must then be taken as read (a64_gpr_mask).
+bool a64_reads_writes(uint32_t word, uint32_t *reads, uint32_t *writes);

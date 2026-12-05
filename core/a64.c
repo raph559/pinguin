@@ -192,6 +192,67 @@ uint32_t a64_gpr_mask(uint32_t w) {
     return mask;
 }
 
+static inline uint32_t reg_bit(uint32_t w, unsigned lo) {
+    unsigned r = bits(w, lo + 4, lo);
+    return r == 31 ? 0 : 1u << r;  // 31 is sp or the zero register, never one of x0..x30
+}
+
+bool a64_reads_writes(uint32_t w, uint32_t *reads, uint32_t *writes) {
+    uint32_t rd = reg_bit(w, 0), rn = reg_bit(w, 5), rm = reg_bit(w, 16), ra = reg_bit(w, 10);
+    uint32_t r = 0, wr = 0;
+    if ((w & 0x1c000000u) == 0x10000000u) {  // data processing, immediate
+        unsigned op1 = bits(w, 25, 23), opc = bits(w, 30, 29);
+        if (op1 == 2 || op1 == 4) { r = rn; wr = rd; }  // add/sub, logical
+        else if (op1 == 5 && opc != 1) { r = opc == 3 ? rd : 0; wr = rd; }  // movn, movz; movk keeps the rest
+        else if (op1 == 6 && opc != 3) { r = rn | (opc == 1 ? rd : 0); wr = rd; }  // sbfm, ubfm; bfm keeps the rest
+        else if (op1 == 7 && (w & 0x7fa00000u) == 0x13800000u) { r = rn | rm; wr = rd; }  // extr
+        else return false;
+    } else if ((w & 0x0e000000u) == 0x0a000000u) {  // data processing, register
+        unsigned op2 = bits(w, 24, 21);
+        if (!bits(w, 28, 28)) { r = rn | rm; wr = rd; }  // logical and add/sub, shifted or extended
+        else if (op2 == 0 && !bits(w, 15, 10)) { r = rn | rm; wr = rd; }  // adc, sbc
+        else if (op2 == 2) { r = rn | (bits(w, 11, 11) ? 0 : rm); }  // conditional compare
+        else if (op2 == 4 && !bits(w, 29, 29)) { r = rn | rm; wr = rd; }  // conditional select
+        else if (op2 == 6 && !bits(w, 30, 30)) { r = rn | rm; wr = rd; }  // 2-source
+        else if (op2 == 6 && !bits(w, 20, 16) && bits(w, 15, 10) <= 8) { r = rn; wr = rd; }  // rbit, rev, clz, ctz...
+        else if (op2 >= 8) { r = rn | rm | ra; wr = rd; }  // 3-source
+        else return false;
+    } else if ((w & 0x3a000000u) == 0x38000000u) {  // load/store register (not literal, not exclusive)
+        bool v = bits(w, 26, 26), unsigned_offset = bits(w, 24, 24);
+        unsigned size = bits(w, 31, 30), opc = bits(w, 23, 22);
+        bool load = opc != 0, prefetch = !v && size == 3 && opc == 2;
+        if (!v && ((size == 3 && opc == 3) || (size == 2 && opc == 3))) return false;
+        if (v && opc >= 2 && size) return false;  // only q registers use opc 2/3 (size 0)
+        r = rn;
+        if (!unsigned_offset) {
+            if (bits(w, 21, 21)) {
+                if (bits(w, 11, 10) != 2) return false;  // atomics, authenticated loads
+                r |= rm;  // register offset
+            } else if (bits(w, 10, 10)) {
+                wr |= rn;  // pre/post-index writeback
+            }
+        }
+        if (!load || v || prefetch) r |= v || prefetch ? 0 : reg_bit(w, 0);
+        else wr |= rd;
+    } else if ((w & 0x3a000000u) == 0x28000000u) {  // load/store pair
+        bool v = bits(w, 26, 26), load = bits(w, 22, 22);
+        unsigned opc = bits(w, 31, 30), mode = bits(w, 24, 23);
+        if (opc == 3) return false;
+        r = rn;
+        if (mode == 1 || mode == 3) wr |= rn;  // writeback
+        uint32_t pair = reg_bit(w, 0) | reg_bit(w, 10);
+        if (!v) {
+            if (load) wr |= pair;
+            else r |= pair;
+        }
+    } else {
+        return false;
+    }
+    *reads = r;
+    *writes = wr;
+    return true;
+}
+
 bool a64_uses_x18(uint32_t w, uint32_t *rewritten, unsigned scratch) {
     unsigned shift[4];
     unsigned n = gpr_fields(w, shift);

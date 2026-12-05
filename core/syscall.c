@@ -374,10 +374,10 @@ static void report_proc(struct md_proc *p, void *arg) {
         uint64_t now = md_host_thread_cpu_ns(t->host), used = now > t->cpu_ns_seen ? now - t->cpu_ns_seen : 0;
         t->cpu_ns_seen = now;
         all += used;
-        // Where it ran since the last report, if it was sampled; sampled from now on if it was busy (a quarter of a
-        // core or more).
+        // Where it ran since the last report, if it was sampled; sampled from now on if it was busy (a twentieth of a
+        // core or more: Mesa's own threads, which run translated Zink, use 5 to 15% each).
         md_profile_report(p, t);
-        t->profile_hot = elapsed && used * 4 >= elapsed;
+        t->profile_hot = elapsed && used * 20 >= elapsed;
         for (int k = 0; k < 8; k++) {
             if (used <= top[k].ns) continue;
             memmove(&top[k + 1], &top[k], (7 - (size_t)k) * sizeof(top[0]));

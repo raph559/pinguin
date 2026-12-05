@@ -69,10 +69,12 @@ md_enter:
     ldp x25, x26, [x0, #200]
     ldp x27, x28, [x0, #216]
     ldp x29, x30, [x0, #232]
+    // Every block entry finds the context in x16 (its prologue reloads guest x16/x17 from there).
     ldr x1, [x0, #8]
-    ldr x16, [x0, #CTX_ENTRY]
+    ldr x17, [x0, #CTX_ENTRY]
+    mov x16, x0
     ldr x0, [x0, #0]
-    br x16
+    br x17
     .size md_enter, . - md_enter
 
     .p2align 4

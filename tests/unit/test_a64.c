@@ -102,3 +102,56 @@ MD_TEST(x18_rewrite) {
     MD_EXPECT(!a64_uses_x18(0x8b020020, &out, 9));
     MD_EXPECT(!a64_uses_x18(0x3dc00012, &out, 9));
 }
+
+// What the translator knows an instruction reads and writes (a register written before it is read is dead on entry to
+// a block, and its check entry borrows it).
+static const struct { uint32_t word; bool known; uint32_t reads, writes; } rw[] = {
+    {0xd2800062, true, 0, 1u << 2},                                // mov x2, #3
+    {0xf2a00022, true, 1u << 2, 1u << 2},                          // movk x2, #1, lsl #16
+    {0x8b010000, true, 1u << 0 | 1u << 1, 1u << 0},                // add x0, x0, x1
+    {0x91002023, true, 1u << 1, 1u << 3},                          // add x3, x1, #8
+    {0xf9400425, true, 1u << 1, 1u << 5},                          // ldr x5, [x1, #8]
+    {0xf8408425, true, 1u << 1, 1u << 5 | 1u << 1},                // ldr x5, [x1], #8
+    {0xf9000425, true, 1u << 5 | 1u << 1, 0},                      // str x5, [x1, #8]
+    {0xa8c11c26, true, 1u << 1, 1u << 6 | 1u << 7 | 1u << 1},      // ldp x6, x7, [x1], #16
+    {0xa9be7bfd, true, 1u << 29 | 1u << 30, 0},                    // stp x29, x30, [sp, #-32]!
+    {0x3dc00020, true, 1u << 1, 0},                                // ldr q0, [x1]
+    {0xb3401c20, true, 1u << 1 | 1u << 0, 1u << 0},                // bfxil x0, x1, #0, #8
+    {0x9a820020, true, 1u << 1 | 1u << 2, 1u << 0},                // csel x0, x1, x2, eq
+    {0x9b020c20, true, 1u << 1 | 1u << 2 | 1u << 3, 1u << 0},      // madd x0, x1, x2, x3
+    {0xfa421020, true, 1u << 1 | 1u << 2, 0},                      // ccmp x1, x2, #0, ne
+    {0xf9800020, true, 1u << 1, 0},                                // prfm pldl1keep, [x1]
+    {0xb9800420, true, 1u << 1, 1u << 0},                          // ldrsw x0, [x1, #4]
+    {0xb8627820, true, 1u << 1 | 1u << 2, 1u << 0},                // ldr w0, [x1, x2, lsl #2]
+    {0xf1000421, true, 1u << 1, 1u << 1},                          // subs x1, x1, #1
+    {0xb8210062, false, 0, 0},                                     // ldadd w1, w2, [x3]
+    {0xc85f7c20, false, 0, 0},                                     // ldxr x0, [x1]
+    {0xdac10020, false, 0, 0},                                     // pacia x0, x1
+    {0x4e083c22, false, 0, 0},                                     // mov x2, v1.d[0]
+    {0xd4000001, false, 0, 0},                                     // svc #0
+};
+
+MD_TEST(a64_reads_writes) {
+    for (unsigned i = 0; i < sizeof(rw) / sizeof(rw[0]); i++) {
+        uint32_t reads = 0, writes = 0;
+        bool known = a64_reads_writes(rw[i].word, &reads, &writes);
+        if (known != rw[i].known || (known && (reads != rw[i].reads || writes != rw[i].writes)))
+            fprintf(stderr, "  word 0x%08x: known %d reads 0x%x writes 0x%x\n", rw[i].word, known, reads, writes);
+        MD_EXPECT_EQ(known, rw[i].known);
+        if (!known) continue;
+        MD_EXPECT_EQ(reads, rw[i].reads);
+        MD_EXPECT_EQ(writes, rw[i].writes);
+    }
+    // Every register an understood instruction names is read or written: none is missed (a prefetch's operation field
+    // is no register).
+    const uint32_t *lists[] = {with_x18, without_x18};
+    size_t sizes[] = {sizeof(with_x18) / 4, sizeof(without_x18) / 4};
+    for (unsigned l = 0; l < 2; l++)
+        for (size_t i = 0; i < sizes[l]; i++) {
+            uint32_t reads, writes, w = lists[l][i];
+            if (!a64_reads_writes(w, &reads, &writes)) continue;
+            if ((reads | writes) != a64_gpr_mask(w))
+                fprintf(stderr, "  word 0x%08x: reads 0x%x writes 0x%x, names 0x%x\n", w, reads, writes, a64_gpr_mask(w));
+            MD_EXPECT_EQ(reads | writes, a64_gpr_mask(w));
+        }
+}

@@ -45,7 +45,8 @@ void (*md_request_all_exits)(void);
 
 // Translated blocks in allocation order (increasing rx), to map a host pc back to its guest instruction. `counts`
 // is the cache's own record of how many words each instruction of the block took: the fault handler must not work
-// them out again from guest code that may have changed since. Reserved once and never moved, as the handler reads it
+// them out again from guest code that may have changed since. The kind of each instruction's words (enum
+// md_added_kind, for the profiler) follows the counts. Reserved once and never moved, as the handler reads it
 // without the lock.
 static struct block_record { uint64_t rx, guest_pc; const uint8_t *counts; uint32_t insns; uint64_t words; } *block_order;
 static _Atomic size_t block_order_len;
@@ -55,10 +56,12 @@ md_page_note_fn md_on_translated_page;
 
 // A block is its check entry (CHECK_WORDS), its prologue (PROLOGUE_WORDS, the entry point), then the body. Guest
 // x16/x17 travel between blocks and the dispatcher in the context, never on the guest stack: guest code may run with a
-// misaligned sp (pixman's NEON functions do), and an access through a misaligned sp faults on real hardware.
+// misaligned sp (pixman's NEON functions do), and an access through a misaligned sp faults on real hardware. Every way
+// into a prologue has the context in x16 (md_enter, md_lookup and its variants, a check entry, a far chain's exit stub),
+// so the prologue is a single load.
 // MAP_BITS: the block map is reset when half full; Steam filled 2^20 slots about four times a session while the
 // translation cache never filled, and each reset translates everything again.
-enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 21, CHECK_WORDS = 16, PROLOGUE_WORDS = 4 };
+enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 21, CHECK_WORDS = 16, PROLOGUE_WORDS = 1 };
 
 void (*md_translate_emit_hook)(uint32_t word);
 
@@ -99,10 +102,20 @@ static inline uint64_t rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + used;
 // Calls translated with a host bl over a landing, returns through md_lookup_ret (emit_call). MD_NATIVE_PREDICT_RETURNS=0
 // translates them as before: x30 set, a chained branch, and returns through md_lookup's shared indirect branch.
 static bool predict_returns = true;
+// Guest addresses (adr, adrp, literals, return addresses) made with adrp from the translation's own pc when within its
+// 4 GiB reach, else with a mov sequence. MD_NATIVE_FAR_ADDRESSES=1 always takes the mov sequence (tests).
+static bool near_addresses = true;
+// Check entries that use a register the block writes before reading it (emit_fast_check). MD_NATIVE_FAST_CHECKS=0
+// keeps the spilling check entry everywhere.
+static bool fast_checks = true;
 
 int md_cache_init(size_t jit_bytes) {
     const char *predict = getenv("MD_NATIVE_PREDICT_RETURNS");
     predict_returns = !predict || strcmp(predict, "0");
+    const char *far = getenv("MD_NATIVE_FAR_ADDRESSES");
+    near_addresses = !far || !strcmp(far, "0");
+    const char *fast = getenv("MD_NATIVE_FAST_CHECKS");
+    fast_checks = !fast || strcmp(fast, "0");
     const char *kib = getenv("MD_NATIVE_JIT_KB");  // a small cache makes tests reset it often
     if (kib && strtoull(kib, NULL, 0)) jit_bytes = (size_t)strtoull(kib, NULL, 0) << 10;
     // FEX's code memory (core/jitpool.c) is the end of the same region: on iOS the debugger authorises one region per
@@ -395,14 +408,39 @@ static void emit_spill16(emitter *e) {
     put(e, str_x_imm(17, 16, CTX_X16 + 8));
 }
 
-// Block entry: guest x16/x17 come back from the context.
+// Block entry, with the context in x16: guest x16/x17 come back from it.
 static void emit_prologue(emitter *e) {
     uint32_t start = e->n;
-    unsigned ctx_words = md_host_ctx_register_ro ? 3 : md_host_ctx_offset ? 2 : 1;
-    for (unsigned k = ctx_words + 1; k < PROLOGUE_WORDS; k++) put(e, 0xd503201fu);  // nop
-    emit_ctx(e, 17);
-    put(e, 0xa9400000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (17 << 5) | 16);  // ldp x16, x17, [x17, #x16]
+    put(e, 0xa9400000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (16 << 5) | 16);  // ldp x16, x17, [x16, #x16]
     if (e->n - start != PROLOGUE_WORDS) abort();
+}
+
+// rd = value, a guest address: adrp from this word's page (and an add for the low 12 bits) when value's page is within
+// adrp's 4 GiB, as guest code and its translation share the address space; a mov sequence otherwise (up to four words).
+// rd must not be 31 (an add there would be to sp).
+static void emit_addr(emitter *e, unsigned rd, uint64_t value) {
+    int64_t pages = (int64_t)(value >> 12) - (int64_t)(here(e) >> 12);
+    if (!near_addresses || pages < -(1ll << 20) || pages >= (1ll << 20)) {
+        md_stats.far_addresses++;
+        emit_mov(e, rd, value);
+        return;
+    }
+    md_stats.near_addresses++;
+    put(e, 0x90000000u | ((uint32_t)(pages & 3) << 29) | ((uint32_t)((pages >> 2) & 0x7ffff) << 5) | rd);  // adrp
+    if (value & 0xfff) put(e, 0x91000000u | ((uint32_t)(value & 0xfff) << 10) | (rd << 5) | rd);  // add rd, rd, #lo12
+}
+
+// A literal load: rt = [addr], as an ldr of the given unsigned-offset opcode (8-byte or 4-byte, scaled by size).
+static void emit_literal_load(emitter *e, uint32_t op, unsigned rt, uint64_t addr, unsigned size) {
+    int64_t pages = (int64_t)(addr >> 12) - (int64_t)(here(e) >> 12);
+    if (near_addresses && !(addr & (size - 1)) && pages >= -(1ll << 20) && pages < (1ll << 20)) {
+        md_stats.near_addresses++;
+        put(e, 0x90000000u | ((uint32_t)(pages & 3) << 29) | ((uint32_t)((pages >> 2) & 0x7ffff) << 5) | rt);
+        put(e, op | ((uint32_t)((addr & 0xfff) / size) << 10) | (rt << 5) | rt);  // ldr rt, [rt, #lo12]
+        return;
+    }
+    emit_addr(e, rt, addr);
+    put(e, op | (rt << 5) | rt);
 }
 
 // Makes C the context pointer and S guest x18, with every other register and sp exact.
@@ -469,7 +507,7 @@ static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     else put(e, 0xaa0003f1u | ((uint32_t)i->rn << 16));  // mov x17, xn
     if (i->kind == A64_BLR) {
         emit_call(e, pc + 4);
-        emit_mov(e, 30, pc + 4);
+        emit_addr(e, 30, pc + 4);
     }
     if (i->auth) put(e, 0xdac143f1u);  // xpaci x17
     put(e, str_x_imm(17, 16, CTX_PC));
@@ -501,6 +539,73 @@ static void emit_check_entry(emitter *e) {
     put(e, 0x34000000u | (2u << 5) | 17);               // cbz w17, prologue (two words ahead)
     put(e, 0x14000000u);                                // b self stub past its spill (patched in finish_block)
     if (e->n - start != CHECK_WORDS) abort();
+}
+
+// The check entry of a block that writes register r before it reads it (r is dead on entry): r takes the context and
+// then the exit request, x16/x17 stay the guest's, and the loop goes straight on into the body, six words instead of
+// a spill, the test and the prologue. Only a thread asked to leave spills x16/x17 and takes the block's own exit (the
+// guest r it leaves is dead). The last three words stay as emit_check_entry made them: far backward chains enter there
+// with x16/x17 already saved. Written over the check entry once the body is known; the block is not yet reachable.
+// A retired block's check entry no longer clobbers r (retire_locked): the code translated next may read it.
+static void emit_fast_check(emitter *e, unsigned r) {
+    uint32_t end = e->n;
+    e->n = 0;
+    emit_ctx(e, r);
+    put(e, 0xb9400000u | ((CTX_EXIT_REQUEST / 4) << 10) | (r << 5) | r);  // ldr wR, [xR, #exit_request]
+    uint32_t test = e->n;
+    put(e, 0x35000000u | r);                                                  // cbnz wR, leave (patched below)
+    put(e, b_to(here(e), e->start_rx + (CHECK_WORDS + PROLOGUE_WORDS) * 4));   // b body
+    uint32_t leave = e->n;
+    emit_ctx(e, r);
+    put(e, 0xa9000000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (r << 5) | 16);  // stp x16, x17, [xR, #x16]
+    put(e, 0xaa0003f0u | (r << 16));                                          // mov x16, xR
+    put(e, b_to(here(e), e->self_stub_saved));                                // the block's exit, past its spill
+    while (e->n < CHECK_WORDS - 3) put(e, 0xd503201fu);                       // nop
+    if (e->n != CHECK_WORDS - 3) abort();
+    ((uint32_t *)rw_of(e->start_rx))[test] |= ((leave - test) & 0x7ffffu) << 5;
+    e->n = end;
+    md_stats.fast_checks++;
+}
+
+// The general registers an instruction reads, and those it writes whole, as far as the translator knows; one it does
+// not know reads every register it names. Instructions that end a block (branches, svc) are never asked about a
+// register they do not name: by then the register was seen, or it is not known dead.
+static void reads_writes(uint32_t w, uint32_t *reads, uint32_t *writes) {
+    a64_insn i = a64_decode(w);
+    *writes = 0;
+    switch (i.kind) {
+    case A64_COPY:
+        if (a64_reads_writes(w, reads, writes)) return;
+        break;
+    case A64_ADR:
+    case A64_ADRP:
+    case A64_MRS_TPIDR:
+        *reads = 0;
+        *writes = i.rd == 31 ? 0 : 1u << i.rd;
+        return;
+    case A64_LDR_LIT:
+        *reads = 0;
+        *writes = i.is_simd || i.prefetch || i.rt == 31 ? 0 : 1u << i.rt;
+        return;
+    default:
+        break;
+    }
+    *reads = a64_gpr_mask(w);
+}
+
+static uint8_t insn_kind(uint32_t w) {
+    a64_insn i = a64_decode(w);
+    switch (i.kind) {
+    case A64_COPY: return !md_x18_raw && (a64_gpr_mask(w) & (1u << 18)) ? MD_ADDED_X18 : MD_ADDED_NONE;
+    case A64_ADR: case A64_ADRP: case A64_LDR_LIT: return MD_ADDED_ADDRESS;
+    case A64_MRS_TPIDR: case A64_MSR_TPIDR: return MD_ADDED_TPIDR;
+    case A64_B: case A64_BCOND: case A64_CBZ: case A64_TBZ: return MD_ADDED_BRANCH;
+    case A64_BL: return MD_ADDED_CALL;
+    case A64_BR: case A64_BLR: return MD_ADDED_INDIRECT;
+    case A64_RET: return MD_ADDED_RETURN;
+    case A64_SVC: return MD_ADDED_SYSCALL;
+    default: return MD_ADDED_OTHER;
+    }
 }
 
 // Whether the block entered at entry checks its guest code: its prologue then starts with a branch to the check.
@@ -608,13 +713,14 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
     case A64_ADR:
     case A64_ADRP: {
         uint64_t value = i.kind == A64_ADR ? pc + (uint64_t)i.imm : (pc & ~0xfffull) + (uint64_t)i.imm;
+        if (i.rd == 31) break;  // to the zero register: nothing
         if (i.rd == 18 && !md_x18_raw) {
             unsigned s = 9, c = 10;
             x18_begin(e, s, c);
-            emit_mov(e, s, value);
+            emit_addr(e, s, value);
             x18_end(e, s, c);
         } else {
-            emit_mov(e, i.rd, value);
+            emit_addr(e, i.rd, value);
         }
         break;
     }
@@ -624,7 +730,7 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         if (i.is_simd) {
             unsigned c = 9, b = 10;
             emit_free(e, c, b, CTX_TMP_C);
-            emit_mov(e, c, addr);
+            emit_addr(e, c, addr);
             uint32_t op = i.size == 4 ? 0xbd400000u : i.size == 8 ? 0xfd400000u : 0x3dc00000u;
             put(e, op | (c << 5) | i.rt);
             emit_ctx(e, c);
@@ -632,15 +738,22 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
             break;
         }
         uint32_t op = i.signed_load ? 0xb9800000u : i.size == 4 ? 0xb9400000u : 0xf9400000u;
-        if (i.rt == 18 && !md_x18_raw) {
+        unsigned size = i.signed_load ? 4 : i.size;
+        if (i.rt == 31) {
+            // To the zero register: only the access is left, and it must not use sp as its base (31 there).
+            unsigned c = 9, b = 10;
+            emit_free(e, c, b, CTX_TMP_C);
+            emit_addr(e, c, addr);
+            put(e, op | (c << 5) | 31);
+            emit_ctx(e, c);
+            put(e, ldr_x_imm(c, c, CTX_TMP_C));
+        } else if (i.rt == 18 && !md_x18_raw) {
             unsigned s = 9, c = 10;
             x18_begin(e, s, c);
-            emit_mov(e, s, addr);
-            put(e, op | (s << 5) | s);
+            emit_literal_load(e, op, s, addr, size);
             x18_end(e, s, c);
         } else {
-            emit_mov(e, i.rt, addr);
-            put(e, op | ((uint32_t)i.rt << 5) | i.rt);
+            emit_literal_load(e, op, i.rt, addr, size);
         }
         break;
     }
@@ -676,7 +789,7 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         break;
     case A64_BL:
         emit_call(e, pc + 4);
-        emit_mov(e, 30, pc + 4);
+        emit_addr(e, 30, pc + 4);
         stub_ref(e, MD_EXIT_LOOKUP, pc + (uint64_t)i.imm);
         *end = true;
         break;
@@ -768,9 +881,11 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     e->stubs[e->nstubs++] = (typeof(e->stubs[0])){UINT32_MAX, MD_EXIT_LOOKUP, guest_pc};
     uint64_t pc = guest_pc, page_size = md_host_page_size(), protected_page = 1;
     bool end = false;
-    uint8_t counts[MAX_BLOCK_INSNS];
+    uint8_t counts[MAX_BLOCK_INSNS * 2];  // then each instruction's kind (md_added_kind)
     uint32_t insns = 0, guest_words[MAX_BLOCK_INSNS];
     uint64_t words = 0;
+    // Registers the block names so far, and of those, the ones it wrote before reading: dead on entry.
+    uint32_t named = 0, dead = 0;
     for (; !end;) {
         if (insns == MAX_BLOCK_INSNS) {
             stub_ref(e, MD_EXIT_LOOKUP, pc);
@@ -785,6 +900,11 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         translate_insn(e, pc, w, &end);
         words = words * 0x100000001b3u ^ w;
         guest_words[insns] = w;
+        uint32_t reads, writes;
+        reads_writes(w, &reads, &writes);
+        dead |= writes & ~reads & ~named;
+        named |= reads | writes;
+        counts[MAX_BLOCK_INSNS + insns] = insn_kind(w);
         counts[insns++] = (uint8_t)(e->n - before);
         pc += 4;
     }
@@ -793,10 +913,19 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         md_stats.checked_blocks++;
     }
     finish_block(e);
+    // x16/x17 hold the guest's through the fast check; x18 is the context's (unless raw). A block that checks its code
+    // keeps the spilling check entry: its forward chains go through it too, with r live.
+    dead &= ~(1u << 16 | 1u << 17 | 1u << 18);
+    if (fast_checks && !e->checked && dead) {
+        unsigned r = 0;
+        while (!(dead & (1u << r))) r++;
+        emit_fast_check(e, r);
+    }
     uint8_t *table = (uint8_t *)rw_of(here(e));
     memcpy(table, counts, insns);
+    memcpy(table + insns, counts + MAX_BLOCK_INSNS, insns);
     const uint8_t *table_rx = (const uint8_t *)(uintptr_t)here(e);
-    e->n += (insns + 3) / 4;
+    e->n += (2 * insns + 3) / 4;
     uint64_t entry = e->start_rx + CHECK_WORDS * 4, self_stub = e->self_stub, guard = e->guard;
     uint32_t guard_word = guard ? b_to(guard, e->self_stub_saved) : 0;
     used += ((size_t)e->n * 4 + 15) & ~(size_t)15;
@@ -808,16 +937,22 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     }
     map_insert(guest_pc, entry);
     md_stats.blocks_translated++;
-    // A retired block of the same pc jumps here from now on (not into a block that checks its code: that would skip the
-    // check).
+    // A retired block of the same pc jumps here from now on: its body into this body (not into a block that checks its
+    // code: that would skip the check), its check entry, which loops chained to it still take, into this check entry.
     struct forward *f = forward_of(guest_pc);
-    if (f->pc == guest_pc && !checks(entry)) {
+    if (f->pc == guest_pc) {
         uint64_t body = entry + PROLOGUE_WORDS * 4;
         int64_t off = (int64_t)(body - f->body);
-        if (off > -branch_range && off < branch_range) {
+        if (!checks(entry) && off > -branch_range && off < branch_range) {
             __atomic_store_n((uint32_t *)rw_of(f->body), b_to(f->body, body), __ATOMIC_RELEASE);
             md_host_jit_flush((void *)(uintptr_t)f->body, 4);
             md_stats.forwards++;
+        }
+        uint64_t old_check = f->body - (PROLOGUE_WORDS + CHECK_WORDS) * 4, check = entry - CHECK_WORDS * 4;
+        off = (int64_t)(check - old_check);
+        if (off > -branch_range && off < branch_range) {
+            __atomic_store_n((uint32_t *)rw_of(old_check), b_to(old_check, check), __ATOMIC_RELEASE);
+            md_host_jit_flush((void *)(uintptr_t)old_check, 4);
         }
         f->pc = 0;
     }
@@ -903,10 +1038,14 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub,
         md_host_jit_flush((void *)(uintptr_t)guard, 4);
     }
     // Chained jumps enter at the body: send them to the block's own exit so they retranslate, until the pc has a new
-    // translation, which the body then jumps to (translate_locked).
-    uint64_t body = entry + PROLOGUE_WORDS * 4;
+    // translation, which the body then jumps to (translate_locked). The check entry's first word too: a fast check
+    // entry gives the block's dead register to the context, and the code translated next for this pc may read it. The
+    // self stub spills x16/x17 without touching any other register.
+    uint64_t body = entry + PROLOGUE_WORDS * 4, check = entry - CHECK_WORDS * 4;
     __atomic_store_n((uint32_t *)rw_of(body), b_to(body, self_stub), __ATOMIC_RELEASE);
+    __atomic_store_n((uint32_t *)rw_of(check), b_to(check, self_stub), __ATOMIC_RELEASE);
     md_host_jit_flush((void *)(uintptr_t)body, 4);
+    md_host_jit_flush((void *)(uintptr_t)check, 4);
     *forward_of(guest_pc) = (struct forward){guest_pc, body};
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     for (size_t i = map_home(guest_pc); block_map[i].guest_pc; i = (i + 1) & mask) {
@@ -1016,19 +1155,37 @@ uint64_t md_cache_guest_pc(uint64_t host_pc) {
     return block->guest_pc;
 }
 
-unsigned md_cache_added_share(uint64_t host_pc) {
+const char *const md_added_kind_name[MD_ADDED_KINDS] = {
+    "copied", "check entries", "prologues", "exit stubs", "returns", "indirect jumps", "calls", "branches", "x18",
+    "addresses", "tpidr", "syscalls", "other exits"};
+
+enum md_added_kind md_cache_added_where(uint64_t host_pc, unsigned *share) {
+    *share = 0;
     size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
-    if (!len) return 0;
-    const struct block_record *block = &block_order[block_index(host_pc, len)];
-    if (host_pc < block->rx) return 1000;
+    if (!len) return MD_ADDED_NONE;
+    size_t index = block_index(host_pc, len);
+    const struct block_record *block = &block_order[index];
+    *share = 1000;
+    if (host_pc < block->rx) return MD_ADDED_CHECK;  // the first block's check entry
+    // The next block's check entry lies just before its entry, after this block's stubs and tables.
+    if (index + 1 < len && host_pc >= block_order[index + 1].rx - CHECK_WORDS * 4) return MD_ADDED_CHECK;
     uint64_t word = (host_pc - block->rx) / 4, at = PROLOGUE_WORDS + 1;  // the prologue and the retiring word
-    if (word < at) return 1000;
+    if (word < at) return MD_ADDED_PROLOGUE;
     for (uint32_t i = 0; i < block->insns; i++) {
         uint64_t n = block->counts[i];
-        if (word < at + n) return n ? (unsigned)((n - 1) * 1000 / n) : 0;
+        if (word < at + n) {
+            *share = n ? (unsigned)((n - 1) * 1000 / n) : 0;
+            return (enum md_added_kind)block->counts[block->insns + i];
+        }
         at += n;
     }
-    return 1000;  // the exit stubs after the body, or the next block's check entry
+    return MD_ADDED_STUBS;  // the exit stubs and self-check after the body
+}
+
+unsigned md_cache_added_share(uint64_t host_pc) {
+    unsigned share;
+    md_cache_added_where(host_pc, &share);
+    return share;
 }
 
 // An instruction that uses guest x18 runs with two registers borrowed (x18_begin): one holds x18, one the context. A
