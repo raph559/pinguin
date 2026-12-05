@@ -4,6 +4,12 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 251
+
+- Removed the GPU clock recovery of builds 247–250 (`ios/App/main.m`): the compute bursts and the 200 ms idle reset, which froze the picture each time it ran.
+- GPU idle gaps in the 5 s screen report (`ios/App/main.m`): per game frame, the time the GPU had none of our work to run, split by whose work came after the gap (the game's or the app's own), and the gaps' number and time by length (under 0.5 ms, 0.5–2 ms, 2–20 ms, 20 ms or more). A gap is counted when the span before it leaves the 1 s window.
+- Zink eager flush (`tools/mesa/patches/0010-zink-eager-flush-when-idle.patch`, `ios/App/PinguinEngine.m`): at a framebuffer change, once everything the context submitted has finished on the GPU, Zink submits the work recorded so far instead of holding it to the end of the frame. It flushes where Zink's out-of-memory flush does, so no render pass is split. `MD_ZINK_EAGER_FLUSH=ab` turns it on and off every 30 s so one session compares both; each 30 s is logged.
+
 ### Builds 247–250
 
 - GPU clock recovery attempts (`ios/App/main.m`):

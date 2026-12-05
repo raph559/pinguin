@@ -117,8 +117,6 @@ static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to 75%, then 
 - (void)releaseTouch;
 // Unconditionally sends an RFB button-up event (used by the X11 stuck-button watchdog).
 - (void)forceReleaseRFBButtons;
-// Cancels any in-flight anti-P0 DVFS recovery burst (must run before iOS suspends GPU access).
-- (void)stopDVFSWake;
 @end
 
 static _Atomic bool gScreenTouchDown;
@@ -145,7 +143,7 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
 enum { PartCopy, PartMade, PartMadeShown, PartGameShown, PartProbe };  // GPUPartNames' order
 static NSString *const GPUPartNames[] = {@"fg copy", @"fg made", @"fg made shown", @"fg game shown", @"fg probe"};
 enum { GPUParts = 1 + sizeof(GPUPartNames) / sizeof(GPUPartNames[0]) };  // [0]: the game's, [1 + PartCopy]...
-typedef struct { CFTimeInterval start, end; } GPUSpan;
+typedef struct { CFTimeInterval start, end; int part; } GPUSpan;  // part: the part of its earliest work
 enum { GPUSpanCap = 64 };
 static os_unfair_lock gpu_lock = OS_UNFAIR_LOCK_INIT;
 static uint64_t gpu_busy_ns, gpu_buffers, gpu_part_ns[GPUParts];
@@ -153,6 +151,12 @@ static uint64_t gpu_reported_ns, gpu_reported_buffers, gpu_reported_parts[GPUPar
 static uint64_t gpu_taken_parts[GPUParts];  // the parts of what gpu_take last returned (its caller's thread)
 static GPUSpan gpu_spans[GPUSpanCap];
 static int gpu_span_count;
+// The GPU's idle gaps between spans, counted once the span before a gap leaves the window (final by then): their
+// time, split by whose work came after (the game's, or the app's own), and their number and time by length.
+enum { GapLengths = 4 };  // under 0.5 ms, 0.5 to 2, 2 to 20, 20 or more
+static uint64_t gpu_idle_ns[2], gpu_gaps[GapLengths], gpu_gap_ns[GapLengths];
+static uint64_t gpu_reported_idle[2], gpu_reported_gaps[GapLengths], gpu_reported_gap_ns[GapLengths];
+static uint64_t gpu_taken_idle[2], gpu_taken_gaps[GapLengths], gpu_taken_gap_ns[GapLengths];  // gpu_take's
 static void (*original_commit)(id, SEL);
 
 static int gpu_part(NSString *label) {
@@ -160,6 +164,16 @@ static int gpu_part(NSString *label) {
     for (int i = 0; i < GPUParts - 1; i++)
         if ([label isEqualToString:GPUPartNames[i]]) return i + 1;
     return 0;
+}
+
+static void gpu_count_gap(CFTimeInterval after, GPUSpan next) {  // under gpu_lock
+    double gap = next.start - after;
+    if (gap <= 0) return;
+    uint64_t ns = (uint64_t)(gap * 1e9);
+    int length = gap < 0.0005 ? 0 : gap < 0.002 ? 1 : gap < 0.02 ? 2 : 3;
+    gpu_idle_ns[next.part != 0] += ns;
+    gpu_gaps[length]++;
+    gpu_gap_ns[length] += ns;
 }
 
 static void gpu_record_span(CFTimeInterval start, CFTimeInterval end, int part) {
@@ -171,6 +185,7 @@ static void gpu_record_span(CFTimeInterval start, CFTimeInterval end, int part) 
         CFTimeInterval cutoff = newest - 1.0;
         int drop = 0;
         while (drop < gpu_span_count && gpu_spans[drop].end < cutoff) drop++;
+        for (int i = 0; i < drop && i + 1 < gpu_span_count; i++) gpu_count_gap(gpu_spans[i].end, gpu_spans[i + 1]);
         if (drop > 0) {
             gpu_span_count -= drop;
             if (gpu_span_count > 0)
@@ -194,13 +209,18 @@ static void gpu_record_span(CFTimeInterval start, CFTimeInterval end, int part) 
     while (first < gpu_span_count && gpu_spans[first].end < start) first++;
     int last = first;
     CFTimeInterval ms = start, me = end;
+    int mpart = part;
     while (last < gpu_span_count && gpu_spans[last].start <= end) {
-        if (gpu_spans[last].start < ms) ms = gpu_spans[last].start;
+        if (gpu_spans[last].start < ms) {
+            ms = gpu_spans[last].start;
+            mpart = gpu_spans[last].part;
+        }
         if (gpu_spans[last].end > me) me = gpu_spans[last].end;
         last++;
     }
     if (last > first || gpu_span_count < GPUSpanCap || first > 0) {
         if (last == first && gpu_span_count == GPUSpanCap) {
+            gpu_count_gap(gpu_spans[0].end, gpu_spans[1]);
             memmove(&gpu_spans[0], &gpu_spans[1], (size_t)(GPUSpanCap - 1) * sizeof(GPUSpan));
             gpu_span_count--;
             first--;
@@ -209,7 +229,7 @@ static void gpu_record_span(CFTimeInterval start, CFTimeInterval end, int part) 
         int tail = gpu_span_count - last;
         if (tail > 0 && first + 1 != last)
             memmove(&gpu_spans[first + 1], &gpu_spans[last], (size_t)tail * sizeof(GPUSpan));
-        gpu_spans[first] = (GPUSpan){ms, me};
+        gpu_spans[first] = (GPUSpan){ms, me, mpart};
         gpu_span_count = first + 1 + tail;
     }
     gpu_buffers++;
@@ -238,7 +258,7 @@ static void time_gpu(id<MTLCommandQueue> queue) {
     GPUPassesInstall(queue);
 }
 
-// The GPU's busy time and command buffers since the last call.
+// The GPU's busy time and command buffers since the last call (its parts and idle gaps in gpu_taken_*).
 static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     os_unfair_lock_lock(&gpu_lock);
     *busy_ns = gpu_busy_ns - gpu_reported_ns;
@@ -249,14 +269,17 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         gpu_taken_parts[i] = gpu_part_ns[i] - gpu_reported_parts[i];
         gpu_reported_parts[i] = gpu_part_ns[i];
     }
+    for (int i = 0; i < 2; i++) {
+        gpu_taken_idle[i] = gpu_idle_ns[i] - gpu_reported_idle[i];
+        gpu_reported_idle[i] = gpu_idle_ns[i];
+    }
+    for (int i = 0; i < GapLengths; i++) {
+        gpu_taken_gaps[i] = gpu_gaps[i] - gpu_reported_gaps[i];
+        gpu_taken_gap_ns[i] = gpu_gap_ns[i] - gpu_reported_gap_ns[i];
+        gpu_reported_gaps[i] = gpu_gaps[i];
+        gpu_reported_gap_ns[i] = gpu_gap_ns[i];
+    }
     os_unfair_lock_unlock(&gpu_lock);
-}
-
-static uint64_t gpu_busy_total(void) {
-    os_unfair_lock_lock(&gpu_lock);
-    uint64_t total = gpu_busy_ns;
-    os_unfair_lock_unlock(&gpu_lock);
-    return total;
 }
 
 
@@ -358,19 +381,6 @@ static uint64_t gpu_busy_total(void) {
     unsigned _gapCount[2], _gapLong, _latencyCount, _notShown;
     double _probeSum, _probeMin;  // microseconds
     unsigned _probeCount;
-    // Generic anti-P0 DVFS guard: detects when a game misses its FPS target while the GPU is trapped at a low P-state
-    // (P0/P1, >= 1.65x slower than peak) while GPU-busy, and performs a brief GPU idle quiesce (~200 ms) at a frame
-    // boundary so AGX rail-gates and resets its DVFS governor back to its fresh wake clock with zero extra heat.
-    _Atomic uint64_t _totalDirectFrames;
-    id<MTLCommandQueue> _dvfsQueue;
-    id<MTLComputePipelineState> _dvfsPipeline;
-    id<MTLBuffer> _dvfsOut;
-    atomic_bool _dvfsResetPending, _dvfsResetActive, _dvfsCancelled, _dvfsProbing, _dvfsFailed;
-    double _dvfsCheckAt, _dvfsCooldownUntil;
-    uint64_t _dvfsLastFrames, _dvfsLastBusyNs;
-    double _dvfsResetBeforeUs, _dvfsResetFps, _dvfsResetTarget, _dvfsResetBusyPct;
-    int _dvfsLowStreak, _dvfsResetMs, _dvfsFailCount;
-    double _lastProbeUs, _lastProbeAt, _minProbeUs;
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -1194,10 +1204,8 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     if (buffer.GPUEndTime > buffer.GPUStartTime)
         atomic_fetch_add(&_copyNs, (uint64_t)((buffer.GPUEndTime - buffer.GPUStartTime) * 1e9));
     atomic_fetch_add(&_directFrames, 1);
-    atomic_fetch_add(&_totalDirectFrames, 1);
     if (pixels)
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ write_png(pixels, pngW, pngH, rowBytes, snapshot); });
-    [self maybePerformDVFSIdleResetAfter:nil];
     return YES;
 }
 
@@ -1759,14 +1767,10 @@ static double wait_first(double total, int factor, double display) {
             [probe addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 if (done.status != MTLCommandBufferStatusCompleted || done.GPUEndTime <= done.GPUStartTime) return;
                 double us = (done.GPUEndTime - done.GPUStartTime) * 1e6;
-                double now = CACurrentMediaTime();
                 os_unfair_lock_lock(&self->_cadenceLock);
                 self->_probeMin = self->_probeCount ? MIN(self->_probeMin, us) : us;
                 self->_probeSum += us;
                 self->_probeCount++;
-                self->_lastProbeUs = us;
-                self->_lastProbeAt = now;
-                if (us > 100.0 && (!self->_minProbeUs || us < self->_minProbeUs)) self->_minProbeUs = us;
                 os_unfair_lock_unlock(&self->_cadenceLock);
             }];
             [probe commit];
@@ -1827,13 +1831,8 @@ static double wait_first(double total, int factor, double display) {
     if (latest == texture) [buffer waitUntilCompleted];  // the guest's own image was read: it may draw into it after
     [copy waitUntilCompleted];
     atomic_fetch_add(&_directFrames, 1);
-    atomic_fetch_add(&_totalDirectFrames, 1);
     _presenterLeftAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     atomic_fetch_add(&_presenterNs, _presenterLeftAt - start);
-    if ([self maybePerformDVFSIdleResetAfter:buffer]) {
-        _madeSinceProbe = 58;
-        _presenterLeftAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    }
 }
 
 // The 5 s report's part on frame generation, for the window that ended (then the counts start over).
@@ -1907,231 +1906,11 @@ static double wait_first(double total, int factor, double display) {
     if (create) [_rateLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
-// Generic anti-P0 DVFS recovery: when a game misses its FPS target while GPU-busy and AGX is trapped at P0/P1
-// (>= 1.65x slower than peak clock), waits for the current frame's GPU work to finish and quiesces submissions for
-// ~200 ms so AGX rail-gates and resets its DVFS governor back to its fresh wake clock — with zero extra power/heat.
-- (BOOL)prepareDVFS {
-    if (atomic_load(&_dvfsFailed) || !_device) return NO;
-    if (_dvfsPipeline && _dvfsQueue && _dvfsOut) return YES;
-    NSString *code = @"#include <metal_stdlib>\nusing namespace metal;\n"
-        @"kernel void dvfsSpin(device float *out [[buffer(0)]], constant uint &steps [[buffer(1)]],\n"
-        @"                     uint tid [[thread_position_in_grid]]) {\n"
-        @"    float x = float(tid) * 0.001f;\n"
-        @"    for (uint i = 0u; i < steps; i++) x = fma(x, 0.9999f, 0.0001f);\n"
-        @"    out[tid] = x;\n"
-        @"}";
-    NSError *error = nil;
-    id<MTLLibrary> lib = [_device newLibraryWithSource:code options:nil error:&error];
-    id<MTLFunction> fn = [lib newFunctionWithName:@"dvfsSpin"];
-    if (fn) _dvfsPipeline = [_device newComputePipelineStateWithFunction:fn error:&error];
-    if (_dvfsPipeline) {
-        _dvfsQueue = [_device newCommandQueue];
-        _dvfsOut = [_device newBufferWithLength:32 * sizeof(float) options:MTLResourceStorageModePrivate];
-    }
-    if (!_dvfsPipeline || !_dvfsQueue || !_dvfsOut) {
-        atomic_store(&_dvfsFailed, true);
-        return NO;
-    }
-    double saved = [NSUserDefaults.standardUserDefaults doubleForKey:@"frameGenerationCheckProbeUs"];
-    os_unfair_lock_lock(&_cadenceLock);
-    if (saved > 100.0 && saved < 1200.0 && (!_minProbeUs || saved < _minProbeUs)) _minProbeUs = saved;
-    if (_dvfsResetMs < 150) _dvfsResetMs = 200;
-    os_unfair_lock_unlock(&_cadenceLock);
-    return YES;
-}
-
-- (void)stopDVFSWake {
-    atomic_store(&_dvfsResetPending, false);
-    atomic_store(&_dvfsCancelled, true);
-    os_unfair_lock_lock(&_cadenceLock);
-    _dvfsLowStreak = 0;
-    os_unfair_lock_unlock(&_cadenceLock);
-}
-
-- (void)runDVFSProbeWithCompletion:(void (^)(double us))completion {
-    if (atomic_load(&_dvfsProbing) || ![self prepareDVFS]) {
-        if (completion) completion(0);
-        return;
-    }
-    if (atomic_exchange(&_dvfsProbing, true)) {
-        if (completion) completion(0);
-        return;
-    }
-    id<MTLCommandBuffer> cb = [_dvfsQueue commandBuffer];
-    if (!cb) {
-        atomic_store(&_dvfsProbing, false);
-        if (completion) completion(0);
-        return;
-    }
-    cb.label = GPUPartNames[PartProbe];
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-    uint32_t steps = 32768u;
-    [enc setComputePipelineState:_dvfsPipeline];
-    [enc setBuffer:_dvfsOut offset:0 atIndex:0];
-    [enc setBytes:&steps length:sizeof(steps) atIndex:1];
-    [enc dispatchThreads:MTLSizeMake(32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-    [enc endEncoding];
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        double us = 0;
-        if (done.status == MTLCommandBufferStatusCompleted && done.GPUEndTime > done.GPUStartTime) {
-            us = (done.GPUEndTime - done.GPUStartTime) * 1e6;
-            double now = CACurrentMediaTime();
-            os_unfair_lock_lock(&self->_cadenceLock);
-            self->_lastProbeUs = us;
-            self->_lastProbeAt = now;
-            if (us > 100.0 && (!self->_minProbeUs || us < self->_minProbeUs)) self->_minProbeUs = us;
-            os_unfair_lock_unlock(&self->_cadenceLock);
-        }
-        atomic_store(&self->_dvfsProbing, false);
-        if (completion) completion(us);
-    }];
-    [cb commit];
-}
-
-- (BOOL)maybePerformDVFSIdleResetAfter:(id<MTLCommandBuffer>)lastBuffer {
-    if (!atomic_load_explicit(&_dvfsResetPending, memory_order_relaxed)) return NO;
-    if (!atomic_exchange(&_dvfsResetPending, false)) return NO;
-    if (atomic_load(&_dvfsCancelled)) return NO;
-    atomic_store(&_dvfsResetActive, true);
-    if (lastBuffer) [lastBuffer waitUntilCompleted];
-    int sleepMs = 200;
-    double beforeUs = 0, fps = 0, target = 0, busyPct = 0;
-    os_unfair_lock_lock(&_cadenceLock);
-    sleepMs = _dvfsResetMs >= 150 ? _dvfsResetMs : 200;
-    beforeUs = _dvfsResetBeforeUs;
-    fps = _dvfsResetFps;
-    target = _dvfsResetTarget;
-    busyPct = _dvfsResetBusyPct;
-    _dvfsLowStreak = 0;
-    os_unfair_lock_unlock(&_cadenceLock);
-
-    // Quiesce in short slices so app deactivation cancels immediately without blocking sceneWillResignActive.
-    int slept = 0;
-    while (slept < sleepMs && !atomic_load(&_dvfsCancelled)) {
-        int step = MIN(20, sleepMs - slept);
-        usleep((useconds_t)(step * 1000));
-        slept += step;
-    }
-    double wokeAt = CACurrentMediaTime();
-    os_unfair_lock_lock(&_cadenceLock);
-    _dvfsCooldownUntil = wokeAt + 6.0;  // temporary guard until post-reset probe evaluates success
-    os_unfair_lock_unlock(&_cadenceLock);
-    atomic_store(&_dvfsResetActive, false);
-    if (atomic_load(&_dvfsCancelled)) return YES;
-
-    // Let ~5 real game frames wake AGX first, then probe the resulting clock and tune cooldown/duration.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (atomic_load(&self->_dvfsCancelled)) return;
-        [self runDVFSProbeWithCompletion:^(double afterUs) {
-            double tNow = CACurrentMediaTime();
-            NSInteger therm = NSProcessInfo.processInfo.thermalState;
-            BOOL ok = afterUs > 100.0 && afterUs < beforeUs * 0.80;
-            os_unfair_lock_lock(&self->_cadenceLock);
-            if (ok) {
-                self->_dvfsResetMs = 200;
-                self->_dvfsFailCount = 0;
-                self->_dvfsCooldownUntil = tNow + 8.0;
-            } else {
-                self->_dvfsFailCount++;
-                if (self->_dvfsFailCount == 1) {
-                    self->_dvfsResetMs = 280;
-                    self->_dvfsCooldownUntil = tNow + 8.0;
-                } else {
-                    self->_dvfsResetMs = 200;
-                    self->_dvfsCooldownUntil = tNow + 30.0;
-                }
-            }
-            os_unfair_lock_unlock(&self->_cadenceLock);
-            static NSString *const heatNames[] = {@"nominal", @"fair", @"serious", @"critical"};
-            NSString *h = (therm >= 0 && therm < 4) ? heatNames[therm] : @"unknown";
-            NSString *msg = [NSString stringWithFormat:
-                @"MD NATIVE screen: dvfs idle reset (%d ms): %.0f -> %.0f us (%@, busy %.0f%%, %.1f/%.0f fps, heat %@)",
-                slept, beforeUs, afterUs, ok ? @"woke" : @"unchanged", busyPct, fps, target, h];
-            void (^log)(NSString *) = self.log;
-            if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(msg); });
-        }];
-    });
-    return YES;
-}
-
-- (void)checkDVFSWake:(CFTimeInterval)now {
-    if (atomic_load(&_dvfsResetActive) || atomic_load(&_dvfsResetPending)) {
-        _dvfsCheckAt = 0;
-        return;
-    }
-    if (!_dvfsCheckAt) {
-        _dvfsCheckAt = now;
-        _dvfsLastFrames = atomic_load(&_totalDirectFrames);
-        _dvfsLastBusyNs = gpu_busy_total();
-        return;
-    }
-    double dt = now - _dvfsCheckAt;
-    if (dt < 1.0) return;
-    uint64_t curFrames = atomic_load(&_totalDirectFrames);
-    uint64_t curBusyNs = gpu_busy_total();
-    uint64_t dFrames = curFrames - _dvfsLastFrames;
-    uint64_t dBusyNs = curBusyNs - _dvfsLastBusyNs;
-    _dvfsCheckAt = now;
-    _dvfsLastFrames = curFrames;
-    _dvfsLastBusyNs = curBusyNs;
-
-    if (atomic_load(&_unpaced) || self.benchFrameRate || atomic_load(&_benchOutput)) return;
-    if (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateCritical) {
-        [self stopDVFSWake];
-        return;
-    }
-    atomic_store(&_dvfsCancelled, false);
-    double wall = CACurrentMediaTime();
-    double cooldown = 0, probeUs = 0, probeAt = 0, minUs = 0;
-    os_unfair_lock_lock(&_cadenceLock);
-    cooldown = _dvfsCooldownUntil;
-    probeUs = _lastProbeUs;
-    probeAt = _lastProbeAt;
-    minUs = _minProbeUs;
-    os_unfair_lock_unlock(&_cadenceLock);
-    if (wall < cooldown) return;
-
-    double fps = (double)dFrames / dt;
-    double target = (double)MAX(atomic_load(&_generate) ? atomic_load(&_gameRate) : atomic_load(&_frameRate), 1);
-    double busyPct = (double)dBusyNs / 1e7 / dt;
-    if (fps < 8.0 || fps >= target * 0.88 || busyPct < 65.0) {
-        os_unfair_lock_lock(&_cadenceLock);
-        _dvfsLowStreak = 0;
-        os_unfair_lock_unlock(&_cadenceLock);
-        return;
-    }
-
-    int streak = 0;
-    os_unfair_lock_lock(&_cadenceLock);
-    streak = ++_dvfsLowStreak;
-    os_unfair_lock_unlock(&_cadenceLock);
-    if (probeUs <= 0 || wall - probeAt > 2.5) {
-        [self runDVFSProbeWithCompletion:nil];
-        return;
-    }
-    if (streak < 2) return;
-
-    // Trigger when AGX is parked at P0/P1 (>= 1.65x slower than observed peak and > 1150 us) while missing FPS.
-    double refUs = minUs > 100.0 ? minUs : 450.0;
-    double slowFloor = MAX(1150.0, refUs * 1.65);
-    if (probeUs > slowFloor) {
-        os_unfair_lock_lock(&_cadenceLock);
-        _dvfsResetBeforeUs = probeUs;
-        _dvfsResetFps = fps;
-        _dvfsResetTarget = target;
-        _dvfsResetBusyPct = busyPct;
-        if (_dvfsResetMs < 150) _dvfsResetMs = 200;
-        os_unfair_lock_unlock(&_cadenceLock);
-        atomic_store(&_dvfsResetPending, true);
-    }
-}
-
 - (void)refreshTick:(CADisplayLink *)link {
     // The refresh now (iOS gives a rate near the one asked for, as it can, and lowers it when hot or in Low Power Mode).
     CFTimeInterval period = link.targetTimestamp - link.timestamp;
     long hz = period > 0 ? lround(1.0 / period) : 0;
     if (hz >= 10 && hz <= 240) atomic_store(&_refreshRate, hz);
-    [self checkDVFSWake:link.timestamp];
     // Every 5 seconds: how often the screen really refreshed, and whether iOS holds the phone back (heat and Low Power
     // Mode both lower the refresh rate and the processors' speed).
     _ticks++;
@@ -2195,14 +1974,26 @@ static double wait_first(double total, int factor, double display) {
                      completed ? drawableNs / 1e6 / completed : 0, completed ? completionNs / 1e6 / completed : 0,
                      (unsigned)(view >> 32), (unsigned)view, full ? @"yes" : @"no"];
         }
+        // Where the GPU waited, per game frame (a gap is counted about a second late, once final): before whose work,
+        // and in gaps of which length.
+        double f = frames ? (double)frames : 1;
+        NSString *idle = [NSString stringWithFormat:@"; GPU idle %.2f ms a frame before the game's work, %.2f before the "
+                                                    @"app's, gaps a frame under 0.5 ms %.1f (%.2f ms), 0.5 to 2 ms %.1f "
+                                                    @"(%.2f ms), 2 to 20 ms %.1f (%.2f ms), 20 ms or more %.2f (%.2f ms)",
+                                                    gpu_taken_idle[0] / 1e6 / f, gpu_taken_idle[1] / 1e6 / f,
+                                                    gpu_taken_gaps[0] / f, gpu_taken_gap_ns[0] / 1e6 / f,
+                                                    gpu_taken_gaps[1] / f, gpu_taken_gap_ns[1] / 1e6 / f,
+                                                    gpu_taken_gaps[2] / f, gpu_taken_gap_ns[2] / 1e6 / f,
+                                                    gpu_taken_gaps[3] / f, gpu_taken_gap_ns[3] / 1e6 / f];
         NSString *line = [NSString stringWithFormat:@"MD NATIVE screen: refreshed %.1f times/s; heat %@%@; %.1f frames/s "
                                                     @"from the GPU at %.0fx%.0f, the GPU busy %.1f ms a frame (%.0f%% of "
-                                                    @"the time, %.0f command buffers/s), the app's copy %.2f ms%@",
+                                                    @"the time, %.0f command buffers/s), the app's copy %.2f ms%@%@",
                                                     (_ticks - 1) / seconds, state >= 0 && state < 4 ? heat[state] : @"unknown",
                                                     info.lowPowerModeEnabled ? @", Low Power Mode on" : @"",
                                                     frames / seconds, _directSize.width, _directSize.height,
                                                     per_frame, busy_ns / 1e7 / seconds,
-                                                    buffers / seconds, frames ? copy_ns / 1e6 / (double)frames : 0.0, shown];
+                                                    buffers / seconds, frames ? copy_ns / 1e6 / (double)frames : 0.0, idle,
+                                                    shown];
         _ticks = 1;
         _ticksSince = link.timestamp;
         if (self.log) self.log(line);
@@ -2211,8 +2002,6 @@ static double wait_first(double total, int factor, double display) {
         if (passes && self.log) self.log([@"MD NATIVE screen: " stringByAppendingString:passes]);
     }
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 1000000000u) return;
-    [self stopDVFSWake];
-    _dvfsCheckAt = 0;
     [_rateLink invalidate];
     _rateLink = nil;
     _ticks = 0;
@@ -2930,7 +2719,6 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     if (notification.object == self.view.window.windowScene) {
         [_hud showMetrics:0];
         [_screen releaseTouch];
-        [_screen stopDVFSWake];
         pinguin_gamepad_release();
     }
 }

@@ -1,0 +1,76 @@
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -41,6 +41,7 @@
+ #include "nir/pipe_nir.h"
+ #include "util/u_blitter.h"
+ #include "util/u_debug.h"
++#include "util/os_time.h"
+ #include "util/format_srgb.h"
+ #include "util/format/u_format.h"
+ #include "util/u_helpers.h"
+@@ -4016,6 +4017,56 @@
+    return false;
+ }
+ 
++/* Pinguin: at a framebuffer change, once nothing this context submitted is still running on the GPU, the work recorded
++ * so far is submitted instead of waiting for the end of the frame. A game that reads the GPU's results every frame
++ * (OptiFine reads the depth at the screen's centre) then waits for the rest of its frame only, and the GPU is not left
++ * idle while the CPU records. This is the oom flush's place, so no render pass is split.
++ * MD_ZINK_EAGER_FLUSH: unset or 0 off, 1 on, ab alternating every 30 s (off first); every 30 s is logged.
++ */
++static int pinguin_eager_mode = -1;
++static bool pinguin_eager_on;
++static uint64_t pinguin_eager_since;
++static unsigned pinguin_eager_changes, pinguin_eager_idle, pinguin_eager_flushes;
++
++static bool
++pinguin_eager_flush_due(struct zink_context *ctx)
++{
++   if (pinguin_eager_mode < 0) {
++      const char *mode = debug_get_option("MD_ZINK_EAGER_FLUSH", "0");
++      pinguin_eager_mode = !strcmp(mode, "ab") ? 2 : mode[0] == '1' ? 1 : 0;
++      pinguin_eager_on = pinguin_eager_mode == 1;
++      pinguin_eager_since = os_time_get_nano();
++      if (pinguin_eager_mode)
++         mesa_logi("ZINK: Pinguin eager flush %s", pinguin_eager_mode == 2 ? "alternating every 30 s, off first" : "on");
++   }
++   if (!pinguin_eager_mode)
++      return false;
++   uint64_t now = os_time_get_nano();
++   if (now - pinguin_eager_since >= 30000000000ull) {
++      bool next = pinguin_eager_mode == 2 ? !pinguin_eager_on : pinguin_eager_on;
++      mesa_logi("ZINK: Pinguin eager flush %s for %.1f s: %u framebuffer changes with work, %u found the GPU done, "
++                "%u flushes; now %s", pinguin_eager_on ? "on" : "off", (now - pinguin_eager_since) / 1e9,
++                pinguin_eager_changes, pinguin_eager_idle, pinguin_eager_flushes, next ? "on" : "off");
++      pinguin_eager_on = next;
++      pinguin_eager_since = now;
++      pinguin_eager_changes = pinguin_eager_idle = pinguin_eager_flushes = 0;
++   }
++   if (!ctx->bs->has_work || ctx->clears_enabled || ctx->blitting || ctx->unordered_blitting)
++      return false;
++   pinguin_eager_changes++;
++   /* the last batch this context submitted; the list is empty once every batch has finished and been reclaimed */
++   struct zink_batch_state *last = ctx->last_batch_state;
++   uint64_t id = last ? p_atomic_read(&last->fence.batch_id) : 0;
++   /* no id yet: still waiting for the submit thread */
++   if (last && (!id || !zink_screen_timeline_wait(zink_screen(ctx->base.screen), id, 0)))
++      return false;
++   pinguin_eager_idle++;
++   if (!pinguin_eager_on)
++      return false;
++   pinguin_eager_flushes++;
++   return true;
++}
++
+ static void
+ zink_set_framebuffer_state(struct pipe_context *pctx,
+                            const struct pipe_framebuffer_state *state)
+@@ -4181,7 +4232,7 @@
+    ctx->gfx_pipeline_state.rast_samples = rast_samples;
+ 
+    /* this is an ideal time to oom flush since it won't split a renderpass */
+-   if (ctx->oom_flush && !ctx->unordered_blitting)
++   if ((ctx->oom_flush || pinguin_eager_flush_due(ctx)) && !ctx->unordered_blitting)
+       flush_batch(ctx, false);
+    else
+       update_layered_rendering_state(ctx);
