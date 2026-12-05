@@ -1438,9 +1438,17 @@ int md_vk_pass_trace_line(char *out, size_t cap) {
     return more;
 }
 
-// Pinguin's KosmicKrisp build counts the draws it turns into extra GPU work (tools/kosmickrisp/patches/0002), and the
-// GPU time of its commits; NULL with MoltenVK or UTM's KosmicKrisp.
+// Pinguin's KosmicKrisp build counts draws, memory gauges, compile stages, and GPU time of its Metal 4 commits
+// (tools/kosmickrisp/patches/0002, 0008, 0011); NULL in Linux PC tests.
 static void (*kk_stats)(uint64_t *out);
+static void (*kk_set_gpu_hook)(void (*fn)(double start, double end));
+static void (*gpu_span_cb)(double start, double end);
+
+void md_vk_set_gpu_span_callback(void (*fn)(double start, double end)) {
+    __atomic_store_n(&gpu_span_cb, fn, __ATOMIC_RELEASE);
+    void (*setter)(void (*)(double, double)) = __atomic_load_n(&kk_set_gpu_hook, __ATOMIC_ACQUIRE);
+    if (setter) setter(fn);
+}
 
 // Calls of each kind a second over the last host call report's window (md_native_hostcall_window_calls), and what the
 // dynamic render passes loaded and stored: what a frame asks of the GPU beside its pixels.
@@ -1628,12 +1636,14 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
         uint32_t ver = 5;
         negotiate(&ver);
     }
-    image_texture = (void (*)(void *, void **))dlsym(vulkan, "vkGetMTLTextureMVK");
-    // Our KosmicKrisp (tools/kosmickrisp/patches/0007) gives the image's own texture the same way. A texture made on
-    // the image's heap slice (image_heap_texture) must match its descriptor, optimized layout included, or reads
-    // scrambled pixels.
-    if (!image_texture) image_texture = (void (*)(void *, void **))dlsym(vulkan, "kk_pinguin_image_texture");
+    // Our KosmicKrisp (tools/kosmickrisp/patches/0007) gives the image's own MTLTexture directly. A texture made on
+    // the image's heap slice (image_heap_texture) stays as fallback for other Metal-exporting drivers.
+    image_texture = (void (*)(void *, void **))dlsym(vulkan, "kk_pinguin_image_texture");
     __atomic_store_n(&kk_stats, (void (*)(uint64_t *))dlsym(vulkan, "kk_pinguin_stats"), __ATOMIC_RELEASE);
+    void (*setter)(void (*)(double, double)) = (void (*)(void (*)(double, double)))dlsym(vulkan, "kk_pinguin_set_gpu_hook");
+    __atomic_store_n(&kk_set_gpu_hook, setter, __ATOMIC_RELEASE);
+    void (*cb)(double, double) = __atomic_load_n(&gpu_span_cb, __ATOMIC_ACQUIRE);
+    if (setter && cb) setter(cb);
     instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetInstanceProcAddr");
     if (!instance_proc) instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vk_icdGetInstanceProcAddr");
     device_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetDeviceProcAddr");

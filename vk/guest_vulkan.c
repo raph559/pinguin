@@ -203,7 +203,7 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
         // vkUpdateDescriptorSetWithTemplate 0.1 us; on KosmicKrisp each push also forces a 2.2 KiB root-table upload
         // (~224 MB/s at 100k draws/s). Use descriptor pools by default on both drivers unless MD_ZINK_PUSH_DESCRIPTORS=1.
         zink_descriptor_pools = getenv("MD_ZINK_PUSH_DESCRIPTORS") == NULL;
-        fprintf(stderr, "vulkan: zink (%s) using %s\n", is_kosmickrisp() ? "kosmickrisp" : "moltenvk",
+        fprintf(stderr, "vulkan: zink (%s) using %s\n", is_kosmickrisp() ? "kosmickrisp" : "host",
                 zink_descriptor_pools ? "descriptor pools" : "push descriptors");
         keep_bridged_programs_alive();
     }

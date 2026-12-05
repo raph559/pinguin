@@ -4,6 +4,26 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 235
+
+- Single Vulkan driver — MoltenVK removed (`ios/tools/package.py`, `ios/App/PinguinEngine.{h,m}`, `ios/App/main.m`, `vk/host_vk.{h,c}`, `vk/guest_vulkan.c`, `ios/README.md`, removed `ios/licenses/MoltenVK-LICENSE`):
+  - KosmicKrisp is now the sole embedded Vulkan driver (`EGL`, `GLESv2`, `vulkan_kosmickrisp`), removing the driver switcher menu, `vulkanDriver` preference, `moltenvk` bench option, `vkGetMTLTextureMVK` fallback, and MoltenVK framework (`Pinguin-0.3.0.ipa` 139.38 MB → 137.83 MB, -1.55 MB).
+- KosmicKrisp hot-path optimizations (`tools/kosmickrisp/patches/0011-kk-hotpath-opts.patch`) and log cleanup (`0010-kk-heap-and-disk-cache.patch`):
+  - Stripped `@autoreleasepool` from non-allocating Metal 4 hot setters, barriers, copies, draws, and event calls (`bridge/mtl_{bridge,argument_table,encoder,render_state,command_queue}.m`), eliminating 300k–500k `objc_autoreleasePoolPush`/`Pop` pairs/s.
+  - Added device-level `MTLDepthStencilState` cache (`kk_device.{h,c}`, `kk_shader.c`) with redundant-bind elision in `kk_cmd_draw.c`.
+  - Added redundant-bind / dirty-flag guards in `kk_cmd_bind_root_to_argument_table`, `kk_bind_descriptor_sets`, and `kk_CmdBindVertexBuffers3KHR`.
+  - Added clean-state fast paths in `kk_flush_gfx_state`, `kk_CmdDrawIndexed`, and `kk_CmdDrawMultiIndexedEXT` for standard indexed `TRIANGLE_LIST` draws.
+  - Batched consecutive non-drawable, non-rerecorded command buffers per `vkQueueSubmit` in `kk_queue_commit_batch` (`kk_queue.c`) with fresh per-commit `MTL4CommitOptions` feedback handlers, cutting Metal 4 commits 3× on Zink (719 → 240 commits/s at 120 fps).
+  - Removed temporary `CreateDevice` / `vkAllocMem` diagnostic prints from `0010`.
+- Unified Metal 4 + Metal 3 GPU busy accounting (`kk_queue.c`, `vk/host_vk.{h,c}`, `ios/App/main.m`):
+  - Exported `kk_pinguin_set_gpu_hook` from KosmicKrisp and wired it via `md_vk_set_gpu_span_callback` into `gpu_record_span` in `ios/App/main.m`.
+  - Replaced `gpu_record_span`'s scalar `gpu_last_end` watermark with an exact 64-entry sorted disjoint interval union so overlapping or out-of-order completion callbacks between Metal 3 (`timed_commit`) and Metal 4 (`MTL4CommitFeedback`) never clip spans to zero in the HUD, `screen:`, `Bench.log`, or `report.md`.
+- iPhone 16 Pro verification:
+  - `vktest` (234): PASS 100 % (1.1 s, native + x86 `vkprobe`, `vulkaninfo`, x86 crash report; Apple A18 Pro GPU, Vulkan 1.4.368, zero MoltenVK).
+  - Native Vulkan Godot 4.7.2 (`Upload Labs`, Forward+, 234): steady 30.0 game + 30.0 FrameGen = 60.0 fps, 0 drops > 25 ms, 0 not shown, 1.56–1.84 W steady, unified GPU busy 4.5 ms/frame (2.27 ms game + 1.58 ms FG), driver host CPU 45 ms / 10 s (0.45 % of a core; `vkCmdDrawIndexed` 0.77 µs/draw — 3.4× lighter than MoltenVK).
+  - Minecraft 120 Hz profiled (`default+repeat-world+120`, 233/234/235): `vkCmdDrawMultiIndexedEXT` 288–312 ms / 10 s for ~1.03M draws (-15 % vs 232's 331–349 ms), `vkCmdBeginRendering` 52–67 ms (-15 %), Metal 4 commits 240/s (vs 719/s in 232 and 773/s on MoltenVK), total driver host CPU ~360 ms / 10 s (3.6 % of a core — 2.6× lighter than MoltenVK's ~940 ms), steady 120.0 fps (still 0.99 cores), clean exit (170/170 objects reclaimed in 26.9 ms, `tag[100] = 1 MB`); Build 235 span union confirmed 5.3–6.3 ms/frame GPU busy without out-of-order clipping.
+  - Minecraft 720p unpaced (`Pinguin Port v1`, `default+reference720+no-pc-sampler`, Build 235, `heat nominal -> fair`): `quay walk` 289.1 fps (2.1 ms GPU), `lookout panorama` 708.6 fps (1.4 ms GPU, peak 708.9 fps at 2 342 submits/s, 3 513 command buffers/s, 220 742 draws/s, `vkCmdDrawMultiIndexedEXT` 0.23 µs/draw), `district flyover` 439.3 fps (1.5 ms GPU), 1 924 MiB RAM, clean exit (195/195 objects reclaimed in 29.0 ms, `tag[100] = 1 MB`).
+
 ### Build 232
 
 - KosmicKrisp shader/pipeline caching, memory reduction, and live telemetry (`tools/kosmickrisp/patches/0008-kk-stats-mem-compile-union.patch`, `0009-kk-pipeline-cache.patch`, `0010-kk-heap-and-disk-cache.patch`, `tools/kosmickrisp/build-kosmickrisp.sh`, `vk/host_vk.c`, `ios/App/PinguinEngine.m`):

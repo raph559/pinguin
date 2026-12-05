@@ -1,4 +1,4 @@
-"""Build ios/build/Pinguin.ipa: the test app, the engine, its Linux root, ANGLE (EGL/GLES) and MoltenVK (Vulkan).
+"""Build ios/build/Pinguin.ipa: the test app, the engine, its Linux root, ANGLE (EGL/GLES) and KosmicKrisp (Vulkan).
 
 Runs on Linux (or WSL) with an iOS SDK installed as a Swift SDK and an LLVM that knows it (swiftly's clang), after
 tools/host-toolchain.sh has prepared the guest root. The IPA is unsigned: LiveContainer signs it on install.
@@ -26,8 +26,8 @@ BUILD = IOS / "build"
 CACHE = Path(os.environ.get("PINGUIN_CACHE", Path.home() / ".cache/pinguin-port"))
 NATIVE_CACHE = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin-native"))
 RELEASE_MESA = NATIVE_CACHE / "mesa-pinguin-release.tar"
-# ANGLE's EGL and GLESv2 frameworks and MoltenVK are taken from UTM's release: only they are embedded, not UTM or
-# QEMU.
+# ANGLE's EGL and GLESv2 frameworks are taken from UTM's release: only they are embedded, not UTM or QEMU.
+# KosmicKrisp is built from Mesa by tools/kosmickrisp/build-kosmickrisp.sh.
 UTM_IPA = ("UTM-JIT.ipa", "https://github.com/utmapp/UTM/releases/download/v5.0.9-2/UTM.ipa",
            "81a01267b5785e10e868e6ad8a471efa66e267fb8f189fd971c6511a48bcc0c5")
 # A position-independent CPython for the guest: Ubuntu's python3 is linked at a fixed address iOS keeps unmapped.
@@ -103,7 +103,7 @@ def embed_graphics(app):
                else ["llvm-objdump", "--macho", "--dylibs-used"])
     root = "Payload/UTM.app/"
     prefix = root + "Frameworks/"
-    todo, copied = ["EGL", "GLESv2", "MoltenVK", "vulkan_kosmickrisp"], set()
+    todo, copied = ["EGL", "GLESv2", "vulkan_kosmickrisp"], set()
     with zipfile.ZipFile(fetch(*UTM_IPA)) as distribution:
         members = distribution.namelist()
         while todo:

@@ -11,6 +11,7 @@
 #import "GPUPasses.h"
 #import "PerformanceHUD.h"
 #import "PinguinEngine.h"
+#include "host_vk.h"
 #include "mdnative.h"
 #include "RFB.h"
 #include <stdatomic.h>
@@ -119,19 +120,23 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
     }
 }
 
-// The GPU's real time on everything the app commits, MoltenVK's work for guest Vulkan included: every command buffer
-// of the device's class gets a completion handler reading GPUStartTime and GPUEndTime (time_gpu replaces commit).
-// Buffers that overlap on the GPU count once: busy is the union of their spans, in completion order. The app's own
-// buffers for frame generation name their part (GPUPartNames); the busy time is also split by part, the rest being the
-// game's (MoltenVK's buffers), so the parts add up to the whole.
+// The GPU's real time on everything the app commits, KosmicKrisp's Metal 4 commits for guest Vulkan included: every
+// Metal 3 command buffer gets a completion handler reading GPUStartTime and GPUEndTime (time_gpu replaces commit), and
+// KosmicKrisp feeds its Metal 4 commit spans through md_vk_set_gpu_span_callback. Buffers that overlap on the GPU count
+// once: busy is the exact union of their spans, even when Metal 3 and Metal 4 completion queues deliver callbacks out
+// of order. The app's own buffers for frame generation name their part (GPUPartNames); the busy time is also split by
+// part, the rest being the game's, so the parts add up to the whole.
 enum { PartCopy, PartMade, PartMadeShown, PartGameShown, PartProbe };  // GPUPartNames' order
 static NSString *const GPUPartNames[] = {@"fg copy", @"fg made", @"fg made shown", @"fg game shown", @"fg probe"};
 enum { GPUParts = 1 + sizeof(GPUPartNames) / sizeof(GPUPartNames[0]) };  // [0]: the game's, [1 + PartCopy]...
+typedef struct { CFTimeInterval start, end; } GPUSpan;
+enum { GPUSpanCap = 64 };
 static os_unfair_lock gpu_lock = OS_UNFAIR_LOCK_INIT;
 static uint64_t gpu_busy_ns, gpu_buffers, gpu_part_ns[GPUParts];
 static uint64_t gpu_reported_ns, gpu_reported_buffers, gpu_reported_parts[GPUParts];
 static uint64_t gpu_taken_parts[GPUParts];  // the parts of what gpu_take last returned (its caller's thread)
-static CFTimeInterval gpu_last_end;
+static GPUSpan gpu_spans[GPUSpanCap];
+static int gpu_span_count;
 static void (*original_commit)(id, SEL);
 
 static int gpu_part(NSString *label) {
@@ -141,22 +146,68 @@ static int gpu_part(NSString *label) {
     return 0;
 }
 
+static void gpu_record_span(CFTimeInterval start, CFTimeInterval end, int part) {
+    if (start <= 0 || end <= start) return;
+    os_unfair_lock_lock(&gpu_lock);
+    if (gpu_span_count > 0) {
+        CFTimeInterval newest = gpu_spans[gpu_span_count - 1].end;
+        if (end > newest) newest = end;
+        CFTimeInterval cutoff = newest - 1.0;
+        int drop = 0;
+        while (drop < gpu_span_count && gpu_spans[drop].end < cutoff) drop++;
+        if (drop > 0) {
+            gpu_span_count -= drop;
+            if (gpu_span_count > 0)
+                memmove(&gpu_spans[0], &gpu_spans[drop], (size_t)gpu_span_count * sizeof(GPUSpan));
+        }
+    }
+    CFTimeInterval cur = start, added = 0;
+    for (int i = 0; i < gpu_span_count && cur < end; i++) {
+        if (gpu_spans[i].end <= cur) continue;
+        if (gpu_spans[i].start >= end) break;
+        if (gpu_spans[i].start > cur) added += gpu_spans[i].start - cur;
+        if (gpu_spans[i].end > cur) cur = gpu_spans[i].end;
+    }
+    if (cur < end) added += end - cur;
+    if (added > 0) {
+        uint64_t ns = (uint64_t)(added * 1e9);
+        gpu_busy_ns += ns;
+        gpu_part_ns[part] += ns;
+    }
+    int first = 0;
+    while (first < gpu_span_count && gpu_spans[first].end < start) first++;
+    int last = first;
+    CFTimeInterval ms = start, me = end;
+    while (last < gpu_span_count && gpu_spans[last].start <= end) {
+        if (gpu_spans[last].start < ms) ms = gpu_spans[last].start;
+        if (gpu_spans[last].end > me) me = gpu_spans[last].end;
+        last++;
+    }
+    if (last > first || gpu_span_count < GPUSpanCap || first > 0) {
+        if (last == first && gpu_span_count == GPUSpanCap) {
+            memmove(&gpu_spans[0], &gpu_spans[1], (size_t)(GPUSpanCap - 1) * sizeof(GPUSpan));
+            gpu_span_count--;
+            first--;
+            last--;
+        }
+        int tail = gpu_span_count - last;
+        if (tail > 0 && first + 1 != last)
+            memmove(&gpu_spans[first + 1], &gpu_spans[last], (size_t)tail * sizeof(GPUSpan));
+        gpu_spans[first] = (GPUSpan){ms, me};
+        gpu_span_count = first + 1 + tail;
+    }
+    gpu_buffers++;
+    os_unfair_lock_unlock(&gpu_lock);
+}
+
+static void kk_gpu_span(double start, double end) {
+    gpu_record_span(start, end, 0);
+}
+
 static void timed_commit(id buffer, SEL selector) {
     GPUPassesCommit(buffer);  // the game's passes, timed one by one (GPUPasses.h)
     [(id<MTLCommandBuffer>)buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        CFTimeInterval start = done.GPUStartTime, end = done.GPUEndTime;
-        if (start <= 0 || end <= start) return;
-        int part = gpu_part(done.label);
-        os_unfair_lock_lock(&gpu_lock);
-        if (start < gpu_last_end) start = gpu_last_end;
-        if (end > start) {
-            uint64_t ns = (uint64_t)((end - start) * 1e9);
-            gpu_busy_ns += ns;
-            gpu_part_ns[part] += ns;
-        }
-        if (end > gpu_last_end) gpu_last_end = end;
-        gpu_buffers++;
-        os_unfair_lock_unlock(&gpu_lock);
+        gpu_record_span(done.GPUStartTime, done.GPUEndTime, gpu_part(done.label));
     }];
     original_commit(buffer, selector);
 }
@@ -166,6 +217,7 @@ static void time_gpu(id<MTLCommandQueue> queue) {
     dispatch_once(&once, ^{
         Method commit = class_getInstanceMethod(object_getClass([queue commandBuffer]), @selector(commit));
         if (commit) original_commit = (void (*)(id, SEL))method_setImplementation(commit, (IMP)timed_commit);
+        md_vk_set_gpu_span_callback(kk_gpu_span);
     });
     GPUPassesInstall(queue);
 }
@@ -2550,7 +2602,7 @@ static NSArray<NSString *> *benchOutputs(void) {
         NSSet *allowed = [NSSet setWithArray:[benchOutputs() arrayByAddingObjectsFromArray:
             @[@"default", @"control", @"light", @"mesa", @"async", @"pools", @"push", @"60", @"120", @"eager", @"no-fbo", @"long",
               @"repeat-quay", @"repeat-world", @"cache-endurance", @"cache192", @"no-pc-sampler", @"pass-trace",
-              @"zs-predict", @"framegen", @"passes", @"kosmickrisp", @"moltenvk"]]];
+              @"zs-predict", @"framegen", @"passes", @"kosmickrisp"]]];
         for (NSString *entry in [plan componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
             if (!entry.length) continue;
             if (![[NSSet setWithArray:[entry componentsSeparatedByString:@"+"]] isSubsetOfSet:allowed]) {
@@ -2631,8 +2683,6 @@ static NSArray<NSString *> *benchOutputs(void) {
     if ([options containsObject:@"pass-trace"]) settings |= PinguinBenchPassTrace;
     if ([options containsObject:@"zs-predict"]) settings |= PinguinBenchDepthPredict;
     if ([options containsObject:@"no-fbo"]) settings |= PinguinBenchNoFramebuffer;
-    if ([options containsObject:@"kosmickrisp"]) settings |= PinguinBenchKosmicKrisp;
-    if ([options containsObject:@"moltenvk"]) settings |= PinguinBenchMoltenVK;
     CGSize pixels = display.nativeBounds.size;
     CGSize target = panel ? CGSizeMake(MAX(pixels.width, pixels.height), MIN(pixels.width, pixels.height)) : CGSizeMake(1280, 720);
     NSInteger percent = play ? 0 : [choice hasSuffix:@"75"] ? 75 : [choice hasSuffix:@"50"] ? 50 : 100;
@@ -2901,8 +2951,7 @@ static CGSize native_landscape(void) {
 // than MetalFX. Takes effect at once, also from the HUD menu during a session.
 - (NSString *)scaleValue {
     NSInteger upscaler = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
-    NSString *name = ScaleNames[upscaler >= 0 && upscaler < Upscalers ? upscaler : 0];
-    return [PinguinVulkanDriver() isEqualToString:@"kosmickrisp"] ? [name stringByAppendingString:@" · KK"] : name;
+    return ScaleNames[upscaler >= 0 && upscaler < Upscalers ? upscaler : 0];
 }
 
 - (NSArray<UIMenuElement *> *)scaleItems {
@@ -2927,26 +2976,8 @@ static CGSize native_landscape(void) {
         item.state = now == i ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:item];
     }
-    NSString *driver = PinguinVulkanDriver();
-    NSMutableArray<UIMenuElement *> *drivers = [NSMutableArray array];
-    NSArray<NSArray<NSString *> *> *driverChoices = @[
-        @[@"moltenvk", @"MoltenVK", @"Default Metal translation layer (OpenGL 3.1)"],
-        @[@"kosmickrisp", @"KosmicKrisp", @"Mesa Vulkan 1.4 Metal ICD (Vulkan 1.4, GL 2.1)"]];
-    for (NSArray<NSString *> *choice in driverChoices) {
-        NSString *key = choice[0], *title = choice[1], *note = choice[2];
-        UIAction *item = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
-            [NSUserDefaults.standardUserDefaults setObject:key forKey:PinguinVulkanDriverKey];
-            [weak updateSettings];
-            [weak append:[NSString stringWithFormat:@"Vulkan driver %@ from the next session.", title]];
-        }];
-        item.subtitle = note;
-        item.state = [driver isEqualToString:key] ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [drivers addObject:item];
-    }
     return @[[UIMenu menuWithTitle:@"Scaling under Native, at once" image:nil identifier:nil
-                           options:UIMenuOptionsDisplayInline children:items],
-             [UIMenu menuWithTitle:@"Vulkan driver (next session)" image:nil identifier:nil
-                           options:UIMenuOptionsDisplayInline children:drivers]];
+                           options:UIMenuOptionsDisplayInline children:items]];
 }
 
 // The frames a second the screen shows (PinguinShownRate, NSUserDefaults "maxFps"): the screen's highest, 80, 60 or 30.
@@ -3194,7 +3225,7 @@ static CGSize native_landscape(void) {
 @implementation AppDelegate
 @end
 
-// What the app itself and the libraries in it (MoltenVK says why it refused something) write to standard error, kept
+// What the app itself and the libraries in it (KosmicKrisp says why it refused something) write to standard error, kept
 // in Pinguin's directory: guest programs have their own, in the session log. Written straight to the file, so it is
 // there after a crash.
 static void keepHostErrors(void) {

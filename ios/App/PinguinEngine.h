@@ -27,10 +27,6 @@ NSInteger PinguinFactor(NSInteger shown, NSInteger multiplier);
 // The game's rate for that, rounded up: with x3 for 80 shown the game is paced to 27 and the screen holds it at 26.7;
 // paced to 26, a frame would be shown twice now and then.
 NSInteger PinguinGameRate(NSInteger shown, NSInteger factor);
-// The host Vulkan driver (NSUserDefaults "vulkanDriver"): "moltenvk" (default) or "kosmickrisp" (Mesa's Vulkan 1.4
-// Metal ICD). Takes effect on the next session.
-extern NSString *const PinguinVulkanDriverKey;
-NSString *PinguinVulkanDriver(void);
 
 typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchLightCounters = 1 << 0,
@@ -45,8 +41,6 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchPassTrace = 1 << 11,
     PinguinBenchDepthPredict = 1 << 12,
     PinguinBenchFrameGeneration = 1 << 13,  // the screen makes a frame between each two (FrameGen.h); set by the app
-    PinguinBenchKosmicKrisp = 1 << 14,      // override Vulkan driver to KosmicKrisp for this benchmark
-    PinguinBenchMoltenVK = 1 << 15,         // override Vulkan driver to MoltenVK for this benchmark
 };
 
 // Runs Linux programs from the bundled NativeRoot through Pinguin. Output lines are prefixed "MD NATIVE " and go to
@@ -63,11 +57,11 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (void)startDesktopWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Xtigervnc with es2_info and es2gears_x11 drawing through ANGLE (NativeSession.log).
 - (void)startGearsWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
-// Xtigervnc with vkcube drawing through MoltenVK (NativeSession.log).
+// Xtigervnc with vkcube drawing through KosmicKrisp (NativeSession.log).
 - (void)startCubeWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Xtigervnc with the PC (x86-64) vkcube run by FEX through its Vulkan thunk (NativeSession.log).
 - (void)startX86CubeWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
-// Xtigervnc with glxinfo and glxgears on OpenGL through Mesa's zink and MoltenVK, as ARM64 and then as PC programs
+// Xtigervnc with glxinfo and glxgears on OpenGL through Mesa's zink and KosmicKrisp, as ARM64 and then as PC programs
 // under FEX through its OpenGL thunk (NativeSession.log).
 - (void)startOpenGLWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Xtigervnc with the first installed Godot game, run by a position-independent build of its engine under FEX
@@ -100,7 +94,7 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Runs a small x86-64 program through the FEX-Emu that Steam installed, inside the guest root (NativeFEXTest.log).
 - (void)runFEXTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
-// Checks the guest's Vulkan on the bundled MoltenVK: lists the GPU and has it fill a buffer, then runs the PC's
+// Checks the guest's Vulkan on KosmicKrisp: lists the GPU and has it fill a buffer, then runs the PC's
 // vulkaninfo through FEX's Vulkan thunk if FEX is installed (NativeVulkanTest.log).
 - (void)runVulkanTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
 // The test ios/tools/device.py asked to run as the app opens ("fextest", "selftest", "vktest", "vkcube", "x86cube", "opengl" or "godot"), once; nil otherwise.
