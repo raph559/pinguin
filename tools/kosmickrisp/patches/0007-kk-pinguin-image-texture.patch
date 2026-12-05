@@ -1,0 +1,23 @@
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index dd4ad75..8eb90b6 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -1244,3 +1244,18 @@ kk_image_set_label(struct kk_image *image, const char *label)
+          mtl_resource_set_label(image->planes[i].mtl_handle_array, label);
+    }
+ }
++
++/* Pinguin presents a swapchain image by its MTLTexture, which the host looks up
++ * with dlsym, as MoltenVK's vkGetMTLTextureMVK: the image keeps ownership.
++ * Wrapping the image's heap slice in a new texture does not work, since the
++ * descriptor must match the one the image was made with (optimized layout).
++ */
++__attribute__((visibility("default"))) void
++kk_pinguin_image_texture(VkImage _image, void **texture);
++
++__attribute__((visibility("default"))) void
++kk_pinguin_image_texture(VkImage _image, void **texture)
++{
++   VK_FROM_HANDLE(kk_image, image, _image);
++   *texture = image != NULL ? (void *)image->planes[0].mtl_handle : NULL;
++}

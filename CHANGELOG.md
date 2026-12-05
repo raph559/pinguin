@@ -4,12 +4,17 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 228
+
+- Fixed the scrambled picture with our KosmicKrisp in 227. Pinguin wrapped the swapchain image's heap slice (`vkGetMemoryMetalHandleEXT`) in a new `MTLTexture` with a descriptor it guessed (`make_metal_heap_texture`, `ios/App/PinguinEngine.m`). KosmicKrisp chooses the GPU-optimized layout and the usage with its own rules (`kk_image_layout_can_optimize`), so the new texture read the pixels in the wrong layout. KosmicKrisp patch `0007` exports `kk_pinguin_image_texture`, the image's own texture, which `vk/host_vk.c` uses as it uses MoltenVK's `vkGetMTLTextureMVK`. The heap path stays for other drivers.
+- iPhone 16 Pro, Minecraft bench (`default+repeat-world+120+kosmickrisp`, profiled): the picture is right (screenshots during the run). 41.4 fps (227: 42.0, UTM's KosmicKrisp in 225: 42.9, MoltenVK: 118), 1 % low 16.7. Flat shading with the last vertex provoking still unrolls 1 300-5 700 draws a second, each ending the render pass.
+
 ### Build 227
 
 - Zink (`tools/mesa/patches/0006-zink-kosmickrisp-quads-without-geometry-shader.patch`): on KosmicKrisp (`VK_DRIVER_ID_MESA_KOSMICKRISP`), `GL_QUADS` is no longer drawn through Zink's quads geometry shader. `u_primconvert` turns quads into triangles on the CPU, as without geometry shaders (MoltenVK). KosmicKrisp runs geometry shaders as compute, which ended the Metal render pass around every quads draw (build 226: 9 600 of 12 100 draws a second).
 - Our KosmicKrisp build (`tools/kosmickrisp/build-kosmickrisp.sh`) now uses `-Dplatforms=macos`. With no platform, `VK_USE_PLATFORM_METAL_EXT` was not defined, so `vkGetMemoryMetalHandleEXT` was not built. Pinguin then had no zero-copy Metal texture for the swapchain and presented through X11 readback (build 226: 4 frames a second shown, waits of up to 1.6 s). The Meson options are also written into the cross file, so changing them sets the build up again. Patch `0001` leaves out `CAMetalLayer.displaySyncEnabled` on iOS, which does not have it. The build runs 6 compile jobs by default (`JOBS`).
 - iPhone 16 Pro, Minecraft bench (`default+repeat-world+120+kosmickrisp`, profiled), compared with UTM's KosmicKrisp in 225:
-  - Presentation is zero-copy again ("to show"), presenter-to-screen latency 21 ms as in 225 (31 ms in 226).
+  - Presentation is zero-copy again ("to show"), presenter-to-screen latency 21 ms as in 225 (31 ms in 226). But the screen showed scrambled blocks: the texture Pinguin made on the image's heap slice did not match KosmicKrisp's own descriptor (fixed in 228).
   - No vertex stage runs as compute any more (226: up to 9 600 draws a second).
   - Same speed as 225: 42.0 fps against 42.9, 1 % low 13.5 against 18.5.
   - Render pass breaks moved to flat shading: 1 400-5 500 draws a second are now unrolled because the last vertex is provoking (GL's default) and the fragment shader has flat inputs (`requires_unroll_flatshade`, `kk_cmd_draw.c`). In 226 the quads geometry shader handled that. Each unroll still ends the render pass.

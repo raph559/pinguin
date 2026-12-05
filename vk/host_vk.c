@@ -1615,6 +1615,10 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
         negotiate(&ver);
     }
     image_texture = (void (*)(void *, void **))dlsym(vulkan, "vkGetMTLTextureMVK");
+    // Our KosmicKrisp (tools/kosmickrisp/patches/0007) gives the image's own texture the same way. A texture made on
+    // the image's heap slice (image_heap_texture) must match its descriptor, optimized layout included, or reads
+    // scrambled pixels.
+    if (!image_texture) image_texture = (void (*)(void *, void **))dlsym(vulkan, "kk_pinguin_image_texture");
     __atomic_store_n(&kk_stats, (void (*)(uint64_t *))dlsym(vulkan, "kk_pinguin_stats"), __ATOMIC_RELEASE);
     instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetInstanceProcAddr");
     if (!instance_proc) instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vk_icdGetInstanceProcAddr");
