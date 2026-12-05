@@ -4,6 +4,10 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 229
+
+- Zink (`tools/mesa/patches/0007-zink-kosmickrisp-first-provoking-vertex.patch`): on KosmicKrisp, draws use the first vertex as the provoking vertex, also when GL asks for the last one. Metal takes flat inputs from the first vertex only, and KosmicKrisp gave the last one by rewriting the indices in a compute pass that ended the render pass around the draw (228: 1 300-5 700 draws a second). MoltenVK behaves the same in effect: it applies the last vertex only when it converts triangle fans. Flat-shaded faces whose vertices carry different values can therefore take another vertex's value, as with MoltenVK. Exact handling for converted quads would need changes in Mesa's display lists, `u_vbuf`, `u_primconvert` and Zink: KosmicKrisp lacks `extendedDynamicState3PolygonMode`, so Zink bakes the provoking vertex into its pipelines.
+
 ### Build 228
 
 - Fixed the scrambled picture with our KosmicKrisp in 227. Pinguin wrapped the swapchain image's heap slice (`vkGetMemoryMetalHandleEXT`) in a new `MTLTexture` with a descriptor it guessed (`make_metal_heap_texture`, `ios/App/PinguinEngine.m`). KosmicKrisp chooses the GPU-optimized layout and the usage with its own rules (`kk_image_layout_can_optimize`), so the new texture read the pixels in the wrong layout. KosmicKrisp patch `0007` exports `kk_pinguin_image_texture`, the image's own texture, which `vk/host_vk.c` uses as it uses MoltenVK's `vkGetMTLTextureMVK`. The heap path stays for other drivers.

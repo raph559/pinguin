@@ -1,0 +1,18 @@
+--- a/src/gallium/drivers/zink/zink_state.c	2026-12-05 05:49:06.079218809 +0100
++++ b/src/gallium/drivers/zink/zink_state.c	2026-12-05 05:49:06.104194589 +0100
+@@ -546,7 +546,14 @@
+    assert(rs_state->depth_clip_far == rs_state->depth_clip_near);
+    state->hw_state.depth_clip = rs_state->depth_clip_near;
+    state->hw_state.depth_clamp = rs_state->depth_clamp;
+-   state->hw_state.pv_last = !rs_state->flatshade_first;
++   /* Metal takes flat inputs from the first vertex only. KosmicKrisp gives the
++    * last vertex by rewriting the indices in a compute pass, which ends the
++    * render pass around every such draw. Draw with the first vertex provoking
++    * there, as MoltenVK does in effect: it applies the last vertex only when it
++    * converts triangle fans.
++    */
++   state->hw_state.pv_last = !rs_state->flatshade_first &&
++                             zink_driverid(screen) != VK_DRIVER_ID_MESA_KOSMICKRISP;
+    state->hw_state.clip_halfz = rs_state->clip_halfz;
+ 
+    assert(rs_state->fill_front <= PIPE_POLYGON_MODE_POINT);
