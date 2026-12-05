@@ -45,18 +45,20 @@ static uint64_t last_probe_ns;
 static bool touch_click;               // the touchpad is pressed
 static float touch_x, touch_y;         // where the finger was, -1 to 1
 static bool touching;                  // a finger was on the touchpad at the last report
+static bool latched[OUTPUTS];          // action buttons held across a layout switch stay off until released once
 static atomic_bool probing;
 
 static void set_output(int which, bool down) {
     Output *o = &outputs[which];
     if (o->down == down) return;
-    o->down = down;
-    if (o->kind == KEY) md_native_x11_key(o->code, down);
-    else if (o->kind == BUTTON) md_native_x11_button((int)o->code, down);
+    int r = 0;
+    if (o->kind == KEY) r = md_native_x11_key(o->code, down);
+    else if (o->kind == BUTTON) r = md_native_x11_button((int)o->code, down);
     else if (down) {  // a wheel step per press
-        md_native_x11_button((int)o->code, 1);
+        r = md_native_x11_button((int)o->code, 1);
         md_native_x11_button((int)o->code, 0);
     }
+    if (!down || r == 0) o->down = down;
 }
 
 static void release_all(void) {
@@ -133,30 +135,59 @@ static void map_free(const md_native_gamepad *s, bool want[OUTPUTS]) {
     speed = 900;  // across the screen in about a second
 }
 
-static void apply(void) {
-    bool want[OUTPUTS] = {false};
-    if (mapping) {
-        if (layout_captured) map_captured(&last, want);
-        else map_free(&last, want);
-        want[B_LEFT] |= touch_click;
-        want[WHEEL_UP] = last.buttons & MD_PAD_LB;
-        want[WHEEL_DOWN] = last.buttons & MD_PAD_RB;
-        want[K_UP] = last.hat_y < 0;
-        want[K_DOWN] = last.hat_y > 0;
-        want[K_LEFT] = last.hat_x < 0;
-        want[K_RIGHT] = last.hat_x > 0;
-    } else {
+static void compute_want(bool want[OUTPUTS]) {
+    if (!mapping) {
         move_x = move_y = 0;
+        return;
     }
-    for (int i = 0; i < OUTPUTS; i++) set_output(i, want[i]);
-    update_motion();
+    if (layout_captured) map_captured(&last, want);
+    else map_free(&last, want);
+    want[B_LEFT] |= touch_click;
+    want[WHEEL_UP] = last.buttons & MD_PAD_LB;
+    want[WHEEL_DOWN] = last.buttons & MD_PAD_RB;
+    want[K_UP] = last.hat_y < 0;
+    want[K_DOWN] = last.hat_y > 0;
+    want[K_LEFT] = last.hat_x < 0;
+    want[K_RIGHT] = last.hat_x > 0;
 }
 
-// Asks the X server, off the main thread and at most four times a second while the controller is used, whether a
-// program holds the pointer; a change of layout lets go of everything the other one held.
-static void probe_pointer(void) {
+static bool mouse_button_held(void) {
+    return outputs[B_LEFT].down || outputs[B_RIGHT].down || outputs[B_MIDDLE].down;
+}
+
+static void switch_layout(int captured) {
+    release_all();
+    layout_captured = captured;
+    // Any action/click still held from the old layout (e.g. A or RT used to click a menu button) must be released
+    // before firing in the new layout, so exiting a menu never sticks left-click or triggers an accidental jump.
+    bool next[OUTPUTS] = {false};
+    compute_want(next);
+    for (int i = K_SPACE; i < OUTPUTS; i++) latched[i] = next[i];
+}
+
+static bool apply(void) {
+    bool want[OUTPUTS] = {false};
+    compute_want(want);
+    for (int i = 0; i < OUTPUTS; i++) {
+        if (!want[i]) latched[i] = false;
+        else if (latched[i]) want[i] = false;
+    }
+    bool released_toggle =
+        (outputs[B_LEFT].down && !want[B_LEFT]) || (outputs[B_RIGHT].down && !want[B_RIGHT]) ||
+        (outputs[K_ESCAPE].down && !want[K_ESCAPE]) || (outputs[K_E].down && !want[K_E]) ||
+        (outputs[K_RETURN].down && !want[K_RETURN]);
+    for (int i = 0; i < OUTPUTS; i++) set_output(i, want[i]);
+    update_motion();
+    return released_toggle;
+}
+
+// Asks the X server, off the main thread and at most four times a second (or right after a click/menu key release)
+// whether a program holds the pointer. Skips probing while a mouse button is held in the free layout, because X11's
+// implicit active button grab makes GrabPointer report AlreadyGrabbed during any normal menu click.
+static void probe_pointer(bool force) {
+    if (!layout_captured && mouse_button_held()) return;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if (now - last_probe_ns < 250000000ull || atomic_exchange(&probing, true)) return;
+    if ((!force && now - last_probe_ns < 250000000ull) || atomic_exchange(&probing, true)) return;
     last_probe_ns = now;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int captured = md_native_x11_pointer_captured() != 0;
@@ -164,8 +195,8 @@ static void probe_pointer(void) {
         atomic_store(&probing, false);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!mapping || captured == layout_captured) return;
-            release_all();
-            layout_captured = captured;
+            if (!layout_captured && mouse_button_held()) return;
+            switch_layout(captured);
             apply();
         });
     });
@@ -222,17 +253,37 @@ static void forward(GCExtendedGamepad *pad) {
     last = state;
     follow_touchpad(pad);
     bool wanted = md_native_gamepad_readers() == 0;
-    if (mapping && !wanted) release_all();
+    if (mapping && !wanted) {
+        release_all();
+        memset(latched, 0, sizeof(latched));
+    }
     mapping = wanted;
     if (mapping) {
-        probe_pointer();
         int captured = atomic_load(&pointer_captured);
-        if (captured != layout_captured) {
-            release_all();
-            layout_captured = captured;
-        }
+        if (captured != layout_captured && (layout_captured || !mouse_button_held()))
+            switch_layout(captured);
     }
-    apply();
+    bool released_toggle = apply();
+    if (mapping) probe_pointer(released_toggle);
+}
+
+static void release_on_main(void) {
+    md_native_gamepad released = {0};
+    md_native_set_gamepad(&released);
+    last = released;
+    touch_click = false;
+    touching = false;
+    memset(latched, 0, sizeof(latched));
+    release_all();
+    // Defensively release primary mouse buttons in X11 in case a grab transition swallowed a release.
+    md_native_x11_button(1, 0);
+    md_native_x11_button(3, 0);
+    update_motion();
+}
+
+void pinguin_gamepad_release(void) {
+    if (NSThread.isMainThread) release_on_main();
+    else dispatch_async(dispatch_get_main_queue(), ^{ release_on_main(); });
 }
 
 static void watch(GCController *controller) {
@@ -251,12 +302,6 @@ void pinguin_gamepad_start(void) {
                                                 usingBlock:^(NSNotification *note) { watch(note.object); }];
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidDisconnectNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *note) {
-        md_native_gamepad released = {0};
-        md_native_set_gamepad(&released);
-        last = released;
-        release_all();
-        update_motion();
-    }];
+                                                usingBlock:^(NSNotification *note) { release_on_main(); }];
     for (GCController *controller in GCController.controllers) watch(controller);
 }

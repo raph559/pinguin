@@ -58,6 +58,9 @@ enum { FrameGenTotalsBytes = 32 };
 // Encodes a copy of the game's frame (its top-left width x height) and its luminance at four scales. NO when the
 // textures could not be made.
 - (BOOL)addFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer;
+// Encodes only the blit copy of the game's frame; feature pyramids are built lazily at the start of encode:at:in:
+// so a caller waiting for the guest texture copy does not stall on compute dispatches.
+- (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer;
 @property(nonatomic, readonly) BOOL ready;  // two frames of the same size are held
 @property(nonatomic, readonly, nullable) id<MTLTexture> latest, previous, output;
 // Encodes stages of the frame halfway between previous and latest into output: all of them, or each in turn in its

@@ -4,17 +4,14 @@
 // motion d (half the distance moved from A to B) is the one for which A at p - d looks most like B at p + d. The new
 // frame is then the mean of the two. This symmetric search leaves no holes, unlike moving A's pixels forward.
 //
-// The motion is searched on the frames' luminance. At a sixteenth of the size, every motion up to 64 pixels each way is
-// tried for 16x16 cells (from a tile in threadgroup memory: neighbouring cells compare the same pixels). With the wide
-// search (build 220), every motion up to 128 pixels each way is first tried at a thirty-second of the size, and its
-// answer and the 3x3 around it are tried at the sixteenth as well; one beyond the sixteenth's own reach must match
-// clearly better to win (FarCost), or on a flat cloud a far motion that happens to match punches holes. At an eighth
-// (16x16 cells) and a quarter of the size (8x8 cells, or 16x16 in the balanced and performance presets), cells try the
-// coarser answer and its neighbours, the previous frame's motion and no motion, then the steps around the best. At half
-// the size, each of those cells steps by two pixels of motion, then one, and ends between steps, so fine textures line
-// up. Then each 2x2 pixels blends the four nearest cells'
-// motions, or at an edge between motions picks the one that matches best around it, or keeps still if it has not
-// changed for three frames (a bar, a cross or text over the game).
+// Each frame is built into a five-level RGBA8Unorm pyramid storing (Y, Co, Cg, detail): colour stops wood, grass and
+// sky of matching luminance from swapping, and the propagated detail channel penalises motions that wipe out textured
+// surfaces without extra passes. At a thirty-second and sixteenth of the size, every motion up to 4 level pixels each
+// way is compared over a 5x5 OOB-masked patch from FP16 threadgroup tiles. A GPU 5-parameter perspective camera model
+// is fitted via IRLS on confident moving interior cells and paired with spatial median propagation so repetitive
+// textures and screen-border exits/entries stay coherent instead of tearing. Finer levels (eighth, quarter, half)
+// refine with sparse/3x3 FP16 YCoCgD matching, select sharp flow boundaries per 2x2 pixels (keeping unchanged HUD
+// still), and compose with edge-preserving bilinear/nearest flow sampling and smooth border visibility ramps.
 #import "FrameGen.h"
 #include <simd/simd.h>
 #include <string.h>
@@ -26,136 +23,158 @@ static NSString *const FrameGenSource =
      "\n"
      "constexpr sampler bilinear(coord::pixel, address::clamp_to_edge, filter::linear);\n"
      "\n"
-     "static float luma(float4 c) { return dot(c.rgb, float3(0.299f, 0.587f, 0.114f)); }\n"
+     "constant half4 FeatW = half4(0.65h, 0.50h, 0.50h, 0.25h);\n"
      "\n"
-     "kernel void lumaHalf(texture2d<float, access::read> frame [[texture(0)]],\n"
-     "                     texture2d<float, access::write> dest [[texture(1)]],\n"
+     "static inline half lumaH(half3 c) { return dot(c, half3(0.299h, 0.587h, 0.114h)); }\n"
+     "\n"
+     "static inline half4 featOf(half3 c, half det) {\n"
+     "    half y = lumaH(c);\n"
+     "    half co = 0.5h + 0.5h * (c.r - c.b);\n"
+     "    half cg = 0.5h + 0.5h * (c.g - 0.5h * (c.r + c.b));\n"
+     "    return saturate(half4(y, co, cg, det));\n"
+     "}\n"
+     "\n"
+     "kernel void featHalf(texture2d<half, access::read> frame [[texture(0)]],\n"
+     "                     texture2d<half, access::write> dest [[texture(1)]],\n"
      "                     uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
      "    uint2 last = uint2(frame.get_width() - 1, frame.get_height() - 1);\n"
      "    uint2 p = gid * 2u;\n"
-     "    float l00 = luma(frame.read(min(p, last))), l10 = luma(frame.read(min(p + uint2(1, 0), last)));\n"
-     "    float l01 = luma(frame.read(min(p + uint2(0, 1), last))), l11 = luma(frame.read(min(p + uint2(1, 1), last)));\n"
-     "    dest.write(float4(0.25f * (l00 + l10 + l01 + l11)), gid);\n"
+     "    half3 c00 = frame.read(min(p, last)).rgb;\n"
+     "    half3 c10 = frame.read(min(p + uint2(1, 0), last)).rgb;\n"
+     "    half3 c01 = frame.read(min(p + uint2(0, 1), last)).rgb;\n"
+     "    half3 c11 = frame.read(min(p + uint2(1, 1), last)).rgb;\n"
+     "    half l00 = lumaH(c00), l10 = lumaH(c10), l01 = lumaH(c01), l11 = lumaH(c11);\n"
+     "    half det = 1.5h * (abs(l00 - l11) + abs(l10 - l01));\n"
+     "    dest.write(featOf(0.25h * (c00 + c10 + c01 + c11), det), gid);\n"
      "}\n"
      "\n"
-     "kernel void lumaDown(texture2d<float, access::read> source [[texture(0)]],\n"
-     "                     texture2d<float, access::write> dest [[texture(1)]],\n"
+     "kernel void featDown(texture2d<half, access::read> source [[texture(0)]],\n"
+     "                     texture2d<half, access::write> dest [[texture(1)]],\n"
      "                     uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
      "    uint2 last = uint2(source.get_width() - 1, source.get_height() - 1);\n"
      "    uint2 p = gid * 2u;\n"
-     "    float s00 = source.read(min(p, last)).r, s10 = source.read(min(p + uint2(1, 0), last)).r;\n"
-     "    float s01 = source.read(min(p + uint2(0, 1), last)).r, s11 = source.read(min(p + uint2(1, 1), last)).r;\n"
-     "    dest.write(float4(0.25f * (s00 + s10 + s01 + s11)), gid);\n"
+     "    half4 s00 = source.read(min(p, last));\n"
+     "    half4 s10 = source.read(min(p + uint2(1, 0), last));\n"
+     "    half4 s01 = source.read(min(p + uint2(0, 1), last));\n"
+     "    half4 s11 = source.read(min(p + uint2(1, 1), last));\n"
+     "    half4 avg = 0.25h * (s00 + s10 + s01 + s11);\n"
+     "    avg.a = saturate(0.65h * avg.a + (abs(s00.r - s11.r) + abs(s10.r - s01.r)));\n"
+     "    dest.write(avg, gid);\n"
      "}\n"
      "\n"
-     // The detail rule's detail (quality) under each pixel of a level: the differences across the 2x2
-     // pixels it covers at the finer level, plus, below half the size, the mean of their own detail, so a patch of
-     // leaves is detailed at every level and the sky is not.
-     "kernel void detailHalf(texture2d<float, access::read> frame [[texture(0)]],\n"
-     "                       texture2d<float, access::write> dest [[texture(1)]],\n"
-     "                       uint2 gid [[thread_position_in_grid]]) {\n"
-     "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
-     "    uint2 last = uint2(frame.get_width() - 1, frame.get_height() - 1);\n"
-     "    uint2 p = gid * 2u;\n"
-     "    float l00 = luma(frame.read(min(p, last))), l10 = luma(frame.read(min(p + uint2(1, 0), last)));\n"
-     "    float l01 = luma(frame.read(min(p + uint2(0, 1), last))), l11 = luma(frame.read(min(p + uint2(1, 1), last)));\n"
-     "    dest.write(float4(0.5f * (fabs(l00 - l11) + fabs(l10 - l01))), gid);\n"
+     "struct CameraModel {\n"
+     "    float px[5];\n"
+     "    float py[5];\n"
+     "    float conf;\n"
+     "    float valid;\n"
+     "    float pad[4];\n"
+     "};\n"
+     "\n"
+     "static inline float2 evalCamera(constant CameraModel &cm, float2 normUV) {\n"
+     "    float u = normUV.x, v = normUV.y;\n"
+     "    float dx = cm.px[0] + cm.px[1] * u + cm.px[2] * v + cm.px[3] * u * u + cm.px[4] * u * v;\n"
+     "    float dy = cm.py[0] + cm.py[1] * u + cm.py[2] * v + cm.py[3] * u * v + cm.py[4] * v * v;\n"
+     "    return float2(dx, dy);\n"
      "}\n"
      "\n"
-     "kernel void detailDown(texture2d<float, access::read> source [[texture(0)]],\n"
-     "                       texture2d<float, access::read> finer [[texture(1)]],\n"
-     "                       texture2d<float, access::write> dest [[texture(2)]],\n"
-     "                       uint2 gid [[thread_position_in_grid]]) {\n"
-     "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
-     "    uint2 last = uint2(source.get_width() - 1, source.get_height() - 1);\n"
-     "    uint2 p = gid * 2u;\n"
-     "    uint2 p00 = min(p, last), p10 = min(p + uint2(1, 0), last), p01 = min(p + uint2(0, 1), last);\n"
-     "    uint2 p11 = min(p + uint2(1, 1), last);\n"
-     "    float s00 = source.read(p00).r, s10 = source.read(p10).r, s01 = source.read(p01).r, s11 = source.read(p11).r;\n"
-     "    float below = 0.25f * (finer.read(p00).r + finer.read(p10).r + finer.read(p01).r + finer.read(p11).r);\n"
-     "    dest.write(float4(below + 0.5f * (fabs(s00 - s11) + fabs(s10 - s01))), gid);\n"
+     "#define FG_SWAP(a, b) do { half _t = min(a, b); b = max(a, b); a = _t; } while (0)\n"
+     "static inline half median9(half v0, half v1, half v2, half v3, half v4, half v5, half v6, half v7, half v8) {\n"
+     "    FG_SWAP(v1, v2); FG_SWAP(v4, v5); FG_SWAP(v7, v8);\n"
+     "    FG_SWAP(v0, v1); FG_SWAP(v3, v4); FG_SWAP(v6, v7);\n"
+     "    FG_SWAP(v1, v2); FG_SWAP(v4, v5); FG_SWAP(v7, v8);\n"
+     "    FG_SWAP(v0, v3); FG_SWAP(v5, v8); FG_SWAP(v4, v7);\n"
+     "    FG_SWAP(v3, v6); FG_SWAP(v1, v4); FG_SWAP(v2, v5);\n"
+     "    FG_SWAP(v4, v7); FG_SWAP(v4, v2); FG_SWAP(v6, v4);\n"
+     "    FG_SWAP(v4, v2);\n"
+     "    return v4;\n"
      "}\n"
      "\n"
-     // The detail around each pixel, the mean over the pixels a stage compares there: the 5x5 square (kind 0), the 13
-     // of them refine compares (1), or the pixel, counted twice, and the four beside it (2, select's). A motion's cost
-     // then looks up the detail it keeps with one sample in each frame: the same as adding it up over the compared
-     // samples (both are linear), but at the frame's edges.
-     "kernel void spread(texture2d<float, access::read> detail [[texture(0)]],\n"
-     "                   texture2d<float, access::write> dest [[texture(1)]],\n"
-     "                   constant int &kind [[buffer(0)]],\n"
-     "                   uint2 gid [[thread_position_in_grid]]) {\n"
-     "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
-     "    int2 last = int2(detail.get_width() - 1, detail.get_height() - 1);\n"
-     "    float sum = 0.0f, n = 0.0f;\n"
-     "    for (int y = -2; y <= 2; y++)\n"
-     "        for (int x = -2; x <= 2; x++) {\n"
-     "            int ring = abs(x) + abs(y);\n"
-     "            float w = kind == 0 ? 1.0f : kind == 1 ? (((x + y) & 1) == 0 ? 1.0f : 0.0f)\n"
-     "                                       : (ring == 0 ? 2.0f : ring == 1 ? 1.0f : 0.0f);\n"
-     "            if (w == 0.0f) continue;\n"
-     "            sum += w * detail.read(uint2(clamp(int2(gid) + int2(x, y), int2(0), last))).r;\n"
-     "            n += w;\n"
-     "        }\n"
-     "    dest.write(float4(sum / n), gid);\n"
+     "static inline float2 median3x3(texture2d<half, access::read> flow, int2 c, int2 last) {\n"
+     "    half2 v0 = flow.read(uint2(clamp(c + int2(-1, -1), int2(0), last))).xy;\n"
+     "    half2 v1 = flow.read(uint2(clamp(c + int2( 0, -1), int2(0), last))).xy;\n"
+     "    half2 v2 = flow.read(uint2(clamp(c + int2( 1, -1), int2(0), last))).xy;\n"
+     "    half2 v3 = flow.read(uint2(clamp(c + int2(-1,  0), int2(0), last))).xy;\n"
+     "    half2 v4 = flow.read(uint2(clamp(c,                int2(0), last))).xy;\n"
+     "    half2 v5 = flow.read(uint2(clamp(c + int2( 1,  0), int2(0), last))).xy;\n"
+     "    half2 v6 = flow.read(uint2(clamp(c + int2(-1,  1), int2(0), last))).xy;\n"
+     "    half2 v7 = flow.read(uint2(clamp(c + int2( 0,  1), int2(0), last))).xy;\n"
+     "    half2 v8 = flow.read(uint2(clamp(c + int2( 1,  1), int2(0), last))).xy;\n"
+     "    return float2(median9(v0.x, v1.x, v2.x, v3.x, v4.x, v5.x, v6.x, v7.x, v8.x),\n"
+     "                  median9(v0.y, v1.y, v2.y, v3.y, v4.y, v5.y, v6.y, v7.y, v8.y));\n"
      "}\n"
      "\n"
-     // Motions are kept in frame pixels; a level's coordinates are frame coordinates times its scale.
+     "// Motions are kept in frame pixels; a level's coordinates are frame coordinates times its scale.\n"
      "struct Search {\n"
      "    float scale;      // this level's pixels per frame pixel\n"
      "    float cell;       // frame pixels per cell written\n"
      "    float priorCell;  // frame pixels per cell of the coarser level's motion\n"
      "    float pastCell;   // frame pixels per cell of the previous frame's motion\n"
-     "    int window;       // half the side of the square compared, in this level's pixels\n"
-     "    float smooth;     // cost per frame pixel a motion strays from the coarser one\n"
-     "    float still;      // cost taken off no motion\n"
+     "    int window;       // 0: 3x3 (9-tap), 1: sparse 5x5 (13-tap), 2: full 5x5 (25-tap)\n"
+     "    float smooth;     // cost per frame pixel a motion strays from the guide\n"
+     "    float still;      // cost taken off no motion (or refine gain threshold)\n"
      "    float refine;     // steps around the best, in this level's pixels (0: none)\n"
      "    int temporal;     // the previous frame's motion is tried\n"
      "    int stats;        // the frame's totals are added up\n"
      "    float flat;       // cost per unit of detail a motion loses (flatLoss; 0: none)\n"
      "    float wideCell;   // coarse: frame pixels per cell of the wider search's motion, also tried (0: none)\n"
      "    float farCost;    // coarse: cost added to one of those beyond this level's own reach\n"
+     "    float smoothCap;  // cap on distance in smoothness penalty (frame pixels)\n"
      "};\n"
      "\n"
      "struct Best { float2 d; float cost; float match; };\n"
      "\n"
-     // Where both frames show detail at a point, the frame between them most likely does too: a motion that takes
-     // both its samples from flatter places (two patches of sky beside a leaf block) matches well and wipes the detail
-     // out, so it pays for what it loses. Near a moving edge one frame is flat at the point, and nothing is paid.
-     "static float flatLoss(float here, float there, float flat) { return flat * max(here - there, 0.0f); }\n"
+     "struct PatchRes { float match; float validFrac; float keptDet; };\n"
      "\n"
-     // The detail a motion keeps: that of the flatter of the two squares it compares, from each frame's spread map.
-     "static float kept(texture2d<float, access::sample> sa, texture2d<float, access::sample> sb, float2 centre,\n"
-     "                  float2 d) {\n"
-     "    return min(sa.sample(bilinear, centre - d).r, sb.sample(bilinear, centre + d).r);\n"
-     "}\n"
-     "\n"
-     "static float match(texture2d<float, access::sample> a, texture2d<float, access::sample> b, float2 centre,\n"
-     "                   float2 d, int w) {\n"
-     "    float cost = 0.0f;\n"
-     "    for (int y = -w; y <= w; y++)\n"
-     "        for (int x = -w; x <= w; x++) {\n"
+     "static inline PatchRes evalPatchOOB(texture2d<half, access::sample> a, texture2d<half, access::sample> b,\n"
+     "                                    float2 centre, float2 ds, int mode) {\n"
+     "    float2 size = float2(a.get_width(), a.get_height());\n"
+     "    half cost = 0.0h, det = 0.0h;\n"
+     "    float cnt = 0.0f, total = 0.0f;\n"
+     "    int rad = mode == 0 ? 1 : 2;\n"
+     "    for (int y = -rad; y <= rad; y++) {\n"
+     "        for (int x = -rad; x <= rad; x++) {\n"
+     "            if (mode == 1 && (((x + y) & 1) != 0)) continue;\n"
+     "            total += 1.0f;\n"
      "            float2 q = centre + float2(float(x), float(y));\n"
-     "            cost += fabs(a.sample(bilinear, q - d).r - b.sample(bilinear, q + d).r);\n"
+     "            float2 qa = q - ds, qb = q + ds;\n"
+     "            if (qa.x < 0.0f || qa.x > size.x || qa.y < 0.0f || qa.y > size.y ||\n"
+     "                qb.x < 0.0f || qb.x > size.x || qb.y < 0.0f || qb.y > size.y) continue;\n"
+     "            half4 va = a.sample(bilinear, qa);\n"
+     "            half4 vb = b.sample(bilinear, qb);\n"
+     "            cost += dot(abs(va - vb), FeatW);\n"
+     "            det += min(va.a, vb.a);\n"
+     "            cnt += 1.0f;\n"
      "        }\n"
-     "    return cost / float((2 * w + 1) * (2 * w + 1));\n"
+     "    }\n"
+     "    float inv = cnt > 0.0f ? (1.0f / cnt) : 0.0f;\n"
+     "    return {float(cost) * inv, cnt / max(total, 1.0f), float(det) * inv};\n"
      "}\n"
      "\n"
-     // sa and sb: the spread maps (read only when s.flat is above 0); here: the detail at the cell in both frames.
-     "static void consider(thread Best &best, float2 d, float2 guide, constant Search &s,\n"
-     "                     texture2d<float, access::sample> a, texture2d<float, access::sample> b,\n"
-     "                     texture2d<float, access::sample> sa, texture2d<float, access::sample> sb, float2 centre,\n"
-     "                     float here) {\n"
-     "    float m = match(a, b, centre, d * s.scale, s.window);\n"
-     "    float c = m + s.smooth * (fabs(d.x - guide.x) + fabs(d.y - guide.y));\n"
-     "    if (s.flat > 0.0f) c += flatLoss(here, kept(sa, sb, centre, d * s.scale), s.flat);\n"
-     "    if (d.x == 0.0f && d.y == 0.0f) c -= s.still;\n"
-     "    if (c < best.cost) { best.d = d; best.cost = c; best.match = m; }\n"
+     "static inline float match3x3Fast(texture2d<half, access::sample> a, texture2d<half, access::sample> b,\n"
+     "                                 float2 centre, float2 ds, thread float &lumaOut) {\n"
+     "    half cost = 0.0h, lumaDiff = 0.0h;\n"
+     "    for (int y = -1; y <= 1; y++)\n"
+     "        for (int x = -1; x <= 1; x++) {\n"
+     "            float2 q = centre + float2(float(x), float(y));\n"
+     "            half4 va = a.sample(bilinear, q - ds);\n"
+     "            half4 vb = b.sample(bilinear, q + ds);\n"
+     "            cost += dot(abs(va - vb), FeatW);\n"
+     "            lumaDiff += abs(va.r - vb.r);\n"
+     "        }\n"
+     "    lumaOut = float(lumaDiff) * (1.0f / 9.0f);\n"
+     "    return float(cost) * (1.0f / 9.0f);\n"
      "}\n"
      "\n"
-     // The totals (FrameGenerator totalsIn:): match, motion and cells here; [7] the largest motion.
-     "static void addTotals(device atomic_uint *totals, float match, float2 d) {\n"
+     "static inline float globalPenalty(float2 d, float2 g, float gconf, float baseSmooth) {\n"
+     "    if (gconf <= 0.25f) return baseSmooth * (fabs(d.x) + fabs(d.y));\n"
+     "    float dist = fabs(d.x - g.x) + fabs(d.y - g.y);\n"
+     "    float cap = (fabs(d.x) + fabs(d.y)) < 8.0f ? 16.0f : 38.0f;\n"
+     "    return (0.0012f * gconf) * min(dist, cap);\n"
+     "}\n"
+     "\n"
+     "static inline void addTotals(device atomic_uint *totals, float match, float2 d) {\n"
      "    uint moved = uint(min(length(d) * 2.0f, 4096.0f) * 16.0f);\n"
      "    atomic_fetch_add_explicit(&totals[0], uint(clamp(match, 0.0f, 1.0f) * 1024.0f), memory_order_relaxed);\n"
      "    atomic_fetch_add_explicit(&totals[1], moved, memory_order_relaxed);\n"
@@ -163,258 +182,526 @@ static NSString *const FrameGenSource =
      "    atomic_fetch_max_explicit(&totals[7], moved, memory_order_relaxed);\n"
      "}\n"
      "\n"
-     // The coarsest level: one cell per pixel of a sixteenth of the size, every motion of up to 4 of its pixels each way
-     // compared over 5x5 pixels. Each 8x8 group of cells reads the 20x20 pixels around it from each frame once.
+     "static inline void countFar(device atomic_uint *totals, constant Search &s, float2 d) {\n"
+     "    if (s.stats != 0 && max(fabs(d.x), fabs(d.y)) >= 64.0f)\n"
+     "        atomic_fetch_add_explicit(&totals[3], 1u, memory_order_relaxed);\n"
+     "}\n"
+     "\n"
      "constant constexpr int Tile = 8;\n"
      "constant constexpr int Radius = 4;\n"
      "constant constexpr int Window = 2;\n"
      "constant constexpr int Reach = Radius + Window;\n"
      "constant constexpr int Span = Tile + 2 * Reach;\n"
      "\n"
-     // The wide search: the thirty-second size's motion for this cell and the 3x3 around it, a pixel of this level
-     // apart, compared as consider does; one beyond this level's own reach (Radius pixels) pays s.farCost.
-     "static void considerWider(thread Best &best, texture2d<float, access::read> wider, constant Search &s,\n"
-     "                          texture2d<float, access::sample> a, texture2d<float, access::sample> b,\n"
-     "                          texture2d<float, access::sample> sa, texture2d<float, access::sample> sb,\n"
-     "                          float2 at, float here) {\n"
-     "    int2 end = int2(wider.get_width() - 1, wider.get_height() - 1);\n"
-     "    float2 from = wider.read(uint2(clamp(int2(at / s.wideCell), int2(0), end))).xy;\n"
-     "    float step = 1.0f / s.scale, reach = float(Radius) * step;\n"
-     "    float2 centre = at * s.scale;\n"
-     "    for (int y = -1; y <= 1; y++)\n"
-     "        for (int x = -1; x <= 1; x++) {\n"
-     "            float2 d = from + float2(float(x), float(y)) * step;\n"
-     "            float m = match(a, b, centre, d * s.scale, s.window);\n"
-     "            float c = m + s.smooth * (fabs(d.x) + fabs(d.y));\n"
-     "            if (s.flat > 0.0f) c += flatLoss(here, kept(sa, sb, centre, d * s.scale), s.flat);\n"
-     "            if (d.x == 0.0f && d.y == 0.0f) c -= s.still;\n"
-     "            if (max(fabs(d.x), fabs(d.y)) > reach) c += s.farCost;\n"
-     "            if (c < best.cost) { best.d = d; best.cost = c; best.match = m; }\n"
-     "        }\n"
+     "static void considerCoarse(thread Best &best, float2 d, float2 gflow, float gconf, float hereDet, float extra,\n"
+     "                           constant Search &s, texture2d<half, access::sample> a, texture2d<half, access::sample> b,\n"
+     "                           float2 centre, float2 size) {\n"
+     "    float2 ds = d * s.scale;\n"
+     "    float2 ca = centre - ds, cb = centre + ds;\n"
+     "    if (ca.x < 0.0f || ca.x > size.x || ca.y < 0.0f || ca.y > size.y ||\n"
+     "        cb.x < 0.0f || cb.x > size.x || cb.y < 0.0f || cb.y > size.y) return;\n"
+     "    PatchRes pr = evalPatchOOB(a, b, centre, ds, 0);\n"
+     "    if (pr.validFrac < 0.25f) return;\n"
+     "    float floss = s.flat > 0.0f ? s.flat * max(hereDet - pr.keptDet, 0.0f) : 0.0f;\n"
+     "    float c = pr.match + floss + globalPenalty(d, gflow, gconf, s.smooth) + extra;\n"
+     "    if (c < best.cost) { best.d = d; best.cost = c; best.match = pr.match; }\n"
      "}\n"
      "\n"
-     // The cells whose motion reaches 64 pixels or more each way (128 between the frames), where build 219's search
-     // stopped: totals[3] (s.stats).
-     "static void countFar(device atomic_uint *totals, constant Search &s, float2 d) {\n"
-     "    if (s.stats != 0 && max(fabs(d.x), fabs(d.y)) >= float(Radius) * 16.0f)\n"
-     "        atomic_fetch_add_explicit(&totals[3], 1u, memory_order_relaxed);\n"
-     "}\n"
-     "\n"
-     // wider: the thirty-second size's motion (read only when s.wideCell is above 0).
-     "kernel void coarse(texture2d<float, access::sample> a [[texture(0)]],\n"
-     "                   texture2d<float, access::sample> b [[texture(1)]],\n"
-     "                   texture2d<float, access::read> wider [[texture(2)]],\n"
-     "                   texture2d<float, access::read> past [[texture(3)]],\n"
-     "                   texture2d<float, access::write> dest [[texture(4)]],\n"
+     "kernel void coarse(texture2d<half, access::sample> a [[texture(0)]],\n"
+     "                   texture2d<half, access::sample> b [[texture(1)]],\n"
+     "                   texture2d<half, access::read> wider [[texture(2)]],\n"
+     "                   texture2d<half, access::read> past [[texture(3)]],\n"
+     "                   texture2d<half, access::write> dest [[texture(4)]],\n"
      "                   constant Search &s [[buffer(0)]],\n"
      "                   device atomic_uint *totals [[buffer(1)]],\n"
+     "                   constant CameraModel &cam [[buffer(2)]],\n"
      "                   uint2 gid [[thread_position_in_grid]],\n"
      "                   uint2 tid [[thread_position_in_threadgroup]],\n"
      "                   uint2 group [[threadgroup_position_in_grid]]) {\n"
-     "    threadgroup float ta[Span][Span];\n"
-     "    threadgroup float tb[Span][Span];\n"
+     "    threadgroup half4 ta[Span][Span];\n"
+     "    threadgroup half4 tb[Span][Span];\n"
      "    int2 origin = int2(group) * Tile - Reach;\n"
-     "    int2 last = int2(a.get_width() - 1, a.get_height() - 1);\n"
+     "    int2 sz = int2(a.get_width(), a.get_height());\n"
+     "    int2 last = sz - 1;\n"
      "    for (int i = int(tid.y) * Tile + int(tid.x); i < Span * Span; i += Tile * Tile) {\n"
-     "        uint2 q = uint2(clamp(origin + int2(i % Span, i / Span), int2(0), last));\n"
-     "        ta[i / Span][i % Span] = a.read(q).r;\n"
-     "        tb[i / Span][i % Span] = b.read(q).r;\n"
+     "        int2 p = origin + int2(i % Span, i / Span);\n"
+     "        uint2 q = uint2(clamp(p, int2(0), last));\n"
+     "        ta[i / Span][i % Span] = a.read(q);\n"
+     "        tb[i / Span][i % Span] = b.read(q);\n"
      "    }\n"
      "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
      "    int2 c = int2(tid) + Reach;\n"
-     "    const float n = float((2 * Window + 1) * (2 * Window + 1));\n"
-     "    Best best = {float2(0.0f), 1e30f, 0.0f};\n"
-     "    for (int y = -Radius; y <= Radius; y++)\n"
+     "    int2 ig = int2(gid);\n"
+     "    float2 size = float2(sz);\n"
+     "    float2 centre = float2(gid) + 0.5f;\n"
+     "    float2 uv = (centre / size) * 2.0f - 1.0f;\n"
+     "    float gconf = cam.conf;\n"
+     "    float2 gflow = gconf > 0.25f ? evalCamera(cam, uv) : float2(0.0f);\n"
+     "    // Zero-motion match & local detail energy straight from SRAM tile (13-tap 5x5 checkerboard).\n"
+     "    half zCost = 0.0h, zDet = 0.0h;\n"
+     "    float zCnt = 0.0f;\n"
+     "    for (int v = -Window; v <= Window; v++)\n"
+     "        for (int u = -Window; u <= Window; u++) {\n"
+     "            if (((u + v) & 1) != 0) continue;\n"
+     "            int2 p = ig + int2(u, v);\n"
+     "            if (p.x < 0 || p.x >= sz.x || p.y < 0 || p.y >= sz.y) continue;\n"
+     "            half4 va = ta[c.y + v][c.x + u], vb = tb[c.y + v][c.x + u];\n"
+     "            zCost += dot(abs(va - vb), FeatW);\n"
+     "            zDet += min(va.a, vb.a);\n"
+     "            zCnt += 1.0f;\n"
+     "        }\n"
+     "    float zInv = zCnt > 0.0f ? (1.0f / zCnt) : 0.0f;\n"
+     "    float p0Match = float(zCost) * zInv;\n"
+     "    float hereDet = float(zDet) * zInv;\n"
+     "    bool deepInterior = (ig.x >= Reach && ig.x < sz.x - Reach && ig.y >= Reach && ig.y < sz.y - Reach);\n"
+     "    Best best = {float2(0.0f), 1e30f, 1.0f};\n"
+     "    float invScale = 1.0f / s.scale;\n"
+     "    for (int y = -Radius; y <= Radius; y++) {\n"
      "        for (int x = -Radius; x <= Radius; x++) {\n"
-     "            float cost = 0.0f;\n"
-     "            for (int v = -Window; v <= Window; v++)\n"
-     "                for (int u = -Window; u <= Window; u++)\n"
-     "                    cost += fabs(ta[c.y + v - y][c.x + u - x] - tb[c.y + v + y][c.x + u + x]);\n"
-     "            float m = cost / n;\n"
-     "            float2 d = float2(float(x), float(y)) / s.scale;\n"
-     "            float total = m + s.smooth * (fabs(d.x) + fabs(d.y));\n"
-     "            if (x == 0 && y == 0) total -= s.still;\n"
+     "            int2 qaC = ig - int2(x, y), qbC = ig + int2(x, y);\n"
+     "            if (qaC.x < 0 || qaC.x >= sz.x || qaC.y < 0 || qaC.y >= sz.y ||\n"
+     "                qbC.x < 0 || qbC.x >= sz.x || qbC.y < 0 || qbC.y >= sz.y) continue;\n"
+     "            half cost = 0.0h, det = 0.0h;\n"
+     "            float cnt = 13.0f;\n"
+     "            if (deepInterior) {\n"
+     "                for (int v = -Window; v <= Window; v++)\n"
+     "                    for (int u = -Window; u <= Window; u++) {\n"
+     "                        if (((u + v) & 1) != 0) continue;\n"
+     "                        half4 va = ta[c.y + v - y][c.x + u - x];\n"
+     "                        half4 vb = tb[c.y + v + y][c.x + u + x];\n"
+     "                        cost += dot(abs(va - vb), FeatW);\n"
+     "                        det += min(va.a, vb.a);\n"
+     "                    }\n"
+     "            } else {\n"
+     "                cnt = 0.0f;\n"
+     "                for (int v = -Window; v <= Window; v++)\n"
+     "                    for (int u = -Window; u <= Window; u++) {\n"
+     "                        if (((u + v) & 1) != 0) continue;\n"
+     "                        int2 pa = ig + int2(u - x, v - y), pb = ig + int2(u + x, v + y);\n"
+     "                        if (pa.x < 0 || pa.x >= sz.x || pa.y < 0 || pa.y >= sz.y ||\n"
+     "                            pb.x < 0 || pb.x >= sz.x || pb.y < 0 || pb.y >= sz.y) continue;\n"
+     "                        half4 va = ta[c.y + v - y][c.x + u - x];\n"
+     "                        half4 vb = tb[c.y + v + y][c.x + u + x];\n"
+     "                        cost += dot(abs(va - vb), FeatW);\n"
+     "                        det += min(va.a, vb.a);\n"
+     "                        cnt += 1.0f;\n"
+     "                    }\n"
+     "                if (cnt < 3.5f) continue;\n"
+     "            }\n"
+     "            float m = float(cost) / cnt;\n"
+     "            float kdet = float(det) / cnt;\n"
+     "            float2 d = float2(float(x), float(y)) * invScale;\n"
+     "            float floss = s.flat > 0.0f ? s.flat * max(hereDet - kdet, 0.0f) : 0.0f;\n"
+     "            float total = m + floss + globalPenalty(d, gflow, gconf, s.smooth);\n"
+     "            if (x == 0 && y == 0 && gconf <= 0.25f) total -= s.still;\n"
      "            if (total < best.cost) { best.d = d; best.cost = total; best.match = m; }\n"
      "        }\n"
-     "    if (s.temporal != 0) {\n"
-     "        float2 at = (float2(gid) + 0.5f) * s.cell;\n"
-     "        int2 end = int2(past.get_width() - 1, past.get_height() - 1);\n"
-     "        float2 d = past.read(uint2(clamp(int2(at / s.pastCell), int2(0), end))).xy;\n"
-     "        consider(best, d, float2(0.0f), s, a, b, a, b, at * s.scale, 0.0f);\n"
      "    }\n"
-     "    if (s.wideCell > 0.0f) considerWider(best, wider, s, a, b, a, b, (float2(gid) + 0.5f) * s.cell, 0.0f);\n"
-     "    dest.write(float4(best.d, 0.0f, 0.0f), gid);\n"
+     "    float2 at = centre * s.cell;\n"
+     "    if (s.temporal != 0) {\n"
+     "        int2 end = int2(past.get_width() - 1, past.get_height() - 1);\n"
+     "        float2 dp = float2(past.read(uint2(clamp(int2(at / s.pastCell), int2(0), end))).xy);\n"
+     "        considerCoarse(best, dp, gflow, gconf, hereDet, 0.0f, s, a, b, centre, size);\n"
+     "    }\n"
+     "    if (s.wideCell > 0.0f) {\n"
+     "        int2 end = int2(wider.get_width() - 1, wider.get_height() - 1);\n"
+     "        float2 from = float2(wider.read(uint2(clamp(int2(at / s.wideCell), int2(0), end))).xy);\n"
+     "        float reach = float(Radius) * invScale;\n"
+     "        // If wider stays well inside the SRAM [-Radius, +Radius] box, the loop above already tested it.\n"
+     "        if (max(fabs(from.x), fabs(from.y)) > reach - invScale) {\n"
+     "            float fcost = gconf > 0.25f ? s.farCost * 0.25f : s.farCost;\n"
+     "            for (int wy = -1; wy <= 1; wy++)\n"
+     "                for (int wx = -1; wx <= 1; wx++) {\n"
+     "                    float2 dw = from + float2(float(wx), float(wy)) * invScale;\n"
+     "                    float extra = max(fabs(dw.x), fabs(dw.y)) > reach ? fcost : 0.0f;\n"
+     "                    considerCoarse(best, dw, gflow, gconf, hereDet, extra, s, a, b, centre, size);\n"
+     "                }\n"
+     "        }\n"
+     "    }\n"
+     "    if (gconf > 0.25f) {\n"
+     "        const float2 gOffs[7] = {float2(0, 0), float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1),\n"
+     "                                 float2(-2, 0), float2(2, 0)};\n"
+     "        for (int gi = 0; gi < 7; gi++)\n"
+     "            considerCoarse(best, gflow + gOffs[gi] * invScale, gflow, gconf, hereDet, 0.0f, s, a, b, centre, size);\n"
+     "        float2 gds = gflow * s.scale;\n"
+     "        bool inA = all(centre - gds >= 0.5f) && all(centre - gds <= size - 0.5f);\n"
+     "        bool inB = all(centre + gds >= 0.5f) && all(centre + gds <= size - 0.5f);\n"
+     "        bool borderOOB = (inA != inB) && (p0Match > 0.010f) && (gconf > 0.35f);\n"
+     "        bool staticFG = ((fabs(best.d.x) + fabs(best.d.y)) < 10.0f) && (best.match < 0.015f);\n"
+     "        if (borderOOB && !staticFG) { best.d = gflow; best.match = 0.015f; }\n"
+     "    }\n"
+     "    dest.write(half4(half2(best.d), half(best.match), 0.0h), gid);\n"
      "    countFar(totals, s, best.d);\n"
      "}\n"
      "\n"
-     // The same with the detail rule (quality): the detail spread over 5x5 pixels (sa, sb) held in two
-     // more tiles.
-     "kernel void coarseDetail(texture2d<float, access::sample> a [[texture(0)]],\n"
-     "                         texture2d<float, access::sample> b [[texture(1)]],\n"
-     "                         texture2d<float, access::read> wider [[texture(2)]],\n"
-     "                         texture2d<float, access::read> past [[texture(3)]],\n"
-     "                         texture2d<float, access::write> dest [[texture(4)]],\n"
-     "                         texture2d<float, access::sample> sa [[texture(5)]],\n"
-     "                         texture2d<float, access::sample> sb [[texture(6)]],\n"
-     "                         constant Search &s [[buffer(0)]],\n"
-     "                         device atomic_uint *totals [[buffer(1)]],\n"
-     "                         uint2 gid [[thread_position_in_grid]],\n"
-     "                         uint2 tid [[thread_position_in_threadgroup]],\n"
-     "                         uint2 group [[threadgroup_position_in_grid]]) {\n"
-     "    threadgroup float ta[Span][Span];\n"
-     "    threadgroup float tb[Span][Span];\n"
-     "    threadgroup float wa[Span][Span];\n"
-     "    threadgroup float wb[Span][Span];\n"
-     "    int2 origin = int2(group) * Tile - Reach;\n"
-     "    int2 last = int2(a.get_width() - 1, a.get_height() - 1);\n"
-     "    for (int i = int(tid.y) * Tile + int(tid.x); i < Span * Span; i += Tile * Tile) {\n"
-     "        uint2 q = uint2(clamp(origin + int2(i % Span, i / Span), int2(0), last));\n"
-     "        ta[i / Span][i % Span] = a.read(q).r;\n"
-     "        tb[i / Span][i % Span] = b.read(q).r;\n"
-     "        wa[i / Span][i % Span] = sa.read(q).r;\n"
-     "        wb[i / Span][i % Span] = sb.read(q).r;\n"
-     "    }\n"
-     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-     "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
-     "    int2 c = int2(tid) + Reach;\n"
-     "    const float n = float((2 * Window + 1) * (2 * Window + 1));\n"
-     "    float here = min(wa[c.y][c.x], wb[c.y][c.x]);\n"
-     "    Best best = {float2(0.0f), 1e30f, 0.0f};\n"
-     "    for (int y = -Radius; y <= Radius; y++)\n"
-     "        for (int x = -Radius; x <= Radius; x++) {\n"
-     "            float cost = 0.0f;\n"
-     "            for (int v = -Window; v <= Window; v++)\n"
-     "                for (int u = -Window; u <= Window; u++)\n"
-     "                    cost += fabs(ta[c.y + v - y][c.x + u - x] - tb[c.y + v + y][c.x + u + x]);\n"
-     "            float m = cost / n;\n"
-     "            float2 d = float2(float(x), float(y)) / s.scale;\n"
-     "            float total = m + s.smooth * (fabs(d.x) + fabs(d.y)) +\n"
-     "                          flatLoss(here, min(wa[c.y - y][c.x - x], wb[c.y + y][c.x + x]), s.flat);\n"
-     "            if (x == 0 && y == 0) total -= s.still;\n"
-     "            if (total < best.cost) { best.d = d; best.cost = total; best.match = m; }\n"
+     "static inline void solve5x5(thread float A[5][5], thread float b[5], thread float x[5]) {\n"
+     "    for (int col = 0; col < 5; col++) {\n"
+     "        int piv = col;\n"
+     "        float bestV = fabs(A[col][col]);\n"
+     "        for (int r = col + 1; r < 5; r++) {\n"
+     "            float v = fabs(A[r][col]);\n"
+     "            if (v > bestV) { bestV = v; piv = r; }\n"
      "        }\n"
-     "    if (s.temporal != 0) {\n"
-     "        float2 at = (float2(gid) + 0.5f) * s.cell;\n"
-     "        int2 end = int2(past.get_width() - 1, past.get_height() - 1);\n"
-     "        float2 d = past.read(uint2(clamp(int2(at / s.pastCell), int2(0), end))).xy;\n"
-     "        consider(best, d, float2(0.0f), s, a, b, sa, sb, at * s.scale, here);\n"
+     "        if (piv != col) {\n"
+     "            for (int k = col; k < 5; k++) { float t = A[col][k]; A[col][k] = A[piv][k]; A[piv][k] = t; }\n"
+     "            float tb = b[col]; b[col] = b[piv]; b[piv] = tb;\n"
+     "        }\n"
+     "        float diag = A[col][col];\n"
+     "        if (fabs(diag) < 1e-9f) { x[col] = 0.0f; continue; }\n"
+     "        float invD = 1.0f / diag;\n"
+     "        for (int r = col + 1; r < 5; r++) {\n"
+     "            float f = A[r][col] * invD;\n"
+     "            for (int k = col + 1; k < 5; k++) A[r][k] -= f * A[col][k];\n"
+     "            b[r] -= f * b[col];\n"
+     "        }\n"
      "    }\n"
-     "    if (s.wideCell > 0.0f) considerWider(best, wider, s, a, b, sa, sb, (float2(gid) + 0.5f) * s.cell, here);\n"
-     "    dest.write(float4(best.d, 0.0f, 0.0f), gid);\n"
-     "    countFar(totals, s, best.d);\n"
+     "    for (int r = 4; r >= 0; r--) {\n"
+     "        float s = b[r];\n"
+     "        for (int k = r + 1; k < 5; k++) s -= A[r][k] * x[k];\n"
+     "        x[r] = fabs(A[r][r]) > 1e-9f ? s / A[r][r] : 0.0f;\n"
+     "    }\n"
      "}\n"
      "\n"
-     // A list of the motions a cell has tried: the same one twice costs the same and is not compared again.
-     "struct Tried { float2 v[16]; int n; };\n"
+     "// Single 32-thread SIMD-group: caches an 8x8=64 interior sample grid into 640 B SRAM once, then runs\n"
+     "// lock-free SIMD consensus seeding + 3 joint 2D IRLS iterations using simd_sum/simd_broadcast (zero TG barriers).\n"
+     "kernel void fitCamera(texture2d<half, access::read> flow [[texture(0)]],\n"
+     "                      texture2d<half, access::read> feat [[texture(1)]],\n"
+     "                      device CameraModel &outModel [[buffer(0)]],\n"
+     "                      uint tid [[thread_index_in_threadgroup]]) {\n"
+     "    threadgroup half2 sD[64];\n"
+     "    threadgroup half2 sUV[64];\n"
+     "    threadgroup half sBW[64];\n"
      "\n"
-     "static bool untried(thread Tried &t, float2 d) {\n"
+     "    int W = int(flow.get_width()), H = int(flow.get_height());\n"
+     "    int2 last = int2(W - 1, H - 1);\n"
+     "    float locMov = 0.0f;\n"
+     "    for (int k = 0; k < 2; k++) {\n"
+     "        int idx = int(tid) + k * 32;\n"
+     "        int gx = idx & 7, gy = idx >> 3;\n"
+     "        float fx = (0.08f + (float(gx) + 0.5f) * (0.84f / 8.0f)) * float(W);\n"
+     "        float fy = (0.07f + (float(gy) + 0.5f) * (0.86f / 8.0f)) * float(H);\n"
+     "        int2 p = clamp(int2(fx, fy), int2(0), last);\n"
+     "        float2 d = median3x3(flow, p, last);\n"
+     "        float m = max(float(flow.read(uint2(p)).z), 0.0f);\n"
+     "        float tex = clamp(float(feat.read(uint2(p)).a) * 3.0f, 0.15f, 1.0f);\n"
+     "        sD[idx] = half2(d);\n"
+     "        sUV[idx] = half2((float(p.x) + 0.5f) / float(W) * 2.0f - 1.0f,\n"
+     "                         (float(p.y) + 0.5f) / float(H) * 2.0f - 1.0f);\n"
+     "        sBW[idx] = half(tex / (0.04f + m));\n"
+     "        if (length(d) > 2.0f) locMov += 1.0f;\n"
+     "    }\n"
+     "    float totalMov = simd_sum(locMov);\n"
+     "    bool useMoving = (totalMov * (1.0f / 64.0f)) > 0.30f;\n"
+     "    float activeCount = useMoving ? totalMov : 64.0f;\n"
+     "    if (activeCount < 8.0f || W < 6 || H < 4) {\n"
+     "        if (tid == 0) {\n"
+     "            for (int k = 0; k < 5; k++) { outModel.px[k] = 0.0f; outModel.py[k] = 0.0f; }\n"
+     "            outModel.conf = 0.0f; outModel.valid = 0.0f;\n"
+     "        }\n"
+     "        return;\n"
+     "    }\n"
+     "    if (useMoving) {\n"
+     "        for (int k = 0; k < 2; k++) {\n"
+     "            int idx = int(tid) + k * 32;\n"
+     "            if (length(float2(sD[idx])) <= 2.0f) sBW[idx] = 0.0h;\n"
+     "        }\n"
+     "    }\n"
+     "    simdgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "\n"
+     "    // Pass 1: score 32 seeds purely in SRAM (1 per SIMD lane).\n"
+     "    int seedIdx = int(tid) * 2;\n"
+     "    float2 sv = float2(sD[seedIdx]);\n"
+     "    float myScore = -1.0f;\n"
+     "    if (float(sBW[seedIdx]) > 0.0f) {\n"
+     "        myScore = 0.0f;\n"
+     "        for (int i = 0; i < 64; i++) {\n"
+     "            float bw = float(sBW[i]);\n"
+     "            if (bw <= 0.0f) continue;\n"
+     "            float2 df = float2(sD[i]) - sv;\n"
+     "            myScore += bw / (1.0f + dot(df, df) * (1.0f / 484.0f));\n"
+     "        }\n"
+     "    }\n"
+     "    float bestScore = simd_max(myScore);\n"
+     "    uint winLane = simd_min((myScore == bestScore && bestScore > 0.0f) ? tid : 32u);\n"
+     "    float2 bestS = winLane < 32u ? float2(sD[winLane * 2u]) : float2(0.0f);\n"
+     "    float px[5] = {bestS.x, 0.0f, 0.0f, 0.0f, 0.0f};\n"
+     "    float py[5] = {bestS.y, 0.0f, 0.0f, 0.0f, 0.0f};\n"
+     "\n"
+     "    // Pass 2: 3 joint 2D IRLS iterations in registers with SIMD reductions (2 samples per lane).\n"
+     "    const float deltas[3] = {26.0f, 14.0f, 9.0f};\n"
+     "    const float ridge[5] = {1e-4f, 0.3f, 0.3f, 1.0f, 1.0f};\n"
+     "    for (int it = 0; it < 3; it++) {\n"
+     "        float invD2 = 1.0f / (deltas[it] * deltas[it]);\n"
+     "        float locW = 0.0f;\n"
+     "        float ax[20], ay[20];\n"
+     "        for (int k = 0; k < 20; k++) { ax[k] = 0.0f; ay[k] = 0.0f; }\n"
+     "        for (int k = 0; k < 2; k++) {\n"
+     "            int i = int(tid) + k * 32;\n"
+     "            float bw = float(sBW[i]);\n"
+     "            if (bw <= 0.0f) continue;\n"
+     "            float2 d = float2(sD[i]), uv = float2(sUV[i]);\n"
+     "            float u = uv.x, v = uv.y;\n"
+     "            float fx[5] = {1.0f, u, v, u * u, u * v};\n"
+     "            float fy[5] = {1.0f, u, v, u * v, v * v};\n"
+     "            float predX = fx[0]*px[0] + fx[1]*px[1] + fx[2]*px[2] + fx[3]*px[3] + fx[4]*px[4];\n"
+     "            float predY = fy[0]*py[0] + fy[1]*py[1] + fy[2]*py[2] + fy[3]*py[3] + fy[4]*py[4];\n"
+     "            float r2 = (d.x - predX) * (d.x - predX) + (d.y - predY) * (d.y - predY);\n"
+     "            float t = 1.0f + r2 * invD2;\n"
+     "            float w = bw / (t * t);\n"
+     "            locW += w;\n"
+     "            int idx = 0;\n"
+     "            for (int r = 0; r < 5; r++)\n"
+     "                for (int c = r; c < 5; c++) {\n"
+     "                    ax[idx] += w * fx[r] * fx[c];\n"
+     "                    ay[idx] += w * fy[r] * fy[c];\n"
+     "                    idx++;\n"
+     "                }\n"
+     "            for (int r = 0; r < 5; r++) {\n"
+     "                ax[15 + r] += w * fx[r] * d.x;\n"
+     "                ay[15 + r] += w * fy[r] * d.y;\n"
+     "            }\n"
+     "        }\n"
+     "        float scaleW = activeCount / max(simd_sum(locW), 1e-6f);\n"
+     "        float sx[20], sy[20];\n"
+     "        for (int k = 0; k < 20; k++) {\n"
+     "            sx[k] = simd_sum(ax[k]);\n"
+     "            sy[k] = simd_sum(ay[k]);\n"
+     "        }\n"
+     "        if (tid == 0) {\n"
+     "            float Mx[5][5], My[5][5], rx[5], ry[5];\n"
+     "            int idx = 0;\n"
+     "            for (int r = 0; r < 5; r++)\n"
+     "                for (int c = r; c < 5; c++) {\n"
+     "                    float reg = r == c ? ridge[r] : 0.0f;\n"
+     "                    float vx = sx[idx] * scaleW + reg;\n"
+     "                    float vy = sy[idx] * scaleW + reg;\n"
+     "                    Mx[r][c] = vx; Mx[c][r] = vx;\n"
+     "                    My[r][c] = vy; My[c][r] = vy;\n"
+     "                    idx++;\n"
+     "                }\n"
+     "            for (int r = 0; r < 5; r++) { rx[r] = sx[15 + r] * scaleW; ry[r] = sy[15 + r] * scaleW; }\n"
+     "            solve5x5(Mx, rx, px);\n"
+     "            solve5x5(My, ry, py);\n"
+     "        }\n"
+     "        for (int r = 0; r < 5; r++) {\n"
+     "            px[r] = simd_broadcast(px[r], ushort(0));\n"
+     "            py[r] = simd_broadcast(py[r], ushort(0));\n"
+     "        }\n"
+     "    }\n"
+     "\n"
+     "    if (px[0] * px[3] < 0.0f) px[3] = 0.0f;\n"
+     "    if (py[0] * py[4] < 0.0f) py[4] = 0.0f;\n"
+     "    float cxLim = fabs(px[0]) * 1.2f + 8.0f;\n"
+     "    float cyLim = fabs(py[0]) * 1.2f + 8.0f;\n"
+     "    px[3] = clamp(px[3], -cxLim, cxLim);\n"
+     "    py[4] = clamp(py[4], -cyLim, cyLim);\n"
+     "\n"
+     "    float locInl = 0.0f;\n"
+     "    for (int k = 0; k < 2; k++) {\n"
+     "        int i = int(tid) + k * 32;\n"
+     "        if (float(sBW[i]) <= 0.0f) continue;\n"
+     "        float2 d = float2(sD[i]), uv = float2(sUV[i]);\n"
+     "        float u = uv.x, v = uv.y;\n"
+     "        float predX = px[0] + px[1]*u + px[2]*v + px[3]*u*u + px[4]*u*v;\n"
+     "        float predY = py[0] + py[1]*u + py[2]*v + py[3]*u*v + py[4]*v*v;\n"
+     "        if (length(d - float2(predX, predY)) < 18.0f) locInl += 1.0f;\n"
+     "    }\n"
+     "    float totInl = simd_sum(locInl);\n"
+     "    if (tid == 0) {\n"
+     "        float inlFrac = totInl * (1.0f / 64.0f);\n"
+     "        for (int k = 0; k < 5; k++) { outModel.px[k] = px[k]; outModel.py[k] = py[k]; }\n"
+     "        outModel.conf = clamp((inlFrac - 0.25f) / 0.35f, 0.0f, 1.0f);\n"
+     "        outModel.valid = 1.0f;\n"
+     "    }\n"
+     "}\n"
+     "\n"
+     "// Spatial median + neighbour propagation + OOB border extrapolation on coarse flow grids.\n"
+     "kernel void propagate(texture2d<half, access::sample> a [[texture(0)]],\n"
+     "                      texture2d<half, access::sample> b [[texture(1)]],\n"
+     "                      texture2d<half, access::read> flowIn [[texture(2)]],\n"
+     "                      texture2d<half, access::write> flowOut [[texture(3)]],\n"
+     "                      constant Search &s [[buffer(0)]],\n"
+     "                      constant CameraModel &cam [[buffer(1)]],\n"
+     "                      uint2 gid [[thread_position_in_grid]]) {\n"
+     "    if (gid.x >= flowOut.get_width() || gid.y >= flowOut.get_height()) return;\n"
+     "    int2 last = int2(flowIn.get_width() - 1, flowIn.get_height() - 1);\n"
+     "    int2 ig = int2(gid);\n"
+     "    float2 size = float2(a.get_width(), a.get_height());\n"
+     "    float2 centre = (float2(gid) + 0.5f) * s.cell * s.scale;\n"
+     "    float2 uv = (centre / size) * 2.0f - 1.0f;\n"
+     "    float gconf = cam.conf;\n"
+     "    float2 gflow = gconf > 0.25f ? evalCamera(cam, uv) : float2(0.0f);\n"
+     "    half4 curRaw = flowIn.read(gid);\n"
+     "    float2 cur = float2(curRaw.xy);\n"
+     "    float curM = float(curRaw.z);\n"
+     "    PatchRes p0 = evalPatchOOB(a, b, centre, float2(0.0f), s.window);\n"
+     "    float hereDet = p0.keptDet;\n"
+     "    if (gconf > 0.35f) {\n"
+     "        float2 gds = gflow * s.scale;\n"
+     "        bool inA = all(centre - gds >= 0.5f) && all(centre - gds <= size - 0.5f);\n"
+     "        bool inB = all(centre + gds >= 0.5f) && all(centre + gds <= size - 0.5f);\n"
+     "        bool borderOOB = (inA != inB) && (p0.match > 0.010f);\n"
+     "        bool staticFG = ((fabs(cur.x) + fabs(cur.y)) < 10.0f) && (curM < 0.015f);\n"
+     "        if (borderOOB && !staticFG) {\n"
+     "            flowOut.write(half4(half2(gflow), 0.015h, 0.0h), gid);\n"
+     "            return;\n"
+     "        }\n"
+     "    }\n"
+     "    float2 med = median3x3(flowIn, ig, last);\n"
+     "    float2 cands[8];\n"
+     "    cands[0] = cur;\n"
+     "    cands[1] = med;\n"
+     "    cands[2] = float2(flowIn.read(uint2(clamp(ig + int2(-1, 0), int2(0), last))).xy);\n"
+     "    cands[3] = float2(flowIn.read(uint2(clamp(ig + int2( 1, 0), int2(0), last))).xy);\n"
+     "    cands[4] = float2(flowIn.read(uint2(clamp(ig + int2( 0,-1), int2(0), last))).xy);\n"
+     "    cands[5] = float2(flowIn.read(uint2(clamp(ig + int2( 0, 1), int2(0), last))).xy);\n"
+     "    cands[6] = gconf > 0.25f ? gflow : float2(0.0f);\n"
+     "    cands[7] = float2(0.0f);\n"
+     "    Best best = {cur, 1e30f, curM};\n"
+     "    for (int i = 0; i < 8; i++) {\n"
+     "        float2 d = cands[i];\n"
+     "        bool dup = false;\n"
+     "        for (int j = 0; j < i; j++) if (all(fabs(cands[j] - d) < 0.1f)) { dup = true; break; }\n"
+     "        if (dup) continue;\n"
+     "        float2 ds = d * s.scale;\n"
+     "        float2 ca = centre - ds, cb = centre + ds;\n"
+     "        if (ca.x < 0.0f || ca.x > size.x || ca.y < 0.0f || ca.y > size.y ||\n"
+     "            cb.x < 0.0f || cb.x > size.x || cb.y < 0.0f || cb.y > size.y) continue;\n"
+     "        PatchRes pr = evalPatchOOB(a, b, centre, ds, s.window);\n"
+     "        if (pr.validFrac < 0.25f) continue;\n"
+     "        float floss = s.flat > 0.0f ? s.flat * max(hereDet - pr.keptDet, 0.0f) : 0.0f;\n"
+     "        float dist = min(fabs(d.x - med.x) + fabs(d.y - med.y), s.smoothCap);\n"
+     "        float c = pr.match + floss + s.smooth * dist;\n"
+     "        if (c < best.cost) { best.d = d; best.cost = c; best.match = pr.match; }\n"
+     "    }\n"
+     "    flowOut.write(half4(half2(best.d), half(best.match), 0.0h), gid);\n"
+     "}\n"
+     "\n"
+     "struct Tried { half2 v[10]; int n; };\n"
+     "\n"
+     "static inline bool untried(thread Tried &t, float2 d) {\n"
+     "    half2 hd = half2(d);\n"
      "    for (int i = 0; i < t.n; i++)\n"
-     "        if (all(fabs(t.v[i] - d) < 0.05f)) return false;\n"
-     "    if (t.n < 16) t.v[t.n++] = d;\n"
+     "        if (all(abs(t.v[i] - hd) < 0.05h)) return false;\n"
+     "    if (t.n < 10) t.v[t.n++] = hd;\n"
      "    return true;\n"
      "}\n"
      "\n"
-     "kernel void search(texture2d<float, access::sample> a [[texture(0)]],\n"
-     "                   texture2d<float, access::sample> b [[texture(1)]],\n"
-     "                   texture2d<float, access::read> prior [[texture(2)]],\n"
-     "                   texture2d<float, access::read> past [[texture(3)]],\n"
-     "                   texture2d<float, access::write> dest [[texture(4)]],\n"
-     "                   texture2d<float, access::sample> sa [[texture(5)]],\n"
-     "                   texture2d<float, access::sample> sb [[texture(6)]],\n"
+     "static void considerFine(thread Best &best, float2 d, float2 guide, float hereDet, constant Search &s,\n"
+     "                         texture2d<half, access::sample> a, texture2d<half, access::sample> b,\n"
+     "                         float2 centre, float2 size) {\n"
+     "    float2 ds = d * s.scale;\n"
+     "    float2 ca = centre - ds, cb = centre + ds;\n"
+     "    if (ca.x < 0.0f || ca.x > size.x || ca.y < 0.0f || ca.y > size.y ||\n"
+     "        cb.x < 0.0f || cb.x > size.x || cb.y < 0.0f || cb.y > size.y) return;\n"
+     "    PatchRes pr = evalPatchOOB(a, b, centre, ds, s.window);\n"
+     "    if (pr.validFrac < 0.25f) return;\n"
+     "    float floss = s.flat > 0.0f ? s.flat * max(hereDet - pr.keptDet, 0.0f) : 0.0f;\n"
+     "    float dist = min(fabs(d.x - guide.x) + fabs(d.y - guide.y), s.smoothCap);\n"
+     "    float c = pr.match + floss + s.smooth * dist;\n"
+     "    if (c < best.cost) { best.d = d; best.cost = c; best.match = pr.match; }\n"
+     "}\n"
+     "\n"
+     "kernel void search(texture2d<half, access::sample> a [[texture(0)]],\n"
+     "                   texture2d<half, access::sample> b [[texture(1)]],\n"
+     "                   texture2d<half, access::read> prior [[texture(2)]],\n"
+     "                   texture2d<half, access::read> past [[texture(3)]],\n"
+     "                   texture2d<half, access::write> dest [[texture(4)]],\n"
      "                   constant Search &s [[buffer(0)]],\n"
      "                   device atomic_uint *totals [[buffer(1)]],\n"
+     "                   constant CameraModel &cam [[buffer(2)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
+     "    float2 size = float2(a.get_width(), a.get_height());\n"
      "    float2 at = (float2(gid) + 0.5f) * s.cell;\n"
      "    float2 centre = at * s.scale;\n"
-     "    Best best = {float2(0.0f), 1e30f, 0.0f};\n"
+     "    int2 last = int2(prior.get_width() - 1, prior.get_height() - 1);\n"
+     "    int2 pc = clamp(int2(at / s.priorCell), int2(0), last);\n"
+     "    float2 guide = median3x3(prior, pc, last);\n"
+     "    PatchRes p0 = evalPatchOOB(a, b, centre, float2(0.0f), s.window);\n"
+     "    float hereDet = p0.keptDet;\n"
+     "    float2 gds = guide * s.scale;\n"
+     "    bool gInA = all(centre - gds >= 0.5f) && all(centre - gds <= size - 0.5f);\n"
+     "    bool gInB = all(centre + gds >= 0.5f) && all(centre + gds <= size - 0.5f);\n"
+     "    if ((gInA != gInB) && (p0.match > 0.010f)) {\n"
+     "        dest.write(half4(half2(guide), 0.0h, 0.0h), gid);\n"
+     "        return;\n"
+     "    }\n"
+     "    Best best = {guide, 1e30f, 1.0f};\n"
      "    Tried tried;\n"
      "    tried.n = 0;\n"
-     "    int2 last = int2(prior.get_width() - 1, prior.get_height() - 1);\n"
-     "    int2 c = clamp(int2(at / s.priorCell), int2(0), last);\n"
-     "    float2 guide = prior.read(uint2(c)).xy;\n"
-     "    float here = s.flat > 0.0f ? kept(sa, sb, centre, float2(0.0f)) : 0.0f;\n"
+     "    if (untried(tried, guide)) considerFine(best, guide, guide, hereDet, s, a, b, centre, size);\n"
      "    const int2 around[5] = {int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};\n"
      "    for (int i = 0; i < 5; i++) {\n"
-     "        float2 d = prior.read(uint2(clamp(c + around[i], int2(0), last))).xy;\n"
-     "        if (untried(tried, d)) consider(best, d, guide, s, a, b, sa, sb, centre, here);\n"
+     "        float2 d = float2(prior.read(uint2(clamp(pc + around[i], int2(0), last))).xy);\n"
+     "        if (untried(tried, d)) considerFine(best, d, guide, hereDet, s, a, b, centre, size);\n"
+     "    }\n"
+     "    if (cam.conf > 0.25f) {\n"
+     "        float2 gflow = evalCamera(cam, (centre / size) * 2.0f - 1.0f);\n"
+     "        if (untried(tried, gflow)) considerFine(best, gflow, guide, hereDet, s, a, b, centre, size);\n"
      "    }\n"
      "    if (s.temporal != 0) {\n"
      "        int2 end = int2(past.get_width() - 1, past.get_height() - 1);\n"
-     "        float2 d = past.read(uint2(clamp(int2(at / s.pastCell), int2(0), end))).xy;\n"
-     "        if (untried(tried, d)) consider(best, d, guide, s, a, b, sa, sb, centre, here);\n"
+     "        float2 d = float2(past.read(uint2(clamp(int2(at / s.pastCell), int2(0), end))).xy);\n"
+     "        if (untried(tried, d)) considerFine(best, d, guide, hereDet, s, a, b, centre, size);\n"
      "    }\n"
-     "    if (untried(tried, float2(0.0f))) consider(best, float2(0.0f), guide, s, a, b, sa, sb, centre, here);\n"
+     "    if (untried(tried, float2(0.0f))) considerFine(best, float2(0.0f), guide, hereDet, s, a, b, centre, size);\n"
      "    if (s.refine > 0.0f) {\n"
      "        float2 from = best.d;\n"
      "        float stride = s.refine / s.scale;\n"
      "        for (int y = -1; y <= 1; y++)\n"
      "            for (int x = -1; x <= 1; x++) {\n"
+     "                if (x == 0 && y == 0) continue;\n"
      "                float2 d = from + float2(float(x), float(y)) * stride;\n"
-     "                if ((x != 0 || y != 0) && untried(tried, d)) consider(best, d, guide, s, a, b, sa, sb, centre, here);\n"
+     "                considerFine(best, d, guide, hereDet, s, a, b, centre, size);\n"
      "            }\n"
      "    }\n"
-     "    dest.write(float4(best.d, 0.0f, 0.0f), gid);\n"
-     "    if (s.stats != 0) addTotals(totals, best.match, best.d);\n"
+     "    dest.write(half4(half2(best.d), 0.0h, 0.0h), gid);\n"
+     "    if (s.stats != 0) {\n"
+     "        float lumaM = 0.0f;\n"
+     "        match3x3Fast(a, b, centre, best.d * s.scale, lumaM);\n"
+     "        addTotals(totals, lumaM, best.d);\n"
+     "    }\n"
      "}\n"
      "\n"
-     // The cost of a shift grows with its distance, not its square: the fraction of a step comes from two lines of
-     // equal slope through the costs on either side.
-     "static float between(float before, float at, float after) {\n"
+     "static inline float between(float before, float at, float after) {\n"
      "    float rise = max(before, after) - at;\n"
      "    return rise > 1e-6f ? clamp(0.5f * (before - after) / rise, -0.5f, 0.5f) : 0.0f;\n"
      "}\n"
      "\n"
-     // The 5x5 square's 13 pixels of one colour on a chessboard: as wide, half the samples.
-     "static float matchSparse(texture2d<float, access::sample> a, texture2d<float, access::sample> b, float2 centre,\n"
-     "                         float2 d) {\n"
-     "    float cost = 0.0f;\n"
-     "    for (int y = -2; y <= 2; y++)\n"
-     "        for (int x = -2; x <= 2; x++)\n"
-     "            if (((x + y) & 1) == 0) {\n"
-     "                float2 q = centre + float2(float(x), float(y));\n"
-     "                cost += fabs(a.sample(bilinear, q - d).r - b.sample(bilinear, q + d).r);\n"
-     "            }\n"
-     "    return cost / 13.0f;\n"
-     "}\n"
-     "\n"
-     // With the detail rule, sa and sb are spread over the same 13 pixels.
-     "static float sparseCost(texture2d<float, access::sample> a, texture2d<float, access::sample> b,\n"
-     "                        texture2d<float, access::sample> sa, texture2d<float, access::sample> sb, float2 centre,\n"
-     "                        float2 d, float here, float flat) {\n"
-     "    float m = matchSparse(a, b, centre, d);\n"
-     "    return flat > 0.0f ? m + flatLoss(here, kept(sa, sb, centre, d), flat) : m;\n"
-     "}\n"
-     "\n"
-     // At half the size: from the quarter size's motion, a step of two pixels of motion, then of one (A and B then
-     // move a pixel apart here), once more when that one moved; each goes to the best neighbour only when it matches
-     // clearly better, so a flat patch keeps the motion the levels above gave it. Then a fraction of a step.
-     "kernel void refine(texture2d<float, access::sample> a [[texture(0)]],\n"
-     "                   texture2d<float, access::sample> b [[texture(1)]],\n"
-     "                   texture2d<float, access::read> field [[texture(2)]],\n"
-     "                   texture2d<float, access::write> dest [[texture(4)]],\n"
-     "                   texture2d<float, access::sample> sa [[texture(5)]],\n"
-     "                   texture2d<float, access::sample> sb [[texture(6)]],\n"
+     "// Sub-pixel refinement at half the size with fast 9-tap FP16 YCoCgD matching.\n"
+     "kernel void refine(texture2d<half, access::sample> a [[texture(0)]],\n"
+     "                   texture2d<half, access::sample> b [[texture(1)]],\n"
+     "                   texture2d<half, access::read> field [[texture(2)]],\n"
+     "                   texture2d<half, access::write> dest [[texture(4)]],\n"
      "                   constant Search &s [[buffer(0)]],\n"
      "                   device atomic_uint *totals [[buffer(1)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
+     "    float2 size = float2(a.get_width(), a.get_height());\n"
      "    float2 centre = (float2(gid) + 0.5f) * s.cell * s.scale;\n"
      "    int2 last = int2(field.get_width() - 1, field.get_height() - 1);\n"
-     "    float2 d = field.read(uint2(min(int2(gid), last))).xy;\n"
+     "    float2 d = float2(field.read(uint2(min(int2(gid), last))).xy);\n"
+     "    float2 ds = d * s.scale;\n"
+     "    bool interior = all(centre - ds >= 2.0f) && all(centre - ds <= size - 2.0f) &&\n"
+     "                    all(centre + ds >= 2.0f) && all(centre + ds <= size - 2.0f);\n"
+     "    if (!interior) {\n"
+     "        dest.write(half4(half2(d), 0.0h, 0.0h), gid);\n"
+     "        return;\n"
+     "    }\n"
      "    float stride = s.refine / s.scale;\n"
-     "    float here = s.flat > 0.0f ? kept(sa, sb, centre, float2(0.0f)) : 0.0f;\n"
-     "    float c = sparseCost(a, b, sa, sb, centre, d * s.scale, here, s.flat);\n"
+     "    float lumaM = 0.0f, tmpL = 0.0f;\n"
+     "    float c = match3x3Fast(a, b, centre, ds, lumaM);\n"
      "    float cl = 0.0f, cr = 0.0f, cu = 0.0f, cd = 0.0f;\n"
      "    bool fit = false;\n"
      "    for (int i = 0; i < 3 && !fit; i++) {\n"
      "        float reach = i == 0 ? 2.0f * stride : stride;\n"
      "        float2 ex = float2(reach, 0.0f), ey = float2(0.0f, reach);\n"
-     "        cl = sparseCost(a, b, sa, sb, centre, (d - ex) * s.scale, here, s.flat);\n"
-     "        cr = sparseCost(a, b, sa, sb, centre, (d + ex) * s.scale, here, s.flat);\n"
-     "        cu = sparseCost(a, b, sa, sb, centre, (d - ey) * s.scale, here, s.flat);\n"
-     "        cd = sparseCost(a, b, sa, sb, centre, (d + ey) * s.scale, here, s.flat);\n"
+     "        cl = match3x3Fast(a, b, centre, (d - ex) * s.scale, tmpL);\n"
+     "        cr = match3x3Fast(a, b, centre, (d + ex) * s.scale, tmpL);\n"
+     "        cu = match3x3Fast(a, b, centre, (d - ey) * s.scale, tmpL);\n"
+     "        cd = match3x3Fast(a, b, centre, (d + ey) * s.scale, tmpL);\n"
      "        float low = min(min(cl, cr), min(cu, cd));\n"
      "        bool moved = low < c - s.still;\n"
      "        if (moved) {\n"
@@ -427,122 +714,114 @@ static NSString *const FrameGenSource =
      "        fit = i > 0 && !moved;\n"
      "    }\n"
      "    if (fit) d += float2(between(cl, c, cr), between(cu, c, cd)) * stride;\n"
-     "    dest.write(float4(d, 0.0f, 0.0f), gid);\n"
-     // The totals count the match alone: the cut is a matter of the frames, not of the detail rule.
-     "    if (s.stats != 0) addTotals(totals, s.flat > 0.0f ? matchSparse(a, b, centre, d * s.scale) : c, d);\n"
+     "    dest.write(half4(half2(d), 0.0h, 0.0h), gid);\n"
+     "    if (s.stats != 0) {\n"
+     "        match3x3Fast(a, b, centre, d * s.scale, lumaM);\n"
+     "        addTotals(totals, lumaM, d);\n"
+     "    }\n"
      "}\n"
      "\n"
-     // This pixel and the four beside it, this one counting twice.
-     "static float matchCross(texture2d<float, access::sample> a, texture2d<float, access::sample> b, float2 centre,\n"
-     "                        float2 d) {\n"
+     "static inline float matchCross(texture2d<half, access::sample> a, texture2d<half, access::sample> b,\n"
+     "                               float2 centre, float2 d) {\n"
      "    const float2 around[4] = {float2(-1.0f, 0.0f), float2(1.0f, 0.0f), float2(0.0f, -1.0f), float2(0.0f, 1.0f)};\n"
-     "    float cost = 2.0f * fabs(a.sample(bilinear, centre - d).r - b.sample(bilinear, centre + d).r);\n"
-     "    for (int i = 0; i < 4; i++)\n"
-     "        cost += fabs(a.sample(bilinear, centre + around[i] - d).r - b.sample(bilinear, centre + around[i] + d).r);\n"
-     "    return cost / 6.0f;\n"
-     "}\n"
-     "\n"
-     // d in frame pixels; a and b at half the size. With the rule, sa and sb are spread as matchCross weighs.
-     "static float crossCost(texture2d<float, access::sample> a, texture2d<float, access::sample> b,\n"
-     "                       texture2d<float, access::sample> sa, texture2d<float, access::sample> sb, float2 centre,\n"
-     "                       float2 d, float here, float flat) {\n"
-     "    float m = matchCross(a, b, centre, d * 0.5f);\n"
-     "    return flat > 0.0f ? m + flatLoss(here, kept(sa, sb, centre, d * 0.5f), flat) : m;\n"
+     "    half cost = 2.0h * dot(abs(a.sample(bilinear, centre - d) - b.sample(bilinear, centre + d)), FeatW);\n"
+     "    for (int i = 0; i < 4; i++) {\n"
+     "        float2 q = centre + around[i];\n"
+     "        cost += dot(abs(a.sample(bilinear, q - d) - b.sample(bilinear, q + d)), FeatW);\n"
+     "    }\n"
+     "    return float(cost) * (1.0f / 6.0f);\n"
      "}\n"
      "\n"
      "struct Select {\n"
      "    float cell; int window; float still; int sharp; float spread; int fresh; float unchanged; float hold;\n"
-     "    float flat;    // as in Search\n"
-     "    float verify;  // a motion matching worse than this is checked against no motion and cells further out (0: never)\n"
+     "    float flat;\n"
+     "    float verify;\n"
      "};\n"
      "\n"
-     // a and b are the half-size luminance; one motion per half-size pixel. held counts, for each of these pixels, the
-     // frames in a row it has not changed (the presets and 201).
-     "kernel void choose(texture2d<float, access::sample> a [[texture(0)]],\n"
-     "                   texture2d<float, access::sample> b [[texture(1)]],\n"
-     "                   texture2d<float, access::read> field [[texture(2)]],\n"
-     "                   texture2d<float, access::write> dest [[texture(3)]],\n"
-     "                   texture2d<float, access::read> heldBefore [[texture(4)]],\n"
-     "                   texture2d<float, access::write> held [[texture(5)]],\n"
-     "                   texture2d<float, access::sample> sa [[texture(6)]],\n"
-     "                   texture2d<float, access::sample> sb [[texture(7)]],\n"
+     "kernel void choose(texture2d<half, access::sample> a [[texture(0)]],\n"
+     "                   texture2d<half, access::sample> b [[texture(1)]],\n"
+     "                   texture2d<half, access::read> field [[texture(2)]],\n"
+     "                   texture2d<half, access::write> dest [[texture(3)]],\n"
+     "                   texture2d<half, access::read> heldBefore [[texture(4)]],\n"
+     "                   texture2d<half, access::write> held [[texture(5)]],\n"
      "                   constant Select &s [[buffer(0)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
+     "    float2 size = float2(a.get_width(), a.get_height());\n"
      "    float2 centre = float2(gid) + 0.5f;\n"
      "    float2 g = centre * 2.0f / s.cell - 0.5f;\n"
      "    int2 g0 = int2(floor(g));\n"
      "    float2 f = clamp(g - float2(g0), float2(0.0f), float2(1.0f));\n"
      "    int2 last = int2(field.get_width() - 1, field.get_height() - 1);\n"
-     "    float2 d00 = field.read(uint2(clamp(g0, int2(0), last))).xy;\n"
-     "    float2 d10 = field.read(uint2(clamp(g0 + int2(1, 0), int2(0), last))).xy;\n"
-     "    float2 d01 = field.read(uint2(clamp(g0 + int2(0, 1), int2(0), last))).xy;\n"
-     "    float2 d11 = field.read(uint2(clamp(g0 + int2(1, 1), int2(0), last))).xy;\n"
+     "    float2 d00 = float2(field.read(uint2(clamp(g0, int2(0), last))).xy);\n"
+     "    float2 d10 = float2(field.read(uint2(clamp(g0 + int2(1, 0), int2(0), last))).xy);\n"
+     "    float2 d01 = float2(field.read(uint2(clamp(g0 + int2(0, 1), int2(0), last))).xy);\n"
+     "    float2 d11 = float2(field.read(uint2(clamp(g0 + int2(1, 1), int2(0), last))).xy);\n"
      "    float2 mixed = mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);\n"
      "    if (s.sharp == 0) {\n"
      "        float2 tries[6] = {mixed, d00, d10, d01, d11, float2(0.0f)};\n"
      "        float2 best = mixed;\n"
      "        float bestCost = 1e30f;\n"
      "        for (int i = 0; i < 6; i++) {\n"
-     "            float c = match(a, b, centre, tries[i] * 0.5f, s.window);\n"
+     "            float c = matchCross(a, b, centre, tries[i] * 0.5f);\n"
      "            if (i == 5) c -= s.still;\n"
      "            if (c < bestCost) { bestCost = c; best = tries[i]; }\n"
      "        }\n"
-     "        dest.write(float4(best, 0.0f, 0.0f), gid);\n"
+     "        dest.write(half4(half2(best), 0.0h, 0.0h), gid);\n"
      "        return;\n"
      "    }\n"
-     "    bool same = fabs(a.read(gid).r - b.read(gid).r) < s.unchanged;\n"
-     "    float count = same ? min((s.fresh != 0 ? 0.0f : heldBefore.read(gid).r) + 1.0f, 15.0f) : 0.0f;\n"
-     "    held.write(float4(count), gid);\n"
-     "    if (count >= s.hold) {\n"
-     "        dest.write(float4(0.0f), gid);\n"
+     "    half3 fa = a.read(gid).rgb, fb = b.read(gid).rgb;\n"
+     "    bool same = (abs(fa.r - fb.r) < half(s.unchanged)) && (abs(fa.g - fb.g) < 0.005h) && (abs(fa.b - fb.b) < 0.005h);\n"
+     "    half count = same ? min((s.fresh != 0 ? 0.0h : heldBefore.read(gid).r) + 1.0h, 15.0h) : 0.0h;\n"
+     "    held.write(half4(count), gid);\n"
+     "    if (float(count) >= s.hold) {\n"
+     "        dest.write(half4(0.0h), gid);\n"
      "        return;\n"
      "    }\n"
-     "    float here = s.flat > 0.0f ? kept(sa, sb, centre, float2(0.0f)) : 0.0f;\n"
+     "    float2 dsM = mixed * 0.5f;\n"
+     "    bool interior = all(centre - dsM >= 1.0f) && all(centre - dsM <= size - 1.0f) &&\n"
+     "                    all(centre + dsM >= 1.0f) && all(centre + dsM <= size - 1.0f);\n"
+     "    if (!interior) {\n"
+     "        dest.write(half4(half2(mixed), 0.0h, 0.0h), gid);\n"
+     "        return;\n"
+     "    }\n"
      "    float2 lo = min(min(d00, d10), min(d01, d11)), hi = max(max(d00, d10), max(d01, d11));\n"
      "    float2 best = mixed;\n"
      "    float bestCost = 0.0f;\n"
-     "    if (all(hi - lo <= s.spread)) {\n"
-     "        if (s.verify > 0.0f) bestCost = crossCost(a, b, sa, sb, centre, mixed, here, s.flat);\n"
-     "    } else {\n"
-     // An edge between motions: the one that matches best on this pixel and the four beside it.
-     "        float2 tries[5] = {mixed, d00, d10, d01, d11};\n"
-     "        bestCost = 1e30f;\n"
-     "        for (int i = 0; i < 5; i++) {\n"
-     "            float c = crossCost(a, b, sa, sb, centre, tries[i], here, s.flat);\n"
-     "            if (c < bestCost) { bestCost = c; best = tries[i]; }\n"
+     "    if (any(hi - lo > s.spread)) {\n"
+     "        bestCost = matchCross(a, b, centre, mixed * 0.5f);\n"
+     "        float2 tries[4] = {d00, d10, d01, d11};\n"
+     "        for (int i = 0; i < 4; i++) {\n"
+     "            float c = matchCross(a, b, centre, tries[i] * 0.5f);\n"
+     "            if (c < bestCost - 0.002f) { bestCost = c; best = tries[i]; }\n"
      "        }\n"
+     "    } else if (s.verify > 0.0f) {\n"
+     "        bestCost = matchCross(a, b, centre, mixed * 0.5f);\n"
      "    }\n"
-     // Still a bad match (a cell's motion carried onto sky beside it, or something only one frame shows): no motion,
-     // then the cells two to three away, each kept only if clearly better.
+     "    // Static held-item / HUD edge protection without overwriting moving textured objects.\n"
      "    if (s.verify > 0.0f && bestCost > s.verify) {\n"
-     "        const int2 wide[9] = {int2(0, 0), int2(-1, -1), int2(2, -1), int2(-1, 2), int2(2, 2), int2(-2, 0), int2(3, 0),\n"
-     "                              int2(0, -2), int2(0, 3)};\n"
-     "        for (int i = 0; i < 9; i++) {\n"
-     "            float2 d = i == 0 ? float2(0.0f) : field.read(uint2(clamp(g0 + wide[i], int2(0), last))).xy;\n"
-     "            float c = crossCost(a, b, sa, sb, centre, d, here, s.flat);\n"
-     "            if (c < bestCost - 0.002f) { bestCost = c; best = d; }\n"
-     "        }\n"
+     "        float c0 = matchCross(a, b, centre, float2(0.0f));\n"
+     "        if (c0 < 0.006f && c0 < bestCost - 0.012f) best = float2(0.0f);\n"
      "    }\n"
-     "    dest.write(float4(best, 0.0f, 0.0f), gid);\n"
+     "    dest.write(half4(half2(best), 0.0h, 0.0h), gid);\n"
      "}\n"
      "\n"
      "struct Compose { float cut; int sharp; float hold; float at; };\n"
      "\n"
-     // B's share of a made point: as near as its time is to B's, unless one of the two points it is taken from lies
-     // outside its frame (what comes into the picture or leaves it at an edge): then the other frame alone, rather than
-     // the edge pixel the sampler clamps to, which smeared the sides of the picture.
-     "static float weight_b(float at, float2 from, float2 to, float2 size) {\n"
-     "    bool inA = all(from >= 0.0f) && all(from <= size);\n"
-     "    bool inB = all(to >= 0.0f) && all(to <= size);\n"
-     "    return inA == inB ? at : inB ? 1.0f : 0.0f;\n"
+     "static inline half borderWeightB(float at, float2 from, float2 to, float2 size) {\n"
+     "    float visA = clamp(min(min(from.x, size.x - from.x), min(from.y, size.y - from.y)) * (1.0f / 3.0f), 0.0f, 1.0f);\n"
+     "    float visB = clamp(min(min(to.x,   size.x - to.x),   min(to.y,   size.y - to.y))   * (1.0f / 3.0f), 0.0f, 1.0f);\n"
+     "    float wA = (1.0f - at) * visA;\n"
+     "    float wB = at * visB;\n"
+     "    float sum = wA + wB;\n"
+     "    return half(sum > 1e-4f ? (wB / sum) : at);\n"
      "}\n"
      "\n"
-     "kernel void compose(texture2d<float, access::sample> a [[texture(0)]],\n"
-     "                    texture2d<float, access::sample> b [[texture(1)]],\n"
-     "                    texture2d<float, access::read> field [[texture(2)]],\n"
-     "                    texture2d<float, access::write> dest [[texture(3)]],\n"
-     "                    texture2d<float, access::read> held [[texture(4)]],\n"
+     "kernel void compose(texture2d<half, access::sample> a [[texture(0)]],\n"
+     "                    texture2d<half, access::sample> b [[texture(1)]],\n"
+     "                    texture2d<half, access::sample> field [[texture(2)]],\n"
+     "                    texture2d<half, access::write> dest [[texture(3)]],\n"
+     "                    texture2d<half, access::read> held [[texture(4)]],\n"
      "                    constant Compose &s [[buffer(0)]],\n"
      "                    device const uint *totals [[buffer(1)]],\n"
      "                    uint2 gid [[thread_position_in_grid]]) {\n"
@@ -551,44 +830,45 @@ static NSString *const FrameGenSource =
      "        dest.write(b.read(gid), gid);\n"
      "        return;\n"
      "    }\n"
-     // The edge of something still that half a 2x2 block covers: a pixel the same in both frames, next to blocks
-     // that have not changed for three frames, stays.
+     "    // Full 3x3 held check keeps diagonal tips of thin HUD elements (crosshair, bar corners) rock-steady.\n"
      "    if (s.sharp != 0) {\n"
-     "        float4 pa = a.read(gid), pb = b.read(gid);\n"
+     "        half4 pa = a.read(gid), pb = b.read(gid);\n"
      "        if (all(pa.rgb == pb.rgb)) {\n"
      "            int2 h = int2(gid / 2u), end = int2(held.get_width() - 1, held.get_height() - 1);\n"
-     "            const int2 around[5] = {int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};\n"
-     "            float most = 0.0f;\n"
-     "            for (int i = 0; i < 5; i++) most = max(most, held.read(uint2(clamp(h + around[i], int2(0), end))).r);\n"
-     "            if (most >= s.hold) {\n"
-     "                dest.write(float4(pa.rgb, 1.0f), gid);\n"
+     "            half most = 0.0h;\n"
+     "            for (int oy = -1; oy <= 1; oy++)\n"
+     "                for (int ox = -1; ox <= 1; ox++)\n"
+     "                    most = max(most, held.read(uint2(clamp(h + int2(ox, oy), int2(0), end))).r);\n"
+     "            if (float(most) >= s.hold) {\n"
+     "                dest.write(half4(pa.rgb, 1.0h), gid);\n"
      "                return;\n"
      "            }\n"
      "        }\n"
      "    }\n"
      "    uint2 end = uint2(field.get_width() - 1, field.get_height() - 1);\n"
-     "    float2 d = field.read(min(gid / 2u, end)).xy;\n"
      "    float2 p = float2(gid) + 0.5f;\n"
+     "    float2 dNear = float2(field.read(min(gid / 2u, end)).xy);\n"
+     "    float2 dBil = float2(field.sample(bilinear, p * 0.5f).xy);\n"
+     "    float2 d = (fabs(dBil.x - dNear.x) + fabs(dBil.y - dNear.y) < 3.0f) ? dBil : dNear;\n"
      "    float2 size = float2(a.get_width(), a.get_height());\n"
      "    if (s.at == 0.5f) {\n"
      "        float2 from = p - d, to = p + d;\n"
-     "        float4 ca = a.sample(bilinear, from);\n"
-     "        float4 cb = b.sample(bilinear, to);\n"
-     "        dest.write(float4(mix(ca.rgb, cb.rgb, weight_b(0.5f, from, to, size)), 1.0f), gid);\n"
+     "        half3 ca = a.sample(bilinear, from).rgb;\n"
+     "        half3 cb = b.sample(bilinear, to).rgb;\n"
+     "        dest.write(half4(mix(ca, cb, borderWeightB(0.5f, from, to, size)), 1.0h), gid);\n"
      "        return;\n"
      "    }\n"
-     // Another time: d (half the motion from A to B) was found for the points of the frame halfway, and a point at p
-     // at time `at` is at p + (1 - 2 at) d halfway, so the motion is read there (one step). A is then taken 2 at d
-     // before and B 2 (1 - at) d after, mixed by how near each is.
      "    float2 halfway = p + (1.0f - 2.0f * s.at) * d;\n"
-     "    d = field.read(uint2(clamp(int2(floor(halfway * 0.5f)), int2(0), int2(end)))).xy;\n"
+     "    float2 hNear = float2(field.read(uint2(clamp(int2(floor(halfway * 0.5f)), int2(0), int2(end)))).xy);\n"
+     "    float2 hBil = float2(field.sample(bilinear, halfway * 0.5f).xy);\n"
+     "    d = (fabs(hBil.x - hNear.x) + fabs(hBil.y - hNear.y) < 3.0f) ? hBil : hNear;\n"
      "    float2 from = p - 2.0f * s.at * d, to = p + 2.0f * (1.0f - s.at) * d;\n"
-     "    float4 ca = a.sample(bilinear, from);\n"
-     "    float4 cb = b.sample(bilinear, to);\n"
-     "    dest.write(float4(mix(ca.rgb, cb.rgb, weight_b(s.at, from, to, size)), 1.0f), gid);\n"
+     "    half3 ca = a.sample(bilinear, from).rgb;\n"
+     "    half3 cb = b.sample(bilinear, to).rgb;\n"
+     "    dest.write(half4(mix(ca, cb, borderWeightB(s.at, from, to, size)), 1.0h), gid);\n"
      "}\n"
      "\n"
-     // A fixed chain of dependent arithmetic: its time follows the GPU's clock.
+     "// A fixed chain of dependent arithmetic: its time follows the GPU's clock.\n"
      "kernel void spin(device float *out [[buffer(0)]], constant uint &steps [[buffer(1)]],\n"
      "                 uint tid [[thread_position_in_grid]]) {\n"
      "    float x = float(tid) * 0.001f;\n"
@@ -596,8 +876,8 @@ static NSString *const FrameGenSource =
      "    out[tid] = x;\n"
      "}\n"
      "\n"
-     // The check: frames of a picture moved by offset, under a still bar and cross; in the third test a patch of the
-     // picture moves its own way over it (shifted by -patchOffset from where it is in the true frame).
+     "// The check: frames of a picture moved by offset, under a still bar and cross; in the third test a patch of the\n"
+     "// picture moves its own way over it (shifted by -patchOffset from where it is in the true frame).\n"
      "struct Test {\n"
      "    int2 offset; int2 barOrigin; int2 barSize; int2 barSource; int2 centre;\n"
      "    int2 patchOrigin; int2 patchSize; int2 patchSource; int2 patchOffset;\n"
@@ -626,9 +906,6 @@ static NSString *const FrameGenSource =
      "\n"
      "struct Region { int2 lo; int2 hi; int2 barOrigin; int2 barSize; int2 centre; int2 patchOrigin; int2 patchSize; int band; };\n"
      "\n"
-     // Sums of the mean RGB error (0 to 255, times 8): the made frame, B repeated, A and B blended; then the count.
-     // The moving picture first, the still bar and cross after, then the band around the patch's edges in the true
-     // frame (also counted with the moving picture), where one frame shows what the other does not.
      "kernel void measure(texture2d<float, access::read> g [[texture(0)]],\n"
      "                    texture2d<float, access::read> a [[texture(1)]],\n"
      "                    texture2d<float, access::read> b [[texture(2)]],\n"
@@ -665,7 +942,7 @@ typedef struct {
     int window;
     float smooth, still, refine;
     int temporal, stats;
-    float flat, wideCell, farCost;
+    float flat, wideCell, farCost, smoothCap;
 } SearchParams;
 typedef struct {
     float cell;
@@ -682,71 +959,63 @@ typedef struct {
     int sharp;
     float hold, at;
 } ComposeParams;
+typedef struct { float px[5], py[5], conf, valid, pad[4]; } CameraModelParams;
 typedef struct { simd_int2 offset, barOrigin, barSize, barSource, centre, patchOrigin, patchSize, patchSource, patchOffset; } TestParams;
 typedef struct { simd_int2 lo, hi, barOrigin, barSize, centre, patchOrigin, patchSize; int band; } RegionParams;
 
-// Mean match cost above which two frames are taken not to show the same scene (compose's cut).
+// Mean luma match cost above which two frames are taken not to show the same scene (compose's cut).
 static const float CutCost = 0.12f;
-// With hold on, the mean match cost above which the frame is the later game frame too (the same as a cut): the search
-// could not follow the motion. On a game frame moved as one by known amounts (a numpy copy of these shaders, on frames
-// saved from the iPad), the made frame went from right to scrambled between 260 and 300 pixels of motion, where this
-// mean went from 0.017 to 0.029; six frames saved while playing had 0.009 to 0.018.
+// With hold on, mean luma match cost above which the frame falls back to the later game frame.
 static const float HoldCost = 0.026f;
-// The wide search's extra cost for a motion beyond the sixteenth size's own reach: without it, far motions that
-// happened to match punched holes in a flat cloud (the same copy, on a saved frame).
-static const float FarCost = 0.015f;
-// The detail rule's cost per unit of detail a motion loses (flatLoss), and the match above which select looks
-// further (Select.verify). Both were chosen on frames saved from the game, with a copy of these shaders.
-static const float FlatCost = 1.0f;
-static const float VerifyCost = 0.03f;
-// The coarse kernel's cells per threadgroup side (Tile in the shader).
+// Extra cost in coarse16 for a motion beyond its own ±64 px reach.
+static const float FarCost = 0.010f;
+// Select verify threshold for protecting static held items without overwriting moving textures.
+static const float VerifyCost = 0.035f;
 static const NSUInteger CoarseTile = 8;
-// The probe's chain of multiply-adds.
 static const uint32_t ProbeSteps = 32768;
-// Frames in a row a 2x2 block must not have changed for to be kept still (the presets).
 static const float HoldFrames = 3;
 
-// The side in pixels of the cells the quarter and half sizes find a motion for: larger cells are fewer to search.
 static unsigned fieldCell(FrameGenSetting setting) {
     return setting == FrameGenSettingBalanced || setting == FrameGenSettingPerformance ? 16 : 8;
 }
 
 static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipelineState> pipeline, NSUInteger width,
                        NSUInteger height) {
-    NSUInteger side = 8;
-    while (side > 1 && side * side > pipeline.maxTotalThreadsPerThreadgroup) side /= 2;
+    NSUInteger sx = 8, sy = 8;
+    if (width >= 256 && pipeline.maxTotalThreadsPerThreadgroup >= 128) sx = 16;
+    while (sx * sy > pipeline.maxTotalThreadsPerThreadgroup && sy > 1) sy /= 2;
+    while (sx * sy > pipeline.maxTotalThreadsPerThreadgroup && sx > 1) sx /= 2;
     [encoder setComputePipelineState:pipeline];
-    [encoder dispatchThreads:MTLSizeMake(width, height, 1) threadsPerThreadgroup:MTLSizeMake(side, side, 1)];
+    [encoder dispatchThreads:MTLSizeMake(width, height, 1) threadsPerThreadgroup:MTLSizeMake(sx, sy, 1)];
 }
 
 @implementation FrameGenerator {
     id<MTLDevice> _device;
-    id<MTLComputePipelineState> _lumaHalf, _lumaDown, _coarseSearch, _search, _refine, _choose, _compose, _spin;
-    id<MTLComputePipelineState> _makeFrame, _measure, _coarseDetail, _detailHalf, _detailDown, _spread;
+    id<MTLComputePipelineState> _featHalf, _featDown, _coarseSearch, _fitCamera, _propagate;
+    id<MTLComputePipelineState> _search, _refine, _choose, _compose, _spin, _makeFrame, _measure;
     unsigned _width, _height;
     id<MTLTexture> _frames[2];
-    id<MTLTexture> _luma[2][5];  // a half, a quarter, an eighth, a sixteenth and a thirty-second of each frame's size
-    // The detail rule (flatLoss, quality), for each frame: the detail under each pixel of each level;
-    // spread over 5x5 pixels (at half the size, over refine's 13 of them); and at half the size, over select's cross.
-    // Made when the detail rule first needs them for a frame (spreadFor:).
-    id<MTLTexture> _detail[2][4], _spreadMap[2][4], _crossMap[2];
-    BOOL _spreadMade[2];
-    id<MTLTexture> _coarse;      // the coarsest level's motion, one per 16x16 pixels
-    id<MTLTexture> _coarse32;    // the wide search's, one per 32x32 pixels
-    id<MTLTexture> _mid;         // the eighth size's, one per 16x16 pixels (all but 199)
-    id<MTLTexture> _fields[3];   // the finer levels' motion, one per _cell pixels square; one holds the previous frame's
-    unsigned _cell;              // fieldCell of the setting _fields were made for
-    id<MTLTexture> _selected;    // one motion per 2x2 pixels
-    id<MTLTexture> _held[2];     // per 2x2 pixels, the frames in a row they have not changed: last frame's, this one's
+    id<MTLTexture> _feat[2][5];    // RGBA8Unorm (Y, Co, Cg, detail) at 1/2, 1/4, 1/8, 1/16, 1/32
+    id<MTLTexture> _coarse[2];     // RGBA16Float (dx, dy, match, 0) at 1/16, ping-pong for propagate
+    id<MTLTexture> _coarse32[2];   // RGBA16Float (dx, dy, match, 0) at 1/32, ping-pong for propagate
+    id<MTLTexture> _mid;           // RG16Float at 1/8 (16x16 cells)
+    id<MTLTexture> _fields[3];     // RG16Float at _cell size; one holds previous frame's motion
+    unsigned _cell;
+    id<MTLTexture> _selected;      // RG16Float per 2x2 pixels
+    id<MTLTexture> _held[2];       // R16Float per 2x2 pixels, frames unchanged
     id<MTLTexture> _output;
+    id<MTLBuffer> _camera;         // fitted 5-param perspective CameraModel
+    id<MTLBuffer> _cameraZero;     // zeroed CameraModel (conf = 0)
     id<MTLBuffer> _probeOut;
-    int _latest;                 // slot of the latest frame
-    int _count;                  // frames added since the last reset, up to 2
-    int _past;                   // _fields index of the previous frame's motion, -1 when there is none
-    int _final;                  // _fields index of this frame's motion
-    int _scratch[2];             // _fields indices this frame's levels write, in turn
-    int _heldIndex;              // _held index of the last frame's counts
-    BOOL _heldValid;             // they belong to the frame before this one
+    int _latest;
+    int _count;
+    int _past;
+    int _final;
+    int _coarseOut;
+    int _scratch[2];
+    int _heldIndex;
+    BOOL _heldValid;
+    BOOL _featDirty[2];
     id<MTLBuffer> _totals[4];
     unsigned _totalsIndex, _encodes;
 }
@@ -758,9 +1027,8 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         if (error) *error = [@"the shaders did not compile: " stringByAppendingString:failure.localizedDescription ?: @"no device"];
         return nil;
     }
-    NSArray<NSString *> *names = @[@"lumaHalf", @"lumaDown", @"coarse", @"search", @"refine", @"choose", @"compose",
-                                   @"spin", @"makeFrame", @"measure", @"coarseDetail", @"detailHalf", @"detailDown",
-                                   @"spread"];
+    NSArray<NSString *> *names = @[@"featHalf", @"featDown", @"coarse", @"fitCamera", @"propagate",
+                                   @"search", @"refine", @"choose", @"compose", @"spin", @"makeFrame", @"measure"];
     NSMutableArray<id<MTLComputePipelineState>> *states = [NSMutableArray array];
     for (NSString *name in names) {
         id<MTLFunction> function = [library newFunctionWithName:name];
@@ -771,29 +1039,25 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         }
         [states addObject:state];
     }
-    for (int i = 2; i <= 10; i += 8)
-        if (states[i].maxTotalThreadsPerThreadgroup < CoarseTile * CoarseTile) {
-            if (error) *error = [NSString stringWithFormat:@"the %@ search takes %lu threads a group, not %lu", names[i],
-                                 (unsigned long)states[i].maxTotalThreadsPerThreadgroup,
-                                 (unsigned long)(CoarseTile * CoarseTile)];
-            return nil;
-        }
+    if (states[2].maxTotalThreadsPerThreadgroup < CoarseTile * CoarseTile ||
+        states[3].maxTotalThreadsPerThreadgroup < 64) {
+        if (error) *error = @"coarse/fitCamera threadgroup limit too small";
+        return nil;
+    }
     FrameGenerator *generator = [self new];
     generator->_device = device;
-    generator->_lumaHalf = states[0];
-    generator->_lumaDown = states[1];
+    generator->_featHalf = states[0];
+    generator->_featDown = states[1];
     generator->_coarseSearch = states[2];
-    generator->_search = states[3];
-    generator->_refine = states[4];
-    generator->_choose = states[5];
-    generator->_compose = states[6];
-    generator->_spin = states[7];
-    generator->_makeFrame = states[8];
-    generator->_measure = states[9];
-    generator->_coarseDetail = states[10];
-    generator->_detailHalf = states[11];
-    generator->_detailDown = states[12];
-    generator->_spread = states[13];
+    generator->_fitCamera = states[3];
+    generator->_propagate = states[4];
+    generator->_search = states[5];
+    generator->_refine = states[6];
+    generator->_choose = states[7];
+    generator->_compose = states[8];
+    generator->_spin = states[9];
+    generator->_makeFrame = states[10];
+    generator->_measure = states[11];
     for (int i = 0; i < 4; i++) {
         generator->_totals[i] = [device newBufferWithLength:FrameGenTotalsBytes options:MTLResourceStorageModeShared];
         if (!generator->_totals[i]) {
@@ -802,13 +1066,16 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         }
         memset(generator->_totals[i].contents, 0, FrameGenTotalsBytes);
     }
-    generator->_wide = YES;
-    generator->_hold = YES;
+    generator->_camera = [device newBufferWithLength:sizeof(CameraModelParams) options:MTLResourceStorageModePrivate];
+    generator->_cameraZero = [device newBufferWithLength:sizeof(CameraModelParams) options:MTLResourceStorageModeShared];
     generator->_probeOut = [device newBufferWithLength:32 * sizeof(float) options:MTLResourceStorageModePrivate];
-    if (!generator->_probeOut) {
-        if (error) *error = @"no memory for the probe";
+    if (!generator->_camera || !generator->_cameraZero || !generator->_probeOut) {
+        if (error) *error = @"no memory for generator buffers";
         return nil;
     }
+    memset(generator->_cameraZero.contents, 0, sizeof(CameraModelParams));
+    generator->_wide = YES;
+    generator->_hold = YES;
     generator->_past = -1;
     return generator;
 }
@@ -833,27 +1100,23 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         for (int level = 0; level < 5; level++) {
             w = (w + 1) / 2;
             h = (h + 1) / 2;
-            _luma[slot][level] = [self texture:MTLPixelFormatR16Float width:w height:h usage:rw];
-            ok &= _luma[slot][level] != nil;
-            if (level == 4) break;  // the detail rule has no thirty-second size
-            _detail[slot][level] = [self texture:MTLPixelFormatR16Float width:w height:h usage:rw];
-            _spreadMap[slot][level] = [self texture:MTLPixelFormatR16Float width:w height:h usage:rw];
-            ok &= _detail[slot][level] && _spreadMap[slot][level];
+            _feat[slot][level] = [self texture:MTLPixelFormatRGBA8Unorm width:w height:h usage:rw];
+            ok &= _feat[slot][level] != nil;
         }
-        _crossMap[slot] = [self texture:MTLPixelFormatR16Float width:_luma[slot][0].width
-                                 height:_luma[slot][0].height usage:rw];
-        ok &= _crossMap[slot] != nil;
-        _spreadMade[slot] = NO;
         _held[slot] = [self texture:MTLPixelFormatR16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
         ok &= _held[slot] != nil;
     }
-    _coarse = [self texture:MTLPixelFormatRG16Float width:(width + 15) / 16 height:(height + 15) / 16 usage:rw];
-    _coarse32 = [self texture:MTLPixelFormatRG16Float width:_luma[0][4].width height:_luma[0][4].height usage:rw];
-    _mid = [self texture:MTLPixelFormatRG16Float width:(width + 15) / 16 height:(height + 15) / 16 usage:rw];
+    NSUInteger cw = (width + 15) / 16, ch = (height + 15) / 16;
+    for (int i = 0; i < 2; i++) {
+        _coarse[i] = [self texture:MTLPixelFormatRGBA16Float width:cw height:ch usage:rw];
+        _coarse32[i] = [self texture:MTLPixelFormatRGBA16Float width:_feat[0][4].width height:_feat[0][4].height usage:rw];
+        ok &= _coarse[i] && _coarse32[i];
+    }
+    _mid = [self texture:MTLPixelFormatRG16Float width:cw height:ch usage:rw];
     ok &= [self allocateFieldsWidth:width height:height];
     _selected = [self texture:MTLPixelFormatRG16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
     _output = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:rw];
-    ok &= _coarse && _coarse32 && _mid && _selected && _output;
+    ok &= _mid && _selected && _output;
     if (ok) {
         _width = width;
         _height = height;
@@ -861,8 +1124,6 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     return ok;
 }
 
-// The finer levels' motion, one per cell of the setting's size. Every kernel stops at its texture's edge, so a
-// texture made for smaller cells would leave stale cells past the right and bottom of the larger ones.
 - (BOOL)allocateFieldsWidth:(unsigned)width height:(unsigned)height {
     const MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     unsigned cell = fieldCell(_setting);
@@ -877,13 +1138,11 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     return ok;
 }
 
-// A setting with cells of another size remakes the motion textures and forgets the previous frame's motion; the frames
-// added so far stay.
 - (void)setSetting:(FrameGenSetting)setting {
     _setting = setting;
     if (_width && fieldCell(setting) != _cell && ![self allocateFieldsWidth:_width height:_height]) {
         [self reset];
-        _width = _height = 0;  // the next frame allocates everything again
+        _width = _height = 0;
     }
 }
 
@@ -891,7 +1150,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     _count = 0;
     _past = -1;
     _heldValid = NO;
-    _spreadMade[0] = _spreadMade[1] = NO;
+    _featDirty[0] = _featDirty[1] = NO;
 }
 
 - (BOOL)ready { return _count >= 2; }
@@ -899,7 +1158,19 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
 - (id<MTLTexture>)previous { return _count >= 2 ? _frames[_latest ^ 1] : nil; }
 - (id<MTLTexture>)output { return _output; }
 
-- (BOOL)addFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
+- (void)encodeFeaturesForSlot:(int)slot with:(id<MTLComputeCommandEncoder>)encoder {
+    [encoder setTexture:_frames[slot] atIndex:0];
+    [encoder setTexture:_feat[slot][0] atIndex:1];
+    dispatch2D(encoder, _featHalf, _feat[slot][0].width, _feat[slot][0].height);
+    for (int level = 1; level < 5; level++) {
+        [encoder setTexture:_feat[slot][level - 1] atIndex:0];
+        [encoder setTexture:_feat[slot][level] atIndex:1];
+        dispatch2D(encoder, _featDown, _feat[slot][level].width, _feat[slot][level].height);
+    }
+    _featDirty[slot] = NO;
+}
+
+- (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
     if (width != _width || height != _height) {
         [self reset];
         if (![self allocateWidth:width height:height]) return NO;
@@ -911,55 +1182,26 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
                sourceSize:MTLSizeMake(width, height, 1) toTexture:_frames[slot] destinationSlice:0
          destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
+    _featDirty[slot] = YES;
+    _latest = slot;
+    _count = MIN(_count + 1, 2);
+    return YES;
+}
+
+- (BOOL)addFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
+    if (![self copyFrame:texture width:width height:height in:buffer]) return NO;
     id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
     if (!encoder) {
         [self reset];
         return NO;
     }
-    [encoder setTexture:_frames[slot] atIndex:0];
-    [encoder setTexture:_luma[slot][0] atIndex:1];
-    dispatch2D(encoder, _lumaHalf, _luma[slot][0].width, _luma[slot][0].height);
-    for (int level = 1; level < 5; level++) {
-        [encoder setTexture:_luma[slot][level - 1] atIndex:0];
-        [encoder setTexture:_luma[slot][level] atIndex:1];
-        dispatch2D(encoder, _lumaDown, _luma[slot][level].width, _luma[slot][level].height);
-    }
+    [self encodeFeaturesForSlot:_latest with:encoder];
     [encoder endEncoding];
-    _latest = slot;
-    _count = MIN(_count + 1, 2);
-    _spreadMade[slot] = NO;
     return YES;
-}
-
-// Encodes the detail rule's detail and spread maps for the frame in slot, unless they are made already (a frame's
-// serve twice: as the later frame, then as the earlier one).
-- (void)spreadFor:(int)slot in:(id<MTLComputeCommandEncoder>)encoder {
-    if (_spreadMade[slot]) return;
-    [encoder setTexture:_frames[slot] atIndex:0];
-    [encoder setTexture:_detail[slot][0] atIndex:1];
-    dispatch2D(encoder, _detailHalf, _detail[slot][0].width, _detail[slot][0].height);
-    for (int level = 1; level < 4; level++) {
-        [encoder setTexture:_luma[slot][level - 1] atIndex:0];
-        [encoder setTexture:_detail[slot][level - 1] atIndex:1];
-        [encoder setTexture:_detail[slot][level] atIndex:2];
-        dispatch2D(encoder, _detailDown, _detail[slot][level].width, _detail[slot][level].height);
-    }
-    for (int map = 0; map < 5; map++) {
-        int level = map < 4 ? map : 0;
-        int kind = map == 4 ? 2 : level == 0 ? 1 : 0;  // select's cross; refine's 13 pixels; the 5x5 square
-        id<MTLTexture> dest = map == 4 ? _crossMap[slot] : _spreadMap[slot][level];
-        [encoder setTexture:_detail[slot][level] atIndex:0];
-        [encoder setTexture:dest atIndex:1];
-        [encoder setBytes:&kind length:sizeof(kind) atIndex:0];
-        dispatch2D(encoder, _spread, dest.width, dest.height);
-    }
-    _spreadMade[slot] = YES;
 }
 
 - (id<MTLBuffer>)lastTotals { return _totals[_totalsIndex]; }
 
-// A search level's parameters: level is the _luma index (3 is a sixteenth of the size, 4 the wide search's
-// thirty-second); cell, priorCell and pastCell (the previous frame's motion) in pixels.
 static SearchParams levelParams(int level, float cell, float priorCell, float pastCell) {
     BOOL coarsest = level >= 3;
     SearchParams p = {0};
@@ -967,10 +1209,11 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     p.cell = cell;
     p.priorCell = priorCell;
     p.pastCell = pastCell;
-    p.window = 2;
-    p.smooth = coarsest ? 0.0003f : 0.002f;
+    p.window = coarsest ? 2 : 1;  // full 5x5 on coarse, 13-tap sparse on fine
+    p.smooth = coarsest ? 0.0001f : 0.002f;
     p.still = 0.002f;
     p.refine = coarsest ? 0 : 1;
+    p.smoothCap = coarsest ? 14.0f : 12.0f;
     return p;
 }
 
@@ -981,90 +1224,139 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
 - (id<MTLTexture>)encode:(FrameGenStage)stages at:(float)at in:(id<MTLCommandBuffer>)buffer {
     if (!self.ready) return nil;
     int a = _latest ^ 1, b = _latest;
-    BOOL sharp = _setting != FrameGenSetting199;  // a preset or build 201's setting
-    // Quality has both checks, balanced only select's (the cheaper one, which tries no motion: things that stay put on
-    // the screen, as a held item does), performance neither.
-    float flat = _setting == FrameGenSettingQuality ? FlatCost : 0;
-    float verify = _setting == FrameGenSettingQuality || _setting == FrameGenSettingBalanced ? VerifyCost : 0;
+    BOOL sharp = _setting != FrameGenSetting199;
+    BOOL perf = _setting == FrameGenSettingPerformance;
+    float flat = _setting == FrameGenSettingQuality ? 0.22f : (_setting == FrameGenSettingBalanced ? 0.18f : (perf ? 0.14f : 0.0f));
+    float verify = sharp ? VerifyCost : 0.0f;
+    int propPasses32 = 2;
+    int propPasses16 = perf ? 1 : 2;
     float cell = (float)_cell;
     id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
     if (!encoder) return nil;
-    id<MTLTexture> past = _past >= 0 ? _fields[_past] : _selected;  // unread without a previous frame's motion
-    // The rule's maps, made in the first stage that needs them (timed with it); without the rule the stages read none,
-    // and the luminance stands in for them.
-    BOOL rule = flat > 0;
-    if (rule && (stages & (FrameGenCoarse | FrameGenFine | FrameGenRefine | FrameGenSelect))) {
-        [self spreadFor:a in:encoder];
-        [self spreadFor:b in:encoder];
-    }
+    if (_featDirty[a]) [self encodeFeaturesForSlot:a with:encoder];
+    if (_featDirty[b]) [self encodeFeaturesForSlot:b with:encoder];
+    id<MTLTexture> past = _past >= 0 ? _fields[_past] : _selected;
+
     if (stages & FrameGenCoarse) {
         _totalsIndex = _encodes++ % 4;
         uint32_t *t = _totals[_totalsIndex].contents;
         memset(t, 0, FrameGenTotalsBytes);
-        t[4] = (uint32_t)(_coarse.width * _coarse.height);  // the cells countFar looks at
-        t[5] = _hold;                                       // totalsIn: tells a held frame
+        t[4] = (uint32_t)(_coarse[0].width * _coarse[0].height);
+        t[5] = _hold;
         int n = 0;
         for (int i = 0; i < 3 && n < 2; i++)
             if (i != _past) _scratch[n++] = i;
-        // The wide search first: every motion up to 4 pixels each way at a thirty-second of the size (128 pixels),
-        // without the detail rule (it has no maps at that size).
+
+        int c32Idx = 0;
         if (_wide) {
             SearchParams w = levelParams(4, 32, 32, cell);
             w.temporal = _past >= 0;
-            [encoder setTexture:_luma[a][4] atIndex:0];
-            [encoder setTexture:_luma[b][4] atIndex:1];
-            [encoder setTexture:_coarse atIndex:2];  // not read (no wider search for this one)
+            w.flat = flat;
+            [encoder setTexture:_feat[a][4] atIndex:0];
+            [encoder setTexture:_feat[b][4] atIndex:1];
+            [encoder setTexture:_coarse[0] atIndex:2];
             [encoder setTexture:past atIndex:3];
-            [encoder setTexture:_coarse32 atIndex:4];
+            [encoder setTexture:_coarse32[0] atIndex:4];
             [encoder setBytes:&w length:sizeof(w) atIndex:0];
             [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
+            [encoder setBuffer:_cameraZero offset:0 atIndex:2];
             [encoder setComputePipelineState:_coarseSearch];
-            [encoder dispatchThreadgroups:MTLSizeMake((_coarse32.width + CoarseTile - 1) / CoarseTile,
-                                                      (_coarse32.height + CoarseTile - 1) / CoarseTile, 1)
+            [encoder dispatchThreadgroups:MTLSizeMake((_coarse32[0].width + CoarseTile - 1) / CoarseTile,
+                                                      (_coarse32[0].height + CoarseTile - 1) / CoarseTile, 1)
                     threadsPerThreadgroup:MTLSizeMake(CoarseTile, CoarseTile, 1)];
+
+            // Fit 5-param perspective camera model to coarse32.
+            [encoder setTexture:_coarse32[0] atIndex:0];
+            [encoder setTexture:_feat[a][4] atIndex:1];
+            [encoder setBuffer:_camera offset:0 atIndex:0];
+            [encoder setComputePipelineState:_fitCamera];
+            [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+
+            // Spatial propagation on 1/32 grid (kills false periodic islands & fills OOB borders).
+            SearchParams pw = levelParams(4, 32, 32, cell);
+            pw.window = 1;  // 13-tap sparse
+            pw.smooth = 0.0018f;
+            pw.smoothCap = 14.0f;
+            pw.flat = flat;
+            for (int pass = 0; pass < propPasses32; pass++) {
+                int dst = c32Idx ^ 1;
+                [encoder setTexture:_feat[a][4] atIndex:0];
+                [encoder setTexture:_feat[b][4] atIndex:1];
+                [encoder setTexture:_coarse32[c32Idx] atIndex:2];
+                [encoder setTexture:_coarse32[dst] atIndex:3];
+                [encoder setBytes:&pw length:sizeof(pw) atIndex:0];
+                [encoder setBuffer:_camera offset:0 atIndex:1];
+                dispatch2D(encoder, _propagate, _coarse32[dst].width, _coarse32[dst].height);
+                c32Idx = dst;
+            }
         }
+
         SearchParams p = levelParams(3, 16, 16, cell);
         p.temporal = _past >= 0;
         p.flat = flat;
-        p.stats = 1;  // countFar
+        p.stats = 1;
         p.wideCell = _wide ? 32 : 0;
         p.farCost = FarCost;
-        [encoder setTexture:_luma[a][3] atIndex:0];
-        [encoder setTexture:_luma[b][3] atIndex:1];
-        [encoder setTexture:_coarse32 atIndex:2];
+        [encoder setTexture:_feat[a][3] atIndex:0];
+        [encoder setTexture:_feat[b][3] atIndex:1];
+        [encoder setTexture:_coarse32[c32Idx] atIndex:2];
         [encoder setTexture:past atIndex:3];
-        [encoder setTexture:_coarse atIndex:4];
-        [encoder setTexture:rule ? _spreadMap[a][3] : _luma[a][3] atIndex:5];
-        [encoder setTexture:rule ? _spreadMap[b][3] : _luma[b][3] atIndex:6];
+        [encoder setTexture:_coarse[0] atIndex:4];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
-        [encoder setComputePipelineState:rule ? _coarseDetail : _coarseSearch];
-        [encoder dispatchThreadgroups:MTLSizeMake((_coarse.width + CoarseTile - 1) / CoarseTile,
-                                                  (_coarse.height + CoarseTile - 1) / CoarseTile, 1)
+        [encoder setBuffer:_wide ? _camera : _cameraZero offset:0 atIndex:2];
+        [encoder setComputePipelineState:_coarseSearch];
+        [encoder dispatchThreadgroups:MTLSizeMake((_coarse[0].width + CoarseTile - 1) / CoarseTile,
+                                                  (_coarse[0].height + CoarseTile - 1) / CoarseTile, 1)
                 threadsPerThreadgroup:MTLSizeMake(CoarseTile, CoarseTile, 1)];
+
+        // Refit camera model cleanly on 1/16 grid, then run spatial propagation.
+        [encoder setTexture:_coarse[0] atIndex:0];
+        [encoder setTexture:_feat[a][3] atIndex:1];
+        [encoder setBuffer:_camera offset:0 atIndex:0];
+        [encoder setComputePipelineState:_fitCamera];
+        [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+
+        int c16Idx = 0;
+        SearchParams p16 = levelParams(3, 16, 16, cell);
+        p16.window = 0;  // fast 9-tap 3x3
+        p16.smooth = 0.0018f;
+        p16.smoothCap = 14.0f;
+        p16.flat = flat;
+        for (int pass = 0; pass < propPasses16; pass++) {
+            int dst = c16Idx ^ 1;
+            [encoder setTexture:_feat[a][3] atIndex:0];
+            [encoder setTexture:_feat[b][3] atIndex:1];
+            [encoder setTexture:_coarse[c16Idx] atIndex:2];
+            [encoder setTexture:_coarse[dst] atIndex:3];
+            [encoder setBytes:&p16 length:sizeof(p16) atIndex:0];
+            [encoder setBuffer:_camera offset:0 atIndex:1];
+            dispatch2D(encoder, _propagate, _coarse[dst].width, _coarse[dst].height);
+            c16Idx = dst;
+        }
+        _coarseOut = c16Idx;
     }
+
     if (stages & FrameGenFine) {
-        // The eighth size, then the quarter. The presets keep 16x16 cells at the eighth size (a quarter of the work);
-        // build 199's used 8x8 cells at both.
-        id<MTLTexture> prior = _coarse;
+        id<MTLTexture> prior = _coarse[_coarseOut];
         float priorCell = 16;
         for (int i = 0; i < 2; i++) {
             int level = 2 - i;
-            BOOL wide = sharp && i == 0;
-            SearchParams p = levelParams(level, wide ? 16 : cell, priorCell, cell);
+            BOOL wideCell = sharp && i == 0;
+            SearchParams p = levelParams(level, wideCell ? 16 : cell, priorCell, cell);
+            p.window = perf ? 0 : 1;  // 9-tap 3x3 for performance, 13-tap sparse for balanced/quality
             p.temporal = _past >= 0;
             p.stats = !sharp && i == 1;
             p.flat = flat;
-            id<MTLTexture> dest = wide ? _mid : _fields[_scratch[sharp ? 0 : i]];
-            [encoder setTexture:_luma[a][level] atIndex:0];
-            [encoder setTexture:_luma[b][level] atIndex:1];
+            id<MTLTexture> dest = wideCell ? _mid : _fields[_scratch[sharp ? 0 : i]];
+            [encoder setTexture:_feat[a][level] atIndex:0];
+            [encoder setTexture:_feat[b][level] atIndex:1];
             [encoder setTexture:prior atIndex:2];
             [encoder setTexture:past atIndex:3];
             [encoder setTexture:dest atIndex:4];
-            [encoder setTexture:rule ? _spreadMap[a][level] : _luma[a][level] atIndex:5];
-            [encoder setTexture:rule ? _spreadMap[b][level] : _luma[b][level] atIndex:6];
             [encoder setBytes:&p length:sizeof(p) atIndex:0];
             [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
+            [encoder setBuffer:_camera offset:0 atIndex:2];
             dispatch2D(encoder, _search, dest.width, dest.height);
             prior = dest;
             priorCell = p.cell;
@@ -1072,37 +1364,34 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         _final = sharp ? _scratch[0] : _scratch[1];
         if (!sharp) _past = _final;
     }
+
     if ((stages & FrameGenRefine) && sharp) {
         SearchParams p = {0};
         p.scale = 0.5f;
         p.cell = cell;
-        p.window = 2;
-        p.still = 0.002f;  // the least gain in match a step must bring
-        p.refine = 0.5f;   // one frame pixel of motion
+        p.window = 0;
+        p.still = 0.002f;
+        p.refine = 0.5f;
         p.stats = 1;
-        p.flat = flat;
-        [encoder setTexture:_luma[a][0] atIndex:0];
-        [encoder setTexture:_luma[b][0] atIndex:1];
+        [encoder setTexture:_feat[a][0] atIndex:0];
+        [encoder setTexture:_feat[b][0] atIndex:1];
         [encoder setTexture:_fields[_scratch[0]] atIndex:2];
         [encoder setTexture:_fields[_scratch[1]] atIndex:4];
-        [encoder setTexture:rule ? _spreadMap[a][0] : _luma[a][0] atIndex:5];
-        [encoder setTexture:rule ? _spreadMap[b][0] : _luma[b][0] atIndex:6];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
         dispatch2D(encoder, _refine, _fields[_scratch[1]].width, _fields[_scratch[1]].height);
         _final = _scratch[1];
         _past = _final;
     }
+
     if (stages & FrameGenSelect) {
-        SelectParams p = {cell, 0, 0.002f, sharp, 0.75f, !_heldValid, 0.002f, HoldFrames, flat, verify};
-        [encoder setTexture:_luma[a][0] atIndex:0];
-        [encoder setTexture:_luma[b][0] atIndex:1];
+        SelectParams p = {cell, 0, 0.002f, sharp, 0.75f, !_heldValid, 0.004f, HoldFrames, flat, verify};
+        [encoder setTexture:_feat[a][0] atIndex:0];
+        [encoder setTexture:_feat[b][0] atIndex:1];
         [encoder setTexture:_fields[_final] atIndex:2];
         [encoder setTexture:_selected atIndex:3];
         [encoder setTexture:_held[_heldIndex] atIndex:4];
         [encoder setTexture:_held[_heldIndex ^ 1] atIndex:5];
-        [encoder setTexture:rule ? _crossMap[a] : _luma[a][0] atIndex:6];
-        [encoder setTexture:rule ? _crossMap[b] : _luma[b][0] atIndex:7];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         dispatch2D(encoder, _choose, _selected.width, _selected.height);
         if (sharp) {
@@ -1112,14 +1401,14 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             _heldValid = NO;
         }
     }
+
     if (stages & FrameGenCompose) {
-        // A frame whose match is too poor is the later game frame: a cut, or with hold one the search could not follow.
         ComposeParams p = {_hold ? HoldCost : CutCost, sharp && _heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
         [encoder setTexture:_frames[a] atIndex:0];
         [encoder setTexture:_frames[b] atIndex:1];
         [encoder setTexture:_selected atIndex:2];
         [encoder setTexture:_output atIndex:3];
-        [encoder setTexture:_held[_heldIndex] atIndex:4];  // the counts select wrote
+        [encoder setTexture:_held[_heldIndex] atIndex:4];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
         dispatch2D(encoder, _compose, _width, _height);
@@ -1128,8 +1417,6 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     return _output;
 }
 
-// The words: [0] match x 1024, [1] motion x 16 and [2] cells, added up by the search's last level; [3] coarse cells
-// whose motion reached 64 pixels each way (countFar) out of [4]; [5] hold was on; [7] the largest motion x 16.
 + (FrameGenTotals)totalsIn:(id<MTLBuffer>)buffer {
     const uint32_t *t = buffer.contents;
     FrameGenTotals totals = {0};
@@ -1154,7 +1441,6 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     [encoder endEncoding];
 }
 
-// The picture at width x height, BGRA: the saved frame, or blocks of noise when there is none.
 - (id<MTLTexture>)pictureTexture:(CGImageRef)picture width:(unsigned)width height:(unsigned)height {
     NSMutableData *pixels = [NSMutableData dataWithLength:(size_t)width * height * 4];
     uint8_t *bytes = pixels.mutableBytes;
@@ -1208,16 +1494,10 @@ static NSString *stageList(const double ms[6]) {
     id<MTLBuffer> sums = [_device newBufferWithLength:48 options:MTLResourceStorageModeShared];
     if (!made || !sums || ![self allocateWidth:width height:height])
         return @"frame generation check: no memory for its textures";
-    // A bar like a hotbar near the bottom, showing another part of the picture, and a cross in the middle.
     simd_int2 barSize = {(int)(width * 0.4), (int)(height * 0.09)};
     simd_int2 barOrigin = {(int)(width - barSize.x) / 2, (int)(height - barSize.y - height * 0.03)};
     simd_int2 centre = {(int)width / 2, (int)height / 2};
     simd_int2 barSource = {(int)width / 4, (int)height / 4};
-    // Pixels moved from one frame to the next, even, and not multiples of 4 (build 199's steps). The third test moves
-    // the picture slowly and a patch of it (from lower down, over the top of the picture, where the sky usually is)
-    // quickly another way: the band around the patch is where one frame shows what the other does not. The last two
-    // move it 200 pixels, beyond build 219's reach of 128: without the wide search (reported, not judged), then with
-    // it. The first three run with the wide search, as frames are made by default.
     enum { Tests = 5 };
     const int motions[Tests][2] = {{26, 6}, {-70, 10}, {-6, 0}, {-200, 8}, {-200, 8}};
     const BOOL wideTest[Tests] = {YES, YES, YES, NO, YES};
@@ -1227,7 +1507,6 @@ static NSString *stageList(const double ms[6]) {
     simd_int2 patchSource = {(int)(width * 0.46), (int)(height * 0.45)};
     const int band = 24;
     NSMutableString *report = [NSMutableString stringWithFormat:@"frame generation check at %ux%u:", width, height];
-    // The presets, then build 201's setting to compare with.
     enum { Settings = 4 };
     const FrameGenSetting settings[Settings] = {FrameGenSettingQuality, FrameGenSettingBalanced,
                                                 FrameGenSettingPerformance, FrameGenSetting201};
@@ -1242,11 +1521,10 @@ static NSString *stageList(const double ms[6]) {
         for (int k = 0; k < Tests; k++) {
             BOOL cover = k == 2, timed = k < 2, judged = wideTest[k];
             self.wide = wideTest[k];
-            // Frame t shows the picture moved by (t - 2.5) motions: the truth is halfway between frames 2 and 3.
             id<MTLCommandBuffer> make = [queue commandBuffer];
             id<MTLComputeCommandEncoder> encoder = [make computeCommandEncoder];
             for (int t = 0; t <= 4; t++) {
-                int steps = t == 4 ? 0 : 5 - 2 * t;  // offset in half motions
+                int steps = t == 4 ? 0 : 5 - 2 * t;
                 TestParams p = {{steps * motions[k][0] / 2, steps * motions[k][1] / 2}, barOrigin, barSize, barSource, centre,
                                 patchOrigin, cover ? patchSize : (simd_int2){0, 0}, patchSource,
                                 {steps * patchMotion[0] / 2, steps * patchMotion[1] / 2}};
@@ -1257,9 +1535,6 @@ static NSString *stageList(const double ms[6]) {
             }
             [encoder endEncoding];
             if (run(make) < 0) return @"frame generation check: the GPU failed making the test frames";
-            // Twelve passes back to back, so the GPU's clock rises (the fastest of the last three counts); then twelve
-            // with the GPU left idle 15 ms before each, as at 60 frames a second (the mean of the last six). The other
-            // tests are not timed: one pass.
             for (int round = 0; round < (timed ? 2 : 1); round++) {
                 double best[6] = {INFINITY, INFINITY, INFINITY, INFINITY, INFINITY, INFINITY}, sum[6] = {0};
                 for (int pass = timed ? 0 : 11; pass < 12; pass++) {
@@ -1312,9 +1587,6 @@ static NSString *stageList(const double ms[6]) {
             double error = v[0] / 8.0 / n, again = v[1] / 8.0 / n, mixed = v[2] / 8.0 / n, still = v[4] / 8.0 / ns;
             double edges = v[8] / 8.0 / nb, edgesAgain = v[9] / 8.0 / nb, edgesMixed = v[10] / 8.0 / nb;
             FrameGenTotals totals = [FrameGenerator totalsIn:self.lastTotals];
-            // On a picture moved as one, the made frame must beat both repeating and blending, and the bar and cross
-            // must stay as they are; around the patch, it must beat blending. A held frame is the later one: as good
-            // as repeating at best, so it fails.
             if (judged && (still > 3.0 || totals.cut)) good[setting] = NO;
             NSString *how = [NSString stringWithFormat:@"%@%@", wideTest[k] ? @"" : @" without the wide search",
                                                        totals.cut ? @" (cut)" : totals.held ? @" (held)" : @""];
@@ -1333,7 +1605,6 @@ static NSString *stageList(const double ms[6]) {
         hotTotal[setting] = hotMs[0] + hotMs[1] + hotMs[2] + hotMs[3] + hotMs[4] + hotMs[5];
         [report appendFormat:@" %@ GPU back to back: %@; paced at 60/s: %@;", name, stageList(hotMs), stageList(pacedMs)];
     }
-    // The probe: its fastest of five back to back, then of five each after 15 ms idle.
     double probe[2] = {INFINITY, INFINITY};
     for (int round = 0; round < 2; round++)
         for (int i = 0; i < 5; i++) {

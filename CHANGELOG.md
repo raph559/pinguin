@@ -4,6 +4,27 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 245
+
+- Frame Generation pipeline rewrite (`ios/App/FrameGen.h`, `ios/App/FrameGen.m`, `ios/App/main.m`):
+  - Replaced the `R16Float` pyramid + 9 separate detail/spread dispatches with a single 5-level `RGBA8Unorm` `(Y, Co, Cg, detail)` FP16 pyramid, adding OOB-masked patch matching, border extrapolation, edge-preserving `compose`, and a full 3×3 `held` check (`still = 0.00` across all presets).
+  - Rewrote the 5-parameter perspective camera flow model (`fitCamera`) to a single 32-thread SIMD-group (`8×8 = 64` interior samples in 640 B SRAM, 32 seeds, 3 joint 2D IRLS passes, hardware `simd_sum`/`simd_max`/`simd_min`/`simd_broadcast`, zero `threadgroup_barrier`s).
+  - Switched `coarse` to a 13-tap 5×5 checkerboard inside the 9×9 SRAM loop, skipped `wider` when the coarse search stays within reach, trimmed `gflow` taps `11 → 7`, and cut `propagate` to 13-tap (`coarse32`) + 9-tap (`coarse16`).
+  - Added decoupled `copyFrame:width:height:in:` (blit only) with lazy pyramid building at the start of `encode:at:in:`, enabled a live GPU `clock probe` every 60 made frames (`< 0.05 %` overhead), and persisted `frameGenerationCheckProbeUs` for the 5 s reports.
+- Mesa Zink readback sync fix (`tools/mesa/patches/0009-zink-no-self-sync-before-image-readback.patch`):
+  - Fixed `zink_image_map` (`zink_resource.c`) flushing and blocking on `vkWaitSemaphores` before `vkCmdCopyImageToBuffer` even when the unflushed write belonged to the same context's current batch (`!zink_batch_usage_matches(res->obj->bo->writes.u, ctx->bs)`).
+- Spatial upscaling, pacing, and input fixes (`ios/App/main.m`, `ios/App/Gamepad.h`, `ios/App/Gamepad.m`, `ios/App/Info.plist`):
+  - Optimized `fsrFused` (`Scale: FSR 1.0`) with precomputed EASU directional basis vectors (bit-exact, ~90 fewer FP16 ALU ops/px) and `2×2` pixels/thread (`30×30` output tiles in `32×32` SRAM instead of `14×14`, cutting RCAS halo waste from `30.6 %` to `13.8 %` and threadgroups/barriers 4×).
+  - Converted `Scale: Sharp` (`sharpenFragment`) from FP32 to FP16 (`half3`).
+  - Added `wait_first` and sub-refresh pacing in `present:` / `presentGenerating:` so targets dividing the panel refresh (e.g. `60` on `120 Hz`) space every frame evenly (`16.7 / 16.7 ms` instead of `8.3 / 25.0 ms`).
+  - Fixed stuck mouse buttons on menu↔game transitions and focus loss: skipped `GrabPointer` polling while a mouse button is held in the free layout (X11 implicit button grabs reported `AlreadyGrabbed`), probed immediately on click/menu key release, latched held action buttons across layout switches, cleared `touch_click`/X11 buttons on disconnect and `sceneWillResignActive`, and added `Screen.releaseTouch`.
+  - Added `LSSupportsGameMode = true` to `ios/App/Info.plist`.
+- iPhone 16 Pro verification (`Minecraft 1.7.10 + OptiFine + Sildur's Vibrant 2.02 Lite`):
+  - `FrameGen-check.txt` (`1310×602`, `b241`, `447 µs` clock): **PASSED** all presets; `coarse` dropped **`1.97 ms` (b238) → `0.71 ms` (b241, `-64 %`)**; total back-to-back **`balanced = 1.35 ms`**, **`quality = 1.54 ms`** (`still = 0.00`, `motion -200,8 = 0.10–0.16`, `patch edges = 0.75–0.84` on `b242`). At `1520×698` (`b244`, `708 µs` clock): **PASSED**, `performance = 1.50 ms`, `balanced = 2.01 ms`, `quality = 2.47 ms`.
+  - Live `1310×602` gameplay (`b241`): FrameGen `balanced` `1.36–1.60 ms` (`3.56–3.81 ms` e2e, ~2× faster than `b238`'s `6.8 ms`); `copyFrame` `0.18–0.30 ms` (`-65 %`); Zink patch `0009` halved `vkWaitSemaphores` (`2.20 → 1.14–1.24 / frame`) and cut `submits/frame` `7.0 → 6.0`.
+  - `FSR 1.0` (`2×2` `30×30`, `b244`): `app's copy` (2× `1966×904` passes) dropped `5.8–7.5 ms → 3.14–3.71 ms` at mid-clock (`-45 %`) and `11.06 ms → 9.22–9.74 ms` at P0 `315 MHz` (`-14 %`).
+  - `Scale: Sharp` FP16 (`b244`): `1.40–1.57 ms` at mid-clock and `2.01–2.69 ms` at P0 `315 MHz` (vs `6.09 ms` FP32 on `b236`, **~2.5× faster**), lifting `50 %` at P0 to `55.8–56.8 fps`.
+
 ### Build 237
 
 - Live X11/RANDR resize over RFB (`ios/App/RFB.c`, `tests/test_rfb_resize.py`):

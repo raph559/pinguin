@@ -8,6 +8,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "Bench.h"
 #import "FrameGen.h"
+#import "Gamepad.h"
 #import "GPUPasses.h"
 #import "PerformanceHUD.h"
 #import "PinguinEngine.h"
@@ -112,6 +113,8 @@ static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to 75%, then 
 - (void)checkFrameGenerationAside:(CGSize)size picture:(NSString *)path done:(void (^)(NSString *report, BOOL passed))done;
 @property(atomic, copy) NSString *dumpDirectory;  // where a few made frames go with their neighbours (Bench-fg-*.png)
 - (NSString *)frameGenerationCheck;               // the check's report while generating, else nil
+// Releases any in-flight RFB touch button (e.g. when the scene deactivates mid-touch).
+- (void)releaseTouch;
 @end
 
 // md_native_set_presenter's callback: guest Vulkan frames for the screen.
@@ -240,6 +243,7 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 
 @implementation Screen {
     uint8_t _buttons;
+    uint16_t _lastPx, _lastPy;
     unsigned _logged;
     id<MTLDevice> _device;
     id<MTLCommandQueue> _commands;
@@ -593,20 +597,20 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
             @"    float2 p = float2((v << 1) & 2, v & 2);\n"
             @"    return float4(p * 2.0f - 1.0f, 0.0f, 1.0f);\n"
             @"}\n"
-            @"fragment float4 sharpenFragment(float4 pos [[position]], texture2d<float, access::read> image [[texture(0)]],\n"
-            @"                                constant Sharpen &k [[buffer(0)]]) {\n"
+            @"fragment half4 sharpenFragment(float4 pos [[position]], texture2d<half, access::read> image [[texture(0)]],\n"
+            @"                               constant Sharpen &k [[buffer(0)]]) {\n"
             @"    int2 p = int2(pos.xy);\n"
-            @"    float3 c = image.read(uint2(p)).rgb;\n"
-            @"    float3 n = image.read(uint2(clamp(p + int2(0, -1), int2(0), k.last))).rgb;\n"
-            @"    float3 s = image.read(uint2(clamp(p + int2(0, 1), int2(0), k.last))).rgb;\n"
-            @"    float3 w = image.read(uint2(clamp(p + int2(-1, 0), int2(0), k.last))).rgb;\n"
-            @"    float3 e = image.read(uint2(clamp(p + int2(1, 0), int2(0), k.last))).rgb;\n"
-            @"    float3 lo = min(c, min(min(n, s), min(w, e)));\n"
-            @"    float3 hi = max(c, max(max(n, s), max(w, e)));\n"
+            @"    half3 c = image.read(uint2(p)).rgb;\n"
+            @"    half3 n = image.read(uint2(clamp(p + int2(0, -1), int2(0), k.last))).rgb;\n"
+            @"    half3 s = image.read(uint2(clamp(p + int2(0, 1), int2(0), k.last))).rgb;\n"
+            @"    half3 w = image.read(uint2(clamp(p + int2(-1, 0), int2(0), k.last))).rgb;\n"
+            @"    half3 e = image.read(uint2(clamp(p + int2(1, 0), int2(0), k.last))).rgb;\n"
+            @"    half3 lo = min(c, min(min(n, s), min(w, e)));\n"
+            @"    half3 hi = max(c, max(max(n, s), max(w, e)));\n"
             // How far the pixel can move before it clips, against the local range: 1 where the five agree, 0 on a hard edge.
-            @"    float3 room = sqrt(saturate(min(lo, 1.0f - hi) / max(hi, float3(1.0f / 256.0f))));\n"
-            @"    float3 weight = room * k.peak;\n"
-            @"    return float4(saturate((c + weight * (n + s + w + e)) / (1.0f + 4.0f * weight)), 1.0f);\n"
+            @"    half3 room = sqrt(saturate(min(lo, 1.0h - hi) / max(hi, half3(1.0h / 256.0h))));\n"
+            @"    half3 weight = room * half(k.peak);\n"
+            @"    return half4(saturate((c + weight * (n + s + w + e)) / (1.0h + 4.0h * weight)), 1.0h);\n"
             @"}";
         NSError *error = nil;
         id<MTLLibrary> library = [_device newLibraryWithSource:code options:nil error:&error];
@@ -660,8 +664,8 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
 }
 
 // Scale: FSR 1.0 (AMD FidelityFX EASU 12-tap edge-adaptive directional Lanczos2 + RCAS 5-tap contrast-adaptive
-// sharpening, fused in a single FP16 compute dispatch via 16x16 threadgroup SRAM -> 14x14 output tiles: zero
-// intermediate texture and zero DRAM round-trip between EASU and RCAS).
+// sharpening, fused in a single FP16 compute dispatch via 2x2 pixels/thread on 16x16 threadgroups -> 32x32 SRAM
+// -> 30x30 output tiles: halves RCAS halo waste vs 14x14 tiles, zero intermediate texture and zero DRAM round-trip).
 - (BOOL)fsrScale:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height
               to:(id<MTLTexture>)output in:(id<MTLCommandBuffer>)buffer {
     if (atomic_load(&_fsrFailed) || !(source.usage & MTLTextureUsageShaderRead) || !width || !height) return NO;
@@ -686,9 +690,8 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
             @"    lenY *= lenY;\n"
             @"    len += (lenX + lenY) * w;\n"
             @"}\n"
-            @"static inline void fsrEasuTap(thread half3 &aC, thread half &aW, half2 off,\n"
-            @"                              half2 dir, half2 len2, half lob, half clp, half3 c) {\n"
-            @"    half2 v = half2(off.x * dir.x + off.y * dir.y, off.x * (-dir.y) + off.y * dir.x) * len2;\n"
+            @"static inline void fsrEasuTapV(thread half3 &aC, thread half &aW, half2 v,\n"
+            @"                               half lob, half clp, half3 c) {\n"
             @"    half d2 = min(dot(v, v), clp);\n"
             @"    half wB = 0.4h * d2 - 1.0h;\n"
             @"    half wA = lob * d2 - 1.0h;\n"
@@ -699,13 +702,7 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
             @"    aC += c * w;\n"
             @"    aW += w;\n"
             @"}\n"
-            @"kernel void fsrFused(texture2d<half, access::read> img [[texture(0)]],\n"
-            @"                     texture2d<half, access::write> dst [[texture(1)]],\n"
-            @"                     constant FsrParams &k [[buffer(0)]],\n"
-            @"                     uint2 tgid [[threadgroup_position_in_grid]],\n"
-            @"                     uint2 lid [[thread_position_in_threadgroup]]) {\n"
-            @"    threadgroup half3 tile[16][16];\n"
-            @"    int2 outPos = int2(tgid) * 14 + int2(lid) - 1;\n"
+            @"static inline half3 fsrEasuPixel(texture2d<half, access::read> img, int2 outPos, constant FsrParams &k) {\n"
             @"    int2 clampedOut = clamp(outPos, int2(0), k.outLast);\n"
             @"    float2 pp = (float2(clampedOut) + 0.5f) * k.inOverOut - 0.5f;\n"
             @"    int2 base = int2(floor(pp));\n"
@@ -742,44 +739,73 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
             @"    half2 len2 = half2(1.0h + (stretch - 1.0h) * len, 1.0h - 0.5h * len);\n"
             @"    half lob = 0.5h + ((0.25h - 0.04h) - 0.5h) * len;\n"
             @"    half clp = 1.0h / lob;\n"
+            @"    half2 cx = half2(dir.x * len2.x, -dir.y * len2.y);\n"
+            @"    half2 cy = half2(dir.y * len2.x,  dir.x * len2.y);\n"
+            @"    half2 r0 = -(f.x * cx + f.y * cy);\n"
+            @"    half2 rM1 = r0 - cy;\n"
+            @"    half2 r1 = r0 + cy;\n"
+            @"    half2 r2 = r1 + cy;\n"
+            @"    half2 cx2 = cx + cx;\n"
             @"    half3 aC = half3(0.0h);\n"
             @"    half aW = 0.0h;\n"
-            @"    fsrEasuTap(aC, aW, half2( 0.0h, -1.0h) - f, dir, len2, lob, clp, cb);\n"
-            @"    fsrEasuTap(aC, aW, half2( 1.0h, -1.0h) - f, dir, len2, lob, clp, cc);\n"
-            @"    fsrEasuTap(aC, aW, half2(-1.0h,  0.0h) - f, dir, len2, lob, clp, ce);\n"
-            @"    fsrEasuTap(aC, aW, half2( 0.0h,  0.0h) - f, dir, len2, lob, clp, cf);\n"
-            @"    fsrEasuTap(aC, aW, half2( 1.0h,  0.0h) - f, dir, len2, lob, clp, cg);\n"
-            @"    fsrEasuTap(aC, aW, half2( 2.0h,  0.0h) - f, dir, len2, lob, clp, ch);\n"
-            @"    fsrEasuTap(aC, aW, half2(-1.0h,  1.0h) - f, dir, len2, lob, clp, ci);\n"
-            @"    fsrEasuTap(aC, aW, half2( 0.0h,  1.0h) - f, dir, len2, lob, clp, cj);\n"
-            @"    fsrEasuTap(aC, aW, half2( 1.0h,  1.0h) - f, dir, len2, lob, clp, ck);\n"
-            @"    fsrEasuTap(aC, aW, half2( 2.0h,  1.0h) - f, dir, len2, lob, clp, cl);\n"
-            @"    fsrEasuTap(aC, aW, half2( 0.0h,  2.0h) - f, dir, len2, lob, clp, cn);\n"
-            @"    fsrEasuTap(aC, aW, half2( 1.0h,  2.0h) - f, dir, len2, lob, clp, co);\n"
+            @"    fsrEasuTapV(aC, aW, rM1,      lob, clp, cb);\n"
+            @"    fsrEasuTapV(aC, aW, rM1 + cx, lob, clp, cc);\n"
+            @"    fsrEasuTapV(aC, aW, r0 - cx,  lob, clp, ce);\n"
+            @"    fsrEasuTapV(aC, aW, r0,       lob, clp, cf);\n"
+            @"    fsrEasuTapV(aC, aW, r0 + cx,  lob, clp, cg);\n"
+            @"    fsrEasuTapV(aC, aW, r0 + cx2, lob, clp, ch);\n"
+            @"    fsrEasuTapV(aC, aW, r1 - cx,  lob, clp, ci);\n"
+            @"    fsrEasuTapV(aC, aW, r1,       lob, clp, cj);\n"
+            @"    fsrEasuTapV(aC, aW, r1 + cx,  lob, clp, ck);\n"
+            @"    fsrEasuTapV(aC, aW, r1 + cx2, lob, clp, cl);\n"
+            @"    fsrEasuTapV(aC, aW, r2,       lob, clp, cn);\n"
+            @"    fsrEasuTapV(aC, aW, r2 + cx,  lob, clp, co);\n"
             @"    half3 mn4 = min(min(cf, cg), min(cj, ck));\n"
             @"    half3 mx4 = max(max(cf, cg), max(cj, ck));\n"
-            @"    tile[lid.y][lid.x] = clamp(aC / max(aW, 1e-4h), mn4, mx4);\n"
+            @"    return clamp(aC / max(aW, 1e-4h), mn4, mx4);\n"
+            @"}\n"
+            @"kernel void fsrFused(texture2d<half, access::read> img [[texture(0)]],\n"
+            @"                     texture2d<half, access::write> dst [[texture(1)]],\n"
+            @"                     constant FsrParams &k [[buffer(0)]],\n"
+            @"                     uint2 tgid [[threadgroup_position_in_grid]],\n"
+            @"                     uint2 lid [[thread_position_in_threadgroup]]) {\n"
+            @"    threadgroup half3 tile[32][32];\n"
+            @"    int2 tileOrigin = int2(tgid) * 30 - 1;\n"
+            @"    uint2 lp0 = lid * 2u;\n"
+            @"    for (uint dy = 0u; dy < 2u; dy++) {\n"
+            @"        for (uint dx = 0u; dx < 2u; dx++) {\n"
+            @"            uint2 lp = lp0 + uint2(dx, dy);\n"
+            @"            tile[lp.y][lp.x] = fsrEasuPixel(img, tileOrigin + int2(lp), k);\n"
+            @"        }\n"
+            @"    }\n"
             @"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-            @"    if (lid.x < 1u || lid.x > 14u || lid.y < 1u || lid.y > 14u ||\n"
-            @"        outPos.x > k.outLast.x || outPos.y > k.outLast.y) return;\n"
-            @"    half3 e = tile[lid.y][lid.x];\n"
-            @"    half3 b = tile[lid.y - 1u][lid.x];\n"
-            @"    half3 d = tile[lid.y][lid.x - 1u];\n"
-            @"    half3 r = tile[lid.y][lid.x + 1u];\n"
-            @"    half3 h = tile[lid.y + 1u][lid.x];\n"
-            @"    half bL2 = fsrLuma(b), dL2 = fsrLuma(d), eL2 = fsrLuma(e), rL2 = fsrLuma(r), hL2 = fsrLuma(h);\n"
-            @"    half nz = 0.25h * (bL2 + dL2 + rL2 + hL2) - eL2;\n"
-            @"    half rMax = max(max(max(bL2, dL2), max(rL2, hL2)), eL2);\n"
-            @"    half rMin = min(min(min(bL2, dL2), min(rL2, hL2)), eL2);\n"
-            @"    nz = -0.5h * saturate(abs(nz) / max(rMax - rMin, 1.0h / 256.0h)) + 1.0h;\n"
-            @"    half3 rMn = min(min(b, d), min(r, h));\n"
-            @"    half3 rMx = max(max(b, d), max(r, h));\n"
-            @"    half3 hitMin = rMn / max(4.0h * rMx, half3(1.0h / 256.0h));\n"
-            @"    half3 hitMax = (1.0h - rMx) / min(4.0h * rMn - 4.0h, half3(-1.0h / 256.0h));\n"
-            @"    half3 lobeRGB = max(-hitMin, hitMax);\n"
-            @"    half lobe = max(-0.1875h, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0h)) * half(k.sharpness) * nz;\n"
-            @"    half3 outColor = saturate((lobe * (b + d + r + h) + e) / (4.0h * lobe + 1.0h));\n"
-            @"    dst.write(half4(outColor, 1.0h), uint2(outPos));\n"
+            @"    half sharp = half(k.sharpness);\n"
+            @"    for (uint dy = 0u; dy < 2u; dy++) {\n"
+            @"        for (uint dx = 0u; dx < 2u; dx++) {\n"
+            @"            uint2 lp = lp0 + uint2(dx, dy);\n"
+            @"            int2 outPos = tileOrigin + int2(lp);\n"
+            @"            if (lp.x < 1u || lp.x > 30u || lp.y < 1u || lp.y > 30u ||\n"
+            @"                outPos.x > k.outLast.x || outPos.y > k.outLast.y) continue;\n"
+            @"            half3 e = tile[lp.y][lp.x];\n"
+            @"            half3 b = tile[lp.y - 1u][lp.x];\n"
+            @"            half3 d = tile[lp.y][lp.x - 1u];\n"
+            @"            half3 r = tile[lp.y][lp.x + 1u];\n"
+            @"            half3 h = tile[lp.y + 1u][lp.x];\n"
+            @"            half bL2 = fsrLuma(b), dL2 = fsrLuma(d), eL2 = fsrLuma(e), rL2 = fsrLuma(r), hL2 = fsrLuma(h);\n"
+            @"            half nz = 0.25h * (bL2 + dL2 + rL2 + hL2) - eL2;\n"
+            @"            half rMax = max(max(max(bL2, dL2), max(rL2, hL2)), eL2);\n"
+            @"            half rMin = min(min(min(bL2, dL2), min(rL2, hL2)), eL2);\n"
+            @"            nz = -0.5h * saturate(abs(nz) / max(rMax - rMin, 1.0h / 256.0h)) + 1.0h;\n"
+            @"            half3 rMn = min(min(b, d), min(r, h));\n"
+            @"            half3 rMx = max(max(b, d), max(r, h));\n"
+            @"            half3 hitMin = rMn / max(4.0h * rMx, half3(1.0h / 256.0h));\n"
+            @"            half3 hitMax = (1.0h - rMx) / min(4.0h * rMn - 4.0h, half3(-1.0h / 256.0h));\n"
+            @"            half3 lobeRGB = max(-hitMin, hitMax);\n"
+            @"            half lobe = max(-0.1875h, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0h)) * sharp * nz;\n"
+            @"            half3 outColor = saturate((lobe * (b + d + r + h) + e) / (4.0h * lobe + 1.0h));\n"
+            @"            dst.write(half4(outColor, 1.0h), uint2(outPos));\n"
+            @"        }\n"
+            @"    }\n"
             @"}";
         NSError *error = nil;
         id<MTLLibrary> library = [_device newLibraryWithSource:code options:nil error:&error];
@@ -828,7 +854,7 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
     [comp setTexture:source atIndex:0];
     [comp setTexture:target atIndex:1];
     [comp setBytes:&fk length:sizeof(fk) atIndex:0];
-    [comp dispatchThreadgroups:MTLSizeMake((outW + 13) / 14, (outH + 13) / 14, 1)
+    [comp dispatchThreadgroups:MTLSizeMake((outW + 29) / 30, (outH + 29) / 30, 1)
          threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
     [comp endEncoding];
     return target == output || copy_texture(buffer, target, output, outW, outH);
@@ -1115,6 +1141,7 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         // guest pacing the frames (a minimum of 1/90 s would wait two refreshes each, 60 a second).
         if (_fastestRate == 60 && hz == 60) [buffer presentDrawable:drawable];
         else if (hz < refresh && refresh % hz) [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)refresh];
+        else if (hz < refresh) [buffer presentDrawable:drawable afterMinimumDuration:((double)refresh / (double)hz - 0.5) / (double)refresh];
         else [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)hz];
     }
     [buffer commit];
@@ -1151,6 +1178,8 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     UIImage *image = path ? [UIImage imageWithContentsOfFile:path] : nil;
     NSString *report = [_generator checkWithQueue:_commands width:(unsigned)size.width height:(unsigned)size.height
                                           picture:image.CGImage budget:4.0 passed:passed];
+    if (_generator.checkProbeUs > 0)
+        [NSUserDefaults.standardUserDefaults setDouble:_generator.checkProbeUs forKey:@"frameGenerationCheckProbeUs"];
     _generatorCheck = image ? report : [report stringByAppendingString:@" (on made-up blocks: no saved frame)"];
     return _generatorCheck;
 }
@@ -1171,6 +1200,8 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
             UIImage *image = data ? [UIImage imageWithData:data] : nil;
             report = [checker checkWithQueue:queue width:(unsigned)size.width height:(unsigned)size.height
                                      picture:image.CGImage budget:INFINITY passed:&passed];
+            if (checker.checkProbeUs > 0)
+                [NSUserDefaults.standardUserDefaults setDouble:checker.checkProbeUs forKey:@"frameGenerationCheckProbeUs"];
             report = [report stringByAppendingString:image ? [@" (on " stringByAppendingFormat:@"%@)", path.lastPathComponent]
                                                            : @" (on made-up blocks: no saved frame)"];
         }
@@ -1577,6 +1608,14 @@ static double wait_before(int j, double total, int factor, double display) {
     return gap <= 1 ? 1.0 / display : (gap - 0.5) / display;
 }
 
+// Wait before the first made frame (after the previous game frame): completes lround(total) refreshes alongside
+// wait_before(2..factor), so e.g. 60 shown on a 120 Hz ProMotion panel spaces both made and game frames at 2 refreshes
+// (16.7 ms each) rather than 8.3 ms + 25.0 ms.
+static double wait_first(double total, int factor, double display) {
+    long gap = lround(total) - lround((factor - 1) * total / factor);
+    return gap <= 1 ? 1.0 / display : (gap - 0.5) / display;
+}
+
 // With generation on: the game's frame is copied (the guest waits for that copy alone), the frames between it and the
 // previous one are made (one halfway with x2; at a third and two thirds with x3; at each quarter with x4) and each shown
 // for a refresh, then the game's frame for a refresh. The motion is found once, each frame then only composed. Off:
@@ -1625,7 +1664,7 @@ static double wait_before(int j, double total, int factor, double display) {
     if (on) {
         copy = [_commands commandBuffer];
         copy.label = GPUPartNames[PartCopy];
-        if ([generator addFrame:texture width:width height:height in:copy]) {
+        if ([generator copyFrame:texture width:width height:height in:copy]) {
             latest = generator.latest;
         } else {
             [generator reset];
@@ -1677,8 +1716,8 @@ static double wait_before(int j, double total, int factor, double display) {
             }];
         }
         [work commit];
-        // On the bench, about once a second, the clock probe right after the made frame's work.
-        if (k == 1 && cycle && ++_madeSinceProbe >= 60) {
+        // About every 60 made frames (~2 s), run the tiny SIMD clock probe right after the made frame's work.
+        if (k == 1 && ++_madeSinceProbe >= 60) {
             _madeSinceProbe = 0;
             id<MTLCommandBuffer> probe = [_commands commandBuffer];
             probe.label = GPUPartNames[PartProbe];
@@ -1703,7 +1742,8 @@ static double wait_before(int j, double total, int factor, double display) {
         if (![self show:between width:width height:height to:drawable in:buffer]) break;
         [self trackHUDDrawable:drawable];
         [self watchShown:drawable made:YES entered:0];
-        [buffer presentDrawable:drawable afterMinimumDuration:shownMade ? wait_before(k, total, factor, display) : 1.0 / display];
+        [buffer presentDrawable:drawable
+           afterMinimumDuration:shownMade ? wait_before(k, total, factor, display) : wait_first(total, factor, display)];
         [self timeCopy:buffer];
         [buffer commit];
         atomic_fetch_add(&_generatedFrames, 1);
@@ -1796,7 +1836,7 @@ static double wait_before(int j, double total, int factor, double display) {
         measured ? far / 1e4 / measured : 0.0,
         part[0], part[1 + PartCopy], part[1 + PartMade], part[1 + PartMadeShown], part[1 + PartGameShown],
         part[1 + PartProbe],
-        probeMin, probeMean, _generator.checkProbeUs,
+        probeMin, probeMean, _generator.checkProbeUs ?: [NSUserDefaults.standardUserDefaults doubleForKey:@"frameGenerationCheckProbeUs"],
         shownGame / seconds, shownMade / seconds, beforeGame * 1e3, beforeMade * 1e3, longest * 1e3, shortest * 1e3,
         over, missed,
         latency * 1e3, frames ? presenter / 1e6 / frames : 0.0, frames ? idle / 1e6 / frames : 0.0,
@@ -1999,15 +2039,23 @@ static double wait_before(int j, double total, int factor, double display) {
 - (void)sendTouch:(UITouch *)touch buttons:(uint8_t)buttons {
     MDRFB *rfb = self.rfb;
     CGSize size = self.frameSize;
-    if (!size.width || !rfb) return;
+    if (!size.width || !rfb) {
+        if (!buttons) _buttons = 0;
+        return;
+    }
     CGFloat scale = MIN(self.bounds.size.width / size.width, self.bounds.size.height / size.height);
-    if (scale <= 0) return;
+    if (scale <= 0) {
+        if (!buttons) _buttons = 0;
+        return;
+    }
     CGPoint p = [touch locationInView:self];
     CGFloat x = (p.x - (self.bounds.size.width - size.width * scale) / 2) / scale;
     CGFloat y = (p.y - (self.bounds.size.height - size.height * scale) / 2) / scale;
     if (buttons && !_buttons && (x < 0 || x >= size.width || y < 0 || y >= size.height)) return;
     _buttons = buttons;
     uint16_t px = (uint16_t)MIN(MAX(x, 0), size.width - 1), py = (uint16_t)MIN(MAX(y, 0), size.height - 1);
+    _lastPx = px;
+    _lastPy = py;
     // The first presses and releases are logged, and every failed send, to tell lost input from a stuck server.
     BOOL edge = buttons != 1 || touch.phase == UITouchPhaseBegan;
     BOOL logThis = edge && _logged < 6;
@@ -2020,6 +2068,14 @@ static double wait_before(int j, double total, int factor, double display) {
             dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
         }
     });
+}
+- (void)releaseTouch {
+    if (!_buttons) return;
+    _buttons = 0;
+    MDRFB *rfb = self.rfb;
+    if (!rfb) return;
+    uint16_t px = _lastPx, py = _lastPy;
+    dispatch_async(self.input, ^{ md_rfb_pointer(rfb, px, py, 0); });
 }
 - (void)clickAtX:(unsigned)x y:(unsigned)y times:(unsigned)times {
     MDRFB *rfb = self.rfb;
@@ -2593,7 +2649,11 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
 }
 
 - (void)hudSceneDeactivated:(NSNotification *)notification {
-    if (notification.object == self.view.window.windowScene) [_hud showMetrics:0];
+    if (notification.object == self.view.window.windowScene) {
+        [_hud showMetrics:0];
+        [_screen releaseTouch];
+        pinguin_gamepad_release();
+    }
 }
 
 // Steam's X screen in the phone's landscape shape and 600 pixels high (its windows' minimum), so its interface is
@@ -3415,6 +3475,7 @@ static CGSize native_landscape(void) {
 // graphics work and guest CPU threads pause cleanly at safe points until Pinguin is in front again.
 - (void)sceneWillResignActive:(UIScene *)scene {
     fprintf(stderr, "Pinguin: not in front, guest paused\n");
+    pinguin_gamepad_release();
     md_native_set_paused(1);
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {

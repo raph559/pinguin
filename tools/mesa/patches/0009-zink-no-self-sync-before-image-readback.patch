@@ -1,0 +1,16 @@
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2597,8 +2597,11 @@ zink_image_map(struct pipe_context *pctx,
+ 
+       if (usage & PIPE_MAP_READ) {
+          assert(!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC));
+-         /* force multi-context sync */
+-         if (zink_resource_usage_is_unflushed_write(res))
++         /* force multi-context sync only when another context holds the
++          * unflushed write; same-context writes are ordered in the same batch
++          * by zink_transfer_copy_bufimage's barrier before zink_fence_wait. */
++         if (zink_resource_usage_is_unflushed_write(res) &&
++             !zink_batch_usage_matches(res->obj->bo->writes.u, ctx->bs))
+             zink_resource_usage_wait(ctx, res, ZINK_RESOURCE_ACCESS_WRITE);
+          zink_transfer_copy_bufimage(ctx, staging_res, res, trans);
+          /* need to wait for rendering to finish */
