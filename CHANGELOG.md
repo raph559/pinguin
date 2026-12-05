@@ -19,12 +19,16 @@ All notable changes to Pinguin are documented in this file.
   - A/B, from KeepUp's own summaries:
     - With the fill, over three 60 s periods: 28.1, 28.9 and 28.3 game frames/s. The GPU was 89–92 % busy (82–88 % without the fill), the fill took 1.5–2.7 ms a game frame, and the probe mean was 960–1054 µs.
     - In the pauses: 19.7, 20.2 and 16.0 game frames/s, with the GPU 75–92 % busy and a probe mean of 1318–1885 µs.
-  - The clock did not settle. It changed 141 times, a median of 1.0 s apart, mostly between two levels (probe about 834 µs and about 1074 µs).
+  - The clock did not settle. It changed 141 times, a median of 1.0 s apart (59, 28 and 41 times in the three fill periods), mostly between two levels (probe about 834 µs and about 1074 µs).
     - KeepUp counted 834 µs as the highest clock and stopped filling there, but this phone's highest reads 450–520 µs.
     - Without the fill, the GPU was 88–91 % busy and the clock fell back within about 1 s. At 1074 µs the game missed its pace, so KeepUp filled again.
   - Over the 141 changes, the clock rose at a median of 93 % busy (10th to 90th percentile: 90–98 %) and fell at a median of 89 % (84–91 %), at `nominal` and `fair` alike.
-  - Even at 874×402, the GPU stayed 82–91 % busy: most of this shader pack's GPU work does not shrink with the render size.
-  - Phone power, with one reading about every 30 s: 4–6 W in the fill periods and 5.6–6.8 W in the pauses. The battery went from 29.6 °C to 37.5 °C. The heat state was `fair` from about 140 s and never `serious`.
+  - Changing the render size did not raise the frame rate. At 1748×804, 1310×602 and 874×402 alike, the GPU stayed about 90 % busy. The game made 28–30 frames/s with the fill and about 20 without it (no pause fell in the 874×402 period).
+  - Phone power, from every reading (about one every 20 s, each the mean of the 20 s before it):
+    - 8.3 W while the GPU ran at its highest clock before the drop (30 game frames/s, the GPU 36–61 % busy, `nominal`).
+    - 6.0–6.5 W in the first fill period (1748×804, frame generation balanced).
+    - 4.4–4.8 W in the later fill periods (1310×602 and 874×402), against 3.9 W in the second pause (1310×602).
+  - The battery went from 31.1 °C to 35.5 °C during the world load and the 20 s at the highest clock, then from 35.2 °C to 37.5 °C over the fill periods and pauses. The heat state turned `fair` about 38 s after the first fill began and never reached `serious`.
   - There were three short stops during play (0.2–0.4 s) and no freeze of several seconds.
 
 ### Build 252
