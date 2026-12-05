@@ -90,6 +90,13 @@ int md_rfb_key(MDRFB *client, uint32_t key, int pressed) {
     return transmit(client, message, sizeof(message));
 }
 
+enum {
+    RFB_MAX_DIM = 4096,
+    RFB_MAX_PIXELS = 8388608,
+    RFB_ENCODING_RAW = 0,
+    RFB_ENCODING_DESKTOP_SIZE = 0xffffff21u,  // -223 (RFC 6143 section 7.8.2)
+};
+
 static int handshake(MDRFB *client, unsigned *width, unsigned *height) {
     static const char version[] = "RFB 003.008\n";
     uint8_t data[256];
@@ -103,11 +110,12 @@ static int handshake(MDRFB *client, unsigned *width, unsigned *height) {
         transmit(client, &one, 1) || receive(fd, data, 24)) return -1;
     *width = u16(data);
     *height = u16(data + 2);
-    if (!*width || !*height || *width > 4096 || *height > 4096 ||
-        (size_t)*width * *height > 4194304 || discard(fd, u32(data + 20))) return -1;
+    if (!*width || !*height || *width > RFB_MAX_DIM || *height > RFB_MAX_DIM ||
+        (size_t)*width * *height > RFB_MAX_PIXELS || discard(fd, u32(data + 20))) return -1;
     const uint8_t format[] = {0,0,0,0, 16,16,0,1, 0,31,0,63,0,31, 11,5,0,0,0,0};
-    const uint8_t raw[] = {2,0,0,1, 0,0,0,0};
-    return transmit(client, format, sizeof(format)) || transmit(client, raw, sizeof(raw));
+    // Advertise DesktopSize (-223) alongside Raw so Xtigervnc keeps the connection open on live X11/RANDR resizes.
+    const uint8_t encodings[] = {2,0,0,2, 0,0,0,0, 0xff,0xff,0xff,0x21};
+    return transmit(client, format, sizeof(format)) || transmit(client, encodings, sizeof(encodings));
 }
 
 static void expand_rgb565(uint8_t *restrict bgra, const uint8_t *restrict packed, size_t count) {
@@ -123,16 +131,39 @@ static void expand_rgb565(uint8_t *restrict bgra, const uint8_t *restrict packed
     }
 }
 
-static int rectangles(MDRFB *client, uint8_t *pixels, uint8_t *packed, unsigned width, unsigned height) {
+static int rectangles(MDRFB *client, uint8_t **pixels_out, uint8_t **packed_out,
+                      unsigned *width_out, unsigned *height_out, int *resized_out) {
     int fd = client->fd;
     uint8_t header[12];
     if (receive(fd, header, 3)) return -1;
     unsigned count = u16(header + 1);
+    uint8_t *pixels = *pixels_out, *packed = *packed_out;
+    unsigned width = *width_out, height = *height_out;
+    int resized = 0;
     client->frame_pixel_bytes = 0;
     for (unsigned i = 0; i < count; i++) {
         if (receive(fd, header, sizeof(header))) return -1;
         unsigned x = u16(header), y = u16(header + 2), w = u16(header + 4), h = u16(header + 6);
-        if (u32(header + 8) != 0 || x + w > width || y + h > height) return -1;
+        uint32_t encoding = u32(header + 8);
+        if (encoding == RFB_ENCODING_DESKTOP_SIZE) {
+            if (!w || !h || w > RFB_MAX_DIM || h > RFB_MAX_DIM || (size_t)w * h > RFB_MAX_PIXELS) return -1;
+            uint8_t *new_pixels = calloc((size_t)w * h, 4);
+            uint8_t *new_packed = malloc((size_t)w * h * 2);
+            if (!new_pixels || !new_packed) {
+                free(new_pixels);
+                free(new_packed);
+                return -1;
+            }
+            free(pixels);
+            free(packed);
+            *pixels_out = pixels = new_pixels;
+            *packed_out = packed = new_packed;
+            *width_out = width = w;
+            *height_out = height = h;
+            resized = 1;
+            continue;
+        }
+        if (encoding != RFB_ENCODING_RAW || x + w > width || y + h > height) return -1;
         size_t area = (size_t)w * h;
         size_t length = area * 2;
         if (receive(fd, packed, length)) return -1;
@@ -144,6 +175,7 @@ static int rectangles(MDRFB *client, uint8_t *pixels, uint8_t *packed, unsigned 
         for (unsigned row = 0; row < h; row++)
             expand_rgb565(pixels + ((size_t)(y + row) * width + x) * 4, packed + (size_t)row * w * 2, w);
     }
+    *resized_out = resized;
     return 0;
 }
 
@@ -162,8 +194,8 @@ int md_rfb_run(MDRFB *client, MDFrame frame, void *context, char *error, size_t 
         return -1;
     }
     uint8_t request[] = {3,0,0,0,0,0,0,0,0,0};
-    put16(request + 6, width);
-    put16(request + 8, height);
+    put16(request + 6, (uint16_t)width);
+    put16(request + 8, (uint16_t)height);
     int fd = client->fd;
     if (!transmit(client, request, sizeof(request))) {
         double request_written = frame_request_time(client);
@@ -171,11 +203,17 @@ int md_rfb_run(MDRFB *client, MDFrame frame, void *context, char *error, size_t 
         while (!receive(fd, &type, 1)) {
             if (type == 0) {
                 double read_started = monotonic_seconds();
-                if (rectangles(client, pixels, packed, width, height)) break;
+                int resized = 0;
+                if (rectangles(client, &pixels, &packed, &width, &height, &resized)) break;
                 client->frame_read_seconds = monotonic_seconds() - read_started;
                 client->frame_wait_seconds = request_written ? read_started - request_written : -1;
-                frame(context, width, height, pixels);
-                request[1] = 1;
+                if (resized) {
+                    put16(request + 6, (uint16_t)width);
+                    put16(request + 8, (uint16_t)height);
+                }
+                if (!resized || client->frame_pixel_bytes)
+                    frame(context, width, height, pixels);
+                request[1] = resized ? 0 : 1;
                 if (transmit(client, request, sizeof(request))) break;
                 request_written = frame_request_time(client);
             } else if (type == 3) {

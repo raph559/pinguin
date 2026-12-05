@@ -4,6 +4,18 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 237
+
+- Live X11/RANDR resize over RFB (`ios/App/RFB.c`, `tests/test_rfb_resize.py`):
+  - `handshake` now advertises the RFB `DesktopSize` pseudo-encoding (`-223` / `0xffffff21`) alongside `Raw`, and `rectangles`/`md_rfb_run` reallocate the pixel buffers and request a fresh non-incremental frame on resize (raising the max framebuffer cap to 8 MP to cover native iPad Pro resolutions). Fixes `VNCSConnST: Closing /tmp/screen: Client does not support desktop size changes` when changing Render scale mid-session, which previously dropped touch/click input and exited landscape fullscreen.
+- Spatial upscaling (`ios/App/main.m`):
+  - Added AMD FidelityFX **FSR 1.0** (`EASU` 12-tap edge-adaptive directional Lanczos2 + `RCAS` 5-tap contrast-adaptive sharpening, FP16) fused into a single compute dispatch (`fsrFused`, 16×16 threadgroup SRAM → 14×14 output tiles: zero intermediate texture and zero DRAM round-trip between EASU and RCAS), selectable live in `Scale` and compatible with Frame Generation.
+  - Capped both `MetalFX` and `FSR 1.0` spatial output at **75 %** of display pixels (`1966×904` on iPhone 16 Pro, -44 % pixels written vs native `2622×1206`; the display stretches the remaining 1.33× in hardware).
+- iPhone 16 Pro verification (`Minecraft 1.7.10 + OptiFine + Sildur's Vibrant 2.02 Lite`):
+  - KosmicKrisp (`b235`, `1310×602` 50 %, FrameGen Off) vs MoltenVK (`b216`, same setup): **47.4–58.0 fps** (`10.5–12.7 ms` GPU/frame, `50–63 %` busy) in `nominal → fair` and **27.2–48.6 fps** (`13.5–18.8 ms` GPU/frame) in `serious`, vs MoltenVK's **16.0–19.6 fps** (`13–51 ms` GPU/frame, `85 %` busy) — **2–3× faster** with clean visuals and `1 515/1 515` objects reclaimed on exit.
+  - Live Render scale resize (`874×402 ↔ 1310×602`) verified in landscape without dropping `/tmp/screen` or touch input; `tests/test_rfb_resize.py` passes (2/2).
+  - Fused 1-pass compute FSR 1.0 (`b237`) cut `app's copy` (2× upscaled frames per game frame under FrameGen ×2 at `1310×602 → 1966×904`) by **-54 %** vs the initial 2-pass fragment version (`b236`): `15.3–17.2 ms` → **`7.96–8.05 ms`** (`2.0 ms/frame` cool, `4.0 ms/frame` under sustained thermal GPU clock); stayed `heat nominal` (`34.6 °C`, `4.86 W`) for 3+ minutes.
+
 ### Build 235
 
 - Single Vulkan driver — MoltenVK removed (`ios/tools/package.py`, `ios/App/PinguinEngine.{h,m}`, `ios/App/main.m`, `vk/host_vk.{h,c}`, `vk/guest_vulkan.c`, `ios/README.md`, removed `ios/licenses/MoltenVK-LICENSE`):

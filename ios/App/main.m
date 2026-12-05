@@ -49,14 +49,15 @@ static const double AutoFirstWait = 15, AutoLongestWait = 120;
 // The generator's wide search and hold (FrameGen.h), on by default (registered in Home): the HUD menu's Made frames.
 static NSString *const FrameGenWideKey = @"frameGenerationWide", *const FrameGenHoldKey = @"frameGenerationHold";
 static NSString *const FrameGenCheckedBuildKey = @"frameGenerationCheckedBuild";  // the last build checked at launch
-// The Scale button's choices (NSUserDefaults "upscaler"): MetalFX's spatial scaler, the display's stretching, and the
-// same after the app's sharpening. Builds 215-216 had a fourth, MetalFX's temporal scaler: a saved 3 now reads as MetalFX.
-enum { UpscalerMetalFX, UpscalerLinear, UpscalerSharp, Upscalers };
+// The Scale button's choices (NSUserDefaults "upscaler"): MetalFX spatial (capped at 75% of the display), the
+// display's own stretching, sharpening at render size, and AMD FSR 1.0 (EASU + RCAS, capped at 75% of the display).
+enum { UpscalerMetalFX, UpscalerLinear, UpscalerSharp, UpscalerFSR, Upscalers };
 // Their names and what each costs, on the home screen's Scale button and in the HUD menu.
-static NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp"};
-static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler: sharp edges, 2 to 4 ms of GPU a frame shown",
+static NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp", @"FSR 1.0"};
+static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to 75%, then display stretch",
                                                 @"The display stretches the frame: no GPU work",
-                                                @"Sharpened, then stretched by the display: cheap"};
+                                                @"Sharpened at render size, then display stretch",
+                                                @"AMD FSR 1.0 (EASU + RCAS) to 75%, then display stretch"};
 
 @interface Screen : UIView <UIKeyInput, PerformanceHUDSource>
 @property(nonatomic) MDRFB *rfb;
@@ -255,13 +256,16 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     CFTimeInterval _ticksSince;
     _Atomic uint64_t _directFrames, _copyNs;  // frames shown straight from the GPU, and the GPU's time copying them
     _Atomic uint64_t _scaledFrames;           // of those, enlarged by MetalFX
+    _Atomic uint64_t _fsrFrames;              // of those, enlarged by FSR 1.0
     _Atomic uint64_t _sharpenedFrames;        // of those, sharpened before the display stretched them
     _Atomic uint64_t _viewPixels;             // the view's size in pixels, width << 32 | height (layoutSubviews)
     _Atomic uint64_t _pendingDrawableSize;    // shared by the RFB and direct presenters
-    _Atomic int _upscaler;                    // the Scale button (Upscalers): MetalFX, the display's own stretching,
-                                              // or the same after a sharpening pass
+    _Atomic int _upscaler;                    // the Scale button (Upscalers): MetalFX, Linear, Sharp, or FSR 1.0
     id<MTLRenderPipelineState> _sharpenPipeline;
     atomic_bool _sharpenFailed;               // the pass could not be built: frames are copied as they are
+    id<MTLComputePipelineState> _fsrPipeline;
+    id<MTLTexture> _fsrOut;                   // fallback private write target if drawable lacks ShaderWrite
+    atomic_bool _fsrFailed;                   // the FSR shader could not be built: falls back to Linear
     _Atomic ScreenBenchOutput _benchOutput;
     CGSize _benchSourceSize, _benchTargetSize;  // configured between sessions before publishing _benchOutput
     _Atomic uint64_t _benchFrames;            // successful requested path (high 32), direct frames (low 32)
@@ -449,16 +453,21 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
 // scaler, which sharpens edges, unless the Scale button says linear or sharp (NSUserDefaults "upscaler" 1 or 2): the
 // frame then keeps its size in the drawable (copied, or sharpened: placeFrame:) and the display stretches it. MetalFX
 // needs iOS 16 and a frame the GPU can read in a shader.
-- (CGSize)outputFor:(unsigned)width height:(unsigned)height texture:(id<MTLTexture>)texture {
+// Spatial upscalers (MetalFX and FSR 1.0) target at most 75% of the display's native pixels (1966x904 on iPhone 16
+// Pro: 44% fewer pixels written than 2622x1206, near-indistinguishable on a handheld screen, and the display stretches
+// the remaining 1.33x for free). Linear and Sharp keep the rendered size in the drawable.
+- (CGSize)outputFor:(unsigned)width height:(unsigned)height texture:(id<MTLTexture>)texture upscaler:(int)upscaler {
     CGSize same = CGSizeMake(width, height);
     // Not for the bench, whose frames compare from one device to another.
-    int upscaler = atomic_load(&_upscaler);
-    if (upscaler != UpscalerMetalFX || atomic_load(&_unpaced) || self.benchFrameRate ||
+    if ((upscaler != UpscalerMetalFX && upscaler != UpscalerFSR) || atomic_load(&_unpaced) || self.benchFrameRate ||
         !(texture.usage & MTLTextureUsageShaderRead)) return same;
     uint64_t view = atomic_load(&_viewPixels);
-    double k = MIN((double)(view >> 32) / width, (double)(view & 0xffffffffu) / height);
+    double capW = (double)(view >> 32) * 0.75, capH = (double)(view & 0xffffffffu) * 0.75;
+    double k = MIN(capW / width, capH / height);
     if (k < 1.05) return same;
-    if (@available(iOS 16.0, *)) {
+    if (upscaler == UpscalerFSR) {
+        if (atomic_load(&_fsrFailed)) return same;
+    } else if (@available(iOS 16.0, *)) {
         if (![MTLFXSpatialScalerDescriptor supportsDevice:_device]) return same;
     } else {
         return same;
@@ -650,6 +659,181 @@ static BOOL copy_texture(id<MTLCommandBuffer> buffer, id<MTLTexture> source, id<
     return copy_texture(buffer, source, output, width, height);
 }
 
+// Scale: FSR 1.0 (AMD FidelityFX EASU 12-tap edge-adaptive directional Lanczos2 + RCAS 5-tap contrast-adaptive
+// sharpening, fused in a single FP16 compute dispatch via 16x16 threadgroup SRAM -> 14x14 output tiles: zero
+// intermediate texture and zero DRAM round-trip between EASU and RCAS).
+- (BOOL)fsrScale:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height
+              to:(id<MTLTexture>)output in:(id<MTLCommandBuffer>)buffer {
+    if (atomic_load(&_fsrFailed) || !(source.usage & MTLTextureUsageShaderRead) || !width || !height) return NO;
+    if (!_fsrPipeline) {
+        NSString *code = @"#include <metal_stdlib>\nusing namespace metal;\n"
+            @"struct FsrParams { float2 inOverOut; int2 inLast; int2 outLast; float sharpness; float pad; };\n"
+            @"static inline half fsrLuma(half3 c) { return c.g * 0.5h + (c.r + c.b) * 0.25h; }\n"
+            @"static inline half3 fsrTapRead(texture2d<half, access::read> img, int2 base, int2 off, int2 lim) {\n"
+            @"    return img.read(uint2(clamp(base + off, int2(0), lim))).rgb;\n"
+            @"}\n"
+            @"static inline void fsrEasuSet(thread half2 &dir, thread half &len, half w,\n"
+            @"                              half lT, half lL, half lC, half lR, half lB) {\n"
+            @"    half dirX = lR - lL;\n"
+            @"    half lenX = max(abs(lR - lC), abs(lC - lL));\n"
+            @"    dir.x += dirX * w;\n"
+            @"    lenX = (lenX > 0.0h) ? saturate(abs(dirX) / lenX) : 0.0h;\n"
+            @"    lenX *= lenX;\n"
+            @"    half dirY = lB - lT;\n"
+            @"    half lenY = max(abs(lB - lC), abs(lC - lT));\n"
+            @"    dir.y += dirY * w;\n"
+            @"    lenY = (lenY > 0.0h) ? saturate(abs(dirY) / lenY) : 0.0h;\n"
+            @"    lenY *= lenY;\n"
+            @"    len += (lenX + lenY) * w;\n"
+            @"}\n"
+            @"static inline void fsrEasuTap(thread half3 &aC, thread half &aW, half2 off,\n"
+            @"                              half2 dir, half2 len2, half lob, half clp, half3 c) {\n"
+            @"    half2 v = half2(off.x * dir.x + off.y * dir.y, off.x * (-dir.y) + off.y * dir.x) * len2;\n"
+            @"    half d2 = min(dot(v, v), clp);\n"
+            @"    half wB = 0.4h * d2 - 1.0h;\n"
+            @"    half wA = lob * d2 - 1.0h;\n"
+            @"    wB *= wB;\n"
+            @"    wA *= wA;\n"
+            @"    wB = 1.5625h * wB - 0.5625h;\n"
+            @"    half w = wB * wA;\n"
+            @"    aC += c * w;\n"
+            @"    aW += w;\n"
+            @"}\n"
+            @"kernel void fsrFused(texture2d<half, access::read> img [[texture(0)]],\n"
+            @"                     texture2d<half, access::write> dst [[texture(1)]],\n"
+            @"                     constant FsrParams &k [[buffer(0)]],\n"
+            @"                     uint2 tgid [[threadgroup_position_in_grid]],\n"
+            @"                     uint2 lid [[thread_position_in_threadgroup]]) {\n"
+            @"    threadgroup half3 tile[16][16];\n"
+            @"    int2 outPos = int2(tgid) * 14 + int2(lid) - 1;\n"
+            @"    int2 clampedOut = clamp(outPos, int2(0), k.outLast);\n"
+            @"    float2 pp = (float2(clampedOut) + 0.5f) * k.inOverOut - 0.5f;\n"
+            @"    int2 base = int2(floor(pp));\n"
+            @"    half2 f = half2(pp - float2(base));\n"
+            @"    int2 lim = k.inLast;\n"
+            @"    half3 cb = fsrTapRead(img, base, int2( 0, -1), lim);\n"
+            @"    half3 cc = fsrTapRead(img, base, int2( 1, -1), lim);\n"
+            @"    half3 ce = fsrTapRead(img, base, int2(-1,  0), lim);\n"
+            @"    half3 cf = fsrTapRead(img, base, int2( 0,  0), lim);\n"
+            @"    half3 cg = fsrTapRead(img, base, int2( 1,  0), lim);\n"
+            @"    half3 ch = fsrTapRead(img, base, int2( 2,  0), lim);\n"
+            @"    half3 ci = fsrTapRead(img, base, int2(-1,  1), lim);\n"
+            @"    half3 cj = fsrTapRead(img, base, int2( 0,  1), lim);\n"
+            @"    half3 ck = fsrTapRead(img, base, int2( 1,  1), lim);\n"
+            @"    half3 cl = fsrTapRead(img, base, int2( 2,  1), lim);\n"
+            @"    half3 cn = fsrTapRead(img, base, int2( 0,  2), lim);\n"
+            @"    half3 co = fsrTapRead(img, base, int2( 1,  2), lim);\n"
+            @"    half bL = fsrLuma(cb), cL = fsrLuma(cc), eL = fsrLuma(ce), fL = fsrLuma(cf);\n"
+            @"    half gL = fsrLuma(cg), hL = fsrLuma(ch), iL = fsrLuma(ci), jL = fsrLuma(cj);\n"
+            @"    half kL = fsrLuma(ck), lL = fsrLuma(cl), nL = fsrLuma(cn), oL = fsrLuma(co);\n"
+            @"    half ox = 1.0h - f.x, oy = 1.0h - f.y;\n"
+            @"    half2 dir = half2(0.0h);\n"
+            @"    half len = 0.0h;\n"
+            @"    fsrEasuSet(dir, len, ox * oy, bL, eL, fL, gL, jL);\n"
+            @"    fsrEasuSet(dir, len, f.x * oy, cL, fL, gL, hL, kL);\n"
+            @"    fsrEasuSet(dir, len, ox * f.y, fL, iL, jL, kL, nL);\n"
+            @"    fsrEasuSet(dir, len, f.x * f.y, gL, jL, kL, lL, oL);\n"
+            @"    half dirR = dot(dir, dir);\n"
+            @"    if (dirR < (1.0h / 32768.0h)) dir = half2(1.0h, 0.0h);\n"
+            @"    else dir *= rsqrt(dirR);\n"
+            @"    len *= 0.5h;\n"
+            @"    len *= len;\n"
+            @"    half stretch = 1.0h / max(abs(dir.x), abs(dir.y));\n"
+            @"    half2 len2 = half2(1.0h + (stretch - 1.0h) * len, 1.0h - 0.5h * len);\n"
+            @"    half lob = 0.5h + ((0.25h - 0.04h) - 0.5h) * len;\n"
+            @"    half clp = 1.0h / lob;\n"
+            @"    half3 aC = half3(0.0h);\n"
+            @"    half aW = 0.0h;\n"
+            @"    fsrEasuTap(aC, aW, half2( 0.0h, -1.0h) - f, dir, len2, lob, clp, cb);\n"
+            @"    fsrEasuTap(aC, aW, half2( 1.0h, -1.0h) - f, dir, len2, lob, clp, cc);\n"
+            @"    fsrEasuTap(aC, aW, half2(-1.0h,  0.0h) - f, dir, len2, lob, clp, ce);\n"
+            @"    fsrEasuTap(aC, aW, half2( 0.0h,  0.0h) - f, dir, len2, lob, clp, cf);\n"
+            @"    fsrEasuTap(aC, aW, half2( 1.0h,  0.0h) - f, dir, len2, lob, clp, cg);\n"
+            @"    fsrEasuTap(aC, aW, half2( 2.0h,  0.0h) - f, dir, len2, lob, clp, ch);\n"
+            @"    fsrEasuTap(aC, aW, half2(-1.0h,  1.0h) - f, dir, len2, lob, clp, ci);\n"
+            @"    fsrEasuTap(aC, aW, half2( 0.0h,  1.0h) - f, dir, len2, lob, clp, cj);\n"
+            @"    fsrEasuTap(aC, aW, half2( 1.0h,  1.0h) - f, dir, len2, lob, clp, ck);\n"
+            @"    fsrEasuTap(aC, aW, half2( 2.0h,  1.0h) - f, dir, len2, lob, clp, cl);\n"
+            @"    fsrEasuTap(aC, aW, half2( 0.0h,  2.0h) - f, dir, len2, lob, clp, cn);\n"
+            @"    fsrEasuTap(aC, aW, half2( 1.0h,  2.0h) - f, dir, len2, lob, clp, co);\n"
+            @"    half3 mn4 = min(min(cf, cg), min(cj, ck));\n"
+            @"    half3 mx4 = max(max(cf, cg), max(cj, ck));\n"
+            @"    tile[lid.y][lid.x] = clamp(aC / max(aW, 1e-4h), mn4, mx4);\n"
+            @"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+            @"    if (lid.x < 1u || lid.x > 14u || lid.y < 1u || lid.y > 14u ||\n"
+            @"        outPos.x > k.outLast.x || outPos.y > k.outLast.y) return;\n"
+            @"    half3 e = tile[lid.y][lid.x];\n"
+            @"    half3 b = tile[lid.y - 1u][lid.x];\n"
+            @"    half3 d = tile[lid.y][lid.x - 1u];\n"
+            @"    half3 r = tile[lid.y][lid.x + 1u];\n"
+            @"    half3 h = tile[lid.y + 1u][lid.x];\n"
+            @"    half bL2 = fsrLuma(b), dL2 = fsrLuma(d), eL2 = fsrLuma(e), rL2 = fsrLuma(r), hL2 = fsrLuma(h);\n"
+            @"    half nz = 0.25h * (bL2 + dL2 + rL2 + hL2) - eL2;\n"
+            @"    half rMax = max(max(max(bL2, dL2), max(rL2, hL2)), eL2);\n"
+            @"    half rMin = min(min(min(bL2, dL2), min(rL2, hL2)), eL2);\n"
+            @"    nz = -0.5h * saturate(abs(nz) / max(rMax - rMin, 1.0h / 256.0h)) + 1.0h;\n"
+            @"    half3 rMn = min(min(b, d), min(r, h));\n"
+            @"    half3 rMx = max(max(b, d), max(r, h));\n"
+            @"    half3 hitMin = rMn / max(4.0h * rMx, half3(1.0h / 256.0h));\n"
+            @"    half3 hitMax = (1.0h - rMx) / min(4.0h * rMn - 4.0h, half3(-1.0h / 256.0h));\n"
+            @"    half3 lobeRGB = max(-hitMin, hitMax);\n"
+            @"    half lobe = max(-0.1875h, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0h)) * half(k.sharpness) * nz;\n"
+            @"    half3 outColor = saturate((lobe * (b + d + r + h) + e) / (4.0h * lobe + 1.0h));\n"
+            @"    dst.write(half4(outColor, 1.0h), uint2(outPos));\n"
+            @"}";
+        NSError *error = nil;
+        id<MTLLibrary> library = [_device newLibraryWithSource:code options:nil error:&error];
+        if (library) {
+            MTLComputePipelineDescriptor *desc = [MTLComputePipelineDescriptor new];
+            desc.computeFunction = [library newFunctionWithName:@"fsrFused"];
+            desc.threadGroupSizeIsMultipleOfThreadExecutionWidth = YES;
+            desc.maxTotalThreadsPerThreadgroup = 256;
+            _fsrPipeline = [_device newComputePipelineStateWithDescriptor:desc options:0 reflection:nil error:&error];
+        }
+        if (!_fsrPipeline) {
+            atomic_store(&_fsrFailed, true);
+            NSString *why = error.localizedDescription ?: @"no pipeline";
+            void (^log)(NSString *) = self.log;
+            if (log)
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    log([@"MD NATIVE screen: FSR 1.0 shader could not be built; falling back to display stretch: "
+                         stringByAppendingString:why]);
+                });
+            return NO;
+        }
+    }
+    NSUInteger outW = output.width, outH = output.height;
+    id<MTLTexture> target = output;
+    if (!(output.usage & MTLTextureUsageShaderWrite)) {
+        if (!_fsrOut || _fsrOut.width != outW || _fsrOut.height != outH || _fsrOut.pixelFormat != output.pixelFormat) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:output.pixelFormat
+                                                                                         width:outW height:outH mipmapped:NO];
+            d.storageMode = MTLStorageModePrivate;
+            d.usage = MTLTextureUsageShaderWrite;
+            _fsrOut = [_device newTextureWithDescriptor:d];
+            if (!_fsrOut) return NO;
+        }
+        target = _fsrOut;
+    }
+    id<MTLComputeCommandEncoder> comp = [buffer computeCommandEncoder];
+    if (!comp) return NO;
+    // Sharpness exp2(-0.2) ~= 0.87 (AMD FSR 1.0 default: crisp detail without haloing).
+    struct { float inOverOut[2]; int32_t inLast[2]; int32_t outLast[2]; float sharpness, pad; } fk = {
+        {(float)width / (float)outW, (float)height / (float)outH},
+        {(int32_t)width - 1, (int32_t)height - 1},
+        {(int32_t)outW - 1, (int32_t)outH - 1},
+        0.87f, 0.0f,
+    };
+    [comp setComputePipelineState:_fsrPipeline];
+    [comp setTexture:source atIndex:0];
+    [comp setTexture:target atIndex:1];
+    [comp setBytes:&fk length:sizeof(fk) atIndex:0];
+    [comp dispatchThreadgroups:MTLSizeMake((outW + 13) / 14, (outH + 13) / 14, 1)
+         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    [comp endEncoding];
+    return target == output || copy_texture(buffer, target, output, outW, outH);
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat scale = self.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
@@ -812,7 +996,8 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     if (!atomic_exchange(&_rateWanted, true)) dispatch_async(dispatch_get_main_queue(), ^{ [self askForFastRefresh]; });
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
     CGSize size = CGSizeMake(width, height);
-    CGSize output = mode ? _benchTargetSize : [self outputFor:width height:height texture:texture];
+    int upscaler = atomic_load(&_upscaler);
+    CGSize output = mode ? _benchTargetSize : [self outputFor:width height:height texture:texture upscaler:upscaler];
     if (mode) {
         if (!CGSizeEqualToSize(size, _benchSourceSize)) {
             [self failBenchScale:[NSString stringWithFormat:@"unexpected input texture %ux%u, expected %.0fx%.0f",
@@ -851,30 +1036,38 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         return YES;
     }
     id<MTLCommandBuffer> buffer = [_commands commandBuffer];
-    BOOL scaled = NO;
+    BOOL scaled = NO, fsrScaled = NO;
     if (mode == ScreenBenchOutputLinear) {
         if (![self linearScale:texture width:width height:height to:drawable.texture in:buffer]) {
             [self failBenchScale:@"could not encode bilinear scaling"];
             return YES;
         }
     } else if (mode == ScreenBenchOutputMetalFX || output.width != width || output.height != height) {
-        if (@available(iOS 16.0, *)) scaled = [self upscale:texture width:width height:height to:drawable.texture in:buffer];
-        if (!scaled) {
-            if (mode) {
-                [self failBenchScale:[NSString stringWithFormat:
-                    @"MetalFX could not encode %ux%u to %lux%lu (texture usages 0x%lx/0x%lx)",
-                    width, height, (unsigned long)drawable.texture.width, (unsigned long)drawable.texture.height,
-                    (unsigned long)texture.usage, (unsigned long)drawable.texture.usage]];
+        if (!mode && upscaler == UpscalerFSR) {
+            fsrScaled = [self fsrScale:texture width:width height:height to:drawable.texture in:buffer];
+            if (!fsrScaled) {
+                atomic_store(&_upscaler, UpscalerLinear);
                 return YES;
             }
-            // MetalFX would not take these textures: the frame is copied as it is from the next one on.
-            atomic_store(&_upscaler, UpscalerLinear);
-            void (^log)(NSString *) = self.log;
-            if (log)
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    log(@"MD NATIVE screen: MetalFX would not take the game's frames; the display stretches them");
-                });
-            return YES;
+        } else {
+            if (@available(iOS 16.0, *)) scaled = [self upscale:texture width:width height:height to:drawable.texture in:buffer];
+            if (!scaled) {
+                if (mode) {
+                    [self failBenchScale:[NSString stringWithFormat:
+                        @"MetalFX could not encode %ux%u to %lux%lu (texture usages 0x%lx/0x%lx)",
+                        width, height, (unsigned long)drawable.texture.width, (unsigned long)drawable.texture.height,
+                        (unsigned long)texture.usage, (unsigned long)drawable.texture.usage]];
+                    return YES;
+                }
+                // MetalFX would not take these textures: the frame is copied as it is from the next one on.
+                atomic_store(&_upscaler, UpscalerLinear);
+                void (^log)(NSString *) = self.log;
+                if (log)
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        log(@"MD NATIVE screen: MetalFX would not take the game's frames; the display stretches them");
+                    });
+                return YES;
+            }
         }
     } else if (!(mode ? copy_texture(buffer, texture, drawable.texture, width, height)
                       : [self placeFrame:texture width:width height:height to:drawable.texture in:buffer])) {
@@ -938,6 +1131,7 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         atomic_fetch_add(&_benchFrames, (UINT64_C(1) << 32) + 1);
     }
     if (scaled) atomic_fetch_add(&_scaledFrames, 1);
+    if (fsrScaled) atomic_fetch_add(&_fsrFrames, 1);
     if (buffer.GPUEndTime > buffer.GPUStartTime)
         atomic_fetch_add(&_copyNs, (uint64_t)((buffer.GPUEndTime - buffer.GPUStartTime) * 1e9));
     atomic_fetch_add(&_directFrames, 1);
@@ -1113,7 +1307,7 @@ static NSString *heat_name(void) {
                                               mode >= 0 && mode < GenerationModes ? GenerationNames[mode] : @"?",
                                               atomic_load(&_wideSearch) ? @"on" : @"off",
                                               atomic_load(&_hold) ? @"on" : @"off",
-                                              atomic_load(&_upscaler) == UpscalerMetalFX ? @"MetalFX" : @"the display's",
+                                              ({ int u = atomic_load(&_upscaler); u >= 0 && u < Upscalers ? ScaleNames[u] : @"MetalFX"; }),
                                               heat_name()]];
     }
     long shownWanted = atomic_exchange(&_screenRateWanted, 0);
@@ -1211,12 +1405,19 @@ static NSString *heat_name(void) {
 
 - (NSString *)frameGenerationCheck { return atomic_load(&_generate) ? _generatorCheck : nil; }
 
-// The frame (or one made between two) into the drawable: copied or sharpened (placeFrame:), or enlarged by MetalFX into
-// a larger drawable.
+// The frame (or one made between two) into the drawable: copied or sharpened (placeFrame:), or enlarged by FSR 1.0 or
+// MetalFX into a larger drawable.
 - (BOOL)show:(id<MTLTexture>)source width:(unsigned)width height:(unsigned)height to:(id<CAMetalDrawable>)drawable
           in:(id<MTLCommandBuffer>)buffer {
     if (drawable.texture.width == width && drawable.texture.height == height)
         return [self placeFrame:source width:width height:height to:drawable.texture in:buffer];
+    if (atomic_load(&_upscaler) == UpscalerFSR) {
+        if ([self fsrScale:source width:width height:height to:drawable.texture in:buffer]) {
+            atomic_fetch_add(&_fsrFrames, 1);
+            return YES;
+        }
+        return NO;
+    }
     if (@available(iOS 16.0, *)) {
         if ([self upscale:source width:width height:height to:drawable.texture in:buffer]) {
             atomic_fetch_add(&_scaledFrames, 1);
@@ -1644,9 +1845,13 @@ static double wait_before(int j, double total, int factor, double display) {
         // frame's whole time: near 100% busy, the GPU sets the rate.
         double per_frame = frames ? busy_ns / 1e6 / (double)frames : 0;
         uint64_t scaled = atomic_exchange(&_scaledFrames, 0), dropped = atomic_exchange(&_dropped, 0);
-        uint64_t sharpened = atomic_exchange(&_sharpenedFrames, 0);
-        NSString *shown = scaled ? [NSString stringWithFormat:@", shown at %.0fx%.0f by MetalFX", _outputSize.width,
-                                                              _outputSize.height]
+        uint64_t fsr = atomic_exchange(&_fsrFrames, 0), sharpened = atomic_exchange(&_sharpenedFrames, 0);
+        NSString *shown = (fsr && fsr >= scaled && fsr >= sharpened)
+                            ? [NSString stringWithFormat:@", shown at %.0fx%.0f by FSR 1.0", _outputSize.width,
+                                                         _outputSize.height]
+                        : (scaled && scaled >= sharpened)
+                            ? [NSString stringWithFormat:@", shown at %.0fx%.0f by MetalFX", _outputSize.width,
+                                                         _outputSize.height]
                         : sharpened ? [NSString stringWithFormat:@", sharpened at %.0fx%.0f (%.1f/s) and stretched by the display",
                                                                  _outputSize.width, _outputSize.height, sharpened / seconds]
                                     : @"";
@@ -1710,6 +1915,7 @@ static double wait_before(int j, double total, int factor, double display) {
     atomic_store(&_directFrames, 0);
     atomic_store(&_copyNs, 0);
     atomic_store(&_scaledFrames, 0);
+    atomic_store(&_fsrFrames, 0);
     atomic_store(&_sharpenedFrames, 0);
     atomic_store(&_benchFrames, 0);
     atomic_store(&_benchDrawableNs, 0);
@@ -2956,15 +3162,18 @@ static CGSize native_landscape(void) {
 
 - (NSArray<UIMenuElement *> *)scaleItems {
     static NSString *const lines[Upscalers] = {
-        @"Frames rendered smaller than the screen are enlarged by MetalFX.",
+        @"Frames rendered smaller than 75% are enlarged by MetalFX to 75%, then stretched by the display.",
         @"Frames rendered smaller than the screen are stretched by the display.",
-        @"Frames rendered smaller than the screen are sharpened, then stretched by the display."};
+        @"Frames rendered smaller than the screen are sharpened, then stretched by the display.",
+        @"Frames rendered smaller than 75% are enlarged by FSR 1.0 (EASU + RCAS) to 75%, then stretched by the display."};
+    static const int order[Upscalers] = {UpscalerFSR, UpscalerMetalFX, UpscalerSharp, UpscalerLinear};
     NSInteger now = [NSUserDefaults.standardUserDefaults integerForKey:@"upscaler"];
-    if (now < 0 || now >= Upscalers) now = UpscalerMetalFX;  // 3, MetalFX temporal until build 216, reads as MetalFX
+    if (now < 0 || now >= Upscalers) now = UpscalerMetalFX;
     __weak Home *weak = self;
     Screen *screen = _screen;
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
-    for (int i = 0; i < Upscalers; i++) {
+    for (int j = 0; j < Upscalers; j++) {
+        int i = order[j];
         UIAction *item = [UIAction actionWithTitle:ScaleNames[i] image:nil identifier:nil handler:^(UIAction *action) {
             [NSUserDefaults.standardUserDefaults setInteger:i forKey:@"upscaler"];
             [screen useUpscaler:i];
