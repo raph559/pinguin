@@ -104,16 +104,14 @@ static NSString *const ZinkTilerTracking = @"ZINK_DEBUG=rp";
 // without ARB_shader_texture_lod (OptiFine's shader packs, 2026-12-03).
 static NSString *const GLSLExtensionsByDefault = @"force_glsl_extensions_warn=true";
 
-// Build 251's test (tools/mesa/patches/0010): at a framebuffer change, once the GPU has finished what it was given,
-// zink submits the work recorded so far instead of holding it to the end of the frame. "ab" turns it on and off every
-// 30 s (logged), so one session compares both.
-static NSString *const ZinkEagerFlush = @"MD_ZINK_EAGER_FLUSH=ab";
+// Build 251's Zink eager flush (tools/mesa/patches/0010, MD_ZINK_EAGER_FLUSH) stays off: it left the GPU's gap of about
+// 4 ms a game frame where it was (CHANGELOG, build 251).
 
 static NSArray<NSString *> *glx_environment(NSString *libraries, PinguinBenchSettings settings) {
     NSMutableArray<NSString *> *env = [NSMutableArray arrayWithArray:@[
         @"MESA_LOADER_DRIVER_OVERRIDE=zink", @"GALLIUM_DRIVER=zink",
         @"LIBGL_KOPPER_DRI2=1",  // Xtigervnc has no DRI3.
-        ZinkTilerTracking, GLSLExtensionsByDefault, ZinkEagerFlush]];
+        ZinkTilerTracking, GLSLExtensionsByDefault]];
     if (settings & PinguinBenchMesa) {
         libraries = [@"/opt/pinguin/mesa/lib:" stringByAppendingString:libraries];
         [env addObject:@"LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri"];

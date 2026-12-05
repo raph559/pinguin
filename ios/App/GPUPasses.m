@@ -60,7 +60,7 @@ typedef struct {
 } BufferKind;
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-static id<MTLCommandQueue> app_queue;
+static id<MTLCommandQueue> app_queue, ignored_queue;
 static id<MTLDevice> device;
 static id<MTLCounterSampleBuffer> samples;
 static NSUInteger sample_count, sample_next;
@@ -205,8 +205,13 @@ static PassKey render_key(MTLRenderPassDescriptor *descriptor) {
 }
 
 static BOOL ours(id buffer) {
-    return !atomic_load_explicit(&active, memory_order_relaxed) || in_hook ||
-           [(id<MTLCommandBuffer>)buffer commandQueue] == app_queue;
+    if (!atomic_load_explicit(&active, memory_order_relaxed) || in_hook) return YES;
+    id<MTLCommandQueue> queue = [(id<MTLCommandBuffer>)buffer commandQueue];
+    return queue == app_queue || queue == ignored_queue;
+}
+
+void GPUPassesIgnore(id<MTLCommandQueue> queue) {
+    ignored_queue = queue;
 }
 
 // A draw on `encoder`: counted into the pass's record when it is the game's pass this thread encodes (and not made from

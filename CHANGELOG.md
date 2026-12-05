@@ -4,6 +4,29 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 252
+
+- KeepUp (`ios/App/KeepUp.h`, `ios/App/KeepUp.m`, `ios/App/main.m`, `ios/App/GPUPasses.h`, `ios/App/GPUPasses.m`) keeps the GPU's clock up when the phone is warm.
+  - It starts when all of these hold for 1 s: the heat state is `fair` or worse, the game misses the rate it is paced to by more than 1.5 frames/s, the clock probe shows the lowest clock, and the GPU is at least 80 % busy.
+  - While running, a thread of its own fills the GPU's idle gaps with small pieces of spin work on a queue of its own. Each piece takes about 250 µs, and at most two are queued.
+  - It sends a piece only while none of the app's Metal 3 command buffers and none of the game's Metal 4 commits are in flight. The game's commits are KosmicKrisp's, counted through a hook on `-[MTL4CommandQueue commit:count:options:]`.
+  - How much it fills depends on the clock. At the lowest clock it fills every gap. At a middle clock it fills just enough to keep the GPU about 90 % busy. At the highest clock it does not fill.
+  - If the clock is still at its lowest after 10 s of filling, it moves to the next way of filling: narrow pieces (one SIMD group) in the gaps, then wide pieces (64 SIMD groups) in the gaps, then narrow pieces alongside the game's work.
+  - It never fills if it sees KosmicKrisp's work without seeing its commits, or if a piece fails on the GPU.
+  - It stops when the game's frames stop for 2 s, at `critical` heat, after 10 s no longer warm, or after 5 s with the game and app under 50 % of the GPU's time.
+- NSUserDefaults `keepGPUUp` sets the mode:
+  - `ab` (default): 40 s filling, then 30 s not, in turn from the moment KeepUp starts. Each switch is logged with a summary of the period before: game frames/s, GPU busy with and without the fill, the game's and the fill's GPU ms a game frame, how the clock was spread over lowest, middle and highest, and when it changed.
+  - `on` and `off`.
+  - `force`: a test mode that fills whenever frames come, 10 s on and 10 s off, using each way of filling in turn.
+- The 5 s screen report gains KeepUp's part:
+  - the time with nothing in flight per game frame as the CPU sees it, and how often that began;
+  - the fewest commands in flight at once, and the Metal 4 commits a second;
+  - KeepUp's clock probes: 8192 steps, times 4 on frame generation's scale, with one in eight at the full 32768 steps to check the scale;
+  - the fill per game frame;
+  - why it did not fill when its thread woke: the game's or the app's work in flight, no budget left, or two pieces already queued.
+- GPU busy by part gains `keep`.
+- The Zink eager flush is off by default (`ios/App/PinguinEngine.m`): `MD_ZINK_EAGER_FLUSH` is no longer set. Patch 0010 stays in Mesa but does nothing.
+
 ### Build 251
 
 - Removed the GPU clock recovery of builds 247–250 (`ios/App/main.m`): the compute bursts and the 200 ms idle reset, which froze the picture each time it ran.

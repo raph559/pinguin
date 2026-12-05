@@ -6,6 +6,9 @@
 // of encoders on the device's command buffers. Logs nothing; GPUPassesReport says when timing is unavailable.
 void GPUPassesInstall(id<MTLCommandQueue> appQueue);
 
+// Another queue of the app's own (KeepUp.h's fillers): its command buffers are left alone too.
+void GPUPassesIgnore(id<MTLCommandQueue> queue);
+
 // From the command buffers' commit hook, before the commit: the buffer's passes are read once the GPU is done with it.
 void GPUPassesCommit(id<MTLCommandBuffer> buffer);
 

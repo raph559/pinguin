@@ -10,6 +10,7 @@
 #import "FrameGen.h"
 #import "Gamepad.h"
 #import "GPUPasses.h"
+#import "KeepUp.h"
 #import "PerformanceHUD.h"
 #import "PinguinEngine.h"
 #include "host_vk.h"
@@ -140,8 +141,10 @@ static int present_frame(void *texture, unsigned width, unsigned height, void *c
 // once: busy is the exact union of their spans, even when Metal 3 and Metal 4 completion queues deliver callbacks out
 // of order. The app's own buffers for frame generation name their part (GPUPartNames); the busy time is also split by
 // part, the rest being the game's, so the parts add up to the whole.
-enum { PartCopy, PartMade, PartMadeShown, PartGameShown, PartProbe };  // GPUPartNames' order
-static NSString *const GPUPartNames[] = {@"fg copy", @"fg made", @"fg made shown", @"fg game shown", @"fg probe"};
+enum { PartCopy, PartMade, PartMadeShown, PartGameShown, PartProbe, PartKeep };  // GPUPartNames' order
+// "fg keep": KeepUp.h's fill and probes (KeepUpLabel).
+static NSString *const GPUPartNames[] = {@"fg copy", @"fg made", @"fg made shown", @"fg game shown", @"fg probe",
+                                         @"fg keep"};
 enum { GPUParts = 1 + sizeof(GPUPartNames) / sizeof(GPUPartNames[0]) };  // [0]: the game's, [1 + PartCopy]...
 typedef struct { CFTimeInterval start, end; int part; } GPUSpan;  // part: the part of its earliest work
 enum { GPUSpanCap = 64 };
@@ -238,12 +241,16 @@ static void gpu_record_span(CFTimeInterval start, CFTimeInterval end, int part) 
 
 static void kk_gpu_span(double start, double end) {
     gpu_record_span(start, end, 0);
+    KeepUpGameSpan();
 }
 
 static void timed_commit(id buffer, SEL selector) {
     GPUPassesCommit(buffer);  // the game's passes, timed one by one (GPUPasses.h)
+    BOOL counted = !KeepUpOwns(buffer);  // work KeepUp waits for (KeepUp.h)
+    if (counted) KeepUpWorkCommitted();
     [(id<MTLCommandBuffer>)buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
         gpu_record_span(done.GPUStartTime, done.GPUEndTime, gpu_part(done.label));
+        if (counted) KeepUpWorkCompleted();
     }];
     original_commit(buffer, selector);
 }
@@ -279,6 +286,14 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
         gpu_reported_gaps[i] = gpu_gaps[i];
         gpu_reported_gap_ns[i] = gpu_gap_ns[i];
     }
+    os_unfair_lock_unlock(&gpu_lock);
+}
+
+// KeepUp's view of the GPU (KeepUp.h): its busy time so far, and the part of it that was KeepUp's own.
+static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
+    os_unfair_lock_lock(&gpu_lock);
+    *busy_ns = gpu_busy_ns;
+    *keep_ns = gpu_part_ns[1 + PartKeep];
     os_unfair_lock_unlock(&gpu_lock);
 }
 
@@ -389,7 +404,11 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     if ((self = [super initWithFrame:frame])) {
         _device = MTLCreateSystemDefaultDevice();
         _commands = [_device newCommandQueue];
-        if (_commands) time_gpu(_commands);
+        if (_commands) {
+            time_gpu(_commands);
+            __weak Screen *weak = self;
+            KeepUpInstall(_device, ^(NSString *line) { [weak note:line]; }, gpu_totals);
+        }
         _fastestRate = UIScreen.mainScreen.maximumFramesPerSecond ?: 60;
         atomic_store(&_frameRate, (long)_fastestRate);
         atomic_store(&_refreshRate, (long)_fastestRate);
@@ -1061,6 +1080,9 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         return NO;
     }
     atomic_store(&_directAt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    KeepUpGameFrame(self.benchFrameRate || atomic_load(&_unpaced) ? 0
+                    : atomic_load(&_generate)                  ? atomic_load(&_gameRate)
+                                                              : atomic_load(&_frameRate));
     if (!atomic_exchange(&_rateWanted, true)) dispatch_async(dispatch_get_main_queue(), ^{ [self askForFastRefresh]; });
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
     CGSize size = CGSizeMake(width, height);
@@ -1866,7 +1888,7 @@ static double wait_first(double total, int factor, double display) {
         @"; frame generation %@: %.1f made/s, their GPU %.2f ms each from start to end (copy %.2f), motion %.1f px, "
         @"match %.3f, %llu cuts, %llu held (wide search %@, hold %@), largest motion %.0f px, %.2f%% of the coarse "
         @"cells 128 px or more; GPU busy by part %.2f game, %.2f copy, %.2f made, %.2f made shown, %.2f game shown, "
-        @"%.2f probe ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
+        @"%.2f probe, %.2f keep ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
         @"shown %.1f game and %.1f made frames/s, %.1f ms after the frame before for game frames, %.1f for made ones, "
         @"longest %.0f ms, shortest %.1f, %u over 25 ms, %u not shown; game frame to screen %.1f ms; presenter %.2f ms "
         @"a game frame (GPU busy above is per game frame), %.2f ms waiting for the next (near 0: the game waits for the "
@@ -1877,7 +1899,7 @@ static double wait_first(double total, int factor, double display) {
         atomic_load(&_wideSearch) ? @"on" : @"off", atomic_load(&_hold) ? @"on" : @"off", peak / 1e3,
         measured ? far / 1e4 / measured : 0.0,
         part[0], part[1 + PartCopy], part[1 + PartMade], part[1 + PartMadeShown], part[1 + PartGameShown],
-        part[1 + PartProbe],
+        part[1 + PartProbe], part[1 + PartKeep],
         probeMin, probeMean, _generator.checkProbeUs ?: [NSUserDefaults.standardUserDefaults doubleForKey:@"frameGenerationCheckProbeUs"],
         shownGame / seconds, shownMade / seconds, beforeGame * 1e3, beforeMade * 1e3, longest * 1e3, shortest * 1e3,
         over, missed,
@@ -1945,6 +1967,8 @@ static double wait_first(double total, int factor, double display) {
             if (atomic_load(&_generationCycles))
                 atomic_store(&_generationMode, (int)(_generationReports % GenerationModes));
         }
+        NSString *keep = KeepUpReport(seconds);  // KeepUp.h
+        if (keep) shown = [shown stringByAppendingString:keep];
         ScreenBenchOutput mode = atomic_load(&_benchOutput);
         if (atomic_load(&_traceQuay)) {
             uint64_t view = atomic_load(&_viewPixels);
@@ -2017,6 +2041,7 @@ static double wait_first(double total, int factor, double display) {
     uint64_t busy_ns, buffers;
     gpu_take(&busy_ns, &buffers);  // the next measure starts with the next direct frames
     GPUPassesReport(0, 0, NO);     // no passes recorded until the next session's first report
+    KeepUpReport(0);               // its counts start over too
     atomic_store(&_rateWanted, false);
 }
 
