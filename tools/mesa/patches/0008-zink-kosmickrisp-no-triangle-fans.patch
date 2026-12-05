@@ -1,0 +1,14 @@
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -3589,6 +3589,11 @@
+       screen->have_triangle_fans = (VK_TRUE == screen->info.portability_subset_feats.triangleFans);
+    }
+ #endif // VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
++   /* Metal has no native triangle fan topology: KosmicKrisp unrolls every fan
++    * draw in a compute pass that breaks the Metal render pass. Let u_primconvert
++    * turn triangle fans into triangles on the CPU instead, as on MoltenVK. */
++   if (zink_driverid(screen) == VK_DRIVER_ID_MESA_KOSMICKRISP)
++      screen->have_triangle_fans = false;
+ 
+    check_base_requirements(screen);
+    util_live_shader_cache_init(&screen->shaders, zink_create_gfx_shader_state, zink_delete_shader_state);

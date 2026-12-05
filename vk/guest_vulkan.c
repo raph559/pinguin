@@ -98,7 +98,11 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
         // A Linux loader as host offers some of the guest's extensions as well: only the guest's own count.
         const VkExtensionProperties *one = i < total ? &all[i] : &guest_extensions[i - total];
         if (i < total && (hidden_extension(one->extensionName) || guest_extension(one->extensionName))) continue;
-        if (device && zink && !is_kosmickrisp() && !strcmp(one->extensionName, "VK_EXT_host_image_copy")) continue;
+        if (device && zink && !strcmp(one->extensionName, "VK_EXT_host_image_copy")) continue;
+        if (device && zink && is_kosmickrisp() &&
+            (!strcmp(one->extensionName, "VK_EXT_attachment_feedback_loop_layout") ||
+             !strcmp(one->extensionName, "VK_EXT_attachment_feedback_loop_dynamic_state")))
+            continue;
         if (device && zink_descriptor_pools && !strcmp(one->extensionName, "VK_KHR_push_descriptor")) continue;
         if (out && written < *count) out[written++] = *one;
         kept++;
@@ -196,10 +200,9 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
         zink = 1;
         // Without push descriptors zink keeps its descriptor sets in pools and updates them with templates. MoltenVK's
         // vkCmdPushDescriptorSetWithTemplateKHR cost about 1.9 us a call on an iPhone 16 Pro, its
-        // vkUpdateDescriptorSetWithTemplate 0.1 us: Minecraft makes some 100,000 a second, 18% of a core in MoltenVK.
-        // On KosmicKrisp (Vulkan 1.4), push descriptors are fast and stay enabled unless MD_ZINK_DESCRIPTOR_POOLS=1.
-        zink_descriptor_pools = is_kosmickrisp() ? (getenv("MD_ZINK_DESCRIPTOR_POOLS") != NULL)
-                                                 : (getenv("MD_ZINK_PUSH_DESCRIPTORS") == NULL);
+        // vkUpdateDescriptorSetWithTemplate 0.1 us; on KosmicKrisp each push also forces a 2.2 KiB root-table upload
+        // (~224 MB/s at 100k draws/s). Use descriptor pools by default on both drivers unless MD_ZINK_PUSH_DESCRIPTORS=1.
+        zink_descriptor_pools = getenv("MD_ZINK_PUSH_DESCRIPTORS") == NULL;
         fprintf(stderr, "vulkan: zink (%s) using %s\n", is_kosmickrisp() ? "kosmickrisp" : "moltenvk",
                 zink_descriptor_pools ? "descriptor pools" : "push descriptors");
         keep_bridged_programs_alive();
@@ -211,24 +214,13 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
     return result;
 }
 
-// What zink is not offered of the host's driver (UTM's MoltenVK). With robustBufferAccess2 on, the shaders that
-// driver writes do not compile for zink: its bounds check reads the sizes of a whole list of buffers where one
-// buffer's size belongs, and zink's uniform buffers are such a list. Nor do the geometry shaders it makes out of
-// mesh shaders compile for zink, which then draws nothing. zink draws without either; MD_VK_GEOMETRY=1 offers it
-// the geometry shaders all the same. And with host image copies, zink asks for them on its depth buffers too, which
-// MoltenVK then cannot make: OpenGL draws on without a depth test. Mesa works around this only in its builds for
-// Apple systems.
+// What zink is not offered of the host's driver. On MoltenVK, robustBufferAccess2 and mesh-based geometry shaders fail
+// to compile for zink, and host image copies fail on depth buffers. On KosmicKrisp, robustBufferAccess2 adds per-access
+// bounds checks and index-unroll compute passes, while hostImageCopy and attachment_feedback_loop_layout make zink set
+// usage bits that disable Apple GPU lossless texture/framebuffer compression (kk_image_layout_can_optimize).
 static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
     if (!zink) return;
-    if (is_kosmickrisp()) {
-        // KosmicKrisp implements robustBufferAccess2 and host_image_copy natively on Metal (Vulkan 1.4).
-        if (!zink_descriptor_pools) return;
-        for (VkBaseOutStructure *at = chain; at; at = at->pNext)
-            if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES)
-                ((VkPhysicalDeviceVulkan14Features *)at)->pushDescriptor = VK_FALSE;
-        return;
-    }
-    if (!getenv("MD_VK_GEOMETRY")) features->geometryShader = VK_FALSE;
+    if (!is_kosmickrisp() && !getenv("MD_VK_GEOMETRY")) features->geometryShader = VK_FALSE;
     for (VkBaseOutStructure *at = chain; at; at = at->pNext) {
         if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT)
             ((VkPhysicalDeviceRobustness2FeaturesEXT *)at)->robustBufferAccess2 = VK_FALSE;

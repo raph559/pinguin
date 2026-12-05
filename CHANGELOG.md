@@ -4,6 +4,21 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 230
+
+- Zink on KosmicKrisp parity with MoltenVK (`vk/guest_vulkan.c`, `selftest/vkprobe.c`, `tools/mesa/patches/0008-zink-kosmickrisp-no-triangle-fans.patch`, `ios/App/PinguinEngine.m`):
+  - Descriptor pools are now used by default on KosmicKrisp under Zink as on MoltenVK (`MD_ZINK_PUSH_DESCRIPTORS=1` overrides either driver), eliminating ~100 000 push descriptors/s and their per-draw `kk_upload_descriptor_root` traffic.
+  - `robustBufferAccess2` is disabled for Zink on KosmicKrisp as on MoltenVK (removes unnecessary bounds-check lowering and `requires_unroll_robustness`).
+  - `VK_EXT_host_image_copy` and `VK_EXT_attachment_feedback_loop_{layout,dynamic_state}` are hidden from Zink on KosmicKrisp so Zink stops setting `VK_IMAGE_USAGE_HOST_TRANSFER_BIT` and `VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT` on every color and depth attachment, restoring Apple GPU lossless framebuffer compression (`allowGPUOptimizedContents = YES` in `kk_image_layout_can_optimize`).
+  - Zink patch `0008` sets `screen->have_triangle_fans = false` on `VK_DRIVER_ID_MESA_KOSMICKRISP`, letting `u_primconvert` convert `GL_TRIANGLE_FAN` on the CPU instead of breaking Metal render passes with compute unrolls.
+  - Raised the Vulkan per-second log buffer in `ios/App/PinguinEngine.m` from 600 to 1024 bytes so the trailing `kosmickrisp: ... GPU busy X ms` counters are no longer silently truncated at high draw rates (`host_vk.c` requires `n + 300 < cap`).
+  - Updated `selftest/vkprobe.c` for the new Zink/KosmicKrisp expectations; verified full `vktest-kk` pass on iPhone 16 Pro (native + x86 `vkprobe`, `vulkaninfo`, crash test).
+- iPhone 16 Pro, same-temperature Minecraft bench (`default+repeat-world+120+{kosmickrisp,moltenvk}`, profiled), KosmicKrisp 230 (29.39 °C) against KosmicKrisp 229 (29.69 °C) and MoltenVK 230 (30.19 °C):
+  - KosmicKrisp 230 vs 229: full-run hardware power 5.76 W vs 6.95 W (-17.1 %), 49.5 mJ/frame vs 59.5 mJ/frame, 20.2 vs 16.8 fps/W; in-game power (30 s–end) 6.41 W vs 7.41 W; steady-state pass 2 (110 s–end, locked 120 fps) 5.24 W vs 6.25 W; peak temp 34.69 °C vs 36.39 °C; first OS thermal throttle 141.9 s vs 86.2 s; steady-state walk CPU 1.06 vs 1.23 cores.
+  - KosmicKrisp 230 vs MoltenVK 230 (matched temp): in-game power 6.41 W vs 6.43 W, steady-state pass 2 5.24 W vs 5.33 W (second walk 5.03 W vs 5.50 W, CPU 1.06 vs 1.18 cores), first OS throttle 141.9 s vs 106.1 s, peak temp 34.69 °C vs 35.50 °C (note: `bench_suite.py`'s full-run average reported 5.76 W vs 5.52 W only because MoltenVK's first 20 s hardware power bucket captured 19 s of pre-launch idle at 1.18 W).
+  - Counters in gameplay: `push descriptors 0`, `unrolled fan/index/robust/restart/flat 0`, `vertex as compute 0`, `render pass breaks 0`, `render encoders 359` for `359 render passes` (1:1). Menu/loading still triggers 5–108 internal triangle-fan unrolls/s (which also triggers `kk_cmd_draw.c`'s permanent 128 MiB `dev->heap` allocation).
+  - Remaining gaps vs MoltenVK 230: 1 % low 31.0 vs 45.8 fps (pass 1 stutters; pass 2 steady is 119.7/119.8 vs 120.0/119.7 fps), and RAM 2006 MB avg / 2243 MB peak (`tag[100]=671 MB`) vs 1879 MB avg / 2068 MB peak (`tag[100]=234 MB`).
+
 ### Build 229
 
 - Zink (`tools/mesa/patches/0007-zink-kosmickrisp-first-provoking-vertex.patch`): on KosmicKrisp, draws use the first vertex as the provoking vertex, also when GL asks for the last one. Metal takes flat inputs from the first vertex only, and KosmicKrisp gave the last one by rewriting the indices in a compute pass that ended the render pass around the draw (228: 1 300-5 700 draws a second). MoltenVK behaves the same in effect: it applies the last vertex only when it converts triangle fans. Flat-shaded faces whose vertices carry different values can therefore take another vertex's value, as with MoltenVK. Exact handling for converted quads would need changes in Mesa's display lists, `u_vbuf`, `u_primconvert` and Zink: KosmicKrisp lacks `extendedDynamicState3PolygonMode`, so Zink bakes the provoking vertex into its pipelines.

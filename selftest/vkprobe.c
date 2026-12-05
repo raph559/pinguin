@@ -46,7 +46,7 @@ static int check_zink(void) {
            robustness.robustBufferAccess2, features.features.geometryShader, copies.hostImageCopy, listed);
     const char *driver = getenv("MD_VK_DRIVER");
     if (driver && !strcmp(driver, "kosmickrisp"))
-        return robustness.robustBufferAccess2 == VK_FALSE || copies.hostImageCopy == VK_FALSE || !listed;
+        return robustness.robustBufferAccess2 != VK_FALSE || copies.hostImageCopy != VK_FALSE || listed;
     return robustness.robustBufferAccess2 != VK_FALSE || features.features.geometryShader != VK_FALSE ||
            copies.hostImageCopy != VK_FALSE || listed;
 }
