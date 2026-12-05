@@ -1,10 +1,12 @@
-// Keeping the GPU's clock up when warm (build 252). Warm (thermal state fair or worse), iOS seems to raise the GPU's clock
-// only while it is busy more than about 92 % of the time (CHANGELOG, build 251); a game held at 88-91 % by its own idle
-// gaps then stays at the lowest clock and misses its rate. KeepUp fills those gaps with small useless GPU work when the
-// game misses its rate at the lowest clock, at a middle clock just enough to keep the GPU about 90 % busy, and at the
-// highest not at all. NSUserDefaults "keepGPUUp": "ab" (default: filling on 40 s, off 30 s, from the moment it starts,
-// to compare in one session), "on", "off", or "force" (a test: fills whenever frames come, 10 s on, 10 s off, each fill
-// in turn). Everything it does goes to the session log.
+// Keeping the GPU's clock up (builds 252-253). iOS seems to raise the GPU's clock only while it is busy more than about
+// 92 % of the time (CHANGELOG, build 251), whatever the heat (build 252's session fell to the lowest clock at `nominal`);
+// a game held at 88-91 % by its own idle gaps then stays at a low clock and misses its pace. KeepUp fills those gaps
+// with small useless GPU work: all it can while the game misses its pace below the highest clock (narrow pieces, then
+// wide ones after 7 s with no higher clock), at a middle clock with the game at its pace just enough to keep the GPU
+// about 90 % busy, at the highest not at all. NSUserDefaults "keepGPUUp": "ab" (default: filling 60 s, pausing 20 s,
+// in turn from the moment it starts, to compare in one session), "on", "off" (nothing on the GPU), or "force" (a test:
+// fills whenever frames come, 10 s on, 10 s off, each fill in turn, one of them alongside the game's work). Everything
+// it does goes to the session log, and the 5 s report says what it waits for while it does not fill.
 #import <Metal/Metal.h>
 
 // The label of KeepUp's command buffers (the GPU busy time's part "fg keep").

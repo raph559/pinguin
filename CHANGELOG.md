@@ -4,6 +4,17 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 253
+
+- KeepUp (`ios/App/KeepUp.h`, `ios/App/KeepUp.m`) no longer waits for the phone to be warm. Build 252's session fell to the lowest clock at `nominal` heat, so KeepUp never started.
+  - It starts when all of these hold for 1 s: the game misses the rate it is paced to by more than 1.5 frames/s, the clock probe shows the lowest or a middle clock, and the GPU is at least 80 % busy. It never starts at `critical` heat.
+  - While the game misses its pace below the highest clock, it fills all it can (up to 250 ms a second). If the clock does not rise after 7 s of that, it moves from narrow pieces to wide ones. At a middle clock with the game at its pace, it fills just enough to keep the GPU about 90 % busy. At the highest clock it does not fill.
+  - Filling alongside the game's work is now only in the `force` test mode.
+  - It no longer stops after 10 s without warmth. It still stops when the game's frames stop for 2 s, at `critical` heat, or after 5 s with the game and app under 50 % of the GPU's time.
+  - `ab` (default) fills for 60 s, then pauses for 20 s, in turn. `off` no longer sends clock probes, so it puts nothing on the GPU.
+  - Each clock change is logged with the time into the fill or pause, the GPU's busy time with and without the fill, the game frames a second and the heat state.
+- The 5 s report says what KeepUp is doing. While it does not fill, it says what it waits for: the game keeping its pace, the clock at its highest, the GPU under 80 % busy, no clock probe yet, the game not paced, `critical` heat, or turned off.
+
 ### Build 252
 
 - KeepUp (`ios/App/KeepUp.h`, `ios/App/KeepUp.m`, `ios/App/main.m`, `ios/App/GPUPasses.h`, `ios/App/GPUPasses.m`) keeps the GPU's clock up when the phone is warm.
@@ -26,6 +37,12 @@ All notable changes to Pinguin are documented in this file.
   - why it did not fill when its thread woke: the game's or the app's work in flight, no budget left, or two pieces already queued.
 - GPU busy by part gains `keep`.
 - The Zink eager flush is off by default (`ios/App/PinguinEngine.m`): `MD_ZINK_EAGER_FLUSH` is no longer set. Patch 0010 stays in Mesa but does nothing.
+- iPhone 16 Pro play session (`build/bench/runs/20261206_play252_keepup`, about 200 s; Sildur's Vibrant 2.02 Lite, Render 50 % at 1310×602, frame generation x2 balanced, the game paced to 30). The heat state stayed `nominal` the whole session, so KeepUp never started.
+  - At about 94 s and again at about 145 s, the clock went from its highest to its lowest. Before each drop the scene got heavier: the GPU went from about 53 % to 60–67 % busy at the highest clock (probe 720–760 µs). Within 5 s the probe read 1960–2100 µs, the lowest clock, with the GPU 90–91 % busy and 22–25 game frames/s.
+  - After the second drop the game stayed at 20 game frames/s (40 shown) at the lowest clock and 91 % busy, with 41–46 ms of GPU work a game frame (27–30 ms of it the game's).
+  - Raising the render size to 1520×698, then 1748×804, moved the probe to a middle clock (1340–1650 µs). The GPU then had more work per frame and stayed 91–92 % busy, so the game stayed at 17–19 frames/s.
+  - A few seconds after the first drop, the game itself stopped for about 4 s (Minecraft: "Can't keep up! … Running 4038ms behind"). The cause is not known yet. After that pause the clock was at its highest again (probe 520 µs).
+  - KeepUp's counting worked: 59–120 Metal 4 commits a second. While stuck at the lowest clock, nothing was in flight about once a game frame, for 3.0–3.4 ms, against 3.7–4.5 ms of GPU idle time a game frame. Its probes matched frame generation's: about 1950 µs at the lowest clock, 1340 µs at a middle one.
 
 ### Build 251
 

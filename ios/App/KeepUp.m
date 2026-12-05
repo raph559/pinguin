@@ -1,4 +1,4 @@
-// Keeping the GPU's clock up when warm (KeepUp.h).
+// Keeping the GPU's clock up while a game misses its pace (KeepUp.h).
 #import "KeepUp.h"
 #import "GPUPasses.h"
 #include <math.h>
@@ -189,14 +189,9 @@ typedef struct {
     double probe_sum, probe_min, full_sum;
     uint64_t skips[SkipReasons], failures;
 } Window;
-typedef struct {
-    bool armed, filling;
-    int stage;
-    double rate, clock;
-} Shown;
 static os_unfair_lock report_lock = OS_UNFAIR_LOCK_INIT;
 static Window window;
-static Shown shown;
+static NSString *shown_state;  // what the thread decided at its last tick
 static double probe_us[2];      // the last two probes on the clock's scale, newest first
 static uint64_t probe_at[2];
 static double piece_ms = PieceUs / 1000;  // a fill piece's GPU time, averaged
@@ -288,13 +283,14 @@ typedef struct {
     double changed;  // seconds in when the clock left the lowest (filling) or fell to it (pausing); -1: it did not
 } Phase;
 static Phase phase;
-static bool armed, filling, uncounted;
-static int stage, best_stage = -1, force_round, last_class = ClockUnknown, rate_class = ClockUnknown;
-static int arm_ticks, stop_ticks, cool_ticks, light_ticks, lowest_ticks;
+static bool armed, filling, uncounted, holding;
+static int stage, best_stage = -1, force_round, last_class = ClockUnknown;
+static int arm_ticks, stop_ticks, light_ticks, stuck_ticks;
 static double rate_ms;  // fill allowed, ms a second
 static bool probe_waiting;
 static uint64_t probe_due, probe_deadline;
 static unsigned probe_count;
+enum { StageTicks = 28 };  // 7 s of the most fill with no higher clock: the next fill
 
 static void push_sample(Sample s) {
     if (sampled == Samples) {
@@ -325,8 +321,8 @@ static NSString *heat_name(NSProcessInfoThermalState heat) {
 static void begin_phase(Sample s, bool fill) {
     phase = (Phase){.start = s, .changed = -1};
     filling = fill;
-    lowest_ticks = 0;
-    rate_class = ClockUnknown;
+    stuck_ticks = 0;
+    holding = false;
     if (fill) stage = keep_mode == ModeForce ? force_round++ % Stages : best_stage >= 0 ? best_stage : StageNarrow;
 }
 
@@ -335,8 +331,8 @@ static NSString *phase_summary(Sample s) {
     uint64_t frames = s.frames - phase.start.frames;
     double busy = (s.busy - phase.start.busy) / 1e9, keep = (s.keep - phase.start.keep) / 1e9;
     NSString *changed = phase.changed < 0 ? @""
-                      : [NSString stringWithFormat:filling ? @", it left the lowest after %.1f s"
-                                                           : @", it fell to the lowest after %.1f s", phase.changed];
+                      : [NSString stringWithFormat:filling ? @", the clock first rose after %.1f s"
+                                                           : @", the clock first fell after %.1f s", phase.changed];
     return [NSString stringWithFormat:
         @"%.0f s, %.1f game frames/s, the GPU %.0f %% busy (%.0f %% without the fill), the game and app %.1f ms a game "
         @"frame and the fill %.1f; clock probe %.0f us mean, lowest %.0f %%, middle %.0f %%, highest %.0f %% of the "
@@ -348,9 +344,9 @@ static NSString *phase_summary(Sample s) {
         phase.classes[ClockHigh] * 100 / ticks, changed, phase.busiest * 100];
 }
 
-static void publish(double clock) {
+static void publish(NSString *state) {
     os_unfair_lock_lock(&report_lock);
-    shown = (Shown){armed, filling, stage, rate_ms, clock};
+    shown_state = state;
     os_unfair_lock_unlock(&report_lock);
 }
 
@@ -367,9 +363,11 @@ static void tick(uint64_t now) {
     long pace = atomic_load(&game_pace);
     uint64_t last = atomic_load(&last_frame_ns);
     bool forced = keep_mode == ModeForce;
-    bool running = last && (now <= last || now - last < SecondNs) && fps1 >= 5 && (pace > 0 || forced);
+    bool frames = last && (now <= last || now - last < SecondNs) && fps1 >= 5;
+    bool running = frames && (pace > 0 || forced);
+    bool missing = pace > 0 && fps2 < pace - 1.5;  // the game under the rate it is paced to
     NSProcessInfoThermalState heat = NSProcessInfo.processInfo.thermalState;
-    bool warm = heat >= NSProcessInfoThermalStateFair, critical = heat >= NSProcessInfoThermalStateCritical;
+    bool critical = heat >= NSProcessInfoThermalStateCritical;
     double clock = clock_now(now);
     int cls = clock_class(clock);
 
@@ -380,30 +378,42 @@ static void tick(uint64_t now) {
         give_up(metal4_hooked ? @"the game's Metal 4 commits do not go through the hook, so its gaps cannot be found"
                               : @"no Metal 4 hook, so the game's gaps cannot be found");
     }
-    // Probes: each second while a game runs, each tick while armed; sent at the first moment nothing is in flight.
-    if ((running || armed) && !probe_waiting && now >= probe_due) {
+    // Probes: each second while a game runs, each tick while armed; sent at the first moment nothing is in flight. None
+    // when turned off, so "off" puts nothing on the GPU.
+    if (keep_mode != ModeOff && (running || armed) && !probe_waiting && now >= probe_due) {
         probe_waiting = true;
         probe_deadline = now + ProbeWaitNs;
     }
     bool broken = uncounted || atomic_load(&keep_failed);
     if (!armed) {
-        bool want = !broken && keep_mode != ModeOff && running && !critical &&
-                    (forced || (warm && cls == ClockLowest && fps2 < pace - 1.5 && busy1 >= 0.80));
-        arm_ticks = want ? arm_ticks + 1 : 0;
-        if (arm_ticks >= (forced ? 2 : 4)) {
+        // It starts when the game is under its pace with the GPU at least 80 % busy below the highest clock, whatever
+        // the heat (build 252's session fell to the lowest clock at `nominal`); the report says what it waits for.
+        NSString *wait = broken                 ? (uncounted ? @"the game's commits are not counted" : @"a fill piece failed")
+                       : keep_mode == ModeOff   ? @"turned off"
+                       : !frames                ? @"no game frames"
+                       : !running               ? @"the game is not paced"
+                       : critical               ? @"critical heat"
+                       : forced                 ? nil
+                       : !missing               ? @"the game keeps its pace"
+                       : cls == ClockUnknown    ? @"no clock probe yet"
+                       : cls == ClockHigh       ? @"the clock at its highest"
+                       : busy1 < 0.80           ? [NSString stringWithFormat:@"the GPU %.0f %% busy", busy1 * 100]
+                                                : nil;
+        arm_ticks = wait ? 0 : arm_ticks + 1;
+        if (!wait && arm_ticks >= (forced ? 2 : 4)) {
             armed = true;
-            stop_ticks = cool_ticks = light_ticks = 0;
+            stop_ticks = light_ticks = 0;
             last_class = cls;
             say(@"on (%@): %.1f game frames/s for %ld, the GPU %.0f %% busy, clock probe %.0f us (%@), heat %@",
                 ModeNames[keep_mode], fps2, pace, busy1 * 100, clock, ClockNames[cls], heat_name(heat));
             begin_phase(s, true);
             say(@"filling: %@", StageNames[stage]);
+        } else {
+            publish([NSString stringWithFormat:@"waiting (%@)", wait ?: @"about to start"]);
+            return;
         }
-        publish(clock);
-        return;
     }
     stop_ticks = running ? 0 : stop_ticks + 1;
-    cool_ticks = warm ? 0 : cool_ticks + 1;
     // Fill alongside the game overlaps its work, so the busy time without the fill reads low then: not counted.
     light_ticks = real1 < 0.5 && !(filling && stage == StageAlongside) ? light_ticks + 1 : 0;
     NSString *why = broken                ? @"it cannot fill"
@@ -411,15 +421,14 @@ static void tick(uint64_t now) {
                   : critical              ? @"critical heat"
                   : forced                ? nil
                   : keep_mode == ModeOff  ? @"turned off"
-                  : cool_ticks >= 40      ? @"not warm for 10 s"
                   : light_ticks >= 20     ? @"the game and app kept the GPU under 50 % busy for 5 s"
                                           : nil;
     if (why) {
         say(@"off (%@); the last %@: %@", why, filling ? StageNames[stage] : @"pause", phase_summary(s));
-        armed = filling = false;
+        armed = filling = holding = false;
         rate_ms = 0;
         arm_ticks = 0;
-        publish(clock);
+        publish(@"waiting (just stopped)");
         return;
     }
     phase.ticks++;
@@ -430,16 +439,19 @@ static void tick(uint64_t now) {
     }
     if (busy1 > phase.busiest) phase.busiest = busy1;
     double into = (now - phase.start.t) / 1e9;
+    bool rose = false;
     if (cls != ClockUnknown && last_class != ClockUnknown && cls != last_class) {
-        say(@"clock %@ to %@ (probe %.0f us) %.1f s into the %@, the GPU %.0f %% busy, heat %@", ClockNames[last_class],
-            ClockNames[cls], clock, into, filling ? StageNames[stage] : @"pause", busy1 * 100, heat_name(heat));
-        if (phase.changed < 0 && (filling ? last_class == ClockLowest : cls == ClockLowest)) phase.changed = into;
-        if (filling && last_class == ClockLowest) best_stage = stage;
+        rose = cls > last_class;
+        say(@"clock %@ to %@ (probe %.0f us) %.1f s into the %@, the GPU %.0f %% busy (%.0f %% without the fill), "
+            @"%.1f game frames/s, heat %@", ClockNames[last_class], ClockNames[cls], clock, into,
+            filling ? StageNames[stage] : @"pause", busy1 * 100, real1 * 100, fps1, heat_name(heat));
+        if (phase.changed < 0 && (filling ? rose : !rose)) phase.changed = into;
+        if (filling && rose) best_stage = stage;
     }
     if (cls != ClockUnknown) last_class = cls;
     // A/B: filling and pausing in turn, each logged with the one before.
     if (keep_mode == ModeAB || forced) {
-        double length = forced ? 10 : filling ? 40 : 30;
+        double length = forced ? 10 : filling ? 60 : 20;
         if (into >= length) {
             NSString *before = filling ? StageNames[stage] : @"pause";
             NSString *summary = phase_summary(s);
@@ -447,30 +459,38 @@ static void tick(uint64_t now) {
             say(@"%@ now; the %@ before: %@", filling ? StageNames[stage] : @"pause", before, summary);
         }
     }
-    // Still the lowest clock after 10 s of a fill: the next one.
-    if (filling && !forced) {
-        lowest_ticks = cls == ClockLowest ? lowest_ticks + 1 : 0;
-        if (lowest_ticks >= 40 && stage < StageAlongside) {
-            say(@"still the lowest clock after 10 s of %@ (the GPU up to %.0f %% busy in a second); now %@",
-                StageNames[stage], phase.busiest * 100, StageNames[stage + 1]);
-            stage++;
-            lowest_ticks = 0;
-        }
+    // The most fill while the game is under its pace below the highest clock; still no higher clock after 7 s of it,
+    // the next fill (narrow, then wide; alongside the game only in the "force" test).
+    bool most = filling && (forced || (missing && cls != ClockHigh));
+    stuck_ticks = most && !rose ? stuck_ticks + 1 : 0;
+    if (!forced && stuck_ticks >= StageTicks && stage < StageWide) {
+        say(@"no higher clock after 7 s of %@ (the GPU up to %.0f %% busy in a second); now %@", StageNames[stage],
+            phase.busiest * 100, StageNames[stage + 1]);
+        stage++;
+        stuck_ticks = 0;
     }
-    // How much: everything there is room for at the lowest clock, at a middle one enough for about 90 % busy, none at
-    // the highest.
+    // How much: all it can then; at a middle clock with the game at its pace, enough for about 90 % busy; else none.
+    NSString *state;
     if (!filling) {
         rate_ms = 0;
-    } else if (forced || cls == ClockLowest || cls == ClockUnknown) {
+        holding = false;
+        state = @"armed, pausing (A/B)";
+    } else if (most) {
         rate_ms = stage == StageAlongside ? 1000 : 250;
+        holding = false;
+        state = [NSString stringWithFormat:@"filling all it can (%@)", StageNames[stage]];
     } else if (cls == ClockMiddle) {
-        if (rate_class != ClockMiddle) rate_ms = fmax(keep1 * 1000 * 0.85, 50);
+        if (!holding) rate_ms = fmax(keep1 * 1000 * 0.85, 50);
+        holding = true;
         rate_ms = fmin(fmax(rate_ms + 100 * (0.90 - busy1), 0), 700);
+        state = [NSString stringWithFormat:@"holding about 90 %% busy (%@, up to %.0f ms a second)", StageNames[stage],
+                                           rate_ms];
     } else {
         rate_ms = 0;
+        holding = false;
+        state = cls == ClockHigh ? @"armed, no fill at the highest clock" : @"armed, no fill (the game keeps its pace)";
     }
-    if (filling && !forced) rate_class = cls;
-    publish(clock);
+    publish(state);
 }
 
 static void *keep_main(void *unused) {
@@ -591,7 +611,7 @@ NSString *KeepUpReport(double seconds) {
     os_unfair_lock_unlock(&flight_lock);
     os_unfair_lock_lock(&report_lock);
     Window w = window;
-    Shown state = shown;
+    NSString *state = shown_state;
     memset(&window, 0, sizeof(window));
     os_unfair_lock_unlock(&report_lock);
     uint64_t frames_now = atomic_load(&frames_total), commits_now = atomic_load(&game_commits);
@@ -605,9 +625,7 @@ NSString *KeepUpReport(double seconds) {
     if (problem) return [NSString stringWithFormat:@"; keep-up off: %@", problem];
     if (!atomic_load(&keep_started)) return nil;
     double f = frames ? (double)frames : 1;
-    NSString *doing = !state.armed ? @"waiting"
-                    : !state.filling ? @"armed, pausing"
-                    : [NSString stringWithFormat:@"armed, %@ (up to %.0f ms a second)", StageNames[state.stage], state.rate];
+    NSString *doing = state ?: @"starting";
     NSMutableString *line = [NSMutableString stringWithFormat:
         @"; keep-up %@, %@: nothing in flight %.2f ms a game frame (%.2f times), fewest in flight %ld, %.0f Metal 4 "
         @"commits/s%@; clock probe %.0f us mean, %.0f fastest (%llu probes",
@@ -615,7 +633,7 @@ NSString *KeepUpReport(double seconds) {
         metal4_hooked ? @"" : @" (no Metal 4 hook)", w.probes ? w.probe_sum / w.probes : 0.0, w.probe_min, w.probes];
     if (w.full_probes) [line appendFormat:@", the %d-step ones %.0f us", FullSteps, w.full_sum / w.full_probes];
     [line appendString:@")"];
-    if (w.pieces || state.armed)
+    if (w.pieces || w.skips[SkipGame] || w.skips[SkipApp] || w.skips[SkipBudget] || w.skips[SkipQueued])
         [line appendFormat:@"; filled %.2f ms a game frame (%.1f pieces, %llu wide, %.0f us each, clock from the narrow "
                            @"ones %.0f us); not filled when woken: %llu game in flight, %llu app in flight, %llu budget, "
                            @"%llu two queued",
