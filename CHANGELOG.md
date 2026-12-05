@@ -7,6 +7,11 @@ All notable changes to Pinguin are documented in this file.
 ### Build 229
 
 - Zink (`tools/mesa/patches/0007-zink-kosmickrisp-first-provoking-vertex.patch`): on KosmicKrisp, draws use the first vertex as the provoking vertex, also when GL asks for the last one. Metal takes flat inputs from the first vertex only, and KosmicKrisp gave the last one by rewriting the indices in a compute pass that ended the render pass around the draw (228: 1 300-5 700 draws a second). MoltenVK behaves the same in effect: it applies the last vertex only when it converts triangle fans. Flat-shaded faces whose vertices carry different values can therefore take another vertex's value, as with MoltenVK. Exact handling for converted quads would need changes in Mesa's display lists, `u_vbuf`, `u_primconvert` and Zink: KosmicKrisp lacks `extendedDynamicState3PolygonMode`, so Zink bakes the provoking vertex into its pipelines.
+- iPhone 16 Pro, Minecraft bench (`default+repeat-world+120+kosmickrisp`, profiled), against 228 and MoltenVK (225):
+  - 116.8 fps (228: 41.4, MoltenVK: 118.0), median 120 as with MoltenVK. 1 % low 33.0 (MoltenVK 44.7), frametime p99 16.7 ms (MoltenVK 8.3 ms), 60 frames over 16.7 ms (MoltenVK 39, 228: 3 466).
+  - No flat-shading unroll any more. About 120 triangle-fan draws a second are still unrolled, each ending the render pass (228: 1 300-5 700 a second).
+  - 59.5 mJ a frame against 52.5 with MoltenVK (6.95 W against 6.20 W; the MoltenVK run started 2.2 °C warmer). Menu to world 16.8 s (MoltenVK 14.5 s).
+  - The picture is right (screenshots during the run).
 
 ### Build 228
 
