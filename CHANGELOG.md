@@ -4,6 +4,16 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 224
+
+- FEX no longer holds its code invalidation lock while it compiles (`tools/fex/build-fex.sh`, fork commit `4890e7d0e`). Before, a write to x86 code (a write fault on a protected code page) waited for every compile in flight. Decoding and ARM64 code generation now run without the lock. A block is committed only if no invalidation recorded since its entry page was protected overlaps its pages; otherwise it is compiled again, with the lock held after three tries. `fork()` waits for compiles in flight.
+  - The patch did not compile as handed over: `HasOverlappingInvalidation` took a vector, but `CodePages` is a set. It also read the invalidation epoch again after protecting further pages. A write to the entry page in between was then missed and left that page unprotected, so the block could keep stale code. Both were fixed before the build.
+  - PC: Java stress at 16 KiB pages under Pinguin with Java's default settings (Minecraft's since `299a833`): 6 of 6 right, no hang, no wrong result.
+  - iPhone 16 Pro, Minecraft bench (`default+repeat-world+120`, KosmicKrisp), against 223:
+    - FEX compile share 8.0 % vs 7.6 %, code invalidations 57 vs 57.
+    - Longest present wait 1143 ms vs 1709 ms; longest wait in the first still 38 ms vs 313 ms.
+    - FPS 42.2 vs 43.7, lower in the second half. 224 started 4.2 °C warmer (31.5 °C vs 27.3 °C) and the OS throttled it from 70 s instead of 167 s, so the thermal and power figures do not compare.
+
 ### Build 223
 
 - Optional KosmicKrisp Vulkan 1.4 Metal ICD alongside MoltenVK (`ios/tools/package.py`, `vk/host_vk.{h,c}`, `vk/guest_vulkan.c`, `ios/App/PinguinEngine.{h,m}`, `ios/App/main.m`).
