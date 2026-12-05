@@ -4,6 +4,16 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 227
+
+- Zink (`tools/mesa/patches/0006-zink-kosmickrisp-quads-without-geometry-shader.patch`): on KosmicKrisp (`VK_DRIVER_ID_MESA_KOSMICKRISP`), `GL_QUADS` is no longer drawn through Zink's quads geometry shader. `u_primconvert` turns quads into triangles on the CPU, as without geometry shaders (MoltenVK). KosmicKrisp runs geometry shaders as compute, which ended the Metal render pass around every quads draw (build 226: 9 600 of 12 100 draws a second).
+- Our KosmicKrisp build (`tools/kosmickrisp/build-kosmickrisp.sh`) now uses `-Dplatforms=macos`. With no platform, `VK_USE_PLATFORM_METAL_EXT` was not defined, so `vkGetMemoryMetalHandleEXT` was not built. Pinguin then had no zero-copy Metal texture for the swapchain and presented through X11 readback (build 226: 4 frames a second shown, waits of up to 1.6 s). The Meson options are also written into the cross file, so changing them sets the build up again. Patch `0001` leaves out `CAMetalLayer.displaySyncEnabled` on iOS, which does not have it. The build runs 6 compile jobs by default (`JOBS`).
+- iPhone 16 Pro, Minecraft bench (`default+repeat-world+120+kosmickrisp`, profiled), compared with UTM's KosmicKrisp in 225:
+  - Presentation is zero-copy again ("to show"), presenter-to-screen latency 21 ms as in 225 (31 ms in 226).
+  - No vertex stage runs as compute any more (226: up to 9 600 draws a second).
+  - Same speed as 225: 42.0 fps against 42.9, 1 % low 13.5 against 18.5.
+  - Render pass breaks moved to flat shading: 1 400-5 500 draws a second are now unrolled because the last vertex is provoking (GL's default) and the fragment shader has flat inputs (`requires_unroll_flatshade`, `kk_cmd_draw.c`). In 226 the quads geometry shader handled that. Each unroll still ends the render pass.
+
 ### Build 226
 
 - Our own build of Mesa's KosmicKrisp instead of UTM's (`tools/kosmickrisp/`): Mesa main `14a8017` (2026-12-05), Linux precompile tools in Docker (Debian trixie, LLVM 19), the driver cross-compiled for arm64 iOS 26 with the iOS 27 SDK. `package.py` embeds it when `$MD_NATIVE_CACHE/kosmickrisp/vulkan_kosmickrisp.framework` exists (`PINGUIN_UTM_KOSMICKRISP=1` takes UTM's). No zstd dependency.

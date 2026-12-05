@@ -1,0 +1,16 @@
+--- a/src/gallium/drivers/zink/zink_screen.c	2026-12-05 05:04:08.240645788 +0100
++++ b/src/gallium/drivers/zink/zink_screen.c	2026-12-05 05:04:08.257162704 +0100
+@@ -734,7 +734,12 @@
+    }
+    {
+       uint32_t modes = BITFIELD_MASK(MESA_PRIM_COUNT);
+-      if (!screen->have_triangle_fans || !screen->info.feats.features.geometryShader)
++      /* KosmicKrisp runs geometry shaders as compute, which ends the Metal
++       * render pass around every draw: converting quads to triangles on the
++       * CPU (u_primconvert) costs far less than the quads geometry shader.
++       */
++      if (!screen->have_triangle_fans || !screen->info.feats.features.geometryShader ||
++          zink_driverid(screen) == VK_DRIVER_ID_MESA_KOSMICKRISP)
+          modes &= ~BITFIELD_BIT(MESA_PRIM_QUADS);
+       modes &= ~BITFIELD_BIT(MESA_PRIM_QUAD_STRIP);
+       modes &= ~BITFIELD_BIT(MESA_PRIM_POLYGON);

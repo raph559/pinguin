@@ -43,7 +43,7 @@ if ! test -x "$tools/bin/kk_clc"; then
                 -Dgbm=disabled -Dllvm=enabled -Dmesa-clc=enabled -Dinstall-mesa-clc=true \
                 -Dprecomp-compiler=enabled -Dinstall-precomp-compiler=true -Dbuild-tests=false -Dvalgrind=disabled
         fi
-        ninja -C $build src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/kosmickrisp/clc/kk_clc
+        ninja -C $build -j '"${JOBS:-6}"' src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/kosmickrisp/clc/kk_clc
         mkdir -p /root-cache/'"tools-${commit:0:12}"'/bin
         cp $build/src/compiler/clc/mesa_clc $build/src/compiler/spirv/vtn_bindgen2 $build/src/kosmickrisp/clc/kk_clc \
             /root-cache/'"tools-${commit:0:12}"'/bin/'
@@ -56,7 +56,16 @@ toolchain=$(ls -d "$HOME"/.local/share/swiftly/toolchains/* | sort -V | tail -1)
 bundle=$(readlink -f "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle")
 sdk=$(readlink -f "$bundle/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk")
 compiler="['$toolchain/usr/bin/clang', '-target', 'arm64-apple-ios26.0', '-isysroot', '$sdk']"
+# platforms=macos: VK_USE_PLATFORM_METAL_EXT, without which vkGetMemoryMetalHandleEXT (zero-copy presentation) is not
+# built. Its window system code is CAMetalLayer only, so it builds for iOS too.
+options=(--buildtype=release -Db_ndebug=true -Dplatforms=macos -Dgallium-drivers= -Dvulkan-drivers=kosmickrisp
+    -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled
+    -Dmesa-clc=system -Dprecomp-compiler=system -Dzstd=disabled -Dexpat=disabled -Dxmlconfig=disabled
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dshader-cache=disabled)
+options=${options[*]}
+# The options go in the cross file too, so changing either sets the build up again.
 cat > "$root/ios-arm64.ini" <<EOF
+# meson options: $options
 [binaries]
 c = $compiler
 cpp = ${compiler/clang\'/clang++\'}
@@ -82,18 +91,15 @@ endian = 'little'
 EOF
 docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
     -v "$src:/src:ro" -v "$root:/root-cache" -v "$toolchain:$toolchain:ro" -v "$bundle:$bundle:ro" \
-    -e PATH="/root-cache/tools-${commit:0:12}/bin:/usr/bin:/bin" -w /root-cache pinguin-kosmickrisp-tools bash -euc '
+    -e PATH="/root-cache/tools-${commit:0:12}/bin:/usr/bin:/bin" -e OPTIONS="$options" \
+    -w /root-cache pinguin-kosmickrisp-tools bash -euc '
     build=/root-cache/ios-build
     if ! test -f $build/build.ninja || ! cmp -s /root-cache/ios-arm64.ini $build/ios-arm64.ini.used; then
         rm -rf $build
-        meson setup $build /src --cross-file /root-cache/ios-arm64.ini --buildtype=release -Db_ndebug=true \
-            -Dplatforms= -Dgallium-drivers= -Dvulkan-drivers=kosmickrisp -Dglx=disabled -Degl=disabled \
-            -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled \
-            -Dmesa-clc=system -Dprecomp-compiler=system -Dzstd=disabled -Dexpat=disabled -Dxmlconfig=disabled \
-            -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dshader-cache=disabled
+        meson setup $build /src --cross-file /root-cache/ios-arm64.ini $OPTIONS
     fi
     cp /root-cache/ios-arm64.ini $build/ios-arm64.ini.used
-    ninja -C $build src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib'
+    ninja -C $build -j '"${JOBS:-6}"' src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib'
 
 dylib=$root/ios-build/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib
 rm -rf "$out.partial"
