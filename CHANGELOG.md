@@ -14,6 +14,18 @@ All notable changes to Pinguin are documented in this file.
   - `ab` (default) fills for 60 s, then pauses for 20 s, in turn. `off` no longer sends clock probes, so it puts nothing on the GPU.
   - Each clock change is logged with the time into the fill or pause, the GPU's busy time with and without the fill, the game frames a second and the heat state.
 - The 5 s report says what KeepUp is doing. While it does not fill, it says what it waits for: the game keeping its pace, the clock at its highest, the GPU under 80 % busy, no clock probe yet, the game not paced, `critical` heat, or turned off.
+- iPhone 16 Pro play session (`build/bench/runs/20261206_play253_keepup`, about 4 min of play, with phone power in `power-play253.csv`; Sildur's Vibrant 2.02 Lite, the game paced to 30). During it the player changed the render size (1748×804, 1310×602, 874×402) and frame generation (balanced, off, performance).
+  - About 20 s into play, at `nominal` heat, the clock fell when the scene got heavier. KeepUp started 1 s later (24 game frames/s, the GPU 89 % busy, probe 1347 µs), and the clock rose within 0.8–1.8 s.
+  - A/B, from KeepUp's own summaries:
+    - With the fill, over three 60 s periods: 28.1, 28.9 and 28.3 game frames/s. The GPU was 89–92 % busy (82–88 % without the fill), the fill took 1.5–2.7 ms a game frame, and the probe mean was 960–1054 µs.
+    - In the pauses: 19.7, 20.2 and 16.0 game frames/s, with the GPU 75–92 % busy and a probe mean of 1318–1885 µs.
+  - The clock did not settle. It changed 141 times, a median of 1.0 s apart, mostly between two levels (probe about 834 µs and about 1074 µs).
+    - KeepUp counted 834 µs as the highest clock and stopped filling there, but this phone's highest reads 450–520 µs.
+    - Without the fill, the GPU was 88–91 % busy and the clock fell back within about 1 s. At 1074 µs the game missed its pace, so KeepUp filled again.
+  - Over the 141 changes, the clock rose at a median of 93 % busy (10th to 90th percentile: 90–98 %) and fell at a median of 89 % (84–91 %), at `nominal` and `fair` alike.
+  - Even at 874×402, the GPU stayed 82–91 % busy: most of this shader pack's GPU work does not shrink with the render size.
+  - Phone power, with one reading about every 30 s: 4–6 W in the fill periods and 5.6–6.8 W in the pauses. The battery went from 29.6 °C to 37.5 °C. The heat state was `fair` from about 140 s and never `serious`.
+  - There were three short stops during play (0.2–0.4 s) and no freeze of several seconds.
 
 ### Build 252
 
