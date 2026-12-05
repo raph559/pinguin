@@ -480,25 +480,45 @@ static int request_reply(const void *req, size_t n, uint8_t head[32], uint8_t **
 }
 
 // A program that captures the pointer (a game's mouse look) grabs it, so a grab of our own is refused with
-// AlreadyGrabbed. Ours, when it is given, is let go at once.
+// AlreadyGrabbed. GrabPointer and UngrabPointer are pipelined in a single socket write under lock so our temporary
+// grab never spans a round trip, cannot interleave with XTEST events, cannot collide with a game's XGrabPointer, and
+// cannot leak on timeout (UngrabPointer is a no-op when GrabPointer returned AlreadyGrabbed).
 int md_native_x11_pointer_captured(void) {
-    uint8_t grab[24] = {26, 0, 6, 0};  // GrabPointer, owner-events false, length 6
-    uint8_t ungrab[8] = {27, 0, 2, 0};  // UngrabPointer, time CurrentTime
-    pthread_mutex_lock(&lock);
-    memcpy(grab + 4, &root_window, 4);
-    pthread_mutex_unlock(&lock);
-    grab[10] = 1;  // pointer mode asynchronous
-    grab[11] = 1;  // keyboard mode asynchronous
+    uint8_t batch[32] = {0};
+    batch[0] = 26;   // GrabPointer, owner-events false
+    batch[2] = 6;    // length 6 (24 bytes)
+    batch[10] = 1;   // pointer mode asynchronous
+    batch[11] = 1;   // keyboard mode asynchronous
     // event mask 0, confine-to None, cursor None, time CurrentTime: all zero
-    uint8_t head[32];
-    if (request_reply(grab, sizeof(grab), head, NULL, NULL)) return -1;
-    if (head[1] == 0) {
-        pthread_mutex_lock(&lock);
-        send_locked(ungrab, sizeof(ungrab));
+    batch[24] = 27;  // UngrabPointer, time CurrentTime
+    batch[26] = 2;   // length 2 (8 bytes)
+
+    pthread_mutex_lock(&lock);
+    while (waiting_for >= 0 && conn >= 0) pthread_cond_wait(&answered, &lock);
+    memcpy(batch + 4, &root_window, 4);
+    if (conn < 0 || write_all(conn, batch, sizeof(batch))) {
         pthread_mutex_unlock(&lock);
-        return 0;
+        return -1;
     }
-    return head[1] == 1 ? 1 : -1;  // 1: AlreadyGrabbed
+    uint16_t grab_seq = (uint16_t)(sequence + 1);
+    sequence = (uint16_t)(sequence + 2);
+    waiting_for = grab_seq;
+    have_answer = false;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += 300000000;
+    if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+    while (!have_answer && conn >= 0)
+        if (pthread_cond_timedwait(&answered, &lock, &until)) break;
+    int r = have_answer && answer[0] == 1 ? 0 : -1;
+    uint8_t status = answer[1];
+    free(answer_extra);
+    answer_extra = NULL;
+    waiting_for = -1;
+    pthread_cond_broadcast(&answered);
+    pthread_mutex_unlock(&lock);
+    if (r) return -1;
+    return status == 0 ? 0 : status == 1 ? 1 : -1;  // 0: GrabSuccess (free), 1: AlreadyGrabbed (captured)
 }
 
 unsigned md_native_x11_cursor_changes(void) { return atomic_load(&shape_changes); }
@@ -516,6 +536,18 @@ int md_native_x11_pointer_position(int *x, int *y) {
     *x = rx;
     *y = ry;
     return 0;
+}
+
+int md_native_x11_pointer_buttons(void) {
+    uint8_t req[8] = {38, 0, 2, 0};  // QueryPointer on the root
+    pthread_mutex_lock(&lock);
+    memcpy(req + 4, &root_window, 4);
+    pthread_mutex_unlock(&lock);
+    uint8_t head[32];
+    if (request_reply(req, sizeof(req), head, NULL, NULL)) return -1;
+    uint16_t mask;
+    memcpy(&mask, head + 24, 2);
+    return (int)mask;
 }
 
 int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_pixels) {

@@ -17,6 +17,7 @@
 #include "mdnative.h"
 #include <math.h>
 #include <stdatomic.h>
+#include <stdio.h>
 
 enum { KEY, BUTTON, WHEEL };
 typedef struct {
@@ -34,20 +35,38 @@ static Output outputs[OUTPUTS] = {
     [K_DOWN] = {KEY, 0xff54}, [K_LEFT] = {KEY, 0xff51}, [K_RIGHT] = {KEY, 0xff53}, [B_LEFT] = {BUTTON, 1},
     [B_MIDDLE] = {BUTTON, 2}, [B_RIGHT] = {BUTTON, 3}, [WHEEL_UP] = {WHEEL, 4}, [WHEEL_DOWN] = {WHEEL, 5}};
 
+static GCExtendedGamepad *active_pad;
 static bool mapping;                   // the controller is the keyboard and mouse now
-static int layout_captured = 1;        // the layout in use: 1 for a captured pointer, 0 for a free one
+static int layout_captured = 0;        // the layout in use: 1 for a captured pointer, 0 for a free one
 static md_native_gamepad last;         // the controller's last state
+static bool rt_down, lt_down;          // trigger hysteresis state
+static uint8_t rt_rest, lt_rest;       // resting trigger offset (handles worn DualShock/Xbox triggers)
 static double move_x, move_y, speed;   // pointer motion: stick values (-1 to 1) and pixels a second at full tilt
 static double carry_x, carry_y;        // fractions of a pixel not yet sent
 static dispatch_source_t move_timer;   // moves the pointer while a stick that moves it is off centre
+static dispatch_source_t watch_timer;  // watches XFIXES cursor changes and runs the X11 button watchdog
+static unsigned seen_cursor_changes;
 static uint64_t last_probe_ns;
 static uint64_t last_menu_key_ns;      // last Esc/E/Tab transition: allows instant 1 -> 0 layout switch
+static uint64_t last_b1_edge_ns;       // last B_LEFT state change (for stuck-button watchdog grace period)
+static uint64_t last_b3_edge_ns;       // last B_RIGHT state change
 static int free_streak;                // consecutive ungrabbed probes while in captured layout
+static bool pending_cursor_probe;
 static bool touch_click;               // the touchpad is pressed
 static float touch_x, touch_y;         // where the finger was, -1 to 1
 static bool touching;                  // a finger was on the touchpad at the last report
 static bool latched[OUTPUTS];          // action buttons held across a layout switch stay off until released once
+static unsigned b1_log_count;          // cap routine B_LEFT edge logs per session
 static atomic_bool probing;
+static bool (*touch_down_hook)(void);
+static void (*release_touch_hook)(void);
+
+void pinguin_gamepad_set_touch_hooks(bool (*is_touch_down)(void), void (*release_touch)(void)) {
+    touch_down_hook = is_touch_down;
+    release_touch_hook = release_touch;
+}
+
+static bool screen_touch_down(void) { return touch_down_hook && touch_down_hook(); }
 
 static void set_output(int which, bool down) {
     Output *o = &outputs[which];
@@ -60,6 +79,16 @@ static void set_output(int which, bool down) {
         md_native_x11_button((int)o->code, 0);
     }
     if (!down || r == 0) o->down = down;
+    if (which == B_LEFT) {
+        last_b1_edge_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (b1_log_count < 200 || r != 0) {
+            b1_log_count++;
+            fprintf(stderr, "gamepad: B_LEFT %s (layout=%d rt=%u A=%d tp=%d r=%d)\n",
+                    down ? "DOWN" : "UP", layout_captured, last.rt, !!(last.buttons & MD_PAD_A), touch_click, r);
+        }
+    } else if (which == B_RIGHT) {
+        last_b3_edge_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    }
 }
 
 static void release_all(void) {
@@ -69,6 +98,17 @@ static void release_all(void) {
 
 // A stick direction: on past 0.5 of the way, off again below 0.35, so it does not flicker at the edge.
 static bool past(bool now, double value) { return now ? value > 0.35 : value > 0.5; }
+// Analog triggers: press >= 50% (or rest + 72), release < 38% (or rest + 40), so worn triggers that rest non-zero
+// (e.g. DualShock 4 R2 resting around 50/255) never chatter or stick on release.
+static bool trigger_past(bool now, uint8_t value, uint8_t rest) {
+    int press_th = rest + 72;
+    if (press_th < 128) press_th = 128;
+    if (press_th > 220) press_th = 220;
+    int release_th = rest + 40;
+    if (release_th < 96) release_th = 96;
+    if (release_th > press_th - 24) release_th = press_th - 24;
+    return now ? (int)value > release_th : (int)value > press_th;
+}
 
 static double shaped(double v) {
     double dead = 0.12, a = fabs(v);
@@ -115,16 +155,16 @@ static void map_captured(const md_native_gamepad *s, bool want[OUTPUTS]) {
     want[K_TAB] = s->buttons & MD_PAD_BACK;
     want[K_CONTROL] = s->buttons & MD_PAD_LS;
     want[B_MIDDLE] = s->buttons & MD_PAD_RS;
-    want[B_LEFT] = s->rt > 77;
-    want[B_RIGHT] = s->lt > 77;
+    want[B_LEFT] = rt_down;
+    want[B_RIGHT] = lt_down;
     move_x = s->rx / 32767.0;
     move_y = s->ry / 32767.0;
     speed = 1400;  // a quick turn with the stick all the way over
 }
 
 static void map_free(const md_native_gamepad *s, bool want[OUTPUTS]) {
-    want[B_LEFT] = (s->buttons & MD_PAD_A) || s->rt > 77;
-    want[B_RIGHT] = (s->buttons & MD_PAD_X) || s->lt > 77;
+    want[B_LEFT] = (s->buttons & MD_PAD_A) || rt_down;
+    want[B_RIGHT] = (s->buttons & MD_PAD_X) || lt_down;
     want[K_ESCAPE] = s->buttons & (MD_PAD_B | MD_PAD_START);
     want[K_RETURN] = s->buttons & MD_PAD_Y;
     want[K_TAB] = s->buttons & MD_PAD_BACK;
@@ -156,14 +196,26 @@ static bool mouse_button_held(void) {
     return outputs[B_LEFT].down || outputs[B_RIGHT].down || outputs[B_MIDDLE].down;
 }
 
-static void switch_layout(int captured) {
+static void switch_layout(int captured, const char *reason, int mask) {
+    int prev = layout_captured;
     release_all();
     layout_captured = captured;
+    // When entering captured gameplay, defensively release primary mouse buttons in X11 in case a menu click
+    // crossed the XGrabPointer boundary without its release clearing the XTEST device.
+    if (captured) {
+        md_native_x11_button(1, 0);
+        md_native_x11_button(3, 0);
+    }
     // Any action/click still held from the old layout (e.g. A or RT used to click a menu button) must be released
     // before firing in the new layout, so exiting a menu never sticks left-click or triggers an accidental jump.
     bool next[OUTPUTS] = {false};
     compute_want(next);
     for (int i = K_SPACE; i < OUTPUTS; i++) latched[i] = next[i];
+    if (prev != captured) {
+        fprintf(stderr, "gamepad: layout %s -> %s (reason=%s mask=0x%x rt=%u A=%d)\n",
+                prev ? "captured" : "free", captured ? "captured" : "free", reason ? reason : "?",
+                mask >= 0 ? mask : 0, last.rt, !!(last.buttons & MD_PAD_A));
+    }
 }
 
 static bool apply(void) {
@@ -185,42 +237,101 @@ static bool apply(void) {
     return released_toggle;
 }
 
-// Asks the X server off the main thread whether a program holds the pointer. Skips probing while a mouse button is
-// held in the free layout (X11's implicit button grab makes GrabPointer report AlreadyGrabbed). Entering captured mode
-// is immediate; leaving captured mode without a recent menu key requires two consecutive ungrabbed probes so a single
-// frame resize/focus flicker never turns jump (A) into left-click mid-game.
-static void probe_pointer(bool force) {
-    if (!layout_captured && mouse_button_held()) return;
+// Checks X11 button state (QueryPointer, zero side effects) and pointer capture (atomic GrabPointer+UngrabPointer)
+// off the main thread. Never calls GrabPointer while a mouse button is down in the free layout (X11's implicit
+// active button grab would falsely report AlreadyGrabbed). Also acts as a stuck-button watchdog: if X11 still
+// reports Button1Mask/Button3Mask down while neither the controller nor the touchscreen holds it, releases both
+// XTEST and RFB buttons.
+static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if ((!force && now - last_probe_ns < 80000000ull) || atomic_exchange(&probing, true)) return;
+    if (!force && now - last_probe_ns < 100000000ull) return;
+    if (atomic_exchange(&probing, true)) {
+        if (cursor_changed) pending_cursor_probe = true;
+        return;
+    }
     last_probe_ns = now;
+    bool cur_captured = layout_captured != 0;
+    bool local_btn_down = mouse_button_held() || screen_touch_down();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int captured = md_native_x11_pointer_captured() != 0;
+        int mask = md_native_x11_pointer_buttons();
+        int captured = -2;  // skipped
+        bool x11_btn_down = mask >= 0 && (mask & 0x0700) != 0;
+        if (cur_captured || (!local_btn_down && !x11_btn_down)) {
+            captured = md_native_x11_pointer_captured();
+        }
         atomic_store(&probing, false);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!mapping) return;
-            if (!layout_captured && mouse_button_held()) return;
-            if (captured) {
-                free_streak = 0;
-                if (!layout_captured) {
-                    switch_layout(1);
-                    apply();
+            uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            bool touch_now = screen_touch_down();
+            if (mask >= 0) {
+                if ((mask & 0x0100) && !outputs[B_LEFT].down && !touch_now &&
+                    (t - last_b1_edge_ns) > 120000000ull) {
+                    fprintf(stderr, "gamepad: WATCHDOG X11 button1 stuck (mask=0x%x layout=%d rt=%u A=%d tp=%d) -> releasing\n",
+                            mask, layout_captured, last.rt, !!(last.buttons & MD_PAD_A), touch_click);
+                    md_native_x11_button(1, 0);
+                    if (release_touch_hook) release_touch_hook();
+                    last_b1_edge_ns = t;
                 }
-            } else if (layout_captured) {
-                uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-                bool menu_key = (t - last_menu_key_ns) < 600000000ull;
-                if (menu_key || ++free_streak >= 2) {
+                if ((mask & 0x0400) && !outputs[B_RIGHT].down && !touch_now &&
+                    (t - last_b3_edge_ns) > 120000000ull) {
+                    fprintf(stderr, "gamepad: WATCHDOG X11 button3 stuck (mask=0x%x layout=%d lt=%u) -> releasing\n",
+                            mask, layout_captured, last.lt);
+                    md_native_x11_button(3, 0);
+                    if (release_touch_hook) release_touch_hook();
+                    last_b3_edge_ns = t;
+                }
+            }
+            if (mapping) {
+                if (captured == 1) {
                     free_streak = 0;
-                    switch_layout(0);
-                    apply();
-                } else {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                        if (mapping && layout_captured) probe_pointer(true);
-                    });
+                    if (!layout_captured && !mouse_button_held() && !touch_now) {
+                        switch_layout(1, reason, mask);
+                        apply();
+                    }
+                } else if (captured == 0 && layout_captured) {
+                    bool menu_key = (t - last_menu_key_ns) < 600000000ull;
+                    if (cursor_changed || menu_key || ++free_streak >= 2) {
+                        free_streak = 0;
+                        switch_layout(0, reason, mask);
+                        apply();
+                    } else {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                            if (mapping && layout_captured) probe_pointer(true, false, "confirm");
+                        });
+                    }
                 }
+            }
+            if (pending_cursor_probe) {
+                pending_cursor_probe = false;
+                if (mapping) probe_pointer(true, true, "cursor-deferred");
             }
         });
     });
+}
+
+static void update_watch_timer(void) {
+    bool need = active_pad != nil;
+    if (need && !watch_timer) {
+        watch_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(watch_timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 15 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(watch_timer, ^{
+            if (!mapping) return;
+            unsigned changes = md_native_x11_cursor_changes();
+            if (changes != seen_cursor_changes) {
+                seen_cursor_changes = changes;
+                probe_pointer(true, true, "cursor");
+                return;
+            }
+            uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if (now - last_probe_ns >= 500000000ull) {
+                probe_pointer(false, false, "poll");
+            }
+        });
+        dispatch_resume(watch_timer);
+    } else if (!need && watch_timer) {
+        dispatch_source_cancel(watch_timer);
+        watch_timer = nil;
+    }
 }
 
 // The touchpad as a laptop's: the pointer follows the finger's movement. It reports (0, 0) with no finger on it, so a
@@ -254,6 +365,7 @@ static void follow_touchpad(GCExtendedGamepad *pad) {
 }
 
 static void forward(GCExtendedGamepad *pad) {
+    if (active_pad && pad != active_pad) return;
     md_native_gamepad state = {0};
     struct { GCControllerButtonInput *button; uint32_t bit; } buttons[] = {
         {pad.buttonA, MD_PAD_A}, {pad.buttonB, MD_PAD_B}, {pad.buttonX, MD_PAD_X}, {pad.buttonY, MD_PAD_Y},
@@ -272,6 +384,10 @@ static void forward(GCExtendedGamepad *pad) {
     state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
     md_native_set_gamepad(&state);  // also notices programs that stopped reading it
     last = state;
+    if (state.rt < rt_rest) rt_rest = state.rt;
+    if (state.lt < lt_rest) lt_rest = state.lt;
+    rt_down = trigger_past(rt_down, state.rt, rt_rest);
+    lt_down = trigger_past(lt_down, state.lt, lt_rest);
     follow_touchpad(pad);
     bool wanted = md_native_gamepad_readers() == 0;
     if (mapping && !wanted) {
@@ -280,14 +396,12 @@ static void forward(GCExtendedGamepad *pad) {
     }
     mapping = wanted;
     bool released_toggle = apply();
-    if (mapping) {
-        probe_pointer(released_toggle);
-        if (released_toggle) {
-            // Games often grab/ungrab the pointer on their next rendered frame (30-60 ms after the click).
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                if (mapping) probe_pointer(true);
-            });
-        }
+    if (mapping && released_toggle) {
+        probe_pointer(true, false, "release");
+        // Games that grab/ungrab without changing cursor shape often do so on their next frame (30-60 ms later).
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (mapping) probe_pointer(true, false, "post-release");
+        });
     }
 }
 
@@ -295,7 +409,9 @@ static void release_on_main(void) {
     md_native_gamepad released = {0};
     md_native_set_gamepad(&released);
     last = released;
+    rt_down = lt_down = false;
     free_streak = 0;
+    pending_cursor_probe = false;
     touch_click = false;
     touching = false;
     memset(latched, 0, sizeof(latched));
@@ -311,10 +427,41 @@ void pinguin_gamepad_release(void) {
     else dispatch_async(dispatch_get_main_queue(), ^{ release_on_main(); });
 }
 
+static void session_opened_on_main(void) {
+    release_on_main();
+    layout_captured = 0;
+    b1_log_count = 0;
+    seen_cursor_changes = md_native_x11_cursor_changes();
+    last_probe_ns = 0;
+    if (active_pad) {
+        forward(active_pad);
+        if (mapping) probe_pointer(true, false, "session-open");
+    }
+}
+
+void pinguin_gamepad_session_opened(void) {
+    if (NSThread.isMainThread) session_opened_on_main();
+    else dispatch_async(dispatch_get_main_queue(), ^{ session_opened_on_main(); });
+}
+
 static void watch(GCController *controller) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
     if (!pad) return;
-    pad.valueChangedHandler = ^(GCExtendedGamepad *changed, GCControllerElement *element) { forward(changed); };
+    controller.handlerQueue = dispatch_get_main_queue();
+    if (active_pad && active_pad != pad) release_on_main();
+    active_pad = pad;
+    uint8_t init_rt = (uint8_t)(pad.rightTrigger.value * 255);
+    uint8_t init_lt = (uint8_t)(pad.leftTrigger.value * 255);
+    rt_rest = init_rt < 120 ? init_rt : 0;
+    lt_rest = init_lt < 120 ? init_lt : 0;
+    fprintf(stderr, "gamepad: connected \"%s\" (%s) pad=%s (init rt=%u lt=%u)\n",
+            controller.vendorName.UTF8String ?: "?", controller.productCategory.UTF8String ?: "?",
+            NSStringFromClass(pad.class).UTF8String ?: "?", init_rt, init_lt);
+    pad.valueChangedHandler = ^(GCExtendedGamepad *changed, GCControllerElement *element) {
+        if (NSThread.isMainThread) forward(changed);
+        else dispatch_async(dispatch_get_main_queue(), ^{ forward(changed); });
+    };
+    update_watch_timer();
     forward(pad);
 }
 
@@ -327,6 +474,17 @@ void pinguin_gamepad_start(void) {
                                                 usingBlock:^(NSNotification *note) { watch(note.object); }];
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidDisconnectNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *note) { release_on_main(); }];
+                                                usingBlock:^(NSNotification *note) {
+        GCController *c = note.object;
+        fprintf(stderr, "gamepad: disconnected \"%s\"\n", c.vendorName.UTF8String ?: "?");
+        release_on_main();
+        if (c.extendedGamepad == active_pad) {
+            active_pad = nil;
+            for (GCController *other in GCController.controllers) {
+                if (other != c && other.extendedGamepad) { watch(other); break; }
+            }
+            update_watch_timer();
+        }
+    }];
     for (GCController *controller in GCController.controllers) watch(controller);
 }

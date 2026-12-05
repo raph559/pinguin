@@ -801,6 +801,7 @@ static long frame_rate(void) {
 // Ends the session: every guest process gets SIGKILL until none runs (clients a session starts later are skipped).
 - (void)stopWithDone:(void (^)(void))done {
     _generation++;
+    pinguin_gamepad_release();
     md_jit_trace_compiler(false);
     md_vk_set_pass_options(0, 0);
     if (_stats) { dispatch_source_cancel(_stats); _stats = nil; }
@@ -986,8 +987,12 @@ static void release_metal_heap_texture(void *mtl_texture) {
         }
         if (x11 >= 0) close(x11);
         // Keyboard and mouse input by XTEST, for a controller standing in for them (Gamepad.m).
-        if (x11 >= 0 && md_native_x11_input_open("/tmp/.X11-unix/X0") != 0)
-            [self emit:@"controller as keyboard and mouse: the X server did not answer"];
+        if (x11 >= 0) {
+            if (md_native_x11_input_open("/tmp/.X11-unix/X0") != 0)
+                [self emit:@"controller as keyboard and mouse: the X server did not answer"];
+            else
+                pinguin_gamepad_session_opened();
+        }
         if (self->_generation != session) { close(fd); return; }
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
         // Sound through ALSA to the app (asound.conf), and the virtual controller where SDL looks without udev.

@@ -4,6 +4,16 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Builds 247–250
+
+- GPU clock recovery attempts (`ios/App/main.m`):
+  - 247–249 sent short compute bursts on a separate queue to push the GPU off its lowest clock. The clock rose for about half a second, then fell back.
+  - 250 replaced the bursts with an idle reset: when a game missed its rate while the clock probe showed the lowest clock, the presenter stopped submitting for about 200 ms so the governor would restart. This freezes the picture for 0.2 s each time and is removed in build 251.
+- Input (`core/xinput.c`, `include/mdnative.h`, `ios/App/Gamepad.h`, `ios/App/Gamepad.m`, `ios/App/PinguinEngine.m`, `ios/App/main.m`):
+  - The pointer-capture probe sends `GrabPointer` and `UngrabPointer` in one write under the connection lock, so the probe's own grab never lasts a round trip.
+  - Added `md_native_x11_pointer_buttons` (X11 `QueryPointer` button mask), a stuck-button watchdog, trigger rest calibration (`L2`/`R2`), and touch hooks so the controller never probes while the screen is touched and can release stuck screen buttons.
+  - Controller state is released when a session stops and reset when a new X11 session connects.
+
 ### Build 246
 
 - Gamepad menu↔game pointer-capture debounce (`ios/App/Gamepad.m`):

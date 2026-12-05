@@ -115,7 +115,19 @@ static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to 75%, then 
 - (NSString *)frameGenerationCheck;               // the check's report while generating, else nil
 // Releases any in-flight RFB touch button (e.g. when the scene deactivates mid-touch).
 - (void)releaseTouch;
+// Unconditionally sends an RFB button-up event (used by the X11 stuck-button watchdog).
+- (void)forceReleaseRFBButtons;
+// Cancels any in-flight anti-P0 DVFS recovery burst (must run before iOS suspends GPU access).
+- (void)stopDVFSWake;
 @end
+
+static _Atomic bool gScreenTouchDown;
+static __weak Screen *gActiveScreen;
+static bool screen_is_touch_down(void) { return atomic_load_explicit(&gScreenTouchDown, memory_order_relaxed); }
+static void screen_force_release_rfb(void) {
+    Screen *s = gActiveScreen;
+    if (s) [s forceReleaseRFBButtons];
+}
 
 // md_native_set_presenter's callback: guest Vulkan frames for the screen.
 static int present_frame(void *texture, unsigned width, unsigned height, void *context) {
@@ -240,6 +252,13 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     os_unfair_lock_unlock(&gpu_lock);
 }
 
+static uint64_t gpu_busy_total(void) {
+    os_unfair_lock_lock(&gpu_lock);
+    uint64_t total = gpu_busy_ns;
+    os_unfair_lock_unlock(&gpu_lock);
+    return total;
+}
+
 
 @implementation Screen {
     uint8_t _buttons;
@@ -339,6 +358,19 @@ static void gpu_take(uint64_t *busy_ns, uint64_t *buffers) {
     unsigned _gapCount[2], _gapLong, _latencyCount, _notShown;
     double _probeSum, _probeMin;  // microseconds
     unsigned _probeCount;
+    // Generic anti-P0 DVFS guard: detects when a game misses its FPS target while the GPU is trapped at a low P-state
+    // (P0/P1, >= 1.65x slower than peak) while GPU-busy, and performs a brief GPU idle quiesce (~200 ms) at a frame
+    // boundary so AGX rail-gates and resets its DVFS governor back to its fresh wake clock with zero extra heat.
+    _Atomic uint64_t _totalDirectFrames;
+    id<MTLCommandQueue> _dvfsQueue;
+    id<MTLComputePipelineState> _dvfsPipeline;
+    id<MTLBuffer> _dvfsOut;
+    atomic_bool _dvfsResetPending, _dvfsResetActive, _dvfsCancelled, _dvfsProbing, _dvfsFailed;
+    double _dvfsCheckAt, _dvfsCooldownUntil;
+    uint64_t _dvfsLastFrames, _dvfsLastBusyNs;
+    double _dvfsResetBeforeUs, _dvfsResetFps, _dvfsResetTarget, _dvfsResetBusyPct;
+    int _dvfsLowStreak, _dvfsResetMs, _dvfsFailCount;
+    double _lastProbeUs, _lastProbeAt, _minProbeUs;
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -1162,8 +1194,10 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     if (buffer.GPUEndTime > buffer.GPUStartTime)
         atomic_fetch_add(&_copyNs, (uint64_t)((buffer.GPUEndTime - buffer.GPUStartTime) * 1e9));
     atomic_fetch_add(&_directFrames, 1);
+    atomic_fetch_add(&_totalDirectFrames, 1);
     if (pixels)
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ write_png(pixels, pngW, pngH, rowBytes, snapshot); });
+    [self maybePerformDVFSIdleResetAfter:nil];
     return YES;
 }
 
@@ -1725,10 +1759,14 @@ static double wait_first(double total, int factor, double display) {
             [probe addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 if (done.status != MTLCommandBufferStatusCompleted || done.GPUEndTime <= done.GPUStartTime) return;
                 double us = (done.GPUEndTime - done.GPUStartTime) * 1e6;
+                double now = CACurrentMediaTime();
                 os_unfair_lock_lock(&self->_cadenceLock);
                 self->_probeMin = self->_probeCount ? MIN(self->_probeMin, us) : us;
                 self->_probeSum += us;
                 self->_probeCount++;
+                self->_lastProbeUs = us;
+                self->_lastProbeAt = now;
+                if (us > 100.0 && (!self->_minProbeUs || us < self->_minProbeUs)) self->_minProbeUs = us;
                 os_unfair_lock_unlock(&self->_cadenceLock);
             }];
             [probe commit];
@@ -1789,8 +1827,13 @@ static double wait_first(double total, int factor, double display) {
     if (latest == texture) [buffer waitUntilCompleted];  // the guest's own image was read: it may draw into it after
     [copy waitUntilCompleted];
     atomic_fetch_add(&_directFrames, 1);
+    atomic_fetch_add(&_totalDirectFrames, 1);
     _presenterLeftAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     atomic_fetch_add(&_presenterNs, _presenterLeftAt - start);
+    if ([self maybePerformDVFSIdleResetAfter:buffer]) {
+        _madeSinceProbe = 58;
+        _presenterLeftAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    }
 }
 
 // The 5 s report's part on frame generation, for the window that ended (then the counts start over).
@@ -1864,11 +1907,231 @@ static double wait_first(double total, int factor, double display) {
     if (create) [_rateLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
+// Generic anti-P0 DVFS recovery: when a game misses its FPS target while GPU-busy and AGX is trapped at P0/P1
+// (>= 1.65x slower than peak clock), waits for the current frame's GPU work to finish and quiesces submissions for
+// ~200 ms so AGX rail-gates and resets its DVFS governor back to its fresh wake clock — with zero extra power/heat.
+- (BOOL)prepareDVFS {
+    if (atomic_load(&_dvfsFailed) || !_device) return NO;
+    if (_dvfsPipeline && _dvfsQueue && _dvfsOut) return YES;
+    NSString *code = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        @"kernel void dvfsSpin(device float *out [[buffer(0)]], constant uint &steps [[buffer(1)]],\n"
+        @"                     uint tid [[thread_position_in_grid]]) {\n"
+        @"    float x = float(tid) * 0.001f;\n"
+        @"    for (uint i = 0u; i < steps; i++) x = fma(x, 0.9999f, 0.0001f);\n"
+        @"    out[tid] = x;\n"
+        @"}";
+    NSError *error = nil;
+    id<MTLLibrary> lib = [_device newLibraryWithSource:code options:nil error:&error];
+    id<MTLFunction> fn = [lib newFunctionWithName:@"dvfsSpin"];
+    if (fn) _dvfsPipeline = [_device newComputePipelineStateWithFunction:fn error:&error];
+    if (_dvfsPipeline) {
+        _dvfsQueue = [_device newCommandQueue];
+        _dvfsOut = [_device newBufferWithLength:32 * sizeof(float) options:MTLResourceStorageModePrivate];
+    }
+    if (!_dvfsPipeline || !_dvfsQueue || !_dvfsOut) {
+        atomic_store(&_dvfsFailed, true);
+        return NO;
+    }
+    double saved = [NSUserDefaults.standardUserDefaults doubleForKey:@"frameGenerationCheckProbeUs"];
+    os_unfair_lock_lock(&_cadenceLock);
+    if (saved > 100.0 && saved < 1200.0 && (!_minProbeUs || saved < _minProbeUs)) _minProbeUs = saved;
+    if (_dvfsResetMs < 150) _dvfsResetMs = 200;
+    os_unfair_lock_unlock(&_cadenceLock);
+    return YES;
+}
+
+- (void)stopDVFSWake {
+    atomic_store(&_dvfsResetPending, false);
+    atomic_store(&_dvfsCancelled, true);
+    os_unfair_lock_lock(&_cadenceLock);
+    _dvfsLowStreak = 0;
+    os_unfair_lock_unlock(&_cadenceLock);
+}
+
+- (void)runDVFSProbeWithCompletion:(void (^)(double us))completion {
+    if (atomic_load(&_dvfsProbing) || ![self prepareDVFS]) {
+        if (completion) completion(0);
+        return;
+    }
+    if (atomic_exchange(&_dvfsProbing, true)) {
+        if (completion) completion(0);
+        return;
+    }
+    id<MTLCommandBuffer> cb = [_dvfsQueue commandBuffer];
+    if (!cb) {
+        atomic_store(&_dvfsProbing, false);
+        if (completion) completion(0);
+        return;
+    }
+    cb.label = GPUPartNames[PartProbe];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    uint32_t steps = 32768u;
+    [enc setComputePipelineState:_dvfsPipeline];
+    [enc setBuffer:_dvfsOut offset:0 atIndex:0];
+    [enc setBytes:&steps length:sizeof(steps) atIndex:1];
+    [enc dispatchThreads:MTLSizeMake(32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    [enc endEncoding];
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        double us = 0;
+        if (done.status == MTLCommandBufferStatusCompleted && done.GPUEndTime > done.GPUStartTime) {
+            us = (done.GPUEndTime - done.GPUStartTime) * 1e6;
+            double now = CACurrentMediaTime();
+            os_unfair_lock_lock(&self->_cadenceLock);
+            self->_lastProbeUs = us;
+            self->_lastProbeAt = now;
+            if (us > 100.0 && (!self->_minProbeUs || us < self->_minProbeUs)) self->_minProbeUs = us;
+            os_unfair_lock_unlock(&self->_cadenceLock);
+        }
+        atomic_store(&self->_dvfsProbing, false);
+        if (completion) completion(us);
+    }];
+    [cb commit];
+}
+
+- (BOOL)maybePerformDVFSIdleResetAfter:(id<MTLCommandBuffer>)lastBuffer {
+    if (!atomic_load_explicit(&_dvfsResetPending, memory_order_relaxed)) return NO;
+    if (!atomic_exchange(&_dvfsResetPending, false)) return NO;
+    if (atomic_load(&_dvfsCancelled)) return NO;
+    atomic_store(&_dvfsResetActive, true);
+    if (lastBuffer) [lastBuffer waitUntilCompleted];
+    int sleepMs = 200;
+    double beforeUs = 0, fps = 0, target = 0, busyPct = 0;
+    os_unfair_lock_lock(&_cadenceLock);
+    sleepMs = _dvfsResetMs >= 150 ? _dvfsResetMs : 200;
+    beforeUs = _dvfsResetBeforeUs;
+    fps = _dvfsResetFps;
+    target = _dvfsResetTarget;
+    busyPct = _dvfsResetBusyPct;
+    _dvfsLowStreak = 0;
+    os_unfair_lock_unlock(&_cadenceLock);
+
+    // Quiesce in short slices so app deactivation cancels immediately without blocking sceneWillResignActive.
+    int slept = 0;
+    while (slept < sleepMs && !atomic_load(&_dvfsCancelled)) {
+        int step = MIN(20, sleepMs - slept);
+        usleep((useconds_t)(step * 1000));
+        slept += step;
+    }
+    double wokeAt = CACurrentMediaTime();
+    os_unfair_lock_lock(&_cadenceLock);
+    _dvfsCooldownUntil = wokeAt + 6.0;  // temporary guard until post-reset probe evaluates success
+    os_unfair_lock_unlock(&_cadenceLock);
+    atomic_store(&_dvfsResetActive, false);
+    if (atomic_load(&_dvfsCancelled)) return YES;
+
+    // Let ~5 real game frames wake AGX first, then probe the resulting clock and tune cooldown/duration.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (atomic_load(&self->_dvfsCancelled)) return;
+        [self runDVFSProbeWithCompletion:^(double afterUs) {
+            double tNow = CACurrentMediaTime();
+            NSInteger therm = NSProcessInfo.processInfo.thermalState;
+            BOOL ok = afterUs > 100.0 && afterUs < beforeUs * 0.80;
+            os_unfair_lock_lock(&self->_cadenceLock);
+            if (ok) {
+                self->_dvfsResetMs = 200;
+                self->_dvfsFailCount = 0;
+                self->_dvfsCooldownUntil = tNow + 8.0;
+            } else {
+                self->_dvfsFailCount++;
+                if (self->_dvfsFailCount == 1) {
+                    self->_dvfsResetMs = 280;
+                    self->_dvfsCooldownUntil = tNow + 8.0;
+                } else {
+                    self->_dvfsResetMs = 200;
+                    self->_dvfsCooldownUntil = tNow + 30.0;
+                }
+            }
+            os_unfair_lock_unlock(&self->_cadenceLock);
+            static NSString *const heatNames[] = {@"nominal", @"fair", @"serious", @"critical"};
+            NSString *h = (therm >= 0 && therm < 4) ? heatNames[therm] : @"unknown";
+            NSString *msg = [NSString stringWithFormat:
+                @"MD NATIVE screen: dvfs idle reset (%d ms): %.0f -> %.0f us (%@, busy %.0f%%, %.1f/%.0f fps, heat %@)",
+                slept, beforeUs, afterUs, ok ? @"woke" : @"unchanged", busyPct, fps, target, h];
+            void (^log)(NSString *) = self.log;
+            if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(msg); });
+        }];
+    });
+    return YES;
+}
+
+- (void)checkDVFSWake:(CFTimeInterval)now {
+    if (atomic_load(&_dvfsResetActive) || atomic_load(&_dvfsResetPending)) {
+        _dvfsCheckAt = 0;
+        return;
+    }
+    if (!_dvfsCheckAt) {
+        _dvfsCheckAt = now;
+        _dvfsLastFrames = atomic_load(&_totalDirectFrames);
+        _dvfsLastBusyNs = gpu_busy_total();
+        return;
+    }
+    double dt = now - _dvfsCheckAt;
+    if (dt < 1.0) return;
+    uint64_t curFrames = atomic_load(&_totalDirectFrames);
+    uint64_t curBusyNs = gpu_busy_total();
+    uint64_t dFrames = curFrames - _dvfsLastFrames;
+    uint64_t dBusyNs = curBusyNs - _dvfsLastBusyNs;
+    _dvfsCheckAt = now;
+    _dvfsLastFrames = curFrames;
+    _dvfsLastBusyNs = curBusyNs;
+
+    if (atomic_load(&_unpaced) || self.benchFrameRate || atomic_load(&_benchOutput)) return;
+    if (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateCritical) {
+        [self stopDVFSWake];
+        return;
+    }
+    atomic_store(&_dvfsCancelled, false);
+    double wall = CACurrentMediaTime();
+    double cooldown = 0, probeUs = 0, probeAt = 0, minUs = 0;
+    os_unfair_lock_lock(&_cadenceLock);
+    cooldown = _dvfsCooldownUntil;
+    probeUs = _lastProbeUs;
+    probeAt = _lastProbeAt;
+    minUs = _minProbeUs;
+    os_unfair_lock_unlock(&_cadenceLock);
+    if (wall < cooldown) return;
+
+    double fps = (double)dFrames / dt;
+    double target = (double)MAX(atomic_load(&_generate) ? atomic_load(&_gameRate) : atomic_load(&_frameRate), 1);
+    double busyPct = (double)dBusyNs / 1e7 / dt;
+    if (fps < 8.0 || fps >= target * 0.88 || busyPct < 65.0) {
+        os_unfair_lock_lock(&_cadenceLock);
+        _dvfsLowStreak = 0;
+        os_unfair_lock_unlock(&_cadenceLock);
+        return;
+    }
+
+    int streak = 0;
+    os_unfair_lock_lock(&_cadenceLock);
+    streak = ++_dvfsLowStreak;
+    os_unfair_lock_unlock(&_cadenceLock);
+    if (probeUs <= 0 || wall - probeAt > 2.5) {
+        [self runDVFSProbeWithCompletion:nil];
+        return;
+    }
+    if (streak < 2) return;
+
+    // Trigger when AGX is parked at P0/P1 (>= 1.65x slower than observed peak and > 1150 us) while missing FPS.
+    double refUs = minUs > 100.0 ? minUs : 450.0;
+    double slowFloor = MAX(1150.0, refUs * 1.65);
+    if (probeUs > slowFloor) {
+        os_unfair_lock_lock(&_cadenceLock);
+        _dvfsResetBeforeUs = probeUs;
+        _dvfsResetFps = fps;
+        _dvfsResetTarget = target;
+        _dvfsResetBusyPct = busyPct;
+        if (_dvfsResetMs < 150) _dvfsResetMs = 200;
+        os_unfair_lock_unlock(&_cadenceLock);
+        atomic_store(&_dvfsResetPending, true);
+    }
+}
+
 - (void)refreshTick:(CADisplayLink *)link {
     // The refresh now (iOS gives a rate near the one asked for, as it can, and lowers it when hot or in Low Power Mode).
     CFTimeInterval period = link.targetTimestamp - link.timestamp;
     long hz = period > 0 ? lround(1.0 / period) : 0;
     if (hz >= 10 && hz <= 240) atomic_store(&_refreshRate, hz);
+    [self checkDVFSWake:link.timestamp];
     // Every 5 seconds: how often the screen really refreshed, and whether iOS holds the phone back (heat and Low Power
     // Mode both lower the refresh rate and the processors' speed).
     _ticks++;
@@ -1948,6 +2211,8 @@ static double wait_first(double total, int factor, double display) {
         if (passes && self.log) self.log([@"MD NATIVE screen: " stringByAppendingString:passes]);
     }
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 1000000000u) return;
+    [self stopDVFSWake];
+    _dvfsCheckAt = 0;
     [_rateLink invalidate];
     _rateLink = nil;
     _ticks = 0;
@@ -2040,12 +2305,18 @@ static double wait_first(double total, int factor, double display) {
     MDRFB *rfb = self.rfb;
     CGSize size = self.frameSize;
     if (!size.width || !rfb) {
-        if (!buttons) _buttons = 0;
+        if (!buttons) {
+            _buttons = 0;
+            atomic_store_explicit(&gScreenTouchDown, false, memory_order_relaxed);
+        }
         return;
     }
     CGFloat scale = MIN(self.bounds.size.width / size.width, self.bounds.size.height / size.height);
     if (scale <= 0) {
-        if (!buttons) _buttons = 0;
+        if (!buttons) {
+            _buttons = 0;
+            atomic_store_explicit(&gScreenTouchDown, false, memory_order_relaxed);
+        }
         return;
     }
     CGPoint p = [touch locationInView:self];
@@ -2053,12 +2324,13 @@ static double wait_first(double total, int factor, double display) {
     CGFloat y = (p.y - (self.bounds.size.height - size.height * scale) / 2) / scale;
     if (buttons && !_buttons && (x < 0 || x >= size.width || y < 0 || y >= size.height)) return;
     _buttons = buttons;
+    atomic_store_explicit(&gScreenTouchDown, buttons != 0, memory_order_relaxed);
     uint16_t px = (uint16_t)MIN(MAX(x, 0), size.width - 1), py = (uint16_t)MIN(MAX(y, 0), size.height - 1);
     _lastPx = px;
     _lastPy = py;
     // The first presses and releases are logged, and every failed send, to tell lost input from a stuck server.
     BOOL edge = buttons != 1 || touch.phase == UITouchPhaseBegan;
-    BOOL logThis = edge && _logged < 6;
+    BOOL logThis = edge && _logged < 24;
     if (logThis) _logged++;
     void (^log)(NSString *) = self.log;
     dispatch_async(self.input, ^{
@@ -2071,7 +2343,11 @@ static double wait_first(double total, int factor, double display) {
 }
 - (void)releaseTouch {
     if (!_buttons) return;
+    [self forceReleaseRFBButtons];
+}
+- (void)forceReleaseRFBButtons {
     _buttons = 0;
+    atomic_store_explicit(&gScreenTouchDown, false, memory_order_relaxed);
     MDRFB *rfb = self.rfb;
     if (!rfb) return;
     uint16_t px = _lastPx, py = _lastPy;
@@ -2295,6 +2571,8 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     [self arrangeActions:NO];
 
     _screen = [Screen new];
+    gActiveScreen = _screen;
+    pinguin_gamepad_set_touch_hooks(screen_is_touch_down, screen_force_release_rfb);
     md_native_set_presenter(present_frame, (__bridge void *)_screen);
     _screen.backgroundColor = UIColor.blackColor;
     _screen.userInteractionEnabled = YES;
@@ -2652,6 +2930,7 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     if (notification.object == self.view.window.windowScene) {
         [_hud showMetrics:0];
         [_screen releaseTouch];
+        [_screen stopDVFSWake];
         pinguin_gamepad_release();
     }
 }
