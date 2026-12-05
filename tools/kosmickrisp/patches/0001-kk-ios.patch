@@ -1,0 +1,88 @@
+diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
+index b02191c..3e1af78 100644
+--- a/src/kosmickrisp/bridge/mtl_device.m
++++ b/src/kosmickrisp/bridge/mtl_device.m
+@@ -13,6 +13,7 @@
+ #include <Metal/MTL4Counters.h>
+ #include <Metal/MTLCaptureManager.h>
+ #include <Metal/MTLDevice.h>
++#include <TargetConditionals.h>
+ 
+ /* Device creation */
+ mtl_device *
+@@ -21,6 +22,14 @@ mtl_device_create()
+    mtl_device *device = nil;
+ 
+    @autoreleasepool {
++#if TARGET_OS_IPHONE
++      /* iOS has a single GPU and no MTLCopyAllDevices. */
++      id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
++      if (dev != nil && [dev supportsFamily:MTLGPUFamilyMetal4])
++         device = (mtl_device *)dev;
++      else
++         [dev release];
++#else
+       NSArray<id<MTLDevice>> *devs = [MTLCopyAllDevices() autorelease];
+       uint32_t device_count = [devs count];
+       
+@@ -30,6 +39,7 @@ mtl_device_create()
+             break;
+          }
+       }
++#endif
+    }
+ 
+    return device;
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+index e12ee6b..92f91c7 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -14,8 +14,48 @@
+ #include "util/u_memory.h"
+ 
+ #if DETECT_OS_APPLE
++#include <TargetConditionals.h>
+ #include <mach/mach_init.h>
++#if TARGET_OS_IPHONE
++/* iOS has no mach_vm.h; the vm_ routines take the same 64-bit values on arm64. */
++#include <mach/vm_map.h>
++
++static inline kern_return_t
++mach_vm_remap(vm_map_t target, mach_vm_address_t *address, mach_vm_size_t size,
++              mach_vm_offset_t mask, int flags, vm_map_t src_task,
++              mach_vm_address_t src_address, boolean_t copy, vm_prot_t *cur,
++              vm_prot_t *max, vm_inherit_t inheritance)
++{
++   vm_address_t addr = (vm_address_t)*address;
++   kern_return_t ret = vm_remap(target, &addr, (vm_size_t)size, (vm_address_t)mask,
++                                flags, src_task, (vm_address_t)src_address, copy,
++                                cur, max, inheritance);
++   *address = addr;
++   return ret;
++}
++
++static inline kern_return_t
++mach_vm_map(vm_map_t target, mach_vm_address_t *address, mach_vm_size_t size,
++            mach_vm_offset_t mask, int flags, mem_entry_name_port_t object,
++            memory_object_offset_t offset, boolean_t copy, vm_prot_t cur,
++            vm_prot_t max, vm_inherit_t inheritance)
++{
++   vm_address_t addr = (vm_address_t)*address;
++   kern_return_t ret = vm_map(target, &addr, (vm_size_t)size, (vm_address_t)mask,
++                              flags, object, (vm_offset_t)offset, copy, cur, max,
++                              inheritance);
++   *address = addr;
++   return ret;
++}
++
++static inline kern_return_t
++mach_vm_deallocate(vm_map_t target, mach_vm_address_t address, mach_vm_size_t size)
++{
++   return vm_deallocate(target, (vm_address_t)address, (vm_size_t)size);
++}
++#else
+ #include <mach/mach_vm.h>
++#endif
+ #endif /* DETECT_OS_APPLE */
+ 
+ VkResult

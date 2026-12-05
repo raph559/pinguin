@@ -1,0 +1,27 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index f9a98f9..5fc03d3 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -1029,13 +1029,19 @@ kk_cmd_buffer_flush_push_descriptors(struct kk_cmd_buffer *cmd,
+ {
+    u_foreach_bit(set_idx, desc->push_dirty) {
+       struct kk_push_descriptor_set *push_set = desc->push[set_idx];
+-      struct kk_ptr push_gpu = kk_pool_upload(
+-         cmd, push_set->data, sizeof(push_set->data), KK_MIN_UBO_ALIGNMENT);
++      /* Upload what the layout uses, not the whole set storage. */
++      uint32_t size = sizeof(push_set->data);
++      if (push_set->layout != NULL)
++         size = MIN2(MAX2(push_set->layout->non_variable_descriptor_buffer_size,
++                          KK_MIN_UBO_ALIGNMENT),
++                     sizeof(push_set->data));
++      struct kk_ptr push_gpu =
++         kk_pool_upload(cmd, push_set->data, size, KK_MIN_UBO_ALIGNMENT);
+       if (unlikely(!push_gpu.gpu))
+          return;
+ 
+       desc->root.sets[set_idx] = push_gpu.gpu;
+-      desc->set_sizes[set_idx] = sizeof(push_set->data);
++      desc->set_sizes[set_idx] = size;
+    }
+ 
+    desc->root_dirty = true;

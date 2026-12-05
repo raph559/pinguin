@@ -4,6 +4,21 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 226
+
+- Our own build of Mesa's KosmicKrisp instead of UTM's (`tools/kosmickrisp/`): Mesa main `14a8017` (2026-12-05), Linux precompile tools in Docker (Debian trixie, LLVM 19), the driver cross-compiled for arm64 iOS 26 with the iOS 27 SDK. `package.py` embeds it when `$MD_NATIVE_CACHE/kosmickrisp/vulkan_kosmickrisp.framework` exists (`PINGUIN_UTM_KOSMICKRISP=1` takes UTM's). No zstd dependency.
+- Patches (`tools/kosmickrisp/patches/`):
+  - `0001` iOS: the single GPU from `MTLCreateSystemDefaultDevice` (no `MTLCopyAllDevices`), `vm_remap`/`vm_map`/`vm_deallocate` for the missing `mach_vm.h`.
+  - `0002` counters read by Pinguin (`kk_pinguin_stats`): draws, draws unrolled by reason, vertex stages run as compute, render passes broken for compute, render encoders, commits, GPU time of the commits, re-recorded command buffers. They end the `vulkan per second` line (`vk/host_vk.c`).
+  - `0003` a command buffer keeps its `MTL4CommandAllocator` until it is reset or destroyed, then resets it (before, allocators went back to the pool at end of recording and were never reset).
+  - `0004` the residency set is committed only after allocations were added or removed, not at every submit.
+  - `0005` no heap allocation per `vkCmdDrawMulti*EXT` call for up to 16 draws.
+  - `0006` a push descriptor set uploads its layout's size, not 2 KiB.
+- iPhone 16 Pro, Minecraft bench (`default+repeat-world+120+kosmickrisp`, profiled): much slower than UTM's KosmicKrisp in 225 (11-28 fps drawn against 43, and about 1 frame a second displayed in the still scenes; the bench did not finish its frame record). The counters show why KosmicKrisp is slow for Minecraft:
+  - Almost every draw runs its vertex stage as compute and breaks the render pass: about 8 500 of 8 800 draws a second in the world. Zink hands `GL_QUADS` to drivers with geometry shaders and triangle fans as quads with a generated geometry shader (`zink_screen.c`, `supported_prim_modes`). KosmicKrisp runs geometry shaders as compute, ending and restarting the Metal render pass around each draw. Without geometry shaders (MoltenVK) Zink turns quads into triangles on the CPU.
+  - KosmicKrisp's GPU time is 0.7 s a second (64 ms a frame at 11 fps).
+  - Unrolled draws are few: triangle fans 0-71 a second, flat shading with the last vertex provoking 43-160 a second.
+
 ### Build 225
 
 - Fewer words added by the ARM64 translator (`core/translate.c`, `core/a64.c`, `core/entry_darwin.S`, `core/entry_linux.S`):

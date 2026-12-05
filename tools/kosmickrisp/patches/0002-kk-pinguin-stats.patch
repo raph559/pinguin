@@ -1,0 +1,187 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index ed10963..40660ce 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "kk_cmd_buffer.h"
++#include "kk_pinguin_stats.h"
+ 
+ #include "kk_buffer.h"
+ #include "kk_cmd_pool.h"
+@@ -326,6 +327,7 @@ kk_cmd_flush_pending_barriers(struct kk_cmd_buffer *cmd,
+ void
+ cs_start_render(struct kk_cmd_buffer *cmd)
+ {
++   kk_pinguin_count(KK_STAT_RENDER_ENCODERS, 1u);
+    struct kk_graphics_state *state = &cmd->state.gfx;
+    uint32_t view_mask = state->render.view_mask;
+    assert(state->render_pass_descriptor);
+@@ -385,6 +387,7 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+ {
+    /* If we are inside render, we need to force a restart later */
+    if (cmd->metal.render) {
++      kk_pinguin_count(KK_STAT_RENDER_BREAKS, 1u);
+       kk_apply_attachment_store_ops(cmd, true);
+       mtl_barrier_after_stages(cmd->metal.render, MTL_STAGE_FRAGMENT,
+                                MTL_STAGE_FRAGMENT,
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 011ce25..f7b04f4 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -11,6 +11,7 @@
+ 
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
++#include "kk_pinguin_stats.h"
+ #include "kk_format.h"
+ #include "kk_image_view.h"
+ #include "kk_instance.h"
+@@ -2063,14 +2064,21 @@ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+       return false;
+ 
+    /* Metal does not support triangle fans */
++   enum kk_pinguin_stat reason;
+    if (data->prim == MESA_PRIM_TRIANGLE_FAN)
+-      return true;
+-
+-   /* Check for remaining unroll conditions */
+-   return requires_unroll_index_promotion(data) ||
+-          requires_unroll_robustness(cmd, data) ||
+-          requires_unroll_restart(cmd, data) ||
+-          requires_unroll_flatshade(cmd, data);
++      reason = KK_STAT_UNROLL_FAN;
++   else if (requires_unroll_index_promotion(data))
++      reason = KK_STAT_UNROLL_INDEX;
++   else if (requires_unroll_robustness(cmd, data))
++      reason = KK_STAT_UNROLL_ROBUST;
++   else if (requires_unroll_restart(cmd, data))
++      reason = KK_STAT_UNROLL_RESTART;
++   else if (requires_unroll_flatshade(cmd, data))
++      reason = KK_STAT_UNROLL_FLAT;
++   else
++      return false;
++   kk_pinguin_count(reason, 1u);
++   return true;
+ }
+ 
+ static uint64_t
+@@ -2466,7 +2474,11 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+    bool geom = cmd->state.shaders[MESA_SHADER_GEOMETRY];
+    bool fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+ 
++   kk_pinguin_count(KK_STAT_DRAWS, data->draw_count);
+    bool draw_requires_unroll = requires_unroll(cmd, data);
++   if (!draw_requires_unroll &&
++       (mesa_prim_has_adjacency(data->prim) || tess || geom))
++      kk_pinguin_count(KK_STAT_COMPUTE_VERTEX, 1u);
+    if (draw_requires_unroll || mesa_prim_has_adjacency(data->prim) || tess ||
+        geom) {
+       /* Do a barrier here because the vertex shader is now executed as a
+diff --git a/src/kosmickrisp/vulkan/kk_pinguin_stats.h b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+new file mode 100644
+index 0000000..45356b8
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+@@ -0,0 +1,40 @@
++/*
++ * Copyright 2026 Pinguin
++ * SPDX-License-Identifier: MIT
++ */
++
++/* Counters for Pinguin's Vulkan report: where KosmicKrisp turns a draw into extra GPU work. Read and cleared by
++ * kk_pinguin_stats(), which the host looks up with dlsym. */
++#ifndef KK_PINGUIN_STATS_H
++#define KK_PINGUIN_STATS_H
++
++#include <stdint.h>
++
++enum kk_pinguin_stat {
++   KK_STAT_DRAWS,
++   KK_STAT_UNROLL_FAN,
++   KK_STAT_UNROLL_INDEX,
++   KK_STAT_UNROLL_ROBUST,
++   KK_STAT_UNROLL_RESTART,
++   KK_STAT_UNROLL_FLAT,
++   KK_STAT_COMPUTE_VERTEX,    /* adjacency, tessellation or geometry run as compute */
++   KK_STAT_RENDER_BREAKS,     /* a render encoder ended for compute work and restarted later */
++   KK_STAT_RENDER_ENCODERS,
++   KK_STAT_COMMITS,
++   KK_STAT_GPU_NS,
++   KK_STAT_RERECORDS,
++   KK_STAT_COUNT = 16,
++};
++
++extern uint64_t kk_pinguin_counters[KK_STAT_COUNT];
++
++/* Copies the counters into out[KK_STAT_COUNT] and clears them (exported for Pinguin). */
++void kk_pinguin_stats(uint64_t *out);
++
++static inline void
++kk_pinguin_count(enum kk_pinguin_stat stat, uint64_t n)
++{
++   __atomic_fetch_add(&kk_pinguin_counters[stat], n, __ATOMIC_RELAXED);
++}
++
++#endif
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 5509318..0685974 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -12,12 +12,31 @@
+ #include "kk_entrypoints.h"
+ #include "kk_physical_device.h"
+ #include "kk_sync.h"
++#include "kk_pinguin_stats.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/vk_to_mtl_map.h"
+ 
+ #include "vk_cmd_queue.h"
+ 
++uint64_t kk_pinguin_counters[KK_STAT_COUNT];
++
++/* Copies the counters into out[KK_STAT_COUNT] and clears them. */
++__attribute__((visibility("default"))) void
++kk_pinguin_stats(uint64_t *out)
++{
++   for (unsigned i = 0; i < KK_STAT_COUNT; i++)
++      out[i] = __atomic_exchange_n(&kk_pinguin_counters[i], 0u, __ATOMIC_RELAXED);
++}
++
++static void
++count_commit(const struct mtl_feedback_data *data)
++{
++   kk_pinguin_count(KK_STAT_COMMITS, 1u);
++   if (data->gpu_end > data->gpu_start)
++      kk_pinguin_count(KK_STAT_GPU_NS, (uint64_t)((data->gpu_end - data->gpu_start) * 1e9));
++}
++
+ struct kk_commit_data {
+    struct kk_queue *queue;
+    struct kk_cmd_buffer *cmd;
+@@ -53,6 +72,7 @@ check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
+ static void
+ commit_callback(struct mtl_feedback_data *data)
+ {
++   count_commit(data);
+    check_device_lost((struct kk_device *)data->user_data, data);
+ }
+ 
+@@ -63,6 +83,7 @@ rerecord_commit_callback(struct mtl_feedback_data *data)
+    struct kk_queue *queue = commit->queue;
+    struct kk_device *dev = kk_queue_device(queue);
+ 
++   count_commit(data);
+    check_device_lost(dev, data);
+ 
+    /* Completion callbacks are called from multiple threads, so we need to
+@@ -128,6 +149,7 @@ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+    }
+ 
+    rerecord = container_of(vk_cmd, struct kk_cmd_buffer, vk);
++   kk_pinguin_count(KK_STAT_RERECORDS, 1u);
+    VkCommandBuffer rerecord_handle = kk_cmd_buffer_to_handle(rerecord);
+    const VkCommandBufferBeginInfo begin_info = {
+       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,

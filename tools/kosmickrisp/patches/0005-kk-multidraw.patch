@@ -1,0 +1,64 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index f7b04f4..e912b45 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -2620,9 +2620,16 @@ kk_CmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+       &cmd->vk.dynamic_graphics_state;
+ 
+    /* Build final draw list from parameters */
+-   struct kk_draw_command *data =
+-      rzalloc_size(NULL, sizeof(struct kk_draw_command) +
+-                            sizeof(VkDrawIndirectCommand) * (drawCount - 1u));
++   union {
++      struct kk_draw_command command;
++      uint8_t bytes[sizeof(struct kk_draw_command) + sizeof(VkDrawIndirectCommand) * 15u];
++   } small;
++   size_t data_size = sizeof(struct kk_draw_command) + sizeof(VkDrawIndirectCommand) * (drawCount - 1u);
++   struct kk_draw_command *data = &small.command;
++   if (data_size <= sizeof(small))
++      memset(&small, 0, data_size);
++   else
++      data = rzalloc_size(NULL, data_size);
+    if (!data) {
+       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+       return;
+@@ -2656,7 +2663,8 @@ kk_CmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+    if (data->draw_count > 0)
+       kk_draw(cmd, data);
+ 
+-   ralloc_free(data);
++   if (data != &small.command)
++      ralloc_free(data);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+@@ -2714,9 +2722,16 @@ kk_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+       &cmd->vk.dynamic_graphics_state;
+ 
+    /* Build final draw list from parameters */
+-   struct kk_draw_command *data = ralloc_size(
+-      NULL, sizeof(struct kk_draw_command) +
+-               sizeof(VkDrawIndexedIndirectCommand) * (drawCount - 1u));
++   union {
++      struct kk_draw_command command;
++      uint8_t bytes[sizeof(struct kk_draw_command) + sizeof(VkDrawIndexedIndirectCommand) * 15u];
++   } small;
++   size_t data_size = sizeof(struct kk_draw_command) + sizeof(VkDrawIndexedIndirectCommand) * (drawCount - 1u);
++   struct kk_draw_command *data = &small.command;
++   if (data_size <= sizeof(small))
++      (void)0;
++   else
++      data = ralloc_size(NULL, data_size);
+    if (!data) {
+       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+       return;
+@@ -2755,7 +2770,8 @@ kk_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+    if (data->draw_count > 0)
+       kk_draw(cmd, data);
+ 
+-   ralloc_free(data);
++   if (data != &small.command)
++      ralloc_free(data);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL

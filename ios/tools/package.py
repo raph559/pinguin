@@ -112,7 +112,15 @@ def embed_graphics(app):
                 continue
             copied.add(name)
             folder = name + ".framework/"
-            for member in members:
+            own = NATIVE_CACHE / "kosmickrisp" / folder
+            if name == "vulkan_kosmickrisp" and own.is_dir() and not os.environ.get("PINGUIN_UTM_KOSMICKRISP"):
+                # Our build of Mesa's KosmicKrisp (tools/kosmickrisp/build-kosmickrisp.sh) instead of UTM's.
+                shutil.copytree(own, app / "Frameworks" / folder, dirs_exist_ok=True)
+                print(f"KosmicKrisp: own build of Mesa {(own / 'MESA_COMMIT').read_text().strip()[:12]}", flush=True)
+                members_used = []
+            else:
+                members_used = members
+            for member in members_used:
                 if member.startswith(prefix + folder) and not member.endswith("/"):
                     dest = app / "Frameworks" / member[len(prefix):]
                     dest.parent.mkdir(parents=True, exist_ok=True)

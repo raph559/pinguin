@@ -1438,6 +1438,10 @@ int md_vk_pass_trace_line(char *out, size_t cap) {
     return more;
 }
 
+// Pinguin's KosmicKrisp build counts the draws it turns into extra GPU work (tools/kosmickrisp/patches/0002), and the
+// GPU time of its commits; NULL with MoltenVK or UTM's KosmicKrisp.
+static void (*kk_stats)(uint64_t *out);
+
 // Calls of each kind a second over the last host call report's window (md_native_hostcall_window_calls), and what the
 // dynamic render passes loaded and stored: what a frame asks of the GPU beside its pixels.
 void md_vk_call_report(char *out, size_t cap, double seconds) {
@@ -1472,6 +1476,18 @@ void md_vk_call_report(char *out, size_t cap, double seconds) {
                               (double)count / seconds, (double)pixels / (double)count / 1e6, color_loads / 1e6 / seconds,
                               color_clears / 1e6 / seconds, color_stores / 1e6 / seconds, depth_loads / 1e6 / seconds,
                               depth_clears / 1e6 / seconds, depth_stores / 1e6 / seconds);
+    void (*stats)(uint64_t *) = __atomic_load_n(&kk_stats, __ATOMIC_ACQUIRE);
+    if (stats && n + 300 < cap) {
+        // The order of enum kk_pinguin_stat.
+        uint64_t c[16];
+        stats(c);
+        double s = seconds;
+        n += (size_t)snprintf(out + n, cap - n, " kosmickrisp: draws %.0f, unrolled fan %.0f index %.0f robust %.0f "
+                                                "restart %.0f flat %.0f, vertex as compute %.0f, render pass breaks %.0f, "
+                                                "render encoders %.0f, commits %.0f, GPU busy %.1f ms, re-recorded %.0f,",
+                              c[0] / s, c[1] / s, c[2] / s, c[3] / s, c[4] / s, c[5] / s, c[6] / s, c[7] / s, c[8] / s,
+                              c[9] / s, c[10] / 1e6 / s, c[11] / s);
+    }
     if (out[n - 1] == ',') out[n - 1] = 0;
 }
 
@@ -1599,6 +1615,7 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
         negotiate(&ver);
     }
     image_texture = (void (*)(void *, void **))dlsym(vulkan, "vkGetMTLTextureMVK");
+    __atomic_store_n(&kk_stats, (void (*)(uint64_t *))dlsym(vulkan, "kk_pinguin_stats"), __ATOMIC_RELEASE);
     instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetInstanceProcAddr");
     if (!instance_proc) instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vk_icdGetInstanceProcAddr");
     device_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetDeviceProcAddr");
