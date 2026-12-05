@@ -4,6 +4,24 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 232
+
+- KosmicKrisp shader/pipeline caching, memory reduction, and live telemetry (`tools/kosmickrisp/patches/0008-kk-stats-mem-compile-union.patch`, `0009-kk-pipeline-cache.patch`, `0010-kk-heap-and-disk-cache.patch`, `tools/kosmickrisp/build-kosmickrisp.sh`, `vk/host_vk.c`, `ios/App/PinguinEngine.m`):
+  - Persistent Metal 4 binary archive cache (`0009`, `src/kosmickrisp/bridge/mtl_compiler.m`): wires `MTL4PipelineDataSetSerializer` (`MTL4PipelineDataSetSerializerConfigurationCaptureBinaries`) and loads persisted `MTL4Archive` chunks from `<NSCachesDirectory>/kosmickrisp-archives/v1-<gpu>-<os>/` (up to 12 chunks). Lock-free archive lookup before compiler invocation, `pthread_rwlock_t` for parallel compiles against debounced 4 s background flushes, sequential atomic chunk files (`.tmp` + `rename()`), and `atexit` flush (`MD_KK_NO_ARCHIVE=1` disables it).
+  - Mesa disk shader cache enabled (`-Dshader-cache=enabled` in `build-kosmickrisp.sh`, `0010`): sets `MESA_SHADER_CACHE_DIR` to `<NSCachesDirectory>/kosmickrisp-mesa-cache` in `mtl_device.m` when unset and wires `pdev->vk.disk_cache = disk_cache_create(...)` in `kk_physical_device.c` so SPIR-V → NIR → MSL translation is skipped on warm runs.
+  - Permanent scratch heap cut from 128 MiB to 8 MiB (`0010`, `kk_cmd_draw.c`, `KK_HEAP_SIZE_MB` overrides in `[2..256]`): removes ~120 MiB of permanently allocated GPU memory previously triggered by menu triangle-fan unrolls and left idle in gameplay.
+  - Extended `kk_pinguin_stats` to 32 counters (`0008`, `vk/host_vk.c`, `ios/App/PinguinEngine.m` buffer 1024 → 1536 bytes): unioned overlapping `[gpu_start, gpu_end]` commit spans for `GPU busy`, live gauges for `MTLDevice.currentAllocatedSize`, BO bytes/counts by category (`dev`, `cmd`, `desc`, `heap`), live `MTL4CommandAllocator`s, and per-stage shader compile breakdown (`vkcache`, `archive`, `nir`, `mtllib`, `pso`).
+  - Investigated the earlier "+400 MB `tag[100]`" discrepancy against MoltenVK: `kk_bo_map_placed` uses `mach_vm_remap(..., copy=false)` to alias pages, which `vm_region_recurse_64` counts twice in Pinguin's virtual breakdown; real Jetsam `phys_footprint` is within +6–8 MB of MoltenVK on both Godot and Minecraft.
+- iPhone 16 Pro, native Vulkan Godot 4.7.2 (`Upload Labs`, Forward+), KosmicKrisp 232 warm (`b232_godot_kk_2`) vs KosmicKrisp 230 cold (`b230_godot_kk`) and MoltenVK 230 (`b230_godot_mvk`):
+  - `vkCreateComputePipelines` (190×): 43 ms total (longest 1 ms) vs 110 621 ms cold on 230 and 375 ms (longest 13 ms) on MoltenVK — 8.7× faster than MoltenVK and 2 572× faster than cold 230.
+  - Warm cache stats: 0 cold compiles in the first 10 s (206 Mesa `vkcache` hits, 213 Metal 4 `archive` hits, `nir 0 ms`, `mtllib 18 ms`, `pso 24 ms`, 0 disk writes); first frame at 6.9 s and first present batch at 11.9 s (MoltenVK: 6.7 s / 11.7 s; cold 230: 29.9 s / 34.9 s).
+  - Real Jetsam RAM (`phys_footprint` peak / Jetsam free): 1 681 MB / 4 462 MB vs MoltenVK 1 675 MB / 4 468 MB (+6 MB). Power 1.84 W vs 1.66 W (0 % battery delta on both).
+- iPhone 16 Pro, same-temperature Minecraft bench (`default+repeat-world+120`, profiled), KosmicKrisp 232 (30.29 °C) vs KosmicKrisp 230 (29.39 °C) and MoltenVK 230 (30.19 °C):
+  - FPS avg 117.8 (Vulkan log 104.7, median 120.0) vs MoltenVK 118.1 (102.7, 120.0); 1 % low 42.28 fps (+36 % from 230's 30.99, vs MoltenVK 45.80); 0.1 % low 13.53 fps (230: 9.60, MoltenVK: 15.51).
+  - Frametime p99 8.34 ms (down from 230's 16.67 ms, matching MoltenVK's 8.34 ms); frametime max 150.0 ms (MoltenVK 250.0 ms); menu → world 15.10 s (MoltenVK 16.70 s); second walk longest wait 17 ms (MoltenVK 26 ms), CPU 1.12 cores (MoltenVK 1.18).
+  - Real Jetsam RAM (`phys_footprint` avg / peak / Jetsam free): 1 898.5 MB / 2 076 MB / 4 067 MB (-167 MB peak vs 230's 2 243 MB; within +8 MB of MoltenVK's 1 878.6 MB / 2 068 MB / 4 075 MB).
+  - Unioned GPU busy at 120 fps: 641–703 ms/s (5.35–5.86 ms/frame, matching MoltenVK's 5.0–6.4 ms/frame). Power (first 232 Minecraft run, also writing 3 pipeline archives): in-game (30 s+) 6.59 W vs MoltenVK 6.43 W, steady pass 2 (110 s+) 5.39 W vs 5.33 W. Clean exit: 168/168 objects reclaimed in 23.5 ms, post-exit `tag[100] = 1 MB`.
+
 ### Build 230
 
 - Zink on KosmicKrisp parity with MoltenVK (`vk/guest_vulkan.c`, `selftest/vkprobe.c`, `tools/mesa/patches/0008-zink-kosmickrisp-no-triangle-fans.patch`, `ios/App/PinguinEngine.m`):

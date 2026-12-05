@@ -1,0 +1,380 @@
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -6,12 +6,175 @@
+ 
+ #include "mtl_compiler.h"
+ #include "mtl_format.h"
+-
++#include "kk_pinguin_stats.h"
++
++#include <Metal/MTL4Archive.h>
++#include <Metal/MTL4Compiler.h>
+ #include <Metal/MTL4ComputePipeline.h>
+ #include <Metal/MTL4LibraryDescriptor.h>
+ #include <Metal/MTL4LibraryFunctionDescriptor.h>
++#include <Metal/MTL4PipelineDataSetSerializer.h>
+ #include <Metal/MTL4RenderPipeline.h>
+ #include <Metal/MTLDevice.h>
++
++#include <dispatch/dispatch.h>
++#include <objc/runtime.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++static char kk_cache_assoc_key;
++
++@interface KKPinguinCompilerCache : NSObject {
++@public
++   pthread_rwlock_t rwlock;
++   id<MTL4PipelineDataSetSerializer> serializer;
++   NSArray<id<MTL4Archive>> *archives;
++   MTL4CompilerTaskOptions *taskOptions;
++   NSString *sessionPrefix;
++   dispatch_queue_t flushQueue;
++   uint64_t lastMissNs;
++   uint32_t chunkSeq;
++   int dirty;
++   int flushScheduled;
++   int closed;
++}
++- (void)markDirtyAndScheduleFlush;
++- (void)flushNow;
++@end
++
++static pthread_mutex_t g_kk_cache_lock = PTHREAD_MUTEX_INITIALIZER;
++static KKPinguinCompilerCache *g_kk_active_cache = nil;
++static int g_kk_atexit_registered = 0;
++
++static void
++kk_atexit_flush(void)
++{
++   pthread_mutex_lock(&g_kk_cache_lock);
++   KKPinguinCompilerCache *cache = g_kk_active_cache;
++   g_kk_active_cache = nil;
++   pthread_mutex_unlock(&g_kk_cache_lock);
++   if (cache) {
++      [cache flushNow];
++      [cache release];
++   }
++}
++
++static NSString *
++kk_sanitize_component(NSString *inStr)
++{
++   NSMutableString *out = [NSMutableString stringWithCapacity:inStr.length];
++   for (NSUInteger i = 0; i < inStr.length; i++) {
++      unichar c = [inStr characterAtIndex:i];
++      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++          (c >= '0' && c <= '9') || c == '-' || c == '_') {
++         [out appendFormat:@"%C", c];
++      } else {
++         [out appendString:@"_"];
++      }
++   }
++   return out;
++}
++
++@implementation KKPinguinCompilerCache
++
++- (void)flushNow
++{
++   if (!serializer || !sessionPrefix)
++      return;
++   if (!__atomic_exchange_n(&dirty, 0, __ATOMIC_ACQ_REL))
++      return;
++
++   @autoreleasepool {
++      pthread_rwlock_wrlock(&rwlock);
++      uint32_t seq = ++chunkSeq;
++      NSString *chunkPath = [NSString stringWithFormat:@"%@-%u.mtlarc", sessionPrefix, seq];
++      NSString *tmpPath = [chunkPath stringByAppendingString:@".tmp"];
++      NSURL *tmpURL = [NSURL fileURLWithPath:tmpPath];
++      NSError *err = nil;
++      BOOL ok = [serializer serializeAsArchiveAndFlushToURL:tmpURL error:&err];
++      pthread_rwlock_unlock(&rwlock);
++
++      if (ok) {
++         struct stat st;
++         if (stat(tmpPath.fileSystemRepresentation, &st) == 0 && st.st_size > 0) {
++            if (rename(tmpPath.fileSystemRepresentation, chunkPath.fileSystemRepresentation) == 0) {
++               fprintf(stderr, "kosmickrisp: saved pipeline archive #%u (%llu KB)\n",
++                       seq, (unsigned long long)(st.st_size / 1024));
++            } else {
++               unlink(tmpPath.fileSystemRepresentation);
++            }
++         } else {
++            unlink(tmpPath.fileSystemRepresentation);
++         }
++      } else {
++         unlink(tmpPath.fileSystemRepresentation);
++         if (err)
++            fprintf(stderr, "kosmickrisp: pipeline archive flush failed: %s\n",
++                    err.localizedDescription.UTF8String);
++      }
++   }
++}
++
++- (void)scheduleFlushAfterMs:(int64_t)delayMs
++{
++   [self retain];
++   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMs * NSEC_PER_MSEC),
++                  flushQueue, ^{
++      if (__atomic_load_n(&self->closed, __ATOMIC_ACQUIRE)) {
++         __atomic_store_n(&self->flushScheduled, 0, __ATOMIC_RELEASE);
++         [self release];
++         return;
++      }
++      uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++      uint64_t last = __atomic_load_n(&self->lastMissNs, __ATOMIC_ACQUIRE);
++      int64_t quietMs = (now > last) ? (int64_t)((now - last) / 1000000ULL) : 0;
++      if (quietMs < 3500) {
++         /* Still compiling a burst: defer flush until quiet. */
++         [self scheduleFlushAfterMs:(4000 - quietMs)];
++         [self release];
++         return;
++      }
++      __atomic_store_n(&self->flushScheduled, 0, __ATOMIC_RELEASE);
++      [self flushNow];
++      [self release];
++   });
++}
++
++- (void)markDirtyAndScheduleFlush
++{
++   if (!serializer || __atomic_load_n(&closed, __ATOMIC_ACQUIRE))
++      return;
++   __atomic_store_n(&lastMissNs, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), __ATOMIC_RELEASE);
++   __atomic_store_n(&dirty, 1, __ATOMIC_RELEASE);
++   if (__atomic_exchange_n(&flushScheduled, 1, __ATOMIC_ACQ_REL) == 0)
++      [self scheduleFlushAfterMs:4000];
++}
++
++- (void)dealloc
++{
++   __atomic_store_n(&closed, 1, __ATOMIC_RELEASE);
++   [self flushNow];
++   if (flushQueue)
++      dispatch_release(flushQueue);
++   [taskOptions release];
++   [archives release];
++   [serializer release];
++   [sessionPrefix release];
++   pthread_rwlock_destroy(&rwlock);
++   [super dealloc];
++}
++
++@end
++
++static KKPinguinCompilerCache *
++kk_get_cache(id<MTL4Compiler> comp)
++{
++   return (KKPinguinCompilerCache *)objc_getAssociatedObject(comp, &kk_cache_assoc_key);
++}
+ 
+ /* Compiler */
+ mtl_compiler *
+@@ -21,12 +184,95 @@
+       id<MTLDevice> dev = (id<MTLDevice>)device;
+ 
+       MTL4CompilerDescriptor *desc = [[MTL4CompilerDescriptor new] autorelease];
+-
+-      NSError *error;
++      KKPinguinCompilerCache *cache = nil;
++
++      if (getenv("MD_KK_NO_ARCHIVE") == NULL) {
++         NSString *cachesRoot = NSSearchPathForDirectoriesInDomains(
++            NSCachesDirectory, NSUserDomainMask, YES).firstObject;
++         if (cachesRoot.length > 0) {
++            NSString *key = [NSString stringWithFormat:@"v1-%@-%@",
++                             kk_sanitize_component(dev.name ?: @"gpu"),
++                             kk_sanitize_component(NSProcessInfo.processInfo.operatingSystemVersionString ?: @"os")];
++            NSString *dir = [[cachesRoot stringByAppendingPathComponent:@"kosmickrisp-archives"]
++                             stringByAppendingPathComponent:key];
++            NSFileManager *fm = [NSFileManager defaultManager];
++            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
++
++            NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:dir error:nil];
++            NSMutableArray<NSDictionary *> *files = [NSMutableArray array];
++            for (NSString *name in entries) {
++               if (![name hasSuffix:@".mtlarc"])
++                  continue;
++               NSString *full = [dir stringByAppendingPathComponent:name];
++               NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
++               NSDate *mtime = attrs[NSFileModificationDate] ?: [NSDate distantPast];
++               [files addObject:@{@"path": full, @"mtime": mtime}];
++            }
++            [files sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
++               return [b[@"mtime"] compare:a[@"mtime"]];
++            }];
++
++            NSMutableArray<id<MTL4Archive>> *loaded = [NSMutableArray array];
++            const NSUInteger maxArchives = 12;
++            for (NSUInteger i = 0; i < files.count; i++) {
++               NSString *full = files[i][@"path"];
++               if (loaded.count >= maxArchives) {
++                  [fm removeItemAtPath:full error:nil];
++                  continue;
++               }
++               NSError *aerr = nil;
++               id<MTL4Archive> arch = [dev newArchiveWithURL:[NSURL fileURLWithPath:full] error:&aerr];
++               if (arch) {
++                  [loaded addObject:arch];
++                  [arch release];
++               } else {
++                  [fm removeItemAtPath:full error:nil];
++               }
++            }
++
++            MTL4PipelineDataSetSerializerDescriptor *sdesc =
++               [[MTL4PipelineDataSetSerializerDescriptor new] autorelease];
++            sdesc.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
++            id<MTL4PipelineDataSetSerializer> ser = [dev newPipelineDataSetSerializerWithDescriptor:sdesc];
++            if (ser) {
++               desc.pipelineDataSetSerializer = ser;
++               cache = [KKPinguinCompilerCache new];
++               pthread_rwlock_init(&cache->rwlock, NULL);
++               cache->serializer = ser;
++               cache->archives = [[NSArray alloc] initWithArray:loaded];
++               if (loaded.count > 0) {
++                  cache->taskOptions = [MTL4CompilerTaskOptions new];
++                  cache->taskOptions.lookupArchives = cache->archives;
++               }
++               cache->sessionPrefix = [[NSString alloc] initWithFormat:@"%@/s-%lld-%d",
++                                       dir, (long long)time(NULL), (int)getpid()];
++               cache->flushQueue = dispatch_queue_create("io.pinguin.kk.archive", DISPATCH_QUEUE_SERIAL);
++               fprintf(stderr, "kosmickrisp: pipeline cache %lu archive(s) loaded\n",
++                       (unsigned long)cache->archives.count);
++            }
++         }
++      }
++
++      NSError *error = nil;
+       id<MTL4Compiler> compiler = [dev newCompilerWithDescriptor:desc error:&error];
+ 
+       if (compiler == nil) {
+          fprintf(stderr, "Failed to create MTL4Compiler: %s\n", [error.localizedDescription UTF8String]);
++         [cache release];
++         return nil;
++      }
++
++      if (cache) {
++         objc_setAssociatedObject(compiler, &kk_cache_assoc_key, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++         pthread_mutex_lock(&g_kk_cache_lock);
++         [g_kk_active_cache release];
++         g_kk_active_cache = [cache retain];
++         if (!g_kk_atexit_registered) {
++            g_kk_atexit_registered = 1;
++            atexit(kk_atexit_flush);
++         }
++         pthread_mutex_unlock(&g_kk_cache_lock);
++         [cache release];
+       }
+ 
+       return compiler;
+@@ -40,6 +286,7 @@
+                 enum mtl_math_mode math_mode,
+                 enum mtl_math_floating_point_functions math_fp_fns)
+ {
++   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    @autoreleasepool {
+       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
+       NSString *ns_src = [NSString stringWithCString:src encoding:NSASCIIStringEncoding];
+@@ -53,8 +300,10 @@
+       desc.source = ns_src;
+       desc.options = opts;
+ 
+-      NSError *error;
++      NSError *error = nil;
+       id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
++
++      kk_pinguin_count(KK_STAT_COMPILE_LIB_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+ 
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
+@@ -84,16 +333,39 @@
+                                mtl_function_descriptor *function,
+                                uint64_t max_total_threads_per_threadgroup)
+ {
++   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    @autoreleasepool {
+       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
++      KKPinguinCompilerCache *cache = kk_get_cache(comp);
+ 
+       MTL4ComputePipelineDescriptor *desc = [[MTL4ComputePipelineDescriptor new] autorelease];
+       desc.computeFunctionDescriptor = (MTL4FunctionDescriptor *)function;
+       desc.maxTotalThreadsPerThreadgroup = max_total_threads_per_threadgroup;
+ 
+-      NSError *error;
+-      id<MTLComputePipelineState> pipeline = [comp newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil
+-                                                                                   error:&error];
++      id<MTLComputePipelineState> pipeline = nil;
++      if (cache && cache->archives.count > 0) {
++         for (id<MTL4Archive> arch in cache->archives) {
++            pipeline = [arch newComputePipelineStateWithDescriptor:desc error:nil];
++            if (pipeline != nil) {
++               kk_pinguin_count(KK_STAT_COMPILE_ARCHIVE_HITS, 1u);
++               kk_pinguin_count(KK_STAT_COMPILE_PSO_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
++               return pipeline;
++            }
++         }
++      }
++
++      NSError *error = nil;
++      if (cache) pthread_rwlock_rdlock(&cache->rwlock);
++      pipeline = [comp newComputePipelineStateWithDescriptor:desc
++                                         compilerTaskOptions:(cache ? cache->taskOptions : nil)
++                                                       error:&error];
++      if (cache) {
++         pthread_rwlock_unlock(&cache->rwlock);
++         if (pipeline != nil)
++            [cache markDirtyAndScheduleFlush];
++      }
++
++      kk_pinguin_count(KK_STAT_COMPILE_PSO_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+ 
+       if (pipeline == nil) {
+          fprintf(stderr, "Failed to create MTLComputePipelineState: %s\n", [error.localizedDescription UTF8String]);
+@@ -187,13 +459,36 @@
+ mtl_render_pipeline_state *
+ mtl_new_render_pipeline(mtl_compiler *compiler, mtl_render_pass_descriptor *descriptor)
+ {
++   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    @autoreleasepool {
+       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
+       MTL4RenderPipelineDescriptor *desc = (MTL4RenderPipelineDescriptor *)descriptor;
++      KKPinguinCompilerCache *cache = kk_get_cache(comp);
++
++      id<MTLRenderPipelineState> pipeline = nil;
++      if (cache && cache->archives.count > 0) {
++         for (id<MTL4Archive> arch in cache->archives) {
++            pipeline = [arch newRenderPipelineStateWithDescriptor:desc error:nil];
++            if (pipeline != nil) {
++               kk_pinguin_count(KK_STAT_COMPILE_ARCHIVE_HITS, 1u);
++               kk_pinguin_count(KK_STAT_COMPILE_PSO_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
++               return pipeline;
++            }
++         }
++      }
+ 
+       NSError *error = nil;
+-      id<MTLRenderPipelineState> pipeline = [comp newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil
+-                                                                                 error:&error];
++      if (cache) pthread_rwlock_rdlock(&cache->rwlock);
++      pipeline = [comp newRenderPipelineStateWithDescriptor:desc
++                                        compilerTaskOptions:(cache ? cache->taskOptions : nil)
++                                                      error:&error];
++      if (cache) {
++         pthread_rwlock_unlock(&cache->rwlock);
++         if (pipeline != nil)
++            [cache markDirtyAndScheduleFlush];
++      }
++
++      kk_pinguin_count(KK_STAT_COMPILE_PSO_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+ 
+       if (pipeline == nil) {
+          fprintf(stderr, "Failed to create MTLRenderPipelineState: %s\n", [error.localizedDescription UTF8String]);

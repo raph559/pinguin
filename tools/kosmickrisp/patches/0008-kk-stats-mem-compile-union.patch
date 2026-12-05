@@ -1,0 +1,365 @@
+diff --git a/src/kosmickrisp/vulkan/kk_pinguin_stats.h b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+--- a/src/kosmickrisp/vulkan/kk_pinguin_stats.h
++++ b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+@@ -3,15 +3,15 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
+-/* Counters for Pinguin's Vulkan report: where KosmicKrisp turns a draw into extra GPU work. Read and cleared by
+- * kk_pinguin_stats(), which the host looks up with dlsym. */
++/* Counters and live gauges for Pinguin's Vulkan report. Delta counters (< KK_STAT_DELTA_END)
++ * are cleared by kk_pinguin_stats(); gauges (>= KK_STAT_DELTA_END) stay live. */
+ #ifndef KK_PINGUIN_STATS_H
+ #define KK_PINGUIN_STATS_H
+ 
+ #include <stdint.h>
+ 
+ enum kk_pinguin_stat {
+-   KK_STAT_DRAWS,
++   KK_STAT_DRAWS = 0,
+    KK_STAT_UNROLL_FAN,
+    KK_STAT_UNROLL_INDEX,
+    KK_STAT_UNROLL_ROBUST,
+@@ -21,14 +21,33 @@
+    KK_STAT_RENDER_BREAKS,     /* a render encoder ended for compute work and restarted later */
+    KK_STAT_RENDER_ENCODERS,
+    KK_STAT_COMMITS,
+-   KK_STAT_GPU_NS,
++   KK_STAT_GPU_NS,            /* union of overlapping commit GPU spans */
+    KK_STAT_RERECORDS,
+-   KK_STAT_COUNT = 16,
++   KK_STAT_COMPILE_COUNT,        /* pipelines compiled via kk_compile_shaders */
++   KK_STAT_COMPILE_DESER_COUNT,  /* shaders deserialized from VkPipelineCache */
++   KK_STAT_COMPILE_ARCHIVE_HITS, /* Metal 4 archive hits in mtl_compiler.m */
++   KK_STAT_COMPILE_NIR_NS,       /* SPIR-V -> NIR -> MSL wall time */
++   KK_STAT_COMPILE_LIB_NS,       /* mtl_new_library wall time */
++   KK_STAT_COMPILE_PSO_NS,       /* mtl_new_*_pipeline wall time */
++   KK_STAT_DELTA_END = 20,
++
++   /* Live gauges (not cleared by kk_pinguin_stats) */
++   KK_STAT_MEM_MTL_BYTES = 20,   /* MTLDevice.currentAllocatedSize */
++   KK_STAT_MEM_TOTAL_BO_BYTES,   /* all live kk_alloc_bo allocations */
++   KK_STAT_MEM_TOTAL_BO_COUNT,
++   KK_STAT_MEM_DEV_BYTES,        /* vkAllocateMemory BOs */
++   KK_STAT_MEM_DEV_COUNT,
++   KK_STAT_MEM_CMD_BYTES,        /* kk_cmd_pool BOs */
++   KK_STAT_MEM_DESC_BYTES,       /* kk_descriptor_pool BOs */
++   KK_STAT_MEM_HEAP_BYTES,       /* dev->heap geometry/tess scratch BO */
++   KK_STAT_ALLOCATORS_LIVE,      /* live MTL4CommandAllocators */
++   KK_STAT_COUNT = 32,
+ };
+ 
+ extern uint64_t kk_pinguin_counters[KK_STAT_COUNT];
++extern void *kk_pinguin_mtl_device;
+ 
+-/* Copies the counters into out[KK_STAT_COUNT] and clears them (exported for Pinguin). */
++/* Copies the counters/gauges into out[KK_STAT_COUNT] and clears delta counters. */
+ void kk_pinguin_stats(uint64_t *out);
+ 
+ static inline void
+@@ -37,4 +56,16 @@
+    __atomic_fetch_add(&kk_pinguin_counters[stat], n, __ATOMIC_RELAXED);
+ }
+ 
++static inline void
++kk_pinguin_gauge_add(enum kk_pinguin_stat stat, uint64_t n)
++{
++   __atomic_fetch_add(&kk_pinguin_counters[stat], n, __ATOMIC_RELAXED);
++}
++
++static inline void
++kk_pinguin_gauge_sub(enum kk_pinguin_stat stat, uint64_t n)
++{
++   __atomic_fetch_sub(&kk_pinguin_counters[stat], n, __ATOMIC_RELAXED);
++}
++
+ #endif
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -15,26 +15,44 @@
+ #include "kk_pinguin_stats.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
++#include "kosmickrisp/bridge/mtl_device.h"
+ #include "kosmickrisp/bridge/vk_to_mtl_map.h"
+ 
+ #include "vk_cmd_queue.h"
+ 
+ uint64_t kk_pinguin_counters[KK_STAT_COUNT];
+-
+-/* Copies the counters into out[KK_STAT_COUNT] and clears them. */
++void *kk_pinguin_mtl_device;
++
++static simple_mtx_t kk_gpu_union_lock = SIMPLE_MTX_INITIALIZER;
++static double kk_gpu_last_end;
++
++/* Copies delta counters (clearing them) and live gauges into out[KK_STAT_COUNT]. */
+ __attribute__((visibility("default"))) void
+ kk_pinguin_stats(uint64_t *out)
+ {
+-   for (unsigned i = 0; i < KK_STAT_COUNT; i++)
++   for (unsigned i = 0; i < KK_STAT_DELTA_END; i++)
+       out[i] = __atomic_exchange_n(&kk_pinguin_counters[i], 0u, __ATOMIC_RELAXED);
++   for (unsigned i = KK_STAT_DELTA_END; i < KK_STAT_COUNT; i++)
++      out[i] = __atomic_load_n(&kk_pinguin_counters[i], __ATOMIC_RELAXED);
++   void *mdev = __atomic_load_n(&kk_pinguin_mtl_device, __ATOMIC_ACQUIRE);
++   out[KK_STAT_MEM_MTL_BYTES] = mdev ? mtl_device_current_allocated_size((mtl_device *)mdev) : 0u;
+ }
+ 
+ static void
+ count_commit(const struct mtl_feedback_data *data)
+ {
+    kk_pinguin_count(KK_STAT_COMMITS, 1u);
+-   if (data->gpu_end > data->gpu_start)
+-      kk_pinguin_count(KK_STAT_GPU_NS, (uint64_t)((data->gpu_end - data->gpu_start) * 1e9));
++   double start = data->gpu_start, end = data->gpu_end;
++   if (start <= 0.0 || end <= start)
++      return;
++   simple_mtx_lock(&kk_gpu_union_lock);
++   if (start < kk_gpu_last_end)
++      start = kk_gpu_last_end;
++   if (end > start)
++      kk_pinguin_count(KK_STAT_GPU_NS, (uint64_t)((end - start) * 1e9));
++   if (end > kk_gpu_last_end)
++      kk_gpu_last_end = end;
++   simple_mtx_unlock(&kk_gpu_union_lock);
+ }
+ 
+ struct kk_commit_data {
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -7,6 +7,7 @@
+ #include "kk_bo.h"
+ 
+ #include "kk_device.h"
++#include "kk_pinguin_stats.h"
+ #include "kk_physical_device.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -120,6 +121,8 @@
+    bo->cpu = mtl_get_contents(map);
+ 
+    kk_device_add_heap_to_residency_set(dev, handle);
++   kk_pinguin_gauge_add(KK_STAT_MEM_TOTAL_BO_BYTES, bo->size_B);
++   kk_pinguin_gauge_add(KK_STAT_MEM_TOTAL_BO_COUNT, 1u);
+ 
+    *bo_out = bo;
+    return result;
+@@ -144,8 +147,11 @@
+ 
+    mtl_release(bo->map);
+ 
+-   if (bo->mtl_handle)
++   if (bo->mtl_handle) {
++      kk_pinguin_gauge_sub(KK_STAT_MEM_TOTAL_BO_BYTES, bo->size_B);
++      kk_pinguin_gauge_sub(KK_STAT_MEM_TOTAL_BO_COUNT, 1u);
+       mtl_release(bo->mtl_handle);
++   }
+ 
+    FREE(bo);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.h b/src/kosmickrisp/vulkan/kk_device_memory.h
+--- a/src/kosmickrisp/vulkan/kk_device_memory.h
++++ b/src/kosmickrisp/vulkan/kk_device_memory.h
+@@ -20,6 +20,7 @@
+    struct vk_device_memory vk;
+    struct kk_bo *bo;
+    void *map;
++   uint64_t pinguin_dev_bytes;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_device_memory, vk.base, VkDeviceMemory,
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -8,6 +8,7 @@
+ #include "kk_device_memory.h"
+ 
+ #include "kk_device.h"
++#include "kk_pinguin_stats.h"
+ #include "kk_entrypoints.h"
+ #include "kk_physical_device.h"
+ 
+@@ -146,6 +147,9 @@
+          kk_alloc_bo(dev, &dev->vk.base, aligned_size, alignment, &mem->bo);
+       if (result != VK_SUCCESS)
+          goto fail_alloc;
++      mem->pinguin_dev_bytes = mem->bo->size_B;
++      kk_pinguin_gauge_add(KK_STAT_MEM_DEV_BYTES, mem->pinguin_dev_bytes);
++      kk_pinguin_gauge_add(KK_STAT_MEM_DEV_COUNT, 1u);
+    }
+ 
+    *pMem = kk_device_memory_to_handle(mem);
+@@ -171,6 +175,10 @@
+    if (mem->map)
+       kk_bo_unmap(dev, mem->bo, mem->map, false);
+ 
++   if (mem->pinguin_dev_bytes) {
++      kk_pinguin_gauge_sub(KK_STAT_MEM_DEV_BYTES, mem->pinguin_dev_bytes);
++      kk_pinguin_gauge_sub(KK_STAT_MEM_DEV_COUNT, 1u);
++   }
+    kk_destroy_bo(dev, mem->bo);
+ 
+    vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+@@ -8,6 +8,7 @@
+ #include "kk_cmd_pool.h"
+ 
+ #include "kk_device.h"
++#include "kk_pinguin_stats.h"
+ #include "kk_entrypoints.h"
+ #include "kk_physical_device.h"
+ 
+@@ -32,6 +33,7 @@
+       return vk_error(pool, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
+ 
++   kk_pinguin_gauge_add(KK_STAT_MEM_CMD_BYTES, bo->bo->size_B);
+    *bo_out = bo;
+    return VK_SUCCESS;
+ }
+@@ -40,6 +42,7 @@
+ kk_cmd_bo_destroy(struct kk_cmd_pool *pool, struct kk_cmd_bo *bo)
+ {
+    struct kk_device *dev = kk_cmd_pool_device(pool);
++   kk_pinguin_gauge_sub(KK_STAT_MEM_CMD_BYTES, bo->bo->size_B);
+    kk_destroy_bo(dev, bo->bo);
+    vk_free(&pool->vk.alloc, bo);
+ }
+@@ -94,7 +97,10 @@
+                                mtl_command_allocator *);
+ 
+    struct kk_device *dev = kk_cmd_pool_device(pool);
+-   return mtl_new_command_allocator(dev->mtl_handle);
++   mtl_command_allocator *a = mtl_new_command_allocator(dev->mtl_handle);
++   if (a)
++      kk_pinguin_gauge_add(KK_STAT_ALLOCATORS_LIVE, 1u);
++   return a;
+ }
+ 
+ void
+@@ -159,6 +165,7 @@
+ {
+    util_dynarray_foreach(&pool->metal.free_allocators, mtl_command_allocator *,
+                          allocator) {
++      kk_pinguin_gauge_sub(KK_STAT_ALLOCATORS_LIVE, 1u);
+       mtl_release(*allocator);
+    }
+    util_dynarray_clear(&pool->metal.free_allocators);
+diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+--- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
++++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+@@ -12,6 +12,7 @@
+ #include "kk_buffer_view.h"
+ #include "kk_descriptor_set_layout.h"
+ #include "kk_device.h"
++#include "kk_pinguin_stats.h"
+ #include "kk_entrypoints.h"
+ #include "kk_image_view.h"
+ #include "kk_physical_device.h"
+@@ -456,8 +457,10 @@
+ 
+    util_vma_heap_finish(&pool->heap);
+ 
+-   if (pool->bo != NULL)
++   if (pool->bo != NULL) {
++      kk_pinguin_gauge_sub(KK_STAT_MEM_DESC_BYTES, pool->bo->size_B);
+       kk_destroy_bo(dev, pool->bo);
++   }
+ 
+    vk_object_free(&dev->vk, pAllocator, pool);
+ }
+@@ -531,6 +534,7 @@
+        * make that extra space available to the client.
+        */
+       assert(pool->bo->size_B >= mem_size);
++      kk_pinguin_gauge_add(KK_STAT_MEM_DESC_BYTES, pool->bo->size_B);
+       util_vma_heap_init(&pool->heap, pool->bo->gpu, pool->bo->size_B);
+    } else {
+       util_vma_heap_init(&pool->heap, 0, 0);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1083,6 +1083,8 @@
+ 
+    size_t size = 128 * 1024 * 1024;
+    kk_alloc_bo(dev, &dev->vk.base, size, 0, &dev->heap);
++   if (dev->heap)
++      kk_pinguin_gauge_add(KK_STAT_MEM_HEAP_BYTES, dev->heap->size_B);
+ 
+    struct poly_heap *map = (struct poly_heap *)dev->heap->cpu;
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -15,6 +15,7 @@
+ #include "kk_image_view.h"
+ #include "kk_instance.h"
+ #include "kk_physical_device.h"
++#include "kk_pinguin_stats.h"
+ #include "kk_shader.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -336,6 +337,7 @@
+       dev->gpu_capture_active = true;
+    }
+ 
++   __atomic_store_n(&kk_pinguin_mtl_device, dev->mtl_handle, __ATOMIC_RELEASE);
+    *pDevice = kk_device_to_handle(dev);
+ 
+    return VK_SUCCESS;
+@@ -384,8 +386,12 @@
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+ 
+    /* Geometry heap */
+-   if (dev->heap)
++   if (dev->heap) {
++      kk_pinguin_gauge_sub(KK_STAT_MEM_HEAP_BYTES, dev->heap->size_B);
+       kk_destroy_bo(dev, dev->heap);
++   }
++   void *expected_mdev = dev->mtl_handle;
++   __atomic_compare_exchange_n(&kk_pinguin_mtl_device, &expected_mdev, NULL, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+ 
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -15,6 +15,8 @@
+ #include "kk_instance.h"
+ #include "kk_nir_lower_vbo.h"
+ #include "kk_physical_device.h"
++#include "kk_pinguin_stats.h"
++#include <time.h>
+ #include "kk_sampler.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -1712,6 +1714,7 @@
+    struct kk_device *dev = container_of(device, struct kk_device, vk);
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
++   uint64_t pinguin_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    enum kk_feature_key features = kk_make_feature_key(enabled_features, pdev);
+ 
+    /* Vulkan doesn't enforce a fragment shader to build pipelines. We may need
+@@ -1798,6 +1801,8 @@
+     * 2. Graphics with all stages (since we don't support GPL nor shader
+     * objects for now). This will be addressed later.
+     */
++   kk_pinguin_count(KK_STAT_COMPILE_NIR_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - pinguin_t0);
++   kk_pinguin_count(KK_STAT_COMPILE_COUNT, 1u);
+    if (shaders[0]->vk.stage == MESA_SHADER_COMPUTE) {
+       struct kk_shader *s = shaders[0];
+       uint32_t local_size_threads = s->info.cs.local_size.x *
+@@ -1929,6 +1934,7 @@
+          goto fail;
+    }
+ 
++   kk_pinguin_count(KK_STAT_COMPILE_DESER_COUNT, 1u);
+    if (info.stage == MESA_SHADER_COMPUTE) {
+       uint32_t local_size_threads = shader->info.cs.local_size.x *
+                                     shader->info.cs.local_size.y *

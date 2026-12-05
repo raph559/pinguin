@@ -61,7 +61,7 @@ compiler="['$toolchain/usr/bin/clang', '-target', 'arm64-apple-ios26.0', '-isysr
 options=(--buildtype=release -Db_ndebug=true -Dplatforms=macos -Dgallium-drivers= -Dvulkan-drivers=kosmickrisp
     -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled
     -Dmesa-clc=system -Dprecomp-compiler=system -Dzstd=disabled -Dexpat=disabled -Dxmlconfig=disabled
-    -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dshader-cache=disabled)
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dshader-cache=enabled)
 options=${options[*]}
 # The options go in the cross file too, so changing either sets the build up again.
 cat > "$root/ios-arm64.ini" <<EOF

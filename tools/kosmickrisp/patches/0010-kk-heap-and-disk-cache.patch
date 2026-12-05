@@ -1,0 +1,138 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -12,6 +12,7 @@
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
+ #include "kk_pinguin_stats.h"
++#include <stdlib.h>
+ #include "kk_format.h"
+ #include "kk_image_view.h"
+ #include "kk_instance.h"
+@@ -1081,7 +1082,10 @@
+    struct kk_cmd_buffer *cmd = (struct kk_cmd_buffer *)data;
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
+-   size_t size = 128 * 1024 * 1024;
++   const char *env_mb = getenv("KK_HEAP_SIZE_MB");
++   size_t mb = env_mb ? (size_t)atoi(env_mb) : 8u;
++   if (mb < 2u || mb > 256u) mb = 8u;
++   size_t size = mb * 1024u * 1024u;
+    kk_alloc_bo(dev, &dev->vk.base, size, 0, &dev->heap);
+    if (dev->heap)
+       kk_pinguin_gauge_add(KK_STAT_MEM_HEAP_BYTES, dev->heap->size_B);
+diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
+--- a/src/kosmickrisp/bridge/mtl_device.m
++++ b/src/kosmickrisp/bridge/mtl_device.m
+@@ -14,6 +14,7 @@
+ #include <Metal/MTLCaptureManager.h>
+ #include <Metal/MTLDevice.h>
+ #include <TargetConditionals.h>
++#include <stdlib.h>
+ 
+ /* Device creation */
+ mtl_device *
+@@ -24,6 +25,14 @@
+    @autoreleasepool {
+ #if TARGET_OS_IPHONE
+       /* iOS has a single GPU and no MTLCopyAllDevices. */
++      if (getenv("MESA_SHADER_CACHE_DIR") == NULL) {
++         NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
++         if (caches.length > 0) {
++            NSString *dir = [caches stringByAppendingPathComponent:@"kosmickrisp-mesa-cache"];
++            [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
++            setenv("MESA_SHADER_CACHE_DIR", dir.fileSystemRepresentation, 0);
++         }
++      }
+       id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+       if (dev != nil && [dev supportsFamily:MTLGPUFamilyMetal4])
+          device = (mtl_device *)dev;
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -987,6 +987,15 @@
+    STATIC_ASSERT(BLAKE3_KEY_LEN >= VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.pipelineCacheUUID, blake3, VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);
++#ifdef ENABLE_SHADER_CACHE
++   char uuid_hex[VK_UUID_SIZE * 2 + 1];
++   for (unsigned i = 0; i < VK_UUID_SIZE; i++)
++      snprintf(uuid_hex + i * 2, 3, "%02x", pdev->vk.properties.pipelineCacheUUID[i]);
++   pdev->vk.disk_cache = disk_cache_create(pdev->vk.properties.deviceName, uuid_hex, 0);
++   fprintf(stderr, "kosmickrisp: mesa disk cache %s (dir=%s)\n",
++           pdev->vk.disk_cache ? "enabled" : "disabled",
++           getenv("MESA_SHADER_CACHE_DIR") ?: "(default)");
++#endif
+ }
+ 
+ static void
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -31,6 +31,15 @@
+ #include "vk_pipeline_cache.h"
+ 
+ #include <time.h>
++#include <mach/mach.h>
++
++static double kk_fp_mb(void) {
++   task_vm_info_data_t vm;
++   mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
++   if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &cnt) == KERN_SUCCESS)
++      return (double)vm.phys_footprint / 1048576.0;
++   return -1.0;
++}
+ 
+ struct kk_mtl_compiler {
+    mtl_compiler *handle;
+@@ -296,8 +305,10 @@
+    dev->vk.command_dispatch_table = &dev->vk.dispatch_table;
+    dev->vk.get_timestamp = kk_get_timestamp;
+ 
++   double fp0 = kk_fp_mb();
+    /* Create a new Metal pipeline compiler for the device */
+    dev->mtl_compiler_handle = kk_acquire_compiler(dev);
++   double fp_comp = kk_fp_mb();
+    if (dev->mtl_compiler_handle == NULL)
+       goto fail_init;
+ 
+@@ -328,9 +339,12 @@
+    if (result != VK_SUCCESS)
+       goto fail_query_table;
+ 
++   double fp_prelib = kk_fp_mb();
+    result = kk_device_init_lib(dev);
+    if (result != VK_SUCCESS)
+       goto fail_sampler_heap;
++   fprintf(stderr, "kosmickrisp: CreateDevice fp %.1f -> compiler %.1f -> queue/meta %.1f -> lib %.1f MB (mtl %.1f MB)\n",
++           fp0, fp_comp, fp_prelib, kk_fp_mb(), (double)mtl_device_current_allocated_size(dev->mtl_handle) / 1048576.0);
+ 
+    if (pdev->settings.gpu_capture_immediately) {
+       mtl_start_gpu_capture(dev->mtl_handle, pdev->settings.gpu_capture_dir);
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -9,6 +9,8 @@
+ 
+ #include "kk_device.h"
+ #include "kk_pinguin_stats.h"
++#include "kosmickrisp/bridge/mtl_device.h"
++#include <mach/mach.h>
+ #include "kk_entrypoints.h"
+ #include "kk_physical_device.h"
+ 
+@@ -150,6 +152,14 @@
+       mem->pinguin_dev_bytes = mem->bo->size_B;
+       kk_pinguin_gauge_add(KK_STAT_MEM_DEV_BYTES, mem->pinguin_dev_bytes);
+       kk_pinguin_gauge_add(KK_STAT_MEM_DEV_COUNT, 1u);
++      if (mem->pinguin_dev_bytes >= (8u << 20)) {
++         task_vm_info_data_t vm;
++         mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
++         double fp = (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &cnt) == KERN_SUCCESS) ? (double)vm.phys_footprint / 1048576.0 : -1.0;
++         fprintf(stderr, "kosmickrisp: vkAllocMem %.1f MB (req %.1f, mtl %.1f, fp %.1f MB)\n",
++                 (double)mem->pinguin_dev_bytes / 1048576.0, (double)pAllocateInfo->allocationSize / 1048576.0,
++                 (double)mtl_device_current_allocated_size(dev->mtl_handle) / 1048576.0, fp);
++      }
+    }
+ 
+    *pMem = kk_device_memory_to_handle(mem);

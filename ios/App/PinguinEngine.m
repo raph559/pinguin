@@ -1266,7 +1266,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
         md_native_hostcall_report(calls, sizeof(calls), md_vk_host_call_name);
         if (calls[0]) [self emit:[@"host calls, 10 s: " stringByAppendingString:@(calls)]];
         // What the frames ask of the GPU besides pixels: submits, passes and what those load and store, barriers.
-        char vk[1024];
+        char vk[1536];
         if (drawCounters && calls[0]) {
             md_vk_call_report(vk, sizeof(vk), 10);
             if (vk[0]) [self emit:@(vk)];

@@ -1477,9 +1477,9 @@ void md_vk_call_report(char *out, size_t cap, double seconds) {
                               color_clears / 1e6 / seconds, color_stores / 1e6 / seconds, depth_loads / 1e6 / seconds,
                               depth_clears / 1e6 / seconds, depth_stores / 1e6 / seconds);
     void (*stats)(uint64_t *) = __atomic_load_n(&kk_stats, __ATOMIC_ACQUIRE);
-    if (stats && n + 300 < cap) {
-        // The order of enum kk_pinguin_stat.
-        uint64_t c[16];
+    if (stats && n + 420 < cap) {
+        // The order of enum kk_pinguin_stat (patches 0002 + 0008).
+        uint64_t c[32] = {0};
         stats(c);
         double s = seconds;
         n += (size_t)snprintf(out + n, cap - n, " kosmickrisp: draws %.0f, unrolled fan %.0f index %.0f robust %.0f "
@@ -1487,6 +1487,20 @@ void md_vk_call_report(char *out, size_t cap, double seconds) {
                                                 "render encoders %.0f, commits %.0f, GPU busy %.1f ms, re-recorded %.0f,",
                               c[0] / s, c[1] / s, c[2] / s, c[3] / s, c[4] / s, c[5] / s, c[6] / s, c[7] / s, c[8] / s,
                               c[9] / s, c[10] / 1e6 / s, c[11] / s);
+        uint64_t known = c[23] + c[25] + c[26] + c[27];
+        uint64_t other = c[21] > known ? c[21] - known : 0;
+        if (n + 160 < cap)
+            n += (size_t)snprintf(out + n, cap - n,
+                                  " kk mem: mtl %.0f MB | bo %.0f MB (%llu), dev %.0f MB (%llu), cmd %.0f MB, "
+                                  "desc %.0f MB, heap %.0f MB, other %.0f MB, allocs %llu,",
+                                  c[20] / 1048576.0, c[21] / 1048576.0, (unsigned long long)c[22], c[23] / 1048576.0,
+                                  (unsigned long long)c[24], c[25] / 1048576.0, c[26] / 1048576.0, c[27] / 1048576.0,
+                                  other / 1048576.0, (unsigned long long)c[28]);
+        if ((c[12] || c[13] || c[14] || c[16] || c[17]) && n + 140 < cap)
+            n += (size_t)snprintf(out + n, cap - n,
+                                  " kk compile: %llu (%llu vkcache, %llu archive), nir %.0f ms, mtllib %.0f ms, pso %.0f ms,",
+                                  (unsigned long long)c[12], (unsigned long long)c[13], (unsigned long long)c[14],
+                                  c[15] / 1e6, c[16] / 1e6, c[17] / 1e6);
     }
     if (out[n - 1] == ',') out[n - 1] = 0;
 }
