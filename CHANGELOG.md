@@ -4,6 +4,12 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 246
+
+- Gamepad menu↔game pointer-capture debounce (`ios/App/Gamepad.m`):
+  - Lowered `probe_pointer` throttle from `250 ms` to `80 ms` and added a `90 ms` follow-up probe after menu clicks/key releases so games grabbing the pointer on their next frame switch into captured mode before the player jumps (`A`).
+  - Required two consecutive ungrabbed probes before leaving captured mode (unless `Esc`/`E`/`Tab` was pressed within `600 ms`), preventing a 1-frame resize/focus flicker from turning jump (`A`) into left-click mid-game.
+
 ### Build 245
 
 - Frame Generation pipeline rewrite (`ios/App/FrameGen.h`, `ios/App/FrameGen.m`, `ios/App/main.m`):

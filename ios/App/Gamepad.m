@@ -36,12 +36,13 @@ static Output outputs[OUTPUTS] = {
 
 static bool mapping;                   // the controller is the keyboard and mouse now
 static int layout_captured = 1;        // the layout in use: 1 for a captured pointer, 0 for a free one
-static _Atomic int pointer_captured = 1;  // what the X server last said (-1 unknown counts as captured)
 static md_native_gamepad last;         // the controller's last state
 static double move_x, move_y, speed;   // pointer motion: stick values (-1 to 1) and pixels a second at full tilt
 static double carry_x, carry_y;        // fractions of a pixel not yet sent
 static dispatch_source_t move_timer;   // moves the pointer while a stick that moves it is off centre
 static uint64_t last_probe_ns;
+static uint64_t last_menu_key_ns;      // last Esc/E/Tab transition: allows instant 1 -> 0 layout switch
+static int free_streak;                // consecutive ungrabbed probes while in captured layout
 static bool touch_click;               // the touchpad is pressed
 static float touch_x, touch_y;         // where the finger was, -1 to 1
 static bool touching;                  // a finger was on the touchpad at the last report
@@ -172,6 +173,9 @@ static bool apply(void) {
         if (!want[i]) latched[i] = false;
         else if (latched[i]) want[i] = false;
     }
+    if ((outputs[K_ESCAPE].down != want[K_ESCAPE]) || (outputs[K_E].down != want[K_E]) ||
+        (outputs[K_TAB].down != want[K_TAB]))
+        last_menu_key_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     bool released_toggle =
         (outputs[B_LEFT].down && !want[B_LEFT]) || (outputs[B_RIGHT].down && !want[B_RIGHT]) ||
         (outputs[K_ESCAPE].down && !want[K_ESCAPE]) || (outputs[K_E].down && !want[K_E]) ||
@@ -181,23 +185,40 @@ static bool apply(void) {
     return released_toggle;
 }
 
-// Asks the X server, off the main thread and at most four times a second (or right after a click/menu key release)
-// whether a program holds the pointer. Skips probing while a mouse button is held in the free layout, because X11's
-// implicit active button grab makes GrabPointer report AlreadyGrabbed during any normal menu click.
+// Asks the X server off the main thread whether a program holds the pointer. Skips probing while a mouse button is
+// held in the free layout (X11's implicit button grab makes GrabPointer report AlreadyGrabbed). Entering captured mode
+// is immediate; leaving captured mode without a recent menu key requires two consecutive ungrabbed probes so a single
+// frame resize/focus flicker never turns jump (A) into left-click mid-game.
 static void probe_pointer(bool force) {
     if (!layout_captured && mouse_button_held()) return;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if ((!force && now - last_probe_ns < 250000000ull) || atomic_exchange(&probing, true)) return;
+    if ((!force && now - last_probe_ns < 80000000ull) || atomic_exchange(&probing, true)) return;
     last_probe_ns = now;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int captured = md_native_x11_pointer_captured() != 0;
-        atomic_store(&pointer_captured, captured);
         atomic_store(&probing, false);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!mapping || captured == layout_captured) return;
+            if (!mapping) return;
             if (!layout_captured && mouse_button_held()) return;
-            switch_layout(captured);
-            apply();
+            if (captured) {
+                free_streak = 0;
+                if (!layout_captured) {
+                    switch_layout(1);
+                    apply();
+                }
+            } else if (layout_captured) {
+                uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                bool menu_key = (t - last_menu_key_ns) < 600000000ull;
+                if (menu_key || ++free_streak >= 2) {
+                    free_streak = 0;
+                    switch_layout(0);
+                    apply();
+                } else {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                        if (mapping && layout_captured) probe_pointer(true);
+                    });
+                }
+            }
         });
     });
 }
@@ -258,19 +279,23 @@ static void forward(GCExtendedGamepad *pad) {
         memset(latched, 0, sizeof(latched));
     }
     mapping = wanted;
-    if (mapping) {
-        int captured = atomic_load(&pointer_captured);
-        if (captured != layout_captured && (layout_captured || !mouse_button_held()))
-            switch_layout(captured);
-    }
     bool released_toggle = apply();
-    if (mapping) probe_pointer(released_toggle);
+    if (mapping) {
+        probe_pointer(released_toggle);
+        if (released_toggle) {
+            // Games often grab/ungrab the pointer on their next rendered frame (30-60 ms after the click).
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                if (mapping) probe_pointer(true);
+            });
+        }
+    }
 }
 
 static void release_on_main(void) {
     md_native_gamepad released = {0};
     md_native_set_gamepad(&released);
     last = released;
+    free_streak = 0;
     touch_click = false;
     touching = false;
     memset(latched, 0, sizeof(latched));
