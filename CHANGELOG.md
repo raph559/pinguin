@@ -9,6 +9,11 @@ All notable changes to Pinguin are documented in this file.
 - Removed the GPU clock recovery of builds 247–250 (`ios/App/main.m`): the compute bursts and the 200 ms idle reset, which froze the picture each time it ran.
 - GPU idle gaps in the 5 s screen report (`ios/App/main.m`): per game frame, the time the GPU had none of our work to run, split by whose work came after the gap (the game's or the app's own), and the gaps' number and time by length (under 0.5 ms, 0.5–2 ms, 2–20 ms, 20 ms or more). A gap is counted when the span before it leaves the 1 s window.
 - Zink eager flush (`tools/mesa/patches/0010-zink-eager-flush-when-idle.patch`, `ios/App/PinguinEngine.m`): at a framebuffer change, once everything the context submitted has finished on the GPU, Zink submits the work recorded so far instead of holding it to the end of the frame. It flushes where Zink's out-of-memory flush does, so no render pass is split. `MD_ZINK_EAGER_FLUSH=ab` turns it on and off every 30 s so one session compares both; each 30 s is logged.
+- iPhone 16 Pro results:
+  - Vanilla bench (`build/bench/runs/20261205_222822_b251_b251_kk_eager_ab`): no crash. With the eager flush on, 3027–3349 eager flushes per 30 s (about 110 more submits a second); 118–120 fps in both arms, the 120 Hz cap.
+  - Sildur's Vibrant 2.02 Lite play session (`build/bench/runs/20261205_2236_b251_sildur_eager_ab`, about 40 s of play; Render 50 %, FSR 1.0, frame generation x2 balanced, 60 Hz). At `nominal` heat, eager flush on: 30 game frames/s, GPU 54–61 % busy, clock probe 720–850 µs. Within 5 s of the heat state turning `fair`, with the eager flush still on, the probe went to 2050–2105 µs, the lowest clock: 23–25 frames/s, GPU 89–91 % busy, 39.2 ms of GPU per game frame (game 24.7, frame generation 6.8, FSR 3.2 + 4.0, copy 0.4). The GPU was idle 4.1 ms per frame, mostly in one gap of about 3.7 ms before the game's work.
+  - Earlier sessions at 60 shown frames/s (b242, b244, b249) fell to the lowest clock 5–20 s after `fair` in the same way. Build 243's session (x4, 120 shown frames/s) kept 1070–1300 µs for 4 minutes at `serious`.
+  - The eager flush does not keep the clock up: the drop follows the heat state, and at the lowest clock the GPU is already about 90 % busy.
 
 ### Builds 247–250
 
