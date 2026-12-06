@@ -356,6 +356,9 @@ static char *synthesize(struct pinguin_proc *p, const char *abs, size_t *len) {
                  "SwapTotal:             0 kB\nSwapFree:              0 kB\n",
                  (unsigned long long)(total >> 10), (unsigned long long)(available >> 10),
                  (unsigned long long)(available >> 10));
+    } else if (!strcmp(abs, "/proc/version")) {
+        // What uname reports (core/sys_misc.c). Steam read it 100 times a second while it was missing.
+        snprintf(buf, sizeof(buf), "Linux version 6.6.0-pinguin (pinguin@pinguin) #1 SMP PREEMPT\n");
     } else if (!strcmp(abs, "/proc/sys/kernel/osrelease")) {
         snprintf(buf, sizeof(buf), "6.6.0-pinguin\n");
     } else if (!strcmp(abs, "/proc/sys/kernel/pid_max")) {
@@ -417,7 +420,7 @@ static char *list_dir(struct pinguin_proc *p, const char *abs, size_t *len) {
     struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) = proc_of(p, pid);
     if (!strcmp(abs, "/proc")) {
         static const char *const fixed[] = {"self", "thread-self", "cpuinfo", "meminfo", "stat", "uptime", "loadavg",
-                                            "mounts", "filesystems", "sys", "net"};
+                                            "mounts", "filesystems", "sys", "net", "version"};
         for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
         pinguin_procs_for_each(add_pid, &l);
     } else if (!strcmp(abs, "/proc/net")) {

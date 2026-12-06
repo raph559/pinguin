@@ -291,6 +291,14 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"grew shrank claimed stopped below\n", result.stderr[-2000:])
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
+    def test_proc_version_matches_uname(self):
+        code = ("import os\n"
+                "u = os.uname()\n"
+                "text = open('/proc/version').read()\n"
+                "print(text.startswith('Linux version ' + u.release + ' '), u.version in text, 'version' in os.listdir('/proc'))\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        self.assertEqual(result.stdout, b"True True True\n", result.stderr[-2000:])
+
     def test_personality(self):
         # FEX-Emu queries it before starting a program and gave up when it was missing.
         code = ("import ctypes\n"

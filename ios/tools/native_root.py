@@ -47,6 +47,8 @@ STEAM_LIBRARIES = ["libEGL.so.1", "libGL.so.1", "libICE.so.6", "libSDL2-2.0.so.0
                    # GLX through Mesa's software renderer: Steam's client asserts without a GLX visual, and the X server
                    # loads the same DRI driver for its GLX extension.
                    "libGLX.so.0", "libGLX_mesa.so.0", "libGLdispatch.so.0",
+                   # Steam's controller code loads libusb with dlopen, and tried again 600 times a second without it.
+                   "libusb-1.0.so.0",
                    # NSS loads these with dlopen.
                    "libsoftokn3.so", "libfreebl3.so", "libfreeblpriv3.so", "libnssckbi.so", "libnssdbm3.so"]
 PYTHON_SKIP = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "pydoc_data", "__pycache__"}
