@@ -1,0 +1,36 @@
+--- a/src/kosmickrisp/vulkan/kk_image_view.c
++++ b/src/kosmickrisp/vulkan/kk_image_view.c
+@@ -17,6 +17,7 @@
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/mtl_format.h"
+ 
++#include "util/u_atomic.h"
+ #include "vk_format.h"
+ 
+ static enum pipe_swizzle
+@@ -106,6 +107,25 @@
+          p_format = util_format_stencil_only(
+             vk_format_to_pipe_format(image->vk.format));
+ 
++      /* A view whose texels are another size than the image's is invalid in Vulkan, and Metal aborts the whole
++       * process on it (texture view pixel format not compatible). zink asks for RGBA8 views of small R8 images
++       * and cannot live without the view, so it gets one in the image's own format instead. Depth/stencil and
++       * multi-planar images have their own rules and are left alone. */
++      if (!ycbcr_info &&
++          !(image->vk.aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) &&
++          kk_get_va_format(p_format) != NULL &&
++          util_format_get_blocksize(p_format) != util_format_get_blocksize(plane->layout.format.pipe)) {
++         static unsigned reported;
++         if (p_atomic_inc_return(&reported) <= 8)
++            fprintf(stderr,
++                    "kosmickrisp: vkCreateImageView of VkFormat=%d (%u bytes a texel) on an image of VkFormat=%d "
++                    "(%u bytes), %ux%u, view usage 0x%x, image flags 0x%x: viewed in the image's format\n",
++                    (int)plane_format, util_format_get_blocksize(p_format), (int)image->vk.format,
++                    util_format_get_blocksize(plane->layout.format.pipe), image->vk.extent.width,
++                    image->vk.extent.height, (unsigned)view->vk.usage, (unsigned)image->vk.create_flags);
++         p_format = plane->layout.format.pipe;
++      }
++
+       view->planes[view_plane].format = p_format;
+       const struct kk_va_format *supported_format = kk_get_va_format(p_format);
+       if (supported_format == NULL) {
