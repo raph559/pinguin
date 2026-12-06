@@ -80,6 +80,7 @@ export FEX_ROOTFS="$ROOTFS"
 export FEX_VECTORTSOENABLED=1
 export FEX_MEMCPYSETTSOENABLED=1
 export FEX_MAXINST=100
+export FEX_DISABLEL2CACHE=1
 if [ -f /opt/pinguin/x86/thunks-gl.json ]; then
   export FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json
   export FEX_THUNKHOSTLIBS="${FEX_DIR}/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks"

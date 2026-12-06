@@ -624,7 +624,7 @@ static long frame_rate(void) {
              // to its own code (Java's compilers) makes FEX compile again what the write's page held: Minecraft made it
              // write 3 MiB of new code a second, filling its code memory in 40 s and freezing the game while compiling.
              // On the PC's Java test: 10x less code compiled again, 14% less throughput.
-             @"FEX_MAXINST=100",
+             @"FEX_MAXINST=100", @"FEX_DISABLEL2CACHE=1",
              [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/usr/lib", FEXDirectory]];
 }
 
