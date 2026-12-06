@@ -59,6 +59,9 @@ static void prepare_jit_region(mach_vm_address_t addr, size_t len) {
     __asm__ volatile("mov x0, %0\n mov x1, %1\n brk #0x69" : : "r"(addr), "r"(len) : "x0", "x1");
 }
 
+// 1 when code written through rw runs at rx, 0 when the kernel refuses it, -1 when it could not be tried.
+static int code_runs(void *rw, void *rx);
+
 int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
     pthread_once(&key_once, make_key);
     int first_prot = PROT_READ | PROT_WRITE;
@@ -77,7 +80,17 @@ int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
     }
     if (__builtin_available(iOS 26, *)) {
         if (debugger_attached()) prepare_jit_region(rx, size);
-        if (mprotect(rw, size, PROT_READ | PROT_WRITE)) {
+        bool writable = !mprotect(rw, size, PROT_READ | PROT_WRITE);
+        int runs = writable ? code_runs(rw, (void *)(uintptr_t)rx) : -1;
+        if (!runs && debugger_attached()) {
+            // Asked again with the region as it was the first time: both mappings executable.
+            fprintf(stderr, "PINGUIN code memory not executable after the debugger answered: asking it again\n");
+            if (!mprotect(rw, size, PROT_READ | PROT_EXEC)) prepare_jit_region(rx, size);
+            writable = !mprotect(rw, size, PROT_READ | PROT_WRITE);
+            runs = writable ? code_runs(rw, (void *)(uintptr_t)rx) : -1;
+        }
+        if (!runs) fprintf(stderr, "PINGUIN code memory not executable: the debugger did not authorise it\n");
+        if (!writable || !runs) {
             munmap((void *)(uintptr_t)rx, size);
             munmap(rw, size);
             return -PINGUIN_EACCES;
@@ -594,6 +607,99 @@ static void *exception_server(void *unused) {
         mach_port_deallocate(mach_task_self(), req.task.name);
     }
     return NULL;
+}
+
+// ---- whether the code memory runs ----
+// On iOS 26, TXM refuses to run a page the debugger did not authorise (EXC_BAD_ACCESS, KERN_CODESIGN_ERROR = 0x32).
+// When StikDebug answered the brk #0x69 without authorising, the first program died on its first block and the
+// screen stayed black for 60 s (build 55). A two-instruction stub run at reservation tells it at once.
+
+struct code_probe {
+    mach_port_t port;
+    void *code;
+    int result;
+};
+
+static void *probe_thread(void *arg) {
+    struct code_probe *probe = arg;
+    // Its own exception port, which comes before the debugger's: the refusal reaches only code_runs.
+    mach_port_t self = mach_thread_self();
+    kern_return_t kr = thread_set_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION, probe->port,
+                                                  (exception_behavior_t)(EXCEPTION_STATE_IDENTITY | MACH_EXCEPTION_CODES),
+                                                  ARM_THREAD_STATE64);
+    mach_port_deallocate(mach_task_self(), self);
+    // 1 from the stub, or 0 when code_runs returns from it in its place.
+    probe->result = kr == KERN_SUCCESS ? ((int (*)(void))probe->code)() : -1;
+    mach_msg_header_t done = {.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0), .msgh_size = sizeof(done),
+                              .msgh_remote_port = probe->port, .msgh_id = 0};
+    mach_msg(&done, MACH_SEND_MSG, sizeof(done), 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    return NULL;
+}
+
+static int code_runs(void *rw, void *rx) {
+    static const uint32_t stub[] = {0x52800020, 0xd65f03c0};  // mov w0, #1; ret
+    // On the heap: a probe that never reports keeps it.
+    struct code_probe *probe = calloc(1, sizeof(*probe));
+    if (!probe) return -1;
+    probe->code = rx;
+    probe->result = -1;
+    if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &probe->port) != KERN_SUCCESS) {
+        free(probe);
+        return -1;
+    }
+    mach_port_t port = probe->port;
+    if (mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
+        mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
+        free(probe);
+        return -1;
+    }
+    memcpy(rw, stub, sizeof(stub));
+    sys_icache_invalidate(rx, sizeof(stub));
+    pthread_t thread;
+    bool started = !pthread_create(&thread, NULL, probe_thread, probe), reported = !started;
+    if (started) {
+        for (;;) {
+            exc_request req;
+            if (mach_msg(&req.head, MACH_RCV_MSG | MACH_RCV_LARGE | MACH_RCV_TIMEOUT, 0, sizeof(req), port, 10000,
+                         MACH_PORT_NULL) != MACH_MSG_SUCCESS)
+                break;
+            if (req.head.msgh_id == 0) {
+                reported = true;
+                break;
+            }
+            // The refused stub: the thread goes on at its return address with 0 in w0.
+            exc_reply reply = {0};
+            reply.head.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(req.head.msgh_bits), 0);
+            reply.head.msgh_remote_port = req.head.msgh_remote_port;
+            reply.head.msgh_size = (mach_msg_size_t)(offsetof(exc_reply, state) + req.state_count * sizeof(natural_t));
+            reply.head.msgh_id = req.head.msgh_id + 100;
+            reply.ndr = NDR_record;
+            reply.flavor = req.flavor;
+            reply.state_count = req.state_count;
+            memcpy(reply.state, req.state, req.state_count * sizeof(natural_t));
+            reply.ret = KERN_FAILURE;
+            if (req.flavor == ARM_THREAD_STATE64) {
+                arm_thread_state64_t *state = (arm_thread_state64_t *)(void *)reply.state;
+                state->__x[0] = 0;
+                __darwin_arm_thread_state64_set_pc_fptr(*state, __darwin_arm_thread_state64_get_lr_fptr(*state));
+                reply.ret = KERN_SUCCESS;
+            }
+            mach_msg(&reply.head, MACH_SEND_MSG, reply.head.msgh_size, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
+                     MACH_PORT_NULL);
+            mach_port_deallocate(mach_task_self(), req.thread.name);
+            mach_port_deallocate(mach_task_self(), req.task.name);
+        }
+        if (reported) pthread_join(thread, NULL);
+        else pthread_detach(thread);
+    }
+    memset(rw, 0, sizeof(stub));
+    sys_icache_invalidate(rx, sizeof(stub));
+    if (!reported) return -1;  // the port and the probe stay with the thread, which never reported
+    int result = started ? probe->result : -1;
+    mach_port_deallocate(mach_task_self(), port);
+    mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
+    free(probe);
+    return result;
 }
 
 static void report(const char *what, kern_return_t kr) {
