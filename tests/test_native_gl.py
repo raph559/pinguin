@@ -35,7 +35,7 @@ class GLTests(unittest.TestCase):
             shutil.copy2(BUILD / "gl" / lib, ROOT / "opt/pinguin/gl" / lib)
         shutil.copy2(ES2GEARS, ROOT / "opt/pinguin/es2gears_x11")
         library = BUILD / "librfb-host.so"
-        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/App/RFB.c"), "-o", str(library)], check=True)
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)], check=True)
         cls.rfb = C.CDLL(str(library))
         cls.rfb.md_rfb_new.argtypes, cls.rfb.md_rfb_new.restype = [C.c_int], C.c_void_p
         cls.rfb.md_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]

@@ -1,4 +1,4 @@
-"""The app's assembly of Steam's Linux runtime from its manifest (ios/App/RuntimeRoot.c), built for this PC."""
+"""The app's assembly of Steam's Linux runtime from its manifest (ios/Engine/RuntimeRoot.c), built for this PC."""
 
 import gzip
 import os
@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parents[1] / "ios/App/RuntimeRoot.c"
+SOURCE = Path(__file__).resolve().parents[1] / "ios/Engine/RuntimeRoot.c"
 
 MANIFEST = r"""#mtree
 . type=dir

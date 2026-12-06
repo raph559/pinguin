@@ -98,7 +98,7 @@ The core (`core/`, `host/`, `include/`) is about 18,000 lines of C11 and AArch64
 
 ## Trying it on a device
 
-Pinguin is an engine that apps embed, so there is no IPA to download. The test app in [`ios/`](ios) runs the engine's sessions on a device: the self-test, Steam, Minecraft, and the X11 and graphics checks. Build it as described in [Building the test app](#building-the-test-app), then:
+Pinguin is an engine that apps embed, so there is no IPA to download. The test app in [`ios/App`](ios/App) runs the engine's sessions on a device: the self-test, Steam, Minecraft, and the X11 and graphics checks. Build it as described in [Building the test app](#building-the-test-app), then:
 
 1. Sideload LiveContainer, with SideStore for example.
 2. Install the `Pinguin-<version>.ipa` you built into LiveContainer.
@@ -175,6 +175,8 @@ int wait_status = md_native_run(&cfg);
 
 From another thread, `md_native_connect_unix()` opens a guest `AF_UNIX` socket (an X server's, for example) and `md_native_dump()` logs every guest thread and the syscall it's in. `md_native_set_hostcalls()` exposes host C functions to guest libraries; the GL and Vulkan bridges are built on it.
 
+On iOS, an app also compiles [`ios/Engine/`](ios/Engine). It unpacks the guest root, installs Steam's Linux client and starts the sessions (`PinguinEngine.h`, `SteamInstaller.h`, `RuntimeRoot.h`), and it shows the X server's screen with Metal: scaling with MetalFX or FSR 1.0, frame generation and frame pacing (`Screen.h`, `FrameGen.h`, `KeepUp.h`). It also carries sound (`AudioOut.h`) and the controller (`Gamepad.h`). `ScreenInstall()` makes a `Screen` the engine's presenter. The test app in [`ios/App`](ios/App) is built this way.
+
 ## Repository layout
 
 | Path | Contents |
@@ -186,7 +188,7 @@ From another thread, `md_native_connect_unix()` opens a guest `AF_UNIX` socket (
 | [`vk/`](vk) | Guest `libvulkan`, its window system integration and frame pacing, and the host dispatch table |
 | [`frontend/`](frontend) | `mdlinux`, the standalone Linux runner |
 | [`steam/`](steam) | Launch shims for Steam (`compat-exec`, `x86-exec`, `renice.c`, `taskset`) |
-| [`ios/`](ios) | The iOS test app and its packager ([`ios/README.md`](ios/README.md)) |
+| [`ios/`](ios) | `Engine/`, what an iOS app embedding Pinguin needs; `App/`, the test app; and the packager ([`ios/README.md`](ios/README.md)) |
 | [`tools/`](tools) | Toolchain setup, FEX build, KosmicKrisp patches, Mesa build, x86 root |
 | [`tests/`](tests) | C unit tests, freestanding guest programs, Python integration tests |
 | [`selftest/`](selftest) | On-device self-tests, x86, Vulkan and OpenGL probes, ALSA config |

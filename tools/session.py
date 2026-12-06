@@ -53,7 +53,7 @@ def main():
     build()
     width, height = (int(v) for v in args.geometry.split("x"))
     library = BUILD / "librfb-host.so"
-    subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE.parent / "App/RFB.c"), "-o", str(library)],
+    subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)],
                    check=True)
     rfb = C.CDLL(str(library))
     rfb.md_rfb_new.argtypes, rfb.md_rfb_new.restype = [C.c_int], C.c_void_p

@@ -32,7 +32,7 @@ class RFBResizeTests(unittest.TestCase):
         cls.dir = Path(tempfile.mkdtemp())
         so = cls.dir / "librfb.so"
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-pthread",
-                        str(REPO / "ios/App/RFB.c"), "-o", str(so)], check=True)
+                        str(REPO / "ios/Engine/RFB.c"), "-o", str(so)], check=True)
         cls.lib = C.CDLL(str(so))
         cls.lib.md_rfb_new.argtypes, cls.lib.md_rfb_new.restype = [C.c_int], C.c_void_p
         cls.lib.md_rfb_free.argtypes = [C.c_void_p]

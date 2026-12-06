@@ -1,6 +1,10 @@
 # Pinguin for iOS
 
-The iOS app for running Pinguin on an iPhone or iPad. It runs the self-test, Valve's ARM64 Linux Steam client, Minecraft: Java Edition, and several X11 and graphics sessions:
+- `Engine/` is what any iOS app embedding Pinguin compiles. It unpacks the guest root, installs Steam's Linux client and starts the sessions (`PinguinEngine.h`). It shows the X server's screen with Metal, with MetalFX or FSR 1.0 scaling, frame generation and frame pacing (`Screen.h`, `FrameGen.h`, `KeepUp.h`, `GPUPasses.h`). It also carries sound (`AudioOut.h`), the controller (`Gamepad.h`), the RFB client (`RFB.h`) and the performance HUD (`PerformanceHUD.h`).
+- `App/` is the test app built on it: the home screen, its menus and the bench (`Bench.h`).
+- `tools/` holds the packager and the device scripts.
+
+The test app runs Pinguin on an iPhone or iPad. It runs the self-test, Valve's ARM64 Linux Steam client, Minecraft: Java Edition, and several X11 and graphics sessions:
 
 - **Steam:** Valve's ARM64 Linux Steam client. Pressing Play runs x86 games through `steam/x86-exec` and unwraps `FEX-Emu`, `SteamLinuxRuntime` (1 to 4 and sniper), and `pressure-vessel-wrap` through `steam/compat-exec`. While a game runs, `steam/renice` moves `steamwebhelper` and `steam` onto efficiency cores.
 - **Mines:** `Xtigervnc` with `xdemineur`.
@@ -22,7 +26,7 @@ The X server's screen is shown through its RFB socket, so touches and typed text
 
 The app contains:
 
-- the engine (`core/`, `host/host_darwin.c`, `gl/host_gl.c`, `vk/host_vk.c`);
+- the engine (`core/`, `host/host_darwin.c`, `gl/host_gl.c`, `vk/host_vk.c`, `ios/Engine/`);
 - a guest root (`NativeRoot.tar` and, unpacked over it, what Pinguin builds in `NativeExtras.tar`; both once per build). It is taken from the host tests' Ubuntu root, except for Python: Ubuntu's `python3` is a fixed-address program linked at 0x400000, which iOS keeps unmapped. The root instead carries a position-independent CPython 3.14 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone) in `/opt/python`, with `/usr/bin/python3` pointing to it;
 - ANGLE's `EGL` and `GLESv2` frameworks (from UTM's release) and Mesa's `vulkan_kosmickrisp` framework (built from source by `tools/kosmickrisp/build-kosmickrisp.sh`);
 - `vkcube` from Ubuntu's arm64 `vulkan-tools` (Apache-2.0, its copyright file beside it);

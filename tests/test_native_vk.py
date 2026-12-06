@@ -232,7 +232,7 @@ class VulkanTests(unittest.TestCase):
     def draw(self, command):
         """Runs `command` (environment settings, then a program) on an X screen until it has drawn in colour."""
         library = BUILD / "librfb-host.so"
-        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/App/RFB.c"), "-o", str(library)],
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)],
                        check=True)
         rfb = C.CDLL(str(library))
         rfb.md_rfb_new.argtypes, rfb.md_rfb_new.restype = [C.c_int], C.c_void_p

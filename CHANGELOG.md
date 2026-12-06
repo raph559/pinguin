@@ -2,6 +2,13 @@
 
 All notable changes to Pinguin are documented in this file.
 
+## 1.0.0, later builds
+
+### Build 269
+
+- The iOS code that any app embedding Pinguin needs moved out of the test app into `ios/Engine/`: `PinguinEngine`, `RuntimeRoot`, `SteamInstaller`, `SteamPackages`, `Probe`, `RFB`, `AudioOut`, `Gamepad`, `FrameGen`, `GPUPasses`, `KeepUp`, `PerformanceHUD`, and `Screen`. `Screen` was taken out of `ios/App/main.m` and now has its own header, `Screen.h`. `ScreenInstall()` makes a `Screen` the engine's Vulkan presenter and sets the controller's touch hooks. `ios/App/` keeps the home screen, its menus and the bench. The packager compiles both folders (`ios/tools/package.py`). No behaviour change.
+- `tools/session.py` built the RFB client from a path outside the repository, left over from before Pinguin was split out of Pinguin. It now builds `ios/Engine/RFB.c`.
+
 ## 1.0.0 (Build 268)
 
 - Proton and Wine kernel primitives (`core/futex.c`, `core/sys_thread.c`, `core/sys_mm.c`, `core/sys_net.c`, `core/sys_poll.c`, `core/sys_fs.c`, `core/sys_signal.c`, `core/sys_misc.c`, `host/`, `steam/compat-exec`, `steam/x86-exec`, `ios/App/PinguinEngine.m`, `tests/test_native_proton.py`):

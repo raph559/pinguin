@@ -87,14 +87,15 @@ def compile_app(app):
     engine = [*sorted((REPO / "core").glob("*.c")), *sorted((REPO / "core").glob("*_darwin.S")),
               REPO / "host/host_darwin.c", REPO / "gl/host_gl.c",
               REPO / "vk/host_vk.c"]
-    shell = [*sorted((IOS / "App").glob("*.m")), *sorted((IOS / "App").glob("*.c"))]
+    # ios/Engine: what any app embedding Pinguin needs on iOS; ios/App: the test app around it.
+    shell = [path for part in ("Engine", "App") for ext in ("m", "c") for path in sorted((IOS / part).glob(f"*.{ext}"))]
     subprocess.run([*ios_compiler(), "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit",
                     "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "QuartzCore",
                     "-framework", "AVFoundation", "-framework", "GameController", "-weak_framework", "MetalFX",
                     "-Wl,-rpath,@executable_path/Frameworks",
                     "-I", IOS / "external/libarchive", "-larchive", "-lz", "-lresolv",
                     "-I", REPO / "include", "-I", REPO / "core", "-I", REPO / "host", "-I", REPO / "gl",
-                    "-I", REPO / "vk",
+                    "-I", REPO / "vk", "-I", IOS / "Engine",
                     "-Wno-missing-field-initializers", *shell, *engine, "-o", app / "Pinguin"], check=True)
 
 
