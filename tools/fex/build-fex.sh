@@ -29,9 +29,11 @@
 # LookupCache skips the 256 MiB L2 tables when FEX_DISABLEL2CACHE=1 (272 -> 16 MiB/thread), and rpmalloc uses 16 MiB
 # spans with alignment padding trimmed in FEX_rp_mmap (512 -> 16 MiB retained per span). Host thunks (libvulkan, libGL)
 # translate guest < 4 GiB pointers through fex_get_low_mem_base() while preserving opaque Vulkan/X11 handles and GL
-# buffer offsets (f2deab11e). thunkgen, which writes their code at build time, is built for this PC
-# (thunkgen/CMakeLists.txt) and given to the ARM64 build (2a88c30a9); the guest side is x86-64, this PC's own
-# architecture.
+# buffer offsets (f2deab11e), and the X display name a guest gives them is read there too (c3db88f47): a program
+# linked below 4 GiB, as Godot's exports are, keeps it in its heap there. thunkgen, which writes their code at build
+# time, is built for this PC (thunkgen/CMakeLists.txt) and given to the ARM64 build (2a88c30a9); the guest side is
+# x86-64, this PC's own architecture. A fault where nothing is mapped is no longer taken for a write to x86 code
+# (3f9aa82af): host code given an untranslated address below 4 GiB faulted there forever instead of crashing.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -39,7 +41,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=f2deab11e491ccafe5ce81f44c751a80f24a8ba4
+COMMIT=3f9aa82afbdc2c61f391661ebf0d5b5d5697a8ff
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
