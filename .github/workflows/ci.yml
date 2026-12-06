@@ -25,6 +25,7 @@ jobs:
             clang \
             lld \
             make \
+            curl \
             qemu-user-static \
             libc6-arm64-cross \
             libc6-dev-arm64-cross \
@@ -32,8 +33,18 @@ jobs:
             libgcc-13-dev-arm64-cross \
             libgcc-s1-arm64-cross \
             libegl-dev \
-            libgles-dev \
-            libvulkan-dev
+            libgles-dev
+
+      - name: Fetch Vulkan 1.4.341 headers
+        run: |
+          mkdir -p /tmp/khr/usr/include
+          cp -r /usr/include/EGL /usr/include/GLES2 /usr/include/GLES3 /usr/include/KHR /tmp/khr/usr/include/
+          deb=/tmp/libvulkan-dev_1.4.341.0-1_arm64.deb
+          sha=4c7f5476d82a6da08311d71fe3ae367271ca17c909374821e1cbc1b9c883d6ef
+          curl --fail --location --silent --show-error --output "$deb" \
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/v/vulkan-loader/libvulkan-dev_1.4.341.0-1_arm64.deb"
+          echo "$sha  $deb" | sha256sum --check --status
+          dpkg-deb -x "$deb" /tmp/khr
 
       - name: Build mdlinux, unit tests, guest ELFs, and GL and Vulkan forwarding libraries
         run: |
@@ -41,7 +52,7 @@ jobs:
             MD_SYSROOT=/ \
             MD_LD=/usr/bin/ld.lld \
             MD_QEMU=qemu-aarch64-static \
-            MD_KHR=/usr/include
+            MD_KHR=/tmp/khr/usr/include
 
       - name: Run unit tests (4 KiB host pages)
         run: |

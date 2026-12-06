@@ -228,6 +228,8 @@ Pinguin implements **209 Linux AArch64 syscalls** (using the generic `asm-generi
 | 122 | `sched_setaffinity` | |
 | 123 | `sched_getaffinity` | |
 | 124 | `sched_yield` | |
+| 125 | `sched_get_priority_max` | |
+| 126 | `sched_get_priority_min` | |
 | 140 | `setpriority` | Maps POSIX nice to Apple Silicon QoS (`BACKGROUND` >= 10, `UTILITY` >= 1, `USER_INTERACTIVE` <= 0) |
 | 141 | `getpriority` | |
 | 143-147, 149, 151-152, 159 | `setregid`, `setgid`, `setreuid`, `setuid`, `setresuid`, `setresgid`, `setfsuid`, `setfsgid`, `setgroups` | Accepted no-ops (guest runs as uid/gid 1000) |

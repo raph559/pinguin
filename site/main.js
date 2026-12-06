@@ -50,7 +50,7 @@
   const WHY = {
     adrp: {
       title: "adrp x1, 0x4000",
-      text: "Translated code runs inside the 256 MiB JIT cache, gigabytes away from the original guest ELF mapping. Executing ADRP unmodified computes the wrong page, so the translator materializes the guest page address as constants."
+      text: "Translated code runs inside the dual-mapped JIT cache, gigabytes away from the original guest ELF mapping. Executing ADRP unmodified computes the wrong page, so the translator materializes the guest page address as constants."
     },
     tpidr: {
       title: "mrs x2, tpidr_el0",
@@ -62,7 +62,7 @@
     },
     blr: {
       title: "blr x9",
-      text: "x9 holds a guest virtual address whose page is non-executable. The translator sets the guest return address and resolves x9 through a 4096-entry lookup table to its JIT block, without entering C on every call."
+      text: "x9 holds a guest virtual address whose page is non-executable. The translator sets the guest return address and resolves x9 through a lock-free direct-mapped lookup table (2^20 slots) to its JIT block, without entering C on every call."
     }
   };
 
@@ -92,48 +92,53 @@
     {
       name: "Files and I/O",
       file: "sys_fs.c",
-      calls: [[17, "getcwd"], [23, "dup"], [24, "dup3"], [25, "fcntl"], [29, "ioctl"], [32, "flock"],
-        [33, "mknodat"], [34, "mkdirat"], [35, "unlinkat"], [36, "symlinkat"], [37, "linkat"],
-        [38, "renameat"], [43, "statfs"], [44, "fstatfs"], [45, "truncate"], [46, "ftruncate"],
-        [47, "fallocate"], [48, "faccessat"], [49, "chdir"], [50, "fchdir"], [52, "fchmod"],
-        [53, "fchmodat"], [54, "fchownat"], [55, "fchown"], [56, "openat"], [57, "close"],
-        [59, "pipe2"], [61, "getdents64"], [62, "lseek"], [63, "read"], [64, "write"], [65, "readv"],
-        [66, "writev"], [67, "pread64"], [68, "pwrite64"], [71, "sendfile"], [72, "pselect6"],
-        [73, "ppoll"], [78, "readlinkat"], [79, "newfstatat"], [80, "fstat"], [81, "sync"],
-        [82, "fsync"], [83, "fdatasync"], [88, "utimensat"], [166, "umask"], [223, "fadvise64"],
-        [276, "renameat2"], [279, "memfd_create"], [285, "copy_file_range"], [291, "statx"],
-        [439, "faccessat2"]]
+      calls: [[5, "setxattr"], [6, "lsetxattr"], [7, "fsetxattr"], [8, "getxattr"], [9, "lgetxattr"],
+        [10, "fgetxattr"], [11, "listxattr"], [12, "llistxattr"], [13, "flistxattr"],
+        [14, "removexattr"], [15, "lremovexattr"], [16, "fremovexattr"], [17, "getcwd"], [23, "dup"],
+        [24, "dup3"], [25, "fcntl"], [29, "ioctl"], [32, "flock"], [33, "mknodat"], [34, "mkdirat"],
+        [35, "unlinkat"], [36, "symlinkat"], [37, "linkat"], [38, "renameat"], [43, "statfs"],
+        [44, "fstatfs"], [45, "truncate"], [46, "ftruncate"], [47, "fallocate"], [48, "faccessat"],
+        [49, "chdir"], [50, "fchdir"], [52, "fchmod"], [53, "fchmodat"], [54, "fchownat"],
+        [55, "fchown"], [56, "openat"], [57, "close"], [59, "pipe2"], [61, "getdents64"], [62, "lseek"],
+        [63, "read"], [64, "write"], [65, "readv"], [66, "writev"], [67, "pread64"], [68, "pwrite64"],
+        [69, "preadv"], [70, "pwritev"], [71, "sendfile"], [72, "pselect6"], [73, "ppoll"],
+        [78, "readlinkat"], [79, "newfstatat"], [80, "fstat"], [81, "sync"], [82, "fsync"],
+        [83, "fdatasync"], [88, "utimensat"], [166, "umask"], [223, "fadvise64"], [276, "renameat2"],
+        [279, "memfd_create"], [285, "copy_file_range"], [286, "preadv2"], [287, "pwritev2"],
+        [291, "statx"], [437, "openat2"], [439, "faccessat2"]]
     },
     {
       name: "Identity, time and scheduling",
       file: "sys_misc.c",
-      calls: [[93, "exit"], [94, "exit_group"], [96, "set_tid_address"], [99, "set_robust_list"],
-        [100, "get_robust_list"], [101, "nanosleep"], [113, "clock_gettime"], [114, "clock_getres"],
-        [115, "clock_nanosleep"], [119, "sched_setscheduler"], [120, "sched_getscheduler"],
-        [121, "sched_getparam"], [122, "sched_setaffinity"], [123, "sched_getaffinity"],
-        [124, "sched_yield"], [140, "setpriority"], [141, "getpriority"], [143, "setregid"],
+      calls: [[92, "personality"], [93, "exit"], [94, "exit_group"], [96, "set_tid_address"],
+        [99, "set_robust_list"], [100, "get_robust_list"], [101, "nanosleep"], [113, "clock_gettime"],
+        [114, "clock_getres"], [115, "clock_nanosleep"], [119, "sched_setscheduler"],
+        [120, "sched_getscheduler"], [121, "sched_getparam"], [122, "sched_setaffinity"],
+        [123, "sched_getaffinity"], [124, "sched_yield"], [125, "sched_get_priority_max"],
+        [126, "sched_get_priority_min"], [140, "setpriority"], [141, "getpriority"], [143, "setregid"],
         [144, "setgid"], [145, "setreuid"], [146, "setuid"], [147, "setresuid"], [148, "getresuid"],
         [149, "setresgid"], [150, "getresgid"], [151, "setfsuid"], [152, "setfsgid"], [153, "times"],
         [158, "getgroups"], [159, "setgroups"], [160, "uname"], [163, "getrlimit"], [164, "setrlimit"],
         [165, "getrusage"], [167, "prctl"], [168, "getcpu"], [169, "gettimeofday"], [172, "getpid"],
         [173, "getppid"], [174, "getuid"], [175, "geteuid"], [176, "getgid"], [177, "getegid"],
-        [178, "gettid"], [179, "sysinfo"], [261, "prlimit64"], [278, "getrandom"],
-        [283, "membarrier"], [293, "rseq"]]
+        [178, "gettid"], [179, "sysinfo"], [261, "prlimit64"], [272, "kcmp"], [278, "getrandom"],
+        [283, "membarrier"], [293, "rseq"], [444, "landlock_create_ruleset"], [445, "landlock_add_rule"],
+        [446, "landlock_restrict_self"]]
     },
     {
       name: "Sockets",
       file: "sys_net.c",
       calls: [[198, "socket"], [199, "socketpair"], [200, "bind"], [201, "listen"], [202, "accept"],
-        [203, "connect"], [204, "getsockname"], [205, "getpeername"], [206, "sendto"],
-        [207, "recvfrom"], [208, "setsockopt"], [209, "getsockopt"], [210, "shutdown"],
-        [211, "sendmsg"], [212, "recvmsg"], [242, "accept4"], [243, "recvmmsg"], [269, "sendmmsg"]]
+        [203, "connect"], [204, "getsockname"], [205, "getpeername"], [206, "sendto"], [207, "recvfrom"],
+        [208, "setsockopt"], [209, "getsockopt"], [210, "shutdown"], [211, "sendmsg"], [212, "recvmsg"],
+        [242, "accept4"], [243, "recvmmsg"], [269, "sendmmsg"]]
     },
     {
       name: "Virtual memory",
       file: "sys_mm.c",
       calls: [[214, "brk"], [215, "munmap"], [216, "mremap"], [222, "mmap"], [226, "mprotect"],
         [227, "msync"], [228, "mlock"], [229, "munlock"], [230, "mlockall"], [231, "munlockall"],
-        [232, "mincore"], [233, "madvise"]]
+        [232, "mincore"], [233, "madvise"], [270, "process_vm_readv"], [271, "process_vm_writev"]]
     },
     {
       name: "Timers and timerfd",
@@ -167,12 +172,13 @@
       file: "sys_signal.c",
       calls: [[132, "sigaltstack"], [133, "rt_sigsuspend"], [134, "rt_sigaction"],
         [135, "rt_sigprocmask"], [136, "rt_sigpending"], [137, "rt_sigtimedwait"],
-        [139, "rt_sigreturn"]]
+        [138, "rt_sigqueueinfo"], [139, "rt_sigreturn"], [240, "rt_tgsigqueueinfo"]]
     },
     {
       name: "Threads and futex",
       file: "sys_thread.c",
-      calls: [[98, "futex"], [130, "tkill"], [131, "tgkill"], [220, "clone"], [435, "clone3"]]
+      calls: [[98, "futex"], [130, "tkill"], [131, "tgkill"], [220, "clone"], [435, "clone3"],
+        [449, "futex_waitv"]]
     }
   ];
 

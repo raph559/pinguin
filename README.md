@@ -59,7 +59,7 @@ The core (`core/`, `host/`, `include/`) is ~18,000 lines of C11 and AArch64 asse
 | OpenGL Core 3.2+ via Zink (`VK_EXT_transform_feedback` on KosmicKrisp) | iPhone 16 Pro (Apple9: GL 3.3 Core; Apple11+: GL 4.6 Core) | Implemented and packaged |
 | 32-bit `i386` & 64-bit `x86-64` FEX + Proton primitives (`futex_waitv` fsync, `SCM_RIGHTS` eventfd esync, `process_vm_readv/writev`, `< 4 GiB` hints, `SteamLinuxRuntime_sniper` unwrap) | Linux test host (`16 KiB` + `LOW4G` + native FEX) | Verified |
 | Multi-stream ALSA audio (16 concurrent mixed streams) & virtual Xbox 360 controller (`/dev/input/event0`) | Linux test host & iPhone 16 Pro | Working |
-| Full C unit tests (`make check`, 4 KiB & 16 KiB) and Python integration suites | Linux test host (`qemu-aarch64-static`) | 42/42 unit tests + full integration suite pass |
+| Full C unit tests (`make check`, 4 KiB & 16 KiB) and Python integration suites | Linux test host (`qemu-aarch64-static`) | 42/42 C unit tests + 138/138 Python tests pass |
 
 ## Build and test
 
@@ -71,16 +71,16 @@ You need `clang`, `make` and a Debian or Ubuntu package archive. `tools/host-too
 bash tools/host-toolchain.sh
 
 make build/linux/mdlinux build/linux/unit guests
-make check                              # 27 unit tests on 4 KiB pages
+make check                              # 42 unit tests on 4 KiB pages
 MD_NATIVE_PAGE_SIZE=16384 make check    # the same tests on simulated iOS 16 KiB pages
 ```
 
-The 62 Python integration tests also need an AArch64 Ubuntu root filesystem in `$MD_ROOT`. The script builds one from Pinguin's runtime image, which isn't published yet; until then, point `MD_ROOT` at your own extracted root:
+The 138 Python tests (`tests/test_*.py`) also need an AArch64 Ubuntu root filesystem in `$MD_ROOT`. The script builds one from Pinguin's runtime image, which isn't published yet; until then, point `MD_ROOT` at your own extracted root:
 
 ```sh
 . ~/.cache/pinguin-native/env.sh
 make all
-cd tests && python3 -m unittest discover -p 'test_native_*.py'
+cd tests && python3 -m unittest discover -p 'test_*.py'
 ```
 
 [docs/embedding.md](docs/embedding.md) covers the `mdlinux` runner, X11 session capture and the debugging variables (`MD_NATIVE_TRACE`, `MD_NATIVE_STATS`, `MD_NATIVE_LOG_EXITS`, …).
@@ -120,9 +120,13 @@ From another thread, `md_native_connect_unix()` opens a guest `AF_UNIX` socket (
 | [`gl/`](gl) | Generator for the guest `libEGL` / `libGLESv2` stubs and the host dispatch table |
 | [`vk/`](vk) | Generator for the guest `libvulkan` and the host dispatch table |
 | [`frontend/`](frontend) | `mdlinux`, the standalone Linux runner |
+| [`steam/`](steam) | Steam `Play` wrappers (`compat-exec`, `x86-exec`, `renice.c`, `taskset`) |
+| [`ios/`](ios) | iOS app shell (`PinguinEngine.m`, Metal presenter, HUD) and unsigned IPA packager ([`ios/README.md`](ios/README.md)) |
+| [`tools/`](tools) | Cross-toolchain setup, KosmicKrisp patches, FEX 64/32-bit build, Mesa GLX build, x86 rootfs |
 | [`tests/`](tests) | C unit tests, freestanding guest programs, Python integration tests |
-| [`selftest/`](selftest) | The on-device M1 self-test and its expected output |
-| [`docs/`](docs) | [Architecture](docs/architecture.md), [syscall reference](docs/syscalls.md), [embedding guide](docs/embedding.md) |
+| [`selftest/`](selftest) | On-device self-tests, x86/Vulkan/OpenGL probes, ALSA config |
+| [`docs/`](docs) | [Architecture](docs/architecture.md), [syscall reference](docs/syscalls.md), [embedding guide](docs/embedding.md), [roadmap](docs/roadmap.md) |
+| [`site/`](site) | GitHub Pages documentation site |
 
 ## Security
 

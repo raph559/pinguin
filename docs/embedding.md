@@ -10,6 +10,7 @@ Pinguin can be embedded directly in an iOS/Darwin or Linux application via `incl
 - **Darwin / iOS:** `core/entry_darwin.S`, `core/hostcall_darwin.S`, `host/host_darwin.c`
 - **Linux host:** `core/entry_linux.S`, `core/hostcall_linux.S`, `host/host_linux.c`
 - **Optional OpenGL ES / EGL bridge:** `gl/host_gl.c` (plus guest libraries `libEGL.so.1` and `libGLESv2.so.2` installed inside the guest rootfs)
+- **Optional Vulkan 1.4 bridge:** `vk/host_vk.c` (plus guest library `libvulkan.so.1` installed inside the guest rootfs, forwarding to KosmicKrisp on iOS or the system Vulkan loader on Linux)
 
 ### Running a guest program
 
@@ -71,9 +72,14 @@ For Vulkan, install `build/linux/vk/libvulkan.so.1` in the guest root, put it fi
 
 Custom hostcall signatures use the compact encoding documented in `core/hostcall.h`: the first character is the return type, followed by one character per argument (`v` void, `c`/`b` int8/uint8, `h`/`H` int16/uint16, `i`/`u` int32/uint32, `l`/`p` 64-bit integer/pointer, `f` float, `d` double).
 
-### Dumping live guest state
+### Dumping live guest state, lifecycle, devices, and x86 launch hooks
 
-Call `md_native_dump()` (or send `SIGUSR2` to `mdlinux`) to log every active guest process, thread, and in-progress syscall to `log_fd`.
+- **Early JIT authorization:** Call `md_native_prepare(jit_bytes)` at launch while StikDebug is still attached so the dual-mapped translation cache and native FEX JIT pool are authorized once up front.
+- **Diagnostics:** Call `md_native_dump()` (or send `SIGUSR2` to `mdlinux`) to log every active guest process, thread, and in-progress syscall; `md_native_thread_report()` and `md_native_memory_report()` log CPU hot threads and memory breakdown.
+- **Backgrounding & shutdown:** `md_native_set_paused()` pauses both guest CPU threads and Vulkan queue submissions cleanly when an iOS app moves to the background; `md_native_kill_all()` ends every guest process so another session can start cleanly.
+- **Direct GPU presentation:** `md_native_set_presenter()` receives fullscreen Vulkan swapchain frames as zero-copy `MTLTexture` handles (`vkGetMemoryMetalHandleEXT`), with `md_native_set_pace()` / `md_native_delay_pace()` for frame-pacing and frame generation.
+- **Input and audio:** `md_native_set_gamepad()` drives the virtual Xbox 360 controller at `/dev/input/event0`, `md_native_set_audio_sink()` receives mixed 48 kHz S16_LE stereo PCM from the 16-stream ALSA sound card (`/dev/snd/pcmC0D0p` / `/dev/pinguin-audio`), and `md_native_x11_*` injects XTEST keyboard/mouse input and queries pointer capture, cursor image, and RANDR resizes.
+- **Transparent x86 & Steam compat redirects:** `md_native_set_x86_interp()` routes `x86-64` and `i386` ELFs through `steam/x86-exec` (like Linux `binfmt_misc`), and `md_native_add_exec_redirect()` redirects container wrappers (`fex-compat-tool`, `SteamLinuxRuntime_*/_v2-entry-point`, `pressure-vessel-wrap`) through `steam/compat-exec`.
 
 ## `mdlinux` CLI Runner (`frontend/main_linux.c`)
 
@@ -111,6 +117,11 @@ Starts `Xtigervnc` and the target program inside `mdlinux`, captures periodic PN
 | `MD_NATIVE_LOG_EXITS` | Set to `1` to log non-zero exits and signals, or `all` to log every process exit. |
 | `MD_NATIVE_STATS` | Prints translation cache, block chaining, reset, and memory mapping statistics on exit. |
 | `MD_NATIVE_LAZY_FORK` | Set to `1` to enable opt-in copy-on-write fork snapshots instead of freezing the parent. |
+| `MD_NATIVE_FEX_JIT` | Set to `native` to let FEX execute its generated AArch64 code directly inside Pinguin's authorized JIT pool (`0x4d46`). |
+| `MD_NATIVE_JIT_DUAL` | Set to `1` on Linux to exercise iOS's dual-mapped RW/RX FEX JIT pool views. |
+| `MD_NATIVE_EMULATE_LOW4G` | Set to `1` on Linux to refuse host mappings below 4 GiB and exercise iOS's virtual `< 4 GiB` aperture. |
+| `MD_NATIVE_X86_INTERP` | Guest interpreter path for transparent `x86-64`/`i386` ELF execution (`md_native_set_x86_interp`). |
+| `MD_NATIVE_EXEC_REDIRECT` | Comma-separated `suffix=replacement` exec redirects (`md_native_add_exec_redirect`). |
 | `MD_NATIVE_DEBUG_WAIT` | Logs deadlock-detector thread wait/running/frozen counts. |
 | `MD_NATIVE_X18` | Set to `raw` in `mdlinux` to leave guest `x18` unvirtualized (host probing only). |
 | `MD_EMULATE_SEQPACKET` | Forces `SOCK_SEQPACKET` emulation over datagram sockets on Linux (always active on Darwin). |
