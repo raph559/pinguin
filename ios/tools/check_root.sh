@@ -6,7 +6,7 @@ set -euo pipefail
 ipa=$1
 page=${2:-16384}
 here=$(cd "$(dirname "$0")/../.." && pwd)
-. "${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}/env.sh"
+. "${MD_NATIVE_CACHE:-$HOME/.cache/pinguin}/env.sh"
 make -s -C "$here" build/linux/mdlinux
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

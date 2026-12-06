@@ -13,7 +13,7 @@ from native_helpers import BUILD, NATIVE, ROOT, build
 from test_native_x11 import CALLBACK, HEIGHT, WIDTH, mdlinux
 
 LIBS = ROOT / "usr/lib/aarch64-linux-gnu"
-ES2GEARS = Path.home() / ".cache/pinguin-native/x11-debs/mesa-utils-bin/usr/bin/es2gears_x11.aarch64-linux-gnu"
+ES2GEARS = Path.home() / ".cache/pinguin/x11-debs/mesa-utils-bin/usr/bin/es2gears_x11.aarch64-linux-gnu"
 
 
 def red_pixels(data):

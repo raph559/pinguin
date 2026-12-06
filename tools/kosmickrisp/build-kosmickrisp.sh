@@ -7,7 +7,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-cache=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
+cache=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin}
 commit=14a8017aafb87f471b43274912ca75947c04c6a1   # Mesa main, 2026-12-05
 root=$cache/kosmickrisp
 patches=("$here"/patches/*.patch)

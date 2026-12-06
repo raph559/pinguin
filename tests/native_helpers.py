@@ -8,8 +8,8 @@ import tempfile
 
 NATIVE = Path(__file__).resolve().parents[1]
 BUILD = NATIVE / "build/linux"
-ROOT = Path(os.environ.get("MD_ROOT", Path.home() / ".cache/pinguin-native/root"))
-SYSROOT = Path(os.environ.get("MD_SYSROOT", Path.home() / ".cache/pinguin-native/sysroot"))
+ROOT = Path(os.environ.get("MD_ROOT", Path.home() / ".cache/pinguin/root"))
+SYSROOT = Path(os.environ.get("MD_SYSROOT", Path.home() / ".cache/pinguin/sysroot"))
 QEMU = os.environ.get("MD_QEMU", str(SYSROOT / "usr/bin/qemu-aarch64-static"))
 
 

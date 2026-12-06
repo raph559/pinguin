@@ -192,7 +192,7 @@ b    md_lookup</code>
       <div class="wrap">
         <div class="head">
           <h2>Status</h2>
-          <p>Pinguin started as the native engine inside Pinguin to run Steam's ARM64 Linux client on iPhone. Current state across device and Linux host (1.0.0, build 268):</p>
+          <p>Current state across device and Linux host (1.0.0, build 268):</p>
         </div>
 
         <table class="status">
@@ -317,7 +317,7 @@ int wait_status = md_native_run(&amp;cfg);</code></pre>
             </div>
             <pre><code id="code-build"># Unprivileged sysroot + qemu-aarch64-static setup
 bash tools/host-toolchain.sh
-. ~/.cache/pinguin-native/env.sh
+. ~/.cache/pinguin/env.sh
 
 # Build mdlinux, unit tests, freestanding guest ELFs, GL/Vulkan stubs, and Steam tools
 make all
@@ -371,7 +371,7 @@ md_native_set_hostcalls(table, count);</code></pre>
 
   <footer class="footer">
     <div class="wrap footer-inner">
-      <p><span class="wordmark wordmark-small">pinguin</span> Apache-2.0 License. Compatibility layer (not a security sandbox). Originally built as the native execution engine of Pinguin.</p>
+      <p><span class="wordmark wordmark-small">pinguin</span> Apache-2.0 License. Compatibility layer (not a security sandbox).</p>
       <nav class="footer-links" aria-label="Project documents">
         <a href="https://github.com/raph559/pinguin">Repository</a>
         <a href="https://github.com/raph559/pinguin/blob/main/docs/architecture.md">Architecture</a>

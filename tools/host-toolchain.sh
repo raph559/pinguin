@@ -3,8 +3,8 @@
 # image is in $port_cache, the guest root the Python integration tests run in.
 set -euo pipefail
 
-base=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
-port_cache=${PINGUIN_CACHE:-$HOME/.cache/pinguin-port}
+base=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin}
+port_cache=$base/downloads
 runtime="$port_cache/ubuntu-r1-rc5.tar.zst"
 packages=(qemu-user-static lld-18 libc6-arm64-cross libc6-dev-arm64-cross linux-libc-dev-arm64-cross
           libgcc-13-dev-arm64-cross libgcc-s1-arm64-cross)

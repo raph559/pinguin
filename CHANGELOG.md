@@ -8,6 +8,9 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - The shared iOS code is now in `ios/Engine/` (`PinguinEngine`, `Screen`, `FrameGen`, `KeepUp`, `AudioOut`, `Gamepad` and the rest), with no behaviour change. `Screen` has its own header, and `ScreenInstall()` makes a `Screen` the engine's Vulkan presenter.
 - `ios/tools/package.py` keeps the helpers an app's packager calls (`apple_sdk()`, `ios_compiler()`, `guest_root()`, `embed_graphics()`, `mesa_digest()`) and `--check`, which compiles `ios/Engine` and the engine for iOS and writes nothing. `--version`, `--build`, `--mesa` and `--stock-mesa` are gone.
 - `tools/session.py` builds the RFB client from `ios/Engine/RFB.c` instead of a path outside the repository.
+- Pinguin's files in the guest root are under `/opt/pinguin`, and Mesa is built with that prefix. The guest's host name is `pinguin` and `uname` reports `6.6.0-pinguin`.
+- The build cache is `~/.cache/pinguin` (`MD_NATIVE_CACHE`), with downloaded packages and images in its `downloads/`.
+- `tools/host-toolchain.sh` skips the guest root when its image is missing, and `tools/bench-world/bench_world.py` writes to the cache by default.
 
 ## 1.0.0 (2026-12-06)
 
@@ -113,7 +116,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 ## Before 0.3.0
 
-- Pinguin was extracted from Pinguin into its own repository under the Apache-2.0 license.
+- Pinguin became its own repository, under the Apache-2.0 license.
 - AArch64 block translator that rewrites `svc`, `tpidr_el0`, `mrs` of EL1 ID registers, `x18` and PC-relative addressing, with direct block chaining and a 4096-entry indirect lookup table.
 - Darwin host backend with dual-mapped RW/RX JIT memory (`mach_vm_remap`), StikDebug's `brk #0x69` authorization on iOS 26 and later, and Mach exception handling.
 - Linux host backend with `MD_NATIVE_PAGE_SIZE=16384` to reproduce iOS's 16 KiB pages.

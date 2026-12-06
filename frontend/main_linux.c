@@ -1,7 +1,7 @@
 // mdlinux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] [--export-unix GUEST=HOST]...
 //         -- PROGRAM ARGS... [::: PROGRAM ARGS...]...
 // Programs after the first start once a guest socket is bound at the --wait-unix path, each on its own thread in
-// this process, as Pinguin runs an X server and its clients. --export-unix relays a host socket to a guest one.
+// this process, the way an app runs an X server and its clients. --export-unix relays a host socket to a guest one.
 // MD_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2, and
 // MD_TEST_VK=FILE the guest libvulkan from that Vulkan library. MD_TEST_DEVICES=FILE presses A and moves the left
 // stick of the virtual controller, again and again, and appends what guests play to FILE. MD_TEST_GPU_PAUSE=SECONDS

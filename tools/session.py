@@ -2,7 +2,7 @@
 
     python3 tools/session.py --seconds 600 --out /tmp/steam -- /path/in/root/program args...
 
-Starts Xtigervnc and the program in one mdlinux process (as Pinguin does), saves a PNG of the screen every
+Starts Xtigervnc and the program in one mdlinux process (as an app does), saves a PNG of the screen every
 --every seconds to OUT/screen-NNN.png, and writes the whole log to OUT/log.txt. Extra guest environment comes from
 --env K=V; GL clients get the guest GLES/EGL libraries and Mesa on the host with --gl.
 """

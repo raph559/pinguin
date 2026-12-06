@@ -1,4 +1,4 @@
-// Guest libEGL.so.1: forwards EGL to the host's EGL (ANGLE on Metal in Pinguin) through hostcalls.
+// Guest libEGL.so.1: forwards EGL to the host's EGL (ANGLE on Metal on iOS) through hostcalls.
 // The host has no X11 windows, so a window surface is a host pbuffer of the window's size. eglSwapBuffers reads
 // the pbuffer back, puts it into the X window with XPutImage, and recreates the pbuffer if the window resized.
 #define _GNU_SOURCE

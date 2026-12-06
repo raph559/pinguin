@@ -33,11 +33,11 @@
 # (thunkgen/CMakeLists.txt) and given to the ARM64 build (2a88c30a9); the guest side is x86-64, this PC's own
 # architecture.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
-# $MD_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin-native), the thunks in its usr/ as FEX lays them out, where
+# $MD_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
+CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
 COMMIT=f2deab11e491ccafe5ce81f44c751a80f24a8ba4
 OUT=$CACHE/fex-pinguin-192

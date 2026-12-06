@@ -347,7 +347,7 @@ def add_file(tar, name, data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    cache = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin-native"))
+    cache = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin"))
     parser.add_argument("output", type=Path, nargs="?", default=cache / "pinguin-port-v1.tar",
                         help="destination .tar (default: where ios/tools/package.py looks for it)")
     args = parser.parse_args()

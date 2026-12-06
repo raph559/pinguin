@@ -3,7 +3,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-cache=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
+cache=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin}
 version=26.0.8
 sha256=caf1c0061a68e88dfa74967a7e780c0e85d65b6c4e334cd69095a5dc54ad78bc
 name=mesa-$version.tar.xz

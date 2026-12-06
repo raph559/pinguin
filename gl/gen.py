@@ -3,7 +3,7 @@
 Writes gl/generated/gl_functions.h (name and hostcall signature of every forwarded function, in hostcall order),
 gl/generated/gles_stubs.S (libGLESv2's exported entry points) and gl/generated/egl_stubs.S (libEGL's entry points
 and hidden mdh_* entry points for every function, which the EGL wrapper calls). Run it after the header set changes:
-    python3 gl/gen.py ~/.cache/pinguin-native/khr/usr/include
+    python3 gl/gen.py ~/.cache/pinguin/khr/usr/include
 """
 
 from pathlib import Path

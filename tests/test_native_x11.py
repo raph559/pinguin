@@ -23,7 +23,7 @@ for address in ('\\0/tmp/.X11-unix/X0', '/tmp/.X11-unix/X0'):
 
 
 def mdlinux(programs, env=(), options=(), host_env=None, host_libs=None):
-    """One mdlinux process running `programs` concurrently, as Pinguin does. `host_libs` replaces the sysroot as
+    """One mdlinux process running `programs` concurrently, as an app does. `host_libs` replaces the sysroot as
     mdlinux's own library root, for host libraries that need their whole distribution (Mesa)."""
     command = [QEMU, "-L", str(host_libs or SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(ROOT)]
     for item in env:

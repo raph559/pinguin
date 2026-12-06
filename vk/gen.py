@@ -3,7 +3,7 @@
 Writes vk/generated/vk_functions.h (name and hostcall signature of every function, sorted by name, in hostcall
 order) and vk/generated/vk_stubs.S (libvulkan's entry points; for the ones vk/guest_vulkan.c wraps, only hidden
 mdh_* entry points; none for the window system ones vk/guest_wsi.c implements). Run it after the header changes:
-    python3 vk/gen.py ~/.cache/pinguin-native/khr/usr/include
+    python3 vk/gen.py ~/.cache/pinguin/khr/usr/include
 """
 
 from pathlib import Path

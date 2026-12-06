@@ -1,5 +1,5 @@
 // Host side of the GLES/EGL forwarding: the hostcall table for gl/generated/gl_functions.h, resolved in the
-// host's EGL and GLES libraries (ANGLE on Metal in Pinguin, Mesa in the PC tests).
+// host's EGL and GLES libraries (ANGLE on Metal on iOS, Mesa in the PC tests).
 #include "host_gl.h"
 #include "generated/gl_functions.h"
 #include <dlfcn.h>

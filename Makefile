@@ -1,9 +1,9 @@
-# Host (AArch64 Linux) build of the native layer. Source ~/.cache/pinguin-native/env.sh first;
+# Host (AArch64 Linux) build of the native layer. Source ~/.cache/pinguin/env.sh first;
 # tools/host-toolchain.sh writes it.
-MD_SYSROOT ?= $(HOME)/.cache/pinguin-native/sysroot
+MD_SYSROOT ?= $(HOME)/.cache/pinguin/sysroot
 MD_QEMU ?= $(MD_SYSROOT)/usr/bin/qemu-aarch64-static
 MD_LD ?= $(MD_SYSROOT)/usr/lib/llvm-18/bin/ld.lld
-MD_KHR ?= $(HOME)/.cache/pinguin-native/khr/usr/include
+MD_KHR ?= $(HOME)/.cache/pinguin/khr/usr/include
 
 BUILD := build/linux
 CC := clang --target=aarch64-linux-gnu --sysroot=$(MD_SYSROOT)

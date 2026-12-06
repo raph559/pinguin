@@ -6,7 +6,7 @@
 bash tools/mesa/build-mesa.sh --release
 ```
 
-It writes `mesa-pinguin-release.tar` to `MD_NATIVE_CACHE` (default `~/.cache/pinguin-native`), the archive `ios/tools/package.py` calls `RELEASE_MESA`. Pass it to `guest_root()` to put it at `/opt/pinguin/mesa` in the guest root. `mesa_digest()` checks that it holds ARM64 `zink_dri.so` and `libGLX_mesa.so.0` and returns its SHA-256.
+It writes `mesa-pinguin-release.tar` to `MD_NATIVE_CACHE` (default `~/.cache/pinguin`), the archive `ios/tools/package.py` calls `RELEASE_MESA`. Pass it to `guest_root()` to put it at `/opt/pinguin/mesa` in the guest root. `mesa_digest()` checks that it holds ARM64 `zink_dri.so` and `libGLX_mesa.so.0` and returns its SHA-256.
 
 - Pass no archive to `guest_root()` for a root that uses the guest's system Mesa.
 - `bash tools/mesa/build-mesa.sh` without `--release` builds the upstream test archive `mesa-pinguin.tar` in the same cache. Pass its path to `guest_root()` to use it instead.

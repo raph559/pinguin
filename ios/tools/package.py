@@ -1,7 +1,6 @@
 """The iOS parts of Pinguin that an app's packager puts into its bundle.
 
-Pinguin makes no app and no IPA of its own. An app that embeds it (Pinguin) compiles ios/Engine with the engine and
-calls this file for the rest:
+An app that embeds Pinguin compiles ios/Engine with the engine and calls this file for the rest:
 - apple_sdk() and ios_compiler(): the iPhoneOS SDK and a clang that targets it;
 - guest_root(app, mesa): NativeRoot.tar and NativeExtras.tar, the Linux root the engine unpacks;
 - embed_graphics(app): ANGLE's EGL and GLESv2 (from UTM's release) and the KosmicKrisp Vulkan framework;
@@ -30,8 +29,8 @@ from native_root import native_extras, native_root
 IOS = Path(__file__).resolve().parents[1]
 REPO = IOS.parent
 BUILD = IOS / "build"
-CACHE = Path(os.environ.get("PINGUIN_CACHE", Path.home() / ".cache/pinguin-port"))
-NATIVE_CACHE = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin-native"))
+NATIVE_CACHE = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin"))
+CACHE = NATIVE_CACHE / "downloads"
 RELEASE_MESA = NATIVE_CACHE / "mesa-pinguin-release.tar"
 # ANGLE's EGL and GLESv2 frameworks are taken from UTM's release: only they are embedded, not UTM or QEMU.
 # KosmicKrisp is built from Mesa by tools/kosmickrisp/build-kosmickrisp.sh.

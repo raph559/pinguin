@@ -14,7 +14,7 @@ from native_helpers import BUILD, NATIVE, ROOT, build
 from test_native_x11 import CALLBACK, HEIGHT, WIDTH, mdlinux
 
 LIBS = ROOT / "usr/lib/aarch64-linux-gnu"
-VKCUBE = Path.home() / ".cache/pinguin-native/vulkan-tools/usr/bin/vkcube"
+VKCUBE = Path.home() / ".cache/pinguin/vulkan-tools/usr/bin/vkcube"
 
 
 def install():
