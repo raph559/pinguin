@@ -75,7 +75,8 @@ static void trace_error(md_ctx *ctx, unsigned nr, long r) {
     const char *path = NULL;
     if (r != -MD_EFAULT)
         for (size_t i = 0; i < sizeof(path_syscalls) / sizeof(path_syscalls[0]); i++)
-            if (path_syscalls[i].nr == nr) path = (const char *)(uintptr_t)ctx->thread->orig_x[path_syscalls[i].arg];
+            if (path_syscalls[i].nr == nr)
+                path = (const char *)(uintptr_t)md_mm_low_to_host(ctx->thread->proc, ctx->thread->orig_x[path_syscalls[i].arg]);
     md_log(ctx->thread->proc, "pid %d tid %d: %s(0x%llx, 0x%llx, 0x%llx) failed with %ld%s%.160s%s", ctx->thread->proc->pid,
            ctx->thread->tid, names[nr] ? names[nr] : "?", (unsigned long long)ctx->thread->orig_x[0],
            (unsigned long long)ctx->thread->orig_x[1], (unsigned long long)ctx->thread->orig_x[2], r,
@@ -93,6 +94,28 @@ static void init_trace(void) {
         if (!md_trace_syscalls) md_trace_syscalls = 1;
     }
 }
+
+// Bitmask of guest pointer arguments (bit k -> argument k) for syscalls whose pointer arguments may live in the
+// virtual < 4 GiB aperture (core/sys_mm.c). Conditional/nested pointers (readv/writev, sendmsg/recvmsg, execve,
+// futex, ioctl, fcntl, prctl) are translated in their handlers; mmap/munmap/mprotect/mremap/madvise handle < 4 GiB
+// directly.
+static const uint8_t low_ptr_args[MAX_SYSCALL] = {
+    [5] = 0x07, [6] = 0x07, [7] = 0x06, [8] = 0x07, [9] = 0x07, [10] = 0x06, [11] = 0x03, [12] = 0x03, [13] = 0x02,
+    [14] = 0x03, [15] = 0x03, [16] = 0x02, [17] = 0x01, [21] = 0x08, [22] = 0x12, [27] = 0x02, [33] = 0x02,
+    [34] = 0x02, [35] = 0x02, [36] = 0x05, [37] = 0x0a, [38] = 0x0a, [43] = 0x03, [44] = 0x02, [45] = 0x01,
+    [48] = 0x02, [49] = 0x01, [53] = 0x02, [54] = 0x02, [56] = 0x02, [59] = 0x01, [61] = 0x02, [63] = 0x02,
+    [64] = 0x02, [65] = 0x02, [66] = 0x02, [67] = 0x02, [68] = 0x02, [71] = 0x04, [72] = 0x3e, [73] = 0x0d,
+    [78] = 0x06, [79] = 0x06, [80] = 0x02, [86] = 0x0c, [87] = 0x02, [88] = 0x06, [95] = 0x14, [96] = 0x01,
+    [99] = 0x01, [100] = 0x06, [101] = 0x03, [102] = 0x02, [103] = 0x06, [107] = 0x06, [108] = 0x02, [110] = 0x0c,
+    [113] = 0x02, [114] = 0x02, [115] = 0x0c, [119] = 0x04, [121] = 0x02, [122] = 0x04, [123] = 0x04, [132] = 0x03,
+    [133] = 0x01, [134] = 0x06, [135] = 0x06, [136] = 0x01, [137] = 0x07, [153] = 0x01, [158] = 0x02, [159] = 0x02,
+    [160] = 0x01, [163] = 0x02, [164] = 0x02, [165] = 0x02, [168] = 0x07, [169] = 0x03, [179] = 0x01, [192] = 0x0a,
+    [193] = 0x02, [195] = 0x04, [196] = 0x02, [197] = 0x01, [199] = 0x08, [200] = 0x02, [202] = 0x06, [203] = 0x02,
+    [204] = 0x06, [205] = 0x06, [206] = 0x12, [207] = 0x32, [208] = 0x08, [209] = 0x18, [211] = 0x02, [212] = 0x02,
+    [221] = 0x07, [242] = 0x06, [243] = 0x12, [260] = 0x0a, [261] = 0x0c, [264] = 0x0e, [269] = 0x02, [276] = 0x0a,
+    [278] = 0x01, [279] = 0x01, [281] = 0x0e, [285] = 0x0a, [291] = 0x12, [293] = 0x01, [435] = 0x01, [437] = 0x06,
+    [439] = 0x02, [441] = 0x1a,
+};
 
 long md_syscall(md_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
@@ -112,8 +135,15 @@ long md_syscall(md_ctx *ctx) {
         if (traced && md_trace_syscalls > 1)
             md_log(ctx->thread->proc, "pid %d enter %s(0x%llx, 0x%llx, 0x%llx)", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2]);
+        uint64_t args[6] = {ctx->x[0], ctx->x[1], ctx->x[2], ctx->x[3], ctx->x[4], ctx->x[5]};
+        struct md_proc *p = ctx->thread->proc;
+        if (p->low_base && low_ptr_args[nr]) {
+            uint8_t mask = low_ptr_args[nr];
+            for (int k = 0; k < 6; k++)
+                if (mask & (1u << k)) args[k] = md_mm_low_to_host(p, args[k]);
+        }
         ctx->thread->in_syscall = (int)nr + 1;
-        long r = handlers[nr](ctx, ctx->x[0], ctx->x[1], ctx->x[2], ctx->x[3], ctx->x[4], ctx->x[5]);
+        long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
         ctx->thread->in_syscall = 0;
         ctx->thread->syscall_interrupted = r == -MD_EINTR && nr != 139 && nr != 133;
         md_wait_done(ctx);
@@ -149,8 +179,9 @@ void md_thread_wait_where(struct md_proc *p, struct md_thread *t, char *out, siz
     size_t n = (size_t)snprintf(out, cap, " in %s(0x%llx)", names[nr] ? names[nr] : "?",
                                 (unsigned long long)t->ctx.x[0]);
     // A glibc mutex: its word, then the count, then the owner's tid (struct __pthread_mutex_s).
-    if (names[nr] && !strcmp(names[nr], "futex") && readable(p, t->ctx.x[0], 12)) {
-        const int32_t *word = (const int32_t *)(uintptr_t)t->ctx.x[0];
+    uint64_t faddr = md_mm_low_to_host(p, t->ctx.x[0]);
+    if (names[nr] && !strcmp(names[nr], "futex") && readable(p, faddr, 12)) {
+        const int32_t *word = (const int32_t *)(uintptr_t)faddr;
         n += (size_t)snprintf(out + n, cap - n, " word %d, owner if a mutex %d", word[0], word[2]);
     }
     // Who called: the return address, then the frame records' (x29 chain), as module+offset.

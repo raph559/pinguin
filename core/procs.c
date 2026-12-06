@@ -605,6 +605,8 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
     c->brk_start = p->brk_start;
     c->brk_cur = p->brk_cur;
     c->brk_end = p->brk_end;
+    c->low_base = p->low_base;
+    c->low_inherited = p->low_base != 0;
     pthread_mutex_unlock(&p->lock);
     struct md_thread *t = md_thread_new(c, c->pid);
     if (!t) goto failed;
@@ -666,13 +668,14 @@ static void free_vector(char **v) {
     free(v);
 }
 
-static char **copy_vector(char *const v[]) {
+static char **copy_vector(struct md_proc *p, char *const v[]) {
     size_t n = 0;
     while (v && v[n]) n++;
     char **out = calloc(n + 1, sizeof(char *));
     if (!out) return NULL;
     for (size_t i = 0; i < n; i++) {
-        out[i] = strdup(v[i]);
+        const char *s = (const char *)(uintptr_t)md_mm_low_to_host(p, (uint64_t)(uintptr_t)v[i]);
+        out[i] = strdup(s);
         if (!out[i]) { free_vector(out); return NULL; }
     }
     return out;
@@ -680,8 +683,11 @@ static char **copy_vector(char *const v[]) {
 
 long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *const envp[]) {
     struct md_proc *p = ctx->thread->proc;
+    path = (const char *)(uintptr_t)md_mm_low_to_host(p, (uint64_t)(uintptr_t)path);
+    argv = (char *const *)(uintptr_t)md_mm_low_to_host(p, (uint64_t)(uintptr_t)argv);
+    envp = (char *const *)(uintptr_t)md_mm_low_to_host(p, (uint64_t)(uintptr_t)envp);
     char *guest_path = strdup(path);
-    char **args = copy_vector(argv), **env = copy_vector(envp);
+    char **args = copy_vector(p, argv), **env = copy_vector(p, envp);
     struct md_mapping *new_maps = calloc(MD_MAX_MAPS, sizeof(*new_maps));
     if (!guest_path || !args || !env || !new_maps) {
         free(guest_path);
@@ -697,10 +703,14 @@ long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *con
     size_t nold = p->nmaps;
     uint64_t old_brk = p->brk_start, old_cur = p->brk_cur, old_end = p->brk_end;
     bool old_room = p->brk_room;
+    uint64_t old_low = p->low_base;
+    bool old_low_inherited = p->low_inherited;
     memcpy(old_exe, p->exe, sizeof(old_exe));
     p->maps = new_maps;
     p->nmaps = 0;
     p->brk_room = false;
+    p->low_base = 0;
+    p->low_inherited = false;
     pthread_mutex_unlock(&p->lock);
     uint64_t entry = 0, sp = 0;
     long r = md_elf_load(p, guest_path, (const char *const *)args, (const char *const *)env, &entry, &sp);
@@ -715,6 +725,8 @@ long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *con
         p->brk_cur = old_cur;
         p->brk_end = old_end;
         p->brk_room = old_room;
+        p->low_base = old_low;
+        p->low_inherited = old_low_inherited;
         memcpy(p->exe, old_exe, sizeof(p->exe));
         pthread_mutex_unlock(&p->lock);
         if (new_room) munmap((void *)(uintptr_t)new_brk, MD_BRK_ROOM);
@@ -723,6 +735,7 @@ long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *con
         // The old image goes, except the parent's memory a fork child was only borrowing.
         pthread_mutex_lock(&p->lock);
         bool sole_thread = p->nthreads == 1;
+        p->low_base = old_low;
         pthread_mutex_unlock(&p->lock);
         if (sole_thread) {
             md_timers_release(p, true);
@@ -730,6 +743,9 @@ long md_proc_execve(md_ctx *ctx, const char *path, char *const argv[], char *con
         }
         if (old_room) munmap((void *)(uintptr_t)old_brk, MD_BRK_ROOM);
         md_mm_release_mappings(p, old, nold);
+        p->low_base = 0;
+        p->low_inherited = false;
+        md_mm_release_low(old_low, old_low_inherited);
         md_jit_release_proc(p);
         ctx->thread->clear_child_tid = 0;  // Linux drops it at exec: the address belonged to the old image
         md_fdtable_close_on_exec(p->fds);

@@ -2,6 +2,7 @@
 #include "fdtable.h"
 #include "host.h"
 #include "linux_abi.h"
+#include "mm.h"
 #include "md_signal.h"
 #include "syscall.h"
 #include "vfs.h"
@@ -724,22 +725,28 @@ SYS(sendmsg) {
     struct md_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     const struct linux_msghdr *m = G(a1);
+    struct md_proc *p = PROC(ctx);
     struct iovec iov[64];
     size_t n = m->iovlen < 64 ? (size_t)m->iovlen : 64;
-    const uint64_t *src = G(m->iov);
-    for (size_t i = 0; i < n; i++) { iov[i].iov_base = G(src[2 * i]); iov[i].iov_len = (size_t)src[2 * i + 1]; }
+    const uint64_t *src = G(md_mm_low_to_host(p, m->iov));
+    for (size_t i = 0; i < n; i++) {
+        iov[i].iov_base = G(md_mm_low_to_host(p, src[2 * i]));
+        iov[i].iov_len = (size_t)src[2 * i + 1];
+    }
     struct sockaddr_storage addr;
     socklen_t alen = 0;
     int target = f->host_fd;
-    if (m->name && m->namelen >= 2 && *(const uint16_t *)G(m->name) == L_AF_UNIX)
-        target = unix_dgram_target(ctx, G(m->name), m->namelen, &r);
-    else if (m->name && m->namelen) r = to_host(PROC(ctx), G(m->name), m->namelen, &addr, &alen);
+    void *mname = G(md_mm_low_to_host(p, m->name));
+    void *mctrl = G(md_mm_low_to_host(p, m->control));
+    if (mname && m->namelen >= 2 && *(const uint16_t *)mname == L_AF_UNIX)
+        target = unix_dgram_target(ctx, mname, m->namelen, &r);
+    else if (mname && m->namelen) r = to_host(p, mname, m->namelen, &addr, &alen);
     char control[CMSG_SPACE(sizeof(int) * 64)];
     size_t clen = 0;
     struct md_file *passed[64];
     int npassed = 0;
-    for (uint64_t off = 0; !r && m->control && off + sizeof(struct linux_cmsghdr) <= m->controllen;) {
-        const struct linux_cmsghdr *c = (const void *)((const char *)G(m->control) + off);
+    for (uint64_t off = 0; !r && mctrl && off + sizeof(struct linux_cmsghdr) <= m->controllen;) {
+        const struct linux_cmsghdr *c = (const void *)((const char *)mctrl + off);
         if (c->len < sizeof(*c)) break;
         if (c->level == 1 && c->type == 1) {  // SCM_RIGHTS
             size_t count = (c->len - sizeof(*c)) / sizeof(int);
@@ -777,21 +784,27 @@ SYS(recvmsg) {
     struct md_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     struct linux_msghdr *m = G(a1);
+    struct md_proc *p = PROC(ctx);
     struct iovec iov[64];
     size_t n = m->iovlen < 64 ? (size_t)m->iovlen : 64;
-    const uint64_t *src = G(m->iov);
-    for (size_t i = 0; i < n; i++) { iov[i].iov_base = G(src[2 * i]); iov[i].iov_len = (size_t)src[2 * i + 1]; }
+    const uint64_t *src = G(md_mm_low_to_host(p, m->iov));
+    for (size_t i = 0; i < n; i++) {
+        iov[i].iov_base = G(md_mm_low_to_host(p, src[2 * i]));
+        iov[i].iov_len = (size_t)src[2 * i + 1];
+    }
     if (!(a2 & 0x40)) r = md_wait_readable(f);
     if (r) { md_file_unref(f); return r; }
     struct sockaddr_storage addr;
     char control[CMSG_SPACE(sizeof(int) * 64)];
-    struct msghdr hm = {&addr, sizeof(addr), iov, (int)n, m->control ? control : NULL,
-                        m->control ? (socklen_t)sizeof(control) : 0, 0};
+    void *mname = G(md_mm_low_to_host(p, m->name));
+    void *mctrl = G(md_mm_low_to_host(p, m->control));
+    struct msghdr hm = {&addr, sizeof(addr), iov, (int)n, mctrl ? control : NULL,
+                        mctrl ? (socklen_t)sizeof(control) : 0, 0};
     r = recvmsg(f->host_fd, &hm, host_msg_flags(a2));
     if (r < 0) { r = HOSTERR(); md_file_unref(f); return r; }
-    if (m->name && m->namelen) {
+    if (mname && m->namelen) {
         uint32_t cap = m->namelen;
-        m->namelen = hm.msg_namelen ? to_linux((struct sockaddr *)&addr, hm.msg_namelen, G(m->name), cap) : 0;
+        m->namelen = hm.msg_namelen ? to_linux((struct sockaddr *)&addr, hm.msg_namelen, mname, cap) : 0;
     }
     uint64_t out = 0;
     for (struct cmsghdr *h = hm.msg_controllen ? CMSG_FIRSTHDR(&hm) : NULL; h; h = CMSG_NXTHDR(&hm, h)) {
@@ -799,7 +812,7 @@ SYS(recvmsg) {
         size_t count = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
         size_t need = sizeof(struct linux_cmsghdr) + count * sizeof(int);
         if (out + need > m->controllen) { m->flags |= 0x8; break; }  // MSG_CTRUNC
-        struct linux_cmsghdr *c = (void *)((char *)G(m->control) + out);
+        struct linux_cmsghdr *c = (void *)((char *)mctrl + out);
         c->len = need;
         c->level = 1;
         c->type = 1;

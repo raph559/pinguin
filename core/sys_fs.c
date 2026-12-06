@@ -2,6 +2,7 @@
 #include "fdtable.h"
 #include "host.h"
 #include "linux_abi.h"
+#include "mm.h"
 #include "pipe.h"
 #include "procs.h"
 #include "md_signal.h"
@@ -285,7 +286,7 @@ SYS(readv) {
     ssize_t total = 0;
     for (uint64_t i = 0; i < a2; i++) {
         if (!iov[i].len) continue;
-        ssize_t n = file_read(ctx, f, G(iov[i].base), (size_t)iov[i].len);
+        ssize_t n = file_read(ctx, f, G(md_mm_low_to_host(PROC(ctx), iov[i].base)), (size_t)iov[i].len);
         if (n < 0) { if (!total) total = n; break; }
         total += n;
         if ((uint64_t)n < iov[i].len) break;
@@ -302,7 +303,7 @@ SYS(writev) {
     ssize_t total = 0;
     for (uint64_t i = 0; i < a2; i++) {
         if (!iov[i].len) continue;
-        ssize_t n = file_write(ctx, f, G(iov[i].base), (size_t)iov[i].len);
+        ssize_t n = file_write(ctx, f, G(md_mm_low_to_host(PROC(ctx), iov[i].base)), (size_t)iov[i].len);
         if (n < 0) { if (!total) total = n; break; }
         total += n;
         if ((uint64_t)n < iov[i].len) break;
@@ -798,7 +799,8 @@ SYS(fcntl) {
     case F_SETFL_L: {
         int keep = MD_O_APPEND | MD_O_NONBLOCK;
         f->status_flags = (f->status_flags & ~keep) | ((int)a2 & keep);
-        if (f->kind == MD_FILE_HOST && f->host_fd >= 0) {
+        if (f->kind == MD_FILE_HOST && f->host_fd >= 0 &&
+            f->device != MD_DEVICE_SND_PCM && f->device != MD_DEVICE_SND_CTL) {
             int host = fcntl(f->host_fd, F_GETFL);
             host = (a2 & MD_O_APPEND) ? host | O_APPEND : host & ~O_APPEND;
             host = (a2 & MD_O_NONBLOCK) ? host | O_NONBLOCK : host & ~O_NONBLOCK;
@@ -808,7 +810,7 @@ SYS(fcntl) {
     }
     case F_GETLK_L:
     case F_OFD_GETLK_L: {
-        int16_t *type = G(a2);
+        int16_t *type = G(md_mm_low_to_host(p, a2));
         *type = 2;  // F_UNLCK
         break;
     }
@@ -879,6 +881,7 @@ enum { TCGETS_L = 0x5401, TIOCGWINSZ_L = 0x5413, TIOCGPGRP_L = 0x540f, TIOCSPGRP
 SYS(ioctl) {
     UNUSED_ARGS;
     struct md_proc *p = PROC(ctx);
+    a2 = md_mm_low_to_host(p, a2);
     struct md_file *f = md_fd_get(p, (int)a0);
     if (!f) return -MD_EBADF;
     long r = -MD_ENOTTY;
@@ -888,7 +891,7 @@ SYS(ioctl) {
         return r;
     }
     if (f->device == MD_DEVICE_SND_PCM || f->device == MD_DEVICE_SND_CTL) {
-        r = f->device == MD_DEVICE_SND_PCM ? md_sound_pcm_ioctl(f, (unsigned)a1, G(a2))
+        r = f->device == MD_DEVICE_SND_PCM ? md_sound_pcm_ioctl(p, f, (unsigned)a1, G(a2))
                                            : md_sound_ctl_ioctl(f, (unsigned)a1, G(a2));
         md_file_unref(f);
         return r;
@@ -904,7 +907,8 @@ SYS(ioctl) {
         break;
     case FIONBIO_L:
         if (*(int *)G(a2)) f->status_flags |= MD_O_NONBLOCK; else f->status_flags &= ~MD_O_NONBLOCK;
-        if (f->kind == MD_FILE_HOST && f->host_fd >= 0) {
+        if (f->kind == MD_FILE_HOST && f->host_fd >= 0 &&
+            f->device != MD_DEVICE_SND_PCM && f->device != MD_DEVICE_SND_CTL) {
             int host = fcntl(f->host_fd, F_GETFL);
             fcntl(f->host_fd, F_SETFL, *(int *)G(a2) ? host | O_NONBLOCK : host & ~O_NONBLOCK);
         }

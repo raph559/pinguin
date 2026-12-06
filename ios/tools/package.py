@@ -191,9 +191,11 @@ def guest_root(app, mesa_archive=None):
     java_launcher = BUILD / "java-launcher"
     subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-o", java_launcher,
                     REPO / "selftest/java_launcher.c", "-ldl"], check=True)
-    x86map32, launcher, stub = BUILD / "x86map32", BUILD / "unity-launcher", BUILD / "unity-stub/UnityPlayer.so"
+    x86map32, x86nonpie, launcher, stub = BUILD / "x86map32", BUILD / "x86nonpie", BUILD / "unity-launcher", BUILD / "unity-stub/UnityPlayer.so"
     subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-o", x86map32, REPO / "selftest/x86map32.c"],
                    check=True)
+    subprocess.run(["x86_64-linux-gnu-gcc", "-no-pie", "-Wl,-Ttext-segment=0x400000", "-O2", "-pthread",
+                    "-o", x86nonpie, REPO / "selftest/x86nonpie.c"], check=True)
     # Unity's own launcher, position independent, with the same libraries and $ORIGIN runpath (see unity_launcher.c);
     # only libpthread is not listed, being part of libc since glibc 2.34.
     stub.parent.mkdir(exist_ok=True)
@@ -256,7 +258,8 @@ def guest_root(app, mesa_archive=None):
               # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
-              "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/x86vkprobe": x86vkprobe, "/opt/pinguin/unity-launcher": launcher,
+              "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/x86nonpie": x86nonpie,
+              "/opt/pinguin/x86vkprobe": x86vkprobe, "/opt/pinguin/unity-launcher": launcher,
               "/opt/pinguin/x86/no_map32.so": no_map32, "/opt/pinguin/x86/crash.so": x86crash,
               "/opt/pinguin/x86/java-launcher": java_launcher,
               "/opt/pinguin/x86nullcall": x86nullcall,

@@ -535,9 +535,7 @@ static long frame_rate(void) {
     return YES;
 }
 
-// A Unity game whose launcher iOS cannot load, set up beside it without changing it: a folder of links to the game's
-// files, with a position-independent launcher (selftest/unity_launcher.c) under the original's name, which is what
-// Unity finds its data by. Returns the launcher's guest path, or nil when no such game is installed.
+// Finds an installed Steam Unity game and returns its unmodified stock .x86_64 binary guest path, or nil if none.
 - (NSString *)prepareUnityGame:(NSURL *)root {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *common = @"/home/deck/.local/share/Steam/steamapps/common";
@@ -545,31 +543,12 @@ static long frame_rate(void) {
         NSString *game = [root.path stringByAppendingFormat:@"%@/%@", common, folder];
         NSArray<NSString *> *entries = [files contentsOfDirectoryAtPath:game error:nil];
         if (![entries containsObject:@"UnityPlayer.so"]) continue;
-        NSString *launcher = nil;
         for (NSString *entry in entries)
             if ([entry hasSuffix:@".x86_64"] &&
-                [entries containsObject:[entry.stringByDeletingPathExtension stringByAppendingString:@"_Data"]])
-                launcher = entry;
-        if (!launcher) continue;
-        NSString *scratch = [@"/home/deck/.pinguin-unity/" stringByAppendingString:folder];
-        NSString *dir = [root.path stringByAppendingString:scratch];
-        // Only links and the launcher made here; removing a link leaves its target.
-        [files removeItemAtPath:dir error:nil];
-        [files createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-        NSError *error = nil;
-        for (NSString *entry in entries) {
-            if ([entry isEqualToString:launcher]) continue;
-            NSString *target = [NSString stringWithFormat:@"../../.local/share/Steam/steamapps/common/%@/%@", folder, entry];
-            [files createSymbolicLinkAtPath:[dir stringByAppendingPathComponent:entry] withDestinationPath:target
-                                      error:nil];
-        }
-        if (![files copyItemAtPath:[root.path stringByAppendingString:@"/opt/pinguin/unity-launcher"]
-                            toPath:[dir stringByAppendingPathComponent:launcher] error:&error]) {
-            [self emit:[NSString stringWithFormat:@"FAIL Unity game: %@", error.localizedDescription]];
-            return nil;
-        }
-        [self emit:[NSString stringWithFormat:@"Unity game set up: %@", folder]];
-        return [scratch stringByAppendingPathComponent:launcher];
+                [entries containsObject:[entry.stringByDeletingPathExtension stringByAppendingString:@"_Data"]]) {
+                [self emit:[NSString stringWithFormat:@"Unity game found (stock binary, no shims): %@/%@", folder, entry]];
+                return [NSString stringWithFormat:@"%@/%@/%@", common, folder, entry];
+            }
     }
     return nil;
 }
@@ -807,9 +786,11 @@ static long frame_rate(void) {
                     @"echo \"x86 bash $BASH_VERSION on $MACHTYPE\"; [[ $MACHTYPE == x86_64* ]] && exit 7"]],
                 @[@"5 (a program started by the PC's bash)", @(7 << 8), @[shell, @"-c",
                     @"m=$(uname -m); echo \"uname started by x86 bash says $m\"; [ \"$m\" = x86_64 ] && exit 7"]],
-                // Not the runtime's Python: it is the one program there that loads at a fixed low address, which iOS has not.
                 @[@"6 (the PC's OpenSSL, with its large libraries)", @0, @[[programs stringByAppendingString:@"openssl"], @"version"]],
-                @[@"7 (x86 asking for low memory)", @(7 << 8), @[@"/opt/pinguin/x86map32"]],
+                @[@"7 (x86 asking for low memory, MAP_32BIT jit+smc)", @(7 << 8), @[@"/opt/pinguin/x86map32"]],
+                @[@"7b (non-PIE x86-64 ET_EXEC at 0x400000)", @(7 << 8), @[@"/opt/pinguin/x86nonpie"]],
+                @[@"7c (the PC's non-PIE Python)", @0, @[[programs stringByAppendingString:@"python3"], @"-c",
+                    @"import sys; print('x86 python', sys.version.split()[0], hex(id(sys)))"]],
             ];
             for (NSArray *one in runs) {
                 if (!libraries) break;
@@ -832,9 +813,9 @@ static long frame_rate(void) {
                                        [self emit:[NSString stringWithFormat:@"dump at %@ s", after]];
                                        [self dumpState];
                                    });
-                [self runFEX:@"8 (your Unity game without graphics; stopped at the time limit if it runs)"
+                [self runFEX:@"8 (stock Unity game without graphics or shims; stopped at the time limit if it runs)"
                         argv:@[emulator, game, @"-batchmode", @"-nographics", @"-logFile", @"-"] status:0 root:root
-                         env:[env arrayByAddingObject:@"LD_PRELOAD=/opt/pinguin/x86/no_map32.so"] limit:45];
+                         env:env limit:45];
                 running = NO;
                 if (self->_stats) { dispatch_source_cancel(self->_stats); self->_stats = nil; }
             }

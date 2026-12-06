@@ -478,6 +478,16 @@ long md_jit_syscall(md_ctx *ctx) {
     case 2: return release(ctx, ctx->x[1]);
     case 3: return thunk(ctx->x[1]);
     case 4: return count_stats(ctx, ctx->x[1]);
+    case 5: {
+        struct md_proc *p = ctx->thread->proc;
+        if (!md_mm_low_emulated()) return -MD_ENOSYS;
+        uint64_t base = md_mm_ensure_low(p);
+        if (!base) return -MD_ENOMEM;
+        uint64_t out = md_mm_low_to_host(p, ctx->x[1]);
+        if (!md_mm_readable(p, out, 8)) return -MD_EFAULT;
+        *(uint64_t *)(uintptr_t)out = base;
+        return 0;
+    }
     default: return -MD_EINVAL;
     }
 }

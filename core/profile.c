@@ -174,19 +174,20 @@ void md_profile_describe_x86(struct md_proc *p, uint64_t x28, char *out, size_t 
         return;
     }
     uint64_t rip = *(const uint64_t *)(uintptr_t)(x28 + FEX_STATE_RIP);
+    uint64_t host_rip = md_mm_low_to_host(p, rip);
     int n = snprintf(out, cap, "x86 rip 0x%llx", (unsigned long long)rip);
-    if (host_readable(p, rip, 16)) {
-        const uint8_t *b = (const uint8_t *)(uintptr_t)rip;
+    if (host_readable(p, host_rip, 16)) {
+        const uint8_t *b = (const uint8_t *)(uintptr_t)host_rip;
         n += snprintf(out + n, cap - (size_t)n, ", bytes");
         for (int k = 0; k < 16 && n > 0 && (size_t)n < cap - 4; k++) n += snprintf(out + n, cap - (size_t)n, " %02x", b[k]);
     } else {
         n += snprintf(out + n, cap - (size_t)n, ", bytes unreadable");
     }
     char holds[256];
-    md_mm_describe_page_locked(p, rip, holds, sizeof(holds));
+    md_mm_describe_page_locked(p, host_rip, holds, sizeof(holds));
     if (n > 0 && (size_t)n < cap)
         snprintf(out + n, cap - (size_t)n, "; its host page holds%s, host protection %d", holds[0] ? holds : " nothing",
-                 md_host_page_protection(rip));
+                 md_host_page_protection(host_rip));
 }
 
 void md_profile_report(struct md_proc *p, struct md_thread *t) {

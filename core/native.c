@@ -436,7 +436,9 @@ bool md_store_in_place(void *context, uint32_t word, uint64_t addr, uint64_t x[3
 
 void md_guest_fault(void *context, int sig, int code, uint64_t addr) {
     md_ctx *ctx = context;
-    if (sig == 11 && code == 2) addr = md_mm_write_fault_address(ctx->thread->proc, addr);
+    struct md_proc *p = ctx->thread->proc;
+    if (sig == 11 && code == 2) addr = md_mm_write_fault_address(p, addr);
+    addr = md_mm_host_to_low(p, addr);
     ctx->thread->fault_pending = sig;
     ctx->thread->fault_code = code;
     ctx->thread->fault_addr = addr;

@@ -4,6 +4,22 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 260
+
+- **Virtual `< 4 GiB` low-address backing across Pinguin and FEX (`core/sys_mm.c`, `core/mm.h`, `core/proc.h`, `core/procs.c`, `core/jitpool.c`, `core/native.c`, `core/profile.c`, `core/syscall.c`, `core/sys_fs.c`, `core/sys_net.c`, `core/sys_thread.c`, `core/sys_misc.c`, `core/loader.c`, `host/host_linux.c`, and FEX fork `6ca5e2af8`)**:
+  - On hosts that forbid user mappings below 4 GiB (iOS, or Linux with `MD_NATIVE_EMULATE_LOW4G=1`), Pinguin lazily reserves a 4 GiB-aligned backing aperture (`p->low_base`) on the first `< 4 GiB` `MAP_FIXED` / `MAP_32BIT` request or FEX query (`0x4d46(5, &low_base)`), keeping `[low_base, low_base + 64 KiB)` `PROT_NONE` for null-guard faults, translating `< 4 GiB` pointers in syscalls/signals/futex/proc maps, and inheriting/reclaiming the aperture across `fork` / `execve`.
+  - FEX translates guest addresses in `[64 KiB, 4 GiB)` to `LowBase + addr` across ARM64 JIT loads/stores/atomics/vectors/string/cache ops (zero extra instructions when `LowBase == 0`; 3 NZCV-safe instructions in 64-bit mode; 2 branchless instructions in 32-bit mode), frontend code fetch, SMC write-fault un-translation, signal frames, `ELFCodeLoader`, vDSO, and x64/x32 syscall/thread handlers.
+  - Added unit/E2E coverage (`tests/guest/low4g.c`, `tests/test_native_mm.py` `test_low_4g_aperture`, `selftest/x86map32.c` JIT+SMC test, `selftest/x86nonpie.c` `ET_EXEC` at `0x400000` with pthreads/futex/signals/`fork`+`execv`, bundled via `ios/tools/package.py`).
+  - Verified on iPhone 16 Pro (iOS 27.2.1, Build 260, `NativeFEXTest.log`):
+    - Tests 1–6 (existing FEX suite): all PASS (`LowBase == 0`).
+    - Test 7 (`x86map32`, `MAP_32BIT` JIT + SMC at `0x7ffef000`): PASS in `0.1 s`.
+    - Test 7b (`x86nonpie`, `ET_EXEC` at `0x400000`, 4 pthreads + futex + `SIGUSR1` + `fork`/`execv`): PASS in `0.3 s`.
+    - Test 7c (Steam Linux Runtime non-PIE `python3 3.13.5`): PASS in `0.6 s`.
+    - Test 8 (stock unmodified `People Playground.x86_64` with no `unity-launcher` and no `no_map32.so`): loaded at `0x200000`, Mono JIT ran in `< 2 GiB` (`0x7ffde000..0x7ffe0000`) with all SMC write-faults handled, Unity `2020.3.1f1` preloaded `libsteam_api.so`, completed `MonoManager ReloadAssembly` in `1.063 s`, and reached `Current version: 1.28.59` / `Initialising control scheme menu` (`192 MiB` FEX code memory, `16 649` fast resumes / `0` trap, `0` code buffers discarded, `4 881 MB` memory left; only stopped at `-nographics` `NullGfxDevice` `UI/Default` null-shader deref at `0x50`).
+- **iOS ALSA audio thread deadlock fix (`core/sound.c`, `core/sound.h`, `core/sys_fs.c`, `core/devices.c`, `core/sys_poll.c`, `core/sys_timerfd.c`)**:
+  - Build 260's `People Playground` log caught a pre-existing iOS deadlock where `set_ready()` filled the ALSA poll readiness `AF_UNIX` socketpair with `send(..., MSG_DONTWAIT)` without `O_NONBLOCK` set on the socket; on XNU, `send(..., MSG_DONTWAIT)` blocked permanently in `__sendto` while holding `s->lock`, deadlocking `clock_main` and preventing the process from exiting.
+  - Both ends of the sound, gamepad, eventfd, and timerfd internal socketpairs now keep `O_NONBLOCK` set (and `sys_fcntl`/`FIONBIO` preserve host `O_NONBLOCK` on ALSA device fds while tracking guest flags in `f->status_flags`). `md_sound_pcm_ioctl()` also translates `< 4 GiB` `snd_xferi.buf` pointers via `md_mm_low_to_host()`.
+
 ### Build 258
 
 - **Jetsam-aware Minecraft RAM picker (`ios/App/PinguinEngine.h`, `ios/App/PinguinEngine.m`, `ios/App/main.m`)**: replaced the `physicalMemory / 2` ceiling with the app's actual iOS Jetsam limit (`os_proc_available_memory() + phys_footprint`, `6 143 MiB` on iPhone 16 Pro), unlocking **4 GB**, **5 GB**, and **6 GB** in the HUD menu's `Minecraft RAM` picker (noting choices within 1.5 GB of the Jetsam cap).

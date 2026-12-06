@@ -153,7 +153,10 @@ int md_device_open(int device, const char *abs, int flags, struct md_file **out)
         while (slot < MAX_OPEN && readers[slot]) slot++;
         if (slot == MAX_OPEN) r = -MD_EMFILE;
         else if (pair(SOCK_DGRAM, 0, &guest, &ours)) r = -MD_ENOMEM;
-        else readers[slot] = ours + 1;
+        else {
+            fcntl(ours, F_SETFL, fcntl(ours, F_GETFL) | O_NONBLOCK);
+            readers[slot] = ours + 1;
+        }
     } else {
         // A small buffer: what is written waits there before it is heard.
         if (!audio_sink) r = -MD_ENOENT;

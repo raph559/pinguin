@@ -95,6 +95,11 @@ static int map_image(struct md_proc *p, int fd, image *im, const char *path, uin
         }
     } else {
         // A fixed-address image needs exactly its range free: never map over what is already there.
+        if (lo < (1ull << 32) && md_mm_low_emulated()) {
+            md_log(p, "cannot place a fixed-address (non-PIE) image at 0x%llx: the host keeps that range; this program "
+                  "needs a position-independent build", (unsigned long long)lo);
+            return -MD_ENOMEM;
+        }
         void *res = mmap((void *)(uintptr_t)lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (res == MAP_FAILED) return -MD_ENOMEM;
         if (res != (void *)(uintptr_t)lo) {

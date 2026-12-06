@@ -49,6 +49,10 @@ struct md_proc {
     // [brk_start, brk_start + MD_BRK_ROOM) is held free after the program image (see map_image), and is this
     // process's to release (a fork child only borrows its parent's).
     bool brk_room;
+    // 4 GiB-aligned host PROT_NONE aperture backing guest addresses in [0x10000, 4 GiB) on hosts that keep
+    // [0, 4 GiB) unmapped (iOS, or Linux with MD_NATIVE_EMULATE_LOW4G=1). 0 until first needed.
+    uint64_t low_base;
+    bool low_inherited;  // borrowed from a frozen fork parent: never munmap(low_base, 4 GiB) in the child
     struct md_linux_sigaction actions[MD_NSIG + 1];
     uint64_t pending;           // process-directed signals
     int siginfo_code[MD_NSIG + 1], siginfo_pid[MD_NSIG + 1];

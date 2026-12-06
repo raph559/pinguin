@@ -14,6 +14,7 @@
 #include "sound.h"
 #include "devices.h"
 #include "linux_abi.h"
+#include "mm.h"
 #include "pipe.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -380,6 +381,9 @@ static void set_ready(struct stream *s) {
     if (ready) {
         while (recv(s->peer_fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {}
     } else {
+        // XNU AF_UNIX send() can ignore MSG_DONTWAIT if O_NONBLOCK was cleared on the open file description.
+        int fl = fcntl(s->poll_fd, F_GETFL);
+        if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(s->poll_fd, F_SETFL, fl | O_NONBLOCK);
         memset(buf, 0, sizeof(buf));
         while (send(s->poll_fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {}
     }
@@ -624,7 +628,7 @@ static void fill_info(struct snd_pcm_info *info, bool for_ctl_query) {
     info->subdevices_avail = playing ? 0 : 1;
 }
 
-long md_sound_pcm_ioctl(struct md_file *f, unsigned long request, void *arg) {
+long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long request, void *arg) {
     struct stream *s = f->object;
     bool nonblock = f->status_flags & MD_O_NONBLOCK;
     switch ((unsigned)request) {
@@ -733,7 +737,8 @@ long md_sound_pcm_ioctl(struct md_file *f, unsigned long request, void *arg) {
     case PCM_IOCTL(IOC_W, 0x46, 8): case PCM_IOCTL(IOC_W, 0x49, 8): *(uint64_t *)arg = 0; return 0;  // rewind, forward
     case PCM_IOCTL(IOC_W, 0x50, sizeof(struct snd_xferi)): {
         struct snd_xferi *x = arg;
-        long r = write_frames(s, (const uint8_t *)(uintptr_t)x->buf, x->frames, nonblock);
+        uint64_t buf = p ? md_mm_low_to_host(p, x->buf) : x->buf;
+        long r = write_frames(s, (const uint8_t *)(uintptr_t)buf, x->frames, nonblock);
         x->result = r;
         return r < 0 ? r : 0;
     }
@@ -799,6 +804,8 @@ static int socket_pair(int *guest, int *ours) {
     int small = 2048;
     for (int i = 0; i < 2; i++) {
         fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+        // Both ends stay O_NONBLOCK: XNU AF_UNIX send(..., MSG_DONTWAIT) blocks when O_NONBLOCK is off.
+        fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK);
         setsockopt(fds[i], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
         setsockopt(fds[i], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
     }
@@ -818,7 +825,6 @@ static void ctl_free(void *object) { close((int)(intptr_t)object - 1); }
 int md_sound_open(int device, int flags, struct md_file **out) {
     int guest, ours;
     if (socket_pair(&guest, &ours)) return -MD_ENOMEM;
-    if (flags & MD_O_NONBLOCK) fcntl(guest, F_SETFL, fcntl(guest, F_GETFL) | O_NONBLOCK);
     struct stream *s = NULL;
     if (device == MD_DEVICE_SND_PCM) {
         s = calloc(1, sizeof(*s));

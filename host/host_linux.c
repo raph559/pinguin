@@ -431,7 +431,14 @@ int md_host_removexattr(const char *path, int fd, const char *name) {
 
 uint64_t md_host_va_top(void) { return 1ull << 47; }
 void md_host_va_free(uint64_t *total, uint64_t *largest) { *total = *largest = 0; }
-uint64_t md_host_va_bottom(void) { return 64 << 10; }  // vm.mmap_min_addr
+uint64_t md_host_va_bottom(void) {
+    static int emu = -1;
+    if (emu < 0) {
+        const char *v = getenv("MD_NATIVE_EMULATE_LOW4G");
+        emu = v && strcmp(v, "0") != 0;
+    }
+    return emu ? (1ull << 32) : (64 << 10);  // vm.mmap_min_addr (or simulated iOS 4 GiB floor)
+}
 
 void *md_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int prot, int flags, int fd, off_t offset) {
     void *first = mmap(NULL, size, prot, flags, fd, offset);

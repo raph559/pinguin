@@ -392,6 +392,21 @@ class MemoryTests(unittest.TestCase):
                 self.assertRegex(result.stderr, rb"pages_checked=[1-9]", result.stderr[-2000:])
                 self.assertRegex(result.stderr, rb"stale_exits=[1-9]", result.stderr[-2000:])
 
+    def test_low_4g_aperture(self):
+        # Hosts with no user VA below 4 GiB (iOS; simulated with MD_NATIVE_EMULATE_LOW4G=1) back < 4 GiB MAP_FIXED
+        # and MAP_32BIT requests inside a 4 GiB-aligned aperture queried via syscall 0x4d46(5, &base).
+        target = ROOT / "opt/pinguin/low4g"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "guest/low4g").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(
+            ["/opt/pinguin/low4g"],
+            timeout=120,
+            host_env={"MD_NATIVE_EMULATE_LOW4G": "1", "MD_NATIVE_PAGE_SIZE": "16384"},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), b"PASS low4g", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

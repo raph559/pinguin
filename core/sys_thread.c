@@ -1,6 +1,7 @@
 #include "futex.h"
 #include "linux_abi.h"
 #include "md_signal.h"
+#include "mm.h"
 #include "syscall.h"
 #include <string.h>
 #include "threads.h"
@@ -14,9 +15,13 @@ enum { FUTEX_WAIT = 0, FUTEX_WAKE = 1, FUTEX_REQUEUE = 3, FUTEX_CMP_REQUEUE = 4,
 
 SYS(futex) {
     UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    a0 = md_mm_low_to_host(p, a0);
     int op = (int)a1 & ~(FUTEX_PRIVATE | FUTEX_CLOCK_REALTIME);
     bool realtime = a1 & FUTEX_CLOCK_REALTIME;
-    const struct md_linux_timespec *t = G(a3);
+    bool a3_is_timeout = op == FUTEX_WAIT || op == FUTEX_WAIT_BITSET || op == FUTEX_LOCK_PI || op == FUTEX_LOCK_PI2;
+    const struct md_linux_timespec *t = G(a3_is_timeout ? md_mm_low_to_host(p, a3) : a3);
+    if (op == FUTEX_REQUEUE || op == FUTEX_CMP_REQUEUE || op == FUTEX_WAKE_OP) a4 = md_mm_low_to_host(p, a4);
     switch (op) {
     case FUTEX_WAIT: {
         int64_t deadline = -1;
@@ -69,6 +74,9 @@ long (*md_clone_process)(md_ctx *ctx, uint64_t flags, uint64_t stack, uint64_t p
 
 SYS(clone) {
     UNUSED_ARGS;
+    struct md_proc *p = PROC(ctx);
+    a2 = md_mm_low_to_host(p, a2);
+    a4 = md_mm_low_to_host(p, a4);
     if (a0 & 0x10000) return md_clone_thread(ctx, a0, a1, a2, a3, a4);  // CLONE_THREAD
     return md_clone_process ? md_clone_process(ctx, a0, a1, a2, a3, a4) : -MD_ENOSYS;
 }

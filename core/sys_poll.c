@@ -88,6 +88,8 @@ SYS(eventfd2) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) { free(e); return HOSTERR(); }
     fcntl(pair[0], F_SETFD, FD_CLOEXEC);
     fcntl(pair[1], F_SETFD, FD_CLOEXEC);
+    fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
+    fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
     pthread_mutex_init(&e->lock, NULL);
     e->counter = (uint32_t)a0;
     e->semaphore = a1 & 1;  // EFD_SEMAPHORE

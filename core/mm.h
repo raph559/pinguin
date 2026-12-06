@@ -2,9 +2,25 @@
 #include "proc.h"
 
 enum { MD_PROT_READ = 1, MD_PROT_WRITE = 2, MD_PROT_EXEC = 4 };
-enum { MD_MAP_SHARED = 1, MD_MAP_PRIVATE = 2, MD_MAP_FIXED = 0x10, MD_MAP_ANONYMOUS = 0x20,
+enum { MD_MAP_SHARED = 1, MD_MAP_PRIVATE = 2, MD_MAP_FIXED = 0x10, MD_MAP_ANONYMOUS = 0x20, MD_MAP_32BIT = 0x40,
        MD_MAP_GROWSDOWN = 0x100, MD_MAP_NORESERVE = 0x4000, MD_MAP_POPULATE = 0x8000, MD_MAP_STACK = 0x20000,
        MD_MAP_FIXED_NOREPLACE = 0x100000 };
+
+// Virtual < 4 GiB aperture for hosts that keep [0, 4 GiB) unmapped (iOS, or Linux with MD_NATIVE_EMULATE_LOW4G=1).
+// Guest addresses in [0x10000, 4 GiB) are backed at [p->low_base + 0x10000, p->low_base + 4 GiB), where p->low_base
+// is 4 GiB-aligned so FEX translates them with a single movk (and [low_base, low_base + 0x10000) stays PROT_NONE).
+bool md_mm_low_emulated(void);
+uint64_t md_mm_ensure_low(struct md_proc *p);
+void md_mm_release_low(uint64_t low_base, bool inherited);
+static inline uint64_t md_mm_low_to_host(const struct md_proc *p, uint64_t addr) {
+    return (p && p->low_base && addr >= (64u << 10) && addr < (1ull << 32)) ? p->low_base + addr : addr;
+}
+static inline uint64_t md_mm_host_to_low(const struct md_proc *p, uint64_t addr) {
+    return (p && p->low_base && addr >= p->low_base && addr - p->low_base < (1ull << 32)) ? addr - p->low_base : addr;
+}
+static inline bool md_mm_in_low(const struct md_proc *p, uint64_t host_addr) {
+    return p && p->low_base && host_addr >= p->low_base && host_addr - p->low_base < (1ull << 32);
+}
 
 // Maps guest memory and records it in the process map. Returns the address or -errno.
 int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset);

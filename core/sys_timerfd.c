@@ -119,6 +119,8 @@ SYS(timerfd_create) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) { free(t); return HOSTERR(); }
     fcntl(pair[0], F_SETFD, FD_CLOEXEC);
     fcntl(pair[1], F_SETFD, FD_CLOEXEC);
+    fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
+    fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
     t->realtime = a0 == 0;
     t->notify = pair[1];
     bool nonblock = a1 & MD_O_NONBLOCK;
