@@ -19,6 +19,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - The Mesa the app ships carries Mesa's per-program defaults (`share/drirc.d`) and an empty `etc/drirc`, which Mesa had reported missing.
 - `steamDeckInterface` starts Steam with its Deck interface (`-gamepadui -steamdeck`) instead of the desktop one, and `steamArguments` adds arguments to the client. The session log says which interface it started.
 - `steamWebHelperGPU` has Steam's web helper draw with OpenGL on zink instead of on the CPU (`-cef-disable-gpu`). The session log's Steam line says which it uses.
+- Steam's web helper launcher (`steam/taskset`) logs the environment that picks the helper's OpenGL library and driver: `LD_PRELOAD`, `LD_LIBRARY_PATH` and the `SDL_`, `LIBGL_`, `MESA_` and `__GLX_` variables.
 - Steam finds Pinguin's `libvulkan` first on its library path. Its GPU topology query had found no Vulkan driver (`CVulkanTopology: failed create vulkan instance: -9`).
 - Every 10 s the session log lists the six Linux system calls made most often, with the time spent in them, waiting included (`system calls, 10 s: futex 41230 x, 812 ms; ...`). `pinguin_native_syscall_report()` writes that list.
 - The session log also lists the four paths opened or checked most every 10 s (`openat`, `faccessat`, `newfstatat`), with how many of those calls failed, so a program polling files shows. `pinguin_native_path_report()` writes that list.
