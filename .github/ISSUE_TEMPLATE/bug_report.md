@@ -1,31 +1,29 @@
 ---
 name: Bug report
-about: Report a crash, translation bug, or syscall mismatch in Pinguin
+about: A crash, a translation bug or a syscall that doesn't behave as on Linux
 title: "[bug] "
 labels: ["bug"]
 assignees: ""
 ---
 
-## Summary
+## What happened
 
-Describe the guest binary or behavior that failed and what you expected to happen.
+Which guest program failed, what it did, and what you expected instead.
 
 ## Environment
 
-- **Host:** (e.g. iPhone 16 Pro on iOS 27.2.1, or Ubuntu 24.04 x86_64 via `mdlinux` + `qemu-user`)
-- **Host page size:** (16 KiB on iOS, or `MD_NATIVE_PAGE_SIZE` value on Linux)
-- **Guest binary / rootfs:** (e.g. Ubuntu ARM64 `bash`, custom static-PIE ELF)
-- **Commit SHA:**
+- Host: (e.g. iPhone 16 Pro on iOS 27.2.1, or Ubuntu 24.04 x86_64 running `mdlinux` under `qemu-user`)
+- Page size: (16 KiB on iOS, or the `MD_NATIVE_PAGE_SIZE` value on Linux)
+- Guest program and root: (e.g. Ubuntu ARM64 `bash`, a custom static-PIE ELF)
+- Commit SHA:
 
-## Reproduction steps
+## Steps to reproduce
 
 1.
-2.
-3.
 
 ## Logs
 
-Attach output with `MD_NATIVE_TRACE=1` or `MD_NATIVE_LOG_EXITS=1` (and any faulting library/offset lines):
+Run with `MD_NATIVE_TRACE=1` or `MD_NATIVE_LOG_EXITS=1` and paste the output, with any lines that name the faulting library and offset:
 
 ```text
 

@@ -1,6 +1,6 @@
 # Linux AArch64 Syscall Reference
 
-Pinguin implements **209 Linux AArch64 syscalls** (using the generic `asm-generic/unistd.h` syscall numbering), plus the custom `0x4d44` hostcall trap (`core/hostcall.h`) and `0x4d46` native FEX JIT interface (`core/jitpool.c`). Unimplemented syscalls return `-ENOSYS` and are logged when `MD_NATIVE_TRACE` is enabled.
+Pinguin implements 209 Linux AArch64 syscalls, numbered as in the generic `asm-generic/unistd.h` table, plus two of its own: the `0x4d44` hostcall trap (`core/hostcall.h`) and the `0x4d46` native FEX JIT interface (`core/jitpool.c`). An unimplemented syscall returns `-ENOSYS`, and the first call to each one is logged (`unimplemented syscall NR name`).
 
 ## Summary by Subsystem
 

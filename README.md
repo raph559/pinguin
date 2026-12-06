@@ -11,31 +11,29 @@ iOS only allows JIT while a debugger is attached, so an app using Pinguin has to
 
 ## Building
 
-The engine builds and tests on any Linux machine (x86-64 or ARM64, WSL2 works). It's cross-compiled for `aarch64-linux-gnu` and the tests run under `qemu-aarch64-static`, the same way CI runs them. You need `clang`, `make` and a Debian or Ubuntu package archive; `tools/host-toolchain.sh` puts the sysroot, `lld` and qemu in `~/.cache/pinguin-native`, without root.
+On Linux, x86-64 or ARM64 (WSL2 works), with `clang` and `make`:
 
 ```sh
-bash tools/host-toolchain.sh
-make build/linux/mdlinux build/linux/unit guests
-make check                              # 4 KiB pages
-MD_NATIVE_PAGE_SIZE=16384 make check    # iOS's 16 KiB pages
+bash tools/host-toolchain.sh            # cross toolchain, no root needed
+make check
+MD_NATIVE_PAGE_SIZE=16384 make check    # with iOS's 16 KiB pages
 ```
 
-The last step of `host-toolchain.sh` builds an AArch64 Ubuntu root filesystem from Pinguin's runtime image, which isn't published, so it fails for now. Only the Python integration tests need that root; until the image is out, point `MD_ROOT` at a root you extracted yourself:
+The Python integration tests run programs in an AArch64 Ubuntu root filesystem:
 
 ```sh
-. ~/.cache/pinguin-native/env.sh
 make all
-cd tests && python3 -m unittest discover -p 'test_*.py'
+cd tests && MD_ROOT=/path/to/root python3 -m unittest discover -p 'test_*.py'
 ```
 
-The iOS pieces (FEX, the x86 libraries, Mesa, KosmicKrisp) build on Linux too, in Docker. For those you also need an iPhoneOS SDK installed as a Swift SDK (or `IPHONEOS_SDK` set to it) and swiftly's `clang` on `PATH`:
+The iOS side (FEX, the x86 libraries, Mesa, KosmicKrisp) also builds on Linux, in Docker. It needs an iPhoneOS SDK installed as a Swift SDK (or `IPHONEOS_SDK` set to it) and swiftly's `clang` on `PATH`:
 
 ```sh
 bash tools/fex/build-fex.sh
 bash tools/x86root/build-x86root.sh
 bash tools/mesa/build-mesa.sh --release
 bash tools/kosmickrisp/build-kosmickrisp.sh
-python3 tools/bench-world/bench_world.py ~/.cache/pinguin-native/pinguin-port-v1.tar
+python3 tools/bench-world/bench_world.py
 
 export PATH="$HOME/.local/share/swiftly/bin:$PATH"
 python3 ios/tools/package.py --check    # compiles ios/Engine and the engine for iOS

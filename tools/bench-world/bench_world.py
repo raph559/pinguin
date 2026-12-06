@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import io
+import os
 import struct
 import tarfile
 import zlib
@@ -346,7 +347,9 @@ def add_file(tar, name, data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="destination .tar")
+    cache = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin-native"))
+    parser.add_argument("output", type=Path, nargs="?", default=cache / "pinguin-port-v1.tar",
+                        help="destination .tar (default: where ios/tools/package.py looks for it)")
     args = parser.parse_args()
     port = build_port()
     with tarfile.open(args.output, "w") as tar:

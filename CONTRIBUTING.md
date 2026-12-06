@@ -1,14 +1,16 @@
 # Contributing to Pinguin
 
-Thank you for your interest in Pinguin. Pinguin is a low-level AArch64 binary translation and Linux syscall compatibility layer, so changes should be small, verifiable, and backed by tests.
+Pinguin is a low-level AArch64 binary translator and Linux syscall layer, so keep changes small and back them with tests.
 
-## Getting set up
+## Setup
 
-You can build and test Pinguin on any x86_64 or ARM64 Linux machine (including WSL2) without root privileges.
+Everything builds and runs on Linux, x86-64 or ARM64 (WSL2 works). `tools/host-toolchain.sh` downloads the cross sysroot, `lld`, qemu-user and the Khronos headers without root, into the cache directory the Makefile reads:
 
-### Minimal unit-test setup
+```sh
+bash tools/host-toolchain.sh
+```
 
-Install `clang`, `lld`, `qemu-user-static`, and the Ubuntu/Debian `arm64` cross C library packages:
+You can also install the toolchain with apt, as CI does:
 
 ```sh
 sudo apt-get install -y clang lld make qemu-user-static \
@@ -16,70 +18,54 @@ sudo apt-get install -y clang lld make qemu-user-static \
   libgcc-13-dev-arm64-cross libgcc-s1-arm64-cross
 ```
 
-Or run the unprivileged extractor script:
+Then add `MD_SYSROOT=/ MD_LD=/usr/bin/ld.lld MD_QEMU=qemu-aarch64-static` to the `make` commands below, the way `.github/workflows/ci.yml` does.
+
+## Tests
 
 ```sh
-bash tools/host-toolchain.sh
-. ~/.cache/pinguin-native/env.sh
+make build/linux/mdlinux build/linux/unit guests   # runner, unit tests, freestanding guest ELFs
+make check                                         # C unit tests
+make check T=x18_preserved                         # one unit test, by name
+MD_NATIVE_PAGE_SIZE=16384 make check               # with iOS's 16 KiB pages
 ```
 
-### Building and testing
-
-```sh
-# Build runner, unit tests, and freestanding guest ELF binaries
-make build/linux/mdlinux build/linux/unit guests
-
-# Run the C unit tests
-make check
-
-# Run a single unit test by name
-make check T=x18_preserved
-
-# Test with iOS 16 KiB page semantics
-MD_NATIVE_PAGE_SIZE=16384 make check
-```
-
-If you also have a guest rootfs configured (`MD_ROOT`) and Khronos headers (`MD_KHR`), build everything and run the Python integration suite:
+The Python integration tests also need an AArch64 Ubuntu root filesystem in `MD_ROOT`:
 
 ```sh
 make all
-cd tests && python3 -m unittest discover -p 'test_native_*.py'
+cd tests && MD_ROOT=/path/to/root python3 -m unittest discover -p 'test_*.py'
 ```
 
-## Coding conventions
+## Code
 
-- **Language and warnings:** C11 (`-std=gnu11`) compiled with `-Wall -Wextra -Werror`. All changes must compile cleanly without warnings on both Linux (`host_linux.c`) and Darwin (`host_darwin.c`) paths.
-- **Formatting:** Follow `.editorconfig` (4-space indentation for C, assembly, Python, and shell; tabs in `Makefile`; LF line endings).
-- **Comments:** Keep comments short, factual, and focused on non-obvious platform constraints or ABI invariants (such as iOS 16 KiB pages, Darwin `x18`, or Linux/Chromium quirks). Avoid narrating obvious code.
-- **Linux ABI constants:** Never mix host `<errno.h>`, `<fcntl.h>`, or `<sys/mman.h>` constants directly with guest values. Always use the `MD_*` definitions in `core/linux_abi.h` and the conversion helpers in `host/host.h`.
-- **iOS page size:** iOS runs with 16 KiB hardware pages while AArch64 Linux binaries expect 4 KiB mapping granularity. Any change to memory mapping, ELF loading, or signal/fault handling must be tested with `MD_NATIVE_PAGE_SIZE=16384`.
+- C11 (`-std=gnu11`) with `-Wall -Wextra -Werror`. A change has to compile without warnings for both Linux (`host/host_linux.c`) and Darwin (`host/host_darwin.c`). `python3 ios/tools/package.py --check` compiles the Darwin side (it needs the iOS SDK, see the README).
+- Formatting follows `.editorconfig`: 4-space indents for C, assembly, Python and shell, tabs in the `Makefile`, LF line endings.
+- Keep comments short, and write them for what the code can't show: platform constraints and ABI rules such as iOS's 16 KiB pages, `x18` on Darwin, or a Linux or Chromium quirk.
+- Don't mix host `<errno.h>`, `<fcntl.h>` or `<sys/mman.h>` constants with guest values. Use the `MD_*` definitions in `core/linux_abi.h` and the conversion helpers in `host/host.h`.
+- iOS has 16 KiB pages and AArch64 Linux programs expect 4 KiB mapping granularity, so test any change to memory mapping, ELF loading or signal and fault handling with `MD_NATIVE_PAGE_SIZE=16384`.
 
-## Adding a Linux syscall
+## Adding a syscall
 
-1. Identify the AArch64 Linux syscall number (generic `asm-generic/unistd.h` ABI).
-2. Add the handler in the appropriate `core/sys_*.c` module using `SYS(name)` and register it with `REG(nr, name)`.
-3. Verify both Darwin (`host_darwin.c`) and Linux (`host_linux.c`) compatibility (especially struct layouts, flags, and `errno` translation).
-4. Add a unit test in `tests/unit/` or an integration test in `tests/test_native_*.py`.
-5. Update `docs/syscalls.md`.
+Handlers live in `core/sys_*.c`. Write the handler with `SYS(name)` and register it with `REG(nr, name)`, using the AArch64 number from the generic `asm-generic/unistd.h` table. Check struct layouts, flags and `errno` translation against both `host/host_darwin.c` and `host/host_linux.c`. Add a unit test in `tests/unit/` or an integration test in `tests/test_native_*.py`, and list the syscall in `docs/syscalls.md`.
 
-## Regenerating GLES / EGL stubs
+## Regenerating the GL and Vulkan stubs
 
-If you update `gl/gen.py` or the supported Khronos header set, regenerate the files under `gl/generated/`:
+After a change to `gl/gen.py` or to the Khronos headers it reads, regenerate `gl/generated/`:
 
 ```sh
 python3 gl/gen.py /path/to/khronos/include
 ```
 
-Likewise for `vk/generated/`, from the directory holding `vulkan/vulkan_core.h`:
+`vk/generated/` works the same way, from the directory that holds `vulkan/vulkan_core.h`:
 
 ```sh
 python3 vk/gen.py /path/to/khronos/include
 ```
 
-## Pull request checklist
+## Before opening a pull request
 
-- `make check` passes under both default (4 KiB) and `MD_NATIVE_PAGE_SIZE=16384`.
-- Relevant `tests/test_native_*.py` tests pass when touching syscall, VFS, process, signal, or GL code.
-- No compiler warnings under `-Wall -Wextra -Werror`.
-- Documentation in `docs/` updated if public APIs, syscalls, or environment variables changed.
-- Commits have clear, factual messages describing what changed and why.
+- `make check` passes with the default 4 KiB pages and with `MD_NATIVE_PAGE_SIZE=16384`.
+- If you touched syscall, VFS, process, signal or GL code, the relevant `tests/test_native_*.py` tests pass.
+- Nothing warns under `-Wall -Wextra -Werror`.
+- `docs/` is updated if a public API, a syscall or an environment variable changed.
+- Commit messages say what changed and why.

@@ -1,21 +1,21 @@
 ---
 name: Syscall or /proc request
-about: Request an unimplemented Linux AArch64 syscall, ioctl, or /proc entry
+about: A Linux AArch64 syscall, ioctl or /proc entry that Pinguin doesn't implement
 title: "[syscall] "
 labels: ["enhancement"]
 assignees: ""
 ---
 
-## Missing kernel interface
+## What's missing
 
-- **Syscall number and name (AArch64):** (e.g. `293 rseq`, or `/proc/...` path)
-- **Program requiring it:**
-- **Observed failure / `ENOSYS` log line:**
+- Syscall number and name, or `/proc` path: (e.g. `293 rseq`)
+- Program that needs it:
+- The failure, such as an `ENOSYS` or the `unimplemented syscall` line from the log:
 
 ```text
 
 ```
 
-## Notes on expected Linux semantics
+## Linux behavior to match
 
-Any flags, edge cases, or Darwin limitations relevant to implementing this interface.
+Flags and edge cases the program depends on, and anything on Darwin that gets in the way.

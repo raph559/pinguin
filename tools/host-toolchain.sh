@@ -1,6 +1,6 @@
 #!/bin/bash
-# Prepares, without root, the AArch64 Linux cross toolchain, qemu-user and the
-# guest root used by the native layer's host tests.
+# Prepares, without root, the AArch64 Linux cross toolchain, qemu-user, the Khronos headers and, when its
+# image is in $port_cache, the guest root the Python integration tests run in.
 set -euo pipefail
 
 base=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
@@ -18,8 +18,10 @@ if [ ! -e "$base/sysroot/.complete" ]; then
     touch "$base/sysroot/.complete"
 fi
 
-if [ ! -e "$base/root/.complete" ]; then
-    [ -f "$runtime" ] || { echo "Missing $runtime; run python3 ios/tools/prepare.py first." >&2; exit 1; }
+if [ ! -e "$base/root/.complete" ] && [ ! -f "$runtime" ]; then
+    echo "No guest root image at $runtime: skipping the guest root. Only the Python integration tests need it;" >&2
+    echo "point MD_ROOT at an AArch64 Ubuntu root to run them." >&2
+elif [ ! -e "$base/root/.complete" ]; then
     rm -rf "$base/root"
     mkdir -p "$base/root"
     tar -I zstd -xf "$runtime" -C "$base/root" --no-same-owner --no-same-permissions \
@@ -43,7 +45,7 @@ if ! grep -qs "define VK_HEADER_VERSION 341" "$base/khr/usr/include/vulkan/vulka
     dpkg-deb -x "$deb" "$base/khr"
 fi
 
-# Khronos's vkcube, from Ubuntu's arm64 vulkan-tools: the Vulkan window check, on the PC and in the iOS app.
+# Khronos's vkcube, from Ubuntu's arm64 vulkan-tools: the Vulkan window check.
 if [ ! -x "$base/vulkan-tools/usr/bin/vkcube" ]; then
     deb="$port_cache/vulkan-tools_1.4.341.0+dfsg1-1_arm64.deb"
     sha=665b0fe968e584a26cdf634cf7031aa636c5b2f9c4f39ffc4397646812d1a722
@@ -56,7 +58,7 @@ if [ ! -x "$base/vulkan-tools/usr/bin/vkcube" ]; then
     dpkg-deb -x "$deb" "$base/vulkan-tools"
 fi
 
-# Mesa's x86-64 glxinfo and glxgears, from Ubuntu's mesa-utils-bin: the iOS app's OpenGL check of a PC program.
+# Mesa's x86-64 glxinfo and glxgears, from Ubuntu's mesa-utils-bin: the OpenGL check of an x86 program.
 if [ ! -x "$base/mesa-utils-x86/usr/bin/glxgears.x86_64-linux-gnu" ]; then
     deb="$port_cache/mesa-utils-bin_9.0.0-2build1_amd64.deb"
     sha=4e42fc1a66d99522d50fbcade6c01ec66da7afce8931c4870fcd44c835bd4377
@@ -69,8 +71,8 @@ if [ ! -x "$base/mesa-utils-x86/usr/bin/glxgears.x86_64-linux-gnu" ]; then
     dpkg-deb -x "$deb" "$base/mesa-utils-x86"
 fi
 
-# The X server, Mines and Mesa's tools, placed as ios/tools/mkguest.sh places them in the QEMU guest.
-if [ ! -e "$base/root/opt/pinguin/.x11-complete" ]; then
+# The X server, Mines and Mesa's tools, in the guest root, from the same image's packages.
+if [ -e "$base/root/.complete" ] && [ -f "$port_cache/display.deb" ] && [ ! -e "$base/root/opt/pinguin/.x11-complete" ]; then
     debs="$base/x11-debs"
     rm -rf "$debs"
     mkdir -p "$debs" "$base/root/opt/pinguin"
