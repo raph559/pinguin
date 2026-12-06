@@ -89,6 +89,11 @@ def ios_compiler():
             "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *runtime]
 
 
+# What ios/Engine and the engine link against, besides libSystem and the SDK's libarchive, libresolv and zlib.
+CHECK_FRAMEWORKS = ["Foundation", "UIKit", "QuartzCore", "CoreGraphics", "Metal", "MetalFX", "GameController",
+                    "AVFoundation"]
+
+
 def check():
     engine = [*sorted((REPO / "core").glob("*.c")), *sorted((REPO / "core").glob("*_darwin.S")),
               REPO / "host/host_darwin.c", REPO / "gl/host_gl.c", REPO / "vk/host_vk.c"]
@@ -99,7 +104,11 @@ def check():
                         "-I", IOS / "external/libarchive", "-I", REPO / "include", "-I", REPO / "core",
                         "-I", REPO / "host", "-I", REPO / "gl", "-I", REPO / "vk", "-I", IOS / "Engine",
                         "-Wno-missing-field-initializers", *shell, *engine], cwd=tmp, check=True)
-    print(f"Compiled {len(shell)} files of ios/Engine and {len(engine)} of the engine for iOS.")
+        # Linked as one library against the SDK, so that a symbol nothing defines fails here and not in the app.
+        frameworks = [arg for name in CHECK_FRAMEWORKS for arg in ("-framework", name)]
+        subprocess.run([*ios_compiler(), "-dynamiclib", "-o", "check.dylib", *sorted(Path(tmp).glob("*.o")),
+                        *frameworks, "-larchive", "-lresolv", "-lz"], cwd=tmp, check=True)
+    print(f"Compiled and linked {len(shell)} files of ios/Engine and {len(engine)} of the engine for iOS.")
 
 
 def embed_graphics(app):
