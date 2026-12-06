@@ -1725,10 +1725,11 @@ static const double DumpEvery = 0.5;
 // When a game frame reached the screen (build 255): how long after it came, and how many shown frames were ahead of
 // it then, each a hold of lag: its time over a shown frame's hold, less the holds it waited behind for the same game
 // frame (`ahead`: the made frames, or the game frame before when none was made). Normal steady-state latency includes
-// the presenter's GPU time plus VSync phase, so 1 frame ahead routinely lands just past 2 holds (waited == 2). With 3
-// or more ahead for 6 of the last 8 game frames, the short queue on, and at least 1.5 s since the last drain, the
-// game's schedule moves one hold later (md_native_delay_pace): the screen shows a waiting frame while the game sleeps
-// longer, and every frame after waits a hold less.
+// ~30-40 ms of presenter GPU time plus CoreAnimation scanout across both 60 Hz and 120 Hz, so a frame only counts as
+// backed up when waited >= 3 AND the excess beyond the made frames (`late - ahead * hold`) is at least 50 ms. With 6
+// of the last 8 game frames backed up, the short queue on, and at least 1.5 s since the last drain, the game's
+// schedule moves one hold later (md_native_delay_pace): the screen shows a waiting frame while the game sleeps longer,
+// and every frame after waits a hold less.
 - (void)watchQueue:(id<MTLDrawable>)drawable entered:(double)entered ahead:(int)ahead hold:(double)hold
              drain:(BOOL)drain {
     if (hold <= 0) return;
@@ -1736,7 +1737,9 @@ static const double DumpEvery = 0.5;
         double at = done.presentedTime;
         if (at <= 0 || at < entered) return;
         double late = at - entered;
+        double excess = late - ahead * hold;
         int waited = MAX((int)floor(late / hold) - ahead, 0);
+        BOOL backedUp = waited >= 3 && excess >= 0.050;
         BOOL ask = NO;
         os_unfair_lock_lock(&self->_cadenceLock);
         self->_queueAhead[MIN(waited, 3)]++;
@@ -1744,7 +1747,7 @@ static const double DumpEvery = 0.5;
         self->_queueLateMin = self->_queueLateCount ? MIN(self->_queueLateMin, late) : late;
         self->_queueLateMax = MAX(self->_queueLateMax, late);
         self->_queueLateCount++;
-        self->_queueWindow = (self->_queueWindow << 1 | (waited >= 3)) & 0xff;
+        self->_queueWindow = (self->_queueWindow << 1 | backedUp) & 0xff;
         if (drain && atomic_load(&self->_shortQueue) && __builtin_popcount(self->_queueWindow) >= 6 &&
             at - self->_lastQueueDrainAt >= 1.5) {
             ask = YES;
@@ -2872,7 +2875,31 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     UIMenu *choices = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                   children:metricActions];
     UIMenu *render = [UIMenu menuWithTitle:@"Render" image:nil identifier:nil options:0 children:[self renderItems]];
-    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, lag, made, scale, render, choices]];
+    // Minecraft's maximum JVM heap (build 257), read when Minecraft starts.
+    NSInteger chosenRAM = [defaults integerForKey:PinguinMinecraftMemoryMBKey];
+    NSInteger defaultRAM = PinguinMinecraftDefaultMemoryMB();
+    NSInteger maxSafeRAM = (NSInteger)(NSProcessInfo.processInfo.physicalMemory / (2ull << 20));
+    NSString * (^ramLabel)(NSInteger) = ^NSString *(NSInteger mb) {
+        return mb >= 1024 ? (mb % 1024 ? [NSString stringWithFormat:@"%.1f GB", mb / 1024.0]
+                                       : [NSString stringWithFormat:@"%ld GB", (long)(mb / 1024)])
+                          : [NSString stringWithFormat:@"%ld MB", (long)mb];
+    };
+    NSMutableArray<UIAction *> *ramItems = [NSMutableArray array];
+    for (NSNumber *choice in @[@0, @768, @1024, @1536, @2048, @3072, @4096]) {
+        NSInteger mb = choice.integerValue;
+        NSString *title = mb ? ramLabel(mb) : [NSString stringWithFormat:@"Auto (%@)", ramLabel(defaultRAM)];
+        UIAction *item = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
+            [defaults setInteger:mb forKey:PinguinMinecraftMemoryMBKey];
+            [weak updateHUDMenu];
+        }];
+        if (mb && mb > maxSafeRAM) item.attributes = UIMenuElementAttributesDisabled;
+        item.state = chosenRAM == mb ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [ramItems addObject:item];
+    }
+    UIMenu *mcRAM = [UIMenu menuWithTitle:@"Minecraft RAM" children:ramItems];
+    mcRAM.subtitle = chosenRAM ? [NSString stringWithFormat:@"%@ (next launch)", ramLabel(chosenRAM)]
+                               : [NSString stringWithFormat:@"Auto (%@)", ramLabel(defaultRAM)];
+    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, lag, made, scale, render, mcRAM, choices]];
     _hudButton.menu = _fullHUDButton.menu = menu;
 }
 

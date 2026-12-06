@@ -33,9 +33,14 @@ NSInteger PinguinGameRate(NSInteger shown, NSInteger factor);
 extern NSString *const PinguinLowInputLagKey;
 BOOL PinguinLowInputLag(void);
 // The short screen queue (NSUserDefaults PinguinShortScreenQueueKey, on unless set off): the game's schedule moves
-// later when 2 or more shown frames wait ahead of its frames (Screen watchQueue:).
+// later when 3 or more shown frames wait ahead of its frames with at least 50 ms of excess wait (Screen watchQueue:).
 extern NSString *const PinguinShortScreenQueueKey;
 BOOL PinguinShortScreenQueue(void);
+// Minecraft's maximum JVM heap in MiB (NSUserDefaults PinguinMinecraftMemoryMBKey): 0 for automatic (2048 MiB on
+// >= 8 GB devices, 1536 on 6 GB, 768 otherwise), or an explicit limit in MiB; read when Minecraft starts.
+extern NSString *const PinguinMinecraftMemoryMBKey;
+NSInteger PinguinMinecraftDefaultMemoryMB(void);
+NSInteger PinguinMinecraftMemoryMB(void);
 
 typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchLightCounters = 1 << 0,

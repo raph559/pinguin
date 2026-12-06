@@ -121,6 +121,21 @@ BOOL PinguinShortScreenQueue(void) {
     return [on isKindOfClass:NSNumber.class] ? on.boolValue : YES;
 }
 
+NSString *const PinguinMinecraftMemoryMBKey = @"minecraftMemoryMB";
+
+NSInteger PinguinMinecraftDefaultMemoryMB(void) {
+    unsigned long long mem = NSProcessInfo.processInfo.physicalMemory;
+    if (mem >= (7ull << 30)) return 2048;
+    if (mem >= (5ull << 30)) return 1536;
+    return 768;
+}
+
+NSInteger PinguinMinecraftMemoryMB(void) {
+    NSInteger chosen = [NSUserDefaults.standardUserDefaults integerForKey:PinguinMinecraftMemoryMBKey];
+    if (chosen > 0) return MIN(MAX(chosen, 512), 4096);
+    return PinguinMinecraftDefaultMemoryMB();
+}
+
 static NSArray<NSString *> *glx_environment(NSString *libraries, PinguinBenchSettings settings) {
     // Low input lag (build 255): zink then flushes and presents on the game's own thread. Its swap returns once the
     // guest's pacing wait is over (guest_wsi.c pace), and the game reads input for its next frame after the wait. On
@@ -1724,14 +1739,26 @@ static void release_metal_heap_texture(void *mtl_texture) {
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
-                      BOOL largeRAM = NSProcessInfo.processInfo.physicalMemory >= (6ull << 30);
+                      NSInteger maxMB = bench ? 1024 : [NSUserDefaults.standardUserDefaults integerForKey:PinguinMinecraftMemoryMBKey];
+                      if (maxMB <= 0) {
+                          NSNumber *profileMB = [launch[@"memoryMB"] isKindOfClass:NSNumber.class] ? launch[@"memoryMB"] : nil;
+                          maxMB = profileMB.integerValue > 0 ? profileMB.integerValue : PinguinMinecraftDefaultMemoryMB();
+                      }
+                      maxMB = MIN(MAX(maxMB, 512), 4096);
+                      NSInteger minMB = MIN(512, maxMB / 2);
+                      [self emit:[NSString stringWithFormat:@"Minecraft: JVM heap %ld-%ld MiB (G1GC)",
+                                                            (long)minMB, (long)maxMB]];
                       NSMutableArray<NSString *> *java = [NSMutableArray arrayWithObjects:
                           fex, [home stringByAppendingString:@"/jre/bin/java-pie"],
-                          largeRAM ? @"-Xms512m" : @"-Xms256m",
-                          largeRAM ? @"-Xmx1024m" : @"-Xmx768m",
+                          [NSString stringWithFormat:@"-Xms%ldm", (long)minMB],
+                          [NSString stringWithFormat:@"-Xmx%ldm", (long)maxMB],
                           @"-XX:+UseG1GC", @"-XX:MaxGCPauseMillis=15",
                           @"-XX:+UnlockExperimentalVMOptions", @"-XX:G1NewSizePercent=20",
                           @"-XX:G1ReservePercent=15", @"-XX:InitiatingHeapOccupancyPercent=45", nil];
+                      if (!bench && [launch[@"jvmArgs"] isKindOfClass:NSArray.class]) {
+                          for (id arg in launch[@"jvmArgs"])
+                              if ([arg isKindOfClass:NSString.class]) [java addObject:arg];
+                      }
                       if (bench && (settings & PinguinBenchQuayTrace)) {
                           [java addObjectsFromArray:@[@"-XX:+PrintGC", @"-XX:+PrintGCTimeStamps",
                                                       @"-XX:+PrintGCDateStamps", @"-XX:+PrintGCApplicationStoppedTime"]];

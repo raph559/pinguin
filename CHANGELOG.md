@@ -4,6 +4,14 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 257
+
+- **120 Hz-safe short screen queue floor (`ios/App/main.m`, `watchQueue:`)**: a frame now only counts as backed up when `waited >= 3` **and** its excess wait beyond the made frames (`late - ahead * hold`) is at least `50 ms`. Across build 256's 60 Hz and 120 Hz sessions, healthy Metal + CoreAnimation latency was `31–39 ms` beyond the made frames; at 120 Hz (`8.33 ms` hold), `3` holds was only `25 ms`, causing 3–4 unnecessary pace delays per 5 s even while holding 119.6 fps.
+- **Scalable and configurable Minecraft JVM heap (`ios/App/PinguinEngine.h`, `ios/App/PinguinEngine.m`, `ios/App/main.m`)**:
+  - Raised automatic maximum heap to **2048 MiB** (`2 GB`) on ≥ 8 GB devices (`physicalMemory >= 7 GiB`), **1536 MiB** on 6 GB devices, and **768 MiB** otherwise (`-Xms` up to `512m`), logged at startup (`Minecraft: JVM heap ... MiB (G1GC)`). Bench stays fixed at `1024 MiB` for comparability.
+  - Added a **Minecraft RAM** picker in the HUD menu (`Auto`, `768 MB`, `1 GB`, `1.5 GB`, `2 GB`, `3 GB`, `4 GB`, disabling choices above half of physical RAM; saved in `NSUserDefaults` `minecraftMemoryMB` for the next launch).
+  - `launch-play.json` / `launch.json` can now also provide per-version `memoryMB` (used when `Minecraft RAM` is `Auto`) and optional `jvmArgs`.
+
 ### Build 256
 
 - Four mid-game stutter fixes from the build 255 play log:
