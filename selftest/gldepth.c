@@ -1,12 +1,14 @@
 // Says whether OpenGL's depth test works, by reading back what was drawn: a near red square, then a far green one over
 // the same pixels, in a window and in an offscreen framebuffer. With the argument "ask-too-much" it instead asks for
 // an OpenGL that does not exist, without an X error handler of its own, to see that it is told no and lives
-// (vk/guest_vulkan.c). Built without OpenGL or X headers, which the build does not have; the libraries are opened at
+// (vk/guest_vulkan.c). With "rest" it draws three frames in a window as large as the screen, which the app shows from the
+// GPU, then stops and reads the X window: the last frame must be there too (vk/guest_wsi.c, keep_in_window). Built without OpenGL or X headers, which the build does not have; the libraries are opened at
 // run time.
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef unsigned long XID;
 typedef struct {
@@ -117,6 +119,29 @@ static int ask_too_much(void *display, int screen) {
     return context ? 1 : 0;
 }
 
+static int rest(void *x11, void *display, XID window, unsigned width, unsigned height) {
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glClearColor, float, float, float, float);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glFinish, void);
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    LOAD(x11, void *, XGetImage, void *, XID, int, int, unsigned, unsigned, unsigned long, int);
+    LOAD(x11, unsigned long, XGetPixel, void *, int, int);
+    for (int frame = 0; frame < 3; frame++) {
+        glViewport(0, 0, (int)width, (int)height);
+        glClearColor(1, 0, 1, 1);
+        glClear(GL_COLOR_AND_DEPTH_BITS);
+        glXSwapBuffers(display, window);
+    }
+    glFinish();
+    sleep(2);
+    void *image = XGetImage(display, window, (int)width / 2, (int)height / 2, 1, 1, ~0ul, 2 /* ZPixmap */);
+    if (!image) return puts("gldepth: no image of the window"), 2;
+    unsigned long pixel = XGetPixel(image, 0, 0) & 0xffffff;
+    printf("gldepth: after its last frame the X window shows %06lx\n", pixel);
+    return pixel != 0xff00ff;
+}
+
 int main(int argc, char **argv) {
     void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_GLOBAL);
     gl = dlopen("libGL.so.1", RTLD_NOW | RTLD_GLOBAL);
@@ -129,6 +154,8 @@ int main(int argc, char **argv) {
          unsigned long, XSetWindowAttributes *);
     LOAD(x11, int, XMapWindow, void *, XID);
     LOAD(x11, int, XSync, void *, int);
+    LOAD(x11, int, XDisplayWidth, void *, int);
+    LOAD(x11, int, XDisplayHeight, void *, int);
     LOAD(gl, XVisualInfo *, glXChooseVisual, void *, int, int *);
     LOAD(gl, void *, glXCreateContext, void *, XVisualInfo *, void *, int);
     LOAD(gl, int, glXMakeCurrent, void *, XID, void *);
@@ -141,13 +168,17 @@ int main(int argc, char **argv) {
     if (!visual) return puts("gldepth: no visual with a depth buffer"), 2;
     XID root = XRootWindow(display, screen);
     XSetWindowAttributes attributes = {.colormap = XCreateColormap(display, root, visual->visual, 0)};
-    XID window = XCreateWindow(display, root, 0, 0, SIZE, SIZE, 0, visual->depth, 1, visual->visual,
+    int resting = argc > 1 && !strcmp(argv[1], "rest");
+    unsigned width = resting ? (unsigned)XDisplayWidth(display, screen) : SIZE;
+    unsigned height = resting ? (unsigned)XDisplayHeight(display, screen) : SIZE;
+    XID window = XCreateWindow(display, root, 0, 0, width, height, 0, visual->depth, 1, visual->visual,
                                (1L << 3) | (1L << 13), &attributes);
     XMapWindow(display, window);
     XSync(display, 0);
     void *context = glXCreateContext(display, visual, NULL, 1);
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
+    if (resting) return rest(x11, display, window, width, height);
     int works = check("window");
 
     LOAD(gl, void, glGenFramebuffers, int, unsigned *);

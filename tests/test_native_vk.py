@@ -172,6 +172,15 @@ class VulkanTests(unittest.TestCase):
                 else:
                     self.assertNotIn("X11 readback ready", said)
 
+    def test_the_last_frame_shown_from_the_gpu_is_in_the_x_window_too(self):
+        # The app shows the X screen again when no frame came for a while; the window behind other windows must not be
+        # empty then (a black screen while Steam's interface sat still).
+        said = self.gldepth(["PINGUIN_VK_STATS=1"], ["rest"], b"gldepth: after its last frame",
+                            {"PINGUIN_TEST_PRESENTER": "1"})
+        self.assertIn("shown by the app from the GPU", said)
+        self.assertIn("the last one shown is in the X window too", said)
+        self.assertIn("the X window shows ff00ff", said)
+
     def direct_presentation(self, eager):
         settings = ["PINGUIN_VK_EAGER_READBACK=1"] if eager else []
         with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
@@ -200,7 +209,7 @@ class VulkanTests(unittest.TestCase):
                 reader.join(timeout=5)
         return b"".join(output).decode(errors="replace")
 
-    def gldepth(self, settings, arguments, last):
+    def gldepth(self, settings, arguments, last, host_settings=None):
         """What gldepth says on an X screen, up to the line holding `last`."""
         with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
             for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
@@ -213,7 +222,7 @@ class VulkanTests(unittest.TestCase):
                   "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1", *settings, "/opt/pinguin/vk/gldepth",
                   *arguments]],
                 env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
-                host_env=host_vulkan(tmp))
+                host_env={**host_vulkan(tmp), **(host_settings or {})})
             output = []
             reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
             reader.start()

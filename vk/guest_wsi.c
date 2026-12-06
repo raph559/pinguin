@@ -67,7 +67,7 @@ static int have_xcb(void) {
 enum { MAX_DEVICES = 8, MAX_QUEUES = 64, MIN_IMAGES = 2, MAX_IMAGES = 8, MAX_POOLS = 4 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static struct device { VkDevice handle; VkPhysicalDevice physical; VkQueue queue; } devices[MAX_DEVICES];
+static struct device { VkDevice handle; VkPhysicalDevice physical; VkQueue queue; uint32_t family; } devices[MAX_DEVICES];
 static struct queue { VkQueue handle; VkDevice device; uint32_t family; } queues[MAX_QUEUES];
 
 static struct device find_device(VkDevice handle) {
@@ -106,7 +106,7 @@ void hostcall_wsi_device_created(VkDevice handle, VkPhysicalDevice physical, uin
     pthread_mutex_lock(&lock);
     for (int i = 0; i < MAX_DEVICES; i++) {
         if (devices[i].handle) continue;
-        devices[i] = (struct device){handle, physical, queue};
+        devices[i] = (struct device){handle, physical, queue, family};
         break;
     }
     pthread_mutex_unlock(&lock);
@@ -337,6 +337,7 @@ struct swapchain {
     // Once the first such frame was shown (on the program's thread), the others are shown by a thread of the
     // swapchain's own, in order, as each is rendered: the program draws the next frame meanwhile.
     int shower_running, stopping;
+    struct image *first_shown;  // the frame shown on the program's thread, which the shower then keeps (keep_in_window)
     pthread_t shower;
     pthread_mutex_t lock;
     pthread_cond_t queued;
@@ -833,14 +834,55 @@ static void note_pace(struct swapchain *s, uint32_t shown) {
     if (later) __atomic_fetch_add(&s->delay_ns, (uint64_t)later * 100000u, __ATOMIC_RELAXED);
 }
 
-// The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU; then its image is free.
+// How long a program has drawn nothing new before its last shown frame also goes into its X window.
+#define KEEP_AFTER_NS 250000000u
+
+// The last frame shown from the GPU, put into the X window too. The app shows the X screen again when no frame came for
+// a while (an idle browser draws only when something changes) and other windows are drawn there; without this, the
+// window behind them would be empty, a black screen.
+static void keep_in_window(struct swapchain *s, struct image *image) {
+    struct device d = find_device(s->device);
+    if (!d.queue || X.has_error(s->surface->connection)) return;
+    if (image->commands && image->family != d.family) return;  // recorded for a queue of another family
+    if (record(s, image, d.family)) return;
+    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1,
+                           .pCommandBuffers = &image->commands};
+    if (vkQueueSubmit(d.queue, 1, &submit, image->rendered) || wait_present_fence(s, image->rendered)) return;
+    put(s, image->pixels);
+    if (stats_on()) fprintf(stderr, "vulkan: no new frame for %u ms, the last one shown is in the X window too\n",
+                            KEEP_AFTER_NS / 1000000u);
+}
+
+// The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU. Its image is free once the
+// next one is shown, or once it is in the X window too (keep_in_window).
 static void *show_frames(void *argument) {
     struct swapchain *s = argument;
+    struct image *kept = s->first_shown;
     for (;;) {
         pthread_mutex_lock(&s->lock);
-        while (!s->length && !s->stopping) pthread_cond_wait(&s->queued, &s->lock);
+        int idle = 0;
+        while (!s->length && !s->stopping && !idle) {
+            if (!kept) {
+                pthread_cond_wait(&s->queued, &s->lock);
+                continue;
+            }
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            uint64_t nanoseconds = (uint64_t)until.tv_nsec + KEEP_AFTER_NS;
+            until.tv_sec += (time_t)(nanoseconds / 1000000000u);
+            until.tv_nsec = (long)(nanoseconds % 1000000000u);
+            idle = pthread_cond_timedwait(&s->queued, &s->lock, &until) != 0 && !s->length && !s->stopping;
+        }
+        if (idle) {
+            pthread_mutex_unlock(&s->lock);
+            keep_in_window(s, kept);
+            free_image(kept);
+            kept = NULL;
+            continue;
+        }
         if (!s->length) {
             pthread_mutex_unlock(&s->lock);
+            if (kept) free_image(kept);
             return NULL;
         }
         struct image *image = &s->images[s->queue[s->head]];
@@ -862,7 +904,9 @@ static void *show_frames(void *argument) {
             __atomic_fetch_add(&s->from_acquire, rendered - image->acquired_at, __ATOMIC_RELAXED);
             __atomic_fetch_add(&s->timed, 1, __ATOMIC_RELAXED);
         }
-        if (!result) free_image(image);
+        if (result) continue;
+        if (kept) free_image(kept);
+        kept = image;
     }
 }
 
@@ -917,9 +961,10 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         uint32_t shown = hostcall_vk_present(image->image, first->width, first->height);
         note_pace(first, shown);
         if (shown) {
-            free_image(image);
             if (info->pResults) info->pResults[0] = VK_SUCCESS;
+            first->first_shown = image;
             first->shower_running = !pthread_create(&first->shower, NULL, show_frames, first);
+            if (!first->shower_running) free_image(image);
             first->presenting += now_ns() - began;
             pace(first);
             return VK_SUCCESS;
