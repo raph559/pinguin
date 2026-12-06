@@ -27,6 +27,15 @@ NSInteger PinguinFactor(NSInteger shown, NSInteger multiplier);
 // The game's rate for that, rounded up: with x3 for 80 shown the game is paced to 27 and the screen holds it at 26.7;
 // paced to 26, a frame would be shown twice now and then.
 NSInteger PinguinGameRate(NSInteger shown, NSInteger factor);
+// Low input lag (NSUserDefaults PinguinLowInputLagKey, on unless set off), read when a game starts: an OpenGL game
+// waits for its frame's turn at the end of its swap, before it reads input for the next frame (zink's flushsync),
+// rather than on zink's flush thread after the present, where the game had drawn its next frame with older input.
+extern NSString *const PinguinLowInputLagKey;
+BOOL PinguinLowInputLag(void);
+// The short screen queue (NSUserDefaults PinguinShortScreenQueueKey, on unless set off): the game's schedule moves
+// later when 2 or more shown frames wait ahead of its frames (Screen watchQueue:).
+extern NSString *const PinguinShortScreenQueueKey;
+BOOL PinguinShortScreenQueue(void);
 
 typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchLightCounters = 1 << 0,

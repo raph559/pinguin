@@ -540,6 +540,13 @@ void md_native_set_pace(unsigned hz) {
     __atomic_store_n(&pace_hz, hz >= 10 && hz <= 240 ? hz : 0, __ATOMIC_RELAXED);
 }
 
+// Microseconds the guest's schedule is to move later (md_native_delay_pace), passed on with the next shown frame.
+static uint32_t pace_delay_us;
+
+void md_native_delay_pace(unsigned microseconds) {
+    __atomic_fetch_add(&pace_delay_us, microseconds, __ATOMIC_RELAXED);
+}
+
 static void note_present(uint64_t image, uint32_t width, uint32_t height);
 static void trace_submit(void *queue, uint32_t count, const void *infos, int version2);
 extern unsigned md_native_x11_resize_generation(void);
@@ -584,6 +591,7 @@ static void *image_heap_texture(uint64_t image, uint32_t width, uint32_t height)
 
 // The guest's frame in `image`, rendered already: 1 when shown (or dropped while paused), 0 when it must go through X.
 // Shown while a rate is set (md_native_set_pace), that rate instead of 1: the guest paces its frames to it.
+// Bits 8-23: how much later the guest's schedule is to go (md_native_delay_pace), in tenths of a millisecond.
 // Bit 31 (0x80000000) notifies guest_wsi that md_native_x11_resize ran, so it checks window geometry right away.
 static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     md_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
@@ -617,6 +625,8 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     if (!texture || !present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
     uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
     uint32_t ret = hz ? hz : 1;
+    uint32_t later = __atomic_exchange_n(&pace_delay_us, 0, __ATOMIC_RELAXED) / 100u;
+    ret |= (later > 0xffffu ? 0xffffu : later) << 8;
     unsigned rgen = md_native_x11_resize_generation();
     if (rgen != __atomic_load_n(&last_resize_gen, __ATOMIC_RELAXED)) {
         __atomic_store_n(&last_resize_gen, rgen, __ATOMIC_RELAXED);

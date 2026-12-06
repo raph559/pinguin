@@ -141,7 +141,8 @@ static VkResult new_surface(xcb_connection_t *connection, uint32_t window, VkSur
 static struct surface *surface_of(VkSurfaceKHR handle) { return (struct surface *)(uintptr_t)handle; }
 
 // 0 when the host app will not show the frame; 1 when it showed it; 10 to 240 when it showed it and asks for frames at
-// that rate from now on (md_native_set_pace: frame generation's multiplier changed while the program runs).
+// that rate from now on (md_native_set_pace: frame generation's multiplier changed while the program runs). Bits 8-23
+// and 31 carry more (note_pace).
 uint32_t mdh_vk_present(VkImage image, uint32_t width, uint32_t height);
 
 // Whether the window is as large as its screen: then the host app shows its frames itself.
@@ -286,6 +287,10 @@ struct image {
     uint32_t family;
     int acquired;
     VkFence rendered;  // signalled once the queue is past a present's semaphores (frames shown from the GPU)
+    // MD_VK_STATS, nanoseconds: when it was acquired, when its present was called, and when the presenting thread had
+    // last left its pacing wait before that (the program reads input for its next frame from there when it presents
+    // on its own thread, zink's flushsync).
+    uint64_t acquired_at, queued_at, woke_at;
 };
 
 struct swapchain {
@@ -303,6 +308,15 @@ struct swapchain {
                                                     // many waits passed 100 ms (freezes an average hides)
     int direct;  // frames go to the host app from the GPU (fills_screen), not through the X server
     uint32_t paced_hz;  // the rate the host app last asked frames to be paced to (mdh_vk_present), 0: display_hz()
+    // Nanoseconds the host app asked the schedule to move later (mdh_vk_present: frames waited in front of the
+    // screen), taken by the next pacing wait; the requests and their total since the last report.
+    uint64_t delay_ns, delayed_ns;
+    uint32_t delays;
+    uint64_t woke_at;  // when the presenting thread last left its pacing wait
+    // MD_VK_STATS sums since the last report, over `timed` frames (show_frames): the presenting thread from its wake
+    // to the next present call, the GPU after that call, the app's presenter, and acquiring to the app; and the
+    // nanoseconds pace() slept.
+    uint64_t on_thread, after_call, in_app, from_acquire, slept, timed;
     uint32_t acquires;  // periodic window-geometry check for guest-initiated resizes
     int resize_watch;   // frames remaining to check window geometry on every acquire after a host RANDR resize
     int eager_readback;  // the previous allocation and recording behavior, for benchmark comparisons
@@ -503,6 +517,18 @@ VkResult vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR handle, uint32_
     return n < s->count ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+static int stats_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("MD_VK_STATS") != NULL;
+    return on;
+}
+
 // Which images are acquired: zink presents on a thread of its own while the program acquires on another.
 static pthread_mutex_t images_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t image_freed = PTHREAD_COND_INITIALIZER;
@@ -533,6 +559,7 @@ static VkResult take_image(struct swapchain *s, uint64_t timeout, uint32_t *inde
     }
     if (found >= 0) {
         s->images[found].acquired = 1;
+        if (stats_on()) s->images[found].acquired_at = now_ns();
         s->next = ((uint32_t)found + 1) % s->count;
         *index = (uint32_t)found;
         result = VK_SUCCESS;
@@ -667,12 +694,6 @@ static void put(struct swapchain *s, const uint8_t *pixels) {
     X.flush(c);
 }
 
-static uint64_t now_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
-}
-
 // The screen's refresh rate: MD_DISPLAY_HZ, which the app sets (120 on iPhones with ProMotion), else 60. 0 (the app's
 // bench) presents without waiting, so a program draws as fast as it can whatever the screen's rate. From 10: frame
 // generation can ask for 22 (x4 for 90 shown) or 15 (x4 for 60).
@@ -687,22 +708,44 @@ static unsigned display_hz(void) {
     return hz;
 }
 
+// Where the program waits for its next frame's turn: on its own thread at the end of its swap, before it reads input
+// for that frame (zink's flushsync presents there), or on zink's flush thread after it queued the present, while the
+// program draws its next frame already.
+static const char *paced_where(void) {
+    static const char *where;
+    if (!where) {
+        const char *debug = getenv("ZINK_DEBUG");
+        where = debug && strstr(debug, "flushsync") ? "the program's thread" : "the presenting thread";
+    }
+    return where;
+}
+
 // FIFO presentation: at most one frame per refresh of the screen, so a program does not draw frames nobody sees.
 // Frames are due on a fixed schedule: a late wake-up does not push the later ones back, which lowered the rate to
 // about 53 a second on the iPhone. A frame a whole period late starts the schedule over. The host app can ask for
-// another rate while the program runs (paced_hz).
+// another rate while the program runs (paced_hz), and for the schedule to move later once (delay_ns): its frames then
+// wait less in front of the screen, which shows the ones waiting while the program sleeps.
 static void pace(struct swapchain *s) {
     unsigned hz = __atomic_load_n(&s->paced_hz, __ATOMIC_RELAXED);
     if (!hz) hz = display_hz();
     const uint64_t period = hz == UNPACED ? 0 : 1000000000u / hz;
-    uint64_t due = s->presented_at + period, now = now_ns();
+    uint64_t later = __atomic_exchange_n(&s->delay_ns, 0, __ATOMIC_RELAXED);
+    if (!period || later > 4 * period) later = 0;
+    uint64_t due = s->presented_at + period + later, now = now_ns();
     if (now < due) {
         struct timespec until = {(time_t)(due / 1000000000u), (long)(due % 1000000000u)};
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
     }
     s->presented_at = now < due + period ? due : now;
-    if (!getenv("MD_VK_STATS")) return;
-    now = now_ns();
+    if (!stats_on()) return;
+    uint64_t woke = now_ns();
+    s->woke_at = woke;
+    s->slept += woke - now;
+    if (later) {
+        s->delays++;
+        s->delayed_ns += later;
+    }
+    now = woke;
     if (!s->report_at) s->report_at = now;
     if (s->last_frame) {
         uint64_t gap = now - s->last_frame;
@@ -719,17 +762,29 @@ static void pace(struct swapchain *s) {
     s->reported++;
     uint64_t since = now - s->report_at;
     if (since < 5000000000u) return;
+    uint64_t timed = __atomic_exchange_n(&s->timed, 0, __ATOMIC_RELAXED);
+    double each = timed ? 1e6 * (double)timed : 1.0;
+    double on_thread = (double)__atomic_exchange_n(&s->on_thread, 0, __ATOMIC_RELAXED) / each;
+    double after_call = (double)__atomic_exchange_n(&s->after_call, 0, __ATOMIC_RELAXED) / each;
+    double in_app = (double)__atomic_exchange_n(&s->in_app, 0, __ATOMIC_RELAXED) / each;
+    double from_acquire = (double)__atomic_exchange_n(&s->from_acquire, 0, __ATOMIC_RELAXED) / each;
     fprintf(stderr, "vulkan: presented %llu frames, %.1f per second, %.1f ms each to %s; longest wait "
-                    "%.0f ms, %llu over 100 ms\n",
+                    "%.0f ms, %llu over 100 ms; paced on %s, asleep %.1f ms a frame, %u later starts asked by the "
+                    "app (%.1f ms in all); a frame %.1f ms from that thread's wake to its next present, rendered and "
+                    "taken %.1f ms after that, %.1f ms in the app; %.1f ms from its acquire to the app\n",
             (unsigned long long)s->reported, (double)s->reported * 1e9 / (double)since,
             (double)__atomic_exchange_n(&s->presenting, 0, __ATOMIC_RELAXED) / (double)s->reported / 1e6,
             s->direct ? "show" : "copy and send",
             (double)s->longest_gap / 1e6,
-            (unsigned long long)s->slow_frames);
+            (unsigned long long)s->slow_frames, paced_where(), (double)s->slept / (double)s->reported / 1e6,
+            s->delays, (double)s->delayed_ns / 1e6, on_thread, after_call, in_app, from_acquire);
     s->report_at = now;
     s->reported = 0;
     s->longest_gap = 0;
     s->slow_frames = 0;
+    s->slept = 0;
+    s->delays = 0;
+    s->delayed_ns = 0;
 }
 
 static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
@@ -744,11 +799,14 @@ static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
     return VK_ERROR_DEVICE_LOST;
 }
 
-// mdh_vk_present's answer: a rate to pace to from now on, when it gives one, plus bit 31 on a host RANDR resize.
+// mdh_vk_present's answer: in bits 0-7 a rate to pace to from now on, when it gives one; in bits 8-23 how much later
+// the schedule should go, in tenths of a millisecond (frames waited in front of the screen); bit 31 on a host RANDR
+// resize.
 static void note_pace(struct swapchain *s, uint32_t shown) {
     if (shown & 0x80000000u) __atomic_store_n(&s->resize_watch, 30, __ATOMIC_RELAXED);
-    uint32_t rate = shown & 0x7fffffffu;
+    uint32_t rate = shown & 0xffu, later = (shown >> 8) & 0xffffu;
     if (rate >= 10 && rate <= 240) __atomic_store_n(&s->paced_hz, rate, __ATOMIC_RELAXED);
+    if (later) __atomic_fetch_add(&s->delay_ns, (uint64_t)later * 100000u, __ATOMIC_RELAXED);
 }
 
 // The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU; then its image is free.
@@ -768,8 +826,18 @@ static void *show_frames(void *argument) {
         pthread_mutex_unlock(&s->lock);
         uint64_t began = now_ns();
         VkResult result = wait_present_fence(s, image->rendered);
+        uint64_t rendered = stats_on() ? now_ns() : 0;
         if (!result) note_pace(s, mdh_vk_present(image->image, s->width, s->height));
-        __atomic_fetch_add(&s->presenting, now_ns() - began, __ATOMIC_RELAXED);
+        uint64_t done = now_ns();
+        __atomic_fetch_add(&s->presenting, done - began, __ATOMIC_RELAXED);
+        if (!result && rendered && image->woke_at && image->acquired_at && image->queued_at >= image->woke_at &&
+            rendered >= image->queued_at && rendered >= image->acquired_at) {
+            __atomic_fetch_add(&s->on_thread, image->queued_at - image->woke_at, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&s->after_call, rendered - image->queued_at, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&s->in_app, done - rendered, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&s->from_acquire, rendered - image->acquired_at, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&s->timed, 1, __ATOMIC_RELAXED);
+        }
         if (!result) free_image(image);
     }
 }
@@ -799,6 +867,8 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
                              .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages};
         VkResult r = vkQueueSubmit(queue, 1, &wait, image->rendered);
         if (r) return r;
+        image->queued_at = began;
+        image->woke_at = first->woke_at;
         pthread_mutex_lock(&first->lock);
         first->queue[(first->head + first->length) % MAX_IMAGES] = info->pImageIndices[0];
         first->length++;

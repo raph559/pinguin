@@ -57,6 +57,9 @@ void md_native_set_presenter(md_native_present_fn present, void *context);
 // they were started with (MD_DISPLAY_HZ): frame generation changing how many frames it makes between two of theirs.
 // 0 leaves programs started from now on at their own rate.
 void md_native_set_pace(unsigned hz);
+// Moves the schedule those programs keep later by `microseconds`, once, from their next shown frame: frames that wait
+// in front of the screen are shown meanwhile, and the next ones wait less.
+void md_native_delay_pace(unsigned microseconds);
 
 // A host function guest code can call; `sig` is described in core/hostcall.h.
 typedef struct { const void *fn; const char *sig; } md_native_hostcall;

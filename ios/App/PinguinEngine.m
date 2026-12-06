@@ -107,11 +107,31 @@ static NSString *const GLSLExtensionsByDefault = @"force_glsl_extensions_warn=tr
 // Build 251's Zink eager flush (tools/mesa/patches/0010, MD_ZINK_EAGER_FLUSH) stays off: it left the GPU's gap of about
 // 4 ms a game frame where it was (CHANGELOG, build 251).
 
+NSString *const PinguinLowInputLagKey = @"lowInputLag";
+
+BOOL PinguinLowInputLag(void) {
+    NSNumber *on = [NSUserDefaults.standardUserDefaults objectForKey:PinguinLowInputLagKey];
+    return [on isKindOfClass:NSNumber.class] ? on.boolValue : YES;
+}
+
+NSString *const PinguinShortScreenQueueKey = @"shortScreenQueue";
+
+BOOL PinguinShortScreenQueue(void) {
+    NSNumber *on = [NSUserDefaults.standardUserDefaults objectForKey:PinguinShortScreenQueueKey];
+    return [on isKindOfClass:NSNumber.class] ? on.boolValue : YES;
+}
+
 static NSArray<NSString *> *glx_environment(NSString *libraries, PinguinBenchSettings settings) {
+    // Low input lag (build 255): zink then flushes and presents on the game's own thread. Its swap returns once the
+    // guest's pacing wait is over (guest_wsi.c pace), and the game reads input for its next frame after the wait. On
+    // zink's flush thread the wait held back the next frame's submission instead: that frame was drawn already, from
+    // input read before the wait.
+    NSString *zink = PinguinLowInputLag() ? [ZinkTilerTracking stringByAppendingString:@",flushsync"]
+                                          : ZinkTilerTracking;
     NSMutableArray<NSString *> *env = [NSMutableArray arrayWithArray:@[
         @"MESA_LOADER_DRIVER_OVERRIDE=zink", @"GALLIUM_DRIVER=zink",
         @"LIBGL_KOPPER_DRI2=1",  // Xtigervnc has no DRI3.
-        ZinkTilerTracking, GLSLExtensionsByDefault]];
+        zink, GLSLExtensionsByDefault]];
     if (settings & PinguinBenchMesa) {
         libraries = [@"/opt/pinguin/mesa/lib:" stringByAppendingString:libraries];
         [env addObject:@"LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri"];

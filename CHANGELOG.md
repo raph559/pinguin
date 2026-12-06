@@ -4,6 +4,25 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 255
+
+- Turning made frames off in the HUD menu (Made frames → Off) now paces the game to the rate shown, as in a session started without frame generation. Before, the game kept the rate frame generation gave it (30 for 60 shown with x2), and each of its frames was shown twice. That Off was meant for comparing at the same game rate, and players read it as frame generation stuck at half rate.
+  - Choosing a preset again paces the game back to the rate shown divided by the multiplier. Off leaves the multiplier as it was.
+  - The session log gives each change, with the rate the game is paced to and why.
+  - While made frames are off, each game frame goes to the screen as without frame generation, and KeepUp takes the rate shown as the pace to keep.
+  - The bench's Off (each preset and none in turn) still keeps the game at half the screen's rate.
+- Input lag, two changes with a switch each in the HUD menu (Performance HUD). Both are on unless switched off, and both are saved for the next sessions.
+  - **Low input lag** (`ZINK_DEBUG=rp,flushsync`, read when a game starts): zink flushes and presents on the game's own thread, so the guest's pacing wait (`vk/guest_wsi.c`, `pace`) ends the game's swap, before the game reads input for its next frame.
+    - Until now zink presented on its flush thread. The wait there held back the next frame's submission, though the game had already drawn that frame from input read before the wait.
+    - Reading the code, the game read input about two game frames before its frame reached the app, against about one game frame of its own CPU time plus the GPU time now. This build measures it; the saving is not measured yet.
+  - **Short screen queue**: when 2 or more shown frames wait ahead of the game's frames for 6 of the last 8 game frames, the app asks the game to start one shown frame later (`md_native_delay_pace`, carried in bits 8–23 of the present's answer). The screen shows a waiting frame while the game sleeps longer, and every frame after waits one refresh less.
+    - In build 254 a game frame took 51–68 ms from the presenter to the screen with x2 (60 shown, the game at 30). The presenter spent 17–33 ms of each game frame waiting for a drawable.
+    - The game's frames come at the screen's pace, so a frame that a late one left waiting never leaves the queue. With the layer's 3 drawables, the queue filled to 2 waiting.
+    - A game frame's shown frames ahead are counted from its time to the screen: that time over a shown frame's hold, less the frames shown before it for the same game frame. An arrival just after a refresh counts one more, so the queue settles at 1 or none.
+- Measurements for both:
+  - The guest's 5 s line (`vulkan: presented`) says which thread is paced and how long it sleeps. It also gives the later starts asked for, and, for each frame, the time from that thread's wake to its next present call, rendering and the app taking it after that call, the app's presenter, and the time from acquiring the image to the app.
+  - The app's 5 s report gives the screen queue: game frames by the shown frames ahead of them (0, 1, 2, 3 or more), the later starts asked for, the time from a game frame's arrival to the screen (mean, shortest, longest), and the game frames' interval with its standard deviation.
+
 ### Build 254
 
 - KeepUp (`ios/App/KeepUp.h`, `ios/App/KeepUp.m`) holds the clock instead of letting it bounce. In build 253 it took a middle clock level (probe about 834 µs) for the highest and stopped filling there, so the clock fell back within about a second.
@@ -13,6 +32,12 @@ All notable changes to Pinguin are documented in this file.
   - Otherwise it does not fill.
   - `on` is the default; `ab` (60 s filling, 20 s pausing) stays for measurements.
 - Session log: each clock level change that shows on two ticks in a row, with what KeepUp was doing (the first 20 in each span). A summary each minute, at each A/B switch and at each stop gives the time spent pushing, holding and not filling. For each clock level it also gives the time spent there, the game frames a second, and the GPU's busy time with and without the fill.
+- iPhone 16 Pro play sessions (`build/bench/runs/20261206_play254_keepup`, phone power in `power-play254.csv`; Sildur's Vibrant 2.02 Lite at 1310×602 with FSR 1.0). The player reported about 60 frames/s shown, mostly steady, with x2.
+  - Frame generation x2 (60 shown, the game paced to 30): once the world was loaded, the guest presented 27.3–30.0 frames/s, and 29.6–30.0 in most 5 s windows. Phone power was 4.9–5.9 W in most 20 s readings (4.0–8.0 W in all).
+    - A game frame took 51–68 ms from the presenter to the screen (one 5 s window at 23 ms). The presenter spent 17–33 ms of each game frame, mostly waiting for a drawable.
+    - With made frames off (the game still at 30 in this build): 45–83 ms to the screen.
+  - Without frame generation (the game paced to 60): 50–55 frames/s at first, with a clock probe of about 450 µs. When the heat reached `serious`, the clock fell to probes of 714, 834 and 1073 µs within about 3 s, and the game made 34–42 frames/s. KeepUp pushed there without getting a faster clock.
+    - Phone power was 10.2–10.6 W in the readings of that minute, and the battery went from 33.9 to 40.2 °C.
 
 ### Build 253
 

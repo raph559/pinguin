@@ -39,14 +39,15 @@ typedef struct {
     double entered, beforeDrawable, acquired, encoded, shown;
 } QuayFrame;
 
-// Frame generation's presets (FrameGen.h), and none: the game's frames alone, each for two refreshes. Playing, the one
-// chosen (PinguinFrameGenerationPreset, in the same order) or none, from the HUD menu; on the bench, each in turn.
+// Frame generation's presets (FrameGen.h), and none: the game's frames alone (playing, the game then paced to the rate
+// shown; on the bench, at half the screen's, each for two refreshes). Playing, the one chosen
+// (PinguinFrameGenerationPreset, in the same order) or none, from the HUD menu; on the bench, each in turn.
 typedef enum { GenerationPerformance, GenerationBalanced, GenerationQuality, GenerationOff, GenerationModes } GenerationMode;
 static NSString *const GenerationNames[GenerationModes] = {@"performance", @"balanced", @"quality", @"off"};
 static NSString *const GenerationTitles[GenerationModes] = {@"Performance", @"Balanced", @"Quality", @"Off"};
 static const FrameGenSetting GenerationSettings[GenerationOff] = {FrameGenSettingPerformance, FrameGenSettingBalanced,
                                                                   FrameGenSettingQuality};
-// Auto's multiplier (Screen pace:gap:): seconds after adding frames before trying fewer, and the most it waits.
+// Auto's multiplier (Screen pace:gap:mode:): seconds after adding frames before trying fewer, and the most it waits.
 static const double AutoFirstWait = 15, AutoLongestWait = 120;
 // The generator's wide search and hold (FrameGen.h), on by default (registered in Home): the HUD menu's Made frames.
 static NSString *const FrameGenWideKey = @"frameGenerationWide", *const FrameGenHoldKey = @"frameGenerationHold";
@@ -109,6 +110,9 @@ static NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to 75%, then 
 // Sessions start with the saved ones (FrameGenWideKey, FrameGenHoldKey).
 - (void)useWideSearch:(BOOL)wide hold:(BOOL)hold;
 @property(atomic, readonly) BOOL wideSearch, hold;
+// The short screen queue (watchQueue:), from the next game frame, playing or on the bench; logged. Sessions start with
+// the saved one (PinguinShortScreenQueue).
+- (void)useShortQueue:(BOOL)on;
 // The generator's check on a generator of its own, off the main thread (it takes a few seconds), at size on the
 // picture at path (or made-up blocks); done on the main queue with the report. Safe while frames are made.
 - (void)checkFrameGenerationAside:(CGSize)size picture:(NSString *)path done:(void (^)(NSString *report, BOOL passed))done;
@@ -358,14 +362,15 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
     NSString *_generatorCheck;
     atomic_bool _generate, _generationCycles;
     _Atomic int _generationMode;  // the GenerationMode now (on the bench, in this 5 s)
-    _Atomic long _gameRate;       // the rate the game is paced to: the screen's divided by _factor
+    _Atomic long _gameRate;       // the rate the game is paced to: the screen's divided by _factor (_pacedOff: the
+                                  // screen's)
     _Atomic long _screenRate;     // the frames a second to show while generating (generateFrames:, useShownRate:)
     _Atomic long _screenRateWanted;  // a rate chosen since the last game frame (useShownRate:), 0 for none
     _Atomic int _multiplier;      // the setting (useMultiplier:): 2 to 4, or 0 for auto
     _Atomic int _factor;          // the frames shown for each of the game's now, 2 to 4: only the presenter thread
                                   // changes it once frames are made (changeFactor:)
     _Atomic int _factorWanted;    // a setting chosen since the last game frame (useMultiplier:), -1 for none
-    atomic_bool _startNoted;      // the setting in use was logged at this session's first game frame (pace:gap:)
+    atomic_bool _startNoted;      // the setting in use was logged at this session's first game frame (pace:gap:mode:)
     uint64_t _presenterLeftAt;    // presenter thread: uptime ns when it last finished a game frame's frames
     _Atomic uint64_t _presenterIdleNs, _sharedMilli;  // for the report: its waits for the game's next frame, and the
                                                       // refreshes each game frame's frames shared (thousandths)
@@ -376,6 +381,7 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
     double _autoWait;  // seconds after adding frames before trying fewer, doubled after each try that failed
     unsigned _generationReports;
     int _generatorWasMode;
+    BOOL _pacedOff;  // presenter thread: the game is paced for made frames off in the HUD menu (pace:gap:mode:)
     uint64_t _lastGameFrameAt;
     double _gameInterval;      // the game's recent frame interval in seconds (a running mean), 0 after a break
     unsigned _madeSinceReset;  // made frames since the generator last started over (with no motion from before)
@@ -396,6 +402,15 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
     unsigned _gapCount[2], _gapLong, _latencyCount, _notShown;
     double _probeSum, _probeMin;  // microseconds
     unsigned _probeCount;
+    // The screen's queue (watchQueue:, build 255), under _cadenceLock as well: game frames by the shown frames that
+    // were ahead of them when they came (0, 1, 2, 3 or more), the game's later starts asked for, the time from a game
+    // frame's coming to the screen, and the last 8 game frames with 2 or more ahead (a bit each); the game frames'
+    // arrivals (presentTexture:), the intervals between them.
+    unsigned _queueAhead[4], _queueDrains, _queueLateCount, _queueWindow;
+    double _queueLateSum, _queueLateMin, _queueLateMax;
+    double _arrivedAt, _arrivalSum, _arrivalSquares;
+    unsigned _arrivals;
+    atomic_bool _shortQueue;  // useShortQueue:
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -417,6 +432,7 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
         _snapshotLock = OS_UNFAIR_LOCK_INIT;
         _hudFrameLock = OS_UNFAIR_LOCK_INIT;
         _cadenceLock = OS_UNFAIR_LOCK_INIT;
+        atomic_init(&_shortQueue, PinguinShortScreenQueue());
         atomic_init(&_hudEpoch, 0);
         CAMetalLayer *layer = (CAMetalLayer *)self.layer;
         layer.device = _device;
@@ -1071,6 +1087,18 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     }];
 }
 
+// A game frame shown without made frames, at the rate frames are shown (_frameRate): the game is paced to it.
+// On a 60 Hz panel at full rate, Vulkan already paces the producer and the next refresh is the earliest slot.
+// A cap the refresh is not a whole multiple of (90 while the screen keeps 120 Hz): the next refresh too, the
+// guest pacing the frames (a minimum of 1/90 s would wait two refreshes each, 60 a second).
+- (void)presentPaced:(id<CAMetalDrawable>)drawable in:(id<MTLCommandBuffer>)buffer {
+    long hz = atomic_load(&_frameRate), refresh = atomic_load(&_refreshRate);
+    if (_fastestRate == 60 && hz == 60) [buffer presentDrawable:drawable];
+    else if (hz < refresh && refresh % hz) [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)refresh];
+    else if (hz < refresh) [buffer presentDrawable:drawable afterMinimumDuration:((double)refresh / (double)hz - 0.5) / (double)refresh];
+    else [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)hz];
+}
+
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height {
     double entered = atomic_load_explicit(&_traceQuay, memory_order_relaxed) ? CACurrentMediaTime() : 0;
     ScreenBenchOutput mode = atomic_load(&_benchOutput);
@@ -1080,6 +1108,16 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         return NO;
     }
     atomic_store(&_directAt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    double arrived = CACurrentMediaTime();  // the intervals between game frames (queueReport); a pause is no interval
+    os_unfair_lock_lock(&_cadenceLock);
+    if (_arrivedAt > 0 && arrived > _arrivedAt && arrived - _arrivedAt < 0.25) {
+        double gap = arrived - _arrivedAt;
+        _arrivalSum += gap;
+        _arrivalSquares += gap * gap;
+        _arrivals++;
+    }
+    _arrivedAt = arrived;
+    os_unfair_lock_unlock(&_cadenceLock);
     KeepUpGameFrame(self.benchFrameRate || atomic_load(&_unpaced) ? 0
                     : atomic_load(&_generate)                  ? atomic_load(&_gameRate)
                                                               : atomic_load(&_frameRate));
@@ -1199,14 +1237,9 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         [buffer presentDrawable:drawable];
     } else {
         [self trackHUDDrawable:drawable];
-        long hz = atomic_load(&_frameRate), refresh = atomic_load(&_refreshRate);
-        // On a 60 Hz panel at full rate, Vulkan already paces the producer and the next refresh is the earliest slot.
-        // A cap the refresh is not a whole multiple of (90 while the screen keeps 120 Hz): the next refresh too, the
-        // guest pacing the frames (a minimum of 1/90 s would wait two refreshes each, 60 a second).
-        if (_fastestRate == 60 && hz == 60) [buffer presentDrawable:drawable];
-        else if (hz < refresh && refresh % hz) [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)refresh];
-        else if (hz < refresh) [buffer presentDrawable:drawable afterMinimumDuration:((double)refresh / (double)hz - 0.5) / (double)refresh];
-        else [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)hz];
+        [self watchQueue:drawable entered:arrived ahead:0 hold:1.0 / (double)MAX(atomic_load(&_frameRate), 1)
+                   drain:!mode];
+        [self presentPaced:drawable in:buffer];
     }
     [buffer commit];
     uint64_t completionStart = mode ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
@@ -1283,6 +1316,11 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
 - (BOOL)wideSearch { return atomic_load(&_wideSearch); }
 - (BOOL)hold { return atomic_load(&_hold); }
 
+- (void)useShortQueue:(BOOL)on {
+    if (atomic_exchange(&_shortQueue, on) != on)
+        [self note:[NSString stringWithFormat:@"MD NATIVE screen: short screen queue %@ from now", on ? @"on" : @"off"]];
+}
+
 - (BOOL)generateFrames:(BOOL)generate screenRate:(NSInteger)screenRate cycle:(BOOL)cycle {
     if (generate && !_generator) {
         NSString *error = nil;
@@ -1307,6 +1345,7 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     atomic_store(&_factor, factor);
     atomic_store(&_factorWanted, -1);
     atomic_store(&_startNoted, NO);
+    _pacedOff = NO;
     atomic_store(&_gameRate, generate ? (long)PinguinGameRate(shown, factor) : (long)screenRate);
     [self restartAuto:0];
     if (!generate || cycle) md_native_set_pace(0);
@@ -1361,17 +1400,26 @@ static NSString *heat_name(void) {
 }
 
 // The presenter thread: from the next frame, `factor` frames are shown for each of the game's, and the game is paced
-// to the screen's rate divided by it. Logged with why.
+// to the screen's rate divided by it; with made frames off in the HUD menu (_pacedOff), to the screen's rate itself,
+// as without frame generation, the factor kept for when they are on again. Logged with why.
 - (void)changeFactor:(int)factor because:(NSString *)why {
     long shown = atomic_load(&_screenRate);
     factor = (int)PinguinFactor(shown, factor);
     int was = atomic_exchange(&_factor, factor);
-    long rate = (long)PinguinGameRate(shown, factor);
+    long rate = _pacedOff ? shown : (long)PinguinGameRate(shown, factor);
     atomic_store(&_gameRate, rate);
     _gameInterval = 0;
     _windowStart = 0;
     md_native_set_pace((unsigned)rate);
     int multiplier = atomic_load(&_multiplier);
+    if (_pacedOff) {
+        [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation off: the game is paced to %ld "
+                                              @"frames a second, the rate shown, and none are made (x%d %@ when they "
+                                              @"are on again; the screen refreshing %ld times a second); %@; heat %@",
+                                              rate, factor, multiplier ? @"chosen" : @"auto",
+                                              atomic_load(&_refreshRate), why, heat_name()]];
+        return;
+    }
     [self note:[NSString stringWithFormat:@"MD NATIVE screen: frame generation x%d -> x%d (%@): the game is paced to %ld "
                                           @"frames a second, %d made between each two of its frames, for %ld shown a "
                                           @"second (the screen refreshing %ld times a second); %@; heat %@",
@@ -1386,8 +1434,8 @@ static NSString *heat_name(void) {
 // under it. Windows with a break (a frame 150 ms or more after the one before) do not count, and a break of half a
 // second or more (loading a world, a pause, the app in the background) starts auto over from x2: what came before
 // says nothing of what comes next. Minecraft caps its menus at 30 frames a second, which takes auto to x4 there.
-// gap: seconds since the game's frame before, 0 for its first.
-- (void)pace:(uint64_t)now gap:(double)gap {
+// gap: seconds since the game's frame before, 0 for its first; mode: the GenerationMode this frame is shown with.
+- (void)pace:(uint64_t)now gap:(double)gap mode:(int)mode {
     // The setting the session starts with, in the session's log (the line on the home screen is written before the
     // log file is open): the changes that follow are logged from it.
     if (!atomic_exchange(&_startNoted, YES)) {
@@ -1404,6 +1452,17 @@ static NSString *heat_name(void) {
                                               atomic_load(&_hold) ? @"on" : @"off",
                                               ({ int u = atomic_load(&_upscaler); u >= 0 && u < Upscalers ? ScaleNames[u] : @"MetalFX"; }),
                                               heat_name()]];
+    }
+    // Made frames off in the HUD menu: the game is paced to the rate shown, as in a session without frame generation
+    // (build 255; it kept its rate before), until a preset is chosen again: then to that rate divided by the factor,
+    // which Off leaves as it was.
+    BOOL off = mode == GenerationOff;
+    if (off != _pacedOff) {
+        _pacedOff = off;
+        [self restartAuto:0];
+        [self changeFactor:atomic_load(&_factor)
+                   because:off ? @"made frames off in the menu" : @"made frames on again in the menu"];
+        return;
     }
     long shownWanted = atomic_exchange(&_screenRateWanted, 0);
     if (shownWanted) {
@@ -1422,8 +1481,8 @@ static NSString *heat_name(void) {
                                                  : @"auto set in the menu: it starts from the frames made now"];
         return;
     }
-    // Not with made frames off in the HUD menu (the game's frames alone, to compare): the game keeps its rate.
-    if (atomic_load(&_multiplier) != 0 || atomic_load(&_generationMode) == GenerationOff) {
+    // Nothing for auto to choose with a multiplier chosen, or with made frames off (the game paced to the rate shown).
+    if (atomic_load(&_multiplier) != 0 || _pacedOff) {
         _windowStart = 0;
         return;
     }
@@ -1663,6 +1722,60 @@ static const double DumpEvery = 0.5;
     }];
 }
 
+// When a game frame reached the screen (build 255): how long after it came, and how many shown frames were ahead of
+// it then, each a hold of lag: its time over a shown frame's hold, less the holds it waited behind for the same game
+// frame (`ahead`: the made frames, or the game frame before when none was made). The game's frames come at the
+// screen's pace, so a frame a late one left waiting stays in the queue for good. With 2 or more ahead for 6 of the
+// last 8 game frames and the short queue on, the game's schedule moves one hold later (md_native_delay_pace): the
+// screen shows a waiting frame while the game sleeps longer, and every frame after waits a hold less. An arrival just
+// after a refresh counts one more ahead, so the queue settles at 1 or none.
+- (void)watchQueue:(id<MTLDrawable>)drawable entered:(double)entered ahead:(int)ahead hold:(double)hold
+             drain:(BOOL)drain {
+    if (hold <= 0) return;
+    [drawable addPresentedHandler:^(id<MTLDrawable> done) {
+        double at = done.presentedTime;
+        if (at <= 0 || at < entered) return;
+        double late = at - entered;
+        int waited = MAX((int)floor(late / hold) - ahead, 0);
+        BOOL ask = NO;
+        os_unfair_lock_lock(&self->_cadenceLock);
+        self->_queueAhead[MIN(waited, 3)]++;
+        self->_queueLateSum += late;
+        self->_queueLateMin = self->_queueLateCount ? MIN(self->_queueLateMin, late) : late;
+        self->_queueLateMax = MAX(self->_queueLateMax, late);
+        self->_queueLateCount++;
+        self->_queueWindow = (self->_queueWindow << 1 | (waited >= 2)) & 0xff;
+        if (drain && atomic_load(&self->_shortQueue) && __builtin_popcount(self->_queueWindow) >= 6) {
+            ask = YES;
+            self->_queueDrains++;
+            self->_queueWindow = 0;
+        }
+        os_unfair_lock_unlock(&self->_cadenceLock);
+        if (ask) md_native_delay_pace((unsigned)lround(hold * 1e6));
+    }];
+}
+
+// The 5 s report's part on the screen's queue (watchQueue:) and on the game frames' arrivals, for the window that
+// ended (then the counts start over); nil when no game frame came.
+- (NSString *)queueReport {
+    os_unfair_lock_lock(&_cadenceLock);
+    unsigned ahead[4] = {_queueAhead[0], _queueAhead[1], _queueAhead[2], _queueAhead[3]};
+    unsigned drains = _queueDrains, count = _queueLateCount, arrivals = _arrivals;
+    double late = count ? _queueLateSum / count : 0, shortest = _queueLateMin, longest = _queueLateMax;
+    double interval = arrivals ? _arrivalSum / arrivals : 0;
+    double spread = arrivals > 1 ? sqrt(MAX(_arrivalSquares / arrivals - interval * interval, 0.0)) : 0;
+    memset(_queueAhead, 0, sizeof _queueAhead);
+    _queueDrains = _queueLateCount = _arrivals = 0;
+    _queueLateSum = _queueLateMin = _queueLateMax = _arrivalSum = _arrivalSquares = 0;
+    os_unfair_lock_unlock(&_cadenceLock);
+    if (!count && !arrivals) return nil;
+    return [NSString stringWithFormat:@"; screen queue (short %@): game frames with 0, 1, 2, 3 or more shown frames "
+                                      @"ahead %u, %u, %u, %u, %u later starts asked, game frame to screen %.1f ms "
+                                      @"(%.1f to %.1f); game frames every %.1f ms (standard deviation %.1f)",
+            atomic_load(&_shortQueue) ? @"on" : @"off", ahead[0], ahead[1], ahead[2], ahead[3], drains, late * 1e3,
+            shortest * 1e3, longest * 1e3, interval * 1e3, spread * 1e3];
+}
+
 // Frame j of the `factor` shown for a game frame (the made ones in order, then the game's, last) goes up
 // lround((j - 1) total / factor) refreshes after the first, total being the refreshes they share: the wait before it
 // (j >= 2), as presentDrawable:afterMinimumDuration: takes it. Half a refresh short of a wait of several, so it lands on
@@ -1682,8 +1795,9 @@ static double wait_first(double total, int factor, double display) {
 
 // With generation on: the game's frame is copied (the guest waits for that copy alone), the frames between it and the
 // previous one are made (one halfway with x2; at a third and two thirds with x3; at each quarter with x4) and each shown
-// for a refresh, then the game's frame for a refresh. The motion is found once, each frame then only composed. Off:
-// the game's frame alone, for as many refreshes, as without generation.
+// for a refresh, then the game's frame for a refresh. The motion is found once, each frame then only composed. Off in
+// the HUD menu: the game's frame alone, the game paced to the rate shown (pace:gap:mode:), as without generation; on
+// the bench, the game's frame alone at the game's rate, half the screen's.
 - (void)presentGenerating:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height output:(CGSize)output
                   tracing:(double)traceEntered {
     double entered = CACurrentMediaTime();
@@ -1710,7 +1824,7 @@ static double wait_first(double total, int factor, double display) {
     }
     _lastGameFrameAt = start;
     if (!cycle) {
-        [self pace:start gap:sinceLast];  // may change the factor and the game's rate from this frame on
+        [self pace:start gap:sinceLast mode:mode];  // may change the factor and the game's rate from this frame on
         game = (double)MAX(atomic_load(&_gameRate), 1);
     }
     int factor = cycle ? 2 : MIN(MAX(atomic_load(&_factor), 2), 4);
@@ -1838,8 +1952,17 @@ static double wait_first(double total, int factor, double display) {
             }
             [self trackHUDDrawable:drawable];
             [self watchShown:drawable made:NO entered:entered];
-            double after = shownMade ? wait_before(factor, total, factor, display) : 1.0 / game;
-            [buffer presentDrawable:drawable afterMinimumDuration:after];
+            if (!cycle && mode == GenerationOff) {
+                [self watchQueue:drawable entered:entered ahead:0
+                            hold:1.0 / (double)MAX(atomic_load(&_frameRate), 1) drain:YES];
+                [self presentPaced:drawable in:buffer];
+            } else {
+                double after = shownMade ? wait_before(factor, total, factor, display) : 1.0 / game;
+                // With none made, the game's frame keeps the hold of all `factor` after the one before it.
+                [self watchQueue:drawable entered:entered ahead:shownMade ?: factor - 1 hold:total / factor / display
+                           drain:!cycle];
+                [buffer presentDrawable:drawable afterMinimumDuration:after];
+            }
             [self timeCopy:buffer];
             [buffer commit];
         } else {
@@ -1967,6 +2090,8 @@ static double wait_first(double total, int factor, double display) {
             if (atomic_load(&_generationCycles))
                 atomic_store(&_generationMode, (int)(_generationReports % GenerationModes));
         }
+        NSString *queue = [self queueReport];
+        if (queue) shown = [shown stringByAppendingString:queue];
         NSString *keep = KeepUpReport(seconds);  // KeepUp.h
         if (keep) shown = [shown stringByAppendingString:keep];
         ScreenBenchOutput mode = atomic_load(&_benchOutput);
@@ -2609,8 +2734,28 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     }];
     toggle.state = enabled ? UIMenuElementStateOn : UIMenuElementStateOff;
     // While frames are generated (the Frame gen button): the preset that makes them, at once, or none (the game's
-    // frames alone, each for two refreshes), to compare. A preset chosen here is also the next sessions'.
+    // frames alone, the game paced to the rate shown, as without frame generation). A preset chosen here is also the
+    // next sessions'.
     Screen *screen = _screen;
+    // Input lag (build 255): where the game waits for its turn, from the next game started, and the screen's queue,
+    // at once; both saved for the next sessions.
+    UIAction *lowLag = [UIAction actionWithTitle:@"Low input lag" image:nil identifier:nil handler:^(UIAction *action) {
+        [defaults setBool:!PinguinLowInputLag() forKey:PinguinLowInputLagKey];
+        [weak updateHUDMenu];
+    }];
+    lowLag.subtitle = @"The game waits for its turn before it reads input, not after. From the next game started";
+    lowLag.state = PinguinLowInputLag() ? UIMenuElementStateOn : UIMenuElementStateOff;
+    UIAction *shortQueue = [UIAction actionWithTitle:@"Short screen queue" image:nil identifier:nil
+                                             handler:^(UIAction *action) {
+        BOOL on = !PinguinShortScreenQueue();
+        [defaults setBool:on forKey:PinguinShortScreenQueueKey];
+        [screen useShortQueue:on];
+        [weak updateHUDMenu];
+    }];
+    shortQueue.subtitle = @"At most one frame waits for the screen ahead of the game's next";
+    shortQueue.state = PinguinShortScreenQueue() ? UIMenuElementStateOn : UIMenuElementStateOff;
+    UIMenu *lag = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
+                               children:@[lowLag, shortQueue]];
     NSMutableArray<UIMenuElement *> *presets = [NSMutableArray array];
     // The generator's wide search and hold (build 220), at once and for the next sessions; first, to be seen.
     NSMutableArray<UIAction *> *switches = [NSMutableArray array];
@@ -2725,7 +2870,7 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     UIMenu *choices = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                   children:metricActions];
     UIMenu *render = [UIMenu menuWithTitle:@"Render" image:nil identifier:nil options:0 children:[self renderItems]];
-    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, made, scale, render, choices]];
+    UIMenu *menu = [UIMenu menuWithTitle:@"Performance HUD" children:@[toggle, lag, made, scale, render, choices]];
     _hudButton.menu = _fullHUDButton.menu = menu;
 }
 
