@@ -107,7 +107,10 @@ void pinguin_mm_release_low(uint64_t low_base, bool inherited) {
 // sneak into the reserved 4 GiB aperture.
 static void unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t len) {
     if (!len) return;
-    if (pinguin_mm_in_low(p, start)) {
+    // The room after the program image is held the same way, for the break and the guest's own mappings there.
+    bool in_room = p->brk_room && start >= p->brk_start && start - p->brk_start < pinguin_brk_room() &&
+                   len <= pinguin_brk_room() - (start - p->brk_start);
+    if (pinguin_mm_in_low(p, start) || in_room) {
         int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
 #ifdef MAP_NORESERVE
         flags |= MAP_NORESERVE;
@@ -308,7 +311,7 @@ void pinguin_mm_release_own(struct pinguin_proc *p) {
     p->nmaps = 0;
     pthread_mutex_unlock(&p->lock);
     pinguin_mm_release_mappings(p, maps, n);
-    if (p->brk_room) munmap((void *)(uintptr_t)p->brk_start, PINGUIN_BRK_ROOM);
+    if (p->brk_room) munmap((void *)(uintptr_t)p->brk_start, pinguin_brk_room());
     p->brk_room = false;
     p->low_base = 0;
     p->low_inherited = false;
@@ -585,7 +588,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         pthread_mutex_unlock(&p->lock);
         return -PINGUIN_ENOMEM;
     }
-    bool in_brk_room = fixed && p->brk_room && start >= p->brk_start && start + size <= p->brk_start + PINGUIN_BRK_ROOM;
+    bool in_brk_room = fixed && p->brk_room && start >= p->brk_start && start + size <= p->brk_start + pinguin_brk_room();
     if (fixed && !in_low && !in_brk_room && !owned(p, lo, hi)) {
         // Fixed mappings may only land in address space the guest already owns or that is free.
         bool ok = true;
@@ -1024,10 +1027,52 @@ SYS(mmap) {
 SYS(munmap) { UNUSED_ARGS; return pinguin_mm_unmap(PROC(ctx), a0, a1); }
 SYS(mprotect) { UNUSED_ARGS; return pinguin_mm_protect(PROC(ctx), a0, a1, (int)a2); }
 
+// 1/1024 of the host's address space, between 64 KiB and 512 MiB: 512 MiB with the 512 GiB iOS gives an app that may
+// extend it, 64 MiB with 64 GiB.
+uint64_t pinguin_brk_room(void) {
+    static uint64_t room;
+    uint64_t r = __atomic_load_n(&room, __ATOMIC_RELAXED);
+    if (r) return r;
+    uint64_t top = pinguin_host_va_top(), bottom = pinguin_host_va_bottom();
+    r = top > bottom ? (top - bottom) / 1024 : 0;
+    if (r > (512ull << 20)) r = 512ull << 20;
+    r &= ~((1ull << 20) - 1);
+    if (r < (64u << 10)) r = 64u << 10;
+    __atomic_store_n(&room, r, __ATOMIC_RELAXED);
+    return r;
+}
+
+// The break grows into the room held after the program image, until it meets a mapping the guest made there, as on
+// Linux. glibc's malloc keeps its main heap in one piece. When brk never grew, that heap was 1 MiB mmap islands, each
+// ending at a hole, and a read past the end of a buffer near an island's end faulted where Linux reads on into the
+// heap: Steam's window icon (4-byte pixels that libX11 reads as 8-byte longs) crashed the client.
 SYS(brk) {
     UNUSED_ARGS;
-    // brk never grows: glibc's malloc then takes its memory from mmap, which the map tracks.
-    return (long)PROC(ctx)->brk_cur;
+    static pthread_mutex_t grow = PTHREAD_MUTEX_INITIALIZER;
+    struct pinguin_proc *p = PROC(ctx);
+    pthread_mutex_lock(&grow);
+    pthread_mutex_lock(&p->lock);
+    uint64_t start = p->brk_start, cur = p->brk_cur, end = p->brk_end;
+    bool own = p->brk_room;  // a fork child only borrows its parent's room
+    pthread_mutex_unlock(&p->lock);
+    uint64_t want = a0, need = up(want);
+    if (!own || want < start || want - start > pinguin_brk_room()) {
+        pthread_mutex_unlock(&grow);
+        return (long)cur;
+    }
+    if (need > end &&
+        pinguin_mm_map(p, end, need - end, PINGUIN_PROT_READ | PINGUIN_PROT_WRITE,
+                       PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS | PINGUIN_MAP_FIXED_NOREPLACE, -1, 0) < 0) {
+        pthread_mutex_unlock(&grow);
+        return (long)cur;
+    }
+    if (need < end) pinguin_mm_unmap(p, need, end - need);
+    pthread_mutex_lock(&p->lock);
+    p->brk_cur = want;
+    p->brk_end = need;
+    pthread_mutex_unlock(&p->lock);
+    pthread_mutex_unlock(&grow);
+    return (long)want;
 }
 
 SYS(mremap) {

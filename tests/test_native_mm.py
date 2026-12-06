@@ -279,6 +279,18 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
         self.assertEqual(result.stdout, b"True\n", result.stderr[-2000:])
 
+    def test_the_program_break_grows_until_a_mapping(self):
+        # glibc keeps its main heap in one piece with it. Without it the heap was 1 MiB mmap islands, and Steam's
+        # read past the end of its window icon faulted at an island's end.
+        # A position-independent program: the root's python3 has a fixed address, and its break has no room.
+        target = ROOT / "opt/pinguin/brkgrow"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "guest/brkgrow").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(["/opt/pinguin/brkgrow"])
+        self.assertEqual(result.stdout, b"grew shrank claimed stopped below\n", result.stderr[-2000:])
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+
     def test_personality(self):
         # FEX-Emu queries it before starting a program and gave up when it was missing.
         code = ("import ctypes\n"

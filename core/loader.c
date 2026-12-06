@@ -336,7 +336,7 @@ static int load(struct pinguin_proc *p, const char *path, const char *const *arg
     }
     image *exe = calloc(1, sizeof(*exe)), *interp = calloc(1, sizeof(*interp));
     int r = !exe || !interp ? -PINGUIN_ENOMEM : read_headers(fd, exe);
-    if (!r) r = map_image(p, fd, exe, abs, PINGUIN_BRK_ROOM);
+    if (!r) r = map_image(p, fd, exe, abs, pinguin_brk_room());
     close(fd);
     bool has_interp = !r && exe->interp[0];
     if (has_interp) {

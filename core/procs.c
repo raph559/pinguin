@@ -730,7 +730,7 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
         p->low_inherited = old_low_inherited;
         memcpy(p->exe, old_exe, sizeof(p->exe));
         pthread_mutex_unlock(&p->lock);
-        if (new_room) munmap((void *)(uintptr_t)new_brk, PINGUIN_BRK_ROOM);
+        if (new_room) munmap((void *)(uintptr_t)new_brk, pinguin_brk_room());
         pinguin_mm_release_mappings(p, new_maps, loaded);
     } else {
         // The old image goes, except the parent's memory a fork child was only borrowing.
@@ -742,7 +742,7 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
             pinguin_timers_release(p, true);
             pinguin_hostcall_release_owner(p);
         }
-        if (old_room) munmap((void *)(uintptr_t)old_brk, PINGUIN_BRK_ROOM);
+        if (old_room) munmap((void *)(uintptr_t)old_brk, pinguin_brk_room());
         pinguin_mm_release_mappings(p, old, nold);
         p->low_base = 0;
         p->low_inherited = false;

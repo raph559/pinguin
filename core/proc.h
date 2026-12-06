@@ -6,7 +6,8 @@
 
 // PINGUIN_MAX_MAPS: Linux's default vm.max_map_count. Chromium's allocator splits its memory into thousands of regions.
 // The table is calloc'd, so unused entries cost address space only.
-#define PINGUIN_BRK_ROOM (64u << 10)
+// The address space held after a program image for its break (map_image): pinguin_brk_room() in core/sys_mm.c.
+uint64_t pinguin_brk_room(void);
 enum { PINGUIN_MAX_FDS = 4096, PINGUIN_MAX_MAPS = 65536, PINGUIN_NSIG = 64, PINGUIN_PATH_MAX = 4096 };
 enum { PINGUIN_PROC_RUNNING = 0, PINGUIN_PROC_FROZEN = 1, PINGUIN_PROC_ZOMBIE = 2 };
 
@@ -48,7 +49,7 @@ struct pinguin_proc {
     size_t nmaps;
     pthread_mutex_t lock;
     uint64_t brk_start, brk_cur, brk_end;
-    // [brk_start, brk_start + PINGUIN_BRK_ROOM) is held free after the program image (see map_image), and is this
+    // [brk_start, brk_start + pinguin_brk_room()) is held free after the program image (see map_image), and is this
     // process's to release (a fork child only borrows its parent's).
     bool brk_room;
     // 4 GiB-aligned host PROT_NONE aperture backing guest addresses in [0x10000, 4 GiB) on hosts that keep
