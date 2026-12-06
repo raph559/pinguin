@@ -72,14 +72,14 @@ For Vulkan, install `build/linux/vk/libvulkan.so.1` in the guest root, put it fi
 
 Custom hostcall signatures use the compact encoding documented in `core/hostcall.h`: the first character is the return type, followed by one character per argument (`v` void, `c`/`b` int8/uint8, `h`/`H` int16/uint16, `i`/`u` int32/uint32, `l`/`p` 64-bit integer/pointer, `f` float, `d` double).
 
-### Dumping live guest state, lifecycle, devices, and x86 launch hooks
+### Other engine controls
 
-- **Early JIT authorization:** Call `md_native_prepare(jit_bytes)` at launch while StikDebug is still attached so the dual-mapped translation cache and native FEX JIT pool are authorized once up front.
-- **Diagnostics:** Call `md_native_dump()` (or send `SIGUSR2` to `mdlinux`) to log every active guest process, thread, and in-progress syscall; `md_native_thread_report()` and `md_native_memory_report()` log CPU hot threads and memory breakdown.
-- **Backgrounding & shutdown:** `md_native_set_paused()` pauses both guest CPU threads and Vulkan queue submissions cleanly when an iOS app moves to the background; `md_native_kill_all()` ends every guest process so another session can start cleanly.
-- **Direct GPU presentation:** `md_native_set_presenter()` receives fullscreen Vulkan swapchain frames as zero-copy `MTLTexture` handles (`vkGetMemoryMetalHandleEXT`), with `md_native_set_pace()` / `md_native_delay_pace()` for frame-pacing and frame generation.
-- **Input and audio:** `md_native_set_gamepad()` drives the virtual Xbox 360 controller at `/dev/input/event0`, `md_native_set_audio_sink()` receives mixed 48 kHz S16_LE stereo PCM from the 16-stream ALSA sound card (`/dev/snd/pcmC0D0p` / `/dev/pinguin-audio`), and `md_native_x11_*` injects XTEST keyboard/mouse input and queries pointer capture, cursor image, and RANDR resizes.
-- **Transparent x86 & Steam compat redirects:** `md_native_set_x86_interp()` routes `x86-64` and `i386` ELFs through `steam/x86-exec` (like Linux `binfmt_misc`), and `md_native_add_exec_redirect()` redirects container wrappers (`fex-compat-tool`, `SteamLinuxRuntime_*/_v2-entry-point`, `pressure-vessel-wrap`) through `steam/compat-exec`.
+- `md_native_prepare(jit_bytes)` reserves and authorises the translation cache (and native FEX JIT pool) at launch, while the debugger is still attached.
+- `md_native_dump()` (or `SIGUSR2` to `mdlinux`) logs every guest process, thread, and in-progress syscall to `log_fd`. `md_native_thread_report()` and `md_native_memory_report()` log per-thread CPU usage and memory breakdown.
+- `md_native_set_paused()` pauses guest CPU threads and Vulkan queue submissions when an iOS app goes to the background. `md_native_kill_all()` ends every guest process so another session can start.
+- `md_native_set_presenter()` receives fullscreen Vulkan swapchain frames as `MTLTexture` handles (`vkGetMemoryMetalHandleEXT`), with `md_native_set_pace()` and `md_native_delay_pace()` to adjust presentation pacing.
+- `md_native_set_gamepad()` updates the virtual Xbox 360 controller at `/dev/input/event0`, `md_native_set_audio_sink()` receives mixed 48 kHz S16_LE stereo PCM from `/dev/snd/pcmC0D0p` and `/dev/pinguin-audio`, and `md_native_x11_*` handles XTEST keyboard/mouse input, pointer-capture queries, cursor shapes, and RANDR resizes.
+- `md_native_set_x86_interp()` runs `x86-64` and `i386` ELFs through an interpreter such as `steam/x86-exec`, and `md_native_add_exec_redirect()` redirects matching exec paths (like Steam's container wrappers) through `steam/compat-exec`.
 
 ## `mdlinux` CLI Runner (`frontend/main_linux.c`)
 

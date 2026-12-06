@@ -1,18 +1,16 @@
 # Pinguin roadmap
 
-## v1.0.0 Status (2026-12-06, build 268)
+State on 2026-12-06, build 268 (version 1.0.0). The notes below were written on 2026-12-01 (build 161) while bringing up Steam and the first x86 games. Since then, the blockers listed there have been addressed (see [CHANGELOG.md](../CHANGELOG.md)):
 
-All major engine blockers listed in the original roadmap below are resolved in **Pinguin 1.0.0** (see [CHANGELOG.md](../CHANGELOG.md)):
-
-- **Low-address `< 4 GiB` backing:** Solved generically via Pinguin's 4 GiB-aligned aperture (`p->low_base`) + FEX JIT/syscall/thunk translation (`6ca5e2af8`..`f2deab11e`), running unmodified non-PIE x86-64 binaries, Mono JIT, 32-bit `i386` binaries, and Wine/Proton PE images.
-- **Steam `Play` launch chain without namespaces:** Solved via `core/loader.c` `binfmt_misc` + `exec` redirects (`steam/compat-exec` + `steam/x86-exec`), unwrapping `FEX-Emu`, `SteamLinuxRuntime_*` (scout/soldier/sniper/4.0), and `pressure-vessel-wrap`.
-- **Vulkan 1.4 & OpenGL 3.3+ Core on Metal 4:** Solved via our patched KosmicKrisp driver (`VK_EXT_transform_feedback`, sRGB WSI, persistent `MTLLibrary` & 64-chunk archive cache) + Mesa Zink + direct 120 Hz GPU presentation, FSR 1.0 / MetalFX upscaling, and optical-flow frame generation.
-- **Audio, Controls, Thermals & Scheduling:** 16-stream software-mixed ALSA sound card, virtual Xbox 360 evdev controller, 288 MiB translation cache, and POSIX `setpriority`/`renice` mapped to Apple Silicon E-core QoS while games run.
-- **Proton / Wine Windows game base:** Native `futex_waitv` + shared-file futex keys (`fsync`), `SCM_RIGHTS` `eventfd` preservation (`esync`), `process_vm_readv`/`writev`, `preadv`/`pwritev`, `kcmp`, 32-bit & 64-bit FEX thunks, and full DXVK / vkd3d-proton Vulkan extension coverage on KosmicKrisp.
+- Low addresses below 4 GiB: Pinguin reserves a 4 GiB-aligned backing region (`p->low_base`) and translates pointers in syscalls, signals, FEX JIT code, and FEX host thunks (`6ca5e2af8`..`f2deab11e`). Unmodified non-PIE x86-64 binaries, Mono JIT, and 32-bit `i386` binaries load without relinking.
+- Launching games from Steam without namespaces: `core/loader.c` intercepts x86 ELFs through `steam/x86-exec` and redirects Steam's container wrappers (`FEX-Emu/fex-compat-tool`, `SteamLinuxRuntime_*`, `pressure-vessel-wrap`) through `steam/compat-exec`.
+- Vulkan and OpenGL: KosmicKrisp replaced MoltenVK, with sRGB swapchains, persistent `MTLLibrary` and archive shader caching, and `VK_EXT_transform_feedback` (lifting zink to OpenGL 3.3 Core on Apple9 and 4.6 Core on Apple11+).
+- Audio, controls, and scheduling: `/dev/snd/pcmC0D0p` mixes up to 16 streams into the 48 kHz sink, `/dev/input/event0` serves a virtual Xbox 360 controller, and `setpriority` maps to Apple Silicon QoS so `steamwebhelper` moves to efficiency cores while a game runs.
+- Proton and Wine primitives: added `futex_waitv` with cross-process shared-file futex keys (`fsync`), `SCM_RIGHTS` `eventfd` preservation (`esync`), `process_vm_readv`/`writev`, `preadv`/`pwritev`, `kcmp`, and 32-bit FEX thunks. Checked on the Linux test host (`16 KiB`, `LOW4G`, native FEX); a full Proton game run on the phone is still to be tested.
 
 ---
 
-## Historical Notes (2026-12-01, build 161, version 0.3.0)
+## Earlier notes (2026-12-01, build 161, version 0.3.0)
 
 State on 2026-12-01, build 161 (version 0.3.0). The Minecraft notes below stop at build 103; since then FEX's code runs as it is, without Pinguin's translator (see [architecture](architecture.md#7-fexs-code-run-as-it-is-corejitpoolc) and the [changelog](../CHANGELOG.md)).
 

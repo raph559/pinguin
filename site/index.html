@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pinguin 1.0 | Native Linux, Steam &amp; x86 Execution Layer for iOS</title>
-  <meta name="description" content="Run AArch64, x86-64, and i386 Linux binaries, Valve Steam, and Proton/Wine games directly on iPhone and iPad without a virtual machine. 209 Linux syscalls, Vulkan 1.4 on Metal 4 (KosmicKrisp), and OpenGL 3.3+ Core.">
+  <title>Pinguin | Native AArch64 Linux Execution Layer for iOS</title>
+  <meta name="description" content="Run AArch64, x86-64, and i386 Linux binaries directly on iPhone and iPad without a virtual machine. A64-to-A64 JIT translation, 209 Linux syscalls over Darwin, FEX integration, and Vulkan 1.4 on Metal.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2313263a'/%3E%3Crect x='9' y='4' width='4' height='4' rx='1' fill='%23f0a81c'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -67,10 +67,9 @@
           </div>
 
           <dl class="facts">
-            <div><dt>Release</dt><dd>v1.0.0 (Build 268)</dd></div>
             <div><dt>Core runtime</dt><dd>~18,000 lines of C11 and A64</dd></div>
-            <div><dt>Linux ABI</dt><dd>209 syscalls, fsync/esync, /proc</dd></div>
-            <div><dt>Graphics</dt><dd>Vulkan 1.4 (Metal 4), GL 3.3+ Core, EGL/GLES</dd></div>
+            <div><dt>Linux ABI</dt><dd>209 syscalls + /proc</dd></div>
+            <div><dt>Graphics</dt><dd>Vulkan 1.4, OpenGL 3.3+, GLES</dd></div>
             <div><dt>License</dt><dd>Apache-2.0</dd></div>
           </dl>
         </div>
@@ -138,31 +137,31 @@ b    md_lookup</code>
       <div class="wrap">
         <div class="head">
           <h2>Execution pipeline</h2>
-          <p>Both guest and host are AArch64, so Pinguin avoids software CPU emulation. Guest text stays non-executable; translated blocks run from a dual-mapped cache (288 MiB + 272 MiB native FEX JIT pool on 6+ GiB devices).</p>
+          <p>Both guest and host are AArch64, so Pinguin avoids software CPU emulation. Guest text stays non-executable; translated blocks run from a dual-mapped cache beside FEX's native code pool.</p>
         </div>
 
         <ol class="line" aria-label="Pinguin execution pipeline">
           <li class="stop">
             <strong>Linux ELF</strong>
-            <span>AArch64 / x86-64 / i386, PIE or fixed &lt; 4 GiB</span>
+            <span>AArch64, x86-64 or i386</span>
           </li>
           <li class="stop">
             <strong>Loader and VMA</strong>
-            <span>4 KiB maps on 16 KiB hosts, virtual &lt; 4 GiB aperture</span>
+            <span>4 KiB maps on 16 KiB pages, &lt; 4 GiB backing</span>
           </li>
           <li class="stop stop-jit">
             <strong>A64 block JIT + FEX</strong>
-            <span>Native A64 copy, block chaining, 2^20 lookup, native FEX pool</span>
+            <span>Native A64 copy, block chaining, native FEX pool</span>
           </li>
           <li class="fork">
             <ul>
               <li class="stop">
                 <strong>209 Linux syscalls and VFS</strong>
-                <span>fork, futex_waitv (fsync), SCM_RIGHTS eventfd (esync), 16-stream ALSA, Xbox 360 pad</span>
+                <span>fork, futex_waitv, SCM_RIGHTS eventfd, ALSA, evdev</span>
               </li>
               <li class="stop">
                 <strong>Hostcall ABI (x8 = 0x4d44)</strong>
-                <span>Vulkan 1.4 on KosmicKrisp (Metal 4, XFB, sRGB), Zink GL 3.3+ Core, 945 EGL/GLES</span>
+                <span>Vulkan 1.4 on KosmicKrisp, zink OpenGL, 945 EGL/GLES</span>
               </li>
             </ul>
           </li>
@@ -170,20 +169,20 @@ b    md_lookup</code>
 
         <div class="notes">
           <article class="note">
-            <h3>Dual-mapped JIT, native FEX &amp; iOS 26+ TXM</h3>
-            <p><code>host/host_darwin.c</code> maps the translation cache and FEX code pool via <code>mach_vm_remap</code> (RW emitter + RX CPU views). Under StikDebug, <code>brk #0x69</code> authorizes executable mappings once under Apple's Trusted Execution Monitor, and FEX runs x86-64/i386 JIT output directly at native speed.</p>
+            <h3>Dual-mapped JIT and iOS 26+ TXM</h3>
+            <p><code>host/host_darwin.c</code> maps the translation cache twice via <code>mach_vm_remap</code>: one writable view for the emitter and one executable view for the CPU. Under a debugger (such as StikDebug), <code>brk #0x69</code> authorizes the RX mapping once under Apple's Trusted Execution Monitor, and FEX runs its AArch64 output in the same pool.</p>
           </article>
           <article class="note">
-            <h3>4 KiB pages &amp; virtual &lt; 4 GiB aperture</h3>
-            <p>Apple Silicon iOS uses 16 KiB pages and reserves <code>[0, 4 GiB)</code>. Pinguin tracks guest VMAs at 4 KiB granularity and lazily reserves a 4 GiB-aligned backing aperture translated across syscalls, signals, FEX JIT, and host thunks, running unmodified non-PIE games, Mono JIT, 32-bit <code>i386</code>, and Wine/Proton PE images.</p>
+            <h3>4 KiB pages and memory below 4 GiB</h3>
+            <p>iOS uses 16 KiB hardware pages and reserves the low 4 GiB. Pinguin tracks guest VMAs at 4 KiB granularity and reserves a 4 GiB-aligned backing region when a guest or FEX asks for low addresses, translating pointers across syscalls, signals, and FEX thunks for non-PIE games, Mono JIT, 32-bit <code>i386</code>, and Wine.</p>
           </article>
           <article class="note">
-            <h3>Vulkan 1.4, OpenGL 3.3+ Core &amp; 120 Hz Metal</h3>
-            <p>Patched KosmicKrisp (Mesa Vulkan-on-Metal 4 with <code>VK_EXT_transform_feedback</code>, persistent <code>MTLLibrary</code>/archive caching, and sRGB WSI) powers native Vulkan games, DXVK/vkd3d-proton, and Mesa Zink OpenGL 3.3+ Core, presenting fullscreen frames directly on GPU with FSR 1.0 / MetalFX and frame generation.</p>
+            <h3>Vulkan 1.4 and OpenGL on Metal</h3>
+            <p>Guest Vulkan forwards to KosmicKrisp (Mesa's Vulkan-on-Metal driver, with <code>VK_EXT_transform_feedback</code> and persistent shader archives). Mesa's zink draws desktop OpenGL on top (3.3 Core on Apple9, 4.6 Core on Apple11+), and fullscreen swapchains copy straight to a Metal drawable at up to 120 Hz.</p>
           </article>
           <article class="note">
-            <h3>Steam, Proton/Wine &amp; Apple Silicon QoS</h3>
-            <p>In-process <code>fork</code>/<code>execve</code>, transparent <code>binfmt_misc</code> + <code>compat-exec</code> unwrapping (Steam Linux Runtime 1–4 &amp; sniper), <code>futex_waitv</code> + shared futex keys (<code>fsync</code>), <code>SCM_RIGHTS</code> <code>eventfd</code> (<code>esync</code>), and POSIX <code>setpriority</code> mapped to E-core QoS keep background Steam cool while games run.</p>
+            <h3>In-process fork, Steam and QoS</h3>
+            <p>Because iOS forbids OS-level <code>fork()</code>, guest processes share one host process. Steam's container wrappers unwrap through <code>steam/compat-exec</code>, <code>futex_waitv</code> and <code>SCM_RIGHTS</code> <code>eventfd</code> back Wine <code>fsync</code>/<code>esync</code>, and <code>setpriority</code> maps to Apple Silicon QoS so background processes stay on efficiency cores.</p>
           </article>
         </div>
       </div>
@@ -192,8 +191,8 @@ b    md_lookup</code>
     <section id="status" class="band">
       <div class="wrap">
         <div class="head">
-          <h2>v1.0.0 Status</h2>
-          <p>Pinguin 1.0.0 delivers the full Linux, x86-64/i386, Steam, and Proton/Wine execution base on iOS. Validation state across iPhone 16 Pro and Linux test host:</p>
+          <h2>Status</h2>
+          <p>Pinguin started as the native engine inside Pinguin to run Steam's ARM64 Linux client on iPhone. Current state across device and Linux host (1.0.0, build 268):</p>
         </div>
 
         <table class="status">
@@ -207,40 +206,40 @@ b    md_lookup</code>
           </thead>
           <tbody>
             <tr>
-              <th scope="row">Valve ARM64 Steam client (<code>Steam -&gt; Play</code>)</th>
+              <th scope="row">Valve ARM64 Steam client</th>
               <td data-label="Where">iPhone 16 Pro, iOS 27.2.1</td>
               <td data-label="State"><span class="st st-pass">Working</span></td>
-              <td data-label="Details">Signs in, downloads and installs games, unwraps Steam Linux Runtime &amp; FEX automatically, and moves <code>steamwebhelper</code> to E-cores while a game runs.</td>
+              <td data-label="Details">Signs in, downloads games, launches x86 games via Steam Play without modifying Steam's files, and demotes <code>steamwebhelper</code> to efficiency cores while a game runs.</td>
             </tr>
             <tr>
-              <th scope="row">Stock Unity x86-64 (<code>People Playground</code>)</th>
+              <th scope="row">People Playground (Unity x86-64)</th>
               <td data-label="Where">iPhone 16 Pro, iOS 27.2.1</td>
-              <td data-label="State"><span class="st st-pass">60 / 120 fps</span></td>
-              <td data-label="Details">Unmodified non-PIE <code>0x200000</code> binary with Mono JIT <code>&lt; 2 GiB</code> and 26+ threads over Vulkan sRGB on KosmicKrisp (~25% GPU, x2 frame gen + FSR 1.0).</td>
+              <td data-label="State"><span class="st st-pass">60 fps</span></td>
+              <td data-label="Details">Unmodified non-PIE <code>0x200000</code> binary with Mono JIT below 2 GiB and 26+ threads over Vulkan sRGB on KosmicKrisp (120 shown with frame generation and FSR 1.0).</td>
             </tr>
             <tr>
-              <th scope="row">Godot 4 &amp; Minecraft Java 1.7.10 (Vulkan / Zink GL)</th>
+              <th scope="row">Upload Labs (Godot 4) and Minecraft 1.7.10</th>
               <td data-label="Where">iPhone 16 Pro, iOS 27.2.1</td>
               <td data-label="State"><span class="st st-pass">Working</span></td>
-              <td data-label="Details">Upload Labs (Godot 4 Vulkan) and Minecraft 1.7.10 (x86 Java 8 + OptiFine/Sildur's on Zink/KosmicKrisp) run with 16-stream ALSA audio and Xbox 360 / DualShock 4 input.</td>
+              <td data-label="Details">Godot 4 Vulkan and Mojang's x86 Java 8 with zink on KosmicKrisp, 16-stream ALSA sound, and controller input.</td>
             </tr>
             <tr>
-              <th scope="row">OpenGL 3.3+ Core via Zink (<code>VK_EXT_transform_feedback</code>)</th>
-              <td data-label="Where">iPhone 16 Pro (Apple9+)</td>
-              <td data-label="State"><span class="st st-pass">Packaged</span></td>
-              <td data-label="Details">Full GPU transform feedback in KosmicKrisp lifts Zink from GL 2.1 to OpenGL 3.3 Core on Apple9 / 4.6 Core on Apple11+ and covers DXVK Stream Output.</td>
+              <th scope="row">OpenGL 3.3+ Core through zink</th>
+              <td data-label="Where">iPhone 16 Pro (Apple9)</td>
+              <td data-label="State"><span class="st st-wip">Built in 1.0.0</span></td>
+              <td data-label="Details"><code>VK_EXT_transform_feedback</code> implemented in KosmicKrisp (3.3 Core on Apple9, 4.6 Core on Apple11+); not yet tested with a 3.2+ game on device.</td>
             </tr>
             <tr>
-              <th scope="row">32-bit <code>i386</code>, 64-bit FEX &amp; Proton/Wine primitives</th>
-              <td data-label="Where">Linux host (16 KiB + <code>LOW4G</code>)</td>
-              <td data-label="State"><span class="st st-host">Verified</span></td>
-              <td data-label="Details">64-bit &amp; 32-bit FEX thunks, <code>futex_waitv</code> + shared futex keys (<code>fsync</code>), <code>SCM_RIGHTS</code> <code>eventfd</code> (<code>esync</code>), <code>process_vm_readv/writev</code>, and <code>SteamLinuxRuntime_sniper</code> unwrap.</td>
+              <th scope="row">32-bit <code>i386</code> FEX and Proton primitives</th>
+              <td data-label="Where">Linux host (16 KiB, <code>LOW4G</code>)</td>
+              <td data-label="State"><span class="st st-host">Host verified</span></td>
+              <td data-label="Details">32-bit and 64-bit FEX thunks, <code>futex_waitv</code>, <code>SCM_RIGHTS</code> <code>eventfd</code>, <code>process_vm_readv/writev</code>, and sniper unwrap pass on the test host; full Proton run on iPhone not yet tested.</td>
             </tr>
             <tr>
-              <th scope="row">C unit &amp; Python integration test suites</th>
+              <th scope="row">Unit and integration tests</th>
               <td data-label="Where">Linux AArch64 host (<code>qemu-user</code>)</td>
-              <td data-label="State"><span class="st st-pass">180 / 180 pass</span></td>
-              <td data-label="Details">42/42 C unit tests pass on both 4 KiB and 16 KiB simulated iOS pages, plus 138/138 Python integration tests covering memory, signals, threads, networking, Vulkan/GL, devices, and Proton.</td>
+              <td data-label="State"><span class="st st-pass">Passing</span></td>
+              <td data-label="Details">42 of 42 C unit tests pass on both 4 KiB and 16 KiB pages, and 138 of 138 Python tests pass.</td>
             </tr>
           </tbody>
         </table>
