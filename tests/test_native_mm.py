@@ -426,6 +426,9 @@ class MemoryTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.strip(), b"PASS low4g", result.stderr)
+        # The aperture comes from the one reserved as the engine started, before other mappings could break up the
+        # address space (core/sys_mm.c, pinguin_mm_keep_spare_low).
+        self.assertIn(b"the one kept since the engine started", result.stderr)
 
 
 if __name__ == "__main__":

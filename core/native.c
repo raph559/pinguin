@@ -343,6 +343,7 @@ int pinguin_native_prepare(size_t jit_bytes) { return initialize(jit_bytes); }
 
 int pinguin_native_run(const pinguin_native_config *cfg) {
     if (initialize(cfg->jit_bytes)) return 127 << 8;
+    pinguin_mm_keep_spare_low();
     if (pinguin_x18_raw != (cfg->x18_raw != 0)) {
         pinguin_cache_invalidate_all();
         pinguin_x18_raw = cfg->x18_raw != 0;

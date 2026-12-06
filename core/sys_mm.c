@@ -79,28 +79,65 @@ static uint64_t reserve_low_aperture(void) {
     return 0;
 }
 
+// An aperture reserved as the engine starts, while the address space is still empty, for the next process that needs
+// one. With Steam and its web helpers running, no 4 GiB-aligned hole of 4 GiB may be left, and an x86 game linked at a
+// fixed low address then cannot load. An aperture a process gives up becomes the spare again when there is none.
+static _Atomic uint64_t spare_low;
+
+static void give_back_low(uint64_t base) {
+    uint64_t none = 0;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+#ifdef MAP_NORESERVE
+    flags |= MAP_NORESERVE;
+#endif
+    // The whole aperture back to reserved, empty pages: the next process sees nothing of the last one's memory.
+    if (mmap((void *)(uintptr_t)base, LOW_APERTURE_SIZE, PROT_NONE, flags, -1, 0) == (void *)(uintptr_t)base &&
+        atomic_compare_exchange_strong(&spare_low, &none, base))
+        return;
+    munmap((void *)(uintptr_t)base, LOW_APERTURE_SIZE);
+}
+
+void pinguin_mm_keep_spare_low(void) {
+    if (!pinguin_mm_low_emulated() || atomic_load(&spare_low)) return;
+    uint64_t reserved = reserve_low_aperture();
+    uint64_t none = 0;
+    if (reserved && !atomic_compare_exchange_strong(&spare_low, &none, reserved))
+        munmap((void *)(uintptr_t)reserved, LOW_APERTURE_SIZE);
+}
+
 uint64_t pinguin_mm_ensure_low(struct pinguin_proc *p) {
     if (!p || !pinguin_mm_low_emulated()) return 0;
     uint64_t existing = __atomic_load_n(&p->low_base, __ATOMIC_ACQUIRE);
     if (existing) return existing;
-    uint64_t reserved = reserve_low_aperture();
-    if (!reserved) return 0;
+    uint64_t reserved = atomic_exchange(&spare_low, 0);
+    bool spare = reserved != 0;
+    if (!reserved) reserved = reserve_low_aperture();
+    if (!reserved) {
+        uint64_t total, largest;
+        pinguin_host_va_free(&total, &largest);
+        pinguin_log(p, "pid %d: no room for the low 4 GiB aperture (no 4 GiB-aligned hole of 4 GiB; %llu MiB free, the "
+                    "largest hole %llu MiB)", p->pid, (unsigned long long)(total >> 20),
+                    (unsigned long long)(largest >> 20));
+        return 0;
+    }
     pthread_mutex_lock(&p->lock);
     if (p->low_base) {
         uint64_t kept = p->low_base;
         pthread_mutex_unlock(&p->lock);
-        munmap((void *)(uintptr_t)reserved, LOW_APERTURE_SIZE);
+        give_back_low(reserved);
         return kept;
     }
     __atomic_store_n(&p->low_base, reserved, __ATOMIC_RELEASE);
     p->low_inherited = false;
     pthread_mutex_unlock(&p->lock);
-    pinguin_log(p, "pid %d: low 4 GiB aperture reserved at 0x%llx", p->pid, (unsigned long long)reserved);
+    pinguin_log(p, "pid %d: low 4 GiB aperture reserved at 0x%llx%s", p->pid, (unsigned long long)reserved,
+                spare ? ", the one kept since the engine started" : "");
+    if (spare) pinguin_mm_keep_spare_low();  // another while a hole may be left
     return reserved;
 }
 
 void pinguin_mm_release_low(uint64_t low_base, bool inherited) {
-    if (low_base && !inherited) munmap((void *)(uintptr_t)low_base, LOW_APERTURE_SIZE);
+    if (low_base && !inherited) give_back_low(low_base);
 }
 
 // Inside p->low_base, releasing pages replaces them with PROT_NONE instead of munmap so host allocations never

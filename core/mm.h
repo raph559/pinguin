@@ -12,6 +12,8 @@ enum { PINGUIN_MAP_SHARED = 1, PINGUIN_MAP_PRIVATE = 2, PINGUIN_MAP_FIXED = 0x10
 bool pinguin_mm_low_emulated(void);
 uint64_t pinguin_mm_ensure_low(struct pinguin_proc *p);
 void pinguin_mm_release_low(uint64_t low_base, bool inherited);
+// Reserves an aperture for the next process that needs one, if none is kept yet (pinguin_native_run calls it first).
+void pinguin_mm_keep_spare_low(void);
 static inline uint64_t pinguin_mm_low_to_host(const struct pinguin_proc *p, uint64_t addr) {
     return (p && p->low_base && addr >= (64u << 10) && addr < (1ull << 32)) ? p->low_base + addr : addr;
 }
