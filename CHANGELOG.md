@@ -19,6 +19,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - The Mesa the app ships carries Mesa's per-program defaults (`share/drirc.d`) and an empty `etc/drirc`, which Mesa had reported missing.
 - `steamDeckInterface` starts Steam with its Deck interface (`-gamepadui -steamdeck`) instead of the desktop one, and `steamArguments` adds arguments to the client. The session log says which interface it started.
 - Each X session logs every window title the window manager lists when it appears (`window: Steam`), so the log shows when a program's window came up. `pinguin_native_x11_window_titles()` reads those titles.
+- The guest root is unpacked again when `NativeRoot.tar` or `NativeExtras.tar` changed, which `guest_root()` records in `NativeRoot.digest`, instead of at every new `CFBundleVersion`. When only `NativeExtras.tar` changed, it alone is unpacked over the root. Apps without `NativeRoot.digest` keep the old behaviour; the first launch with it unpacks the whole root once.
 - The x86 crash reporter is preloaded through FEX's `Env` option, so only x86 programs load it. ARM64 programs in an x86 session, FEX among them, had each printed that they could not preload it.
 
 ## 1.0.0 (2026-12-06)

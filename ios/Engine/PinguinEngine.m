@@ -335,6 +335,27 @@ static long frame_rate(void) {
 }
 
 - (BOOL)unpack:(NSURL *)archiveURL into:(NSURL *)root {
+    return [self unpack:archiveURL into:root paths:nil];
+}
+
+// The paths an archive holds, as written in it; nil if it cannot be read.
+- (NSSet<NSString *> *)archivePaths:(NSURL *)archiveURL {
+    struct archive *in = archive_read_new();
+    archive_read_support_format_tar(in);
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    BOOL ok = archive_read_open_filename(in, archiveURL.fileSystemRepresentation, 1 << 20) == ARCHIVE_OK;
+    struct archive_entry *entry;
+    int status = ARCHIVE_OK;
+    while (ok && (status = archive_read_next_header(in, &entry)) == ARCHIVE_OK) {
+        [paths addObject:@(archive_entry_pathname(entry))];
+        archive_read_data_skip(in);
+    }
+    archive_read_free(in);
+    return ok && status == ARCHIVE_EOF ? paths : nil;
+}
+
+// `paths`, if given, gets each path as written in the archive.
+- (BOOL)unpack:(NSURL *)archiveURL into:(NSURL *)root paths:(NSMutableArray<NSString *> *)paths {
     struct archive *in = archive_read_new();
     archive_read_support_format_tar(in);
     struct archive *out = archive_write_disk_new();
@@ -342,6 +363,7 @@ static long frame_rate(void) {
     BOOL ok = archive_read_open_filename(in, archiveURL.fileSystemRepresentation, 1 << 20) == ARCHIVE_OK;
     struct archive_entry *entry;
     while (ok && archive_read_next_header(in, &entry) == ARCHIVE_OK) {
+        [paths addObject:@(archive_entry_pathname(entry))];
         NSString *path = [root.path stringByAppendingPathComponent:@(archive_entry_pathname(entry))];
         archive_entry_set_pathname(entry, path.fileSystemRepresentation);
         const char *hardlink = archive_entry_hardlink(entry);
@@ -365,17 +387,50 @@ static long frame_rate(void) {
     return ok;
 }
 
-// Unpacks NativeRoot.tar and NativeExtras.tar from the bundle once per app build.
+// Unpacks NativeRoot.tar and NativeExtras.tar from the bundle when they differ from what was unpacked last. The
+// packager's NativeRoot.digest ("root SHA256" and "extras SHA256" lines, from guest_root()) says what they are; an app
+// without it unpacks once per CFBundleVersion. When only NativeExtras.tar changed, and it still has every path the
+// previous one had, it is unpacked over the root as it is.
 - (NSURL *)preparedRoot {
     NSBundle *bundle = NSBundle.mainBundle;
     NSURL *archiveURL = [bundle URLForResource:@"NativeRoot" withExtension:@"tar"];
     if (!archiveURL) { [self emit:@"FAIL root: NativeRoot.tar is missing from the app"]; return nil; }
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
     NSURL *stamp = [[self supportDirectory] URLByAppendingPathComponent:NativeRootStamp];
-    NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"";
+    NSURL *extrasList = [[self supportDirectory] URLByAppendingPathComponent:@"NativeExtras.files"];
+    NSURL *digestURL = [bundle URLForResource:@"NativeRoot" withExtension:@"digest"];
+    NSString *digest = digestURL ? [NSString stringWithContentsOfURL:digestURL encoding:NSUTF8StringEncoding error:NULL]
+                                 : nil;
+    NSString *build = digest ?: [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"";
     NSString *done = [NSString stringWithContentsOfURL:stamp encoding:NSUTF8StringEncoding error:NULL];
-    if ([done isEqualToString:build] && [NSFileManager.defaultManager fileExistsAtPath:root.path]) return root;
+    BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:root.path];
+    if ([done isEqualToString:build] && exists) return root;
+    NSURL *extras = [bundle URLForResource:@"NativeExtras" withExtension:@"tar"];
+    NSString *(^rootLine)(NSString *) = ^NSString *(NSString *text) {
+        for (NSString *line in [text componentsSeparatedByString:@"\n"])
+            if ([line hasPrefix:@"root "]) return line;
+        return nil;
+    };
+    NSString *wantedRoot = rootLine(digest), *previous = [NSString stringWithContentsOfURL:extrasList
+                                                                                  encoding:NSUTF8StringEncoding
+                                                                                     error:NULL];
+    if (exists && extras && wantedRoot && [wantedRoot isEqualToString:rootLine(done)] && previous) {
+        NSSet<NSString *> *now = [self archivePaths:extras];
+        NSMutableSet<NSString *> *before = [NSMutableSet setWithArray:[previous componentsSeparatedByString:@"\n"]];
+        [before removeObject:@""];
+        if (now && [before isSubsetOfSet:now]) {
+            [self emit:@"unpacking the new NativeExtras.tar over the Linux root"];
+            NSMutableArray<NSString *> *paths = [NSMutableArray array];
+            if ([self unpack:extras into:root paths:paths]) {
+                [[paths componentsJoinedByString:@"\n"] writeToURL:extrasList atomically:YES
+                                                          encoding:NSUTF8StringEncoding error:NULL];
+                [build writeToURL:stamp atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                return root;
+            }
+        }
+    }
     [self emit:@"unpacking the Linux root"];
+    [NSFileManager.defaultManager removeItemAtURL:stamp error:NULL];
     // /home/deck survives a new build's unpack: it holds Steam's install, downloaded on the device.
     NSURL *home = [root URLByAppendingPathComponent:@"home/deck" isDirectory:YES];
     NSURL *kept = [[self supportDirectory] URLByAppendingPathComponent:@"home-deck.kept" isDirectory:YES];
@@ -385,8 +440,10 @@ static long frame_rate(void) {
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
     // The guest root, then what Pinguin builds (NativeExtras.tar), which changes with most builds.
     BOOL ok = [self unpack:archiveURL into:root];
-    NSURL *extras = [bundle URLForResource:@"NativeExtras" withExtension:@"tar"];
-    ok = ok && extras && [self unpack:extras into:root];
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    ok = ok && extras && [self unpack:extras into:root paths:paths];
+    if (ok) [[paths componentsJoinedByString:@"\n"] writeToURL:extrasList atomically:YES encoding:NSUTF8StringEncoding
+                                                          error:NULL];
     if ([NSFileManager.defaultManager fileExistsAtPath:kept.path]) {
         [NSFileManager.defaultManager removeItemAtURL:home error:NULL];
         [NSFileManager.defaultManager createDirectoryAtURL:home.URLByDeletingLastPathComponent withIntermediateDirectories:YES

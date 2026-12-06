@@ -150,6 +150,14 @@ def standalone_python():
     return target / "python"
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        while chunk := stream.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def mesa_digest(archive):
     if not archive.is_file():
         raise RuntimeError(f"Mesa archive missing: {archive}. Build it with bash tools/mesa/build-mesa.sh --release, "
@@ -294,6 +302,10 @@ def guest_root(app, mesa_archive=None):
     if mesa_archive:
         trees["/opt/pinguin/mesa"] = mesa_archive
     native_extras(extras, app / "NativeExtras.tar", trees=trees)
+    # What the engine compares with what it unpacked last: it unpacks the root again only when NativeRoot.tar changed,
+    # and only NativeExtras.tar when that alone did.
+    (app / "NativeRoot.digest").write_text(f"root {file_digest(app / 'NativeRoot.tar')}\n"
+                                           f"extras {file_digest(app / 'NativeExtras.tar')}\n")
     shutil.copyfile(NATIVE_CACHE / "vulkan-tools/usr/share/doc/vulkan-tools/copyright", app / "vkcube-copyright")
     shutil.copyfile(NATIVE_CACHE / "mesa-utils-x86/usr/share/doc/mesa-utils-bin/copyright", app / "mesa-utils-copyright")
     # The Pinguin commit the app is built with, which the engine's logs name after the app's own version.

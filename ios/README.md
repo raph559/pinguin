@@ -41,6 +41,7 @@ x86-64 and 32-bit `i386` programs run under the app's own build of FEX and FEXSe
 - `glxinfo` and `glxgears` from Ubuntu's `mesa-utils-bin`, arm64 and amd64 (with their copyright file)
 - Pinguin's x86 root (`tools/x86root`): Debian trixie's x86-64 libraries for Java and Minecraft, and for the x86 tests `bash`, `coreutils`' `uname`, `openssl`, `python3.13` and `vulkan-tools`' `vkcube` and `vulkaninfo`, each package's copyright file in its `usr/share/doc`
 - `Pinguin.version`, the Pinguin commit the app was built with, which the engine's logs name
+- `NativeRoot.digest`, the SHA-256 of `NativeRoot.tar` and `NativeExtras.tar`. The engine unpacks the root again only when one of them changed, and only `NativeExtras.tar` when that alone did, so the app's build number does not matter
 - the licenses in `ios/licenses/`: ANGLE's (BSD) in `ANGLE-LICENSE` and FEX's in `FEX-Emu-LICENSE`
 
 ## Build
