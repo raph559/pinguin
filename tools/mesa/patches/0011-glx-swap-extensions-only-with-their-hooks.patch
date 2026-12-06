@@ -1,0 +1,40 @@
+glx: offer swap and sync extensions only with their hooks
+
+With LIBGL_KOPPER_DISABLE, a zink screen draws through the software winsys and has no setSwapInterval,
+getSwapInterval or MSC hooks, but the display stays GLX_DRIVER_ZINK_YES, so GLX still offered
+GLX_EXT_swap_control and its relatives. glXQueryDrawable(GLX_SWAP_INTERVAL_EXT) then called a NULL
+getSwapInterval: SDL3 does that when it creates an OpenGL renderer, and Steam starts its web helper with
+LIBGL_KOPPER_DISABLE=true.
+
+--- a/src/glx/glx_pbuffer.c
++++ b/src/glx/glx_pbuffer.c
+@@ -296,13 +296,13 @@
+ 
+    if (pdraw) {
+       if (attribute == GLX_SWAP_INTERVAL_EXT) {
+-         *value = abs(pdraw->psc->driScreen.getSwapInterval(pdraw));
++         *value = pdraw->psc->driScreen.getSwapInterval ? abs(pdraw->psc->driScreen.getSwapInterval(pdraw)) : 0;
+          return 1;
+       } else if (attribute == GLX_MAX_SWAP_INTERVAL_EXT) {
+          *value = pdraw->psc->driScreen.maxSwapInterval;
+          return 1;
+       } else if (attribute == GLX_LATE_SWAPS_TEAR_EXT) {
+-         *value = pdraw->psc->driScreen.getSwapInterval(pdraw) < 0;
++         *value = pdraw->psc->driScreen.getSwapInterval && pdraw->psc->driScreen.getSwapInterval(pdraw) < 0;
+          return 1;
+       }
+    }
+--- a/src/glx/glxext.c
++++ b/src/glx/glxext.c
+@@ -759,7 +759,10 @@
+ {
+    unsigned mask;
+ 
+-   if (psc->display->driver != GLX_DRIVER_SW) {
++   /* zink without kopper (LIBGL_KOPPER_DISABLE) draws through the software winsys: its screen has no swap
++    * interval, buffer age or MSC hooks, so it must not offer the extensions that call them.
++    */
++   if (psc->display->driver != GLX_DRIVER_SW && psc->driScreen.setSwapInterval) {
+       __glXEnableDirectExtension(psc, "GLX_EXT_buffer_age");
+       __glXEnableDirectExtension(psc, "GLX_EXT_swap_control");
+       __glXEnableDirectExtension(psc, "GLX_SGI_swap_control");
