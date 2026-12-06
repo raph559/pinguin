@@ -8,6 +8,7 @@
 #include "linux_abi.h"
 #include "pinguin_signal.h"
 #include "profile.h"
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -150,6 +151,59 @@ void pinguin_native_syscall_report(char *out, size_t cap) {
                               top[k].ns / 1e6);
 }
 
+// The paths opened or checked most (openat, faccessat, faccessat2, newfstatat) since the last report: a program that
+// polls files shows here. Paths beyond the table's size are not counted.
+enum { PATHS = 256, PATH_SHOWN = 72 };
+static struct { char path[PATH_SHOWN]; uint64_t calls, failed; } paths[PATHS];
+static pthread_mutex_t paths_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool path_call(unsigned nr) {
+    return nr == 56 || nr == 48 || nr == 439 || nr == 79;
+}
+
+void pinguin_syscall_note_path(const char *path, long result) {
+    char shown[PATH_SHOWN];
+    size_t n = strnlen(path, PINGUIN_PATH_MAX);
+    // The end of a long path says more than its start.
+    snprintf(shown, sizeof(shown), "%s%s", n >= PATH_SHOWN ? "..." : "", n >= PATH_SHOWN ? path + n - (PATH_SHOWN - 4) : path);
+    uint64_t hash = 1469598103934665603ull;
+    for (const char *c = shown; *c; c++) hash = (hash ^ (uint8_t)*c) * 1099511628211ull;
+    pthread_mutex_lock(&paths_lock);
+    for (size_t i = 0, slot = hash % PATHS; i < 8; i++, slot = (slot + 1) % PATHS) {
+        if (paths[slot].calls && strcmp(paths[slot].path, shown)) continue;
+        if (!paths[slot].calls) memcpy(paths[slot].path, shown, sizeof(shown));
+        paths[slot].calls++;
+        if (result < 0) paths[slot].failed++;
+        break;
+    }
+    pthread_mutex_unlock(&paths_lock);
+}
+
+void pinguin_native_path_report(char *out, size_t cap) {
+    enum { TOP = 4 };
+    struct { char path[PATH_SHOWN]; uint64_t calls, failed; } top[TOP + 1];
+    memset(top, 0, sizeof(top));
+    pthread_mutex_lock(&paths_lock);
+    for (size_t i = 0; i < PATHS; i++) {
+        if (!paths[i].calls) continue;
+        for (int k = 0; k < TOP; k++) {
+            if (paths[i].calls <= top[k].calls) continue;
+            memmove(&top[k + 1], &top[k], (size_t)(TOP - 1 - k) * sizeof(top[0]));
+            memcpy(top[k].path, paths[i].path, sizeof(top[k].path));
+            top[k].calls = paths[i].calls;
+            top[k].failed = paths[i].failed;
+            break;
+        }
+    }
+    memset(paths, 0, sizeof(paths));
+    pthread_mutex_unlock(&paths_lock);
+    size_t n = 0;
+    out[0] = 0;
+    for (int k = 0; k < TOP && top[k].calls && n + PATH_SHOWN + 40 < cap; k++)
+        n += (size_t)snprintf(out + n, cap - n, "%s%s %llu x (%llu failed)", k ? "; " : "", top[k].path,
+                              (unsigned long long)top[k].calls, (unsigned long long)top[k].failed);
+}
+
 long pinguin_syscall(pinguin_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
     if (nr == PINGUIN_SYS_HOSTCALL) return pinguin_hostcall(ctx);
@@ -180,6 +234,9 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
         atomic_fetch_add_explicit(&timing[nr].calls, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&timing[nr].ns, now_ns() - began, memory_order_relaxed);
+        // The handler has read the path unless it answered EFAULT.
+        if (path_call(nr) && args[1] && r != -PINGUIN_EFAULT && *(const char *)(uintptr_t)args[1])
+            pinguin_syscall_note_path((const char *)(uintptr_t)args[1], r);
         ctx->thread->in_syscall = 0;
         ctx->thread->syscall_interrupted = r == -PINGUIN_EINTR && nr != 139 && nr != 133;
         pinguin_wait_done(ctx);

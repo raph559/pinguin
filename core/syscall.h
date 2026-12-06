@@ -13,6 +13,8 @@ typedef long (*pinguin_sys_handler)(pinguin_ctx *, uint64_t a0, uint64_t a1, uin
 
 void pinguin_sys_register(unsigned nr, const char *name, pinguin_sys_handler h);
 long pinguin_syscall(pinguin_ctx *ctx);
+// Counts a path a call opened or checked, for pinguin_native_path_report; result < 0 counts it as failed.
+void pinguin_syscall_note_path(const char *path, long result);
 void pinguin_sys_init_all(void);
 
 void pinguin_sys_init_misc(void);

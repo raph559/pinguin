@@ -1423,6 +1423,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
         char linux_calls[400];
         pinguin_native_syscall_report(linux_calls, sizeof(linux_calls));
         if (linux_calls[0]) [self emit:[@"system calls, 10 s: " stringByAppendingString:@(linux_calls)]];
+        char opened[600];
+        pinguin_native_path_report(opened, sizeof(opened));
+        if (opened[0]) [self emit:[@"paths opened or checked most, 10 s: " stringByAppendingString:@(opened)]];
         // What the frames ask of the GPU besides pixels: submits, passes and what those load and store, barriers.
         char vk[1536];
         if (drawCounters && calls[0]) {
