@@ -12,9 +12,9 @@ NSString *const KeepUpLabel = @"fg keep";  // main.m's GPUPartNames has the same
 
 // Frame generation's clock probe (FrameGen.m): a chain of dependent multiply-adds on one SIMD group, whose time follows
 // the GPU's clock. Its time for FullSteps is the clock's scale here: on this iPhone about 2000 us at the lowest clock,
-// 1100-1450 at the middle ones, 500-850 at the highest (CHANGELOG, builds 242-251). KeepUp's probes take a quarter of the
-// steps (their time times 4 on that scale), one in eight the full count to check the scale. Every fill piece is the
-// same spin, sized for about PieceUs; a wide one runs 64 SIMD groups at once.
+// then about 1340, 1070, 830 and 710, and 450-520 at the highest (CHANGELOG, builds 242-253). KeepUp's probes take a
+// quarter of the steps (their time times 4 on that scale), one in eight the full count to check the scale. Every fill
+// piece is the same spin, sized for about PieceUs; a wide one runs 64 SIMD groups at once.
 static NSString *const SpinSource =
     @"#include <metal_stdlib>\n"
     @"using namespace metal;\n"
@@ -28,8 +28,6 @@ enum { FullSteps = 32768, ProbeSteps = 8192, GroupThreads = 32, WideGroups = 64 
 static const double PieceUs = 250, BucketCapMs = 20;
 static const uint64_t TickNs = 250000000ull, SecondNs = 1000000000ull, ProbeWaitNs = 150000000ull;
 
-enum { ClockUnknown, ClockLowest, ClockMiddle, ClockHigh };
-static NSString *const ClockNames[] = {@"unknown", @"lowest", @"middle", @"highest"};
 enum { StageNarrow, StageWide, StageAlongside, Stages };
 static NSString *const StageNames[] = {@"narrow fill in the gaps", @"wide fill in the gaps",
                                        @"narrow fill alongside the game"};
@@ -38,10 +36,6 @@ static NSString *const ModeNames[] = {@"off", @"on", @"ab", @"force"};
 enum { SkipGame, SkipApp, SkipBudget, SkipQueued, SkipReasons };
 enum { WorkApp, WorkGame };
 enum { PieceFill, PieceProbe };
-
-static int clock_class(double us) {
-    return us <= 0 ? ClockUnknown : us >= 1750 ? ClockLowest : us >= 1000 ? ClockMiddle : ClockHigh;
-}
 
 static uint64_t now_ns(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -52,7 +46,7 @@ static id<MTLCommandQueue> keep_queue;
 static id<MTLBuffer> keep_out;
 static dispatch_semaphore_t keep_wake;
 static void (*keep_totals)(uint64_t *, uint64_t *);
-static int keep_mode = ModeAB;
+static int keep_mode = ModeOn;
 static bool metal4_hooked;
 static atomic_bool keep_started;
 static os_unfair_lock log_lock = OS_UNFAIR_LOCK_INIT;
@@ -276,21 +270,48 @@ typedef struct { uint64_t t, busy, keep, frames; } Sample;
 enum { Samples = 9 };  // two seconds of ticks
 static Sample samples[Samples];
 static int sampled;
+
+// The GPU's clock levels as the probes find them: a probe within LevelSpread of a level's time joins it. Nothing
+// assumes how many levels there are or where they lie.
+enum { Levels = 8, LevelProbes = 3 };
+static const double LevelSpread = 0.07;
+typedef struct {
+    double us;  // the level's probe time, averaged
+    unsigned probes;
+} Level;
+static Level levels[Levels];
+static int level_count;
+
+// What the thread does with the fill, tick by tick.
+enum { DoWait, DoPause, DoPush, DoHold, DoNone, Doings };
+static NSString *const DoingNames[] = {@"waiting", @"pausing", @"pushing", @"holding", @"not filling"};
+
+// A span: the time since the last summary in the session log (a minute, an A/B switch, or the start).
 typedef struct {
     Sample start;
-    int ticks, classes[4], clocked;
-    double clock_sum, busiest;
-    double changed;  // seconds in when the clock left the lowest (filling) or fell to it (pausing); -1: it did not
-} Phase;
-static Phase phase;
-static bool armed, filling, uncounted, holding;
-static int stage, best_stage = -1, force_round, last_class = ClockUnknown;
-static int arm_ticks, stop_ticks, light_ticks, stuck_ticks;
+    int ticks, changes;
+    double first;          // seconds in when the clock level first changed (-1: it did not)
+    double busiest;        // the busiest second
+    double doing[Doings];  // seconds spent on each
+    double at[Levels], frames[Levels], busy[Levels], keep[Levels];  // seconds at each clock level, and what they held
+} Span;
+static Span span;
+static bool armed, filling, uncounted;
+static int doing = DoWait, stage, best_stage = -1, force_round;
+static int arm_ticks, stop_ticks, light_ticks, stuck_ticks, backoff_ticks;
+static int level_now = -1, level_seen = -1, level_streak;
+static double last_clock, stage_clock, hold_target = 0.92, hold_trim;
 static double rate_ms;  // fill allowed, ms a second
 static bool probe_waiting;
 static uint64_t probe_due, probe_deadline;
 static unsigned probe_count;
-enum { StageTicks = 28 };  // 7 s of the most fill with no higher clock: the next fill
+
+// Pushing (filling all it can) needs the game's own work to keep the GPU at least PushGate busy. Holding needs
+// HoldGate: one clock level lower (1.2-1.3 times the time on this iPhone) such a game would miss its pace. In build
+// 253's session the clock rose at a median 93 % busy and fell at a median 89 %; the hold's aim starts between them and
+// moves with what the clock does, within HoldLowest and HoldHighest.
+static const double PushGate = 0.75, HoldGate = 0.74, HoldLowest = 0.86, HoldHighest = 0.97;
+enum { StageTicks = 28, BackoffTicks = 120, SpanTicks = 240, ChangesLogged = 20 };
 
 static void push_sample(Sample s) {
     if (sampled == Samples) {
@@ -318,30 +339,85 @@ static NSString *heat_name(NSProcessInfoThermalState heat) {
     return heat >= 0 && heat <= 3 ? names[heat] : @"unknown";
 }
 
-static void begin_phase(Sample s, bool fill) {
-    phase = (Phase){.start = s, .changed = -1};
-    filling = fill;
-    stuck_ticks = 0;
-    holding = false;
-    if (fill) stage = keep_mode == ModeForce ? force_round++ % Stages : best_stage >= 0 ? best_stage : StageNarrow;
+// The level a probe time belongs to (-1: none). With `learn` (a new probe), the probe counts in its level, and a time
+// near no level makes a new one (the level seen least makes room when all are taken).
+static int level_at(double us, bool learn) {
+    if (us <= 0) return -1;
+    int found = -1;
+    double nearest = LevelSpread;
+    for (int i = 0; i < level_count; i++) {
+        double off = fabs(us - levels[i].us) / levels[i].us;
+        if (off <= nearest) {
+            nearest = off;
+            found = i;
+        }
+    }
+    if (!learn) return found;
+    if (found < 0) {
+        if (level_count < Levels) {
+            found = level_count++;
+        } else {
+            found = 0;
+            for (int i = 1; i < Levels; i++)
+                if (levels[i].probes < levels[found].probes) found = i;
+            span.at[found] = span.frames[found] = span.busy[found] = span.keep[found] = 0;
+            if (level_now == found) level_now = -1;
+            if (level_seen == found) level_seen = -1;
+        }
+        levels[found] = (Level){us, 0};
+    }
+    Level *level = &levels[found];
+    level->probes++;
+    level->us += (us - level->us) / (level->probes < 20 ? level->probes : 20);
+    return found;
 }
 
-static NSString *phase_summary(Sample s) {
-    double seconds = (s.t - phase.start.t) / 1e9, ticks = phase.ticks ? phase.ticks : 1;
-    uint64_t frames = s.frames - phase.start.frames;
-    double busy = (s.busy - phase.start.busy) / 1e9, keep = (s.keep - phase.start.keep) / 1e9;
-    NSString *changed = phase.changed < 0 ? @""
-                      : [NSString stringWithFormat:filling ? @", the clock first rose after %.1f s"
-                                                           : @", the clock first fell after %.1f s", phase.changed];
-    return [NSString stringWithFormat:
+// The slowest level seen at least LevelProbes times (-1: none): the clock has no level below it to fall to.
+static int slowest_level(void) {
+    int slowest = -1;
+    for (int i = 0; i < level_count; i++)
+        if (levels[i].probes >= LevelProbes && (slowest < 0 || levels[i].us > levels[slowest].us)) slowest = i;
+    return slowest;
+}
+
+static void begin_span(Sample s) {
+    span = (Span){.start = s, .first = -1};
+}
+
+static NSString *span_summary(Sample s) {
+    double seconds = (s.t - span.start.t) / 1e9;
+    uint64_t frames = s.frames - span.start.frames;
+    double busy = (s.busy - span.start.busy) / 1e9, keep = (s.keep - span.start.keep) / 1e9;
+    NSMutableString *text = [NSMutableString stringWithFormat:
         @"%.0f s, %.1f game frames/s, the GPU %.0f %% busy (%.0f %% without the fill), the game and app %.1f ms a game "
-        @"frame and the fill %.1f; clock probe %.0f us mean, lowest %.0f %%, middle %.0f %%, highest %.0f %% of the "
-        @"time%@; busiest second %.0f %%",
+        @"frame and the fill %.1f; %d clock changes",
         seconds, seconds > 0 ? frames / seconds : 0.0, seconds > 0 ? busy * 100 / seconds : 0.0,
         seconds > 0 ? (busy - keep) * 100 / seconds : 0.0, frames ? (busy - keep) * 1e3 / frames : 0.0,
-        frames ? keep * 1e3 / frames : 0.0, phase.clocked ? phase.clock_sum / phase.clocked : 0.0,
-        phase.classes[ClockLowest] * 100 / ticks, phase.classes[ClockMiddle] * 100 / ticks,
-        phase.classes[ClockHigh] * 100 / ticks, changed, phase.busiest * 100];
+        frames ? keep * 1e3 / frames : 0.0, span.changes];
+    if (span.first >= 0) [text appendFormat:@" (the first after %.1f s)", span.first];
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (int i = DoPause; i < Doings; i++)
+        if (span.doing[i] >= 0.5) [parts addObject:[NSString stringWithFormat:@"%@ %.0f s", DoingNames[i], span.doing[i]]];
+    if (parts.count) [text appendFormat:@"; %@", [parts componentsJoinedByString:@", "]];
+    // The clock levels with a second or more, the longest first.
+    int order[Levels], shown = 0;
+    for (int i = 0; i < level_count; i++) {
+        if (span.at[i] < 1) continue;
+        int j = shown++;
+        while (j > 0 && span.at[order[j - 1]] < span.at[i]) {
+            order[j] = order[j - 1];
+            j--;
+        }
+        order[j] = i;
+    }
+    for (int k = 0; k < shown; k++) {
+        int i = order[k];
+        [text appendFormat:@"%@ ~%.0f us %.0f s (%.1f frames/s, %.0f %% busy, %.0f %% without the fill)",
+                           k ? @"," : @"; by clock level:", levels[i].us, span.at[i], span.frames[i] / span.at[i],
+                           span.busy[i] * 100 / span.at[i], (span.busy[i] - span.keep[i]) * 100 / span.at[i]];
+    }
+    [text appendFormat:@"; busiest second %.0f %%; holding aims at %.1f %%", span.busiest * 100, hold_target * 100];
+    return text;
 }
 
 static void publish(NSString *state) {
@@ -350,11 +426,44 @@ static void publish(NSString *state) {
     os_unfair_lock_unlock(&report_lock);
 }
 
+// Each tick's clock level. A change counts once the new level shows on two ticks in a row. While holding, a fall
+// raises the hold's aim 2 points (a fall costs frames) and a rise lowers it half a point (a rise costs only power, and
+// the hold lets go at a level the game does not need).
+static void note_level(int level, double into, double busy1, double real1, double fps1, NSProcessInfoThermalState heat) {
+    if (level < 0) return;
+    if (level == level_seen) {
+        level_streak++;
+    } else {
+        level_seen = level;
+        level_streak = 1;
+    }
+    if (level_streak < 2 || level == level_now) return;
+    int was = level_now;
+    level_now = level;
+    if (was < 0 || !armed) return;
+    bool rose = levels[level].us < levels[was].us;
+    span.changes++;
+    if (span.first < 0) span.first = into;
+    NSString *aim = @"";
+    if (doing == DoHold) {
+        double before = hold_target;
+        hold_target = rose ? fmax(hold_target - 0.005, HoldLowest) : fmin(hold_target + 0.02, HoldHighest);
+        if (hold_target != before) aim = [NSString stringWithFormat:@"; holding now aims at %.1f %%", hold_target * 100];
+    }
+    if (span.changes <= ChangesLogged)
+        say(@"clock ~%.0f to ~%.0f us %.1f s into the span, %@, the GPU %.0f %% busy (%.0f %% without the fill), %.1f "
+            @"game frames/s, heat %@%@", levels[was].us, levels[level].us, into, DoingNames[doing], busy1 * 100,
+            real1 * 100, fps1, heat_name(heat), aim);
+    else if (span.changes == ChangesLogged + 1)
+        say(@"more than %d clock changes in this span: the others are only counted", ChangesLogged);
+}
+
 // Every TickNs: whether to fill, which fill, and how much.
 static void tick(uint64_t now) {
     uint64_t busy_ns = 0, keep_ns = 0;
     keep_totals(&busy_ns, &keep_ns);
     Sample s = {now, busy_ns, keep_ns, atomic_load(&frames_total)};
+    Sample prev = sampled ? samples[sampled - 1] : s;
     push_sample(s);
     double busy1, keep1, fps1, busy2, keep2, fps2;
     over(4, &busy1, &keep1, &fps1);
@@ -365,11 +474,13 @@ static void tick(uint64_t now) {
     bool forced = keep_mode == ModeForce;
     bool frames = last && (now <= last || now - last < SecondNs) && fps1 >= 5;
     bool running = frames && (pace > 0 || forced);
-    bool missing = pace > 0 && fps2 < pace - 1.5;  // the game under the rate it is paced to
+    // Under the pace over the last 2 s and over the last second (the second shows a recovery sooner).
+    bool missing = pace > 0 && fps2 < pace - 1.0 && fps1 < pace - 0.5;
     NSProcessInfoThermalState heat = NSProcessInfo.processInfo.thermalState;
     bool critical = heat >= NSProcessInfoThermalStateCritical;
     double clock = clock_now(now);
-    int cls = clock_class(clock);
+    int level = level_at(clock, clock != last_clock);
+    last_clock = clock;
 
     // KosmicKrisp's work seen without its commits: the gaps cannot be found, so never fill (that would be build 249's
     // bursts again).
@@ -385,9 +496,11 @@ static void tick(uint64_t now) {
         probe_deadline = now + ProbeWaitNs;
     }
     bool broken = uncounted || atomic_load(&keep_failed);
+    note_level(level, armed ? (now - span.start.t) / 1e9 : 0, busy1, real1, fps1, heat);
+    bool counted = armed;  // the time since the last tick goes in the span (not on the tick that starts it)
     if (!armed) {
-        // It starts when the game is under its pace with the GPU at least 80 % busy below the highest clock, whatever
-        // the heat (build 252's session fell to the lowest clock at `nominal`); the report says what it waits for.
+        // It starts when the game misses its pace with the GPU at least 80 % busy, whatever the heat and the clock; the
+        // report says what it waits for.
         NSString *wait = broken                 ? (uncounted ? @"the game's commits are not counted" : @"a fill piece failed")
                        : keep_mode == ModeOff   ? @"turned off"
                        : !frames                ? @"no game frames"
@@ -395,27 +508,37 @@ static void tick(uint64_t now) {
                        : critical               ? @"critical heat"
                        : forced                 ? nil
                        : !missing               ? @"the game keeps its pace"
-                       : cls == ClockUnknown    ? @"no clock probe yet"
-                       : cls == ClockHigh       ? @"the clock at its highest"
+                       : clock <= 0             ? @"no clock probe yet"
                        : busy1 < 0.80           ? [NSString stringWithFormat:@"the GPU %.0f %% busy", busy1 * 100]
                                                 : nil;
         arm_ticks = wait ? 0 : arm_ticks + 1;
-        if (!wait && arm_ticks >= (forced ? 2 : 4)) {
-            armed = true;
-            stop_ticks = light_ticks = 0;
-            last_class = cls;
-            say(@"on (%@): %.1f game frames/s for %ld, the GPU %.0f %% busy, clock probe %.0f us (%@), heat %@",
-                ModeNames[keep_mode], fps2, pace, busy1 * 100, clock, ClockNames[cls], heat_name(heat));
-            begin_phase(s, true);
-            say(@"filling: %@", StageNames[stage]);
-        } else {
+        if (wait || arm_ticks < (forced ? 2 : 4)) {
             publish([NSString stringWithFormat:@"waiting (%@)", wait ?: @"about to start"]);
             return;
+        }
+        armed = filling = true;
+        stop_ticks = light_ticks = backoff_ticks = 0;
+        doing = DoNone;
+        if (forced) stage = force_round++ % Stages;
+        begin_span(s);
+        say(@"on (%@): %.1f game frames/s for %ld, the GPU %.0f %% busy, clock probe %.0f us, heat %@",
+            ModeNames[keep_mode], fps2, pace, busy1 * 100, clock, heat_name(heat));
+    }
+    if (counted) {
+        double dt = (s.t - prev.t) / 1e9;
+        if (dt > 0 && dt < 2) {
+            span.doing[doing] += dt;
+            if (level >= 0) {
+                span.at[level] += dt;
+                span.frames[level] += s.frames - prev.frames;
+                span.busy[level] += (s.busy - prev.busy) / 1e9;
+                span.keep[level] += (s.keep - prev.keep) / 1e9;
+            }
         }
     }
     stop_ticks = running ? 0 : stop_ticks + 1;
     // Fill alongside the game overlaps its work, so the busy time without the fill reads low then: not counted.
-    light_ticks = real1 < 0.5 && !(filling && stage == StageAlongside) ? light_ticks + 1 : 0;
+    light_ticks = real1 < 0.5 && !(doing == DoPush && stage == StageAlongside) ? light_ticks + 1 : 0;
     NSString *why = broken                ? @"it cannot fill"
                   : stop_ticks >= 8       ? @"the game's frames stopped"
                   : critical              ? @"critical heat"
@@ -424,71 +547,101 @@ static void tick(uint64_t now) {
                   : light_ticks >= 20     ? @"the game and app kept the GPU under 50 % busy for 5 s"
                                           : nil;
     if (why) {
-        say(@"off (%@); the last %@: %@", why, filling ? StageNames[stage] : @"pause", phase_summary(s));
-        armed = filling = holding = false;
+        say(@"off (%@); the last %@: %@", why, filling ? @"span" : @"pause", span_summary(s));
+        armed = filling = false;
+        doing = DoWait;
         rate_ms = 0;
         arm_ticks = 0;
         publish(@"waiting (just stopped)");
         return;
     }
-    phase.ticks++;
-    phase.classes[cls]++;
-    if (clock > 0) {
-        phase.clock_sum += clock;
-        phase.clocked++;
-    }
-    if (busy1 > phase.busiest) phase.busiest = busy1;
-    double into = (now - phase.start.t) / 1e9;
-    bool rose = false;
-    if (cls != ClockUnknown && last_class != ClockUnknown && cls != last_class) {
-        rose = cls > last_class;
-        say(@"clock %@ to %@ (probe %.0f us) %.1f s into the %@, the GPU %.0f %% busy (%.0f %% without the fill), "
-            @"%.1f game frames/s, heat %@", ClockNames[last_class], ClockNames[cls], clock, into,
-            filling ? StageNames[stage] : @"pause", busy1 * 100, real1 * 100, fps1, heat_name(heat));
-        if (phase.changed < 0 && (filling ? rose : !rose)) phase.changed = into;
-        if (filling && rose) best_stage = stage;
-    }
-    if (cls != ClockUnknown) last_class = cls;
-    // A/B: filling and pausing in turn, each logged with the one before.
+    span.ticks++;
+    if (busy1 > span.busiest) span.busiest = busy1;
+    // Spans: the A/B switches (ab: 60 s filling, then 20 s pausing; force: 10 s each), else a summary each minute.
+    double into = (now - span.start.t) / 1e9;
     if (keep_mode == ModeAB || forced) {
         double length = forced ? 10 : filling ? 60 : 20;
         if (into >= length) {
-            NSString *before = filling ? StageNames[stage] : @"pause";
-            NSString *summary = phase_summary(s);
-            begin_phase(s, !filling);
-            say(@"%@ now; the %@ before: %@", filling ? StageNames[stage] : @"pause", before, summary);
+            NSString *before = filling ? @"filling" : @"pause", *summary = span_summary(s);
+            filling = !filling;
+            begin_span(s);
+            if (filling && forced) stage = force_round++ % Stages;
+            say(@"%@ now; the %@ before: %@", filling ? (forced ? StageNames[stage] : @"filling") : @"pausing", before,
+                summary);
         }
+    } else if (span.ticks >= SpanTicks) {
+        say(@"the last minute: %@", span_summary(s));
+        begin_span(s);
     }
-    // The most fill while the game is under its pace below the highest clock; still no higher clock after 7 s of it,
-    // the next fill (narrow, then wide; alongside the game only in the "force" test).
-    bool most = filling && (forced || (missing && cls != ClockHigh));
-    stuck_ticks = most && !rose ? stuck_ticks + 1 : 0;
-    if (!forced && stuck_ticks >= StageTicks && stage < StageWide) {
-        say(@"no higher clock after 7 s of %@ (the GPU up to %.0f %% busy in a second); now %@", StageNames[stage],
-            phase.busiest * 100, StageNames[stage + 1]);
-        stage++;
-        stuck_ticks = 0;
-    }
-    // How much: all it can then; at a middle clock with the game at its pace, enough for about 90 % busy; else none.
+    // What to do: push (fill all it can) while the game misses its pace with its own work keeping the GPU busy; hold
+    // about hold_target busy while the game needs this clock (its own work at least HoldGate, and a slower level seen);
+    // else nothing.
+    int was = doing;
     NSString *state;
     if (!filling) {
+        doing = DoPause;
         rate_ms = 0;
-        holding = false;
         state = @"armed, pausing (A/B)";
-    } else if (most) {
+    } else if (forced) {
+        doing = DoPush;
         rate_ms = stage == StageAlongside ? 1000 : 250;
-        holding = false;
-        state = [NSString stringWithFormat:@"filling all it can (%@)", StageNames[stage]];
-    } else if (cls == ClockMiddle) {
-        if (!holding) rate_ms = fmax(keep1 * 1000 * 0.85, 50);
-        holding = true;
-        rate_ms = fmin(fmax(rate_ms + 100 * (0.90 - busy1), 0), 700);
-        state = [NSString stringWithFormat:@"holding about 90 %% busy (%@, up to %.0f ms a second)", StageNames[stage],
-                                           rate_ms];
+        state = [NSString stringWithFormat:@"filling all it can (%@, force)", StageNames[stage]];
     } else {
-        rate_ms = 0;
-        holding = false;
-        state = cls == ClockHigh ? @"armed, no fill at the highest clock" : @"armed, no fill (the game keeps its pace)";
+        if (backoff_ticks > 0) backoff_ticks--;
+        bool push = missing && real1 >= PushGate && !backoff_ticks;
+        if (push && was != DoPush) {
+            stage = best_stage >= 0 ? best_stage : StageNarrow;
+            stage_clock = clock;
+            stuck_ticks = 0;
+            say(@"pushing (%@): %.1f game frames/s for %ld, the GPU %.0f %% busy (%.0f %% without the fill), clock "
+                @"probe %.0f us", StageNames[stage], fps1, pace, busy1 * 100, real1 * 100, clock);
+        } else if (push && clock > 0 && (stage_clock <= 0 || clock <= stage_clock * 0.9)) {
+            // A faster clock: a probe at least 10 % faster than when this fill began or last got one.
+            if (stage_clock > 0) {
+                say(@"faster clock (probe %.0f us, %.0f before) after %.1f s of %@", clock, stage_clock,
+                    stuck_ticks * (TickNs / 1e9), StageNames[stage]);
+                best_stage = stage;
+            }
+            stage_clock = clock;
+            stuck_ticks = 0;
+        } else if (push && ++stuck_ticks >= StageTicks) {
+            stuck_ticks = 0;
+            if (stage < StageWide) {
+                say(@"no faster clock after 7 s of %@ (probe %.0f us); now %@", StageNames[stage], clock,
+                    StageNames[stage + 1]);
+                stage++;
+                if (clock > 0) stage_clock = clock;
+            } else {
+                say(@"no faster clock after 7 s of %@ either (probe %.0f us): holding instead for 30 s",
+                    StageNames[stage], clock);
+                backoff_ticks = BackoffTicks;
+                push = false;
+            }
+        }
+        bool lowest = level >= 0 && level == slowest_level();
+        if (push) {
+            doing = DoPush;
+            rate_ms = 250;
+            state = [NSString stringWithFormat:@"pushing (%@)", StageNames[stage]];
+        } else if (clock > 0 && !lowest && real1 >= HoldGate) {
+            // The rate straight from what the game leaves under the aim, with a slow correction for what the gaps let
+            // through.
+            if (was != DoHold) hold_trim = 0;
+            doing = DoHold;
+            stage = StageNarrow;
+            hold_trim = fmin(fmax(hold_trim + 0.05 * (hold_target - busy1), -0.10), 0.10);
+            rate_ms = fmin(fmax((hold_target - real1 + hold_trim) * 1000, 0), 400);
+            state = [NSString stringWithFormat:@"holding about %.0f %% busy%@ (up to %.0f ms a second)",
+                                               hold_target * 100, backoff_ticks ? @", not pushing for now" : @"",
+                                               rate_ms];
+        } else {
+            doing = DoNone;
+            rate_ms = 0;
+            state = clock <= 0 ? @"not filling (no clock probe)"
+                  : lowest     ? @"not filling (the slowest clock seen)"
+                  : [NSString stringWithFormat:@"not filling (the game %@ its pace with the GPU %.0f %% busy by itself)",
+                                               missing ? @"misses" : @"keeps", real1 * 100];
+        }
     }
     publish(state);
 }

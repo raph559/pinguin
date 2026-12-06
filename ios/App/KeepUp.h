@@ -1,12 +1,17 @@
-// Keeping the GPU's clock up (builds 252-253). iOS seems to raise the GPU's clock only while it is busy more than about
-// 92 % of the time (CHANGELOG, build 251), whatever the heat (build 252's session fell to the lowest clock at `nominal`);
-// a game held at 88-91 % by its own idle gaps then stays at a low clock and misses its pace. KeepUp fills those gaps
-// with small useless GPU work: all it can while the game misses its pace below the highest clock (narrow pieces, then
-// wide ones after 7 s with no higher clock), at a middle clock with the game at its pace just enough to keep the GPU
-// about 90 % busy, at the highest not at all. NSUserDefaults "keepGPUUp": "ab" (default: filling 60 s, pausing 20 s,
-// in turn from the moment it starts, to compare in one session), "on", "off" (nothing on the GPU), or "force" (a test:
-// fills whenever frames come, 10 s on, 10 s off, each fill in turn, one of them alongside the game's work). Everything
-// it does goes to the session log, and the 5 s report says what it waits for while it does not fill.
+// Keeping the GPU's clock up (builds 252-254). iOS raises the GPU's clock when it is busy about 93 % of the time and
+// lowers it at about 89 %, whatever the heat (CHANGELOG, build 253); a game held under that by its own idle gaps (about
+// 4 ms a frame here) drops to a low clock and misses its pace. KeepUp fills those gaps with small useless GPU work:
+// - pushing: all it can while the game misses its pace with its own work keeping the GPU at least 75 % busy. Narrow
+//   pieces first, wide ones after 7 s without a faster clock, and after 7 s more, 30 s of holding instead;
+// - holding: while the game keeps its pace, enough to keep the GPU about 92 % busy, as long as the game needs that
+//   clock (its own work at least 74 % of the time, and a slower level seen). The aim moves up when the clock falls
+//   anyway and down when it rises;
+// - otherwise nothing.
+// It learns the clock's levels from its probes rather than assuming any. NSUserDefaults "keepGPUUp": "on" (default),
+// "ab" (60 s filling, 20 s pausing, in turn, to compare in one session), "off" (nothing on the GPU), or "force" (a
+// test: fills whenever frames come, 10 s on, 10 s off, each fill in turn, one of them alongside the game's work).
+// Everything it does goes to the session log, with a summary each minute by clock level; the 5 s report says what it
+// does and, while it waits, what for.
 #import <Metal/Metal.h>
 
 // The label of KeepUp's command buffers (the GPU busy time's part "fg keep").

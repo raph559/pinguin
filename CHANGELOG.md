@@ -4,6 +4,16 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 254
+
+- KeepUp (`ios/App/KeepUp.h`, `ios/App/KeepUp.m`) holds the clock instead of letting it bounce. In build 253 it took a middle clock level (probe about 834 µs) for the highest and stopped filling there, so the clock fell back within about a second.
+  - It no longer sorts the clock into lowest, middle and highest. It learns the levels from its probes (a probe within 7 % of a level joins it) and decides from the probe times and the game's own share of the GPU's time.
+  - Pushing: while the game misses its pace (over the last 2 s and over the last second) and its own work keeps the GPU at least 75 % busy, KeepUp fills all it can, at any clock. A faster clock is a probe at least 10 % faster. After 7 s of narrow pieces without one, it uses wide pieces; after 7 s more, it holds instead for 30 s.
+  - Holding: while the game keeps its pace, it fills enough to keep the GPU about 92 % busy, as long as the game's own work is at least 74 % of the time and the clock is not at the slowest level seen. The rate follows the gap between that aim and the game's own share, with a slow correction. If the clock falls while holding, the aim goes up 2 points (up to 97 %); if it rises, the aim goes down half a point (down to 86 %).
+  - Otherwise it does not fill.
+  - `on` is the default; `ab` (60 s filling, 20 s pausing) stays for measurements.
+- Session log: each clock level change that shows on two ticks in a row, with what KeepUp was doing (the first 20 in each span). A summary each minute, at each A/B switch and at each stop gives the time spent pushing, holding and not filling. For each clock level it also gives the time spent there, the game frames a second, and the GPU's busy time with and without the fill.
+
 ### Build 253
 
 - KeepUp (`ios/App/KeepUp.h`, `ios/App/KeepUp.m`) no longer waits for the phone to be warm. Build 252's session fell to the lowest clock at `nominal` heat, so KeepUp never started.
