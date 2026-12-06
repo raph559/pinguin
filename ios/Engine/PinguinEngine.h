@@ -106,6 +106,10 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (BOOL)steamInstalled;
 // The X screen size Steam gets, "WIDTHxHEIGHT"; nil for the Steam Deck's 1280x800.
 @property(nonatomic, copy) NSString *steamGeometry;
+// Steam's Deck interface (-gamepadui -steamdeck) in place of its desktop one, from the next startSteam.
+@property(nonatomic) BOOL steamDeckInterface;
+// More arguments for the Steam client, after Pinguin's, from the next startSteam; e.g. @[@"-steamos3"].
+@property(nonatomic, copy) NSArray<NSString *> *steamArguments;
 // Xtigervnc (at steamGeometry) with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Runs a small x86-64 program through the FEX-Emu that Steam installed, inside the guest root (NativeFEXTest.log).

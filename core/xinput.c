@@ -152,6 +152,45 @@ static unsigned close_property(struct close_connection *c, uint32_t window, uint
     return (uint64_t)count * (format / 8) <= (uint64_t)x11_word(reply + 4) * 4 ? count : 0;
 }
 
+enum { X_ATOM = 4, X_STRING = 31, X_WINDOW = 33, X_WM_NAME = 39 };
+
+// A window's title: _NET_WM_NAME in UTF-8, else WM_NAME. Its length, 0 for none or one longer than cap.
+static unsigned window_title(struct close_connection *c, uint32_t window, uint32_t net_wm_name, uint32_t utf8_string,
+                             uint8_t *name, size_t cap) {
+    unsigned length = utf8_string ? close_property(c, window, net_wm_name, utf8_string, 8, name, cap) : 0;
+    return length ? length : close_property(c, window, X_WM_NAME, X_STRING, 8, name, cap);
+}
+
+int pinguin_native_x11_window_titles(int fd, char *out, size_t cap) {
+    if (fd < 0 || !out || !cap) return -1;
+    out[0] = 0;
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+    struct close_connection c = {.fd = fd, .deadline_ms = monotonic_ms() + 1000};
+    uint32_t root = close_setup(&c);
+    if (!root) return -1;
+    uint32_t client_list = close_atom(&c, "_NET_CLIENT_LIST");
+    if (!client_list) return 0;  // no window manager has set it up yet
+    uint32_t net_wm_name = close_atom(&c, "_NET_WM_NAME"), utf8_string = close_atom(&c, "UTF8_STRING");
+    uint32_t windows[64];
+    unsigned n = close_property(&c, root, client_list, X_WINDOW, 32, windows, sizeof(windows));
+    size_t used = 0;
+    int count = 0;
+    for (unsigned i = 0; i < n; i++) {
+        uint8_t name[256];
+        unsigned length = window_title(&c, windows[i], net_wm_name, utf8_string, name, sizeof(name));
+        if (!length) continue;
+        if (used + length + 2 > cap) break;
+        for (unsigned j = 0; j < length; j++) out[used++] = name[j] == '\n' || !name[j] ? ' ' : (char)name[j];
+        out[used++] = '\n';
+        out[used] = 0;
+        count++;
+    }
+    return count;
+}
+
 int pinguin_native_x11_close_window(int fd, const char *title) {
     if (fd < 0 || !title || !*title) return -1;
 #ifdef SO_NOSIGPIPE
@@ -165,15 +204,13 @@ int pinguin_native_x11_close_window(int fd, const char *title) {
     uint32_t wm_protocols = close_atom(&c, "WM_PROTOCOLS"), wm_delete = close_atom(&c, "WM_DELETE_WINDOW");
     if (!client_list || !wm_protocols || !wm_delete) return -1;
     uint32_t net_wm_name = close_atom(&c, "_NET_WM_NAME"), utf8_string = close_atom(&c, "UTF8_STRING");
-    enum { X_ATOM = 4, X_STRING = 31, X_WINDOW = 33, X_WM_NAME = 39 };
     uint32_t windows[64], target = 0;
     unsigned n = close_property(&c, root, client_list, X_WINDOW, 32, windows, sizeof(windows));
     size_t title_len = strlen(title);
     for (unsigned i = 0; i < n; i++) {
         uint32_t window = windows[i];
         uint8_t name[256];
-        unsigned length = utf8_string ? close_property(&c, window, net_wm_name, utf8_string, 8, name, sizeof(name)) : 0;
-        if (!length) length = close_property(&c, window, X_WM_NAME, X_STRING, 8, name, sizeof(name));
+        unsigned length = window_title(&c, window, net_wm_name, utf8_string, name, sizeof(name));
         if (length < title_len || memcmp(name, title, title_len)) continue;
         // Matchbox appends " <2>" to the second of two windows with the same title.
         if (length > title_len + 2 && name[title_len] == ' ' && name[title_len + 1] == '<') return -1;

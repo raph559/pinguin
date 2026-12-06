@@ -135,5 +135,55 @@ class X11Tests(unittest.TestCase):
         self.get_frame(lambda d: tile_pixels(d, x, y).count(b"\x00\x00\xff") >= 3, timeout=120)
 
 
+class WindowTitleTests(unittest.TestCase):
+    """pinguin_native_x11_window_titles (core/xinput.c), which the app's sessions use to log each window that
+    appears, against matchbox's client list."""
+
+    def test_titles_of_managed_windows(self):
+        build()
+        work = Path(tempfile.mkdtemp(prefix="pinguin-titles-"))
+        # The engine's pinguin_native_connect_unix is not called here: the test connects the socket itself.
+        (work / "stub.c").write_text("int pinguin_native_connect_unix(const char *path) { (void)path; return -1; }\n")
+        library = work / "libxinput-host.so"
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", "-I", str(NATIVE / "include"),
+                        "-I", str(NATIVE / "core"), "-I", str(NATIVE / "host"), str(NATIVE / "core/xinput.c"),
+                        str(work / "stub.c"), "-o", str(library)], check=True)
+        xinput = C.CDLL(str(library))
+        xinput.pinguin_native_x11_window_titles.argtypes = [C.c_int, C.c_char_p, C.c_size_t]
+        for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+            try:
+                (ROOT / stale).unlink()
+            except FileNotFoundError:
+                pass
+        (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
+        exported = work / "X0"
+        session = pinguin_linux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+             ["/usr/bin/matchbox-window-manager", "-use_titlebar", "no"],
+             ["/usr/bin/xmessage", "-title", "Pinguin title test", "hello"]],
+            env=["DISPLAY=:0"],
+            options=["--wait-unix", "/tmp/.X11-unix/X0", "--export-unix", f"/tmp/.X11-unix/X0={exported}"])
+        output = []
+        threading.Thread(target=lambda: output.extend(session.stdout), daemon=True).start()
+        try:
+            titles = b""
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline and b"Pinguin title test\n" not in titles:
+                if session.poll() is not None:
+                    self.fail("the X session exited: " + b"".join(output).decode(errors="replace"))
+                if exported.is_socket():
+                    with socket.socket(socket.AF_UNIX) as s:
+                        s.connect(str(exported))
+                        out = C.create_string_buffer(4096)
+                        if xinput.pinguin_native_x11_window_titles(s.fileno(), out, len(out)) > 0:
+                            titles = out.value
+                time.sleep(1)
+            self.assertIn(b"Pinguin title test\n", titles, b"".join(output).decode(errors="replace"))
+        finally:
+            session.terminate()
+            session.wait(timeout=30)
+
+
 if __name__ == "__main__":
     unittest.main()

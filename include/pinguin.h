@@ -116,6 +116,10 @@ void pinguin_native_x11_input_close(void);
 // Requests WM_DELETE_WINDOW on a unique viewable client window with this exact title. Use a fresh connected X11 fd.
 // Returns 0 after the server accepts the event, -1 if unsafe, unsupported, or unanswered within one second.
 int pinguin_native_x11_close_window(int fd, const char *title);
+// The titles of the window manager's client windows (_NET_CLIENT_LIST), each followed by a newline, into out (cap
+// bytes, NUL-terminated). Use a fresh connected X11 fd. Returns how many, 0 before a window manager runs, -1 if the
+// server does not answer within one second.
+int pinguin_native_x11_window_titles(int fd, char *out, size_t cap);
 int pinguin_native_x11_key(uint32_t keysym, int pressed);
 int pinguin_native_x11_button(int button, int pressed);
 int pinguin_native_x11_motion(int dx, int dy);

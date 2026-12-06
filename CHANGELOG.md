@@ -17,6 +17,8 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - Logs start with the app's name and version from its `Info.plist`, then the Pinguin commit (`Pinguin.version`, written by `guest_root()`). The JIT message names the app.
 - Renamed the API and its tools. The header is `include/pinguin.h`. Functions and types take `pinguin_` instead of `md_` (`pinguin_native_run`, `pinguin_rfb_new`), macros and environment variables `PINGUIN_` instead of `MD_` (`PINGUIN_NATIVE_CACHE`, `PINGUIN_NATIVE_TRACE_ERRORS`, `PINGUIN_ZINK_EAGER_FLUSH`, `PINGUIN_KK_NO_ARCHIVE`), and the guest stubs' host entry points `hostcall_` instead of `mdh_`. `MDRFB` and `MDFrame` are `PinguinRFB` and `PinguinFrame`. The Linux runner is `pinguin-linux`, and log lines start with `PINGUIN` instead of `MD NATIVE`.
 - The Mesa the app ships carries Mesa's per-program defaults (`share/drirc.d`) and an empty `etc/drirc`, which Mesa had reported missing.
+- `steamDeckInterface` starts Steam with its Deck interface (`-gamepadui -steamdeck`) instead of the desktop one, and `steamArguments` adds arguments to the client. The session log says which interface it started.
+- Each X session logs every window title the window manager lists when it appears (`window: Steam`), so the log shows when a program's window came up. `pinguin_native_x11_window_titles()` reads those titles.
 - The x86 crash reporter is preloaded through FEX's `Env` option, so only x86 programs load it. ARM64 programs in an x86 session, FEX among them, had each printed that they could not preload it.
 
 ## 1.0.0 (2026-12-06)

@@ -1085,6 +1085,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
                 [self emit:@"controller as keyboard and mouse: the X server did not answer"];
             else
                 pinguin_gamepad_session_opened();
+            [self watchWindows:session];
         }
         if (self->_generation != session) { close(fd); return; }
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
@@ -1132,6 +1133,32 @@ static void release_metal_heap_texture(void *mtl_texture) {
 }
 
 - (BOOL)hasRunningGuests { return _running > 0; }
+
+// Logs each window title the window manager lists when it appears ("window: Steam"), stamped like every line, so the
+// log says when a program's window came up. Looks once a second until the session stops.
+- (void)watchWindows:(unsigned)session {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSSet<NSString *> *shown = [NSSet set];
+        char titles[4096];
+        while (self->_generation == session) {
+            int fd = pinguin_native_connect_unix("/tmp/.X11-unix/X0");
+            int count = fd >= 0 ? pinguin_native_x11_window_titles(fd, titles, sizeof(titles)) : -1;
+            if (fd >= 0) close(fd);
+            if (count >= 0) {
+                NSString *text = [[NSString alloc] initWithBytes:titles length:strlen(titles)
+                                                        encoding:NSUTF8StringEncoding]
+                    ?: [[NSString alloc] initWithCString:titles encoding:NSISOLatin1StringEncoding];
+                NSMutableSet<NSString *> *now = [NSMutableSet set];
+                for (NSString *title in [text componentsSeparatedByString:@"\n"])
+                    if (title.length) [now addObject:title];
+                for (NSString *title in now)
+                    if (![shown containsObject:title]) [self emit:[@"window: " stringByAppendingString:title]];
+                shown = now;
+            }
+            sleep(1);
+        }
+    });
+}
 
 - (void)startMinesWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startX11Clients:@[@[@"/opt/pinguin/xdemineur", @"-geometry", @"24x14+135+50", @"-m", @"45"]] env:@[]
@@ -1408,8 +1435,15 @@ static void release_metal_heap_texture(void *mtl_texture) {
     BOOL useMesa = (settings & PinguinBenchMesa) != 0;
     [self linkSteamSDKs:root.path];
     [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
-    [self startX11Clients:@[@[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
-                              @"-cef-ozone-platform=x11", @"-cef-disable-gpu"]]
+    NSMutableArray<NSString *> *client = [@[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
+                                            @"-cef-ozone-platform=x11", @"-cef-disable-gpu"] mutableCopy];
+    // The Deck's interface, as SteamOS starts it but without gamescope: -gamepadui is the full-screen interface,
+    // -steamdeck has the client behave as on a Deck. SteamOS also passes -steamos3 and -steampal, which expect its
+    // system services; an app can add them with steamArguments.
+    if (self.steamDeckInterface) [client addObjectsFromArray:@[@"-gamepadui", @"-steamdeck"]];
+    if (self.steamArguments) [client addObjectsFromArray:self.steamArguments];
+    NSString *interface = self.steamDeckInterface ? @"Deck" : @"desktop";
+    [self startX11Clients:@[client]
                  together:NO
                       env:@[@"PATH=/opt/pinguin/steam-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                             @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
@@ -1426,6 +1460,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
                             [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/steamrtarm64:%@/steamrtarm64/panorama", steam, steam]]
                        gl:YES
                   prepare:^BOOL(NSURL *prepared) {
+                      [self emit:[@"Steam interface: " stringByAppendingString:interface]];
                       [self linkSteamSDKs:prepared.path];
                       if (![self checkGLXSettings:settings root:prepared]) return NO;
                       if (![self fexInstalled:prepared]) {
