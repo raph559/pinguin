@@ -448,6 +448,13 @@ static void watch(GCController *controller) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
     if (!pad) return;
     controller.handlerQueue = dispatch_get_main_queue();
+    // iOS keeps the Home (PS, Xbox) button for its games overlay and Share/View for screenshots and recordings
+    // unless the app asks for them; Linux programs read them as MODE and SELECT.
+    for (GCControllerButtonInput *button in @[pad.buttonHome ?: NSNull.null, pad.buttonOptions ?: NSNull.null,
+                                               pad.buttonMenu]) {
+        if ([button isKindOfClass:GCControllerButtonInput.class])
+            button.preferredSystemGestureState = GCSystemGestureStateDisabled;
+    }
     if (active_pad && active_pad != pad) release_on_main();
     active_pad = pad;
     uint8_t init_rt = (uint8_t)(pad.rightTrigger.value * 255);
