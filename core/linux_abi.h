@@ -4,6 +4,9 @@
 
 struct pinguin_linux_timespec { int64_t tv_sec; int64_t tv_nsec; };
 
+// The guest's user and group: getuid() and getgid() return it, and the app's own files belong to it (stat).
+enum { PINGUIN_GUEST_UID = 1000 };
+
 struct pinguin_linux_stat {
     uint64_t st_dev;
     uint64_t st_ino;

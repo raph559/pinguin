@@ -111,7 +111,7 @@ SYS(personality) {
     return old;
 }
 
-SYS(getuid) { UNUSED_ARGS; return 1000; }
+SYS(getuid) { UNUSED_ARGS; return PINGUIN_GUEST_UID; }
 SYS(getresuid) { UNUSED_ARGS; uint32_t *r = G(a0), *e = G(a1), *s = G(a2); *r = *e = *s = 1000; return 0; }
 SYS(setid) { UNUSED_ARGS; return 0; }
 SYS(getgroups) { UNUSED_ARGS; if (a0 >= 1) *(uint32_t *)G(a1) = 1000; return 1; }

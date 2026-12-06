@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 PINGUIN_TEST(jit_executes) {
     pinguin_jit_region region;
@@ -51,4 +52,19 @@ PINGUIN_TEST(page_size_power_of_two) {
 
 PINGUIN_TEST(hwcap_clears_cpuid) {
     PINGUIN_EXPECT_EQ(pinguin_host_hwcap() & (1u << 11), 0);
+}
+
+// The runner's own files belong to the guest user whatever the host calls it; other owners stay as they are.
+PINGUIN_TEST(own_files_belong_to_the_guest_user) {
+    struct stat own = {.st_uid = getuid(), .st_gid = getgid()}, other = {.st_uid = getuid() + 1, .st_gid = getgid() + 1};
+    struct pinguin_linux_stat out;
+    pinguin_host_stat_to_linux(&own, &out);
+    PINGUIN_EXPECT_EQ(out.st_uid, PINGUIN_GUEST_UID);
+    PINGUIN_EXPECT_EQ(out.st_gid, PINGUIN_GUEST_UID);
+    pinguin_host_stat_to_linux(&other, &out);
+    PINGUIN_EXPECT_EQ(out.st_uid, getuid() + 1);
+    PINGUIN_EXPECT_EQ(out.st_gid, getgid() + 1);
+    struct pinguin_linux_statx x;
+    pinguin_host_stat_to_statx(&own, &x);
+    PINGUIN_EXPECT_EQ(x.stx_uid, PINGUIN_GUEST_UID);
 }

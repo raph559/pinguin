@@ -233,10 +233,16 @@ int pinguin_host_open_flags(int l) {
     return h;
 }
 
+// The app's own files are the guest user's. iOS has them owned by mobile (501), which is not who getuid() says the
+// guest is, and programs refuse a home directory owned by someone else (PulseAudio: "Home directory not accessible").
+static uint32_t guest_id(uint32_t host, uint32_t own) {
+    return host == own ? PINGUIN_GUEST_UID : host;
+}
+
 void pinguin_host_stat_to_linux(const struct stat *s, struct pinguin_linux_stat *out) {
     *out = (struct pinguin_linux_stat){
         .st_dev = (uint64_t)s->st_dev, .st_ino = s->st_ino, .st_mode = s->st_mode, .st_nlink = s->st_nlink,
-        .st_uid = s->st_uid, .st_gid = s->st_gid, .st_rdev = (uint64_t)s->st_rdev, .st_size = s->st_size,
+        .st_uid = guest_id(s->st_uid, getuid()), .st_gid = guest_id(s->st_gid, getgid()), .st_rdev = (uint64_t)s->st_rdev, .st_size = s->st_size,
         .st_blksize = s->st_blksize, .st_blocks = s->st_blocks,
         .st_atim = {s->st_atimespec.tv_sec, s->st_atimespec.tv_nsec},
         .st_mtim = {s->st_mtimespec.tv_sec, s->st_mtimespec.tv_nsec},

@@ -121,10 +121,15 @@ int pinguin_host_open_flags(int linux_flags) {
     return linux_flags;
 }
 
+// The runner's own files are the guest user's, as on iOS (host_darwin.c).
+static uint32_t guest_id(uint32_t host, uint32_t own) {
+    return host == own ? PINGUIN_GUEST_UID : host;
+}
+
 void pinguin_host_stat_to_linux(const struct stat *s, struct pinguin_linux_stat *out) {
     *out = (struct pinguin_linux_stat){
         .st_dev = s->st_dev, .st_ino = s->st_ino, .st_mode = s->st_mode, .st_nlink = (uint32_t)s->st_nlink,
-        .st_uid = s->st_uid, .st_gid = s->st_gid, .st_rdev = s->st_rdev, .st_size = s->st_size,
+        .st_uid = guest_id(s->st_uid, getuid()), .st_gid = guest_id(s->st_gid, getgid()), .st_rdev = s->st_rdev, .st_size = s->st_size,
         .st_blksize = (int32_t)s->st_blksize, .st_blocks = s->st_blocks,
         .st_atim = {s->st_atim.tv_sec, s->st_atim.tv_nsec},
         .st_mtim = {s->st_mtim.tv_sec, s->st_mtim.tv_nsec},
@@ -135,7 +140,7 @@ void pinguin_host_stat_to_linux(const struct stat *s, struct pinguin_linux_stat 
 void pinguin_host_stat_to_statx(const struct stat *s, struct pinguin_linux_statx *out) {
     *out = (struct pinguin_linux_statx){
         .stx_mask = 0x7ff, .stx_blksize = (uint32_t)s->st_blksize, .stx_nlink = (uint32_t)s->st_nlink,
-        .stx_uid = s->st_uid, .stx_gid = s->st_gid, .stx_mode = (uint16_t)s->st_mode, .stx_ino = s->st_ino,
+        .stx_uid = guest_id(s->st_uid, getuid()), .stx_gid = guest_id(s->st_gid, getgid()), .stx_mode = (uint16_t)s->st_mode, .stx_ino = s->st_ino,
         .stx_size = (uint64_t)s->st_size, .stx_blocks = (uint64_t)s->st_blocks,
         .stx_atime = {s->st_atim.tv_sec, (uint32_t)s->st_atim.tv_nsec},
         .stx_btime = {s->st_mtim.tv_sec, (uint32_t)s->st_mtim.tv_nsec},
