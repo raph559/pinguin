@@ -4,7 +4,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 ## Unreleased
 
-- Removed the test app `ios/App` (the home screen, its menus and the bench). Its code is at commit e9611e1.
+- Removed the test app `ios/App` (the home screen, its menus and the bench). Its code is at commit e914138.
 - The shared iOS code is now in `ios/Engine/` (`PinguinEngine`, `Screen`, `FrameGen`, `KeepUp`, `AudioOut`, `Gamepad` and the rest), with no behaviour change. `Screen` has its own header, and `ScreenInstall()` makes a `Screen` the engine's Vulkan presenter.
 - `ios/tools/package.py` keeps the helpers an app's packager calls (`apple_sdk()`, `ios_compiler()`, `guest_root()`, `embed_graphics()`, `mesa_digest()`) and `--check`, which compiles `ios/Engine` and the engine for iOS and writes nothing. `--version`, `--build`, `--mesa` and `--stock-mesa` are gone.
 - `tools/session.py` builds the RFB client from `ios/Engine/RFB.c` instead of a path outside the repository.
