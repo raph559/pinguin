@@ -11,6 +11,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - Pinguin's files in the guest root are under `/opt/pinguin`, and Mesa is built with that prefix. The guest's host name is `pinguin` and `uname` reports `6.6.0-pinguin`.
 - The build cache is `~/.cache/pinguin` (`MD_NATIVE_CACHE`), with downloaded packages and images in its `downloads/`.
 - `tools/host-toolchain.sh` skips the guest root when its image is missing, and `tools/bench-world/bench_world.py` writes to the cache by default.
+- `tools/mesa/build-mesa.sh --release` builds the Mesa the app ships, as `mesa-pinguin-release.tar`. Its `Mesa-source.txt` lists each zink patch applied from `tools/mesa/patches/`.
 
 ## 1.0.0 (2026-12-06)
 

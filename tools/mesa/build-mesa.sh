@@ -11,7 +11,6 @@ source_url=https://archive.mesa3d.org/$name
 source_cache=$cache/mesa-pinguin
 archive=$source_cache/$name
 output=$cache/mesa-pinguin.tar
-release_revision=f524ffc3d64eb8b88739cfe1b4f6035f9bfdff31
 ubuntu_version=$version-1ubuntu0.3
 ubuntu_sha256=fd7e379e86b8e4bc58b9910006ce4fce102722a9fb711f292c1d20b0301a77ff
 ubuntu_name=mesa_$ubuntu_version.debian.tar.xz
@@ -89,9 +88,10 @@ cp "$work/src/docs/license.rst" "$stage/Mesa-license.rst"
 printf 'Mesa %s\n%s\nSHA256 %s\nPatch: tools/mesa/pinguin-async-present.patch\n' \
     "$version" "$source_url" "$sha256" > "$stage/Mesa-source.txt"
 if ((${#patches[@]})); then
-    printf 'Ubuntu source patches: %s\nSHA256 %s\nupstream Zink patches: %s\n' \
-        "$ubuntu_url" "$ubuntu_sha256" \
-        "tools/mesa/patches" >> "$stage/Mesa-source.txt"
+    printf 'Ubuntu source patches: %s\nSHA256 %s\n' "$ubuntu_url" "$ubuntu_sha256" >> "$stage/Mesa-source.txt"
+    for driver_patch in "${patches[@]}"; do
+        printf 'Zink patch: tools/mesa/patches/%s\n' "${driver_patch##*/}" >> "$stage/Mesa-source.txt"
+    done
 fi
 printf 'Build: GCC 15 ARM64 cross, Meson release, Zink and softpipe; GLX/GBM, no bundled Vulkan or LLVM.\n' \
     >> "$stage/Mesa-source.txt"

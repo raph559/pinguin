@@ -13,9 +13,9 @@ It writes `mesa-pinguin-release.tar` to `MD_NATIVE_CACHE` (default `~/.cache/pin
 
 ## What's in the archive
 
-Both builds start from the same upstream Mesa 26.0.8 tarball as Ubuntu's Mesa 26.0.8-1ubuntu0.3 and apply `pinguin-async-present.patch`. `--release` also applies Ubuntu's patch series, then every patch in `tools/mesa/patches/`, among them upstream's two zink fixes for sampler-view rebinding and depth/stencil aspects.
+Both builds start from the same upstream Mesa 26.0.8 tarball as Ubuntu's Mesa 26.0.8-1ubuntu0.3 and apply `pinguin-async-present.patch`. `--release` also applies Ubuntu's patch series, then every patch in `tools/mesa/patches/`. Two of them, 0004 and 0005, are zink fixes by other authors, for sampler-view rebinding and depth/stencil aspects; each patch names its author. `Mesa-source.txt` in the archive lists the patches applied.
 
-The archive has ARM64 GLX, GBM and DRI libraries for zink and softpipe, built with GCC 15.2.0 and Meson's release optimization (`-O3 -DNDEBUG`, no LTO). It has no LLVM, EGL, video codecs or Vulkan driver. The guest root's own `+release1` Mesa, built from Ubuntu's packaging recipe with Debian's build flags, links LLVM 21.1 and includes several other drivers. On iOS, Pinguin's Vulkan loader forwards Vulkan to KosmicKrisp (Mesa's Vulkan-on-Metal 4 driver, built by `tools/kosmickrisp/build-kosmickrisp.sh`).
+The archive has ARM64 GLX, GBM and DRI libraries for zink and softpipe, built with GCC 15.2.0 and Meson's release optimization (`-O3 -DNDEBUG`, no LTO). It has no LLVM, EGL, video codecs or Vulkan driver. The guest root's own Mesa package, built from Ubuntu's packaging recipe with Debian's build flags, links LLVM 21.1 and includes several other drivers. On iOS, Pinguin's Vulkan loader forwards Vulkan to KosmicKrisp (Mesa's Vulkan-on-Metal 4 driver, built by `tools/kosmickrisp/build-kosmickrisp.sh`).
 
 ## How the engine uses it
 

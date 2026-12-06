@@ -170,7 +170,7 @@ def mesa_digest(archive):
                 raise RuntimeError(f"Mesa archive does not have an ARM64 shared library at {library}: {archive}")
         if archive == RELEASE_MESA:
             source = names.get("Mesa-source.txt")
-            if not source or not source.isfile() or b"upstream Zink patches:" not in tar.extractfile(source).read():
+            if not source or not source.isfile() or b"Zink patch: " not in tar.extractfile(source).read():
                 raise RuntimeError(f"The release Mesa archive needs the distro patches. Rebuild {archive} with "
                                    "bash tools/mesa/build-mesa.sh --release.")
     with archive.open("rb") as source:
