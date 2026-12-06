@@ -89,6 +89,9 @@ void pinguin_native_set_fast_hostcall_timing(int enabled);
 void pinguin_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(size_t index));
 // How many times host function `index` was called in the window the last pinguin_native_hostcall_report closed.
 uint64_t pinguin_native_hostcall_window_calls(size_t index);
+// The six Linux system calls made most often since the last report: "name N x, T ms; ..." into out, the time
+// including waiting (futex, ppoll). Empty when none was made.
+void pinguin_native_syscall_report(char *out, size_t cap);
 
 // The state of the virtual Xbox 360 controller at /dev/input/event0. Sticks point as Linux's do (down and right are
 // positive), triggers are 0 to 255, the d-pad is -1, 0 or 1 in each direction.

@@ -108,6 +108,9 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 @property(nonatomic, copy) NSString *steamGeometry;
 // Steam's Deck interface (-gamepadui -steamdeck) in place of its desktop one, from the next startSteam.
 @property(nonatomic) BOOL steamDeckInterface;
+// Steam's web helper (Chromium) draws with OpenGL on zink instead of on the CPU (-cef-disable-gpu), from the next
+// startSteam.
+@property(nonatomic) BOOL steamWebHelperGPU;
 // More arguments for the Steam client, after Pinguin's, from the next startSteam; e.g. @[@"-steamos3"].
 @property(nonatomic, copy) NSArray<NSString *> *steamArguments;
 // Xtigervnc (at steamGeometry) with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).

@@ -117,6 +117,39 @@ static const uint8_t low_ptr_args[MAX_SYSCALL] = {
     [439] = 0x02, [441] = 0x1a,
 };
 
+// Calls of each Linux system call since the last report (pinguin_native_syscall_report), and the time spent in them,
+// waiting included: a futex or ppoll that blocks takes long and uses little of a core.
+static struct { _Atomic uint64_t calls, ns; } timing[MAX_SYSCALL];
+
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+void pinguin_native_syscall_report(char *out, size_t cap) {
+    enum { TOP = 6 };
+    struct { unsigned nr; uint64_t calls, ns; } top[TOP + 1] = {{0, 0, 0}};
+    for (unsigned nr = 0; nr < MAX_SYSCALL; nr++) {
+        uint64_t calls = atomic_exchange(&timing[nr].calls, 0), ns = atomic_exchange(&timing[nr].ns, 0);
+        if (!calls) continue;
+        for (int k = 0; k < TOP; k++) {
+            if (calls <= top[k].calls) continue;
+            memmove(&top[k + 1], &top[k], (size_t)(TOP - 1 - k) * sizeof(top[0]));
+            top[k].nr = nr;
+            top[k].calls = calls;
+            top[k].ns = ns;
+            break;
+        }
+    }
+    size_t n = 0;
+    out[0] = 0;
+    for (int k = 0; k < TOP && top[k].calls && n + 64 < cap; k++)
+        n += (size_t)snprintf(out + n, cap - n, "%s%s %llu x, %.0f ms", k ? "; " : "",
+                              names[top[k].nr] ? names[top[k].nr] : "?", (unsigned long long)top[k].calls,
+                              top[k].ns / 1e6);
+}
+
 long pinguin_syscall(pinguin_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
     if (nr == PINGUIN_SYS_HOSTCALL) return pinguin_hostcall(ctx);
@@ -143,7 +176,10 @@ long pinguin_syscall(pinguin_ctx *ctx) {
                 if (mask & (1u << k)) args[k] = pinguin_mm_low_to_host(p, args[k]);
         }
         ctx->thread->in_syscall = (int)nr + 1;
+        uint64_t began = now_ns();
         long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
+        atomic_fetch_add_explicit(&timing[nr].calls, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&timing[nr].ns, now_ns() - began, memory_order_relaxed);
         ctx->thread->in_syscall = 0;
         ctx->thread->syscall_interrupted = r == -PINGUIN_EINTR && nr != 139 && nr != 133;
         pinguin_wait_done(ctx);

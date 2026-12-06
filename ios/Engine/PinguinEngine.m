@@ -1418,6 +1418,11 @@ static void release_metal_heap_texture(void *mtl_texture) {
         char calls[400];
         pinguin_native_hostcall_report(calls, sizeof(calls), pinguin_vk_host_call_name);
         if (calls[0]) [self emit:[@"host calls, 10 s: " stringByAppendingString:@(calls)]];
+        // Which Linux calls the "busy" rate is made of: a profile that puts a thread in the iOS kernel says how long,
+        // this says doing what.
+        char linux_calls[400];
+        pinguin_native_syscall_report(linux_calls, sizeof(linux_calls));
+        if (linux_calls[0]) [self emit:[@"system calls, 10 s: " stringByAppendingString:@(linux_calls)]];
         // What the frames ask of the GPU besides pixels: submits, passes and what those load and store, barriers.
         char vk[1536];
         if (drawCounters && calls[0]) {
@@ -1493,28 +1498,40 @@ static void release_metal_heap_texture(void *mtl_texture) {
     [self linkSteamSDKs:root.path];
     [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
     NSMutableArray<NSString *> *client = [@[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
-                                            @"-cef-ozone-platform=x11", @"-cef-disable-gpu"] mutableCopy];
+                                            @"-cef-ozone-platform=x11"] mutableCopy];
+    // Without steamWebHelperGPU, Chromium draws Steam's interface on the CPU.
+    if (!self.steamWebHelperGPU) [client addObject:@"-cef-disable-gpu"];
     // The Deck's interface, as SteamOS starts it but without gamescope: -gamepadui is the full-screen interface,
     // -steamdeck has the client behave as on a Deck. SteamOS also passes -steamos3 and -steampal, which expect its
     // system services; an app can add them with steamArguments.
     if (self.steamDeckInterface) [client addObjectsFromArray:@[@"-gamepadui", @"-steamdeck"]];
     if (self.steamArguments) [client addObjectsFromArray:self.steamArguments];
-    NSString *interface = self.steamDeckInterface ? @"Deck" : @"desktop";
+    NSString *interface = [NSString stringWithFormat:@"%@, web helper on the %@",
+                                                     self.steamDeckInterface ? @"Deck" : @"desktop",
+                                                     self.steamWebHelperGPU ? @"GPU (zink)" : @"CPU"];
+    // Pinguin's libvulkan first: Steam's GPU topology query found no driver through the Linux loader
+    // (CVulkanTopology: failed create vulkan instance: -9).
+    NSString *libraries = [NSString stringWithFormat:@"/opt/pinguin/vk:%@/steamrtarm64:%@/steamrtarm64/panorama",
+                                                     steam, steam];
+    // The web helper's OpenGL is then Mesa's zink, as for X11 programs (glx_environment).
+    NSArray<NSString *> *graphics = self.steamWebHelperGPU ? glx_environment(libraries, settings)
+                                                           : @[[@"LD_LIBRARY_PATH=" stringByAppendingString:libraries]];
+    NSArray<NSString *> *env = @[
+        @"PATH=/opt/pinguin/steam-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
+        // Chromium in one process: every guest process shares the app's address space, and each
+        // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
+        // V8 keeps its JIT: --jitless (build 30) took the sign-in window from 2 min 42 s
+        // to 4 min 46 s after Steam started.
+        @"PINGUIN_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --disable-smooth-scrolling --disable-background-networking --disable-component-update --disable-features=MediaRouter,OptimizationHints,Translate",
+        // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
+        // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
+        @"MALLOC_ARENA_MAX=2",
+        useMesa ? @"PINGUIN_MESA=1" : @"PINGUIN_MESA=0",
+        PinguinLowInputLag() ? @"PINGUIN_LOW_INPUT_LAG=1" : @"PINGUIN_LOW_INPUT_LAG=0"];
     [self startX11Clients:@[client]
                  together:NO
-                      env:@[@"PATH=/opt/pinguin/steam-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                            @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
-                            // Chromium in one process: every guest process shares the app's address space, and each
-                            // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
-                            // V8 keeps its JIT: --jitless (build 30) took the sign-in window from 2 min 42 s
-                            // to 4 min 46 s after Steam started.
-                            @"PINGUIN_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --disable-smooth-scrolling --disable-background-networking --disable-component-update --disable-features=MediaRouter,OptimizationHints,Translate",
-                            // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
-                            // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
-                            @"MALLOC_ARENA_MAX=2",
-                            useMesa ? @"PINGUIN_MESA=1" : @"PINGUIN_MESA=0",
-                            PinguinLowInputLag() ? @"PINGUIN_LOW_INPUT_LAG=1" : @"PINGUIN_LOW_INPUT_LAG=0",
-                            [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/steamrtarm64:%@/steamrtarm64/panorama", steam, steam]]
+                      env:[env arrayByAddingObjectsFromArray:graphics]
                        gl:YES
                   prepare:^BOOL(NSURL *prepared) {
                       [self emit:[@"Steam interface: " stringByAppendingString:interface]];
