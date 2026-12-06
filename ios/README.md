@@ -13,14 +13,16 @@ Each `PinguinEngine` method starts one:
 - `runSelfTestWithLine:done:` runs the M1 self-test and the host register probes.
 - `startMinesWithLine:attach:` runs `Xtigervnc` with `xdemineur`. `startDesktopWithLine:attach:` adds `matchbox-window-manager`, GL gears and `xmessage` beside it.
 - `startGearsWithLine:attach:` runs `es2_info` and `es2gears_x11`, drawing through ANGLE on Metal.
-- `startCubeWithLine:attach:` runs Khronos's `vkcube` on KosmicKrisp. `startX86CubeWithLine:attach:` runs the PC's `vkcube` from Steam's runtime under FEX, whose Vulkan thunk passes its calls to the same library.
+- `startCubeWithLine:attach:` runs Khronos's `vkcube` on KosmicKrisp. `startX86CubeWithLine:attach:` runs the PC's `vkcube` under FEX, whose Vulkan thunk passes its calls to the same library.
 - `runVulkanTestWithLine:done:` checks the guest's Vulkan 1.4 on KosmicKrisp without a window: it lists the GPU and has it fill a buffer. It then runs the PC's `vulkaninfo` through FEX's Vulkan thunk and checks that a PC program that crashes says where (`selftest/x86crash.c`, preloaded into x86 programs).
 - `startOpenGLWithLine:attach:` runs `gldepth`, which reads back whether the depth test works, then `glxinfo` and `glxgears` on Mesa's zink, which draws OpenGL with the guest's Vulkan: as ARM64 programs for 10 s, then as PC programs under FEX, whose `libGL` is FEX's thunk to the same Mesa, until stopped. The log says which driver each one got. On a PC, `tests/test_native_vk.py` covers the ARM64 half on lavapipe.
-- `runFEXTestWithLine:done:` runs a small x86-64 program through the FEX-Emu that Steam installed, inside the guest root.
+- `runFEXTestWithLine:done:` runs x86-64 programs through FEX: one without libraries, then the PC's `uname`, `bash`, `openssl` and `python3` and Pinguin's own test programs, then a stock Unity game in batch mode when one is installed.
 - `startJavaWithLine:attach:` runs Mojang's x86 Java 8 under FEX, started by a position-independent copy of its launcher (`selftest/java_launcher.c`): its version, then a small program, interpreted and then compiled, that computes, fills the heap from four threads and starts another program. Java comes in `java-test.tar`, which `device.py --java` copies to the phone and the engine unpacks.
 - `startMinecraftWithLine:attach:` runs Minecraft 1.7.10 on that Java the way a Linux PC does: Mojang's own jars, x86 natives and assets from `minecraft.tar`, with a `launch.json` naming the classpath, OpenGL through FEX's thunk to zink, offline under a placeholder name. When `mc1710/launch-play.json` (same fields) is there, it runs instead, for a player's own setup such as a jar mod. A bench run (`benchMinecraft`) always uses `launch.json`.
 - `startGodotGameWithLine:attach:` runs the first installed Godot game with a position-independent build of its engine (`tools/build-godot.sh`) under FEX.
 - `installSteamWithLine:done:` downloads Valve's ARM64 Linux Steam client into the guest's home, and `startSteamWithLine:attach:` runs it. When a game starts, x86 games go through `steam/x86-exec`, and `steam/compat-exec` takes the place of the `FEX-Emu`, Steam Linux Runtime and `pressure-vessel-wrap` wrappers. While the game runs, `compat-exec` also lowers the priority of `steamwebhelper` and `steam` with `steam/renice`.
+
+The x86 tests (the x86 cube, the x86 halves of the Vulkan and OpenGL tests, and the FEX test) use the x86 root made from Steam's Linux runtime once Steam has installed it with its first game. Until then they use Pinguin's own x86 root (`tools/x86root`), which has those programs in `/opt/tests`.
 
 A session's log is `NativeSession.log`, and the three before it are kept (`.1.log` to `.3.log`).
 

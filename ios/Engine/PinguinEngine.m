@@ -33,11 +33,14 @@ static NSString *const NativeRootStamp = @"NativeRoot.version";
 // The folder Pinguin runs FEX from, which holds the app's own build of FEX and FEXServer (Steam's version, with the
 // fixes on the pinguin branch of github.com/raph559/FEX) and links to its thunks, all from /opt/pinguin/fex; the PC
 // (x86-64) root Steam's games run with, made from Steam's Linux runtime; and Pinguin's own, Debian's libraries for the
-// x86 programs that are not Steam's, such as Java (tools/x86root) (guest paths).
+// x86 programs that are not Steam's, such as Java, with the programs the x86 tests run before Steam's runtime is
+// installed in a folder of their own (tools/x86root) (guest paths).
 static NSString *const FEXDirectory = @"/home/deck/.pinguin-fex";
 static NSString *const BundledFEXDirectory = @"/opt/pinguin/fex";
 static NSString *const FEXRootPath = @"/home/deck/.fexroot";
 static NSString *const X86RootPath = @"/opt/pinguin/x86root";
+static NSString *const X86ToolsPath = @"/opt/pinguin/x86root/opt/tests";
+static NSString *const SteamRuntimePath = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
 
 // env with Pinguin's own x86 root in place of the one made from Steam's runtime.
 static NSArray<NSString *> *with_x86_root(NSArray<NSString *> *env) {
@@ -45,6 +48,21 @@ static NSArray<NSString *> *with_x86_root(NSArray<NSString *> *env) {
     NSUInteger at = [out indexOfObject:[@"FEX_ROOTFS=" stringByAppendingString:FEXRootPath]];
     if (at != NSNotFound) out[at] = [@"FEX_ROOTFS=" stringByAppendingString:X86RootPath];
     return out;
+}
+
+// with_x86_root, and the libraries only the x86 tests' programs use on the loader's search path.
+static NSArray<NSString *> *with_x86_tools(NSArray<NSString *> *env) {
+    NSMutableArray<NSString *> *out = [with_x86_root(env) mutableCopy];
+    for (NSUInteger i = 0; i < out.count; i++)
+        if ([out[i] hasPrefix:@"LD_LIBRARY_PATH="]) out[i] = [out[i] stringByAppendingFormat:@":%@/lib", X86ToolsPath];
+    return out;
+}
+
+// The app's name, for messages that tell the player what to do.
+static NSString *app_name(void) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    return [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: [bundle objectForInfoDictionaryKey:@"CFBundleName"]
+        ?: @"the app";
 }
 
 // Set once guest code has run: the JIT region is authorized for the rest of the launch, though the debugger that
@@ -293,10 +311,16 @@ static long frame_rate(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ if (sink) sink(line); });
 }
 
+// The app's name and version, then the Pinguin commit it was built with (Pinguin.version, from ios/tools/package.py).
 - (void)emitBuild {
     NSBundle *bundle = NSBundle.mainBundle;
-    [self emit:[NSString stringWithFormat:@"Pinguin %@ (%@)", [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
-                                          [bundle objectForInfoDictionaryKey:@"CFBundleVersion"]]];
+    NSURL *version = [bundle URLForResource:@"Pinguin" withExtension:@"version"];
+    NSString *commit = version ? [NSString stringWithContentsOfURL:version encoding:NSUTF8StringEncoding error:NULL] : nil;
+    commit = [commit stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    [self emit:[NSString stringWithFormat:@"%@ %@ (%@), Pinguin %@", app_name(),
+                                          [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
+                                          [bundle objectForInfoDictionaryKey:@"CFBundleVersion"],
+                                          commit.length ? commit : @"(commit unknown)"]];
 }
 
 - (void)dumpState {
@@ -379,7 +403,7 @@ static long frame_rate(void) {
     // The debugger leaves once it has authorised the code memory reserved as the app opened: wait for that.
     if (code_memory) dispatch_group_wait(code_memory, DISPATCH_TIME_FOREVER);
     if (code_memory_authorised || process_traced()) return YES;
-    [self emit:@"FAIL jit: reopen Pinguin with Launch with JIT in LiveContainer"];
+    [self emit:[NSString stringWithFormat:@"FAIL jit: reopen %@ with Launch with JIT in LiveContainer", app_name()]];
     return NO;
 }
 
@@ -489,16 +513,22 @@ static long frame_rate(void) {
     if (jit[0]) [self emit:@(jit)];
 }
 
+// The newest platform of Steam's Linux runtime 4 on the device, or nil before Steam has installed it.
+- (NSString *)steamRuntimePlatform:(NSURL *)root {
+    NSString *platform = nil;
+    for (NSString *name in [NSFileManager.defaultManager
+             contentsOfDirectoryAtPath:[root.path stringByAppendingString:SteamRuntimePath] error:nil])
+        if ([name hasPrefix:@"steamrt4_platform_"] &&
+            (!platform || [name compare:platform options:NSNumericSearch] == NSOrderedDescending))
+            platform = name;
+    return platform;
+}
+
 // The PC (x86-64) root FEX looks libraries up in: Steam's Linux runtime, assembled from its manifest with cloned
 // files, which take no space (RuntimeRoot.c), and kept until Steam installs another version.
 - (BOOL)prepareFEXRoot:(NSURL *)root path:(NSString *)rootfs {
     NSFileManager *files = NSFileManager.defaultManager;
-    NSString *runtime = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
-    NSString *platform = nil;
-    for (NSString *name in [files contentsOfDirectoryAtPath:[root.path stringByAppendingString:runtime] error:nil])
-        if ([name hasPrefix:@"steamrt4_platform_"] &&
-            (!platform || [name compare:platform options:NSNumericSearch] == NSOrderedDescending))
-            platform = name;
+    NSString *platform = [self steamRuntimePlatform:root];
     if (!platform) {
         [self emit:@"FAIL x86 root: Steam's Linux runtime is not installed (it comes with the first PC game)"];
         return NO;
@@ -510,7 +540,7 @@ static long frame_rate(void) {
         [self emit:@"x86 root: already assembled"];
         return YES;
     }
-    NSString *source = [root.path stringByAppendingFormat:@"%@/%@", runtime, platform];
+    NSString *source = [root.path stringByAppendingFormat:@"%@/%@", SteamRuntimePath, platform];
     // Built beside and renamed, so an interrupted run leaves no half root. Removing a link leaves its target.
     NSString *fresh = [dir stringByAppendingString:@".new"];
     [files removeItemAtPath:fresh error:nil];
@@ -694,6 +724,21 @@ static long frame_rate(void) {
     return NO;
 }
 
+// The x86 root the x86 tests run with: Steam's runtime once Steam has installed it (prepareFEXRoot), and until then
+// Pinguin's own, which holds the programs the tests run (X86ToolsPath), so they work as soon as the app is installed.
+// nil when neither can be used, after saying why.
+- (NSString *)testX86Root:(NSURL *)root {
+    if ([self steamRuntimePlatform:root]) return [self prepareFEXRoot:root path:FEXRootPath] ? FEXRootPath : nil;
+    if (![self x86RootPresent:root]) return nil;
+    NSString *cube = [root.path stringByAppendingFormat:@"%@/bin/vkcube", X86ToolsPath];
+    if (![NSFileManager.defaultManager fileExistsAtPath:cube]) {
+        [self emit:@"FAIL x86 root: the app's x86 root has no test programs (tools/x86root/build-x86root.sh)"];
+        return nil;
+    }
+    [self emit:@"x86 root: Steam's Linux runtime is not installed, using the app's own"];
+    return X86RootPath;
+}
+
 // Where FEX's helper puts its socket; a stale one from an earlier run would be mistaken for a running helper.
 - (NSString *)clearFEXServer:(NSURL *)root {
     NSString *server = [root.path stringByAppendingFormat:@"%@/usr/bin/fex-emu/Server", FEXDirectory];
@@ -720,8 +765,12 @@ static long frame_rate(void) {
         [self emit:@"x86 Vulkan not checked: FEX could not be set up"];
         return;
     }
-    if (![self prepareFEXRoot:root path:FEXRootPath]) return;
-    NSArray<NSString *> *env = [self fexVulkanEnvironment];
+    NSString *rootfs = [self testX86Root:root];
+    if (!rootfs) return;
+    BOOL own = [rootfs isEqualToString:X86RootPath];
+    NSArray<NSString *> *env = own ? with_x86_tools([self fexVulkanEnvironment]) : [self fexVulkanEnvironment];
+    NSString *vulkaninfo = own ? [X86ToolsPath stringByAppendingString:@"/bin/vulkaninfo"]
+                               : [FEXRootPath stringByAppendingString:@"/usr/bin/vulkaninfo"];
     dispatch_group_t helper = dispatch_group_create();
     [self startFEXServer:root env:env group:helper];
     // Our own check first: it says how far it gets, which vulkaninfo, crashing, does not.
@@ -730,8 +779,7 @@ static long frame_rate(void) {
                status:0 root:root env:env limit:45])
         [self startFEXServer:root env:env group:helper];
     [self runFEX:@"x86 vulkaninfo"
-            argv:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"],
-                   [FEXRootPath stringByAppendingString:@"/usr/bin/vulkaninfo"], @"--summary"]
+            argv:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"], vulkaninfo, @"--summary"]
           status:0 root:root env:env limit:45];
     // Ends by calling a function that is not there: the log must name the caller ("x86 crash" lines).
     [self runFEX:@"x86 crash report (crashes on purpose)"
@@ -767,9 +815,9 @@ static long frame_rate(void) {
             char low[512];
             pinguin_probe_low_memory(low, sizeof(low));
             [self emit:@(low)];
-            NSString *rootfs = FEXRootPath;
-            BOOL libraries = [self prepareFEXRoot:root path:rootfs];
-            NSArray<NSString *> *env = [self fexEnvironment];
+            NSString *rootfs = [self testX86Root:root];
+            BOOL libraries = rootfs != nil, own = [rootfs isEqualToString:X86RootPath];
+            NSArray<NSString *> *env = own ? with_x86_tools([self fexEnvironment]) : [self fexEnvironment];
             dispatch_group_t helper = dispatch_group_create();
             // Also after a run that had to be killed, which takes the server with it.
             void (^startServer)(void) = ^{ [self startFEXServer:root env:env group:helper]; };
@@ -777,29 +825,37 @@ static long frame_rate(void) {
             NSString *emulator = [bin stringByAppendingString:@"/FEX"];
             BOOL alive = [self runFEX:@"1 (x86 without libraries)" argv:@[emulator, @"/opt/pinguin/x86hello"]
                                status:7 << 8 root:root env:env limit:120];
-            // The rest are the runtime's own programs, or ours using its libraries: {name, wait status, arguments}.
-            NSString *programs = [rootfs stringByAppendingString:@"/usr/bin/"];
+            // The rest are the root's own programs, or ours using its libraries: {name, wait status, arguments}. In the
+            // app's root they are in the tests' folder, where bash then looks for uname too.
+            NSString *programs = own ? [X86ToolsPath stringByAppendingString:@"/bin/"]
+                                     : [FEXRootPath stringByAppendingString:@"/usr/bin/"];
+            NSString *search = own ? [NSString stringWithFormat:@"PATH=%@/bin:$PATH; ", X86ToolsPath] : @"";
             NSString *shell = [programs stringByAppendingString:@"bash"];
             NSArray<NSArray *> *runs = @[
                 @[@"2 (the PC's own uname)", @0, @[[programs stringByAppendingString:@"uname"], @"-sm"]],
                 @[@"3 (x86 with libraries and a thread)", @(7 << 8), @[@"/opt/pinguin/x86dyn"]],
                 @[@"4 (the PC's bash)", @(7 << 8), @[shell, @"-c",
                     @"echo \"x86 bash $BASH_VERSION on $MACHTYPE\"; [[ $MACHTYPE == x86_64* ]] && exit 7"]],
-                @[@"5 (a program started by the PC's bash)", @(7 << 8), @[shell, @"-c",
-                    @"m=$(uname -m); echo \"uname started by x86 bash says $m\"; [ \"$m\" = x86_64 ] && exit 7"]],
+                @[@"5 (a program started by the PC's bash)", @(7 << 8), @[shell, @"-c", [search stringByAppendingString:
+                    @"m=$(uname -m); echo \"uname started by x86 bash says $m\"; [ \"$m\" = x86_64 ] && exit 7"]]],
                 @[@"6 (the PC's OpenSSL, with its large libraries)", @0, @[[programs stringByAppendingString:@"openssl"], @"version"]],
                 @[@"7 (x86 asking for low memory, MAP_32BIT jit+smc)", @(7 << 8), @[@"/opt/pinguin/x86map32"]],
                 @[@"7b (non-PIE x86-64 ET_EXEC at 0x400000)", @(7 << 8), @[@"/opt/pinguin/x86nonpie"]],
                 @[@"7c (the PC's non-PIE Python)", @0, @[[programs stringByAppendingString:@"python3"], @"-c",
                     @"import sys; print('x86 python', sys.version.split()[0], hex(id(sys)))"]],
             ];
+            if (!libraries) [self emit:@"FEX tests 2-8 skipped: no x86 root"];
             for (NSArray *one in runs) {
                 if (!libraries) break;
                 if (!alive) startServer();
                 alive = [self runFEX:one[0] argv:[@[emulator] arrayByAddingObjectsFromArray:one[2]]
                               status:[one[1] intValue] root:root env:env limit:120];
             }
-            NSString *game = libraries ? [self prepareUnityGame:root] : nil;
+            // The Unity game runs with Steam's runtime, which Steam installs with its first game.
+            NSString *game = libraries && !own ? [self prepareUnityGame:root] : nil;
+            if (libraries && !game)
+                [self emit:own ? @"FEX test 8 skipped: no Unity game installed (it needs Steam's Linux runtime)"
+                               : @"FEX test 8 skipped: no Unity game installed"];
             if (game) {
                 if (!alive) startServer();
                 // Without a display, the engine and its C# runtime still start. Still running after the time limit
@@ -1428,8 +1484,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
     [self startStatsFollowing:nil];
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     PinguinBenchSettings settings = self.defaultGLXSettings;
-    NSArray<NSString *> *env = [[self fexGraphicsEnvironment:YES settings:settings]
-                                  arrayByAddingObject:@"LIBGL_DEBUG=verbose"];
+    // Mutable: before Steam's runtime is installed, prepare puts the app's x86 root in it.
+    NSMutableArray<NSString *> *env = [[[self fexGraphicsEnvironment:YES settings:settings]
+                                         arrayByAddingObject:@"LIBGL_DEBUG=verbose"] mutableCopy];
     // The ARM64 programs: none of FEX's libraries, nor the x86 crash reporter.
     NSArray<NSString *> *arm = [@[@"/usr/bin/env", @"-u", @"LD_PRELOAD"]
         arrayByAddingObjectsFromArray:glx_environment(@"/opt/pinguin/vk", settings)];
@@ -1451,10 +1508,14 @@ static void release_metal_heap_texture(void *mtl_texture) {
                        gl:YES
                   prepare:^BOOL(NSURL *root) {
                       if (![self checkGLXSettings:settings root:root]) return NO;
-                      // Without FEX, the ARM64 half still runs.
-                      if (![self fexInstalled:root] || ![self prepareFEXRoot:root path:FEXRootPath]) {
+                      // Without FEX or an x86 root, the ARM64 half still runs.
+                      NSString *rootfs = nil;
+                      if (![self fexInstalled:root]) {
                           [self emit:@"x86 OpenGL not checked: FEX could not be set up"];
+                      } else if (!(rootfs = [self testX86Root:root])) {
+                          [self emit:@"x86 OpenGL not checked: no x86 root"];
                       } else {
+                          if ([rootfs isEqualToString:X86RootPath]) [env setArray:with_x86_root(env)];
                           [self startFEXServer:root env:env group:dispatch_group_create()];
                           [clients addObject:@[fex, @"/opt/pinguin/x86/glxinfo", @"-B"]];
                           [clients addObject:[@[@"/usr/bin/env", @"MD_VK_STATS=1", fex, @"/opt/pinguin/x86/glxgears"]
@@ -1824,23 +1885,32 @@ static void release_metal_heap_texture(void *mtl_texture) {
                clientExit:clientExit];
 }
 
-// The PC's own vkcube through FEX and its Vulkan thunk. FEX's helper is the first client; vkcube starts 1.5 s later
-// (the helper is ready within 0.1 s on the phone).
+// The PC's own vkcube through FEX and its Vulkan thunk: Steam's runtime's, or before Steam installs it the one in the
+// app's x86 root. FEX's helper is the first client; vkcube starts 1.5 s later (the helper is ready within 0.1 s on the
+// phone).
 - (void)startX86CubeWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     NSString *bin = [FEXDirectory stringByAppendingString:@"/usr/bin/"];
-    [self startX11Clients:@[@[[bin stringByAppendingString:@"FEXServer"], @"-f", @"-p", @"60"],
-                            @[[bin stringByAppendingString:@"FEX"], [FEXRootPath stringByAppendingString:@"/usr/bin/vkcube"],
-                              @"--wsi", @"xcb", @"--width", @"360", @"--height", @"360"]]
+    // Mutable, so prepare can switch both to the app's x86 root.
+    NSMutableArray<NSString *> *cube = [@[[bin stringByAppendingString:@"FEX"],
+                                          [FEXRootPath stringByAppendingString:@"/usr/bin/vkcube"],
+                                          @"--wsi", @"xcb", @"--width", @"360", @"--height", @"360"] mutableCopy];
+    NSMutableArray<NSString *> *env = [[[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_STATS=1"] mutableCopy];
+    [self startX11Clients:@[@[[bin stringByAppendingString:@"FEXServer"], @"-f", @"-p", @"60"], cube]
                  together:YES
-                      env:[[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_STATS=1"]
+                      env:env
                        gl:YES
                   prepare:^BOOL(NSURL *root) {
                       if (![self fexInstalled:root]) {
                           [self emit:@"FAIL x86 cube: FEX could not be set up"];
                           return NO;
                       }
-                      if (![self prepareFEXRoot:root path:FEXRootPath]) return NO;
+                      NSString *rootfs = [self testX86Root:root];
+                      if (!rootfs) return NO;
+                      if ([rootfs isEqualToString:X86RootPath]) {
+                          cube[1] = [X86ToolsPath stringByAppendingString:@"/bin/vkcube"];
+                          [env setArray:with_x86_tools(env)];
+                      }
                       [self clearFEXServer:root];
                       return YES;
                   }

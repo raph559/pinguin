@@ -238,7 +238,10 @@ def guest_root(app, mesa_archive=None):
         raise RuntimeError("Run tools/fex/build-fex.sh first: it builds the app's FEX and its thunks.")
     x86root = NATIVE_CACHE / "x86root.tar"
     if not x86root.exists():
-        raise RuntimeError("Run tools/x86root/build-x86root.sh first: it builds the x86 libraries Java runs with.")
+        raise RuntimeError("Run tools/x86root/build-x86root.sh first: it builds the x86 root Java and the x86 tests run with.")
+    with tarfile.open(x86root) as tar:
+        if "./opt/tests/bin/vkcube" not in tar.getnames():
+            raise RuntimeError(f"{x86root} has no programs for the x86 tests: rebuild it with tools/x86root/build-x86root.sh.")
     bench_world = NATIVE_CACHE / "pinguin-port-v1.tar"
     if not bench_world.exists():
         raise RuntimeError(f"Run python3 tools/bench-world/bench_world.py {bench_world} to build the benchmark map.")
@@ -284,14 +287,19 @@ def guest_root(app, mesa_archive=None):
         if path.is_file():
             extras["/opt/pinguin/fex/" + path.relative_to(fex).as_posix()] = path
     native_root(root, app / "NativeRoot.tar", python=standalone_python())
-    # Pinguin's x86 root (tools/x86root): the libraries of the x86 programs that are not Steam's, such as Java.
-    # And the Bench button's Minecraft world (tools/bench-world), the same on every device.
+    # Pinguin's x86 root (tools/x86root): the libraries of the x86 programs that are not Steam's, such as Java, and the
+    # programs the x86 tests run before Steam's runtime is installed. And the Bench button's Minecraft world
+    # (tools/bench-world), the same on every device.
     trees = {"/opt/pinguin/x86root": x86root, "/opt/pinguin/bench-world": bench_world}
     if mesa_archive:
         trees["/opt/pinguin/mesa"] = mesa_archive
     native_extras(extras, app / "NativeExtras.tar", trees=trees)
     shutil.copyfile(NATIVE_CACHE / "vulkan-tools/usr/share/doc/vulkan-tools/copyright", app / "vkcube-copyright")
     shutil.copyfile(NATIVE_CACHE / "mesa-utils-x86/usr/share/doc/mesa-utils-bin/copyright", app / "mesa-utils-copyright")
+    # The Pinguin commit the app is built with, which the engine's logs name after the app's own version.
+    described = subprocess.run(["git", "-C", REPO, "describe", "--tags", "--always", "--dirty"], capture_output=True,
+                               text=True)
+    (app / "Pinguin.version").write_text((described.stdout.strip() if described.returncode == 0 else "unknown") + "\n")
 
 
 if __name__ == "__main__":

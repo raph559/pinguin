@@ -1,8 +1,9 @@
 #!/bin/bash
 # Builds Pinguin's x86-64 root, the libraries x86 programs other than Steam's load (Java and Minecraft: glibc, X11's
-# client libraries, ALSA, FreeType), from Debian trixie's packages (Dockerfile). OpenGL and Vulkan are FEX's thunks to
-# the ARM64 Mesa and Vulkan, not x86 libraries. The archive lands in $MD_NATIVE_CACHE/x86root.tar (default
-# ~/.cache/pinguin), where ios/tools/package.py takes it from.
+# client libraries, ALSA, FreeType), from Debian trixie's packages (Dockerfile), and in its /opt/tests the programs the
+# x86 tests run before Steam's runtime is installed (bash, uname, openssl, python3, vkcube, vulkaninfo). OpenGL and
+# Vulkan are FEX's thunks to the ARM64 Mesa and Vulkan, not x86 libraries. The archive lands in
+# $MD_NATIVE_CACHE/x86root.tar (default ~/.cache/pinguin), where ios/tools/package.py takes it from.
 # usage: build-x86root.sh [folder of x86 programs and libraries to check against it, e.g. a JRE and LWJGL's natives]
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)

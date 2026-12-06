@@ -12,6 +12,9 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - The build cache is `~/.cache/pinguin` (`MD_NATIVE_CACHE`), with downloaded packages and images in its `downloads/`.
 - `tools/host-toolchain.sh` skips the guest root when its image is missing, and `tools/bench-world/bench_world.py` writes to the cache by default.
 - `tools/mesa/build-mesa.sh --release` builds the Mesa the app ships, as `mesa-pinguin-release.tar`. Its `Mesa-source.txt` lists each zink patch applied from `tools/mesa/patches/`.
+- The x86 tests run as soon as the app is installed. Until Steam installs its Linux runtime, the x86 cube, the x86 halves of the Vulkan and OpenGL tests and the FEX test use Pinguin's own x86 root, which now has Debian's `bash`, `uname`, `openssl`, `python3`, `vkcube` and `vulkaninfo` in `/opt/tests` with the libraries only they use (38 MB instead of 14 MB). With Steam's runtime installed they run as before.
+- The FEX test says when it skips the Unity game, and the OpenGL test says whether FEX or the x86 root is missing.
+- Logs start with the app's name and version from its `Info.plist`, then the Pinguin commit (`Pinguin.version`, written by `guest_root()`). The JIT message names the app.
 
 ## 1.0.0 (2026-12-06)
 
