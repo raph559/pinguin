@@ -40,5 +40,22 @@ if [ "$#" -eq 0 ]; then
   printf '== steam compat-exec: no command left after unwrapping\n' >&2
   exit 125
 fi
+# Avoid noisy ld.so preload errors when exec'ing the unwrapped binary.
+if [ -n "${LD_PRELOAD:-}" ]; then
+  new_preload=""
+  IFS=': ' read -r -a preload_parts <<<"$LD_PRELOAD"
+  for item in "${preload_parts[@]}"; do
+    [ -z "$item" ] && continue
+    case "$item" in
+      *gameoverlayrenderer.so*) continue ;;
+    esac
+    new_preload="${new_preload:+${new_preload}:}${item}"
+  done
+  if [ -n "$new_preload" ]; then
+    export LD_PRELOAD="$new_preload"
+  else
+    unset LD_PRELOAD
+  fi
+fi
 printf '== steam compat-exec: launching %s\n' "$*" >&2
 exec "$@"

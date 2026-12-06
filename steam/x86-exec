@@ -60,6 +60,19 @@ fi
 export LD_LIBRARY_PATH="$libs"
 
 unset FEX_APP_CONFIG FEX_APP_DATA_LOCATION
+# FEX built with BUILD_STEAM_SUPPORT=ON looks for its FEXServer socket and Config.json under
+# $STEAM_COMPAT_DATA_PATH/fex-emu/ before FEX_PORTABLE. Point its Server/ directory at Pinguin's shared persistent
+# FEXServer (resolved canonically by core/sys_net.c) and clear any stale Valve Config.json pointing at /usr/share/guestos.
+if [ -n "${STEAM_COMPAT_DATA_PATH:-}" ]; then
+  fex_compat_dir="${STEAM_COMPAT_DATA_PATH}/fex-emu"
+  mkdir -p "$fex_compat_dir" 2>/dev/null || true
+  rm -f "${fex_compat_dir}/Config.json" 2>/dev/null || true
+  if [ ! -L "${fex_compat_dir}/Server" ]; then
+    rm -rf "${fex_compat_dir}/Server" 2>/dev/null || true
+  fi
+  ln -sfn "${FEX_DIR}/usr/bin/fex-emu/Server" "${fex_compat_dir}/Server" 2>/dev/null || true
+fi
+
 export FEX_PORTABLE=1
 export FEX_SILENTLOG=0
 export FEX_OUTPUTLOG=stderr
@@ -73,6 +86,7 @@ if [ -f /opt/pinguin/x86/thunks-gl.json ]; then
   export FEX_THUNKGUESTLIBS="${FEX_DIR}/usr/share/fex-emu/GuestThunks"
 fi
 
+unset LIBGL_KOPPER_DISABLE VK_INSTANCE_LAYERS
 export MESA_LOADER_DRIVER_OVERRIDE=zink
 export GALLIUM_DRIVER=zink
 export LIBGL_KOPPER_DRI2=1

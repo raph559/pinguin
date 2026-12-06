@@ -124,12 +124,16 @@ class RunTests(unittest.TestCase):
             fake_fex = base / "fex/usr/bin/FEX"
             fake_fex.write_text(
                 "#!/bin/bash\n"
-                "printf 'ROOTFS=%s\\nPRELOAD=%s\\nLIBS=%s\\nZINK=%s\\nARGS=' "
-                "\"$FEX_ROOTFS\" \"${LD_PRELOAD:-NONE}\" \"$LD_LIBRARY_PATH\" \"$ZINK_DEBUG\"\n"
+                "printf 'ROOTFS=%s\\nPRELOAD=%s\\nLIBS=%s\\nZINK=%s\\nKOPPER=%s\\nLAYERS=%s\\nARGS=' "
+                "\"$FEX_ROOTFS\" \"${LD_PRELOAD:-NONE}\" \"$LD_LIBRARY_PATH\" \"$ZINK_DEBUG\" "
+                "\"${LIBGL_KOPPER_DISABLE:-NONE}\" \"${VK_INSTANCE_LAYERS:-NONE}\"\n"
                 "printf '[%s]' \"$@\"\n"
                 "printf '\\n'\n"
             )
             fake_fex.chmod(0o755)
+            compat_data = base / "compatdata/1118200"
+            (compat_data / "fex-emu/Server").mkdir(parents=True)
+            (compat_data / "fex-emu/Config.json").write_text('{"Config":{"RootFS":"/usr/share/guestos/fex-mesa/"}}\n')
 
             host_env = {
                 "MD_NATIVE_X86_INTERP": "/tmp/md-exec-test/x86-exec",
@@ -143,6 +147,9 @@ class RunTests(unittest.TestCase):
                 "MD_FEX_ROOTFS=/tmp/md-exec-test/fexroot",
                 "MD_PINGUIN_MESA=0",
                 "MD_PINGUIN_LOW_INPUT_LAG=1",
+                "STEAM_COMPAT_DATA_PATH=/tmp/md-exec-test/compatdata/1118200",
+                "LIBGL_KOPPER_DISABLE=true",
+                "VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection",
                 "LD_PRELOAD=/home/deck/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so:/custom/ok.so",
                 "LD_LIBRARY_PATH=/home/deck/.local/share/Steam/steamrtarm64:/home/deck/.local/share/Steam/steamrtarm64/panorama:/my/game/lib",
             ]
@@ -161,7 +168,11 @@ class RunTests(unittest.TestCase):
             self.assertIn("PRELOAD=/custom/ok.so\n", out)
             self.assertIn("LIBS=/tmp/md-exec-test/fex/usr/lib:/opt/pinguin/vk:/my/game/lib\n", out)
             self.assertIn("ZINK=rp,flushsync\n", out)
+            self.assertIn("KOPPER=NONE\n", out)
+            self.assertIn("LAYERS=NONE\n", out)
             self.assertIn("ARGS=[/tmp/md-exec-test/My Game/game.x86_64][--flag][two words]\n", out)
+            self.assertFalse((compat_data / "fex-emu/Config.json").exists())
+            self.assertTrue((compat_data / "fex-emu/Server").is_symlink())
 
             # 2) Direct "native" x86-64 and i386 execution via binfmt_misc (no compat wrapper).
             for target_bin in ("/tmp/md-exec-test/My Game/game.x86_64", "/tmp/md-exec-test/My Game/game.x86"):

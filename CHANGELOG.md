@@ -4,6 +4,12 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 262
+
+- **Steam `STEAM_COMPAT_DATA_PATH` FEXServer socket & env cleanup (`steam/x86-exec`, `steam/compat-exec`, `tests/test_native_run.py`)**:
+  - FEX built with `BUILD_STEAM_SUPPORT=ON` looks for its `FEXServer` socket and `Config.json` under `$STEAM_COMPAT_DATA_PATH/fex-emu/` before `FEX_PORTABLE`, causing Build 261's Steam Play launch of `People Playground` to reach Pinguin's `FEX` and fail connecting to `compatdata/1118200/fex-emu/Server//1000.FEXServer.Socket`.
+  - `steam/x86-exec` now removes any stale Valve `Config.json` under `$STEAM_COMPAT_DATA_PATH/fex-emu/` and symlinks `Server/` to Pinguin's shared persistent `FEXServer` directory (canonically resolved by `core/sys_net.c`), while keeping `STEAM_COMPAT_DATA_PATH` intact for games/tools, and unsets Steam's `LIBGL_KOPPER_DISABLE` and `VK_INSTANCE_LAYERS` before launching FEX. `steam/compat-exec` also strips `gameoverlayrenderer.so` from `LD_PRELOAD`.
+
 ### Build 261
 
 - **Generic `Steam -> Play` launch chain (`include/mdnative.h`, `core/loader.c`, `steam/compat-exec`, `steam/x86-exec`, `ios/tools/package.py`, `ios/App/PinguinEngine.m`, `tests/test_native_run.py`)**:
