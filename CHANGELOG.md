@@ -413,7 +413,7 @@ All notable changes to Pinguin are documented in this file.
 
 ### Build 220
 
-- Frame generation follows faster motion, and shows the game's frame where it cannot. The 219 run on the iPad (x2, the game at 30 frames a second) tore whenever the user moved fast. Build 219's search reached 128 px between two game frames (64 each way from the frame halfway), and a fast turn at 30 frames a second goes past that.
+- Frame generation follows faster motion, and shows the game's frame where it cannot. The 219 run on the iPad (x2, the game at 30 frames a second) tore on every fast move. Build 219's search reached 128 px between two game frames (64 each way from the frame halfway), and a fast turn at 30 frames a second goes past that.
 - Wide search (`ios/App/FrameGen.m`): a fifth luma level at a thirty-second of the size is searched first, every motion up to 256 px. The sixteenth's search then also tries that answer and the 3x3 around it, 16 px apart (one pixel at that size), so motion up to 288 px can be found. A motion past 219's reach pays a fixed cost (`FarCost`, 0.015 of mean luma difference), so it wins only where it matches clearly better. Without that cost the wide answer punched holes into a cloud in one of the iPad's frames.
 - Hold: a made frame whose mean match along the motion found is worse than 0.026 is the later game frame, as a cut already was (`HoldCost`). That gives a short stop instead of a scrambled picture.
 - Measured on a PC port of the shaders, which matches the iPad's made frames to 1-2.5 levels of 255:
@@ -449,7 +449,7 @@ All notable changes to Pinguin are documented in this file.
     - The shadow pass: 5.7 ms of vertex work, 899 draws, 2.0M vertices.
     - Terrain: 4.7 ms of vertex work.
   - In the six saved made frames, the worst fault is a dirt block right in front of the camera, seen from above in one game frame and from the side in the next: the made frame tore its top into the sky. The left edge and the distant scene barely change and the hotbar holds 10 dirt in both, so no block was placed; most likely the camera moved down beside it. (An earlier version of this entry called it a fast turn past the block.) At 30 game frames a second the motion between two frames is twice the iPhone's.
-  - The user saw the picture tear whenever they moved fast. None of that was saved: the dumps are the first moving frames of a session.
+  - The picture tore on every fast move. None of that was saved: the dumps are the first moving frames of a session.
 
 ### Build 218
 
@@ -611,7 +611,7 @@ All notable changes to Pinguin are documented in this file.
 ### Build 208
 
 - Minecraft outside the bench runs `mc1710/launch-play.json` when it is there, and `launch.json` otherwise; the session log says so. The bench always runs `launch.json`, Mojang's own jars, so its runs stay comparable.
-- On the user's iPhone (not in the app or this repository; the user's own downloads):
+- On the test iPhone (not in the app or this repository; downloaded separately):
   - `launch-play.json` names `client-optifine.jar`: Mojang's 1.7.10 client with OptiFine 1.7.10 HD_U_E7 merged in. That is OptiFine's patcher output put over the jar, with Mojang's signature files left out.
   - `game/shaderpacks` holds Sildur's Vibrant Shaders 2.02 Lite and Medium. They use GLSL 1.20 and no geometry shaders, which zink is not offered here.
   - `game/optionsshaders.txt` starts the game with Lite on.
@@ -645,7 +645,7 @@ All notable changes to Pinguin are documented in this file.
   - Each pixel moves away from its four neighbours, by less where they already differ much (contrast adaptive, the idea of AMD's CAS). Flat areas and soft edges gain detail; hard edges get no halo or clipping.
   - It is one pass at the rendered size with five reads a pixel, for game frames and made frames alike, and never on the bench.
   - The 5 s screen report says "sharpened at WxH (N/s) and stretched by the display".
-  - Why: on 2026-12-03 the user played Render 50% with Linear and with MetalFX and saw no difference, while MetalFX cost 3.1-3.5 ms of GPU per game frame against 0.36 ms for linear (`play206`, `play206b`). The user found 50% "un peu flou".
+  - Why: on 2026-12-03 a play test at Render 50% showed no visible difference between Linear and MetalFX, while MetalFX cost 3.1-3.5 ms of GPU per game frame against 0.36 ms for linear (`play206`, `play206b`). At 50% the picture looked a little blurry.
   - On a Bench frame halved then stretched 2x, the CPU version of the same pass raised the mean edge gradient from 0.0164 to 0.0225 (the full-size frame has 0.0272), with almost no more pixels at 0 or 1 (72801 against 72741).
 - Not yet run on the phone.
 
