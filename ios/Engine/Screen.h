@@ -43,7 +43,7 @@ extern NSString *const ScaleNotes[Upscalers];
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height;
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height;
 - (void)clear;
-// Left clicks at (x, y) of the X screen, as the bench's (Bench.h): one, or two quickly for a double click.
+// Left clicks at (x, y) of the X screen, as an app's bench makes them: one, or two quickly for a double click.
 - (void)clickAtX:(unsigned)x y:(unsigned)y times:(unsigned)times;
 // The next frame straight from the GPU is saved as a PNG file at path (the bench's look at the menus).
 - (void)snapshotTo:(NSString *)path;

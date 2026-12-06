@@ -1,16 +1,23 @@
-"""Build ios/build/Pinguin.ipa: the test app, the engine, its Linux root, ANGLE (EGL/GLES) and KosmicKrisp (Vulkan).
+"""The iOS parts of Pinguin that an app's packager puts into its bundle.
+
+Pinguin makes no app and no IPA of its own. An app that embeds it (Pinguin) compiles ios/Engine with the engine and
+calls this file for the rest:
+- apple_sdk() and ios_compiler(): the iPhoneOS SDK and a clang that targets it;
+- guest_root(app, mesa): NativeRoot.tar and NativeExtras.tar, the Linux root the engine unpacks;
+- embed_graphics(app): ANGLE's EGL and GLESv2 (from UTM's release) and the KosmicKrisp Vulkan framework;
+- mesa_digest(archive): the SHA-256 of the GLX Mesa overlay (RELEASE_MESA by default).
 
 Runs on Linux (or WSL) with an iOS SDK installed as a Swift SDK and an LLVM that knows it (swiftly's clang), after
-tools/host-toolchain.sh has prepared the guest root. The IPA is unsigned: LiveContainer signs it on install.
-"""
+tools/host-toolchain.sh has prepared the guest root.
 
+    python3 ios/tools/package.py --check   # compiles ios/Engine and the engine for iOS; writes nothing
+"""
 from pathlib import Path
 import argparse
 import hashlib
 import json
 import os
 import platform
-import plistlib
 import re
 import shutil
 import subprocess
@@ -83,20 +90,17 @@ def ios_compiler():
             "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *runtime]
 
 
-def compile_app(app):
+def check():
     engine = [*sorted((REPO / "core").glob("*.c")), *sorted((REPO / "core").glob("*_darwin.S")),
-              REPO / "host/host_darwin.c", REPO / "gl/host_gl.c",
-              REPO / "vk/host_vk.c"]
-    # ios/Engine: what any app embedding Pinguin needs on iOS; ios/App: the test app around it.
-    shell = [path for part in ("Engine", "App") for ext in ("m", "c") for path in sorted((IOS / part).glob(f"*.{ext}"))]
-    subprocess.run([*ios_compiler(), "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit",
-                    "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "QuartzCore",
-                    "-framework", "AVFoundation", "-framework", "GameController", "-weak_framework", "MetalFX",
-                    "-Wl,-rpath,@executable_path/Frameworks",
-                    "-I", IOS / "external/libarchive", "-larchive", "-lz", "-lresolv",
-                    "-I", REPO / "include", "-I", REPO / "core", "-I", REPO / "host", "-I", REPO / "gl",
-                    "-I", REPO / "vk", "-I", IOS / "Engine",
-                    "-Wno-missing-field-initializers", *shell, *engine, "-o", app / "Pinguin"], check=True)
+              REPO / "host/host_darwin.c", REPO / "gl/host_gl.c", REPO / "vk/host_vk.c"]
+    shell = [path for ext in ("m", "c") for path in sorted((IOS / "Engine").glob(f"*.{ext}"))]
+    compiler = [arg for arg in ios_compiler() if not str(arg).endswith(".a")]  # the runtime is a link input
+    with tempfile.TemporaryDirectory(prefix="pinguin-check-") as tmp:
+        subprocess.run([*compiler, "-c", "-fobjc-arc", "-Wno-unused-command-line-argument",
+                        "-I", IOS / "external/libarchive", "-I", REPO / "include", "-I", REPO / "core",
+                        "-I", REPO / "host", "-I", REPO / "gl", "-I", REPO / "vk", "-I", IOS / "Engine",
+                        "-Wno-missing-field-initializers", *shell, *engine], cwd=tmp, check=True)
+    print(f"Compiled {len(shell)} files of ios/Engine and {len(engine)} of the engine for iOS.")
 
 
 def embed_graphics(app):
@@ -150,7 +154,7 @@ def standalone_python():
 def mesa_digest(archive):
     if not archive.is_file():
         raise RuntimeError(f"Mesa archive missing: {archive}. Build it with bash tools/mesa/build-mesa.sh --release, "
-                           "or select the system driver with --stock-mesa.")
+                           "or pass no Mesa archive to guest_root() to use the system driver.")
     with tarfile.open(archive) as tar:
         names = {member.name.removeprefix("./"): member for member in tar}
         for library in ("lib/dri/zink_dri.so", "lib/libGLX_mesa.so.0"):
@@ -291,50 +295,10 @@ def guest_root(app, mesa_archive=None):
     shutil.copyfile(NATIVE_CACHE / "mesa-utils-x86/usr/share/doc/mesa-utils-bin/copyright", app / "mesa-utils-copyright")
 
 
-def package(version, build, mesa=RELEASE_MESA):
-    digest = mesa_digest(mesa) if mesa else None
-    print(f"GLX Mesa: {mesa} (SHA-256 {digest})" if mesa else "GLX Mesa: system driver", flush=True)
-    BUILD.mkdir(parents=True, exist_ok=True)
-    output = BUILD / f"Pinguin-{version}.ipa"
-    with tempfile.TemporaryDirectory(prefix="pinguin-ipa-") as tmp:
-        work = Path(tmp)
-        app = work / "Payload/Pinguin.app"
-        app.mkdir(parents=True)
-        compile_app(app)
-        embed_graphics(app)
-        guest_root(app, mesa)
-        shutil.copyfile(REPO / "LICENSE", app / "LICENSE")
-        shutil.copyfile(IOS / "external/libarchive/COPYING", app / "libarchive-LICENSE")
-        # UTM's own list (Graphics-Licenses.plist) does not name them.
-        for notice in sorted((IOS / "licenses").iterdir()):
-            shutil.copyfile(notice, app / notice.name)
-        with (IOS / "App/Info.plist").open("rb") as source:
-            info = plistlib.load(source)
-        info["CFBundleShortVersionString"], info["CFBundleVersion"] = version, build
-        info["PinguinIncludesMesa"] = bool(mesa)
-        if digest:
-            info["PinguinMesaSHA256"] = digest
-        (app / "Info.plist").write_bytes(plistlib.dumps(info))
-        partial = output.with_suffix(".part")
-        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
-            for path in sorted(app.rglob("*")):
-                if path.is_file():
-                    archive.write(path, path.relative_to(work))
-        partial.replace(output)
-    print(output)
-    return output
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    with (IOS / "App/Info.plist").open("rb") as source:
-        defaults = plistlib.load(source)
-    parser.add_argument("--version", default=defaults["CFBundleShortVersionString"])
-    parser.add_argument("--build", default=defaults["CFBundleVersion"],
-                        help="CFBundleVersion; raise it with every install, the app unpacks its root once per build")
-    mesa = parser.add_mutually_exclusive_group()
-    mesa.add_argument("--mesa", type=Path, default=RELEASE_MESA, metavar="ARCHIVE",
-                      help=f"use the Mesa overlay in ARCHIVE (default: {RELEASE_MESA})")
-    mesa.add_argument("--stock-mesa", action="store_true", help="use the guest's system Mesa for GLX programs")
-    options = parser.parse_args()
-    package(options.version, options.build, None if options.stock_mesa else options.mesa)
+    parser.add_argument("--check", action="store_true", help="compile ios/Engine and the engine for iOS")
+    if parser.parse_args().check:
+        check()
+    else:
+        parser.print_help()

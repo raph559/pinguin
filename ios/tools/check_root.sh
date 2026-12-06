@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs the M1 self-test inside the guest root an IPA carries, through mdlinux on the Linux host, before the IPA goes
 # to a device: a library or file missing from NativeRoot.tar fails here instead of on the phone.
-# usage: ios/tools/check_root.sh ios/build/Pinguin-<version>.ipa [page size, default 16384]
+# usage: ios/tools/check_root.sh APP.ipa [page size, default 16384]
 set -euo pipefail
 ipa=$1
 page=${2:-16384}

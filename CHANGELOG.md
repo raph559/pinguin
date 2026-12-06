@@ -4,6 +4,11 @@ All notable changes to Pinguin are documented in this file.
 
 ## 1.0.0, later builds
 
+### No app after build 269
+
+- Pinguin no longer has an app of its own or makes an IPA. Pinguin is the app that embeds the engine. The test app (`ios/App`: the home screen, its menus and the bench) is removed. Its code, the bench included (`ios/App/Bench.m`), is at commit e9611e1.
+- `ios/tools/package.py` keeps what an app's packager calls: `apple_sdk()`, `ios_compiler()`, `guest_root()`, `embed_graphics()` and `mesa_digest()`. `--check` compiles `ios/Engine` and the engine for iOS and writes nothing. `--version`, `--build`, `--mesa` and `--stock-mesa` are gone with the IPA.
+
 ### Build 269
 
 - The iOS code that any app embedding Pinguin needs moved out of the test app into `ios/Engine/`: `PinguinEngine`, `RuntimeRoot`, `SteamInstaller`, `SteamPackages`, `Probe`, `RFB`, `AudioOut`, `Gamepad`, `FrameGen`, `GPUPasses`, `KeepUp`, `PerformanceHUD`, and `Screen`. `Screen` was taken out of `ios/App/main.m` and now has its own header, `Screen.h`. `ScreenInstall()` makes a `Screen` the engine's Vulkan presenter and sets the controller's touch hooks. `ios/App/` keeps the home screen, its menus and the bench. The packager compiles both folders (`ios/tools/package.py`). No behaviour change.

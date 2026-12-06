@@ -453,7 +453,7 @@ static uint64_t mix_frames(struct stream *s, uint64_t n, float *mix, size_t cap,
 }
 
 // Every 5 ms: all running streams mix the frames their clocks say are due into one 48 kHz stereo buffer.
-// (The app keeps its own small reserve before it plays, ios/App/AudioOut.m: reading ahead here would shorten the
+// (The app keeps its own small reserve before it plays, ios/Engine/AudioOut.m: reading ahead here would shorten the
 // buffer the program sees.)
 static void *clock_main(void *unused) {
     (void)unused;

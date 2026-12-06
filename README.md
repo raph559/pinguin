@@ -9,7 +9,7 @@ Pinguin runs Linux programs on iPhone and iPad, inside an ordinary app, with no 
 On an iPhone 16 Pro it runs Valve's ARM64 Linux Steam client, signed in, and starts games from its Play button. People Playground, an unmodified x86-64 Unity game, runs there at 60 frames a second. Minecraft: Java Edition 1.7.10 runs on Mojang's x86 Java 8, with OptiFine and shaders.
 
 > [!NOTE]
-> Pinguin needs JIT. iOS lets an app create executable code only while a debugger is attached to it, so Pinguin is sideloaded (into LiveContainer, started with StikDebug) and can't be distributed through the App Store.
+> Pinguin needs JIT. iOS lets an app create executable code only while a debugger is attached to it, so an app built on Pinguin is sideloaded (into LiveContainer, started with StikDebug) and can't be distributed through the App Store.
 
 ## What runs
 
@@ -88,7 +88,7 @@ Steam starts games through container tools (`fex-compat-tool`, Steam Linux Runti
 
 Vulkan goes to Metal through KosmicKrisp, Mesa's Vulkan driver for Apple GPUs, built with Pinguin's patches in [`tools/kosmickrisp`](tools/kosmickrisp). Desktop OpenGL runs on top of it through Mesa's zink, up to OpenGL 3.3 Core on the iPhone 16 Pro's GPU (Apple9) and 4.6 Core on Apple11 and later. OpenGL ES goes through ANGLE.
 
-A Vulkan window that fills the X screen reaches the display as a Metal texture that the GPU copies, at up to 120 Hz. The app can upscale it with FSR 1.0 or MetalFX and add generated frames between the game's own (x2 to x4).
+A Vulkan window that fills the X screen reaches the display as a Metal texture that the GPU copies, at up to 120 Hz. On iOS, [`ios/Engine`](ios/Engine) can upscale it with FSR 1.0 or MetalFX and add generated frames between the game's own (x2 to x4).
 
 ### The Linux side
 
@@ -96,16 +96,15 @@ A Vulkan window that fills the X screen reaches the display as a Metal texture t
 
 The core (`core/`, `host/`, `include/`) is about 18,000 lines of C11 and AArch64 assembly, and depends only on `libpthread` and `libdl`. [docs/architecture.md](docs/architecture.md) goes through each part in detail.
 
-## Trying it on a device
+## Running it on a device
 
-Pinguin is an engine that apps embed, so there is no IPA to download. The test app in [`ios/App`](ios/App) runs the engine's sessions on a device: the self-test, Steam, Minecraft, and the X11 and graphics checks. Build it as described in [Building the test app](#building-the-test-app), then:
+Pinguin has no app of its own and makes no IPA: an iOS app embeds it (see [Embedding](#embedding)). Pinguin is the app being built on it. An app built on Pinguin runs on a device this way:
 
 1. Sideload LiveContainer, with SideStore for example.
-2. Install the `Pinguin-<version>.ipa` you built into LiveContainer.
-3. Start Pinguin with **Launch with JIT**, using StikDebug. StikDebug also answers the engine's requests to approve executable pages.
-4. Tap **Install Steam** once, then **Steam**. The app downloads Valve's client from Valve; Pinguin doesn't ship it.
+2. Install the app's IPA into LiveContainer.
+3. Start it with **Launch with JIT**, using StikDebug. StikDebug also answers the engine's requests to approve executable pages.
 
-Logs go to `Application Support/Pinguin/` in the app's data container: `NativeSelfTest.log` for the self-test and `NativeSession.log` for sessions. [ios/README.md](ios/README.md) describes every session the app offers.
+Steam is downloaded from Valve on the device; Pinguin doesn't ship it. The engine logs to `Application Support/Pinguin/` in the app's data container: `NativeSelfTest.log` for the self-test and `NativeSession.log` for sessions. [ios/README.md](ios/README.md) describes the sessions the engine offers.
 
 ## Building
 
@@ -133,9 +132,9 @@ cd tests && python3 -m unittest discover -p 'test_*.py'
 
 [docs/embedding.md](docs/embedding.md) covers the `mdlinux` runner, X11 session capture and the debugging variables (`MD_NATIVE_TRACE`, `MD_NATIVE_STATS`, `MD_NATIVE_LOG_EXITS`, and more).
 
-### Building the test app
+### The iOS parts
 
-The test app also builds on Linux or WSL. Besides the toolchain above, it needs an iPhoneOS SDK installed as a Swift SDK (or `IPHONEOS_SDK` set to its directory), swiftly's `clang` on `PATH`, and Docker, which the scripts below build in. Each script puts its output in `~/.cache/pinguin-native`, where the packager looks for it:
+An app's packager takes the rest of Pinguin from [`ios/tools/package.py`](ios/tools/package.py): the Linux root, FEX, the Mesa overlay, ANGLE and KosmicKrisp. They build on Linux or WSL. Besides the toolchain above, you need an iPhoneOS SDK installed as a Swift SDK (or `IPHONEOS_SDK` set to its directory), swiftly's `clang` on `PATH`, and Docker, which the scripts below build in. Each script puts its output in `~/.cache/pinguin-native`, where `package.py` looks for it:
 
 ```sh
 bash tools/fex/build-fex.sh                     # FEX, FEXServer and their OpenGL and Vulkan thunks
@@ -145,10 +144,8 @@ bash tools/kosmickrisp/build-kosmickrisp.sh     # KosmicKrisp, as a framework fo
 python3 tools/bench-world/bench_world.py ~/.cache/pinguin-native/pinguin-port-v1.tar   # the benchmark map
 
 export PATH="$HOME/.local/share/swiftly/bin:$PATH"
-python3 ios/tools/package.py --version 1.0.0 --build 268
+python3 ios/tools/package.py --check            # compiles ios/Engine and the engine for iOS
 ```
-
-This writes `ios/build/Pinguin-<version>.ipa`. Raise `--build` with every install: the app unpacks its guest root only when the build number changes.
 
 ## Embedding
 
@@ -175,7 +172,7 @@ int wait_status = md_native_run(&cfg);
 
 From another thread, `md_native_connect_unix()` opens a guest `AF_UNIX` socket (an X server's, for example) and `md_native_dump()` logs every guest thread and the syscall it's in. `md_native_set_hostcalls()` exposes host C functions to guest libraries; the GL and Vulkan bridges are built on it.
 
-On iOS, an app also compiles [`ios/Engine/`](ios/Engine). It unpacks the guest root, installs Steam's Linux client and starts the sessions (`PinguinEngine.h`, `SteamInstaller.h`, `RuntimeRoot.h`), and it shows the X server's screen with Metal: scaling with MetalFX or FSR 1.0, frame generation and frame pacing (`Screen.h`, `FrameGen.h`, `KeepUp.h`). It also carries sound (`AudioOut.h`) and the controller (`Gamepad.h`). `ScreenInstall()` makes a `Screen` the engine's presenter. The test app in [`ios/App`](ios/App) is built this way.
+On iOS, an app also compiles [`ios/Engine/`](ios/Engine). It unpacks the guest root, installs Steam's Linux client and starts the sessions (`PinguinEngine.h`, `SteamInstaller.h`, `RuntimeRoot.h`), and it shows the X server's screen with Metal: scaling with MetalFX or FSR 1.0, frame generation and frame pacing (`Screen.h`, `FrameGen.h`, `KeepUp.h`). It also carries sound (`AudioOut.h`) and the controller (`Gamepad.h`). `ScreenInstall()` makes a `Screen` the engine's presenter. The app's packager compiles these files with the engine and calls [`ios/tools/package.py`](ios/tools/package.py) for the guest root and the graphics frameworks.
 
 ## Repository layout
 
@@ -188,7 +185,7 @@ On iOS, an app also compiles [`ios/Engine/`](ios/Engine). It unpacks the guest r
 | [`vk/`](vk) | Guest `libvulkan`, its window system integration and frame pacing, and the host dispatch table |
 | [`frontend/`](frontend) | `mdlinux`, the standalone Linux runner |
 | [`steam/`](steam) | Launch shims for Steam (`compat-exec`, `x86-exec`, `renice.c`, `taskset`) |
-| [`ios/`](ios) | `Engine/`, what an iOS app embedding Pinguin needs; `App/`, the test app; and the packager ([`ios/README.md`](ios/README.md)) |
+| [`ios/`](ios) | `Engine/`, what an iOS app embedding Pinguin compiles, and `tools/`, the rest of the app bundle that Pinguin provides ([`ios/README.md`](ios/README.md)) |
 | [`tools/`](tools) | Toolchain setup, FEX build, KosmicKrisp patches, Mesa build, x86 root |
 | [`tests/`](tests) | C unit tests, freestanding guest programs, Python integration tests |
 | [`selftest/`](selftest) | On-device self-tests, x86, Vulkan and OpenGL probes, ALSA config |

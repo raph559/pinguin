@@ -88,7 +88,7 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (void)startJavaWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Minecraft 1.7.10, as a Linux PC runs it, on that Java (NativeSession.log).
 - (void)startMinecraftWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
-// The next Minecraft start is a bench (Bench.h): its game folder is mc1710/bench, with a fresh copy of the bench world
+// The next Minecraft start is a bench: its game folder is mc1710/bench, with a fresh copy of the bench world
 // and fixed options.
 @property(nonatomic) BOOL benchMinecraft;
 // Invoked on the client's runner queue with the Linux wait status, only for the next Minecraft bench.
