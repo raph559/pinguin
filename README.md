@@ -96,12 +96,12 @@ A Vulkan window that fills the X screen reaches the display as a Metal texture t
 
 The core (`core/`, `host/`, `include/`) is about 18,000 lines of C11 and AArch64 assembly, and depends only on `libpthread` and `libdl`. [docs/architecture.md](docs/architecture.md) goes through each part in detail.
 
-## Running it on a device
+## Trying it on a device
 
-There is no prebuilt IPA yet. Build one as described in [Building the iOS app](#building-the-ios-app), then:
+Pinguin is an engine that apps embed, so there is no IPA to download. The test app in [`ios/`](ios) runs the engine's sessions on a device: the self-test, Steam, Minecraft, and the X11 and graphics checks. Build it as described in [Building the test app](#building-the-test-app), then:
 
 1. Sideload LiveContainer, with SideStore for example.
-2. Install `Pinguin-<version>.ipa` into LiveContainer.
+2. Install the `Pinguin-<version>.ipa` you built into LiveContainer.
 3. Start Pinguin with **Launch with JIT**, using StikDebug. StikDebug also answers the engine's requests to approve executable pages.
 4. Tap **Install Steam** once, then **Steam**. The app downloads Valve's client from Valve; Pinguin doesn't ship it.
 
@@ -133,9 +133,9 @@ cd tests && python3 -m unittest discover -p 'test_*.py'
 
 [docs/embedding.md](docs/embedding.md) covers the `mdlinux` runner, X11 session capture and the debugging variables (`MD_NATIVE_TRACE`, `MD_NATIVE_STATS`, `MD_NATIVE_LOG_EXITS`, and more).
 
-### Building the iOS app
+### Building the test app
 
-The app also builds on Linux or WSL. Besides the toolchain above, it needs an iPhoneOS SDK installed as a Swift SDK (or `IPHONEOS_SDK` set to its directory), swiftly's `clang` on `PATH`, and Docker, which the scripts below build in. Each script puts its output in `~/.cache/pinguin-native`, where the packager looks for it:
+The test app also builds on Linux or WSL. Besides the toolchain above, it needs an iPhoneOS SDK installed as a Swift SDK (or `IPHONEOS_SDK` set to its directory), swiftly's `clang` on `PATH`, and Docker, which the scripts below build in. Each script puts its output in `~/.cache/pinguin-native`, where the packager looks for it:
 
 ```sh
 bash tools/fex/build-fex.sh                     # FEX, FEXServer and their OpenGL and Vulkan thunks
@@ -186,7 +186,7 @@ From another thread, `md_native_connect_unix()` opens a guest `AF_UNIX` socket (
 | [`vk/`](vk) | Guest `libvulkan`, its window system integration and frame pacing, and the host dispatch table |
 | [`frontend/`](frontend) | `mdlinux`, the standalone Linux runner |
 | [`steam/`](steam) | Launch shims for Steam (`compat-exec`, `x86-exec`, `renice.c`, `taskset`) |
-| [`ios/`](ios) | iOS app and IPA packager ([`ios/README.md`](ios/README.md)) |
+| [`ios/`](ios) | The iOS test app and its packager ([`ios/README.md`](ios/README.md)) |
 | [`tools/`](tools) | Toolchain setup, FEX build, KosmicKrisp patches, Mesa build, x86 root |
 | [`tests/`](tests) | C unit tests, freestanding guest programs, Python integration tests |
 | [`selftest/`](selftest) | On-device self-tests, x86, Vulkan and OpenGL probes, ALSA config |

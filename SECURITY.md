@@ -10,7 +10,7 @@ Because Pinguin is built for iOS sideloading with JIT attached, its security bou
 
 ## Supported versions
 
-Pinguin is currently pre-1.0. Security fixes are applied to the `main` branch.
+Security fixes go to the `main` branch. Only the latest release (1.0.0) is supported.
 
 ## Reporting a vulnerability
 
