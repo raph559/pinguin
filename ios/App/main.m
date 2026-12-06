@@ -1102,8 +1102,15 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height {
     double entered = atomic_load_explicit(&_traceQuay, memory_order_relaxed) ? CACurrentMediaTime() : 0;
     ScreenBenchOutput mode = atomic_load(&_benchOutput);
-    if (!_device || texture.device != _device || texture.pixelFormat != MTLPixelFormatBGRA8Unorm ||
-        texture.width < width || texture.height < height) {
+    if (!_device || texture.device != _device || texture.width < width || texture.height < height) {
+        if (mode) [self failBenchScale:@"the swapchain texture is incompatible with the direct presenter"];
+        return NO;
+    }
+    if (texture.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB &&
+        (texture.usage & MTLTextureUsagePixelFormatView)) {
+        texture = [texture newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+    }
+    if (!texture || texture.pixelFormat != MTLPixelFormatBGRA8Unorm) {
         if (mode) [self failBenchScale:@"the swapchain texture is incompatible with the direct presenter"];
         return NO;
     }

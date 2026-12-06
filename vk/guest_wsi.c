@@ -244,10 +244,23 @@ VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physical, Vk
         return VK_SUCCESS;                      \
     } while (0)
 
-// One format: its bytes go into the X image as they are.
+// Both UNORM and sRGB BGRA8: their bytes go into the X image and Metal display as they are. UNORM stays first so
+// callers picking formats[0] keep the existing default; sRGB-aware engines (Unity linear, Godot, DXVK, vkd3d) pick sRGB.
 VkResult vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice physical, VkSurfaceKHR surface, uint32_t *count,
                                               VkSurfaceFormatKHR *out) {
-    ONE(count, out, ((VkSurfaceFormatKHR){VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}));
+    static const VkSurfaceFormatKHR formats[] = {
+        {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+        {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+    };
+    const uint32_t total = (uint32_t)(sizeof(formats) / sizeof(formats[0]));
+    if (!out) {
+        *count = total;
+        return VK_SUCCESS;
+    }
+    uint32_t n = *count < total ? *count : total;
+    for (uint32_t i = 0; i < n; i++) out[i] = formats[i];
+    *count = n;
+    return n < total ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
 VkResult vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice physical, VkSurfaceKHR surface, uint32_t *count,
@@ -356,8 +369,14 @@ static VkResult allocate(VkDevice device, VkPhysicalDevice physical, const VkMem
 }
 
 static VkResult make_image(struct swapchain *s, const VkSwapchainCreateInfoKHR *info, struct image *out) {
+    // Allow UNORM reinterpretation views on sRGB swapchains (for the iOS Metal direct presenter) and mutable swapchains.
+    VkImageCreateFlags create_flags = 0;
+    if ((info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) ||
+        info->imageFormat == VK_FORMAT_B8G8R8A8_SRGB)
+        create_flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     VkImageCreateInfo image = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = info->imageFormat,
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = create_flags,
+        .imageType = VK_IMAGE_TYPE_2D, .format = info->imageFormat,
         .extent = {s->width, s->height, 1}, .mipLevels = 1, .arrayLayers = info->imageArrayLayers,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
         // Copied out (the X server's way), or read by a shader (the iOS app enlarges a frame with MetalFX).
@@ -496,6 +515,9 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
         if (!r && s->eager_readback) r = make_readback(s, &s->images[i]);
     }
     if (r) {
+        fprintf(stderr, "vulkan: vkCreateSwapchainKHR failed (%d) format=%u %ux%u usage=0x%x flags=0x%x\n",
+                r, (unsigned)info->imageFormat, s->width, s->height,
+                (unsigned)info->imageUsage, (unsigned)info->flags);
         vkDestroySwapchainKHR(device, (VkSwapchainKHR)(uintptr_t)s, NULL);
         return r;
     }
@@ -510,6 +532,7 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
 
 VkResult vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR handle, uint32_t *count, VkImage *out) {
     struct swapchain *s = swapchain_of(handle);
+    if (!s) { if (count) *count = 0; return VK_ERROR_OUT_OF_DATE_KHR; }
     if (!out) { *count = s->count; return VK_SUCCESS; }
     uint32_t n = *count < s->count ? *count : s->count;
     for (uint32_t i = 0; i < n; i++) out[i] = s->images[i].image;
@@ -580,6 +603,7 @@ static void free_image(struct image *image) {
 VkResult vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handle, uint64_t timeout, VkSemaphore semaphore,
                                VkFence fence, uint32_t *index) {
     struct swapchain *s = swapchain_of(handle);
+    if (!s) return VK_ERROR_OUT_OF_DATE_KHR;
     int watch = __atomic_load_n(&s->resize_watch, __ATOMIC_RELAXED);
     if (watch > 0) __atomic_sub_fetch(&s->resize_watch, 1, __ATOMIC_RELAXED);
     if (watch > 0 || ((++s->acquires & 15u) == 0)) {
@@ -851,6 +875,7 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
     for (uint32_t i = 0; i < waits; i++) stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     for (uint32_t i = 0; i < n; i++) {
         struct swapchain *s = swapchain_of(info->pSwapchains[i]);
+        if (!s) return VK_ERROR_OUT_OF_DATE_KHR;
         if (__atomic_load_n(&s->present_lost, __ATOMIC_RELAXED)) return VK_ERROR_DEVICE_LOST;
     }
     struct swapchain *first = swapchain_of(info->pSwapchains[0]);

@@ -4,6 +4,26 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 265
+
+- **Generic Vulkan sRGB swapchain WSI & direct Metal presentation (`vk/guest_wsi.c`, `ios/App/main.m`)**:
+  - `vkGetPhysicalDeviceSurfaceFormatsKHR` now advertises both `VK_FORMAT_B8G8R8A8_UNORM` and `VK_FORMAT_B8G8R8A8_SRGB` (`VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`), fixing linear-color-space Vulkan engines (Unity, Godot, DXVK, vkd3d-proton) that look for an sRGB backbuffer format.
+  - `make_image` sets `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` on `VK_FORMAT_B8G8R8A8_SRGB` and `VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR` swapchains so KosmicKrisp enables `MTLTextureUsagePixelFormatView` while keeping Apple GPU lossless compression.
+  - Added NULL-handle guards to `vkGetSwapchainImagesKHR`, `vkAcquireNextImageKHR`, and `vkQueuePresentKHR`, plus swapchain failure logging in `vkCreateSwapchainKHR`.
+  - `Screen.presentTexture:width:height:` in `ios/App/main.m` wraps `MTLPixelFormatBGRA8Unorm_sRGB` swapchain textures in a zero-copy `MTLPixelFormatBGRA8Unorm` texture view so direct GPU presentation, FSR 1.0/MetalFX upscaling, and optical-flow frame generation work natively on sRGB swapchains.
+  - Verified on iPhone 16 Pro: clicking **Play** in Valve's ARM64 Steam client launches stock unmodified `People Playground.x86_64` (non-PIE Unity 2020.3 + Mono JIT, 26+ threads, native Vulkan sRGB -> KosmicKrisp Metal 4) at a locked **60 fps** (`120 fps` shown with x2 frame generation and FSR 1.0 upscaling, ~25% game GPU time, clean `2554/2554` Vulkan object reclamation on exit).
+
+### Build 264
+
+- **KosmicKrisp unsupported `VkFormat` guard (`tools/kosmickrisp/patches/0012-kk-guard-unsupported-format.patch`)**:
+  - Guarded `kk_get_va_format(p_format) == NULL` in `kk_image_init`, `kk_image_view_init`, `kk_CreateBufferView`, and `kk_attachment_do_renderpass_resolve` so unsupported or undefined `VkFormat` calls log diagnostics and return `VK_ERROR_FORMAT_NOT_SUPPORTED` instead of crashing the host app.
+
+### Build 263
+
+- **FEX per-thread VA reduction and `< 4 GiB` host thunk pointer translation (`steam/x86-exec`, `ios/App/PinguinEngine.m`, `tools/fex/build-fex.sh`, FEX fork `acc1e329c`..`f2deab11e`)**:
+  - Enabled `FEX_DISABLEL2CACHE=1` alongside FEX fork `acc1e329c` (skipping the 256 MiB L2 lookup tables -> 16 MiB/thread, plus compact 16 MiB `rpmalloc` spans with trimmed alignment padding -> 16 MiB retained instead of 512 MiB), allowing 26+ thread x86-64 workloads to run alongside Steam/CEF inside iOS's 64 GiB VA ceiling.
+  - FEX fork `f2deab11e` translates guest `< 4 GiB` pointers across `libvulkan-host.so` (auto-generated `vk_low4g_repack.inl` covering 1,055 Vulkan structs / 358 commands with writable `pNext` restoration) and `libGL-host.so` (VBO/EBO/PBO-aware pointer translation), keeping opaque Vulkan/X11 handles and GL buffer offsets intact.
+
 ### Build 262
 
 - **Steam `STEAM_COMPAT_DATA_PATH` FEXServer socket & env cleanup (`steam/x86-exec`, `steam/compat-exec`, `tests/test_native_run.py`)**:
