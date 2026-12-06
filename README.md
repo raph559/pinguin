@@ -5,26 +5,7 @@
 
 Pinguin is an engine that runs Linux programs inside an iOS app, without a VM. Guest and host are both ARM64, so ARM64 Linux code runs straight on the CPU: Pinguin only rewrites the few instructions Darwin won't run as they are (syscalls, the TLS register, x18, PC-relative code) and implements the Linux syscalls itself on top of Darwin. x86 programs go through [FEX](https://github.com/FEX-Emu/FEX). Vulkan reaches Metal through Mesa's KosmicKrisp driver, and desktop OpenGL goes through zink on top of it.
 
-There's no app in this repo. The app being built on it, Pinguin, isn't released yet.
-
-iOS only allows JIT while a debugger is attached, so anything built on Pinguin has to be sideloaded (into LiveContainer, launched with JIT through StikDebug) and can't go on the App Store.
-
-## Status
-
-Tested on an iPhone 16 Pro running iOS 27.2.1:
-
-- Valve's ARM64 Linux Steam client runs natively. It logs in, downloads games and launches them.
-- People Playground (Unity, x86-64, Vulkan), launched from Steam: 60 fps.
-- Minecraft: Java Edition 1.7.10 with OptiFine, on Mojang's x86 Java 8, OpenGL through zink: 60 fps.
-- Upload Labs (Godot 4, x86-64): playable, not tried from Steam yet.
-- Sound goes through an ALSA card mixed in software, and a paired controller (tested with a DualShock 4) shows up as an Xbox 360 pad.
-
-Not working yet, or not tried:
-
-- Windows games through Proton. What Wine needs from the kernel (`futex_waitv`, `esync`'s eventfd passing, `process_vm_readv`) passes on the Linux test host, but no Proton game has run on a phone.
-- Games that need OpenGL 3.2 or later. zink reports 3.3 core, but nothing that needs it has been tried on the phone.
-- Steam's own UI is drawn by Chromium on the CPU, so the store is slow and heats the phone up.
-- Metal compiles each shader the first time a game uses it, which can cause a short stutter.
+iOS only allows JIT while a debugger is attached, so an app using Pinguin has to be sideloaded and started with JIT (LiveContainer and StikDebug do this).
 
 [docs/architecture.md](docs/architecture.md) explains how it works, and [docs/syscalls.md](docs/syscalls.md) lists the syscalls.
 
