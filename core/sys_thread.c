@@ -11,17 +11,20 @@
 
 enum { FUTEX_WAIT = 0, FUTEX_WAKE = 1, FUTEX_REQUEUE = 3, FUTEX_CMP_REQUEUE = 4, FUTEX_WAKE_OP = 5,
        FUTEX_LOCK_PI = 6, FUTEX_UNLOCK_PI = 7, FUTEX_TRYLOCK_PI = 8, FUTEX_LOCK_PI2 = 13,
-       FUTEX_WAIT_BITSET = 9, FUTEX_WAKE_BITSET = 10, FUTEX_PRIVATE = 128, FUTEX_CLOCK_REALTIME = 256 };
+       FUTEX_WAIT_BITSET = 9, FUTEX_WAKE_BITSET = 10, FUTEX_PRIVATE = 128, FUTEX_CLOCK_REALTIME = 256,
+       FUTEX_32 = 2, FUTEX_SIZE_MASK = 3 };
 
 SYS(futex) {
     UNUSED_ARGS;
     struct md_proc *p = PROC(ctx);
     a0 = md_mm_low_to_host(p, a0);
+    bool shared = !(a1 & FUTEX_PRIVATE);
     int op = (int)a1 & ~(FUTEX_PRIVATE | FUTEX_CLOCK_REALTIME);
     bool realtime = a1 & FUTEX_CLOCK_REALTIME;
     bool a3_is_timeout = op == FUTEX_WAIT || op == FUTEX_WAIT_BITSET || op == FUTEX_LOCK_PI || op == FUTEX_LOCK_PI2;
     const struct md_linux_timespec *t = G(a3_is_timeout ? md_mm_low_to_host(p, a3) : a3);
     if (op == FUTEX_REQUEUE || op == FUTEX_CMP_REQUEUE || op == FUTEX_WAKE_OP) a4 = md_mm_low_to_host(p, a4);
+    struct md_futex_key key = md_mm_futex_key(p, a0, shared);
     switch (op) {
     case FUTEX_WAIT: {
         int64_t deadline = -1;
@@ -30,34 +33,70 @@ SYS(futex) {
             clock_gettime(CLOCK_MONOTONIC, &now);
             deadline = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec + t->tv_sec * 1000000000 + t->tv_nsec;
         }
-        return md_futex_wait(a0, (uint32_t)a2, ~0u, deadline, false);
+        return md_futex_wait(a0, key, (uint32_t)a2, ~0u, deadline, false);
     }
     case FUTEX_WAIT_BITSET:
-        return md_futex_wait(a0, (uint32_t)a2, (uint32_t)a5, t ? t->tv_sec * 1000000000 + t->tv_nsec : -1, realtime);
+        return md_futex_wait(a0, key, (uint32_t)a2, (uint32_t)a5, t ? t->tv_sec * 1000000000 + t->tv_nsec : -1, realtime);
     case FUTEX_LOCK_PI:  // its deadline is on the realtime clock, LOCK_PI2's on the one the flag names
     case FUTEX_LOCK_PI2: {
         int64_t deadline = t ? t->tv_sec * 1000000000 + t->tv_nsec : -1;
-        int r = md_futex_lock_pi(a0, (uint32_t)ctx->thread->tid, false, deadline, op == FUTEX_LOCK_PI || realtime);
+        int r = md_futex_lock_pi(a0, key, (uint32_t)ctx->thread->tid, false, deadline, op == FUTEX_LOCK_PI || realtime);
         if (r == -MD_EINTR) ctx->thread->restart_always = true;  // Linux restarts these whatever the handler says
         return r;
     }
     case FUTEX_TRYLOCK_PI:
-        return md_futex_lock_pi(a0, (uint32_t)ctx->thread->tid, true, -1, false);
+        return md_futex_lock_pi(a0, key, (uint32_t)ctx->thread->tid, true, -1, false);
     case FUTEX_UNLOCK_PI:
-        return md_futex_unlock_pi(a0, (uint32_t)ctx->thread->tid);
+        return md_futex_unlock_pi(a0, key, (uint32_t)ctx->thread->tid);
     case FUTEX_WAKE:
-        return md_futex_wake(a0, (int)a2, ~0u);
+        return md_futex_wake(key, (int)a2, ~0u);
     case FUTEX_WAKE_BITSET:
-        return md_futex_wake(a0, (int)a2, (uint32_t)a5);
+        return md_futex_wake(key, (int)a2, (uint32_t)a5);
     case FUTEX_REQUEUE:
-        return md_futex_requeue(a0, (int)a2, a4, (int)a3, false, 0);
+        return md_futex_requeue(a0, key, (int)a2, md_mm_futex_key(p, a4, shared), (int)a3, false, 0);
     case FUTEX_CMP_REQUEUE:
-        return md_futex_requeue(a0, (int)a2, a4, (int)a3, true, (uint32_t)a5);
+        return md_futex_requeue(a0, key, (int)a2, md_mm_futex_key(p, a4, shared), (int)a3, true, (uint32_t)a5);
     case FUTEX_WAKE_OP:
-        return md_futex_wake_op(a0, (int)a2, a4, (int)a3, (uint32_t)a5);
+        return md_futex_wake_op(key, (int)a2, a4, md_mm_futex_key(p, a4, shared), (int)a3, (uint32_t)a5);
     default:
         return -MD_ENOSYS;
     }
+}
+
+struct linux_futex_waitv {
+    uint64_t val;
+    uint64_t uaddr;
+    uint32_t flags;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct linux_futex_waitv) == 24, "futex_waitv");
+
+// Linux 5.16+ futex_waitv(waiters, nr_futexes, flags, timeout, clockid): used by Proton/Wine fsync.
+SYS(futex_waitv) {
+    UNUSED_ARGS;
+    if (a2 != 0 || a1 == 0 || a1 > MD_FUTEX_WAITV_MAX || !a0) return -MD_EINVAL;
+    if (a4 != 0 && a4 != 1) return -MD_EINVAL;  // CLOCK_REALTIME (0) or CLOCK_MONOTONIC (1)
+    struct md_proc *p = PROC(ctx);
+    const struct linux_futex_waitv *in = G(md_mm_low_to_host(p, a0));
+    const struct md_linux_timespec *t = a3 ? G(md_mm_low_to_host(p, a3)) : NULL;
+    int64_t deadline = -1;
+    if (t) {
+        if (t->tv_sec < 0 || t->tv_nsec < 0 || t->tv_nsec >= 1000000000) return -MD_EINVAL;
+        deadline = t->tv_sec * 1000000000ll + t->tv_nsec;
+    }
+    struct md_futex_waitv_item items[MD_FUTEX_WAITV_MAX];
+    for (uint32_t i = 0; i < (uint32_t)a1; i++) {
+        uint32_t fl = in[i].flags;
+        if (in[i].reserved != 0) return -MD_EINVAL;
+        if ((fl & ~(FUTEX_SIZE_MASK | FUTEX_PRIVATE)) != 0) return -MD_EINVAL;
+        if ((fl & FUTEX_SIZE_MASK) != FUTEX_32) return -MD_EINVAL;
+        if (!in[i].uaddr || (in[i].uaddr & 3)) return -MD_EINVAL;
+        uint64_t addr = md_mm_low_to_host(p, in[i].uaddr);
+        items[i].addr = addr;
+        items[i].key = md_mm_futex_key(p, addr, !(fl & FUTEX_PRIVATE));
+        items[i].expected = (uint32_t)in[i].val;
+    }
+    return md_futex_waitv(items, (uint32_t)a1, deadline, a4 == 0);
 }
 
 SYS(tgkill) {
@@ -98,5 +137,5 @@ SYS(clone3) {
 
 void md_sys_init_thread(void) {
     REG(220, clone); REG(435, clone3);
-    REG(98, futex); REG(131, tgkill); REG(130, tkill);
+    REG(98, futex); REG(449, futex_waitv); REG(131, tgkill); REG(130, tkill);
 }

@@ -37,6 +37,83 @@ enum { L_SOCK_CLOEXEC = 0x80000, L_SOCK_NONBLOCK = 0x800 };
 // socket files: iOS container paths do not fit in sun_path. A bound stream socket's host fd is the read end of a
 // notifier pair holding one byte per connection that waits for accept. Each connection is a host socketpair.
 
+struct unix_cmsg_batch {
+    struct unix_cmsg_batch *next;
+    int count;
+    void *events[64];
+};
+
+struct md_unix_peer {
+    atomic_int refs;
+    pthread_mutex_t lock;
+    struct unix_cmsg_batch *head[2], *tail[2];
+};
+
+static struct md_unix_peer *unix_peer_new(void) {
+    struct md_unix_peer *peer = calloc(1, sizeof(*peer));
+    if (!peer) return NULL;
+    atomic_init(&peer->refs, 2);
+    pthread_mutex_init(&peer->lock, NULL);
+    return peer;
+}
+
+static void cmsg_batch_free(struct unix_cmsg_batch *b) {
+    if (!b) return;
+    for (int i = 0; i < b->count; i++) md_eventfd_unref(b->events[i]);
+    free(b);
+}
+
+void md_net_peer_release(struct md_unix_peer *peer) {
+    if (!peer || atomic_fetch_sub(&peer->refs, 1) != 1) return;
+    for (int s = 0; s < 2; s++) {
+        for (struct unix_cmsg_batch *b = peer->head[s]; b;) {
+            struct unix_cmsg_batch *next = b->next;
+            cmsg_batch_free(b);
+            b = next;
+        }
+    }
+    pthread_mutex_destroy(&peer->lock);
+    free(peer);
+}
+
+static void unix_peer_push(struct md_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
+    pthread_mutex_lock(&peer->lock);
+    b->next = NULL;
+    if (peer->tail[side]) peer->tail[side]->next = b;
+    else peer->head[side] = b;
+    peer->tail[side] = b;
+    pthread_mutex_unlock(&peer->lock);
+}
+
+static void unix_peer_cancel(struct md_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
+    pthread_mutex_lock(&peer->lock);
+    struct unix_cmsg_batch *prev = NULL, *cur = peer->head[side];
+    while (cur && cur != b) { prev = cur; cur = cur->next; }
+    if (cur == b) {
+        if (prev) prev->next = cur->next;
+        else peer->head[side] = cur->next;
+        if (peer->tail[side] == cur) peer->tail[side] = prev;
+        pthread_mutex_unlock(&peer->lock);
+        cmsg_batch_free(b);
+        return;
+    }
+    pthread_mutex_unlock(&peer->lock);
+}
+
+static struct unix_cmsg_batch *unix_peer_pop(struct md_unix_peer *peer, int side) {
+    pthread_mutex_lock(&peer->lock);
+    struct unix_cmsg_batch *b = peer->head[side];
+    if (b) {
+        peer->head[side] = b->next;
+        if (!peer->head[side]) peer->tail[side] = NULL;
+        b->next = NULL;
+    }
+    pthread_mutex_unlock(&peer->lock);
+    return b;
+}
+
+struct unix_queued { int fd; struct md_unix_peer *peer; };
+
 struct md_unix_name {
     struct md_unix_name *next;
     char key[MD_PATH_MAX + 1];  // '\0' + bytes for an abstract name, else the resolved guest path
@@ -44,7 +121,7 @@ struct md_unix_name {
     int type;                   // host SOCK_STREAM or SOCK_DGRAM
     int notify;                 // stream: write end of the notifier
     int dgram;                  // dgram: an end that sends to the bound socket
-    int *queue;                 // stream: host ends of connections waiting for accept
+    struct unix_queued *queue;  // stream: host ends of connections waiting for accept
     size_t count, cap;
     uint8_t name[112];          // guest address, for getsockname on accepted sockets
     uint32_t name_len;
@@ -109,7 +186,10 @@ void md_net_release(struct md_unix_name *n) {
     pthread_mutex_unlock(&names_lock);
     if (n->notify >= 0) close(n->notify);
     if (n->dgram >= 0) close(n->dgram);
-    for (size_t i = 0; i < n->count; i++) close(n->queue[i]);
+    for (size_t i = 0; i < n->count; i++) {
+        close(n->queue[i].fd);
+        md_net_peer_release(n->queue[i].peer);
+    }
     free(n->queue);
     free(n);
 }
@@ -122,10 +202,10 @@ void md_net_unlinked(const char *abs) {
 }
 
 // Queues one end of a new connection for accept; the other end goes to *out.
-static long queue_connection_locked(struct md_unix_name *n, int *out) {
+static long queue_connection_locked(struct md_unix_name *n, int *out, struct md_unix_peer **peer_out) {
     if (n->count == n->cap) {
         size_t cap = n->cap ? 2 * n->cap : 16;
-        int *queue = realloc(n->queue, cap * sizeof(int));
+        struct unix_queued *queue = realloc(n->queue, cap * sizeof(*queue));
         if (!queue) return -MD_ENOMEM;
         n->queue = queue;
         n->cap = cap;
@@ -140,11 +220,18 @@ static long queue_connection_locked(struct md_unix_name *n, int *out) {
         setsockopt(pair[i], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
         setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
     }
+    struct md_unix_peer *peer = peer_out ? unix_peer_new() : NULL;
     // The notifier is non-blocking: a full backlog refuses the connection.
-    if (write(n->notify, "c", 1) != 1) { close(pair[0]); close(pair[1]); return -MD_ECONNREFUSED; }
+    if (write(n->notify, "c", 1) != 1) {
+        close(pair[0]);
+        close(pair[1]);
+        if (peer) { md_net_peer_release(peer); md_net_peer_release(peer); }
+        return -MD_ECONNREFUSED;
+    }
     socket_host_flags(pair[1], false);
-    n->queue[n->count++] = pair[1];
+    n->queue[n->count++] = (struct unix_queued){pair[1], peer};
     *out = pair[0];
+    if (peer_out) *peer_out = peer;
     return 0;
 }
 
@@ -190,14 +277,20 @@ static long unix_connect(md_ctx *ctx, struct md_file *f, const void *addr, uint3
     if (r) return r;
     bool dgram = host_type(f->host_fd) == SOCK_DGRAM;
     int fd = -1;
+    struct md_unix_peer *peer = NULL;
     pthread_mutex_lock(&names_lock);
     struct md_unix_name *n = find_name_locked(key, key_len);
     if (!n) r = key[0] && faccessat(PROC(ctx)->root_fd, md_vfs_host_rel(key), F_OK, 0) ? -MD_ENOENT : -MD_ECONNREFUSED;
     else if ((n->type == SOCK_DGRAM) != dgram) r = -91;  // EPROTOTYPE
     else if (dgram) r = (fd = dup(n->dgram)) < 0 ? HOSTERR() : 0;
-    else r = queue_connection_locked(n, &fd);
+    else r = queue_connection_locked(n, &fd, &peer);
     pthread_mutex_unlock(&names_lock);
-    if (!r) replace_host_fd(f, fd);
+    if (!r) {
+        replace_host_fd(f, fd);
+        if (f->unix_peer) md_net_peer_release(f->unix_peer);
+        f->unix_peer = peer;
+        f->unix_side = 0;
+    }
     return r;
 }
 
@@ -230,17 +323,21 @@ static long unix_accept(md_ctx *ctx, struct md_file *f, uint64_t addr, uint64_t 
         if (f->status_flags & MD_O_NONBLOCK) return -MD_EAGAIN;
     }
     pthread_mutex_lock(&names_lock);
-    int fd = n->count ? n->queue[0] : -1;
-    if (n->count) memmove(n->queue, n->queue + 1, --n->count * sizeof(int));
+    struct unix_queued qc = n->count ? n->queue[0] : (struct unix_queued){-1, NULL};
+    if (n->count) memmove(n->queue, n->queue + 1, --n->count * sizeof(*n->queue));
     pthread_mutex_unlock(&names_lock);
-    if (fd < 0) return -MD_EAGAIN;
-    long r = install_socket(ctx, fd, flags);
-    if (r < 0) return r;
+    if (qc.fd < 0) return -MD_EAGAIN;
+    long r = install_socket(ctx, qc.fd, flags);
+    if (r < 0) { md_net_peer_release(qc.peer); return r; }
     struct md_file *accepted = md_fd_get(PROC(ctx), (int)r);
     if (accepted) {
         memcpy(accepted->sockname, n->name, n->name_len);
         accepted->sockname_len = n->name_len;
+        accepted->unix_peer = qc.peer;
+        accepted->unix_side = 1;
         md_file_unref(accepted);
+    } else {
+        md_net_peer_release(qc.peer);
     }
     if (addr && lenp) {
         uint32_t *plen = G(lenp);
@@ -254,7 +351,7 @@ int md_native_connect_unix(const char *guest_path) {
     int fd = -1;
     pthread_mutex_lock(&names_lock);
     struct md_unix_name *n = find_name_locked(guest_path, strlen(guest_path));
-    long r = !n || n->type == SOCK_DGRAM ? -MD_ECONNREFUSED : queue_connection_locked(n, &fd);
+    long r = !n || n->type == SOCK_DGRAM ? -MD_ECONNREFUSED : queue_connection_locked(n, &fd, NULL);
     pthread_mutex_unlock(&names_lock);
     if (r) { errno = ECONNREFUSED; return -1; }
     socket_host_flags(fd, false);
@@ -392,6 +489,19 @@ SYS(socketpair) {
     if (r0 < 0) { close(fds[1]); return r0; }
     long r1 = install_socket(ctx, fds[1], a1);
     if (r1 < 0) { md_fd_close(PROC(ctx), (int)r0); return r1; }
+    struct md_unix_peer *peer = unix_peer_new();
+    if (peer) {
+        struct md_file *f0 = md_fd_get(PROC(ctx), (int)r0), *f1 = md_fd_get(PROC(ctx), (int)r1);
+        if (f0 && f1) {
+            f0->unix_peer = peer; f0->unix_side = 0;
+            f1->unix_peer = peer; f1->unix_side = 1;
+        } else {
+            md_net_peer_release(peer);
+            md_net_peer_release(peer);
+        }
+        if (f0) md_file_unref(f0);
+        if (f1) md_file_unref(f1);
+    }
     int *out = G(a3);
     out[0] = (int)r0;
     out[1] = (int)r1;
@@ -767,10 +877,22 @@ SYS(sendmsg) {
         off += (c->len + 7) & ~7ull;
     }
     if (!r && !(a2 & 0x40)) r = md_wait_writable(f);
+    struct unix_cmsg_batch *batch = NULL;
+    if (!r && npassed > 0 && f->unix_peer && target == f->host_fd) {
+        batch = calloc(1, sizeof(*batch));
+        if (batch) {
+            batch->count = npassed;
+            for (int i = 0; i < npassed; i++) batch->events[i] = md_eventfd_ref(passed[i]);
+            unix_peer_push(f->unix_peer, f->unix_side, batch);
+        }
+    }
     if (!r) {
         struct msghdr hm = {alen ? &addr : NULL, alen, iov, (int)n, clen ? control : NULL, (socklen_t)clen, 0};
         r = sendmsg(target, &hm, host_msg_flags(a2));
-        if (r < 0) r = errno == EPIPE ? (md_signal_raise_thread(ctx, 13), -MD_EPIPE) : HOSTERR();
+        if (r < 0) {
+            if (batch) unix_peer_cancel(f->unix_peer, f->unix_side, batch);
+            r = errno == EPIPE ? (md_signal_raise_thread(ctx, 13), -MD_EPIPE) : HOSTERR();
+        }
     }
     if (target != f->host_fd && target >= 0) close(target);
     for (int i = 0; i < npassed; i++) md_file_unref(passed[i]);
@@ -810,8 +932,9 @@ SYS(recvmsg) {
     for (struct cmsghdr *h = hm.msg_controllen ? CMSG_FIRSTHDR(&hm) : NULL; h; h = CMSG_NXTHDR(&hm, h)) {
         if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
         size_t count = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        struct unix_cmsg_batch *batch = f->unix_peer ? unix_peer_pop(f->unix_peer, 1 - f->unix_side) : NULL;
         size_t need = sizeof(struct linux_cmsghdr) + count * sizeof(int);
-        if (out + need > m->controllen) { m->flags |= 0x8; break; }  // MSG_CTRUNC
+        if (out + need > m->controllen) { cmsg_batch_free(batch); m->flags |= 0x8; break; }  // MSG_CTRUNC
         struct linux_cmsghdr *c = (void *)((char *)mctrl + out);
         c->len = need;
         c->level = 1;
@@ -820,8 +943,13 @@ SYS(recvmsg) {
             int hfd = ((int *)CMSG_DATA(h))[i];
             fcntl(hfd, F_SETFD, FD_CLOEXEC);
             struct md_file *nf = received_file(hfd);
+            if (nf && batch && (int)i < batch->count && batch->events[i]) {
+                md_eventfd_attach(nf, batch->events[i]);
+                batch->events[i] = NULL;
+            }
             ((int *)(c + 1))[i] = nf ? md_fd_install(PROC(ctx), nf, 0, a2 & 0x40000000) : -1;  // MSG_CMSG_CLOEXEC
         }
+        cmsg_batch_free(batch);
         out += (need + 7) & ~7ull;
     }
     m->controllen = out;

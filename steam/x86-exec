@@ -65,12 +65,15 @@ unset FEX_APP_CONFIG FEX_APP_DATA_LOCATION
 # FEXServer (resolved canonically by core/sys_net.c) and clear any stale Valve Config.json pointing at /usr/share/guestos.
 if [ -n "${STEAM_COMPAT_DATA_PATH:-}" ]; then
   fex_compat_dir="${STEAM_COMPAT_DATA_PATH}/fex-emu"
-  mkdir -p "$fex_compat_dir" 2>/dev/null || true
-  rm -f "${fex_compat_dir}/Config.json" 2>/dev/null || true
-  if [ ! -L "${fex_compat_dir}/Server" ]; then
-    rm -rf "${fex_compat_dir}/Server" 2>/dev/null || true
+  server_target="${FEX_DIR}/usr/bin/fex-emu/Server"
+  if [ -e "${fex_compat_dir}/Config.json" ]; then
+    rm -f "${fex_compat_dir}/Config.json" 2>/dev/null || true
   fi
-  ln -sfn "${FEX_DIR}/usr/bin/fex-emu/Server" "${fex_compat_dir}/Server" 2>/dev/null || true
+  if [ "$(readlink "${fex_compat_dir}/Server" 2>/dev/null)" != "$server_target" ]; then
+    mkdir -p "$fex_compat_dir" 2>/dev/null || true
+    [ -L "${fex_compat_dir}/Server" ] || rm -rf "${fex_compat_dir}/Server" 2>/dev/null || true
+    ln -sfn "$server_target" "${fex_compat_dir}/Server" 2>/dev/null || true
+  fi
 fi
 
 export FEX_PORTABLE=1

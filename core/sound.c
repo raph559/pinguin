@@ -6,11 +6,12 @@
 // played what came before. OpenAL Soft writes under its device lock, so every other OpenAL call waited too, and
 // Minecraft's render thread, waiting for its sound thread, drew almost nothing.
 //
-// Here a stream keeps its frames in a ring of the size the program chose, and a clock consumes them in real time (at
-// the stream's rate, converted to the app's 48 kHz stereo and handed to its sink), so ALSA sees how much room there
-// really is: a write waits only when the buffer is full, as with a real card, and poll() says when there is room. Any
-// rate is played as it comes (the app converts), so ALSA's own rate converter, which goes wrong under FEX, is not needed.
-// One playback stream at a time; a second open gets EBUSY, as a card without mixing would answer.
+// Here each stream keeps its frames in a ring of the size the program chose, and a clock consumes them in real time
+// (at each stream's rate, converted to the app's 48 kHz stereo, software-mixed across concurrent streams, and handed to
+// its sink), so ALSA sees how much room there really is: a write waits only when the buffer is full, as with a real
+// card, and poll() says when there is room. Any rate is played as it comes (the app converts), so ALSA's own rate
+// converter, which goes wrong under FEX, is not needed. Up to MAX_STREAMS concurrent playback streams mix cleanly so
+// background clients (e.g. Steam / steamwebhelper) and games can hold audio open simultaneously without EBUSY.
 #include "sound.h"
 #include "devices.h"
 #include "linux_abi.h"
@@ -348,11 +349,13 @@ struct stream {
     // Conversion to the app's 48 kHz stereo.
     double phase, step;
     float prev[2];
-    int sink_fd;               // the app's audio input, or -1 (the PC tests: played to nowhere)
 };
 
+enum { MAX_STREAMS = 16, MIX_MAX_FRAMES = 2048 };
 static pthread_mutex_t streams_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct stream *playing;   // the one open playback stream
+static struct stream *streams[MAX_STREAMS];
+static _Atomic int open_streams;
+static int shared_sink_fd = -1;  // the app's audio input, or -1 (the PC tests: played to nowhere)
 static pthread_t clock_thread;
 static bool clock_started;
 
@@ -403,14 +406,14 @@ static float sample_at(const struct stream *s, const uint8_t *frame, unsigned ch
 }
 
 // Hands converted audio to the app, dropping what does not fit; a frame is never cut, or the app's stereo would swap.
-static void sink_send(struct stream *s, const void *data, size_t len) {
-    if (s->sink_fd < 0) return;
-    ssize_t n = send(s->sink_fd, data, len, MSG_DONTWAIT);
+static void sink_send(int sink_fd, const void *data, size_t len) {
+    if (sink_fd < 0) return;
+    ssize_t n = send(sink_fd, data, len, MSG_DONTWAIT);
     if (n <= 0 || n % 4 == 0) return;
     const uint8_t *rest = (const uint8_t *)data + n;
     size_t left = 4 - (size_t)n % 4;
     for (int tries = 0; left && tries < 1000; tries++) {
-        ssize_t m = send(s->sink_fd, rest, left, MSG_DONTWAIT);
+        ssize_t m = send(sink_fd, rest, left, MSG_DONTWAIT);
         if (m > 0) { rest += m; left -= (size_t)m; continue; }
         if (m < 0 && errno != EAGAIN && errno != EWOULDBLOCK) break;
         struct timespec t = {0, 200000};
@@ -418,54 +421,66 @@ static void sink_send(struct stream *s, const void *data, size_t len) {
     }
 }
 
-// Plays n frames from the ring at hw: converted to 48 kHz stereo 16-bit and sent to the app's sink.
-static void play_frames(struct stream *s, uint64_t n) {
-    int16_t out[1024 * 2];
+// Resamples up to n source frames from s into 48 kHz stereo floats, accumulating into mix[0..cap-1].
+// Returns the number of source frames consumed; updates *out_frames with output frames written.
+static uint64_t mix_frames(struct stream *s, uint64_t n, float *mix, size_t cap, size_t *out_frames) {
     size_t produced = 0;
-    for (uint64_t k = 0; k < n; k++) {
+    uint64_t k = 0;
+    for (; k < n; k++) {
         const uint8_t *frame = s->ring + ((s->hw + k) % s->buffer_size) * s->frame_bytes;
         float cur[2] = {sample_at(s, frame, 0), sample_at(s, frame, 1)};
+        bool full = false;
         // Output frames that fall between the previous source frame and this one.
         while (s->phase <= 1.0) {
+            if (produced >= cap) {
+                full = true;
+                break;
+            }
             for (int c = 0; c < 2; c++) {
                 float v = s->prev[c] + (cur[c] - s->prev[c]) * (float)s->phase;
-                v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
-                out[produced * 2 + (size_t)c] = (int16_t)(v * 32767.0f + (v < 0 ? -0.5f : 0.5f));
+                mix[produced * 2 + (size_t)c] += v;
             }
             produced++;
             s->phase += s->step;
-            if (produced == 1024) {
-                sink_send(s, out, sizeof(out));
-                produced = 0;
-            }
         }
+        if (full) break;
         s->phase -= 1.0;
         s->prev[0] = cur[0];
         s->prev[1] = cur[1];
     }
-    if (produced) sink_send(s, out, produced * 4);
+    *out_frames = produced;
+    return k;
 }
 
-// Every 5 ms: the running stream plays the frames its clock says are due. (The app keeps its own small reserve before
-// it plays, ios/App/AudioOut.m: reading ahead here would shorten the buffer the program sees.)
+// Every 5 ms: all running streams mix the frames their clocks say are due into one 48 kHz stereo buffer.
+// (The app keeps its own small reserve before it plays, ios/App/AudioOut.m: reading ahead here would shorten the
+// buffer the program sees.)
 static void *clock_main(void *unused) {
     (void)unused;
     bool active = false;
+    float mix[MIX_MAX_FRAMES * 2];
+    int16_t out[MIX_MAX_FRAMES * 2];
     for (;;) {
         struct timespec t = {0, active ? 5000000 : 20000000};
         nanosleep(&t, NULL);
         active = false;
+        size_t max_produced = 0;
+        memset(mix, 0, sizeof(mix));
         pthread_mutex_lock(&streams_lock);
-        struct stream *s = playing;
-        if (s) {
+        uint64_t now = now_ns();
+        for (int i = 0; i < MAX_STREAMS; i++) {
+            struct stream *s = streams[i];
+            if (!s) continue;
             pthread_mutex_lock(&s->lock);
             if (s->state == STATE_RUNNING || s->state == STATE_DRAINING) {
                 active = true;
-                uint64_t due = (now_ns() - s->started_ns) * s->rate / 1000000000u + s->consumed_at_start;
+                uint64_t due = (now - s->started_ns) * s->rate / 1000000000u + s->consumed_at_start;
                 uint64_t want = due > s->hw ? due - s->hw : 0, have = queued(s), n = want < have ? want : have;
                 if (n) {
-                    play_frames(s, n);
-                    s->hw += n;
+                    size_t produced = 0;
+                    uint64_t consumed = mix_frames(s, n, mix, MIX_MAX_FRAMES, &produced);
+                    s->hw += consumed;
+                    if (produced > max_produced) max_produced = produced;
                 }
                 if (s->state == STATE_DRAINING && !queued(s)) {
                     s->state = STATE_SETUP;
@@ -473,13 +488,22 @@ static void *clock_main(void *unused) {
                     s->state = STATE_XRUN;  // ran dry: as a card does, it stops until prepared again
                 } else if (due > s->hw) {
                     // Behind but not stopped: the clock waits for the program rather than run ahead of it.
-                    s->started_ns = now_ns();
+                    s->started_ns = now;
                     s->consumed_at_start = s->hw;
                 }
                 set_ready(s);
                 pthread_cond_broadcast(&s->changed);
             }
             pthread_mutex_unlock(&s->lock);
+        }
+        int sink = shared_sink_fd;
+        if (max_produced && sink >= 0) {
+            for (size_t j = 0; j < max_produced * 2; j++) {
+                float v = mix[j];
+                v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+                out[j] = (int16_t)(v * 32767.0f + (v < 0 ? -0.5f : 0.5f));
+            }
+            sink_send(sink, out, max_produced * 4);
         }
         pthread_mutex_unlock(&streams_lock);
     }
@@ -496,11 +520,19 @@ static void start_locked(struct stream *s) {
 static void stream_free(void *object) {
     struct stream *s = object;
     pthread_mutex_lock(&streams_lock);
-    if (playing == s) playing = NULL;
+    int remaining = 0;
+    for (int i = 0; i < MAX_STREAMS; i++) {
+        if (streams[i] == s) streams[i] = NULL;
+        else if (streams[i]) remaining++;
+    }
+    atomic_store(&open_streams, remaining);
+    if (!remaining && shared_sink_fd >= 0) {
+        close(shared_sink_fd);
+        shared_sink_fd = -1;
+    }
     pthread_mutex_unlock(&streams_lock);
     close(s->poll_fd);
     close(s->peer_fd);
-    if (s->sink_fd >= 0) close(s->sink_fd);
     free(s->ring);
     pthread_mutex_destroy(&s->lock);
     pthread_cond_destroy(&s->changed);
@@ -624,8 +656,9 @@ static void fill_info(struct snd_pcm_info *info, bool for_ctl_query) {
     strcpy((char *)info->id, "Pinguin");
     strcpy((char *)info->name, "Pinguin");
     strcpy((char *)info->subname, "subdevice #0");
-    info->subdevices_count = 1;
-    info->subdevices_avail = playing ? 0 : 1;
+    int active = atomic_load(&open_streams);
+    info->subdevices_count = MAX_STREAMS;
+    info->subdevices_avail = active < MAX_STREAMS ? (uint32_t)(MAX_STREAMS - active) : 0;
 }
 
 long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long request, void *arg) {
@@ -834,18 +867,23 @@ int md_sound_open(int device, int flags, struct md_file **out) {
         s->poll_fd = dup(guest);
         s->peer_fd = ours;
         s->ready_now = true;
-        s->sink_fd = md_device_audio_stream();
         pthread_mutex_lock(&streams_lock);
-        bool busy = playing != NULL;
-        if (!busy) playing = s;
-        if (!busy && !clock_started && !pthread_create(&clock_thread, NULL, clock_main, NULL)) {
-            pthread_detach(clock_thread);
-            clock_started = true;
+        int slot = -1;
+        for (int i = 0; i < MAX_STREAMS; i++) {
+            if (!streams[i]) { slot = i; break; }
+        }
+        if (slot >= 0) {
+            streams[slot] = s;
+            atomic_fetch_add(&open_streams, 1);
+            if (shared_sink_fd < 0) shared_sink_fd = md_device_audio_stream();
+            if (!clock_started && !pthread_create(&clock_thread, NULL, clock_main, NULL)) {
+                pthread_detach(clock_thread);
+                clock_started = true;
+            }
         }
         pthread_mutex_unlock(&streams_lock);
-        if (busy) {
+        if (slot < 0) {
             close(s->poll_fd);
-            if (s->sink_fd >= 0) close(s->sink_fd);
             pthread_mutex_destroy(&s->lock);
             pthread_cond_destroy(&s->changed);
             free(s);

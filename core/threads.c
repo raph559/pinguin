@@ -3,6 +3,7 @@
 #include "jitpool.h"
 #include "linux_abi.h"
 #include "md_signal.h"
+#include "mm.h"
 #include "proc.h"
 #include "procs.h"
 #include "syscall.h"
@@ -39,7 +40,7 @@ void md_thread_finished(struct md_thread *t) {
     md_thread_running(-1);
     if (t->clear_child_tid) {
         __atomic_store_n((uint32_t *)(uintptr_t)t->clear_child_tid, 0, __ATOMIC_SEQ_CST);
-        md_futex_wake(t->clear_child_tid, 1, ~0u);
+        md_futex_wake(md_mm_futex_key(p, t->clear_child_tid, true), 1, ~0u);
     }
     pthread_mutex_lock(&p->lock);
     for (struct md_thread **at = &p->threads; *at; at = &(*at)->next) {

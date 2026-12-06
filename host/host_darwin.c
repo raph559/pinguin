@@ -615,6 +615,19 @@ void md_host_raise_limits(char *out, size_t cap) {
     out[0] = 0;
     limit_text("address space", RLIMIT_AS, out, cap);
     limit_text("data", RLIMIT_DATA, out, cap);
+    struct rlimit nofile;
+    if (!getrlimit(RLIMIT_NOFILE, &nofile)) {
+        static const rlim_t targets[] = {10240, 4096};
+        for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+            rlim_t want = targets[i];
+            if (nofile.rlim_max != RLIM_INFINITY && want > nofile.rlim_max) want = nofile.rlim_max;
+            if (want <= nofile.rlim_cur) break;
+            struct rlimit raised = {want, nofile.rlim_max};
+            if (!setrlimit(RLIMIT_NOFILE, &raised)) { nofile.rlim_cur = want; break; }
+        }
+        size_t n = strlen(out);
+        snprintf(out + n, cap - n, "nofile %llu; ", (unsigned long long)nofile.rlim_cur);
+    }
 }
 
 extern kern_return_t mach_vm_region(vm_map_t task, mach_vm_address_t *address, mach_vm_size_t *size,

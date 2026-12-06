@@ -343,6 +343,14 @@ void md_host_raise_limits(char *out, size_t cap) {
     out[0] = 0;
     limit_text("address space", RLIMIT_AS, out, cap);
     limit_text("data", RLIMIT_DATA, out, cap);
+    struct rlimit nofile;
+    if (!getrlimit(RLIMIT_NOFILE, &nofile) && nofile.rlim_cur < 4096) {
+        rlim_t want = nofile.rlim_max != RLIM_INFINITY && nofile.rlim_max < 10240 ? nofile.rlim_max : 10240;
+        if (want > nofile.rlim_cur) {
+            struct rlimit raised = {want, nofile.rlim_max};
+            if (!setrlimit(RLIMIT_NOFILE, &raised)) nofile.rlim_cur = want;
+        }
+    }
 }
 
 // mincore says only what is resident: a swapped page would read as empty. The PC runs the tests, without that pressure.

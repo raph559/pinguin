@@ -68,7 +68,7 @@ THUNKGEN_EXTRA_FLAGS=--target=aarch64-linux-gnu cmake -S . -B build-arm64 -G Nin
     -DTHUNKGEN_EXECUTABLE=/src/build-thunkgen/generator/thunkgen \
     -DTUNE_CPU=none -DTUNE_ARCH=generic -DOVERRIDE_VERSION=FEX-2607-76-g37265b1 \
     -DOVERRIDE_HASH=37265b109a4bba9e10241972dfcb3d1fdb8f3f9a > build-arm64.configure.log
-nice -n 15 ninja -C build-arm64 -j "${JOBS:-8}" FEX FEXServer GL-host-64 vulkan-host-64 > build-arm64.log
+nice -n 15 ninja -C build-arm64 -j "${JOBS:-8}" FEX FEXServer GL-host-64 vulkan-host-64 GL-host-32 > build-arm64.log
 if [ ! -f build-guest64/build.ninja ]; then
     cmake -S ThunkLibs/GuestLibs -B build-guest64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBITNESS=64 \
         -DENABLE_CLANG_THUNKS=ON -DCMAKE_TOOLCHAIN_FILE=/src/Data/CMake/toolchain_x86_64.cmake \
@@ -76,12 +76,24 @@ if [ ! -f build-guest64/build.ninja ]; then
         > build-guest64.configure.log
 fi
 nice -n 15 ninja -C build-guest64 GL-guest vulkan-guest VDSO-guest > build-guest64.log
+if [ ! -f build-guest32/build.ninja ]; then
+    cmake -S ThunkLibs/GuestLibs -B build-guest32 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBITNESS=32 \
+        -DENABLE_CLANG_THUNKS=ON -DCMAKE_TOOLCHAIN_FILE=/src/Data/CMake/toolchain_x86_32.cmake \
+        -DFEX_PROJECT_SOURCE_DIR=/src -DGENERATOR_EXE=/src/build-thunkgen/generator/thunkgen -DX86_DEV_ROOTFS=/ \
+        > build-guest32.configure.log
+fi
+nice -n 15 ninja -C build-guest32 GL-guest VDSO-guest > build-guest32.log
 '
 rm -rf "$OUT/usr"
-mkdir -p "$OUT/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks" "$OUT/usr/share/fex-emu/GuestThunks"
+mkdir -p "$OUT/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks" \
+         "$OUT/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks_32" \
+         "$OUT/usr/share/fex-emu/GuestThunks" \
+         "$OUT/usr/share/fex-emu/GuestThunks_32"
 cp "$SRC/build-arm64/Bin/FEX" "$SRC/build-arm64/Bin/FEXServer" "$OUT/"
 cp "$SRC"/build-arm64/HostLibs_64/lib{GL,vulkan}-host.so "$OUT/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/"
+cp "$SRC"/build-arm64/HostLibs_32/libGL-host.so "$OUT/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks_32/"
 cp "$SRC"/build-guest64/lib{GL,vulkan,VDSO}-guest.so "$OUT/usr/share/fex-emu/GuestThunks/"
+cp "$SRC"/build-guest32/lib{GL,VDSO}-guest.so "$OUT/usr/share/fex-emu/GuestThunks_32/"
 cp "$SRC/Data/ThunksDB.json" "$OUT/usr/share/fex-emu/"
 echo "$COMMIT" > "$OUT/COMMIT"
 file "$OUT/FEX" "$OUT/FEXServer" "$OUT"/usr/*/*/fex-emu/*/*.so "$OUT"/usr/share/fex-emu/*/*.so

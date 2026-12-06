@@ -317,7 +317,7 @@ SYS(pread64) {
     struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
     if (!f) return -MD_EBADF;
     ssize_t n;
-    if (f->kind == MD_FILE_HOST) n = pread(f->host_fd, G(a1), (size_t)a2, (off_t)a3);
+    if (f->kind == MD_FILE_HOST) n = pread(f->host_fd, G(md_mm_low_to_host(PROC(ctx), a1)), (size_t)a2, (off_t)a3);
     else { md_file_unref(f); return -MD_ESPIPE; }
     if (n < 0) n = HOSTERR();
     md_file_unref(f);
@@ -329,12 +329,40 @@ SYS(pwrite64) {
     struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
     if (!f) return -MD_EBADF;
     ssize_t n;
-    if (f->kind == MD_FILE_HOST) n = pwrite(f->host_fd, G(a1), (size_t)a2, (off_t)a3);
+    if (f->kind == MD_FILE_HOST) n = pwrite(f->host_fd, G(md_mm_low_to_host(PROC(ctx), a1)), (size_t)a2, (off_t)a3);
     else { md_file_unref(f); return -MD_ESPIPE; }
     if (n < 0) n = HOSTERR();
     md_file_unref(f);
     return n;
 }
+
+static long preadv_common(md_ctx *ctx, int fd, uint64_t iov_addr, uint64_t iovcnt, int64_t pos, bool write_op) {
+    if (pos == -1) return write_op ? sys_writev(ctx, (uint64_t)fd, iov_addr, iovcnt, 0, 0, 0)
+                                   : sys_readv(ctx, (uint64_t)fd, iov_addr, iovcnt, 0, 0, 0);
+    if (pos < 0) return -MD_EINVAL;
+    struct md_proc *p = PROC(ctx);
+    struct md_file *f = md_fd_get(p, fd);
+    if (!f) return -MD_EBADF;
+    if (f->kind != MD_FILE_HOST) { md_file_unref(f); return -MD_ESPIPE; }
+    const struct linux_iovec *iov = G(md_mm_low_to_host(p, iov_addr));
+    ssize_t total = 0;
+    for (uint64_t i = 0; i < iovcnt; i++) {
+        if (!iov[i].len) continue;
+        void *buf = G(md_mm_low_to_host(p, iov[i].base));
+        ssize_t n = write_op ? pwrite(f->host_fd, buf, (size_t)iov[i].len, (off_t)(pos + total))
+                             : pread(f->host_fd, buf, (size_t)iov[i].len, (off_t)(pos + total));
+        if (n < 0) { if (!total) total = HOSTERR(); break; }
+        total += n;
+        if ((uint64_t)n < iov[i].len) break;
+    }
+    md_file_unref(f);
+    return total;
+}
+
+SYS(preadv) { UNUSED_ARGS; return preadv_common(ctx, (int)a0, a1, a2, (int64_t)a3, false); }
+SYS(pwritev) { UNUSED_ARGS; return preadv_common(ctx, (int)a0, a1, a2, (int64_t)a3, true); }
+SYS(preadv2) { UNUSED_ARGS; return preadv_common(ctx, (int)a0, a1, a2, (int64_t)a3, false); }
+SYS(pwritev2) { UNUSED_ARGS; return preadv_common(ctx, (int)a0, a1, a2, (int64_t)a3, true); }
 
 SYS(lseek) {
     UNUSED_ARGS;
@@ -1253,7 +1281,7 @@ void md_sys_init_fs(void) {
     REG(10, fgetxattr); REG(11, listxattr); REG(12, llistxattr); REG(13, flistxattr); REG(14, removexattr);
     REG(15, lremovexattr); REG(16, fremovexattr);
     REG(56, openat); REG(437, openat2); REG(57, close); REG(63, read); REG(64, write); REG(65, readv); REG(66, writev);
-    REG(67, pread64); REG(68, pwrite64); REG(62, lseek); REG(79, newfstatat); REG(80, fstat); REG(291, statx);
+    REG(67, pread64); REG(68, pwrite64); REG(69, preadv); REG(70, pwritev); REG(286, preadv2); REG(287, pwritev2); REG(62, lseek); REG(79, newfstatat); REG(80, fstat); REG(291, statx);
     REG(43, statfs); REG(44, fstatfs); REG(48, faccessat); REG(439, faccessat2); REG(78, readlinkat);
     REG(17, getcwd); REG(49, chdir); REG(50, fchdir); REG(61, getdents64); REG(34, mkdirat); REG(33, mknodat); REG(35, unlinkat);
     REG(276, renameat2); REG(38, renameat); REG(36, symlinkat); REG(37, linkat); REG(46, ftruncate);

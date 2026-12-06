@@ -1,5 +1,7 @@
 #include "linux_abi.h"
 #include "md_signal.h"
+#include "mm.h"
+#include "procs.h"
 #include "syscall.h"
 #include <string.h>
 #include <time.h>
@@ -125,8 +127,34 @@ SYS(rt_sigtimedwait) {
     }
 }
 
+SYS(rt_sigqueueinfo) {
+    UNUSED_ARGS;
+    int pid = (int)a0, sig = (int)a1;
+    if (sig < 0 || sig > MD_NSIG) return -MD_EINVAL;
+    struct md_proc *self = PROC(ctx);
+    const int32_t *uinfo = a2 ? G(md_mm_low_to_host(self, a2)) : NULL;
+    int code = uinfo ? uinfo[2] : -1;  // SI_QUEUE
+    struct md_proc *target __attribute__((cleanup(md_proc_drop))) =
+        pid == self->pid ? md_proc_ref(self) : md_procs_find(pid);
+    if (!target || target->state == MD_PROC_ZOMBIE) return target ? 0 : -MD_ESRCH;
+    return md_signal_send(target, sig, code, self->pid);
+}
+
+SYS(rt_tgsigqueueinfo) {
+    UNUSED_ARGS;
+    int pid = (int)a0, tid = (int)a1, sig = (int)a2;
+    if (sig < 0 || sig > MD_NSIG) return -MD_EINVAL;
+    struct md_proc *self = PROC(ctx);
+    const int32_t *uinfo = a3 ? G(md_mm_low_to_host(self, a3)) : NULL;
+    int code = uinfo ? uinfo[2] : -1;  // SI_QUEUE
+    struct md_proc *target __attribute__((cleanup(md_proc_drop))) =
+        pid == self->pid ? md_proc_ref(self) : md_procs_find(pid);
+    if (!target || target->state == MD_PROC_ZOMBIE) return -MD_ESRCH;
+    return md_signal_send_thread(target, tid, sig, code, self->pid);
+}
+
 void md_sys_init_signal(void) {
-    REG(137, rt_sigtimedwait);
+    REG(137, rt_sigtimedwait); REG(138, rt_sigqueueinfo); REG(240, rt_tgsigqueueinfo);
     REG(139, rt_sigreturn); REG(133, rt_sigsuspend);
     REG(134, rt_sigaction); REG(135, rt_sigprocmask); REG(132, sigaltstack); REG(136, rt_sigpending);
 }

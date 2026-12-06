@@ -92,6 +92,55 @@ __attribute__((used, noreturn)) static void start(long *stack) {
     }
     check("64 KiB of audio written", written == 16 * sizeof(buffer));
     sys6(57, audio, 0, 0, 0, 0, 0);
+
+    // ALSA control and concurrent multi-stream playback (/dev/snd/controlC0 + two /dev/snd/pcmC0D0p handles).
+    long ctl = open_file("/dev/snd/controlC0", 2 /* O_RDWR */);
+    check("ALSA controlC0 opens", ctl >= 0);
+    int ctl_ver = 0;
+    check("ALSA controlC0 protocol version", ctl >= 0 && ioctl_file(ctl, 0x80045500u /* SNDRV_CTL_IOCTL_PVERSION */, &ctl_ver) == 0 && ctl_ver > 0);
+    unsigned char pcm_info[288] = {0};
+    check("ALSA controlC0 pcm_info reports multi-stream subdevices",
+          ctl >= 0 && ioctl_file(ctl, 0xc1205531u /* SNDRV_CTL_IOCTL_PCM_INFO */, pcm_info) == 0 &&
+              *(unsigned *)(pcm_info + 200) >= 2 /* subdevices_count */);
+
+    long pcm1 = open_file("/dev/snd/pcmC0D0p", 2 /* O_RDWR */);
+    long pcm2 = open_file("/dev/snd/pcmC0D0p", 2 /* O_RDWR */);
+    check("two ALSA playback streams open concurrently without EBUSY", pcm1 >= 0 && pcm2 >= 0);
+
+    // Configure both streams via HW_PARAMS for 48 kHz stereo S16_LE (period 1024, 4 periods = 4096 frames).
+    unsigned char hw1[608], hw2[608];
+    for (int i = 0; i < 608; i++) hw1[i] = hw2[i] = 0;
+    for (int m = 0; m < 3; m++) *(unsigned *)(hw1 + 4 + m * 32) = *(unsigned *)(hw2 + 4 + m * 32) = 0xffffffffu;
+    for (int k = 0; k < 12; k++) {
+        *(unsigned *)(hw1 + 260 + k * 12 + 4) = 0xffffffffu;
+        *(unsigned *)(hw2 + 260 + k * 12 + 4) = 0xffffffffu;
+    }
+    // Pin CHANNELS(2)=2, RATE(3)=48000, PERIOD_SIZE(5)=1024, PERIODS(7)=4.
+    unsigned *iv1 = (unsigned *)(hw1 + 260), *iv2 = (unsigned *)(hw2 + 260);
+    iv1[2 * 3] = iv1[2 * 3 + 1] = iv2[2 * 3] = iv2[2 * 3 + 1] = 2;
+    iv1[3 * 3] = iv1[3 * 3 + 1] = iv2[3 * 3] = iv2[3 * 3 + 1] = 48000;
+    iv1[5 * 3] = iv1[5 * 3 + 1] = iv2[5 * 3] = iv2[5 * 3 + 1] = 1024;
+    iv1[7 * 3] = iv1[7 * 3 + 1] = iv2[7 * 3] = iv2[7 * 3 + 1] = 4;
+    check("stream 1 hw_params + prepare",
+          pcm1 >= 0 && ioctl_file(pcm1, 0xc2604111u /* HW_PARAMS */, hw1) == 0 &&
+              ioctl_file(pcm1, 0x00004140u /* PREPARE */, 0) == 0);
+    check("stream 2 hw_params + prepare",
+          pcm2 >= 0 && ioctl_file(pcm2, 0xc2604111u /* HW_PARAMS */, hw2) == 0 &&
+              ioctl_file(pcm2, 0x00004140u /* PREPARE */, 0) == 0);
+
+    static short tone1[256], tone2[256];
+    for (int i = 0; i < 256; i++) { tone1[i] = 1000; tone2[i] = 2000; }
+    struct { long result; unsigned long buf; unsigned long frames; } x1, x2;
+    x1.result = 0; x1.buf = (unsigned long)tone1; x1.frames = 64;
+    x2.result = 0; x2.buf = (unsigned long)tone2; x2.frames = 64;
+    check("both concurrent ALSA streams write frames",
+          pcm1 >= 0 && pcm2 >= 0 &&
+              ioctl_file(pcm1, 0x40184150u /* WRITEI_FRAMES */, &x1) == 0 && x1.result == 64 &&
+              ioctl_file(pcm2, 0x40184150u /* WRITEI_FRAMES */, &x2) == 0 && x2.result == 64);
+
+    if (pcm1 >= 0) sys6(57, pcm1, 0, 0, 0, 0, 0);
+    if (pcm2 >= 0) sys6(57, pcm2, 0, 0, 0, 0, 0);
+    if (ctl >= 0) sys6(57, ctl, 0, 0, 0, 0, 0);
     sys6(94, failed, 0, 0, 0, 0, 0);
     for (;;) {}
 }

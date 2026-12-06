@@ -1390,6 +1390,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
                       md_native_add_exec_redirect("/FEX-Emu/fex-compat-tool", "/opt/pinguin/steam-bin/compat-exec");
                       md_native_add_exec_redirect("/_v2-entry-point", "/opt/pinguin/steam-bin/compat-exec");
                       md_native_add_exec_redirect("/scout-on-soldier-entry-point-v2", "/opt/pinguin/steam-bin/compat-exec");
+                      md_native_add_exec_redirect("/pressure-vessel-wrap", "/opt/pinguin/steam-bin/compat-exec");
                       md_native_add_exec_redirect("/FEX-Emu/usr/bin/FEX", "/opt/pinguin/steam-bin/compat-exec");
                       [self emit:@"Steam x86 launch chain ready (binfmt + compat-exec + KosmicKrisp/Zink)"];
                       return YES;

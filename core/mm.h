@@ -59,6 +59,10 @@ void md_mm_note_code(uint64_t start, uint64_t len, uint64_t offset, const char *
 bool md_mm_describe_page(struct md_proc *p, uint64_t addr, char *out, size_t cap);
 bool md_mm_describe_page_locked(struct md_proc *p, uint64_t addr, char *out, size_t cap);  // caller holds p->lock
 void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap);
-// Whether [addr, addr + len) lies in one readable guest mapping of p.
+// Whether [addr, addr + len) lies in one readable or writable guest mapping of p.
 bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len);
 bool md_mm_readable_locked(struct md_proc *p, uint64_t addr, uint64_t len);  // caller holds p->lock through the read
+bool md_mm_writable(struct md_proc *p, uint64_t addr, uint64_t len);
+// Cross-process futex identity for host_addr: file-backed MAP_SHARED uses (dev, ino, file_offset) when shared=true.
+struct md_futex_key;
+struct md_futex_key md_mm_futex_key(struct md_proc *p, uint64_t host_addr, bool shared);

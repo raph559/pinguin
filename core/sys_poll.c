@@ -29,16 +29,31 @@ void md_poll_pause(struct pollfd *host, int count, bool *woke);
 // ---- eventfd: a counter in the layer. The file's host fd is the read end of a notifier pair that holds one byte
 // while the counter is nonzero, so poll, epoll and blocking waits treat it like any host fd. ----
 
-struct md_eventfd { pthread_mutex_t lock; uint64_t counter; bool semaphore; int notify; };
+struct md_eventfd { atomic_int refs; pthread_mutex_t lock; uint64_t counter; bool semaphore; int notify; };
 
-static void eventfd_free(void *object) {
+void md_eventfd_unref(void *object) {
     struct md_eventfd *e = object;
+    if (!e || atomic_fetch_sub(&e->refs, 1) != 1) return;
     close(e->notify);
     pthread_mutex_destroy(&e->lock);
     free(e);
 }
 
-bool md_eventfd_is(const struct md_file *f) { return f->object_free == eventfd_free; }
+bool md_eventfd_is(const struct md_file *f) { return f->object_free == md_eventfd_unref; }
+
+void *md_eventfd_ref(const struct md_file *f) {
+    if (!f || !md_eventfd_is(f) || !f->object) return NULL;
+    struct md_eventfd *e = f->object;
+    atomic_fetch_add(&e->refs, 1);
+    return e;
+}
+
+void md_eventfd_attach(struct md_file *f, void *ev) {
+    if (!f || !ev) return;
+    f->host_mode = S_IFSOCK;
+    f->object = ev;
+    f->object_free = md_eventfd_unref;
+}
 
 long md_eventfd_read(struct md_file *f, void *buf, size_t len) {
     if (len < 8) return -MD_EINVAL;
@@ -90,6 +105,7 @@ SYS(eventfd2) {
     fcntl(pair[1], F_SETFD, FD_CLOEXEC);
     fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
     fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
+    atomic_init(&e->refs, 1);
     pthread_mutex_init(&e->lock, NULL);
     e->counter = (uint32_t)a0;
     e->semaphore = a1 & 1;  // EFD_SEMAPHORE
@@ -97,10 +113,10 @@ SYS(eventfd2) {
     if (e->counter) send(e->notify, "e", 1, MSG_DONTWAIT);
     bool nonblock = a1 & MD_O_NONBLOCK;
     struct md_file *f = md_file_host(pair[0], 2 | (nonblock ? MD_O_NONBLOCK : 0), NULL);
-    if (!f) { close(pair[0]); eventfd_free(e); return -MD_ENOMEM; }
+    if (!f) { close(pair[0]); md_eventfd_unref(e); return -MD_ENOMEM; }
     f->host_mode = S_IFSOCK;
     f->object = e;
-    f->object_free = eventfd_free;
+    f->object_free = md_eventfd_unref;
     return md_fd_install(PROC(ctx), f, 0, a1 & MD_O_CLOEXEC);
 }
 

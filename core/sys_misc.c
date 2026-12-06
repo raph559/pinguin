@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "fdtable.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
@@ -125,7 +126,7 @@ static void rlimit_of(int resource, struct linux_rlimit *out) {
     const uint64_t inf = ~0ull;
     switch (resource) {
     case 3: *out = (struct linux_rlimit){8 << 20, inf}; break;    // RLIMIT_STACK
-    case 7: *out = (struct linux_rlimit){1024, 1024}; break;      // RLIMIT_NOFILE
+    case 7: *out = (struct linux_rlimit){MD_MAX_FDS, MD_MAX_FDS}; break;      // RLIMIT_NOFILE
     case 6: *out = (struct linux_rlimit){4096, 4096}; break;      // RLIMIT_NPROC
     case 4: *out = (struct linux_rlimit){0, inf}; break;          // RLIMIT_CORE
     default: *out = (struct linux_rlimit){inf, inf};
@@ -341,7 +342,8 @@ SYS(prctl) {
     switch (a0) {
     case 15: strncpy(ctx->thread->name, G(md_mm_low_to_host(p, a1)), 15); ctx->thread->name[15] = 0; return 0;  // PR_SET_NAME
     case 16: strcpy(G(md_mm_low_to_host(p, a1)), ctx->thread->name[0] ? ctx->thread->name : "pinguin"); return 0;  // PR_GET_NAME
-    case 1: case 36: case 38: case 4: case 22: case 0x59616d61: return 0;  // pdeathsig, child subreaper, no_new_privs, dumpable, seccomp, ptracer
+    case 1: case 36: case 38: case 4: case 22: case 29: case 0x59616d61: case 0x53564d41: return 0;  // pdeathsig, child subreaper, no_new_privs, dumpable, seccomp, timerslack, ptracer, set_vma
+    case 30: return 50000;  // PR_GET_TIMERSLACK
     case 3: return 1;  // PR_GET_DUMPABLE
     default: return -MD_EINVAL;
     }
@@ -366,6 +368,26 @@ SYS(getcpu) {
     return 0;
 }
 
+// kcmp(pid1, pid2, type, idx1, idx2): Mesa/DXVK/Wine compare open file descriptions with KCMP_FILE (0).
+SYS(kcmp) {
+    UNUSED_ARGS;
+    if (a2 != 0) return -MD_EOPNOTSUPP;
+    struct md_proc *self = PROC(ctx);
+    struct md_proc *p1 = (int)a0 == self->pid ? md_proc_ref(self) : md_procs_find((int)a0);
+    if (!p1) return -MD_ESRCH;
+    struct md_proc *p2 = (int)a1 == self->pid ? md_proc_ref(self) : md_procs_find((int)a1);
+    if (!p2) { md_proc_unref(p1); return -MD_ESRCH; }
+    struct md_file *f1 = md_fd_get(p1, (int)a3), *f2 = md_fd_get(p2, (int)a4);
+    long r;
+    if (!f1 || !f2) r = -MD_EBADF;
+    else r = f1 == f2 ? 0 : (uintptr_t)f1 < (uintptr_t)f2 ? 1 : 2;
+    if (f1) md_file_unref(f1);
+    if (f2) md_file_unref(f2);
+    md_proc_unref(p1);
+    md_proc_unref(p2);
+    return r;
+}
+
 void md_sys_init_misc(void) {
     REG(92, personality);
     REG(444, landlock); REG(445, landlock); REG(446, landlock);
@@ -382,5 +404,5 @@ void md_sys_init_misc(void) {
     REG(122, sched_setaffinity); REG(121, sched_getparam); REG(120, sched_getscheduler);
     REG(119, sched_setscheduler); REG(125, sched_get_priority_max); REG(126, sched_get_priority_min);
     REG(141, getpriority); REG(140, setpriority); REG(179, sysinfo);
-    REG(167, prctl); REG(153, times); REG(165, getrusage); REG(168, getcpu);
+    REG(167, prctl); REG(153, times); REG(165, getrusage); REG(168, getcpu); REG(272, kcmp);
 }

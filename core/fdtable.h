@@ -7,9 +7,14 @@ enum md_file_kind { MD_FILE_HOST, MD_FILE_PIPE_READ, MD_FILE_PIPE_WRITE, MD_FILE
 
 struct md_pipe;
 struct md_unix_name;
+struct md_unix_peer;
 
 void md_net_release(struct md_unix_name *n);
+void md_net_peer_release(struct md_unix_peer *peer);
 void md_net_unlinked(const char *guest_abs);
+void *md_eventfd_ref(const struct md_file *f);
+void md_eventfd_unref(void *ev);
+void md_eventfd_attach(struct md_file *f, void *ev);
 
 struct md_file {
     atomic_int refs;
@@ -31,6 +36,8 @@ struct md_file {
     uint8_t sockname[112]; // guest AF_UNIX address a socket was bound to
     uint32_t sockname_len;
     struct md_unix_name *unix_name;  // the guest AF_UNIX name this socket bound
+    struct md_unix_peer *unix_peer;  // shared peer sideband for in-layer SCM_RIGHTS objects (e.g. eventfd)
+    int unix_side;
     void (*object_free)(void *object);
     uint64_t serial;       // unique per open file, so an fd number reused for another file can be told apart
     int device;            // MD_DEVICE_ (devices.h) for the layer's own devices, else 0

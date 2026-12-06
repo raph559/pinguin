@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "codewatch.h"
+#include "futex.h"
 #include "protlog.h"
 #include "fdtable.h"
 #include "host.h"
@@ -171,6 +172,7 @@ static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
         }
         if (m.start < start && m.end > end) {
             split = m;
+            if (split.shm_ino) split.shm_off += end - split.start;
             split.start = end;
             have_split = true;
             m.end = start;
@@ -178,7 +180,11 @@ static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
             continue;
         }
         if (m.start < start) { m.end = start; p->maps[out++] = m; }
-        else if (m.end > end) { m.start = end; p->maps[out++] = m; }
+        else if (m.end > end) {
+            if (m.shm_ino) m.shm_off += end - m.start;
+            m.start = end;
+            p->maps[out++] = m;
+        }
     }
     p->nmaps = out;
     if (have_split && p->nmaps >= MD_MAX_MAPS) map_table_full(p);
@@ -201,6 +207,7 @@ static bool split_at(struct md_proc *p, uint64_t addr) {
     if (p->nmaps >= MD_MAX_MAPS) { map_table_full(p); return false; }
     memmove(&p->maps[lo + 1], &p->maps[lo], (p->nmaps - lo) * sizeof(*p->maps));
     p->maps[lo] = p->maps[lo - 1];
+    if (p->maps[lo].shm_ino) p->maps[lo].shm_off += addr - p->maps[lo].start;
     p->maps[lo].start = addr;
     p->maps[lo - 1].end = addr;
     p->nmaps++;
@@ -216,8 +223,11 @@ static void coalesce(struct md_proc *p, uint64_t start, uint64_t end) {
     for (i++; i < p->nmaps && p->maps[out].start <= end; i++) {
         struct md_mapping *a = &p->maps[out];
         const struct md_mapping *b = &p->maps[i];
+        bool shm_same = (!a->shm_ino && !b->shm_ino) ||
+                        (a->shm_ino && a->shm_ino == b->shm_ino && a->shm_dev == b->shm_dev &&
+                         a->shm_off + (a->end - a->start) == b->shm_off);
         if (a->end == b->start && a->prot == b->prot && a->flags == b->flags && a->inherited == b->inherited &&
-            a->code_translated == b->code_translated && a->wx == b->wx && a->pool == b->pool)
+            a->code_translated == b->code_translated && a->wx == b->wx && a->pool == b->pool && shm_same)
             a->end = b->end;
         else
             p->maps[++out] = *b;
@@ -338,6 +348,28 @@ bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len) {
     bool ok = md_mm_readable_locked(p, addr, len);
     pthread_mutex_unlock(&p->lock);
     return ok;
+}
+
+bool md_mm_writable(struct md_proc *p, uint64_t addr, uint64_t len) {
+    pthread_mutex_lock(&p->lock);
+    size_t i = first_after(p, addr);
+    bool ok = i < p->nmaps && p->maps[i].start <= addr && len <= p->maps[i].end - addr && (p->maps[i].prot & MD_PROT_WRITE);
+    pthread_mutex_unlock(&p->lock);
+    return ok;
+}
+
+struct md_futex_key md_mm_futex_key(struct md_proc *p, uint64_t host_addr, bool shared) {
+    if (!shared || !p) return md_futex_key_addr(host_addr);
+    struct md_futex_key k = md_futex_key_addr(host_addr);
+    pthread_mutex_lock(&p->lock);
+    size_t i = first_after(p, host_addr);
+    if (i < p->nmaps && p->maps[i].start <= host_addr && p->maps[i].shm_ino) {
+        k.dev = p->maps[i].shm_dev;
+        k.ino = p->maps[i].shm_ino;
+        k.off = p->maps[i].shm_off + (host_addr - p->maps[i].start);
+    }
+    pthread_mutex_unlock(&p->lock);
+    return k;
 }
 
 static bool any_overlap(struct md_proc *p, uint64_t start, uint64_t end) {
@@ -479,6 +511,9 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     bool in_low = false;
     bool want_low32 = !fixed && (flags & MD_MAP_32BIT) && md_mm_low_emulated();
     bool want_low_fixed = fixed && addr < LOW_APERTURE_SIZE && md_mm_low_emulated();
+    bool want_low_hint = !fixed && !want_low32 && md_mm_low_emulated() && addr >= (64u << 10) &&
+                         addr < LOW_APERTURE_SIZE && !(addr & 4095) && len <= LOW_APERTURE_SIZE - addr &&
+                         __atomic_load_n(&p->low_base, __ATOMIC_ACQUIRE) != 0;
     if (want_low_fixed) {
         if (addr < (64u << 10)) return -MD_EINVAL;
         if (len > LOW_APERTURE_SIZE - addr) return -MD_ENOMEM;
@@ -512,6 +547,26 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     // directory of a .jar so, at a 4 KiB offset. One that writes cannot.
     if (copy && shared && (prot & MD_PROT_WRITE)) return -MD_EINVAL;
     pthread_mutex_lock(&p->lock);
+    if (want_low_hint && p->low_base) {
+        uint64_t hint_lo = p->low_base + addr, hint_hi = up4(hint_lo + len);
+        uint64_t hint_start = down(hint_lo), hint_size = up(hint_hi - hint_start);
+        uint64_t hint_head = hint_lo - hint_start;
+        bool hint_copy = !anon && (((offset - hint_head) & (page - 1)) || (simulated && !shared));
+        if (!(hint_copy && shared && (prot & MD_PROT_WRITE)) && !any_overlap(p, hint_lo, hint_hi) &&
+            !overlaps_inherited(p, hint_start, hint_start + hint_size) &&
+            !overlaps_pool(p, hint_start, hint_start + hint_size)) {
+            fixed = true;
+            in_low = true;
+            addr = hint_lo;
+            head = hint_head;
+            start = hint_start;
+            lo = hint_lo;
+            hi = hint_hi;
+            lead = 0;
+            size = hint_size;
+            copy = hint_copy;
+        }
+    }
     if (want_low32) {
         uint64_t slot = find_low_slot(p, size, 1ull << 31);
         if (!slot) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
@@ -641,6 +696,17 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     uint64_t base = (uint64_t)(uintptr_t)at;
     if (!fixed) { lo = base + lead; hi = lo + up4(len); }
     insert_range(p, lo, hi, prot, flags);
+    if (shared && !anon && !copy && host_fd >= 0) {
+        struct stat st;
+        if (!fstat(host_fd, &st) && st.st_ino) {
+            size_t idx = first_after(p, lo);
+            if (idx < p->nmaps && p->maps[idx].start == lo) {
+                p->maps[idx].shm_dev = (uint64_t)st.st_dev;
+                p->maps[idx].shm_ino = (uint64_t)st.st_ino;
+                p->maps[idx].shm_off = offset - head;
+            }
+        }
+    }
     coalesce(p, lo, hi);
     pthread_mutex_unlock(&p->lock);
     if (fixed) md_watch_range_changed(lo, hi, true, prot);
@@ -1047,7 +1113,48 @@ SYS(mlock) { UNUSED_ARGS; return 0; }
 SYS(msync) { UNUSED_ARGS; return msync((void *)(uintptr_t)md_mm_low_to_host(PROC(ctx), a0), a1, MS_SYNC) ? HOSTERR() : 0; }
 SYS(mincore) { UNUSED_ARGS; memset((void *)(uintptr_t)md_mm_low_to_host(PROC(ctx), a2), 1, (a1 + md_mm_page() - 1) / md_mm_page()); return 0; }
 
+struct vm_iovec { uint64_t base, len; };
+
+static long process_vm_rw(md_ctx *ctx, int pid, uint64_t liov_addr, uint64_t liovcnt, uint64_t riov_addr,
+                          uint64_t riovcnt, uint64_t flags, bool write_remote) {
+    if (flags != 0) return -MD_EINVAL;
+    if (liovcnt > 1024 || riovcnt > 1024) return -MD_EINVAL;
+    if (!liovcnt || !riovcnt) return 0;
+    struct md_proc *self = PROC(ctx);
+    struct md_proc *target = pid == self->pid ? md_proc_ref(self) : md_procs_find(pid);
+    if (!target) return -MD_ESRCH;
+    if (target->state == MD_PROC_ZOMBIE) { md_proc_unref(target); return -MD_ESRCH; }
+    const struct vm_iovec *liov = (const struct vm_iovec *)(uintptr_t)md_mm_low_to_host(self, liov_addr);
+    const struct vm_iovec *riov = (const struct vm_iovec *)(uintptr_t)md_mm_low_to_host(self, riov_addr);
+    size_t li = 0, ri = 0;
+    uint64_t loff = 0, roff = 0;
+    int64_t total = 0;
+    long err = 0;
+    while (li < liovcnt && ri < riovcnt) {
+        if (loff >= liov[li].len) { li++; loff = 0; continue; }
+        if (roff >= riov[ri].len) { ri++; roff = 0; continue; }
+        uint64_t lrem = liov[li].len - loff, rrem = riov[ri].len - roff;
+        uint64_t chunk = lrem < rrem ? lrem : rrem;
+        uint64_t laddr = md_mm_low_to_host(self, liov[li].base + loff);
+        uint64_t raddr = md_mm_low_to_host(target, riov[ri].base + roff);
+        bool lok = write_remote ? md_mm_readable(self, laddr, chunk) : md_mm_writable(self, laddr, chunk);
+        bool rok = write_remote ? md_mm_writable(target, raddr, chunk) : md_mm_readable(target, raddr, chunk);
+        if (!lok || !rok) { err = -MD_EFAULT; break; }
+        if (write_remote) memcpy((void *)(uintptr_t)raddr, (const void *)(uintptr_t)laddr, (size_t)chunk);
+        else memcpy((void *)(uintptr_t)laddr, (const void *)(uintptr_t)raddr, (size_t)chunk);
+        total += (int64_t)chunk;
+        loff += chunk;
+        roff += chunk;
+    }
+    md_proc_unref(target);
+    return total ? (long)total : err;
+}
+
+SYS(process_vm_readv) { UNUSED_ARGS; return process_vm_rw(ctx, (int)a0, a1, a2, a3, a4, a5, false); }
+SYS(process_vm_writev) { UNUSED_ARGS; return process_vm_rw(ctx, (int)a0, a1, a2, a3, a4, a5, true); }
+
 void md_sys_init_mm(void) {
     REG(222, mmap); REG(215, munmap); REG(226, mprotect); REG(214, brk); REG(216, mremap); REG(233, madvise);
     REG(228, mlock); REG(229, mlock); REG(230, mlock); REG(231, mlock); REG(227, msync); REG(232, mincore);
+    REG(270, process_vm_readv); REG(271, process_vm_writev);
 }
