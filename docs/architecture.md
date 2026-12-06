@@ -49,7 +49,9 @@ iOS hardware uses 16 KiB pages, whereas AArch64 Linux binaries and glibc frequen
 
 The ELF loader supports static, static-PIE, and dynamically linked (`PT_INTERP`) AArch64 binaries, populating `AT_PHDR`, `AT_ENTRY`, `AT_PAGESZ`, `AT_HWCAP`, `AT_RANDOM`, and initial stack frames.
 
-**Known iOS constraint:** iOS reserves the low 4 GiB of virtual address space (`__PAGEZERO`). Position-independent executables (`ET_DYN`, standard on modern Debian/Ubuntu) load cleanly above 4 GiB, while legacy fixed-address executables (`ET_EXEC`, such as Ubuntu's `python3` binary) request addresses below 4 GiB and currently fail with `-ENOMEM`.
+**Virtual `< 4 GiB` aperture:** iOS reserves `[0, 4 GiB)` (`__PAGEZERO`). Position-independent ARM64 executables (`ET_DYN`) load directly above 4 GiB. When a program or FEX requests addresses below 4 GiB (`MAP_FIXED`, `MAP_32BIT`, non-fixed `< 4 GiB` hints, or `0x4d46` op 5), Pinguin lazily reserves a 4 GiB-aligned backing aperture (`p->low_base`, with `[low_base, low_base + 64 KiB)` kept `PROT_NONE`) and translates `[64 KiB, 4 GiB)` guest pointers transparently across syscalls, signals, futexes, FEX JIT, and FEX host thunks — enabling unmodified non-PIE x86-64 binaries, Mono JIT, 32-bit `i386` binaries, and Wine/Proton PE images.
+
+**Transparent x86/compat launch (`core/loader.c`):** `md_native_set_x86_interp()` intercepts `EM_X86_64` and `EM_386` `execve` calls (like Linux `binfmt_misc`) through `steam/x86-exec`, while `md_native_add_exec_redirect()` redirects Steam's container wrappers (`FEX-Emu/fex-compat-tool`, `SteamLinuxRuntime_*/_v2-entry-point`, `scout-on-soldier-entry-point-v2`, `pressure-vessel-wrap`) through `steam/compat-exec` without requiring user/mount namespaces.
 
 ## 4. Processes, Threads, and Signals (`core/procs.c`, `core/threads.c`, `core/signal.c`, `core/futex.c`)
 
@@ -69,8 +71,8 @@ Pinguin synthesizes `/dev` (`null`, `zero`, `urandom`, `random`, `tty`, `stdin`,
 
 Besides `/dev/null` and friends, the layer serves two devices of its own (`core/devices.c`):
 
-- `/dev/input/event0`: a virtual Xbox 360 controller, answering the evdev ioctls SDL and Godot use. The embedding app feeds it with `md_native_set_gamepad()`.
-- `/dev/pinguin-audio`: what is written to it goes to the sink the app registers with `md_native_set_audio_sink()`, as signed 16-bit stereo at 48 kHz. ALSA programs reach it through `selftest/asound.conf`.
+- `/dev/input/event0`: a virtual Xbox 360 controller (up to 16 concurrent readers), answering the evdev ioctls SDL2, SDL3, Godot, Unity, Steam Input, and Wine use. The embedding app feeds it with `md_native_set_gamepad()`.
+- `/dev/snd/controlC0` and `/dev/snd/pcmC0D0p`: a real-time ALSA sound card (`core/sound.c`) supporting up to 16 concurrent playback streams resampled and software-mixed into the 48 kHz stereo host sink (`md_native_set_audio_sink()`), plus `/dev/pinguin-audio` for raw PCM.
 
 ## 6. Hostcall Bridge and OpenGL ES / EGL Forwarding (`core/hostcall.c`, `gl/`)
 
@@ -92,15 +94,11 @@ Calls the host marks fast (`md_native_set_fast_hostcalls()`: short, never blocki
 - `gl/guest_egl.c`: maps guest X11 window surfaces to host pbuffers and blits frames back via `XPutImage` on `eglSwapBuffers`.
 - `gl/host_gl.c`: resolves symbols from the host's EGL/GLES libraries (ANGLE on Metal on iOS; Mesa on the Linux test host).
 
-Vulkan is forwarded the same way (`vk/`). `vk/gen.py` parses `vulkan_core.h` and generates the entry points of a guest `libvulkan.so.1` that stands for both the loader and the driver; `vk/host_vk.c` resolves them in the host's Vulkan (MoltenVK on iOS, the Linux loader with lavapipe in the PC test). Structures, handles and mapped memory pass through unchanged, since guest pointers are host pointers. Allocation callbacks are dropped (`vk/guest_vulkan.c`). `VK_EXT_debug_report` and `VK_EXT_debug_utils` are the guest library's own (`vk/guest_debug.c`), as a Linux loader provides them: callbacks are accepted and never called. `md_vk_host_table()` returns one table holding both the GLES and the Vulkan hostcalls.
+Vulkan is forwarded the same way (`vk/`). `vk/gen.py` parses `vulkan_core.h` and generates the entry points of a guest `libvulkan.so.1` that stands for both the loader and the driver; `vk/host_vk.c` resolves them in the host's Vulkan (**KosmicKrisp** on Metal 4 on iOS, patched in `tools/kosmickrisp/patches/` with `VK_EXT_transform_feedback`, persistent `MTLLibrary`/archive caching, and format guards; or the Linux loader with lavapipe in PC tests). Structures, handles and mapped memory pass through unchanged, since guest pointers are host pointers. Allocation callbacks are dropped (`vk/guest_vulkan.c`). `VK_EXT_debug_report` and `VK_EXT_debug_utils` are the guest library's own (`vk/guest_debug.c`), as a Linux loader provides them: callbacks are accepted and never called. `md_vk_host_table()` returns one table holding both the GLES and the Vulkan hostcalls.
 
-The window system is the guest library's own (`vk/guest_wsi.c`): `VK_KHR_surface`, `VK_KHR_xcb_surface`, `VK_KHR_xlib_surface` and `VK_KHR_swapchain`. A swapchain's images are ordinary images; presenting copies one into host-visible memory and puts it into the X window with `xcb_put_image`, paced at 60 frames a second. Not handled yet: window resizes, Wayland, formats other than `B8G8R8A8_UNORM` and present modes other than FIFO. Queue submissions are serialised in the guest library, because acquiring an image submits to the queue and an app may acquire on one thread while another submits (zink does).
+The window system is the guest library's own (`vk/guest_wsi.c`): `VK_KHR_surface`, `VK_KHR_xcb_surface`, `VK_KHR_xlib_surface` and `VK_KHR_swapchain` advertising both `VK_FORMAT_B8G8R8A8_UNORM` and `VK_FORMAT_B8G8R8A8_SRGB` with window resize (`VK_ERROR_OUT_OF_DATE_KHR`) and direct Metal GPU presentation (`vkGetMemoryMetalHandleEXT`) at up to 120 Hz with optional FSR 1.0 / MetalFX upscaling and optical-flow frame generation. Queue submissions are serialised in the guest library, because acquiring an image submits to the queue and an app may acquire on one thread while another submits (zink does).
 
-`vkGetDeviceProcAddr` asks the host what the device has, so a function of an extension the device did not enable is not handed out: a Linux loader's entry point for one jumps to nothing. A Linux loader also exports only some functions; the host table takes the others from `vkGetInstanceProcAddr` once an instance exists.
-
-Desktop OpenGL is not forwarded call by call. Mesa in the guest draws it on this Vulkan with its zink driver (`MESA_LOADER_DRIVER_OVERRIDE=zink`, `GALLIUM_DRIVER=zink`, and `LIBGL_KOPPER_DRI2=1` since the X server has no DRI3), presenting through the window system above. x86 programs reach the same Mesa through FEX's OpenGL thunk. The app builds FEX's OpenGL and Vulkan thunks and its x86 vDSO itself (`tools/fex/build-fex.sh`), from the same source as Steam's FEX-Emu: FEX's generator, which writes their code at build time, is built for the PC and reads the host side as ARM64 code. x86 programs that are not Steam's (Java, Minecraft) load their libraries from Pinguin's own x86 root (`/opt/pinguin/x86root`, from Debian's packages: `tools/x86root`); FEX finds anything else, such as configuration files, in the ARM64 root.
-
-A swapchain whose window fills the X screen skips the X server: once the queue is past the present's semaphores, `mdh_vk_present` hands the image to the host, which takes its Metal texture from MoltenVK (`vkGetMTLTextureMVK`) and passes it to the app's presenter (`md_native_set_presenter`). The iOS app has the GPU copy it into its `CAMetalLayer` drawable and returns once the copy is done, so the guest may draw into the image again. Without a presenter (`mdlinux`), or for a texture the app cannot take, the swapchain puts its frames into the X window as before. Presentation is paced to the screen's refresh rate, which the app passes as `MD_DISPLAY_HZ`. A frame rendered smaller than the screen (the app's Render setting) is enlarged to the screen's pixels by MetalFX's spatial scaler (iOS 16 and later; the swapchain's images are made sampled so a shader can read them), or, with the Scale setting on linear or when MetalFX cannot take the textures, copied as it is and stretched by the display.
+Desktop OpenGL is not forwarded call by call. Mesa in the guest draws it on this Vulkan with its zink driver (`MESA_LOADER_DRIVER_OVERRIDE=zink`, `GALLIUM_DRIVER=zink`, and `LIBGL_KOPPER_DRI2=1` since the X server has no DRI3), exposing **OpenGL 3.3 Core** on Apple9 (iPhone 16 Pro) and **OpenGL 4.6 Core** on Apple11+ via KosmicKrisp's `VK_EXT_transform_feedback`. Both 64-bit (`x86-64`) and 32-bit (`i386`) programs reach the same Mesa and Vulkan libraries through FEX's 64-bit and 32-bit thunks (`HostThunks`, `HostThunks_32`, `GuestThunks`, `GuestThunks_32`), built by `tools/fex/build-fex.sh` with `< 4 GiB` pointer translation.
 
 ## 7. FEX's Code Run as It Is (`core/jitpool.c`)
 
@@ -113,6 +111,7 @@ x86-64 programs run under FEX, an AArch64 Linux program that compiles x86 code i
 | 2 | Gives memory back |
 | 3 | A thunk through which FEX's code calls one of FEX's functions, which Pinguin still translates |
 | 4 | Registers FEX's compiler counters for the periodic report |
+| 5 | Queries or lazily reserves the process's 4 GiB-aligned `< 4 GiB` backing aperture (`p->low_base`) |
 
 The memory is the end of the translator's region (`md_cache_init`), since iOS's debugger authorises one region per launch. Crossing between the two kinds of code:
 

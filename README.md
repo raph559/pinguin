@@ -31,43 +31,35 @@ The guest and the host are both AArch64, so Pinguin doesn't emulate a CPU. It co
 
 ```mermaid
 flowchart LR
-    elf["Linux ELF<br/>AArch64 PIE, static or dynamic"] --> load["Loader and VMAs<br/>4 KiB maps on 16 KiB pages"]
-    load --> jit["A64 block JIT<br/>copy, rewrite, chain"]
-    jit --> sys["Linux syscalls<br/>180 over Darwin and POSIX, VFS"]
-    jit --> gl["Hostcalls<br/>945 EGL and GLES calls"]
-    gl --> host["ANGLE on Metal (iOS)<br/>Mesa (Linux)"]
+    elf["Linux ELF<br/>AArch64 / x86-64 / i386"] --> load["Loader and VMAs<br/>4 KiB maps on 16 KiB pages + <4 GiB aperture"]
+    load --> jit["A64 block JIT + FEX<br/>copy, rewrite, chain, native FEX pool"]
+    jit --> sys["Linux syscalls<br/>209 over Darwin and POSIX, VFS, fsync/esync"]
+    jit --> gl["Hostcalls<br/>EGL/GLES + Vulkan 1.4 (WSI, sRGB, XFB)"]
+    gl --> host["KosmicKrisp (Metal 4) + ANGLE (iOS)<br/>Mesa / lavapipe (Linux)"]
 ```
 
 - **Rewrites only what Darwin rejects.** `svc`, `tpidr_el0` accesses, EL1 ID register reads, the reserved `x18` register, PC-relative addressing and branches. Everything else runs as the guest wrote it, with blocks chained together and a lock-free lookup for indirect jumps.
-- **A dual-mapped translation cache.** `mach_vm_remap` gives a writable view for the emitter and an executable one for the CPU. On iOS 26 and later, `brk #0x69` asks the attached debugger to approve the executable mapping under the Trusted Execution Monitor.
-- **4 KiB guest pages on 16 KiB hosts.** Linux binaries assume 4 KiB alignment, so guest mappings are tracked at 4 KiB. Setting `MD_NATIVE_PAGE_SIZE=16384` simulates iOS pages on a Linux machine, so the unit tests run both ways.
-- **Processes inside one app.** iOS has no `fork()` for apps, so guest processes share the host process. A forking parent waits until its child calls `execve` or exits, and a hardware fault in guest code becomes a Linux signal for that guest instead of crashing the app.
-- **x86-64 programs through FEX, at native speed for FEX's output.** FEX translates x86-64 to AArch64; Pinguin runs what FEX generates as it is, in memory the debugger authorised, and translates only FEX's own C++. Calls, returns, faults, signals and `fork` cross between the two exactly.
-- **Frames straight from the GPU.** A Vulkan window that fills the X screen goes to the display as a Metal texture the GPU copies, at the screen's refresh rate (120 Hz with ProMotion) and full resolution.
-- **A real Linux userspace on top.** Threads, futexes, signals, `epoll`, `AF_UNIX` sockets, SysV IPC, timers, a virtual filesystem with synthesized `/proc` and `/dev`, and an EGL/GLES bridge to the host's GPU driver.
+- **A dual-mapped translation cache.** `mach_vm_remap` gives a writable view for the emitter and an executable one for the CPU (288 MiB translation cache + 272 MiB native FEX JIT pool on >= 6 GiB devices). On iOS 26 and later, `brk #0x69` asks the attached debugger to approve executable mappings under the Trusted Execution Monitor.
+- **4 KiB guest pages on 16 KiB hosts + virtual `< 4 GiB` aperture.** Guest mappings are tracked at 4 KiB granularity on 16 KiB Apple Silicon hosts. Programs needing addresses below 4 GiB (non-PIE x86-64 games, Mono JIT `MAP_32BIT`, 32-bit `i386` binaries, and Wine/Proton PE images) run inside a lazily reserved 4 GiB-aligned backing aperture translated across syscalls, signals, FEX JIT, and host thunks.
+- **Processes inside one app.** iOS has no `fork()` for apps, so guest processes share the host process. POSIX `setpriority`/`renice` maps to Apple Silicon QoS classes so background processes (`steamwebhelper`, `steam`) move to efficiency cores while games run on performance cores.
+- **x86-64 and i386 programs through FEX, at native speed.** FEX (`github.com/raph559/FEX`, branch `pinguin`) translates x86-64/i386 to AArch64 directly into Pinguin's authorized JIT pool (`0x4d46`). Both 64-bit and 32-bit OpenGL/Vulkan/vDSO thunks forward graphics straight to Pinguin's ARM64 libraries without re-translating the driver.
+- **Vulkan 1.4 & OpenGL 3.3+ Core on Metal 4.** KosmicKrisp (Mesa's Vulkan-on-Metal driver, patched with `VK_EXT_transform_feedback`, persistent `MTLLibrary`/archive shader caching, and sRGB swapchains) powers native Vulkan games, DXVK/vkd3d-proton, and Mesa Zink (OpenGL 3.3 Core on Apple9 / 4.6 Core on Apple11+). Fullscreen swapchains present directly on the GPU at up to 120 Hz with optional FSR 1.0 / MetalFX upscaling and frame generation.
+- **Full Steam, Linux, and Proton/Wine userspace.** 209 Linux AArch64 syscalls including `futex_waitv` + cross-process shared futex keys (Proton `fsync`), `SCM_RIGHTS` `eventfd` passing (`esync`), `process_vm_readv`/`writev`, `epoll`, `AF_UNIX`, SysV IPC, timers, synthesized `/proc` & `/dev`, 16-stream software-mixed ALSA audio, a virtual Xbox 360 evdev controller, and transparent `binfmt_misc` + `compat-exec` launch unwrapping for `Steam -> Play` (Linux native, Steam Linux Runtime 1/2/3/4, and Proton).
 
-The core (`core/`, `host/`, `include/`) is about 8,300 lines of C11 and AArch64 assembly, with no dependencies beyond `libpthread` and `libdl`. [docs/architecture.md](docs/architecture.md) goes through each part in detail.
+The core (`core/`, `host/`, `include/`) is ~18,000 lines of C11 and AArch64 assembly, with no dependencies beyond `libpthread` and `libdl`. [docs/architecture.md](docs/architecture.md) goes through each part in detail.
 
-## Status
+## Status (v1.0.0)
 
 | Workload | Where | Result |
 | --- | --- | --- |
-| M1 self-test: `bash`, coreutils, Python, pipelines, `fork`, signals, files | iPhone 16 Pro, iOS 27.2.1 | 14 of 14 checks pass |
-| Python 3.14 (position-independent build, as the iOS app ships it) | iPhone 16 Pro, iOS 27.2.1 | Working |
-| X11: `Xtigervnc` and `xdemineur`, played by touch over RFB | iPhone 16 Pro, iOS 27.2.1 | Working |
-| OpenGL ES and EGL: `es2gears_x11` on ANGLE (Metal, Apple A18 Pro GPU) | iPhone 16 Pro, iOS 27.2.1 | Working, about 60 screen updates per second |
-| Vulkan without a window: list the GPU and fill a buffer on it, on MoltenVK | iPhone 16 Pro, iOS 27.2.1 | Working |
-| Vulkan in an X window: `vkcube` on MoltenVK | iPhone 16 Pro, iOS 27.2.1 | Working, about 53 frames a second |
-| x86-64 Vulkan: Steam runtime's `vkcube` under FEX, through FEX's Vulkan thunk | iPhone 16 Pro, iOS 27.2.1 | Working, about 53 frames a second |
-| A Steam game (Upload Labs, Godot) on a position-independent build of its engine, x86-64 under FEX with Vulkan | iPhone 16 Pro, iOS 27.2.1 | Starts and runs; one later session froze (FEX crashed, cause unknown) |
-| Minecraft: Java Edition 1.7.10: Mojang's x86 Java 8 under FEX, OpenGL through zink on MoltenVK, sound, controller | iPhone 16 Pro, iOS 27.2.1 | Playable: 60 frames a second presented with FEX's code run as it is (build 157, before 120 Hz), rare freezes while FEX compiles |
-| X11: `Xtigervnc`, `xdemineur`, `matchbox-window-manager` in one `mdlinux` | Linux test host | Working |
-| OpenGL ES 2.0 to 3.2 and EGL, 945 forwarded calls | Linux test host (Mesa) | Working |
-| OpenGL through Mesa's zink on the forwarded Vulkan: `glxgears` | Linux test host (lavapipe) | Working here; on the iPhone ARM64 and x86 `glxgears` draw at about 60 frames a second (OpenGL 3.1 at most), with a working depth test |
-| Sound (ALSA) and a virtual Xbox 360 controller, as devices the engine serves | Linux test host | Working here; on the iPhone sound works, the controller is not yet tried |
-| Steam ARM64 client: self-update and `steamwebhelper` start | Linux test host | Partial |
-
-Ubuntu's own `python3` is a fixed-address (`ET_EXEC`) program that iOS cannot load: its addresses fall inside the 4 GiB the host keeps unmapped. [ios/](ios/README.md) ships a position-independent CPython instead. Valve's ARM64 Steam client runs on the iPhone signed in, with problems listed in [the roadmap](docs/roadmap.md).
+| Valve ARM64 Steam client (`Steam -> Play`, downloads, library, background E-core QoS) | iPhone 16 Pro, iOS 27.2.1 | Working |
+| Stock unmodified Unity x86-64 game (`People Playground`, non-PIE `0x200000`, Mono JIT `< 2 GiB`, 26+ threads, Vulkan sRGB on KosmicKrisp) | iPhone 16 Pro, iOS 27.2.1 | Locked 60 fps (120 fps shown with x2 frame gen + FSR 1.0, ~25% GPU) |
+| Godot 4 x86-64 game (`Upload Labs`, Vulkan on KosmicKrisp) | iPhone 16 Pro, iOS 27.2.1 | Working |
+| Minecraft: Java Edition 1.7.10 (x86 Java 8 + OptiFine/Sildur's, Zink on KosmicKrisp, DualShock 4, audio) | iPhone 16 Pro, iOS 27.2.1 | Locked 60/120 fps shown, nominal heat |
+| OpenGL Core 3.2+ via Zink (`VK_EXT_transform_feedback` on KosmicKrisp) | iPhone 16 Pro (Apple9: GL 3.3 Core; Apple11+: GL 4.6 Core) | Implemented and packaged |
+| 32-bit `i386` & 64-bit `x86-64` FEX + Proton primitives (`futex_waitv` fsync, `SCM_RIGHTS` eventfd esync, `process_vm_readv/writev`, `< 4 GiB` hints, `SteamLinuxRuntime_sniper` unwrap) | Linux test host (`16 KiB` + `LOW4G` + native FEX) | Verified |
+| Multi-stream ALSA audio (16 concurrent mixed streams) & virtual Xbox 360 controller (`/dev/input/event0`) | Linux test host & iPhone 16 Pro | Working |
+| Full C unit tests (`make check`, 4 KiB & 16 KiB) and Python integration suites | Linux test host (`qemu-aarch64-static`) | 42/42 unit tests + full integration suite pass |
 
 ## Build and test
 

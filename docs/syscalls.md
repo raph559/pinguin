@@ -1,23 +1,23 @@
 # Linux AArch64 Syscall Reference
 
-Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generic/unistd.h` syscall numbering), plus the custom `0x4d44` hostcall trap (`core/hostcall.h`). Unimplemented syscalls return `-ENOSYS` and are logged when `MD_NATIVE_TRACE` is enabled.
+Pinguin implements **209 Linux AArch64 syscalls** (using the generic `asm-generic/unistd.h` syscall numbering), plus the custom `0x4d44` hostcall trap (`core/hostcall.h`) and `0x4d46` native FEX JIT interface (`core/jitpool.c`). Unimplemented syscalls return `-ENOSYS` and are logged when `MD_NATIVE_TRACE` is enabled.
 
 ## Summary by Subsystem
 
 | Subsystem | Source File | Count |
 | --- | --- | ---: |
-| Filesystem and I/O | `core/sys_fs.c` | 52 |
-| Miscellaneous, Identity, Time, Scheduling | `core/sys_misc.c` | 49 |
+| Filesystem and I/O | `core/sys_fs.c` | 69 |
+| Miscellaneous, Identity, Time, Scheduling | `core/sys_misc.c` | 56 |
 | Networking and Sockets | `core/sys_net.c` | 18 |
-| Virtual Memory | `core/sys_mm.c` | 12 |
+| Virtual Memory | `core/sys_mm.c` | 14 |
 | Polling, Epoll, Eventfd, Inotify | `core/sys_poll.c` | 9 |
 | Processes and Exec | `core/sys_proc.c` | 9 |
+| Signals | `core/sys_signal.c` | 9 |
 | SysV IPC | `core/sys_ipc.c` | 8 |
-| Signals | `core/sys_signal.c` | 7 |
 | POSIX and Interval Timers | `core/sys_timer.c` | 7 |
-| Threads and Futex | `core/sys_thread.c` | 5 |
+| Threads and Futex | `core/sys_thread.c` | 6 |
 | Timerfd and File Handles | `core/sys_timerfd.c` | 4 |
-| **Total** | | **180** |
+| **Total** | | **209** |
 
 ---
 
@@ -25,6 +25,7 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 
 | NR | Name | Notes |
 | ---: | --- | --- |
+| 5-16 | `setxattr`, `lsetxattr`, `fsetxattr`, `getxattr`, `lgetxattr`, `fgetxattr`, `listxattr`, `llistxattr`, `flistxattr`, `removexattr`, `lremovexattr`, `fremovexattr` | Linux `user.*`, `trusted.*`, `security.*`, `system.*` namespaces |
 | 17 | `getcwd` | |
 | 23 | `dup` | |
 | 24 | `dup3` | |
@@ -60,6 +61,8 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 | 66 | `writev` | |
 | 67 | `pread64` | |
 | 68 | `pwrite64` | |
+| 69 | `preadv` | |
+| 70 | `pwritev` | |
 | 71 | `sendfile` | |
 | 72 | `pselect6` | |
 | 73 | `ppoll` | |
@@ -75,7 +78,10 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 | 276 | `renameat2` | |
 | 279 | `memfd_create` | Backed by unlinked temporary file for cross-platform Darwin support |
 | 285 | `copy_file_range` | |
+| 286 | `preadv2` | |
+| 287 | `pwritev2` | |
 | 291 | `statx` | |
+| 437 | `openat2` | Supports `RESOLVE_IN_ROOT` (used by FEX rootfs) |
 | 439 | `faccessat2` | |
 
 ## Virtual Memory (`core/sys_mm.c`)
@@ -94,6 +100,8 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 | 231 | `munlockall` | Handled by `sys_mlock` |
 | 232 | `mincore` | |
 | 233 | `madvise` | |
+| 270 | `process_vm_readv` | Cross-process memory read with VMA bounds checking and `< 4 GiB` translation |
+| 271 | `process_vm_writev` | Cross-process memory write with VMA bounds checking and `< 4 GiB` translation |
 
 ## Processes and Exec (`core/sys_proc.c`)
 
@@ -113,11 +121,12 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 
 | NR | Name | Notes |
 | ---: | --- | --- |
-| 98 | `futex` | `WAIT`, `WAKE`, `WAIT_BITSET`, `WAKE_BITSET`, `REQUEUE`, `CMP_REQUEUE` |
+| 98 | `futex` | `WAIT`, `WAKE`, `WAIT_BITSET`, `WAKE_BITSET`, `REQUEUE`, `CMP_REQUEUE`, `WAKE_OP`, `LOCK_PI`/`PI2`, `TRYLOCK_PI`, `UNLOCK_PI`; cross-process `MAP_SHARED` keying |
 | 130 | `tkill` | |
 | 131 | `tgkill` | |
 | 220 | `clone` | Supports both thread creation (`CLONE_THREAD`) and `fork`/`vfork` |
 | 435 | `clone3` | |
+| 449 | `futex_waitv` | Multi-futex wait with cross-process shared keys (Proton/Wine `fsync`) |
 
 ## Signals (`core/sys_signal.c`)
 
@@ -129,7 +138,9 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 | 135 | `rt_sigprocmask` | |
 | 136 | `rt_sigpending` | |
 | 137 | `rt_sigtimedwait` | |
+| 138 | `rt_sigqueueinfo` | |
 | 139 | `rt_sigreturn` | Restores `md_ctx` from guest signal frame |
+| 240 | `rt_tgsigqueueinfo` | |
 
 ## Networking and Sockets (`core/sys_net.c`)
 
@@ -201,6 +212,7 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 
 | NR | Name | Notes |
 | ---: | --- | --- |
+| 92 | `personality` | |
 | 93 | `exit` | Terminates current guest thread |
 | 94 | `exit_group` | Terminates guest process |
 | 96 | `set_tid_address` | |
@@ -216,7 +228,7 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 | 122 | `sched_setaffinity` | |
 | 123 | `sched_getaffinity` | |
 | 124 | `sched_yield` | |
-| 140 | `setpriority` | |
+| 140 | `setpriority` | Maps POSIX nice to Apple Silicon QoS (`BACKGROUND` >= 10, `UTILITY` >= 1, `USER_INTERACTIVE` <= 0) |
 | 141 | `getpriority` | |
 | 143-147, 149, 151-152, 159 | `setregid`, `setgid`, `setreuid`, `setuid`, `setresuid`, `setresgid`, `setfsuid`, `setfsgid`, `setgroups` | Accepted no-ops (guest runs as uid/gid 1000) |
 | 148, 150 | `getresuid`, `getresgid` | Returns `1000 / 1000 / 1000` |
@@ -234,13 +246,15 @@ Pinguin implements **180 Linux AArch64 syscalls** (using the generic `asm-generi
 | 174-177 | `getuid`, `geteuid`, `getgid`, `getegid` | Returns `1000` |
 | 178 | `gettid` | |
 | 179 | `sysinfo` | |
-| 261 | `prlimit64` | |
+| 261 | `prlimit64` | `RLIMIT_NOFILE` 4096 |
+| 272 | `kcmp` | `KCMP_FILE` open file description comparison |
 | 278 | `getrandom` | Backed by host `/dev/urandom` |
 | 283 | `membarrier` | |
 | 293 | `rseq` | Returns `-ENOSYS` |
+| 444-446 | `landlock_create_ruleset`, `landlock_add_rule`, `landlock_restrict_self` | Returns `-EOPNOTSUPP` |
 
 ## Synthesized `/proc` and `/dev` Entries (`core/vfs.c`)
 
-- **Devices:** `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/random`, `/dev/tty`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/<n>`.
-- **Process nodes:** `/proc/self`, `/proc/thread-self`, `/proc/<pid>/{exe,cwd,root,fd,fd/<n>,task,maps,stat,status,cmdline,environ,limits,mountinfo}`.
-- **System nodes:** `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`, `/proc/filesystems`, `/proc/sys/kernel/osrelease`, `/proc/sys/kernel/pid_max`, `/proc/sys/vm/overcommit_memory`.
+- **Devices:** `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/random`, `/dev/tty`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/<n>`, `/dev/shm`, `/dev/input/event0` (virtual Xbox 360 evdev pad), `/dev/snd/controlC0`, `/dev/snd/pcmC0D0p` (16-stream software-mixed ALSA playback), `/dev/pinguin-audio`.
+- **Process nodes:** `/proc/self`, `/proc/thread-self`, `/proc/<pid>/{exe,cwd,comm,root,fd,fd/<n>,task,maps,stat,status,cmdline,environ,limits,mountinfo}`.
+- **System nodes:** `/proc/stat`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`, `/proc/filesystems`, `/proc/sys/kernel/osrelease`, `/proc/sys/kernel/pid_max`, `/proc/sys/vm/overcommit_memory`.

@@ -1,5 +1,19 @@
 # Pinguin roadmap
 
+## v1.0.0 Status (2026-12-06, build 268)
+
+All major engine blockers listed in the original roadmap below are resolved in **Pinguin 1.0.0** (see [CHANGELOG.md](../CHANGELOG.md)):
+
+- **Low-address `< 4 GiB` backing:** Solved generically via Pinguin's 4 GiB-aligned aperture (`p->low_base`) + FEX JIT/syscall/thunk translation (`6ca5e2af8`..`f2deab11e`), running unmodified non-PIE x86-64 binaries, Mono JIT, 32-bit `i386` binaries, and Wine/Proton PE images.
+- **Steam `Play` launch chain without namespaces:** Solved via `core/loader.c` `binfmt_misc` + `exec` redirects (`steam/compat-exec` + `steam/x86-exec`), unwrapping `FEX-Emu`, `SteamLinuxRuntime_*` (scout/soldier/sniper/4.0), and `pressure-vessel-wrap`.
+- **Vulkan 1.4 & OpenGL 3.3+ Core on Metal 4:** Solved via our patched KosmicKrisp driver (`VK_EXT_transform_feedback`, sRGB WSI, persistent `MTLLibrary` & 64-chunk archive cache) + Mesa Zink + direct 120 Hz GPU presentation, FSR 1.0 / MetalFX upscaling, and optical-flow frame generation.
+- **Audio, Controls, Thermals & Scheduling:** 16-stream software-mixed ALSA sound card, virtual Xbox 360 evdev controller, 288 MiB translation cache, and POSIX `setpriority`/`renice` mapped to Apple Silicon E-core QoS while games run.
+- **Proton / Wine Windows game base:** Native `futex_waitv` + shared-file futex keys (`fsync`), `SCM_RIGHTS` `eventfd` preservation (`esync`), `process_vm_readv`/`writev`, `preadv`/`pwritev`, `kcmp`, 32-bit & 64-bit FEX thunks, and full DXVK / vkd3d-proton Vulkan extension coverage on KosmicKrisp.
+
+---
+
+## Historical Notes (2026-12-01, build 161, version 0.3.0)
+
 State on 2026-12-01, build 161 (version 0.3.0). The Minecraft notes below stop at build 103; since then FEX's code runs as it is, without Pinguin's translator (see [architecture](architecture.md#7-fexs-code-run-as-it-is-corejitpoolc) and the [changelog](../CHANGELOG.md)).
 
 ## Goal
