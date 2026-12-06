@@ -1,0 +1,189 @@
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -22,12 +22,26 @@
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/stat.h>
+ #include <time.h>
+ #include <unistd.h>
+ 
+ static char kk_cache_assoc_key;
+ 
++#define KK_LIB_CACHE_CAP 256
++
++struct kk_lib_cache_entry {
++   uint64_t hash;
++   size_t len;
++   enum mtl_language_version msl_version;
++   enum mtl_math_mode math_mode;
++   enum mtl_math_floating_point_functions math_fp_fns;
++   uint64_t stamp;
++   char *src;
++   id<MTLLibrary> lib;
++};
++
+ @interface KKPinguinCompilerCache : NSObject {
+ @public
+    pthread_rwlock_t rwlock;
+@@ -41,6 +55,9 @@
+    int dirty;
+    int flushScheduled;
+    int closed;
++   pthread_mutex_t libLock;
++   struct kk_lib_cache_entry libCache[KK_LIB_CACHE_CAP];
++   uint64_t libClock;
+ }
+ - (void)markDirtyAndScheduleFlush;
+ - (void)flushNow;
+@@ -132,9 +149,9 @@
+       uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+       uint64_t last = __atomic_load_n(&self->lastMissNs, __ATOMIC_ACQUIRE);
+       int64_t quietMs = (now > last) ? (int64_t)((now - last) / 1000000ULL) : 0;
+-      if (quietMs < 3500) {
++      if (quietMs < 7500) {
+          /* Still compiling a burst: defer flush until quiet. */
+-         [self scheduleFlushAfterMs:(4000 - quietMs)];
++         [self scheduleFlushAfterMs:(8000 - quietMs)];
+          [self release];
+          return;
+       }
+@@ -151,7 +168,7 @@
+    __atomic_store_n(&lastMissNs, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), __ATOMIC_RELEASE);
+    __atomic_store_n(&dirty, 1, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&flushScheduled, 1, __ATOMIC_ACQ_REL) == 0)
+-      [self scheduleFlushAfterMs:4000];
++      [self scheduleFlushAfterMs:8000];
+ }
+ 
+ - (void)dealloc
+@@ -165,6 +182,13 @@
+    [serializer release];
+    [sessionPrefix release];
+    pthread_rwlock_destroy(&rwlock);
++   for (unsigned i = 0; i < KK_LIB_CACHE_CAP; i++) {
++      [libCache[i].lib release];
++      free(libCache[i].src);
++      libCache[i].lib = nil;
++      libCache[i].src = NULL;
++   }
++   pthread_mutex_destroy(&libLock);
+    [super dealloc];
+ }
+ 
+@@ -176,6 +200,15 @@
+    return (KKPinguinCompilerCache *)objc_getAssociatedObject(comp, &kk_cache_assoc_key);
+ }
+ 
++static uint64_t
++kk_fnv1a64(const char *data, size_t len)
++{
++   uint64_t h = 14695981039346656037ULL;
++   for (size_t i = 0; i < len; i++)
++      h = (h ^ (uint8_t)data[i]) * 1099511628211ULL;
++   return h;
++}
++
+ /* Compiler */
+ mtl_compiler *
+ mtl_new_compiler(mtl_device *device)
+@@ -213,7 +246,7 @@
+             }];
+ 
+             NSMutableArray<id<MTL4Archive>> *loaded = [NSMutableArray array];
+-            const NSUInteger maxArchives = 12;
++            const NSUInteger maxArchives = 64;
+             for (NSUInteger i = 0; i < files.count; i++) {
+                NSString *full = files[i][@"path"];
+                if (loaded.count >= maxArchives) {
+@@ -238,6 +271,7 @@
+                desc.pipelineDataSetSerializer = ser;
+                cache = [KKPinguinCompilerCache new];
+                pthread_rwlock_init(&cache->rwlock, NULL);
++               pthread_mutex_init(&cache->libLock, NULL);
+                cache->serializer = ser;
+                cache->archives = [[NSArray alloc] initWithArray:loaded];
+                if (loaded.count > 0) {
+@@ -289,6 +323,29 @@
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    @autoreleasepool {
+       id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
++      KKPinguinCompilerCache *cache = kk_get_cache(comp);
++      size_t src_len = src ? strlen(src) : 0;
++      uint64_t src_hash = (cache && src) ? kk_fnv1a64(src, src_len) : 0;
++
++      if (cache && src) {
++         pthread_mutex_lock(&cache->libLock);
++         for (unsigned i = 0; i < KK_LIB_CACHE_CAP; i++) {
++            struct kk_lib_cache_entry *e = &cache->libCache[i];
++            if (e->lib && e->hash == src_hash && e->len == src_len &&
++                e->msl_version == msl_version && e->math_mode == math_mode &&
++                e->math_fp_fns == math_fp_fns &&
++                memcmp(e->src, src, src_len) == 0) {
++               e->stamp = ++cache->libClock;
++               id<MTLLibrary> hit = [e->lib retain];
++               pthread_mutex_unlock(&cache->libLock);
++               kk_pinguin_count(KK_STAT_COMPILE_ARCHIVE_HITS, 1u);
++               kk_pinguin_count(KK_STAT_COMPILE_LIB_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
++               return hit;
++            }
++         }
++         pthread_mutex_unlock(&cache->libLock);
++      }
++
+       NSString *ns_src = [NSString stringWithCString:src encoding:NSASCIIStringEncoding];
+ 
+       MTLCompileOptions *opts = [[MTLCompileOptions new] autorelease];
+@@ -307,6 +364,50 @@
+ 
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
++      } else if (cache && src) {
++         char *copy = (char *)malloc(src_len + 1);
++         if (copy) {
++            memcpy(copy, src, src_len + 1);
++            pthread_mutex_lock(&cache->libLock);
++            int slot = -1;
++            int dup = 0;
++            uint64_t oldest = UINT64_MAX;
++            for (unsigned i = 0; i < KK_LIB_CACHE_CAP; i++) {
++               struct kk_lib_cache_entry *e = &cache->libCache[i];
++               if (!e->lib) {
++                  slot = (int)i;
++                  break;
++               }
++               if (e->hash == src_hash && e->len == src_len &&
++                   e->msl_version == msl_version && e->math_mode == math_mode &&
++                   e->math_fp_fns == math_fp_fns &&
++                   memcmp(e->src, src, src_len) == 0) {
++                  e->stamp = ++cache->libClock;
++                  dup = 1;
++                  break;
++               }
++               if (e->stamp < oldest) {
++                  oldest = e->stamp;
++                  slot = (int)i;
++               }
++            }
++            if (!dup && slot >= 0) {
++               struct kk_lib_cache_entry *e = &cache->libCache[slot];
++               [e->lib release];
++               free(e->src);
++               e->hash = src_hash;
++               e->len = src_len;
++               e->msl_version = msl_version;
++               e->math_mode = math_mode;
++               e->math_fp_fns = math_fp_fns;
++               e->stamp = ++cache->libClock;
++               e->src = copy;
++               e->lib = [lib retain];
++            } else {
++               free(copy);
++            }
++            pthread_mutex_unlock(&cache->libLock);
++         }
+       }
+ 
+       return lib;

@@ -58,4 +58,47 @@ if [ -n "${LD_PRELOAD:-}" ]; then
   fi
 fi
 printf '== steam compat-exec: launching %s\n' "$*" >&2
+# Demote Steam's background client and Chromium webhelper off the performance cores while the game runs.
+bg_pids=()
+if [ -z "${MD_COMPAT_RENICED:-}" ] && command -v renice >/dev/null 2>&1; then
+  renice -n 0 -p "$$" >/dev/null 2>&1 || true
+  for comm_file in /proc/[0-9]*/comm; do
+    [ -r "$comm_file" ] || continue
+    pid="${comm_file#/proc/}"
+    pid="${pid%/comm}"
+    [ "$pid" = "$$" ] && continue
+    read -r comm <"$comm_file" 2>/dev/null || continue
+    case "$comm" in
+      steamwebhelper)
+        if renice -n 19 -p "$pid" >/dev/null 2>&1; then
+          bg_pids+=("$pid")
+        fi
+        ;;
+      steam)
+        if renice -n 5 -p "$pid" >/dev/null 2>&1; then
+          bg_pids+=("$pid")
+        fi
+        ;;
+    esac
+  done
+fi
+if [ "${#bg_pids[@]}" -gt 0 ]; then
+  export MD_COMPAT_RENICED=1
+  restore_bg() {
+    renice -n 0 -p "${bg_pids[@]}" >/dev/null 2>&1 || true
+  }
+  forward_sig() {
+    kill "-$1" "$child" 2>/dev/null || true
+  }
+  trap restore_bg EXIT
+  trap 'forward_sig TERM' TERM
+  trap 'forward_sig INT' INT
+  "$@" &
+  child=$!
+  wait "$child"
+  rc=$?
+  trap - EXIT TERM INT
+  restore_bg
+  exit "$rc"
+fi
 exec "$@"

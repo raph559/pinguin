@@ -182,6 +182,49 @@ class RunTests(unittest.TestCase):
         finally:
             shutil.rmtree(base, ignore_errors=True)
 
+    def test_priority_and_proc_comm(self):
+        import shutil
+        from native_helpers import ROOT
+        base = ROOT / "tmp/md-prio-test"
+        if base.exists():
+            shutil.rmtree(base)
+        try:
+            base.mkdir(parents=True)
+            renice = base / "renice"
+            compat = base / "compat-exec"
+            helper = base / "steamwebhelper"
+            renice.write_bytes((BUILD / "steam/renice").read_bytes())
+            compat.write_bytes((NATIVE / "steam/compat-exec").read_bytes())
+            shutil.copyfile(ROOT / "usr/bin/bash", helper)
+            for p in (renice, compat, helper):
+                p.chmod(0o755)
+            script = (
+                "set -e\n"
+                "export PATH=/tmp/md-prio-test:$PATH\n"
+                "/tmp/md-prio-test/steamwebhelper -c 'sleep 30; true' &\n"
+                "pid=$!\n"
+                "sleep 0.3\n"
+                "echo COMM=$(cat /proc/$pid/comm)\n"
+                "head -n 1 /proc/stat\n"
+                "read -r -a s0 < /proc/$pid/stat; echo BEFORE=${s0[18]}\n"
+                "during=$(/tmp/md-prio-test/compat-exec /usr/bin/bash -c "
+                "\"read -r -a s1 < /proc/$pid/stat; echo \\${s1[18]}\")\n"
+                "echo DURING=$during\n"
+                "read -r -a s2 < /proc/$pid/stat; echo AFTER=${s2[18]}\n"
+                "kill $pid 2>/dev/null || true\n"
+                "wait $pid 2>/dev/null || true\n"
+            )
+            res = run_guest(["/usr/bin/bash", "-c", script])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out = res.stdout.decode()
+            self.assertIn("COMM=steamwebhelper\n", out)
+            self.assertIn("cpu  0 0 0", out)
+            self.assertIn("BEFORE=0\n", out)
+            self.assertIn("DURING=19\n", out)
+            self.assertIn("AFTER=0\n", out)
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+
 
 class KillAllTests(unittest.TestCase):
     """md_native_kill_all (SIGUSR1 to mdlinux) ends every guest process, including ones blocked in waits, so an app

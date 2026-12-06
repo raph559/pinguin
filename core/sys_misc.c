@@ -3,6 +3,7 @@
 #include "linux_abi.h"
 #include "mm.h"
 #include "proc.h"
+#include "procs.h"
 #include "md_signal.h"
 #include "syscall.h"
 #include <errno.h>
@@ -235,8 +236,90 @@ SYS(sched_setscheduler) { UNUSED_ARGS; return 0; }
 // SCHED_FIFO and SCHED_RR span 1 to 99; the other policies have no priorities.
 SYS(sched_get_priority_max) { UNUSED_ARGS; return a0 == 1 || a0 == 2 ? 99 : 0; }
 SYS(sched_get_priority_min) { UNUSED_ARGS; return a0 == 1 || a0 == 2 ? 1 : 0; }
-SYS(getpriority) { UNUSED_ARGS; return 20; }
-SYS(setpriority) { UNUSED_ARGS; return 0; }
+static struct md_proc *find_prio_proc(struct md_proc *self, int who) {
+    if (who == 0 || who == self->pid) return md_proc_ref(self);
+    struct md_proc *target = md_procs_find(who);
+    if (target) return target;
+    pthread_mutex_lock(&self->lock);
+    for (struct md_thread *t = self->threads; t; t = t->next) {
+        if (t->tid == who) {
+            target = md_proc_ref(self);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&self->lock);
+    return target;
+}
+
+struct pgrp_prio { int pgid, nice, matched; };
+
+static void set_pgrp_nice(struct md_proc *q, void *arg) {
+    struct pgrp_prio *pp = arg;
+    if (q->pgid != pp->pgid) return;
+    __atomic_store_n(&q->nice, pp->nice, __ATOMIC_RELEASE);
+    md_request_exits(q);
+    pp->matched = 1;
+}
+
+static void get_pgrp_nice(struct md_proc *q, void *arg) {
+    struct pgrp_prio *pp = arg;
+    if (q->pgid != pp->pgid) return;
+    int n = __atomic_load_n(&q->nice, __ATOMIC_RELAXED);
+    if (!pp->matched || n < pp->nice) pp->nice = n;
+    pp->matched = 1;
+}
+
+SYS(getpriority) {
+    UNUSED_ARGS;
+    struct md_proc *self = PROC(ctx);
+    int which = (int)a0, who = (int)a1;
+    if (which == 0) {
+        struct md_proc *target = find_prio_proc(self, who);
+        if (!target) return -MD_ESRCH;
+        int n = __atomic_load_n(&target->nice, __ATOMIC_RELAXED);
+        md_proc_unref(target);
+        return 20 - n;
+    }
+    if (which == 1) {
+        struct pgrp_prio pp = {who ? who : self->pgid, 0, 0};
+        md_procs_for_each(get_pgrp_nice, &pp);
+        return pp.matched ? 20 - pp.nice : -MD_ESRCH;
+    }
+    if (which == 2) return 20 - __atomic_load_n(&self->nice, __ATOMIC_RELAXED);
+    return -MD_EINVAL;
+}
+
+SYS(setpriority) {
+    UNUSED_ARGS;
+    struct md_proc *self = PROC(ctx);
+    int which = (int)a0, who = (int)a1, prio = (int)a2;
+    if (prio < -20) prio = -20;
+    if (prio > 19) prio = 19;
+    if (which == 0) {
+        struct md_proc *target = find_prio_proc(self, who);
+        if (!target) return -MD_ESRCH;
+        __atomic_store_n(&target->nice, prio, __ATOMIC_RELEASE);
+        if (target == self) {
+            md_host_set_thread_nice(prio);
+            ctx->thread->applied_nice = prio;
+        }
+        if (target != self || target->nthreads > 1) md_request_exits(target);
+        md_proc_unref(target);
+        return 0;
+    }
+    if (which == 1) {
+        struct pgrp_prio pp = {who ? who : self->pgid, prio, 0};
+        md_procs_for_each(set_pgrp_nice, &pp);
+        if (!pp.matched) return -MD_ESRCH;
+        if (self->pgid == pp.pgid) {
+            md_host_set_thread_nice(prio);
+            ctx->thread->applied_nice = prio;
+        }
+        return 0;
+    }
+    if (which == 2) return 0;
+    return -MD_EINVAL;
+}
 
 struct linux_sysinfo { int64_t uptime; uint64_t loads[3], totalram, freeram, sharedram, bufferram, totalswap, freeswap;
                        uint16_t procs, pad; uint32_t pad2; uint64_t totalhigh, freehigh; uint32_t mem_unit; char f[4]; };

@@ -63,12 +63,13 @@ static BOOL process_traced(void) {
     return !sysctl(mib, 4, &info, &size, NULL, 0) && (info.kp_proc.p_flag & P_TRACED);
 }
 
-// 384 MiB authorised in all, as before FEX's code ran as it is: the debugger writes every page of it, which the app
-// then keeps. With FEX's code memory (272 MiB, the end of the region) the translator only holds FEX's C++, which took
-// 60-70 MiB in Minecraft.
+// 384 MiB authorised in all on smaller devices, or 560 MiB (288 MiB translator + 272 MiB FEX pool) on >= 6 GiB devices:
+// Steam + Chromium (libcef.so) + V8 need ~220-250 MiB of translated ARM64 code, so 112 MiB thrashed ~1.6 full cache
+// flushes/s. core/translate.c still caps jit_bytes + pool at available/8 if headroom is tighter.
 static size_t jit_bytes(void) {
     const char *fexJit = getenv("MD_NATIVE_FEX_JIT");
-    return fexJit && !strcmp(fexJit, "native") ? 112u << 20 : 384u << 20;
+    if (!fexJit || strcmp(fexJit, "native")) return 384u << 20;
+    return NSProcessInfo.processInfo.physicalMemory >= (6ull << 30) ? (288u << 20) : (112u << 20);
 }
 // The screen's highest refresh rate (120 with ProMotion): guest Vulkan presentation paces itself to it (MD_DISPLAY_HZ).
 static NSInteger display_hz = 60;
@@ -1357,7 +1358,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
                             // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
                             // V8 keeps its JIT: --jitless (build 30) took the sign-in window from 2 min 42 s
                             // to 4 min 46 s after Steam started.
-                            @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1",
+                            @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --disable-smooth-scrolling --disable-background-networking --disable-component-update --disable-features=MediaRouter,OptimizationHints,Translate",
                             // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
                             // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
                             @"MALLOC_ARENA_MAX=2",

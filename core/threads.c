@@ -14,6 +14,9 @@ static void *thread_main(void *arg) {
     struct md_thread *t = arg;
     md_signal_init_thread(&t->ctx);
     md_host_thread_init();
+    int nice = __atomic_load_n(&t->proc->nice, __ATOMIC_RELAXED);
+    if (nice) md_host_set_thread_nice(nice);
+    t->applied_nice = nice;
     md_thread_running(1);
     md_run_thread(&t->ctx, md_syscall);
     md_host_thread_exit();

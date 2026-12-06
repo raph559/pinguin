@@ -483,6 +483,10 @@ void md_host_install_fault_handler(void) {
     sigaction(KICK_SIGNAL, &kick, NULL);
 }
 
+void md_host_set_thread_nice(int nice) {
+    (void)nice;
+}
+
 void md_host_thread_init(void) {
     stack_t ss = {0};
     ss.ss_size = 256 * 1024;

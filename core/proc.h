@@ -35,6 +35,7 @@ struct md_fdtable;
 struct md_proc {
     unsigned references;
     int pid, ppid, pgid, sid;
+    int nice;                   // POSIX nice value in [-20, 19], accessed atomically
     int root_fd;                // host directory fd of the guest root
     char root_path[MD_PATH_MAX]; // host path of the guest root, for Unix socket addresses
     char cwd[MD_PATH_MAX];      // guest path
@@ -123,6 +124,7 @@ struct md_thread {
     bool profile_hot;       // busy at the last report: the profiler samples where it runs (core/profile.c)
     struct md_profile *profile;
     int resume_slot;        // per-thread JIT trampoline slot in core/jitpool.c (-1 when unassigned)
+    int applied_nice;       // last md_proc.nice applied via md_host_set_thread_nice on this host thread
 };
 
 static inline struct md_thread *md_current(md_ctx *ctx) { return ctx->thread; }

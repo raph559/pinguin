@@ -79,6 +79,8 @@ int md_host_page_presence(const void *addr, size_t len, unsigned char *present);
 int md_host_page_protection(uint64_t addr);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
 void md_host_thread_init(void);
+// Maps a guest process nice value ([-20, 19]) to host scheduling QoS on the calling thread.
+void md_host_set_thread_nice(int nice);
 // Processor time a host thread has used, in ns (0 when the host cannot tell).
 uint64_t md_host_thread_cpu_ns(pthread_t thread);
 // Where another host thread is running, for the profiler: its pc, read while it is stopped for a moment (0 when the

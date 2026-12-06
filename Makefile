@@ -18,9 +18,10 @@ UNIT_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(wildcard tests/unit/*.c))
 GUESTS := $(patsubst tests/guest/%.c,$(BUILD)/guest/%,$(wildcard tests/guest/*.c))
 GL_LIBS := $(BUILD)/gl/libGLESv2.so.2 $(BUILD)/gl/libEGL.so.1
 VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth
+STEAM_TOOLS := $(BUILD)/steam/renice
 
-.PHONY: all check guests gl vk clean
-all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork
+.PHONY: all check guests gl vk steam clean
+all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -95,6 +96,12 @@ $(BUILD)/unit: $(UNIT_OBJ) $(LIB_OBJ)
 $(BUILD)/guest/%: tests/guest/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $(GUEST_CFLAGS) -o $@ $<
+
+$(BUILD)/steam/renice: steam/renice.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -o $@ $<
+
+steam: $(STEAM_TOOLS)
 
 guests: $(GUESTS)
 

@@ -137,6 +137,11 @@ static bool code_readable(uint64_t pc) {
 
 static void after_exit(md_ctx *ctx) {
     struct md_proc *p = ctx->thread->proc;
+    int nice = __atomic_load_n(&p->nice, __ATOMIC_RELAXED);
+    if (__builtin_expect(ctx->thread->applied_nice != nice, 0)) {
+        md_host_set_thread_nice(nice);
+        ctx->thread->applied_nice = nice;
+    }
     md_proc_park(ctx);
     if (__atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE)) { ctx->terminate = 1; return; }
     if (ctx->thread->pending || p->pending) md_signal_deliver_pending(ctx);
@@ -378,6 +383,9 @@ int md_native_run(const md_native_config *cfg) {
     t->ctx.sp = sp;
     md_signal_init_thread(&t->ctx);
     md_host_thread_init();
+    int nice = __atomic_load_n(&p->nice, __ATOMIC_RELAXED);
+    if (nice) md_host_set_thread_nice(nice);
+    t->applied_nice = nice;
     t->host = pthread_self();
     md_thread_running(1);
     md_run_thread(&t->ctx, md_syscall);

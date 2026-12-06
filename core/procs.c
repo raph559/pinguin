@@ -585,6 +585,7 @@ long md_proc_fork(md_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stac
     c->ppid = p->pid;
     c->pgid = p->pgid;
     c->sid = p->sid;
+    c->nice = __atomic_load_n(&p->nice, __ATOMIC_RELAXED);
     c->persona = p->persona;
     c->parent = p;
     c->root_fd = fcntl(p->root_fd, F_DUPFD_CLOEXEC, 0);

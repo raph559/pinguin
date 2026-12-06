@@ -177,7 +177,7 @@ def guest_root(app, mesa_archive=None):
     env = NATIVE_CACHE / "env.sh"
     if not env.exists():
         raise RuntimeError("Run tools/host-toolchain.sh first: it prepares the guest root and the cross toolchain.")
-    subprocess.run(["bash", "-c", f". {env} && make -s -C {REPO} guests gl vk"], check=True)
+    subprocess.run(["bash", "-c", f". {env} && make -s -C {REPO} guests gl vk steam"], check=True)
     root = Path(os.environ.get("MD_ROOT", NATIVE_CACHE / "root"))
     # The x86-64 programs the app's FEX test runs through the FEX-Emu that Steam installs: one without libraries, and
     # one linked against the C library, which it then loads from Steam's PC runtime.
@@ -226,7 +226,7 @@ def guest_root(app, mesa_archive=None):
                     "-ldl"], check=True)
     subprocess.run(["x86_64-linux-gnu-gcc", "-fPIE", "-pie", "-O1", "-rdynamic", "-o", x86nullcall,
                     REPO / "selftest/x86nullcall.c"], check=True)
-    guests, gl, vk = (REPO / "build/linux" / name for name in ("guest", "gl", "vk"))
+    guests, gl, vk, steam_tools = (REPO / "build/linux" / name for name in ("guest", "gl", "vk", "steam"))
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     mesa_x86 = NATIVE_CACHE / "mesa-utils-x86/usr/bin"
     fex = NATIVE_CACHE / "fex-pinguin-192"
@@ -259,6 +259,7 @@ def guest_root(app, mesa_archive=None):
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
               "/opt/pinguin/steam-bin/compat-exec": REPO / "steam/compat-exec",
               "/opt/pinguin/steam-bin/x86-exec": REPO / "steam/x86-exec",
+              "/opt/pinguin/steam-bin/renice": steam_tools / "renice",
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
               "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/x86nonpie": x86nonpie,
               "/opt/pinguin/x86vkprobe": x86vkprobe, "/opt/pinguin/unity-launcher": launcher,

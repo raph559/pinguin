@@ -283,9 +283,12 @@ static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
         if (!q) return NULL;
         const char *comm = strrchr(q->exe, '/') ? strrchr(q->exe, '/') + 1 : q->exe;
         if (!strcmp(rest, "/maps")) return format_maps(q, len);
-        if (!strcmp(rest, "/stat")) {
-            snprintf(buf, sizeof(buf), "%ld (%.15s) R %d %d %d 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0\n", pid,
-                     comm, q->ppid, q->pgid, q->sid);
+        if (!strcmp(rest, "/comm")) {
+            snprintf(buf, sizeof(buf), "%.15s\n", comm);
+        } else if (!strcmp(rest, "/stat")) {
+            int nice = __atomic_load_n(&q->nice, __ATOMIC_RELAXED);
+            snprintf(buf, sizeof(buf), "%ld (%.15s) R %d %d %d 0 -1 4194304 0 0 0 0 0 0 0 0 %d %d 1 0 0 0 0\n", pid,
+                     comm, q->ppid, q->pgid, q->sid, 20 + nice, nice);
         } else if (!strcmp(rest, "/status")) {
             snprintf(buf, sizeof(buf), "Name:\t%.15s\nState:\tR (running)\nTgid:\t%ld\nPid:\t%ld\nPPid:\t%d\n"
                      "Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nThreads:\t%d\n"
@@ -328,6 +331,12 @@ static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
         struct timespec t;
         clock_gettime(CLOCK_MONOTONIC, &t);
         snprintf(buf, sizeof(buf), "%lld.%02ld 0.00\n", (long long)t.tv_sec, t.tv_nsec / 10000000);
+    } else if (!strcmp(abs, "/proc/stat")) {
+        size_t n = (size_t)snprintf(buf, sizeof(buf), "cpu  0 0 0 0 0 0 0 0 0 0\n");
+        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        for (long i = 0; i < cpus && n + 64 < sizeof(buf); i++)
+            n += (size_t)snprintf(buf + n, sizeof(buf) - n, "cpu%ld 0 0 0 0 0 0 0 0 0 0\n", i);
+        snprintf(buf + n, sizeof(buf) - n, "intr 0\nctxt 0\nbtime 1700000000\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n");
     } else if (!strcmp(abs, "/proc/filesystems")) {
         snprintf(buf, sizeof(buf), "nodev\tproc\n\text4\n");
     } else if (!strcmp(abs, "/proc/self/mountinfo") || !strcmp(abs, "/proc/mounts")) {
@@ -380,7 +389,7 @@ static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
     } else if (pid >= 0 && !q) {
         return NULL;
     } else if (pid >= 0 && !*rest) {
-        static const char *const fixed[] = {"exe", "cwd", "fd", "task", "maps", "stat", "status", "cmdline",
+        static const char *const fixed[] = {"exe", "cwd", "fd", "task", "maps", "comm", "stat", "status", "cmdline",
                                             "environ", "limits", "mountinfo"};
         for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
     } else if (pid >= 0 && !strcmp(rest, "/task")) {

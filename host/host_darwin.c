@@ -920,6 +920,13 @@ void md_host_install_fault_handler(void) {
     pthread_detach(server);
 }
 
+void md_host_set_thread_nice(int nice) {
+    qos_class_t qos = nice >= 10 ? QOS_CLASS_BACKGROUND
+                    : nice >= 1  ? QOS_CLASS_UTILITY
+                                 : QOS_CLASS_USER_INTERACTIVE;
+    pthread_set_qos_class_self_np(qos, 0);
+}
+
 void md_host_thread_init(void) {
     // Guest threads run what the user is looking at (a game's server and render threads): the highest class, which iOS
     // keeps on the performance cores. They used to inherit whatever the thread that started them had.
