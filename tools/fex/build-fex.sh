@@ -22,7 +22,10 @@
 # iOS gives no address space up to the top FEX computes (58 GiB short of it without the increased memory limit),
 # each search took 15 million tries. A compile no longer holds the code invalidation lock while it decodes and
 # generates code (4890e7d0e): a write to x86 code waited for every compile in flight; a block whose pages were written
-# in the meantime is now dropped and compiled again.
+# in the meantime is now dropped and compiled again. Addresses below 4 GiB, which iOS forbids, are backed inside
+# Pinguin's 4 GiB-aligned aperture queried via syscall 0x4d46(5, &LowBase) and translated across the ARM64 JIT,
+# frontend, SMC fault tracking, ELF loader, vDSO, signal frames, and x64/x32 syscalls (6ca5e2af8), with zero extra JIT
+# instructions when LowBase is 0.
 # The thunks (x86 programs' libGL and libvulkan, which call the ARM64 ones, and FEX's x86 vDSO) are FEX's, unchanged by
 # the fork: Steam's FEX-Emu builds the same, so no x86 program needs it. thunkgen, which writes their code at build time,
 # is built for this PC (thunkgen/CMakeLists.txt) and given to the ARM64 build (2a88c30a9); the guest side is x86-64,
@@ -34,7 +37,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin-native}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=4890e7d0eadeb1a69e7eef44caaa844ad84e0fb2
+COMMIT=6ca5e2af8a7ffbe955940ff9399e6f09ca7b652e
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
