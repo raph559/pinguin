@@ -1724,8 +1724,14 @@ static void release_metal_heap_texture(void *mtl_texture) {
                       [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingString:world]
                                               withIntermediateDirectories:YES attributes:nil error:nil];
                       [self startFEXServer:root env:env group:dispatch_group_create()];
+                      BOOL largeRAM = NSProcessInfo.processInfo.physicalMemory >= (6ull << 30);
                       NSMutableArray<NSString *> *java = [NSMutableArray arrayWithObjects:
-                          fex, [home stringByAppendingString:@"/jre/bin/java-pie"], @"-Xmx768m", nil];
+                          fex, [home stringByAppendingString:@"/jre/bin/java-pie"],
+                          largeRAM ? @"-Xms512m" : @"-Xms256m",
+                          largeRAM ? @"-Xmx1024m" : @"-Xmx768m",
+                          @"-XX:+UseG1GC", @"-XX:MaxGCPauseMillis=15",
+                          @"-XX:+UnlockExperimentalVMOptions", @"-XX:G1NewSizePercent=20",
+                          @"-XX:G1ReservePercent=15", @"-XX:InitiatingHeapOccupancyPercent=45", nil];
                       if (bench && (settings & PinguinBenchQuayTrace)) {
                           [java addObjectsFromArray:@[@"-XX:+PrintGC", @"-XX:+PrintGCTimeStamps",
                                                       @"-XX:+PrintGCDateStamps", @"-XX:+PrintGCApplicationStoppedTime"]];

@@ -404,10 +404,10 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
     unsigned _probeCount;
     // The screen's queue (watchQueue:, build 255), under _cadenceLock as well: game frames by the shown frames that
     // were ahead of them when they came (0, 1, 2, 3 or more), the game's later starts asked for, the time from a game
-    // frame's coming to the screen, and the last 8 game frames with 2 or more ahead (a bit each); the game frames'
+    // frame's coming to the screen, and the last 8 game frames with 3 or more ahead (a bit each); the game frames'
     // arrivals (presentTexture:), the intervals between them.
     unsigned _queueAhead[4], _queueDrains, _queueLateCount, _queueWindow;
-    double _queueLateSum, _queueLateMin, _queueLateMax;
+    double _queueLateSum, _queueLateMin, _queueLateMax, _lastQueueDrainAt;
     double _arrivedAt, _arrivalSum, _arrivalSquares;
     unsigned _arrivals;
     atomic_bool _shortQueue;  // useShortQueue:
@@ -1724,11 +1724,11 @@ static const double DumpEvery = 0.5;
 
 // When a game frame reached the screen (build 255): how long after it came, and how many shown frames were ahead of
 // it then, each a hold of lag: its time over a shown frame's hold, less the holds it waited behind for the same game
-// frame (`ahead`: the made frames, or the game frame before when none was made). The game's frames come at the
-// screen's pace, so a frame a late one left waiting stays in the queue for good. With 2 or more ahead for 6 of the
-// last 8 game frames and the short queue on, the game's schedule moves one hold later (md_native_delay_pace): the
-// screen shows a waiting frame while the game sleeps longer, and every frame after waits a hold less. An arrival just
-// after a refresh counts one more ahead, so the queue settles at 1 or none.
+// frame (`ahead`: the made frames, or the game frame before when none was made). Normal steady-state latency includes
+// the presenter's GPU time plus VSync phase, so 1 frame ahead routinely lands just past 2 holds (waited == 2). With 3
+// or more ahead for 6 of the last 8 game frames, the short queue on, and at least 1.5 s since the last drain, the
+// game's schedule moves one hold later (md_native_delay_pace): the screen shows a waiting frame while the game sleeps
+// longer, and every frame after waits a hold less.
 - (void)watchQueue:(id<MTLDrawable>)drawable entered:(double)entered ahead:(int)ahead hold:(double)hold
              drain:(BOOL)drain {
     if (hold <= 0) return;
@@ -1744,11 +1744,13 @@ static const double DumpEvery = 0.5;
         self->_queueLateMin = self->_queueLateCount ? MIN(self->_queueLateMin, late) : late;
         self->_queueLateMax = MAX(self->_queueLateMax, late);
         self->_queueLateCount++;
-        self->_queueWindow = (self->_queueWindow << 1 | (waited >= 2)) & 0xff;
-        if (drain && atomic_load(&self->_shortQueue) && __builtin_popcount(self->_queueWindow) >= 6) {
+        self->_queueWindow = (self->_queueWindow << 1 | (waited >= 3)) & 0xff;
+        if (drain && atomic_load(&self->_shortQueue) && __builtin_popcount(self->_queueWindow) >= 6 &&
+            at - self->_lastQueueDrainAt >= 1.5) {
             ask = YES;
             self->_queueDrains++;
             self->_queueWindow = 0;
+            self->_lastQueueDrainAt = at;
         }
         os_unfair_lock_unlock(&self->_cadenceLock);
         if (ask) md_native_delay_pace((unsigned)lround(hold * 1e6));
@@ -3043,8 +3045,8 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     };
     // Frame generation while playing (the Frame gen setting): the engine paces the game to the frames a second to show
     // (the FPS button) divided by the multiplier (PinguinFrameGeneration; auto starts at 2); the HUD menu changes the
-    // preset, the multiplier and the frames to show. A few made frames are saved with their game frames (Play-fg-*.png,
-    // the last session's only), to see what generation does where it goes wrong.
+    // preset, the multiplier and the frames to show. When dumpPlayFrames is set, a few made frames are saved with their
+    // game frames (Play-fg-*.png, the last session's only), to see what generation does where it goes wrong.
     if (!bench && PinguinFrameGeneration()) {
         NSInteger shown = PinguinShownRate();
         NSInteger multiplier = PinguinFrameGenerationMultiplier(), factor = PinguinFactor(shown, multiplier);
@@ -3057,12 +3059,16 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
                                          (long)PinguinGameRate(shown, factor), (long)(factor - 1),
                                          factor > 2 ? @"are" : @"is"]
             : @"Frame generation: its shaders do not build on this device; games draw at a fraction of the rate.";
-        NSURL *support = _engine.supportDirectory;
-        NSFileManager *files = NSFileManager.defaultManager;
-        for (NSString *name in [files contentsOfDirectoryAtPath:support.path error:nil])
-            if (([name hasPrefix:@"Play-fg-"] || [name hasPrefix:@"Play-scale-"]) && [name hasSuffix:@".png"])
-                [files removeItemAtURL:[support URLByAppendingPathComponent:name] error:nil];
-        _screen.dumpDirectory = support.path;
+        if ([NSUserDefaults.standardUserDefaults boolForKey:@"dumpPlayFrames"]) {
+            NSURL *support = _engine.supportDirectory;
+            NSFileManager *files = NSFileManager.defaultManager;
+            for (NSString *name in [files contentsOfDirectoryAtPath:support.path error:nil])
+                if (([name hasPrefix:@"Play-fg-"] || [name hasPrefix:@"Play-scale-"]) && [name hasSuffix:@".png"])
+                    [files removeItemAtURL:[support URLByAppendingPathComponent:name] error:nil];
+            _screen.dumpDirectory = support.path;
+        } else {
+            _screen.dumpDirectory = nil;
+        }
         [self append:line];
         [_engine record:line];
         [self updateHUDMenu];

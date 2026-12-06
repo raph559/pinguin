@@ -4,6 +4,14 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 256
+
+- Four mid-game stutter fixes from the build 255 play log:
+  - **FEX 192 MiB code buffer unblocked (`core/jitpool.c`)**: resume trampoline chunks were spaced every 128 MiB + 1 chunk inside the 272 MiB JIT pool, capping the largest contiguous span at 128 MiB and making FEX's 192 MiB code buffer fail at startup (`no room for 196608 KiB (0 MiB in use)`). FEX fell back to 96 MiB, filled it every few minutes, discarded the buffer, and recompiled 22 949–62 227 blocks (209–423 ms freezes). Spacing trampolines by 256 MiB − 2 chunks uses both signs of ARM64 direct branch reach (±128 MiB, > 64 KiB overlap between neighbouring trampolines), opening a 255.8 MiB contiguous span with no extra memory.
+  - **Short screen queue threshold and cooldown (`ios/App/main.m`, `watchQueue:`)**: raised the drain trigger from 2 to 3 shown frames ahead and added a 1.5 s cooldown between drains. Normal steady-state latency (presenter GPU time plus VSync phase) routinely crossed 2 holds (33.4 ms at native 60, 50.1 ms with x2), causing 221 unnecessary 16.6 ms pace delays in 4 minutes (up to 14 in 5 s) that directly produced 33–67 ms frame gaps without reducing latency.
+  - **Play-mode frame-gen PNG dumps opt-in (`ios/App/main.m`)**: `Play-fg-*.png` frame dumps during normal play are now gated behind `NSUserDefaults` `dumpPlayFrames` (default off; bench dumps unchanged). In build 255, 37 dumps (111 full-resolution PNG encodes and disk writes) fired during play and raised presenter time to 14.4–18.7 ms vs 8.7–12.9 ms once dumps stopped.
+  - **Minecraft JVM G1GC and adaptive heap (`ios/App/PinguinEngine.m`)**: switched Minecraft's JVM from default `ParallelGC` with `-Xmx768m` (which caused 245–376 ms stop-the-world pauses in build 255) to G1GC (`-XX:+UseG1GC`, `-XX:MaxGCPauseMillis=15`, `-XX:G1NewSizePercent=20`, `-XX:G1ReservePercent=15`, `-XX:InitiatingHeapOccupancyPercent=45`) with `-Xms512m -Xmx1024m` on devices with at least 6 GiB RAM (`-Xms256m -Xmx768m` otherwise).
+
 ### Build 255
 
 - Turning made frames off in the HUD menu (Made frames → Off) now paces the game to the rate shown, as in a session started without frame generation. Before, the game kept the rate frame generation gave it (30 for 60 shown with x2), and each of its frames was shown twice. That Off was meant for comparing at the same game rate, and players read it as frame generation stuck at half rate.
@@ -22,6 +30,11 @@ All notable changes to Pinguin are documented in this file.
 - Measurements for both:
   - The guest's 5 s line (`vulkan: presented`) says which thread is paced and how long it sleeps. It also gives the later starts asked for, and, for each frame, the time from that thread's wake to its next present call, rendering and the app taking it after that call, the app's presenter, and the time from acquiring the image to the app.
   - The app's 5 s report gives the screen queue: game frames by the shown frames ahead of them (0, 1, 2, 3 or more), the later starts asked for, the time from a game frame's arrival to the screen (mean, shortest, longest), and the game frames' interval with its standard deviation.
+- iPhone 16 Pro play session (`build/bench/runs/20261206_0305_b255_low_lag_stutters`; Minecraft 1.7.10 + OptiFine + Sildur's Vibrant 2.02 Lite at 1310×602 x2, then shaders off + Made frames → Off at 1748×804 native 60, DualShock 4):
+  - Low input lag (`paced on the program's thread`) cut `game frame to screen` to 43.9–54.6 ms in x2 (down from 51–68 ms in build 254) and 24.8–31.4 ms in native 60, in addition to moving pacing ahead of input read.
+  - Made frames → Off immediately paced Minecraft to 60.0 native frames/s at 1748×804 (`nominal` heat, 52–69 % GPU busy), and KeepUp lifted AGX from 1961 to 836 µs within 2 s under Sildur's to hold 28.8–30.0 game frames/s (57.8–59.8 shown).
+  - DualShock 4 connected cleanly (`init rt=0 lt=0`) with zero stuck clicks across `free <-> captured` layout transitions.
+  - Four stutter sources showed up in the log and are fixed in build 256: `FEX code memory: no room for 196608 KiB` forcing two 96 MiB cache flushes (423 ms and 209 ms stalls), 221 false-positive `short screen queue` delays on `waited == 2` frames, 37 play-mode `Play-fg-*.png` dumps (111 PNG encodes), and two Java `ParallelGC` stalls (376 ms and 245 ms).
 
 ### Build 254
 

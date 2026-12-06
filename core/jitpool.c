@@ -19,13 +19,13 @@ enum { MODE_OFF = 0, MODE_ALLOCATES = 1, MODE_NATIVE = 3 };  // the bits FEX rea
 // code calls (an OpenGL thunk library alone has hundreds).
 enum { CHUNK = 64 * 1024, MAX_ALLOCS = 1024, THUNK_SIZE = 64, THUNK_CHUNKS = 4, MAX_THUNKS = THUNK_CHUNKS * CHUNK / THUNK_SIZE };
 // Per-thread 3-instruction resume trampolines (ldr x1, [x0,#8]; ldr x0, [x0,#0]; b target) live in dedicated chunks
-// spaced by 128 MiB + 1 chunk so FEX's 128 MiB code buffers still fit contiguously while every address in the pool
-// stays within a direct ARM64 branch's +-128 MiB reach.
+// spaced by 256 MiB - 2 chunks so FEX's 192 MiB code buffers fit contiguously while every address in the pool stays
+// within +-128 MiB of either the preceding or following trampoline chunk (direct ARM64 B reach).
 enum {
     MAX_TRAMP_CHUNKS = 8,
     TRAMP_SLOT_SIZE = 64,
     MAX_TRAMP_SLOTS = CHUNK / TRAMP_SLOT_SIZE,
-    TRAMP_STRIDE = (128u << 20) / CHUNK + 1,
+    TRAMP_STRIDE = (256u << 20) / CHUNK - 2,
 };
 
 uint64_t md_native_lo, md_native_hi;
