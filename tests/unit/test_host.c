@@ -1,8 +1,10 @@
 #include "pinguin_test.h"
 #include "host.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -67,4 +69,26 @@ PINGUIN_TEST(own_files_belong_to_the_guest_user) {
     struct pinguin_linux_statx x;
     pinguin_host_stat_to_statx(&own, &x);
     PINGUIN_EXPECT_EQ(x.stx_uid, PINGUIN_GUEST_UID);
+}
+
+// The path resolver's one-lookup check: a path is accepted only when none of its components is a symbolic link.
+PINGUIN_TEST(lookup_without_links_refuses_any_link) {
+    char dir[] = "/tmp/pinguin-lookup-XXXXXX";
+    PINGUIN_EXPECT_EQ(mkdtemp(dir) != NULL, 1);
+    int fd = open(dir, O_RDONLY | O_DIRECTORY);
+    PINGUIN_EXPECT_EQ(mkdirat(fd, "real", 0700), 0);
+    PINGUIN_EXPECT_EQ(close(openat(fd, "real/file", O_CREAT | O_WRONLY, 0600)), 0);
+    PINGUIN_EXPECT_EQ(symlinkat("real", fd, "link"), 0);
+    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "real/file"), 0);
+    errno = 0;
+    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "link/file"), -1);
+    PINGUIN_EXPECT_EQ(errno, ELOOP);
+    errno = 0;
+    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "real/missing"), -1);
+    PINGUIN_EXPECT_EQ(errno, ENOENT);
+    unlinkat(fd, "link", 0);
+    unlinkat(fd, "real/file", 0);
+    unlinkat(fd, "real", AT_REMOVEDIR);
+    close(fd);
+    rmdir(dir);
 }

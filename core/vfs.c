@@ -54,6 +54,37 @@ static bool is_virtual_dir(const char *abs) {
     return !strncmp(abs, "/proc", 5) && (abs[5] == '\0' || abs[5] == '/');
 }
 
+// `base` and `path` joined, without "." and empty components. -1 for a "..", which depends on what came before it,
+// or for a result too long.
+static int join_lexically(const char *base, const char *path, char out[PINGUIN_PATH_MAX]) {
+    size_t len = 0;
+    const char *sources[2] = {base, path};
+    for (int s = 0; s < 2; s++)
+        for (const char *c = sources[s]; *c;) {
+            while (*c == '/') c++;
+            const char *end = c;
+            while (*end && *end != '/') end++;
+            size_t k = (size_t)(end - c);
+            if (!k) break;
+            if (k == 2 && c[0] == '.' && c[1] == '.') return -1;
+            if (k != 1 || c[0] != '.') {
+                if (len + k + 2 >= PINGUIN_PATH_MAX) return -1;
+                out[len++] = '/';
+                memcpy(out + len, c, k);
+                len += k;
+            }
+            c = end;
+        }
+    out[len] = '\0';
+    if (!len) strcpy(out, "/");
+    return 0;
+}
+
+static bool under(const char *abs, const char *dir) {
+    size_t n = strlen(dir);
+    return !strncmp(abs, dir, n) && (abs[n] == '\0' || abs[n] == '/');
+}
+
 int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]) {
     if (!path) return -PINGUIN_EFAULT;
     if (strlen(path) >= PINGUIN_PATH_MAX) return -PINGUIN_ENAMETOOLONG;
@@ -70,6 +101,12 @@ int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int
         snprintf(base, sizeof(base), "%s", f->guest_path);
         pinguin_file_unref(f);
     }
+    // Most paths have no symbolic link in them. When the host finds the joined path without meeting one, or finds a
+    // component missing before meeting one, that path is the walk's result, for one host lookup instead of one per
+    // component (iOS checks its sandbox at every lookup). /proc and /dev have entries the root lacks.
+    if (!join_lexically(base, path, out) && !is_virtual_dir(out) && !under(out, "/dev") &&
+        (!pinguin_host_lookup_without_links(p->root_fd, pinguin_vfs_host_rel(out)) || errno == ENOENT))
+        return 0;
     static __thread char work[PINGUIN_PATH_MAX * 2], link_buf[PINGUIN_PATH_MAX];
     char base_store[PINGUIN_PATH_MAX], rel_store[PINGUIN_PATH_MAX];
     path_stack st = {0};

@@ -426,6 +426,35 @@ void pinguin_host_address_space(char *out, size_t cap) {
 
 void pinguin_host_address_map(char *out, size_t cap) { snprintf(out, cap, "see /proc/self/maps"); }
 
+// Darwin's AT_SYMLINK_NOFOLLOW_ANY, through openat2's RESOLVE_NO_SYMLINKS (Linux 5.6). Without openat2 (qemu-user
+// has none), each component is checked in turn, with the same answers.
+int pinguin_host_lookup_without_links(int dirfd, const char *rel) {
+    struct { uint64_t flags, mode, resolve; } how = {O_PATH | O_CLOEXEC, 0, 0x04 /* RESOLVE_NO_SYMLINKS */};
+    long fd = syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
+    if (fd >= 0) {
+        close((int)fd);
+        return 0;
+    }
+    if (errno != ENOSYS) return -1;
+    char prefix[4096];
+    size_t len = strlen(rel);
+    if (len >= sizeof(prefix)) return errno = ENAMETOOLONG, -1;
+    memcpy(prefix, rel, len + 1);
+    for (size_t i = 0; i <= len; i++) {
+        if (prefix[i] != '/' && prefix[i]) continue;
+        if (!i || prefix[i - 1] == '/') continue;
+        char end = prefix[i];
+        prefix[i] = '\0';
+        struct stat st;
+        int r = fstatat(dirfd, prefix, &st, AT_SYMLINK_NOFOLLOW);
+        prefix[i] = end;
+        if (r) return -1;
+        if (S_ISLNK(st.st_mode)) return errno = ELOOP, -1;
+        if (end && !S_ISDIR(st.st_mode)) return errno = ENOTDIR, -1;
+    }
+    return 0;
+}
+
 ssize_t pinguin_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size) {
     return path ? lgetxattr(path, name, value, size) : fgetxattr(fd, name, value, size);
 }
