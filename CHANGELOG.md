@@ -4,6 +4,10 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 258
+
+- **Jetsam-aware Minecraft RAM picker (`ios/App/PinguinEngine.h`, `ios/App/PinguinEngine.m`, `ios/App/main.m`)**: replaced the `physicalMemory / 2` ceiling with the app's actual iOS Jetsam limit (`os_proc_available_memory() + phys_footprint`, `6 143 MiB` on iPhone 16 Pro), unlocking **4 GB**, **5 GB**, and **6 GB** in the HUD menu's `Minecraft RAM` picker (noting choices within 1.5 GB of the Jetsam cap).
+
 ### Build 257
 
 - **120 Hz-safe short screen queue floor (`ios/App/main.m`, `watchQueue:`)**: a frame now only counts as backed up when `waited >= 3` **and** its excess wait beyond the made frames (`late - ahead * hold`) is at least `50 ms`. Across build 256's 60 Hz and 120 Hz sessions, healthy Metal + CoreAnimation latency was `31–39 ms` beyond the made frames; at 120 Hz (`8.33 ms` hold), `3` holds was only `25 ms`, causing 3–4 unnecessary pace delays per 5 s even while holding 119.6 fps.

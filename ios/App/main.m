@@ -2875,24 +2875,27 @@ static UIConfigurationTextAttributesTransformer font_transformer(UIFont *font) {
     UIMenu *choices = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline
                                   children:metricActions];
     UIMenu *render = [UIMenu menuWithTitle:@"Render" image:nil identifier:nil options:0 children:[self renderItems]];
-    // Minecraft's maximum JVM heap (build 257), read when Minecraft starts.
+    // Minecraft's maximum JVM heap (build 257/258), read when Minecraft starts.
     NSInteger chosenRAM = [defaults integerForKey:PinguinMinecraftMemoryMBKey];
     NSInteger defaultRAM = PinguinMinecraftDefaultMemoryMB();
-    NSInteger maxSafeRAM = (NSInteger)(NSProcessInfo.processInfo.physicalMemory / (2ull << 20));
+    NSInteger jetsamRAM = PinguinMinecraftMaxMemoryMB();
+    NSInteger comfortableRAM = MAX(jetsamRAM - 1536, 1024);
     NSString * (^ramLabel)(NSInteger) = ^NSString *(NSInteger mb) {
         return mb >= 1024 ? (mb % 1024 ? [NSString stringWithFormat:@"%.1f GB", mb / 1024.0]
                                        : [NSString stringWithFormat:@"%ld GB", (long)(mb / 1024)])
                           : [NSString stringWithFormat:@"%ld MB", (long)mb];
     };
     NSMutableArray<UIAction *> *ramItems = [NSMutableArray array];
-    for (NSNumber *choice in @[@0, @768, @1024, @1536, @2048, @3072, @4096]) {
+    for (NSNumber *choice in @[@0, @768, @1024, @1536, @2048, @3072, @4096, @5120, @6144]) {
         NSInteger mb = choice.integerValue;
         NSString *title = mb ? ramLabel(mb) : [NSString stringWithFormat:@"Auto (%@)", ramLabel(defaultRAM)];
         UIAction *item = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *action) {
             [defaults setInteger:mb forKey:PinguinMinecraftMemoryMBKey];
             [weak updateHUDMenu];
         }];
-        if (mb && mb > maxSafeRAM) item.attributes = UIMenuElementAttributesDisabled;
+        if (mb && mb > jetsamRAM) item.attributes = UIMenuElementAttributesDisabled;
+        else if (mb && mb > comfortableRAM)
+            item.subtitle = [NSString stringWithFormat:@"Near %@ iOS app limit", ramLabel(jetsamRAM)];
         item.state = chosenRAM == mb ? UIMenuElementStateOn : UIMenuElementStateOff;
         [ramItems addObject:item];
     }

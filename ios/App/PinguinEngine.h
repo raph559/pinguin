@@ -37,9 +37,11 @@ BOOL PinguinLowInputLag(void);
 extern NSString *const PinguinShortScreenQueueKey;
 BOOL PinguinShortScreenQueue(void);
 // Minecraft's maximum JVM heap in MiB (NSUserDefaults PinguinMinecraftMemoryMBKey): 0 for automatic (2048 MiB on
-// >= 8 GB devices, 1536 on 6 GB, 768 otherwise), or an explicit limit in MiB; read when Minecraft starts.
+// >= 8 GB devices, 1536 on 6 GB, 768 otherwise), or an explicit limit in MiB up to the device's Jetsam ceiling
+// (PinguinMinecraftMaxMemoryMB); read when Minecraft starts.
 extern NSString *const PinguinMinecraftMemoryMBKey;
 NSInteger PinguinMinecraftDefaultMemoryMB(void);
+NSInteger PinguinMinecraftMaxMemoryMB(void);
 NSInteger PinguinMinecraftMemoryMB(void);
 
 typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {

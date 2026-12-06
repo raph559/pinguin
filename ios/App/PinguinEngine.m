@@ -17,6 +17,7 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <os/proc.h>
 #include <resolv.h>
 #include <archive.h>
 #include <archive_entry.h>
@@ -130,9 +131,20 @@ NSInteger PinguinMinecraftDefaultMemoryMB(void) {
     return 768;
 }
 
+NSInteger PinguinMinecraftMaxMemoryMB(void) {
+    uint64_t budget = (uint64_t)os_proc_available_memory();
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+        budget += info.phys_footprint;
+    if (!budget) budget = NSProcessInfo.processInfo.physicalMemory;
+    NSInteger cap = (NSInteger)(((budget + (128ull << 20)) >> 20) & ~255ll);
+    return MIN(MAX(cap, 1024), 8192);
+}
+
 NSInteger PinguinMinecraftMemoryMB(void) {
     NSInteger chosen = [NSUserDefaults.standardUserDefaults integerForKey:PinguinMinecraftMemoryMBKey];
-    if (chosen > 0) return MIN(MAX(chosen, 512), 4096);
+    if (chosen > 0) return MIN(MAX(chosen, 512), PinguinMinecraftMaxMemoryMB());
     return PinguinMinecraftDefaultMemoryMB();
 }
 
@@ -1744,7 +1756,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
                           NSNumber *profileMB = [launch[@"memoryMB"] isKindOfClass:NSNumber.class] ? launch[@"memoryMB"] : nil;
                           maxMB = profileMB.integerValue > 0 ? profileMB.integerValue : PinguinMinecraftDefaultMemoryMB();
                       }
-                      maxMB = MIN(MAX(maxMB, 512), 4096);
+                      maxMB = MIN(MAX(maxMB, 512), PinguinMinecraftMaxMemoryMB());
                       NSInteger minMB = MIN(512, maxMB / 2);
                       [self emit:[NSString stringWithFormat:@"Minecraft: JVM heap %ld-%ld MiB (G1GC)",
                                                             (long)minMB, (long)maxMB]];
