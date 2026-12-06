@@ -388,7 +388,7 @@ async def main():
             (logs / "NativeHost.log").write_bytes(await files.get_file_contents(path))
 
     await on_phone(options.host, host_errors, "the app's own errors")
-    lines = [l.replace("MD NATIVE ", "") for l in data.decode("utf-8", "replace").replace("\0", "").splitlines()]
+    lines = [l.replace("PINGUIN ", "") for l in data.decode("utf-8", "replace").replace("\0", "").splitlines()]
     notable = [l for l in lines if any(w in l for w in ("PASS", "FAIL", " started", "finished", "error", " E "))
                and ") failed with -" not in l]
     print("\n".join(l[:200] for l in notable[:60]))

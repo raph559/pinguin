@@ -1,4 +1,4 @@
-// Static guest without libc: the contract of FEX's code run as it is (core/jitpool.c, MD_NATIVE_FEX_JIT=native),
+// Static guest without libc: the contract of FEX's code run as it is (core/jitpool.c, PINGUIN_NATIVE_FEX_JIT=native),
 // checked without FEX. It takes code memory as FEX does (0x4d46), copies the routines below into it and runs them:
 // a call in and back; calls out to translated code through a thunk and through a plain pointer; a fault in the middle
 // of them, handled and resumed with every register as it was; a signal sent while one spins without calling anything;
@@ -308,7 +308,7 @@ HIDDEN void nativejit_main(long *sp) {
     for (int i = 0; i < 1000; i++) r = call((long (*)(long))thunk, i);
     ok &= check("a thousand calls out", r == 999 * 2 + 1 && helper_calls == 1002, (unsigned long)helper_calls);
 
-    // While a thread spins in code memory: enough translations to fill the cache of a run with MD_NATIVE_JIT_KB=64,
+    // While a thread spins in code memory: enough translations to fill the cache of a run with PINGUIN_NATIVE_JIT_KB=64,
     // whose resets wait for every thread to leave guest code. Then a signal for the spinning thread.
     action(10, on_usr1);
     spin_fn = (void (*)(volatile int *, struct regs *))AT(nj_spin);

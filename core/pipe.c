@@ -7,14 +7,14 @@
 #include <string.h>
 #include <time.h>
 
-int (*md_wait_interrupted)(void);
+int (*pinguin_wait_interrupted)(void);
 
 enum { PIPE_CAPACITY = 64 * 1024, PIPE_ATOMIC = 4096 };
 static _Atomic int64_t peak_bytes;
 
-int64_t md_pipe_peak_bytes(void) { return peak_bytes; }
+int64_t pinguin_pipe_peak_bytes(void) { return peak_bytes; }
 
-struct md_pipe {
+struct pinguin_pipe {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     char *data;
@@ -22,8 +22,8 @@ struct md_pipe {
     int readers, writers;
 };
 
-struct md_pipe *md_pipe_new(void) {
-    struct md_pipe *p = calloc(1, sizeof(*p));
+struct pinguin_pipe *pinguin_pipe_new(void) {
+    struct pinguin_pipe *p = calloc(1, sizeof(*p));
     if (!p) return NULL;
     pthread_mutex_init(&p->lock, NULL);
     pthread_cond_init(&p->changed, NULL);
@@ -31,7 +31,7 @@ struct md_pipe *md_pipe_new(void) {
     return p;
 }
 
-static void timed_wait(struct md_pipe *p) {
+static void timed_wait(struct pinguin_pipe *p) {
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_nsec += 50 * 1000 * 1000;
@@ -39,13 +39,13 @@ static void timed_wait(struct md_pipe *p) {
     pthread_cond_timedwait(&p->changed, &p->lock, &until);
 }
 
-ssize_t md_pipe_read(struct md_pipe *p, void *buf, size_t len, bool nonblock) {
+ssize_t pinguin_pipe_read(struct pinguin_pipe *p, void *buf, size_t len, bool nonblock) {
     pthread_mutex_lock(&p->lock);
     while (p->len == 0 && p->writers > 0) {
-        if (nonblock) { pthread_mutex_unlock(&p->lock); return -MD_EAGAIN; }
-        if (md_wait_interrupted) {
+        if (nonblock) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EAGAIN; }
+        if (pinguin_wait_interrupted) {
             pthread_mutex_unlock(&p->lock);
-            int r = md_wait_interrupted();
+            int r = pinguin_wait_interrupted();
             if (r) return r;
             pthread_mutex_lock(&p->lock);
             if (p->len || p->writers == 0) break;
@@ -62,7 +62,7 @@ ssize_t md_pipe_read(struct md_pipe *p, void *buf, size_t len, bool nonblock) {
     return (ssize_t)n;
 }
 
-static bool append_locked(struct md_pipe *p, const void *buf, size_t len) {
+static bool append_locked(struct pinguin_pipe *p, const void *buf, size_t len) {
     if (p->start + p->len + len > p->cap) {
         if (p->start) { memmove(p->data, p->data + p->start, p->len); p->start = 0; }
         if (p->len + len > p->cap) {
@@ -81,26 +81,26 @@ static bool append_locked(struct md_pipe *p, const void *buf, size_t len) {
     return true;
 }
 
-ssize_t md_pipe_write(struct md_pipe *p, const void *buf, size_t len, bool bounded, bool nonblock) {
+ssize_t pinguin_pipe_write(struct pinguin_pipe *p, const void *buf, size_t len, bool bounded, bool nonblock) {
     const char *at = buf;
     size_t done = 0;
     pthread_mutex_lock(&p->lock);
     while (done < len) {
-        if (p->readers == 0) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -MD_EPIPE; }
+        if (p->readers == 0) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -PINGUIN_EPIPE; }
         size_t room = !bounded ? len - done : p->len < PIPE_CAPACITY ? PIPE_CAPACITY - p->len : 0;
         size_t want = len - done;
         // Writes up to PIPE_BUF are atomic: they wait for room for all of it.
         bool fits = want <= PIPE_ATOMIC ? room >= want : room > 0;
         if (fits) {
             size_t n = want < room ? want : room;
-            if (!append_locked(p, at + done, n)) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -MD_ENOMEM; }
+            if (!append_locked(p, at + done, n)) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -PINGUIN_ENOMEM; }
             done += n;
             pthread_cond_broadcast(&p->changed);
             continue;
         }
-        if (nonblock) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -MD_EAGAIN; }
+        if (nonblock) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -PINGUIN_EAGAIN; }
         pthread_mutex_unlock(&p->lock);
-        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
         if (r) return done ? (ssize_t)done : r;
         pthread_mutex_lock(&p->lock);
         if (p->len >= PIPE_CAPACITY) timed_wait(p);
@@ -109,13 +109,13 @@ ssize_t md_pipe_write(struct md_pipe *p, const void *buf, size_t len, bool bound
     return (ssize_t)len;
 }
 
-void md_pipe_add_end(struct md_pipe *p, bool write_end) {
+void pinguin_pipe_add_end(struct pinguin_pipe *p, bool write_end) {
     pthread_mutex_lock(&p->lock);
     if (write_end) p->writers++; else p->readers++;
     pthread_mutex_unlock(&p->lock);
 }
 
-void md_pipe_close_end(struct md_pipe *p, bool write_end) {
+void pinguin_pipe_close_end(struct pinguin_pipe *p, bool write_end) {
     pthread_mutex_lock(&p->lock);
     if (write_end) p->writers--; else p->readers--;
     bool gone = p->readers == 0 && p->writers == 0;
@@ -129,7 +129,7 @@ void md_pipe_close_end(struct md_pipe *p, bool write_end) {
     }
 }
 
-int md_pipe_poll(struct md_pipe *p, bool write_end) {
+int pinguin_pipe_poll(struct pinguin_pipe *p, bool write_end) {
     pthread_mutex_lock(&p->lock);
     int r = 0;
     if (write_end) {
@@ -142,7 +142,7 @@ int md_pipe_poll(struct md_pipe *p, bool write_end) {
     return r;
 }
 
-size_t md_pipe_available(struct md_pipe *p) {
+size_t pinguin_pipe_available(struct pinguin_pipe *p) {
     pthread_mutex_lock(&p->lock);
     size_t n = p->len;
     pthread_mutex_unlock(&p->lock);

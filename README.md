@@ -16,14 +16,14 @@ On Linux, x86-64 or ARM64 (WSL2 works), with `clang` and `make`:
 ```sh
 bash tools/host-toolchain.sh            # cross toolchain, no root needed
 make check
-MD_NATIVE_PAGE_SIZE=16384 make check    # with iOS's 16 KiB pages
+PINGUIN_NATIVE_PAGE_SIZE=16384 make check    # with iOS's 16 KiB pages
 ```
 
 The Python integration tests run programs in an AArch64 Ubuntu root filesystem:
 
 ```sh
 make all
-cd tests && MD_ROOT=/path/to/root python3 -m unittest discover -p 'test_*.py'
+cd tests && PINGUIN_ROOT=/path/to/root python3 -m unittest discover -p 'test_*.py'
 ```
 
 The iOS side (FEX, the x86 libraries, Mesa, KosmicKrisp) also builds on Linux, in Docker. It needs an iPhoneOS SDK installed as a Swift SDK (or `IPHONEOS_SDK` set to it) and swiftly's `clang` on `PATH`:
@@ -41,15 +41,15 @@ python3 ios/tools/package.py --check    # compiles ios/Engine and the engine for
 
 ## Using it in an app
 
-Everything goes through one header, [`include/mdnative.h`](include/mdnative.h):
+Everything goes through one header, [`include/pinguin.h`](include/pinguin.h):
 
 ```c
-#include "mdnative.h"
+#include "pinguin.h"
 
 const char *argv[] = {"/usr/bin/bash", "-c", "echo hello from linux", NULL};
 const char *envp[] = {"PATH=/usr/bin:/bin", "HOME=/home/deck", NULL};
 
-md_native_config cfg = {
+pinguin_native_config cfg = {
     .root      = "/path/to/guest/rootfs",
     .argv      = argv,
     .envp      = envp,
@@ -59,10 +59,10 @@ md_native_config cfg = {
     .jit_bytes = 0, // 0 selects the default 256 MiB translation cache
 };
 
-int wait_status = md_native_run(&cfg);
+int wait_status = pinguin_native_run(&cfg);
 ```
 
-`md_native_connect_unix()` opens a socket inside the guest (an X server's, say), and `md_native_set_hostcalls()` lets guest libraries call host functions; the GL and Vulkan bridges use it. [docs/embedding.md](docs/embedding.md) has the rest, including the `mdlinux` runner and the debug variables.
+`pinguin_native_connect_unix()` opens a socket inside the guest (an X server's, say), and `pinguin_native_set_hostcalls()` lets guest libraries call host functions; the GL and Vulkan bridges use it. [docs/embedding.md](docs/embedding.md) has the rest, including the `pinguin-linux` runner and the debug variables.
 
 An iOS app also compiles [`ios/Engine/`](ios/Engine): guest root setup, the Steam installer, the sessions, and the Metal presenter with MetalFX or FSR scaling, frame generation and frame pacing, plus sound and the controller. Its packager calls [`ios/tools/package.py`](ios/tools/package.py) for the guest root and the graphics frameworks. [ios/README.md](ios/README.md) has the details.
 

@@ -5,6744 +5,6744 @@
     mov x8, #0x4d44
     svc #0
     ret
-    .globl mdh_eglChooseConfig
-    .hidden mdh_eglChooseConfig
-    .type mdh_eglChooseConfig, %function
-mdh_eglChooseConfig:
+    .globl hostcall_eglChooseConfig
+    .hidden hostcall_eglChooseConfig
+    .type hostcall_eglChooseConfig, %function
+hostcall_eglChooseConfig:
     mov x16, #16
     b .Lhostcall
-    .globl mdh_eglCopyBuffers
-    .hidden mdh_eglCopyBuffers
-    .type mdh_eglCopyBuffers, %function
-mdh_eglCopyBuffers:
+    .globl hostcall_eglCopyBuffers
+    .hidden hostcall_eglCopyBuffers
+    .type hostcall_eglCopyBuffers, %function
+hostcall_eglCopyBuffers:
     mov x16, #17
     b .Lhostcall
-    .globl mdh_eglCreateContext
-    .hidden mdh_eglCreateContext
-    .type mdh_eglCreateContext, %function
+    .globl hostcall_eglCreateContext
+    .hidden hostcall_eglCreateContext
+    .type hostcall_eglCreateContext, %function
     .globl eglCreateContext
     .type eglCreateContext, %function
 eglCreateContext:
-mdh_eglCreateContext:
+hostcall_eglCreateContext:
     mov x16, #18
     b .Lhostcall
-    .globl mdh_eglCreatePbufferSurface
-    .hidden mdh_eglCreatePbufferSurface
-    .type mdh_eglCreatePbufferSurface, %function
+    .globl hostcall_eglCreatePbufferSurface
+    .hidden hostcall_eglCreatePbufferSurface
+    .type hostcall_eglCreatePbufferSurface, %function
     .globl eglCreatePbufferSurface
     .type eglCreatePbufferSurface, %function
 eglCreatePbufferSurface:
-mdh_eglCreatePbufferSurface:
+hostcall_eglCreatePbufferSurface:
     mov x16, #19
     b .Lhostcall
-    .globl mdh_eglCreatePixmapSurface
-    .hidden mdh_eglCreatePixmapSurface
-    .type mdh_eglCreatePixmapSurface, %function
+    .globl hostcall_eglCreatePixmapSurface
+    .hidden hostcall_eglCreatePixmapSurface
+    .type hostcall_eglCreatePixmapSurface, %function
     .globl eglCreatePixmapSurface
     .type eglCreatePixmapSurface, %function
 eglCreatePixmapSurface:
-mdh_eglCreatePixmapSurface:
+hostcall_eglCreatePixmapSurface:
     mov x16, #20
     b .Lhostcall
-    .globl mdh_eglCreateWindowSurface
-    .hidden mdh_eglCreateWindowSurface
-    .type mdh_eglCreateWindowSurface, %function
-mdh_eglCreateWindowSurface:
+    .globl hostcall_eglCreateWindowSurface
+    .hidden hostcall_eglCreateWindowSurface
+    .type hostcall_eglCreateWindowSurface, %function
+hostcall_eglCreateWindowSurface:
     mov x16, #21
     b .Lhostcall
-    .globl mdh_eglDestroyContext
-    .hidden mdh_eglDestroyContext
-    .type mdh_eglDestroyContext, %function
+    .globl hostcall_eglDestroyContext
+    .hidden hostcall_eglDestroyContext
+    .type hostcall_eglDestroyContext, %function
     .globl eglDestroyContext
     .type eglDestroyContext, %function
 eglDestroyContext:
-mdh_eglDestroyContext:
+hostcall_eglDestroyContext:
     mov x16, #22
     b .Lhostcall
-    .globl mdh_eglDestroySurface
-    .hidden mdh_eglDestroySurface
-    .type mdh_eglDestroySurface, %function
-mdh_eglDestroySurface:
+    .globl hostcall_eglDestroySurface
+    .hidden hostcall_eglDestroySurface
+    .type hostcall_eglDestroySurface, %function
+hostcall_eglDestroySurface:
     mov x16, #23
     b .Lhostcall
-    .globl mdh_eglGetConfigAttrib
-    .hidden mdh_eglGetConfigAttrib
-    .type mdh_eglGetConfigAttrib, %function
-mdh_eglGetConfigAttrib:
+    .globl hostcall_eglGetConfigAttrib
+    .hidden hostcall_eglGetConfigAttrib
+    .type hostcall_eglGetConfigAttrib, %function
+hostcall_eglGetConfigAttrib:
     mov x16, #24
     b .Lhostcall
-    .globl mdh_eglGetConfigs
-    .hidden mdh_eglGetConfigs
-    .type mdh_eglGetConfigs, %function
+    .globl hostcall_eglGetConfigs
+    .hidden hostcall_eglGetConfigs
+    .type hostcall_eglGetConfigs, %function
     .globl eglGetConfigs
     .type eglGetConfigs, %function
 eglGetConfigs:
-mdh_eglGetConfigs:
+hostcall_eglGetConfigs:
     mov x16, #25
     b .Lhostcall
-    .globl mdh_eglGetCurrentDisplay
-    .hidden mdh_eglGetCurrentDisplay
-    .type mdh_eglGetCurrentDisplay, %function
+    .globl hostcall_eglGetCurrentDisplay
+    .hidden hostcall_eglGetCurrentDisplay
+    .type hostcall_eglGetCurrentDisplay, %function
     .globl eglGetCurrentDisplay
     .type eglGetCurrentDisplay, %function
 eglGetCurrentDisplay:
-mdh_eglGetCurrentDisplay:
+hostcall_eglGetCurrentDisplay:
     mov x16, #26
     b .Lhostcall
-    .globl mdh_eglGetCurrentSurface
-    .hidden mdh_eglGetCurrentSurface
-    .type mdh_eglGetCurrentSurface, %function
-mdh_eglGetCurrentSurface:
+    .globl hostcall_eglGetCurrentSurface
+    .hidden hostcall_eglGetCurrentSurface
+    .type hostcall_eglGetCurrentSurface, %function
+hostcall_eglGetCurrentSurface:
     mov x16, #27
     b .Lhostcall
-    .globl mdh_eglGetDisplay
-    .hidden mdh_eglGetDisplay
-    .type mdh_eglGetDisplay, %function
-mdh_eglGetDisplay:
+    .globl hostcall_eglGetDisplay
+    .hidden hostcall_eglGetDisplay
+    .type hostcall_eglGetDisplay, %function
+hostcall_eglGetDisplay:
     mov x16, #28
     b .Lhostcall
-    .globl mdh_eglGetError
-    .hidden mdh_eglGetError
-    .type mdh_eglGetError, %function
+    .globl hostcall_eglGetError
+    .hidden hostcall_eglGetError
+    .type hostcall_eglGetError, %function
     .globl eglGetError
     .type eglGetError, %function
 eglGetError:
-mdh_eglGetError:
+hostcall_eglGetError:
     mov x16, #29
     b .Lhostcall
-    .globl mdh_eglGetProcAddress
-    .hidden mdh_eglGetProcAddress
-    .type mdh_eglGetProcAddress, %function
-mdh_eglGetProcAddress:
+    .globl hostcall_eglGetProcAddress
+    .hidden hostcall_eglGetProcAddress
+    .type hostcall_eglGetProcAddress, %function
+hostcall_eglGetProcAddress:
     mov x16, #30
     b .Lhostcall
-    .globl mdh_eglInitialize
-    .hidden mdh_eglInitialize
-    .type mdh_eglInitialize, %function
+    .globl hostcall_eglInitialize
+    .hidden hostcall_eglInitialize
+    .type hostcall_eglInitialize, %function
     .globl eglInitialize
     .type eglInitialize, %function
 eglInitialize:
-mdh_eglInitialize:
+hostcall_eglInitialize:
     mov x16, #31
     b .Lhostcall
-    .globl mdh_eglMakeCurrent
-    .hidden mdh_eglMakeCurrent
-    .type mdh_eglMakeCurrent, %function
-mdh_eglMakeCurrent:
+    .globl hostcall_eglMakeCurrent
+    .hidden hostcall_eglMakeCurrent
+    .type hostcall_eglMakeCurrent, %function
+hostcall_eglMakeCurrent:
     mov x16, #32
     b .Lhostcall
-    .globl mdh_eglQueryContext
-    .hidden mdh_eglQueryContext
-    .type mdh_eglQueryContext, %function
+    .globl hostcall_eglQueryContext
+    .hidden hostcall_eglQueryContext
+    .type hostcall_eglQueryContext, %function
     .globl eglQueryContext
     .type eglQueryContext, %function
 eglQueryContext:
-mdh_eglQueryContext:
+hostcall_eglQueryContext:
     mov x16, #33
     b .Lhostcall
-    .globl mdh_eglQueryString
-    .hidden mdh_eglQueryString
-    .type mdh_eglQueryString, %function
+    .globl hostcall_eglQueryString
+    .hidden hostcall_eglQueryString
+    .type hostcall_eglQueryString, %function
     .globl eglQueryString
     .type eglQueryString, %function
 eglQueryString:
-mdh_eglQueryString:
+hostcall_eglQueryString:
     mov x16, #34
     b .Lhostcall
-    .globl mdh_eglQuerySurface
-    .hidden mdh_eglQuerySurface
-    .type mdh_eglQuerySurface, %function
-mdh_eglQuerySurface:
+    .globl hostcall_eglQuerySurface
+    .hidden hostcall_eglQuerySurface
+    .type hostcall_eglQuerySurface, %function
+hostcall_eglQuerySurface:
     mov x16, #35
     b .Lhostcall
-    .globl mdh_eglSwapBuffers
-    .hidden mdh_eglSwapBuffers
-    .type mdh_eglSwapBuffers, %function
-mdh_eglSwapBuffers:
+    .globl hostcall_eglSwapBuffers
+    .hidden hostcall_eglSwapBuffers
+    .type hostcall_eglSwapBuffers, %function
+hostcall_eglSwapBuffers:
     mov x16, #36
     b .Lhostcall
-    .globl mdh_eglTerminate
-    .hidden mdh_eglTerminate
-    .type mdh_eglTerminate, %function
-mdh_eglTerminate:
+    .globl hostcall_eglTerminate
+    .hidden hostcall_eglTerminate
+    .type hostcall_eglTerminate, %function
+hostcall_eglTerminate:
     mov x16, #37
     b .Lhostcall
-    .globl mdh_eglWaitGL
-    .hidden mdh_eglWaitGL
-    .type mdh_eglWaitGL, %function
+    .globl hostcall_eglWaitGL
+    .hidden hostcall_eglWaitGL
+    .type hostcall_eglWaitGL, %function
     .globl eglWaitGL
     .type eglWaitGL, %function
 eglWaitGL:
-mdh_eglWaitGL:
+hostcall_eglWaitGL:
     mov x16, #38
     b .Lhostcall
-    .globl mdh_eglWaitNative
-    .hidden mdh_eglWaitNative
-    .type mdh_eglWaitNative, %function
+    .globl hostcall_eglWaitNative
+    .hidden hostcall_eglWaitNative
+    .type hostcall_eglWaitNative, %function
     .globl eglWaitNative
     .type eglWaitNative, %function
 eglWaitNative:
-mdh_eglWaitNative:
+hostcall_eglWaitNative:
     mov x16, #39
     b .Lhostcall
-    .globl mdh_eglBindTexImage
-    .hidden mdh_eglBindTexImage
-    .type mdh_eglBindTexImage, %function
-mdh_eglBindTexImage:
+    .globl hostcall_eglBindTexImage
+    .hidden hostcall_eglBindTexImage
+    .type hostcall_eglBindTexImage, %function
+hostcall_eglBindTexImage:
     mov x16, #40
     b .Lhostcall
-    .globl mdh_eglReleaseTexImage
-    .hidden mdh_eglReleaseTexImage
-    .type mdh_eglReleaseTexImage, %function
-mdh_eglReleaseTexImage:
+    .globl hostcall_eglReleaseTexImage
+    .hidden hostcall_eglReleaseTexImage
+    .type hostcall_eglReleaseTexImage, %function
+hostcall_eglReleaseTexImage:
     mov x16, #41
     b .Lhostcall
-    .globl mdh_eglSurfaceAttrib
-    .hidden mdh_eglSurfaceAttrib
-    .type mdh_eglSurfaceAttrib, %function
-mdh_eglSurfaceAttrib:
+    .globl hostcall_eglSurfaceAttrib
+    .hidden hostcall_eglSurfaceAttrib
+    .type hostcall_eglSurfaceAttrib, %function
+hostcall_eglSurfaceAttrib:
     mov x16, #42
     b .Lhostcall
-    .globl mdh_eglSwapInterval
-    .hidden mdh_eglSwapInterval
-    .type mdh_eglSwapInterval, %function
+    .globl hostcall_eglSwapInterval
+    .hidden hostcall_eglSwapInterval
+    .type hostcall_eglSwapInterval, %function
     .globl eglSwapInterval
     .type eglSwapInterval, %function
 eglSwapInterval:
-mdh_eglSwapInterval:
+hostcall_eglSwapInterval:
     mov x16, #43
     b .Lhostcall
-    .globl mdh_eglBindAPI
-    .hidden mdh_eglBindAPI
-    .type mdh_eglBindAPI, %function
+    .globl hostcall_eglBindAPI
+    .hidden hostcall_eglBindAPI
+    .type hostcall_eglBindAPI, %function
     .globl eglBindAPI
     .type eglBindAPI, %function
 eglBindAPI:
-mdh_eglBindAPI:
+hostcall_eglBindAPI:
     mov x16, #44
     b .Lhostcall
-    .globl mdh_eglQueryAPI
-    .hidden mdh_eglQueryAPI
-    .type mdh_eglQueryAPI, %function
+    .globl hostcall_eglQueryAPI
+    .hidden hostcall_eglQueryAPI
+    .type hostcall_eglQueryAPI, %function
     .globl eglQueryAPI
     .type eglQueryAPI, %function
 eglQueryAPI:
-mdh_eglQueryAPI:
+hostcall_eglQueryAPI:
     mov x16, #45
     b .Lhostcall
-    .globl mdh_eglCreatePbufferFromClientBuffer
-    .hidden mdh_eglCreatePbufferFromClientBuffer
-    .type mdh_eglCreatePbufferFromClientBuffer, %function
+    .globl hostcall_eglCreatePbufferFromClientBuffer
+    .hidden hostcall_eglCreatePbufferFromClientBuffer
+    .type hostcall_eglCreatePbufferFromClientBuffer, %function
     .globl eglCreatePbufferFromClientBuffer
     .type eglCreatePbufferFromClientBuffer, %function
 eglCreatePbufferFromClientBuffer:
-mdh_eglCreatePbufferFromClientBuffer:
+hostcall_eglCreatePbufferFromClientBuffer:
     mov x16, #46
     b .Lhostcall
-    .globl mdh_eglReleaseThread
-    .hidden mdh_eglReleaseThread
-    .type mdh_eglReleaseThread, %function
+    .globl hostcall_eglReleaseThread
+    .hidden hostcall_eglReleaseThread
+    .type hostcall_eglReleaseThread, %function
     .globl eglReleaseThread
     .type eglReleaseThread, %function
 eglReleaseThread:
-mdh_eglReleaseThread:
+hostcall_eglReleaseThread:
     mov x16, #47
     b .Lhostcall
-    .globl mdh_eglWaitClient
-    .hidden mdh_eglWaitClient
-    .type mdh_eglWaitClient, %function
+    .globl hostcall_eglWaitClient
+    .hidden hostcall_eglWaitClient
+    .type hostcall_eglWaitClient, %function
     .globl eglWaitClient
     .type eglWaitClient, %function
 eglWaitClient:
-mdh_eglWaitClient:
+hostcall_eglWaitClient:
     mov x16, #48
     b .Lhostcall
-    .globl mdh_eglGetCurrentContext
-    .hidden mdh_eglGetCurrentContext
-    .type mdh_eglGetCurrentContext, %function
+    .globl hostcall_eglGetCurrentContext
+    .hidden hostcall_eglGetCurrentContext
+    .type hostcall_eglGetCurrentContext, %function
     .globl eglGetCurrentContext
     .type eglGetCurrentContext, %function
 eglGetCurrentContext:
-mdh_eglGetCurrentContext:
+hostcall_eglGetCurrentContext:
     mov x16, #49
     b .Lhostcall
-    .globl mdh_eglCreateSync
-    .hidden mdh_eglCreateSync
-    .type mdh_eglCreateSync, %function
+    .globl hostcall_eglCreateSync
+    .hidden hostcall_eglCreateSync
+    .type hostcall_eglCreateSync, %function
     .globl eglCreateSync
     .type eglCreateSync, %function
 eglCreateSync:
-mdh_eglCreateSync:
+hostcall_eglCreateSync:
     mov x16, #50
     b .Lhostcall
-    .globl mdh_eglDestroySync
-    .hidden mdh_eglDestroySync
-    .type mdh_eglDestroySync, %function
+    .globl hostcall_eglDestroySync
+    .hidden hostcall_eglDestroySync
+    .type hostcall_eglDestroySync, %function
     .globl eglDestroySync
     .type eglDestroySync, %function
 eglDestroySync:
-mdh_eglDestroySync:
+hostcall_eglDestroySync:
     mov x16, #51
     b .Lhostcall
-    .globl mdh_eglClientWaitSync
-    .hidden mdh_eglClientWaitSync
-    .type mdh_eglClientWaitSync, %function
+    .globl hostcall_eglClientWaitSync
+    .hidden hostcall_eglClientWaitSync
+    .type hostcall_eglClientWaitSync, %function
     .globl eglClientWaitSync
     .type eglClientWaitSync, %function
 eglClientWaitSync:
-mdh_eglClientWaitSync:
+hostcall_eglClientWaitSync:
     mov x16, #52
     b .Lhostcall
-    .globl mdh_eglGetSyncAttrib
-    .hidden mdh_eglGetSyncAttrib
-    .type mdh_eglGetSyncAttrib, %function
+    .globl hostcall_eglGetSyncAttrib
+    .hidden hostcall_eglGetSyncAttrib
+    .type hostcall_eglGetSyncAttrib, %function
     .globl eglGetSyncAttrib
     .type eglGetSyncAttrib, %function
 eglGetSyncAttrib:
-mdh_eglGetSyncAttrib:
+hostcall_eglGetSyncAttrib:
     mov x16, #53
     b .Lhostcall
-    .globl mdh_eglCreateImage
-    .hidden mdh_eglCreateImage
-    .type mdh_eglCreateImage, %function
+    .globl hostcall_eglCreateImage
+    .hidden hostcall_eglCreateImage
+    .type hostcall_eglCreateImage, %function
     .globl eglCreateImage
     .type eglCreateImage, %function
 eglCreateImage:
-mdh_eglCreateImage:
+hostcall_eglCreateImage:
     mov x16, #54
     b .Lhostcall
-    .globl mdh_eglDestroyImage
-    .hidden mdh_eglDestroyImage
-    .type mdh_eglDestroyImage, %function
+    .globl hostcall_eglDestroyImage
+    .hidden hostcall_eglDestroyImage
+    .type hostcall_eglDestroyImage, %function
     .globl eglDestroyImage
     .type eglDestroyImage, %function
 eglDestroyImage:
-mdh_eglDestroyImage:
+hostcall_eglDestroyImage:
     mov x16, #55
     b .Lhostcall
-    .globl mdh_eglGetPlatformDisplay
-    .hidden mdh_eglGetPlatformDisplay
-    .type mdh_eglGetPlatformDisplay, %function
-mdh_eglGetPlatformDisplay:
+    .globl hostcall_eglGetPlatformDisplay
+    .hidden hostcall_eglGetPlatformDisplay
+    .type hostcall_eglGetPlatformDisplay, %function
+hostcall_eglGetPlatformDisplay:
     mov x16, #56
     b .Lhostcall
-    .globl mdh_eglCreatePlatformWindowSurface
-    .hidden mdh_eglCreatePlatformWindowSurface
-    .type mdh_eglCreatePlatformWindowSurface, %function
-mdh_eglCreatePlatformWindowSurface:
+    .globl hostcall_eglCreatePlatformWindowSurface
+    .hidden hostcall_eglCreatePlatformWindowSurface
+    .type hostcall_eglCreatePlatformWindowSurface, %function
+hostcall_eglCreatePlatformWindowSurface:
     mov x16, #57
     b .Lhostcall
-    .globl mdh_eglCreatePlatformPixmapSurface
-    .hidden mdh_eglCreatePlatformPixmapSurface
-    .type mdh_eglCreatePlatformPixmapSurface, %function
+    .globl hostcall_eglCreatePlatformPixmapSurface
+    .hidden hostcall_eglCreatePlatformPixmapSurface
+    .type hostcall_eglCreatePlatformPixmapSurface, %function
     .globl eglCreatePlatformPixmapSurface
     .type eglCreatePlatformPixmapSurface, %function
 eglCreatePlatformPixmapSurface:
-mdh_eglCreatePlatformPixmapSurface:
+hostcall_eglCreatePlatformPixmapSurface:
     mov x16, #58
     b .Lhostcall
-    .globl mdh_eglWaitSync
-    .hidden mdh_eglWaitSync
-    .type mdh_eglWaitSync, %function
+    .globl hostcall_eglWaitSync
+    .hidden hostcall_eglWaitSync
+    .type hostcall_eglWaitSync, %function
     .globl eglWaitSync
     .type eglWaitSync, %function
 eglWaitSync:
-mdh_eglWaitSync:
+hostcall_eglWaitSync:
     mov x16, #59
     b .Lhostcall
-    .globl mdh_eglCreateSyncKHR
-    .hidden mdh_eglCreateSyncKHR
-    .type mdh_eglCreateSyncKHR, %function
+    .globl hostcall_eglCreateSyncKHR
+    .hidden hostcall_eglCreateSyncKHR
+    .type hostcall_eglCreateSyncKHR, %function
     .globl eglCreateSyncKHR
     .type eglCreateSyncKHR, %function
 eglCreateSyncKHR:
-mdh_eglCreateSyncKHR:
+hostcall_eglCreateSyncKHR:
     mov x16, #60
     b .Lhostcall
-    .globl mdh_eglDestroySyncKHR
-    .hidden mdh_eglDestroySyncKHR
-    .type mdh_eglDestroySyncKHR, %function
+    .globl hostcall_eglDestroySyncKHR
+    .hidden hostcall_eglDestroySyncKHR
+    .type hostcall_eglDestroySyncKHR, %function
     .globl eglDestroySyncKHR
     .type eglDestroySyncKHR, %function
 eglDestroySyncKHR:
-mdh_eglDestroySyncKHR:
+hostcall_eglDestroySyncKHR:
     mov x16, #61
     b .Lhostcall
-    .globl mdh_eglClientWaitSyncKHR
-    .hidden mdh_eglClientWaitSyncKHR
-    .type mdh_eglClientWaitSyncKHR, %function
+    .globl hostcall_eglClientWaitSyncKHR
+    .hidden hostcall_eglClientWaitSyncKHR
+    .type hostcall_eglClientWaitSyncKHR, %function
     .globl eglClientWaitSyncKHR
     .type eglClientWaitSyncKHR, %function
 eglClientWaitSyncKHR:
-mdh_eglClientWaitSyncKHR:
+hostcall_eglClientWaitSyncKHR:
     mov x16, #62
     b .Lhostcall
-    .globl mdh_eglGetSyncAttribKHR
-    .hidden mdh_eglGetSyncAttribKHR
-    .type mdh_eglGetSyncAttribKHR, %function
+    .globl hostcall_eglGetSyncAttribKHR
+    .hidden hostcall_eglGetSyncAttribKHR
+    .type hostcall_eglGetSyncAttribKHR, %function
     .globl eglGetSyncAttribKHR
     .type eglGetSyncAttribKHR, %function
 eglGetSyncAttribKHR:
-mdh_eglGetSyncAttribKHR:
+hostcall_eglGetSyncAttribKHR:
     mov x16, #63
     b .Lhostcall
-    .globl mdh_eglCreateImageKHR
-    .hidden mdh_eglCreateImageKHR
-    .type mdh_eglCreateImageKHR, %function
+    .globl hostcall_eglCreateImageKHR
+    .hidden hostcall_eglCreateImageKHR
+    .type hostcall_eglCreateImageKHR, %function
     .globl eglCreateImageKHR
     .type eglCreateImageKHR, %function
 eglCreateImageKHR:
-mdh_eglCreateImageKHR:
+hostcall_eglCreateImageKHR:
     mov x16, #64
     b .Lhostcall
-    .globl mdh_eglDestroyImageKHR
-    .hidden mdh_eglDestroyImageKHR
-    .type mdh_eglDestroyImageKHR, %function
+    .globl hostcall_eglDestroyImageKHR
+    .hidden hostcall_eglDestroyImageKHR
+    .type hostcall_eglDestroyImageKHR, %function
     .globl eglDestroyImageKHR
     .type eglDestroyImageKHR, %function
 eglDestroyImageKHR:
-mdh_eglDestroyImageKHR:
+hostcall_eglDestroyImageKHR:
     mov x16, #65
     b .Lhostcall
-    .globl mdh_eglSwapBuffersWithDamageKHR
-    .hidden mdh_eglSwapBuffersWithDamageKHR
-    .type mdh_eglSwapBuffersWithDamageKHR, %function
-mdh_eglSwapBuffersWithDamageKHR:
+    .globl hostcall_eglSwapBuffersWithDamageKHR
+    .hidden hostcall_eglSwapBuffersWithDamageKHR
+    .type hostcall_eglSwapBuffersWithDamageKHR, %function
+hostcall_eglSwapBuffersWithDamageKHR:
     mov x16, #66
     b .Lhostcall
-    .globl mdh_eglWaitSyncKHR
-    .hidden mdh_eglWaitSyncKHR
-    .type mdh_eglWaitSyncKHR, %function
+    .globl hostcall_eglWaitSyncKHR
+    .hidden hostcall_eglWaitSyncKHR
+    .type hostcall_eglWaitSyncKHR, %function
     .globl eglWaitSyncKHR
     .type eglWaitSyncKHR, %function
 eglWaitSyncKHR:
-mdh_eglWaitSyncKHR:
+hostcall_eglWaitSyncKHR:
     mov x16, #67
     b .Lhostcall
-    .globl mdh_eglGetPlatformDisplayEXT
-    .hidden mdh_eglGetPlatformDisplayEXT
-    .type mdh_eglGetPlatformDisplayEXT, %function
-mdh_eglGetPlatformDisplayEXT:
+    .globl hostcall_eglGetPlatformDisplayEXT
+    .hidden hostcall_eglGetPlatformDisplayEXT
+    .type hostcall_eglGetPlatformDisplayEXT, %function
+hostcall_eglGetPlatformDisplayEXT:
     mov x16, #68
     b .Lhostcall
-    .globl mdh_eglCreatePlatformWindowSurfaceEXT
-    .hidden mdh_eglCreatePlatformWindowSurfaceEXT
-    .type mdh_eglCreatePlatformWindowSurfaceEXT, %function
-mdh_eglCreatePlatformWindowSurfaceEXT:
+    .globl hostcall_eglCreatePlatformWindowSurfaceEXT
+    .hidden hostcall_eglCreatePlatformWindowSurfaceEXT
+    .type hostcall_eglCreatePlatformWindowSurfaceEXT, %function
+hostcall_eglCreatePlatformWindowSurfaceEXT:
     mov x16, #69
     b .Lhostcall
-    .globl mdh_eglSwapBuffersWithDamageEXT
-    .hidden mdh_eglSwapBuffersWithDamageEXT
-    .type mdh_eglSwapBuffersWithDamageEXT, %function
-mdh_eglSwapBuffersWithDamageEXT:
+    .globl hostcall_eglSwapBuffersWithDamageEXT
+    .hidden hostcall_eglSwapBuffersWithDamageEXT
+    .type hostcall_eglSwapBuffersWithDamageEXT, %function
+hostcall_eglSwapBuffersWithDamageEXT:
     mov x16, #70
     b .Lhostcall
-    .globl mdh_eglGetDisplayDriverConfig
-    .hidden mdh_eglGetDisplayDriverConfig
-    .type mdh_eglGetDisplayDriverConfig, %function
+    .globl hostcall_eglGetDisplayDriverConfig
+    .hidden hostcall_eglGetDisplayDriverConfig
+    .type hostcall_eglGetDisplayDriverConfig, %function
     .globl eglGetDisplayDriverConfig
     .type eglGetDisplayDriverConfig, %function
 eglGetDisplayDriverConfig:
-mdh_eglGetDisplayDriverConfig:
+hostcall_eglGetDisplayDriverConfig:
     mov x16, #71
     b .Lhostcall
-    .globl mdh_eglGetDisplayDriverName
-    .hidden mdh_eglGetDisplayDriverName
-    .type mdh_eglGetDisplayDriverName, %function
+    .globl hostcall_eglGetDisplayDriverName
+    .hidden hostcall_eglGetDisplayDriverName
+    .type hostcall_eglGetDisplayDriverName, %function
     .globl eglGetDisplayDriverName
     .type eglGetDisplayDriverName, %function
 eglGetDisplayDriverName:
-mdh_eglGetDisplayDriverName:
+hostcall_eglGetDisplayDriverName:
     mov x16, #72
     b .Lhostcall
-    .globl mdh_glActiveTexture
-    .hidden mdh_glActiveTexture
-    .type mdh_glActiveTexture, %function
-mdh_glActiveTexture:
+    .globl hostcall_glActiveTexture
+    .hidden hostcall_glActiveTexture
+    .type hostcall_glActiveTexture, %function
+hostcall_glActiveTexture:
     mov x16, #73
     b .Lhostcall
-    .globl mdh_glAttachShader
-    .hidden mdh_glAttachShader
-    .type mdh_glAttachShader, %function
-mdh_glAttachShader:
+    .globl hostcall_glAttachShader
+    .hidden hostcall_glAttachShader
+    .type hostcall_glAttachShader, %function
+hostcall_glAttachShader:
     mov x16, #74
     b .Lhostcall
-    .globl mdh_glBindAttribLocation
-    .hidden mdh_glBindAttribLocation
-    .type mdh_glBindAttribLocation, %function
-mdh_glBindAttribLocation:
+    .globl hostcall_glBindAttribLocation
+    .hidden hostcall_glBindAttribLocation
+    .type hostcall_glBindAttribLocation, %function
+hostcall_glBindAttribLocation:
     mov x16, #75
     b .Lhostcall
-    .globl mdh_glBindBuffer
-    .hidden mdh_glBindBuffer
-    .type mdh_glBindBuffer, %function
-mdh_glBindBuffer:
+    .globl hostcall_glBindBuffer
+    .hidden hostcall_glBindBuffer
+    .type hostcall_glBindBuffer, %function
+hostcall_glBindBuffer:
     mov x16, #76
     b .Lhostcall
-    .globl mdh_glBindFramebuffer
-    .hidden mdh_glBindFramebuffer
-    .type mdh_glBindFramebuffer, %function
-mdh_glBindFramebuffer:
+    .globl hostcall_glBindFramebuffer
+    .hidden hostcall_glBindFramebuffer
+    .type hostcall_glBindFramebuffer, %function
+hostcall_glBindFramebuffer:
     mov x16, #77
     b .Lhostcall
-    .globl mdh_glBindRenderbuffer
-    .hidden mdh_glBindRenderbuffer
-    .type mdh_glBindRenderbuffer, %function
-mdh_glBindRenderbuffer:
+    .globl hostcall_glBindRenderbuffer
+    .hidden hostcall_glBindRenderbuffer
+    .type hostcall_glBindRenderbuffer, %function
+hostcall_glBindRenderbuffer:
     mov x16, #78
     b .Lhostcall
-    .globl mdh_glBindTexture
-    .hidden mdh_glBindTexture
-    .type mdh_glBindTexture, %function
-mdh_glBindTexture:
+    .globl hostcall_glBindTexture
+    .hidden hostcall_glBindTexture
+    .type hostcall_glBindTexture, %function
+hostcall_glBindTexture:
     mov x16, #79
     b .Lhostcall
-    .globl mdh_glBlendColor
-    .hidden mdh_glBlendColor
-    .type mdh_glBlendColor, %function
-mdh_glBlendColor:
+    .globl hostcall_glBlendColor
+    .hidden hostcall_glBlendColor
+    .type hostcall_glBlendColor, %function
+hostcall_glBlendColor:
     mov x16, #80
     b .Lhostcall
-    .globl mdh_glBlendEquation
-    .hidden mdh_glBlendEquation
-    .type mdh_glBlendEquation, %function
-mdh_glBlendEquation:
+    .globl hostcall_glBlendEquation
+    .hidden hostcall_glBlendEquation
+    .type hostcall_glBlendEquation, %function
+hostcall_glBlendEquation:
     mov x16, #81
     b .Lhostcall
-    .globl mdh_glBlendEquationSeparate
-    .hidden mdh_glBlendEquationSeparate
-    .type mdh_glBlendEquationSeparate, %function
-mdh_glBlendEquationSeparate:
+    .globl hostcall_glBlendEquationSeparate
+    .hidden hostcall_glBlendEquationSeparate
+    .type hostcall_glBlendEquationSeparate, %function
+hostcall_glBlendEquationSeparate:
     mov x16, #82
     b .Lhostcall
-    .globl mdh_glBlendFunc
-    .hidden mdh_glBlendFunc
-    .type mdh_glBlendFunc, %function
-mdh_glBlendFunc:
+    .globl hostcall_glBlendFunc
+    .hidden hostcall_glBlendFunc
+    .type hostcall_glBlendFunc, %function
+hostcall_glBlendFunc:
     mov x16, #83
     b .Lhostcall
-    .globl mdh_glBlendFuncSeparate
-    .hidden mdh_glBlendFuncSeparate
-    .type mdh_glBlendFuncSeparate, %function
-mdh_glBlendFuncSeparate:
+    .globl hostcall_glBlendFuncSeparate
+    .hidden hostcall_glBlendFuncSeparate
+    .type hostcall_glBlendFuncSeparate, %function
+hostcall_glBlendFuncSeparate:
     mov x16, #84
     b .Lhostcall
-    .globl mdh_glBufferData
-    .hidden mdh_glBufferData
-    .type mdh_glBufferData, %function
-mdh_glBufferData:
+    .globl hostcall_glBufferData
+    .hidden hostcall_glBufferData
+    .type hostcall_glBufferData, %function
+hostcall_glBufferData:
     mov x16, #85
     b .Lhostcall
-    .globl mdh_glBufferSubData
-    .hidden mdh_glBufferSubData
-    .type mdh_glBufferSubData, %function
-mdh_glBufferSubData:
+    .globl hostcall_glBufferSubData
+    .hidden hostcall_glBufferSubData
+    .type hostcall_glBufferSubData, %function
+hostcall_glBufferSubData:
     mov x16, #86
     b .Lhostcall
-    .globl mdh_glCheckFramebufferStatus
-    .hidden mdh_glCheckFramebufferStatus
-    .type mdh_glCheckFramebufferStatus, %function
-mdh_glCheckFramebufferStatus:
+    .globl hostcall_glCheckFramebufferStatus
+    .hidden hostcall_glCheckFramebufferStatus
+    .type hostcall_glCheckFramebufferStatus, %function
+hostcall_glCheckFramebufferStatus:
     mov x16, #87
     b .Lhostcall
-    .globl mdh_glClear
-    .hidden mdh_glClear
-    .type mdh_glClear, %function
-mdh_glClear:
+    .globl hostcall_glClear
+    .hidden hostcall_glClear
+    .type hostcall_glClear, %function
+hostcall_glClear:
     mov x16, #88
     b .Lhostcall
-    .globl mdh_glClearColor
-    .hidden mdh_glClearColor
-    .type mdh_glClearColor, %function
-mdh_glClearColor:
+    .globl hostcall_glClearColor
+    .hidden hostcall_glClearColor
+    .type hostcall_glClearColor, %function
+hostcall_glClearColor:
     mov x16, #89
     b .Lhostcall
-    .globl mdh_glClearDepthf
-    .hidden mdh_glClearDepthf
-    .type mdh_glClearDepthf, %function
-mdh_glClearDepthf:
+    .globl hostcall_glClearDepthf
+    .hidden hostcall_glClearDepthf
+    .type hostcall_glClearDepthf, %function
+hostcall_glClearDepthf:
     mov x16, #90
     b .Lhostcall
-    .globl mdh_glClearStencil
-    .hidden mdh_glClearStencil
-    .type mdh_glClearStencil, %function
-mdh_glClearStencil:
+    .globl hostcall_glClearStencil
+    .hidden hostcall_glClearStencil
+    .type hostcall_glClearStencil, %function
+hostcall_glClearStencil:
     mov x16, #91
     b .Lhostcall
-    .globl mdh_glColorMask
-    .hidden mdh_glColorMask
-    .type mdh_glColorMask, %function
-mdh_glColorMask:
+    .globl hostcall_glColorMask
+    .hidden hostcall_glColorMask
+    .type hostcall_glColorMask, %function
+hostcall_glColorMask:
     mov x16, #92
     b .Lhostcall
-    .globl mdh_glCompileShader
-    .hidden mdh_glCompileShader
-    .type mdh_glCompileShader, %function
-mdh_glCompileShader:
+    .globl hostcall_glCompileShader
+    .hidden hostcall_glCompileShader
+    .type hostcall_glCompileShader, %function
+hostcall_glCompileShader:
     mov x16, #93
     b .Lhostcall
-    .globl mdh_glCompressedTexImage2D
-    .hidden mdh_glCompressedTexImage2D
-    .type mdh_glCompressedTexImage2D, %function
-mdh_glCompressedTexImage2D:
+    .globl hostcall_glCompressedTexImage2D
+    .hidden hostcall_glCompressedTexImage2D
+    .type hostcall_glCompressedTexImage2D, %function
+hostcall_glCompressedTexImage2D:
     mov x16, #94
     b .Lhostcall
-    .globl mdh_glCompressedTexSubImage2D
-    .hidden mdh_glCompressedTexSubImage2D
-    .type mdh_glCompressedTexSubImage2D, %function
-mdh_glCompressedTexSubImage2D:
+    .globl hostcall_glCompressedTexSubImage2D
+    .hidden hostcall_glCompressedTexSubImage2D
+    .type hostcall_glCompressedTexSubImage2D, %function
+hostcall_glCompressedTexSubImage2D:
     mov x16, #95
     b .Lhostcall
-    .globl mdh_glCopyTexImage2D
-    .hidden mdh_glCopyTexImage2D
-    .type mdh_glCopyTexImage2D, %function
-mdh_glCopyTexImage2D:
+    .globl hostcall_glCopyTexImage2D
+    .hidden hostcall_glCopyTexImage2D
+    .type hostcall_glCopyTexImage2D, %function
+hostcall_glCopyTexImage2D:
     mov x16, #96
     b .Lhostcall
-    .globl mdh_glCopyTexSubImage2D
-    .hidden mdh_glCopyTexSubImage2D
-    .type mdh_glCopyTexSubImage2D, %function
-mdh_glCopyTexSubImage2D:
+    .globl hostcall_glCopyTexSubImage2D
+    .hidden hostcall_glCopyTexSubImage2D
+    .type hostcall_glCopyTexSubImage2D, %function
+hostcall_glCopyTexSubImage2D:
     mov x16, #97
     b .Lhostcall
-    .globl mdh_glCreateProgram
-    .hidden mdh_glCreateProgram
-    .type mdh_glCreateProgram, %function
-mdh_glCreateProgram:
+    .globl hostcall_glCreateProgram
+    .hidden hostcall_glCreateProgram
+    .type hostcall_glCreateProgram, %function
+hostcall_glCreateProgram:
     mov x16, #98
     b .Lhostcall
-    .globl mdh_glCreateShader
-    .hidden mdh_glCreateShader
-    .type mdh_glCreateShader, %function
-mdh_glCreateShader:
+    .globl hostcall_glCreateShader
+    .hidden hostcall_glCreateShader
+    .type hostcall_glCreateShader, %function
+hostcall_glCreateShader:
     mov x16, #99
     b .Lhostcall
-    .globl mdh_glCullFace
-    .hidden mdh_glCullFace
-    .type mdh_glCullFace, %function
-mdh_glCullFace:
+    .globl hostcall_glCullFace
+    .hidden hostcall_glCullFace
+    .type hostcall_glCullFace, %function
+hostcall_glCullFace:
     mov x16, #100
     b .Lhostcall
-    .globl mdh_glDeleteBuffers
-    .hidden mdh_glDeleteBuffers
-    .type mdh_glDeleteBuffers, %function
-mdh_glDeleteBuffers:
+    .globl hostcall_glDeleteBuffers
+    .hidden hostcall_glDeleteBuffers
+    .type hostcall_glDeleteBuffers, %function
+hostcall_glDeleteBuffers:
     mov x16, #101
     b .Lhostcall
-    .globl mdh_glDeleteFramebuffers
-    .hidden mdh_glDeleteFramebuffers
-    .type mdh_glDeleteFramebuffers, %function
-mdh_glDeleteFramebuffers:
+    .globl hostcall_glDeleteFramebuffers
+    .hidden hostcall_glDeleteFramebuffers
+    .type hostcall_glDeleteFramebuffers, %function
+hostcall_glDeleteFramebuffers:
     mov x16, #102
     b .Lhostcall
-    .globl mdh_glDeleteProgram
-    .hidden mdh_glDeleteProgram
-    .type mdh_glDeleteProgram, %function
-mdh_glDeleteProgram:
+    .globl hostcall_glDeleteProgram
+    .hidden hostcall_glDeleteProgram
+    .type hostcall_glDeleteProgram, %function
+hostcall_glDeleteProgram:
     mov x16, #103
     b .Lhostcall
-    .globl mdh_glDeleteRenderbuffers
-    .hidden mdh_glDeleteRenderbuffers
-    .type mdh_glDeleteRenderbuffers, %function
-mdh_glDeleteRenderbuffers:
+    .globl hostcall_glDeleteRenderbuffers
+    .hidden hostcall_glDeleteRenderbuffers
+    .type hostcall_glDeleteRenderbuffers, %function
+hostcall_glDeleteRenderbuffers:
     mov x16, #104
     b .Lhostcall
-    .globl mdh_glDeleteShader
-    .hidden mdh_glDeleteShader
-    .type mdh_glDeleteShader, %function
-mdh_glDeleteShader:
+    .globl hostcall_glDeleteShader
+    .hidden hostcall_glDeleteShader
+    .type hostcall_glDeleteShader, %function
+hostcall_glDeleteShader:
     mov x16, #105
     b .Lhostcall
-    .globl mdh_glDeleteTextures
-    .hidden mdh_glDeleteTextures
-    .type mdh_glDeleteTextures, %function
-mdh_glDeleteTextures:
+    .globl hostcall_glDeleteTextures
+    .hidden hostcall_glDeleteTextures
+    .type hostcall_glDeleteTextures, %function
+hostcall_glDeleteTextures:
     mov x16, #106
     b .Lhostcall
-    .globl mdh_glDepthFunc
-    .hidden mdh_glDepthFunc
-    .type mdh_glDepthFunc, %function
-mdh_glDepthFunc:
+    .globl hostcall_glDepthFunc
+    .hidden hostcall_glDepthFunc
+    .type hostcall_glDepthFunc, %function
+hostcall_glDepthFunc:
     mov x16, #107
     b .Lhostcall
-    .globl mdh_glDepthMask
-    .hidden mdh_glDepthMask
-    .type mdh_glDepthMask, %function
-mdh_glDepthMask:
+    .globl hostcall_glDepthMask
+    .hidden hostcall_glDepthMask
+    .type hostcall_glDepthMask, %function
+hostcall_glDepthMask:
     mov x16, #108
     b .Lhostcall
-    .globl mdh_glDepthRangef
-    .hidden mdh_glDepthRangef
-    .type mdh_glDepthRangef, %function
-mdh_glDepthRangef:
+    .globl hostcall_glDepthRangef
+    .hidden hostcall_glDepthRangef
+    .type hostcall_glDepthRangef, %function
+hostcall_glDepthRangef:
     mov x16, #109
     b .Lhostcall
-    .globl mdh_glDetachShader
-    .hidden mdh_glDetachShader
-    .type mdh_glDetachShader, %function
-mdh_glDetachShader:
+    .globl hostcall_glDetachShader
+    .hidden hostcall_glDetachShader
+    .type hostcall_glDetachShader, %function
+hostcall_glDetachShader:
     mov x16, #110
     b .Lhostcall
-    .globl mdh_glDisable
-    .hidden mdh_glDisable
-    .type mdh_glDisable, %function
-mdh_glDisable:
+    .globl hostcall_glDisable
+    .hidden hostcall_glDisable
+    .type hostcall_glDisable, %function
+hostcall_glDisable:
     mov x16, #111
     b .Lhostcall
-    .globl mdh_glDisableVertexAttribArray
-    .hidden mdh_glDisableVertexAttribArray
-    .type mdh_glDisableVertexAttribArray, %function
-mdh_glDisableVertexAttribArray:
+    .globl hostcall_glDisableVertexAttribArray
+    .hidden hostcall_glDisableVertexAttribArray
+    .type hostcall_glDisableVertexAttribArray, %function
+hostcall_glDisableVertexAttribArray:
     mov x16, #112
     b .Lhostcall
-    .globl mdh_glDrawArrays
-    .hidden mdh_glDrawArrays
-    .type mdh_glDrawArrays, %function
-mdh_glDrawArrays:
+    .globl hostcall_glDrawArrays
+    .hidden hostcall_glDrawArrays
+    .type hostcall_glDrawArrays, %function
+hostcall_glDrawArrays:
     mov x16, #113
     b .Lhostcall
-    .globl mdh_glDrawElements
-    .hidden mdh_glDrawElements
-    .type mdh_glDrawElements, %function
-mdh_glDrawElements:
+    .globl hostcall_glDrawElements
+    .hidden hostcall_glDrawElements
+    .type hostcall_glDrawElements, %function
+hostcall_glDrawElements:
     mov x16, #114
     b .Lhostcall
-    .globl mdh_glEnable
-    .hidden mdh_glEnable
-    .type mdh_glEnable, %function
-mdh_glEnable:
+    .globl hostcall_glEnable
+    .hidden hostcall_glEnable
+    .type hostcall_glEnable, %function
+hostcall_glEnable:
     mov x16, #115
     b .Lhostcall
-    .globl mdh_glEnableVertexAttribArray
-    .hidden mdh_glEnableVertexAttribArray
-    .type mdh_glEnableVertexAttribArray, %function
-mdh_glEnableVertexAttribArray:
+    .globl hostcall_glEnableVertexAttribArray
+    .hidden hostcall_glEnableVertexAttribArray
+    .type hostcall_glEnableVertexAttribArray, %function
+hostcall_glEnableVertexAttribArray:
     mov x16, #116
     b .Lhostcall
-    .globl mdh_glFinish
-    .hidden mdh_glFinish
-    .type mdh_glFinish, %function
-mdh_glFinish:
+    .globl hostcall_glFinish
+    .hidden hostcall_glFinish
+    .type hostcall_glFinish, %function
+hostcall_glFinish:
     mov x16, #117
     b .Lhostcall
-    .globl mdh_glFlush
-    .hidden mdh_glFlush
-    .type mdh_glFlush, %function
-mdh_glFlush:
+    .globl hostcall_glFlush
+    .hidden hostcall_glFlush
+    .type hostcall_glFlush, %function
+hostcall_glFlush:
     mov x16, #118
     b .Lhostcall
-    .globl mdh_glFramebufferRenderbuffer
-    .hidden mdh_glFramebufferRenderbuffer
-    .type mdh_glFramebufferRenderbuffer, %function
-mdh_glFramebufferRenderbuffer:
+    .globl hostcall_glFramebufferRenderbuffer
+    .hidden hostcall_glFramebufferRenderbuffer
+    .type hostcall_glFramebufferRenderbuffer, %function
+hostcall_glFramebufferRenderbuffer:
     mov x16, #119
     b .Lhostcall
-    .globl mdh_glFramebufferTexture2D
-    .hidden mdh_glFramebufferTexture2D
-    .type mdh_glFramebufferTexture2D, %function
-mdh_glFramebufferTexture2D:
+    .globl hostcall_glFramebufferTexture2D
+    .hidden hostcall_glFramebufferTexture2D
+    .type hostcall_glFramebufferTexture2D, %function
+hostcall_glFramebufferTexture2D:
     mov x16, #120
     b .Lhostcall
-    .globl mdh_glFrontFace
-    .hidden mdh_glFrontFace
-    .type mdh_glFrontFace, %function
-mdh_glFrontFace:
+    .globl hostcall_glFrontFace
+    .hidden hostcall_glFrontFace
+    .type hostcall_glFrontFace, %function
+hostcall_glFrontFace:
     mov x16, #121
     b .Lhostcall
-    .globl mdh_glGenBuffers
-    .hidden mdh_glGenBuffers
-    .type mdh_glGenBuffers, %function
-mdh_glGenBuffers:
+    .globl hostcall_glGenBuffers
+    .hidden hostcall_glGenBuffers
+    .type hostcall_glGenBuffers, %function
+hostcall_glGenBuffers:
     mov x16, #122
     b .Lhostcall
-    .globl mdh_glGenerateMipmap
-    .hidden mdh_glGenerateMipmap
-    .type mdh_glGenerateMipmap, %function
-mdh_glGenerateMipmap:
+    .globl hostcall_glGenerateMipmap
+    .hidden hostcall_glGenerateMipmap
+    .type hostcall_glGenerateMipmap, %function
+hostcall_glGenerateMipmap:
     mov x16, #123
     b .Lhostcall
-    .globl mdh_glGenFramebuffers
-    .hidden mdh_glGenFramebuffers
-    .type mdh_glGenFramebuffers, %function
-mdh_glGenFramebuffers:
+    .globl hostcall_glGenFramebuffers
+    .hidden hostcall_glGenFramebuffers
+    .type hostcall_glGenFramebuffers, %function
+hostcall_glGenFramebuffers:
     mov x16, #124
     b .Lhostcall
-    .globl mdh_glGenRenderbuffers
-    .hidden mdh_glGenRenderbuffers
-    .type mdh_glGenRenderbuffers, %function
-mdh_glGenRenderbuffers:
+    .globl hostcall_glGenRenderbuffers
+    .hidden hostcall_glGenRenderbuffers
+    .type hostcall_glGenRenderbuffers, %function
+hostcall_glGenRenderbuffers:
     mov x16, #125
     b .Lhostcall
-    .globl mdh_glGenTextures
-    .hidden mdh_glGenTextures
-    .type mdh_glGenTextures, %function
-mdh_glGenTextures:
+    .globl hostcall_glGenTextures
+    .hidden hostcall_glGenTextures
+    .type hostcall_glGenTextures, %function
+hostcall_glGenTextures:
     mov x16, #126
     b .Lhostcall
-    .globl mdh_glGetActiveAttrib
-    .hidden mdh_glGetActiveAttrib
-    .type mdh_glGetActiveAttrib, %function
-mdh_glGetActiveAttrib:
+    .globl hostcall_glGetActiveAttrib
+    .hidden hostcall_glGetActiveAttrib
+    .type hostcall_glGetActiveAttrib, %function
+hostcall_glGetActiveAttrib:
     mov x16, #127
     b .Lhostcall
-    .globl mdh_glGetActiveUniform
-    .hidden mdh_glGetActiveUniform
-    .type mdh_glGetActiveUniform, %function
-mdh_glGetActiveUniform:
+    .globl hostcall_glGetActiveUniform
+    .hidden hostcall_glGetActiveUniform
+    .type hostcall_glGetActiveUniform, %function
+hostcall_glGetActiveUniform:
     mov x16, #128
     b .Lhostcall
-    .globl mdh_glGetAttachedShaders
-    .hidden mdh_glGetAttachedShaders
-    .type mdh_glGetAttachedShaders, %function
-mdh_glGetAttachedShaders:
+    .globl hostcall_glGetAttachedShaders
+    .hidden hostcall_glGetAttachedShaders
+    .type hostcall_glGetAttachedShaders, %function
+hostcall_glGetAttachedShaders:
     mov x16, #129
     b .Lhostcall
-    .globl mdh_glGetAttribLocation
-    .hidden mdh_glGetAttribLocation
-    .type mdh_glGetAttribLocation, %function
-mdh_glGetAttribLocation:
+    .globl hostcall_glGetAttribLocation
+    .hidden hostcall_glGetAttribLocation
+    .type hostcall_glGetAttribLocation, %function
+hostcall_glGetAttribLocation:
     mov x16, #130
     b .Lhostcall
-    .globl mdh_glGetBooleanv
-    .hidden mdh_glGetBooleanv
-    .type mdh_glGetBooleanv, %function
-mdh_glGetBooleanv:
+    .globl hostcall_glGetBooleanv
+    .hidden hostcall_glGetBooleanv
+    .type hostcall_glGetBooleanv, %function
+hostcall_glGetBooleanv:
     mov x16, #131
     b .Lhostcall
-    .globl mdh_glGetBufferParameteriv
-    .hidden mdh_glGetBufferParameteriv
-    .type mdh_glGetBufferParameteriv, %function
-mdh_glGetBufferParameteriv:
+    .globl hostcall_glGetBufferParameteriv
+    .hidden hostcall_glGetBufferParameteriv
+    .type hostcall_glGetBufferParameteriv, %function
+hostcall_glGetBufferParameteriv:
     mov x16, #132
     b .Lhostcall
-    .globl mdh_glGetError
-    .hidden mdh_glGetError
-    .type mdh_glGetError, %function
-mdh_glGetError:
+    .globl hostcall_glGetError
+    .hidden hostcall_glGetError
+    .type hostcall_glGetError, %function
+hostcall_glGetError:
     mov x16, #133
     b .Lhostcall
-    .globl mdh_glGetFloatv
-    .hidden mdh_glGetFloatv
-    .type mdh_glGetFloatv, %function
-mdh_glGetFloatv:
+    .globl hostcall_glGetFloatv
+    .hidden hostcall_glGetFloatv
+    .type hostcall_glGetFloatv, %function
+hostcall_glGetFloatv:
     mov x16, #134
     b .Lhostcall
-    .globl mdh_glGetFramebufferAttachmentParameteriv
-    .hidden mdh_glGetFramebufferAttachmentParameteriv
-    .type mdh_glGetFramebufferAttachmentParameteriv, %function
-mdh_glGetFramebufferAttachmentParameteriv:
+    .globl hostcall_glGetFramebufferAttachmentParameteriv
+    .hidden hostcall_glGetFramebufferAttachmentParameteriv
+    .type hostcall_glGetFramebufferAttachmentParameteriv, %function
+hostcall_glGetFramebufferAttachmentParameteriv:
     mov x16, #135
     b .Lhostcall
-    .globl mdh_glGetIntegerv
-    .hidden mdh_glGetIntegerv
-    .type mdh_glGetIntegerv, %function
-mdh_glGetIntegerv:
+    .globl hostcall_glGetIntegerv
+    .hidden hostcall_glGetIntegerv
+    .type hostcall_glGetIntegerv, %function
+hostcall_glGetIntegerv:
     mov x16, #136
     b .Lhostcall
-    .globl mdh_glGetProgramiv
-    .hidden mdh_glGetProgramiv
-    .type mdh_glGetProgramiv, %function
-mdh_glGetProgramiv:
+    .globl hostcall_glGetProgramiv
+    .hidden hostcall_glGetProgramiv
+    .type hostcall_glGetProgramiv, %function
+hostcall_glGetProgramiv:
     mov x16, #137
     b .Lhostcall
-    .globl mdh_glGetProgramInfoLog
-    .hidden mdh_glGetProgramInfoLog
-    .type mdh_glGetProgramInfoLog, %function
-mdh_glGetProgramInfoLog:
+    .globl hostcall_glGetProgramInfoLog
+    .hidden hostcall_glGetProgramInfoLog
+    .type hostcall_glGetProgramInfoLog, %function
+hostcall_glGetProgramInfoLog:
     mov x16, #138
     b .Lhostcall
-    .globl mdh_glGetRenderbufferParameteriv
-    .hidden mdh_glGetRenderbufferParameteriv
-    .type mdh_glGetRenderbufferParameteriv, %function
-mdh_glGetRenderbufferParameteriv:
+    .globl hostcall_glGetRenderbufferParameteriv
+    .hidden hostcall_glGetRenderbufferParameteriv
+    .type hostcall_glGetRenderbufferParameteriv, %function
+hostcall_glGetRenderbufferParameteriv:
     mov x16, #139
     b .Lhostcall
-    .globl mdh_glGetShaderiv
-    .hidden mdh_glGetShaderiv
-    .type mdh_glGetShaderiv, %function
-mdh_glGetShaderiv:
+    .globl hostcall_glGetShaderiv
+    .hidden hostcall_glGetShaderiv
+    .type hostcall_glGetShaderiv, %function
+hostcall_glGetShaderiv:
     mov x16, #140
     b .Lhostcall
-    .globl mdh_glGetShaderInfoLog
-    .hidden mdh_glGetShaderInfoLog
-    .type mdh_glGetShaderInfoLog, %function
-mdh_glGetShaderInfoLog:
+    .globl hostcall_glGetShaderInfoLog
+    .hidden hostcall_glGetShaderInfoLog
+    .type hostcall_glGetShaderInfoLog, %function
+hostcall_glGetShaderInfoLog:
     mov x16, #141
     b .Lhostcall
-    .globl mdh_glGetShaderPrecisionFormat
-    .hidden mdh_glGetShaderPrecisionFormat
-    .type mdh_glGetShaderPrecisionFormat, %function
-mdh_glGetShaderPrecisionFormat:
+    .globl hostcall_glGetShaderPrecisionFormat
+    .hidden hostcall_glGetShaderPrecisionFormat
+    .type hostcall_glGetShaderPrecisionFormat, %function
+hostcall_glGetShaderPrecisionFormat:
     mov x16, #142
     b .Lhostcall
-    .globl mdh_glGetShaderSource
-    .hidden mdh_glGetShaderSource
-    .type mdh_glGetShaderSource, %function
-mdh_glGetShaderSource:
+    .globl hostcall_glGetShaderSource
+    .hidden hostcall_glGetShaderSource
+    .type hostcall_glGetShaderSource, %function
+hostcall_glGetShaderSource:
     mov x16, #143
     b .Lhostcall
-    .globl mdh_glGetString
-    .hidden mdh_glGetString
-    .type mdh_glGetString, %function
-mdh_glGetString:
+    .globl hostcall_glGetString
+    .hidden hostcall_glGetString
+    .type hostcall_glGetString, %function
+hostcall_glGetString:
     mov x16, #144
     b .Lhostcall
-    .globl mdh_glGetTexParameterfv
-    .hidden mdh_glGetTexParameterfv
-    .type mdh_glGetTexParameterfv, %function
-mdh_glGetTexParameterfv:
+    .globl hostcall_glGetTexParameterfv
+    .hidden hostcall_glGetTexParameterfv
+    .type hostcall_glGetTexParameterfv, %function
+hostcall_glGetTexParameterfv:
     mov x16, #145
     b .Lhostcall
-    .globl mdh_glGetTexParameteriv
-    .hidden mdh_glGetTexParameteriv
-    .type mdh_glGetTexParameteriv, %function
-mdh_glGetTexParameteriv:
+    .globl hostcall_glGetTexParameteriv
+    .hidden hostcall_glGetTexParameteriv
+    .type hostcall_glGetTexParameteriv, %function
+hostcall_glGetTexParameteriv:
     mov x16, #146
     b .Lhostcall
-    .globl mdh_glGetUniformfv
-    .hidden mdh_glGetUniformfv
-    .type mdh_glGetUniformfv, %function
-mdh_glGetUniformfv:
+    .globl hostcall_glGetUniformfv
+    .hidden hostcall_glGetUniformfv
+    .type hostcall_glGetUniformfv, %function
+hostcall_glGetUniformfv:
     mov x16, #147
     b .Lhostcall
-    .globl mdh_glGetUniformiv
-    .hidden mdh_glGetUniformiv
-    .type mdh_glGetUniformiv, %function
-mdh_glGetUniformiv:
+    .globl hostcall_glGetUniformiv
+    .hidden hostcall_glGetUniformiv
+    .type hostcall_glGetUniformiv, %function
+hostcall_glGetUniformiv:
     mov x16, #148
     b .Lhostcall
-    .globl mdh_glGetUniformLocation
-    .hidden mdh_glGetUniformLocation
-    .type mdh_glGetUniformLocation, %function
-mdh_glGetUniformLocation:
+    .globl hostcall_glGetUniformLocation
+    .hidden hostcall_glGetUniformLocation
+    .type hostcall_glGetUniformLocation, %function
+hostcall_glGetUniformLocation:
     mov x16, #149
     b .Lhostcall
-    .globl mdh_glGetVertexAttribfv
-    .hidden mdh_glGetVertexAttribfv
-    .type mdh_glGetVertexAttribfv, %function
-mdh_glGetVertexAttribfv:
+    .globl hostcall_glGetVertexAttribfv
+    .hidden hostcall_glGetVertexAttribfv
+    .type hostcall_glGetVertexAttribfv, %function
+hostcall_glGetVertexAttribfv:
     mov x16, #150
     b .Lhostcall
-    .globl mdh_glGetVertexAttribiv
-    .hidden mdh_glGetVertexAttribiv
-    .type mdh_glGetVertexAttribiv, %function
-mdh_glGetVertexAttribiv:
+    .globl hostcall_glGetVertexAttribiv
+    .hidden hostcall_glGetVertexAttribiv
+    .type hostcall_glGetVertexAttribiv, %function
+hostcall_glGetVertexAttribiv:
     mov x16, #151
     b .Lhostcall
-    .globl mdh_glGetVertexAttribPointerv
-    .hidden mdh_glGetVertexAttribPointerv
-    .type mdh_glGetVertexAttribPointerv, %function
-mdh_glGetVertexAttribPointerv:
+    .globl hostcall_glGetVertexAttribPointerv
+    .hidden hostcall_glGetVertexAttribPointerv
+    .type hostcall_glGetVertexAttribPointerv, %function
+hostcall_glGetVertexAttribPointerv:
     mov x16, #152
     b .Lhostcall
-    .globl mdh_glHint
-    .hidden mdh_glHint
-    .type mdh_glHint, %function
-mdh_glHint:
+    .globl hostcall_glHint
+    .hidden hostcall_glHint
+    .type hostcall_glHint, %function
+hostcall_glHint:
     mov x16, #153
     b .Lhostcall
-    .globl mdh_glIsBuffer
-    .hidden mdh_glIsBuffer
-    .type mdh_glIsBuffer, %function
-mdh_glIsBuffer:
+    .globl hostcall_glIsBuffer
+    .hidden hostcall_glIsBuffer
+    .type hostcall_glIsBuffer, %function
+hostcall_glIsBuffer:
     mov x16, #154
     b .Lhostcall
-    .globl mdh_glIsEnabled
-    .hidden mdh_glIsEnabled
-    .type mdh_glIsEnabled, %function
-mdh_glIsEnabled:
+    .globl hostcall_glIsEnabled
+    .hidden hostcall_glIsEnabled
+    .type hostcall_glIsEnabled, %function
+hostcall_glIsEnabled:
     mov x16, #155
     b .Lhostcall
-    .globl mdh_glIsFramebuffer
-    .hidden mdh_glIsFramebuffer
-    .type mdh_glIsFramebuffer, %function
-mdh_glIsFramebuffer:
+    .globl hostcall_glIsFramebuffer
+    .hidden hostcall_glIsFramebuffer
+    .type hostcall_glIsFramebuffer, %function
+hostcall_glIsFramebuffer:
     mov x16, #156
     b .Lhostcall
-    .globl mdh_glIsProgram
-    .hidden mdh_glIsProgram
-    .type mdh_glIsProgram, %function
-mdh_glIsProgram:
+    .globl hostcall_glIsProgram
+    .hidden hostcall_glIsProgram
+    .type hostcall_glIsProgram, %function
+hostcall_glIsProgram:
     mov x16, #157
     b .Lhostcall
-    .globl mdh_glIsRenderbuffer
-    .hidden mdh_glIsRenderbuffer
-    .type mdh_glIsRenderbuffer, %function
-mdh_glIsRenderbuffer:
+    .globl hostcall_glIsRenderbuffer
+    .hidden hostcall_glIsRenderbuffer
+    .type hostcall_glIsRenderbuffer, %function
+hostcall_glIsRenderbuffer:
     mov x16, #158
     b .Lhostcall
-    .globl mdh_glIsShader
-    .hidden mdh_glIsShader
-    .type mdh_glIsShader, %function
-mdh_glIsShader:
+    .globl hostcall_glIsShader
+    .hidden hostcall_glIsShader
+    .type hostcall_glIsShader, %function
+hostcall_glIsShader:
     mov x16, #159
     b .Lhostcall
-    .globl mdh_glIsTexture
-    .hidden mdh_glIsTexture
-    .type mdh_glIsTexture, %function
-mdh_glIsTexture:
+    .globl hostcall_glIsTexture
+    .hidden hostcall_glIsTexture
+    .type hostcall_glIsTexture, %function
+hostcall_glIsTexture:
     mov x16, #160
     b .Lhostcall
-    .globl mdh_glLineWidth
-    .hidden mdh_glLineWidth
-    .type mdh_glLineWidth, %function
-mdh_glLineWidth:
+    .globl hostcall_glLineWidth
+    .hidden hostcall_glLineWidth
+    .type hostcall_glLineWidth, %function
+hostcall_glLineWidth:
     mov x16, #161
     b .Lhostcall
-    .globl mdh_glLinkProgram
-    .hidden mdh_glLinkProgram
-    .type mdh_glLinkProgram, %function
-mdh_glLinkProgram:
+    .globl hostcall_glLinkProgram
+    .hidden hostcall_glLinkProgram
+    .type hostcall_glLinkProgram, %function
+hostcall_glLinkProgram:
     mov x16, #162
     b .Lhostcall
-    .globl mdh_glPixelStorei
-    .hidden mdh_glPixelStorei
-    .type mdh_glPixelStorei, %function
-mdh_glPixelStorei:
+    .globl hostcall_glPixelStorei
+    .hidden hostcall_glPixelStorei
+    .type hostcall_glPixelStorei, %function
+hostcall_glPixelStorei:
     mov x16, #163
     b .Lhostcall
-    .globl mdh_glPolygonOffset
-    .hidden mdh_glPolygonOffset
-    .type mdh_glPolygonOffset, %function
-mdh_glPolygonOffset:
+    .globl hostcall_glPolygonOffset
+    .hidden hostcall_glPolygonOffset
+    .type hostcall_glPolygonOffset, %function
+hostcall_glPolygonOffset:
     mov x16, #164
     b .Lhostcall
-    .globl mdh_glReadPixels
-    .hidden mdh_glReadPixels
-    .type mdh_glReadPixels, %function
-mdh_glReadPixels:
+    .globl hostcall_glReadPixels
+    .hidden hostcall_glReadPixels
+    .type hostcall_glReadPixels, %function
+hostcall_glReadPixels:
     mov x16, #165
     b .Lhostcall
-    .globl mdh_glReleaseShaderCompiler
-    .hidden mdh_glReleaseShaderCompiler
-    .type mdh_glReleaseShaderCompiler, %function
-mdh_glReleaseShaderCompiler:
+    .globl hostcall_glReleaseShaderCompiler
+    .hidden hostcall_glReleaseShaderCompiler
+    .type hostcall_glReleaseShaderCompiler, %function
+hostcall_glReleaseShaderCompiler:
     mov x16, #166
     b .Lhostcall
-    .globl mdh_glRenderbufferStorage
-    .hidden mdh_glRenderbufferStorage
-    .type mdh_glRenderbufferStorage, %function
-mdh_glRenderbufferStorage:
+    .globl hostcall_glRenderbufferStorage
+    .hidden hostcall_glRenderbufferStorage
+    .type hostcall_glRenderbufferStorage, %function
+hostcall_glRenderbufferStorage:
     mov x16, #167
     b .Lhostcall
-    .globl mdh_glSampleCoverage
-    .hidden mdh_glSampleCoverage
-    .type mdh_glSampleCoverage, %function
-mdh_glSampleCoverage:
+    .globl hostcall_glSampleCoverage
+    .hidden hostcall_glSampleCoverage
+    .type hostcall_glSampleCoverage, %function
+hostcall_glSampleCoverage:
     mov x16, #168
     b .Lhostcall
-    .globl mdh_glScissor
-    .hidden mdh_glScissor
-    .type mdh_glScissor, %function
-mdh_glScissor:
+    .globl hostcall_glScissor
+    .hidden hostcall_glScissor
+    .type hostcall_glScissor, %function
+hostcall_glScissor:
     mov x16, #169
     b .Lhostcall
-    .globl mdh_glShaderBinary
-    .hidden mdh_glShaderBinary
-    .type mdh_glShaderBinary, %function
-mdh_glShaderBinary:
+    .globl hostcall_glShaderBinary
+    .hidden hostcall_glShaderBinary
+    .type hostcall_glShaderBinary, %function
+hostcall_glShaderBinary:
     mov x16, #170
     b .Lhostcall
-    .globl mdh_glShaderSource
-    .hidden mdh_glShaderSource
-    .type mdh_glShaderSource, %function
-mdh_glShaderSource:
+    .globl hostcall_glShaderSource
+    .hidden hostcall_glShaderSource
+    .type hostcall_glShaderSource, %function
+hostcall_glShaderSource:
     mov x16, #171
     b .Lhostcall
-    .globl mdh_glStencilFunc
-    .hidden mdh_glStencilFunc
-    .type mdh_glStencilFunc, %function
-mdh_glStencilFunc:
+    .globl hostcall_glStencilFunc
+    .hidden hostcall_glStencilFunc
+    .type hostcall_glStencilFunc, %function
+hostcall_glStencilFunc:
     mov x16, #172
     b .Lhostcall
-    .globl mdh_glStencilFuncSeparate
-    .hidden mdh_glStencilFuncSeparate
-    .type mdh_glStencilFuncSeparate, %function
-mdh_glStencilFuncSeparate:
+    .globl hostcall_glStencilFuncSeparate
+    .hidden hostcall_glStencilFuncSeparate
+    .type hostcall_glStencilFuncSeparate, %function
+hostcall_glStencilFuncSeparate:
     mov x16, #173
     b .Lhostcall
-    .globl mdh_glStencilMask
-    .hidden mdh_glStencilMask
-    .type mdh_glStencilMask, %function
-mdh_glStencilMask:
+    .globl hostcall_glStencilMask
+    .hidden hostcall_glStencilMask
+    .type hostcall_glStencilMask, %function
+hostcall_glStencilMask:
     mov x16, #174
     b .Lhostcall
-    .globl mdh_glStencilMaskSeparate
-    .hidden mdh_glStencilMaskSeparate
-    .type mdh_glStencilMaskSeparate, %function
-mdh_glStencilMaskSeparate:
+    .globl hostcall_glStencilMaskSeparate
+    .hidden hostcall_glStencilMaskSeparate
+    .type hostcall_glStencilMaskSeparate, %function
+hostcall_glStencilMaskSeparate:
     mov x16, #175
     b .Lhostcall
-    .globl mdh_glStencilOp
-    .hidden mdh_glStencilOp
-    .type mdh_glStencilOp, %function
-mdh_glStencilOp:
+    .globl hostcall_glStencilOp
+    .hidden hostcall_glStencilOp
+    .type hostcall_glStencilOp, %function
+hostcall_glStencilOp:
     mov x16, #176
     b .Lhostcall
-    .globl mdh_glStencilOpSeparate
-    .hidden mdh_glStencilOpSeparate
-    .type mdh_glStencilOpSeparate, %function
-mdh_glStencilOpSeparate:
+    .globl hostcall_glStencilOpSeparate
+    .hidden hostcall_glStencilOpSeparate
+    .type hostcall_glStencilOpSeparate, %function
+hostcall_glStencilOpSeparate:
     mov x16, #177
     b .Lhostcall
-    .globl mdh_glTexImage2D
-    .hidden mdh_glTexImage2D
-    .type mdh_glTexImage2D, %function
-mdh_glTexImage2D:
+    .globl hostcall_glTexImage2D
+    .hidden hostcall_glTexImage2D
+    .type hostcall_glTexImage2D, %function
+hostcall_glTexImage2D:
     mov x16, #178
     b .Lhostcall
-    .globl mdh_glTexParameterf
-    .hidden mdh_glTexParameterf
-    .type mdh_glTexParameterf, %function
-mdh_glTexParameterf:
+    .globl hostcall_glTexParameterf
+    .hidden hostcall_glTexParameterf
+    .type hostcall_glTexParameterf, %function
+hostcall_glTexParameterf:
     mov x16, #179
     b .Lhostcall
-    .globl mdh_glTexParameterfv
-    .hidden mdh_glTexParameterfv
-    .type mdh_glTexParameterfv, %function
-mdh_glTexParameterfv:
+    .globl hostcall_glTexParameterfv
+    .hidden hostcall_glTexParameterfv
+    .type hostcall_glTexParameterfv, %function
+hostcall_glTexParameterfv:
     mov x16, #180
     b .Lhostcall
-    .globl mdh_glTexParameteri
-    .hidden mdh_glTexParameteri
-    .type mdh_glTexParameteri, %function
-mdh_glTexParameteri:
+    .globl hostcall_glTexParameteri
+    .hidden hostcall_glTexParameteri
+    .type hostcall_glTexParameteri, %function
+hostcall_glTexParameteri:
     mov x16, #181
     b .Lhostcall
-    .globl mdh_glTexParameteriv
-    .hidden mdh_glTexParameteriv
-    .type mdh_glTexParameteriv, %function
-mdh_glTexParameteriv:
+    .globl hostcall_glTexParameteriv
+    .hidden hostcall_glTexParameteriv
+    .type hostcall_glTexParameteriv, %function
+hostcall_glTexParameteriv:
     mov x16, #182
     b .Lhostcall
-    .globl mdh_glTexSubImage2D
-    .hidden mdh_glTexSubImage2D
-    .type mdh_glTexSubImage2D, %function
-mdh_glTexSubImage2D:
+    .globl hostcall_glTexSubImage2D
+    .hidden hostcall_glTexSubImage2D
+    .type hostcall_glTexSubImage2D, %function
+hostcall_glTexSubImage2D:
     mov x16, #183
     b .Lhostcall
-    .globl mdh_glUniform1f
-    .hidden mdh_glUniform1f
-    .type mdh_glUniform1f, %function
-mdh_glUniform1f:
+    .globl hostcall_glUniform1f
+    .hidden hostcall_glUniform1f
+    .type hostcall_glUniform1f, %function
+hostcall_glUniform1f:
     mov x16, #184
     b .Lhostcall
-    .globl mdh_glUniform1fv
-    .hidden mdh_glUniform1fv
-    .type mdh_glUniform1fv, %function
-mdh_glUniform1fv:
+    .globl hostcall_glUniform1fv
+    .hidden hostcall_glUniform1fv
+    .type hostcall_glUniform1fv, %function
+hostcall_glUniform1fv:
     mov x16, #185
     b .Lhostcall
-    .globl mdh_glUniform1i
-    .hidden mdh_glUniform1i
-    .type mdh_glUniform1i, %function
-mdh_glUniform1i:
+    .globl hostcall_glUniform1i
+    .hidden hostcall_glUniform1i
+    .type hostcall_glUniform1i, %function
+hostcall_glUniform1i:
     mov x16, #186
     b .Lhostcall
-    .globl mdh_glUniform1iv
-    .hidden mdh_glUniform1iv
-    .type mdh_glUniform1iv, %function
-mdh_glUniform1iv:
+    .globl hostcall_glUniform1iv
+    .hidden hostcall_glUniform1iv
+    .type hostcall_glUniform1iv, %function
+hostcall_glUniform1iv:
     mov x16, #187
     b .Lhostcall
-    .globl mdh_glUniform2f
-    .hidden mdh_glUniform2f
-    .type mdh_glUniform2f, %function
-mdh_glUniform2f:
+    .globl hostcall_glUniform2f
+    .hidden hostcall_glUniform2f
+    .type hostcall_glUniform2f, %function
+hostcall_glUniform2f:
     mov x16, #188
     b .Lhostcall
-    .globl mdh_glUniform2fv
-    .hidden mdh_glUniform2fv
-    .type mdh_glUniform2fv, %function
-mdh_glUniform2fv:
+    .globl hostcall_glUniform2fv
+    .hidden hostcall_glUniform2fv
+    .type hostcall_glUniform2fv, %function
+hostcall_glUniform2fv:
     mov x16, #189
     b .Lhostcall
-    .globl mdh_glUniform2i
-    .hidden mdh_glUniform2i
-    .type mdh_glUniform2i, %function
-mdh_glUniform2i:
+    .globl hostcall_glUniform2i
+    .hidden hostcall_glUniform2i
+    .type hostcall_glUniform2i, %function
+hostcall_glUniform2i:
     mov x16, #190
     b .Lhostcall
-    .globl mdh_glUniform2iv
-    .hidden mdh_glUniform2iv
-    .type mdh_glUniform2iv, %function
-mdh_glUniform2iv:
+    .globl hostcall_glUniform2iv
+    .hidden hostcall_glUniform2iv
+    .type hostcall_glUniform2iv, %function
+hostcall_glUniform2iv:
     mov x16, #191
     b .Lhostcall
-    .globl mdh_glUniform3f
-    .hidden mdh_glUniform3f
-    .type mdh_glUniform3f, %function
-mdh_glUniform3f:
+    .globl hostcall_glUniform3f
+    .hidden hostcall_glUniform3f
+    .type hostcall_glUniform3f, %function
+hostcall_glUniform3f:
     mov x16, #192
     b .Lhostcall
-    .globl mdh_glUniform3fv
-    .hidden mdh_glUniform3fv
-    .type mdh_glUniform3fv, %function
-mdh_glUniform3fv:
+    .globl hostcall_glUniform3fv
+    .hidden hostcall_glUniform3fv
+    .type hostcall_glUniform3fv, %function
+hostcall_glUniform3fv:
     mov x16, #193
     b .Lhostcall
-    .globl mdh_glUniform3i
-    .hidden mdh_glUniform3i
-    .type mdh_glUniform3i, %function
-mdh_glUniform3i:
+    .globl hostcall_glUniform3i
+    .hidden hostcall_glUniform3i
+    .type hostcall_glUniform3i, %function
+hostcall_glUniform3i:
     mov x16, #194
     b .Lhostcall
-    .globl mdh_glUniform3iv
-    .hidden mdh_glUniform3iv
-    .type mdh_glUniform3iv, %function
-mdh_glUniform3iv:
+    .globl hostcall_glUniform3iv
+    .hidden hostcall_glUniform3iv
+    .type hostcall_glUniform3iv, %function
+hostcall_glUniform3iv:
     mov x16, #195
     b .Lhostcall
-    .globl mdh_glUniform4f
-    .hidden mdh_glUniform4f
-    .type mdh_glUniform4f, %function
-mdh_glUniform4f:
+    .globl hostcall_glUniform4f
+    .hidden hostcall_glUniform4f
+    .type hostcall_glUniform4f, %function
+hostcall_glUniform4f:
     mov x16, #196
     b .Lhostcall
-    .globl mdh_glUniform4fv
-    .hidden mdh_glUniform4fv
-    .type mdh_glUniform4fv, %function
-mdh_glUniform4fv:
+    .globl hostcall_glUniform4fv
+    .hidden hostcall_glUniform4fv
+    .type hostcall_glUniform4fv, %function
+hostcall_glUniform4fv:
     mov x16, #197
     b .Lhostcall
-    .globl mdh_glUniform4i
-    .hidden mdh_glUniform4i
-    .type mdh_glUniform4i, %function
-mdh_glUniform4i:
+    .globl hostcall_glUniform4i
+    .hidden hostcall_glUniform4i
+    .type hostcall_glUniform4i, %function
+hostcall_glUniform4i:
     mov x16, #198
     b .Lhostcall
-    .globl mdh_glUniform4iv
-    .hidden mdh_glUniform4iv
-    .type mdh_glUniform4iv, %function
-mdh_glUniform4iv:
+    .globl hostcall_glUniform4iv
+    .hidden hostcall_glUniform4iv
+    .type hostcall_glUniform4iv, %function
+hostcall_glUniform4iv:
     mov x16, #199
     b .Lhostcall
-    .globl mdh_glUniformMatrix2fv
-    .hidden mdh_glUniformMatrix2fv
-    .type mdh_glUniformMatrix2fv, %function
-mdh_glUniformMatrix2fv:
+    .globl hostcall_glUniformMatrix2fv
+    .hidden hostcall_glUniformMatrix2fv
+    .type hostcall_glUniformMatrix2fv, %function
+hostcall_glUniformMatrix2fv:
     mov x16, #200
     b .Lhostcall
-    .globl mdh_glUniformMatrix3fv
-    .hidden mdh_glUniformMatrix3fv
-    .type mdh_glUniformMatrix3fv, %function
-mdh_glUniformMatrix3fv:
+    .globl hostcall_glUniformMatrix3fv
+    .hidden hostcall_glUniformMatrix3fv
+    .type hostcall_glUniformMatrix3fv, %function
+hostcall_glUniformMatrix3fv:
     mov x16, #201
     b .Lhostcall
-    .globl mdh_glUniformMatrix4fv
-    .hidden mdh_glUniformMatrix4fv
-    .type mdh_glUniformMatrix4fv, %function
-mdh_glUniformMatrix4fv:
+    .globl hostcall_glUniformMatrix4fv
+    .hidden hostcall_glUniformMatrix4fv
+    .type hostcall_glUniformMatrix4fv, %function
+hostcall_glUniformMatrix4fv:
     mov x16, #202
     b .Lhostcall
-    .globl mdh_glUseProgram
-    .hidden mdh_glUseProgram
-    .type mdh_glUseProgram, %function
-mdh_glUseProgram:
+    .globl hostcall_glUseProgram
+    .hidden hostcall_glUseProgram
+    .type hostcall_glUseProgram, %function
+hostcall_glUseProgram:
     mov x16, #203
     b .Lhostcall
-    .globl mdh_glValidateProgram
-    .hidden mdh_glValidateProgram
-    .type mdh_glValidateProgram, %function
-mdh_glValidateProgram:
+    .globl hostcall_glValidateProgram
+    .hidden hostcall_glValidateProgram
+    .type hostcall_glValidateProgram, %function
+hostcall_glValidateProgram:
     mov x16, #204
     b .Lhostcall
-    .globl mdh_glVertexAttrib1f
-    .hidden mdh_glVertexAttrib1f
-    .type mdh_glVertexAttrib1f, %function
-mdh_glVertexAttrib1f:
+    .globl hostcall_glVertexAttrib1f
+    .hidden hostcall_glVertexAttrib1f
+    .type hostcall_glVertexAttrib1f, %function
+hostcall_glVertexAttrib1f:
     mov x16, #205
     b .Lhostcall
-    .globl mdh_glVertexAttrib1fv
-    .hidden mdh_glVertexAttrib1fv
-    .type mdh_glVertexAttrib1fv, %function
-mdh_glVertexAttrib1fv:
+    .globl hostcall_glVertexAttrib1fv
+    .hidden hostcall_glVertexAttrib1fv
+    .type hostcall_glVertexAttrib1fv, %function
+hostcall_glVertexAttrib1fv:
     mov x16, #206
     b .Lhostcall
-    .globl mdh_glVertexAttrib2f
-    .hidden mdh_glVertexAttrib2f
-    .type mdh_glVertexAttrib2f, %function
-mdh_glVertexAttrib2f:
+    .globl hostcall_glVertexAttrib2f
+    .hidden hostcall_glVertexAttrib2f
+    .type hostcall_glVertexAttrib2f, %function
+hostcall_glVertexAttrib2f:
     mov x16, #207
     b .Lhostcall
-    .globl mdh_glVertexAttrib2fv
-    .hidden mdh_glVertexAttrib2fv
-    .type mdh_glVertexAttrib2fv, %function
-mdh_glVertexAttrib2fv:
+    .globl hostcall_glVertexAttrib2fv
+    .hidden hostcall_glVertexAttrib2fv
+    .type hostcall_glVertexAttrib2fv, %function
+hostcall_glVertexAttrib2fv:
     mov x16, #208
     b .Lhostcall
-    .globl mdh_glVertexAttrib3f
-    .hidden mdh_glVertexAttrib3f
-    .type mdh_glVertexAttrib3f, %function
-mdh_glVertexAttrib3f:
+    .globl hostcall_glVertexAttrib3f
+    .hidden hostcall_glVertexAttrib3f
+    .type hostcall_glVertexAttrib3f, %function
+hostcall_glVertexAttrib3f:
     mov x16, #209
     b .Lhostcall
-    .globl mdh_glVertexAttrib3fv
-    .hidden mdh_glVertexAttrib3fv
-    .type mdh_glVertexAttrib3fv, %function
-mdh_glVertexAttrib3fv:
+    .globl hostcall_glVertexAttrib3fv
+    .hidden hostcall_glVertexAttrib3fv
+    .type hostcall_glVertexAttrib3fv, %function
+hostcall_glVertexAttrib3fv:
     mov x16, #210
     b .Lhostcall
-    .globl mdh_glVertexAttrib4f
-    .hidden mdh_glVertexAttrib4f
-    .type mdh_glVertexAttrib4f, %function
-mdh_glVertexAttrib4f:
+    .globl hostcall_glVertexAttrib4f
+    .hidden hostcall_glVertexAttrib4f
+    .type hostcall_glVertexAttrib4f, %function
+hostcall_glVertexAttrib4f:
     mov x16, #211
     b .Lhostcall
-    .globl mdh_glVertexAttrib4fv
-    .hidden mdh_glVertexAttrib4fv
-    .type mdh_glVertexAttrib4fv, %function
-mdh_glVertexAttrib4fv:
+    .globl hostcall_glVertexAttrib4fv
+    .hidden hostcall_glVertexAttrib4fv
+    .type hostcall_glVertexAttrib4fv, %function
+hostcall_glVertexAttrib4fv:
     mov x16, #212
     b .Lhostcall
-    .globl mdh_glVertexAttribPointer
-    .hidden mdh_glVertexAttribPointer
-    .type mdh_glVertexAttribPointer, %function
-mdh_glVertexAttribPointer:
+    .globl hostcall_glVertexAttribPointer
+    .hidden hostcall_glVertexAttribPointer
+    .type hostcall_glVertexAttribPointer, %function
+hostcall_glVertexAttribPointer:
     mov x16, #213
     b .Lhostcall
-    .globl mdh_glViewport
-    .hidden mdh_glViewport
-    .type mdh_glViewport, %function
-mdh_glViewport:
+    .globl hostcall_glViewport
+    .hidden hostcall_glViewport
+    .type hostcall_glViewport, %function
+hostcall_glViewport:
     mov x16, #214
     b .Lhostcall
-    .globl mdh_glReadBuffer
-    .hidden mdh_glReadBuffer
-    .type mdh_glReadBuffer, %function
-mdh_glReadBuffer:
+    .globl hostcall_glReadBuffer
+    .hidden hostcall_glReadBuffer
+    .type hostcall_glReadBuffer, %function
+hostcall_glReadBuffer:
     mov x16, #215
     b .Lhostcall
-    .globl mdh_glDrawRangeElements
-    .hidden mdh_glDrawRangeElements
-    .type mdh_glDrawRangeElements, %function
-mdh_glDrawRangeElements:
+    .globl hostcall_glDrawRangeElements
+    .hidden hostcall_glDrawRangeElements
+    .type hostcall_glDrawRangeElements, %function
+hostcall_glDrawRangeElements:
     mov x16, #216
     b .Lhostcall
-    .globl mdh_glTexImage3D
-    .hidden mdh_glTexImage3D
-    .type mdh_glTexImage3D, %function
-mdh_glTexImage3D:
+    .globl hostcall_glTexImage3D
+    .hidden hostcall_glTexImage3D
+    .type hostcall_glTexImage3D, %function
+hostcall_glTexImage3D:
     mov x16, #217
     b .Lhostcall
-    .globl mdh_glTexSubImage3D
-    .hidden mdh_glTexSubImage3D
-    .type mdh_glTexSubImage3D, %function
-mdh_glTexSubImage3D:
+    .globl hostcall_glTexSubImage3D
+    .hidden hostcall_glTexSubImage3D
+    .type hostcall_glTexSubImage3D, %function
+hostcall_glTexSubImage3D:
     mov x16, #218
     b .Lhostcall
-    .globl mdh_glCopyTexSubImage3D
-    .hidden mdh_glCopyTexSubImage3D
-    .type mdh_glCopyTexSubImage3D, %function
-mdh_glCopyTexSubImage3D:
+    .globl hostcall_glCopyTexSubImage3D
+    .hidden hostcall_glCopyTexSubImage3D
+    .type hostcall_glCopyTexSubImage3D, %function
+hostcall_glCopyTexSubImage3D:
     mov x16, #219
     b .Lhostcall
-    .globl mdh_glCompressedTexImage3D
-    .hidden mdh_glCompressedTexImage3D
-    .type mdh_glCompressedTexImage3D, %function
-mdh_glCompressedTexImage3D:
+    .globl hostcall_glCompressedTexImage3D
+    .hidden hostcall_glCompressedTexImage3D
+    .type hostcall_glCompressedTexImage3D, %function
+hostcall_glCompressedTexImage3D:
     mov x16, #220
     b .Lhostcall
-    .globl mdh_glCompressedTexSubImage3D
-    .hidden mdh_glCompressedTexSubImage3D
-    .type mdh_glCompressedTexSubImage3D, %function
-mdh_glCompressedTexSubImage3D:
+    .globl hostcall_glCompressedTexSubImage3D
+    .hidden hostcall_glCompressedTexSubImage3D
+    .type hostcall_glCompressedTexSubImage3D, %function
+hostcall_glCompressedTexSubImage3D:
     mov x16, #221
     b .Lhostcall
-    .globl mdh_glGenQueries
-    .hidden mdh_glGenQueries
-    .type mdh_glGenQueries, %function
-mdh_glGenQueries:
+    .globl hostcall_glGenQueries
+    .hidden hostcall_glGenQueries
+    .type hostcall_glGenQueries, %function
+hostcall_glGenQueries:
     mov x16, #222
     b .Lhostcall
-    .globl mdh_glDeleteQueries
-    .hidden mdh_glDeleteQueries
-    .type mdh_glDeleteQueries, %function
-mdh_glDeleteQueries:
+    .globl hostcall_glDeleteQueries
+    .hidden hostcall_glDeleteQueries
+    .type hostcall_glDeleteQueries, %function
+hostcall_glDeleteQueries:
     mov x16, #223
     b .Lhostcall
-    .globl mdh_glIsQuery
-    .hidden mdh_glIsQuery
-    .type mdh_glIsQuery, %function
-mdh_glIsQuery:
+    .globl hostcall_glIsQuery
+    .hidden hostcall_glIsQuery
+    .type hostcall_glIsQuery, %function
+hostcall_glIsQuery:
     mov x16, #224
     b .Lhostcall
-    .globl mdh_glBeginQuery
-    .hidden mdh_glBeginQuery
-    .type mdh_glBeginQuery, %function
-mdh_glBeginQuery:
+    .globl hostcall_glBeginQuery
+    .hidden hostcall_glBeginQuery
+    .type hostcall_glBeginQuery, %function
+hostcall_glBeginQuery:
     mov x16, #225
     b .Lhostcall
-    .globl mdh_glEndQuery
-    .hidden mdh_glEndQuery
-    .type mdh_glEndQuery, %function
-mdh_glEndQuery:
+    .globl hostcall_glEndQuery
+    .hidden hostcall_glEndQuery
+    .type hostcall_glEndQuery, %function
+hostcall_glEndQuery:
     mov x16, #226
     b .Lhostcall
-    .globl mdh_glGetQueryiv
-    .hidden mdh_glGetQueryiv
-    .type mdh_glGetQueryiv, %function
-mdh_glGetQueryiv:
+    .globl hostcall_glGetQueryiv
+    .hidden hostcall_glGetQueryiv
+    .type hostcall_glGetQueryiv, %function
+hostcall_glGetQueryiv:
     mov x16, #227
     b .Lhostcall
-    .globl mdh_glGetQueryObjectuiv
-    .hidden mdh_glGetQueryObjectuiv
-    .type mdh_glGetQueryObjectuiv, %function
-mdh_glGetQueryObjectuiv:
+    .globl hostcall_glGetQueryObjectuiv
+    .hidden hostcall_glGetQueryObjectuiv
+    .type hostcall_glGetQueryObjectuiv, %function
+hostcall_glGetQueryObjectuiv:
     mov x16, #228
     b .Lhostcall
-    .globl mdh_glUnmapBuffer
-    .hidden mdh_glUnmapBuffer
-    .type mdh_glUnmapBuffer, %function
-mdh_glUnmapBuffer:
+    .globl hostcall_glUnmapBuffer
+    .hidden hostcall_glUnmapBuffer
+    .type hostcall_glUnmapBuffer, %function
+hostcall_glUnmapBuffer:
     mov x16, #229
     b .Lhostcall
-    .globl mdh_glGetBufferPointerv
-    .hidden mdh_glGetBufferPointerv
-    .type mdh_glGetBufferPointerv, %function
-mdh_glGetBufferPointerv:
+    .globl hostcall_glGetBufferPointerv
+    .hidden hostcall_glGetBufferPointerv
+    .type hostcall_glGetBufferPointerv, %function
+hostcall_glGetBufferPointerv:
     mov x16, #230
     b .Lhostcall
-    .globl mdh_glDrawBuffers
-    .hidden mdh_glDrawBuffers
-    .type mdh_glDrawBuffers, %function
-mdh_glDrawBuffers:
+    .globl hostcall_glDrawBuffers
+    .hidden hostcall_glDrawBuffers
+    .type hostcall_glDrawBuffers, %function
+hostcall_glDrawBuffers:
     mov x16, #231
     b .Lhostcall
-    .globl mdh_glUniformMatrix2x3fv
-    .hidden mdh_glUniformMatrix2x3fv
-    .type mdh_glUniformMatrix2x3fv, %function
-mdh_glUniformMatrix2x3fv:
+    .globl hostcall_glUniformMatrix2x3fv
+    .hidden hostcall_glUniformMatrix2x3fv
+    .type hostcall_glUniformMatrix2x3fv, %function
+hostcall_glUniformMatrix2x3fv:
     mov x16, #232
     b .Lhostcall
-    .globl mdh_glUniformMatrix3x2fv
-    .hidden mdh_glUniformMatrix3x2fv
-    .type mdh_glUniformMatrix3x2fv, %function
-mdh_glUniformMatrix3x2fv:
+    .globl hostcall_glUniformMatrix3x2fv
+    .hidden hostcall_glUniformMatrix3x2fv
+    .type hostcall_glUniformMatrix3x2fv, %function
+hostcall_glUniformMatrix3x2fv:
     mov x16, #233
     b .Lhostcall
-    .globl mdh_glUniformMatrix2x4fv
-    .hidden mdh_glUniformMatrix2x4fv
-    .type mdh_glUniformMatrix2x4fv, %function
-mdh_glUniformMatrix2x4fv:
+    .globl hostcall_glUniformMatrix2x4fv
+    .hidden hostcall_glUniformMatrix2x4fv
+    .type hostcall_glUniformMatrix2x4fv, %function
+hostcall_glUniformMatrix2x4fv:
     mov x16, #234
     b .Lhostcall
-    .globl mdh_glUniformMatrix4x2fv
-    .hidden mdh_glUniformMatrix4x2fv
-    .type mdh_glUniformMatrix4x2fv, %function
-mdh_glUniformMatrix4x2fv:
+    .globl hostcall_glUniformMatrix4x2fv
+    .hidden hostcall_glUniformMatrix4x2fv
+    .type hostcall_glUniformMatrix4x2fv, %function
+hostcall_glUniformMatrix4x2fv:
     mov x16, #235
     b .Lhostcall
-    .globl mdh_glUniformMatrix3x4fv
-    .hidden mdh_glUniformMatrix3x4fv
-    .type mdh_glUniformMatrix3x4fv, %function
-mdh_glUniformMatrix3x4fv:
+    .globl hostcall_glUniformMatrix3x4fv
+    .hidden hostcall_glUniformMatrix3x4fv
+    .type hostcall_glUniformMatrix3x4fv, %function
+hostcall_glUniformMatrix3x4fv:
     mov x16, #236
     b .Lhostcall
-    .globl mdh_glUniformMatrix4x3fv
-    .hidden mdh_glUniformMatrix4x3fv
-    .type mdh_glUniformMatrix4x3fv, %function
-mdh_glUniformMatrix4x3fv:
+    .globl hostcall_glUniformMatrix4x3fv
+    .hidden hostcall_glUniformMatrix4x3fv
+    .type hostcall_glUniformMatrix4x3fv, %function
+hostcall_glUniformMatrix4x3fv:
     mov x16, #237
     b .Lhostcall
-    .globl mdh_glBlitFramebuffer
-    .hidden mdh_glBlitFramebuffer
-    .type mdh_glBlitFramebuffer, %function
-mdh_glBlitFramebuffer:
+    .globl hostcall_glBlitFramebuffer
+    .hidden hostcall_glBlitFramebuffer
+    .type hostcall_glBlitFramebuffer, %function
+hostcall_glBlitFramebuffer:
     mov x16, #238
     b .Lhostcall
-    .globl mdh_glRenderbufferStorageMultisample
-    .hidden mdh_glRenderbufferStorageMultisample
-    .type mdh_glRenderbufferStorageMultisample, %function
-mdh_glRenderbufferStorageMultisample:
+    .globl hostcall_glRenderbufferStorageMultisample
+    .hidden hostcall_glRenderbufferStorageMultisample
+    .type hostcall_glRenderbufferStorageMultisample, %function
+hostcall_glRenderbufferStorageMultisample:
     mov x16, #239
     b .Lhostcall
-    .globl mdh_glFramebufferTextureLayer
-    .hidden mdh_glFramebufferTextureLayer
-    .type mdh_glFramebufferTextureLayer, %function
-mdh_glFramebufferTextureLayer:
+    .globl hostcall_glFramebufferTextureLayer
+    .hidden hostcall_glFramebufferTextureLayer
+    .type hostcall_glFramebufferTextureLayer, %function
+hostcall_glFramebufferTextureLayer:
     mov x16, #240
     b .Lhostcall
-    .globl mdh_glMapBufferRange
-    .hidden mdh_glMapBufferRange
-    .type mdh_glMapBufferRange, %function
-mdh_glMapBufferRange:
+    .globl hostcall_glMapBufferRange
+    .hidden hostcall_glMapBufferRange
+    .type hostcall_glMapBufferRange, %function
+hostcall_glMapBufferRange:
     mov x16, #241
     b .Lhostcall
-    .globl mdh_glFlushMappedBufferRange
-    .hidden mdh_glFlushMappedBufferRange
-    .type mdh_glFlushMappedBufferRange, %function
-mdh_glFlushMappedBufferRange:
+    .globl hostcall_glFlushMappedBufferRange
+    .hidden hostcall_glFlushMappedBufferRange
+    .type hostcall_glFlushMappedBufferRange, %function
+hostcall_glFlushMappedBufferRange:
     mov x16, #242
     b .Lhostcall
-    .globl mdh_glBindVertexArray
-    .hidden mdh_glBindVertexArray
-    .type mdh_glBindVertexArray, %function
-mdh_glBindVertexArray:
+    .globl hostcall_glBindVertexArray
+    .hidden hostcall_glBindVertexArray
+    .type hostcall_glBindVertexArray, %function
+hostcall_glBindVertexArray:
     mov x16, #243
     b .Lhostcall
-    .globl mdh_glDeleteVertexArrays
-    .hidden mdh_glDeleteVertexArrays
-    .type mdh_glDeleteVertexArrays, %function
-mdh_glDeleteVertexArrays:
+    .globl hostcall_glDeleteVertexArrays
+    .hidden hostcall_glDeleteVertexArrays
+    .type hostcall_glDeleteVertexArrays, %function
+hostcall_glDeleteVertexArrays:
     mov x16, #244
     b .Lhostcall
-    .globl mdh_glGenVertexArrays
-    .hidden mdh_glGenVertexArrays
-    .type mdh_glGenVertexArrays, %function
-mdh_glGenVertexArrays:
+    .globl hostcall_glGenVertexArrays
+    .hidden hostcall_glGenVertexArrays
+    .type hostcall_glGenVertexArrays, %function
+hostcall_glGenVertexArrays:
     mov x16, #245
     b .Lhostcall
-    .globl mdh_glIsVertexArray
-    .hidden mdh_glIsVertexArray
-    .type mdh_glIsVertexArray, %function
-mdh_glIsVertexArray:
+    .globl hostcall_glIsVertexArray
+    .hidden hostcall_glIsVertexArray
+    .type hostcall_glIsVertexArray, %function
+hostcall_glIsVertexArray:
     mov x16, #246
     b .Lhostcall
-    .globl mdh_glGetIntegeri_v
-    .hidden mdh_glGetIntegeri_v
-    .type mdh_glGetIntegeri_v, %function
-mdh_glGetIntegeri_v:
+    .globl hostcall_glGetIntegeri_v
+    .hidden hostcall_glGetIntegeri_v
+    .type hostcall_glGetIntegeri_v, %function
+hostcall_glGetIntegeri_v:
     mov x16, #247
     b .Lhostcall
-    .globl mdh_glBeginTransformFeedback
-    .hidden mdh_glBeginTransformFeedback
-    .type mdh_glBeginTransformFeedback, %function
-mdh_glBeginTransformFeedback:
+    .globl hostcall_glBeginTransformFeedback
+    .hidden hostcall_glBeginTransformFeedback
+    .type hostcall_glBeginTransformFeedback, %function
+hostcall_glBeginTransformFeedback:
     mov x16, #248
     b .Lhostcall
-    .globl mdh_glEndTransformFeedback
-    .hidden mdh_glEndTransformFeedback
-    .type mdh_glEndTransformFeedback, %function
-mdh_glEndTransformFeedback:
+    .globl hostcall_glEndTransformFeedback
+    .hidden hostcall_glEndTransformFeedback
+    .type hostcall_glEndTransformFeedback, %function
+hostcall_glEndTransformFeedback:
     mov x16, #249
     b .Lhostcall
-    .globl mdh_glBindBufferRange
-    .hidden mdh_glBindBufferRange
-    .type mdh_glBindBufferRange, %function
-mdh_glBindBufferRange:
+    .globl hostcall_glBindBufferRange
+    .hidden hostcall_glBindBufferRange
+    .type hostcall_glBindBufferRange, %function
+hostcall_glBindBufferRange:
     mov x16, #250
     b .Lhostcall
-    .globl mdh_glBindBufferBase
-    .hidden mdh_glBindBufferBase
-    .type mdh_glBindBufferBase, %function
-mdh_glBindBufferBase:
+    .globl hostcall_glBindBufferBase
+    .hidden hostcall_glBindBufferBase
+    .type hostcall_glBindBufferBase, %function
+hostcall_glBindBufferBase:
     mov x16, #251
     b .Lhostcall
-    .globl mdh_glTransformFeedbackVaryings
-    .hidden mdh_glTransformFeedbackVaryings
-    .type mdh_glTransformFeedbackVaryings, %function
-mdh_glTransformFeedbackVaryings:
+    .globl hostcall_glTransformFeedbackVaryings
+    .hidden hostcall_glTransformFeedbackVaryings
+    .type hostcall_glTransformFeedbackVaryings, %function
+hostcall_glTransformFeedbackVaryings:
     mov x16, #252
     b .Lhostcall
-    .globl mdh_glGetTransformFeedbackVarying
-    .hidden mdh_glGetTransformFeedbackVarying
-    .type mdh_glGetTransformFeedbackVarying, %function
-mdh_glGetTransformFeedbackVarying:
+    .globl hostcall_glGetTransformFeedbackVarying
+    .hidden hostcall_glGetTransformFeedbackVarying
+    .type hostcall_glGetTransformFeedbackVarying, %function
+hostcall_glGetTransformFeedbackVarying:
     mov x16, #253
     b .Lhostcall
-    .globl mdh_glVertexAttribIPointer
-    .hidden mdh_glVertexAttribIPointer
-    .type mdh_glVertexAttribIPointer, %function
-mdh_glVertexAttribIPointer:
+    .globl hostcall_glVertexAttribIPointer
+    .hidden hostcall_glVertexAttribIPointer
+    .type hostcall_glVertexAttribIPointer, %function
+hostcall_glVertexAttribIPointer:
     mov x16, #254
     b .Lhostcall
-    .globl mdh_glGetVertexAttribIiv
-    .hidden mdh_glGetVertexAttribIiv
-    .type mdh_glGetVertexAttribIiv, %function
-mdh_glGetVertexAttribIiv:
+    .globl hostcall_glGetVertexAttribIiv
+    .hidden hostcall_glGetVertexAttribIiv
+    .type hostcall_glGetVertexAttribIiv, %function
+hostcall_glGetVertexAttribIiv:
     mov x16, #255
     b .Lhostcall
-    .globl mdh_glGetVertexAttribIuiv
-    .hidden mdh_glGetVertexAttribIuiv
-    .type mdh_glGetVertexAttribIuiv, %function
-mdh_glGetVertexAttribIuiv:
+    .globl hostcall_glGetVertexAttribIuiv
+    .hidden hostcall_glGetVertexAttribIuiv
+    .type hostcall_glGetVertexAttribIuiv, %function
+hostcall_glGetVertexAttribIuiv:
     mov x16, #256
     b .Lhostcall
-    .globl mdh_glVertexAttribI4i
-    .hidden mdh_glVertexAttribI4i
-    .type mdh_glVertexAttribI4i, %function
-mdh_glVertexAttribI4i:
+    .globl hostcall_glVertexAttribI4i
+    .hidden hostcall_glVertexAttribI4i
+    .type hostcall_glVertexAttribI4i, %function
+hostcall_glVertexAttribI4i:
     mov x16, #257
     b .Lhostcall
-    .globl mdh_glVertexAttribI4ui
-    .hidden mdh_glVertexAttribI4ui
-    .type mdh_glVertexAttribI4ui, %function
-mdh_glVertexAttribI4ui:
+    .globl hostcall_glVertexAttribI4ui
+    .hidden hostcall_glVertexAttribI4ui
+    .type hostcall_glVertexAttribI4ui, %function
+hostcall_glVertexAttribI4ui:
     mov x16, #258
     b .Lhostcall
-    .globl mdh_glVertexAttribI4iv
-    .hidden mdh_glVertexAttribI4iv
-    .type mdh_glVertexAttribI4iv, %function
-mdh_glVertexAttribI4iv:
+    .globl hostcall_glVertexAttribI4iv
+    .hidden hostcall_glVertexAttribI4iv
+    .type hostcall_glVertexAttribI4iv, %function
+hostcall_glVertexAttribI4iv:
     mov x16, #259
     b .Lhostcall
-    .globl mdh_glVertexAttribI4uiv
-    .hidden mdh_glVertexAttribI4uiv
-    .type mdh_glVertexAttribI4uiv, %function
-mdh_glVertexAttribI4uiv:
+    .globl hostcall_glVertexAttribI4uiv
+    .hidden hostcall_glVertexAttribI4uiv
+    .type hostcall_glVertexAttribI4uiv, %function
+hostcall_glVertexAttribI4uiv:
     mov x16, #260
     b .Lhostcall
-    .globl mdh_glGetUniformuiv
-    .hidden mdh_glGetUniformuiv
-    .type mdh_glGetUniformuiv, %function
-mdh_glGetUniformuiv:
+    .globl hostcall_glGetUniformuiv
+    .hidden hostcall_glGetUniformuiv
+    .type hostcall_glGetUniformuiv, %function
+hostcall_glGetUniformuiv:
     mov x16, #261
     b .Lhostcall
-    .globl mdh_glGetFragDataLocation
-    .hidden mdh_glGetFragDataLocation
-    .type mdh_glGetFragDataLocation, %function
-mdh_glGetFragDataLocation:
+    .globl hostcall_glGetFragDataLocation
+    .hidden hostcall_glGetFragDataLocation
+    .type hostcall_glGetFragDataLocation, %function
+hostcall_glGetFragDataLocation:
     mov x16, #262
     b .Lhostcall
-    .globl mdh_glUniform1ui
-    .hidden mdh_glUniform1ui
-    .type mdh_glUniform1ui, %function
-mdh_glUniform1ui:
+    .globl hostcall_glUniform1ui
+    .hidden hostcall_glUniform1ui
+    .type hostcall_glUniform1ui, %function
+hostcall_glUniform1ui:
     mov x16, #263
     b .Lhostcall
-    .globl mdh_glUniform2ui
-    .hidden mdh_glUniform2ui
-    .type mdh_glUniform2ui, %function
-mdh_glUniform2ui:
+    .globl hostcall_glUniform2ui
+    .hidden hostcall_glUniform2ui
+    .type hostcall_glUniform2ui, %function
+hostcall_glUniform2ui:
     mov x16, #264
     b .Lhostcall
-    .globl mdh_glUniform3ui
-    .hidden mdh_glUniform3ui
-    .type mdh_glUniform3ui, %function
-mdh_glUniform3ui:
+    .globl hostcall_glUniform3ui
+    .hidden hostcall_glUniform3ui
+    .type hostcall_glUniform3ui, %function
+hostcall_glUniform3ui:
     mov x16, #265
     b .Lhostcall
-    .globl mdh_glUniform4ui
-    .hidden mdh_glUniform4ui
-    .type mdh_glUniform4ui, %function
-mdh_glUniform4ui:
+    .globl hostcall_glUniform4ui
+    .hidden hostcall_glUniform4ui
+    .type hostcall_glUniform4ui, %function
+hostcall_glUniform4ui:
     mov x16, #266
     b .Lhostcall
-    .globl mdh_glUniform1uiv
-    .hidden mdh_glUniform1uiv
-    .type mdh_glUniform1uiv, %function
-mdh_glUniform1uiv:
+    .globl hostcall_glUniform1uiv
+    .hidden hostcall_glUniform1uiv
+    .type hostcall_glUniform1uiv, %function
+hostcall_glUniform1uiv:
     mov x16, #267
     b .Lhostcall
-    .globl mdh_glUniform2uiv
-    .hidden mdh_glUniform2uiv
-    .type mdh_glUniform2uiv, %function
-mdh_glUniform2uiv:
+    .globl hostcall_glUniform2uiv
+    .hidden hostcall_glUniform2uiv
+    .type hostcall_glUniform2uiv, %function
+hostcall_glUniform2uiv:
     mov x16, #268
     b .Lhostcall
-    .globl mdh_glUniform3uiv
-    .hidden mdh_glUniform3uiv
-    .type mdh_glUniform3uiv, %function
-mdh_glUniform3uiv:
+    .globl hostcall_glUniform3uiv
+    .hidden hostcall_glUniform3uiv
+    .type hostcall_glUniform3uiv, %function
+hostcall_glUniform3uiv:
     mov x16, #269
     b .Lhostcall
-    .globl mdh_glUniform4uiv
-    .hidden mdh_glUniform4uiv
-    .type mdh_glUniform4uiv, %function
-mdh_glUniform4uiv:
+    .globl hostcall_glUniform4uiv
+    .hidden hostcall_glUniform4uiv
+    .type hostcall_glUniform4uiv, %function
+hostcall_glUniform4uiv:
     mov x16, #270
     b .Lhostcall
-    .globl mdh_glClearBufferiv
-    .hidden mdh_glClearBufferiv
-    .type mdh_glClearBufferiv, %function
-mdh_glClearBufferiv:
+    .globl hostcall_glClearBufferiv
+    .hidden hostcall_glClearBufferiv
+    .type hostcall_glClearBufferiv, %function
+hostcall_glClearBufferiv:
     mov x16, #271
     b .Lhostcall
-    .globl mdh_glClearBufferuiv
-    .hidden mdh_glClearBufferuiv
-    .type mdh_glClearBufferuiv, %function
-mdh_glClearBufferuiv:
+    .globl hostcall_glClearBufferuiv
+    .hidden hostcall_glClearBufferuiv
+    .type hostcall_glClearBufferuiv, %function
+hostcall_glClearBufferuiv:
     mov x16, #272
     b .Lhostcall
-    .globl mdh_glClearBufferfv
-    .hidden mdh_glClearBufferfv
-    .type mdh_glClearBufferfv, %function
-mdh_glClearBufferfv:
+    .globl hostcall_glClearBufferfv
+    .hidden hostcall_glClearBufferfv
+    .type hostcall_glClearBufferfv, %function
+hostcall_glClearBufferfv:
     mov x16, #273
     b .Lhostcall
-    .globl mdh_glClearBufferfi
-    .hidden mdh_glClearBufferfi
-    .type mdh_glClearBufferfi, %function
-mdh_glClearBufferfi:
+    .globl hostcall_glClearBufferfi
+    .hidden hostcall_glClearBufferfi
+    .type hostcall_glClearBufferfi, %function
+hostcall_glClearBufferfi:
     mov x16, #274
     b .Lhostcall
-    .globl mdh_glGetStringi
-    .hidden mdh_glGetStringi
-    .type mdh_glGetStringi, %function
-mdh_glGetStringi:
+    .globl hostcall_glGetStringi
+    .hidden hostcall_glGetStringi
+    .type hostcall_glGetStringi, %function
+hostcall_glGetStringi:
     mov x16, #275
     b .Lhostcall
-    .globl mdh_glCopyBufferSubData
-    .hidden mdh_glCopyBufferSubData
-    .type mdh_glCopyBufferSubData, %function
-mdh_glCopyBufferSubData:
+    .globl hostcall_glCopyBufferSubData
+    .hidden hostcall_glCopyBufferSubData
+    .type hostcall_glCopyBufferSubData, %function
+hostcall_glCopyBufferSubData:
     mov x16, #276
     b .Lhostcall
-    .globl mdh_glGetUniformIndices
-    .hidden mdh_glGetUniformIndices
-    .type mdh_glGetUniformIndices, %function
-mdh_glGetUniformIndices:
+    .globl hostcall_glGetUniformIndices
+    .hidden hostcall_glGetUniformIndices
+    .type hostcall_glGetUniformIndices, %function
+hostcall_glGetUniformIndices:
     mov x16, #277
     b .Lhostcall
-    .globl mdh_glGetActiveUniformsiv
-    .hidden mdh_glGetActiveUniformsiv
-    .type mdh_glGetActiveUniformsiv, %function
-mdh_glGetActiveUniformsiv:
+    .globl hostcall_glGetActiveUniformsiv
+    .hidden hostcall_glGetActiveUniformsiv
+    .type hostcall_glGetActiveUniformsiv, %function
+hostcall_glGetActiveUniformsiv:
     mov x16, #278
     b .Lhostcall
-    .globl mdh_glGetUniformBlockIndex
-    .hidden mdh_glGetUniformBlockIndex
-    .type mdh_glGetUniformBlockIndex, %function
-mdh_glGetUniformBlockIndex:
+    .globl hostcall_glGetUniformBlockIndex
+    .hidden hostcall_glGetUniformBlockIndex
+    .type hostcall_glGetUniformBlockIndex, %function
+hostcall_glGetUniformBlockIndex:
     mov x16, #279
     b .Lhostcall
-    .globl mdh_glGetActiveUniformBlockiv
-    .hidden mdh_glGetActiveUniformBlockiv
-    .type mdh_glGetActiveUniformBlockiv, %function
-mdh_glGetActiveUniformBlockiv:
+    .globl hostcall_glGetActiveUniformBlockiv
+    .hidden hostcall_glGetActiveUniformBlockiv
+    .type hostcall_glGetActiveUniformBlockiv, %function
+hostcall_glGetActiveUniformBlockiv:
     mov x16, #280
     b .Lhostcall
-    .globl mdh_glGetActiveUniformBlockName
-    .hidden mdh_glGetActiveUniformBlockName
-    .type mdh_glGetActiveUniformBlockName, %function
-mdh_glGetActiveUniformBlockName:
+    .globl hostcall_glGetActiveUniformBlockName
+    .hidden hostcall_glGetActiveUniformBlockName
+    .type hostcall_glGetActiveUniformBlockName, %function
+hostcall_glGetActiveUniformBlockName:
     mov x16, #281
     b .Lhostcall
-    .globl mdh_glUniformBlockBinding
-    .hidden mdh_glUniformBlockBinding
-    .type mdh_glUniformBlockBinding, %function
-mdh_glUniformBlockBinding:
+    .globl hostcall_glUniformBlockBinding
+    .hidden hostcall_glUniformBlockBinding
+    .type hostcall_glUniformBlockBinding, %function
+hostcall_glUniformBlockBinding:
     mov x16, #282
     b .Lhostcall
-    .globl mdh_glDrawArraysInstanced
-    .hidden mdh_glDrawArraysInstanced
-    .type mdh_glDrawArraysInstanced, %function
-mdh_glDrawArraysInstanced:
+    .globl hostcall_glDrawArraysInstanced
+    .hidden hostcall_glDrawArraysInstanced
+    .type hostcall_glDrawArraysInstanced, %function
+hostcall_glDrawArraysInstanced:
     mov x16, #283
     b .Lhostcall
-    .globl mdh_glDrawElementsInstanced
-    .hidden mdh_glDrawElementsInstanced
-    .type mdh_glDrawElementsInstanced, %function
-mdh_glDrawElementsInstanced:
+    .globl hostcall_glDrawElementsInstanced
+    .hidden hostcall_glDrawElementsInstanced
+    .type hostcall_glDrawElementsInstanced, %function
+hostcall_glDrawElementsInstanced:
     mov x16, #284
     b .Lhostcall
-    .globl mdh_glFenceSync
-    .hidden mdh_glFenceSync
-    .type mdh_glFenceSync, %function
-mdh_glFenceSync:
+    .globl hostcall_glFenceSync
+    .hidden hostcall_glFenceSync
+    .type hostcall_glFenceSync, %function
+hostcall_glFenceSync:
     mov x16, #285
     b .Lhostcall
-    .globl mdh_glIsSync
-    .hidden mdh_glIsSync
-    .type mdh_glIsSync, %function
-mdh_glIsSync:
+    .globl hostcall_glIsSync
+    .hidden hostcall_glIsSync
+    .type hostcall_glIsSync, %function
+hostcall_glIsSync:
     mov x16, #286
     b .Lhostcall
-    .globl mdh_glDeleteSync
-    .hidden mdh_glDeleteSync
-    .type mdh_glDeleteSync, %function
-mdh_glDeleteSync:
+    .globl hostcall_glDeleteSync
+    .hidden hostcall_glDeleteSync
+    .type hostcall_glDeleteSync, %function
+hostcall_glDeleteSync:
     mov x16, #287
     b .Lhostcall
-    .globl mdh_glClientWaitSync
-    .hidden mdh_glClientWaitSync
-    .type mdh_glClientWaitSync, %function
-mdh_glClientWaitSync:
+    .globl hostcall_glClientWaitSync
+    .hidden hostcall_glClientWaitSync
+    .type hostcall_glClientWaitSync, %function
+hostcall_glClientWaitSync:
     mov x16, #288
     b .Lhostcall
-    .globl mdh_glWaitSync
-    .hidden mdh_glWaitSync
-    .type mdh_glWaitSync, %function
-mdh_glWaitSync:
+    .globl hostcall_glWaitSync
+    .hidden hostcall_glWaitSync
+    .type hostcall_glWaitSync, %function
+hostcall_glWaitSync:
     mov x16, #289
     b .Lhostcall
-    .globl mdh_glGetInteger64v
-    .hidden mdh_glGetInteger64v
-    .type mdh_glGetInteger64v, %function
-mdh_glGetInteger64v:
+    .globl hostcall_glGetInteger64v
+    .hidden hostcall_glGetInteger64v
+    .type hostcall_glGetInteger64v, %function
+hostcall_glGetInteger64v:
     mov x16, #290
     b .Lhostcall
-    .globl mdh_glGetSynciv
-    .hidden mdh_glGetSynciv
-    .type mdh_glGetSynciv, %function
-mdh_glGetSynciv:
+    .globl hostcall_glGetSynciv
+    .hidden hostcall_glGetSynciv
+    .type hostcall_glGetSynciv, %function
+hostcall_glGetSynciv:
     mov x16, #291
     b .Lhostcall
-    .globl mdh_glGetInteger64i_v
-    .hidden mdh_glGetInteger64i_v
-    .type mdh_glGetInteger64i_v, %function
-mdh_glGetInteger64i_v:
+    .globl hostcall_glGetInteger64i_v
+    .hidden hostcall_glGetInteger64i_v
+    .type hostcall_glGetInteger64i_v, %function
+hostcall_glGetInteger64i_v:
     mov x16, #292
     b .Lhostcall
-    .globl mdh_glGetBufferParameteri64v
-    .hidden mdh_glGetBufferParameteri64v
-    .type mdh_glGetBufferParameteri64v, %function
-mdh_glGetBufferParameteri64v:
+    .globl hostcall_glGetBufferParameteri64v
+    .hidden hostcall_glGetBufferParameteri64v
+    .type hostcall_glGetBufferParameteri64v, %function
+hostcall_glGetBufferParameteri64v:
     mov x16, #293
     b .Lhostcall
-    .globl mdh_glGenSamplers
-    .hidden mdh_glGenSamplers
-    .type mdh_glGenSamplers, %function
-mdh_glGenSamplers:
+    .globl hostcall_glGenSamplers
+    .hidden hostcall_glGenSamplers
+    .type hostcall_glGenSamplers, %function
+hostcall_glGenSamplers:
     mov x16, #294
     b .Lhostcall
-    .globl mdh_glDeleteSamplers
-    .hidden mdh_glDeleteSamplers
-    .type mdh_glDeleteSamplers, %function
-mdh_glDeleteSamplers:
+    .globl hostcall_glDeleteSamplers
+    .hidden hostcall_glDeleteSamplers
+    .type hostcall_glDeleteSamplers, %function
+hostcall_glDeleteSamplers:
     mov x16, #295
     b .Lhostcall
-    .globl mdh_glIsSampler
-    .hidden mdh_glIsSampler
-    .type mdh_glIsSampler, %function
-mdh_glIsSampler:
+    .globl hostcall_glIsSampler
+    .hidden hostcall_glIsSampler
+    .type hostcall_glIsSampler, %function
+hostcall_glIsSampler:
     mov x16, #296
     b .Lhostcall
-    .globl mdh_glBindSampler
-    .hidden mdh_glBindSampler
-    .type mdh_glBindSampler, %function
-mdh_glBindSampler:
+    .globl hostcall_glBindSampler
+    .hidden hostcall_glBindSampler
+    .type hostcall_glBindSampler, %function
+hostcall_glBindSampler:
     mov x16, #297
     b .Lhostcall
-    .globl mdh_glSamplerParameteri
-    .hidden mdh_glSamplerParameteri
-    .type mdh_glSamplerParameteri, %function
-mdh_glSamplerParameteri:
+    .globl hostcall_glSamplerParameteri
+    .hidden hostcall_glSamplerParameteri
+    .type hostcall_glSamplerParameteri, %function
+hostcall_glSamplerParameteri:
     mov x16, #298
     b .Lhostcall
-    .globl mdh_glSamplerParameteriv
-    .hidden mdh_glSamplerParameteriv
-    .type mdh_glSamplerParameteriv, %function
-mdh_glSamplerParameteriv:
+    .globl hostcall_glSamplerParameteriv
+    .hidden hostcall_glSamplerParameteriv
+    .type hostcall_glSamplerParameteriv, %function
+hostcall_glSamplerParameteriv:
     mov x16, #299
     b .Lhostcall
-    .globl mdh_glSamplerParameterf
-    .hidden mdh_glSamplerParameterf
-    .type mdh_glSamplerParameterf, %function
-mdh_glSamplerParameterf:
+    .globl hostcall_glSamplerParameterf
+    .hidden hostcall_glSamplerParameterf
+    .type hostcall_glSamplerParameterf, %function
+hostcall_glSamplerParameterf:
     mov x16, #300
     b .Lhostcall
-    .globl mdh_glSamplerParameterfv
-    .hidden mdh_glSamplerParameterfv
-    .type mdh_glSamplerParameterfv, %function
-mdh_glSamplerParameterfv:
+    .globl hostcall_glSamplerParameterfv
+    .hidden hostcall_glSamplerParameterfv
+    .type hostcall_glSamplerParameterfv, %function
+hostcall_glSamplerParameterfv:
     mov x16, #301
     b .Lhostcall
-    .globl mdh_glGetSamplerParameteriv
-    .hidden mdh_glGetSamplerParameteriv
-    .type mdh_glGetSamplerParameteriv, %function
-mdh_glGetSamplerParameteriv:
+    .globl hostcall_glGetSamplerParameteriv
+    .hidden hostcall_glGetSamplerParameteriv
+    .type hostcall_glGetSamplerParameteriv, %function
+hostcall_glGetSamplerParameteriv:
     mov x16, #302
     b .Lhostcall
-    .globl mdh_glGetSamplerParameterfv
-    .hidden mdh_glGetSamplerParameterfv
-    .type mdh_glGetSamplerParameterfv, %function
-mdh_glGetSamplerParameterfv:
+    .globl hostcall_glGetSamplerParameterfv
+    .hidden hostcall_glGetSamplerParameterfv
+    .type hostcall_glGetSamplerParameterfv, %function
+hostcall_glGetSamplerParameterfv:
     mov x16, #303
     b .Lhostcall
-    .globl mdh_glVertexAttribDivisor
-    .hidden mdh_glVertexAttribDivisor
-    .type mdh_glVertexAttribDivisor, %function
-mdh_glVertexAttribDivisor:
+    .globl hostcall_glVertexAttribDivisor
+    .hidden hostcall_glVertexAttribDivisor
+    .type hostcall_glVertexAttribDivisor, %function
+hostcall_glVertexAttribDivisor:
     mov x16, #304
     b .Lhostcall
-    .globl mdh_glBindTransformFeedback
-    .hidden mdh_glBindTransformFeedback
-    .type mdh_glBindTransformFeedback, %function
-mdh_glBindTransformFeedback:
+    .globl hostcall_glBindTransformFeedback
+    .hidden hostcall_glBindTransformFeedback
+    .type hostcall_glBindTransformFeedback, %function
+hostcall_glBindTransformFeedback:
     mov x16, #305
     b .Lhostcall
-    .globl mdh_glDeleteTransformFeedbacks
-    .hidden mdh_glDeleteTransformFeedbacks
-    .type mdh_glDeleteTransformFeedbacks, %function
-mdh_glDeleteTransformFeedbacks:
+    .globl hostcall_glDeleteTransformFeedbacks
+    .hidden hostcall_glDeleteTransformFeedbacks
+    .type hostcall_glDeleteTransformFeedbacks, %function
+hostcall_glDeleteTransformFeedbacks:
     mov x16, #306
     b .Lhostcall
-    .globl mdh_glGenTransformFeedbacks
-    .hidden mdh_glGenTransformFeedbacks
-    .type mdh_glGenTransformFeedbacks, %function
-mdh_glGenTransformFeedbacks:
+    .globl hostcall_glGenTransformFeedbacks
+    .hidden hostcall_glGenTransformFeedbacks
+    .type hostcall_glGenTransformFeedbacks, %function
+hostcall_glGenTransformFeedbacks:
     mov x16, #307
     b .Lhostcall
-    .globl mdh_glIsTransformFeedback
-    .hidden mdh_glIsTransformFeedback
-    .type mdh_glIsTransformFeedback, %function
-mdh_glIsTransformFeedback:
+    .globl hostcall_glIsTransformFeedback
+    .hidden hostcall_glIsTransformFeedback
+    .type hostcall_glIsTransformFeedback, %function
+hostcall_glIsTransformFeedback:
     mov x16, #308
     b .Lhostcall
-    .globl mdh_glPauseTransformFeedback
-    .hidden mdh_glPauseTransformFeedback
-    .type mdh_glPauseTransformFeedback, %function
-mdh_glPauseTransformFeedback:
+    .globl hostcall_glPauseTransformFeedback
+    .hidden hostcall_glPauseTransformFeedback
+    .type hostcall_glPauseTransformFeedback, %function
+hostcall_glPauseTransformFeedback:
     mov x16, #309
     b .Lhostcall
-    .globl mdh_glResumeTransformFeedback
-    .hidden mdh_glResumeTransformFeedback
-    .type mdh_glResumeTransformFeedback, %function
-mdh_glResumeTransformFeedback:
+    .globl hostcall_glResumeTransformFeedback
+    .hidden hostcall_glResumeTransformFeedback
+    .type hostcall_glResumeTransformFeedback, %function
+hostcall_glResumeTransformFeedback:
     mov x16, #310
     b .Lhostcall
-    .globl mdh_glGetProgramBinary
-    .hidden mdh_glGetProgramBinary
-    .type mdh_glGetProgramBinary, %function
-mdh_glGetProgramBinary:
+    .globl hostcall_glGetProgramBinary
+    .hidden hostcall_glGetProgramBinary
+    .type hostcall_glGetProgramBinary, %function
+hostcall_glGetProgramBinary:
     mov x16, #311
     b .Lhostcall
-    .globl mdh_glProgramBinary
-    .hidden mdh_glProgramBinary
-    .type mdh_glProgramBinary, %function
-mdh_glProgramBinary:
+    .globl hostcall_glProgramBinary
+    .hidden hostcall_glProgramBinary
+    .type hostcall_glProgramBinary, %function
+hostcall_glProgramBinary:
     mov x16, #312
     b .Lhostcall
-    .globl mdh_glProgramParameteri
-    .hidden mdh_glProgramParameteri
-    .type mdh_glProgramParameteri, %function
-mdh_glProgramParameteri:
+    .globl hostcall_glProgramParameteri
+    .hidden hostcall_glProgramParameteri
+    .type hostcall_glProgramParameteri, %function
+hostcall_glProgramParameteri:
     mov x16, #313
     b .Lhostcall
-    .globl mdh_glInvalidateFramebuffer
-    .hidden mdh_glInvalidateFramebuffer
-    .type mdh_glInvalidateFramebuffer, %function
-mdh_glInvalidateFramebuffer:
+    .globl hostcall_glInvalidateFramebuffer
+    .hidden hostcall_glInvalidateFramebuffer
+    .type hostcall_glInvalidateFramebuffer, %function
+hostcall_glInvalidateFramebuffer:
     mov x16, #314
     b .Lhostcall
-    .globl mdh_glInvalidateSubFramebuffer
-    .hidden mdh_glInvalidateSubFramebuffer
-    .type mdh_glInvalidateSubFramebuffer, %function
-mdh_glInvalidateSubFramebuffer:
+    .globl hostcall_glInvalidateSubFramebuffer
+    .hidden hostcall_glInvalidateSubFramebuffer
+    .type hostcall_glInvalidateSubFramebuffer, %function
+hostcall_glInvalidateSubFramebuffer:
     mov x16, #315
     b .Lhostcall
-    .globl mdh_glTexStorage2D
-    .hidden mdh_glTexStorage2D
-    .type mdh_glTexStorage2D, %function
-mdh_glTexStorage2D:
+    .globl hostcall_glTexStorage2D
+    .hidden hostcall_glTexStorage2D
+    .type hostcall_glTexStorage2D, %function
+hostcall_glTexStorage2D:
     mov x16, #316
     b .Lhostcall
-    .globl mdh_glTexStorage3D
-    .hidden mdh_glTexStorage3D
-    .type mdh_glTexStorage3D, %function
-mdh_glTexStorage3D:
+    .globl hostcall_glTexStorage3D
+    .hidden hostcall_glTexStorage3D
+    .type hostcall_glTexStorage3D, %function
+hostcall_glTexStorage3D:
     mov x16, #317
     b .Lhostcall
-    .globl mdh_glGetInternalformativ
-    .hidden mdh_glGetInternalformativ
-    .type mdh_glGetInternalformativ, %function
-mdh_glGetInternalformativ:
+    .globl hostcall_glGetInternalformativ
+    .hidden hostcall_glGetInternalformativ
+    .type hostcall_glGetInternalformativ, %function
+hostcall_glGetInternalformativ:
     mov x16, #318
     b .Lhostcall
-    .globl mdh_glDispatchCompute
-    .hidden mdh_glDispatchCompute
-    .type mdh_glDispatchCompute, %function
-mdh_glDispatchCompute:
+    .globl hostcall_glDispatchCompute
+    .hidden hostcall_glDispatchCompute
+    .type hostcall_glDispatchCompute, %function
+hostcall_glDispatchCompute:
     mov x16, #319
     b .Lhostcall
-    .globl mdh_glDispatchComputeIndirect
-    .hidden mdh_glDispatchComputeIndirect
-    .type mdh_glDispatchComputeIndirect, %function
-mdh_glDispatchComputeIndirect:
+    .globl hostcall_glDispatchComputeIndirect
+    .hidden hostcall_glDispatchComputeIndirect
+    .type hostcall_glDispatchComputeIndirect, %function
+hostcall_glDispatchComputeIndirect:
     mov x16, #320
     b .Lhostcall
-    .globl mdh_glDrawArraysIndirect
-    .hidden mdh_glDrawArraysIndirect
-    .type mdh_glDrawArraysIndirect, %function
-mdh_glDrawArraysIndirect:
+    .globl hostcall_glDrawArraysIndirect
+    .hidden hostcall_glDrawArraysIndirect
+    .type hostcall_glDrawArraysIndirect, %function
+hostcall_glDrawArraysIndirect:
     mov x16, #321
     b .Lhostcall
-    .globl mdh_glDrawElementsIndirect
-    .hidden mdh_glDrawElementsIndirect
-    .type mdh_glDrawElementsIndirect, %function
-mdh_glDrawElementsIndirect:
+    .globl hostcall_glDrawElementsIndirect
+    .hidden hostcall_glDrawElementsIndirect
+    .type hostcall_glDrawElementsIndirect, %function
+hostcall_glDrawElementsIndirect:
     mov x16, #322
     b .Lhostcall
-    .globl mdh_glFramebufferParameteri
-    .hidden mdh_glFramebufferParameteri
-    .type mdh_glFramebufferParameteri, %function
-mdh_glFramebufferParameteri:
+    .globl hostcall_glFramebufferParameteri
+    .hidden hostcall_glFramebufferParameteri
+    .type hostcall_glFramebufferParameteri, %function
+hostcall_glFramebufferParameteri:
     mov x16, #323
     b .Lhostcall
-    .globl mdh_glGetFramebufferParameteriv
-    .hidden mdh_glGetFramebufferParameteriv
-    .type mdh_glGetFramebufferParameteriv, %function
-mdh_glGetFramebufferParameteriv:
+    .globl hostcall_glGetFramebufferParameteriv
+    .hidden hostcall_glGetFramebufferParameteriv
+    .type hostcall_glGetFramebufferParameteriv, %function
+hostcall_glGetFramebufferParameteriv:
     mov x16, #324
     b .Lhostcall
-    .globl mdh_glGetProgramInterfaceiv
-    .hidden mdh_glGetProgramInterfaceiv
-    .type mdh_glGetProgramInterfaceiv, %function
-mdh_glGetProgramInterfaceiv:
+    .globl hostcall_glGetProgramInterfaceiv
+    .hidden hostcall_glGetProgramInterfaceiv
+    .type hostcall_glGetProgramInterfaceiv, %function
+hostcall_glGetProgramInterfaceiv:
     mov x16, #325
     b .Lhostcall
-    .globl mdh_glGetProgramResourceIndex
-    .hidden mdh_glGetProgramResourceIndex
-    .type mdh_glGetProgramResourceIndex, %function
-mdh_glGetProgramResourceIndex:
+    .globl hostcall_glGetProgramResourceIndex
+    .hidden hostcall_glGetProgramResourceIndex
+    .type hostcall_glGetProgramResourceIndex, %function
+hostcall_glGetProgramResourceIndex:
     mov x16, #326
     b .Lhostcall
-    .globl mdh_glGetProgramResourceName
-    .hidden mdh_glGetProgramResourceName
-    .type mdh_glGetProgramResourceName, %function
-mdh_glGetProgramResourceName:
+    .globl hostcall_glGetProgramResourceName
+    .hidden hostcall_glGetProgramResourceName
+    .type hostcall_glGetProgramResourceName, %function
+hostcall_glGetProgramResourceName:
     mov x16, #327
     b .Lhostcall
-    .globl mdh_glGetProgramResourceiv
-    .hidden mdh_glGetProgramResourceiv
-    .type mdh_glGetProgramResourceiv, %function
-mdh_glGetProgramResourceiv:
+    .globl hostcall_glGetProgramResourceiv
+    .hidden hostcall_glGetProgramResourceiv
+    .type hostcall_glGetProgramResourceiv, %function
+hostcall_glGetProgramResourceiv:
     mov x16, #328
     b .Lhostcall
-    .globl mdh_glGetProgramResourceLocation
-    .hidden mdh_glGetProgramResourceLocation
-    .type mdh_glGetProgramResourceLocation, %function
-mdh_glGetProgramResourceLocation:
+    .globl hostcall_glGetProgramResourceLocation
+    .hidden hostcall_glGetProgramResourceLocation
+    .type hostcall_glGetProgramResourceLocation, %function
+hostcall_glGetProgramResourceLocation:
     mov x16, #329
     b .Lhostcall
-    .globl mdh_glUseProgramStages
-    .hidden mdh_glUseProgramStages
-    .type mdh_glUseProgramStages, %function
-mdh_glUseProgramStages:
+    .globl hostcall_glUseProgramStages
+    .hidden hostcall_glUseProgramStages
+    .type hostcall_glUseProgramStages, %function
+hostcall_glUseProgramStages:
     mov x16, #330
     b .Lhostcall
-    .globl mdh_glActiveShaderProgram
-    .hidden mdh_glActiveShaderProgram
-    .type mdh_glActiveShaderProgram, %function
-mdh_glActiveShaderProgram:
+    .globl hostcall_glActiveShaderProgram
+    .hidden hostcall_glActiveShaderProgram
+    .type hostcall_glActiveShaderProgram, %function
+hostcall_glActiveShaderProgram:
     mov x16, #331
     b .Lhostcall
-    .globl mdh_glCreateShaderProgramv
-    .hidden mdh_glCreateShaderProgramv
-    .type mdh_glCreateShaderProgramv, %function
-mdh_glCreateShaderProgramv:
+    .globl hostcall_glCreateShaderProgramv
+    .hidden hostcall_glCreateShaderProgramv
+    .type hostcall_glCreateShaderProgramv, %function
+hostcall_glCreateShaderProgramv:
     mov x16, #332
     b .Lhostcall
-    .globl mdh_glBindProgramPipeline
-    .hidden mdh_glBindProgramPipeline
-    .type mdh_glBindProgramPipeline, %function
-mdh_glBindProgramPipeline:
+    .globl hostcall_glBindProgramPipeline
+    .hidden hostcall_glBindProgramPipeline
+    .type hostcall_glBindProgramPipeline, %function
+hostcall_glBindProgramPipeline:
     mov x16, #333
     b .Lhostcall
-    .globl mdh_glDeleteProgramPipelines
-    .hidden mdh_glDeleteProgramPipelines
-    .type mdh_glDeleteProgramPipelines, %function
-mdh_glDeleteProgramPipelines:
+    .globl hostcall_glDeleteProgramPipelines
+    .hidden hostcall_glDeleteProgramPipelines
+    .type hostcall_glDeleteProgramPipelines, %function
+hostcall_glDeleteProgramPipelines:
     mov x16, #334
     b .Lhostcall
-    .globl mdh_glGenProgramPipelines
-    .hidden mdh_glGenProgramPipelines
-    .type mdh_glGenProgramPipelines, %function
-mdh_glGenProgramPipelines:
+    .globl hostcall_glGenProgramPipelines
+    .hidden hostcall_glGenProgramPipelines
+    .type hostcall_glGenProgramPipelines, %function
+hostcall_glGenProgramPipelines:
     mov x16, #335
     b .Lhostcall
-    .globl mdh_glIsProgramPipeline
-    .hidden mdh_glIsProgramPipeline
-    .type mdh_glIsProgramPipeline, %function
-mdh_glIsProgramPipeline:
+    .globl hostcall_glIsProgramPipeline
+    .hidden hostcall_glIsProgramPipeline
+    .type hostcall_glIsProgramPipeline, %function
+hostcall_glIsProgramPipeline:
     mov x16, #336
     b .Lhostcall
-    .globl mdh_glGetProgramPipelineiv
-    .hidden mdh_glGetProgramPipelineiv
-    .type mdh_glGetProgramPipelineiv, %function
-mdh_glGetProgramPipelineiv:
+    .globl hostcall_glGetProgramPipelineiv
+    .hidden hostcall_glGetProgramPipelineiv
+    .type hostcall_glGetProgramPipelineiv, %function
+hostcall_glGetProgramPipelineiv:
     mov x16, #337
     b .Lhostcall
-    .globl mdh_glProgramUniform1i
-    .hidden mdh_glProgramUniform1i
-    .type mdh_glProgramUniform1i, %function
-mdh_glProgramUniform1i:
+    .globl hostcall_glProgramUniform1i
+    .hidden hostcall_glProgramUniform1i
+    .type hostcall_glProgramUniform1i, %function
+hostcall_glProgramUniform1i:
     mov x16, #338
     b .Lhostcall
-    .globl mdh_glProgramUniform2i
-    .hidden mdh_glProgramUniform2i
-    .type mdh_glProgramUniform2i, %function
-mdh_glProgramUniform2i:
+    .globl hostcall_glProgramUniform2i
+    .hidden hostcall_glProgramUniform2i
+    .type hostcall_glProgramUniform2i, %function
+hostcall_glProgramUniform2i:
     mov x16, #339
     b .Lhostcall
-    .globl mdh_glProgramUniform3i
-    .hidden mdh_glProgramUniform3i
-    .type mdh_glProgramUniform3i, %function
-mdh_glProgramUniform3i:
+    .globl hostcall_glProgramUniform3i
+    .hidden hostcall_glProgramUniform3i
+    .type hostcall_glProgramUniform3i, %function
+hostcall_glProgramUniform3i:
     mov x16, #340
     b .Lhostcall
-    .globl mdh_glProgramUniform4i
-    .hidden mdh_glProgramUniform4i
-    .type mdh_glProgramUniform4i, %function
-mdh_glProgramUniform4i:
+    .globl hostcall_glProgramUniform4i
+    .hidden hostcall_glProgramUniform4i
+    .type hostcall_glProgramUniform4i, %function
+hostcall_glProgramUniform4i:
     mov x16, #341
     b .Lhostcall
-    .globl mdh_glProgramUniform1ui
-    .hidden mdh_glProgramUniform1ui
-    .type mdh_glProgramUniform1ui, %function
-mdh_glProgramUniform1ui:
+    .globl hostcall_glProgramUniform1ui
+    .hidden hostcall_glProgramUniform1ui
+    .type hostcall_glProgramUniform1ui, %function
+hostcall_glProgramUniform1ui:
     mov x16, #342
     b .Lhostcall
-    .globl mdh_glProgramUniform2ui
-    .hidden mdh_glProgramUniform2ui
-    .type mdh_glProgramUniform2ui, %function
-mdh_glProgramUniform2ui:
+    .globl hostcall_glProgramUniform2ui
+    .hidden hostcall_glProgramUniform2ui
+    .type hostcall_glProgramUniform2ui, %function
+hostcall_glProgramUniform2ui:
     mov x16, #343
     b .Lhostcall
-    .globl mdh_glProgramUniform3ui
-    .hidden mdh_glProgramUniform3ui
-    .type mdh_glProgramUniform3ui, %function
-mdh_glProgramUniform3ui:
+    .globl hostcall_glProgramUniform3ui
+    .hidden hostcall_glProgramUniform3ui
+    .type hostcall_glProgramUniform3ui, %function
+hostcall_glProgramUniform3ui:
     mov x16, #344
     b .Lhostcall
-    .globl mdh_glProgramUniform4ui
-    .hidden mdh_glProgramUniform4ui
-    .type mdh_glProgramUniform4ui, %function
-mdh_glProgramUniform4ui:
+    .globl hostcall_glProgramUniform4ui
+    .hidden hostcall_glProgramUniform4ui
+    .type hostcall_glProgramUniform4ui, %function
+hostcall_glProgramUniform4ui:
     mov x16, #345
     b .Lhostcall
-    .globl mdh_glProgramUniform1f
-    .hidden mdh_glProgramUniform1f
-    .type mdh_glProgramUniform1f, %function
-mdh_glProgramUniform1f:
+    .globl hostcall_glProgramUniform1f
+    .hidden hostcall_glProgramUniform1f
+    .type hostcall_glProgramUniform1f, %function
+hostcall_glProgramUniform1f:
     mov x16, #346
     b .Lhostcall
-    .globl mdh_glProgramUniform2f
-    .hidden mdh_glProgramUniform2f
-    .type mdh_glProgramUniform2f, %function
-mdh_glProgramUniform2f:
+    .globl hostcall_glProgramUniform2f
+    .hidden hostcall_glProgramUniform2f
+    .type hostcall_glProgramUniform2f, %function
+hostcall_glProgramUniform2f:
     mov x16, #347
     b .Lhostcall
-    .globl mdh_glProgramUniform3f
-    .hidden mdh_glProgramUniform3f
-    .type mdh_glProgramUniform3f, %function
-mdh_glProgramUniform3f:
+    .globl hostcall_glProgramUniform3f
+    .hidden hostcall_glProgramUniform3f
+    .type hostcall_glProgramUniform3f, %function
+hostcall_glProgramUniform3f:
     mov x16, #348
     b .Lhostcall
-    .globl mdh_glProgramUniform4f
-    .hidden mdh_glProgramUniform4f
-    .type mdh_glProgramUniform4f, %function
-mdh_glProgramUniform4f:
+    .globl hostcall_glProgramUniform4f
+    .hidden hostcall_glProgramUniform4f
+    .type hostcall_glProgramUniform4f, %function
+hostcall_glProgramUniform4f:
     mov x16, #349
     b .Lhostcall
-    .globl mdh_glProgramUniform1iv
-    .hidden mdh_glProgramUniform1iv
-    .type mdh_glProgramUniform1iv, %function
-mdh_glProgramUniform1iv:
+    .globl hostcall_glProgramUniform1iv
+    .hidden hostcall_glProgramUniform1iv
+    .type hostcall_glProgramUniform1iv, %function
+hostcall_glProgramUniform1iv:
     mov x16, #350
     b .Lhostcall
-    .globl mdh_glProgramUniform2iv
-    .hidden mdh_glProgramUniform2iv
-    .type mdh_glProgramUniform2iv, %function
-mdh_glProgramUniform2iv:
+    .globl hostcall_glProgramUniform2iv
+    .hidden hostcall_glProgramUniform2iv
+    .type hostcall_glProgramUniform2iv, %function
+hostcall_glProgramUniform2iv:
     mov x16, #351
     b .Lhostcall
-    .globl mdh_glProgramUniform3iv
-    .hidden mdh_glProgramUniform3iv
-    .type mdh_glProgramUniform3iv, %function
-mdh_glProgramUniform3iv:
+    .globl hostcall_glProgramUniform3iv
+    .hidden hostcall_glProgramUniform3iv
+    .type hostcall_glProgramUniform3iv, %function
+hostcall_glProgramUniform3iv:
     mov x16, #352
     b .Lhostcall
-    .globl mdh_glProgramUniform4iv
-    .hidden mdh_glProgramUniform4iv
-    .type mdh_glProgramUniform4iv, %function
-mdh_glProgramUniform4iv:
+    .globl hostcall_glProgramUniform4iv
+    .hidden hostcall_glProgramUniform4iv
+    .type hostcall_glProgramUniform4iv, %function
+hostcall_glProgramUniform4iv:
     mov x16, #353
     b .Lhostcall
-    .globl mdh_glProgramUniform1uiv
-    .hidden mdh_glProgramUniform1uiv
-    .type mdh_glProgramUniform1uiv, %function
-mdh_glProgramUniform1uiv:
+    .globl hostcall_glProgramUniform1uiv
+    .hidden hostcall_glProgramUniform1uiv
+    .type hostcall_glProgramUniform1uiv, %function
+hostcall_glProgramUniform1uiv:
     mov x16, #354
     b .Lhostcall
-    .globl mdh_glProgramUniform2uiv
-    .hidden mdh_glProgramUniform2uiv
-    .type mdh_glProgramUniform2uiv, %function
-mdh_glProgramUniform2uiv:
+    .globl hostcall_glProgramUniform2uiv
+    .hidden hostcall_glProgramUniform2uiv
+    .type hostcall_glProgramUniform2uiv, %function
+hostcall_glProgramUniform2uiv:
     mov x16, #355
     b .Lhostcall
-    .globl mdh_glProgramUniform3uiv
-    .hidden mdh_glProgramUniform3uiv
-    .type mdh_glProgramUniform3uiv, %function
-mdh_glProgramUniform3uiv:
+    .globl hostcall_glProgramUniform3uiv
+    .hidden hostcall_glProgramUniform3uiv
+    .type hostcall_glProgramUniform3uiv, %function
+hostcall_glProgramUniform3uiv:
     mov x16, #356
     b .Lhostcall
-    .globl mdh_glProgramUniform4uiv
-    .hidden mdh_glProgramUniform4uiv
-    .type mdh_glProgramUniform4uiv, %function
-mdh_glProgramUniform4uiv:
+    .globl hostcall_glProgramUniform4uiv
+    .hidden hostcall_glProgramUniform4uiv
+    .type hostcall_glProgramUniform4uiv, %function
+hostcall_glProgramUniform4uiv:
     mov x16, #357
     b .Lhostcall
-    .globl mdh_glProgramUniform1fv
-    .hidden mdh_glProgramUniform1fv
-    .type mdh_glProgramUniform1fv, %function
-mdh_glProgramUniform1fv:
+    .globl hostcall_glProgramUniform1fv
+    .hidden hostcall_glProgramUniform1fv
+    .type hostcall_glProgramUniform1fv, %function
+hostcall_glProgramUniform1fv:
     mov x16, #358
     b .Lhostcall
-    .globl mdh_glProgramUniform2fv
-    .hidden mdh_glProgramUniform2fv
-    .type mdh_glProgramUniform2fv, %function
-mdh_glProgramUniform2fv:
+    .globl hostcall_glProgramUniform2fv
+    .hidden hostcall_glProgramUniform2fv
+    .type hostcall_glProgramUniform2fv, %function
+hostcall_glProgramUniform2fv:
     mov x16, #359
     b .Lhostcall
-    .globl mdh_glProgramUniform3fv
-    .hidden mdh_glProgramUniform3fv
-    .type mdh_glProgramUniform3fv, %function
-mdh_glProgramUniform3fv:
+    .globl hostcall_glProgramUniform3fv
+    .hidden hostcall_glProgramUniform3fv
+    .type hostcall_glProgramUniform3fv, %function
+hostcall_glProgramUniform3fv:
     mov x16, #360
     b .Lhostcall
-    .globl mdh_glProgramUniform4fv
-    .hidden mdh_glProgramUniform4fv
-    .type mdh_glProgramUniform4fv, %function
-mdh_glProgramUniform4fv:
+    .globl hostcall_glProgramUniform4fv
+    .hidden hostcall_glProgramUniform4fv
+    .type hostcall_glProgramUniform4fv, %function
+hostcall_glProgramUniform4fv:
     mov x16, #361
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix2fv
-    .hidden mdh_glProgramUniformMatrix2fv
-    .type mdh_glProgramUniformMatrix2fv, %function
-mdh_glProgramUniformMatrix2fv:
+    .globl hostcall_glProgramUniformMatrix2fv
+    .hidden hostcall_glProgramUniformMatrix2fv
+    .type hostcall_glProgramUniformMatrix2fv, %function
+hostcall_glProgramUniformMatrix2fv:
     mov x16, #362
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix3fv
-    .hidden mdh_glProgramUniformMatrix3fv
-    .type mdh_glProgramUniformMatrix3fv, %function
-mdh_glProgramUniformMatrix3fv:
+    .globl hostcall_glProgramUniformMatrix3fv
+    .hidden hostcall_glProgramUniformMatrix3fv
+    .type hostcall_glProgramUniformMatrix3fv, %function
+hostcall_glProgramUniformMatrix3fv:
     mov x16, #363
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix4fv
-    .hidden mdh_glProgramUniformMatrix4fv
-    .type mdh_glProgramUniformMatrix4fv, %function
-mdh_glProgramUniformMatrix4fv:
+    .globl hostcall_glProgramUniformMatrix4fv
+    .hidden hostcall_glProgramUniformMatrix4fv
+    .type hostcall_glProgramUniformMatrix4fv, %function
+hostcall_glProgramUniformMatrix4fv:
     mov x16, #364
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix2x3fv
-    .hidden mdh_glProgramUniformMatrix2x3fv
-    .type mdh_glProgramUniformMatrix2x3fv, %function
-mdh_glProgramUniformMatrix2x3fv:
+    .globl hostcall_glProgramUniformMatrix2x3fv
+    .hidden hostcall_glProgramUniformMatrix2x3fv
+    .type hostcall_glProgramUniformMatrix2x3fv, %function
+hostcall_glProgramUniformMatrix2x3fv:
     mov x16, #365
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix3x2fv
-    .hidden mdh_glProgramUniformMatrix3x2fv
-    .type mdh_glProgramUniformMatrix3x2fv, %function
-mdh_glProgramUniformMatrix3x2fv:
+    .globl hostcall_glProgramUniformMatrix3x2fv
+    .hidden hostcall_glProgramUniformMatrix3x2fv
+    .type hostcall_glProgramUniformMatrix3x2fv, %function
+hostcall_glProgramUniformMatrix3x2fv:
     mov x16, #366
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix2x4fv
-    .hidden mdh_glProgramUniformMatrix2x4fv
-    .type mdh_glProgramUniformMatrix2x4fv, %function
-mdh_glProgramUniformMatrix2x4fv:
+    .globl hostcall_glProgramUniformMatrix2x4fv
+    .hidden hostcall_glProgramUniformMatrix2x4fv
+    .type hostcall_glProgramUniformMatrix2x4fv, %function
+hostcall_glProgramUniformMatrix2x4fv:
     mov x16, #367
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix4x2fv
-    .hidden mdh_glProgramUniformMatrix4x2fv
-    .type mdh_glProgramUniformMatrix4x2fv, %function
-mdh_glProgramUniformMatrix4x2fv:
+    .globl hostcall_glProgramUniformMatrix4x2fv
+    .hidden hostcall_glProgramUniformMatrix4x2fv
+    .type hostcall_glProgramUniformMatrix4x2fv, %function
+hostcall_glProgramUniformMatrix4x2fv:
     mov x16, #368
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix3x4fv
-    .hidden mdh_glProgramUniformMatrix3x4fv
-    .type mdh_glProgramUniformMatrix3x4fv, %function
-mdh_glProgramUniformMatrix3x4fv:
+    .globl hostcall_glProgramUniformMatrix3x4fv
+    .hidden hostcall_glProgramUniformMatrix3x4fv
+    .type hostcall_glProgramUniformMatrix3x4fv, %function
+hostcall_glProgramUniformMatrix3x4fv:
     mov x16, #369
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix4x3fv
-    .hidden mdh_glProgramUniformMatrix4x3fv
-    .type mdh_glProgramUniformMatrix4x3fv, %function
-mdh_glProgramUniformMatrix4x3fv:
+    .globl hostcall_glProgramUniformMatrix4x3fv
+    .hidden hostcall_glProgramUniformMatrix4x3fv
+    .type hostcall_glProgramUniformMatrix4x3fv, %function
+hostcall_glProgramUniformMatrix4x3fv:
     mov x16, #370
     b .Lhostcall
-    .globl mdh_glValidateProgramPipeline
-    .hidden mdh_glValidateProgramPipeline
-    .type mdh_glValidateProgramPipeline, %function
-mdh_glValidateProgramPipeline:
+    .globl hostcall_glValidateProgramPipeline
+    .hidden hostcall_glValidateProgramPipeline
+    .type hostcall_glValidateProgramPipeline, %function
+hostcall_glValidateProgramPipeline:
     mov x16, #371
     b .Lhostcall
-    .globl mdh_glGetProgramPipelineInfoLog
-    .hidden mdh_glGetProgramPipelineInfoLog
-    .type mdh_glGetProgramPipelineInfoLog, %function
-mdh_glGetProgramPipelineInfoLog:
+    .globl hostcall_glGetProgramPipelineInfoLog
+    .hidden hostcall_glGetProgramPipelineInfoLog
+    .type hostcall_glGetProgramPipelineInfoLog, %function
+hostcall_glGetProgramPipelineInfoLog:
     mov x16, #372
     b .Lhostcall
-    .globl mdh_glBindImageTexture
-    .hidden mdh_glBindImageTexture
-    .type mdh_glBindImageTexture, %function
-mdh_glBindImageTexture:
+    .globl hostcall_glBindImageTexture
+    .hidden hostcall_glBindImageTexture
+    .type hostcall_glBindImageTexture, %function
+hostcall_glBindImageTexture:
     mov x16, #373
     b .Lhostcall
-    .globl mdh_glGetBooleani_v
-    .hidden mdh_glGetBooleani_v
-    .type mdh_glGetBooleani_v, %function
-mdh_glGetBooleani_v:
+    .globl hostcall_glGetBooleani_v
+    .hidden hostcall_glGetBooleani_v
+    .type hostcall_glGetBooleani_v, %function
+hostcall_glGetBooleani_v:
     mov x16, #374
     b .Lhostcall
-    .globl mdh_glMemoryBarrier
-    .hidden mdh_glMemoryBarrier
-    .type mdh_glMemoryBarrier, %function
-mdh_glMemoryBarrier:
+    .globl hostcall_glMemoryBarrier
+    .hidden hostcall_glMemoryBarrier
+    .type hostcall_glMemoryBarrier, %function
+hostcall_glMemoryBarrier:
     mov x16, #375
     b .Lhostcall
-    .globl mdh_glMemoryBarrierByRegion
-    .hidden mdh_glMemoryBarrierByRegion
-    .type mdh_glMemoryBarrierByRegion, %function
-mdh_glMemoryBarrierByRegion:
+    .globl hostcall_glMemoryBarrierByRegion
+    .hidden hostcall_glMemoryBarrierByRegion
+    .type hostcall_glMemoryBarrierByRegion, %function
+hostcall_glMemoryBarrierByRegion:
     mov x16, #376
     b .Lhostcall
-    .globl mdh_glTexStorage2DMultisample
-    .hidden mdh_glTexStorage2DMultisample
-    .type mdh_glTexStorage2DMultisample, %function
-mdh_glTexStorage2DMultisample:
+    .globl hostcall_glTexStorage2DMultisample
+    .hidden hostcall_glTexStorage2DMultisample
+    .type hostcall_glTexStorage2DMultisample, %function
+hostcall_glTexStorage2DMultisample:
     mov x16, #377
     b .Lhostcall
-    .globl mdh_glGetMultisamplefv
-    .hidden mdh_glGetMultisamplefv
-    .type mdh_glGetMultisamplefv, %function
-mdh_glGetMultisamplefv:
+    .globl hostcall_glGetMultisamplefv
+    .hidden hostcall_glGetMultisamplefv
+    .type hostcall_glGetMultisamplefv, %function
+hostcall_glGetMultisamplefv:
     mov x16, #378
     b .Lhostcall
-    .globl mdh_glSampleMaski
-    .hidden mdh_glSampleMaski
-    .type mdh_glSampleMaski, %function
-mdh_glSampleMaski:
+    .globl hostcall_glSampleMaski
+    .hidden hostcall_glSampleMaski
+    .type hostcall_glSampleMaski, %function
+hostcall_glSampleMaski:
     mov x16, #379
     b .Lhostcall
-    .globl mdh_glGetTexLevelParameteriv
-    .hidden mdh_glGetTexLevelParameteriv
-    .type mdh_glGetTexLevelParameteriv, %function
-mdh_glGetTexLevelParameteriv:
+    .globl hostcall_glGetTexLevelParameteriv
+    .hidden hostcall_glGetTexLevelParameteriv
+    .type hostcall_glGetTexLevelParameteriv, %function
+hostcall_glGetTexLevelParameteriv:
     mov x16, #380
     b .Lhostcall
-    .globl mdh_glGetTexLevelParameterfv
-    .hidden mdh_glGetTexLevelParameterfv
-    .type mdh_glGetTexLevelParameterfv, %function
-mdh_glGetTexLevelParameterfv:
+    .globl hostcall_glGetTexLevelParameterfv
+    .hidden hostcall_glGetTexLevelParameterfv
+    .type hostcall_glGetTexLevelParameterfv, %function
+hostcall_glGetTexLevelParameterfv:
     mov x16, #381
     b .Lhostcall
-    .globl mdh_glBindVertexBuffer
-    .hidden mdh_glBindVertexBuffer
-    .type mdh_glBindVertexBuffer, %function
-mdh_glBindVertexBuffer:
+    .globl hostcall_glBindVertexBuffer
+    .hidden hostcall_glBindVertexBuffer
+    .type hostcall_glBindVertexBuffer, %function
+hostcall_glBindVertexBuffer:
     mov x16, #382
     b .Lhostcall
-    .globl mdh_glVertexAttribFormat
-    .hidden mdh_glVertexAttribFormat
-    .type mdh_glVertexAttribFormat, %function
-mdh_glVertexAttribFormat:
+    .globl hostcall_glVertexAttribFormat
+    .hidden hostcall_glVertexAttribFormat
+    .type hostcall_glVertexAttribFormat, %function
+hostcall_glVertexAttribFormat:
     mov x16, #383
     b .Lhostcall
-    .globl mdh_glVertexAttribIFormat
-    .hidden mdh_glVertexAttribIFormat
-    .type mdh_glVertexAttribIFormat, %function
-mdh_glVertexAttribIFormat:
+    .globl hostcall_glVertexAttribIFormat
+    .hidden hostcall_glVertexAttribIFormat
+    .type hostcall_glVertexAttribIFormat, %function
+hostcall_glVertexAttribIFormat:
     mov x16, #384
     b .Lhostcall
-    .globl mdh_glVertexAttribBinding
-    .hidden mdh_glVertexAttribBinding
-    .type mdh_glVertexAttribBinding, %function
-mdh_glVertexAttribBinding:
+    .globl hostcall_glVertexAttribBinding
+    .hidden hostcall_glVertexAttribBinding
+    .type hostcall_glVertexAttribBinding, %function
+hostcall_glVertexAttribBinding:
     mov x16, #385
     b .Lhostcall
-    .globl mdh_glVertexBindingDivisor
-    .hidden mdh_glVertexBindingDivisor
-    .type mdh_glVertexBindingDivisor, %function
-mdh_glVertexBindingDivisor:
+    .globl hostcall_glVertexBindingDivisor
+    .hidden hostcall_glVertexBindingDivisor
+    .type hostcall_glVertexBindingDivisor, %function
+hostcall_glVertexBindingDivisor:
     mov x16, #386
     b .Lhostcall
-    .globl mdh_glBlendBarrier
-    .hidden mdh_glBlendBarrier
-    .type mdh_glBlendBarrier, %function
-mdh_glBlendBarrier:
+    .globl hostcall_glBlendBarrier
+    .hidden hostcall_glBlendBarrier
+    .type hostcall_glBlendBarrier, %function
+hostcall_glBlendBarrier:
     mov x16, #387
     b .Lhostcall
-    .globl mdh_glCopyImageSubData
-    .hidden mdh_glCopyImageSubData
-    .type mdh_glCopyImageSubData, %function
-mdh_glCopyImageSubData:
+    .globl hostcall_glCopyImageSubData
+    .hidden hostcall_glCopyImageSubData
+    .type hostcall_glCopyImageSubData, %function
+hostcall_glCopyImageSubData:
     mov x16, #388
     b .Lhostcall
-    .globl mdh_glDebugMessageControl
-    .hidden mdh_glDebugMessageControl
-    .type mdh_glDebugMessageControl, %function
-mdh_glDebugMessageControl:
+    .globl hostcall_glDebugMessageControl
+    .hidden hostcall_glDebugMessageControl
+    .type hostcall_glDebugMessageControl, %function
+hostcall_glDebugMessageControl:
     mov x16, #389
     b .Lhostcall
-    .globl mdh_glDebugMessageInsert
-    .hidden mdh_glDebugMessageInsert
-    .type mdh_glDebugMessageInsert, %function
-mdh_glDebugMessageInsert:
+    .globl hostcall_glDebugMessageInsert
+    .hidden hostcall_glDebugMessageInsert
+    .type hostcall_glDebugMessageInsert, %function
+hostcall_glDebugMessageInsert:
     mov x16, #390
     b .Lhostcall
-    .globl mdh_glDebugMessageCallback
-    .hidden mdh_glDebugMessageCallback
-    .type mdh_glDebugMessageCallback, %function
-mdh_glDebugMessageCallback:
+    .globl hostcall_glDebugMessageCallback
+    .hidden hostcall_glDebugMessageCallback
+    .type hostcall_glDebugMessageCallback, %function
+hostcall_glDebugMessageCallback:
     mov x0, #0
     ret
-    .globl mdh_glGetDebugMessageLog
-    .hidden mdh_glGetDebugMessageLog
-    .type mdh_glGetDebugMessageLog, %function
-mdh_glGetDebugMessageLog:
+    .globl hostcall_glGetDebugMessageLog
+    .hidden hostcall_glGetDebugMessageLog
+    .type hostcall_glGetDebugMessageLog, %function
+hostcall_glGetDebugMessageLog:
     mov x16, #392
     b .Lhostcall
-    .globl mdh_glPushDebugGroup
-    .hidden mdh_glPushDebugGroup
-    .type mdh_glPushDebugGroup, %function
-mdh_glPushDebugGroup:
+    .globl hostcall_glPushDebugGroup
+    .hidden hostcall_glPushDebugGroup
+    .type hostcall_glPushDebugGroup, %function
+hostcall_glPushDebugGroup:
     mov x16, #393
     b .Lhostcall
-    .globl mdh_glPopDebugGroup
-    .hidden mdh_glPopDebugGroup
-    .type mdh_glPopDebugGroup, %function
-mdh_glPopDebugGroup:
+    .globl hostcall_glPopDebugGroup
+    .hidden hostcall_glPopDebugGroup
+    .type hostcall_glPopDebugGroup, %function
+hostcall_glPopDebugGroup:
     mov x16, #394
     b .Lhostcall
-    .globl mdh_glObjectLabel
-    .hidden mdh_glObjectLabel
-    .type mdh_glObjectLabel, %function
-mdh_glObjectLabel:
+    .globl hostcall_glObjectLabel
+    .hidden hostcall_glObjectLabel
+    .type hostcall_glObjectLabel, %function
+hostcall_glObjectLabel:
     mov x16, #395
     b .Lhostcall
-    .globl mdh_glGetObjectLabel
-    .hidden mdh_glGetObjectLabel
-    .type mdh_glGetObjectLabel, %function
-mdh_glGetObjectLabel:
+    .globl hostcall_glGetObjectLabel
+    .hidden hostcall_glGetObjectLabel
+    .type hostcall_glGetObjectLabel, %function
+hostcall_glGetObjectLabel:
     mov x16, #396
     b .Lhostcall
-    .globl mdh_glObjectPtrLabel
-    .hidden mdh_glObjectPtrLabel
-    .type mdh_glObjectPtrLabel, %function
-mdh_glObjectPtrLabel:
+    .globl hostcall_glObjectPtrLabel
+    .hidden hostcall_glObjectPtrLabel
+    .type hostcall_glObjectPtrLabel, %function
+hostcall_glObjectPtrLabel:
     mov x16, #397
     b .Lhostcall
-    .globl mdh_glGetObjectPtrLabel
-    .hidden mdh_glGetObjectPtrLabel
-    .type mdh_glGetObjectPtrLabel, %function
-mdh_glGetObjectPtrLabel:
+    .globl hostcall_glGetObjectPtrLabel
+    .hidden hostcall_glGetObjectPtrLabel
+    .type hostcall_glGetObjectPtrLabel, %function
+hostcall_glGetObjectPtrLabel:
     mov x16, #398
     b .Lhostcall
-    .globl mdh_glGetPointerv
-    .hidden mdh_glGetPointerv
-    .type mdh_glGetPointerv, %function
-mdh_glGetPointerv:
+    .globl hostcall_glGetPointerv
+    .hidden hostcall_glGetPointerv
+    .type hostcall_glGetPointerv, %function
+hostcall_glGetPointerv:
     mov x16, #399
     b .Lhostcall
-    .globl mdh_glEnablei
-    .hidden mdh_glEnablei
-    .type mdh_glEnablei, %function
-mdh_glEnablei:
+    .globl hostcall_glEnablei
+    .hidden hostcall_glEnablei
+    .type hostcall_glEnablei, %function
+hostcall_glEnablei:
     mov x16, #400
     b .Lhostcall
-    .globl mdh_glDisablei
-    .hidden mdh_glDisablei
-    .type mdh_glDisablei, %function
-mdh_glDisablei:
+    .globl hostcall_glDisablei
+    .hidden hostcall_glDisablei
+    .type hostcall_glDisablei, %function
+hostcall_glDisablei:
     mov x16, #401
     b .Lhostcall
-    .globl mdh_glBlendEquationi
-    .hidden mdh_glBlendEquationi
-    .type mdh_glBlendEquationi, %function
-mdh_glBlendEquationi:
+    .globl hostcall_glBlendEquationi
+    .hidden hostcall_glBlendEquationi
+    .type hostcall_glBlendEquationi, %function
+hostcall_glBlendEquationi:
     mov x16, #402
     b .Lhostcall
-    .globl mdh_glBlendEquationSeparatei
-    .hidden mdh_glBlendEquationSeparatei
-    .type mdh_glBlendEquationSeparatei, %function
-mdh_glBlendEquationSeparatei:
+    .globl hostcall_glBlendEquationSeparatei
+    .hidden hostcall_glBlendEquationSeparatei
+    .type hostcall_glBlendEquationSeparatei, %function
+hostcall_glBlendEquationSeparatei:
     mov x16, #403
     b .Lhostcall
-    .globl mdh_glBlendFunci
-    .hidden mdh_glBlendFunci
-    .type mdh_glBlendFunci, %function
-mdh_glBlendFunci:
+    .globl hostcall_glBlendFunci
+    .hidden hostcall_glBlendFunci
+    .type hostcall_glBlendFunci, %function
+hostcall_glBlendFunci:
     mov x16, #404
     b .Lhostcall
-    .globl mdh_glBlendFuncSeparatei
-    .hidden mdh_glBlendFuncSeparatei
-    .type mdh_glBlendFuncSeparatei, %function
-mdh_glBlendFuncSeparatei:
+    .globl hostcall_glBlendFuncSeparatei
+    .hidden hostcall_glBlendFuncSeparatei
+    .type hostcall_glBlendFuncSeparatei, %function
+hostcall_glBlendFuncSeparatei:
     mov x16, #405
     b .Lhostcall
-    .globl mdh_glColorMaski
-    .hidden mdh_glColorMaski
-    .type mdh_glColorMaski, %function
-mdh_glColorMaski:
+    .globl hostcall_glColorMaski
+    .hidden hostcall_glColorMaski
+    .type hostcall_glColorMaski, %function
+hostcall_glColorMaski:
     mov x16, #406
     b .Lhostcall
-    .globl mdh_glIsEnabledi
-    .hidden mdh_glIsEnabledi
-    .type mdh_glIsEnabledi, %function
-mdh_glIsEnabledi:
+    .globl hostcall_glIsEnabledi
+    .hidden hostcall_glIsEnabledi
+    .type hostcall_glIsEnabledi, %function
+hostcall_glIsEnabledi:
     mov x16, #407
     b .Lhostcall
-    .globl mdh_glDrawElementsBaseVertex
-    .hidden mdh_glDrawElementsBaseVertex
-    .type mdh_glDrawElementsBaseVertex, %function
-mdh_glDrawElementsBaseVertex:
+    .globl hostcall_glDrawElementsBaseVertex
+    .hidden hostcall_glDrawElementsBaseVertex
+    .type hostcall_glDrawElementsBaseVertex, %function
+hostcall_glDrawElementsBaseVertex:
     mov x16, #408
     b .Lhostcall
-    .globl mdh_glDrawRangeElementsBaseVertex
-    .hidden mdh_glDrawRangeElementsBaseVertex
-    .type mdh_glDrawRangeElementsBaseVertex, %function
-mdh_glDrawRangeElementsBaseVertex:
+    .globl hostcall_glDrawRangeElementsBaseVertex
+    .hidden hostcall_glDrawRangeElementsBaseVertex
+    .type hostcall_glDrawRangeElementsBaseVertex, %function
+hostcall_glDrawRangeElementsBaseVertex:
     mov x16, #409
     b .Lhostcall
-    .globl mdh_glDrawElementsInstancedBaseVertex
-    .hidden mdh_glDrawElementsInstancedBaseVertex
-    .type mdh_glDrawElementsInstancedBaseVertex, %function
-mdh_glDrawElementsInstancedBaseVertex:
+    .globl hostcall_glDrawElementsInstancedBaseVertex
+    .hidden hostcall_glDrawElementsInstancedBaseVertex
+    .type hostcall_glDrawElementsInstancedBaseVertex, %function
+hostcall_glDrawElementsInstancedBaseVertex:
     mov x16, #410
     b .Lhostcall
-    .globl mdh_glFramebufferTexture
-    .hidden mdh_glFramebufferTexture
-    .type mdh_glFramebufferTexture, %function
-mdh_glFramebufferTexture:
+    .globl hostcall_glFramebufferTexture
+    .hidden hostcall_glFramebufferTexture
+    .type hostcall_glFramebufferTexture, %function
+hostcall_glFramebufferTexture:
     mov x16, #411
     b .Lhostcall
-    .globl mdh_glPrimitiveBoundingBox
-    .hidden mdh_glPrimitiveBoundingBox
-    .type mdh_glPrimitiveBoundingBox, %function
-mdh_glPrimitiveBoundingBox:
+    .globl hostcall_glPrimitiveBoundingBox
+    .hidden hostcall_glPrimitiveBoundingBox
+    .type hostcall_glPrimitiveBoundingBox, %function
+hostcall_glPrimitiveBoundingBox:
     mov x16, #412
     b .Lhostcall
-    .globl mdh_glGetGraphicsResetStatus
-    .hidden mdh_glGetGraphicsResetStatus
-    .type mdh_glGetGraphicsResetStatus, %function
-mdh_glGetGraphicsResetStatus:
+    .globl hostcall_glGetGraphicsResetStatus
+    .hidden hostcall_glGetGraphicsResetStatus
+    .type hostcall_glGetGraphicsResetStatus, %function
+hostcall_glGetGraphicsResetStatus:
     mov x16, #413
     b .Lhostcall
-    .globl mdh_glReadnPixels
-    .hidden mdh_glReadnPixels
-    .type mdh_glReadnPixels, %function
-mdh_glReadnPixels:
+    .globl hostcall_glReadnPixels
+    .hidden hostcall_glReadnPixels
+    .type hostcall_glReadnPixels, %function
+hostcall_glReadnPixels:
     mov x16, #414
     b .Lhostcall
-    .globl mdh_glGetnUniformfv
-    .hidden mdh_glGetnUniformfv
-    .type mdh_glGetnUniformfv, %function
-mdh_glGetnUniformfv:
+    .globl hostcall_glGetnUniformfv
+    .hidden hostcall_glGetnUniformfv
+    .type hostcall_glGetnUniformfv, %function
+hostcall_glGetnUniformfv:
     mov x16, #415
     b .Lhostcall
-    .globl mdh_glGetnUniformiv
-    .hidden mdh_glGetnUniformiv
-    .type mdh_glGetnUniformiv, %function
-mdh_glGetnUniformiv:
+    .globl hostcall_glGetnUniformiv
+    .hidden hostcall_glGetnUniformiv
+    .type hostcall_glGetnUniformiv, %function
+hostcall_glGetnUniformiv:
     mov x16, #416
     b .Lhostcall
-    .globl mdh_glGetnUniformuiv
-    .hidden mdh_glGetnUniformuiv
-    .type mdh_glGetnUniformuiv, %function
-mdh_glGetnUniformuiv:
+    .globl hostcall_glGetnUniformuiv
+    .hidden hostcall_glGetnUniformuiv
+    .type hostcall_glGetnUniformuiv, %function
+hostcall_glGetnUniformuiv:
     mov x16, #417
     b .Lhostcall
-    .globl mdh_glMinSampleShading
-    .hidden mdh_glMinSampleShading
-    .type mdh_glMinSampleShading, %function
-mdh_glMinSampleShading:
+    .globl hostcall_glMinSampleShading
+    .hidden hostcall_glMinSampleShading
+    .type hostcall_glMinSampleShading, %function
+hostcall_glMinSampleShading:
     mov x16, #418
     b .Lhostcall
-    .globl mdh_glPatchParameteri
-    .hidden mdh_glPatchParameteri
-    .type mdh_glPatchParameteri, %function
-mdh_glPatchParameteri:
+    .globl hostcall_glPatchParameteri
+    .hidden hostcall_glPatchParameteri
+    .type hostcall_glPatchParameteri, %function
+hostcall_glPatchParameteri:
     mov x16, #419
     b .Lhostcall
-    .globl mdh_glTexParameterIiv
-    .hidden mdh_glTexParameterIiv
-    .type mdh_glTexParameterIiv, %function
-mdh_glTexParameterIiv:
+    .globl hostcall_glTexParameterIiv
+    .hidden hostcall_glTexParameterIiv
+    .type hostcall_glTexParameterIiv, %function
+hostcall_glTexParameterIiv:
     mov x16, #420
     b .Lhostcall
-    .globl mdh_glTexParameterIuiv
-    .hidden mdh_glTexParameterIuiv
-    .type mdh_glTexParameterIuiv, %function
-mdh_glTexParameterIuiv:
+    .globl hostcall_glTexParameterIuiv
+    .hidden hostcall_glTexParameterIuiv
+    .type hostcall_glTexParameterIuiv, %function
+hostcall_glTexParameterIuiv:
     mov x16, #421
     b .Lhostcall
-    .globl mdh_glGetTexParameterIiv
-    .hidden mdh_glGetTexParameterIiv
-    .type mdh_glGetTexParameterIiv, %function
-mdh_glGetTexParameterIiv:
+    .globl hostcall_glGetTexParameterIiv
+    .hidden hostcall_glGetTexParameterIiv
+    .type hostcall_glGetTexParameterIiv, %function
+hostcall_glGetTexParameterIiv:
     mov x16, #422
     b .Lhostcall
-    .globl mdh_glGetTexParameterIuiv
-    .hidden mdh_glGetTexParameterIuiv
-    .type mdh_glGetTexParameterIuiv, %function
-mdh_glGetTexParameterIuiv:
+    .globl hostcall_glGetTexParameterIuiv
+    .hidden hostcall_glGetTexParameterIuiv
+    .type hostcall_glGetTexParameterIuiv, %function
+hostcall_glGetTexParameterIuiv:
     mov x16, #423
     b .Lhostcall
-    .globl mdh_glSamplerParameterIiv
-    .hidden mdh_glSamplerParameterIiv
-    .type mdh_glSamplerParameterIiv, %function
-mdh_glSamplerParameterIiv:
+    .globl hostcall_glSamplerParameterIiv
+    .hidden hostcall_glSamplerParameterIiv
+    .type hostcall_glSamplerParameterIiv, %function
+hostcall_glSamplerParameterIiv:
     mov x16, #424
     b .Lhostcall
-    .globl mdh_glSamplerParameterIuiv
-    .hidden mdh_glSamplerParameterIuiv
-    .type mdh_glSamplerParameterIuiv, %function
-mdh_glSamplerParameterIuiv:
+    .globl hostcall_glSamplerParameterIuiv
+    .hidden hostcall_glSamplerParameterIuiv
+    .type hostcall_glSamplerParameterIuiv, %function
+hostcall_glSamplerParameterIuiv:
     mov x16, #425
     b .Lhostcall
-    .globl mdh_glGetSamplerParameterIiv
-    .hidden mdh_glGetSamplerParameterIiv
-    .type mdh_glGetSamplerParameterIiv, %function
-mdh_glGetSamplerParameterIiv:
+    .globl hostcall_glGetSamplerParameterIiv
+    .hidden hostcall_glGetSamplerParameterIiv
+    .type hostcall_glGetSamplerParameterIiv, %function
+hostcall_glGetSamplerParameterIiv:
     mov x16, #426
     b .Lhostcall
-    .globl mdh_glGetSamplerParameterIuiv
-    .hidden mdh_glGetSamplerParameterIuiv
-    .type mdh_glGetSamplerParameterIuiv, %function
-mdh_glGetSamplerParameterIuiv:
+    .globl hostcall_glGetSamplerParameterIuiv
+    .hidden hostcall_glGetSamplerParameterIuiv
+    .type hostcall_glGetSamplerParameterIuiv, %function
+hostcall_glGetSamplerParameterIuiv:
     mov x16, #427
     b .Lhostcall
-    .globl mdh_glTexBuffer
-    .hidden mdh_glTexBuffer
-    .type mdh_glTexBuffer, %function
-mdh_glTexBuffer:
+    .globl hostcall_glTexBuffer
+    .hidden hostcall_glTexBuffer
+    .type hostcall_glTexBuffer, %function
+hostcall_glTexBuffer:
     mov x16, #428
     b .Lhostcall
-    .globl mdh_glTexBufferRange
-    .hidden mdh_glTexBufferRange
-    .type mdh_glTexBufferRange, %function
-mdh_glTexBufferRange:
+    .globl hostcall_glTexBufferRange
+    .hidden hostcall_glTexBufferRange
+    .type hostcall_glTexBufferRange, %function
+hostcall_glTexBufferRange:
     mov x16, #429
     b .Lhostcall
-    .globl mdh_glTexStorage3DMultisample
-    .hidden mdh_glTexStorage3DMultisample
-    .type mdh_glTexStorage3DMultisample, %function
-mdh_glTexStorage3DMultisample:
+    .globl hostcall_glTexStorage3DMultisample
+    .hidden hostcall_glTexStorage3DMultisample
+    .type hostcall_glTexStorage3DMultisample, %function
+hostcall_glTexStorage3DMultisample:
     mov x16, #430
     b .Lhostcall
-    .globl mdh_glBlendBarrierKHR
-    .hidden mdh_glBlendBarrierKHR
-    .type mdh_glBlendBarrierKHR, %function
-mdh_glBlendBarrierKHR:
+    .globl hostcall_glBlendBarrierKHR
+    .hidden hostcall_glBlendBarrierKHR
+    .type hostcall_glBlendBarrierKHR, %function
+hostcall_glBlendBarrierKHR:
     mov x16, #431
     b .Lhostcall
-    .globl mdh_glDebugMessageControlKHR
-    .hidden mdh_glDebugMessageControlKHR
-    .type mdh_glDebugMessageControlKHR, %function
-mdh_glDebugMessageControlKHR:
+    .globl hostcall_glDebugMessageControlKHR
+    .hidden hostcall_glDebugMessageControlKHR
+    .type hostcall_glDebugMessageControlKHR, %function
+hostcall_glDebugMessageControlKHR:
     mov x16, #432
     b .Lhostcall
-    .globl mdh_glDebugMessageInsertKHR
-    .hidden mdh_glDebugMessageInsertKHR
-    .type mdh_glDebugMessageInsertKHR, %function
-mdh_glDebugMessageInsertKHR:
+    .globl hostcall_glDebugMessageInsertKHR
+    .hidden hostcall_glDebugMessageInsertKHR
+    .type hostcall_glDebugMessageInsertKHR, %function
+hostcall_glDebugMessageInsertKHR:
     mov x16, #433
     b .Lhostcall
-    .globl mdh_glDebugMessageCallbackKHR
-    .hidden mdh_glDebugMessageCallbackKHR
-    .type mdh_glDebugMessageCallbackKHR, %function
-mdh_glDebugMessageCallbackKHR:
+    .globl hostcall_glDebugMessageCallbackKHR
+    .hidden hostcall_glDebugMessageCallbackKHR
+    .type hostcall_glDebugMessageCallbackKHR, %function
+hostcall_glDebugMessageCallbackKHR:
     mov x0, #0
     ret
-    .globl mdh_glGetDebugMessageLogKHR
-    .hidden mdh_glGetDebugMessageLogKHR
-    .type mdh_glGetDebugMessageLogKHR, %function
-mdh_glGetDebugMessageLogKHR:
+    .globl hostcall_glGetDebugMessageLogKHR
+    .hidden hostcall_glGetDebugMessageLogKHR
+    .type hostcall_glGetDebugMessageLogKHR, %function
+hostcall_glGetDebugMessageLogKHR:
     mov x16, #435
     b .Lhostcall
-    .globl mdh_glPushDebugGroupKHR
-    .hidden mdh_glPushDebugGroupKHR
-    .type mdh_glPushDebugGroupKHR, %function
-mdh_glPushDebugGroupKHR:
+    .globl hostcall_glPushDebugGroupKHR
+    .hidden hostcall_glPushDebugGroupKHR
+    .type hostcall_glPushDebugGroupKHR, %function
+hostcall_glPushDebugGroupKHR:
     mov x16, #436
     b .Lhostcall
-    .globl mdh_glPopDebugGroupKHR
-    .hidden mdh_glPopDebugGroupKHR
-    .type mdh_glPopDebugGroupKHR, %function
-mdh_glPopDebugGroupKHR:
+    .globl hostcall_glPopDebugGroupKHR
+    .hidden hostcall_glPopDebugGroupKHR
+    .type hostcall_glPopDebugGroupKHR, %function
+hostcall_glPopDebugGroupKHR:
     mov x16, #437
     b .Lhostcall
-    .globl mdh_glObjectLabelKHR
-    .hidden mdh_glObjectLabelKHR
-    .type mdh_glObjectLabelKHR, %function
-mdh_glObjectLabelKHR:
+    .globl hostcall_glObjectLabelKHR
+    .hidden hostcall_glObjectLabelKHR
+    .type hostcall_glObjectLabelKHR, %function
+hostcall_glObjectLabelKHR:
     mov x16, #438
     b .Lhostcall
-    .globl mdh_glGetObjectLabelKHR
-    .hidden mdh_glGetObjectLabelKHR
-    .type mdh_glGetObjectLabelKHR, %function
-mdh_glGetObjectLabelKHR:
+    .globl hostcall_glGetObjectLabelKHR
+    .hidden hostcall_glGetObjectLabelKHR
+    .type hostcall_glGetObjectLabelKHR, %function
+hostcall_glGetObjectLabelKHR:
     mov x16, #439
     b .Lhostcall
-    .globl mdh_glObjectPtrLabelKHR
-    .hidden mdh_glObjectPtrLabelKHR
-    .type mdh_glObjectPtrLabelKHR, %function
-mdh_glObjectPtrLabelKHR:
+    .globl hostcall_glObjectPtrLabelKHR
+    .hidden hostcall_glObjectPtrLabelKHR
+    .type hostcall_glObjectPtrLabelKHR, %function
+hostcall_glObjectPtrLabelKHR:
     mov x16, #440
     b .Lhostcall
-    .globl mdh_glGetObjectPtrLabelKHR
-    .hidden mdh_glGetObjectPtrLabelKHR
-    .type mdh_glGetObjectPtrLabelKHR, %function
-mdh_glGetObjectPtrLabelKHR:
+    .globl hostcall_glGetObjectPtrLabelKHR
+    .hidden hostcall_glGetObjectPtrLabelKHR
+    .type hostcall_glGetObjectPtrLabelKHR, %function
+hostcall_glGetObjectPtrLabelKHR:
     mov x16, #441
     b .Lhostcall
-    .globl mdh_glGetPointervKHR
-    .hidden mdh_glGetPointervKHR
-    .type mdh_glGetPointervKHR, %function
-mdh_glGetPointervKHR:
+    .globl hostcall_glGetPointervKHR
+    .hidden hostcall_glGetPointervKHR
+    .type hostcall_glGetPointervKHR, %function
+hostcall_glGetPointervKHR:
     mov x16, #442
     b .Lhostcall
-    .globl mdh_glMaxShaderCompilerThreadsKHR
-    .hidden mdh_glMaxShaderCompilerThreadsKHR
-    .type mdh_glMaxShaderCompilerThreadsKHR, %function
-mdh_glMaxShaderCompilerThreadsKHR:
+    .globl hostcall_glMaxShaderCompilerThreadsKHR
+    .hidden hostcall_glMaxShaderCompilerThreadsKHR
+    .type hostcall_glMaxShaderCompilerThreadsKHR, %function
+hostcall_glMaxShaderCompilerThreadsKHR:
     mov x16, #443
     b .Lhostcall
-    .globl mdh_glGetGraphicsResetStatusKHR
-    .hidden mdh_glGetGraphicsResetStatusKHR
-    .type mdh_glGetGraphicsResetStatusKHR, %function
-mdh_glGetGraphicsResetStatusKHR:
+    .globl hostcall_glGetGraphicsResetStatusKHR
+    .hidden hostcall_glGetGraphicsResetStatusKHR
+    .type hostcall_glGetGraphicsResetStatusKHR, %function
+hostcall_glGetGraphicsResetStatusKHR:
     mov x16, #444
     b .Lhostcall
-    .globl mdh_glReadnPixelsKHR
-    .hidden mdh_glReadnPixelsKHR
-    .type mdh_glReadnPixelsKHR, %function
-mdh_glReadnPixelsKHR:
+    .globl hostcall_glReadnPixelsKHR
+    .hidden hostcall_glReadnPixelsKHR
+    .type hostcall_glReadnPixelsKHR, %function
+hostcall_glReadnPixelsKHR:
     mov x16, #445
     b .Lhostcall
-    .globl mdh_glGetnUniformfvKHR
-    .hidden mdh_glGetnUniformfvKHR
-    .type mdh_glGetnUniformfvKHR, %function
-mdh_glGetnUniformfvKHR:
+    .globl hostcall_glGetnUniformfvKHR
+    .hidden hostcall_glGetnUniformfvKHR
+    .type hostcall_glGetnUniformfvKHR, %function
+hostcall_glGetnUniformfvKHR:
     mov x16, #446
     b .Lhostcall
-    .globl mdh_glGetnUniformivKHR
-    .hidden mdh_glGetnUniformivKHR
-    .type mdh_glGetnUniformivKHR, %function
-mdh_glGetnUniformivKHR:
+    .globl hostcall_glGetnUniformivKHR
+    .hidden hostcall_glGetnUniformivKHR
+    .type hostcall_glGetnUniformivKHR, %function
+hostcall_glGetnUniformivKHR:
     mov x16, #447
     b .Lhostcall
-    .globl mdh_glGetnUniformuivKHR
-    .hidden mdh_glGetnUniformuivKHR
-    .type mdh_glGetnUniformuivKHR, %function
-mdh_glGetnUniformuivKHR:
+    .globl hostcall_glGetnUniformuivKHR
+    .hidden hostcall_glGetnUniformuivKHR
+    .type hostcall_glGetnUniformuivKHR, %function
+hostcall_glGetnUniformuivKHR:
     mov x16, #448
     b .Lhostcall
-    .globl mdh_glEGLImageTargetTexture2DOES
-    .hidden mdh_glEGLImageTargetTexture2DOES
-    .type mdh_glEGLImageTargetTexture2DOES, %function
-mdh_glEGLImageTargetTexture2DOES:
+    .globl hostcall_glEGLImageTargetTexture2DOES
+    .hidden hostcall_glEGLImageTargetTexture2DOES
+    .type hostcall_glEGLImageTargetTexture2DOES, %function
+hostcall_glEGLImageTargetTexture2DOES:
     mov x16, #449
     b .Lhostcall
-    .globl mdh_glEGLImageTargetRenderbufferStorageOES
-    .hidden mdh_glEGLImageTargetRenderbufferStorageOES
-    .type mdh_glEGLImageTargetRenderbufferStorageOES, %function
-mdh_glEGLImageTargetRenderbufferStorageOES:
+    .globl hostcall_glEGLImageTargetRenderbufferStorageOES
+    .hidden hostcall_glEGLImageTargetRenderbufferStorageOES
+    .type hostcall_glEGLImageTargetRenderbufferStorageOES, %function
+hostcall_glEGLImageTargetRenderbufferStorageOES:
     mov x16, #450
     b .Lhostcall
-    .globl mdh_glCopyImageSubDataOES
-    .hidden mdh_glCopyImageSubDataOES
-    .type mdh_glCopyImageSubDataOES, %function
-mdh_glCopyImageSubDataOES:
+    .globl hostcall_glCopyImageSubDataOES
+    .hidden hostcall_glCopyImageSubDataOES
+    .type hostcall_glCopyImageSubDataOES, %function
+hostcall_glCopyImageSubDataOES:
     mov x16, #451
     b .Lhostcall
-    .globl mdh_glEnableiOES
-    .hidden mdh_glEnableiOES
-    .type mdh_glEnableiOES, %function
-mdh_glEnableiOES:
+    .globl hostcall_glEnableiOES
+    .hidden hostcall_glEnableiOES
+    .type hostcall_glEnableiOES, %function
+hostcall_glEnableiOES:
     mov x16, #452
     b .Lhostcall
-    .globl mdh_glDisableiOES
-    .hidden mdh_glDisableiOES
-    .type mdh_glDisableiOES, %function
-mdh_glDisableiOES:
+    .globl hostcall_glDisableiOES
+    .hidden hostcall_glDisableiOES
+    .type hostcall_glDisableiOES, %function
+hostcall_glDisableiOES:
     mov x16, #453
     b .Lhostcall
-    .globl mdh_glBlendEquationiOES
-    .hidden mdh_glBlendEquationiOES
-    .type mdh_glBlendEquationiOES, %function
-mdh_glBlendEquationiOES:
+    .globl hostcall_glBlendEquationiOES
+    .hidden hostcall_glBlendEquationiOES
+    .type hostcall_glBlendEquationiOES, %function
+hostcall_glBlendEquationiOES:
     mov x16, #454
     b .Lhostcall
-    .globl mdh_glBlendEquationSeparateiOES
-    .hidden mdh_glBlendEquationSeparateiOES
-    .type mdh_glBlendEquationSeparateiOES, %function
-mdh_glBlendEquationSeparateiOES:
+    .globl hostcall_glBlendEquationSeparateiOES
+    .hidden hostcall_glBlendEquationSeparateiOES
+    .type hostcall_glBlendEquationSeparateiOES, %function
+hostcall_glBlendEquationSeparateiOES:
     mov x16, #455
     b .Lhostcall
-    .globl mdh_glBlendFunciOES
-    .hidden mdh_glBlendFunciOES
-    .type mdh_glBlendFunciOES, %function
-mdh_glBlendFunciOES:
+    .globl hostcall_glBlendFunciOES
+    .hidden hostcall_glBlendFunciOES
+    .type hostcall_glBlendFunciOES, %function
+hostcall_glBlendFunciOES:
     mov x16, #456
     b .Lhostcall
-    .globl mdh_glBlendFuncSeparateiOES
-    .hidden mdh_glBlendFuncSeparateiOES
-    .type mdh_glBlendFuncSeparateiOES, %function
-mdh_glBlendFuncSeparateiOES:
+    .globl hostcall_glBlendFuncSeparateiOES
+    .hidden hostcall_glBlendFuncSeparateiOES
+    .type hostcall_glBlendFuncSeparateiOES, %function
+hostcall_glBlendFuncSeparateiOES:
     mov x16, #457
     b .Lhostcall
-    .globl mdh_glColorMaskiOES
-    .hidden mdh_glColorMaskiOES
-    .type mdh_glColorMaskiOES, %function
-mdh_glColorMaskiOES:
+    .globl hostcall_glColorMaskiOES
+    .hidden hostcall_glColorMaskiOES
+    .type hostcall_glColorMaskiOES, %function
+hostcall_glColorMaskiOES:
     mov x16, #458
     b .Lhostcall
-    .globl mdh_glIsEnablediOES
-    .hidden mdh_glIsEnablediOES
-    .type mdh_glIsEnablediOES, %function
-mdh_glIsEnablediOES:
+    .globl hostcall_glIsEnablediOES
+    .hidden hostcall_glIsEnablediOES
+    .type hostcall_glIsEnablediOES, %function
+hostcall_glIsEnablediOES:
     mov x16, #459
     b .Lhostcall
-    .globl mdh_glDrawElementsBaseVertexOES
-    .hidden mdh_glDrawElementsBaseVertexOES
-    .type mdh_glDrawElementsBaseVertexOES, %function
-mdh_glDrawElementsBaseVertexOES:
+    .globl hostcall_glDrawElementsBaseVertexOES
+    .hidden hostcall_glDrawElementsBaseVertexOES
+    .type hostcall_glDrawElementsBaseVertexOES, %function
+hostcall_glDrawElementsBaseVertexOES:
     mov x16, #460
     b .Lhostcall
-    .globl mdh_glDrawRangeElementsBaseVertexOES
-    .hidden mdh_glDrawRangeElementsBaseVertexOES
-    .type mdh_glDrawRangeElementsBaseVertexOES, %function
-mdh_glDrawRangeElementsBaseVertexOES:
+    .globl hostcall_glDrawRangeElementsBaseVertexOES
+    .hidden hostcall_glDrawRangeElementsBaseVertexOES
+    .type hostcall_glDrawRangeElementsBaseVertexOES, %function
+hostcall_glDrawRangeElementsBaseVertexOES:
     mov x16, #461
     b .Lhostcall
-    .globl mdh_glDrawElementsInstancedBaseVertexOES
-    .hidden mdh_glDrawElementsInstancedBaseVertexOES
-    .type mdh_glDrawElementsInstancedBaseVertexOES, %function
-mdh_glDrawElementsInstancedBaseVertexOES:
+    .globl hostcall_glDrawElementsInstancedBaseVertexOES
+    .hidden hostcall_glDrawElementsInstancedBaseVertexOES
+    .type hostcall_glDrawElementsInstancedBaseVertexOES, %function
+hostcall_glDrawElementsInstancedBaseVertexOES:
     mov x16, #462
     b .Lhostcall
-    .globl mdh_glMultiDrawElementsBaseVertexEXT
-    .hidden mdh_glMultiDrawElementsBaseVertexEXT
-    .type mdh_glMultiDrawElementsBaseVertexEXT, %function
-mdh_glMultiDrawElementsBaseVertexEXT:
+    .globl hostcall_glMultiDrawElementsBaseVertexEXT
+    .hidden hostcall_glMultiDrawElementsBaseVertexEXT
+    .type hostcall_glMultiDrawElementsBaseVertexEXT, %function
+hostcall_glMultiDrawElementsBaseVertexEXT:
     mov x16, #463
     b .Lhostcall
-    .globl mdh_glFramebufferTextureOES
-    .hidden mdh_glFramebufferTextureOES
-    .type mdh_glFramebufferTextureOES, %function
-mdh_glFramebufferTextureOES:
+    .globl hostcall_glFramebufferTextureOES
+    .hidden hostcall_glFramebufferTextureOES
+    .type hostcall_glFramebufferTextureOES, %function
+hostcall_glFramebufferTextureOES:
     mov x16, #464
     b .Lhostcall
-    .globl mdh_glGetProgramBinaryOES
-    .hidden mdh_glGetProgramBinaryOES
-    .type mdh_glGetProgramBinaryOES, %function
-mdh_glGetProgramBinaryOES:
+    .globl hostcall_glGetProgramBinaryOES
+    .hidden hostcall_glGetProgramBinaryOES
+    .type hostcall_glGetProgramBinaryOES, %function
+hostcall_glGetProgramBinaryOES:
     mov x16, #465
     b .Lhostcall
-    .globl mdh_glProgramBinaryOES
-    .hidden mdh_glProgramBinaryOES
-    .type mdh_glProgramBinaryOES, %function
-mdh_glProgramBinaryOES:
+    .globl hostcall_glProgramBinaryOES
+    .hidden hostcall_glProgramBinaryOES
+    .type hostcall_glProgramBinaryOES, %function
+hostcall_glProgramBinaryOES:
     mov x16, #466
     b .Lhostcall
-    .globl mdh_glMapBufferOES
-    .hidden mdh_glMapBufferOES
-    .type mdh_glMapBufferOES, %function
-mdh_glMapBufferOES:
+    .globl hostcall_glMapBufferOES
+    .hidden hostcall_glMapBufferOES
+    .type hostcall_glMapBufferOES, %function
+hostcall_glMapBufferOES:
     mov x16, #467
     b .Lhostcall
-    .globl mdh_glUnmapBufferOES
-    .hidden mdh_glUnmapBufferOES
-    .type mdh_glUnmapBufferOES, %function
-mdh_glUnmapBufferOES:
+    .globl hostcall_glUnmapBufferOES
+    .hidden hostcall_glUnmapBufferOES
+    .type hostcall_glUnmapBufferOES, %function
+hostcall_glUnmapBufferOES:
     mov x16, #468
     b .Lhostcall
-    .globl mdh_glGetBufferPointervOES
-    .hidden mdh_glGetBufferPointervOES
-    .type mdh_glGetBufferPointervOES, %function
-mdh_glGetBufferPointervOES:
+    .globl hostcall_glGetBufferPointervOES
+    .hidden hostcall_glGetBufferPointervOES
+    .type hostcall_glGetBufferPointervOES, %function
+hostcall_glGetBufferPointervOES:
     mov x16, #469
     b .Lhostcall
-    .globl mdh_glPrimitiveBoundingBoxOES
-    .hidden mdh_glPrimitiveBoundingBoxOES
-    .type mdh_glPrimitiveBoundingBoxOES, %function
-mdh_glPrimitiveBoundingBoxOES:
+    .globl hostcall_glPrimitiveBoundingBoxOES
+    .hidden hostcall_glPrimitiveBoundingBoxOES
+    .type hostcall_glPrimitiveBoundingBoxOES, %function
+hostcall_glPrimitiveBoundingBoxOES:
     mov x16, #470
     b .Lhostcall
-    .globl mdh_glMinSampleShadingOES
-    .hidden mdh_glMinSampleShadingOES
-    .type mdh_glMinSampleShadingOES, %function
-mdh_glMinSampleShadingOES:
+    .globl hostcall_glMinSampleShadingOES
+    .hidden hostcall_glMinSampleShadingOES
+    .type hostcall_glMinSampleShadingOES, %function
+hostcall_glMinSampleShadingOES:
     mov x16, #471
     b .Lhostcall
-    .globl mdh_glPatchParameteriOES
-    .hidden mdh_glPatchParameteriOES
-    .type mdh_glPatchParameteriOES, %function
-mdh_glPatchParameteriOES:
+    .globl hostcall_glPatchParameteriOES
+    .hidden hostcall_glPatchParameteriOES
+    .type hostcall_glPatchParameteriOES, %function
+hostcall_glPatchParameteriOES:
     mov x16, #472
     b .Lhostcall
-    .globl mdh_glTexImage3DOES
-    .hidden mdh_glTexImage3DOES
-    .type mdh_glTexImage3DOES, %function
-mdh_glTexImage3DOES:
+    .globl hostcall_glTexImage3DOES
+    .hidden hostcall_glTexImage3DOES
+    .type hostcall_glTexImage3DOES, %function
+hostcall_glTexImage3DOES:
     mov x16, #473
     b .Lhostcall
-    .globl mdh_glTexSubImage3DOES
-    .hidden mdh_glTexSubImage3DOES
-    .type mdh_glTexSubImage3DOES, %function
-mdh_glTexSubImage3DOES:
+    .globl hostcall_glTexSubImage3DOES
+    .hidden hostcall_glTexSubImage3DOES
+    .type hostcall_glTexSubImage3DOES, %function
+hostcall_glTexSubImage3DOES:
     mov x16, #474
     b .Lhostcall
-    .globl mdh_glCopyTexSubImage3DOES
-    .hidden mdh_glCopyTexSubImage3DOES
-    .type mdh_glCopyTexSubImage3DOES, %function
-mdh_glCopyTexSubImage3DOES:
+    .globl hostcall_glCopyTexSubImage3DOES
+    .hidden hostcall_glCopyTexSubImage3DOES
+    .type hostcall_glCopyTexSubImage3DOES, %function
+hostcall_glCopyTexSubImage3DOES:
     mov x16, #475
     b .Lhostcall
-    .globl mdh_glCompressedTexImage3DOES
-    .hidden mdh_glCompressedTexImage3DOES
-    .type mdh_glCompressedTexImage3DOES, %function
-mdh_glCompressedTexImage3DOES:
+    .globl hostcall_glCompressedTexImage3DOES
+    .hidden hostcall_glCompressedTexImage3DOES
+    .type hostcall_glCompressedTexImage3DOES, %function
+hostcall_glCompressedTexImage3DOES:
     mov x16, #476
     b .Lhostcall
-    .globl mdh_glCompressedTexSubImage3DOES
-    .hidden mdh_glCompressedTexSubImage3DOES
-    .type mdh_glCompressedTexSubImage3DOES, %function
-mdh_glCompressedTexSubImage3DOES:
+    .globl hostcall_glCompressedTexSubImage3DOES
+    .hidden hostcall_glCompressedTexSubImage3DOES
+    .type hostcall_glCompressedTexSubImage3DOES, %function
+hostcall_glCompressedTexSubImage3DOES:
     mov x16, #477
     b .Lhostcall
-    .globl mdh_glFramebufferTexture3DOES
-    .hidden mdh_glFramebufferTexture3DOES
-    .type mdh_glFramebufferTexture3DOES, %function
-mdh_glFramebufferTexture3DOES:
+    .globl hostcall_glFramebufferTexture3DOES
+    .hidden hostcall_glFramebufferTexture3DOES
+    .type hostcall_glFramebufferTexture3DOES, %function
+hostcall_glFramebufferTexture3DOES:
     mov x16, #478
     b .Lhostcall
-    .globl mdh_glTexParameterIivOES
-    .hidden mdh_glTexParameterIivOES
-    .type mdh_glTexParameterIivOES, %function
-mdh_glTexParameterIivOES:
+    .globl hostcall_glTexParameterIivOES
+    .hidden hostcall_glTexParameterIivOES
+    .type hostcall_glTexParameterIivOES, %function
+hostcall_glTexParameterIivOES:
     mov x16, #479
     b .Lhostcall
-    .globl mdh_glTexParameterIuivOES
-    .hidden mdh_glTexParameterIuivOES
-    .type mdh_glTexParameterIuivOES, %function
-mdh_glTexParameterIuivOES:
+    .globl hostcall_glTexParameterIuivOES
+    .hidden hostcall_glTexParameterIuivOES
+    .type hostcall_glTexParameterIuivOES, %function
+hostcall_glTexParameterIuivOES:
     mov x16, #480
     b .Lhostcall
-    .globl mdh_glGetTexParameterIivOES
-    .hidden mdh_glGetTexParameterIivOES
-    .type mdh_glGetTexParameterIivOES, %function
-mdh_glGetTexParameterIivOES:
+    .globl hostcall_glGetTexParameterIivOES
+    .hidden hostcall_glGetTexParameterIivOES
+    .type hostcall_glGetTexParameterIivOES, %function
+hostcall_glGetTexParameterIivOES:
     mov x16, #481
     b .Lhostcall
-    .globl mdh_glGetTexParameterIuivOES
-    .hidden mdh_glGetTexParameterIuivOES
-    .type mdh_glGetTexParameterIuivOES, %function
-mdh_glGetTexParameterIuivOES:
+    .globl hostcall_glGetTexParameterIuivOES
+    .hidden hostcall_glGetTexParameterIuivOES
+    .type hostcall_glGetTexParameterIuivOES, %function
+hostcall_glGetTexParameterIuivOES:
     mov x16, #482
     b .Lhostcall
-    .globl mdh_glSamplerParameterIivOES
-    .hidden mdh_glSamplerParameterIivOES
-    .type mdh_glSamplerParameterIivOES, %function
-mdh_glSamplerParameterIivOES:
+    .globl hostcall_glSamplerParameterIivOES
+    .hidden hostcall_glSamplerParameterIivOES
+    .type hostcall_glSamplerParameterIivOES, %function
+hostcall_glSamplerParameterIivOES:
     mov x16, #483
     b .Lhostcall
-    .globl mdh_glSamplerParameterIuivOES
-    .hidden mdh_glSamplerParameterIuivOES
-    .type mdh_glSamplerParameterIuivOES, %function
-mdh_glSamplerParameterIuivOES:
+    .globl hostcall_glSamplerParameterIuivOES
+    .hidden hostcall_glSamplerParameterIuivOES
+    .type hostcall_glSamplerParameterIuivOES, %function
+hostcall_glSamplerParameterIuivOES:
     mov x16, #484
     b .Lhostcall
-    .globl mdh_glGetSamplerParameterIivOES
-    .hidden mdh_glGetSamplerParameterIivOES
-    .type mdh_glGetSamplerParameterIivOES, %function
-mdh_glGetSamplerParameterIivOES:
+    .globl hostcall_glGetSamplerParameterIivOES
+    .hidden hostcall_glGetSamplerParameterIivOES
+    .type hostcall_glGetSamplerParameterIivOES, %function
+hostcall_glGetSamplerParameterIivOES:
     mov x16, #485
     b .Lhostcall
-    .globl mdh_glGetSamplerParameterIuivOES
-    .hidden mdh_glGetSamplerParameterIuivOES
-    .type mdh_glGetSamplerParameterIuivOES, %function
-mdh_glGetSamplerParameterIuivOES:
+    .globl hostcall_glGetSamplerParameterIuivOES
+    .hidden hostcall_glGetSamplerParameterIuivOES
+    .type hostcall_glGetSamplerParameterIuivOES, %function
+hostcall_glGetSamplerParameterIuivOES:
     mov x16, #486
     b .Lhostcall
-    .globl mdh_glTexBufferOES
-    .hidden mdh_glTexBufferOES
-    .type mdh_glTexBufferOES, %function
-mdh_glTexBufferOES:
+    .globl hostcall_glTexBufferOES
+    .hidden hostcall_glTexBufferOES
+    .type hostcall_glTexBufferOES, %function
+hostcall_glTexBufferOES:
     mov x16, #487
     b .Lhostcall
-    .globl mdh_glTexBufferRangeOES
-    .hidden mdh_glTexBufferRangeOES
-    .type mdh_glTexBufferRangeOES, %function
-mdh_glTexBufferRangeOES:
+    .globl hostcall_glTexBufferRangeOES
+    .hidden hostcall_glTexBufferRangeOES
+    .type hostcall_glTexBufferRangeOES, %function
+hostcall_glTexBufferRangeOES:
     mov x16, #488
     b .Lhostcall
-    .globl mdh_glTexStorage3DMultisampleOES
-    .hidden mdh_glTexStorage3DMultisampleOES
-    .type mdh_glTexStorage3DMultisampleOES, %function
-mdh_glTexStorage3DMultisampleOES:
+    .globl hostcall_glTexStorage3DMultisampleOES
+    .hidden hostcall_glTexStorage3DMultisampleOES
+    .type hostcall_glTexStorage3DMultisampleOES, %function
+hostcall_glTexStorage3DMultisampleOES:
     mov x16, #489
     b .Lhostcall
-    .globl mdh_glTextureViewOES
-    .hidden mdh_glTextureViewOES
-    .type mdh_glTextureViewOES, %function
-mdh_glTextureViewOES:
+    .globl hostcall_glTextureViewOES
+    .hidden hostcall_glTextureViewOES
+    .type hostcall_glTextureViewOES, %function
+hostcall_glTextureViewOES:
     mov x16, #490
     b .Lhostcall
-    .globl mdh_glBindVertexArrayOES
-    .hidden mdh_glBindVertexArrayOES
-    .type mdh_glBindVertexArrayOES, %function
-mdh_glBindVertexArrayOES:
+    .globl hostcall_glBindVertexArrayOES
+    .hidden hostcall_glBindVertexArrayOES
+    .type hostcall_glBindVertexArrayOES, %function
+hostcall_glBindVertexArrayOES:
     mov x16, #491
     b .Lhostcall
-    .globl mdh_glDeleteVertexArraysOES
-    .hidden mdh_glDeleteVertexArraysOES
-    .type mdh_glDeleteVertexArraysOES, %function
-mdh_glDeleteVertexArraysOES:
+    .globl hostcall_glDeleteVertexArraysOES
+    .hidden hostcall_glDeleteVertexArraysOES
+    .type hostcall_glDeleteVertexArraysOES, %function
+hostcall_glDeleteVertexArraysOES:
     mov x16, #492
     b .Lhostcall
-    .globl mdh_glGenVertexArraysOES
-    .hidden mdh_glGenVertexArraysOES
-    .type mdh_glGenVertexArraysOES, %function
-mdh_glGenVertexArraysOES:
+    .globl hostcall_glGenVertexArraysOES
+    .hidden hostcall_glGenVertexArraysOES
+    .type hostcall_glGenVertexArraysOES, %function
+hostcall_glGenVertexArraysOES:
     mov x16, #493
     b .Lhostcall
-    .globl mdh_glIsVertexArrayOES
-    .hidden mdh_glIsVertexArrayOES
-    .type mdh_glIsVertexArrayOES, %function
-mdh_glIsVertexArrayOES:
+    .globl hostcall_glIsVertexArrayOES
+    .hidden hostcall_glIsVertexArrayOES
+    .type hostcall_glIsVertexArrayOES, %function
+hostcall_glIsVertexArrayOES:
     mov x16, #494
     b .Lhostcall
-    .globl mdh_glViewportArrayvOES
-    .hidden mdh_glViewportArrayvOES
-    .type mdh_glViewportArrayvOES, %function
-mdh_glViewportArrayvOES:
+    .globl hostcall_glViewportArrayvOES
+    .hidden hostcall_glViewportArrayvOES
+    .type hostcall_glViewportArrayvOES, %function
+hostcall_glViewportArrayvOES:
     mov x16, #495
     b .Lhostcall
-    .globl mdh_glViewportIndexedfOES
-    .hidden mdh_glViewportIndexedfOES
-    .type mdh_glViewportIndexedfOES, %function
-mdh_glViewportIndexedfOES:
+    .globl hostcall_glViewportIndexedfOES
+    .hidden hostcall_glViewportIndexedfOES
+    .type hostcall_glViewportIndexedfOES, %function
+hostcall_glViewportIndexedfOES:
     mov x16, #496
     b .Lhostcall
-    .globl mdh_glViewportIndexedfvOES
-    .hidden mdh_glViewportIndexedfvOES
-    .type mdh_glViewportIndexedfvOES, %function
-mdh_glViewportIndexedfvOES:
+    .globl hostcall_glViewportIndexedfvOES
+    .hidden hostcall_glViewportIndexedfvOES
+    .type hostcall_glViewportIndexedfvOES, %function
+hostcall_glViewportIndexedfvOES:
     mov x16, #497
     b .Lhostcall
-    .globl mdh_glScissorArrayvOES
-    .hidden mdh_glScissorArrayvOES
-    .type mdh_glScissorArrayvOES, %function
-mdh_glScissorArrayvOES:
+    .globl hostcall_glScissorArrayvOES
+    .hidden hostcall_glScissorArrayvOES
+    .type hostcall_glScissorArrayvOES, %function
+hostcall_glScissorArrayvOES:
     mov x16, #498
     b .Lhostcall
-    .globl mdh_glScissorIndexedOES
-    .hidden mdh_glScissorIndexedOES
-    .type mdh_glScissorIndexedOES, %function
-mdh_glScissorIndexedOES:
+    .globl hostcall_glScissorIndexedOES
+    .hidden hostcall_glScissorIndexedOES
+    .type hostcall_glScissorIndexedOES, %function
+hostcall_glScissorIndexedOES:
     mov x16, #499
     b .Lhostcall
-    .globl mdh_glScissorIndexedvOES
-    .hidden mdh_glScissorIndexedvOES
-    .type mdh_glScissorIndexedvOES, %function
-mdh_glScissorIndexedvOES:
+    .globl hostcall_glScissorIndexedvOES
+    .hidden hostcall_glScissorIndexedvOES
+    .type hostcall_glScissorIndexedvOES, %function
+hostcall_glScissorIndexedvOES:
     mov x16, #500
     b .Lhostcall
-    .globl mdh_glDepthRangeArrayfvOES
-    .hidden mdh_glDepthRangeArrayfvOES
-    .type mdh_glDepthRangeArrayfvOES, %function
-mdh_glDepthRangeArrayfvOES:
+    .globl hostcall_glDepthRangeArrayfvOES
+    .hidden hostcall_glDepthRangeArrayfvOES
+    .type hostcall_glDepthRangeArrayfvOES, %function
+hostcall_glDepthRangeArrayfvOES:
     mov x16, #501
     b .Lhostcall
-    .globl mdh_glDepthRangeIndexedfOES
-    .hidden mdh_glDepthRangeIndexedfOES
-    .type mdh_glDepthRangeIndexedfOES, %function
-mdh_glDepthRangeIndexedfOES:
+    .globl hostcall_glDepthRangeIndexedfOES
+    .hidden hostcall_glDepthRangeIndexedfOES
+    .type hostcall_glDepthRangeIndexedfOES, %function
+hostcall_glDepthRangeIndexedfOES:
     mov x16, #502
     b .Lhostcall
-    .globl mdh_glGetFloati_vOES
-    .hidden mdh_glGetFloati_vOES
-    .type mdh_glGetFloati_vOES, %function
-mdh_glGetFloati_vOES:
+    .globl hostcall_glGetFloati_vOES
+    .hidden hostcall_glGetFloati_vOES
+    .type hostcall_glGetFloati_vOES, %function
+hostcall_glGetFloati_vOES:
     mov x16, #503
     b .Lhostcall
-    .globl mdh_glRenderbufferStorageMultisampleAdvancedAMD
-    .hidden mdh_glRenderbufferStorageMultisampleAdvancedAMD
-    .type mdh_glRenderbufferStorageMultisampleAdvancedAMD, %function
-mdh_glRenderbufferStorageMultisampleAdvancedAMD:
+    .globl hostcall_glRenderbufferStorageMultisampleAdvancedAMD
+    .hidden hostcall_glRenderbufferStorageMultisampleAdvancedAMD
+    .type hostcall_glRenderbufferStorageMultisampleAdvancedAMD, %function
+hostcall_glRenderbufferStorageMultisampleAdvancedAMD:
     mov x16, #504
     b .Lhostcall
-    .globl mdh_glNamedRenderbufferStorageMultisampleAdvancedAMD
-    .hidden mdh_glNamedRenderbufferStorageMultisampleAdvancedAMD
-    .type mdh_glNamedRenderbufferStorageMultisampleAdvancedAMD, %function
-mdh_glNamedRenderbufferStorageMultisampleAdvancedAMD:
+    .globl hostcall_glNamedRenderbufferStorageMultisampleAdvancedAMD
+    .hidden hostcall_glNamedRenderbufferStorageMultisampleAdvancedAMD
+    .type hostcall_glNamedRenderbufferStorageMultisampleAdvancedAMD, %function
+hostcall_glNamedRenderbufferStorageMultisampleAdvancedAMD:
     mov x16, #505
     b .Lhostcall
-    .globl mdh_glGetPerfMonitorGroupsAMD
-    .hidden mdh_glGetPerfMonitorGroupsAMD
-    .type mdh_glGetPerfMonitorGroupsAMD, %function
-mdh_glGetPerfMonitorGroupsAMD:
+    .globl hostcall_glGetPerfMonitorGroupsAMD
+    .hidden hostcall_glGetPerfMonitorGroupsAMD
+    .type hostcall_glGetPerfMonitorGroupsAMD, %function
+hostcall_glGetPerfMonitorGroupsAMD:
     mov x16, #506
     b .Lhostcall
-    .globl mdh_glGetPerfMonitorCountersAMD
-    .hidden mdh_glGetPerfMonitorCountersAMD
-    .type mdh_glGetPerfMonitorCountersAMD, %function
-mdh_glGetPerfMonitorCountersAMD:
+    .globl hostcall_glGetPerfMonitorCountersAMD
+    .hidden hostcall_glGetPerfMonitorCountersAMD
+    .type hostcall_glGetPerfMonitorCountersAMD, %function
+hostcall_glGetPerfMonitorCountersAMD:
     mov x16, #507
     b .Lhostcall
-    .globl mdh_glGetPerfMonitorGroupStringAMD
-    .hidden mdh_glGetPerfMonitorGroupStringAMD
-    .type mdh_glGetPerfMonitorGroupStringAMD, %function
-mdh_glGetPerfMonitorGroupStringAMD:
+    .globl hostcall_glGetPerfMonitorGroupStringAMD
+    .hidden hostcall_glGetPerfMonitorGroupStringAMD
+    .type hostcall_glGetPerfMonitorGroupStringAMD, %function
+hostcall_glGetPerfMonitorGroupStringAMD:
     mov x16, #508
     b .Lhostcall
-    .globl mdh_glGetPerfMonitorCounterStringAMD
-    .hidden mdh_glGetPerfMonitorCounterStringAMD
-    .type mdh_glGetPerfMonitorCounterStringAMD, %function
-mdh_glGetPerfMonitorCounterStringAMD:
+    .globl hostcall_glGetPerfMonitorCounterStringAMD
+    .hidden hostcall_glGetPerfMonitorCounterStringAMD
+    .type hostcall_glGetPerfMonitorCounterStringAMD, %function
+hostcall_glGetPerfMonitorCounterStringAMD:
     mov x16, #509
     b .Lhostcall
-    .globl mdh_glGetPerfMonitorCounterInfoAMD
-    .hidden mdh_glGetPerfMonitorCounterInfoAMD
-    .type mdh_glGetPerfMonitorCounterInfoAMD, %function
-mdh_glGetPerfMonitorCounterInfoAMD:
+    .globl hostcall_glGetPerfMonitorCounterInfoAMD
+    .hidden hostcall_glGetPerfMonitorCounterInfoAMD
+    .type hostcall_glGetPerfMonitorCounterInfoAMD, %function
+hostcall_glGetPerfMonitorCounterInfoAMD:
     mov x16, #510
     b .Lhostcall
-    .globl mdh_glGenPerfMonitorsAMD
-    .hidden mdh_glGenPerfMonitorsAMD
-    .type mdh_glGenPerfMonitorsAMD, %function
-mdh_glGenPerfMonitorsAMD:
+    .globl hostcall_glGenPerfMonitorsAMD
+    .hidden hostcall_glGenPerfMonitorsAMD
+    .type hostcall_glGenPerfMonitorsAMD, %function
+hostcall_glGenPerfMonitorsAMD:
     mov x16, #511
     b .Lhostcall
-    .globl mdh_glDeletePerfMonitorsAMD
-    .hidden mdh_glDeletePerfMonitorsAMD
-    .type mdh_glDeletePerfMonitorsAMD, %function
-mdh_glDeletePerfMonitorsAMD:
+    .globl hostcall_glDeletePerfMonitorsAMD
+    .hidden hostcall_glDeletePerfMonitorsAMD
+    .type hostcall_glDeletePerfMonitorsAMD, %function
+hostcall_glDeletePerfMonitorsAMD:
     mov x16, #512
     b .Lhostcall
-    .globl mdh_glSelectPerfMonitorCountersAMD
-    .hidden mdh_glSelectPerfMonitorCountersAMD
-    .type mdh_glSelectPerfMonitorCountersAMD, %function
-mdh_glSelectPerfMonitorCountersAMD:
+    .globl hostcall_glSelectPerfMonitorCountersAMD
+    .hidden hostcall_glSelectPerfMonitorCountersAMD
+    .type hostcall_glSelectPerfMonitorCountersAMD, %function
+hostcall_glSelectPerfMonitorCountersAMD:
     mov x16, #513
     b .Lhostcall
-    .globl mdh_glBeginPerfMonitorAMD
-    .hidden mdh_glBeginPerfMonitorAMD
-    .type mdh_glBeginPerfMonitorAMD, %function
-mdh_glBeginPerfMonitorAMD:
+    .globl hostcall_glBeginPerfMonitorAMD
+    .hidden hostcall_glBeginPerfMonitorAMD
+    .type hostcall_glBeginPerfMonitorAMD, %function
+hostcall_glBeginPerfMonitorAMD:
     mov x16, #514
     b .Lhostcall
-    .globl mdh_glEndPerfMonitorAMD
-    .hidden mdh_glEndPerfMonitorAMD
-    .type mdh_glEndPerfMonitorAMD, %function
-mdh_glEndPerfMonitorAMD:
+    .globl hostcall_glEndPerfMonitorAMD
+    .hidden hostcall_glEndPerfMonitorAMD
+    .type hostcall_glEndPerfMonitorAMD, %function
+hostcall_glEndPerfMonitorAMD:
     mov x16, #515
     b .Lhostcall
-    .globl mdh_glGetPerfMonitorCounterDataAMD
-    .hidden mdh_glGetPerfMonitorCounterDataAMD
-    .type mdh_glGetPerfMonitorCounterDataAMD, %function
-mdh_glGetPerfMonitorCounterDataAMD:
+    .globl hostcall_glGetPerfMonitorCounterDataAMD
+    .hidden hostcall_glGetPerfMonitorCounterDataAMD
+    .type hostcall_glGetPerfMonitorCounterDataAMD, %function
+hostcall_glGetPerfMonitorCounterDataAMD:
     mov x16, #516
     b .Lhostcall
-    .globl mdh_glBlitFramebufferANGLE
-    .hidden mdh_glBlitFramebufferANGLE
-    .type mdh_glBlitFramebufferANGLE, %function
-mdh_glBlitFramebufferANGLE:
+    .globl hostcall_glBlitFramebufferANGLE
+    .hidden hostcall_glBlitFramebufferANGLE
+    .type hostcall_glBlitFramebufferANGLE, %function
+hostcall_glBlitFramebufferANGLE:
     mov x16, #517
     b .Lhostcall
-    .globl mdh_glRenderbufferStorageMultisampleANGLE
-    .hidden mdh_glRenderbufferStorageMultisampleANGLE
-    .type mdh_glRenderbufferStorageMultisampleANGLE, %function
-mdh_glRenderbufferStorageMultisampleANGLE:
+    .globl hostcall_glRenderbufferStorageMultisampleANGLE
+    .hidden hostcall_glRenderbufferStorageMultisampleANGLE
+    .type hostcall_glRenderbufferStorageMultisampleANGLE, %function
+hostcall_glRenderbufferStorageMultisampleANGLE:
     mov x16, #518
     b .Lhostcall
-    .globl mdh_glDrawArraysInstancedANGLE
-    .hidden mdh_glDrawArraysInstancedANGLE
-    .type mdh_glDrawArraysInstancedANGLE, %function
-mdh_glDrawArraysInstancedANGLE:
+    .globl hostcall_glDrawArraysInstancedANGLE
+    .hidden hostcall_glDrawArraysInstancedANGLE
+    .type hostcall_glDrawArraysInstancedANGLE, %function
+hostcall_glDrawArraysInstancedANGLE:
     mov x16, #519
     b .Lhostcall
-    .globl mdh_glDrawElementsInstancedANGLE
-    .hidden mdh_glDrawElementsInstancedANGLE
-    .type mdh_glDrawElementsInstancedANGLE, %function
-mdh_glDrawElementsInstancedANGLE:
+    .globl hostcall_glDrawElementsInstancedANGLE
+    .hidden hostcall_glDrawElementsInstancedANGLE
+    .type hostcall_glDrawElementsInstancedANGLE, %function
+hostcall_glDrawElementsInstancedANGLE:
     mov x16, #520
     b .Lhostcall
-    .globl mdh_glVertexAttribDivisorANGLE
-    .hidden mdh_glVertexAttribDivisorANGLE
-    .type mdh_glVertexAttribDivisorANGLE, %function
-mdh_glVertexAttribDivisorANGLE:
+    .globl hostcall_glVertexAttribDivisorANGLE
+    .hidden hostcall_glVertexAttribDivisorANGLE
+    .type hostcall_glVertexAttribDivisorANGLE, %function
+hostcall_glVertexAttribDivisorANGLE:
     mov x16, #521
     b .Lhostcall
-    .globl mdh_glGetTranslatedShaderSourceANGLE
-    .hidden mdh_glGetTranslatedShaderSourceANGLE
-    .type mdh_glGetTranslatedShaderSourceANGLE, %function
-mdh_glGetTranslatedShaderSourceANGLE:
+    .globl hostcall_glGetTranslatedShaderSourceANGLE
+    .hidden hostcall_glGetTranslatedShaderSourceANGLE
+    .type hostcall_glGetTranslatedShaderSourceANGLE, %function
+hostcall_glGetTranslatedShaderSourceANGLE:
     mov x16, #522
     b .Lhostcall
-    .globl mdh_glCopyTextureLevelsAPPLE
-    .hidden mdh_glCopyTextureLevelsAPPLE
-    .type mdh_glCopyTextureLevelsAPPLE, %function
-mdh_glCopyTextureLevelsAPPLE:
+    .globl hostcall_glCopyTextureLevelsAPPLE
+    .hidden hostcall_glCopyTextureLevelsAPPLE
+    .type hostcall_glCopyTextureLevelsAPPLE, %function
+hostcall_glCopyTextureLevelsAPPLE:
     mov x16, #523
     b .Lhostcall
-    .globl mdh_glRenderbufferStorageMultisampleAPPLE
-    .hidden mdh_glRenderbufferStorageMultisampleAPPLE
-    .type mdh_glRenderbufferStorageMultisampleAPPLE, %function
-mdh_glRenderbufferStorageMultisampleAPPLE:
+    .globl hostcall_glRenderbufferStorageMultisampleAPPLE
+    .hidden hostcall_glRenderbufferStorageMultisampleAPPLE
+    .type hostcall_glRenderbufferStorageMultisampleAPPLE, %function
+hostcall_glRenderbufferStorageMultisampleAPPLE:
     mov x16, #524
     b .Lhostcall
-    .globl mdh_glResolveMultisampleFramebufferAPPLE
-    .hidden mdh_glResolveMultisampleFramebufferAPPLE
-    .type mdh_glResolveMultisampleFramebufferAPPLE, %function
-mdh_glResolveMultisampleFramebufferAPPLE:
+    .globl hostcall_glResolveMultisampleFramebufferAPPLE
+    .hidden hostcall_glResolveMultisampleFramebufferAPPLE
+    .type hostcall_glResolveMultisampleFramebufferAPPLE, %function
+hostcall_glResolveMultisampleFramebufferAPPLE:
     mov x16, #525
     b .Lhostcall
-    .globl mdh_glFenceSyncAPPLE
-    .hidden mdh_glFenceSyncAPPLE
-    .type mdh_glFenceSyncAPPLE, %function
-mdh_glFenceSyncAPPLE:
+    .globl hostcall_glFenceSyncAPPLE
+    .hidden hostcall_glFenceSyncAPPLE
+    .type hostcall_glFenceSyncAPPLE, %function
+hostcall_glFenceSyncAPPLE:
     mov x16, #526
     b .Lhostcall
-    .globl mdh_glIsSyncAPPLE
-    .hidden mdh_glIsSyncAPPLE
-    .type mdh_glIsSyncAPPLE, %function
-mdh_glIsSyncAPPLE:
+    .globl hostcall_glIsSyncAPPLE
+    .hidden hostcall_glIsSyncAPPLE
+    .type hostcall_glIsSyncAPPLE, %function
+hostcall_glIsSyncAPPLE:
     mov x16, #527
     b .Lhostcall
-    .globl mdh_glDeleteSyncAPPLE
-    .hidden mdh_glDeleteSyncAPPLE
-    .type mdh_glDeleteSyncAPPLE, %function
-mdh_glDeleteSyncAPPLE:
+    .globl hostcall_glDeleteSyncAPPLE
+    .hidden hostcall_glDeleteSyncAPPLE
+    .type hostcall_glDeleteSyncAPPLE, %function
+hostcall_glDeleteSyncAPPLE:
     mov x16, #528
     b .Lhostcall
-    .globl mdh_glClientWaitSyncAPPLE
-    .hidden mdh_glClientWaitSyncAPPLE
-    .type mdh_glClientWaitSyncAPPLE, %function
-mdh_glClientWaitSyncAPPLE:
+    .globl hostcall_glClientWaitSyncAPPLE
+    .hidden hostcall_glClientWaitSyncAPPLE
+    .type hostcall_glClientWaitSyncAPPLE, %function
+hostcall_glClientWaitSyncAPPLE:
     mov x16, #529
     b .Lhostcall
-    .globl mdh_glWaitSyncAPPLE
-    .hidden mdh_glWaitSyncAPPLE
-    .type mdh_glWaitSyncAPPLE, %function
-mdh_glWaitSyncAPPLE:
+    .globl hostcall_glWaitSyncAPPLE
+    .hidden hostcall_glWaitSyncAPPLE
+    .type hostcall_glWaitSyncAPPLE, %function
+hostcall_glWaitSyncAPPLE:
     mov x16, #530
     b .Lhostcall
-    .globl mdh_glGetInteger64vAPPLE
-    .hidden mdh_glGetInteger64vAPPLE
-    .type mdh_glGetInteger64vAPPLE, %function
-mdh_glGetInteger64vAPPLE:
+    .globl hostcall_glGetInteger64vAPPLE
+    .hidden hostcall_glGetInteger64vAPPLE
+    .type hostcall_glGetInteger64vAPPLE, %function
+hostcall_glGetInteger64vAPPLE:
     mov x16, #531
     b .Lhostcall
-    .globl mdh_glGetSyncivAPPLE
-    .hidden mdh_glGetSyncivAPPLE
-    .type mdh_glGetSyncivAPPLE, %function
-mdh_glGetSyncivAPPLE:
+    .globl hostcall_glGetSyncivAPPLE
+    .hidden hostcall_glGetSyncivAPPLE
+    .type hostcall_glGetSyncivAPPLE, %function
+hostcall_glGetSyncivAPPLE:
     mov x16, #532
     b .Lhostcall
-    .globl mdh_glEGLImageTargetTexStorageEXT
-    .hidden mdh_glEGLImageTargetTexStorageEXT
-    .type mdh_glEGLImageTargetTexStorageEXT, %function
-mdh_glEGLImageTargetTexStorageEXT:
+    .globl hostcall_glEGLImageTargetTexStorageEXT
+    .hidden hostcall_glEGLImageTargetTexStorageEXT
+    .type hostcall_glEGLImageTargetTexStorageEXT, %function
+hostcall_glEGLImageTargetTexStorageEXT:
     mov x16, #533
     b .Lhostcall
-    .globl mdh_glEGLImageTargetTextureStorageEXT
-    .hidden mdh_glEGLImageTargetTextureStorageEXT
-    .type mdh_glEGLImageTargetTextureStorageEXT, %function
-mdh_glEGLImageTargetTextureStorageEXT:
+    .globl hostcall_glEGLImageTargetTextureStorageEXT
+    .hidden hostcall_glEGLImageTargetTextureStorageEXT
+    .type hostcall_glEGLImageTargetTextureStorageEXT, %function
+hostcall_glEGLImageTargetTextureStorageEXT:
     mov x16, #534
     b .Lhostcall
-    .globl mdh_glDrawArraysInstancedBaseInstanceEXT
-    .hidden mdh_glDrawArraysInstancedBaseInstanceEXT
-    .type mdh_glDrawArraysInstancedBaseInstanceEXT, %function
-mdh_glDrawArraysInstancedBaseInstanceEXT:
+    .globl hostcall_glDrawArraysInstancedBaseInstanceEXT
+    .hidden hostcall_glDrawArraysInstancedBaseInstanceEXT
+    .type hostcall_glDrawArraysInstancedBaseInstanceEXT, %function
+hostcall_glDrawArraysInstancedBaseInstanceEXT:
     mov x16, #535
     b .Lhostcall
-    .globl mdh_glDrawElementsInstancedBaseInstanceEXT
-    .hidden mdh_glDrawElementsInstancedBaseInstanceEXT
-    .type mdh_glDrawElementsInstancedBaseInstanceEXT, %function
-mdh_glDrawElementsInstancedBaseInstanceEXT:
+    .globl hostcall_glDrawElementsInstancedBaseInstanceEXT
+    .hidden hostcall_glDrawElementsInstancedBaseInstanceEXT
+    .type hostcall_glDrawElementsInstancedBaseInstanceEXT, %function
+hostcall_glDrawElementsInstancedBaseInstanceEXT:
     mov x16, #536
     b .Lhostcall
-    .globl mdh_glDrawElementsInstancedBaseVertexBaseInstanceEXT
-    .hidden mdh_glDrawElementsInstancedBaseVertexBaseInstanceEXT
-    .type mdh_glDrawElementsInstancedBaseVertexBaseInstanceEXT, %function
-mdh_glDrawElementsInstancedBaseVertexBaseInstanceEXT:
+    .globl hostcall_glDrawElementsInstancedBaseVertexBaseInstanceEXT
+    .hidden hostcall_glDrawElementsInstancedBaseVertexBaseInstanceEXT
+    .type hostcall_glDrawElementsInstancedBaseVertexBaseInstanceEXT, %function
+hostcall_glDrawElementsInstancedBaseVertexBaseInstanceEXT:
     mov x16, #537
     b .Lhostcall
-    .globl mdh_glBindFragDataLocationIndexedEXT
-    .hidden mdh_glBindFragDataLocationIndexedEXT
-    .type mdh_glBindFragDataLocationIndexedEXT, %function
-mdh_glBindFragDataLocationIndexedEXT:
+    .globl hostcall_glBindFragDataLocationIndexedEXT
+    .hidden hostcall_glBindFragDataLocationIndexedEXT
+    .type hostcall_glBindFragDataLocationIndexedEXT, %function
+hostcall_glBindFragDataLocationIndexedEXT:
     mov x16, #538
     b .Lhostcall
-    .globl mdh_glBindFragDataLocationEXT
-    .hidden mdh_glBindFragDataLocationEXT
-    .type mdh_glBindFragDataLocationEXT, %function
-mdh_glBindFragDataLocationEXT:
+    .globl hostcall_glBindFragDataLocationEXT
+    .hidden hostcall_glBindFragDataLocationEXT
+    .type hostcall_glBindFragDataLocationEXT, %function
+hostcall_glBindFragDataLocationEXT:
     mov x16, #539
     b .Lhostcall
-    .globl mdh_glGetProgramResourceLocationIndexEXT
-    .hidden mdh_glGetProgramResourceLocationIndexEXT
-    .type mdh_glGetProgramResourceLocationIndexEXT, %function
-mdh_glGetProgramResourceLocationIndexEXT:
+    .globl hostcall_glGetProgramResourceLocationIndexEXT
+    .hidden hostcall_glGetProgramResourceLocationIndexEXT
+    .type hostcall_glGetProgramResourceLocationIndexEXT, %function
+hostcall_glGetProgramResourceLocationIndexEXT:
     mov x16, #540
     b .Lhostcall
-    .globl mdh_glGetFragDataIndexEXT
-    .hidden mdh_glGetFragDataIndexEXT
-    .type mdh_glGetFragDataIndexEXT, %function
-mdh_glGetFragDataIndexEXT:
+    .globl hostcall_glGetFragDataIndexEXT
+    .hidden hostcall_glGetFragDataIndexEXT
+    .type hostcall_glGetFragDataIndexEXT, %function
+hostcall_glGetFragDataIndexEXT:
     mov x16, #541
     b .Lhostcall
-    .globl mdh_glBufferStorageEXT
-    .hidden mdh_glBufferStorageEXT
-    .type mdh_glBufferStorageEXT, %function
-mdh_glBufferStorageEXT:
+    .globl hostcall_glBufferStorageEXT
+    .hidden hostcall_glBufferStorageEXT
+    .type hostcall_glBufferStorageEXT, %function
+hostcall_glBufferStorageEXT:
     mov x16, #542
     b .Lhostcall
-    .globl mdh_glClearTexImageEXT
-    .hidden mdh_glClearTexImageEXT
-    .type mdh_glClearTexImageEXT, %function
-mdh_glClearTexImageEXT:
+    .globl hostcall_glClearTexImageEXT
+    .hidden hostcall_glClearTexImageEXT
+    .type hostcall_glClearTexImageEXT, %function
+hostcall_glClearTexImageEXT:
     mov x16, #543
     b .Lhostcall
-    .globl mdh_glClearTexSubImageEXT
-    .hidden mdh_glClearTexSubImageEXT
-    .type mdh_glClearTexSubImageEXT, %function
-mdh_glClearTexSubImageEXT:
+    .globl hostcall_glClearTexSubImageEXT
+    .hidden hostcall_glClearTexSubImageEXT
+    .type hostcall_glClearTexSubImageEXT, %function
+hostcall_glClearTexSubImageEXT:
     mov x16, #544
     b .Lhostcall
-    .globl mdh_glClipControlEXT
-    .hidden mdh_glClipControlEXT
-    .type mdh_glClipControlEXT, %function
-mdh_glClipControlEXT:
+    .globl hostcall_glClipControlEXT
+    .hidden hostcall_glClipControlEXT
+    .type hostcall_glClipControlEXT, %function
+hostcall_glClipControlEXT:
     mov x16, #545
     b .Lhostcall
-    .globl mdh_glCopyImageSubDataEXT
-    .hidden mdh_glCopyImageSubDataEXT
-    .type mdh_glCopyImageSubDataEXT, %function
-mdh_glCopyImageSubDataEXT:
+    .globl hostcall_glCopyImageSubDataEXT
+    .hidden hostcall_glCopyImageSubDataEXT
+    .type hostcall_glCopyImageSubDataEXT, %function
+hostcall_glCopyImageSubDataEXT:
     mov x16, #546
     b .Lhostcall
-    .globl mdh_glLabelObjectEXT
-    .hidden mdh_glLabelObjectEXT
-    .type mdh_glLabelObjectEXT, %function
-mdh_glLabelObjectEXT:
+    .globl hostcall_glLabelObjectEXT
+    .hidden hostcall_glLabelObjectEXT
+    .type hostcall_glLabelObjectEXT, %function
+hostcall_glLabelObjectEXT:
     mov x16, #547
     b .Lhostcall
-    .globl mdh_glGetObjectLabelEXT
-    .hidden mdh_glGetObjectLabelEXT
-    .type mdh_glGetObjectLabelEXT, %function
-mdh_glGetObjectLabelEXT:
+    .globl hostcall_glGetObjectLabelEXT
+    .hidden hostcall_glGetObjectLabelEXT
+    .type hostcall_glGetObjectLabelEXT, %function
+hostcall_glGetObjectLabelEXT:
     mov x16, #548
     b .Lhostcall
-    .globl mdh_glInsertEventMarkerEXT
-    .hidden mdh_glInsertEventMarkerEXT
-    .type mdh_glInsertEventMarkerEXT, %function
-mdh_glInsertEventMarkerEXT:
+    .globl hostcall_glInsertEventMarkerEXT
+    .hidden hostcall_glInsertEventMarkerEXT
+    .type hostcall_glInsertEventMarkerEXT, %function
+hostcall_glInsertEventMarkerEXT:
     mov x16, #549
     b .Lhostcall
-    .globl mdh_glPushGroupMarkerEXT
-    .hidden mdh_glPushGroupMarkerEXT
-    .type mdh_glPushGroupMarkerEXT, %function
-mdh_glPushGroupMarkerEXT:
+    .globl hostcall_glPushGroupMarkerEXT
+    .hidden hostcall_glPushGroupMarkerEXT
+    .type hostcall_glPushGroupMarkerEXT, %function
+hostcall_glPushGroupMarkerEXT:
     mov x16, #550
     b .Lhostcall
-    .globl mdh_glPopGroupMarkerEXT
-    .hidden mdh_glPopGroupMarkerEXT
-    .type mdh_glPopGroupMarkerEXT, %function
-mdh_glPopGroupMarkerEXT:
+    .globl hostcall_glPopGroupMarkerEXT
+    .hidden hostcall_glPopGroupMarkerEXT
+    .type hostcall_glPopGroupMarkerEXT, %function
+hostcall_glPopGroupMarkerEXT:
     mov x16, #551
     b .Lhostcall
-    .globl mdh_glDiscardFramebufferEXT
-    .hidden mdh_glDiscardFramebufferEXT
-    .type mdh_glDiscardFramebufferEXT, %function
-mdh_glDiscardFramebufferEXT:
+    .globl hostcall_glDiscardFramebufferEXT
+    .hidden hostcall_glDiscardFramebufferEXT
+    .type hostcall_glDiscardFramebufferEXT, %function
+hostcall_glDiscardFramebufferEXT:
     mov x16, #552
     b .Lhostcall
-    .globl mdh_glGenQueriesEXT
-    .hidden mdh_glGenQueriesEXT
-    .type mdh_glGenQueriesEXT, %function
-mdh_glGenQueriesEXT:
+    .globl hostcall_glGenQueriesEXT
+    .hidden hostcall_glGenQueriesEXT
+    .type hostcall_glGenQueriesEXT, %function
+hostcall_glGenQueriesEXT:
     mov x16, #553
     b .Lhostcall
-    .globl mdh_glDeleteQueriesEXT
-    .hidden mdh_glDeleteQueriesEXT
-    .type mdh_glDeleteQueriesEXT, %function
-mdh_glDeleteQueriesEXT:
+    .globl hostcall_glDeleteQueriesEXT
+    .hidden hostcall_glDeleteQueriesEXT
+    .type hostcall_glDeleteQueriesEXT, %function
+hostcall_glDeleteQueriesEXT:
     mov x16, #554
     b .Lhostcall
-    .globl mdh_glIsQueryEXT
-    .hidden mdh_glIsQueryEXT
-    .type mdh_glIsQueryEXT, %function
-mdh_glIsQueryEXT:
+    .globl hostcall_glIsQueryEXT
+    .hidden hostcall_glIsQueryEXT
+    .type hostcall_glIsQueryEXT, %function
+hostcall_glIsQueryEXT:
     mov x16, #555
     b .Lhostcall
-    .globl mdh_glBeginQueryEXT
-    .hidden mdh_glBeginQueryEXT
-    .type mdh_glBeginQueryEXT, %function
-mdh_glBeginQueryEXT:
+    .globl hostcall_glBeginQueryEXT
+    .hidden hostcall_glBeginQueryEXT
+    .type hostcall_glBeginQueryEXT, %function
+hostcall_glBeginQueryEXT:
     mov x16, #556
     b .Lhostcall
-    .globl mdh_glEndQueryEXT
-    .hidden mdh_glEndQueryEXT
-    .type mdh_glEndQueryEXT, %function
-mdh_glEndQueryEXT:
+    .globl hostcall_glEndQueryEXT
+    .hidden hostcall_glEndQueryEXT
+    .type hostcall_glEndQueryEXT, %function
+hostcall_glEndQueryEXT:
     mov x16, #557
     b .Lhostcall
-    .globl mdh_glQueryCounterEXT
-    .hidden mdh_glQueryCounterEXT
-    .type mdh_glQueryCounterEXT, %function
-mdh_glQueryCounterEXT:
+    .globl hostcall_glQueryCounterEXT
+    .hidden hostcall_glQueryCounterEXT
+    .type hostcall_glQueryCounterEXT, %function
+hostcall_glQueryCounterEXT:
     mov x16, #558
     b .Lhostcall
-    .globl mdh_glGetQueryivEXT
-    .hidden mdh_glGetQueryivEXT
-    .type mdh_glGetQueryivEXT, %function
-mdh_glGetQueryivEXT:
+    .globl hostcall_glGetQueryivEXT
+    .hidden hostcall_glGetQueryivEXT
+    .type hostcall_glGetQueryivEXT, %function
+hostcall_glGetQueryivEXT:
     mov x16, #559
     b .Lhostcall
-    .globl mdh_glGetQueryObjectivEXT
-    .hidden mdh_glGetQueryObjectivEXT
-    .type mdh_glGetQueryObjectivEXT, %function
-mdh_glGetQueryObjectivEXT:
+    .globl hostcall_glGetQueryObjectivEXT
+    .hidden hostcall_glGetQueryObjectivEXT
+    .type hostcall_glGetQueryObjectivEXT, %function
+hostcall_glGetQueryObjectivEXT:
     mov x16, #560
     b .Lhostcall
-    .globl mdh_glGetQueryObjectuivEXT
-    .hidden mdh_glGetQueryObjectuivEXT
-    .type mdh_glGetQueryObjectuivEXT, %function
-mdh_glGetQueryObjectuivEXT:
+    .globl hostcall_glGetQueryObjectuivEXT
+    .hidden hostcall_glGetQueryObjectuivEXT
+    .type hostcall_glGetQueryObjectuivEXT, %function
+hostcall_glGetQueryObjectuivEXT:
     mov x16, #561
     b .Lhostcall
-    .globl mdh_glGetQueryObjecti64vEXT
-    .hidden mdh_glGetQueryObjecti64vEXT
-    .type mdh_glGetQueryObjecti64vEXT, %function
-mdh_glGetQueryObjecti64vEXT:
+    .globl hostcall_glGetQueryObjecti64vEXT
+    .hidden hostcall_glGetQueryObjecti64vEXT
+    .type hostcall_glGetQueryObjecti64vEXT, %function
+hostcall_glGetQueryObjecti64vEXT:
     mov x16, #562
     b .Lhostcall
-    .globl mdh_glGetQueryObjectui64vEXT
-    .hidden mdh_glGetQueryObjectui64vEXT
-    .type mdh_glGetQueryObjectui64vEXT, %function
-mdh_glGetQueryObjectui64vEXT:
+    .globl hostcall_glGetQueryObjectui64vEXT
+    .hidden hostcall_glGetQueryObjectui64vEXT
+    .type hostcall_glGetQueryObjectui64vEXT, %function
+hostcall_glGetQueryObjectui64vEXT:
     mov x16, #563
     b .Lhostcall
-    .globl mdh_glGetInteger64vEXT
-    .hidden mdh_glGetInteger64vEXT
-    .type mdh_glGetInteger64vEXT, %function
-mdh_glGetInteger64vEXT:
+    .globl hostcall_glGetInteger64vEXT
+    .hidden hostcall_glGetInteger64vEXT
+    .type hostcall_glGetInteger64vEXT, %function
+hostcall_glGetInteger64vEXT:
     mov x16, #564
     b .Lhostcall
-    .globl mdh_glDrawBuffersEXT
-    .hidden mdh_glDrawBuffersEXT
-    .type mdh_glDrawBuffersEXT, %function
-mdh_glDrawBuffersEXT:
+    .globl hostcall_glDrawBuffersEXT
+    .hidden hostcall_glDrawBuffersEXT
+    .type hostcall_glDrawBuffersEXT, %function
+hostcall_glDrawBuffersEXT:
     mov x16, #565
     b .Lhostcall
-    .globl mdh_glEnableiEXT
-    .hidden mdh_glEnableiEXT
-    .type mdh_glEnableiEXT, %function
-mdh_glEnableiEXT:
+    .globl hostcall_glEnableiEXT
+    .hidden hostcall_glEnableiEXT
+    .type hostcall_glEnableiEXT, %function
+hostcall_glEnableiEXT:
     mov x16, #566
     b .Lhostcall
-    .globl mdh_glDisableiEXT
-    .hidden mdh_glDisableiEXT
-    .type mdh_glDisableiEXT, %function
-mdh_glDisableiEXT:
+    .globl hostcall_glDisableiEXT
+    .hidden hostcall_glDisableiEXT
+    .type hostcall_glDisableiEXT, %function
+hostcall_glDisableiEXT:
     mov x16, #567
     b .Lhostcall
-    .globl mdh_glBlendEquationiEXT
-    .hidden mdh_glBlendEquationiEXT
-    .type mdh_glBlendEquationiEXT, %function
-mdh_glBlendEquationiEXT:
+    .globl hostcall_glBlendEquationiEXT
+    .hidden hostcall_glBlendEquationiEXT
+    .type hostcall_glBlendEquationiEXT, %function
+hostcall_glBlendEquationiEXT:
     mov x16, #568
     b .Lhostcall
-    .globl mdh_glBlendEquationSeparateiEXT
-    .hidden mdh_glBlendEquationSeparateiEXT
-    .type mdh_glBlendEquationSeparateiEXT, %function
-mdh_glBlendEquationSeparateiEXT:
+    .globl hostcall_glBlendEquationSeparateiEXT
+    .hidden hostcall_glBlendEquationSeparateiEXT
+    .type hostcall_glBlendEquationSeparateiEXT, %function
+hostcall_glBlendEquationSeparateiEXT:
     mov x16, #569
     b .Lhostcall
-    .globl mdh_glBlendFunciEXT
-    .hidden mdh_glBlendFunciEXT
-    .type mdh_glBlendFunciEXT, %function
-mdh_glBlendFunciEXT:
+    .globl hostcall_glBlendFunciEXT
+    .hidden hostcall_glBlendFunciEXT
+    .type hostcall_glBlendFunciEXT, %function
+hostcall_glBlendFunciEXT:
     mov x16, #570
     b .Lhostcall
-    .globl mdh_glBlendFuncSeparateiEXT
-    .hidden mdh_glBlendFuncSeparateiEXT
-    .type mdh_glBlendFuncSeparateiEXT, %function
-mdh_glBlendFuncSeparateiEXT:
+    .globl hostcall_glBlendFuncSeparateiEXT
+    .hidden hostcall_glBlendFuncSeparateiEXT
+    .type hostcall_glBlendFuncSeparateiEXT, %function
+hostcall_glBlendFuncSeparateiEXT:
     mov x16, #571
     b .Lhostcall
-    .globl mdh_glColorMaskiEXT
-    .hidden mdh_glColorMaskiEXT
-    .type mdh_glColorMaskiEXT, %function
-mdh_glColorMaskiEXT:
+    .globl hostcall_glColorMaskiEXT
+    .hidden hostcall_glColorMaskiEXT
+    .type hostcall_glColorMaskiEXT, %function
+hostcall_glColorMaskiEXT:
     mov x16, #572
     b .Lhostcall
-    .globl mdh_glIsEnablediEXT
-    .hidden mdh_glIsEnablediEXT
-    .type mdh_glIsEnablediEXT, %function
-mdh_glIsEnablediEXT:
+    .globl hostcall_glIsEnablediEXT
+    .hidden hostcall_glIsEnablediEXT
+    .type hostcall_glIsEnablediEXT, %function
+hostcall_glIsEnablediEXT:
     mov x16, #573
     b .Lhostcall
-    .globl mdh_glDrawElementsBaseVertexEXT
-    .hidden mdh_glDrawElementsBaseVertexEXT
-    .type mdh_glDrawElementsBaseVertexEXT, %function
-mdh_glDrawElementsBaseVertexEXT:
+    .globl hostcall_glDrawElementsBaseVertexEXT
+    .hidden hostcall_glDrawElementsBaseVertexEXT
+    .type hostcall_glDrawElementsBaseVertexEXT, %function
+hostcall_glDrawElementsBaseVertexEXT:
     mov x16, #574
     b .Lhostcall
-    .globl mdh_glDrawRangeElementsBaseVertexEXT
-    .hidden mdh_glDrawRangeElementsBaseVertexEXT
-    .type mdh_glDrawRangeElementsBaseVertexEXT, %function
-mdh_glDrawRangeElementsBaseVertexEXT:
+    .globl hostcall_glDrawRangeElementsBaseVertexEXT
+    .hidden hostcall_glDrawRangeElementsBaseVertexEXT
+    .type hostcall_glDrawRangeElementsBaseVertexEXT, %function
+hostcall_glDrawRangeElementsBaseVertexEXT:
     mov x16, #575
     b .Lhostcall
-    .globl mdh_glDrawElementsInstancedBaseVertexEXT
-    .hidden mdh_glDrawElementsInstancedBaseVertexEXT
-    .type mdh_glDrawElementsInstancedBaseVertexEXT, %function
-mdh_glDrawElementsInstancedBaseVertexEXT:
+    .globl hostcall_glDrawElementsInstancedBaseVertexEXT
+    .hidden hostcall_glDrawElementsInstancedBaseVertexEXT
+    .type hostcall_glDrawElementsInstancedBaseVertexEXT, %function
+hostcall_glDrawElementsInstancedBaseVertexEXT:
     mov x16, #576
     b .Lhostcall
-    .globl mdh_glDrawArraysInstancedEXT
-    .hidden mdh_glDrawArraysInstancedEXT
-    .type mdh_glDrawArraysInstancedEXT, %function
-mdh_glDrawArraysInstancedEXT:
+    .globl hostcall_glDrawArraysInstancedEXT
+    .hidden hostcall_glDrawArraysInstancedEXT
+    .type hostcall_glDrawArraysInstancedEXT, %function
+hostcall_glDrawArraysInstancedEXT:
     mov x16, #577
     b .Lhostcall
-    .globl mdh_glDrawElementsInstancedEXT
-    .hidden mdh_glDrawElementsInstancedEXT
-    .type mdh_glDrawElementsInstancedEXT, %function
-mdh_glDrawElementsInstancedEXT:
+    .globl hostcall_glDrawElementsInstancedEXT
+    .hidden hostcall_glDrawElementsInstancedEXT
+    .type hostcall_glDrawElementsInstancedEXT, %function
+hostcall_glDrawElementsInstancedEXT:
     mov x16, #578
     b .Lhostcall
-    .globl mdh_glDrawTransformFeedbackEXT
-    .hidden mdh_glDrawTransformFeedbackEXT
-    .type mdh_glDrawTransformFeedbackEXT, %function
-mdh_glDrawTransformFeedbackEXT:
+    .globl hostcall_glDrawTransformFeedbackEXT
+    .hidden hostcall_glDrawTransformFeedbackEXT
+    .type hostcall_glDrawTransformFeedbackEXT, %function
+hostcall_glDrawTransformFeedbackEXT:
     mov x16, #579
     b .Lhostcall
-    .globl mdh_glDrawTransformFeedbackInstancedEXT
-    .hidden mdh_glDrawTransformFeedbackInstancedEXT
-    .type mdh_glDrawTransformFeedbackInstancedEXT, %function
-mdh_glDrawTransformFeedbackInstancedEXT:
+    .globl hostcall_glDrawTransformFeedbackInstancedEXT
+    .hidden hostcall_glDrawTransformFeedbackInstancedEXT
+    .type hostcall_glDrawTransformFeedbackInstancedEXT, %function
+hostcall_glDrawTransformFeedbackInstancedEXT:
     mov x16, #580
     b .Lhostcall
-    .globl mdh_glBufferStorageExternalEXT
-    .hidden mdh_glBufferStorageExternalEXT
-    .type mdh_glBufferStorageExternalEXT, %function
-mdh_glBufferStorageExternalEXT:
+    .globl hostcall_glBufferStorageExternalEXT
+    .hidden hostcall_glBufferStorageExternalEXT
+    .type hostcall_glBufferStorageExternalEXT, %function
+hostcall_glBufferStorageExternalEXT:
     mov x16, #581
     b .Lhostcall
-    .globl mdh_glNamedBufferStorageExternalEXT
-    .hidden mdh_glNamedBufferStorageExternalEXT
-    .type mdh_glNamedBufferStorageExternalEXT, %function
-mdh_glNamedBufferStorageExternalEXT:
+    .globl hostcall_glNamedBufferStorageExternalEXT
+    .hidden hostcall_glNamedBufferStorageExternalEXT
+    .type hostcall_glNamedBufferStorageExternalEXT, %function
+hostcall_glNamedBufferStorageExternalEXT:
     mov x16, #582
     b .Lhostcall
-    .globl mdh_glGetFragmentShadingRatesEXT
-    .hidden mdh_glGetFragmentShadingRatesEXT
-    .type mdh_glGetFragmentShadingRatesEXT, %function
-mdh_glGetFragmentShadingRatesEXT:
+    .globl hostcall_glGetFragmentShadingRatesEXT
+    .hidden hostcall_glGetFragmentShadingRatesEXT
+    .type hostcall_glGetFragmentShadingRatesEXT, %function
+hostcall_glGetFragmentShadingRatesEXT:
     mov x16, #583
     b .Lhostcall
-    .globl mdh_glShadingRateEXT
-    .hidden mdh_glShadingRateEXT
-    .type mdh_glShadingRateEXT, %function
-mdh_glShadingRateEXT:
+    .globl hostcall_glShadingRateEXT
+    .hidden hostcall_glShadingRateEXT
+    .type hostcall_glShadingRateEXT, %function
+hostcall_glShadingRateEXT:
     mov x16, #584
     b .Lhostcall
-    .globl mdh_glShadingRateCombinerOpsEXT
-    .hidden mdh_glShadingRateCombinerOpsEXT
-    .type mdh_glShadingRateCombinerOpsEXT, %function
-mdh_glShadingRateCombinerOpsEXT:
+    .globl hostcall_glShadingRateCombinerOpsEXT
+    .hidden hostcall_glShadingRateCombinerOpsEXT
+    .type hostcall_glShadingRateCombinerOpsEXT, %function
+hostcall_glShadingRateCombinerOpsEXT:
     mov x16, #585
     b .Lhostcall
-    .globl mdh_glFramebufferShadingRateEXT
-    .hidden mdh_glFramebufferShadingRateEXT
-    .type mdh_glFramebufferShadingRateEXT, %function
-mdh_glFramebufferShadingRateEXT:
+    .globl hostcall_glFramebufferShadingRateEXT
+    .hidden hostcall_glFramebufferShadingRateEXT
+    .type hostcall_glFramebufferShadingRateEXT, %function
+hostcall_glFramebufferShadingRateEXT:
     mov x16, #586
     b .Lhostcall
-    .globl mdh_glFramebufferTextureEXT
-    .hidden mdh_glFramebufferTextureEXT
-    .type mdh_glFramebufferTextureEXT, %function
-mdh_glFramebufferTextureEXT:
+    .globl hostcall_glFramebufferTextureEXT
+    .hidden hostcall_glFramebufferTextureEXT
+    .type hostcall_glFramebufferTextureEXT, %function
+hostcall_glFramebufferTextureEXT:
     mov x16, #587
     b .Lhostcall
-    .globl mdh_glVertexAttribDivisorEXT
-    .hidden mdh_glVertexAttribDivisorEXT
-    .type mdh_glVertexAttribDivisorEXT, %function
-mdh_glVertexAttribDivisorEXT:
+    .globl hostcall_glVertexAttribDivisorEXT
+    .hidden hostcall_glVertexAttribDivisorEXT
+    .type hostcall_glVertexAttribDivisorEXT, %function
+hostcall_glVertexAttribDivisorEXT:
     mov x16, #588
     b .Lhostcall
-    .globl mdh_glMapBufferRangeEXT
-    .hidden mdh_glMapBufferRangeEXT
-    .type mdh_glMapBufferRangeEXT, %function
-mdh_glMapBufferRangeEXT:
+    .globl hostcall_glMapBufferRangeEXT
+    .hidden hostcall_glMapBufferRangeEXT
+    .type hostcall_glMapBufferRangeEXT, %function
+hostcall_glMapBufferRangeEXT:
     mov x16, #589
     b .Lhostcall
-    .globl mdh_glFlushMappedBufferRangeEXT
-    .hidden mdh_glFlushMappedBufferRangeEXT
-    .type mdh_glFlushMappedBufferRangeEXT, %function
-mdh_glFlushMappedBufferRangeEXT:
+    .globl hostcall_glFlushMappedBufferRangeEXT
+    .hidden hostcall_glFlushMappedBufferRangeEXT
+    .type hostcall_glFlushMappedBufferRangeEXT, %function
+hostcall_glFlushMappedBufferRangeEXT:
     mov x16, #590
     b .Lhostcall
-    .globl mdh_glGetUnsignedBytevEXT
-    .hidden mdh_glGetUnsignedBytevEXT
-    .type mdh_glGetUnsignedBytevEXT, %function
-mdh_glGetUnsignedBytevEXT:
+    .globl hostcall_glGetUnsignedBytevEXT
+    .hidden hostcall_glGetUnsignedBytevEXT
+    .type hostcall_glGetUnsignedBytevEXT, %function
+hostcall_glGetUnsignedBytevEXT:
     mov x16, #591
     b .Lhostcall
-    .globl mdh_glGetUnsignedBytei_vEXT
-    .hidden mdh_glGetUnsignedBytei_vEXT
-    .type mdh_glGetUnsignedBytei_vEXT, %function
-mdh_glGetUnsignedBytei_vEXT:
+    .globl hostcall_glGetUnsignedBytei_vEXT
+    .hidden hostcall_glGetUnsignedBytei_vEXT
+    .type hostcall_glGetUnsignedBytei_vEXT, %function
+hostcall_glGetUnsignedBytei_vEXT:
     mov x16, #592
     b .Lhostcall
-    .globl mdh_glDeleteMemoryObjectsEXT
-    .hidden mdh_glDeleteMemoryObjectsEXT
-    .type mdh_glDeleteMemoryObjectsEXT, %function
-mdh_glDeleteMemoryObjectsEXT:
+    .globl hostcall_glDeleteMemoryObjectsEXT
+    .hidden hostcall_glDeleteMemoryObjectsEXT
+    .type hostcall_glDeleteMemoryObjectsEXT, %function
+hostcall_glDeleteMemoryObjectsEXT:
     mov x16, #593
     b .Lhostcall
-    .globl mdh_glIsMemoryObjectEXT
-    .hidden mdh_glIsMemoryObjectEXT
-    .type mdh_glIsMemoryObjectEXT, %function
-mdh_glIsMemoryObjectEXT:
+    .globl hostcall_glIsMemoryObjectEXT
+    .hidden hostcall_glIsMemoryObjectEXT
+    .type hostcall_glIsMemoryObjectEXT, %function
+hostcall_glIsMemoryObjectEXT:
     mov x16, #594
     b .Lhostcall
-    .globl mdh_glCreateMemoryObjectsEXT
-    .hidden mdh_glCreateMemoryObjectsEXT
-    .type mdh_glCreateMemoryObjectsEXT, %function
-mdh_glCreateMemoryObjectsEXT:
+    .globl hostcall_glCreateMemoryObjectsEXT
+    .hidden hostcall_glCreateMemoryObjectsEXT
+    .type hostcall_glCreateMemoryObjectsEXT, %function
+hostcall_glCreateMemoryObjectsEXT:
     mov x16, #595
     b .Lhostcall
-    .globl mdh_glMemoryObjectParameterivEXT
-    .hidden mdh_glMemoryObjectParameterivEXT
-    .type mdh_glMemoryObjectParameterivEXT, %function
-mdh_glMemoryObjectParameterivEXT:
+    .globl hostcall_glMemoryObjectParameterivEXT
+    .hidden hostcall_glMemoryObjectParameterivEXT
+    .type hostcall_glMemoryObjectParameterivEXT, %function
+hostcall_glMemoryObjectParameterivEXT:
     mov x16, #596
     b .Lhostcall
-    .globl mdh_glGetMemoryObjectParameterivEXT
-    .hidden mdh_glGetMemoryObjectParameterivEXT
-    .type mdh_glGetMemoryObjectParameterivEXT, %function
-mdh_glGetMemoryObjectParameterivEXT:
+    .globl hostcall_glGetMemoryObjectParameterivEXT
+    .hidden hostcall_glGetMemoryObjectParameterivEXT
+    .type hostcall_glGetMemoryObjectParameterivEXT, %function
+hostcall_glGetMemoryObjectParameterivEXT:
     mov x16, #597
     b .Lhostcall
-    .globl mdh_glTexStorageMem2DEXT
-    .hidden mdh_glTexStorageMem2DEXT
-    .type mdh_glTexStorageMem2DEXT, %function
-mdh_glTexStorageMem2DEXT:
+    .globl hostcall_glTexStorageMem2DEXT
+    .hidden hostcall_glTexStorageMem2DEXT
+    .type hostcall_glTexStorageMem2DEXT, %function
+hostcall_glTexStorageMem2DEXT:
     mov x16, #598
     b .Lhostcall
-    .globl mdh_glTexStorageMem2DMultisampleEXT
-    .hidden mdh_glTexStorageMem2DMultisampleEXT
-    .type mdh_glTexStorageMem2DMultisampleEXT, %function
-mdh_glTexStorageMem2DMultisampleEXT:
+    .globl hostcall_glTexStorageMem2DMultisampleEXT
+    .hidden hostcall_glTexStorageMem2DMultisampleEXT
+    .type hostcall_glTexStorageMem2DMultisampleEXT, %function
+hostcall_glTexStorageMem2DMultisampleEXT:
     mov x16, #599
     b .Lhostcall
-    .globl mdh_glTexStorageMem3DEXT
-    .hidden mdh_glTexStorageMem3DEXT
-    .type mdh_glTexStorageMem3DEXT, %function
-mdh_glTexStorageMem3DEXT:
+    .globl hostcall_glTexStorageMem3DEXT
+    .hidden hostcall_glTexStorageMem3DEXT
+    .type hostcall_glTexStorageMem3DEXT, %function
+hostcall_glTexStorageMem3DEXT:
     mov x16, #600
     b .Lhostcall
-    .globl mdh_glTexStorageMem3DMultisampleEXT
-    .hidden mdh_glTexStorageMem3DMultisampleEXT
-    .type mdh_glTexStorageMem3DMultisampleEXT, %function
-mdh_glTexStorageMem3DMultisampleEXT:
+    .globl hostcall_glTexStorageMem3DMultisampleEXT
+    .hidden hostcall_glTexStorageMem3DMultisampleEXT
+    .type hostcall_glTexStorageMem3DMultisampleEXT, %function
+hostcall_glTexStorageMem3DMultisampleEXT:
     mov x16, #601
     b .Lhostcall
-    .globl mdh_glBufferStorageMemEXT
-    .hidden mdh_glBufferStorageMemEXT
-    .type mdh_glBufferStorageMemEXT, %function
-mdh_glBufferStorageMemEXT:
+    .globl hostcall_glBufferStorageMemEXT
+    .hidden hostcall_glBufferStorageMemEXT
+    .type hostcall_glBufferStorageMemEXT, %function
+hostcall_glBufferStorageMemEXT:
     mov x16, #602
     b .Lhostcall
-    .globl mdh_glTextureStorageMem2DEXT
-    .hidden mdh_glTextureStorageMem2DEXT
-    .type mdh_glTextureStorageMem2DEXT, %function
-mdh_glTextureStorageMem2DEXT:
+    .globl hostcall_glTextureStorageMem2DEXT
+    .hidden hostcall_glTextureStorageMem2DEXT
+    .type hostcall_glTextureStorageMem2DEXT, %function
+hostcall_glTextureStorageMem2DEXT:
     mov x16, #603
     b .Lhostcall
-    .globl mdh_glTextureStorageMem2DMultisampleEXT
-    .hidden mdh_glTextureStorageMem2DMultisampleEXT
-    .type mdh_glTextureStorageMem2DMultisampleEXT, %function
-mdh_glTextureStorageMem2DMultisampleEXT:
+    .globl hostcall_glTextureStorageMem2DMultisampleEXT
+    .hidden hostcall_glTextureStorageMem2DMultisampleEXT
+    .type hostcall_glTextureStorageMem2DMultisampleEXT, %function
+hostcall_glTextureStorageMem2DMultisampleEXT:
     mov x16, #604
     b .Lhostcall
-    .globl mdh_glTextureStorageMem3DEXT
-    .hidden mdh_glTextureStorageMem3DEXT
-    .type mdh_glTextureStorageMem3DEXT, %function
-mdh_glTextureStorageMem3DEXT:
+    .globl hostcall_glTextureStorageMem3DEXT
+    .hidden hostcall_glTextureStorageMem3DEXT
+    .type hostcall_glTextureStorageMem3DEXT, %function
+hostcall_glTextureStorageMem3DEXT:
     mov x16, #605
     b .Lhostcall
-    .globl mdh_glTextureStorageMem3DMultisampleEXT
-    .hidden mdh_glTextureStorageMem3DMultisampleEXT
-    .type mdh_glTextureStorageMem3DMultisampleEXT, %function
-mdh_glTextureStorageMem3DMultisampleEXT:
+    .globl hostcall_glTextureStorageMem3DMultisampleEXT
+    .hidden hostcall_glTextureStorageMem3DMultisampleEXT
+    .type hostcall_glTextureStorageMem3DMultisampleEXT, %function
+hostcall_glTextureStorageMem3DMultisampleEXT:
     mov x16, #606
     b .Lhostcall
-    .globl mdh_glNamedBufferStorageMemEXT
-    .hidden mdh_glNamedBufferStorageMemEXT
-    .type mdh_glNamedBufferStorageMemEXT, %function
-mdh_glNamedBufferStorageMemEXT:
+    .globl hostcall_glNamedBufferStorageMemEXT
+    .hidden hostcall_glNamedBufferStorageMemEXT
+    .type hostcall_glNamedBufferStorageMemEXT, %function
+hostcall_glNamedBufferStorageMemEXT:
     mov x16, #607
     b .Lhostcall
-    .globl mdh_glImportMemoryFdEXT
-    .hidden mdh_glImportMemoryFdEXT
-    .type mdh_glImportMemoryFdEXT, %function
-mdh_glImportMemoryFdEXT:
+    .globl hostcall_glImportMemoryFdEXT
+    .hidden hostcall_glImportMemoryFdEXT
+    .type hostcall_glImportMemoryFdEXT, %function
+hostcall_glImportMemoryFdEXT:
     mov x16, #608
     b .Lhostcall
-    .globl mdh_glImportMemoryWin32HandleEXT
-    .hidden mdh_glImportMemoryWin32HandleEXT
-    .type mdh_glImportMemoryWin32HandleEXT, %function
-mdh_glImportMemoryWin32HandleEXT:
+    .globl hostcall_glImportMemoryWin32HandleEXT
+    .hidden hostcall_glImportMemoryWin32HandleEXT
+    .type hostcall_glImportMemoryWin32HandleEXT, %function
+hostcall_glImportMemoryWin32HandleEXT:
     mov x16, #609
     b .Lhostcall
-    .globl mdh_glImportMemoryWin32NameEXT
-    .hidden mdh_glImportMemoryWin32NameEXT
-    .type mdh_glImportMemoryWin32NameEXT, %function
-mdh_glImportMemoryWin32NameEXT:
+    .globl hostcall_glImportMemoryWin32NameEXT
+    .hidden hostcall_glImportMemoryWin32NameEXT
+    .type hostcall_glImportMemoryWin32NameEXT, %function
+hostcall_glImportMemoryWin32NameEXT:
     mov x16, #610
     b .Lhostcall
-    .globl mdh_glMultiDrawArraysEXT
-    .hidden mdh_glMultiDrawArraysEXT
-    .type mdh_glMultiDrawArraysEXT, %function
-mdh_glMultiDrawArraysEXT:
+    .globl hostcall_glMultiDrawArraysEXT
+    .hidden hostcall_glMultiDrawArraysEXT
+    .type hostcall_glMultiDrawArraysEXT, %function
+hostcall_glMultiDrawArraysEXT:
     mov x16, #611
     b .Lhostcall
-    .globl mdh_glMultiDrawElementsEXT
-    .hidden mdh_glMultiDrawElementsEXT
-    .type mdh_glMultiDrawElementsEXT, %function
-mdh_glMultiDrawElementsEXT:
+    .globl hostcall_glMultiDrawElementsEXT
+    .hidden hostcall_glMultiDrawElementsEXT
+    .type hostcall_glMultiDrawElementsEXT, %function
+hostcall_glMultiDrawElementsEXT:
     mov x16, #612
     b .Lhostcall
-    .globl mdh_glMultiDrawArraysIndirectEXT
-    .hidden mdh_glMultiDrawArraysIndirectEXT
-    .type mdh_glMultiDrawArraysIndirectEXT, %function
-mdh_glMultiDrawArraysIndirectEXT:
+    .globl hostcall_glMultiDrawArraysIndirectEXT
+    .hidden hostcall_glMultiDrawArraysIndirectEXT
+    .type hostcall_glMultiDrawArraysIndirectEXT, %function
+hostcall_glMultiDrawArraysIndirectEXT:
     mov x16, #613
     b .Lhostcall
-    .globl mdh_glMultiDrawElementsIndirectEXT
-    .hidden mdh_glMultiDrawElementsIndirectEXT
-    .type mdh_glMultiDrawElementsIndirectEXT, %function
-mdh_glMultiDrawElementsIndirectEXT:
+    .globl hostcall_glMultiDrawElementsIndirectEXT
+    .hidden hostcall_glMultiDrawElementsIndirectEXT
+    .type hostcall_glMultiDrawElementsIndirectEXT, %function
+hostcall_glMultiDrawElementsIndirectEXT:
     mov x16, #614
     b .Lhostcall
-    .globl mdh_glRenderbufferStorageMultisampleEXT
-    .hidden mdh_glRenderbufferStorageMultisampleEXT
-    .type mdh_glRenderbufferStorageMultisampleEXT, %function
-mdh_glRenderbufferStorageMultisampleEXT:
+    .globl hostcall_glRenderbufferStorageMultisampleEXT
+    .hidden hostcall_glRenderbufferStorageMultisampleEXT
+    .type hostcall_glRenderbufferStorageMultisampleEXT, %function
+hostcall_glRenderbufferStorageMultisampleEXT:
     mov x16, #615
     b .Lhostcall
-    .globl mdh_glFramebufferTexture2DMultisampleEXT
-    .hidden mdh_glFramebufferTexture2DMultisampleEXT
-    .type mdh_glFramebufferTexture2DMultisampleEXT, %function
-mdh_glFramebufferTexture2DMultisampleEXT:
+    .globl hostcall_glFramebufferTexture2DMultisampleEXT
+    .hidden hostcall_glFramebufferTexture2DMultisampleEXT
+    .type hostcall_glFramebufferTexture2DMultisampleEXT, %function
+hostcall_glFramebufferTexture2DMultisampleEXT:
     mov x16, #616
     b .Lhostcall
-    .globl mdh_glReadBufferIndexedEXT
-    .hidden mdh_glReadBufferIndexedEXT
-    .type mdh_glReadBufferIndexedEXT, %function
-mdh_glReadBufferIndexedEXT:
+    .globl hostcall_glReadBufferIndexedEXT
+    .hidden hostcall_glReadBufferIndexedEXT
+    .type hostcall_glReadBufferIndexedEXT, %function
+hostcall_glReadBufferIndexedEXT:
     mov x16, #617
     b .Lhostcall
-    .globl mdh_glDrawBuffersIndexedEXT
-    .hidden mdh_glDrawBuffersIndexedEXT
-    .type mdh_glDrawBuffersIndexedEXT, %function
-mdh_glDrawBuffersIndexedEXT:
+    .globl hostcall_glDrawBuffersIndexedEXT
+    .hidden hostcall_glDrawBuffersIndexedEXT
+    .type hostcall_glDrawBuffersIndexedEXT, %function
+hostcall_glDrawBuffersIndexedEXT:
     mov x16, #618
     b .Lhostcall
-    .globl mdh_glGetIntegeri_vEXT
-    .hidden mdh_glGetIntegeri_vEXT
-    .type mdh_glGetIntegeri_vEXT, %function
-mdh_glGetIntegeri_vEXT:
+    .globl hostcall_glGetIntegeri_vEXT
+    .hidden hostcall_glGetIntegeri_vEXT
+    .type hostcall_glGetIntegeri_vEXT, %function
+hostcall_glGetIntegeri_vEXT:
     mov x16, #619
     b .Lhostcall
-    .globl mdh_glPolygonOffsetClampEXT
-    .hidden mdh_glPolygonOffsetClampEXT
-    .type mdh_glPolygonOffsetClampEXT, %function
-mdh_glPolygonOffsetClampEXT:
+    .globl hostcall_glPolygonOffsetClampEXT
+    .hidden hostcall_glPolygonOffsetClampEXT
+    .type hostcall_glPolygonOffsetClampEXT, %function
+hostcall_glPolygonOffsetClampEXT:
     mov x16, #620
     b .Lhostcall
-    .globl mdh_glPrimitiveBoundingBoxEXT
-    .hidden mdh_glPrimitiveBoundingBoxEXT
-    .type mdh_glPrimitiveBoundingBoxEXT, %function
-mdh_glPrimitiveBoundingBoxEXT:
+    .globl hostcall_glPrimitiveBoundingBoxEXT
+    .hidden hostcall_glPrimitiveBoundingBoxEXT
+    .type hostcall_glPrimitiveBoundingBoxEXT, %function
+hostcall_glPrimitiveBoundingBoxEXT:
     mov x16, #621
     b .Lhostcall
-    .globl mdh_glRasterSamplesEXT
-    .hidden mdh_glRasterSamplesEXT
-    .type mdh_glRasterSamplesEXT, %function
-mdh_glRasterSamplesEXT:
+    .globl hostcall_glRasterSamplesEXT
+    .hidden hostcall_glRasterSamplesEXT
+    .type hostcall_glRasterSamplesEXT, %function
+hostcall_glRasterSamplesEXT:
     mov x16, #622
     b .Lhostcall
-    .globl mdh_glGetGraphicsResetStatusEXT
-    .hidden mdh_glGetGraphicsResetStatusEXT
-    .type mdh_glGetGraphicsResetStatusEXT, %function
-mdh_glGetGraphicsResetStatusEXT:
+    .globl hostcall_glGetGraphicsResetStatusEXT
+    .hidden hostcall_glGetGraphicsResetStatusEXT
+    .type hostcall_glGetGraphicsResetStatusEXT, %function
+hostcall_glGetGraphicsResetStatusEXT:
     mov x16, #623
     b .Lhostcall
-    .globl mdh_glReadnPixelsEXT
-    .hidden mdh_glReadnPixelsEXT
-    .type mdh_glReadnPixelsEXT, %function
-mdh_glReadnPixelsEXT:
+    .globl hostcall_glReadnPixelsEXT
+    .hidden hostcall_glReadnPixelsEXT
+    .type hostcall_glReadnPixelsEXT, %function
+hostcall_glReadnPixelsEXT:
     mov x16, #624
     b .Lhostcall
-    .globl mdh_glGetnUniformfvEXT
-    .hidden mdh_glGetnUniformfvEXT
-    .type mdh_glGetnUniformfvEXT, %function
-mdh_glGetnUniformfvEXT:
+    .globl hostcall_glGetnUniformfvEXT
+    .hidden hostcall_glGetnUniformfvEXT
+    .type hostcall_glGetnUniformfvEXT, %function
+hostcall_glGetnUniformfvEXT:
     mov x16, #625
     b .Lhostcall
-    .globl mdh_glGetnUniformivEXT
-    .hidden mdh_glGetnUniformivEXT
-    .type mdh_glGetnUniformivEXT, %function
-mdh_glGetnUniformivEXT:
+    .globl hostcall_glGetnUniformivEXT
+    .hidden hostcall_glGetnUniformivEXT
+    .type hostcall_glGetnUniformivEXT, %function
+hostcall_glGetnUniformivEXT:
     mov x16, #626
     b .Lhostcall
-    .globl mdh_glGenSemaphoresEXT
-    .hidden mdh_glGenSemaphoresEXT
-    .type mdh_glGenSemaphoresEXT, %function
-mdh_glGenSemaphoresEXT:
+    .globl hostcall_glGenSemaphoresEXT
+    .hidden hostcall_glGenSemaphoresEXT
+    .type hostcall_glGenSemaphoresEXT, %function
+hostcall_glGenSemaphoresEXT:
     mov x16, #627
     b .Lhostcall
-    .globl mdh_glDeleteSemaphoresEXT
-    .hidden mdh_glDeleteSemaphoresEXT
-    .type mdh_glDeleteSemaphoresEXT, %function
-mdh_glDeleteSemaphoresEXT:
+    .globl hostcall_glDeleteSemaphoresEXT
+    .hidden hostcall_glDeleteSemaphoresEXT
+    .type hostcall_glDeleteSemaphoresEXT, %function
+hostcall_glDeleteSemaphoresEXT:
     mov x16, #628
     b .Lhostcall
-    .globl mdh_glIsSemaphoreEXT
-    .hidden mdh_glIsSemaphoreEXT
-    .type mdh_glIsSemaphoreEXT, %function
-mdh_glIsSemaphoreEXT:
+    .globl hostcall_glIsSemaphoreEXT
+    .hidden hostcall_glIsSemaphoreEXT
+    .type hostcall_glIsSemaphoreEXT, %function
+hostcall_glIsSemaphoreEXT:
     mov x16, #629
     b .Lhostcall
-    .globl mdh_glSemaphoreParameterui64vEXT
-    .hidden mdh_glSemaphoreParameterui64vEXT
-    .type mdh_glSemaphoreParameterui64vEXT, %function
-mdh_glSemaphoreParameterui64vEXT:
+    .globl hostcall_glSemaphoreParameterui64vEXT
+    .hidden hostcall_glSemaphoreParameterui64vEXT
+    .type hostcall_glSemaphoreParameterui64vEXT, %function
+hostcall_glSemaphoreParameterui64vEXT:
     mov x16, #630
     b .Lhostcall
-    .globl mdh_glGetSemaphoreParameterui64vEXT
-    .hidden mdh_glGetSemaphoreParameterui64vEXT
-    .type mdh_glGetSemaphoreParameterui64vEXT, %function
-mdh_glGetSemaphoreParameterui64vEXT:
+    .globl hostcall_glGetSemaphoreParameterui64vEXT
+    .hidden hostcall_glGetSemaphoreParameterui64vEXT
+    .type hostcall_glGetSemaphoreParameterui64vEXT, %function
+hostcall_glGetSemaphoreParameterui64vEXT:
     mov x16, #631
     b .Lhostcall
-    .globl mdh_glWaitSemaphoreEXT
-    .hidden mdh_glWaitSemaphoreEXT
-    .type mdh_glWaitSemaphoreEXT, %function
-mdh_glWaitSemaphoreEXT:
+    .globl hostcall_glWaitSemaphoreEXT
+    .hidden hostcall_glWaitSemaphoreEXT
+    .type hostcall_glWaitSemaphoreEXT, %function
+hostcall_glWaitSemaphoreEXT:
     mov x16, #632
     b .Lhostcall
-    .globl mdh_glSignalSemaphoreEXT
-    .hidden mdh_glSignalSemaphoreEXT
-    .type mdh_glSignalSemaphoreEXT, %function
-mdh_glSignalSemaphoreEXT:
+    .globl hostcall_glSignalSemaphoreEXT
+    .hidden hostcall_glSignalSemaphoreEXT
+    .type hostcall_glSignalSemaphoreEXT, %function
+hostcall_glSignalSemaphoreEXT:
     mov x16, #633
     b .Lhostcall
-    .globl mdh_glImportSemaphoreFdEXT
-    .hidden mdh_glImportSemaphoreFdEXT
-    .type mdh_glImportSemaphoreFdEXT, %function
-mdh_glImportSemaphoreFdEXT:
+    .globl hostcall_glImportSemaphoreFdEXT
+    .hidden hostcall_glImportSemaphoreFdEXT
+    .type hostcall_glImportSemaphoreFdEXT, %function
+hostcall_glImportSemaphoreFdEXT:
     mov x16, #634
     b .Lhostcall
-    .globl mdh_glImportSemaphoreWin32HandleEXT
-    .hidden mdh_glImportSemaphoreWin32HandleEXT
-    .type mdh_glImportSemaphoreWin32HandleEXT, %function
-mdh_glImportSemaphoreWin32HandleEXT:
+    .globl hostcall_glImportSemaphoreWin32HandleEXT
+    .hidden hostcall_glImportSemaphoreWin32HandleEXT
+    .type hostcall_glImportSemaphoreWin32HandleEXT, %function
+hostcall_glImportSemaphoreWin32HandleEXT:
     mov x16, #635
     b .Lhostcall
-    .globl mdh_glImportSemaphoreWin32NameEXT
-    .hidden mdh_glImportSemaphoreWin32NameEXT
-    .type mdh_glImportSemaphoreWin32NameEXT, %function
-mdh_glImportSemaphoreWin32NameEXT:
+    .globl hostcall_glImportSemaphoreWin32NameEXT
+    .hidden hostcall_glImportSemaphoreWin32NameEXT
+    .type hostcall_glImportSemaphoreWin32NameEXT, %function
+hostcall_glImportSemaphoreWin32NameEXT:
     mov x16, #636
     b .Lhostcall
-    .globl mdh_glActiveShaderProgramEXT
-    .hidden mdh_glActiveShaderProgramEXT
-    .type mdh_glActiveShaderProgramEXT, %function
-mdh_glActiveShaderProgramEXT:
+    .globl hostcall_glActiveShaderProgramEXT
+    .hidden hostcall_glActiveShaderProgramEXT
+    .type hostcall_glActiveShaderProgramEXT, %function
+hostcall_glActiveShaderProgramEXT:
     mov x16, #637
     b .Lhostcall
-    .globl mdh_glBindProgramPipelineEXT
-    .hidden mdh_glBindProgramPipelineEXT
-    .type mdh_glBindProgramPipelineEXT, %function
-mdh_glBindProgramPipelineEXT:
+    .globl hostcall_glBindProgramPipelineEXT
+    .hidden hostcall_glBindProgramPipelineEXT
+    .type hostcall_glBindProgramPipelineEXT, %function
+hostcall_glBindProgramPipelineEXT:
     mov x16, #638
     b .Lhostcall
-    .globl mdh_glCreateShaderProgramvEXT
-    .hidden mdh_glCreateShaderProgramvEXT
-    .type mdh_glCreateShaderProgramvEXT, %function
-mdh_glCreateShaderProgramvEXT:
+    .globl hostcall_glCreateShaderProgramvEXT
+    .hidden hostcall_glCreateShaderProgramvEXT
+    .type hostcall_glCreateShaderProgramvEXT, %function
+hostcall_glCreateShaderProgramvEXT:
     mov x16, #639
     b .Lhostcall
-    .globl mdh_glDeleteProgramPipelinesEXT
-    .hidden mdh_glDeleteProgramPipelinesEXT
-    .type mdh_glDeleteProgramPipelinesEXT, %function
-mdh_glDeleteProgramPipelinesEXT:
+    .globl hostcall_glDeleteProgramPipelinesEXT
+    .hidden hostcall_glDeleteProgramPipelinesEXT
+    .type hostcall_glDeleteProgramPipelinesEXT, %function
+hostcall_glDeleteProgramPipelinesEXT:
     mov x16, #640
     b .Lhostcall
-    .globl mdh_glGenProgramPipelinesEXT
-    .hidden mdh_glGenProgramPipelinesEXT
-    .type mdh_glGenProgramPipelinesEXT, %function
-mdh_glGenProgramPipelinesEXT:
+    .globl hostcall_glGenProgramPipelinesEXT
+    .hidden hostcall_glGenProgramPipelinesEXT
+    .type hostcall_glGenProgramPipelinesEXT, %function
+hostcall_glGenProgramPipelinesEXT:
     mov x16, #641
     b .Lhostcall
-    .globl mdh_glGetProgramPipelineInfoLogEXT
-    .hidden mdh_glGetProgramPipelineInfoLogEXT
-    .type mdh_glGetProgramPipelineInfoLogEXT, %function
-mdh_glGetProgramPipelineInfoLogEXT:
+    .globl hostcall_glGetProgramPipelineInfoLogEXT
+    .hidden hostcall_glGetProgramPipelineInfoLogEXT
+    .type hostcall_glGetProgramPipelineInfoLogEXT, %function
+hostcall_glGetProgramPipelineInfoLogEXT:
     mov x16, #642
     b .Lhostcall
-    .globl mdh_glGetProgramPipelineivEXT
-    .hidden mdh_glGetProgramPipelineivEXT
-    .type mdh_glGetProgramPipelineivEXT, %function
-mdh_glGetProgramPipelineivEXT:
+    .globl hostcall_glGetProgramPipelineivEXT
+    .hidden hostcall_glGetProgramPipelineivEXT
+    .type hostcall_glGetProgramPipelineivEXT, %function
+hostcall_glGetProgramPipelineivEXT:
     mov x16, #643
     b .Lhostcall
-    .globl mdh_glIsProgramPipelineEXT
-    .hidden mdh_glIsProgramPipelineEXT
-    .type mdh_glIsProgramPipelineEXT, %function
-mdh_glIsProgramPipelineEXT:
+    .globl hostcall_glIsProgramPipelineEXT
+    .hidden hostcall_glIsProgramPipelineEXT
+    .type hostcall_glIsProgramPipelineEXT, %function
+hostcall_glIsProgramPipelineEXT:
     mov x16, #644
     b .Lhostcall
-    .globl mdh_glProgramParameteriEXT
-    .hidden mdh_glProgramParameteriEXT
-    .type mdh_glProgramParameteriEXT, %function
-mdh_glProgramParameteriEXT:
+    .globl hostcall_glProgramParameteriEXT
+    .hidden hostcall_glProgramParameteriEXT
+    .type hostcall_glProgramParameteriEXT, %function
+hostcall_glProgramParameteriEXT:
     mov x16, #645
     b .Lhostcall
-    .globl mdh_glProgramUniform1fEXT
-    .hidden mdh_glProgramUniform1fEXT
-    .type mdh_glProgramUniform1fEXT, %function
-mdh_glProgramUniform1fEXT:
+    .globl hostcall_glProgramUniform1fEXT
+    .hidden hostcall_glProgramUniform1fEXT
+    .type hostcall_glProgramUniform1fEXT, %function
+hostcall_glProgramUniform1fEXT:
     mov x16, #646
     b .Lhostcall
-    .globl mdh_glProgramUniform1fvEXT
-    .hidden mdh_glProgramUniform1fvEXT
-    .type mdh_glProgramUniform1fvEXT, %function
-mdh_glProgramUniform1fvEXT:
+    .globl hostcall_glProgramUniform1fvEXT
+    .hidden hostcall_glProgramUniform1fvEXT
+    .type hostcall_glProgramUniform1fvEXT, %function
+hostcall_glProgramUniform1fvEXT:
     mov x16, #647
     b .Lhostcall
-    .globl mdh_glProgramUniform1iEXT
-    .hidden mdh_glProgramUniform1iEXT
-    .type mdh_glProgramUniform1iEXT, %function
-mdh_glProgramUniform1iEXT:
+    .globl hostcall_glProgramUniform1iEXT
+    .hidden hostcall_glProgramUniform1iEXT
+    .type hostcall_glProgramUniform1iEXT, %function
+hostcall_glProgramUniform1iEXT:
     mov x16, #648
     b .Lhostcall
-    .globl mdh_glProgramUniform1ivEXT
-    .hidden mdh_glProgramUniform1ivEXT
-    .type mdh_glProgramUniform1ivEXT, %function
-mdh_glProgramUniform1ivEXT:
+    .globl hostcall_glProgramUniform1ivEXT
+    .hidden hostcall_glProgramUniform1ivEXT
+    .type hostcall_glProgramUniform1ivEXT, %function
+hostcall_glProgramUniform1ivEXT:
     mov x16, #649
     b .Lhostcall
-    .globl mdh_glProgramUniform2fEXT
-    .hidden mdh_glProgramUniform2fEXT
-    .type mdh_glProgramUniform2fEXT, %function
-mdh_glProgramUniform2fEXT:
+    .globl hostcall_glProgramUniform2fEXT
+    .hidden hostcall_glProgramUniform2fEXT
+    .type hostcall_glProgramUniform2fEXT, %function
+hostcall_glProgramUniform2fEXT:
     mov x16, #650
     b .Lhostcall
-    .globl mdh_glProgramUniform2fvEXT
-    .hidden mdh_glProgramUniform2fvEXT
-    .type mdh_glProgramUniform2fvEXT, %function
-mdh_glProgramUniform2fvEXT:
+    .globl hostcall_glProgramUniform2fvEXT
+    .hidden hostcall_glProgramUniform2fvEXT
+    .type hostcall_glProgramUniform2fvEXT, %function
+hostcall_glProgramUniform2fvEXT:
     mov x16, #651
     b .Lhostcall
-    .globl mdh_glProgramUniform2iEXT
-    .hidden mdh_glProgramUniform2iEXT
-    .type mdh_glProgramUniform2iEXT, %function
-mdh_glProgramUniform2iEXT:
+    .globl hostcall_glProgramUniform2iEXT
+    .hidden hostcall_glProgramUniform2iEXT
+    .type hostcall_glProgramUniform2iEXT, %function
+hostcall_glProgramUniform2iEXT:
     mov x16, #652
     b .Lhostcall
-    .globl mdh_glProgramUniform2ivEXT
-    .hidden mdh_glProgramUniform2ivEXT
-    .type mdh_glProgramUniform2ivEXT, %function
-mdh_glProgramUniform2ivEXT:
+    .globl hostcall_glProgramUniform2ivEXT
+    .hidden hostcall_glProgramUniform2ivEXT
+    .type hostcall_glProgramUniform2ivEXT, %function
+hostcall_glProgramUniform2ivEXT:
     mov x16, #653
     b .Lhostcall
-    .globl mdh_glProgramUniform3fEXT
-    .hidden mdh_glProgramUniform3fEXT
-    .type mdh_glProgramUniform3fEXT, %function
-mdh_glProgramUniform3fEXT:
+    .globl hostcall_glProgramUniform3fEXT
+    .hidden hostcall_glProgramUniform3fEXT
+    .type hostcall_glProgramUniform3fEXT, %function
+hostcall_glProgramUniform3fEXT:
     mov x16, #654
     b .Lhostcall
-    .globl mdh_glProgramUniform3fvEXT
-    .hidden mdh_glProgramUniform3fvEXT
-    .type mdh_glProgramUniform3fvEXT, %function
-mdh_glProgramUniform3fvEXT:
+    .globl hostcall_glProgramUniform3fvEXT
+    .hidden hostcall_glProgramUniform3fvEXT
+    .type hostcall_glProgramUniform3fvEXT, %function
+hostcall_glProgramUniform3fvEXT:
     mov x16, #655
     b .Lhostcall
-    .globl mdh_glProgramUniform3iEXT
-    .hidden mdh_glProgramUniform3iEXT
-    .type mdh_glProgramUniform3iEXT, %function
-mdh_glProgramUniform3iEXT:
+    .globl hostcall_glProgramUniform3iEXT
+    .hidden hostcall_glProgramUniform3iEXT
+    .type hostcall_glProgramUniform3iEXT, %function
+hostcall_glProgramUniform3iEXT:
     mov x16, #656
     b .Lhostcall
-    .globl mdh_glProgramUniform3ivEXT
-    .hidden mdh_glProgramUniform3ivEXT
-    .type mdh_glProgramUniform3ivEXT, %function
-mdh_glProgramUniform3ivEXT:
+    .globl hostcall_glProgramUniform3ivEXT
+    .hidden hostcall_glProgramUniform3ivEXT
+    .type hostcall_glProgramUniform3ivEXT, %function
+hostcall_glProgramUniform3ivEXT:
     mov x16, #657
     b .Lhostcall
-    .globl mdh_glProgramUniform4fEXT
-    .hidden mdh_glProgramUniform4fEXT
-    .type mdh_glProgramUniform4fEXT, %function
-mdh_glProgramUniform4fEXT:
+    .globl hostcall_glProgramUniform4fEXT
+    .hidden hostcall_glProgramUniform4fEXT
+    .type hostcall_glProgramUniform4fEXT, %function
+hostcall_glProgramUniform4fEXT:
     mov x16, #658
     b .Lhostcall
-    .globl mdh_glProgramUniform4fvEXT
-    .hidden mdh_glProgramUniform4fvEXT
-    .type mdh_glProgramUniform4fvEXT, %function
-mdh_glProgramUniform4fvEXT:
+    .globl hostcall_glProgramUniform4fvEXT
+    .hidden hostcall_glProgramUniform4fvEXT
+    .type hostcall_glProgramUniform4fvEXT, %function
+hostcall_glProgramUniform4fvEXT:
     mov x16, #659
     b .Lhostcall
-    .globl mdh_glProgramUniform4iEXT
-    .hidden mdh_glProgramUniform4iEXT
-    .type mdh_glProgramUniform4iEXT, %function
-mdh_glProgramUniform4iEXT:
+    .globl hostcall_glProgramUniform4iEXT
+    .hidden hostcall_glProgramUniform4iEXT
+    .type hostcall_glProgramUniform4iEXT, %function
+hostcall_glProgramUniform4iEXT:
     mov x16, #660
     b .Lhostcall
-    .globl mdh_glProgramUniform4ivEXT
-    .hidden mdh_glProgramUniform4ivEXT
-    .type mdh_glProgramUniform4ivEXT, %function
-mdh_glProgramUniform4ivEXT:
+    .globl hostcall_glProgramUniform4ivEXT
+    .hidden hostcall_glProgramUniform4ivEXT
+    .type hostcall_glProgramUniform4ivEXT, %function
+hostcall_glProgramUniform4ivEXT:
     mov x16, #661
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix2fvEXT
-    .hidden mdh_glProgramUniformMatrix2fvEXT
-    .type mdh_glProgramUniformMatrix2fvEXT, %function
-mdh_glProgramUniformMatrix2fvEXT:
+    .globl hostcall_glProgramUniformMatrix2fvEXT
+    .hidden hostcall_glProgramUniformMatrix2fvEXT
+    .type hostcall_glProgramUniformMatrix2fvEXT, %function
+hostcall_glProgramUniformMatrix2fvEXT:
     mov x16, #662
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix3fvEXT
-    .hidden mdh_glProgramUniformMatrix3fvEXT
-    .type mdh_glProgramUniformMatrix3fvEXT, %function
-mdh_glProgramUniformMatrix3fvEXT:
+    .globl hostcall_glProgramUniformMatrix3fvEXT
+    .hidden hostcall_glProgramUniformMatrix3fvEXT
+    .type hostcall_glProgramUniformMatrix3fvEXT, %function
+hostcall_glProgramUniformMatrix3fvEXT:
     mov x16, #663
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix4fvEXT
-    .hidden mdh_glProgramUniformMatrix4fvEXT
-    .type mdh_glProgramUniformMatrix4fvEXT, %function
-mdh_glProgramUniformMatrix4fvEXT:
+    .globl hostcall_glProgramUniformMatrix4fvEXT
+    .hidden hostcall_glProgramUniformMatrix4fvEXT
+    .type hostcall_glProgramUniformMatrix4fvEXT, %function
+hostcall_glProgramUniformMatrix4fvEXT:
     mov x16, #664
     b .Lhostcall
-    .globl mdh_glUseProgramStagesEXT
-    .hidden mdh_glUseProgramStagesEXT
-    .type mdh_glUseProgramStagesEXT, %function
-mdh_glUseProgramStagesEXT:
+    .globl hostcall_glUseProgramStagesEXT
+    .hidden hostcall_glUseProgramStagesEXT
+    .type hostcall_glUseProgramStagesEXT, %function
+hostcall_glUseProgramStagesEXT:
     mov x16, #665
     b .Lhostcall
-    .globl mdh_glValidateProgramPipelineEXT
-    .hidden mdh_glValidateProgramPipelineEXT
-    .type mdh_glValidateProgramPipelineEXT, %function
-mdh_glValidateProgramPipelineEXT:
+    .globl hostcall_glValidateProgramPipelineEXT
+    .hidden hostcall_glValidateProgramPipelineEXT
+    .type hostcall_glValidateProgramPipelineEXT, %function
+hostcall_glValidateProgramPipelineEXT:
     mov x16, #666
     b .Lhostcall
-    .globl mdh_glProgramUniform1uiEXT
-    .hidden mdh_glProgramUniform1uiEXT
-    .type mdh_glProgramUniform1uiEXT, %function
-mdh_glProgramUniform1uiEXT:
+    .globl hostcall_glProgramUniform1uiEXT
+    .hidden hostcall_glProgramUniform1uiEXT
+    .type hostcall_glProgramUniform1uiEXT, %function
+hostcall_glProgramUniform1uiEXT:
     mov x16, #667
     b .Lhostcall
-    .globl mdh_glProgramUniform2uiEXT
-    .hidden mdh_glProgramUniform2uiEXT
-    .type mdh_glProgramUniform2uiEXT, %function
-mdh_glProgramUniform2uiEXT:
+    .globl hostcall_glProgramUniform2uiEXT
+    .hidden hostcall_glProgramUniform2uiEXT
+    .type hostcall_glProgramUniform2uiEXT, %function
+hostcall_glProgramUniform2uiEXT:
     mov x16, #668
     b .Lhostcall
-    .globl mdh_glProgramUniform3uiEXT
-    .hidden mdh_glProgramUniform3uiEXT
-    .type mdh_glProgramUniform3uiEXT, %function
-mdh_glProgramUniform3uiEXT:
+    .globl hostcall_glProgramUniform3uiEXT
+    .hidden hostcall_glProgramUniform3uiEXT
+    .type hostcall_glProgramUniform3uiEXT, %function
+hostcall_glProgramUniform3uiEXT:
     mov x16, #669
     b .Lhostcall
-    .globl mdh_glProgramUniform4uiEXT
-    .hidden mdh_glProgramUniform4uiEXT
-    .type mdh_glProgramUniform4uiEXT, %function
-mdh_glProgramUniform4uiEXT:
+    .globl hostcall_glProgramUniform4uiEXT
+    .hidden hostcall_glProgramUniform4uiEXT
+    .type hostcall_glProgramUniform4uiEXT, %function
+hostcall_glProgramUniform4uiEXT:
     mov x16, #670
     b .Lhostcall
-    .globl mdh_glProgramUniform1uivEXT
-    .hidden mdh_glProgramUniform1uivEXT
-    .type mdh_glProgramUniform1uivEXT, %function
-mdh_glProgramUniform1uivEXT:
+    .globl hostcall_glProgramUniform1uivEXT
+    .hidden hostcall_glProgramUniform1uivEXT
+    .type hostcall_glProgramUniform1uivEXT, %function
+hostcall_glProgramUniform1uivEXT:
     mov x16, #671
     b .Lhostcall
-    .globl mdh_glProgramUniform2uivEXT
-    .hidden mdh_glProgramUniform2uivEXT
-    .type mdh_glProgramUniform2uivEXT, %function
-mdh_glProgramUniform2uivEXT:
+    .globl hostcall_glProgramUniform2uivEXT
+    .hidden hostcall_glProgramUniform2uivEXT
+    .type hostcall_glProgramUniform2uivEXT, %function
+hostcall_glProgramUniform2uivEXT:
     mov x16, #672
     b .Lhostcall
-    .globl mdh_glProgramUniform3uivEXT
-    .hidden mdh_glProgramUniform3uivEXT
-    .type mdh_glProgramUniform3uivEXT, %function
-mdh_glProgramUniform3uivEXT:
+    .globl hostcall_glProgramUniform3uivEXT
+    .hidden hostcall_glProgramUniform3uivEXT
+    .type hostcall_glProgramUniform3uivEXT, %function
+hostcall_glProgramUniform3uivEXT:
     mov x16, #673
     b .Lhostcall
-    .globl mdh_glProgramUniform4uivEXT
-    .hidden mdh_glProgramUniform4uivEXT
-    .type mdh_glProgramUniform4uivEXT, %function
-mdh_glProgramUniform4uivEXT:
+    .globl hostcall_glProgramUniform4uivEXT
+    .hidden hostcall_glProgramUniform4uivEXT
+    .type hostcall_glProgramUniform4uivEXT, %function
+hostcall_glProgramUniform4uivEXT:
     mov x16, #674
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix2x3fvEXT
-    .hidden mdh_glProgramUniformMatrix2x3fvEXT
-    .type mdh_glProgramUniformMatrix2x3fvEXT, %function
-mdh_glProgramUniformMatrix2x3fvEXT:
+    .globl hostcall_glProgramUniformMatrix2x3fvEXT
+    .hidden hostcall_glProgramUniformMatrix2x3fvEXT
+    .type hostcall_glProgramUniformMatrix2x3fvEXT, %function
+hostcall_glProgramUniformMatrix2x3fvEXT:
     mov x16, #675
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix3x2fvEXT
-    .hidden mdh_glProgramUniformMatrix3x2fvEXT
-    .type mdh_glProgramUniformMatrix3x2fvEXT, %function
-mdh_glProgramUniformMatrix3x2fvEXT:
+    .globl hostcall_glProgramUniformMatrix3x2fvEXT
+    .hidden hostcall_glProgramUniformMatrix3x2fvEXT
+    .type hostcall_glProgramUniformMatrix3x2fvEXT, %function
+hostcall_glProgramUniformMatrix3x2fvEXT:
     mov x16, #676
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix2x4fvEXT
-    .hidden mdh_glProgramUniformMatrix2x4fvEXT
-    .type mdh_glProgramUniformMatrix2x4fvEXT, %function
-mdh_glProgramUniformMatrix2x4fvEXT:
+    .globl hostcall_glProgramUniformMatrix2x4fvEXT
+    .hidden hostcall_glProgramUniformMatrix2x4fvEXT
+    .type hostcall_glProgramUniformMatrix2x4fvEXT, %function
+hostcall_glProgramUniformMatrix2x4fvEXT:
     mov x16, #677
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix4x2fvEXT
-    .hidden mdh_glProgramUniformMatrix4x2fvEXT
-    .type mdh_glProgramUniformMatrix4x2fvEXT, %function
-mdh_glProgramUniformMatrix4x2fvEXT:
+    .globl hostcall_glProgramUniformMatrix4x2fvEXT
+    .hidden hostcall_glProgramUniformMatrix4x2fvEXT
+    .type hostcall_glProgramUniformMatrix4x2fvEXT, %function
+hostcall_glProgramUniformMatrix4x2fvEXT:
     mov x16, #678
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix3x4fvEXT
-    .hidden mdh_glProgramUniformMatrix3x4fvEXT
-    .type mdh_glProgramUniformMatrix3x4fvEXT, %function
-mdh_glProgramUniformMatrix3x4fvEXT:
+    .globl hostcall_glProgramUniformMatrix3x4fvEXT
+    .hidden hostcall_glProgramUniformMatrix3x4fvEXT
+    .type hostcall_glProgramUniformMatrix3x4fvEXT, %function
+hostcall_glProgramUniformMatrix3x4fvEXT:
     mov x16, #679
     b .Lhostcall
-    .globl mdh_glProgramUniformMatrix4x3fvEXT
-    .hidden mdh_glProgramUniformMatrix4x3fvEXT
-    .type mdh_glProgramUniformMatrix4x3fvEXT, %function
-mdh_glProgramUniformMatrix4x3fvEXT:
+    .globl hostcall_glProgramUniformMatrix4x3fvEXT
+    .hidden hostcall_glProgramUniformMatrix4x3fvEXT
+    .type hostcall_glProgramUniformMatrix4x3fvEXT, %function
+hostcall_glProgramUniformMatrix4x3fvEXT:
     mov x16, #680
     b .Lhostcall
-    .globl mdh_glFramebufferFetchBarrierEXT
-    .hidden mdh_glFramebufferFetchBarrierEXT
-    .type mdh_glFramebufferFetchBarrierEXT, %function
-mdh_glFramebufferFetchBarrierEXT:
+    .globl hostcall_glFramebufferFetchBarrierEXT
+    .hidden hostcall_glFramebufferFetchBarrierEXT
+    .type hostcall_glFramebufferFetchBarrierEXT, %function
+hostcall_glFramebufferFetchBarrierEXT:
     mov x16, #681
     b .Lhostcall
-    .globl mdh_glFramebufferPixelLocalStorageSizeEXT
-    .hidden mdh_glFramebufferPixelLocalStorageSizeEXT
-    .type mdh_glFramebufferPixelLocalStorageSizeEXT, %function
-mdh_glFramebufferPixelLocalStorageSizeEXT:
+    .globl hostcall_glFramebufferPixelLocalStorageSizeEXT
+    .hidden hostcall_glFramebufferPixelLocalStorageSizeEXT
+    .type hostcall_glFramebufferPixelLocalStorageSizeEXT, %function
+hostcall_glFramebufferPixelLocalStorageSizeEXT:
     mov x16, #682
     b .Lhostcall
-    .globl mdh_glGetFramebufferPixelLocalStorageSizeEXT
-    .hidden mdh_glGetFramebufferPixelLocalStorageSizeEXT
-    .type mdh_glGetFramebufferPixelLocalStorageSizeEXT, %function
-mdh_glGetFramebufferPixelLocalStorageSizeEXT:
+    .globl hostcall_glGetFramebufferPixelLocalStorageSizeEXT
+    .hidden hostcall_glGetFramebufferPixelLocalStorageSizeEXT
+    .type hostcall_glGetFramebufferPixelLocalStorageSizeEXT, %function
+hostcall_glGetFramebufferPixelLocalStorageSizeEXT:
     mov x16, #683
     b .Lhostcall
-    .globl mdh_glClearPixelLocalStorageuiEXT
-    .hidden mdh_glClearPixelLocalStorageuiEXT
-    .type mdh_glClearPixelLocalStorageuiEXT, %function
-mdh_glClearPixelLocalStorageuiEXT:
+    .globl hostcall_glClearPixelLocalStorageuiEXT
+    .hidden hostcall_glClearPixelLocalStorageuiEXT
+    .type hostcall_glClearPixelLocalStorageuiEXT, %function
+hostcall_glClearPixelLocalStorageuiEXT:
     mov x16, #684
     b .Lhostcall
-    .globl mdh_glTexPageCommitmentEXT
-    .hidden mdh_glTexPageCommitmentEXT
-    .type mdh_glTexPageCommitmentEXT, %function
-mdh_glTexPageCommitmentEXT:
+    .globl hostcall_glTexPageCommitmentEXT
+    .hidden hostcall_glTexPageCommitmentEXT
+    .type hostcall_glTexPageCommitmentEXT, %function
+hostcall_glTexPageCommitmentEXT:
     mov x16, #685
     b .Lhostcall
-    .globl mdh_glPatchParameteriEXT
-    .hidden mdh_glPatchParameteriEXT
-    .type mdh_glPatchParameteriEXT, %function
-mdh_glPatchParameteriEXT:
+    .globl hostcall_glPatchParameteriEXT
+    .hidden hostcall_glPatchParameteriEXT
+    .type hostcall_glPatchParameteriEXT, %function
+hostcall_glPatchParameteriEXT:
     mov x16, #686
     b .Lhostcall
-    .globl mdh_glTexParameterIivEXT
-    .hidden mdh_glTexParameterIivEXT
-    .type mdh_glTexParameterIivEXT, %function
-mdh_glTexParameterIivEXT:
+    .globl hostcall_glTexParameterIivEXT
+    .hidden hostcall_glTexParameterIivEXT
+    .type hostcall_glTexParameterIivEXT, %function
+hostcall_glTexParameterIivEXT:
     mov x16, #687
     b .Lhostcall
-    .globl mdh_glTexParameterIuivEXT
-    .hidden mdh_glTexParameterIuivEXT
-    .type mdh_glTexParameterIuivEXT, %function
-mdh_glTexParameterIuivEXT:
+    .globl hostcall_glTexParameterIuivEXT
+    .hidden hostcall_glTexParameterIuivEXT
+    .type hostcall_glTexParameterIuivEXT, %function
+hostcall_glTexParameterIuivEXT:
     mov x16, #688
     b .Lhostcall
-    .globl mdh_glGetTexParameterIivEXT
-    .hidden mdh_glGetTexParameterIivEXT
-    .type mdh_glGetTexParameterIivEXT, %function
-mdh_glGetTexParameterIivEXT:
+    .globl hostcall_glGetTexParameterIivEXT
+    .hidden hostcall_glGetTexParameterIivEXT
+    .type hostcall_glGetTexParameterIivEXT, %function
+hostcall_glGetTexParameterIivEXT:
     mov x16, #689
     b .Lhostcall
-    .globl mdh_glGetTexParameterIuivEXT
-    .hidden mdh_glGetTexParameterIuivEXT
-    .type mdh_glGetTexParameterIuivEXT, %function
-mdh_glGetTexParameterIuivEXT:
+    .globl hostcall_glGetTexParameterIuivEXT
+    .hidden hostcall_glGetTexParameterIuivEXT
+    .type hostcall_glGetTexParameterIuivEXT, %function
+hostcall_glGetTexParameterIuivEXT:
     mov x16, #690
     b .Lhostcall
-    .globl mdh_glSamplerParameterIivEXT
-    .hidden mdh_glSamplerParameterIivEXT
-    .type mdh_glSamplerParameterIivEXT, %function
-mdh_glSamplerParameterIivEXT:
+    .globl hostcall_glSamplerParameterIivEXT
+    .hidden hostcall_glSamplerParameterIivEXT
+    .type hostcall_glSamplerParameterIivEXT, %function
+hostcall_glSamplerParameterIivEXT:
     mov x16, #691
     b .Lhostcall
-    .globl mdh_glSamplerParameterIuivEXT
-    .hidden mdh_glSamplerParameterIuivEXT
-    .type mdh_glSamplerParameterIuivEXT, %function
-mdh_glSamplerParameterIuivEXT:
+    .globl hostcall_glSamplerParameterIuivEXT
+    .hidden hostcall_glSamplerParameterIuivEXT
+    .type hostcall_glSamplerParameterIuivEXT, %function
+hostcall_glSamplerParameterIuivEXT:
     mov x16, #692
     b .Lhostcall
-    .globl mdh_glGetSamplerParameterIivEXT
-    .hidden mdh_glGetSamplerParameterIivEXT
-    .type mdh_glGetSamplerParameterIivEXT, %function
-mdh_glGetSamplerParameterIivEXT:
+    .globl hostcall_glGetSamplerParameterIivEXT
+    .hidden hostcall_glGetSamplerParameterIivEXT
+    .type hostcall_glGetSamplerParameterIivEXT, %function
+hostcall_glGetSamplerParameterIivEXT:
     mov x16, #693
     b .Lhostcall
-    .globl mdh_glGetSamplerParameterIuivEXT
-    .hidden mdh_glGetSamplerParameterIuivEXT
-    .type mdh_glGetSamplerParameterIuivEXT, %function
-mdh_glGetSamplerParameterIuivEXT:
+    .globl hostcall_glGetSamplerParameterIuivEXT
+    .hidden hostcall_glGetSamplerParameterIuivEXT
+    .type hostcall_glGetSamplerParameterIuivEXT, %function
+hostcall_glGetSamplerParameterIuivEXT:
     mov x16, #694
     b .Lhostcall
-    .globl mdh_glTexBufferEXT
-    .hidden mdh_glTexBufferEXT
-    .type mdh_glTexBufferEXT, %function
-mdh_glTexBufferEXT:
+    .globl hostcall_glTexBufferEXT
+    .hidden hostcall_glTexBufferEXT
+    .type hostcall_glTexBufferEXT, %function
+hostcall_glTexBufferEXT:
     mov x16, #695
     b .Lhostcall
-    .globl mdh_glTexBufferRangeEXT
-    .hidden mdh_glTexBufferRangeEXT
-    .type mdh_glTexBufferRangeEXT, %function
-mdh_glTexBufferRangeEXT:
+    .globl hostcall_glTexBufferRangeEXT
+    .hidden hostcall_glTexBufferRangeEXT
+    .type hostcall_glTexBufferRangeEXT, %function
+hostcall_glTexBufferRangeEXT:
     mov x16, #696
     b .Lhostcall
-    .globl mdh_glTexStorage1DEXT
-    .hidden mdh_glTexStorage1DEXT
-    .type mdh_glTexStorage1DEXT, %function
-mdh_glTexStorage1DEXT:
+    .globl hostcall_glTexStorage1DEXT
+    .hidden hostcall_glTexStorage1DEXT
+    .type hostcall_glTexStorage1DEXT, %function
+hostcall_glTexStorage1DEXT:
     mov x16, #697
     b .Lhostcall
-    .globl mdh_glTexStorage2DEXT
-    .hidden mdh_glTexStorage2DEXT
-    .type mdh_glTexStorage2DEXT, %function
-mdh_glTexStorage2DEXT:
+    .globl hostcall_glTexStorage2DEXT
+    .hidden hostcall_glTexStorage2DEXT
+    .type hostcall_glTexStorage2DEXT, %function
+hostcall_glTexStorage2DEXT:
     mov x16, #698
     b .Lhostcall
-    .globl mdh_glTexStorage3DEXT
-    .hidden mdh_glTexStorage3DEXT
-    .type mdh_glTexStorage3DEXT, %function
-mdh_glTexStorage3DEXT:
+    .globl hostcall_glTexStorage3DEXT
+    .hidden hostcall_glTexStorage3DEXT
+    .type hostcall_glTexStorage3DEXT, %function
+hostcall_glTexStorage3DEXT:
     mov x16, #699
     b .Lhostcall
-    .globl mdh_glTextureStorage1DEXT
-    .hidden mdh_glTextureStorage1DEXT
-    .type mdh_glTextureStorage1DEXT, %function
-mdh_glTextureStorage1DEXT:
+    .globl hostcall_glTextureStorage1DEXT
+    .hidden hostcall_glTextureStorage1DEXT
+    .type hostcall_glTextureStorage1DEXT, %function
+hostcall_glTextureStorage1DEXT:
     mov x16, #700
     b .Lhostcall
-    .globl mdh_glTextureStorage2DEXT
-    .hidden mdh_glTextureStorage2DEXT
-    .type mdh_glTextureStorage2DEXT, %function
-mdh_glTextureStorage2DEXT:
+    .globl hostcall_glTextureStorage2DEXT
+    .hidden hostcall_glTextureStorage2DEXT
+    .type hostcall_glTextureStorage2DEXT, %function
+hostcall_glTextureStorage2DEXT:
     mov x16, #701
     b .Lhostcall
-    .globl mdh_glTextureStorage3DEXT
-    .hidden mdh_glTextureStorage3DEXT
-    .type mdh_glTextureStorage3DEXT, %function
-mdh_glTextureStorage3DEXT:
+    .globl hostcall_glTextureStorage3DEXT
+    .hidden hostcall_glTextureStorage3DEXT
+    .type hostcall_glTextureStorage3DEXT, %function
+hostcall_glTextureStorage3DEXT:
     mov x16, #702
     b .Lhostcall
-    .globl mdh_glTexStorageAttribs2DEXT
-    .hidden mdh_glTexStorageAttribs2DEXT
-    .type mdh_glTexStorageAttribs2DEXT, %function
-mdh_glTexStorageAttribs2DEXT:
+    .globl hostcall_glTexStorageAttribs2DEXT
+    .hidden hostcall_glTexStorageAttribs2DEXT
+    .type hostcall_glTexStorageAttribs2DEXT, %function
+hostcall_glTexStorageAttribs2DEXT:
     mov x16, #703
     b .Lhostcall
-    .globl mdh_glTexStorageAttribs3DEXT
-    .hidden mdh_glTexStorageAttribs3DEXT
-    .type mdh_glTexStorageAttribs3DEXT, %function
-mdh_glTexStorageAttribs3DEXT:
+    .globl hostcall_glTexStorageAttribs3DEXT
+    .hidden hostcall_glTexStorageAttribs3DEXT
+    .type hostcall_glTexStorageAttribs3DEXT, %function
+hostcall_glTexStorageAttribs3DEXT:
     mov x16, #704
     b .Lhostcall
-    .globl mdh_glTextureViewEXT
-    .hidden mdh_glTextureViewEXT
-    .type mdh_glTextureViewEXT, %function
-mdh_glTextureViewEXT:
+    .globl hostcall_glTextureViewEXT
+    .hidden hostcall_glTextureViewEXT
+    .type hostcall_glTextureViewEXT, %function
+hostcall_glTextureViewEXT:
     mov x16, #705
     b .Lhostcall
-    .globl mdh_glAcquireKeyedMutexWin32EXT
-    .hidden mdh_glAcquireKeyedMutexWin32EXT
-    .type mdh_glAcquireKeyedMutexWin32EXT, %function
-mdh_glAcquireKeyedMutexWin32EXT:
+    .globl hostcall_glAcquireKeyedMutexWin32EXT
+    .hidden hostcall_glAcquireKeyedMutexWin32EXT
+    .type hostcall_glAcquireKeyedMutexWin32EXT, %function
+hostcall_glAcquireKeyedMutexWin32EXT:
     mov x16, #706
     b .Lhostcall
-    .globl mdh_glReleaseKeyedMutexWin32EXT
-    .hidden mdh_glReleaseKeyedMutexWin32EXT
-    .type mdh_glReleaseKeyedMutexWin32EXT, %function
-mdh_glReleaseKeyedMutexWin32EXT:
+    .globl hostcall_glReleaseKeyedMutexWin32EXT
+    .hidden hostcall_glReleaseKeyedMutexWin32EXT
+    .type hostcall_glReleaseKeyedMutexWin32EXT, %function
+hostcall_glReleaseKeyedMutexWin32EXT:
     mov x16, #707
     b .Lhostcall
-    .globl mdh_glWindowRectanglesEXT
-    .hidden mdh_glWindowRectanglesEXT
-    .type mdh_glWindowRectanglesEXT, %function
-mdh_glWindowRectanglesEXT:
+    .globl hostcall_glWindowRectanglesEXT
+    .hidden hostcall_glWindowRectanglesEXT
+    .type hostcall_glWindowRectanglesEXT, %function
+hostcall_glWindowRectanglesEXT:
     mov x16, #708
     b .Lhostcall
-    .globl mdh_glGetTextureHandleIMG
-    .hidden mdh_glGetTextureHandleIMG
-    .type mdh_glGetTextureHandleIMG, %function
-mdh_glGetTextureHandleIMG:
+    .globl hostcall_glGetTextureHandleIMG
+    .hidden hostcall_glGetTextureHandleIMG
+    .type hostcall_glGetTextureHandleIMG, %function
+hostcall_glGetTextureHandleIMG:
     mov x16, #709
     b .Lhostcall
-    .globl mdh_glGetTextureSamplerHandleIMG
-    .hidden mdh_glGetTextureSamplerHandleIMG
-    .type mdh_glGetTextureSamplerHandleIMG, %function
-mdh_glGetTextureSamplerHandleIMG:
+    .globl hostcall_glGetTextureSamplerHandleIMG
+    .hidden hostcall_glGetTextureSamplerHandleIMG
+    .type hostcall_glGetTextureSamplerHandleIMG, %function
+hostcall_glGetTextureSamplerHandleIMG:
     mov x16, #710
     b .Lhostcall
-    .globl mdh_glUniformHandleui64IMG
-    .hidden mdh_glUniformHandleui64IMG
-    .type mdh_glUniformHandleui64IMG, %function
-mdh_glUniformHandleui64IMG:
+    .globl hostcall_glUniformHandleui64IMG
+    .hidden hostcall_glUniformHandleui64IMG
+    .type hostcall_glUniformHandleui64IMG, %function
+hostcall_glUniformHandleui64IMG:
     mov x16, #711
     b .Lhostcall
-    .globl mdh_glUniformHandleui64vIMG
-    .hidden mdh_glUniformHandleui64vIMG
-    .type mdh_glUniformHandleui64vIMG, %function
-mdh_glUniformHandleui64vIMG:
+    .globl hostcall_glUniformHandleui64vIMG
+    .hidden hostcall_glUniformHandleui64vIMG
+    .type hostcall_glUniformHandleui64vIMG, %function
+hostcall_glUniformHandleui64vIMG:
     mov x16, #712
     b .Lhostcall
-    .globl mdh_glProgramUniformHandleui64IMG
-    .hidden mdh_glProgramUniformHandleui64IMG
-    .type mdh_glProgramUniformHandleui64IMG, %function
-mdh_glProgramUniformHandleui64IMG:
+    .globl hostcall_glProgramUniformHandleui64IMG
+    .hidden hostcall_glProgramUniformHandleui64IMG
+    .type hostcall_glProgramUniformHandleui64IMG, %function
+hostcall_glProgramUniformHandleui64IMG:
     mov x16, #713
     b .Lhostcall
-    .globl mdh_glProgramUniformHandleui64vIMG
-    .hidden mdh_glProgramUniformHandleui64vIMG
-    .type mdh_glProgramUniformHandleui64vIMG, %function
-mdh_glProgramUniformHandleui64vIMG:
+    .globl hostcall_glProgramUniformHandleui64vIMG
+    .hidden hostcall_glProgramUniformHandleui64vIMG
+    .type hostcall_glProgramUniformHandleui64vIMG, %function
+hostcall_glProgramUniformHandleui64vIMG:
     mov x16, #714
     b .Lhostcall
-    .globl mdh_glFramebufferTexture2DDownsampleIMG
-    .hidden mdh_glFramebufferTexture2DDownsampleIMG
-    .type mdh_glFramebufferTexture2DDownsampleIMG, %function
-mdh_glFramebufferTexture2DDownsampleIMG:
+    .globl hostcall_glFramebufferTexture2DDownsampleIMG
+    .hidden hostcall_glFramebufferTexture2DDownsampleIMG
+    .type hostcall_glFramebufferTexture2DDownsampleIMG, %function
+hostcall_glFramebufferTexture2DDownsampleIMG:
     mov x16, #715
     b .Lhostcall
-    .globl mdh_glFramebufferTextureLayerDownsampleIMG
-    .hidden mdh_glFramebufferTextureLayerDownsampleIMG
-    .type mdh_glFramebufferTextureLayerDownsampleIMG, %function
-mdh_glFramebufferTextureLayerDownsampleIMG:
+    .globl hostcall_glFramebufferTextureLayerDownsampleIMG
+    .hidden hostcall_glFramebufferTextureLayerDownsampleIMG
+    .type hostcall_glFramebufferTextureLayerDownsampleIMG, %function
+hostcall_glFramebufferTextureLayerDownsampleIMG:
     mov x16, #716
     b .Lhostcall
-    .globl mdh_glRenderbufferStorageMultisampleIMG
-    .hidden mdh_glRenderbufferStorageMultisampleIMG
-    .type mdh_glRenderbufferStorageMultisampleIMG, %function
-mdh_glRenderbufferStorageMultisampleIMG:
+    .globl hostcall_glRenderbufferStorageMultisampleIMG
+    .hidden hostcall_glRenderbufferStorageMultisampleIMG
+    .type hostcall_glRenderbufferStorageMultisampleIMG, %function
+hostcall_glRenderbufferStorageMultisampleIMG:
     mov x16, #717
     b .Lhostcall
-    .globl mdh_glFramebufferTexture2DMultisampleIMG
-    .hidden mdh_glFramebufferTexture2DMultisampleIMG
-    .type mdh_glFramebufferTexture2DMultisampleIMG, %function
-mdh_glFramebufferTexture2DMultisampleIMG:
+    .globl hostcall_glFramebufferTexture2DMultisampleIMG
+    .hidden hostcall_glFramebufferTexture2DMultisampleIMG
+    .type hostcall_glFramebufferTexture2DMultisampleIMG, %function
+hostcall_glFramebufferTexture2DMultisampleIMG:
     mov x16, #718
     b .Lhostcall
-    .globl mdh_glApplyFramebufferAttachmentCMAAINTEL
-    .hidden mdh_glApplyFramebufferAttachmentCMAAINTEL
-    .type mdh_glApplyFramebufferAttachmentCMAAINTEL, %function
-mdh_glApplyFramebufferAttachmentCMAAINTEL:
+    .globl hostcall_glApplyFramebufferAttachmentCMAAINTEL
+    .hidden hostcall_glApplyFramebufferAttachmentCMAAINTEL
+    .type hostcall_glApplyFramebufferAttachmentCMAAINTEL, %function
+hostcall_glApplyFramebufferAttachmentCMAAINTEL:
     mov x16, #719
     b .Lhostcall
-    .globl mdh_glBeginPerfQueryINTEL
-    .hidden mdh_glBeginPerfQueryINTEL
-    .type mdh_glBeginPerfQueryINTEL, %function
-mdh_glBeginPerfQueryINTEL:
+    .globl hostcall_glBeginPerfQueryINTEL
+    .hidden hostcall_glBeginPerfQueryINTEL
+    .type hostcall_glBeginPerfQueryINTEL, %function
+hostcall_glBeginPerfQueryINTEL:
     mov x16, #720
     b .Lhostcall
-    .globl mdh_glCreatePerfQueryINTEL
-    .hidden mdh_glCreatePerfQueryINTEL
-    .type mdh_glCreatePerfQueryINTEL, %function
-mdh_glCreatePerfQueryINTEL:
+    .globl hostcall_glCreatePerfQueryINTEL
+    .hidden hostcall_glCreatePerfQueryINTEL
+    .type hostcall_glCreatePerfQueryINTEL, %function
+hostcall_glCreatePerfQueryINTEL:
     mov x16, #721
     b .Lhostcall
-    .globl mdh_glDeletePerfQueryINTEL
-    .hidden mdh_glDeletePerfQueryINTEL
-    .type mdh_glDeletePerfQueryINTEL, %function
-mdh_glDeletePerfQueryINTEL:
+    .globl hostcall_glDeletePerfQueryINTEL
+    .hidden hostcall_glDeletePerfQueryINTEL
+    .type hostcall_glDeletePerfQueryINTEL, %function
+hostcall_glDeletePerfQueryINTEL:
     mov x16, #722
     b .Lhostcall
-    .globl mdh_glEndPerfQueryINTEL
-    .hidden mdh_glEndPerfQueryINTEL
-    .type mdh_glEndPerfQueryINTEL, %function
-mdh_glEndPerfQueryINTEL:
+    .globl hostcall_glEndPerfQueryINTEL
+    .hidden hostcall_glEndPerfQueryINTEL
+    .type hostcall_glEndPerfQueryINTEL, %function
+hostcall_glEndPerfQueryINTEL:
     mov x16, #723
     b .Lhostcall
-    .globl mdh_glGetFirstPerfQueryIdINTEL
-    .hidden mdh_glGetFirstPerfQueryIdINTEL
-    .type mdh_glGetFirstPerfQueryIdINTEL, %function
-mdh_glGetFirstPerfQueryIdINTEL:
+    .globl hostcall_glGetFirstPerfQueryIdINTEL
+    .hidden hostcall_glGetFirstPerfQueryIdINTEL
+    .type hostcall_glGetFirstPerfQueryIdINTEL, %function
+hostcall_glGetFirstPerfQueryIdINTEL:
     mov x16, #724
     b .Lhostcall
-    .globl mdh_glGetNextPerfQueryIdINTEL
-    .hidden mdh_glGetNextPerfQueryIdINTEL
-    .type mdh_glGetNextPerfQueryIdINTEL, %function
-mdh_glGetNextPerfQueryIdINTEL:
+    .globl hostcall_glGetNextPerfQueryIdINTEL
+    .hidden hostcall_glGetNextPerfQueryIdINTEL
+    .type hostcall_glGetNextPerfQueryIdINTEL, %function
+hostcall_glGetNextPerfQueryIdINTEL:
     mov x16, #725
     b .Lhostcall
-    .globl mdh_glGetPerfCounterInfoINTEL
-    .hidden mdh_glGetPerfCounterInfoINTEL
-    .type mdh_glGetPerfCounterInfoINTEL, %function
-mdh_glGetPerfCounterInfoINTEL:
+    .globl hostcall_glGetPerfCounterInfoINTEL
+    .hidden hostcall_glGetPerfCounterInfoINTEL
+    .type hostcall_glGetPerfCounterInfoINTEL, %function
+hostcall_glGetPerfCounterInfoINTEL:
     mov x16, #726
     b .Lhostcall
-    .globl mdh_glGetPerfQueryDataINTEL
-    .hidden mdh_glGetPerfQueryDataINTEL
-    .type mdh_glGetPerfQueryDataINTEL, %function
-mdh_glGetPerfQueryDataINTEL:
+    .globl hostcall_glGetPerfQueryDataINTEL
+    .hidden hostcall_glGetPerfQueryDataINTEL
+    .type hostcall_glGetPerfQueryDataINTEL, %function
+hostcall_glGetPerfQueryDataINTEL:
     mov x16, #727
     b .Lhostcall
-    .globl mdh_glGetPerfQueryIdByNameINTEL
-    .hidden mdh_glGetPerfQueryIdByNameINTEL
-    .type mdh_glGetPerfQueryIdByNameINTEL, %function
-mdh_glGetPerfQueryIdByNameINTEL:
+    .globl hostcall_glGetPerfQueryIdByNameINTEL
+    .hidden hostcall_glGetPerfQueryIdByNameINTEL
+    .type hostcall_glGetPerfQueryIdByNameINTEL, %function
+hostcall_glGetPerfQueryIdByNameINTEL:
     mov x16, #728
     b .Lhostcall
-    .globl mdh_glGetPerfQueryInfoINTEL
-    .hidden mdh_glGetPerfQueryInfoINTEL
-    .type mdh_glGetPerfQueryInfoINTEL, %function
-mdh_glGetPerfQueryInfoINTEL:
+    .globl hostcall_glGetPerfQueryInfoINTEL
+    .hidden hostcall_glGetPerfQueryInfoINTEL
+    .type hostcall_glGetPerfQueryInfoINTEL, %function
+hostcall_glGetPerfQueryInfoINTEL:
     mov x16, #729
     b .Lhostcall
-    .globl mdh_glFramebufferParameteriMESA
-    .hidden mdh_glFramebufferParameteriMESA
-    .type mdh_glFramebufferParameteriMESA, %function
-mdh_glFramebufferParameteriMESA:
+    .globl hostcall_glFramebufferParameteriMESA
+    .hidden hostcall_glFramebufferParameteriMESA
+    .type hostcall_glFramebufferParameteriMESA, %function
+hostcall_glFramebufferParameteriMESA:
     mov x16, #730
     b .Lhostcall
-    .globl mdh_glGetFramebufferParameterivMESA
-    .hidden mdh_glGetFramebufferParameterivMESA
-    .type mdh_glGetFramebufferParameterivMESA, %function
-mdh_glGetFramebufferParameterivMESA:
+    .globl hostcall_glGetFramebufferParameterivMESA
+    .hidden hostcall_glGetFramebufferParameterivMESA
+    .type hostcall_glGetFramebufferParameterivMESA, %function
+hostcall_glGetFramebufferParameterivMESA:
     mov x16, #731
     b .Lhostcall
-    .globl mdh_glGetTextureHandleNV
-    .hidden mdh_glGetTextureHandleNV
-    .type mdh_glGetTextureHandleNV, %function
-mdh_glGetTextureHandleNV:
+    .globl hostcall_glGetTextureHandleNV
+    .hidden hostcall_glGetTextureHandleNV
+    .type hostcall_glGetTextureHandleNV, %function
+hostcall_glGetTextureHandleNV:
     mov x16, #732
     b .Lhostcall
-    .globl mdh_glGetTextureSamplerHandleNV
-    .hidden mdh_glGetTextureSamplerHandleNV
-    .type mdh_glGetTextureSamplerHandleNV, %function
-mdh_glGetTextureSamplerHandleNV:
+    .globl hostcall_glGetTextureSamplerHandleNV
+    .hidden hostcall_glGetTextureSamplerHandleNV
+    .type hostcall_glGetTextureSamplerHandleNV, %function
+hostcall_glGetTextureSamplerHandleNV:
     mov x16, #733
     b .Lhostcall
-    .globl mdh_glMakeTextureHandleResidentNV
-    .hidden mdh_glMakeTextureHandleResidentNV
-    .type mdh_glMakeTextureHandleResidentNV, %function
-mdh_glMakeTextureHandleResidentNV:
+    .globl hostcall_glMakeTextureHandleResidentNV
+    .hidden hostcall_glMakeTextureHandleResidentNV
+    .type hostcall_glMakeTextureHandleResidentNV, %function
+hostcall_glMakeTextureHandleResidentNV:
     mov x16, #734
     b .Lhostcall
-    .globl mdh_glMakeTextureHandleNonResidentNV
-    .hidden mdh_glMakeTextureHandleNonResidentNV
-    .type mdh_glMakeTextureHandleNonResidentNV, %function
-mdh_glMakeTextureHandleNonResidentNV:
+    .globl hostcall_glMakeTextureHandleNonResidentNV
+    .hidden hostcall_glMakeTextureHandleNonResidentNV
+    .type hostcall_glMakeTextureHandleNonResidentNV, %function
+hostcall_glMakeTextureHandleNonResidentNV:
     mov x16, #735
     b .Lhostcall
-    .globl mdh_glGetImageHandleNV
-    .hidden mdh_glGetImageHandleNV
-    .type mdh_glGetImageHandleNV, %function
-mdh_glGetImageHandleNV:
+    .globl hostcall_glGetImageHandleNV
+    .hidden hostcall_glGetImageHandleNV
+    .type hostcall_glGetImageHandleNV, %function
+hostcall_glGetImageHandleNV:
     mov x16, #736
     b .Lhostcall
-    .globl mdh_glMakeImageHandleResidentNV
-    .hidden mdh_glMakeImageHandleResidentNV
-    .type mdh_glMakeImageHandleResidentNV, %function
-mdh_glMakeImageHandleResidentNV:
+    .globl hostcall_glMakeImageHandleResidentNV
+    .hidden hostcall_glMakeImageHandleResidentNV
+    .type hostcall_glMakeImageHandleResidentNV, %function
+hostcall_glMakeImageHandleResidentNV:
     mov x16, #737
     b .Lhostcall
-    .globl mdh_glMakeImageHandleNonResidentNV
-    .hidden mdh_glMakeImageHandleNonResidentNV
-    .type mdh_glMakeImageHandleNonResidentNV, %function
-mdh_glMakeImageHandleNonResidentNV:
+    .globl hostcall_glMakeImageHandleNonResidentNV
+    .hidden hostcall_glMakeImageHandleNonResidentNV
+    .type hostcall_glMakeImageHandleNonResidentNV, %function
+hostcall_glMakeImageHandleNonResidentNV:
     mov x16, #738
     b .Lhostcall
-    .globl mdh_glUniformHandleui64NV
-    .hidden mdh_glUniformHandleui64NV
-    .type mdh_glUniformHandleui64NV, %function
-mdh_glUniformHandleui64NV:
+    .globl hostcall_glUniformHandleui64NV
+    .hidden hostcall_glUniformHandleui64NV
+    .type hostcall_glUniformHandleui64NV, %function
+hostcall_glUniformHandleui64NV:
     mov x16, #739
     b .Lhostcall
-    .globl mdh_glUniformHandleui64vNV
-    .hidden mdh_glUniformHandleui64vNV
-    .type mdh_glUniformHandleui64vNV, %function
-mdh_glUniformHandleui64vNV:
+    .globl hostcall_glUniformHandleui64vNV
+    .hidden hostcall_glUniformHandleui64vNV
+    .type hostcall_glUniformHandleui64vNV, %function
+hostcall_glUniformHandleui64vNV:
     mov x16, #740
     b .Lhostcall
-    .globl mdh_glProgramUniformHandleui64NV
-    .hidden mdh_glProgramUniformHandleui64NV
-    .type mdh_glProgramUniformHandleui64NV, %function
-mdh_glProgramUniformHandleui64NV:
+    .globl hostcall_glProgramUniformHandleui64NV
+    .hidden hostcall_glProgramUniformHandleui64NV
+    .type hostcall_glProgramUniformHandleui64NV, %function
+hostcall_glProgramUniformHandleui64NV:
     mov x16, #741
     b .Lhostcall
-    .globl mdh_glProgramUniformHandleui64vNV
-    .hidden mdh_glProgramUniformHandleui64vNV
-    .type mdh_glProgramUniformHandleui64vNV, %function
-mdh_glProgramUniformHandleui64vNV:
+    .globl hostcall_glProgramUniformHandleui64vNV
+    .hidden hostcall_glProgramUniformHandleui64vNV
+    .type hostcall_glProgramUniformHandleui64vNV, %function
+hostcall_glProgramUniformHandleui64vNV:
     mov x16, #742
     b .Lhostcall
-    .globl mdh_glIsTextureHandleResidentNV
-    .hidden mdh_glIsTextureHandleResidentNV
-    .type mdh_glIsTextureHandleResidentNV, %function
-mdh_glIsTextureHandleResidentNV:
+    .globl hostcall_glIsTextureHandleResidentNV
+    .hidden hostcall_glIsTextureHandleResidentNV
+    .type hostcall_glIsTextureHandleResidentNV, %function
+hostcall_glIsTextureHandleResidentNV:
     mov x16, #743
     b .Lhostcall
-    .globl mdh_glIsImageHandleResidentNV
-    .hidden mdh_glIsImageHandleResidentNV
-    .type mdh_glIsImageHandleResidentNV, %function
-mdh_glIsImageHandleResidentNV:
+    .globl hostcall_glIsImageHandleResidentNV
+    .hidden hostcall_glIsImageHandleResidentNV
+    .type hostcall_glIsImageHandleResidentNV, %function
+hostcall_glIsImageHandleResidentNV:
     mov x16, #744
     b .Lhostcall
-    .globl mdh_glBlendParameteriNV
-    .hidden mdh_glBlendParameteriNV
-    .type mdh_glBlendParameteriNV, %function
-mdh_glBlendParameteriNV:
+    .globl hostcall_glBlendParameteriNV
+    .hidden hostcall_glBlendParameteriNV
+    .type hostcall_glBlendParameteriNV, %function
+hostcall_glBlendParameteriNV:
     mov x16, #745
     b .Lhostcall
-    .globl mdh_glBlendBarrierNV
-    .hidden mdh_glBlendBarrierNV
-    .type mdh_glBlendBarrierNV, %function
-mdh_glBlendBarrierNV:
+    .globl hostcall_glBlendBarrierNV
+    .hidden hostcall_glBlendBarrierNV
+    .type hostcall_glBlendBarrierNV, %function
+hostcall_glBlendBarrierNV:
     mov x16, #746
     b .Lhostcall
-    .globl mdh_glViewportPositionWScaleNV
-    .hidden mdh_glViewportPositionWScaleNV
-    .type mdh_glViewportPositionWScaleNV, %function
-mdh_glViewportPositionWScaleNV:
+    .globl hostcall_glViewportPositionWScaleNV
+    .hidden hostcall_glViewportPositionWScaleNV
+    .type hostcall_glViewportPositionWScaleNV, %function
+hostcall_glViewportPositionWScaleNV:
     mov x16, #747
     b .Lhostcall
-    .globl mdh_glBeginConditionalRenderNV
-    .hidden mdh_glBeginConditionalRenderNV
-    .type mdh_glBeginConditionalRenderNV, %function
-mdh_glBeginConditionalRenderNV:
+    .globl hostcall_glBeginConditionalRenderNV
+    .hidden hostcall_glBeginConditionalRenderNV
+    .type hostcall_glBeginConditionalRenderNV, %function
+hostcall_glBeginConditionalRenderNV:
     mov x16, #748
     b .Lhostcall
-    .globl mdh_glEndConditionalRenderNV
-    .hidden mdh_glEndConditionalRenderNV
-    .type mdh_glEndConditionalRenderNV, %function
-mdh_glEndConditionalRenderNV:
+    .globl hostcall_glEndConditionalRenderNV
+    .hidden hostcall_glEndConditionalRenderNV
+    .type hostcall_glEndConditionalRenderNV, %function
+hostcall_glEndConditionalRenderNV:
     mov x16, #749
     b .Lhostcall
-    .globl mdh_glSubpixelPrecisionBiasNV
-    .hidden mdh_glSubpixelPrecisionBiasNV
-    .type mdh_glSubpixelPrecisionBiasNV, %function
-mdh_glSubpixelPrecisionBiasNV:
+    .globl hostcall_glSubpixelPrecisionBiasNV
+    .hidden hostcall_glSubpixelPrecisionBiasNV
+    .type hostcall_glSubpixelPrecisionBiasNV, %function
+hostcall_glSubpixelPrecisionBiasNV:
     mov x16, #750
     b .Lhostcall
-    .globl mdh_glConservativeRasterParameteriNV
-    .hidden mdh_glConservativeRasterParameteriNV
-    .type mdh_glConservativeRasterParameteriNV, %function
-mdh_glConservativeRasterParameteriNV:
+    .globl hostcall_glConservativeRasterParameteriNV
+    .hidden hostcall_glConservativeRasterParameteriNV
+    .type hostcall_glConservativeRasterParameteriNV, %function
+hostcall_glConservativeRasterParameteriNV:
     mov x16, #751
     b .Lhostcall
-    .globl mdh_glCopyBufferSubDataNV
-    .hidden mdh_glCopyBufferSubDataNV
-    .type mdh_glCopyBufferSubDataNV, %function
-mdh_glCopyBufferSubDataNV:
+    .globl hostcall_glCopyBufferSubDataNV
+    .hidden hostcall_glCopyBufferSubDataNV
+    .type hostcall_glCopyBufferSubDataNV, %function
+hostcall_glCopyBufferSubDataNV:
     mov x16, #752
     b .Lhostcall
-    .globl mdh_glCoverageMaskNV
-    .hidden mdh_glCoverageMaskNV
-    .type mdh_glCoverageMaskNV, %function
-mdh_glCoverageMaskNV:
+    .globl hostcall_glCoverageMaskNV
+    .hidden hostcall_glCoverageMaskNV
+    .type hostcall_glCoverageMaskNV, %function
+hostcall_glCoverageMaskNV:
     mov x16, #753
     b .Lhostcall
-    .globl mdh_glCoverageOperationNV
-    .hidden mdh_glCoverageOperationNV
-    .type mdh_glCoverageOperationNV, %function
-mdh_glCoverageOperationNV:
+    .globl hostcall_glCoverageOperationNV
+    .hidden hostcall_glCoverageOperationNV
+    .type hostcall_glCoverageOperationNV, %function
+hostcall_glCoverageOperationNV:
     mov x16, #754
     b .Lhostcall
-    .globl mdh_glDrawBuffersNV
-    .hidden mdh_glDrawBuffersNV
-    .type mdh_glDrawBuffersNV, %function
-mdh_glDrawBuffersNV:
+    .globl hostcall_glDrawBuffersNV
+    .hidden hostcall_glDrawBuffersNV
+    .type hostcall_glDrawBuffersNV, %function
+hostcall_glDrawBuffersNV:
     mov x16, #755
     b .Lhostcall
-    .globl mdh_glDrawArraysInstancedNV
-    .hidden mdh_glDrawArraysInstancedNV
-    .type mdh_glDrawArraysInstancedNV, %function
-mdh_glDrawArraysInstancedNV:
+    .globl hostcall_glDrawArraysInstancedNV
+    .hidden hostcall_glDrawArraysInstancedNV
+    .type hostcall_glDrawArraysInstancedNV, %function
+hostcall_glDrawArraysInstancedNV:
     mov x16, #756
     b .Lhostcall
-    .globl mdh_glDrawElementsInstancedNV
-    .hidden mdh_glDrawElementsInstancedNV
-    .type mdh_glDrawElementsInstancedNV, %function
-mdh_glDrawElementsInstancedNV:
+    .globl hostcall_glDrawElementsInstancedNV
+    .hidden hostcall_glDrawElementsInstancedNV
+    .type hostcall_glDrawElementsInstancedNV, %function
+hostcall_glDrawElementsInstancedNV:
     mov x16, #757
     b .Lhostcall
-    .globl mdh_glDrawVkImageNV
-    .hidden mdh_glDrawVkImageNV
-    .type mdh_glDrawVkImageNV, %function
-mdh_glDrawVkImageNV:
+    .globl hostcall_glDrawVkImageNV
+    .hidden hostcall_glDrawVkImageNV
+    .type hostcall_glDrawVkImageNV, %function
+hostcall_glDrawVkImageNV:
     mov x16, #758
     b .Lhostcall
-    .globl mdh_glGetVkProcAddrNV
-    .hidden mdh_glGetVkProcAddrNV
-    .type mdh_glGetVkProcAddrNV, %function
-mdh_glGetVkProcAddrNV:
+    .globl hostcall_glGetVkProcAddrNV
+    .hidden hostcall_glGetVkProcAddrNV
+    .type hostcall_glGetVkProcAddrNV, %function
+hostcall_glGetVkProcAddrNV:
     mov x16, #759
     b .Lhostcall
-    .globl mdh_glWaitVkSemaphoreNV
-    .hidden mdh_glWaitVkSemaphoreNV
-    .type mdh_glWaitVkSemaphoreNV, %function
-mdh_glWaitVkSemaphoreNV:
+    .globl hostcall_glWaitVkSemaphoreNV
+    .hidden hostcall_glWaitVkSemaphoreNV
+    .type hostcall_glWaitVkSemaphoreNV, %function
+hostcall_glWaitVkSemaphoreNV:
     mov x16, #760
     b .Lhostcall
-    .globl mdh_glSignalVkSemaphoreNV
-    .hidden mdh_glSignalVkSemaphoreNV
-    .type mdh_glSignalVkSemaphoreNV, %function
-mdh_glSignalVkSemaphoreNV:
+    .globl hostcall_glSignalVkSemaphoreNV
+    .hidden hostcall_glSignalVkSemaphoreNV
+    .type hostcall_glSignalVkSemaphoreNV, %function
+hostcall_glSignalVkSemaphoreNV:
     mov x16, #761
     b .Lhostcall
-    .globl mdh_glSignalVkFenceNV
-    .hidden mdh_glSignalVkFenceNV
-    .type mdh_glSignalVkFenceNV, %function
-mdh_glSignalVkFenceNV:
+    .globl hostcall_glSignalVkFenceNV
+    .hidden hostcall_glSignalVkFenceNV
+    .type hostcall_glSignalVkFenceNV, %function
+hostcall_glSignalVkFenceNV:
     mov x16, #762
     b .Lhostcall
-    .globl mdh_glDeleteFencesNV
-    .hidden mdh_glDeleteFencesNV
-    .type mdh_glDeleteFencesNV, %function
-mdh_glDeleteFencesNV:
+    .globl hostcall_glDeleteFencesNV
+    .hidden hostcall_glDeleteFencesNV
+    .type hostcall_glDeleteFencesNV, %function
+hostcall_glDeleteFencesNV:
     mov x16, #763
     b .Lhostcall
-    .globl mdh_glGenFencesNV
-    .hidden mdh_glGenFencesNV
-    .type mdh_glGenFencesNV, %function
-mdh_glGenFencesNV:
+    .globl hostcall_glGenFencesNV
+    .hidden hostcall_glGenFencesNV
+    .type hostcall_glGenFencesNV, %function
+hostcall_glGenFencesNV:
     mov x16, #764
     b .Lhostcall
-    .globl mdh_glIsFenceNV
-    .hidden mdh_glIsFenceNV
-    .type mdh_glIsFenceNV, %function
-mdh_glIsFenceNV:
+    .globl hostcall_glIsFenceNV
+    .hidden hostcall_glIsFenceNV
+    .type hostcall_glIsFenceNV, %function
+hostcall_glIsFenceNV:
     mov x16, #765
     b .Lhostcall
-    .globl mdh_glTestFenceNV
-    .hidden mdh_glTestFenceNV
-    .type mdh_glTestFenceNV, %function
-mdh_glTestFenceNV:
+    .globl hostcall_glTestFenceNV
+    .hidden hostcall_glTestFenceNV
+    .type hostcall_glTestFenceNV, %function
+hostcall_glTestFenceNV:
     mov x16, #766
     b .Lhostcall
-    .globl mdh_glGetFenceivNV
-    .hidden mdh_glGetFenceivNV
-    .type mdh_glGetFenceivNV, %function
-mdh_glGetFenceivNV:
+    .globl hostcall_glGetFenceivNV
+    .hidden hostcall_glGetFenceivNV
+    .type hostcall_glGetFenceivNV, %function
+hostcall_glGetFenceivNV:
     mov x16, #767
     b .Lhostcall
-    .globl mdh_glFinishFenceNV
-    .hidden mdh_glFinishFenceNV
-    .type mdh_glFinishFenceNV, %function
-mdh_glFinishFenceNV:
+    .globl hostcall_glFinishFenceNV
+    .hidden hostcall_glFinishFenceNV
+    .type hostcall_glFinishFenceNV, %function
+hostcall_glFinishFenceNV:
     mov x16, #768
     b .Lhostcall
-    .globl mdh_glSetFenceNV
-    .hidden mdh_glSetFenceNV
-    .type mdh_glSetFenceNV, %function
-mdh_glSetFenceNV:
+    .globl hostcall_glSetFenceNV
+    .hidden hostcall_glSetFenceNV
+    .type hostcall_glSetFenceNV, %function
+hostcall_glSetFenceNV:
     mov x16, #769
     b .Lhostcall
-    .globl mdh_glFragmentCoverageColorNV
-    .hidden mdh_glFragmentCoverageColorNV
-    .type mdh_glFragmentCoverageColorNV, %function
-mdh_glFragmentCoverageColorNV:
+    .globl hostcall_glFragmentCoverageColorNV
+    .hidden hostcall_glFragmentCoverageColorNV
+    .type hostcall_glFragmentCoverageColorNV, %function
+hostcall_glFragmentCoverageColorNV:
     mov x16, #770
     b .Lhostcall
-    .globl mdh_glBlitFramebufferNV
-    .hidden mdh_glBlitFramebufferNV
-    .type mdh_glBlitFramebufferNV, %function
-mdh_glBlitFramebufferNV:
+    .globl hostcall_glBlitFramebufferNV
+    .hidden hostcall_glBlitFramebufferNV
+    .type hostcall_glBlitFramebufferNV, %function
+hostcall_glBlitFramebufferNV:
     mov x16, #771
     b .Lhostcall
-    .globl mdh_glCoverageModulationTableNV
-    .hidden mdh_glCoverageModulationTableNV
-    .type mdh_glCoverageModulationTableNV, %function
-mdh_glCoverageModulationTableNV:
+    .globl hostcall_glCoverageModulationTableNV
+    .hidden hostcall_glCoverageModulationTableNV
+    .type hostcall_glCoverageModulationTableNV, %function
+hostcall_glCoverageModulationTableNV:
     mov x16, #772
     b .Lhostcall
-    .globl mdh_glGetCoverageModulationTableNV
-    .hidden mdh_glGetCoverageModulationTableNV
-    .type mdh_glGetCoverageModulationTableNV, %function
-mdh_glGetCoverageModulationTableNV:
+    .globl hostcall_glGetCoverageModulationTableNV
+    .hidden hostcall_glGetCoverageModulationTableNV
+    .type hostcall_glGetCoverageModulationTableNV, %function
+hostcall_glGetCoverageModulationTableNV:
     mov x16, #773
     b .Lhostcall
-    .globl mdh_glCoverageModulationNV
-    .hidden mdh_glCoverageModulationNV
-    .type mdh_glCoverageModulationNV, %function
-mdh_glCoverageModulationNV:
+    .globl hostcall_glCoverageModulationNV
+    .hidden hostcall_glCoverageModulationNV
+    .type hostcall_glCoverageModulationNV, %function
+hostcall_glCoverageModulationNV:
     mov x16, #774
     b .Lhostcall
-    .globl mdh_glRenderbufferStorageMultisampleNV
-    .hidden mdh_glRenderbufferStorageMultisampleNV
-    .type mdh_glRenderbufferStorageMultisampleNV, %function
-mdh_glRenderbufferStorageMultisampleNV:
+    .globl hostcall_glRenderbufferStorageMultisampleNV
+    .hidden hostcall_glRenderbufferStorageMultisampleNV
+    .type hostcall_glRenderbufferStorageMultisampleNV, %function
+hostcall_glRenderbufferStorageMultisampleNV:
     mov x16, #775
     b .Lhostcall
-    .globl mdh_glUniform1i64NV
-    .hidden mdh_glUniform1i64NV
-    .type mdh_glUniform1i64NV, %function
-mdh_glUniform1i64NV:
+    .globl hostcall_glUniform1i64NV
+    .hidden hostcall_glUniform1i64NV
+    .type hostcall_glUniform1i64NV, %function
+hostcall_glUniform1i64NV:
     mov x16, #776
     b .Lhostcall
-    .globl mdh_glUniform2i64NV
-    .hidden mdh_glUniform2i64NV
-    .type mdh_glUniform2i64NV, %function
-mdh_glUniform2i64NV:
+    .globl hostcall_glUniform2i64NV
+    .hidden hostcall_glUniform2i64NV
+    .type hostcall_glUniform2i64NV, %function
+hostcall_glUniform2i64NV:
     mov x16, #777
     b .Lhostcall
-    .globl mdh_glUniform3i64NV
-    .hidden mdh_glUniform3i64NV
-    .type mdh_glUniform3i64NV, %function
-mdh_glUniform3i64NV:
+    .globl hostcall_glUniform3i64NV
+    .hidden hostcall_glUniform3i64NV
+    .type hostcall_glUniform3i64NV, %function
+hostcall_glUniform3i64NV:
     mov x16, #778
     b .Lhostcall
-    .globl mdh_glUniform4i64NV
-    .hidden mdh_glUniform4i64NV
-    .type mdh_glUniform4i64NV, %function
-mdh_glUniform4i64NV:
+    .globl hostcall_glUniform4i64NV
+    .hidden hostcall_glUniform4i64NV
+    .type hostcall_glUniform4i64NV, %function
+hostcall_glUniform4i64NV:
     mov x16, #779
     b .Lhostcall
-    .globl mdh_glUniform1i64vNV
-    .hidden mdh_glUniform1i64vNV
-    .type mdh_glUniform1i64vNV, %function
-mdh_glUniform1i64vNV:
+    .globl hostcall_glUniform1i64vNV
+    .hidden hostcall_glUniform1i64vNV
+    .type hostcall_glUniform1i64vNV, %function
+hostcall_glUniform1i64vNV:
     mov x16, #780
     b .Lhostcall
-    .globl mdh_glUniform2i64vNV
-    .hidden mdh_glUniform2i64vNV
-    .type mdh_glUniform2i64vNV, %function
-mdh_glUniform2i64vNV:
+    .globl hostcall_glUniform2i64vNV
+    .hidden hostcall_glUniform2i64vNV
+    .type hostcall_glUniform2i64vNV, %function
+hostcall_glUniform2i64vNV:
     mov x16, #781
     b .Lhostcall
-    .globl mdh_glUniform3i64vNV
-    .hidden mdh_glUniform3i64vNV
-    .type mdh_glUniform3i64vNV, %function
-mdh_glUniform3i64vNV:
+    .globl hostcall_glUniform3i64vNV
+    .hidden hostcall_glUniform3i64vNV
+    .type hostcall_glUniform3i64vNV, %function
+hostcall_glUniform3i64vNV:
     mov x16, #782
     b .Lhostcall
-    .globl mdh_glUniform4i64vNV
-    .hidden mdh_glUniform4i64vNV
-    .type mdh_glUniform4i64vNV, %function
-mdh_glUniform4i64vNV:
+    .globl hostcall_glUniform4i64vNV
+    .hidden hostcall_glUniform4i64vNV
+    .type hostcall_glUniform4i64vNV, %function
+hostcall_glUniform4i64vNV:
     mov x16, #783
     b .Lhostcall
-    .globl mdh_glUniform1ui64NV
-    .hidden mdh_glUniform1ui64NV
-    .type mdh_glUniform1ui64NV, %function
-mdh_glUniform1ui64NV:
+    .globl hostcall_glUniform1ui64NV
+    .hidden hostcall_glUniform1ui64NV
+    .type hostcall_glUniform1ui64NV, %function
+hostcall_glUniform1ui64NV:
     mov x16, #784
     b .Lhostcall
-    .globl mdh_glUniform2ui64NV
-    .hidden mdh_glUniform2ui64NV
-    .type mdh_glUniform2ui64NV, %function
-mdh_glUniform2ui64NV:
+    .globl hostcall_glUniform2ui64NV
+    .hidden hostcall_glUniform2ui64NV
+    .type hostcall_glUniform2ui64NV, %function
+hostcall_glUniform2ui64NV:
     mov x16, #785
     b .Lhostcall
-    .globl mdh_glUniform3ui64NV
-    .hidden mdh_glUniform3ui64NV
-    .type mdh_glUniform3ui64NV, %function
-mdh_glUniform3ui64NV:
+    .globl hostcall_glUniform3ui64NV
+    .hidden hostcall_glUniform3ui64NV
+    .type hostcall_glUniform3ui64NV, %function
+hostcall_glUniform3ui64NV:
     mov x16, #786
     b .Lhostcall
-    .globl mdh_glUniform4ui64NV
-    .hidden mdh_glUniform4ui64NV
-    .type mdh_glUniform4ui64NV, %function
-mdh_glUniform4ui64NV:
+    .globl hostcall_glUniform4ui64NV
+    .hidden hostcall_glUniform4ui64NV
+    .type hostcall_glUniform4ui64NV, %function
+hostcall_glUniform4ui64NV:
     mov x16, #787
     b .Lhostcall
-    .globl mdh_glUniform1ui64vNV
-    .hidden mdh_glUniform1ui64vNV
-    .type mdh_glUniform1ui64vNV, %function
-mdh_glUniform1ui64vNV:
+    .globl hostcall_glUniform1ui64vNV
+    .hidden hostcall_glUniform1ui64vNV
+    .type hostcall_glUniform1ui64vNV, %function
+hostcall_glUniform1ui64vNV:
     mov x16, #788
     b .Lhostcall
-    .globl mdh_glUniform2ui64vNV
-    .hidden mdh_glUniform2ui64vNV
-    .type mdh_glUniform2ui64vNV, %function
-mdh_glUniform2ui64vNV:
+    .globl hostcall_glUniform2ui64vNV
+    .hidden hostcall_glUniform2ui64vNV
+    .type hostcall_glUniform2ui64vNV, %function
+hostcall_glUniform2ui64vNV:
     mov x16, #789
     b .Lhostcall
-    .globl mdh_glUniform3ui64vNV
-    .hidden mdh_glUniform3ui64vNV
-    .type mdh_glUniform3ui64vNV, %function
-mdh_glUniform3ui64vNV:
+    .globl hostcall_glUniform3ui64vNV
+    .hidden hostcall_glUniform3ui64vNV
+    .type hostcall_glUniform3ui64vNV, %function
+hostcall_glUniform3ui64vNV:
     mov x16, #790
     b .Lhostcall
-    .globl mdh_glUniform4ui64vNV
-    .hidden mdh_glUniform4ui64vNV
-    .type mdh_glUniform4ui64vNV, %function
-mdh_glUniform4ui64vNV:
+    .globl hostcall_glUniform4ui64vNV
+    .hidden hostcall_glUniform4ui64vNV
+    .type hostcall_glUniform4ui64vNV, %function
+hostcall_glUniform4ui64vNV:
     mov x16, #791
     b .Lhostcall
-    .globl mdh_glGetUniformi64vNV
-    .hidden mdh_glGetUniformi64vNV
-    .type mdh_glGetUniformi64vNV, %function
-mdh_glGetUniformi64vNV:
+    .globl hostcall_glGetUniformi64vNV
+    .hidden hostcall_glGetUniformi64vNV
+    .type hostcall_glGetUniformi64vNV, %function
+hostcall_glGetUniformi64vNV:
     mov x16, #792
     b .Lhostcall
-    .globl mdh_glProgramUniform1i64NV
-    .hidden mdh_glProgramUniform1i64NV
-    .type mdh_glProgramUniform1i64NV, %function
-mdh_glProgramUniform1i64NV:
+    .globl hostcall_glProgramUniform1i64NV
+    .hidden hostcall_glProgramUniform1i64NV
+    .type hostcall_glProgramUniform1i64NV, %function
+hostcall_glProgramUniform1i64NV:
     mov x16, #793
     b .Lhostcall
-    .globl mdh_glProgramUniform2i64NV
-    .hidden mdh_glProgramUniform2i64NV
-    .type mdh_glProgramUniform2i64NV, %function
-mdh_glProgramUniform2i64NV:
+    .globl hostcall_glProgramUniform2i64NV
+    .hidden hostcall_glProgramUniform2i64NV
+    .type hostcall_glProgramUniform2i64NV, %function
+hostcall_glProgramUniform2i64NV:
     mov x16, #794
     b .Lhostcall
-    .globl mdh_glProgramUniform3i64NV
-    .hidden mdh_glProgramUniform3i64NV
-    .type mdh_glProgramUniform3i64NV, %function
-mdh_glProgramUniform3i64NV:
+    .globl hostcall_glProgramUniform3i64NV
+    .hidden hostcall_glProgramUniform3i64NV
+    .type hostcall_glProgramUniform3i64NV, %function
+hostcall_glProgramUniform3i64NV:
     mov x16, #795
     b .Lhostcall
-    .globl mdh_glProgramUniform4i64NV
-    .hidden mdh_glProgramUniform4i64NV
-    .type mdh_glProgramUniform4i64NV, %function
-mdh_glProgramUniform4i64NV:
+    .globl hostcall_glProgramUniform4i64NV
+    .hidden hostcall_glProgramUniform4i64NV
+    .type hostcall_glProgramUniform4i64NV, %function
+hostcall_glProgramUniform4i64NV:
     mov x16, #796
     b .Lhostcall
-    .globl mdh_glProgramUniform1i64vNV
-    .hidden mdh_glProgramUniform1i64vNV
-    .type mdh_glProgramUniform1i64vNV, %function
-mdh_glProgramUniform1i64vNV:
+    .globl hostcall_glProgramUniform1i64vNV
+    .hidden hostcall_glProgramUniform1i64vNV
+    .type hostcall_glProgramUniform1i64vNV, %function
+hostcall_glProgramUniform1i64vNV:
     mov x16, #797
     b .Lhostcall
-    .globl mdh_glProgramUniform2i64vNV
-    .hidden mdh_glProgramUniform2i64vNV
-    .type mdh_glProgramUniform2i64vNV, %function
-mdh_glProgramUniform2i64vNV:
+    .globl hostcall_glProgramUniform2i64vNV
+    .hidden hostcall_glProgramUniform2i64vNV
+    .type hostcall_glProgramUniform2i64vNV, %function
+hostcall_glProgramUniform2i64vNV:
     mov x16, #798
     b .Lhostcall
-    .globl mdh_glProgramUniform3i64vNV
-    .hidden mdh_glProgramUniform3i64vNV
-    .type mdh_glProgramUniform3i64vNV, %function
-mdh_glProgramUniform3i64vNV:
+    .globl hostcall_glProgramUniform3i64vNV
+    .hidden hostcall_glProgramUniform3i64vNV
+    .type hostcall_glProgramUniform3i64vNV, %function
+hostcall_glProgramUniform3i64vNV:
     mov x16, #799
     b .Lhostcall
-    .globl mdh_glProgramUniform4i64vNV
-    .hidden mdh_glProgramUniform4i64vNV
-    .type mdh_glProgramUniform4i64vNV, %function
-mdh_glProgramUniform4i64vNV:
+    .globl hostcall_glProgramUniform4i64vNV
+    .hidden hostcall_glProgramUniform4i64vNV
+    .type hostcall_glProgramUniform4i64vNV, %function
+hostcall_glProgramUniform4i64vNV:
     mov x16, #800
     b .Lhostcall
-    .globl mdh_glProgramUniform1ui64NV
-    .hidden mdh_glProgramUniform1ui64NV
-    .type mdh_glProgramUniform1ui64NV, %function
-mdh_glProgramUniform1ui64NV:
+    .globl hostcall_glProgramUniform1ui64NV
+    .hidden hostcall_glProgramUniform1ui64NV
+    .type hostcall_glProgramUniform1ui64NV, %function
+hostcall_glProgramUniform1ui64NV:
     mov x16, #801
     b .Lhostcall
-    .globl mdh_glProgramUniform2ui64NV
-    .hidden mdh_glProgramUniform2ui64NV
-    .type mdh_glProgramUniform2ui64NV, %function
-mdh_glProgramUniform2ui64NV:
+    .globl hostcall_glProgramUniform2ui64NV
+    .hidden hostcall_glProgramUniform2ui64NV
+    .type hostcall_glProgramUniform2ui64NV, %function
+hostcall_glProgramUniform2ui64NV:
     mov x16, #802
     b .Lhostcall
-    .globl mdh_glProgramUniform3ui64NV
-    .hidden mdh_glProgramUniform3ui64NV
-    .type mdh_glProgramUniform3ui64NV, %function
-mdh_glProgramUniform3ui64NV:
+    .globl hostcall_glProgramUniform3ui64NV
+    .hidden hostcall_glProgramUniform3ui64NV
+    .type hostcall_glProgramUniform3ui64NV, %function
+hostcall_glProgramUniform3ui64NV:
     mov x16, #803
     b .Lhostcall
-    .globl mdh_glProgramUniform4ui64NV
-    .hidden mdh_glProgramUniform4ui64NV
-    .type mdh_glProgramUniform4ui64NV, %function
-mdh_glProgramUniform4ui64NV:
+    .globl hostcall_glProgramUniform4ui64NV
+    .hidden hostcall_glProgramUniform4ui64NV
+    .type hostcall_glProgramUniform4ui64NV, %function
+hostcall_glProgramUniform4ui64NV:
     mov x16, #804
     b .Lhostcall
-    .globl mdh_glProgramUniform1ui64vNV
-    .hidden mdh_glProgramUniform1ui64vNV
-    .type mdh_glProgramUniform1ui64vNV, %function
-mdh_glProgramUniform1ui64vNV:
+    .globl hostcall_glProgramUniform1ui64vNV
+    .hidden hostcall_glProgramUniform1ui64vNV
+    .type hostcall_glProgramUniform1ui64vNV, %function
+hostcall_glProgramUniform1ui64vNV:
     mov x16, #805
     b .Lhostcall
-    .globl mdh_glProgramUniform2ui64vNV
-    .hidden mdh_glProgramUniform2ui64vNV
-    .type mdh_glProgramUniform2ui64vNV, %function
-mdh_glProgramUniform2ui64vNV:
+    .globl hostcall_glProgramUniform2ui64vNV
+    .hidden hostcall_glProgramUniform2ui64vNV
+    .type hostcall_glProgramUniform2ui64vNV, %function
+hostcall_glProgramUniform2ui64vNV:
     mov x16, #806
     b .Lhostcall
-    .globl mdh_glProgramUniform3ui64vNV
-    .hidden mdh_glProgramUniform3ui64vNV
-    .type mdh_glProgramUniform3ui64vNV, %function
-mdh_glProgramUniform3ui64vNV:
+    .globl hostcall_glProgramUniform3ui64vNV
+    .hidden hostcall_glProgramUniform3ui64vNV
+    .type hostcall_glProgramUniform3ui64vNV, %function
+hostcall_glProgramUniform3ui64vNV:
     mov x16, #807
     b .Lhostcall
-    .globl mdh_glProgramUniform4ui64vNV
-    .hidden mdh_glProgramUniform4ui64vNV
-    .type mdh_glProgramUniform4ui64vNV, %function
-mdh_glProgramUniform4ui64vNV:
+    .globl hostcall_glProgramUniform4ui64vNV
+    .hidden hostcall_glProgramUniform4ui64vNV
+    .type hostcall_glProgramUniform4ui64vNV, %function
+hostcall_glProgramUniform4ui64vNV:
     mov x16, #808
     b .Lhostcall
-    .globl mdh_glVertexAttribDivisorNV
-    .hidden mdh_glVertexAttribDivisorNV
-    .type mdh_glVertexAttribDivisorNV, %function
-mdh_glVertexAttribDivisorNV:
+    .globl hostcall_glVertexAttribDivisorNV
+    .hidden hostcall_glVertexAttribDivisorNV
+    .type hostcall_glVertexAttribDivisorNV, %function
+hostcall_glVertexAttribDivisorNV:
     mov x16, #809
     b .Lhostcall
-    .globl mdh_glGetInternalformatSampleivNV
-    .hidden mdh_glGetInternalformatSampleivNV
-    .type mdh_glGetInternalformatSampleivNV, %function
-mdh_glGetInternalformatSampleivNV:
+    .globl hostcall_glGetInternalformatSampleivNV
+    .hidden hostcall_glGetInternalformatSampleivNV
+    .type hostcall_glGetInternalformatSampleivNV, %function
+hostcall_glGetInternalformatSampleivNV:
     mov x16, #810
     b .Lhostcall
-    .globl mdh_glGetMemoryObjectDetachedResourcesuivNV
-    .hidden mdh_glGetMemoryObjectDetachedResourcesuivNV
-    .type mdh_glGetMemoryObjectDetachedResourcesuivNV, %function
-mdh_glGetMemoryObjectDetachedResourcesuivNV:
+    .globl hostcall_glGetMemoryObjectDetachedResourcesuivNV
+    .hidden hostcall_glGetMemoryObjectDetachedResourcesuivNV
+    .type hostcall_glGetMemoryObjectDetachedResourcesuivNV, %function
+hostcall_glGetMemoryObjectDetachedResourcesuivNV:
     mov x16, #811
     b .Lhostcall
-    .globl mdh_glResetMemoryObjectParameterNV
-    .hidden mdh_glResetMemoryObjectParameterNV
-    .type mdh_glResetMemoryObjectParameterNV, %function
-mdh_glResetMemoryObjectParameterNV:
+    .globl hostcall_glResetMemoryObjectParameterNV
+    .hidden hostcall_glResetMemoryObjectParameterNV
+    .type hostcall_glResetMemoryObjectParameterNV, %function
+hostcall_glResetMemoryObjectParameterNV:
     mov x16, #812
     b .Lhostcall
-    .globl mdh_glTexAttachMemoryNV
-    .hidden mdh_glTexAttachMemoryNV
-    .type mdh_glTexAttachMemoryNV, %function
-mdh_glTexAttachMemoryNV:
+    .globl hostcall_glTexAttachMemoryNV
+    .hidden hostcall_glTexAttachMemoryNV
+    .type hostcall_glTexAttachMemoryNV, %function
+hostcall_glTexAttachMemoryNV:
     mov x16, #813
     b .Lhostcall
-    .globl mdh_glBufferAttachMemoryNV
-    .hidden mdh_glBufferAttachMemoryNV
-    .type mdh_glBufferAttachMemoryNV, %function
-mdh_glBufferAttachMemoryNV:
+    .globl hostcall_glBufferAttachMemoryNV
+    .hidden hostcall_glBufferAttachMemoryNV
+    .type hostcall_glBufferAttachMemoryNV, %function
+hostcall_glBufferAttachMemoryNV:
     mov x16, #814
     b .Lhostcall
-    .globl mdh_glTextureAttachMemoryNV
-    .hidden mdh_glTextureAttachMemoryNV
-    .type mdh_glTextureAttachMemoryNV, %function
-mdh_glTextureAttachMemoryNV:
+    .globl hostcall_glTextureAttachMemoryNV
+    .hidden hostcall_glTextureAttachMemoryNV
+    .type hostcall_glTextureAttachMemoryNV, %function
+hostcall_glTextureAttachMemoryNV:
     mov x16, #815
     b .Lhostcall
-    .globl mdh_glNamedBufferAttachMemoryNV
-    .hidden mdh_glNamedBufferAttachMemoryNV
-    .type mdh_glNamedBufferAttachMemoryNV, %function
-mdh_glNamedBufferAttachMemoryNV:
+    .globl hostcall_glNamedBufferAttachMemoryNV
+    .hidden hostcall_glNamedBufferAttachMemoryNV
+    .type hostcall_glNamedBufferAttachMemoryNV, %function
+hostcall_glNamedBufferAttachMemoryNV:
     mov x16, #816
     b .Lhostcall
-    .globl mdh_glBufferPageCommitmentMemNV
-    .hidden mdh_glBufferPageCommitmentMemNV
-    .type mdh_glBufferPageCommitmentMemNV, %function
-mdh_glBufferPageCommitmentMemNV:
+    .globl hostcall_glBufferPageCommitmentMemNV
+    .hidden hostcall_glBufferPageCommitmentMemNV
+    .type hostcall_glBufferPageCommitmentMemNV, %function
+hostcall_glBufferPageCommitmentMemNV:
     mov x16, #817
     b .Lhostcall
-    .globl mdh_glTexPageCommitmentMemNV
-    .hidden mdh_glTexPageCommitmentMemNV
-    .type mdh_glTexPageCommitmentMemNV, %function
-mdh_glTexPageCommitmentMemNV:
+    .globl hostcall_glTexPageCommitmentMemNV
+    .hidden hostcall_glTexPageCommitmentMemNV
+    .type hostcall_glTexPageCommitmentMemNV, %function
+hostcall_glTexPageCommitmentMemNV:
     mov x16, #818
     b .Lhostcall
-    .globl mdh_glNamedBufferPageCommitmentMemNV
-    .hidden mdh_glNamedBufferPageCommitmentMemNV
-    .type mdh_glNamedBufferPageCommitmentMemNV, %function
-mdh_glNamedBufferPageCommitmentMemNV:
+    .globl hostcall_glNamedBufferPageCommitmentMemNV
+    .hidden hostcall_glNamedBufferPageCommitmentMemNV
+    .type hostcall_glNamedBufferPageCommitmentMemNV, %function
+hostcall_glNamedBufferPageCommitmentMemNV:
     mov x16, #819
     b .Lhostcall
-    .globl mdh_glTexturePageCommitmentMemNV
-    .hidden mdh_glTexturePageCommitmentMemNV
-    .type mdh_glTexturePageCommitmentMemNV, %function
-mdh_glTexturePageCommitmentMemNV:
+    .globl hostcall_glTexturePageCommitmentMemNV
+    .hidden hostcall_glTexturePageCommitmentMemNV
+    .type hostcall_glTexturePageCommitmentMemNV, %function
+hostcall_glTexturePageCommitmentMemNV:
     mov x16, #820
     b .Lhostcall
-    .globl mdh_glDrawMeshTasksNV
-    .hidden mdh_glDrawMeshTasksNV
-    .type mdh_glDrawMeshTasksNV, %function
-mdh_glDrawMeshTasksNV:
+    .globl hostcall_glDrawMeshTasksNV
+    .hidden hostcall_glDrawMeshTasksNV
+    .type hostcall_glDrawMeshTasksNV, %function
+hostcall_glDrawMeshTasksNV:
     mov x16, #821
     b .Lhostcall
-    .globl mdh_glDrawMeshTasksIndirectNV
-    .hidden mdh_glDrawMeshTasksIndirectNV
-    .type mdh_glDrawMeshTasksIndirectNV, %function
-mdh_glDrawMeshTasksIndirectNV:
+    .globl hostcall_glDrawMeshTasksIndirectNV
+    .hidden hostcall_glDrawMeshTasksIndirectNV
+    .type hostcall_glDrawMeshTasksIndirectNV, %function
+hostcall_glDrawMeshTasksIndirectNV:
     mov x16, #822
     b .Lhostcall
-    .globl mdh_glMultiDrawMeshTasksIndirectNV
-    .hidden mdh_glMultiDrawMeshTasksIndirectNV
-    .type mdh_glMultiDrawMeshTasksIndirectNV, %function
-mdh_glMultiDrawMeshTasksIndirectNV:
+    .globl hostcall_glMultiDrawMeshTasksIndirectNV
+    .hidden hostcall_glMultiDrawMeshTasksIndirectNV
+    .type hostcall_glMultiDrawMeshTasksIndirectNV, %function
+hostcall_glMultiDrawMeshTasksIndirectNV:
     mov x16, #823
     b .Lhostcall
-    .globl mdh_glMultiDrawMeshTasksIndirectCountNV
-    .hidden mdh_glMultiDrawMeshTasksIndirectCountNV
-    .type mdh_glMultiDrawMeshTasksIndirectCountNV, %function
-mdh_glMultiDrawMeshTasksIndirectCountNV:
+    .globl hostcall_glMultiDrawMeshTasksIndirectCountNV
+    .hidden hostcall_glMultiDrawMeshTasksIndirectCountNV
+    .type hostcall_glMultiDrawMeshTasksIndirectCountNV, %function
+hostcall_glMultiDrawMeshTasksIndirectCountNV:
     mov x16, #824
     b .Lhostcall
-    .globl mdh_glUniformMatrix2x3fvNV
-    .hidden mdh_glUniformMatrix2x3fvNV
-    .type mdh_glUniformMatrix2x3fvNV, %function
-mdh_glUniformMatrix2x3fvNV:
+    .globl hostcall_glUniformMatrix2x3fvNV
+    .hidden hostcall_glUniformMatrix2x3fvNV
+    .type hostcall_glUniformMatrix2x3fvNV, %function
+hostcall_glUniformMatrix2x3fvNV:
     mov x16, #825
     b .Lhostcall
-    .globl mdh_glUniformMatrix3x2fvNV
-    .hidden mdh_glUniformMatrix3x2fvNV
-    .type mdh_glUniformMatrix3x2fvNV, %function
-mdh_glUniformMatrix3x2fvNV:
+    .globl hostcall_glUniformMatrix3x2fvNV
+    .hidden hostcall_glUniformMatrix3x2fvNV
+    .type hostcall_glUniformMatrix3x2fvNV, %function
+hostcall_glUniformMatrix3x2fvNV:
     mov x16, #826
     b .Lhostcall
-    .globl mdh_glUniformMatrix2x4fvNV
-    .hidden mdh_glUniformMatrix2x4fvNV
-    .type mdh_glUniformMatrix2x4fvNV, %function
-mdh_glUniformMatrix2x4fvNV:
+    .globl hostcall_glUniformMatrix2x4fvNV
+    .hidden hostcall_glUniformMatrix2x4fvNV
+    .type hostcall_glUniformMatrix2x4fvNV, %function
+hostcall_glUniformMatrix2x4fvNV:
     mov x16, #827
     b .Lhostcall
-    .globl mdh_glUniformMatrix4x2fvNV
-    .hidden mdh_glUniformMatrix4x2fvNV
-    .type mdh_glUniformMatrix4x2fvNV, %function
-mdh_glUniformMatrix4x2fvNV:
+    .globl hostcall_glUniformMatrix4x2fvNV
+    .hidden hostcall_glUniformMatrix4x2fvNV
+    .type hostcall_glUniformMatrix4x2fvNV, %function
+hostcall_glUniformMatrix4x2fvNV:
     mov x16, #828
     b .Lhostcall
-    .globl mdh_glUniformMatrix3x4fvNV
-    .hidden mdh_glUniformMatrix3x4fvNV
-    .type mdh_glUniformMatrix3x4fvNV, %function
-mdh_glUniformMatrix3x4fvNV:
+    .globl hostcall_glUniformMatrix3x4fvNV
+    .hidden hostcall_glUniformMatrix3x4fvNV
+    .type hostcall_glUniformMatrix3x4fvNV, %function
+hostcall_glUniformMatrix3x4fvNV:
     mov x16, #829
     b .Lhostcall
-    .globl mdh_glUniformMatrix4x3fvNV
-    .hidden mdh_glUniformMatrix4x3fvNV
-    .type mdh_glUniformMatrix4x3fvNV, %function
-mdh_glUniformMatrix4x3fvNV:
+    .globl hostcall_glUniformMatrix4x3fvNV
+    .hidden hostcall_glUniformMatrix4x3fvNV
+    .type hostcall_glUniformMatrix4x3fvNV, %function
+hostcall_glUniformMatrix4x3fvNV:
     mov x16, #830
     b .Lhostcall
-    .globl mdh_glGenPathsNV
-    .hidden mdh_glGenPathsNV
-    .type mdh_glGenPathsNV, %function
-mdh_glGenPathsNV:
+    .globl hostcall_glGenPathsNV
+    .hidden hostcall_glGenPathsNV
+    .type hostcall_glGenPathsNV, %function
+hostcall_glGenPathsNV:
     mov x16, #831
     b .Lhostcall
-    .globl mdh_glDeletePathsNV
-    .hidden mdh_glDeletePathsNV
-    .type mdh_glDeletePathsNV, %function
-mdh_glDeletePathsNV:
+    .globl hostcall_glDeletePathsNV
+    .hidden hostcall_glDeletePathsNV
+    .type hostcall_glDeletePathsNV, %function
+hostcall_glDeletePathsNV:
     mov x16, #832
     b .Lhostcall
-    .globl mdh_glIsPathNV
-    .hidden mdh_glIsPathNV
-    .type mdh_glIsPathNV, %function
-mdh_glIsPathNV:
+    .globl hostcall_glIsPathNV
+    .hidden hostcall_glIsPathNV
+    .type hostcall_glIsPathNV, %function
+hostcall_glIsPathNV:
     mov x16, #833
     b .Lhostcall
-    .globl mdh_glPathCommandsNV
-    .hidden mdh_glPathCommandsNV
-    .type mdh_glPathCommandsNV, %function
-mdh_glPathCommandsNV:
+    .globl hostcall_glPathCommandsNV
+    .hidden hostcall_glPathCommandsNV
+    .type hostcall_glPathCommandsNV, %function
+hostcall_glPathCommandsNV:
     mov x16, #834
     b .Lhostcall
-    .globl mdh_glPathCoordsNV
-    .hidden mdh_glPathCoordsNV
-    .type mdh_glPathCoordsNV, %function
-mdh_glPathCoordsNV:
+    .globl hostcall_glPathCoordsNV
+    .hidden hostcall_glPathCoordsNV
+    .type hostcall_glPathCoordsNV, %function
+hostcall_glPathCoordsNV:
     mov x16, #835
     b .Lhostcall
-    .globl mdh_glPathSubCommandsNV
-    .hidden mdh_glPathSubCommandsNV
-    .type mdh_glPathSubCommandsNV, %function
-mdh_glPathSubCommandsNV:
+    .globl hostcall_glPathSubCommandsNV
+    .hidden hostcall_glPathSubCommandsNV
+    .type hostcall_glPathSubCommandsNV, %function
+hostcall_glPathSubCommandsNV:
     mov x16, #836
     b .Lhostcall
-    .globl mdh_glPathSubCoordsNV
-    .hidden mdh_glPathSubCoordsNV
-    .type mdh_glPathSubCoordsNV, %function
-mdh_glPathSubCoordsNV:
+    .globl hostcall_glPathSubCoordsNV
+    .hidden hostcall_glPathSubCoordsNV
+    .type hostcall_glPathSubCoordsNV, %function
+hostcall_glPathSubCoordsNV:
     mov x16, #837
     b .Lhostcall
-    .globl mdh_glPathStringNV
-    .hidden mdh_glPathStringNV
-    .type mdh_glPathStringNV, %function
-mdh_glPathStringNV:
+    .globl hostcall_glPathStringNV
+    .hidden hostcall_glPathStringNV
+    .type hostcall_glPathStringNV, %function
+hostcall_glPathStringNV:
     mov x16, #838
     b .Lhostcall
-    .globl mdh_glPathGlyphsNV
-    .hidden mdh_glPathGlyphsNV
-    .type mdh_glPathGlyphsNV, %function
-mdh_glPathGlyphsNV:
+    .globl hostcall_glPathGlyphsNV
+    .hidden hostcall_glPathGlyphsNV
+    .type hostcall_glPathGlyphsNV, %function
+hostcall_glPathGlyphsNV:
     mov x16, #839
     b .Lhostcall
-    .globl mdh_glPathGlyphRangeNV
-    .hidden mdh_glPathGlyphRangeNV
-    .type mdh_glPathGlyphRangeNV, %function
-mdh_glPathGlyphRangeNV:
+    .globl hostcall_glPathGlyphRangeNV
+    .hidden hostcall_glPathGlyphRangeNV
+    .type hostcall_glPathGlyphRangeNV, %function
+hostcall_glPathGlyphRangeNV:
     mov x16, #840
     b .Lhostcall
-    .globl mdh_glWeightPathsNV
-    .hidden mdh_glWeightPathsNV
-    .type mdh_glWeightPathsNV, %function
-mdh_glWeightPathsNV:
+    .globl hostcall_glWeightPathsNV
+    .hidden hostcall_glWeightPathsNV
+    .type hostcall_glWeightPathsNV, %function
+hostcall_glWeightPathsNV:
     mov x16, #841
     b .Lhostcall
-    .globl mdh_glCopyPathNV
-    .hidden mdh_glCopyPathNV
-    .type mdh_glCopyPathNV, %function
-mdh_glCopyPathNV:
+    .globl hostcall_glCopyPathNV
+    .hidden hostcall_glCopyPathNV
+    .type hostcall_glCopyPathNV, %function
+hostcall_glCopyPathNV:
     mov x16, #842
     b .Lhostcall
-    .globl mdh_glInterpolatePathsNV
-    .hidden mdh_glInterpolatePathsNV
-    .type mdh_glInterpolatePathsNV, %function
-mdh_glInterpolatePathsNV:
+    .globl hostcall_glInterpolatePathsNV
+    .hidden hostcall_glInterpolatePathsNV
+    .type hostcall_glInterpolatePathsNV, %function
+hostcall_glInterpolatePathsNV:
     mov x16, #843
     b .Lhostcall
-    .globl mdh_glTransformPathNV
-    .hidden mdh_glTransformPathNV
-    .type mdh_glTransformPathNV, %function
-mdh_glTransformPathNV:
+    .globl hostcall_glTransformPathNV
+    .hidden hostcall_glTransformPathNV
+    .type hostcall_glTransformPathNV, %function
+hostcall_glTransformPathNV:
     mov x16, #844
     b .Lhostcall
-    .globl mdh_glPathParameterivNV
-    .hidden mdh_glPathParameterivNV
-    .type mdh_glPathParameterivNV, %function
-mdh_glPathParameterivNV:
+    .globl hostcall_glPathParameterivNV
+    .hidden hostcall_glPathParameterivNV
+    .type hostcall_glPathParameterivNV, %function
+hostcall_glPathParameterivNV:
     mov x16, #845
     b .Lhostcall
-    .globl mdh_glPathParameteriNV
-    .hidden mdh_glPathParameteriNV
-    .type mdh_glPathParameteriNV, %function
-mdh_glPathParameteriNV:
+    .globl hostcall_glPathParameteriNV
+    .hidden hostcall_glPathParameteriNV
+    .type hostcall_glPathParameteriNV, %function
+hostcall_glPathParameteriNV:
     mov x16, #846
     b .Lhostcall
-    .globl mdh_glPathParameterfvNV
-    .hidden mdh_glPathParameterfvNV
-    .type mdh_glPathParameterfvNV, %function
-mdh_glPathParameterfvNV:
+    .globl hostcall_glPathParameterfvNV
+    .hidden hostcall_glPathParameterfvNV
+    .type hostcall_glPathParameterfvNV, %function
+hostcall_glPathParameterfvNV:
     mov x16, #847
     b .Lhostcall
-    .globl mdh_glPathParameterfNV
-    .hidden mdh_glPathParameterfNV
-    .type mdh_glPathParameterfNV, %function
-mdh_glPathParameterfNV:
+    .globl hostcall_glPathParameterfNV
+    .hidden hostcall_glPathParameterfNV
+    .type hostcall_glPathParameterfNV, %function
+hostcall_glPathParameterfNV:
     mov x16, #848
     b .Lhostcall
-    .globl mdh_glPathDashArrayNV
-    .hidden mdh_glPathDashArrayNV
-    .type mdh_glPathDashArrayNV, %function
-mdh_glPathDashArrayNV:
+    .globl hostcall_glPathDashArrayNV
+    .hidden hostcall_glPathDashArrayNV
+    .type hostcall_glPathDashArrayNV, %function
+hostcall_glPathDashArrayNV:
     mov x16, #849
     b .Lhostcall
-    .globl mdh_glPathStencilFuncNV
-    .hidden mdh_glPathStencilFuncNV
-    .type mdh_glPathStencilFuncNV, %function
-mdh_glPathStencilFuncNV:
+    .globl hostcall_glPathStencilFuncNV
+    .hidden hostcall_glPathStencilFuncNV
+    .type hostcall_glPathStencilFuncNV, %function
+hostcall_glPathStencilFuncNV:
     mov x16, #850
     b .Lhostcall
-    .globl mdh_glPathStencilDepthOffsetNV
-    .hidden mdh_glPathStencilDepthOffsetNV
-    .type mdh_glPathStencilDepthOffsetNV, %function
-mdh_glPathStencilDepthOffsetNV:
+    .globl hostcall_glPathStencilDepthOffsetNV
+    .hidden hostcall_glPathStencilDepthOffsetNV
+    .type hostcall_glPathStencilDepthOffsetNV, %function
+hostcall_glPathStencilDepthOffsetNV:
     mov x16, #851
     b .Lhostcall
-    .globl mdh_glStencilFillPathNV
-    .hidden mdh_glStencilFillPathNV
-    .type mdh_glStencilFillPathNV, %function
-mdh_glStencilFillPathNV:
+    .globl hostcall_glStencilFillPathNV
+    .hidden hostcall_glStencilFillPathNV
+    .type hostcall_glStencilFillPathNV, %function
+hostcall_glStencilFillPathNV:
     mov x16, #852
     b .Lhostcall
-    .globl mdh_glStencilStrokePathNV
-    .hidden mdh_glStencilStrokePathNV
-    .type mdh_glStencilStrokePathNV, %function
-mdh_glStencilStrokePathNV:
+    .globl hostcall_glStencilStrokePathNV
+    .hidden hostcall_glStencilStrokePathNV
+    .type hostcall_glStencilStrokePathNV, %function
+hostcall_glStencilStrokePathNV:
     mov x16, #853
     b .Lhostcall
-    .globl mdh_glStencilFillPathInstancedNV
-    .hidden mdh_glStencilFillPathInstancedNV
-    .type mdh_glStencilFillPathInstancedNV, %function
-mdh_glStencilFillPathInstancedNV:
+    .globl hostcall_glStencilFillPathInstancedNV
+    .hidden hostcall_glStencilFillPathInstancedNV
+    .type hostcall_glStencilFillPathInstancedNV, %function
+hostcall_glStencilFillPathInstancedNV:
     mov x16, #854
     b .Lhostcall
-    .globl mdh_glStencilStrokePathInstancedNV
-    .hidden mdh_glStencilStrokePathInstancedNV
-    .type mdh_glStencilStrokePathInstancedNV, %function
-mdh_glStencilStrokePathInstancedNV:
+    .globl hostcall_glStencilStrokePathInstancedNV
+    .hidden hostcall_glStencilStrokePathInstancedNV
+    .type hostcall_glStencilStrokePathInstancedNV, %function
+hostcall_glStencilStrokePathInstancedNV:
     mov x16, #855
     b .Lhostcall
-    .globl mdh_glPathCoverDepthFuncNV
-    .hidden mdh_glPathCoverDepthFuncNV
-    .type mdh_glPathCoverDepthFuncNV, %function
-mdh_glPathCoverDepthFuncNV:
+    .globl hostcall_glPathCoverDepthFuncNV
+    .hidden hostcall_glPathCoverDepthFuncNV
+    .type hostcall_glPathCoverDepthFuncNV, %function
+hostcall_glPathCoverDepthFuncNV:
     mov x16, #856
     b .Lhostcall
-    .globl mdh_glCoverFillPathNV
-    .hidden mdh_glCoverFillPathNV
-    .type mdh_glCoverFillPathNV, %function
-mdh_glCoverFillPathNV:
+    .globl hostcall_glCoverFillPathNV
+    .hidden hostcall_glCoverFillPathNV
+    .type hostcall_glCoverFillPathNV, %function
+hostcall_glCoverFillPathNV:
     mov x16, #857
     b .Lhostcall
-    .globl mdh_glCoverStrokePathNV
-    .hidden mdh_glCoverStrokePathNV
-    .type mdh_glCoverStrokePathNV, %function
-mdh_glCoverStrokePathNV:
+    .globl hostcall_glCoverStrokePathNV
+    .hidden hostcall_glCoverStrokePathNV
+    .type hostcall_glCoverStrokePathNV, %function
+hostcall_glCoverStrokePathNV:
     mov x16, #858
     b .Lhostcall
-    .globl mdh_glCoverFillPathInstancedNV
-    .hidden mdh_glCoverFillPathInstancedNV
-    .type mdh_glCoverFillPathInstancedNV, %function
-mdh_glCoverFillPathInstancedNV:
+    .globl hostcall_glCoverFillPathInstancedNV
+    .hidden hostcall_glCoverFillPathInstancedNV
+    .type hostcall_glCoverFillPathInstancedNV, %function
+hostcall_glCoverFillPathInstancedNV:
     mov x16, #859
     b .Lhostcall
-    .globl mdh_glCoverStrokePathInstancedNV
-    .hidden mdh_glCoverStrokePathInstancedNV
-    .type mdh_glCoverStrokePathInstancedNV, %function
-mdh_glCoverStrokePathInstancedNV:
+    .globl hostcall_glCoverStrokePathInstancedNV
+    .hidden hostcall_glCoverStrokePathInstancedNV
+    .type hostcall_glCoverStrokePathInstancedNV, %function
+hostcall_glCoverStrokePathInstancedNV:
     mov x16, #860
     b .Lhostcall
-    .globl mdh_glGetPathParameterivNV
-    .hidden mdh_glGetPathParameterivNV
-    .type mdh_glGetPathParameterivNV, %function
-mdh_glGetPathParameterivNV:
+    .globl hostcall_glGetPathParameterivNV
+    .hidden hostcall_glGetPathParameterivNV
+    .type hostcall_glGetPathParameterivNV, %function
+hostcall_glGetPathParameterivNV:
     mov x16, #861
     b .Lhostcall
-    .globl mdh_glGetPathParameterfvNV
-    .hidden mdh_glGetPathParameterfvNV
-    .type mdh_glGetPathParameterfvNV, %function
-mdh_glGetPathParameterfvNV:
+    .globl hostcall_glGetPathParameterfvNV
+    .hidden hostcall_glGetPathParameterfvNV
+    .type hostcall_glGetPathParameterfvNV, %function
+hostcall_glGetPathParameterfvNV:
     mov x16, #862
     b .Lhostcall
-    .globl mdh_glGetPathCommandsNV
-    .hidden mdh_glGetPathCommandsNV
-    .type mdh_glGetPathCommandsNV, %function
-mdh_glGetPathCommandsNV:
+    .globl hostcall_glGetPathCommandsNV
+    .hidden hostcall_glGetPathCommandsNV
+    .type hostcall_glGetPathCommandsNV, %function
+hostcall_glGetPathCommandsNV:
     mov x16, #863
     b .Lhostcall
-    .globl mdh_glGetPathCoordsNV
-    .hidden mdh_glGetPathCoordsNV
-    .type mdh_glGetPathCoordsNV, %function
-mdh_glGetPathCoordsNV:
+    .globl hostcall_glGetPathCoordsNV
+    .hidden hostcall_glGetPathCoordsNV
+    .type hostcall_glGetPathCoordsNV, %function
+hostcall_glGetPathCoordsNV:
     mov x16, #864
     b .Lhostcall
-    .globl mdh_glGetPathDashArrayNV
-    .hidden mdh_glGetPathDashArrayNV
-    .type mdh_glGetPathDashArrayNV, %function
-mdh_glGetPathDashArrayNV:
+    .globl hostcall_glGetPathDashArrayNV
+    .hidden hostcall_glGetPathDashArrayNV
+    .type hostcall_glGetPathDashArrayNV, %function
+hostcall_glGetPathDashArrayNV:
     mov x16, #865
     b .Lhostcall
-    .globl mdh_glGetPathMetricsNV
-    .hidden mdh_glGetPathMetricsNV
-    .type mdh_glGetPathMetricsNV, %function
-mdh_glGetPathMetricsNV:
+    .globl hostcall_glGetPathMetricsNV
+    .hidden hostcall_glGetPathMetricsNV
+    .type hostcall_glGetPathMetricsNV, %function
+hostcall_glGetPathMetricsNV:
     mov x16, #866
     b .Lhostcall
-    .globl mdh_glGetPathMetricRangeNV
-    .hidden mdh_glGetPathMetricRangeNV
-    .type mdh_glGetPathMetricRangeNV, %function
-mdh_glGetPathMetricRangeNV:
+    .globl hostcall_glGetPathMetricRangeNV
+    .hidden hostcall_glGetPathMetricRangeNV
+    .type hostcall_glGetPathMetricRangeNV, %function
+hostcall_glGetPathMetricRangeNV:
     mov x16, #867
     b .Lhostcall
-    .globl mdh_glGetPathSpacingNV
-    .hidden mdh_glGetPathSpacingNV
-    .type mdh_glGetPathSpacingNV, %function
-mdh_glGetPathSpacingNV:
+    .globl hostcall_glGetPathSpacingNV
+    .hidden hostcall_glGetPathSpacingNV
+    .type hostcall_glGetPathSpacingNV, %function
+hostcall_glGetPathSpacingNV:
     mov x16, #868
     b .Lhostcall
-    .globl mdh_glIsPointInFillPathNV
-    .hidden mdh_glIsPointInFillPathNV
-    .type mdh_glIsPointInFillPathNV, %function
-mdh_glIsPointInFillPathNV:
+    .globl hostcall_glIsPointInFillPathNV
+    .hidden hostcall_glIsPointInFillPathNV
+    .type hostcall_glIsPointInFillPathNV, %function
+hostcall_glIsPointInFillPathNV:
     mov x16, #869
     b .Lhostcall
-    .globl mdh_glIsPointInStrokePathNV
-    .hidden mdh_glIsPointInStrokePathNV
-    .type mdh_glIsPointInStrokePathNV, %function
-mdh_glIsPointInStrokePathNV:
+    .globl hostcall_glIsPointInStrokePathNV
+    .hidden hostcall_glIsPointInStrokePathNV
+    .type hostcall_glIsPointInStrokePathNV, %function
+hostcall_glIsPointInStrokePathNV:
     mov x16, #870
     b .Lhostcall
-    .globl mdh_glGetPathLengthNV
-    .hidden mdh_glGetPathLengthNV
-    .type mdh_glGetPathLengthNV, %function
-mdh_glGetPathLengthNV:
+    .globl hostcall_glGetPathLengthNV
+    .hidden hostcall_glGetPathLengthNV
+    .type hostcall_glGetPathLengthNV, %function
+hostcall_glGetPathLengthNV:
     mov x16, #871
     b .Lhostcall
-    .globl mdh_glPointAlongPathNV
-    .hidden mdh_glPointAlongPathNV
-    .type mdh_glPointAlongPathNV, %function
-mdh_glPointAlongPathNV:
+    .globl hostcall_glPointAlongPathNV
+    .hidden hostcall_glPointAlongPathNV
+    .type hostcall_glPointAlongPathNV, %function
+hostcall_glPointAlongPathNV:
     mov x16, #872
     b .Lhostcall
-    .globl mdh_glMatrixLoad3x2fNV
-    .hidden mdh_glMatrixLoad3x2fNV
-    .type mdh_glMatrixLoad3x2fNV, %function
-mdh_glMatrixLoad3x2fNV:
+    .globl hostcall_glMatrixLoad3x2fNV
+    .hidden hostcall_glMatrixLoad3x2fNV
+    .type hostcall_glMatrixLoad3x2fNV, %function
+hostcall_glMatrixLoad3x2fNV:
     mov x16, #873
     b .Lhostcall
-    .globl mdh_glMatrixLoad3x3fNV
-    .hidden mdh_glMatrixLoad3x3fNV
-    .type mdh_glMatrixLoad3x3fNV, %function
-mdh_glMatrixLoad3x3fNV:
+    .globl hostcall_glMatrixLoad3x3fNV
+    .hidden hostcall_glMatrixLoad3x3fNV
+    .type hostcall_glMatrixLoad3x3fNV, %function
+hostcall_glMatrixLoad3x3fNV:
     mov x16, #874
     b .Lhostcall
-    .globl mdh_glMatrixLoadTranspose3x3fNV
-    .hidden mdh_glMatrixLoadTranspose3x3fNV
-    .type mdh_glMatrixLoadTranspose3x3fNV, %function
-mdh_glMatrixLoadTranspose3x3fNV:
+    .globl hostcall_glMatrixLoadTranspose3x3fNV
+    .hidden hostcall_glMatrixLoadTranspose3x3fNV
+    .type hostcall_glMatrixLoadTranspose3x3fNV, %function
+hostcall_glMatrixLoadTranspose3x3fNV:
     mov x16, #875
     b .Lhostcall
-    .globl mdh_glMatrixMult3x2fNV
-    .hidden mdh_glMatrixMult3x2fNV
-    .type mdh_glMatrixMult3x2fNV, %function
-mdh_glMatrixMult3x2fNV:
+    .globl hostcall_glMatrixMult3x2fNV
+    .hidden hostcall_glMatrixMult3x2fNV
+    .type hostcall_glMatrixMult3x2fNV, %function
+hostcall_glMatrixMult3x2fNV:
     mov x16, #876
     b .Lhostcall
-    .globl mdh_glMatrixMult3x3fNV
-    .hidden mdh_glMatrixMult3x3fNV
-    .type mdh_glMatrixMult3x3fNV, %function
-mdh_glMatrixMult3x3fNV:
+    .globl hostcall_glMatrixMult3x3fNV
+    .hidden hostcall_glMatrixMult3x3fNV
+    .type hostcall_glMatrixMult3x3fNV, %function
+hostcall_glMatrixMult3x3fNV:
     mov x16, #877
     b .Lhostcall
-    .globl mdh_glMatrixMultTranspose3x3fNV
-    .hidden mdh_glMatrixMultTranspose3x3fNV
-    .type mdh_glMatrixMultTranspose3x3fNV, %function
-mdh_glMatrixMultTranspose3x3fNV:
+    .globl hostcall_glMatrixMultTranspose3x3fNV
+    .hidden hostcall_glMatrixMultTranspose3x3fNV
+    .type hostcall_glMatrixMultTranspose3x3fNV, %function
+hostcall_glMatrixMultTranspose3x3fNV:
     mov x16, #878
     b .Lhostcall
-    .globl mdh_glStencilThenCoverFillPathNV
-    .hidden mdh_glStencilThenCoverFillPathNV
-    .type mdh_glStencilThenCoverFillPathNV, %function
-mdh_glStencilThenCoverFillPathNV:
+    .globl hostcall_glStencilThenCoverFillPathNV
+    .hidden hostcall_glStencilThenCoverFillPathNV
+    .type hostcall_glStencilThenCoverFillPathNV, %function
+hostcall_glStencilThenCoverFillPathNV:
     mov x16, #879
     b .Lhostcall
-    .globl mdh_glStencilThenCoverStrokePathNV
-    .hidden mdh_glStencilThenCoverStrokePathNV
-    .type mdh_glStencilThenCoverStrokePathNV, %function
-mdh_glStencilThenCoverStrokePathNV:
+    .globl hostcall_glStencilThenCoverStrokePathNV
+    .hidden hostcall_glStencilThenCoverStrokePathNV
+    .type hostcall_glStencilThenCoverStrokePathNV, %function
+hostcall_glStencilThenCoverStrokePathNV:
     mov x16, #880
     b .Lhostcall
-    .globl mdh_glStencilThenCoverFillPathInstancedNV
-    .hidden mdh_glStencilThenCoverFillPathInstancedNV
-    .type mdh_glStencilThenCoverFillPathInstancedNV, %function
-mdh_glStencilThenCoverFillPathInstancedNV:
+    .globl hostcall_glStencilThenCoverFillPathInstancedNV
+    .hidden hostcall_glStencilThenCoverFillPathInstancedNV
+    .type hostcall_glStencilThenCoverFillPathInstancedNV, %function
+hostcall_glStencilThenCoverFillPathInstancedNV:
     mov x16, #881
     b .Lhostcall
-    .globl mdh_glStencilThenCoverStrokePathInstancedNV
-    .hidden mdh_glStencilThenCoverStrokePathInstancedNV
-    .type mdh_glStencilThenCoverStrokePathInstancedNV, %function
-mdh_glStencilThenCoverStrokePathInstancedNV:
+    .globl hostcall_glStencilThenCoverStrokePathInstancedNV
+    .hidden hostcall_glStencilThenCoverStrokePathInstancedNV
+    .type hostcall_glStencilThenCoverStrokePathInstancedNV, %function
+hostcall_glStencilThenCoverStrokePathInstancedNV:
     mov x16, #882
     b .Lhostcall
-    .globl mdh_glPathGlyphIndexRangeNV
-    .hidden mdh_glPathGlyphIndexRangeNV
-    .type mdh_glPathGlyphIndexRangeNV, %function
-mdh_glPathGlyphIndexRangeNV:
+    .globl hostcall_glPathGlyphIndexRangeNV
+    .hidden hostcall_glPathGlyphIndexRangeNV
+    .type hostcall_glPathGlyphIndexRangeNV, %function
+hostcall_glPathGlyphIndexRangeNV:
     mov x16, #883
     b .Lhostcall
-    .globl mdh_glPathGlyphIndexArrayNV
-    .hidden mdh_glPathGlyphIndexArrayNV
-    .type mdh_glPathGlyphIndexArrayNV, %function
-mdh_glPathGlyphIndexArrayNV:
+    .globl hostcall_glPathGlyphIndexArrayNV
+    .hidden hostcall_glPathGlyphIndexArrayNV
+    .type hostcall_glPathGlyphIndexArrayNV, %function
+hostcall_glPathGlyphIndexArrayNV:
     mov x16, #884
     b .Lhostcall
-    .globl mdh_glPathMemoryGlyphIndexArrayNV
-    .hidden mdh_glPathMemoryGlyphIndexArrayNV
-    .type mdh_glPathMemoryGlyphIndexArrayNV, %function
-mdh_glPathMemoryGlyphIndexArrayNV:
+    .globl hostcall_glPathMemoryGlyphIndexArrayNV
+    .hidden hostcall_glPathMemoryGlyphIndexArrayNV
+    .type hostcall_glPathMemoryGlyphIndexArrayNV, %function
+hostcall_glPathMemoryGlyphIndexArrayNV:
     mov x16, #885
     b .Lhostcall
-    .globl mdh_glProgramPathFragmentInputGenNV
-    .hidden mdh_glProgramPathFragmentInputGenNV
-    .type mdh_glProgramPathFragmentInputGenNV, %function
-mdh_glProgramPathFragmentInputGenNV:
+    .globl hostcall_glProgramPathFragmentInputGenNV
+    .hidden hostcall_glProgramPathFragmentInputGenNV
+    .type hostcall_glProgramPathFragmentInputGenNV, %function
+hostcall_glProgramPathFragmentInputGenNV:
     mov x16, #886
     b .Lhostcall
-    .globl mdh_glGetProgramResourcefvNV
-    .hidden mdh_glGetProgramResourcefvNV
-    .type mdh_glGetProgramResourcefvNV, %function
-mdh_glGetProgramResourcefvNV:
+    .globl hostcall_glGetProgramResourcefvNV
+    .hidden hostcall_glGetProgramResourcefvNV
+    .type hostcall_glGetProgramResourcefvNV, %function
+hostcall_glGetProgramResourcefvNV:
     mov x16, #887
     b .Lhostcall
-    .globl mdh_glMatrixLoadIdentityEXT
-    .hidden mdh_glMatrixLoadIdentityEXT
-    .type mdh_glMatrixLoadIdentityEXT, %function
-mdh_glMatrixLoadIdentityEXT:
+    .globl hostcall_glMatrixLoadIdentityEXT
+    .hidden hostcall_glMatrixLoadIdentityEXT
+    .type hostcall_glMatrixLoadIdentityEXT, %function
+hostcall_glMatrixLoadIdentityEXT:
     mov x16, #888
     b .Lhostcall
-    .globl mdh_glMatrixLoadTransposefEXT
-    .hidden mdh_glMatrixLoadTransposefEXT
-    .type mdh_glMatrixLoadTransposefEXT, %function
-mdh_glMatrixLoadTransposefEXT:
+    .globl hostcall_glMatrixLoadTransposefEXT
+    .hidden hostcall_glMatrixLoadTransposefEXT
+    .type hostcall_glMatrixLoadTransposefEXT, %function
+hostcall_glMatrixLoadTransposefEXT:
     mov x16, #889
     b .Lhostcall
-    .globl mdh_glMatrixLoadTransposedEXT
-    .hidden mdh_glMatrixLoadTransposedEXT
-    .type mdh_glMatrixLoadTransposedEXT, %function
-mdh_glMatrixLoadTransposedEXT:
+    .globl hostcall_glMatrixLoadTransposedEXT
+    .hidden hostcall_glMatrixLoadTransposedEXT
+    .type hostcall_glMatrixLoadTransposedEXT, %function
+hostcall_glMatrixLoadTransposedEXT:
     mov x16, #890
     b .Lhostcall
-    .globl mdh_glMatrixLoadfEXT
-    .hidden mdh_glMatrixLoadfEXT
-    .type mdh_glMatrixLoadfEXT, %function
-mdh_glMatrixLoadfEXT:
+    .globl hostcall_glMatrixLoadfEXT
+    .hidden hostcall_glMatrixLoadfEXT
+    .type hostcall_glMatrixLoadfEXT, %function
+hostcall_glMatrixLoadfEXT:
     mov x16, #891
     b .Lhostcall
-    .globl mdh_glMatrixLoaddEXT
-    .hidden mdh_glMatrixLoaddEXT
-    .type mdh_glMatrixLoaddEXT, %function
-mdh_glMatrixLoaddEXT:
+    .globl hostcall_glMatrixLoaddEXT
+    .hidden hostcall_glMatrixLoaddEXT
+    .type hostcall_glMatrixLoaddEXT, %function
+hostcall_glMatrixLoaddEXT:
     mov x16, #892
     b .Lhostcall
-    .globl mdh_glMatrixMultTransposefEXT
-    .hidden mdh_glMatrixMultTransposefEXT
-    .type mdh_glMatrixMultTransposefEXT, %function
-mdh_glMatrixMultTransposefEXT:
+    .globl hostcall_glMatrixMultTransposefEXT
+    .hidden hostcall_glMatrixMultTransposefEXT
+    .type hostcall_glMatrixMultTransposefEXT, %function
+hostcall_glMatrixMultTransposefEXT:
     mov x16, #893
     b .Lhostcall
-    .globl mdh_glMatrixMultTransposedEXT
-    .hidden mdh_glMatrixMultTransposedEXT
-    .type mdh_glMatrixMultTransposedEXT, %function
-mdh_glMatrixMultTransposedEXT:
+    .globl hostcall_glMatrixMultTransposedEXT
+    .hidden hostcall_glMatrixMultTransposedEXT
+    .type hostcall_glMatrixMultTransposedEXT, %function
+hostcall_glMatrixMultTransposedEXT:
     mov x16, #894
     b .Lhostcall
-    .globl mdh_glMatrixMultfEXT
-    .hidden mdh_glMatrixMultfEXT
-    .type mdh_glMatrixMultfEXT, %function
-mdh_glMatrixMultfEXT:
+    .globl hostcall_glMatrixMultfEXT
+    .hidden hostcall_glMatrixMultfEXT
+    .type hostcall_glMatrixMultfEXT, %function
+hostcall_glMatrixMultfEXT:
     mov x16, #895
     b .Lhostcall
-    .globl mdh_glMatrixMultdEXT
-    .hidden mdh_glMatrixMultdEXT
-    .type mdh_glMatrixMultdEXT, %function
-mdh_glMatrixMultdEXT:
+    .globl hostcall_glMatrixMultdEXT
+    .hidden hostcall_glMatrixMultdEXT
+    .type hostcall_glMatrixMultdEXT, %function
+hostcall_glMatrixMultdEXT:
     mov x16, #896
     b .Lhostcall
-    .globl mdh_glMatrixPopEXT
-    .hidden mdh_glMatrixPopEXT
-    .type mdh_glMatrixPopEXT, %function
-mdh_glMatrixPopEXT:
+    .globl hostcall_glMatrixPopEXT
+    .hidden hostcall_glMatrixPopEXT
+    .type hostcall_glMatrixPopEXT, %function
+hostcall_glMatrixPopEXT:
     mov x16, #897
     b .Lhostcall
-    .globl mdh_glMatrixPushEXT
-    .hidden mdh_glMatrixPushEXT
-    .type mdh_glMatrixPushEXT, %function
-mdh_glMatrixPushEXT:
+    .globl hostcall_glMatrixPushEXT
+    .hidden hostcall_glMatrixPushEXT
+    .type hostcall_glMatrixPushEXT, %function
+hostcall_glMatrixPushEXT:
     mov x16, #898
     b .Lhostcall
-    .globl mdh_glMatrixRotatefEXT
-    .hidden mdh_glMatrixRotatefEXT
-    .type mdh_glMatrixRotatefEXT, %function
-mdh_glMatrixRotatefEXT:
+    .globl hostcall_glMatrixRotatefEXT
+    .hidden hostcall_glMatrixRotatefEXT
+    .type hostcall_glMatrixRotatefEXT, %function
+hostcall_glMatrixRotatefEXT:
     mov x16, #899
     b .Lhostcall
-    .globl mdh_glMatrixScalefEXT
-    .hidden mdh_glMatrixScalefEXT
-    .type mdh_glMatrixScalefEXT, %function
-mdh_glMatrixScalefEXT:
+    .globl hostcall_glMatrixScalefEXT
+    .hidden hostcall_glMatrixScalefEXT
+    .type hostcall_glMatrixScalefEXT, %function
+hostcall_glMatrixScalefEXT:
     mov x16, #900
     b .Lhostcall
-    .globl mdh_glMatrixTranslatefEXT
-    .hidden mdh_glMatrixTranslatefEXT
-    .type mdh_glMatrixTranslatefEXT, %function
-mdh_glMatrixTranslatefEXT:
+    .globl hostcall_glMatrixTranslatefEXT
+    .hidden hostcall_glMatrixTranslatefEXT
+    .type hostcall_glMatrixTranslatefEXT, %function
+hostcall_glMatrixTranslatefEXT:
     mov x16, #901
     b .Lhostcall
-    .globl mdh_glPolygonModeNV
-    .hidden mdh_glPolygonModeNV
-    .type mdh_glPolygonModeNV, %function
-mdh_glPolygonModeNV:
+    .globl hostcall_glPolygonModeNV
+    .hidden hostcall_glPolygonModeNV
+    .type hostcall_glPolygonModeNV, %function
+hostcall_glPolygonModeNV:
     mov x16, #902
     b .Lhostcall
-    .globl mdh_glReadBufferNV
-    .hidden mdh_glReadBufferNV
-    .type mdh_glReadBufferNV, %function
-mdh_glReadBufferNV:
+    .globl hostcall_glReadBufferNV
+    .hidden hostcall_glReadBufferNV
+    .type hostcall_glReadBufferNV, %function
+hostcall_glReadBufferNV:
     mov x16, #903
     b .Lhostcall
-    .globl mdh_glFramebufferSampleLocationsfvNV
-    .hidden mdh_glFramebufferSampleLocationsfvNV
-    .type mdh_glFramebufferSampleLocationsfvNV, %function
-mdh_glFramebufferSampleLocationsfvNV:
+    .globl hostcall_glFramebufferSampleLocationsfvNV
+    .hidden hostcall_glFramebufferSampleLocationsfvNV
+    .type hostcall_glFramebufferSampleLocationsfvNV, %function
+hostcall_glFramebufferSampleLocationsfvNV:
     mov x16, #904
     b .Lhostcall
-    .globl mdh_glNamedFramebufferSampleLocationsfvNV
-    .hidden mdh_glNamedFramebufferSampleLocationsfvNV
-    .type mdh_glNamedFramebufferSampleLocationsfvNV, %function
-mdh_glNamedFramebufferSampleLocationsfvNV:
+    .globl hostcall_glNamedFramebufferSampleLocationsfvNV
+    .hidden hostcall_glNamedFramebufferSampleLocationsfvNV
+    .type hostcall_glNamedFramebufferSampleLocationsfvNV, %function
+hostcall_glNamedFramebufferSampleLocationsfvNV:
     mov x16, #905
     b .Lhostcall
-    .globl mdh_glResolveDepthValuesNV
-    .hidden mdh_glResolveDepthValuesNV
-    .type mdh_glResolveDepthValuesNV, %function
-mdh_glResolveDepthValuesNV:
+    .globl hostcall_glResolveDepthValuesNV
+    .hidden hostcall_glResolveDepthValuesNV
+    .type hostcall_glResolveDepthValuesNV, %function
+hostcall_glResolveDepthValuesNV:
     mov x16, #906
     b .Lhostcall
-    .globl mdh_glScissorExclusiveNV
-    .hidden mdh_glScissorExclusiveNV
-    .type mdh_glScissorExclusiveNV, %function
-mdh_glScissorExclusiveNV:
+    .globl hostcall_glScissorExclusiveNV
+    .hidden hostcall_glScissorExclusiveNV
+    .type hostcall_glScissorExclusiveNV, %function
+hostcall_glScissorExclusiveNV:
     mov x16, #907
     b .Lhostcall
-    .globl mdh_glScissorExclusiveArrayvNV
-    .hidden mdh_glScissorExclusiveArrayvNV
-    .type mdh_glScissorExclusiveArrayvNV, %function
-mdh_glScissorExclusiveArrayvNV:
+    .globl hostcall_glScissorExclusiveArrayvNV
+    .hidden hostcall_glScissorExclusiveArrayvNV
+    .type hostcall_glScissorExclusiveArrayvNV, %function
+hostcall_glScissorExclusiveArrayvNV:
     mov x16, #908
     b .Lhostcall
-    .globl mdh_glBindShadingRateImageNV
-    .hidden mdh_glBindShadingRateImageNV
-    .type mdh_glBindShadingRateImageNV, %function
-mdh_glBindShadingRateImageNV:
+    .globl hostcall_glBindShadingRateImageNV
+    .hidden hostcall_glBindShadingRateImageNV
+    .type hostcall_glBindShadingRateImageNV, %function
+hostcall_glBindShadingRateImageNV:
     mov x16, #909
     b .Lhostcall
-    .globl mdh_glGetShadingRateImagePaletteNV
-    .hidden mdh_glGetShadingRateImagePaletteNV
-    .type mdh_glGetShadingRateImagePaletteNV, %function
-mdh_glGetShadingRateImagePaletteNV:
+    .globl hostcall_glGetShadingRateImagePaletteNV
+    .hidden hostcall_glGetShadingRateImagePaletteNV
+    .type hostcall_glGetShadingRateImagePaletteNV, %function
+hostcall_glGetShadingRateImagePaletteNV:
     mov x16, #910
     b .Lhostcall
-    .globl mdh_glGetShadingRateSampleLocationivNV
-    .hidden mdh_glGetShadingRateSampleLocationivNV
-    .type mdh_glGetShadingRateSampleLocationivNV, %function
-mdh_glGetShadingRateSampleLocationivNV:
+    .globl hostcall_glGetShadingRateSampleLocationivNV
+    .hidden hostcall_glGetShadingRateSampleLocationivNV
+    .type hostcall_glGetShadingRateSampleLocationivNV, %function
+hostcall_glGetShadingRateSampleLocationivNV:
     mov x16, #911
     b .Lhostcall
-    .globl mdh_glShadingRateImageBarrierNV
-    .hidden mdh_glShadingRateImageBarrierNV
-    .type mdh_glShadingRateImageBarrierNV, %function
-mdh_glShadingRateImageBarrierNV:
+    .globl hostcall_glShadingRateImageBarrierNV
+    .hidden hostcall_glShadingRateImageBarrierNV
+    .type hostcall_glShadingRateImageBarrierNV, %function
+hostcall_glShadingRateImageBarrierNV:
     mov x16, #912
     b .Lhostcall
-    .globl mdh_glShadingRateImagePaletteNV
-    .hidden mdh_glShadingRateImagePaletteNV
-    .type mdh_glShadingRateImagePaletteNV, %function
-mdh_glShadingRateImagePaletteNV:
+    .globl hostcall_glShadingRateImagePaletteNV
+    .hidden hostcall_glShadingRateImagePaletteNV
+    .type hostcall_glShadingRateImagePaletteNV, %function
+hostcall_glShadingRateImagePaletteNV:
     mov x16, #913
     b .Lhostcall
-    .globl mdh_glShadingRateSampleOrderNV
-    .hidden mdh_glShadingRateSampleOrderNV
-    .type mdh_glShadingRateSampleOrderNV, %function
-mdh_glShadingRateSampleOrderNV:
+    .globl hostcall_glShadingRateSampleOrderNV
+    .hidden hostcall_glShadingRateSampleOrderNV
+    .type hostcall_glShadingRateSampleOrderNV, %function
+hostcall_glShadingRateSampleOrderNV:
     mov x16, #914
     b .Lhostcall
-    .globl mdh_glShadingRateSampleOrderCustomNV
-    .hidden mdh_glShadingRateSampleOrderCustomNV
-    .type mdh_glShadingRateSampleOrderCustomNV, %function
-mdh_glShadingRateSampleOrderCustomNV:
+    .globl hostcall_glShadingRateSampleOrderCustomNV
+    .hidden hostcall_glShadingRateSampleOrderCustomNV
+    .type hostcall_glShadingRateSampleOrderCustomNV, %function
+hostcall_glShadingRateSampleOrderCustomNV:
     mov x16, #915
     b .Lhostcall
-    .globl mdh_glCreateSemaphoresNV
-    .hidden mdh_glCreateSemaphoresNV
-    .type mdh_glCreateSemaphoresNV, %function
-mdh_glCreateSemaphoresNV:
+    .globl hostcall_glCreateSemaphoresNV
+    .hidden hostcall_glCreateSemaphoresNV
+    .type hostcall_glCreateSemaphoresNV, %function
+hostcall_glCreateSemaphoresNV:
     mov x16, #916
     b .Lhostcall
-    .globl mdh_glSemaphoreParameterivNV
-    .hidden mdh_glSemaphoreParameterivNV
-    .type mdh_glSemaphoreParameterivNV, %function
-mdh_glSemaphoreParameterivNV:
+    .globl hostcall_glSemaphoreParameterivNV
+    .hidden hostcall_glSemaphoreParameterivNV
+    .type hostcall_glSemaphoreParameterivNV, %function
+hostcall_glSemaphoreParameterivNV:
     mov x16, #917
     b .Lhostcall
-    .globl mdh_glGetSemaphoreParameterivNV
-    .hidden mdh_glGetSemaphoreParameterivNV
-    .type mdh_glGetSemaphoreParameterivNV, %function
-mdh_glGetSemaphoreParameterivNV:
+    .globl hostcall_glGetSemaphoreParameterivNV
+    .hidden hostcall_glGetSemaphoreParameterivNV
+    .type hostcall_glGetSemaphoreParameterivNV, %function
+hostcall_glGetSemaphoreParameterivNV:
     mov x16, #918
     b .Lhostcall
-    .globl mdh_glViewportArrayvNV
-    .hidden mdh_glViewportArrayvNV
-    .type mdh_glViewportArrayvNV, %function
-mdh_glViewportArrayvNV:
+    .globl hostcall_glViewportArrayvNV
+    .hidden hostcall_glViewportArrayvNV
+    .type hostcall_glViewportArrayvNV, %function
+hostcall_glViewportArrayvNV:
     mov x16, #919
     b .Lhostcall
-    .globl mdh_glViewportIndexedfNV
-    .hidden mdh_glViewportIndexedfNV
-    .type mdh_glViewportIndexedfNV, %function
-mdh_glViewportIndexedfNV:
+    .globl hostcall_glViewportIndexedfNV
+    .hidden hostcall_glViewportIndexedfNV
+    .type hostcall_glViewportIndexedfNV, %function
+hostcall_glViewportIndexedfNV:
     mov x16, #920
     b .Lhostcall
-    .globl mdh_glViewportIndexedfvNV
-    .hidden mdh_glViewportIndexedfvNV
-    .type mdh_glViewportIndexedfvNV, %function
-mdh_glViewportIndexedfvNV:
+    .globl hostcall_glViewportIndexedfvNV
+    .hidden hostcall_glViewportIndexedfvNV
+    .type hostcall_glViewportIndexedfvNV, %function
+hostcall_glViewportIndexedfvNV:
     mov x16, #921
     b .Lhostcall
-    .globl mdh_glScissorArrayvNV
-    .hidden mdh_glScissorArrayvNV
-    .type mdh_glScissorArrayvNV, %function
-mdh_glScissorArrayvNV:
+    .globl hostcall_glScissorArrayvNV
+    .hidden hostcall_glScissorArrayvNV
+    .type hostcall_glScissorArrayvNV, %function
+hostcall_glScissorArrayvNV:
     mov x16, #922
     b .Lhostcall
-    .globl mdh_glScissorIndexedNV
-    .hidden mdh_glScissorIndexedNV
-    .type mdh_glScissorIndexedNV, %function
-mdh_glScissorIndexedNV:
+    .globl hostcall_glScissorIndexedNV
+    .hidden hostcall_glScissorIndexedNV
+    .type hostcall_glScissorIndexedNV, %function
+hostcall_glScissorIndexedNV:
     mov x16, #923
     b .Lhostcall
-    .globl mdh_glScissorIndexedvNV
-    .hidden mdh_glScissorIndexedvNV
-    .type mdh_glScissorIndexedvNV, %function
-mdh_glScissorIndexedvNV:
+    .globl hostcall_glScissorIndexedvNV
+    .hidden hostcall_glScissorIndexedvNV
+    .type hostcall_glScissorIndexedvNV, %function
+hostcall_glScissorIndexedvNV:
     mov x16, #924
     b .Lhostcall
-    .globl mdh_glDepthRangeArrayfvNV
-    .hidden mdh_glDepthRangeArrayfvNV
-    .type mdh_glDepthRangeArrayfvNV, %function
-mdh_glDepthRangeArrayfvNV:
+    .globl hostcall_glDepthRangeArrayfvNV
+    .hidden hostcall_glDepthRangeArrayfvNV
+    .type hostcall_glDepthRangeArrayfvNV, %function
+hostcall_glDepthRangeArrayfvNV:
     mov x16, #925
     b .Lhostcall
-    .globl mdh_glDepthRangeIndexedfNV
-    .hidden mdh_glDepthRangeIndexedfNV
-    .type mdh_glDepthRangeIndexedfNV, %function
-mdh_glDepthRangeIndexedfNV:
+    .globl hostcall_glDepthRangeIndexedfNV
+    .hidden hostcall_glDepthRangeIndexedfNV
+    .type hostcall_glDepthRangeIndexedfNV, %function
+hostcall_glDepthRangeIndexedfNV:
     mov x16, #926
     b .Lhostcall
-    .globl mdh_glGetFloati_vNV
-    .hidden mdh_glGetFloati_vNV
-    .type mdh_glGetFloati_vNV, %function
-mdh_glGetFloati_vNV:
+    .globl hostcall_glGetFloati_vNV
+    .hidden hostcall_glGetFloati_vNV
+    .type hostcall_glGetFloati_vNV, %function
+hostcall_glGetFloati_vNV:
     mov x16, #927
     b .Lhostcall
-    .globl mdh_glEnableiNV
-    .hidden mdh_glEnableiNV
-    .type mdh_glEnableiNV, %function
-mdh_glEnableiNV:
+    .globl hostcall_glEnableiNV
+    .hidden hostcall_glEnableiNV
+    .type hostcall_glEnableiNV, %function
+hostcall_glEnableiNV:
     mov x16, #928
     b .Lhostcall
-    .globl mdh_glDisableiNV
-    .hidden mdh_glDisableiNV
-    .type mdh_glDisableiNV, %function
-mdh_glDisableiNV:
+    .globl hostcall_glDisableiNV
+    .hidden hostcall_glDisableiNV
+    .type hostcall_glDisableiNV, %function
+hostcall_glDisableiNV:
     mov x16, #929
     b .Lhostcall
-    .globl mdh_glIsEnablediNV
-    .hidden mdh_glIsEnablediNV
-    .type mdh_glIsEnablediNV, %function
-mdh_glIsEnablediNV:
+    .globl hostcall_glIsEnablediNV
+    .hidden hostcall_glIsEnablediNV
+    .type hostcall_glIsEnablediNV, %function
+hostcall_glIsEnablediNV:
     mov x16, #930
     b .Lhostcall
-    .globl mdh_glViewportSwizzleNV
-    .hidden mdh_glViewportSwizzleNV
-    .type mdh_glViewportSwizzleNV, %function
-mdh_glViewportSwizzleNV:
+    .globl hostcall_glViewportSwizzleNV
+    .hidden hostcall_glViewportSwizzleNV
+    .type hostcall_glViewportSwizzleNV, %function
+hostcall_glViewportSwizzleNV:
     mov x16, #931
     b .Lhostcall
-    .globl mdh_glFramebufferTextureMultiviewOVR
-    .hidden mdh_glFramebufferTextureMultiviewOVR
-    .type mdh_glFramebufferTextureMultiviewOVR, %function
-mdh_glFramebufferTextureMultiviewOVR:
+    .globl hostcall_glFramebufferTextureMultiviewOVR
+    .hidden hostcall_glFramebufferTextureMultiviewOVR
+    .type hostcall_glFramebufferTextureMultiviewOVR, %function
+hostcall_glFramebufferTextureMultiviewOVR:
     mov x16, #932
     b .Lhostcall
-    .globl mdh_glFramebufferTextureMultisampleMultiviewOVR
-    .hidden mdh_glFramebufferTextureMultisampleMultiviewOVR
-    .type mdh_glFramebufferTextureMultisampleMultiviewOVR, %function
-mdh_glFramebufferTextureMultisampleMultiviewOVR:
+    .globl hostcall_glFramebufferTextureMultisampleMultiviewOVR
+    .hidden hostcall_glFramebufferTextureMultisampleMultiviewOVR
+    .type hostcall_glFramebufferTextureMultisampleMultiviewOVR, %function
+hostcall_glFramebufferTextureMultisampleMultiviewOVR:
     mov x16, #933
     b .Lhostcall
-    .globl mdh_glAlphaFuncQCOM
-    .hidden mdh_glAlphaFuncQCOM
-    .type mdh_glAlphaFuncQCOM, %function
-mdh_glAlphaFuncQCOM:
+    .globl hostcall_glAlphaFuncQCOM
+    .hidden hostcall_glAlphaFuncQCOM
+    .type hostcall_glAlphaFuncQCOM, %function
+hostcall_glAlphaFuncQCOM:
     mov x16, #934
     b .Lhostcall
-    .globl mdh_glGetDriverControlsQCOM
-    .hidden mdh_glGetDriverControlsQCOM
-    .type mdh_glGetDriverControlsQCOM, %function
-mdh_glGetDriverControlsQCOM:
+    .globl hostcall_glGetDriverControlsQCOM
+    .hidden hostcall_glGetDriverControlsQCOM
+    .type hostcall_glGetDriverControlsQCOM, %function
+hostcall_glGetDriverControlsQCOM:
     mov x16, #935
     b .Lhostcall
-    .globl mdh_glGetDriverControlStringQCOM
-    .hidden mdh_glGetDriverControlStringQCOM
-    .type mdh_glGetDriverControlStringQCOM, %function
-mdh_glGetDriverControlStringQCOM:
+    .globl hostcall_glGetDriverControlStringQCOM
+    .hidden hostcall_glGetDriverControlStringQCOM
+    .type hostcall_glGetDriverControlStringQCOM, %function
+hostcall_glGetDriverControlStringQCOM:
     mov x16, #936
     b .Lhostcall
-    .globl mdh_glEnableDriverControlQCOM
-    .hidden mdh_glEnableDriverControlQCOM
-    .type mdh_glEnableDriverControlQCOM, %function
-mdh_glEnableDriverControlQCOM:
+    .globl hostcall_glEnableDriverControlQCOM
+    .hidden hostcall_glEnableDriverControlQCOM
+    .type hostcall_glEnableDriverControlQCOM, %function
+hostcall_glEnableDriverControlQCOM:
     mov x16, #937
     b .Lhostcall
-    .globl mdh_glDisableDriverControlQCOM
-    .hidden mdh_glDisableDriverControlQCOM
-    .type mdh_glDisableDriverControlQCOM, %function
-mdh_glDisableDriverControlQCOM:
+    .globl hostcall_glDisableDriverControlQCOM
+    .hidden hostcall_glDisableDriverControlQCOM
+    .type hostcall_glDisableDriverControlQCOM, %function
+hostcall_glDisableDriverControlQCOM:
     mov x16, #938
     b .Lhostcall
-    .globl mdh_glExtGetTexturesQCOM
-    .hidden mdh_glExtGetTexturesQCOM
-    .type mdh_glExtGetTexturesQCOM, %function
-mdh_glExtGetTexturesQCOM:
+    .globl hostcall_glExtGetTexturesQCOM
+    .hidden hostcall_glExtGetTexturesQCOM
+    .type hostcall_glExtGetTexturesQCOM, %function
+hostcall_glExtGetTexturesQCOM:
     mov x16, #939
     b .Lhostcall
-    .globl mdh_glExtGetBuffersQCOM
-    .hidden mdh_glExtGetBuffersQCOM
-    .type mdh_glExtGetBuffersQCOM, %function
-mdh_glExtGetBuffersQCOM:
+    .globl hostcall_glExtGetBuffersQCOM
+    .hidden hostcall_glExtGetBuffersQCOM
+    .type hostcall_glExtGetBuffersQCOM, %function
+hostcall_glExtGetBuffersQCOM:
     mov x16, #940
     b .Lhostcall
-    .globl mdh_glExtGetRenderbuffersQCOM
-    .hidden mdh_glExtGetRenderbuffersQCOM
-    .type mdh_glExtGetRenderbuffersQCOM, %function
-mdh_glExtGetRenderbuffersQCOM:
+    .globl hostcall_glExtGetRenderbuffersQCOM
+    .hidden hostcall_glExtGetRenderbuffersQCOM
+    .type hostcall_glExtGetRenderbuffersQCOM, %function
+hostcall_glExtGetRenderbuffersQCOM:
     mov x16, #941
     b .Lhostcall
-    .globl mdh_glExtGetFramebuffersQCOM
-    .hidden mdh_glExtGetFramebuffersQCOM
-    .type mdh_glExtGetFramebuffersQCOM, %function
-mdh_glExtGetFramebuffersQCOM:
+    .globl hostcall_glExtGetFramebuffersQCOM
+    .hidden hostcall_glExtGetFramebuffersQCOM
+    .type hostcall_glExtGetFramebuffersQCOM, %function
+hostcall_glExtGetFramebuffersQCOM:
     mov x16, #942
     b .Lhostcall
-    .globl mdh_glExtGetTexLevelParameterivQCOM
-    .hidden mdh_glExtGetTexLevelParameterivQCOM
-    .type mdh_glExtGetTexLevelParameterivQCOM, %function
-mdh_glExtGetTexLevelParameterivQCOM:
+    .globl hostcall_glExtGetTexLevelParameterivQCOM
+    .hidden hostcall_glExtGetTexLevelParameterivQCOM
+    .type hostcall_glExtGetTexLevelParameterivQCOM, %function
+hostcall_glExtGetTexLevelParameterivQCOM:
     mov x16, #943
     b .Lhostcall
-    .globl mdh_glExtTexObjectStateOverrideiQCOM
-    .hidden mdh_glExtTexObjectStateOverrideiQCOM
-    .type mdh_glExtTexObjectStateOverrideiQCOM, %function
-mdh_glExtTexObjectStateOverrideiQCOM:
+    .globl hostcall_glExtTexObjectStateOverrideiQCOM
+    .hidden hostcall_glExtTexObjectStateOverrideiQCOM
+    .type hostcall_glExtTexObjectStateOverrideiQCOM, %function
+hostcall_glExtTexObjectStateOverrideiQCOM:
     mov x16, #944
     b .Lhostcall
-    .globl mdh_glExtGetTexSubImageQCOM
-    .hidden mdh_glExtGetTexSubImageQCOM
-    .type mdh_glExtGetTexSubImageQCOM, %function
-mdh_glExtGetTexSubImageQCOM:
+    .globl hostcall_glExtGetTexSubImageQCOM
+    .hidden hostcall_glExtGetTexSubImageQCOM
+    .type hostcall_glExtGetTexSubImageQCOM, %function
+hostcall_glExtGetTexSubImageQCOM:
     mov x16, #945
     b .Lhostcall
-    .globl mdh_glExtGetBufferPointervQCOM
-    .hidden mdh_glExtGetBufferPointervQCOM
-    .type mdh_glExtGetBufferPointervQCOM, %function
-mdh_glExtGetBufferPointervQCOM:
+    .globl hostcall_glExtGetBufferPointervQCOM
+    .hidden hostcall_glExtGetBufferPointervQCOM
+    .type hostcall_glExtGetBufferPointervQCOM, %function
+hostcall_glExtGetBufferPointervQCOM:
     mov x16, #946
     b .Lhostcall
-    .globl mdh_glExtGetShadersQCOM
-    .hidden mdh_glExtGetShadersQCOM
-    .type mdh_glExtGetShadersQCOM, %function
-mdh_glExtGetShadersQCOM:
+    .globl hostcall_glExtGetShadersQCOM
+    .hidden hostcall_glExtGetShadersQCOM
+    .type hostcall_glExtGetShadersQCOM, %function
+hostcall_glExtGetShadersQCOM:
     mov x16, #947
     b .Lhostcall
-    .globl mdh_glExtGetProgramsQCOM
-    .hidden mdh_glExtGetProgramsQCOM
-    .type mdh_glExtGetProgramsQCOM, %function
-mdh_glExtGetProgramsQCOM:
+    .globl hostcall_glExtGetProgramsQCOM
+    .hidden hostcall_glExtGetProgramsQCOM
+    .type hostcall_glExtGetProgramsQCOM, %function
+hostcall_glExtGetProgramsQCOM:
     mov x16, #948
     b .Lhostcall
-    .globl mdh_glExtIsProgramBinaryQCOM
-    .hidden mdh_glExtIsProgramBinaryQCOM
-    .type mdh_glExtIsProgramBinaryQCOM, %function
-mdh_glExtIsProgramBinaryQCOM:
+    .globl hostcall_glExtIsProgramBinaryQCOM
+    .hidden hostcall_glExtIsProgramBinaryQCOM
+    .type hostcall_glExtIsProgramBinaryQCOM, %function
+hostcall_glExtIsProgramBinaryQCOM:
     mov x16, #949
     b .Lhostcall
-    .globl mdh_glExtGetProgramBinarySourceQCOM
-    .hidden mdh_glExtGetProgramBinarySourceQCOM
-    .type mdh_glExtGetProgramBinarySourceQCOM, %function
-mdh_glExtGetProgramBinarySourceQCOM:
+    .globl hostcall_glExtGetProgramBinarySourceQCOM
+    .hidden hostcall_glExtGetProgramBinarySourceQCOM
+    .type hostcall_glExtGetProgramBinarySourceQCOM, %function
+hostcall_glExtGetProgramBinarySourceQCOM:
     mov x16, #950
     b .Lhostcall
-    .globl mdh_glExtrapolateTex2DQCOM
-    .hidden mdh_glExtrapolateTex2DQCOM
-    .type mdh_glExtrapolateTex2DQCOM, %function
-mdh_glExtrapolateTex2DQCOM:
+    .globl hostcall_glExtrapolateTex2DQCOM
+    .hidden hostcall_glExtrapolateTex2DQCOM
+    .type hostcall_glExtrapolateTex2DQCOM, %function
+hostcall_glExtrapolateTex2DQCOM:
     mov x16, #951
     b .Lhostcall
-    .globl mdh_glFramebufferFoveationConfigQCOM
-    .hidden mdh_glFramebufferFoveationConfigQCOM
-    .type mdh_glFramebufferFoveationConfigQCOM, %function
-mdh_glFramebufferFoveationConfigQCOM:
+    .globl hostcall_glFramebufferFoveationConfigQCOM
+    .hidden hostcall_glFramebufferFoveationConfigQCOM
+    .type hostcall_glFramebufferFoveationConfigQCOM, %function
+hostcall_glFramebufferFoveationConfigQCOM:
     mov x16, #952
     b .Lhostcall
-    .globl mdh_glFramebufferFoveationParametersQCOM
-    .hidden mdh_glFramebufferFoveationParametersQCOM
-    .type mdh_glFramebufferFoveationParametersQCOM, %function
-mdh_glFramebufferFoveationParametersQCOM:
+    .globl hostcall_glFramebufferFoveationParametersQCOM
+    .hidden hostcall_glFramebufferFoveationParametersQCOM
+    .type hostcall_glFramebufferFoveationParametersQCOM, %function
+hostcall_glFramebufferFoveationParametersQCOM:
     mov x16, #953
     b .Lhostcall
-    .globl mdh_glTexEstimateMotionQCOM
-    .hidden mdh_glTexEstimateMotionQCOM
-    .type mdh_glTexEstimateMotionQCOM, %function
-mdh_glTexEstimateMotionQCOM:
+    .globl hostcall_glTexEstimateMotionQCOM
+    .hidden hostcall_glTexEstimateMotionQCOM
+    .type hostcall_glTexEstimateMotionQCOM, %function
+hostcall_glTexEstimateMotionQCOM:
     mov x16, #954
     b .Lhostcall
-    .globl mdh_glTexEstimateMotionRegionsQCOM
-    .hidden mdh_glTexEstimateMotionRegionsQCOM
-    .type mdh_glTexEstimateMotionRegionsQCOM, %function
-mdh_glTexEstimateMotionRegionsQCOM:
+    .globl hostcall_glTexEstimateMotionRegionsQCOM
+    .hidden hostcall_glTexEstimateMotionRegionsQCOM
+    .type hostcall_glTexEstimateMotionRegionsQCOM, %function
+hostcall_glTexEstimateMotionRegionsQCOM:
     mov x16, #955
     b .Lhostcall
-    .globl mdh_glFramebufferFetchBarrierQCOM
-    .hidden mdh_glFramebufferFetchBarrierQCOM
-    .type mdh_glFramebufferFetchBarrierQCOM, %function
-mdh_glFramebufferFetchBarrierQCOM:
+    .globl hostcall_glFramebufferFetchBarrierQCOM
+    .hidden hostcall_glFramebufferFetchBarrierQCOM
+    .type hostcall_glFramebufferFetchBarrierQCOM, %function
+hostcall_glFramebufferFetchBarrierQCOM:
     mov x16, #956
     b .Lhostcall
-    .globl mdh_glShadingRateQCOM
-    .hidden mdh_glShadingRateQCOM
-    .type mdh_glShadingRateQCOM, %function
-mdh_glShadingRateQCOM:
+    .globl hostcall_glShadingRateQCOM
+    .hidden hostcall_glShadingRateQCOM
+    .type hostcall_glShadingRateQCOM, %function
+hostcall_glShadingRateQCOM:
     mov x16, #957
     b .Lhostcall
-    .globl mdh_glTextureFoveationParametersQCOM
-    .hidden mdh_glTextureFoveationParametersQCOM
-    .type mdh_glTextureFoveationParametersQCOM, %function
-mdh_glTextureFoveationParametersQCOM:
+    .globl hostcall_glTextureFoveationParametersQCOM
+    .hidden hostcall_glTextureFoveationParametersQCOM
+    .type hostcall_glTextureFoveationParametersQCOM, %function
+hostcall_glTextureFoveationParametersQCOM:
     mov x16, #958
     b .Lhostcall
-    .globl mdh_glStartTilingQCOM
-    .hidden mdh_glStartTilingQCOM
-    .type mdh_glStartTilingQCOM, %function
-mdh_glStartTilingQCOM:
+    .globl hostcall_glStartTilingQCOM
+    .hidden hostcall_glStartTilingQCOM
+    .type hostcall_glStartTilingQCOM, %function
+hostcall_glStartTilingQCOM:
     mov x16, #959
     b .Lhostcall
-    .globl mdh_glEndTilingQCOM
-    .hidden mdh_glEndTilingQCOM
-    .type mdh_glEndTilingQCOM, %function
-mdh_glEndTilingQCOM:
+    .globl hostcall_glEndTilingQCOM
+    .hidden hostcall_glEndTilingQCOM
+    .type hostcall_glEndTilingQCOM, %function
+hostcall_glEndTilingQCOM:
     mov x16, #960
     b .Lhostcall
-    .globl mdh_get_display
-    .hidden mdh_get_display
-    .type mdh_get_display, %function
-mdh_get_display:
+    .globl hostcall_get_display
+    .hidden hostcall_get_display
+    .type hostcall_get_display, %function
+hostcall_get_display:
     mov x16, #0
     b .Lhostcall
-    .globl mdh_has
-    .hidden mdh_has
-    .type mdh_has, %function
-mdh_has:
+    .globl hostcall_has
+    .hidden hostcall_has
+    .type hostcall_has, %function
+hostcall_has:
     mov x16, #1
     b .Lhostcall
     .section .data.rel.ro, "aw"
     .p2align 3
-    .globl mdh_entries
-    .hidden mdh_entries
-mdh_entries:
-    .quad mdh_eglChooseConfig
-    .quad mdh_eglCopyBuffers
-    .quad mdh_eglCreateContext
-    .quad mdh_eglCreatePbufferSurface
-    .quad mdh_eglCreatePixmapSurface
-    .quad mdh_eglCreateWindowSurface
-    .quad mdh_eglDestroyContext
-    .quad mdh_eglDestroySurface
-    .quad mdh_eglGetConfigAttrib
-    .quad mdh_eglGetConfigs
-    .quad mdh_eglGetCurrentDisplay
-    .quad mdh_eglGetCurrentSurface
-    .quad mdh_eglGetDisplay
-    .quad mdh_eglGetError
-    .quad mdh_eglGetProcAddress
-    .quad mdh_eglInitialize
-    .quad mdh_eglMakeCurrent
-    .quad mdh_eglQueryContext
-    .quad mdh_eglQueryString
-    .quad mdh_eglQuerySurface
-    .quad mdh_eglSwapBuffers
-    .quad mdh_eglTerminate
-    .quad mdh_eglWaitGL
-    .quad mdh_eglWaitNative
-    .quad mdh_eglBindTexImage
-    .quad mdh_eglReleaseTexImage
-    .quad mdh_eglSurfaceAttrib
-    .quad mdh_eglSwapInterval
-    .quad mdh_eglBindAPI
-    .quad mdh_eglQueryAPI
-    .quad mdh_eglCreatePbufferFromClientBuffer
-    .quad mdh_eglReleaseThread
-    .quad mdh_eglWaitClient
-    .quad mdh_eglGetCurrentContext
-    .quad mdh_eglCreateSync
-    .quad mdh_eglDestroySync
-    .quad mdh_eglClientWaitSync
-    .quad mdh_eglGetSyncAttrib
-    .quad mdh_eglCreateImage
-    .quad mdh_eglDestroyImage
-    .quad mdh_eglGetPlatformDisplay
-    .quad mdh_eglCreatePlatformWindowSurface
-    .quad mdh_eglCreatePlatformPixmapSurface
-    .quad mdh_eglWaitSync
-    .quad mdh_eglCreateSyncKHR
-    .quad mdh_eglDestroySyncKHR
-    .quad mdh_eglClientWaitSyncKHR
-    .quad mdh_eglGetSyncAttribKHR
-    .quad mdh_eglCreateImageKHR
-    .quad mdh_eglDestroyImageKHR
-    .quad mdh_eglSwapBuffersWithDamageKHR
-    .quad mdh_eglWaitSyncKHR
-    .quad mdh_eglGetPlatformDisplayEXT
-    .quad mdh_eglCreatePlatformWindowSurfaceEXT
-    .quad mdh_eglSwapBuffersWithDamageEXT
-    .quad mdh_eglGetDisplayDriverConfig
-    .quad mdh_eglGetDisplayDriverName
-    .quad mdh_glActiveTexture
-    .quad mdh_glAttachShader
-    .quad mdh_glBindAttribLocation
-    .quad mdh_glBindBuffer
-    .quad mdh_glBindFramebuffer
-    .quad mdh_glBindRenderbuffer
-    .quad mdh_glBindTexture
-    .quad mdh_glBlendColor
-    .quad mdh_glBlendEquation
-    .quad mdh_glBlendEquationSeparate
-    .quad mdh_glBlendFunc
-    .quad mdh_glBlendFuncSeparate
-    .quad mdh_glBufferData
-    .quad mdh_glBufferSubData
-    .quad mdh_glCheckFramebufferStatus
-    .quad mdh_glClear
-    .quad mdh_glClearColor
-    .quad mdh_glClearDepthf
-    .quad mdh_glClearStencil
-    .quad mdh_glColorMask
-    .quad mdh_glCompileShader
-    .quad mdh_glCompressedTexImage2D
-    .quad mdh_glCompressedTexSubImage2D
-    .quad mdh_glCopyTexImage2D
-    .quad mdh_glCopyTexSubImage2D
-    .quad mdh_glCreateProgram
-    .quad mdh_glCreateShader
-    .quad mdh_glCullFace
-    .quad mdh_glDeleteBuffers
-    .quad mdh_glDeleteFramebuffers
-    .quad mdh_glDeleteProgram
-    .quad mdh_glDeleteRenderbuffers
-    .quad mdh_glDeleteShader
-    .quad mdh_glDeleteTextures
-    .quad mdh_glDepthFunc
-    .quad mdh_glDepthMask
-    .quad mdh_glDepthRangef
-    .quad mdh_glDetachShader
-    .quad mdh_glDisable
-    .quad mdh_glDisableVertexAttribArray
-    .quad mdh_glDrawArrays
-    .quad mdh_glDrawElements
-    .quad mdh_glEnable
-    .quad mdh_glEnableVertexAttribArray
-    .quad mdh_glFinish
-    .quad mdh_glFlush
-    .quad mdh_glFramebufferRenderbuffer
-    .quad mdh_glFramebufferTexture2D
-    .quad mdh_glFrontFace
-    .quad mdh_glGenBuffers
-    .quad mdh_glGenerateMipmap
-    .quad mdh_glGenFramebuffers
-    .quad mdh_glGenRenderbuffers
-    .quad mdh_glGenTextures
-    .quad mdh_glGetActiveAttrib
-    .quad mdh_glGetActiveUniform
-    .quad mdh_glGetAttachedShaders
-    .quad mdh_glGetAttribLocation
-    .quad mdh_glGetBooleanv
-    .quad mdh_glGetBufferParameteriv
-    .quad mdh_glGetError
-    .quad mdh_glGetFloatv
-    .quad mdh_glGetFramebufferAttachmentParameteriv
-    .quad mdh_glGetIntegerv
-    .quad mdh_glGetProgramiv
-    .quad mdh_glGetProgramInfoLog
-    .quad mdh_glGetRenderbufferParameteriv
-    .quad mdh_glGetShaderiv
-    .quad mdh_glGetShaderInfoLog
-    .quad mdh_glGetShaderPrecisionFormat
-    .quad mdh_glGetShaderSource
-    .quad mdh_glGetString
-    .quad mdh_glGetTexParameterfv
-    .quad mdh_glGetTexParameteriv
-    .quad mdh_glGetUniformfv
-    .quad mdh_glGetUniformiv
-    .quad mdh_glGetUniformLocation
-    .quad mdh_glGetVertexAttribfv
-    .quad mdh_glGetVertexAttribiv
-    .quad mdh_glGetVertexAttribPointerv
-    .quad mdh_glHint
-    .quad mdh_glIsBuffer
-    .quad mdh_glIsEnabled
-    .quad mdh_glIsFramebuffer
-    .quad mdh_glIsProgram
-    .quad mdh_glIsRenderbuffer
-    .quad mdh_glIsShader
-    .quad mdh_glIsTexture
-    .quad mdh_glLineWidth
-    .quad mdh_glLinkProgram
-    .quad mdh_glPixelStorei
-    .quad mdh_glPolygonOffset
-    .quad mdh_glReadPixels
-    .quad mdh_glReleaseShaderCompiler
-    .quad mdh_glRenderbufferStorage
-    .quad mdh_glSampleCoverage
-    .quad mdh_glScissor
-    .quad mdh_glShaderBinary
-    .quad mdh_glShaderSource
-    .quad mdh_glStencilFunc
-    .quad mdh_glStencilFuncSeparate
-    .quad mdh_glStencilMask
-    .quad mdh_glStencilMaskSeparate
-    .quad mdh_glStencilOp
-    .quad mdh_glStencilOpSeparate
-    .quad mdh_glTexImage2D
-    .quad mdh_glTexParameterf
-    .quad mdh_glTexParameterfv
-    .quad mdh_glTexParameteri
-    .quad mdh_glTexParameteriv
-    .quad mdh_glTexSubImage2D
-    .quad mdh_glUniform1f
-    .quad mdh_glUniform1fv
-    .quad mdh_glUniform1i
-    .quad mdh_glUniform1iv
-    .quad mdh_glUniform2f
-    .quad mdh_glUniform2fv
-    .quad mdh_glUniform2i
-    .quad mdh_glUniform2iv
-    .quad mdh_glUniform3f
-    .quad mdh_glUniform3fv
-    .quad mdh_glUniform3i
-    .quad mdh_glUniform3iv
-    .quad mdh_glUniform4f
-    .quad mdh_glUniform4fv
-    .quad mdh_glUniform4i
-    .quad mdh_glUniform4iv
-    .quad mdh_glUniformMatrix2fv
-    .quad mdh_glUniformMatrix3fv
-    .quad mdh_glUniformMatrix4fv
-    .quad mdh_glUseProgram
-    .quad mdh_glValidateProgram
-    .quad mdh_glVertexAttrib1f
-    .quad mdh_glVertexAttrib1fv
-    .quad mdh_glVertexAttrib2f
-    .quad mdh_glVertexAttrib2fv
-    .quad mdh_glVertexAttrib3f
-    .quad mdh_glVertexAttrib3fv
-    .quad mdh_glVertexAttrib4f
-    .quad mdh_glVertexAttrib4fv
-    .quad mdh_glVertexAttribPointer
-    .quad mdh_glViewport
-    .quad mdh_glReadBuffer
-    .quad mdh_glDrawRangeElements
-    .quad mdh_glTexImage3D
-    .quad mdh_glTexSubImage3D
-    .quad mdh_glCopyTexSubImage3D
-    .quad mdh_glCompressedTexImage3D
-    .quad mdh_glCompressedTexSubImage3D
-    .quad mdh_glGenQueries
-    .quad mdh_glDeleteQueries
-    .quad mdh_glIsQuery
-    .quad mdh_glBeginQuery
-    .quad mdh_glEndQuery
-    .quad mdh_glGetQueryiv
-    .quad mdh_glGetQueryObjectuiv
-    .quad mdh_glUnmapBuffer
-    .quad mdh_glGetBufferPointerv
-    .quad mdh_glDrawBuffers
-    .quad mdh_glUniformMatrix2x3fv
-    .quad mdh_glUniformMatrix3x2fv
-    .quad mdh_glUniformMatrix2x4fv
-    .quad mdh_glUniformMatrix4x2fv
-    .quad mdh_glUniformMatrix3x4fv
-    .quad mdh_glUniformMatrix4x3fv
-    .quad mdh_glBlitFramebuffer
-    .quad mdh_glRenderbufferStorageMultisample
-    .quad mdh_glFramebufferTextureLayer
-    .quad mdh_glMapBufferRange
-    .quad mdh_glFlushMappedBufferRange
-    .quad mdh_glBindVertexArray
-    .quad mdh_glDeleteVertexArrays
-    .quad mdh_glGenVertexArrays
-    .quad mdh_glIsVertexArray
-    .quad mdh_glGetIntegeri_v
-    .quad mdh_glBeginTransformFeedback
-    .quad mdh_glEndTransformFeedback
-    .quad mdh_glBindBufferRange
-    .quad mdh_glBindBufferBase
-    .quad mdh_glTransformFeedbackVaryings
-    .quad mdh_glGetTransformFeedbackVarying
-    .quad mdh_glVertexAttribIPointer
-    .quad mdh_glGetVertexAttribIiv
-    .quad mdh_glGetVertexAttribIuiv
-    .quad mdh_glVertexAttribI4i
-    .quad mdh_glVertexAttribI4ui
-    .quad mdh_glVertexAttribI4iv
-    .quad mdh_glVertexAttribI4uiv
-    .quad mdh_glGetUniformuiv
-    .quad mdh_glGetFragDataLocation
-    .quad mdh_glUniform1ui
-    .quad mdh_glUniform2ui
-    .quad mdh_glUniform3ui
-    .quad mdh_glUniform4ui
-    .quad mdh_glUniform1uiv
-    .quad mdh_glUniform2uiv
-    .quad mdh_glUniform3uiv
-    .quad mdh_glUniform4uiv
-    .quad mdh_glClearBufferiv
-    .quad mdh_glClearBufferuiv
-    .quad mdh_glClearBufferfv
-    .quad mdh_glClearBufferfi
-    .quad mdh_glGetStringi
-    .quad mdh_glCopyBufferSubData
-    .quad mdh_glGetUniformIndices
-    .quad mdh_glGetActiveUniformsiv
-    .quad mdh_glGetUniformBlockIndex
-    .quad mdh_glGetActiveUniformBlockiv
-    .quad mdh_glGetActiveUniformBlockName
-    .quad mdh_glUniformBlockBinding
-    .quad mdh_glDrawArraysInstanced
-    .quad mdh_glDrawElementsInstanced
-    .quad mdh_glFenceSync
-    .quad mdh_glIsSync
-    .quad mdh_glDeleteSync
-    .quad mdh_glClientWaitSync
-    .quad mdh_glWaitSync
-    .quad mdh_glGetInteger64v
-    .quad mdh_glGetSynciv
-    .quad mdh_glGetInteger64i_v
-    .quad mdh_glGetBufferParameteri64v
-    .quad mdh_glGenSamplers
-    .quad mdh_glDeleteSamplers
-    .quad mdh_glIsSampler
-    .quad mdh_glBindSampler
-    .quad mdh_glSamplerParameteri
-    .quad mdh_glSamplerParameteriv
-    .quad mdh_glSamplerParameterf
-    .quad mdh_glSamplerParameterfv
-    .quad mdh_glGetSamplerParameteriv
-    .quad mdh_glGetSamplerParameterfv
-    .quad mdh_glVertexAttribDivisor
-    .quad mdh_glBindTransformFeedback
-    .quad mdh_glDeleteTransformFeedbacks
-    .quad mdh_glGenTransformFeedbacks
-    .quad mdh_glIsTransformFeedback
-    .quad mdh_glPauseTransformFeedback
-    .quad mdh_glResumeTransformFeedback
-    .quad mdh_glGetProgramBinary
-    .quad mdh_glProgramBinary
-    .quad mdh_glProgramParameteri
-    .quad mdh_glInvalidateFramebuffer
-    .quad mdh_glInvalidateSubFramebuffer
-    .quad mdh_glTexStorage2D
-    .quad mdh_glTexStorage3D
-    .quad mdh_glGetInternalformativ
-    .quad mdh_glDispatchCompute
-    .quad mdh_glDispatchComputeIndirect
-    .quad mdh_glDrawArraysIndirect
-    .quad mdh_glDrawElementsIndirect
-    .quad mdh_glFramebufferParameteri
-    .quad mdh_glGetFramebufferParameteriv
-    .quad mdh_glGetProgramInterfaceiv
-    .quad mdh_glGetProgramResourceIndex
-    .quad mdh_glGetProgramResourceName
-    .quad mdh_glGetProgramResourceiv
-    .quad mdh_glGetProgramResourceLocation
-    .quad mdh_glUseProgramStages
-    .quad mdh_glActiveShaderProgram
-    .quad mdh_glCreateShaderProgramv
-    .quad mdh_glBindProgramPipeline
-    .quad mdh_glDeleteProgramPipelines
-    .quad mdh_glGenProgramPipelines
-    .quad mdh_glIsProgramPipeline
-    .quad mdh_glGetProgramPipelineiv
-    .quad mdh_glProgramUniform1i
-    .quad mdh_glProgramUniform2i
-    .quad mdh_glProgramUniform3i
-    .quad mdh_glProgramUniform4i
-    .quad mdh_glProgramUniform1ui
-    .quad mdh_glProgramUniform2ui
-    .quad mdh_glProgramUniform3ui
-    .quad mdh_glProgramUniform4ui
-    .quad mdh_glProgramUniform1f
-    .quad mdh_glProgramUniform2f
-    .quad mdh_glProgramUniform3f
-    .quad mdh_glProgramUniform4f
-    .quad mdh_glProgramUniform1iv
-    .quad mdh_glProgramUniform2iv
-    .quad mdh_glProgramUniform3iv
-    .quad mdh_glProgramUniform4iv
-    .quad mdh_glProgramUniform1uiv
-    .quad mdh_glProgramUniform2uiv
-    .quad mdh_glProgramUniform3uiv
-    .quad mdh_glProgramUniform4uiv
-    .quad mdh_glProgramUniform1fv
-    .quad mdh_glProgramUniform2fv
-    .quad mdh_glProgramUniform3fv
-    .quad mdh_glProgramUniform4fv
-    .quad mdh_glProgramUniformMatrix2fv
-    .quad mdh_glProgramUniformMatrix3fv
-    .quad mdh_glProgramUniformMatrix4fv
-    .quad mdh_glProgramUniformMatrix2x3fv
-    .quad mdh_glProgramUniformMatrix3x2fv
-    .quad mdh_glProgramUniformMatrix2x4fv
-    .quad mdh_glProgramUniformMatrix4x2fv
-    .quad mdh_glProgramUniformMatrix3x4fv
-    .quad mdh_glProgramUniformMatrix4x3fv
-    .quad mdh_glValidateProgramPipeline
-    .quad mdh_glGetProgramPipelineInfoLog
-    .quad mdh_glBindImageTexture
-    .quad mdh_glGetBooleani_v
-    .quad mdh_glMemoryBarrier
-    .quad mdh_glMemoryBarrierByRegion
-    .quad mdh_glTexStorage2DMultisample
-    .quad mdh_glGetMultisamplefv
-    .quad mdh_glSampleMaski
-    .quad mdh_glGetTexLevelParameteriv
-    .quad mdh_glGetTexLevelParameterfv
-    .quad mdh_glBindVertexBuffer
-    .quad mdh_glVertexAttribFormat
-    .quad mdh_glVertexAttribIFormat
-    .quad mdh_glVertexAttribBinding
-    .quad mdh_glVertexBindingDivisor
-    .quad mdh_glBlendBarrier
-    .quad mdh_glCopyImageSubData
-    .quad mdh_glDebugMessageControl
-    .quad mdh_glDebugMessageInsert
-    .quad mdh_glDebugMessageCallback
-    .quad mdh_glGetDebugMessageLog
-    .quad mdh_glPushDebugGroup
-    .quad mdh_glPopDebugGroup
-    .quad mdh_glObjectLabel
-    .quad mdh_glGetObjectLabel
-    .quad mdh_glObjectPtrLabel
-    .quad mdh_glGetObjectPtrLabel
-    .quad mdh_glGetPointerv
-    .quad mdh_glEnablei
-    .quad mdh_glDisablei
-    .quad mdh_glBlendEquationi
-    .quad mdh_glBlendEquationSeparatei
-    .quad mdh_glBlendFunci
-    .quad mdh_glBlendFuncSeparatei
-    .quad mdh_glColorMaski
-    .quad mdh_glIsEnabledi
-    .quad mdh_glDrawElementsBaseVertex
-    .quad mdh_glDrawRangeElementsBaseVertex
-    .quad mdh_glDrawElementsInstancedBaseVertex
-    .quad mdh_glFramebufferTexture
-    .quad mdh_glPrimitiveBoundingBox
-    .quad mdh_glGetGraphicsResetStatus
-    .quad mdh_glReadnPixels
-    .quad mdh_glGetnUniformfv
-    .quad mdh_glGetnUniformiv
-    .quad mdh_glGetnUniformuiv
-    .quad mdh_glMinSampleShading
-    .quad mdh_glPatchParameteri
-    .quad mdh_glTexParameterIiv
-    .quad mdh_glTexParameterIuiv
-    .quad mdh_glGetTexParameterIiv
-    .quad mdh_glGetTexParameterIuiv
-    .quad mdh_glSamplerParameterIiv
-    .quad mdh_glSamplerParameterIuiv
-    .quad mdh_glGetSamplerParameterIiv
-    .quad mdh_glGetSamplerParameterIuiv
-    .quad mdh_glTexBuffer
-    .quad mdh_glTexBufferRange
-    .quad mdh_glTexStorage3DMultisample
-    .quad mdh_glBlendBarrierKHR
-    .quad mdh_glDebugMessageControlKHR
-    .quad mdh_glDebugMessageInsertKHR
-    .quad mdh_glDebugMessageCallbackKHR
-    .quad mdh_glGetDebugMessageLogKHR
-    .quad mdh_glPushDebugGroupKHR
-    .quad mdh_glPopDebugGroupKHR
-    .quad mdh_glObjectLabelKHR
-    .quad mdh_glGetObjectLabelKHR
-    .quad mdh_glObjectPtrLabelKHR
-    .quad mdh_glGetObjectPtrLabelKHR
-    .quad mdh_glGetPointervKHR
-    .quad mdh_glMaxShaderCompilerThreadsKHR
-    .quad mdh_glGetGraphicsResetStatusKHR
-    .quad mdh_glReadnPixelsKHR
-    .quad mdh_glGetnUniformfvKHR
-    .quad mdh_glGetnUniformivKHR
-    .quad mdh_glGetnUniformuivKHR
-    .quad mdh_glEGLImageTargetTexture2DOES
-    .quad mdh_glEGLImageTargetRenderbufferStorageOES
-    .quad mdh_glCopyImageSubDataOES
-    .quad mdh_glEnableiOES
-    .quad mdh_glDisableiOES
-    .quad mdh_glBlendEquationiOES
-    .quad mdh_glBlendEquationSeparateiOES
-    .quad mdh_glBlendFunciOES
-    .quad mdh_glBlendFuncSeparateiOES
-    .quad mdh_glColorMaskiOES
-    .quad mdh_glIsEnablediOES
-    .quad mdh_glDrawElementsBaseVertexOES
-    .quad mdh_glDrawRangeElementsBaseVertexOES
-    .quad mdh_glDrawElementsInstancedBaseVertexOES
-    .quad mdh_glMultiDrawElementsBaseVertexEXT
-    .quad mdh_glFramebufferTextureOES
-    .quad mdh_glGetProgramBinaryOES
-    .quad mdh_glProgramBinaryOES
-    .quad mdh_glMapBufferOES
-    .quad mdh_glUnmapBufferOES
-    .quad mdh_glGetBufferPointervOES
-    .quad mdh_glPrimitiveBoundingBoxOES
-    .quad mdh_glMinSampleShadingOES
-    .quad mdh_glPatchParameteriOES
-    .quad mdh_glTexImage3DOES
-    .quad mdh_glTexSubImage3DOES
-    .quad mdh_glCopyTexSubImage3DOES
-    .quad mdh_glCompressedTexImage3DOES
-    .quad mdh_glCompressedTexSubImage3DOES
-    .quad mdh_glFramebufferTexture3DOES
-    .quad mdh_glTexParameterIivOES
-    .quad mdh_glTexParameterIuivOES
-    .quad mdh_glGetTexParameterIivOES
-    .quad mdh_glGetTexParameterIuivOES
-    .quad mdh_glSamplerParameterIivOES
-    .quad mdh_glSamplerParameterIuivOES
-    .quad mdh_glGetSamplerParameterIivOES
-    .quad mdh_glGetSamplerParameterIuivOES
-    .quad mdh_glTexBufferOES
-    .quad mdh_glTexBufferRangeOES
-    .quad mdh_glTexStorage3DMultisampleOES
-    .quad mdh_glTextureViewOES
-    .quad mdh_glBindVertexArrayOES
-    .quad mdh_glDeleteVertexArraysOES
-    .quad mdh_glGenVertexArraysOES
-    .quad mdh_glIsVertexArrayOES
-    .quad mdh_glViewportArrayvOES
-    .quad mdh_glViewportIndexedfOES
-    .quad mdh_glViewportIndexedfvOES
-    .quad mdh_glScissorArrayvOES
-    .quad mdh_glScissorIndexedOES
-    .quad mdh_glScissorIndexedvOES
-    .quad mdh_glDepthRangeArrayfvOES
-    .quad mdh_glDepthRangeIndexedfOES
-    .quad mdh_glGetFloati_vOES
-    .quad mdh_glRenderbufferStorageMultisampleAdvancedAMD
-    .quad mdh_glNamedRenderbufferStorageMultisampleAdvancedAMD
-    .quad mdh_glGetPerfMonitorGroupsAMD
-    .quad mdh_glGetPerfMonitorCountersAMD
-    .quad mdh_glGetPerfMonitorGroupStringAMD
-    .quad mdh_glGetPerfMonitorCounterStringAMD
-    .quad mdh_glGetPerfMonitorCounterInfoAMD
-    .quad mdh_glGenPerfMonitorsAMD
-    .quad mdh_glDeletePerfMonitorsAMD
-    .quad mdh_glSelectPerfMonitorCountersAMD
-    .quad mdh_glBeginPerfMonitorAMD
-    .quad mdh_glEndPerfMonitorAMD
-    .quad mdh_glGetPerfMonitorCounterDataAMD
-    .quad mdh_glBlitFramebufferANGLE
-    .quad mdh_glRenderbufferStorageMultisampleANGLE
-    .quad mdh_glDrawArraysInstancedANGLE
-    .quad mdh_glDrawElementsInstancedANGLE
-    .quad mdh_glVertexAttribDivisorANGLE
-    .quad mdh_glGetTranslatedShaderSourceANGLE
-    .quad mdh_glCopyTextureLevelsAPPLE
-    .quad mdh_glRenderbufferStorageMultisampleAPPLE
-    .quad mdh_glResolveMultisampleFramebufferAPPLE
-    .quad mdh_glFenceSyncAPPLE
-    .quad mdh_glIsSyncAPPLE
-    .quad mdh_glDeleteSyncAPPLE
-    .quad mdh_glClientWaitSyncAPPLE
-    .quad mdh_glWaitSyncAPPLE
-    .quad mdh_glGetInteger64vAPPLE
-    .quad mdh_glGetSyncivAPPLE
-    .quad mdh_glEGLImageTargetTexStorageEXT
-    .quad mdh_glEGLImageTargetTextureStorageEXT
-    .quad mdh_glDrawArraysInstancedBaseInstanceEXT
-    .quad mdh_glDrawElementsInstancedBaseInstanceEXT
-    .quad mdh_glDrawElementsInstancedBaseVertexBaseInstanceEXT
-    .quad mdh_glBindFragDataLocationIndexedEXT
-    .quad mdh_glBindFragDataLocationEXT
-    .quad mdh_glGetProgramResourceLocationIndexEXT
-    .quad mdh_glGetFragDataIndexEXT
-    .quad mdh_glBufferStorageEXT
-    .quad mdh_glClearTexImageEXT
-    .quad mdh_glClearTexSubImageEXT
-    .quad mdh_glClipControlEXT
-    .quad mdh_glCopyImageSubDataEXT
-    .quad mdh_glLabelObjectEXT
-    .quad mdh_glGetObjectLabelEXT
-    .quad mdh_glInsertEventMarkerEXT
-    .quad mdh_glPushGroupMarkerEXT
-    .quad mdh_glPopGroupMarkerEXT
-    .quad mdh_glDiscardFramebufferEXT
-    .quad mdh_glGenQueriesEXT
-    .quad mdh_glDeleteQueriesEXT
-    .quad mdh_glIsQueryEXT
-    .quad mdh_glBeginQueryEXT
-    .quad mdh_glEndQueryEXT
-    .quad mdh_glQueryCounterEXT
-    .quad mdh_glGetQueryivEXT
-    .quad mdh_glGetQueryObjectivEXT
-    .quad mdh_glGetQueryObjectuivEXT
-    .quad mdh_glGetQueryObjecti64vEXT
-    .quad mdh_glGetQueryObjectui64vEXT
-    .quad mdh_glGetInteger64vEXT
-    .quad mdh_glDrawBuffersEXT
-    .quad mdh_glEnableiEXT
-    .quad mdh_glDisableiEXT
-    .quad mdh_glBlendEquationiEXT
-    .quad mdh_glBlendEquationSeparateiEXT
-    .quad mdh_glBlendFunciEXT
-    .quad mdh_glBlendFuncSeparateiEXT
-    .quad mdh_glColorMaskiEXT
-    .quad mdh_glIsEnablediEXT
-    .quad mdh_glDrawElementsBaseVertexEXT
-    .quad mdh_glDrawRangeElementsBaseVertexEXT
-    .quad mdh_glDrawElementsInstancedBaseVertexEXT
-    .quad mdh_glDrawArraysInstancedEXT
-    .quad mdh_glDrawElementsInstancedEXT
-    .quad mdh_glDrawTransformFeedbackEXT
-    .quad mdh_glDrawTransformFeedbackInstancedEXT
-    .quad mdh_glBufferStorageExternalEXT
-    .quad mdh_glNamedBufferStorageExternalEXT
-    .quad mdh_glGetFragmentShadingRatesEXT
-    .quad mdh_glShadingRateEXT
-    .quad mdh_glShadingRateCombinerOpsEXT
-    .quad mdh_glFramebufferShadingRateEXT
-    .quad mdh_glFramebufferTextureEXT
-    .quad mdh_glVertexAttribDivisorEXT
-    .quad mdh_glMapBufferRangeEXT
-    .quad mdh_glFlushMappedBufferRangeEXT
-    .quad mdh_glGetUnsignedBytevEXT
-    .quad mdh_glGetUnsignedBytei_vEXT
-    .quad mdh_glDeleteMemoryObjectsEXT
-    .quad mdh_glIsMemoryObjectEXT
-    .quad mdh_glCreateMemoryObjectsEXT
-    .quad mdh_glMemoryObjectParameterivEXT
-    .quad mdh_glGetMemoryObjectParameterivEXT
-    .quad mdh_glTexStorageMem2DEXT
-    .quad mdh_glTexStorageMem2DMultisampleEXT
-    .quad mdh_glTexStorageMem3DEXT
-    .quad mdh_glTexStorageMem3DMultisampleEXT
-    .quad mdh_glBufferStorageMemEXT
-    .quad mdh_glTextureStorageMem2DEXT
-    .quad mdh_glTextureStorageMem2DMultisampleEXT
-    .quad mdh_glTextureStorageMem3DEXT
-    .quad mdh_glTextureStorageMem3DMultisampleEXT
-    .quad mdh_glNamedBufferStorageMemEXT
-    .quad mdh_glImportMemoryFdEXT
-    .quad mdh_glImportMemoryWin32HandleEXT
-    .quad mdh_glImportMemoryWin32NameEXT
-    .quad mdh_glMultiDrawArraysEXT
-    .quad mdh_glMultiDrawElementsEXT
-    .quad mdh_glMultiDrawArraysIndirectEXT
-    .quad mdh_glMultiDrawElementsIndirectEXT
-    .quad mdh_glRenderbufferStorageMultisampleEXT
-    .quad mdh_glFramebufferTexture2DMultisampleEXT
-    .quad mdh_glReadBufferIndexedEXT
-    .quad mdh_glDrawBuffersIndexedEXT
-    .quad mdh_glGetIntegeri_vEXT
-    .quad mdh_glPolygonOffsetClampEXT
-    .quad mdh_glPrimitiveBoundingBoxEXT
-    .quad mdh_glRasterSamplesEXT
-    .quad mdh_glGetGraphicsResetStatusEXT
-    .quad mdh_glReadnPixelsEXT
-    .quad mdh_glGetnUniformfvEXT
-    .quad mdh_glGetnUniformivEXT
-    .quad mdh_glGenSemaphoresEXT
-    .quad mdh_glDeleteSemaphoresEXT
-    .quad mdh_glIsSemaphoreEXT
-    .quad mdh_glSemaphoreParameterui64vEXT
-    .quad mdh_glGetSemaphoreParameterui64vEXT
-    .quad mdh_glWaitSemaphoreEXT
-    .quad mdh_glSignalSemaphoreEXT
-    .quad mdh_glImportSemaphoreFdEXT
-    .quad mdh_glImportSemaphoreWin32HandleEXT
-    .quad mdh_glImportSemaphoreWin32NameEXT
-    .quad mdh_glActiveShaderProgramEXT
-    .quad mdh_glBindProgramPipelineEXT
-    .quad mdh_glCreateShaderProgramvEXT
-    .quad mdh_glDeleteProgramPipelinesEXT
-    .quad mdh_glGenProgramPipelinesEXT
-    .quad mdh_glGetProgramPipelineInfoLogEXT
-    .quad mdh_glGetProgramPipelineivEXT
-    .quad mdh_glIsProgramPipelineEXT
-    .quad mdh_glProgramParameteriEXT
-    .quad mdh_glProgramUniform1fEXT
-    .quad mdh_glProgramUniform1fvEXT
-    .quad mdh_glProgramUniform1iEXT
-    .quad mdh_glProgramUniform1ivEXT
-    .quad mdh_glProgramUniform2fEXT
-    .quad mdh_glProgramUniform2fvEXT
-    .quad mdh_glProgramUniform2iEXT
-    .quad mdh_glProgramUniform2ivEXT
-    .quad mdh_glProgramUniform3fEXT
-    .quad mdh_glProgramUniform3fvEXT
-    .quad mdh_glProgramUniform3iEXT
-    .quad mdh_glProgramUniform3ivEXT
-    .quad mdh_glProgramUniform4fEXT
-    .quad mdh_glProgramUniform4fvEXT
-    .quad mdh_glProgramUniform4iEXT
-    .quad mdh_glProgramUniform4ivEXT
-    .quad mdh_glProgramUniformMatrix2fvEXT
-    .quad mdh_glProgramUniformMatrix3fvEXT
-    .quad mdh_glProgramUniformMatrix4fvEXT
-    .quad mdh_glUseProgramStagesEXT
-    .quad mdh_glValidateProgramPipelineEXT
-    .quad mdh_glProgramUniform1uiEXT
-    .quad mdh_glProgramUniform2uiEXT
-    .quad mdh_glProgramUniform3uiEXT
-    .quad mdh_glProgramUniform4uiEXT
-    .quad mdh_glProgramUniform1uivEXT
-    .quad mdh_glProgramUniform2uivEXT
-    .quad mdh_glProgramUniform3uivEXT
-    .quad mdh_glProgramUniform4uivEXT
-    .quad mdh_glProgramUniformMatrix2x3fvEXT
-    .quad mdh_glProgramUniformMatrix3x2fvEXT
-    .quad mdh_glProgramUniformMatrix2x4fvEXT
-    .quad mdh_glProgramUniformMatrix4x2fvEXT
-    .quad mdh_glProgramUniformMatrix3x4fvEXT
-    .quad mdh_glProgramUniformMatrix4x3fvEXT
-    .quad mdh_glFramebufferFetchBarrierEXT
-    .quad mdh_glFramebufferPixelLocalStorageSizeEXT
-    .quad mdh_glGetFramebufferPixelLocalStorageSizeEXT
-    .quad mdh_glClearPixelLocalStorageuiEXT
-    .quad mdh_glTexPageCommitmentEXT
-    .quad mdh_glPatchParameteriEXT
-    .quad mdh_glTexParameterIivEXT
-    .quad mdh_glTexParameterIuivEXT
-    .quad mdh_glGetTexParameterIivEXT
-    .quad mdh_glGetTexParameterIuivEXT
-    .quad mdh_glSamplerParameterIivEXT
-    .quad mdh_glSamplerParameterIuivEXT
-    .quad mdh_glGetSamplerParameterIivEXT
-    .quad mdh_glGetSamplerParameterIuivEXT
-    .quad mdh_glTexBufferEXT
-    .quad mdh_glTexBufferRangeEXT
-    .quad mdh_glTexStorage1DEXT
-    .quad mdh_glTexStorage2DEXT
-    .quad mdh_glTexStorage3DEXT
-    .quad mdh_glTextureStorage1DEXT
-    .quad mdh_glTextureStorage2DEXT
-    .quad mdh_glTextureStorage3DEXT
-    .quad mdh_glTexStorageAttribs2DEXT
-    .quad mdh_glTexStorageAttribs3DEXT
-    .quad mdh_glTextureViewEXT
-    .quad mdh_glAcquireKeyedMutexWin32EXT
-    .quad mdh_glReleaseKeyedMutexWin32EXT
-    .quad mdh_glWindowRectanglesEXT
-    .quad mdh_glGetTextureHandleIMG
-    .quad mdh_glGetTextureSamplerHandleIMG
-    .quad mdh_glUniformHandleui64IMG
-    .quad mdh_glUniformHandleui64vIMG
-    .quad mdh_glProgramUniformHandleui64IMG
-    .quad mdh_glProgramUniformHandleui64vIMG
-    .quad mdh_glFramebufferTexture2DDownsampleIMG
-    .quad mdh_glFramebufferTextureLayerDownsampleIMG
-    .quad mdh_glRenderbufferStorageMultisampleIMG
-    .quad mdh_glFramebufferTexture2DMultisampleIMG
-    .quad mdh_glApplyFramebufferAttachmentCMAAINTEL
-    .quad mdh_glBeginPerfQueryINTEL
-    .quad mdh_glCreatePerfQueryINTEL
-    .quad mdh_glDeletePerfQueryINTEL
-    .quad mdh_glEndPerfQueryINTEL
-    .quad mdh_glGetFirstPerfQueryIdINTEL
-    .quad mdh_glGetNextPerfQueryIdINTEL
-    .quad mdh_glGetPerfCounterInfoINTEL
-    .quad mdh_glGetPerfQueryDataINTEL
-    .quad mdh_glGetPerfQueryIdByNameINTEL
-    .quad mdh_glGetPerfQueryInfoINTEL
-    .quad mdh_glFramebufferParameteriMESA
-    .quad mdh_glGetFramebufferParameterivMESA
-    .quad mdh_glGetTextureHandleNV
-    .quad mdh_glGetTextureSamplerHandleNV
-    .quad mdh_glMakeTextureHandleResidentNV
-    .quad mdh_glMakeTextureHandleNonResidentNV
-    .quad mdh_glGetImageHandleNV
-    .quad mdh_glMakeImageHandleResidentNV
-    .quad mdh_glMakeImageHandleNonResidentNV
-    .quad mdh_glUniformHandleui64NV
-    .quad mdh_glUniformHandleui64vNV
-    .quad mdh_glProgramUniformHandleui64NV
-    .quad mdh_glProgramUniformHandleui64vNV
-    .quad mdh_glIsTextureHandleResidentNV
-    .quad mdh_glIsImageHandleResidentNV
-    .quad mdh_glBlendParameteriNV
-    .quad mdh_glBlendBarrierNV
-    .quad mdh_glViewportPositionWScaleNV
-    .quad mdh_glBeginConditionalRenderNV
-    .quad mdh_glEndConditionalRenderNV
-    .quad mdh_glSubpixelPrecisionBiasNV
-    .quad mdh_glConservativeRasterParameteriNV
-    .quad mdh_glCopyBufferSubDataNV
-    .quad mdh_glCoverageMaskNV
-    .quad mdh_glCoverageOperationNV
-    .quad mdh_glDrawBuffersNV
-    .quad mdh_glDrawArraysInstancedNV
-    .quad mdh_glDrawElementsInstancedNV
-    .quad mdh_glDrawVkImageNV
-    .quad mdh_glGetVkProcAddrNV
-    .quad mdh_glWaitVkSemaphoreNV
-    .quad mdh_glSignalVkSemaphoreNV
-    .quad mdh_glSignalVkFenceNV
-    .quad mdh_glDeleteFencesNV
-    .quad mdh_glGenFencesNV
-    .quad mdh_glIsFenceNV
-    .quad mdh_glTestFenceNV
-    .quad mdh_glGetFenceivNV
-    .quad mdh_glFinishFenceNV
-    .quad mdh_glSetFenceNV
-    .quad mdh_glFragmentCoverageColorNV
-    .quad mdh_glBlitFramebufferNV
-    .quad mdh_glCoverageModulationTableNV
-    .quad mdh_glGetCoverageModulationTableNV
-    .quad mdh_glCoverageModulationNV
-    .quad mdh_glRenderbufferStorageMultisampleNV
-    .quad mdh_glUniform1i64NV
-    .quad mdh_glUniform2i64NV
-    .quad mdh_glUniform3i64NV
-    .quad mdh_glUniform4i64NV
-    .quad mdh_glUniform1i64vNV
-    .quad mdh_glUniform2i64vNV
-    .quad mdh_glUniform3i64vNV
-    .quad mdh_glUniform4i64vNV
-    .quad mdh_glUniform1ui64NV
-    .quad mdh_glUniform2ui64NV
-    .quad mdh_glUniform3ui64NV
-    .quad mdh_glUniform4ui64NV
-    .quad mdh_glUniform1ui64vNV
-    .quad mdh_glUniform2ui64vNV
-    .quad mdh_glUniform3ui64vNV
-    .quad mdh_glUniform4ui64vNV
-    .quad mdh_glGetUniformi64vNV
-    .quad mdh_glProgramUniform1i64NV
-    .quad mdh_glProgramUniform2i64NV
-    .quad mdh_glProgramUniform3i64NV
-    .quad mdh_glProgramUniform4i64NV
-    .quad mdh_glProgramUniform1i64vNV
-    .quad mdh_glProgramUniform2i64vNV
-    .quad mdh_glProgramUniform3i64vNV
-    .quad mdh_glProgramUniform4i64vNV
-    .quad mdh_glProgramUniform1ui64NV
-    .quad mdh_glProgramUniform2ui64NV
-    .quad mdh_glProgramUniform3ui64NV
-    .quad mdh_glProgramUniform4ui64NV
-    .quad mdh_glProgramUniform1ui64vNV
-    .quad mdh_glProgramUniform2ui64vNV
-    .quad mdh_glProgramUniform3ui64vNV
-    .quad mdh_glProgramUniform4ui64vNV
-    .quad mdh_glVertexAttribDivisorNV
-    .quad mdh_glGetInternalformatSampleivNV
-    .quad mdh_glGetMemoryObjectDetachedResourcesuivNV
-    .quad mdh_glResetMemoryObjectParameterNV
-    .quad mdh_glTexAttachMemoryNV
-    .quad mdh_glBufferAttachMemoryNV
-    .quad mdh_glTextureAttachMemoryNV
-    .quad mdh_glNamedBufferAttachMemoryNV
-    .quad mdh_glBufferPageCommitmentMemNV
-    .quad mdh_glTexPageCommitmentMemNV
-    .quad mdh_glNamedBufferPageCommitmentMemNV
-    .quad mdh_glTexturePageCommitmentMemNV
-    .quad mdh_glDrawMeshTasksNV
-    .quad mdh_glDrawMeshTasksIndirectNV
-    .quad mdh_glMultiDrawMeshTasksIndirectNV
-    .quad mdh_glMultiDrawMeshTasksIndirectCountNV
-    .quad mdh_glUniformMatrix2x3fvNV
-    .quad mdh_glUniformMatrix3x2fvNV
-    .quad mdh_glUniformMatrix2x4fvNV
-    .quad mdh_glUniformMatrix4x2fvNV
-    .quad mdh_glUniformMatrix3x4fvNV
-    .quad mdh_glUniformMatrix4x3fvNV
-    .quad mdh_glGenPathsNV
-    .quad mdh_glDeletePathsNV
-    .quad mdh_glIsPathNV
-    .quad mdh_glPathCommandsNV
-    .quad mdh_glPathCoordsNV
-    .quad mdh_glPathSubCommandsNV
-    .quad mdh_glPathSubCoordsNV
-    .quad mdh_glPathStringNV
-    .quad mdh_glPathGlyphsNV
-    .quad mdh_glPathGlyphRangeNV
-    .quad mdh_glWeightPathsNV
-    .quad mdh_glCopyPathNV
-    .quad mdh_glInterpolatePathsNV
-    .quad mdh_glTransformPathNV
-    .quad mdh_glPathParameterivNV
-    .quad mdh_glPathParameteriNV
-    .quad mdh_glPathParameterfvNV
-    .quad mdh_glPathParameterfNV
-    .quad mdh_glPathDashArrayNV
-    .quad mdh_glPathStencilFuncNV
-    .quad mdh_glPathStencilDepthOffsetNV
-    .quad mdh_glStencilFillPathNV
-    .quad mdh_glStencilStrokePathNV
-    .quad mdh_glStencilFillPathInstancedNV
-    .quad mdh_glStencilStrokePathInstancedNV
-    .quad mdh_glPathCoverDepthFuncNV
-    .quad mdh_glCoverFillPathNV
-    .quad mdh_glCoverStrokePathNV
-    .quad mdh_glCoverFillPathInstancedNV
-    .quad mdh_glCoverStrokePathInstancedNV
-    .quad mdh_glGetPathParameterivNV
-    .quad mdh_glGetPathParameterfvNV
-    .quad mdh_glGetPathCommandsNV
-    .quad mdh_glGetPathCoordsNV
-    .quad mdh_glGetPathDashArrayNV
-    .quad mdh_glGetPathMetricsNV
-    .quad mdh_glGetPathMetricRangeNV
-    .quad mdh_glGetPathSpacingNV
-    .quad mdh_glIsPointInFillPathNV
-    .quad mdh_glIsPointInStrokePathNV
-    .quad mdh_glGetPathLengthNV
-    .quad mdh_glPointAlongPathNV
-    .quad mdh_glMatrixLoad3x2fNV
-    .quad mdh_glMatrixLoad3x3fNV
-    .quad mdh_glMatrixLoadTranspose3x3fNV
-    .quad mdh_glMatrixMult3x2fNV
-    .quad mdh_glMatrixMult3x3fNV
-    .quad mdh_glMatrixMultTranspose3x3fNV
-    .quad mdh_glStencilThenCoverFillPathNV
-    .quad mdh_glStencilThenCoverStrokePathNV
-    .quad mdh_glStencilThenCoverFillPathInstancedNV
-    .quad mdh_glStencilThenCoverStrokePathInstancedNV
-    .quad mdh_glPathGlyphIndexRangeNV
-    .quad mdh_glPathGlyphIndexArrayNV
-    .quad mdh_glPathMemoryGlyphIndexArrayNV
-    .quad mdh_glProgramPathFragmentInputGenNV
-    .quad mdh_glGetProgramResourcefvNV
-    .quad mdh_glMatrixLoadIdentityEXT
-    .quad mdh_glMatrixLoadTransposefEXT
-    .quad mdh_glMatrixLoadTransposedEXT
-    .quad mdh_glMatrixLoadfEXT
-    .quad mdh_glMatrixLoaddEXT
-    .quad mdh_glMatrixMultTransposefEXT
-    .quad mdh_glMatrixMultTransposedEXT
-    .quad mdh_glMatrixMultfEXT
-    .quad mdh_glMatrixMultdEXT
-    .quad mdh_glMatrixPopEXT
-    .quad mdh_glMatrixPushEXT
-    .quad mdh_glMatrixRotatefEXT
-    .quad mdh_glMatrixScalefEXT
-    .quad mdh_glMatrixTranslatefEXT
-    .quad mdh_glPolygonModeNV
-    .quad mdh_glReadBufferNV
-    .quad mdh_glFramebufferSampleLocationsfvNV
-    .quad mdh_glNamedFramebufferSampleLocationsfvNV
-    .quad mdh_glResolveDepthValuesNV
-    .quad mdh_glScissorExclusiveNV
-    .quad mdh_glScissorExclusiveArrayvNV
-    .quad mdh_glBindShadingRateImageNV
-    .quad mdh_glGetShadingRateImagePaletteNV
-    .quad mdh_glGetShadingRateSampleLocationivNV
-    .quad mdh_glShadingRateImageBarrierNV
-    .quad mdh_glShadingRateImagePaletteNV
-    .quad mdh_glShadingRateSampleOrderNV
-    .quad mdh_glShadingRateSampleOrderCustomNV
-    .quad mdh_glCreateSemaphoresNV
-    .quad mdh_glSemaphoreParameterivNV
-    .quad mdh_glGetSemaphoreParameterivNV
-    .quad mdh_glViewportArrayvNV
-    .quad mdh_glViewportIndexedfNV
-    .quad mdh_glViewportIndexedfvNV
-    .quad mdh_glScissorArrayvNV
-    .quad mdh_glScissorIndexedNV
-    .quad mdh_glScissorIndexedvNV
-    .quad mdh_glDepthRangeArrayfvNV
-    .quad mdh_glDepthRangeIndexedfNV
-    .quad mdh_glGetFloati_vNV
-    .quad mdh_glEnableiNV
-    .quad mdh_glDisableiNV
-    .quad mdh_glIsEnablediNV
-    .quad mdh_glViewportSwizzleNV
-    .quad mdh_glFramebufferTextureMultiviewOVR
-    .quad mdh_glFramebufferTextureMultisampleMultiviewOVR
-    .quad mdh_glAlphaFuncQCOM
-    .quad mdh_glGetDriverControlsQCOM
-    .quad mdh_glGetDriverControlStringQCOM
-    .quad mdh_glEnableDriverControlQCOM
-    .quad mdh_glDisableDriverControlQCOM
-    .quad mdh_glExtGetTexturesQCOM
-    .quad mdh_glExtGetBuffersQCOM
-    .quad mdh_glExtGetRenderbuffersQCOM
-    .quad mdh_glExtGetFramebuffersQCOM
-    .quad mdh_glExtGetTexLevelParameterivQCOM
-    .quad mdh_glExtTexObjectStateOverrideiQCOM
-    .quad mdh_glExtGetTexSubImageQCOM
-    .quad mdh_glExtGetBufferPointervQCOM
-    .quad mdh_glExtGetShadersQCOM
-    .quad mdh_glExtGetProgramsQCOM
-    .quad mdh_glExtIsProgramBinaryQCOM
-    .quad mdh_glExtGetProgramBinarySourceQCOM
-    .quad mdh_glExtrapolateTex2DQCOM
-    .quad mdh_glFramebufferFoveationConfigQCOM
-    .quad mdh_glFramebufferFoveationParametersQCOM
-    .quad mdh_glTexEstimateMotionQCOM
-    .quad mdh_glTexEstimateMotionRegionsQCOM
-    .quad mdh_glFramebufferFetchBarrierQCOM
-    .quad mdh_glShadingRateQCOM
-    .quad mdh_glTextureFoveationParametersQCOM
-    .quad mdh_glStartTilingQCOM
-    .quad mdh_glEndTilingQCOM
+    .globl hostcall_entries
+    .hidden hostcall_entries
+hostcall_entries:
+    .quad hostcall_eglChooseConfig
+    .quad hostcall_eglCopyBuffers
+    .quad hostcall_eglCreateContext
+    .quad hostcall_eglCreatePbufferSurface
+    .quad hostcall_eglCreatePixmapSurface
+    .quad hostcall_eglCreateWindowSurface
+    .quad hostcall_eglDestroyContext
+    .quad hostcall_eglDestroySurface
+    .quad hostcall_eglGetConfigAttrib
+    .quad hostcall_eglGetConfigs
+    .quad hostcall_eglGetCurrentDisplay
+    .quad hostcall_eglGetCurrentSurface
+    .quad hostcall_eglGetDisplay
+    .quad hostcall_eglGetError
+    .quad hostcall_eglGetProcAddress
+    .quad hostcall_eglInitialize
+    .quad hostcall_eglMakeCurrent
+    .quad hostcall_eglQueryContext
+    .quad hostcall_eglQueryString
+    .quad hostcall_eglQuerySurface
+    .quad hostcall_eglSwapBuffers
+    .quad hostcall_eglTerminate
+    .quad hostcall_eglWaitGL
+    .quad hostcall_eglWaitNative
+    .quad hostcall_eglBindTexImage
+    .quad hostcall_eglReleaseTexImage
+    .quad hostcall_eglSurfaceAttrib
+    .quad hostcall_eglSwapInterval
+    .quad hostcall_eglBindAPI
+    .quad hostcall_eglQueryAPI
+    .quad hostcall_eglCreatePbufferFromClientBuffer
+    .quad hostcall_eglReleaseThread
+    .quad hostcall_eglWaitClient
+    .quad hostcall_eglGetCurrentContext
+    .quad hostcall_eglCreateSync
+    .quad hostcall_eglDestroySync
+    .quad hostcall_eglClientWaitSync
+    .quad hostcall_eglGetSyncAttrib
+    .quad hostcall_eglCreateImage
+    .quad hostcall_eglDestroyImage
+    .quad hostcall_eglGetPlatformDisplay
+    .quad hostcall_eglCreatePlatformWindowSurface
+    .quad hostcall_eglCreatePlatformPixmapSurface
+    .quad hostcall_eglWaitSync
+    .quad hostcall_eglCreateSyncKHR
+    .quad hostcall_eglDestroySyncKHR
+    .quad hostcall_eglClientWaitSyncKHR
+    .quad hostcall_eglGetSyncAttribKHR
+    .quad hostcall_eglCreateImageKHR
+    .quad hostcall_eglDestroyImageKHR
+    .quad hostcall_eglSwapBuffersWithDamageKHR
+    .quad hostcall_eglWaitSyncKHR
+    .quad hostcall_eglGetPlatformDisplayEXT
+    .quad hostcall_eglCreatePlatformWindowSurfaceEXT
+    .quad hostcall_eglSwapBuffersWithDamageEXT
+    .quad hostcall_eglGetDisplayDriverConfig
+    .quad hostcall_eglGetDisplayDriverName
+    .quad hostcall_glActiveTexture
+    .quad hostcall_glAttachShader
+    .quad hostcall_glBindAttribLocation
+    .quad hostcall_glBindBuffer
+    .quad hostcall_glBindFramebuffer
+    .quad hostcall_glBindRenderbuffer
+    .quad hostcall_glBindTexture
+    .quad hostcall_glBlendColor
+    .quad hostcall_glBlendEquation
+    .quad hostcall_glBlendEquationSeparate
+    .quad hostcall_glBlendFunc
+    .quad hostcall_glBlendFuncSeparate
+    .quad hostcall_glBufferData
+    .quad hostcall_glBufferSubData
+    .quad hostcall_glCheckFramebufferStatus
+    .quad hostcall_glClear
+    .quad hostcall_glClearColor
+    .quad hostcall_glClearDepthf
+    .quad hostcall_glClearStencil
+    .quad hostcall_glColorMask
+    .quad hostcall_glCompileShader
+    .quad hostcall_glCompressedTexImage2D
+    .quad hostcall_glCompressedTexSubImage2D
+    .quad hostcall_glCopyTexImage2D
+    .quad hostcall_glCopyTexSubImage2D
+    .quad hostcall_glCreateProgram
+    .quad hostcall_glCreateShader
+    .quad hostcall_glCullFace
+    .quad hostcall_glDeleteBuffers
+    .quad hostcall_glDeleteFramebuffers
+    .quad hostcall_glDeleteProgram
+    .quad hostcall_glDeleteRenderbuffers
+    .quad hostcall_glDeleteShader
+    .quad hostcall_glDeleteTextures
+    .quad hostcall_glDepthFunc
+    .quad hostcall_glDepthMask
+    .quad hostcall_glDepthRangef
+    .quad hostcall_glDetachShader
+    .quad hostcall_glDisable
+    .quad hostcall_glDisableVertexAttribArray
+    .quad hostcall_glDrawArrays
+    .quad hostcall_glDrawElements
+    .quad hostcall_glEnable
+    .quad hostcall_glEnableVertexAttribArray
+    .quad hostcall_glFinish
+    .quad hostcall_glFlush
+    .quad hostcall_glFramebufferRenderbuffer
+    .quad hostcall_glFramebufferTexture2D
+    .quad hostcall_glFrontFace
+    .quad hostcall_glGenBuffers
+    .quad hostcall_glGenerateMipmap
+    .quad hostcall_glGenFramebuffers
+    .quad hostcall_glGenRenderbuffers
+    .quad hostcall_glGenTextures
+    .quad hostcall_glGetActiveAttrib
+    .quad hostcall_glGetActiveUniform
+    .quad hostcall_glGetAttachedShaders
+    .quad hostcall_glGetAttribLocation
+    .quad hostcall_glGetBooleanv
+    .quad hostcall_glGetBufferParameteriv
+    .quad hostcall_glGetError
+    .quad hostcall_glGetFloatv
+    .quad hostcall_glGetFramebufferAttachmentParameteriv
+    .quad hostcall_glGetIntegerv
+    .quad hostcall_glGetProgramiv
+    .quad hostcall_glGetProgramInfoLog
+    .quad hostcall_glGetRenderbufferParameteriv
+    .quad hostcall_glGetShaderiv
+    .quad hostcall_glGetShaderInfoLog
+    .quad hostcall_glGetShaderPrecisionFormat
+    .quad hostcall_glGetShaderSource
+    .quad hostcall_glGetString
+    .quad hostcall_glGetTexParameterfv
+    .quad hostcall_glGetTexParameteriv
+    .quad hostcall_glGetUniformfv
+    .quad hostcall_glGetUniformiv
+    .quad hostcall_glGetUniformLocation
+    .quad hostcall_glGetVertexAttribfv
+    .quad hostcall_glGetVertexAttribiv
+    .quad hostcall_glGetVertexAttribPointerv
+    .quad hostcall_glHint
+    .quad hostcall_glIsBuffer
+    .quad hostcall_glIsEnabled
+    .quad hostcall_glIsFramebuffer
+    .quad hostcall_glIsProgram
+    .quad hostcall_glIsRenderbuffer
+    .quad hostcall_glIsShader
+    .quad hostcall_glIsTexture
+    .quad hostcall_glLineWidth
+    .quad hostcall_glLinkProgram
+    .quad hostcall_glPixelStorei
+    .quad hostcall_glPolygonOffset
+    .quad hostcall_glReadPixels
+    .quad hostcall_glReleaseShaderCompiler
+    .quad hostcall_glRenderbufferStorage
+    .quad hostcall_glSampleCoverage
+    .quad hostcall_glScissor
+    .quad hostcall_glShaderBinary
+    .quad hostcall_glShaderSource
+    .quad hostcall_glStencilFunc
+    .quad hostcall_glStencilFuncSeparate
+    .quad hostcall_glStencilMask
+    .quad hostcall_glStencilMaskSeparate
+    .quad hostcall_glStencilOp
+    .quad hostcall_glStencilOpSeparate
+    .quad hostcall_glTexImage2D
+    .quad hostcall_glTexParameterf
+    .quad hostcall_glTexParameterfv
+    .quad hostcall_glTexParameteri
+    .quad hostcall_glTexParameteriv
+    .quad hostcall_glTexSubImage2D
+    .quad hostcall_glUniform1f
+    .quad hostcall_glUniform1fv
+    .quad hostcall_glUniform1i
+    .quad hostcall_glUniform1iv
+    .quad hostcall_glUniform2f
+    .quad hostcall_glUniform2fv
+    .quad hostcall_glUniform2i
+    .quad hostcall_glUniform2iv
+    .quad hostcall_glUniform3f
+    .quad hostcall_glUniform3fv
+    .quad hostcall_glUniform3i
+    .quad hostcall_glUniform3iv
+    .quad hostcall_glUniform4f
+    .quad hostcall_glUniform4fv
+    .quad hostcall_glUniform4i
+    .quad hostcall_glUniform4iv
+    .quad hostcall_glUniformMatrix2fv
+    .quad hostcall_glUniformMatrix3fv
+    .quad hostcall_glUniformMatrix4fv
+    .quad hostcall_glUseProgram
+    .quad hostcall_glValidateProgram
+    .quad hostcall_glVertexAttrib1f
+    .quad hostcall_glVertexAttrib1fv
+    .quad hostcall_glVertexAttrib2f
+    .quad hostcall_glVertexAttrib2fv
+    .quad hostcall_glVertexAttrib3f
+    .quad hostcall_glVertexAttrib3fv
+    .quad hostcall_glVertexAttrib4f
+    .quad hostcall_glVertexAttrib4fv
+    .quad hostcall_glVertexAttribPointer
+    .quad hostcall_glViewport
+    .quad hostcall_glReadBuffer
+    .quad hostcall_glDrawRangeElements
+    .quad hostcall_glTexImage3D
+    .quad hostcall_glTexSubImage3D
+    .quad hostcall_glCopyTexSubImage3D
+    .quad hostcall_glCompressedTexImage3D
+    .quad hostcall_glCompressedTexSubImage3D
+    .quad hostcall_glGenQueries
+    .quad hostcall_glDeleteQueries
+    .quad hostcall_glIsQuery
+    .quad hostcall_glBeginQuery
+    .quad hostcall_glEndQuery
+    .quad hostcall_glGetQueryiv
+    .quad hostcall_glGetQueryObjectuiv
+    .quad hostcall_glUnmapBuffer
+    .quad hostcall_glGetBufferPointerv
+    .quad hostcall_glDrawBuffers
+    .quad hostcall_glUniformMatrix2x3fv
+    .quad hostcall_glUniformMatrix3x2fv
+    .quad hostcall_glUniformMatrix2x4fv
+    .quad hostcall_glUniformMatrix4x2fv
+    .quad hostcall_glUniformMatrix3x4fv
+    .quad hostcall_glUniformMatrix4x3fv
+    .quad hostcall_glBlitFramebuffer
+    .quad hostcall_glRenderbufferStorageMultisample
+    .quad hostcall_glFramebufferTextureLayer
+    .quad hostcall_glMapBufferRange
+    .quad hostcall_glFlushMappedBufferRange
+    .quad hostcall_glBindVertexArray
+    .quad hostcall_glDeleteVertexArrays
+    .quad hostcall_glGenVertexArrays
+    .quad hostcall_glIsVertexArray
+    .quad hostcall_glGetIntegeri_v
+    .quad hostcall_glBeginTransformFeedback
+    .quad hostcall_glEndTransformFeedback
+    .quad hostcall_glBindBufferRange
+    .quad hostcall_glBindBufferBase
+    .quad hostcall_glTransformFeedbackVaryings
+    .quad hostcall_glGetTransformFeedbackVarying
+    .quad hostcall_glVertexAttribIPointer
+    .quad hostcall_glGetVertexAttribIiv
+    .quad hostcall_glGetVertexAttribIuiv
+    .quad hostcall_glVertexAttribI4i
+    .quad hostcall_glVertexAttribI4ui
+    .quad hostcall_glVertexAttribI4iv
+    .quad hostcall_glVertexAttribI4uiv
+    .quad hostcall_glGetUniformuiv
+    .quad hostcall_glGetFragDataLocation
+    .quad hostcall_glUniform1ui
+    .quad hostcall_glUniform2ui
+    .quad hostcall_glUniform3ui
+    .quad hostcall_glUniform4ui
+    .quad hostcall_glUniform1uiv
+    .quad hostcall_glUniform2uiv
+    .quad hostcall_glUniform3uiv
+    .quad hostcall_glUniform4uiv
+    .quad hostcall_glClearBufferiv
+    .quad hostcall_glClearBufferuiv
+    .quad hostcall_glClearBufferfv
+    .quad hostcall_glClearBufferfi
+    .quad hostcall_glGetStringi
+    .quad hostcall_glCopyBufferSubData
+    .quad hostcall_glGetUniformIndices
+    .quad hostcall_glGetActiveUniformsiv
+    .quad hostcall_glGetUniformBlockIndex
+    .quad hostcall_glGetActiveUniformBlockiv
+    .quad hostcall_glGetActiveUniformBlockName
+    .quad hostcall_glUniformBlockBinding
+    .quad hostcall_glDrawArraysInstanced
+    .quad hostcall_glDrawElementsInstanced
+    .quad hostcall_glFenceSync
+    .quad hostcall_glIsSync
+    .quad hostcall_glDeleteSync
+    .quad hostcall_glClientWaitSync
+    .quad hostcall_glWaitSync
+    .quad hostcall_glGetInteger64v
+    .quad hostcall_glGetSynciv
+    .quad hostcall_glGetInteger64i_v
+    .quad hostcall_glGetBufferParameteri64v
+    .quad hostcall_glGenSamplers
+    .quad hostcall_glDeleteSamplers
+    .quad hostcall_glIsSampler
+    .quad hostcall_glBindSampler
+    .quad hostcall_glSamplerParameteri
+    .quad hostcall_glSamplerParameteriv
+    .quad hostcall_glSamplerParameterf
+    .quad hostcall_glSamplerParameterfv
+    .quad hostcall_glGetSamplerParameteriv
+    .quad hostcall_glGetSamplerParameterfv
+    .quad hostcall_glVertexAttribDivisor
+    .quad hostcall_glBindTransformFeedback
+    .quad hostcall_glDeleteTransformFeedbacks
+    .quad hostcall_glGenTransformFeedbacks
+    .quad hostcall_glIsTransformFeedback
+    .quad hostcall_glPauseTransformFeedback
+    .quad hostcall_glResumeTransformFeedback
+    .quad hostcall_glGetProgramBinary
+    .quad hostcall_glProgramBinary
+    .quad hostcall_glProgramParameteri
+    .quad hostcall_glInvalidateFramebuffer
+    .quad hostcall_glInvalidateSubFramebuffer
+    .quad hostcall_glTexStorage2D
+    .quad hostcall_glTexStorage3D
+    .quad hostcall_glGetInternalformativ
+    .quad hostcall_glDispatchCompute
+    .quad hostcall_glDispatchComputeIndirect
+    .quad hostcall_glDrawArraysIndirect
+    .quad hostcall_glDrawElementsIndirect
+    .quad hostcall_glFramebufferParameteri
+    .quad hostcall_glGetFramebufferParameteriv
+    .quad hostcall_glGetProgramInterfaceiv
+    .quad hostcall_glGetProgramResourceIndex
+    .quad hostcall_glGetProgramResourceName
+    .quad hostcall_glGetProgramResourceiv
+    .quad hostcall_glGetProgramResourceLocation
+    .quad hostcall_glUseProgramStages
+    .quad hostcall_glActiveShaderProgram
+    .quad hostcall_glCreateShaderProgramv
+    .quad hostcall_glBindProgramPipeline
+    .quad hostcall_glDeleteProgramPipelines
+    .quad hostcall_glGenProgramPipelines
+    .quad hostcall_glIsProgramPipeline
+    .quad hostcall_glGetProgramPipelineiv
+    .quad hostcall_glProgramUniform1i
+    .quad hostcall_glProgramUniform2i
+    .quad hostcall_glProgramUniform3i
+    .quad hostcall_glProgramUniform4i
+    .quad hostcall_glProgramUniform1ui
+    .quad hostcall_glProgramUniform2ui
+    .quad hostcall_glProgramUniform3ui
+    .quad hostcall_glProgramUniform4ui
+    .quad hostcall_glProgramUniform1f
+    .quad hostcall_glProgramUniform2f
+    .quad hostcall_glProgramUniform3f
+    .quad hostcall_glProgramUniform4f
+    .quad hostcall_glProgramUniform1iv
+    .quad hostcall_glProgramUniform2iv
+    .quad hostcall_glProgramUniform3iv
+    .quad hostcall_glProgramUniform4iv
+    .quad hostcall_glProgramUniform1uiv
+    .quad hostcall_glProgramUniform2uiv
+    .quad hostcall_glProgramUniform3uiv
+    .quad hostcall_glProgramUniform4uiv
+    .quad hostcall_glProgramUniform1fv
+    .quad hostcall_glProgramUniform2fv
+    .quad hostcall_glProgramUniform3fv
+    .quad hostcall_glProgramUniform4fv
+    .quad hostcall_glProgramUniformMatrix2fv
+    .quad hostcall_glProgramUniformMatrix3fv
+    .quad hostcall_glProgramUniformMatrix4fv
+    .quad hostcall_glProgramUniformMatrix2x3fv
+    .quad hostcall_glProgramUniformMatrix3x2fv
+    .quad hostcall_glProgramUniformMatrix2x4fv
+    .quad hostcall_glProgramUniformMatrix4x2fv
+    .quad hostcall_glProgramUniformMatrix3x4fv
+    .quad hostcall_glProgramUniformMatrix4x3fv
+    .quad hostcall_glValidateProgramPipeline
+    .quad hostcall_glGetProgramPipelineInfoLog
+    .quad hostcall_glBindImageTexture
+    .quad hostcall_glGetBooleani_v
+    .quad hostcall_glMemoryBarrier
+    .quad hostcall_glMemoryBarrierByRegion
+    .quad hostcall_glTexStorage2DMultisample
+    .quad hostcall_glGetMultisamplefv
+    .quad hostcall_glSampleMaski
+    .quad hostcall_glGetTexLevelParameteriv
+    .quad hostcall_glGetTexLevelParameterfv
+    .quad hostcall_glBindVertexBuffer
+    .quad hostcall_glVertexAttribFormat
+    .quad hostcall_glVertexAttribIFormat
+    .quad hostcall_glVertexAttribBinding
+    .quad hostcall_glVertexBindingDivisor
+    .quad hostcall_glBlendBarrier
+    .quad hostcall_glCopyImageSubData
+    .quad hostcall_glDebugMessageControl
+    .quad hostcall_glDebugMessageInsert
+    .quad hostcall_glDebugMessageCallback
+    .quad hostcall_glGetDebugMessageLog
+    .quad hostcall_glPushDebugGroup
+    .quad hostcall_glPopDebugGroup
+    .quad hostcall_glObjectLabel
+    .quad hostcall_glGetObjectLabel
+    .quad hostcall_glObjectPtrLabel
+    .quad hostcall_glGetObjectPtrLabel
+    .quad hostcall_glGetPointerv
+    .quad hostcall_glEnablei
+    .quad hostcall_glDisablei
+    .quad hostcall_glBlendEquationi
+    .quad hostcall_glBlendEquationSeparatei
+    .quad hostcall_glBlendFunci
+    .quad hostcall_glBlendFuncSeparatei
+    .quad hostcall_glColorMaski
+    .quad hostcall_glIsEnabledi
+    .quad hostcall_glDrawElementsBaseVertex
+    .quad hostcall_glDrawRangeElementsBaseVertex
+    .quad hostcall_glDrawElementsInstancedBaseVertex
+    .quad hostcall_glFramebufferTexture
+    .quad hostcall_glPrimitiveBoundingBox
+    .quad hostcall_glGetGraphicsResetStatus
+    .quad hostcall_glReadnPixels
+    .quad hostcall_glGetnUniformfv
+    .quad hostcall_glGetnUniformiv
+    .quad hostcall_glGetnUniformuiv
+    .quad hostcall_glMinSampleShading
+    .quad hostcall_glPatchParameteri
+    .quad hostcall_glTexParameterIiv
+    .quad hostcall_glTexParameterIuiv
+    .quad hostcall_glGetTexParameterIiv
+    .quad hostcall_glGetTexParameterIuiv
+    .quad hostcall_glSamplerParameterIiv
+    .quad hostcall_glSamplerParameterIuiv
+    .quad hostcall_glGetSamplerParameterIiv
+    .quad hostcall_glGetSamplerParameterIuiv
+    .quad hostcall_glTexBuffer
+    .quad hostcall_glTexBufferRange
+    .quad hostcall_glTexStorage3DMultisample
+    .quad hostcall_glBlendBarrierKHR
+    .quad hostcall_glDebugMessageControlKHR
+    .quad hostcall_glDebugMessageInsertKHR
+    .quad hostcall_glDebugMessageCallbackKHR
+    .quad hostcall_glGetDebugMessageLogKHR
+    .quad hostcall_glPushDebugGroupKHR
+    .quad hostcall_glPopDebugGroupKHR
+    .quad hostcall_glObjectLabelKHR
+    .quad hostcall_glGetObjectLabelKHR
+    .quad hostcall_glObjectPtrLabelKHR
+    .quad hostcall_glGetObjectPtrLabelKHR
+    .quad hostcall_glGetPointervKHR
+    .quad hostcall_glMaxShaderCompilerThreadsKHR
+    .quad hostcall_glGetGraphicsResetStatusKHR
+    .quad hostcall_glReadnPixelsKHR
+    .quad hostcall_glGetnUniformfvKHR
+    .quad hostcall_glGetnUniformivKHR
+    .quad hostcall_glGetnUniformuivKHR
+    .quad hostcall_glEGLImageTargetTexture2DOES
+    .quad hostcall_glEGLImageTargetRenderbufferStorageOES
+    .quad hostcall_glCopyImageSubDataOES
+    .quad hostcall_glEnableiOES
+    .quad hostcall_glDisableiOES
+    .quad hostcall_glBlendEquationiOES
+    .quad hostcall_glBlendEquationSeparateiOES
+    .quad hostcall_glBlendFunciOES
+    .quad hostcall_glBlendFuncSeparateiOES
+    .quad hostcall_glColorMaskiOES
+    .quad hostcall_glIsEnablediOES
+    .quad hostcall_glDrawElementsBaseVertexOES
+    .quad hostcall_glDrawRangeElementsBaseVertexOES
+    .quad hostcall_glDrawElementsInstancedBaseVertexOES
+    .quad hostcall_glMultiDrawElementsBaseVertexEXT
+    .quad hostcall_glFramebufferTextureOES
+    .quad hostcall_glGetProgramBinaryOES
+    .quad hostcall_glProgramBinaryOES
+    .quad hostcall_glMapBufferOES
+    .quad hostcall_glUnmapBufferOES
+    .quad hostcall_glGetBufferPointervOES
+    .quad hostcall_glPrimitiveBoundingBoxOES
+    .quad hostcall_glMinSampleShadingOES
+    .quad hostcall_glPatchParameteriOES
+    .quad hostcall_glTexImage3DOES
+    .quad hostcall_glTexSubImage3DOES
+    .quad hostcall_glCopyTexSubImage3DOES
+    .quad hostcall_glCompressedTexImage3DOES
+    .quad hostcall_glCompressedTexSubImage3DOES
+    .quad hostcall_glFramebufferTexture3DOES
+    .quad hostcall_glTexParameterIivOES
+    .quad hostcall_glTexParameterIuivOES
+    .quad hostcall_glGetTexParameterIivOES
+    .quad hostcall_glGetTexParameterIuivOES
+    .quad hostcall_glSamplerParameterIivOES
+    .quad hostcall_glSamplerParameterIuivOES
+    .quad hostcall_glGetSamplerParameterIivOES
+    .quad hostcall_glGetSamplerParameterIuivOES
+    .quad hostcall_glTexBufferOES
+    .quad hostcall_glTexBufferRangeOES
+    .quad hostcall_glTexStorage3DMultisampleOES
+    .quad hostcall_glTextureViewOES
+    .quad hostcall_glBindVertexArrayOES
+    .quad hostcall_glDeleteVertexArraysOES
+    .quad hostcall_glGenVertexArraysOES
+    .quad hostcall_glIsVertexArrayOES
+    .quad hostcall_glViewportArrayvOES
+    .quad hostcall_glViewportIndexedfOES
+    .quad hostcall_glViewportIndexedfvOES
+    .quad hostcall_glScissorArrayvOES
+    .quad hostcall_glScissorIndexedOES
+    .quad hostcall_glScissorIndexedvOES
+    .quad hostcall_glDepthRangeArrayfvOES
+    .quad hostcall_glDepthRangeIndexedfOES
+    .quad hostcall_glGetFloati_vOES
+    .quad hostcall_glRenderbufferStorageMultisampleAdvancedAMD
+    .quad hostcall_glNamedRenderbufferStorageMultisampleAdvancedAMD
+    .quad hostcall_glGetPerfMonitorGroupsAMD
+    .quad hostcall_glGetPerfMonitorCountersAMD
+    .quad hostcall_glGetPerfMonitorGroupStringAMD
+    .quad hostcall_glGetPerfMonitorCounterStringAMD
+    .quad hostcall_glGetPerfMonitorCounterInfoAMD
+    .quad hostcall_glGenPerfMonitorsAMD
+    .quad hostcall_glDeletePerfMonitorsAMD
+    .quad hostcall_glSelectPerfMonitorCountersAMD
+    .quad hostcall_glBeginPerfMonitorAMD
+    .quad hostcall_glEndPerfMonitorAMD
+    .quad hostcall_glGetPerfMonitorCounterDataAMD
+    .quad hostcall_glBlitFramebufferANGLE
+    .quad hostcall_glRenderbufferStorageMultisampleANGLE
+    .quad hostcall_glDrawArraysInstancedANGLE
+    .quad hostcall_glDrawElementsInstancedANGLE
+    .quad hostcall_glVertexAttribDivisorANGLE
+    .quad hostcall_glGetTranslatedShaderSourceANGLE
+    .quad hostcall_glCopyTextureLevelsAPPLE
+    .quad hostcall_glRenderbufferStorageMultisampleAPPLE
+    .quad hostcall_glResolveMultisampleFramebufferAPPLE
+    .quad hostcall_glFenceSyncAPPLE
+    .quad hostcall_glIsSyncAPPLE
+    .quad hostcall_glDeleteSyncAPPLE
+    .quad hostcall_glClientWaitSyncAPPLE
+    .quad hostcall_glWaitSyncAPPLE
+    .quad hostcall_glGetInteger64vAPPLE
+    .quad hostcall_glGetSyncivAPPLE
+    .quad hostcall_glEGLImageTargetTexStorageEXT
+    .quad hostcall_glEGLImageTargetTextureStorageEXT
+    .quad hostcall_glDrawArraysInstancedBaseInstanceEXT
+    .quad hostcall_glDrawElementsInstancedBaseInstanceEXT
+    .quad hostcall_glDrawElementsInstancedBaseVertexBaseInstanceEXT
+    .quad hostcall_glBindFragDataLocationIndexedEXT
+    .quad hostcall_glBindFragDataLocationEXT
+    .quad hostcall_glGetProgramResourceLocationIndexEXT
+    .quad hostcall_glGetFragDataIndexEXT
+    .quad hostcall_glBufferStorageEXT
+    .quad hostcall_glClearTexImageEXT
+    .quad hostcall_glClearTexSubImageEXT
+    .quad hostcall_glClipControlEXT
+    .quad hostcall_glCopyImageSubDataEXT
+    .quad hostcall_glLabelObjectEXT
+    .quad hostcall_glGetObjectLabelEXT
+    .quad hostcall_glInsertEventMarkerEXT
+    .quad hostcall_glPushGroupMarkerEXT
+    .quad hostcall_glPopGroupMarkerEXT
+    .quad hostcall_glDiscardFramebufferEXT
+    .quad hostcall_glGenQueriesEXT
+    .quad hostcall_glDeleteQueriesEXT
+    .quad hostcall_glIsQueryEXT
+    .quad hostcall_glBeginQueryEXT
+    .quad hostcall_glEndQueryEXT
+    .quad hostcall_glQueryCounterEXT
+    .quad hostcall_glGetQueryivEXT
+    .quad hostcall_glGetQueryObjectivEXT
+    .quad hostcall_glGetQueryObjectuivEXT
+    .quad hostcall_glGetQueryObjecti64vEXT
+    .quad hostcall_glGetQueryObjectui64vEXT
+    .quad hostcall_glGetInteger64vEXT
+    .quad hostcall_glDrawBuffersEXT
+    .quad hostcall_glEnableiEXT
+    .quad hostcall_glDisableiEXT
+    .quad hostcall_glBlendEquationiEXT
+    .quad hostcall_glBlendEquationSeparateiEXT
+    .quad hostcall_glBlendFunciEXT
+    .quad hostcall_glBlendFuncSeparateiEXT
+    .quad hostcall_glColorMaskiEXT
+    .quad hostcall_glIsEnablediEXT
+    .quad hostcall_glDrawElementsBaseVertexEXT
+    .quad hostcall_glDrawRangeElementsBaseVertexEXT
+    .quad hostcall_glDrawElementsInstancedBaseVertexEXT
+    .quad hostcall_glDrawArraysInstancedEXT
+    .quad hostcall_glDrawElementsInstancedEXT
+    .quad hostcall_glDrawTransformFeedbackEXT
+    .quad hostcall_glDrawTransformFeedbackInstancedEXT
+    .quad hostcall_glBufferStorageExternalEXT
+    .quad hostcall_glNamedBufferStorageExternalEXT
+    .quad hostcall_glGetFragmentShadingRatesEXT
+    .quad hostcall_glShadingRateEXT
+    .quad hostcall_glShadingRateCombinerOpsEXT
+    .quad hostcall_glFramebufferShadingRateEXT
+    .quad hostcall_glFramebufferTextureEXT
+    .quad hostcall_glVertexAttribDivisorEXT
+    .quad hostcall_glMapBufferRangeEXT
+    .quad hostcall_glFlushMappedBufferRangeEXT
+    .quad hostcall_glGetUnsignedBytevEXT
+    .quad hostcall_glGetUnsignedBytei_vEXT
+    .quad hostcall_glDeleteMemoryObjectsEXT
+    .quad hostcall_glIsMemoryObjectEXT
+    .quad hostcall_glCreateMemoryObjectsEXT
+    .quad hostcall_glMemoryObjectParameterivEXT
+    .quad hostcall_glGetMemoryObjectParameterivEXT
+    .quad hostcall_glTexStorageMem2DEXT
+    .quad hostcall_glTexStorageMem2DMultisampleEXT
+    .quad hostcall_glTexStorageMem3DEXT
+    .quad hostcall_glTexStorageMem3DMultisampleEXT
+    .quad hostcall_glBufferStorageMemEXT
+    .quad hostcall_glTextureStorageMem2DEXT
+    .quad hostcall_glTextureStorageMem2DMultisampleEXT
+    .quad hostcall_glTextureStorageMem3DEXT
+    .quad hostcall_glTextureStorageMem3DMultisampleEXT
+    .quad hostcall_glNamedBufferStorageMemEXT
+    .quad hostcall_glImportMemoryFdEXT
+    .quad hostcall_glImportMemoryWin32HandleEXT
+    .quad hostcall_glImportMemoryWin32NameEXT
+    .quad hostcall_glMultiDrawArraysEXT
+    .quad hostcall_glMultiDrawElementsEXT
+    .quad hostcall_glMultiDrawArraysIndirectEXT
+    .quad hostcall_glMultiDrawElementsIndirectEXT
+    .quad hostcall_glRenderbufferStorageMultisampleEXT
+    .quad hostcall_glFramebufferTexture2DMultisampleEXT
+    .quad hostcall_glReadBufferIndexedEXT
+    .quad hostcall_glDrawBuffersIndexedEXT
+    .quad hostcall_glGetIntegeri_vEXT
+    .quad hostcall_glPolygonOffsetClampEXT
+    .quad hostcall_glPrimitiveBoundingBoxEXT
+    .quad hostcall_glRasterSamplesEXT
+    .quad hostcall_glGetGraphicsResetStatusEXT
+    .quad hostcall_glReadnPixelsEXT
+    .quad hostcall_glGetnUniformfvEXT
+    .quad hostcall_glGetnUniformivEXT
+    .quad hostcall_glGenSemaphoresEXT
+    .quad hostcall_glDeleteSemaphoresEXT
+    .quad hostcall_glIsSemaphoreEXT
+    .quad hostcall_glSemaphoreParameterui64vEXT
+    .quad hostcall_glGetSemaphoreParameterui64vEXT
+    .quad hostcall_glWaitSemaphoreEXT
+    .quad hostcall_glSignalSemaphoreEXT
+    .quad hostcall_glImportSemaphoreFdEXT
+    .quad hostcall_glImportSemaphoreWin32HandleEXT
+    .quad hostcall_glImportSemaphoreWin32NameEXT
+    .quad hostcall_glActiveShaderProgramEXT
+    .quad hostcall_glBindProgramPipelineEXT
+    .quad hostcall_glCreateShaderProgramvEXT
+    .quad hostcall_glDeleteProgramPipelinesEXT
+    .quad hostcall_glGenProgramPipelinesEXT
+    .quad hostcall_glGetProgramPipelineInfoLogEXT
+    .quad hostcall_glGetProgramPipelineivEXT
+    .quad hostcall_glIsProgramPipelineEXT
+    .quad hostcall_glProgramParameteriEXT
+    .quad hostcall_glProgramUniform1fEXT
+    .quad hostcall_glProgramUniform1fvEXT
+    .quad hostcall_glProgramUniform1iEXT
+    .quad hostcall_glProgramUniform1ivEXT
+    .quad hostcall_glProgramUniform2fEXT
+    .quad hostcall_glProgramUniform2fvEXT
+    .quad hostcall_glProgramUniform2iEXT
+    .quad hostcall_glProgramUniform2ivEXT
+    .quad hostcall_glProgramUniform3fEXT
+    .quad hostcall_glProgramUniform3fvEXT
+    .quad hostcall_glProgramUniform3iEXT
+    .quad hostcall_glProgramUniform3ivEXT
+    .quad hostcall_glProgramUniform4fEXT
+    .quad hostcall_glProgramUniform4fvEXT
+    .quad hostcall_glProgramUniform4iEXT
+    .quad hostcall_glProgramUniform4ivEXT
+    .quad hostcall_glProgramUniformMatrix2fvEXT
+    .quad hostcall_glProgramUniformMatrix3fvEXT
+    .quad hostcall_glProgramUniformMatrix4fvEXT
+    .quad hostcall_glUseProgramStagesEXT
+    .quad hostcall_glValidateProgramPipelineEXT
+    .quad hostcall_glProgramUniform1uiEXT
+    .quad hostcall_glProgramUniform2uiEXT
+    .quad hostcall_glProgramUniform3uiEXT
+    .quad hostcall_glProgramUniform4uiEXT
+    .quad hostcall_glProgramUniform1uivEXT
+    .quad hostcall_glProgramUniform2uivEXT
+    .quad hostcall_glProgramUniform3uivEXT
+    .quad hostcall_glProgramUniform4uivEXT
+    .quad hostcall_glProgramUniformMatrix2x3fvEXT
+    .quad hostcall_glProgramUniformMatrix3x2fvEXT
+    .quad hostcall_glProgramUniformMatrix2x4fvEXT
+    .quad hostcall_glProgramUniformMatrix4x2fvEXT
+    .quad hostcall_glProgramUniformMatrix3x4fvEXT
+    .quad hostcall_glProgramUniformMatrix4x3fvEXT
+    .quad hostcall_glFramebufferFetchBarrierEXT
+    .quad hostcall_glFramebufferPixelLocalStorageSizeEXT
+    .quad hostcall_glGetFramebufferPixelLocalStorageSizeEXT
+    .quad hostcall_glClearPixelLocalStorageuiEXT
+    .quad hostcall_glTexPageCommitmentEXT
+    .quad hostcall_glPatchParameteriEXT
+    .quad hostcall_glTexParameterIivEXT
+    .quad hostcall_glTexParameterIuivEXT
+    .quad hostcall_glGetTexParameterIivEXT
+    .quad hostcall_glGetTexParameterIuivEXT
+    .quad hostcall_glSamplerParameterIivEXT
+    .quad hostcall_glSamplerParameterIuivEXT
+    .quad hostcall_glGetSamplerParameterIivEXT
+    .quad hostcall_glGetSamplerParameterIuivEXT
+    .quad hostcall_glTexBufferEXT
+    .quad hostcall_glTexBufferRangeEXT
+    .quad hostcall_glTexStorage1DEXT
+    .quad hostcall_glTexStorage2DEXT
+    .quad hostcall_glTexStorage3DEXT
+    .quad hostcall_glTextureStorage1DEXT
+    .quad hostcall_glTextureStorage2DEXT
+    .quad hostcall_glTextureStorage3DEXT
+    .quad hostcall_glTexStorageAttribs2DEXT
+    .quad hostcall_glTexStorageAttribs3DEXT
+    .quad hostcall_glTextureViewEXT
+    .quad hostcall_glAcquireKeyedMutexWin32EXT
+    .quad hostcall_glReleaseKeyedMutexWin32EXT
+    .quad hostcall_glWindowRectanglesEXT
+    .quad hostcall_glGetTextureHandleIMG
+    .quad hostcall_glGetTextureSamplerHandleIMG
+    .quad hostcall_glUniformHandleui64IMG
+    .quad hostcall_glUniformHandleui64vIMG
+    .quad hostcall_glProgramUniformHandleui64IMG
+    .quad hostcall_glProgramUniformHandleui64vIMG
+    .quad hostcall_glFramebufferTexture2DDownsampleIMG
+    .quad hostcall_glFramebufferTextureLayerDownsampleIMG
+    .quad hostcall_glRenderbufferStorageMultisampleIMG
+    .quad hostcall_glFramebufferTexture2DMultisampleIMG
+    .quad hostcall_glApplyFramebufferAttachmentCMAAINTEL
+    .quad hostcall_glBeginPerfQueryINTEL
+    .quad hostcall_glCreatePerfQueryINTEL
+    .quad hostcall_glDeletePerfQueryINTEL
+    .quad hostcall_glEndPerfQueryINTEL
+    .quad hostcall_glGetFirstPerfQueryIdINTEL
+    .quad hostcall_glGetNextPerfQueryIdINTEL
+    .quad hostcall_glGetPerfCounterInfoINTEL
+    .quad hostcall_glGetPerfQueryDataINTEL
+    .quad hostcall_glGetPerfQueryIdByNameINTEL
+    .quad hostcall_glGetPerfQueryInfoINTEL
+    .quad hostcall_glFramebufferParameteriMESA
+    .quad hostcall_glGetFramebufferParameterivMESA
+    .quad hostcall_glGetTextureHandleNV
+    .quad hostcall_glGetTextureSamplerHandleNV
+    .quad hostcall_glMakeTextureHandleResidentNV
+    .quad hostcall_glMakeTextureHandleNonResidentNV
+    .quad hostcall_glGetImageHandleNV
+    .quad hostcall_glMakeImageHandleResidentNV
+    .quad hostcall_glMakeImageHandleNonResidentNV
+    .quad hostcall_glUniformHandleui64NV
+    .quad hostcall_glUniformHandleui64vNV
+    .quad hostcall_glProgramUniformHandleui64NV
+    .quad hostcall_glProgramUniformHandleui64vNV
+    .quad hostcall_glIsTextureHandleResidentNV
+    .quad hostcall_glIsImageHandleResidentNV
+    .quad hostcall_glBlendParameteriNV
+    .quad hostcall_glBlendBarrierNV
+    .quad hostcall_glViewportPositionWScaleNV
+    .quad hostcall_glBeginConditionalRenderNV
+    .quad hostcall_glEndConditionalRenderNV
+    .quad hostcall_glSubpixelPrecisionBiasNV
+    .quad hostcall_glConservativeRasterParameteriNV
+    .quad hostcall_glCopyBufferSubDataNV
+    .quad hostcall_glCoverageMaskNV
+    .quad hostcall_glCoverageOperationNV
+    .quad hostcall_glDrawBuffersNV
+    .quad hostcall_glDrawArraysInstancedNV
+    .quad hostcall_glDrawElementsInstancedNV
+    .quad hostcall_glDrawVkImageNV
+    .quad hostcall_glGetVkProcAddrNV
+    .quad hostcall_glWaitVkSemaphoreNV
+    .quad hostcall_glSignalVkSemaphoreNV
+    .quad hostcall_glSignalVkFenceNV
+    .quad hostcall_glDeleteFencesNV
+    .quad hostcall_glGenFencesNV
+    .quad hostcall_glIsFenceNV
+    .quad hostcall_glTestFenceNV
+    .quad hostcall_glGetFenceivNV
+    .quad hostcall_glFinishFenceNV
+    .quad hostcall_glSetFenceNV
+    .quad hostcall_glFragmentCoverageColorNV
+    .quad hostcall_glBlitFramebufferNV
+    .quad hostcall_glCoverageModulationTableNV
+    .quad hostcall_glGetCoverageModulationTableNV
+    .quad hostcall_glCoverageModulationNV
+    .quad hostcall_glRenderbufferStorageMultisampleNV
+    .quad hostcall_glUniform1i64NV
+    .quad hostcall_glUniform2i64NV
+    .quad hostcall_glUniform3i64NV
+    .quad hostcall_glUniform4i64NV
+    .quad hostcall_glUniform1i64vNV
+    .quad hostcall_glUniform2i64vNV
+    .quad hostcall_glUniform3i64vNV
+    .quad hostcall_glUniform4i64vNV
+    .quad hostcall_glUniform1ui64NV
+    .quad hostcall_glUniform2ui64NV
+    .quad hostcall_glUniform3ui64NV
+    .quad hostcall_glUniform4ui64NV
+    .quad hostcall_glUniform1ui64vNV
+    .quad hostcall_glUniform2ui64vNV
+    .quad hostcall_glUniform3ui64vNV
+    .quad hostcall_glUniform4ui64vNV
+    .quad hostcall_glGetUniformi64vNV
+    .quad hostcall_glProgramUniform1i64NV
+    .quad hostcall_glProgramUniform2i64NV
+    .quad hostcall_glProgramUniform3i64NV
+    .quad hostcall_glProgramUniform4i64NV
+    .quad hostcall_glProgramUniform1i64vNV
+    .quad hostcall_glProgramUniform2i64vNV
+    .quad hostcall_glProgramUniform3i64vNV
+    .quad hostcall_glProgramUniform4i64vNV
+    .quad hostcall_glProgramUniform1ui64NV
+    .quad hostcall_glProgramUniform2ui64NV
+    .quad hostcall_glProgramUniform3ui64NV
+    .quad hostcall_glProgramUniform4ui64NV
+    .quad hostcall_glProgramUniform1ui64vNV
+    .quad hostcall_glProgramUniform2ui64vNV
+    .quad hostcall_glProgramUniform3ui64vNV
+    .quad hostcall_glProgramUniform4ui64vNV
+    .quad hostcall_glVertexAttribDivisorNV
+    .quad hostcall_glGetInternalformatSampleivNV
+    .quad hostcall_glGetMemoryObjectDetachedResourcesuivNV
+    .quad hostcall_glResetMemoryObjectParameterNV
+    .quad hostcall_glTexAttachMemoryNV
+    .quad hostcall_glBufferAttachMemoryNV
+    .quad hostcall_glTextureAttachMemoryNV
+    .quad hostcall_glNamedBufferAttachMemoryNV
+    .quad hostcall_glBufferPageCommitmentMemNV
+    .quad hostcall_glTexPageCommitmentMemNV
+    .quad hostcall_glNamedBufferPageCommitmentMemNV
+    .quad hostcall_glTexturePageCommitmentMemNV
+    .quad hostcall_glDrawMeshTasksNV
+    .quad hostcall_glDrawMeshTasksIndirectNV
+    .quad hostcall_glMultiDrawMeshTasksIndirectNV
+    .quad hostcall_glMultiDrawMeshTasksIndirectCountNV
+    .quad hostcall_glUniformMatrix2x3fvNV
+    .quad hostcall_glUniformMatrix3x2fvNV
+    .quad hostcall_glUniformMatrix2x4fvNV
+    .quad hostcall_glUniformMatrix4x2fvNV
+    .quad hostcall_glUniformMatrix3x4fvNV
+    .quad hostcall_glUniformMatrix4x3fvNV
+    .quad hostcall_glGenPathsNV
+    .quad hostcall_glDeletePathsNV
+    .quad hostcall_glIsPathNV
+    .quad hostcall_glPathCommandsNV
+    .quad hostcall_glPathCoordsNV
+    .quad hostcall_glPathSubCommandsNV
+    .quad hostcall_glPathSubCoordsNV
+    .quad hostcall_glPathStringNV
+    .quad hostcall_glPathGlyphsNV
+    .quad hostcall_glPathGlyphRangeNV
+    .quad hostcall_glWeightPathsNV
+    .quad hostcall_glCopyPathNV
+    .quad hostcall_glInterpolatePathsNV
+    .quad hostcall_glTransformPathNV
+    .quad hostcall_glPathParameterivNV
+    .quad hostcall_glPathParameteriNV
+    .quad hostcall_glPathParameterfvNV
+    .quad hostcall_glPathParameterfNV
+    .quad hostcall_glPathDashArrayNV
+    .quad hostcall_glPathStencilFuncNV
+    .quad hostcall_glPathStencilDepthOffsetNV
+    .quad hostcall_glStencilFillPathNV
+    .quad hostcall_glStencilStrokePathNV
+    .quad hostcall_glStencilFillPathInstancedNV
+    .quad hostcall_glStencilStrokePathInstancedNV
+    .quad hostcall_glPathCoverDepthFuncNV
+    .quad hostcall_glCoverFillPathNV
+    .quad hostcall_glCoverStrokePathNV
+    .quad hostcall_glCoverFillPathInstancedNV
+    .quad hostcall_glCoverStrokePathInstancedNV
+    .quad hostcall_glGetPathParameterivNV
+    .quad hostcall_glGetPathParameterfvNV
+    .quad hostcall_glGetPathCommandsNV
+    .quad hostcall_glGetPathCoordsNV
+    .quad hostcall_glGetPathDashArrayNV
+    .quad hostcall_glGetPathMetricsNV
+    .quad hostcall_glGetPathMetricRangeNV
+    .quad hostcall_glGetPathSpacingNV
+    .quad hostcall_glIsPointInFillPathNV
+    .quad hostcall_glIsPointInStrokePathNV
+    .quad hostcall_glGetPathLengthNV
+    .quad hostcall_glPointAlongPathNV
+    .quad hostcall_glMatrixLoad3x2fNV
+    .quad hostcall_glMatrixLoad3x3fNV
+    .quad hostcall_glMatrixLoadTranspose3x3fNV
+    .quad hostcall_glMatrixMult3x2fNV
+    .quad hostcall_glMatrixMult3x3fNV
+    .quad hostcall_glMatrixMultTranspose3x3fNV
+    .quad hostcall_glStencilThenCoverFillPathNV
+    .quad hostcall_glStencilThenCoverStrokePathNV
+    .quad hostcall_glStencilThenCoverFillPathInstancedNV
+    .quad hostcall_glStencilThenCoverStrokePathInstancedNV
+    .quad hostcall_glPathGlyphIndexRangeNV
+    .quad hostcall_glPathGlyphIndexArrayNV
+    .quad hostcall_glPathMemoryGlyphIndexArrayNV
+    .quad hostcall_glProgramPathFragmentInputGenNV
+    .quad hostcall_glGetProgramResourcefvNV
+    .quad hostcall_glMatrixLoadIdentityEXT
+    .quad hostcall_glMatrixLoadTransposefEXT
+    .quad hostcall_glMatrixLoadTransposedEXT
+    .quad hostcall_glMatrixLoadfEXT
+    .quad hostcall_glMatrixLoaddEXT
+    .quad hostcall_glMatrixMultTransposefEXT
+    .quad hostcall_glMatrixMultTransposedEXT
+    .quad hostcall_glMatrixMultfEXT
+    .quad hostcall_glMatrixMultdEXT
+    .quad hostcall_glMatrixPopEXT
+    .quad hostcall_glMatrixPushEXT
+    .quad hostcall_glMatrixRotatefEXT
+    .quad hostcall_glMatrixScalefEXT
+    .quad hostcall_glMatrixTranslatefEXT
+    .quad hostcall_glPolygonModeNV
+    .quad hostcall_glReadBufferNV
+    .quad hostcall_glFramebufferSampleLocationsfvNV
+    .quad hostcall_glNamedFramebufferSampleLocationsfvNV
+    .quad hostcall_glResolveDepthValuesNV
+    .quad hostcall_glScissorExclusiveNV
+    .quad hostcall_glScissorExclusiveArrayvNV
+    .quad hostcall_glBindShadingRateImageNV
+    .quad hostcall_glGetShadingRateImagePaletteNV
+    .quad hostcall_glGetShadingRateSampleLocationivNV
+    .quad hostcall_glShadingRateImageBarrierNV
+    .quad hostcall_glShadingRateImagePaletteNV
+    .quad hostcall_glShadingRateSampleOrderNV
+    .quad hostcall_glShadingRateSampleOrderCustomNV
+    .quad hostcall_glCreateSemaphoresNV
+    .quad hostcall_glSemaphoreParameterivNV
+    .quad hostcall_glGetSemaphoreParameterivNV
+    .quad hostcall_glViewportArrayvNV
+    .quad hostcall_glViewportIndexedfNV
+    .quad hostcall_glViewportIndexedfvNV
+    .quad hostcall_glScissorArrayvNV
+    .quad hostcall_glScissorIndexedNV
+    .quad hostcall_glScissorIndexedvNV
+    .quad hostcall_glDepthRangeArrayfvNV
+    .quad hostcall_glDepthRangeIndexedfNV
+    .quad hostcall_glGetFloati_vNV
+    .quad hostcall_glEnableiNV
+    .quad hostcall_glDisableiNV
+    .quad hostcall_glIsEnablediNV
+    .quad hostcall_glViewportSwizzleNV
+    .quad hostcall_glFramebufferTextureMultiviewOVR
+    .quad hostcall_glFramebufferTextureMultisampleMultiviewOVR
+    .quad hostcall_glAlphaFuncQCOM
+    .quad hostcall_glGetDriverControlsQCOM
+    .quad hostcall_glGetDriverControlStringQCOM
+    .quad hostcall_glEnableDriverControlQCOM
+    .quad hostcall_glDisableDriverControlQCOM
+    .quad hostcall_glExtGetTexturesQCOM
+    .quad hostcall_glExtGetBuffersQCOM
+    .quad hostcall_glExtGetRenderbuffersQCOM
+    .quad hostcall_glExtGetFramebuffersQCOM
+    .quad hostcall_glExtGetTexLevelParameterivQCOM
+    .quad hostcall_glExtTexObjectStateOverrideiQCOM
+    .quad hostcall_glExtGetTexSubImageQCOM
+    .quad hostcall_glExtGetBufferPointervQCOM
+    .quad hostcall_glExtGetShadersQCOM
+    .quad hostcall_glExtGetProgramsQCOM
+    .quad hostcall_glExtIsProgramBinaryQCOM
+    .quad hostcall_glExtGetProgramBinarySourceQCOM
+    .quad hostcall_glExtrapolateTex2DQCOM
+    .quad hostcall_glFramebufferFoveationConfigQCOM
+    .quad hostcall_glFramebufferFoveationParametersQCOM
+    .quad hostcall_glTexEstimateMotionQCOM
+    .quad hostcall_glTexEstimateMotionRegionsQCOM
+    .quad hostcall_glFramebufferFetchBarrierQCOM
+    .quad hostcall_glShadingRateQCOM
+    .quad hostcall_glTextureFoveationParametersQCOM
+    .quad hostcall_glStartTilingQCOM
+    .quad hostcall_glEndTilingQCOM
     .section .note.GNU-stack, "", %progbits

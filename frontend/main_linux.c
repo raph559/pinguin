@@ -1,13 +1,13 @@
-// mdlinux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] [--export-unix GUEST=HOST]...
+// pinguin-linux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] [--export-unix GUEST=HOST]...
 //         -- PROGRAM ARGS... [::: PROGRAM ARGS...]...
 // Programs after the first start once a guest socket is bound at the --wait-unix path, each on its own thread in
 // this process, the way an app runs an X server and its clients. --export-unix relays a host socket to a guest one.
-// MD_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2, and
-// MD_TEST_VK=FILE the guest libvulkan from that Vulkan library. MD_TEST_DEVICES=FILE presses A and moves the left
-// stick of the virtual controller, again and again, and appends what guests play to FILE. MD_TEST_GPU_PAUSE=SECONDS
-// starts with guest graphics submissions paused and resumes them after that long. MD_TEST_PRESENTER=1 takes the
-// frames of Vulkan windows that fill the X screen as an app shows them (md_native_set_presenter), and counts them.
-#include "mdnative.h"
+// PINGUIN_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2, and
+// PINGUIN_TEST_VK=FILE the guest libvulkan from that Vulkan library. PINGUIN_TEST_DEVICES=FILE presses A and moves the left
+// stick of the virtual controller, again and again, and appends what guests play to FILE. PINGUIN_TEST_GPU_PAUSE=SECONDS
+// starts with guest graphics submissions paused and resumes them after that long. PINGUIN_TEST_PRESENTER=1 takes the
+// frames of Vulkan windows that fill the X screen as an app shows them (pinguin_native_set_presenter), and counts them.
+#include "pinguin.h"
 #include "dispatch.h"
 #include "host_gl.h"
 #include "host_vk.h"
@@ -29,7 +29,7 @@ static const char *root, *cwd;
 
 static void *record_audio(void *argument) {
     int fd = (int)(intptr_t)argument;
-    FILE *out = fopen(getenv("MD_TEST_DEVICES"), "a");
+    FILE *out = fopen(getenv("PINGUIN_TEST_DEVICES"), "a");
     char chunk[4096];
     for (ssize_t n; out && (n = read(fd, chunk, sizeof(chunk))) > 0;) {
         fwrite(chunk, 1, (size_t)n, out);
@@ -42,8 +42,8 @@ static void *record_audio(void *argument) {
 
 static void *resume_gpu(void *argument) {
     sleep((unsigned)(intptr_t)argument);
-    fprintf(stderr, "mdlinux: graphics work resumes\n");
-    md_native_set_gpu_paused(0);
+    fprintf(stderr, "pinguin-linux: graphics work resumes\n");
+    pinguin_native_set_gpu_paused(0);
     return NULL;
 }
 
@@ -57,14 +57,14 @@ static uint64_t self_cpu_us(void) {
 static void *test_pause(void *argument) {
     unsigned ms = (unsigned)(intptr_t)argument;
     usleep(100 * 1000);
-    md_native_set_paused(1);
+    pinguin_native_set_paused(1);
     usleep(100 * 1000);
     uint64_t c0 = self_cpu_us();
     usleep(ms * 1000);
     uint64_t c1 = self_cpu_us();
-    fprintf(stderr, "mdlinux: paused %u ms, cpu used %llu us\n", ms, (unsigned long long)(c1 - c0));
-    if (getenv("MD_TEST_PAUSE_KILL")) md_native_kill_all();
-    else md_native_set_paused(0);
+    fprintf(stderr, "pinguin-linux: paused %u ms, cpu used %llu us\n", ms, (unsigned long long)(c1 - c0));
+    if (getenv("PINGUIN_TEST_PAUSE_KILL")) pinguin_native_kill_all();
+    else pinguin_native_set_paused(0);
     return NULL;
 }
 
@@ -76,33 +76,33 @@ static void audio_opened(int fd, void *context) {
 
 static void *move_controller(void *unused) {
     for (;;) {
-        md_native_gamepad state = {0};
-        md_native_set_gamepad(&state);
+        pinguin_native_gamepad state = {0};
+        pinguin_native_set_gamepad(&state);
         usleep(20 * 1000);
-        state.buttons = MD_PAD_A;
+        state.buttons = PINGUIN_PAD_A;
         state.lx = 1000;
-        md_native_set_gamepad(&state);
+        pinguin_native_set_gamepad(&state);
         usleep(20 * 1000);
     }
     return NULL;
 }
 
-// SIGUSR2 to mdlinux logs every guest thread and its syscall, to find what a hung program waits for. SIGUSR1 kills
+// SIGUSR2 to pinguin-linux logs every guest thread and its syscall, to find what a hung program waits for. SIGUSR1 kills
 // every guest process, as an embedding app's stop button does.
-// MD_NATIVE_PROFILE=1: the per-thread CPU and sampling report the app logs every 10 s (md_native_thread_report).
+// PINGUIN_NATIVE_PROFILE=1: the per-thread CPU and sampling report the app logs every 10 s (pinguin_native_thread_report).
 static void *report_threads(void *unused) {
     (void)unused;
     for (;;) {
         sleep(10);
-        md_native_thread_report();
-        fprintf(stderr, "MD NATIVE report blocks=%llu x18_insns=%llu resets=%llu last_reset_wait_us=%llu\n",
-                (unsigned long long)md_stats.blocks_translated, (unsigned long long)md_stats.x18_insns,
-                (unsigned long long)md_stats.resets, (unsigned long long)md_stats.reset_wait_us);
+        pinguin_native_thread_report();
+        fprintf(stderr, "PINGUIN report blocks=%llu x18_insns=%llu resets=%llu last_reset_wait_us=%llu\n",
+                (unsigned long long)pinguin_stats.blocks_translated, (unsigned long long)pinguin_stats.x18_insns,
+                (unsigned long long)pinguin_stats.resets, (unsigned long long)pinguin_stats.reset_wait_us);
         char jit[400];
-        md_jit_report(jit, sizeof(jit));
-        if (jit[0]) fprintf(stderr, "MD NATIVE %s\n", jit);
-        md_jit_compiler_report(jit, sizeof(jit));
-        if (jit[0]) fprintf(stderr, "MD NATIVE %s\n", jit);
+        pinguin_jit_report(jit, sizeof(jit));
+        if (jit[0]) fprintf(stderr, "PINGUIN %s\n", jit);
+        pinguin_jit_compiler_report(jit, sizeof(jit));
+        if (jit[0]) fprintf(stderr, "PINGUIN %s\n", jit);
     }
     return NULL;
 }
@@ -110,8 +110,8 @@ static void *report_threads(void *unused) {
 static void *dump_on_signal(void *arg) {
     sigset_t *set = arg;
     for (int sig; !sigwait(set, &sig);) {
-        if (sig == SIGUSR1) md_native_kill_all();
-        else md_native_dump();
+        if (sig == SIGUSR1) pinguin_native_kill_all();
+        else pinguin_native_dump();
     }
     return NULL;
 }
@@ -120,7 +120,7 @@ static int count_frame(void *texture, unsigned width, unsigned height, void *con
     static unsigned long frames;
     unsigned long n = __atomic_add_fetch(&frames, 1, __ATOMIC_RELAXED);
     usleep(2000);  // as long as a GPU copy and its wait might take
-    if (n == 1 || n % 50 == 0) fprintf(stderr, "mdlinux: the presenter got %lu frames of %ux%u\n", n, width, height);
+    if (n == 1 || n % 50 == 0) fprintf(stderr, "pinguin-linux: the presenter got %lu frames of %ux%u\n", n, width, height);
     return texture != NULL;
 }
 
@@ -131,32 +131,32 @@ static double test_mixed(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, 
 
 static float test_halve(float x) { return x / 2; }
 
-// Registered when MD_TEST_HOSTCALLS is set, for tests/guest/hostcall.c.
-static const md_native_hostcall test_hostcalls[] = {
+// Registered when PINGUIN_TEST_HOSTCALLS is set, for tests/guest/hostcall.c.
+static const pinguin_native_hostcall test_hostcalls[] = {
     {(const void *)test_mixed, "dcbhHiulchfd"},
     {(const void *)test_halve, "ff"},
 };
 static const char *env[256];
 
-// Calls md_fast_hostcall made from translated code, per index: {calls, counter ticks} (core/hostcall.c).
-extern uint64_t md_fast_hostcall_stats[4096][2];
+// Calls pinguin_fast_hostcall made from translated code, per index: {calls, counter ticks} (core/hostcall.c).
+extern uint64_t pinguin_fast_hostcall_stats[4096][2];
 
 static int run(const char *const *argv) {
-    md_native_config cfg = {
+    pinguin_native_config cfg = {
         .root = root, .argv = argv, .envp = env, .cwd = cwd, .stdio = {0, 1, 2}, .log_fd = 2, .jit_bytes = 0,
-        .x18_raw = getenv("MD_NATIVE_X18") && !strcmp(getenv("MD_NATIVE_X18"), "raw"),
+        .x18_raw = getenv("PINGUIN_NATIVE_X18") && !strcmp(getenv("PINGUIN_NATIVE_X18"), "raw"),
     };
-    int status = md_native_run(&cfg);
+    int status = pinguin_native_run(&cfg);
     // For tests: how many host calls were made without leaving translated code.
-    if (getenv("MD_TEST_HOSTCALLS") || getenv("MD_TEST_VK")) {
+    if (getenv("PINGUIN_TEST_HOSTCALLS") || getenv("PINGUIN_TEST_VK")) {
         uint64_t fast = 0;
-        for (int i = 0; i < 4096; i++) fast += __atomic_load_n(&md_fast_hostcall_stats[i][0], __ATOMIC_RELAXED);
-        fprintf(stderr, "MD NATIVE fast host calls: %llu\n", (unsigned long long)fast);
+        for (int i = 0; i < 4096; i++) fast += __atomic_load_n(&pinguin_fast_hostcall_stats[i][0], __ATOMIC_RELAXED);
+        fprintf(stderr, "PINGUIN fast host calls: %llu\n", (unsigned long long)fast);
     }
-    if (getenv("MD_NATIVE_STATS")) {
+    if (getenv("PINGUIN_NATIVE_STATS")) {
         char jit[400];
-        md_jit_report(jit, sizeof(jit));
-        if (jit[0]) fprintf(stderr, "MD NATIVE %s\n", jit);
+        pinguin_jit_report(jit, sizeof(jit));
+        if (jit[0]) fprintf(stderr, "PINGUIN %s\n", jit);
     }
     return status;
 }
@@ -168,7 +168,7 @@ static void *run_thread(void *argv) {
 
 static int connect_guest(const char *path, int attempts) {
     for (int i = 0; i < attempts; i++) {
-        int fd = md_native_connect_unix(path);
+        int fd = pinguin_native_connect_unix(path);
         if (fd >= 0) return fd;
         usleep(100 * 1000);
     }
@@ -205,13 +205,13 @@ static void *export(void *arg) {
     char *spec = arg, *host = strchr(spec, '=');
     *host++ = '\0';
     int guest = connect_guest(spec, 1200);
-    if (guest < 0) { fprintf(stderr, "mdlinux: nothing listens at %s\n", spec); return NULL; }
+    if (guest < 0) { fprintf(stderr, "pinguin-linux: nothing listens at %s\n", spec); return NULL; }
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     snprintf(address.sun_path, sizeof(address.sun_path), "%s", host);
     unlink(host);
     if (bind(listener, (struct sockaddr *)&address, sizeof(address)) || listen(listener, 8)) {
-        perror("mdlinux: export");
+        perror("pinguin-linux: export");
         return NULL;
     }
     for (;;) {
@@ -240,7 +240,7 @@ int main(int argc, char **argv) {
         else break;
     }
     if (!root || i >= argc) {
-        fprintf(stderr, "usage: mdlinux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] "
+        fprintf(stderr, "usage: pinguin-linux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] "
                         "[--export-unix GUEST=HOST]... -- PROGRAM ARGS... [::: PROGRAM ARGS...]...\n");
         return 2;
     }
@@ -269,56 +269,56 @@ int main(int argc, char **argv) {
     pthread_t dumper;
     pthread_create(&dumper, NULL, dump_on_signal, &dump_set);
     pthread_detach(dumper);
-    if (getenv("MD_NATIVE_PROFILE")) {
+    if (getenv("PINGUIN_NATIVE_PROFILE")) {
         pthread_t reporter;
         pthread_create(&reporter, NULL, report_threads, NULL);
         pthread_detach(reporter);
     }
-    if (getenv("MD_TEST_HOSTCALLS")) {
+    if (getenv("PINGUIN_TEST_HOSTCALLS")) {
         // Both marked fast: test_halve is made from translated code, test_mixed (narrow integers) still leaves it.
         static const uint8_t test_fast[] = {1, 1};
-        md_native_set_hostcalls(test_hostcalls, 2);
-        if (!getenv("MD_TEST_SLOW_HOSTCALLS")) md_native_set_fast_hostcalls(test_fast, 2);
-        if (getenv("MD_TEST_UNTIMED_HOSTCALLS")) md_native_set_fast_hostcall_timing(0);
+        pinguin_native_set_hostcalls(test_hostcalls, 2);
+        if (!getenv("PINGUIN_TEST_SLOW_HOSTCALLS")) pinguin_native_set_fast_hostcalls(test_fast, 2);
+        if (getenv("PINGUIN_TEST_UNTIMED_HOSTCALLS")) pinguin_native_set_fast_hostcall_timing(0);
     }
-    if (getenv("MD_TEST_DEVICES")) {
-        md_native_set_audio_sink(audio_opened, NULL);
+    if (getenv("PINGUIN_TEST_DEVICES")) {
+        pinguin_native_set_audio_sink(audio_opened, NULL);
         pthread_t mover;
         pthread_create(&mover, NULL, move_controller, NULL);
         pthread_detach(mover);
     }
-    const md_native_hostcall *gpu = NULL;
+    const pinguin_native_hostcall *gpu = NULL;
     size_t gpu_count = 0;
-    if (getenv("MD_TEST_GL")) {
+    if (getenv("PINGUIN_TEST_GL")) {
         char egl_path[4096], gles_path[4096];
-        snprintf(egl_path, sizeof(egl_path), "%s/libEGL.so.1", getenv("MD_TEST_GL"));
-        snprintf(gles_path, sizeof(gles_path), "%s/libGLESv2.so.2", getenv("MD_TEST_GL"));
+        snprintf(egl_path, sizeof(egl_path), "%s/libEGL.so.1", getenv("PINGUIN_TEST_GL"));
+        snprintf(gles_path, sizeof(gles_path), "%s/libGLESv2.so.2", getenv("PINGUIN_TEST_GL"));
         void *egl = dlopen(egl_path, RTLD_NOW | RTLD_LOCAL), *gles = dlopen(gles_path, RTLD_NOW | RTLD_LOCAL);
         if (!egl || !gles) {
-            fprintf(stderr, "mdlinux: %s\n", dlerror());
+            fprintf(stderr, "pinguin-linux: %s\n", dlerror());
         } else {
-            gpu = md_gl_host_table(egl, gles, &gpu_count);
+            gpu = pinguin_gl_host_table(egl, gles, &gpu_count);
         }
     }
     bool vk = false;
-    if (getenv("MD_TEST_VK")) {
-        void *vulkan = dlopen(getenv("MD_TEST_VK"), RTLD_NOW | RTLD_LOCAL);
-        if (!vulkan) fprintf(stderr, "mdlinux: %s\n", dlerror());
-        else gpu = md_vk_host_table(vulkan, gpu, gpu_count, &gpu_count), vk = true;
+    if (getenv("PINGUIN_TEST_VK")) {
+        void *vulkan = dlopen(getenv("PINGUIN_TEST_VK"), RTLD_NOW | RTLD_LOCAL);
+        if (!vulkan) fprintf(stderr, "pinguin-linux: %s\n", dlerror());
+        else gpu = pinguin_vk_host_table(vulkan, gpu, gpu_count, &gpu_count), vk = true;
     }
-    if (gpu) md_native_set_hostcalls(gpu, gpu_count);
-    // MD_TEST_SLOW_HOSTCALLS=1: every call leaves translated code, as before the fast ones.
-    if (vk && !getenv("MD_TEST_SLOW_HOSTCALLS")) md_native_set_fast_hostcalls(md_vk_fast_hostcalls(), gpu_count);
-    if (getenv("MD_TEST_PRESENTER")) md_native_set_presenter(count_frame, NULL);
-    if (getenv("MD_TEST_GPU_PAUSE")) {
-        md_native_set_gpu_paused(1);
+    if (gpu) pinguin_native_set_hostcalls(gpu, gpu_count);
+    // PINGUIN_TEST_SLOW_HOSTCALLS=1: every call leaves translated code, as before the fast ones.
+    if (vk && !getenv("PINGUIN_TEST_SLOW_HOSTCALLS")) pinguin_native_set_fast_hostcalls(pinguin_vk_fast_hostcalls(), gpu_count);
+    if (getenv("PINGUIN_TEST_PRESENTER")) pinguin_native_set_presenter(count_frame, NULL);
+    if (getenv("PINGUIN_TEST_GPU_PAUSE")) {
+        pinguin_native_set_gpu_paused(1);
         pthread_t resumer;
-        pthread_create(&resumer, NULL, resume_gpu, (void *)(intptr_t)atoi(getenv("MD_TEST_GPU_PAUSE")));
+        pthread_create(&resumer, NULL, resume_gpu, (void *)(intptr_t)atoi(getenv("PINGUIN_TEST_GPU_PAUSE")));
         pthread_detach(resumer);
     }
-    if (getenv("MD_TEST_PAUSE")) {
+    if (getenv("PINGUIN_TEST_PAUSE")) {
         pthread_t pauser;
-        pthread_create(&pauser, NULL, test_pause, (void *)(intptr_t)atoi(getenv("MD_TEST_PAUSE")));
+        pthread_create(&pauser, NULL, test_pause, (void *)(intptr_t)atoi(getenv("PINGUIN_TEST_PAUSE")));
         pthread_detach(pauser);
     }
     for (int k = 0; k < nexports; k++) {
@@ -335,7 +335,7 @@ int main(int argc, char **argv) {
     pthread_create(&first, NULL, run_thread, programs[0]);
     if (wait_unix) {
         int probe = connect_guest(wait_unix, 1200);
-        if (probe < 0) fprintf(stderr, "mdlinux: nothing listens at %s\n", wait_unix);
+        if (probe < 0) fprintf(stderr, "pinguin-linux: nothing listens at %s\n", wait_unix);
         else close(probe);
     }
     pthread_t others[16];

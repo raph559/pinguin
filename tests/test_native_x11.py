@@ -22,10 +22,10 @@ for address in ('\\0/tmp/.X11-unix/X0', '/tmp/.X11-unix/X0'):
 """
 
 
-def mdlinux(programs, env=(), options=(), host_env=None, host_libs=None):
-    """One mdlinux process running `programs` concurrently, as an app does. `host_libs` replaces the sysroot as
-    mdlinux's own library root, for host libraries that need their whole distribution (Mesa)."""
-    command = [QEMU, "-L", str(host_libs or SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(ROOT)]
+def pinguin_linux(programs, env=(), options=(), host_env=None, host_libs=None):
+    """One pinguin-linux process running `programs` concurrently, as an app does. `host_libs` replaces the sysroot as
+    pinguin-linux's own library root, for host libraries that need their whole distribution (Mesa)."""
+    command = [QEMU, "-L", str(host_libs or SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux"), "--root", str(ROOT)]
     for item in env:
         command += ["--env", item]
     command += list(options) + ["--"]
@@ -56,17 +56,17 @@ class X11Tests(unittest.TestCase):
         library = BUILD / "librfb-host.so"
         subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)], check=True)
         cls.rfb = C.CDLL(str(library))
-        cls.rfb.md_rfb_new.argtypes, cls.rfb.md_rfb_new.restype = [C.c_int], C.c_void_p
-        cls.rfb.md_rfb_pointer.argtypes = [C.c_void_p, C.c_uint16, C.c_uint16, C.c_uint8]
-        cls.rfb.md_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
+        cls.rfb.pinguin_rfb_new.argtypes, cls.rfb.pinguin_rfb_new.restype = [C.c_int], C.c_void_p
+        cls.rfb.pinguin_rfb_pointer.argtypes = [C.c_void_p, C.c_uint16, C.c_uint16, C.c_uint8]
+        cls.rfb.pinguin_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
         for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
             try:
                 (ROOT / stale).unlink()
             except FileNotFoundError:
                 pass
         (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
-        exported = Path(tempfile.mkdtemp(prefix="md-x11-")) / "screen"
-        cls.session = mdlinux(
+        exported = Path(tempfile.mkdtemp(prefix="pinguin-x11-")) / "screen"
+        cls.session = pinguin_linux(
             [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp", "built-ins",
               "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp",
               "-AlwaysShared", "-nocursor"],
@@ -82,7 +82,7 @@ class X11Tests(unittest.TestCase):
             time.sleep(0.5)
         cls.sock = socket.socket(socket.AF_UNIX)
         cls.sock.connect(str(exported))
-        cls.client = cls.rfb.md_rfb_new(cls.sock.fileno())
+        cls.client = cls.rfb.pinguin_rfb_new(cls.sock.fileno())
         cls.latest = None
         cls.frame_count = 0
 
@@ -93,7 +93,7 @@ class X11Tests(unittest.TestCase):
 
         cls.callback = CALLBACK(frame)
         cls.viewer = threading.Thread(
-            target=lambda: cls.rfb.md_rfb_run(cls.client, cls.callback, None, C.create_string_buffer(256), 256),
+            target=lambda: cls.rfb.pinguin_rfb_run(cls.client, cls.callback, None, C.create_string_buffer(256), 256),
             daemon=True)
         cls.viewer.start()
 
@@ -130,8 +130,8 @@ class X11Tests(unittest.TestCase):
         _, _, game = self.get_frame(lambda d: covered_tile(d) is not None, timeout=600)
         x, y = covered_tile(game)
         for mask in (4, 0):
-            self.rfb.md_rfb_pointer(self.client, x, y, mask)
-        self.rfb.md_rfb_pointer(self.client, 0, 0, 0)
+            self.rfb.pinguin_rfb_pointer(self.client, x, y, mask)
+        self.rfb.pinguin_rfb_pointer(self.client, 0, 0, 0)
         self.get_frame(lambda d: tile_pixels(d, x, y).count(b"\x00\x00\xff") >= 3, timeout=120)
 
 

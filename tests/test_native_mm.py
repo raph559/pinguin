@@ -21,25 +21,25 @@ class MemoryTests(unittest.TestCase):
         # The reported write is the fallback for a store that cannot be made in place (core/storeemu.c), which
         # since build 118 does plain stores beside tracked pages without a fault: it is turned off here.
         result = run_guest(["/opt/pinguin/subpage"], timeout=600,
-                           host_env={"MD_NATIVE_PAGE_SIZE": "16384", "MD_NATIVE_SUBPAGE_FAULTS": "1",
-                                     "MD_NATIVE_NO_STORE_IN_PLACE": "1"})
+                           host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384", "PINGUIN_NATIVE_SUBPAGE_FAULTS": "1",
+                                     "PINGUIN_NATIVE_NO_STORE_IN_PLACE": "1"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count(b": yes"), 3, result.stdout)
 
     def test_a_shared_read_mapping_at_a_small_page_offset(self):
         # Java maps the end of a .jar shared and read-only at a 4 KiB offset; iOS has 16 KiB pages.
-        code = ("import mmap; data = bytes(i % 251 for i in range(100000)); open('/tmp/md-map', 'wb').write(data); "
-                "f = open('/tmp/md-map', 'rb'); "
+        code = ("import mmap; data = bytes(i % 251 for i in range(100000)); open('/tmp/pinguin-map', 'wb').write(data); "
+                "f = open('/tmp/pinguin-map', 'rb'); "
                 "m = mmap.mmap(f.fileno(), 20000, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ, offset=4096); "
                 "print(m[:20000] == data[4096:24096])")
-        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384"})
         self.assertEqual(result.stdout, b"True\n", result.stderr)
 
     def test_large_alloc(self):
         result = run_guest(["/usr/bin/python3", "-c", "b=bytearray(256*1024*1024); print(len(b))"], timeout=600)
         self.assertEqual(result.stdout, b"268435456\n", result.stderr)
 
-    @unittest.skipIf(os.environ.get("MD_NATIVE_PAGE_SIZE"), "a simulated page size keeps the host's placement")
+    @unittest.skipIf(os.environ.get("PINGUIN_NATIVE_PAGE_SIZE"), "a simulated page size keeps the host's placement")
     def test_large_reservation_is_aligned_to_its_size(self):
         # Chromium's allocator needs its pools aligned to their size and otherwise reserves twice the size to trim.
         code = ("import ctypes; l = ctypes.CDLL(None); l.mmap.restype = ctypes.c_void_p; "
@@ -61,11 +61,11 @@ class MemoryTests(unittest.TestCase):
             "print(mem['MemAvailable'] >> 20)\n"
         )
         for limit in ("512", "768"):
-            result = run_guest(["/usr/bin/python3", "-c", code], host_env={"MD_NATIVE_MEMORY_MB": limit})
+            result = run_guest(["/usr/bin/python3", "-c", code], host_env={"PINGUIN_NATIVE_MEMORY_MB": limit})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), limit.encode(), result.stderr)
 
-    @unittest.skipIf(os.environ.get("MD_NATIVE_PAGE_SIZE"), "a simulated page size keeps the host's placement")
+    @unittest.skipIf(os.environ.get("PINGUIN_NATIVE_PAGE_SIZE"), "a simulated page size keeps the host's placement")
     def test_large_reservation_preserves_the_hint_alignment_offset(self):
         code = (
             "import ctypes\n"
@@ -90,7 +90,7 @@ class MemoryTests(unittest.TestCase):
         # Memory never written (1 GiB of it) is not copied, so that fork is not refused.
         for arguments, expected in ((["64", "touch"], b"forked"), (["1024", "touch"], b"no-memory"),
                                     (["1024"], b"forked")):
-            result = run_guest(["/opt/pinguin/bigfork", *arguments], host_env={"MD_NATIVE_MEMORY_MB": "512"})
+            result = run_guest(["/opt/pinguin/bigfork", *arguments], host_env={"PINGUIN_NATIVE_MEMORY_MB": "512"})
             self.assertEqual(result.stdout.strip(), expected, result.stderr)
 
     def test_a_fork_restores_ranges_that_do_not_fill_whole_host_pages(self):
@@ -110,7 +110,7 @@ class MemoryTests(unittest.TestCase):
                 "    os._exit(0)\n"
                 "os.wait()\n"
                 "print(m[4096], m[12288], m[size - 1])")
-        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384"})
         self.assertEqual(result.stdout, b"1 1 0\n", result.stderr)
 
     def test_a_fork_child_can_open_memory_the_parent_has_closed(self):
@@ -139,7 +139,7 @@ class MemoryTests(unittest.TestCase):
                 "libc.mprotect(base + 4096, 65536, rw)\n"
                 "libc.mprotect(kept, 4096, rw)\n"
                 "print([ctypes.string_at(at, 1)[0] for at in (base + 4096, base + 40000, kept)])")
-        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384"})
         self.assertEqual(result.stdout, b"0\n[0, 0, 5]\n", result.stderr)
 
     def test_fex_return_stack_walls_hold_on_large_pages(self):
@@ -163,7 +163,7 @@ class MemoryTests(unittest.TestCase):
                 "ends = [base + wall - 1, base + wall, base + wall + size - 1, base + wall + size]\n"
                 "print([writable(at) for at in ends], libc.munmap(base, size + 2 * wall))")
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600,
-                           host_env={"MD_NATIVE_PAGE_SIZE": "16384", "MD_NATIVE_SUBPAGE_FAULTS": "1"})
+                           host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384", "PINGUIN_NATIVE_SUBPAGE_FAULTS": "1"})
         self.assertEqual(result.stdout, b"[False, True, True, False] 0\n", result.stderr)
 
     def test_a_jit_area_stays_writable_after_a_child_frees_it(self):
@@ -173,7 +173,7 @@ class MemoryTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((BUILD / "selftest/jitfork").read_bytes())
         target.chmod(0o755)
-        result = run_guest(["/opt/pinguin/jitfork"], timeout=600, host_env={"MD_NATIVE_PAGE_SIZE": "16384"})
+        result = run_guest(["/opt/pinguin/jitfork"], timeout=600, host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(b"all writes and calls worked", result.stdout)
 
@@ -226,12 +226,12 @@ class MemoryTests(unittest.TestCase):
         code = ("import errno, os\n"
                 "s = os.statvfs('/')\n"
                 "print(s.f_bavail * s.f_frsize)\n"
-                "os.makedirs('/tmp/md-dir', exist_ok=True)\n"
+                "os.makedirs('/tmp/pinguin-dir', exist_ok=True)\n"
                 "try:\n"
-                "    os.unlink('/tmp/md-dir')\n"
+                "    os.unlink('/tmp/pinguin-dir')\n"
                 "except OSError as e:\n"
                 "    print(errno.errorcode[e.errno])\n"
-                "os.rmdir('/tmp/md-dir')\n")
+                "os.rmdir('/tmp/pinguin-dir')\n")
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
         lines = result.stdout.decode().split("\n")
         host = os.statvfs(ROOT)
@@ -290,31 +290,31 @@ class MemoryTests(unittest.TestCase):
 
     def test_extended_attributes_and_landlock(self):
         code = ("import ctypes, errno, os\n"
-                "open('/tmp/md-xattr', 'w').close()\n"
-                "if os.path.islink('/tmp/md-xattr-link'):\n"
-                "    os.remove('/tmp/md-xattr-link')\n"
-                "os.symlink('md-xattr', '/tmp/md-xattr-link')\n"
+                "open('/tmp/pinguin-xattr', 'w').close()\n"
+                "if os.path.islink('/tmp/pinguin-xattr-link'):\n"
+                "    os.remove('/tmp/pinguin-xattr-link')\n"
+                "os.symlink('pinguin-xattr', '/tmp/pinguin-xattr-link')\n"
                 "def err(f, *a, **k):\n"
                 "    try:\n"
                 "        f(*a, **k)\n"
                 "    except OSError as e:\n"
                 "        return errno.errorcode[e.errno]\n"
-                "print('missing', err(os.getxattr, '/tmp/md-xattr', 'user.no'))\n"
-                "print('nofile', err(os.getxattr, '/tmp/md-no-such-file', 'user.no'))\n"
-                "os.setxattr('/tmp/md-xattr', 'user.md', b'value')\n"
-                "print('get', os.getxattr('/tmp/md-xattr-link', 'user.md'), 'list', os.listxattr('/tmp/md-xattr'))\n"
-                "print('link itself', os.listxattr('/tmp/md-xattr-link', follow_symlinks=False))\n"
-                "fd = os.open('/tmp/md-xattr', os.O_RDONLY)\n"
-                "print('fd', os.getxattr(fd, 'user.md'))\n"
-                "os.removexattr(fd, 'user.md')\n"
-                "print('removed', os.listxattr('/tmp/md-xattr'))\n"
+                "print('missing', err(os.getxattr, '/tmp/pinguin-xattr', 'user.no'))\n"
+                "print('nofile', err(os.getxattr, '/tmp/pinguin-no-such-file', 'user.no'))\n"
+                "os.setxattr('/tmp/pinguin-xattr', 'user.pinguin', b'value')\n"
+                "print('get', os.getxattr('/tmp/pinguin-xattr-link', 'user.pinguin'), 'list', os.listxattr('/tmp/pinguin-xattr'))\n"
+                "print('link itself', os.listxattr('/tmp/pinguin-xattr-link', follow_symlinks=False))\n"
+                "fd = os.open('/tmp/pinguin-xattr', os.O_RDONLY)\n"
+                "print('fd', os.getxattr(fd, 'user.pinguin'))\n"
+                "os.removexattr(fd, 'user.pinguin')\n"
+                "print('removed', os.listxattr('/tmp/pinguin-xattr'))\n"
                 "l = ctypes.CDLL(None, use_errno=True)\n"
                 "r = l.syscall(444, None, 0, 1)\n"
                 "print('landlock', r, ctypes.get_errno() == errno.EOPNOTSUPP)\n"
-                "os.remove('/tmp/md-xattr'); os.remove('/tmp/md-xattr-link')\n")
+                "os.remove('/tmp/pinguin-xattr'); os.remove('/tmp/pinguin-xattr-link')\n")
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
         self.assertEqual(result.stdout.decode().split("\n"),
-                         ["missing ENODATA", "nofile ENOENT", "get b'value' list ['user.md']", "link itself []",
+                         ["missing ENODATA", "nofile ENOENT", "get b'value' list ['user.pinguin']", "link itself []",
                           "fd b'value'", "removed []", "landlock -1 True", ""], result.stderr[-2000:])
         self.assertNotIn(b"unimplemented", result.stderr)
 
@@ -373,7 +373,7 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stderr)
 
     def test_code_rewritten_while_it_runs(self):
-        # Write-protected (the default), and left writable with blocks that check themselves (MD_NATIVE_SELFCHECK=1
+        # Write-protected (the default), and left writable with blocks that check themselves (PINGUIN_NATIVE_SELFCHECK=1
         # leaves a page writable after its first opening).
         for check in (None, "1"):
             root = TempRoot()
@@ -381,9 +381,9 @@ class MemoryTests(unittest.TestCase):
                 target = root.path / "smcloop"
                 target.write_bytes((BUILD / "guest/smcloop").read_bytes())
                 target.chmod(0o755)
-                host_env = {"MD_NATIVE_STATS": "1"}
+                host_env = {"PINGUIN_NATIVE_STATS": "1"}
                 if check:
-                    host_env["MD_NATIVE_SELFCHECK"] = check
+                    host_env["PINGUIN_NATIVE_SELFCHECK"] = check
                 result = run_guest(["/smcloop"], root=root.path, host_env=host_env)
             finally:
                 root.cleanup()
@@ -393,7 +393,7 @@ class MemoryTests(unittest.TestCase):
                 self.assertRegex(result.stderr, rb"stale_exits=[1-9]", result.stderr[-2000:])
 
     def test_low_4g_aperture(self):
-        # Hosts with no user VA below 4 GiB (iOS; simulated with MD_NATIVE_EMULATE_LOW4G=1) back < 4 GiB MAP_FIXED
+        # Hosts with no user VA below 4 GiB (iOS; simulated with PINGUIN_NATIVE_EMULATE_LOW4G=1) back < 4 GiB MAP_FIXED
         # and MAP_32BIT requests inside a 4 GiB-aligned aperture queried via syscall 0x4d46(5, &base).
         target = ROOT / "opt/pinguin/low4g"
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -402,7 +402,7 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(
             ["/opt/pinguin/low4g"],
             timeout=120,
-            host_env={"MD_NATIVE_EMULATE_LOW4G": "1", "MD_NATIVE_PAGE_SIZE": "16384"},
+            host_env={"PINGUIN_NATIVE_EMULATE_LOW4G": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384"},
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.strip(), b"PASS low4g", result.stderr)

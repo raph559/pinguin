@@ -29,7 +29,7 @@ from native_root import native_extras, native_root
 IOS = Path(__file__).resolve().parents[1]
 REPO = IOS.parent
 BUILD = IOS / "build"
-NATIVE_CACHE = Path(os.environ.get("MD_NATIVE_CACHE", Path.home() / ".cache/pinguin"))
+NATIVE_CACHE = Path(os.environ.get("PINGUIN_NATIVE_CACHE", Path.home() / ".cache/pinguin"))
 CACHE = NATIVE_CACHE / "downloads"
 RELEASE_MESA = NATIVE_CACHE / "mesa-pinguin-release.tar"
 # ANGLE's EGL and GLESv2 frameworks are taken from UTM's release: only they are embedded, not UTM or QEMU.
@@ -182,7 +182,7 @@ def guest_root(app, mesa_archive=None):
     if not env.exists():
         raise RuntimeError("Run tools/host-toolchain.sh first: it prepares the guest root and the cross toolchain.")
     subprocess.run(["bash", "-c", f". {env} && make -s -C {REPO} guests gl vk steam"], check=True)
-    root = Path(os.environ.get("MD_ROOT", NATIVE_CACHE / "root"))
+    root = Path(os.environ.get("PINGUIN_ROOT", NATIVE_CACHE / "root"))
     # The x86-64 programs the app's FEX test runs through the FEX-Emu that Steam installs: one without libraries, and
     # one linked against the C library, which it then loads from Steam's PC runtime.
     x86hello, x86dyn = BUILD / "x86hello", BUILD / "x86dyn"

@@ -1,5 +1,5 @@
 #define HOSTCALL_SYMBOL _md_hostcall_invoke
-// void md_hostcall_invoke(const void *fn, const struct md_call_frame *frame, uint64_t ret[2])
+// void pinguin_hostcall_invoke(const void *fn, const struct pinguin_call_frame *frame, uint64_t ret[2])
 // Frame layout: x[8] at 0, d[8] at 64, stack[256] at 128, stack_bytes at 384.
     .text
     .p2align 2

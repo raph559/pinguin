@@ -2,7 +2,7 @@
 #include "loader.h"
 #include "host.h"
 #include "linux_abi.h"
-#include "mdnative.h"
+#include "pinguin.h"
 #include "mm.h"
 #include "vfs.h"
 #include "elf_types.h"
@@ -15,23 +15,23 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#define HOSTERR() (-md_host_errno_to_linux(errno))
+#define HOSTERR() (-pinguin_host_errno_to_linux(errno))
 
 enum { MAX_EXEC_REDIRECTS = 16, ELFCLASS32_L = 1, EM_386_L = 3, EM_X86_64_L = 62 };
 
 static pthread_mutex_t exec_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
-static char x86_interp_path[MD_PATH_MAX];
-static struct { char suffix[256]; char target[MD_PATH_MAX]; } exec_redirects[MAX_EXEC_REDIRECTS];
+static char x86_interp_path[PINGUIN_PATH_MAX];
+static struct { char suffix[256]; char target[PINGUIN_PATH_MAX]; } exec_redirects[MAX_EXEC_REDIRECTS];
 static size_t exec_redirect_count;
 
-void md_native_set_x86_interp(const char *guest_path) {
+void pinguin_native_set_x86_interp(const char *guest_path) {
     pthread_mutex_lock(&exec_cfg_lock);
     if (guest_path && guest_path[0]) snprintf(x86_interp_path, sizeof(x86_interp_path), "%s", guest_path);
     else x86_interp_path[0] = '\0';
     pthread_mutex_unlock(&exec_cfg_lock);
 }
 
-void md_native_add_exec_redirect(const char *suffix, const char *replacement) {
+void pinguin_native_add_exec_redirect(const char *suffix, const char *replacement) {
     if (!suffix || !suffix[0] || !replacement || !replacement[0]) return;
     pthread_mutex_lock(&exec_cfg_lock);
     if (exec_redirect_count < MAX_EXEC_REDIRECTS) {
@@ -42,20 +42,20 @@ void md_native_add_exec_redirect(const char *suffix, const char *replacement) {
     pthread_mutex_unlock(&exec_cfg_lock);
 }
 
-void md_native_clear_exec_redirects(void) {
+void pinguin_native_clear_exec_redirects(void) {
     pthread_mutex_lock(&exec_cfg_lock);
     exec_redirect_count = 0;
     pthread_mutex_unlock(&exec_cfg_lock);
 }
 
-static bool get_x86_interp(char out[MD_PATH_MAX]) {
+static bool get_x86_interp(char out[PINGUIN_PATH_MAX]) {
     pthread_mutex_lock(&exec_cfg_lock);
     bool set = x86_interp_path[0] != '\0';
-    if (set) snprintf(out, MD_PATH_MAX, "%s", x86_interp_path);
+    if (set) snprintf(out, PINGUIN_PATH_MAX, "%s", x86_interp_path);
     pthread_mutex_unlock(&exec_cfg_lock);
     if (set) return true;
-    const char *env = getenv("MD_NATIVE_X86_INTERP");
-    if (env && env[0]) { snprintf(out, MD_PATH_MAX, "%s", env); return true; }
+    const char *env = getenv("PINGUIN_NATIVE_X86_INTERP");
+    if (env && env[0]) { snprintf(out, PINGUIN_PATH_MAX, "%s", env); return true; }
     return false;
 }
 
@@ -64,24 +64,24 @@ static bool suffix_matches(const char *path, const char *suffix, size_t suf_len)
     return suf_len > 0 && len >= suf_len && !memcmp(path + len - suf_len, suffix, suf_len);
 }
 
-static bool match_exec_redirect(const char *abs, char target[MD_PATH_MAX]) {
+static bool match_exec_redirect(const char *abs, char target[PINGUIN_PATH_MAX]) {
     pthread_mutex_lock(&exec_cfg_lock);
     for (size_t i = 0; i < exec_redirect_count; i++) {
         if (suffix_matches(abs, exec_redirects[i].suffix, strlen(exec_redirects[i].suffix))) {
-            snprintf(target, MD_PATH_MAX, "%s", exec_redirects[i].target);
+            snprintf(target, PINGUIN_PATH_MAX, "%s", exec_redirects[i].target);
             pthread_mutex_unlock(&exec_cfg_lock);
             return strcmp(abs, target) != 0;
         }
     }
     pthread_mutex_unlock(&exec_cfg_lock);
-    const char *env = getenv("MD_NATIVE_EXEC_REDIRECT");
+    const char *env = getenv("PINGUIN_NATIVE_EXEC_REDIRECT");
     while (env && *env) {
         const char *comma = strchr(env, ',');
         const char *end = comma ? comma : env + strlen(env);
         const char *eq = memchr(env, '=', (size_t)(end - env));
         if (eq && eq > env && eq + 1 < end && suffix_matches(abs, env, (size_t)(eq - env))) {
             size_t tlen = (size_t)(end - (eq + 1));
-            if (tlen >= MD_PATH_MAX) tlen = MD_PATH_MAX - 1;
+            if (tlen >= PINGUIN_PATH_MAX) tlen = PINGUIN_PATH_MAX - 1;
             memcpy(target, eq + 1, tlen);
             target[tlen] = '\0';
             return strcmp(abs, target) != 0;
@@ -95,52 +95,52 @@ typedef struct {
     Elf64_Ehdr eh;
     Elf64_Phdr ph[64];
     uint64_t base, load_end, phdr_addr;
-    char interp[MD_PATH_MAX];
+    char interp[PINGUIN_PATH_MAX];
 } image;
 
-static int open_guest(struct md_proc *p, const char *path, char abs[MD_PATH_MAX]) {
-    int r = md_vfs_resolve(p, MD_AT_FDCWD, path, MD_FOLLOW_LAST, abs);
+static int open_guest(struct pinguin_proc *p, const char *path, char abs[PINGUIN_PATH_MAX]) {
+    int r = pinguin_vfs_resolve(p, PINGUIN_AT_FDCWD, path, PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
     // /proc links such as /proc/self/exe name other files: FEX runs itself again that way for every new program.
-    if (md_vfs_is_special(abs)) {
-        char target[MD_PATH_MAX];
+    if (pinguin_vfs_is_special(abs)) {
+        char target[PINGUIN_PATH_MAX];
         bool handled;
-        int n = md_vfs_readlink_special(p, abs, target, sizeof(target) - 1, &handled);
+        int n = pinguin_vfs_readlink_special(p, abs, target, sizeof(target) - 1, &handled);
         if (handled) {
             if (n < 0) return n;
             target[n] = 0;
-            r = md_vfs_resolve(p, MD_AT_FDCWD, target, MD_FOLLOW_LAST, abs);
+            r = pinguin_vfs_resolve(p, PINGUIN_AT_FDCWD, target, PINGUIN_FOLLOW_LAST, abs);
             if (r) return r;
         }
     }
-    int fd = openat(p->root_fd, md_vfs_host_rel(abs), O_RDONLY | O_CLOEXEC);
+    int fd = openat(p->root_fd, pinguin_vfs_host_rel(abs), O_RDONLY | O_CLOEXEC);
     return fd < 0 ? HOSTERR() : fd;
 }
 
 static int read_headers(int fd, image *im) {
-    if (pread(fd, &im->eh, sizeof(im->eh), 0) != (ssize_t)sizeof(im->eh)) return -MD_ENOEXEC;
+    if (pread(fd, &im->eh, sizeof(im->eh), 0) != (ssize_t)sizeof(im->eh)) return -PINGUIN_ENOEXEC;
     if (memcmp(im->eh.e_ident, ELFMAG, SELFMAG) || im->eh.e_ident[EI_CLASS] != ELFCLASS64 ||
         im->eh.e_machine != EM_AARCH64 || (im->eh.e_type != ET_EXEC && im->eh.e_type != ET_DYN))
-        return -MD_ENOEXEC;
-    if (im->eh.e_phnum > 64 || im->eh.e_phentsize != sizeof(Elf64_Phdr)) return -MD_ENOEXEC;
+        return -PINGUIN_ENOEXEC;
+    if (im->eh.e_phnum > 64 || im->eh.e_phentsize != sizeof(Elf64_Phdr)) return -PINGUIN_ENOEXEC;
     size_t len = (size_t)im->eh.e_phnum * sizeof(Elf64_Phdr);
-    if (pread(fd, im->ph, len, (off_t)im->eh.e_phoff) != (ssize_t)len) return -MD_ENOEXEC;
+    if (pread(fd, im->ph, len, (off_t)im->eh.e_phoff) != (ssize_t)len) return -PINGUIN_ENOEXEC;
     im->interp[0] = '\0';
     for (int i = 0; i < im->eh.e_phnum; i++) {
         if (im->ph[i].p_type != PT_INTERP) continue;
         size_t n = im->ph[i].p_filesz < sizeof(im->interp) - 1 ? im->ph[i].p_filesz : sizeof(im->interp) - 1;
-        if (pread(fd, im->interp, n, (off_t)im->ph[i].p_offset) != (ssize_t)n) return -MD_ENOEXEC;
+        if (pread(fd, im->interp, n, (off_t)im->ph[i].p_offset) != (ssize_t)n) return -PINGUIN_ENOEXEC;
         im->interp[n] = '\0';
     }
     return 0;
 }
 
 static int prot_of(uint32_t flags) {
-    return (flags & PF_R ? MD_PROT_READ : 0) | (flags & PF_W ? MD_PROT_WRITE : 0) | (flags & PF_X ? MD_PROT_EXEC : 0);
+    return (flags & PF_R ? PINGUIN_PROT_READ : 0) | (flags & PF_W ? PINGUIN_PROT_WRITE : 0) | (flags & PF_X ? PINGUIN_PROT_EXEC : 0);
 }
 
-static int map_image(struct md_proc *p, int fd, image *im, const char *path, uint64_t room) {
-    uint64_t page = md_mm_page();
+static int map_image(struct pinguin_proc *p, int fd, image *im, const char *path, uint64_t room) {
+    uint64_t page = pinguin_mm_page();
     uint64_t lo = ~0ull, hi = 0;
     for (int i = 0; i < im->eh.e_phnum; i++) {
         const Elf64_Phdr *ph = &im->ph[i];
@@ -148,7 +148,7 @@ static int map_image(struct md_proc *p, int fd, image *im, const char *path, uin
         if (ph->p_vaddr < lo) lo = ph->p_vaddr;
         if (ph->p_vaddr + ph->p_memsz > hi) hi = ph->p_vaddr + ph->p_memsz;
     }
-    if (lo == ~0ull) return -MD_ENOEXEC;
+    if (lo == ~0ull) return -PINGUIN_ENOEXEC;
     lo &= ~(page - 1);
     hi = (hi + page - 1) & ~(page - 1);
     uint64_t base = 0;
@@ -157,8 +157,8 @@ static int map_image(struct md_proc *p, int fd, image *im, const char *path, uin
         // For the program itself, `room` bytes after the image are held too (and stay unrecorded, so the guest sees
         // them free): Linux keeps the area past a program's break clear, and FEX-Emu claims it at startup and gave up
         // on iOS, which places the next mapping right there.
-        void *res = md_host_map_anywhere(hi - lo + room + page, 0, 0, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (res == MAP_FAILED) return -MD_ENOMEM;
+        void *res = pinguin_host_map_anywhere(hi - lo + room + page, 0, 0, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (res == MAP_FAILED) return -PINGUIN_ENOMEM;
         uint64_t raw = (uint64_t)(uintptr_t)res, aligned = (raw + page - 1) & ~(page - 1);
         uint64_t end = aligned + (hi - lo) + room;
         if (aligned > raw) munmap(res, aligned - raw);
@@ -171,21 +171,21 @@ static int map_image(struct md_proc *p, int fd, image *im, const char *path, uin
         }
     } else {
         // A fixed-address image needs exactly its range free: never map over what is already there.
-        if (lo < (1ull << 32) && md_mm_low_emulated()) {
-            md_log(p, "cannot place a fixed-address (non-PIE) image at 0x%llx: the host keeps that range; this program "
+        if (lo < (1ull << 32) && pinguin_mm_low_emulated()) {
+            pinguin_log(p, "cannot place a fixed-address (non-PIE) image at 0x%llx: the host keeps that range; this program "
                   "needs a position-independent build", (unsigned long long)lo);
-            return -MD_ENOMEM;
+            return -PINGUIN_ENOMEM;
         }
         void *res = mmap((void *)(uintptr_t)lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (res == MAP_FAILED) return -MD_ENOMEM;
+        if (res == MAP_FAILED) return -PINGUIN_ENOMEM;
         if (res != (void *)(uintptr_t)lo) {
             munmap(res, hi - lo);
-            md_log(p, "cannot place a fixed-address (non-PIE) image at 0x%llx: the host keeps that range; this program "
+            pinguin_log(p, "cannot place a fixed-address (non-PIE) image at 0x%llx: the host keeps that range; this program "
                   "needs a position-independent build", (unsigned long long)lo);
-            return -MD_ENOMEM;
+            return -PINGUIN_ENOMEM;
         }
     }
-    md_mm_record(p, base + lo, base + hi, 0, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS);
+    pinguin_mm_record(p, base + lo, base + hi, 0, PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS);
     im->phdr_addr = 0;
     for (int i = 0; i < im->eh.e_phnum; i++) {
         const Elf64_Phdr *ph = &im->ph[i];
@@ -198,7 +198,7 @@ static int map_image(struct md_proc *p, int fd, image *im, const char *path, uin
         uint64_t map_at = seg & ~4095ull;
         uint64_t head = seg - map_at;
         if (ph->p_filesz) {
-            int64_t r = md_mm_map(p, map_at, ph->p_filesz + head, prot | MD_PROT_WRITE, MD_MAP_PRIVATE | MD_MAP_FIXED, fd,
+            int64_t r = pinguin_mm_map(p, map_at, ph->p_filesz + head, prot | PINGUIN_PROT_WRITE, PINGUIN_MAP_PRIVATE | PINGUIN_MAP_FIXED, fd,
                                   ph->p_offset - head);
             if (r < 0) return (int)r;
         }
@@ -211,23 +211,23 @@ static int map_image(struct md_proc *p, int fd, image *im, const char *path, uin
                 memset((void *)(uintptr_t)file_end, 0, (zero_end < mem_end ? zero_end : mem_end) - file_end);
             uint64_t anon = ph->p_filesz ? zero_end : (seg & ~4095ull);
             if (mem_end > anon) {
-                int64_t r = md_mm_map(p, anon, mem_end - anon, prot | MD_PROT_WRITE,
-                                      MD_MAP_PRIVATE | MD_MAP_ANONYMOUS | MD_MAP_FIXED, -1, 0);
+                int64_t r = pinguin_mm_map(p, anon, mem_end - anon, prot | PINGUIN_PROT_WRITE,
+                                      PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS | PINGUIN_MAP_FIXED, -1, 0);
                 if (r < 0) return (int)r;
             }
         }
-        if (!(prot & MD_PROT_WRITE)) md_mm_protect(p, map_at, (mem_end - map_at), prot);
-        if (prot & MD_PROT_EXEC) md_mm_note_code(map_at, mem_end - map_at, ph->p_offset - head, path);
+        if (!(prot & PINGUIN_PROT_WRITE)) pinguin_mm_protect(p, map_at, (mem_end - map_at), prot);
+        if (prot & PINGUIN_PROT_EXEC) pinguin_mm_note_code(map_at, mem_end - map_at, ph->p_offset - head, path);
     }
     im->base = base;
     im->load_end = base + hi;
     return 0;
 }
 
-static int load_script(struct md_proc *p, int fd, const char *path, const char *const *argv,
+static int load_script(struct pinguin_proc *p, int fd, const char *path, const char *const *argv,
                        const char *const *envp, uint64_t *entry, uint64_t *sp, int depth) ;
 
-static int load(struct md_proc *p, const char *path, const char *const *argv, const char *const *envp,
+static int load(struct pinguin_proc *p, const char *path, const char *const *argv, const char *const *envp,
                 uint64_t *entry, uint64_t *sp, int depth);
 
 static size_t count(const char *const *v) {
@@ -236,19 +236,19 @@ static size_t count(const char *const *v) {
     return n;
 }
 
-static int build_stack(struct md_proc *p, const image *exe, const image *interp, const char *execfn,
+static int build_stack(struct pinguin_proc *p, const image *exe, const image *interp, const char *execfn,
                        const char *const *argv, const char *const *envp, uint64_t *sp_out) {
     const uint64_t size = 8ull << 20;
-    int64_t base = md_mm_map(p, 0, size, MD_PROT_READ | MD_PROT_WRITE, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS | MD_MAP_STACK, -1, 0);
+    int64_t base = pinguin_mm_map(p, 0, size, PINGUIN_PROT_READ | PINGUIN_PROT_WRITE, PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS | PINGUIN_MAP_STACK, -1, 0);
     if (base < 0) return (int)base;
     // A guard page: an overflow faults instead of writing into whatever is mapped below the stack.
-    md_mm_protect(p, (uint64_t)base, md_mm_page(), 0);
+    pinguin_mm_protect(p, (uint64_t)base, pinguin_mm_page(), 0);
     uint64_t top = (uint64_t)base + size;
     size_t argc = count(argv), envc = count(envp);
     // Strings at the top of the stack.
     uint64_t at = top;
     uint64_t *argp = calloc(argc + 1, sizeof(uint64_t)), *envpp = calloc(envc + 1, sizeof(uint64_t));
-    if (!argp || !envpp) { free(argp); free(envpp); return -MD_ENOMEM; }
+    if (!argp || !envpp) { free(argp); free(envpp); return -PINGUIN_ENOMEM; }
 #define PUSH_STR(s) ({ size_t _n = strlen(s) + 1; at -= _n; memcpy((void *)(uintptr_t)at, (s), _n); at; })
     uint64_t execfn_at = PUSH_STR(execfn);
     for (size_t i = 0; i < envc; i++) envpp[i] = PUSH_STR(envp[i]);
@@ -264,12 +264,12 @@ static int build_stack(struct md_proc *p, const image *exe, const image *interp,
     // rejects a library whose segments are only 4 KiB-congruent (Steam's libSDL3) when told 16 KiB. The guest map
     // keeps 4 KiB granularity on 16 KiB hosts and copies file data a host page cannot map in place.
     uint64_t aux[][2] = {
-        {MD_AT_PHDR, exe->phdr_addr}, {MD_AT_PHENT, sizeof(Elf64_Phdr)}, {MD_AT_PHNUM, exe->eh.e_phnum},
-        {MD_AT_PAGESZ, 4096}, {MD_AT_BASE, interp ? interp->base : 0}, {MD_AT_FLAGS, 0},
-        {MD_AT_ENTRY, exe->base + exe->eh.e_entry}, {MD_AT_UID, 1000}, {MD_AT_EUID, 1000}, {MD_AT_GID, 1000},
-        {MD_AT_EGID, 1000}, {MD_AT_HWCAP, md_host_hwcap()}, {MD_AT_HWCAP2, md_host_hwcap2()}, {MD_AT_CLKTCK, 100},
-        {MD_AT_SECURE, 0}, {MD_AT_RANDOM, random_at}, {MD_AT_EXECFN, execfn_at}, {MD_AT_PLATFORM, platform},
-        {MD_AT_MINSIGSTKSZ, 5120}, {MD_AT_NULL, 0},
+        {PINGUIN_AT_PHDR, exe->phdr_addr}, {PINGUIN_AT_PHENT, sizeof(Elf64_Phdr)}, {PINGUIN_AT_PHNUM, exe->eh.e_phnum},
+        {PINGUIN_AT_PAGESZ, 4096}, {PINGUIN_AT_BASE, interp ? interp->base : 0}, {PINGUIN_AT_FLAGS, 0},
+        {PINGUIN_AT_ENTRY, exe->base + exe->eh.e_entry}, {PINGUIN_AT_UID, 1000}, {PINGUIN_AT_EUID, 1000}, {PINGUIN_AT_GID, 1000},
+        {PINGUIN_AT_EGID, 1000}, {PINGUIN_AT_HWCAP, pinguin_host_hwcap()}, {PINGUIN_AT_HWCAP2, pinguin_host_hwcap2()}, {PINGUIN_AT_CLKTCK, 100},
+        {PINGUIN_AT_SECURE, 0}, {PINGUIN_AT_RANDOM, random_at}, {PINGUIN_AT_EXECFN, execfn_at}, {PINGUIN_AT_PLATFORM, platform},
+        {PINGUIN_AT_MINSIGSTKSZ, 5120}, {PINGUIN_AT_NULL, 0},
     };
     size_t words = 1 + argc + 1 + envc + 1 + sizeof(aux) / sizeof(uint64_t);
     at -= words * 8;
@@ -287,11 +287,11 @@ static int build_stack(struct md_proc *p, const image *exe, const image *interp,
     return 0;
 }
 
-static int load_wrapped(struct md_proc *p, const char *wrapper, const char *orig_abs, const char *const *argv,
+static int load_wrapped(struct pinguin_proc *p, const char *wrapper, const char *orig_abs, const char *const *argv,
                         const char *const *envp, uint64_t *entry, uint64_t *sp, int depth) {
     size_t argc = count(argv);
     const char **nargv = calloc(argc + 3, sizeof(char *));
-    if (!nargv) return -MD_ENOMEM;
+    if (!nargv) return -PINGUIN_ENOMEM;
     size_t k = 0;
     nargv[k++] = wrapper;
     nargv[k++] = orig_abs;
@@ -302,13 +302,13 @@ static int load_wrapped(struct md_proc *p, const char *wrapper, const char *orig
     return r;
 }
 
-static int load(struct md_proc *p, const char *path, const char *const *argv, const char *const *envp,
+static int load(struct pinguin_proc *p, const char *path, const char *const *argv, const char *const *envp,
                 uint64_t *entry, uint64_t *sp, int depth) {
-    char abs[MD_PATH_MAX];
+    char abs[PINGUIN_PATH_MAX];
     int fd = open_guest(p, path, abs);
     if (fd < 0) return fd;
     if (depth == 0) {
-        char redirect[MD_PATH_MAX];
+        char redirect[PINGUIN_PATH_MAX];
         if (match_exec_redirect(abs, redirect)) {
             close(fd);
             return load_wrapped(p, redirect, abs, argv, envp, entry, sp, depth + 1);
@@ -316,7 +316,7 @@ static int load(struct md_proc *p, const char *path, const char *const *argv, co
     }
     char magic[2] = {0};
     if (pread(fd, magic, 2, 0) == 2 && magic[0] == '#' && magic[1] == '!') {
-        int r = depth < 4 ? load_script(p, fd, abs, argv, envp, entry, sp, depth) : -MD_ELOOP;
+        int r = depth < 4 ? load_script(p, fd, abs, argv, envp, entry, sp, depth) : -PINGUIN_ELOOP;
         close(fd);
         return r;
     }
@@ -327,7 +327,7 @@ static int load(struct md_proc *p, const char *path, const char *const *argv, co
         bool is_x86 = (eh[EI_CLASS] == ELFCLASS64 && machine == EM_X86_64_L) ||
                       (eh[EI_CLASS] == ELFCLASS32_L && machine == EM_386_L);
         if (is_x86 && depth < 4) {
-            char x86_interp[MD_PATH_MAX];
+            char x86_interp[PINGUIN_PATH_MAX];
             if (get_x86_interp(x86_interp) && strcmp(abs, x86_interp) != 0) {
                 close(fd);
                 return load_wrapped(p, x86_interp, abs, argv, envp, entry, sp, depth + 1);
@@ -335,12 +335,12 @@ static int load(struct md_proc *p, const char *path, const char *const *argv, co
         }
     }
     image *exe = calloc(1, sizeof(*exe)), *interp = calloc(1, sizeof(*interp));
-    int r = !exe || !interp ? -MD_ENOMEM : read_headers(fd, exe);
-    if (!r) r = map_image(p, fd, exe, abs, MD_BRK_ROOM);
+    int r = !exe || !interp ? -PINGUIN_ENOMEM : read_headers(fd, exe);
+    if (!r) r = map_image(p, fd, exe, abs, PINGUIN_BRK_ROOM);
     close(fd);
     bool has_interp = !r && exe->interp[0];
     if (has_interp) {
-        char iabs[MD_PATH_MAX];
+        char iabs[PINGUIN_PATH_MAX];
         int ifd = open_guest(p, exe->interp, iabs);
         if (ifd < 0) r = ifd;
         else {
@@ -352,7 +352,7 @@ static int load(struct md_proc *p, const char *path, const char *const *argv, co
     if (!r) {
         snprintf(p->exe, sizeof(p->exe), "%s", abs);
         // The kernel starts brk on a page boundary; glibc's malloc asserts it.
-        p->brk_start = p->brk_cur = p->brk_end = (exe->load_end + md_mm_page() - 1) & ~(md_mm_page() - 1);
+        p->brk_start = p->brk_cur = p->brk_end = (exe->load_end + pinguin_mm_page() - 1) & ~(pinguin_mm_page() - 1);
         r = build_stack(p, exe, has_interp ? interp : NULL, path, argv, envp, sp);
         *entry = has_interp ? interp->base + interp->eh.e_entry : exe->base + exe->eh.e_entry;
     }
@@ -361,11 +361,11 @@ static int load(struct md_proc *p, const char *path, const char *const *argv, co
     return r;
 }
 
-static int load_script(struct md_proc *p, int fd, const char *path, const char *const *argv,
+static int load_script(struct pinguin_proc *p, int fd, const char *path, const char *const *argv,
                        const char *const *envp, uint64_t *entry, uint64_t *sp, int depth) {
     char line[256];
     ssize_t n = pread(fd, line, sizeof(line) - 1, 0);
-    if (n < 3) return -MD_ENOEXEC;
+    if (n < 3) return -PINGUIN_ENOEXEC;
     line[n] = '\0';
     char *nl = strchr(line, '\n');
     if (nl) *nl = '\0';
@@ -379,10 +379,10 @@ static int load_script(struct md_proc *p, int fd, const char *path, const char *
         char *end = arg + strlen(arg);
         while (end > arg && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) *--end = '\0';
     }
-    if (!*interp) return -MD_ENOEXEC;
+    if (!*interp) return -PINGUIN_ENOEXEC;
     size_t argc = count(argv);
     const char **nargv = calloc(argc + 4, sizeof(char *));
-    if (!nargv) return -MD_ENOMEM;
+    if (!nargv) return -PINGUIN_ENOMEM;
     size_t k = 0;
     nargv[k++] = interp;
     if (*arg) nargv[k++] = arg;
@@ -394,7 +394,7 @@ static int load_script(struct md_proc *p, int fd, const char *path, const char *
     return r;
 }
 
-int md_elf_load(struct md_proc *p, const char *guest_path, const char *const *argv, const char *const *envp,
+int pinguin_elf_load(struct pinguin_proc *p, const char *guest_path, const char *const *argv, const char *const *envp,
                 uint64_t *entry, uint64_t *sp) {
     return load(p, guest_path, argv, envp, entry, sp, 0);
 }

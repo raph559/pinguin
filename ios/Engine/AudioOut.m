@@ -4,7 +4,7 @@
 // delivers every 5 ms and the engine takes 10 to 20 ms at a time.
 #import <AVFoundation/AVFoundation.h>
 #import "AudioOut.h"
-#include "mdnative.h"
+#include "pinguin.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
@@ -55,7 +55,7 @@ static void stream_opened(int fd, void *context) {
 }
 
 void pinguin_audio_start(void) {
-    md_native_set_audio_sink(stream_opened, NULL);
+    pinguin_native_set_audio_sink(stream_opened, NULL);
     if (engine) {
         if (!engine.isRunning) [engine startAndReturnError:nil];
         return;

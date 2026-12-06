@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from native_helpers import BUILD, NATIVE, ROOT, build
-from test_native_x11 import CALLBACK, HEIGHT, WIDTH, mdlinux
+from test_native_x11 import CALLBACK, HEIGHT, WIDTH, pinguin_linux
 
 LIBS = ROOT / "usr/lib/aarch64-linux-gnu"
 VKCUBE = Path.home() / ".cache/pinguin/vulkan-tools/usr/bin/vkcube"
@@ -29,7 +29,7 @@ def host_vulkan(tmp):
     driver = Path(tmp) / "lvp.json"
     driver.write_text(json.dumps({"file_format_version": "1.0.0",
                                   "ICD": {"library_path": str(LIBS / "libvulkan_lvp.so"), "api_version": "1.3.0"}}))
-    return {"MD_TEST_VK": str(LIBS / "libvulkan.so.1"), "VK_DRIVER_FILES": str(driver)}
+    return {"PINGUIN_TEST_VK": str(LIBS / "libvulkan.so.1"), "VK_DRIVER_FILES": str(driver)}
 
 
 def colourful_pixels(data):
@@ -53,8 +53,8 @@ class VulkanTests(unittest.TestCase):
         fixture = BUILD / "vk/vk-orphan"
         subprocess.run(["make", "-s", "-C", str(NATIVE), str(fixture.relative_to(NATIVE))], check=True)
         shutil.copy2(fixture, ROOT / "opt/pinguin/vk/vk-orphan")
-        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
-            session = mdlinux(
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+            session = pinguin_linux(
                 [["/usr/bin/bash", "-c", script, "vk-orphan-test", *arguments]], env=["LD_LIBRARY_PATH=/opt/pinguin/vk"],
                 host_libs=ROOT, host_env={**host_vulkan(tmp), "LP_NUM_THREADS": "2"})
             try:
@@ -66,7 +66,7 @@ class VulkanTests(unittest.TestCase):
 
     def test_guest_exit_reclaims_only_its_own_vulkan_objects(self):
         (ROOT / "tmp").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="md-vk-lifetime-", dir=ROOT / "tmp") as coordination:
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-lifetime-", dir=ROOT / "tmp") as coordination:
             path = "/tmp/" + Path(coordination).name
             output = self.run_lifetime_probe("""
                 set -e
@@ -105,8 +105,8 @@ class VulkanTests(unittest.TestCase):
         self.assertIn("clean finished", output)
 
     def test_lists_and_uses_a_gpu(self):
-        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
-            session = mdlinux(
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+            session = pinguin_linux(
                 [["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "/opt/pinguin/vk/vkprobe"]],
                 env=[], options=[], host_libs=ROOT, host_env=host_vulkan(tmp))
             try:
@@ -118,10 +118,10 @@ class VulkanTests(unittest.TestCase):
         self.assertEqual(session.returncode, 0, output[-3000:])
 
     def test_graphics_work_waits_while_paused(self):
-        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
-            session = mdlinux(
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+            session = pinguin_linux(
                 [["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "/opt/pinguin/vk/vkprobe"]],
-                env=[], options=[], host_libs=ROOT, host_env={**host_vulkan(tmp), "MD_TEST_GPU_PAUSE": "8"})
+                env=[], options=[], host_libs=ROOT, host_env={**host_vulkan(tmp), "PINGUIN_TEST_GPU_PAUSE": "8"})
             try:
                 output = session.communicate(timeout=300)[0].decode(errors="replace")
             finally:
@@ -131,14 +131,14 @@ class VulkanTests(unittest.TestCase):
         self.assertLess(output.index("graphics work resumes"), output.index("filled 16384"), output[-3000:])
 
     def test_vkcube_draws_in_a_window(self):
-        said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", "300",
+        said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("PINGUIN_VK_WSI", "xcb"), "--width", "300",
                           "--height", "300"])
         self.assertIn("X11 readback ready for 300x300 swapchain image", said)
 
     def test_a_window_filling_the_screen_draws_without_an_app_to_show_it(self):
-        # Its frames would go to the app straight from the GPU; with no app (mdlinux) the first one has already
+        # Its frames would go to the app straight from the GPU; with no app (pinguin-linux) the first one has already
         # waited for its semaphores when it falls back to the X server.
-        said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("MD_VK_WSI", "xcb"), "--width", str(WIDTH),
+        said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("PINGUIN_VK_WSI", "xcb"), "--width", str(WIDTH),
                           "--height", str(HEIGHT)])
         self.assertIn("shown by the app from the GPU", said)
         self.assertIn(f"X11 readback ready for {WIDTH}x{HEIGHT} swapchain image", said)
@@ -155,11 +155,11 @@ class VulkanTests(unittest.TestCase):
 
     def test_a_refused_opengl_version_does_not_end_the_program(self):
         # As behind FEX's OpenGL bridge, where no handler of the program's hears the refusal (vk/guest_vulkan.c).
-        said = self.gldepth(["MD_VK_CARRY_ON=1"], ["ask-too-much"], b"gldepth: OpenGL 9.9")
+        said = self.gldepth(["PINGUIN_VK_CARRY_ON=1"], ["ask-too-much"], b"gldepth: OpenGL 9.9")
         self.assertIn("was refused, still running", said)
 
     def test_frames_of_a_window_filling_the_screen_go_to_the_app(self):
-        # mdlinux's presenter (MD_TEST_PRESENTER) stands for the app's: the first frame is shown on vkcube's thread,
+        # pinguin-linux's presenter (PINGUIN_TEST_PRESENTER) stands for the app's: the first frame is shown on vkcube's thread,
         # the others by the swapchain's shower while vkcube draws the next; then the swapchain goes away cleanly.
         for eager in (False, True):
             with self.subTest(eager_readback=eager):
@@ -173,18 +173,18 @@ class VulkanTests(unittest.TestCase):
                     self.assertNotIn("X11 readback ready", said)
 
     def direct_presentation(self, eager):
-        settings = ["MD_VK_EAGER_READBACK=1"] if eager else []
-        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
+        settings = ["PINGUIN_VK_EAGER_READBACK=1"] if eager else []
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
             for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
                 (ROOT / stale).unlink(missing_ok=True)
-            session = mdlinux(
+            session = pinguin_linux(
                 [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
                   "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
                   "tcp"],
-                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MD_VK_STATS=1", *settings, "/opt/pinguin/vk/vkcube",
+                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "PINGUIN_VK_STATS=1", *settings, "/opt/pinguin/vk/vkcube",
                   "--wsi", "xcb", "--width", str(WIDTH), "--height", str(HEIGHT), "--c", "160"]],
                 env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
-                host_env={**host_vulkan(tmp), "MD_TEST_PRESENTER": "1", "MD_NATIVE_LOG_EXITS": "all"})
+                host_env={**host_vulkan(tmp), "PINGUIN_TEST_PRESENTER": "1", "PINGUIN_NATIVE_LOG_EXITS": "all"})
             output = []
             reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
             reader.start()
@@ -202,10 +202,10 @@ class VulkanTests(unittest.TestCase):
 
     def gldepth(self, settings, arguments, last):
         """What gldepth says on an X screen, up to the line holding `last`."""
-        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
             for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
                 (ROOT / stale).unlink(missing_ok=True)
-            session = mdlinux(
+            session = pinguin_linux(
                 [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
                   "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
                   "tcp"],
@@ -235,18 +235,18 @@ class VulkanTests(unittest.TestCase):
         subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)],
                        check=True)
         rfb = C.CDLL(str(library))
-        rfb.md_rfb_new.argtypes, rfb.md_rfb_new.restype = [C.c_int], C.c_void_p
-        rfb.md_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
+        rfb.pinguin_rfb_new.argtypes, rfb.pinguin_rfb_new.restype = [C.c_int], C.c_void_p
+        rfb.pinguin_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
         for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
             (ROOT / stale).unlink(missing_ok=True)
         latest, output = [None], []
-        with tempfile.TemporaryDirectory(prefix="md-vk-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
             exported = Path(tmp) / "screen"
-            session = mdlinux(
+            session = pinguin_linux(
                 [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
                   "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
                   "tcp", "-AlwaysShared", "-nocursor"],
-                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MD_VK_STATS=1", *command]],
+                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "PINGUIN_VK_STATS=1", *command]],
                 env=["DISPLAY=:0"],
                 options=["--wait-unix", "/tmp/.X11-unix/X0", "--export-unix", f"/tmp/screen={exported}"],
                 host_libs=ROOT, host_env=host_vulkan(tmp))
@@ -260,28 +260,28 @@ class VulkanTests(unittest.TestCase):
                     time.sleep(0.5)
                 sock = socket.socket(socket.AF_UNIX)
                 sock.connect(str(exported))
-                client = rfb.md_rfb_new(sock.fileno())
+                client = rfb.pinguin_rfb_new(sock.fileno())
 
                 def frame(_, w, h, pixels):
                     latest[0] = C.string_at(pixels, w * h * 4)
 
                 callback = CALLBACK(frame)
                 threading.Thread(
-                    target=lambda: rfb.md_rfb_run(client, callback, None, C.create_string_buffer(256), 256),
+                    target=lambda: rfb.pinguin_rfb_run(client, callback, None, C.create_string_buffer(256), 256),
                     daemon=True).start()
                 deadline = time.monotonic() + 180
                 while not (latest[0] and colourful_pixels(latest[0]) > 200):
                     self.assertTrue(time.monotonic() < deadline and session.poll() is None,
                                     "nothing drawn: " + b"".join(output).decode(errors="replace")[-3000:])
                     time.sleep(1)
-                if os.environ.get("MD_VK_FRAME"):
-                    Path(os.environ["MD_VK_FRAME"]).write_bytes(latest[0])
+                if os.environ.get("PINGUIN_VK_FRAME"):
+                    Path(os.environ["PINGUIN_VK_FRAME"]).write_bytes(latest[0])
             finally:
                 session.terminate()
                 session.wait(timeout=30)
                 reader.join(timeout=5)
-                if os.environ.get("MD_VK_OUTPUT"):
-                    Path(os.environ["MD_VK_OUTPUT"]).write_bytes(b"".join(output))
+                if os.environ.get("PINGUIN_VK_OUTPUT"):
+                    Path(os.environ["PINGUIN_VK_OUTPUT"]).write_bytes(b"".join(output))
         return b"".join(output).decode(errors="replace")
 
 

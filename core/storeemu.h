@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-struct md_store {
+struct pinguin_store {
     uint64_t addr;
     unsigned len;            // bytes, at most 32 (a pair of q registers)
     uint8_t data[32];
@@ -17,6 +17,6 @@ struct md_store {
 // Decodes the store `word` with the registers it was about to run with: x0 to x30, sp, and the vector registers v
 // (NULL when the caller has not read them; a vector store then fails). False for anything else: loads, exclusives,
 // atomics, structure stores, cache maintenance.
-bool md_store_decode(uint32_t word, const uint64_t x[31], uint64_t sp, const __uint128_t *v, struct md_store *out);
+bool pinguin_store_decode(uint32_t word, const uint64_t x[31], uint64_t sp, const __uint128_t *v, struct pinguin_store *out);
 // Whether decoding `word` needs the vector registers.
-bool md_store_needs_vectors(uint32_t word);
+bool pinguin_store_needs_vectors(uint32_t word);

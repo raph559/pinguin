@@ -1,7 +1,7 @@
 // What FEX relies on to notice a PC program rewriting its code: it write-protects one 4 KiB page of memory that was
 // writable and executable, and on the next write there unprotects that page in its SIGSEGV handler. With larger host
 // pages the protection covers the neighbouring pages too, so a write to a neighbour must be reported as one to a
-// protected page (core/sys_mm.c). Run with 16 KiB pages (MD_NATIVE_PAGE_SIZE) and MD_NATIVE_SUBPAGE_FAULTS=1.
+// protected page (core/sys_mm.c). Run with 16 KiB pages (PINGUIN_NATIVE_PAGE_SIZE) and PINGUIN_NATIVE_SUBPAGE_FAULTS=1.
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>

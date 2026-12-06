@@ -1,4 +1,4 @@
-"""Runs guest programs through mdlinux under qemu-user for the native layer's integration tests."""
+"""Runs guest programs through pinguin-linux under qemu-user for the native layer's integration tests."""
 
 import os
 from pathlib import Path
@@ -8,9 +8,9 @@ import tempfile
 
 NATIVE = Path(__file__).resolve().parents[1]
 BUILD = NATIVE / "build/linux"
-ROOT = Path(os.environ.get("MD_ROOT", Path.home() / ".cache/pinguin/root"))
-SYSROOT = Path(os.environ.get("MD_SYSROOT", Path.home() / ".cache/pinguin/sysroot"))
-QEMU = os.environ.get("MD_QEMU", str(SYSROOT / "usr/bin/qemu-aarch64-static"))
+ROOT = Path(os.environ.get("PINGUIN_ROOT", Path.home() / ".cache/pinguin/root"))
+SYSROOT = Path(os.environ.get("PINGUIN_SYSROOT", Path.home() / ".cache/pinguin/sysroot"))
+QEMU = os.environ.get("PINGUIN_QEMU", str(SYSROOT / "usr/bin/qemu-aarch64-static"))
 
 
 def build():
@@ -19,7 +19,7 @@ def build():
 
 def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None, host_env=None):
     """Returns the CompletedProcess of `argv` run inside the guest root."""
-    command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(root)]
+    command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux"), "--root", str(root)]
     for item in env:
         command += ["--env", item]
     if cwd:
@@ -37,7 +37,7 @@ class TempRoot:
     """A small guest root holding copies of selected files from the full root."""
 
     def __init__(self):
-        self.path = Path(tempfile.mkdtemp(prefix="md-root-"))
+        self.path = Path(tempfile.mkdtemp(prefix="pinguin-root-"))
 
     def copy_from_root(self, guest_path):
         source = ROOT / guest_path.lstrip("/")

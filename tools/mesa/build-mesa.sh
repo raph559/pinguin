@@ -3,7 +3,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-cache=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin}
+cache=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 version=26.0.8
 sha256=caf1c0061a68e88dfa74967a7e780c0e85d65b6c4e334cd69095a5dc54ad78bc
 name=mesa-$version.tar.xz
@@ -85,6 +85,10 @@ stage=$work/stage/opt/pinguin/mesa
 test -e "$stage/lib/dri/zink_dri.so"
 test -e "$stage/lib/libGLX_mesa.so.0"
 cp "$work/src/docs/license.rst" "$stage/Mesa-license.rst"
+# Mesa reads its per-program settings from share/drirc.d and then etc/drirc under its prefix, and says it cannot
+# open the second when it is missing.
+mkdir -p "$stage/etc"
+printf '<?xml version="1.0"?>\n<driconf/>\n' > "$stage/etc/drirc"
 printf 'Mesa %s\n%s\nSHA256 %s\nPatch: tools/mesa/pinguin-async-present.patch\n' \
     "$version" "$source_url" "$sha256" > "$stage/Mesa-source.txt"
 if ((${#patches[@]})); then
@@ -96,6 +100,6 @@ fi
 printf 'Build: GCC 15 ARM64 cross, Meson release, Zink and softpipe; GLX/GBM, no bundled Vulkan or LLVM.\n' \
     >> "$stage/Mesa-source.txt"
 partial=$(mktemp "$output.XXXXXX")
-tar --sort=name --mtime=@0 --owner=1000 --group=1000 -cf "$partial" -C "$stage" lib Mesa-license.rst Mesa-source.txt
+tar --sort=name --mtime=@0 --owner=1000 --group=1000 -cf "$partial" -C "$stage" lib share etc Mesa-license.rst Mesa-source.txt
 mv "$partial" "$output"
 printf '%s\n' "$output"

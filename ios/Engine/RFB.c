@@ -17,13 +17,13 @@ static double monotonic_seconds(void) {
     return time.tv_sec + time.tv_nsec / 1e9;
 }
 
-static double frame_request_time(const MDRFB *client) {
+static double frame_request_time(const PinguinRFB *client) {
     return client->measure_frame_wait && atomic_load_explicit(client->measure_frame_wait, memory_order_relaxed) ?
         monotonic_seconds() : 0;
 }
 
-MDRFB *md_rfb_new(int fd) {
-    MDRFB *client = calloc(1, sizeof(*client));
+PinguinRFB *pinguin_rfb_new(int fd) {
+    PinguinRFB *client = calloc(1, sizeof(*client));
     if (client && pthread_mutex_init(&client->writer, NULL)) {
         free(client);
         return NULL;
@@ -32,7 +32,7 @@ MDRFB *md_rfb_new(int fd) {
     return client;
 }
 
-void md_rfb_free(MDRFB *client) {
+void pinguin_rfb_free(PinguinRFB *client) {
     pthread_mutex_destroy(&client->writer);
     free(client);
 }
@@ -60,7 +60,7 @@ static int discard(int fd, uint32_t count) {
     return 0;
 }
 
-static int transmit(MDRFB *client, const void *buffer, size_t count) {
+static int transmit(PinguinRFB *client, const void *buffer, size_t count) {
     const uint8_t *p = buffer;
     pthread_mutex_lock(&client->writer);
     while (count) {
@@ -78,14 +78,14 @@ static int transmit(MDRFB *client, const void *buffer, size_t count) {
     return count ? -1 : 0;
 }
 
-int md_rfb_pointer(MDRFB *client, uint16_t x, uint16_t y, uint8_t buttons) {
+int pinguin_rfb_pointer(PinguinRFB *client, uint16_t x, uint16_t y, uint8_t buttons) {
     uint8_t message[] = {5, buttons, 0, 0, 0, 0};
     put16(message + 2, x);
     put16(message + 4, y);
     return transmit(client, message, sizeof(message));
 }
 
-int md_rfb_key(MDRFB *client, uint32_t key, int pressed) {
+int pinguin_rfb_key(PinguinRFB *client, uint32_t key, int pressed) {
     const uint8_t message[] = {4, !!pressed, 0, 0, key >> 24, key >> 16, key >> 8, key};
     return transmit(client, message, sizeof(message));
 }
@@ -97,7 +97,7 @@ enum {
     RFB_ENCODING_DESKTOP_SIZE = 0xffffff21u,  // -223 (RFC 6143 section 7.8.2)
 };
 
-static int handshake(MDRFB *client, unsigned *width, unsigned *height) {
+static int handshake(PinguinRFB *client, unsigned *width, unsigned *height) {
     static const char version[] = "RFB 003.008\n";
     uint8_t data[256];
     int fd = client->fd;
@@ -131,7 +131,7 @@ static void expand_rgb565(uint8_t *restrict bgra, const uint8_t *restrict packed
     }
 }
 
-static int rectangles(MDRFB *client, uint8_t **pixels_out, uint8_t **packed_out,
+static int rectangles(PinguinRFB *client, uint8_t **pixels_out, uint8_t **packed_out,
                       unsigned *width_out, unsigned *height_out, int *resized_out) {
     int fd = client->fd;
     uint8_t header[12];
@@ -179,7 +179,7 @@ static int rectangles(MDRFB *client, uint8_t **pixels_out, uint8_t **packed_out,
     return 0;
 }
 
-int md_rfb_run(MDRFB *client, MDFrame frame, void *context, char *error, size_t error_size) {
+int pinguin_rfb_run(PinguinRFB *client, PinguinFrame frame, void *context, char *error, size_t error_size) {
     unsigned width = 0, height = 0;
     if (handshake(client, &width, &height)) {
         snprintf(error, error_size, "The Linux display did not complete the RFB handshake.");

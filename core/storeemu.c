@@ -7,7 +7,7 @@ static inline int64_t sext(uint64_t v, unsigned width) { return (int64_t)(v << (
 static uint64_t base_of(unsigned rn, const uint64_t x[31], uint64_t sp) { return rn == 31 ? sp : x[rn]; }
 
 // The bytes of a general-purpose register (xzr for 31), or of a vector register, little-endian.
-static bool put_reg(struct md_store *s, unsigned at, unsigned rt, unsigned len, bool simd, const uint64_t x[31],
+static bool put_reg(struct pinguin_store *s, unsigned at, unsigned rt, unsigned len, bool simd, const uint64_t x[31],
                     const __uint128_t *v) {
     if (simd) {
         if (!v) return false;
@@ -27,7 +27,7 @@ static uint64_t extend(uint64_t value, unsigned option) {
     }
 }
 
-bool md_store_decode(uint32_t w, const uint64_t x[31], uint64_t sp, const __uint128_t *v, struct md_store *s) {
+bool pinguin_store_decode(uint32_t w, const uint64_t x[31], uint64_t sp, const __uint128_t *v, struct pinguin_store *s) {
     memset(s, 0, sizeof(*s));
     s->writeback = -1;
     unsigned rt = bits(w, 4, 0), rn = bits(w, 9, 5);
@@ -106,7 +106,7 @@ bool md_store_decode(uint32_t w, const uint64_t x[31], uint64_t sp, const __uint
     return false;
 }
 
-bool md_store_needs_vectors(uint32_t w) {
+bool pinguin_store_needs_vectors(uint32_t w) {
     if ((w & 0x3ffffc00) == 0x089ffc00 || (w & 0x3fe00c00) == 0x19000000) return false;
     if ((w & 0x3b000000) == 0x39000000 || (w & 0x3b200000) == 0x38000000 || (w & 0x3b200c00) == 0x38200800 ||
         (w & 0x3a400000) == 0x28000000)

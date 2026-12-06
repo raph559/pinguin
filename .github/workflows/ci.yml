@@ -46,24 +46,24 @@ jobs:
           echo "$sha  $deb" | sha256sum --check --status
           dpkg-deb -x "$deb" /tmp/khr
 
-      - name: Build mdlinux, unit tests, guest ELFs, and GL and Vulkan forwarding libraries
+      - name: Build pinguin-linux, unit tests, guest ELFs, and GL and Vulkan forwarding libraries
         run: |
           make all \
-            MD_SYSROOT=/ \
-            MD_LD=/usr/bin/ld.lld \
-            MD_QEMU=qemu-aarch64-static \
-            MD_KHR=/tmp/khr/usr/include
+            PINGUIN_SYSROOT=/ \
+            PINGUIN_LD=/usr/bin/ld.lld \
+            PINGUIN_QEMU=qemu-aarch64-static \
+            PINGUIN_KHR=/tmp/khr/usr/include
 
       - name: Run unit tests (4 KiB host pages)
         run: |
           make check \
-            MD_SYSROOT=/ \
-            MD_QEMU=qemu-aarch64-static
+            PINGUIN_SYSROOT=/ \
+            PINGUIN_QEMU=qemu-aarch64-static
 
       - name: Run unit tests (16 KiB iOS page simulation)
         env:
-          MD_NATIVE_PAGE_SIZE: "16384"
+          PINGUIN_NATIVE_PAGE_SIZE: "16384"
         run: |
           make check \
-            MD_SYSROOT=/ \
-            MD_QEMU=qemu-aarch64-static
+            PINGUIN_SYSROOT=/ \
+            PINGUIN_QEMU=qemu-aarch64-static

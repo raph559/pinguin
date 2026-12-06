@@ -558,16 +558,16 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
     uint64_t done = 0;
     pthread_mutex_lock(&s->lock);
     while (done < frames) {
-        if (s->state == STATE_XRUN) { pthread_mutex_unlock(&s->lock); return done ? (long)done : -MD_EPIPE; }
+        if (s->state == STATE_XRUN) { pthread_mutex_unlock(&s->lock); return done ? (long)done : -PINGUIN_EPIPE; }
         if (s->state != STATE_PREPARED && s->state != STATE_RUNNING && s->state != STATE_PAUSED) {
             pthread_mutex_unlock(&s->lock);
-            return done ? (long)done : -MD_EBADFD;
+            return done ? (long)done : -PINGUIN_EBADFD;
         }
         uint64_t space = room(s);
         if (!space) {
             if (nonblock) break;
             pthread_mutex_unlock(&s->lock);
-            int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+            int r = pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
             if (r) return done ? (long)done : r;
             pthread_mutex_lock(&s->lock);
             struct timespec until;
@@ -587,7 +587,7 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
     }
     set_ready(s);
     pthread_mutex_unlock(&s->lock);
-    return done ? (long)done : -MD_EAGAIN;
+    return done ? (long)done : -PINGUIN_EAGAIN;
 }
 
 static long drain(struct stream *s) {
@@ -596,7 +596,7 @@ static long drain(struct stream *s) {
     if (s->state == STATE_RUNNING) s->state = STATE_DRAINING;
     while (s->state == STATE_DRAINING) {
         pthread_mutex_unlock(&s->lock);
-        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
         if (r) return r;
         pthread_mutex_lock(&s->lock);
         struct timespec until;
@@ -612,17 +612,17 @@ static long drain(struct stream *s) {
 }
 
 static long hw_params(struct stream *s, struct snd_pcm_hw_params *p) {
-    if (refine(p) < 0) return -MD_EINVAL;
+    if (refine(p) < 0) return -PINGUIN_EINVAL;
     // Choose what is still open, as the kernel does: first values, the largest buffer.
     struct snd_interval *in = p->intervals;
     for (int k = 0; k < 3; k++) m_set_only(&p->masks[k], m_first(&p->masks[k]));
     static const int order[] = {CHANNELS, RATE, PERIOD_SIZE, PERIODS};
     for (unsigned k = 0; k < sizeof(order) / sizeof(order[0]); k++) {
-        if (refine(p) < 0) return -MD_EINVAL;
+        if (refine(p) < 0) return -PINGUIN_EINVAL;
         struct snd_interval *i = &in[order[k]];
         if (!i_single(i)) { uint32_t v = i_value(i); *i = i_make(v, v, true); }
     }
-    if (refine(p) < 0 || !i_single(&in[BUFFER_SIZE])) return -MD_EINVAL;
+    if (refine(p) < 0 || !i_single(&in[BUFFER_SIZE])) return -PINGUIN_EINVAL;
     pthread_mutex_lock(&s->lock);
     s->format = m_first(&p->masks[P_FORMAT]);
     s->channels = i_value(&in[CHANNELS]);
@@ -644,7 +644,7 @@ static long hw_params(struct stream *s, struct snd_pcm_hw_params *p) {
     s->state = s->ring ? STATE_SETUP : STATE_OPEN;
     set_ready(s);
     pthread_mutex_unlock(&s->lock);
-    return s->ring ? 0 : -MD_ENOMEM;
+    return s->ring ? 0 : -PINGUIN_ENOMEM;
 }
 
 static void fill_info(struct snd_pcm_info *info, bool for_ctl_query) {
@@ -661,9 +661,9 @@ static void fill_info(struct snd_pcm_info *info, bool for_ctl_query) {
     info->subdevices_avail = active < MAX_STREAMS ? (uint32_t)(MAX_STREAMS - active) : 0;
 }
 
-long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long request, void *arg) {
+long pinguin_sound_pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned long request, void *arg) {
     struct stream *s = f->object;
-    bool nonblock = f->status_flags & MD_O_NONBLOCK;
+    bool nonblock = f->status_flags & PINGUIN_O_NONBLOCK;
     switch ((unsigned)request) {
     case PCM_IOCTL(IOC_R, 0x00, 4): *(int *)arg = 0x0002000e; return 0;  // protocol 2.0.14
     case PCM_IOCTL(IOC_R, 0x01, sizeof(struct snd_pcm_info)): fill_info(arg, false); return 0;
@@ -671,7 +671,7 @@ long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long requ
     case PCM_IOCTL(IOC_RW, 0x10, sizeof(struct snd_pcm_hw_params)): {
         struct snd_pcm_hw_params *p = arg;
         int r = refine(p);
-        if (r < 0) return -MD_EINVAL;
+        if (r < 0) return -PINGUIN_EINVAL;
         p->cmask = (uint32_t)r;
         return 0;
     }
@@ -685,7 +685,7 @@ long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long requ
     case PCM_IOCTL(IOC_RW, 0x13, sizeof(struct snd_pcm_sw_params)): {
         struct snd_pcm_sw_params *sw = arg;
         pthread_mutex_lock(&s->lock);
-        if (s->state == STATE_OPEN) { pthread_mutex_unlock(&s->lock); return -MD_EBADFD; }
+        if (s->state == STATE_OPEN) { pthread_mutex_unlock(&s->lock); return -PINGUIN_EBADFD; }
         s->avail_min = sw->avail_min ? sw->avail_min : 1;
         s->start_threshold = sw->start_threshold;
         s->stop_threshold = sw->stop_threshold;
@@ -702,12 +702,12 @@ long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long requ
         return 0;
     case PCM_IOCTL(IOC_R, 0x21, 8): {
         pthread_mutex_lock(&s->lock);
-        long r = s->state == STATE_XRUN ? -MD_EPIPE : 0;
+        long r = s->state == STATE_XRUN ? -PINGUIN_EPIPE : 0;
         *(int64_t *)arg = (int64_t)queued(s);
         pthread_mutex_unlock(&s->lock);
         return r;
     }
-    case PCM_IOCTL(IOC_NONE, 0x22, 0): return s->state == STATE_XRUN ? -MD_EPIPE : 0;
+    case PCM_IOCTL(IOC_NONE, 0x22, 0): return s->state == STATE_XRUN ? -PINGUIN_EPIPE : 0;
     case PCM_IOCTL(IOC_RW, 0x23, sizeof(struct snd_pcm_sync_ptr)): {
         struct snd_pcm_sync_ptr *sp = arg;
         pthread_mutex_lock(&s->lock);
@@ -727,7 +727,7 @@ long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long requ
     }
     case PCM_IOCTL(IOC_NONE, 0x40, 0):  // prepare
         pthread_mutex_lock(&s->lock);
-        if (s->state == STATE_OPEN) { pthread_mutex_unlock(&s->lock); return -MD_EBADFD; }
+        if (s->state == STATE_OPEN) { pthread_mutex_unlock(&s->lock); return -PINGUIN_EBADFD; }
         s->state = STATE_PREPARED;
         s->hw = s->appl = 0;
         s->phase = 1.0;
@@ -742,7 +742,7 @@ long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long requ
         return 0;
     case PCM_IOCTL(IOC_NONE, 0x42, 0):  // start
         pthread_mutex_lock(&s->lock);
-        if (s->state != STATE_PREPARED) { pthread_mutex_unlock(&s->lock); return -MD_EBADFD; }
+        if (s->state != STATE_PREPARED) { pthread_mutex_unlock(&s->lock); return -PINGUIN_EBADFD; }
         start_locked(s);
         set_ready(s);
         pthread_mutex_unlock(&s->lock);
@@ -770,12 +770,12 @@ long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long requ
     case PCM_IOCTL(IOC_W, 0x46, 8): case PCM_IOCTL(IOC_W, 0x49, 8): *(uint64_t *)arg = 0; return 0;  // rewind, forward
     case PCM_IOCTL(IOC_W, 0x50, sizeof(struct snd_xferi)): {
         struct snd_xferi *x = arg;
-        uint64_t buf = p ? md_mm_low_to_host(p, x->buf) : x->buf;
+        uint64_t buf = p ? pinguin_mm_low_to_host(p, x->buf) : x->buf;
         long r = write_frames(s, (const uint8_t *)(uintptr_t)buf, x->frames, nonblock);
         x->result = r;
         return r < 0 ? r : 0;
     }
-    case PCM_IOCTL(IOC_NONE, 0x47, 0): return -MD_ENOSYS;  // resume: never suspended
+    case PCM_IOCTL(IOC_NONE, 0x47, 0): return -PINGUIN_ENOSYS;  // resume: never suspended
     case PCM_IOCTL(IOC_NONE, 0x48, 0):  // xrun
         pthread_mutex_lock(&s->lock);
         if (s->state == STATE_RUNNING || s->state == STATE_PREPARED) s->state = STATE_XRUN;
@@ -785,18 +785,18 @@ long md_sound_pcm_ioctl(struct md_proc *p, struct md_file *f, unsigned long requ
         return 0;
     case PCM_IOCTL(IOC_R, 0x32, sizeof(struct snd_pcm_channel_info)): {  // where a channel lies in the buffer
         struct snd_pcm_channel_info *c = arg;
-        if (s->state == STATE_OPEN || c->channel >= s->channels) return -MD_EINVAL;
+        if (s->state == STATE_OPEN || c->channel >= s->channels) return -PINGUIN_EINVAL;
         c->offset = 0;
         c->first = c->channel * format_bits(s->format);
         c->step = s->frame_bytes * 8;
         return 0;
     }
-    case PCM_IOCTL(IOC_W, 0x60, 4): case PCM_IOCTL(IOC_NONE, 0x61, 0): return -MD_EINVAL;  // link, unlink
-    default: return -MD_ENOTTY;
+    case PCM_IOCTL(IOC_W, 0x60, 4): case PCM_IOCTL(IOC_NONE, 0x61, 0): return -PINGUIN_EINVAL;  // link, unlink
+    default: return -PINGUIN_ENOTTY;
     }
 }
 
-long md_sound_ctl_ioctl(struct md_file *f, unsigned long request, void *arg) {
+long pinguin_sound_ctl_ioctl(struct pinguin_file *f, unsigned long request, void *arg) {
     (void)f;
     switch ((unsigned)request) {
     case CTL_IOCTL(IOC_R, 0x00, 4): *(int *)arg = 0x00020007; return 0;  // protocol 2.0.7
@@ -820,13 +820,13 @@ long md_sound_ctl_ioctl(struct md_file *f, unsigned long request, void *arg) {
     case CTL_IOCTL(IOC_RW, 0x20, 4): case CTL_IOCTL(IOC_RW, 0x40, 4): *(int *)arg = -1; return 0;  // hwdep, midi: none
     case CTL_IOCTL(IOC_RW, 0x31, sizeof(struct snd_pcm_info)): {
         struct snd_pcm_info *info = arg;
-        if (info->device != 0 || info->stream != 0) return -MD_ENOENT;
+        if (info->device != 0 || info->stream != 0) return -PINGUIN_ENOENT;
         fill_info(info, true);
         return 0;
     }
     case CTL_IOCTL(IOC_W, 0x32, 4): return 0;  // prefer subdevice
     case CTL_IOCTL(IOC_R, 0xd1, 4): *(int *)arg = 0; return 0;  // power state: D0
-    default: return -MD_ENOTTY;
+    default: return -PINGUIN_ENOTTY;
     }
 }
 
@@ -855,13 +855,13 @@ static int socket_pair(int *guest, int *ours) {
 
 static void ctl_free(void *object) { close((int)(intptr_t)object - 1); }
 
-int md_sound_open(int device, int flags, struct md_file **out) {
+int pinguin_sound_open(int device, int flags, struct pinguin_file **out) {
     int guest, ours;
-    if (socket_pair(&guest, &ours)) return -MD_ENOMEM;
+    if (socket_pair(&guest, &ours)) return -PINGUIN_ENOMEM;
     struct stream *s = NULL;
-    if (device == MD_DEVICE_SND_PCM) {
+    if (device == PINGUIN_DEVICE_SND_PCM) {
         s = calloc(1, sizeof(*s));
-        if (!s) { close(guest); close(ours); return -MD_ENOMEM; }
+        if (!s) { close(guest); close(ours); return -PINGUIN_ENOMEM; }
         pthread_mutex_init(&s->lock, NULL);
         pthread_cond_init(&s->changed, NULL);
         s->poll_fd = dup(guest);
@@ -875,7 +875,7 @@ int md_sound_open(int device, int flags, struct md_file **out) {
         if (slot >= 0) {
             streams[slot] = s;
             atomic_fetch_add(&open_streams, 1);
-            if (shared_sink_fd < 0) shared_sink_fd = md_device_audio_stream();
+            if (shared_sink_fd < 0) shared_sink_fd = pinguin_device_audio_stream();
             if (!clock_started && !pthread_create(&clock_thread, NULL, clock_main, NULL)) {
                 pthread_detach(clock_thread);
                 clock_started = true;
@@ -889,16 +889,16 @@ int md_sound_open(int device, int flags, struct md_file **out) {
             free(s);
             close(guest);
             close(ours);
-            return -MD_EBUSY;
+            return -PINGUIN_EBUSY;
         }
     }
-    struct md_file *f = md_file_host(guest, flags & ~MD_O_CLOEXEC, device == MD_DEVICE_SND_PCM ? "/dev/snd/pcmC0D0p"
+    struct pinguin_file *f = pinguin_file_host(guest, flags & ~PINGUIN_O_CLOEXEC, device == PINGUIN_DEVICE_SND_PCM ? "/dev/snd/pcmC0D0p"
                                                                                                 : "/dev/snd/controlC0");
     if (!f) {
         if (s) stream_free(s);
         else close(ours);
         close(guest);
-        return -MD_ENOMEM;
+        return -PINGUIN_ENOMEM;
     }
     f->device = device;
     if (s) {

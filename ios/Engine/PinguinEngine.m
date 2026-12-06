@@ -7,7 +7,7 @@
 #include "RuntimeRoot.h"
 #include "host_gl.h"
 #include "host_vk.h"
-#include "mdnative.h"
+#include "pinguin.h"
 #include "dispatch.h"
 #include "host.h"
 #include "translate.h"
@@ -41,6 +41,8 @@ static NSString *const FEXRootPath = @"/home/deck/.fexroot";
 static NSString *const X86RootPath = @"/opt/pinguin/x86root";
 static NSString *const X86ToolsPath = @"/opt/pinguin/x86root/opt/tests";
 static NSString *const SteamRuntimePath = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
+// The crash reporter preloaded into x86 programs (selftest/x86crash.c).
+static NSString *const X86CrashPreload = @"FEX_ENV=LD_PRELOAD=/opt/pinguin/x86/crash.so";
 
 // env with Pinguin's own x86 root in place of the one made from Steam's runtime.
 static NSArray<NSString *> *with_x86_root(NSArray<NSString *> *env) {
@@ -85,15 +87,15 @@ static BOOL process_traced(void) {
 // Steam + Chromium (libcef.so) + V8 need ~220-250 MiB of translated ARM64 code, so 112 MiB thrashed ~1.6 full cache
 // flushes/s. core/translate.c still caps jit_bytes + pool at available/8 if headroom is tighter.
 static size_t jit_bytes(void) {
-    const char *fexJit = getenv("MD_NATIVE_FEX_JIT");
+    const char *fexJit = getenv("PINGUIN_NATIVE_FEX_JIT");
     if (!fexJit || strcmp(fexJit, "native")) return 384u << 20;
     return NSProcessInfo.processInfo.physicalMemory >= (6ull << 30) ? (288u << 20) : (112u << 20);
 }
-// The screen's highest refresh rate (120 with ProMotion): guest Vulkan presentation paces itself to it (MD_DISPLAY_HZ).
+// The screen's highest refresh rate (120 with ProMotion): guest Vulkan presentation paces itself to it (PINGUIN_DISPLAY_HZ).
 static NSInteger display_hz = 60;
 // The X screen's size when a session does not choose one: the phone's screen in landscape, all its pixels (2622x1206 on
 // an iPhone 16 Pro), times the render scale (the app's Render setting: NSUserDefaults "renderScale", in percent). A
-// Vulkan program's window that fills it goes to the display straight from the GPU (md_native_set_presenter), with no
+// Vulkan program's window that fills it goes to the display straight from the GPU (pinguin_native_set_presenter), with no
 // copy through the CPU, and the display scales it to the screen. Fewer pixels tell whether a game waits on them or on
 // its draw calls.
 static long native_width = 854, native_height = 480;
@@ -124,7 +126,7 @@ static NSString *const ZinkTilerTracking = @"ZINK_DEBUG=rp";
 // without ARB_shader_texture_lod (OptiFine's shader packs, 2026-12-03).
 static NSString *const GLSLExtensionsByDefault = @"force_glsl_extensions_warn=true";
 
-// Build 251's Zink eager flush (tools/mesa/patches/0010, MD_ZINK_EAGER_FLUSH) stays off: it left the GPU's gap of about
+// Build 251's Zink eager flush (tools/mesa/patches/0010, PINGUIN_ZINK_EAGER_FLUSH) stays off: it left the GPU's gap of about
 // 4 ms a game frame where it was (CHANGELOG, build 251).
 
 NSString *const PinguinLowInputLagKey = @"lowInputLag";
@@ -222,10 +224,10 @@ NSInteger PinguinGameRate(NSInteger shown, NSInteger factor) {
     return factor > 1 ? (shown + factor - 1) / factor : shown;
 }
 
-// The frames a second guest Vulkan presentation paces itself to (MD_DISPLAY_HZ): the screen's highest refresh rate, or
+// The frames a second guest Vulkan presentation paces itself to (PINGUIN_DISPLAY_HZ): the screen's highest refresh rate, or
 // less when the app's FPS button caps it (NSUserDefaults "maxFps"). A game that could draw more draws no more, so the GPU
 // does that much less work and the phone heats less. With frame generation, that rate divided by the multiplier (auto
-// starts at 2; the app changes the rate as it goes, md_native_set_pace): 27 with x3 for 80 shown.
+// starts at 2; the app changes the rate as it goes, pinguin_native_set_pace): 27 with x3 for 80 shown.
 static long frame_rate(void) {
     NSInteger shown = PinguinShownRate();
     if (PinguinFrameGeneration()) return (long)PinguinGameRate(shown, PinguinFactor(shown, PinguinFrameGenerationMultiplier()));
@@ -234,7 +236,7 @@ static long frame_rate(void) {
 
 @implementation PinguinEngine {
     NSString *_geometry;
-    _Atomic int _running;          // md_native_run calls in progress
+    _Atomic int _running;          // pinguin_native_run calls in progress
     _Atomic unsigned _generation;  // bumped by stop: clients of an older session do not start
     dispatch_source_t _stats;
     dispatch_queue_t _queue;
@@ -247,7 +249,7 @@ static long frame_rate(void) {
     if ((self = [super init])) _queue = dispatch_queue_create("pinguin.engine", DISPATCH_QUEUE_SERIAL);
     // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
     // debugger authorises at start.
-    setenv("MD_NATIVE_FEX_JIT", "native", 0);
+    setenv("PINGUIN_NATIVE_FEX_JIT", "native", 0);
     // Returns predicted again from 206 (core/translate.c emit_call; off from 167 to 205 after a hang on 166). The
     // translated code was found to do the same thing with or without; if a thread spins in FEX's code again, the
     // profile logs the x86 code it spins on ("spins with x86 rip").
@@ -261,12 +263,12 @@ static long frame_rate(void) {
     if (NSThread.isMainThread) readHz();
     else dispatch_sync(dispatch_get_main_queue(), readHz);
     // Two of FEX's largest code buffers (128 MiB) at once: the new one and the old one its idle threads still hold.
-    setenv("MD_NATIVE_FEX_JIT_MB", "272", 0);
+    setenv("PINGUIN_NATIVE_FEX_JIT_MB", "272", 0);
     // 90 shown a second (build 213) is 80 now: iOS gave 80 for it.
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if ([defaults integerForKey:@"maxFps"] == 90) [defaults setInteger:80 forKey:@"maxFps"];
     // The code memory now, while the debugger is attached, so StikDebug answers within seconds of the app opening and
-    // leaves, rather than at the first Play (md_native_run waits for this if a game starts first). Not without a
+    // leaves, rather than at the first Play (pinguin_native_run waits for this if a game starts first). Not without a
     // debugger: the first run reports that as before.
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -274,7 +276,7 @@ static long frame_rate(void) {
         code_memory = dispatch_group_create();
         dispatch_group_async(code_memory, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-            int status = md_native_prepare(jit_bytes());
+            int status = pinguin_native_prepare(jit_bytes());
             if (!status) code_memory_authorised = YES;
             fprintf(stderr, "Pinguin: code memory reserved and authorised as the app opened, in %.0f ms%s\n",
                     (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1e6, status ? " (it failed)" : "");
@@ -300,7 +302,7 @@ static long frame_rate(void) {
 
 // Every line says how long after the session's start it was written.
 - (NSString *)stamped:(NSString *)text {
-    return [NSString stringWithFormat:@"MD NATIVE [%.1f] %@", _began ? NSDate.date.timeIntervalSince1970 - _began : 0.0,
+    return [NSString stringWithFormat:@"PINGUIN [%.1f] %@", _began ? NSDate.date.timeIntervalSince1970 - _began : 0.0,
                                       text];
 }
 
@@ -324,11 +326,11 @@ static long frame_rate(void) {
 }
 
 - (void)dumpState {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ md_native_memory_report(); md_native_dump(); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ pinguin_native_memory_report(); pinguin_native_dump(); });
 }
 
 - (void)record:(NSString *)line {
-    NSString *text = [self stamped:[line hasPrefix:@"MD NATIVE "] ? [line substringFromIndex:10] : line];
+    NSString *text = [self stamped:[line hasPrefix:@"PINGUIN "] ? [line substringFromIndex:8] : line];
     @synchronized(self) { [_logFile writeData:[[text stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]]; }
 }
 
@@ -423,7 +425,7 @@ static long frame_rate(void) {
         while (stream && fgets(buffer, sizeof(buffer), stream)) {
             NSString *text = [[NSString alloc] initWithUTF8String:buffer] ?: @"(binary output)";
             NSString *trimmed = [text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
-            if ([trimmed hasPrefix:@"MD NATIVE "]) trimmed = [trimmed substringFromIndex:10];
+            if ([trimmed hasPrefix:@"PINGUIN "]) trimmed = [trimmed substringFromIndex:8];
             [self emit:trimmed];
         }
         if (stream) fclose(stream);
@@ -433,8 +435,8 @@ static long frame_rate(void) {
     for (NSUInteger i = 0; i < argv.count; i++) args[i] = argv[i].UTF8String;
     NSArray<NSString *> *base = @[@"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                   @"HOME=/home/deck", @"USER=deck", @"LANG=C.UTF-8", @"TERM=dumb",
-                                  [NSString stringWithFormat:@"MD_DISPLAY_HZ=%ld", frame_rate()],
-                                  @"MD_VK_DRIVER=kosmickrisp"];
+                                  [NSString stringWithFormat:@"PINGUIN_DISPLAY_HZ=%ld", frame_rate()],
+                                  @"PINGUIN_VK_DRIVER=kosmickrisp"];
     // An override replaces the base entry with the same name: glibc's getenv returns the first match.
     NSMutableArray<NSString *> *all = [NSMutableArray array];
     for (NSString *entry in base) {
@@ -447,13 +449,13 @@ static long frame_rate(void) {
     const char **env = calloc(all.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < all.count; i++) env[i] = all[i].UTF8String;
     int devnull = open("/dev/null", O_RDONLY);
-    md_native_config cfg = {
+    pinguin_native_config cfg = {
         .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = "/home/deck",
         .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = jit_bytes(), .x18_raw = raw,
     };
     engine_started = YES;
     _running++;
-    int status = md_native_run(&cfg);
+    int status = pinguin_native_run(&cfg);
     _running--;
     close(out[1]);
     close(devnull);
@@ -509,7 +511,7 @@ static long frame_rate(void) {
     status = [self run:@[@"/opt/pinguin/nativejit"] root:root x18Raw:NO];
     [self emit:[NSString stringWithFormat:@"%@ FEX code run as it is: status %d", status ? @"FAIL" : @"PASS", status]];
     char jit[400];
-    md_jit_report(jit, sizeof(jit));
+    pinguin_jit_report(jit, sizeof(jit));
     if (jit[0]) [self emit:@(jit)];
 }
 
@@ -593,7 +595,7 @@ static long frame_rate(void) {
     dispatch_block_t watchdog = dispatch_block_create(0, ^{
         killed = YES;
         [self emit:[NSString stringWithFormat:@"FAIL FEX test: still running after %d s, killing it", limit]];
-        md_native_kill_all();
+        pinguin_native_kill_all();
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, limit * NSEC_PER_SEC),
                    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), watchdog);
@@ -620,13 +622,13 @@ static long frame_rate(void) {
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
         if (root && [self registerHostGraphics]) {
             // The engine reads these from the app's own environment, once per launch.
-            setenv("MD_NATIVE_LOG_EXITS", "1", 1);
-            setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
+            setenv("PINGUIN_NATIVE_LOG_EXITS", "1", 1);
+            setenv("PINGUIN_NATIVE_TRACE_ERRORS", "1", 1);
             dispatch_block_t watchdog = dispatch_block_create(0, ^{
                 [self emit:@"FAIL Vulkan: still running after 45 s, killing it"];
                 [self dumpState];
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
-                               dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ md_native_kill_all(); });
+                               dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ pinguin_native_kill_all(); });
             });
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC),
                            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), watchdog);
@@ -667,8 +669,9 @@ static long frame_rate(void) {
     if (glx) [env addObjectsFromArray:glx_environment(libraries, settings)];
     else [env addObject:[@"LD_LIBRARY_PATH=" stringByAppendingString:libraries]];
     [env addObjectsFromArray:@[
-        // An x86 program that dies says where (FEX's own ARM64 loader ignores this, with a message).
-        @"LD_PRELOAD=/opt/pinguin/x86/crash.so",
+        // An x86 program that dies says where. FEX sets it for the x86 programs only (its Env option): ARM64
+        // programs in the session, FEX among them, would each say they cannot preload it.
+        X86CrashPreload,
         glx ? @"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json" : @"FEX_THUNKCONFIG=/opt/pinguin/x86/thunks.json",
         [NSString stringWithFormat:@"FEX_THUNKHOSTLIBS=%@/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks", FEXDirectory],
         [NSString stringWithFormat:@"FEX_THUNKGUESTLIBS=%@/usr/share/fex-emu/GuestThunks", FEXDirectory]]];
@@ -785,7 +788,7 @@ static long frame_rate(void) {
     [self runFEX:@"x86 crash report (crashes on purpose)"
             argv:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"], @"/opt/pinguin/x86nullcall"]
           status:139 root:root env:env limit:45];
-    md_native_kill_all();
+    pinguin_native_kill_all();
     dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
 }
 
@@ -809,8 +812,8 @@ static long frame_rate(void) {
         }
         if (root) {
             // The engine reads these from the app's own environment, once per launch.
-            setenv("MD_NATIVE_LOG_EXITS", "1", 1);
-            setenv("MD_NATIVE_TRACE_ERRORS", "1", 1);
+            setenv("PINGUIN_NATIVE_LOG_EXITS", "1", 1);
+            setenv("PINGUIN_NATIVE_TRACE_ERRORS", "1", 1);
             [self checkFaultSignals:root];
             char low[512];
             pinguin_probe_low_memory(low, sizeof(low));
@@ -876,7 +879,7 @@ static long frame_rate(void) {
                 running = NO;
                 if (self->_stats) { dispatch_source_cancel(self->_stats); self->_stats = nil; }
             }
-            md_native_kill_all();
+            pinguin_native_kill_all();
             dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
         }
         [self emit:@"FEX test finished"];
@@ -890,21 +893,21 @@ static long frame_rate(void) {
 - (void)stopWithDone:(void (^)(void))done {
     _generation++;
     pinguin_gamepad_release();
-    md_native_set_x86_interp(NULL);
-    md_native_clear_exec_redirects();
-    md_jit_trace_compiler(false);
-    md_vk_set_pass_options(0, 0);
+    pinguin_native_set_x86_interp(NULL);
+    pinguin_native_clear_exec_redirects();
+    pinguin_jit_trace_compiler(false);
+    pinguin_vk_set_pass_options(0, 0);
     if (_stats) { dispatch_source_cancel(_stats); _stats = nil; }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDate *start = NSDate.date;
         // SIGQUIT first: Java answers it with every thread's stack in the log, which shows what a slow program does.
         // Programs that do not handle it end on it.
         if (self->_running > 0) {
-            md_native_signal_all(3);
+            pinguin_native_signal_all(3);
             for (int waited = 0; waited < 30 && self->_running > 0; waited++) usleep(100 * 1000);
         }
         while (self->_running > 0 && -start.timeIntervalSinceNow < 30) {
-            md_native_kill_all();
+            pinguin_native_kill_all();
             usleep(200 * 1000);
         }
         if (self->_running) {
@@ -918,10 +921,10 @@ static long frame_rate(void) {
                                      vm.phys_footprint >> 20, vm.internal >> 20, vm.compressed >> 20,
                                      (unsigned long long)(MTLCreateSystemDefaultDevice().currentAllocatedSize >> 20)];
             [self emit:status];
-            md_native_memory_report();
+            pinguin_native_memory_report();
         }
         self->_geometry = nil;
-        md_profile_set_pc_sampling(true);
+        pinguin_profile_set_pc_sampling(true);
         dispatch_async(dispatch_get_main_queue(), done);
     });
 }
@@ -963,10 +966,10 @@ static void release_metal_heap_texture(void *mtl_texture) {
 // /opt/pinguin/vk with KosmicKrisp (Mesa's Vulkan 1.4 Metal 4 ICD). Returns NO without ANGLE.
 - (BOOL)registerHostGraphics {
     static void *egl, *gles, *kosmickrisp;
-    static const md_native_hostcall *glTable;
+    static const pinguin_native_hostcall *glTable;
     static size_t glCount;
     static BOOL vulkanRegistered;
-    md_native_set_fast_hostcall_timing(!(self.benchSettings & PinguinBenchLightCounters));
+    pinguin_native_set_fast_hostcall_timing(!(self.benchSettings & PinguinBenchLightCounters));
     NSString *frameworks = NSBundle.mainBundle.privateFrameworksPath;
     if (!egl || !gles) {
         egl = dlopen([frameworks stringByAppendingPathComponent:@"EGL.framework/EGL"].fileSystemRepresentation, RTLD_NOW);
@@ -976,8 +979,8 @@ static void release_metal_heap_texture(void *mtl_texture) {
             [self emit:[NSString stringWithFormat:@"FAIL gl: cannot open ANGLE (%s)", dlerror()]];
             return NO;
         }
-        glTable = md_gl_host_table(egl, gles, &glCount);
-        md_vk_set_metal_heap_bridge(make_metal_heap_texture, release_metal_heap_texture);
+        glTable = pinguin_gl_host_table(egl, gles, &glCount);
+        pinguin_vk_set_metal_heap_bridge(make_metal_heap_texture, release_metal_heap_texture);
     }
     if (vulkanRegistered) return YES;
     if (!kosmickrisp) {
@@ -989,10 +992,10 @@ static void release_metal_heap_texture(void *mtl_texture) {
             [self emit:[NSString stringWithFormat:@"FAIL vulkan: cannot open KosmicKrisp (%s)", dlerror()]];
     }
     size_t count = glCount;
-    const md_native_hostcall *table = kosmickrisp ? md_vk_host_table(kosmickrisp, glTable, glCount, &count) : glTable;
-    md_native_set_hostcalls(table, count);
+    const pinguin_native_hostcall *table = kosmickrisp ? pinguin_vk_host_table(kosmickrisp, glTable, glCount, &count) : glTable;
+    pinguin_native_set_hostcalls(table, count);
     if (kosmickrisp) {
-        md_native_set_fast_hostcalls(md_vk_fast_hostcalls(), count);
+        pinguin_native_set_fast_hostcalls(pinguin_vk_fast_hostcalls(), count);
         [self emit:@"vulkan driver: kosmickrisp"];
         vulkanRegistered = YES;
     }
@@ -1063,7 +1066,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
         });
         int fd = -1;
         for (int attempt = 0; attempt < 600 && fd < 0; attempt++) {
-            fd = md_native_connect_unix("/tmp/screen");
+            fd = pinguin_native_connect_unix("/tmp/screen");
             if (fd < 0) usleep(100 * 1000);
         }
         if (fd < 0) { [self emit:@"FAIL display: the X server did not open its RFB socket"]; return; }
@@ -1072,13 +1075,13 @@ static void release_metal_heap_texture(void *mtl_texture) {
         [self emit:@"display connected"];
         int x11 = -1;
         for (int attempt = 0; attempt < 600 && x11 < 0; attempt++) {
-            x11 = md_native_connect_unix("/tmp/.X11-unix/X0");
+            x11 = pinguin_native_connect_unix("/tmp/.X11-unix/X0");
             if (x11 < 0) usleep(100 * 1000);
         }
         if (x11 >= 0) close(x11);
         // Keyboard and mouse input by XTEST, for a controller standing in for them (Gamepad.m).
         if (x11 >= 0) {
-            if (md_native_x11_input_open("/tmp/.X11-unix/X0") != 0)
+            if (pinguin_native_x11_input_open("/tmp/.X11-unix/X0") != 0)
                 [self emit:@"controller as keyboard and mouse: the X server did not answer"];
             else
                 pinguin_gamepad_session_opened();
@@ -1212,14 +1215,14 @@ static void release_metal_heap_texture(void *mtl_texture) {
 - (void)startStatsFollowing:(NSString *)follow {
     BOOL drawCounters = !(self.benchSettings & PinguinBenchLightCounters);
     if (_stats) return;
-    __block uint64_t last_syscalls = md_stats.syscall_exits, last_blocks = md_stats.blocks_translated;
-    __block uint64_t last_pages = md_stats.pages_invalidated, last_dropped = md_stats.blocks_invalidated;
-    __block uint64_t last_translate = md_stats.translate_ns, last_cpu = 0, last_lookups = md_stats.lookup_exits;
-    __block uint64_t last_wait = md_stats.lock_wait_ns, last_emit = md_stats.emit_ns, last_watch = md_stats.watch_ns;
-    __block uint64_t last_faults = md_stats.write_faults, last_fault_ns = md_stats.write_fault_ns;
-    __block uint64_t last_remade = md_stats.remade;
-    __block uint64_t last_ic_lines = md_stats.ic_lines, last_ic_blocks = md_stats.ic_blocks;
-    __block uint64_t last_smc = md_stats.smc_faults, last_smc_near = md_stats.smc_neighbour_faults;
+    __block uint64_t last_syscalls = pinguin_stats.syscall_exits, last_blocks = pinguin_stats.blocks_translated;
+    __block uint64_t last_pages = pinguin_stats.pages_invalidated, last_dropped = pinguin_stats.blocks_invalidated;
+    __block uint64_t last_translate = pinguin_stats.translate_ns, last_cpu = 0, last_lookups = pinguin_stats.lookup_exits;
+    __block uint64_t last_wait = pinguin_stats.lock_wait_ns, last_emit = pinguin_stats.emit_ns, last_watch = pinguin_stats.watch_ns;
+    __block uint64_t last_faults = pinguin_stats.write_faults, last_fault_ns = pinguin_stats.write_fault_ns;
+    __block uint64_t last_remade = pinguin_stats.remade;
+    __block uint64_t last_ic_lines = pinguin_stats.ic_lines, last_ic_blocks = pinguin_stats.ic_blocks;
+    __block uint64_t last_smc = pinguin_stats.smc_faults, last_smc_near = pinguin_stats.smc_neighbour_faults;
     __block BOOL dumped = NO;
     struct rusage first;
     if (!getrusage(RUSAGE_SELF, &first))
@@ -1248,16 +1251,16 @@ static void release_metal_heap_texture(void *mtl_texture) {
             [file closeFile];
         }
         if (++tick % 5) return;
-        if (tick % 30 == 0) md_native_memory_report();  // every minute
+        if (tick % 30 == 0) pinguin_native_memory_report();  // every minute
         task_vm_info_data_t info;
         mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
         long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS ?
             (long long)info.phys_footprint : -1;
-        uint64_t syscalls = md_stats.syscall_exits, blocks = md_stats.blocks_translated;
-        uint64_t pages = md_stats.pages_invalidated, dropped = md_stats.blocks_invalidated;
+        uint64_t syscalls = pinguin_stats.syscall_exits, blocks = pinguin_stats.blocks_translated;
+        uint64_t pages = pinguin_stats.pages_invalidated, dropped = pinguin_stats.blocks_invalidated;
         // CPU time of the whole app (all cores) against the time spent translating: whether the translator or
         // the translated code itself is what keeps the phone busy.
-        uint64_t translate = md_stats.translate_ns, cpu = last_cpu;
+        uint64_t translate = pinguin_stats.translate_ns, cpu = last_cpu;
         struct rusage use;
         if (!getrusage(RUSAGE_SELF, &use))
             cpu = ((uint64_t)use.ru_utime.tv_sec + (uint64_t)use.ru_stime.tv_sec) * 1000000000u +
@@ -1268,10 +1271,10 @@ static void release_metal_heap_texture(void *mtl_texture) {
             NSDate.date.timeIntervalSince1970 - self->_began > 30) {
             dumped = YES;
             [self emit:@"quiet: dumping what the threads are waiting in"];
-            md_native_dump();
+            pinguin_native_dump();
         }
         // Lookups are indirect branches and returns that missed the 4096-entry table and left translated code.
-        uint64_t lookups = md_stats.lookup_exits;
+        uint64_t lookups = pinguin_stats.lookup_exits;
         [self emit:[NSString stringWithFormat:@"cpu: %llu%% of a core, translating %llu%% of a core; "
                                               @"%llu dispatcher lookups/s",
                                               (cpu - last_cpu) / 100000000u, (translate - last_translate) / 100000000u,
@@ -1283,13 +1286,13 @@ static void release_metal_heap_texture(void *mtl_texture) {
         [self emit:[NSString stringWithFormat:@"cache: %llu MB used, %llu far chains, reserved in %llu ms; "
                                               @"%llu of %llu blocks with a fast check entry; addresses %llu near, "
                                               @"%llu far",
-                                              (uint64_t)md_cache_used() >> 20, md_stats.far_chains,
-                                              md_stats.cache_init_ms, md_stats.fast_checks,
-                                              md_stats.blocks_translated, md_stats.near_addresses,
-                                              md_stats.far_addresses]];
+                                              (uint64_t)pinguin_cache_used() >> 20, pinguin_stats.far_chains,
+                                              pinguin_stats.cache_init_ms, pinguin_stats.fast_checks,
+                                              pinguin_stats.blocks_translated, pinguin_stats.near_addresses,
+                                              pinguin_stats.far_addresses]];
         // Where translation time goes: waiting for the translator's lock, translating while holding it, and of
         // that, write-protecting the source pages. A busy lock is what translating in parallel would help.
-        uint64_t wait = md_stats.lock_wait_ns, emit = md_stats.emit_ns, watch = md_stats.watch_ns;
+        uint64_t wait = pinguin_stats.lock_wait_ns, emit = pinguin_stats.emit_ns, watch = pinguin_stats.watch_ns;
         [self emit:[NSString stringWithFormat:@"translator: lock wait %llu%%, translating %llu%% (watching pages "
                                               @"%llu%%) of a core",
                                               (wait - last_wait) / 100000000u, (emit - last_emit) / 100000000u,
@@ -1304,49 +1307,49 @@ static void release_metal_heap_texture(void *mtl_texture) {
         // those translations, which are made again when the code runs.
         // What iOS still gives: free address space (an app without the increased memory limit gets far less: on
         // an iPad, 6 GiB above iOS's guard against 64 on an iPhone) and memory before it ends the app.
-        uint64_t va_free, va_largest, left = md_host_memory_available();
-        md_host_va_free(&va_free, &va_largest);
+        uint64_t va_free, va_largest, left = pinguin_host_memory_available();
+        pinguin_host_va_free(&va_free, &va_largest);
         [self emit:[NSString stringWithFormat:@"busy: %llu syscalls/s, %llu new blocks/s, %llu code pages/s "
                                               @"invalidated (%llu blocks/s); footprint %lld MB, cache resets %llu "
                                               @"(%llu full, %llu map); address space free %llu MiB (largest %llu), "
                                               @"memory left %@",
                                               (syscalls - last_syscalls) / 10, (blocks - last_blocks) / 10,
                                               (pages - last_pages) / 10, (dropped - last_dropped) / 10,
-                                              footprint >> 20, md_stats.resets, md_stats.resets_space,
-                                              md_stats.resets_map, va_free >> 20, va_largest >> 20,
+                                              footprint >> 20, pinguin_stats.resets, pinguin_stats.resets_space,
+                                              pinguin_stats.resets_map, va_free >> 20, va_largest >> 20,
                                               left == UINT64_MAX ? @"unlimited"
                                                                  : [NSString stringWithFormat:@"%llu MB", left >> 20]]];
         // When the last reset came, on the log's clock, and how long the threads stood still for it (each reset
         // then translates everything again: a likely freeze).
-        if (md_stats.resets) {
+        if (pinguin_stats.resets) {
             struct timespec mono;
             clock_gettime(CLOCK_MONOTONIC, &mono);
-            double ago = ((double)mono.tv_sec * 1000 + mono.tv_nsec / 1e6 - (double)md_stats.reset_at_ms) / 1000;
+            double ago = ((double)mono.tv_sec * 1000 + mono.tv_nsec / 1e6 - (double)pinguin_stats.reset_at_ms) / 1000;
             [self emit:[NSString stringWithFormat:@"last cache reset at %.1f s, threads held %.1f ms",
                                                   NSDate.date.timeIntervalSince1970 - self->_began - ago,
-                                                  md_stats.reset_wait_us / 1000.0]];
+                                                  pinguin_stats.reset_wait_us / 1000.0]];
         }
         // Where guest threads waited in host functions (Vulkan on MoltenVK): a pipeline compiled on first use, or a
         // long wait for the GPU, holds up the frame.
         char calls[400];
-        md_native_hostcall_report(calls, sizeof(calls), md_vk_host_call_name);
+        pinguin_native_hostcall_report(calls, sizeof(calls), pinguin_vk_host_call_name);
         if (calls[0]) [self emit:[@"host calls, 10 s: " stringByAppendingString:@(calls)]];
         // What the frames ask of the GPU besides pixels: submits, passes and what those load and store, barriers.
         char vk[1536];
         if (drawCounters && calls[0]) {
-            md_vk_call_report(vk, sizeof(vk), 10);
+            pinguin_vk_call_report(vk, sizeof(vk), 10);
             if (vk[0]) [self emit:@(vk)];
-            md_vk_store_report(vk, sizeof(vk), 10);
+            pinguin_vk_store_report(vk, sizeof(vk), 10);
             if (vk[0]) [self emit:@(vk)];
-            while (md_vk_pass_trace_line(vk, sizeof(vk))) [self emit:@(vk)];
+            while (pinguin_vk_pass_trace_line(vk, sizeof(vk))) [self emit:@(vk)];
         }
         char jit[400];
-        md_jit_report(jit, sizeof(jit));
+        pinguin_jit_report(jit, sizeof(jit));
         if (jit[0]) [self emit:@(jit)];
-        md_jit_compiler_report(jit, sizeof(jit));
+        pinguin_jit_compiler_report(jit, sizeof(jit));
         if (jit[0]) [self emit:@(jit)];
-        uint64_t faults = md_stats.write_faults, fault_ns = md_stats.write_fault_ns, remade = md_stats.remade;
-        uint64_t ic_lines = md_stats.ic_lines, ic_blocks = md_stats.ic_blocks;
+        uint64_t faults = pinguin_stats.write_faults, fault_ns = pinguin_stats.write_fault_ns, remade = pinguin_stats.remade;
+        uint64_t ic_lines = pinguin_stats.ic_lines, ic_blocks = pinguin_stats.ic_blocks;
         [self emit:[NSString stringWithFormat:@"churn: %llu write faults/s (%llu%% of a core in their handling), "
                                               @"%llu blocks/s translated again unchanged; %llu code lines/s cleaned "
                                               @"(ic ivau), %llu blocks/s retired by them",
@@ -1357,13 +1360,13 @@ static void release_metal_heap_texture(void *mtl_texture) {
         last_ic_blocks = ic_blocks;
         // FEX's own view of code changes: writes to x86 code it protected, and writes next to it on the same host
         // page that it is told about as writes to that code (it drops and compiles that code again).
-        uint64_t smc = md_stats.smc_faults, smc_near = md_stats.smc_neighbour_faults;
+        uint64_t smc = pinguin_stats.smc_faults, smc_near = pinguin_stats.smc_neighbour_faults;
         [self emit:[NSString stringWithFormat:@"x86 code writes: %llu/s to protected code, %llu/s next to it",
                                               (smc - last_smc) / 10, (smc_near - last_smc_near) / 10]];
         last_smc = smc;
         last_smc_near = smc_near;
         // Which guest threads used the processor, by the name the program gave them.
-        md_native_thread_report();
+        pinguin_native_thread_report();
         last_faults = faults;
         last_fault_ns = fault_ns;
         last_remade = remade;
@@ -1397,7 +1400,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
 
 - (void)startSteamWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     // Process exits with their program names: the client restarts helpers that fail.
-    setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    setenv("PINGUIN_NATIVE_LOG_EXITS", "1", 1);
     _geometry = self.steamGeometry ?: @"1280x800";  // the Steam Deck's screen, which this client build targets
     NSString *steam = @"/home/deck/.local/share/Steam";
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
@@ -1414,12 +1417,12 @@ static void release_metal_heap_texture(void *mtl_texture) {
                             // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
                             // V8 keeps its JIT: --jitless (build 30) took the sign-in window from 2 min 42 s
                             // to 4 min 46 s after Steam started.
-                            @"MD_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --disable-smooth-scrolling --disable-background-networking --disable-component-update --disable-features=MediaRouter,OptimizationHints,Translate",
+                            @"PINGUIN_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --disable-smooth-scrolling --disable-background-networking --disable-component-update --disable-features=MediaRouter,OptimizationHints,Translate",
                             // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
                             // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
                             @"MALLOC_ARENA_MAX=2",
-                            useMesa ? @"MD_PINGUIN_MESA=1" : @"MD_PINGUIN_MESA=0",
-                            PinguinLowInputLag() ? @"MD_PINGUIN_LOW_INPUT_LAG=1" : @"MD_PINGUIN_LOW_INPUT_LAG=0",
+                            useMesa ? @"PINGUIN_MESA=1" : @"PINGUIN_MESA=0",
+                            PinguinLowInputLag() ? @"PINGUIN_LOW_INPUT_LAG=1" : @"PINGUIN_LOW_INPUT_LAG=0",
                             [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/steamrtarm64:%@/steamrtarm64/panorama", steam, steam]]
                        gl:YES
                   prepare:^BOOL(NSURL *prepared) {
@@ -1441,13 +1444,13 @@ static void release_metal_heap_texture(void *mtl_texture) {
                       [self startFEXServer:prepared env:fexEnv group:dispatch_group_create()];
                       // Transparent x86/x86-64 binfmt_misc + compat-tool redirect so Steam -> Play runs unmodified
                       // games (both SteamLinuxRuntime_* and "native") through Pinguin's FEX, KosmicKrisp and Zink.
-                      md_native_set_x86_interp("/opt/pinguin/steam-bin/x86-exec");
-                      md_native_clear_exec_redirects();
-                      md_native_add_exec_redirect("/FEX-Emu/fex-compat-tool", "/opt/pinguin/steam-bin/compat-exec");
-                      md_native_add_exec_redirect("/_v2-entry-point", "/opt/pinguin/steam-bin/compat-exec");
-                      md_native_add_exec_redirect("/scout-on-soldier-entry-point-v2", "/opt/pinguin/steam-bin/compat-exec");
-                      md_native_add_exec_redirect("/pressure-vessel-wrap", "/opt/pinguin/steam-bin/compat-exec");
-                      md_native_add_exec_redirect("/FEX-Emu/usr/bin/FEX", "/opt/pinguin/steam-bin/compat-exec");
+                      pinguin_native_set_x86_interp("/opt/pinguin/steam-bin/x86-exec");
+                      pinguin_native_clear_exec_redirects();
+                      pinguin_native_add_exec_redirect("/FEX-Emu/fex-compat-tool", "/opt/pinguin/steam-bin/compat-exec");
+                      pinguin_native_add_exec_redirect("/_v2-entry-point", "/opt/pinguin/steam-bin/compat-exec");
+                      pinguin_native_add_exec_redirect("/scout-on-soldier-entry-point-v2", "/opt/pinguin/steam-bin/compat-exec");
+                      pinguin_native_add_exec_redirect("/pressure-vessel-wrap", "/opt/pinguin/steam-bin/compat-exec");
+                      pinguin_native_add_exec_redirect("/FEX-Emu/usr/bin/FEX", "/opt/pinguin/steam-bin/compat-exec");
                       [self emit:@"Steam x86 launch chain ready (binfmt + compat-exec + KosmicKrisp/Zink)"];
                       return YES;
                   }
@@ -1459,7 +1462,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
 - (void)startCubeWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     [self startX11Clients:@[@[@"/opt/pinguin/vk/vkcube", @"--wsi", @"xcb", @"--width", @"360", @"--height", @"360"]]
-                      env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk", @"MD_VK_STATS=1"] gl:YES line:line attach:attach];
+                      env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk", @"PINGUIN_VK_STATS=1"] gl:YES line:line attach:attach];
 }
 
 - (PinguinBenchSettings)defaultGLXSettings {
@@ -1487,8 +1490,8 @@ static void release_metal_heap_texture(void *mtl_texture) {
     // Mutable: before Steam's runtime is installed, prepare puts the app's x86 root in it.
     NSMutableArray<NSString *> *env = [[[self fexGraphicsEnvironment:YES settings:settings]
                                          arrayByAddingObject:@"LIBGL_DEBUG=verbose"] mutableCopy];
-    // The ARM64 programs: none of FEX's libraries, nor the x86 crash reporter.
-    NSArray<NSString *> *arm = [@[@"/usr/bin/env", @"-u", @"LD_PRELOAD"]
+    // The ARM64 programs: none of FEX's libraries.
+    NSArray<NSString *> *arm = [@[@"/usr/bin/env"]
         arrayByAddingObjectsFromArray:glx_environment(@"/opt/pinguin/vk", settings)];
     NSArray<NSString *> *gears = @[@"-geometry", @"360x360+247+60"];
     // Bash counts the 10 s: Ubuntu's timeout is a Rust program, whose way of starting another does not work inside the
@@ -1518,7 +1521,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
                           if ([rootfs isEqualToString:X86RootPath]) [env setArray:with_x86_root(env)];
                           [self startFEXServer:root env:env group:dispatch_group_create()];
                           [clients addObject:@[fex, @"/opt/pinguin/x86/glxinfo", @"-B"]];
-                          [clients addObject:[@[@"/usr/bin/env", @"MD_VK_STATS=1", fex, @"/opt/pinguin/x86/glxgears"]
+                          [clients addObject:[@[@"/usr/bin/env", @"PINGUIN_VK_STATS=1", fex, @"/opt/pinguin/x86/glxgears"]
                               arrayByAddingObjectsFromArray:gears]];
                       }
                       return YES;
@@ -1605,9 +1608,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
 - (void)startGodotGameWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
     // The engine reads this from the app's own environment, once per launch.
-    setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    setenv("PINGUIN_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
-    NSArray<NSString *> *env = [[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_STATS=1"];
+    NSArray<NSString *> *env = [[self fexVulkanEnvironment] arrayByAddingObject:@"PINGUIN_VK_STATS=1"];
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
     [self startX11Clients:clients
                  together:NO
@@ -1675,7 +1678,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
 
 - (void)startJavaWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
     [self startStatsFollowing:nil];
-    setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    setenv("PINGUIN_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *java = @"/home/deck/.pinguin-java/jre/bin/java-pie";
     NSArray<NSString *> *env = with_x86_root([self fexEnvironment]);
@@ -1761,29 +1764,29 @@ static void release_metal_heap_texture(void *mtl_texture) {
     if (bench) clientExit = self.benchClientDidExit;
     self.benchClientDidExit = nil;
     PinguinBenchSettings settings = bench ? self.benchSettings : self.defaultGLXSettings;
-    md_profile_set_pc_sampling(!(settings & PinguinBenchNoPCSampling));
-    md_jit_trace_compiler(bench && (settings & PinguinBenchQuayTrace));
-    md_vk_set_pass_options(bench && (settings & PinguinBenchPassTrace), bench && (settings & PinguinBenchDepthPredict));
+    pinguin_profile_set_pc_sampling(!(settings & PinguinBenchNoPCSampling));
+    pinguin_jit_trace_compiler(bench && (settings & PinguinBenchQuayTrace));
+    pinguin_vk_set_pass_options(bench && (settings & PinguinBenchPassTrace), bench && (settings & PinguinBenchDepthPredict));
     NSInteger benchRate = bench ? self.benchFrameRate : 0;
     self.benchMinecraft = NO;
     [self startStatsFollowing:nil];
-    setenv("MD_NATIVE_LOG_EXITS", "1", 1);
+    setenv("PINGUIN_NATIVE_LOG_EXITS", "1", 1);
     NSString *fex = [FEXDirectory stringByAppendingString:@"/usr/bin/FEX"];
     NSString *home = @"/home/deck/.pinguin-java", *game = [home stringByAppendingString:@"/mc1710"];
     NSMutableArray<NSString *> *env = [with_x86_root([self fexGraphicsEnvironment:YES settings:settings]) mutableCopy];
     // Java hands a fault it cannot explain to whoever caught its signal before it: with the crash helper preloaded,
     // that dies without Java's own report, which names the compiled method and its instructions.
-    [env removeObject:@"LD_PRELOAD=/opt/pinguin/x86/crash.so"];
-    [env addObject:@"MD_VK_STATS=1"];
+    [env removeObject:X86CrashPreload];
+    [env addObject:@"PINGUIN_VK_STATS=1"];
     long width = screen_width(), height = screen_height();
     if (bench) {
         if (self.benchRenderSize.width > 0 && self.benchRenderSize.height > 0) {
             width = (long)self.benchRenderSize.width;
             height = (long)self.benchRenderSize.height;
         }
-        [env addObject:[NSString stringWithFormat:@"MD_DISPLAY_HZ=%ld", (long)benchRate]];
-        if (settings & PinguinBenchPushDescriptors) [env addObject:@"MD_ZINK_PUSH_DESCRIPTORS=1"];
-        if (settings & PinguinBenchEagerReadback) [env addObject:@"MD_VK_EAGER_READBACK=1"];
+        [env addObject:[NSString stringWithFormat:@"PINGUIN_DISPLAY_HZ=%ld", (long)benchRate]];
+        if (settings & PinguinBenchPushDescriptors) [env addObject:@"PINGUIN_ZINK_PUSH_DESCRIPTORS=1"];
+        if (settings & PinguinBenchEagerReadback) [env addObject:@"PINGUIN_VK_EAGER_READBACK=1"];
         _geometry = [NSString stringWithFormat:@"%ldx%ld", width, height];
     }
     NSMutableArray<NSArray<NSString *> *> *clients = [NSMutableArray array];  // filled by prepare
@@ -1799,7 +1802,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
                           settings & PinguinBenchAsyncPresent ? @"on" : @"off",
                           settings & PinguinBenchPushDescriptors ? @"off" : @"on",
                           settings & PinguinBenchLightCounters ? @"off" : @"on", (long)benchRate,
-                          md_profile_pc_sampling() ? @"on" : @"off",
+                          pinguin_profile_pc_sampling() ? @"on" : @"off",
                           settings & PinguinBenchFrameGeneration
                               ? @"performance, balanced, quality and off in turn, 5 s each" : @"off"]];
                       if (![self checkGLXSettings:settings root:root] ||
@@ -1895,7 +1898,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
     NSMutableArray<NSString *> *cube = [@[[bin stringByAppendingString:@"FEX"],
                                           [FEXRootPath stringByAppendingString:@"/usr/bin/vkcube"],
                                           @"--wsi", @"xcb", @"--width", @"360", @"--height", @"360"] mutableCopy];
-    NSMutableArray<NSString *> *env = [[[self fexVulkanEnvironment] arrayByAddingObject:@"MD_VK_STATS=1"] mutableCopy];
+    NSMutableArray<NSString *> *env = [[[self fexVulkanEnvironment] arrayByAddingObject:@"PINGUIN_VK_STATS=1"] mutableCopy];
     [self startX11Clients:@[@[[bin stringByAppendingString:@"FEXServer"], @"-f", @"-p", @"60"], cube]
                  together:YES
                       env:env

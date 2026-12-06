@@ -17,17 +17,17 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define HOSTERR() (-md_host_errno_to_linux(errno))
+#define HOSTERR() (-pinguin_host_errno_to_linux(errno))
 
-uint64_t md_mm_page(void) { return md_host_page_size(); }
-static inline uint64_t down(uint64_t v) { return v & ~(md_mm_page() - 1); }
-static inline uint64_t up(uint64_t v) { return (v + md_mm_page() - 1) & ~(md_mm_page() - 1); }
+uint64_t pinguin_mm_page(void) { return pinguin_host_page_size(); }
+static inline uint64_t down(uint64_t v) { return v & ~(pinguin_mm_page() - 1); }
+static inline uint64_t up(uint64_t v) { return (v + pinguin_mm_page() - 1) & ~(pinguin_mm_page() - 1); }
 
 static int host_prot(int prot) {
     // Guest code is translated, never executed in place: pages need read access, not execute.
     int h = 0;
-    if (prot & (MD_PROT_READ | MD_PROT_EXEC)) h |= PROT_READ;
-    if (prot & MD_PROT_WRITE) h |= PROT_WRITE;
+    if (prot & (PINGUIN_PROT_READ | PINGUIN_PROT_EXEC)) h |= PROT_READ;
+    if (prot & PINGUIN_PROT_WRITE) h |= PROT_WRITE;
     return h;
 }
 
@@ -41,7 +41,7 @@ static void account(int64_t delta) {
     while (now > peak && !atomic_compare_exchange_weak(&mapped_peak, &peak, now)) {}
 }
 
-void md_mm_stats(int64_t *mapped, int64_t *peak) {
+void pinguin_mm_stats(int64_t *mapped, int64_t *peak) {
     *mapped = atomic_load(&mapped_bytes);
     *peak = atomic_load(&mapped_peak);
 }
@@ -51,14 +51,14 @@ static void forget_code(uint64_t start, uint64_t end);
 // ---- virtual < 4 GiB aperture (hosts where [0, 4 GiB) is unmapped, e.g. iOS) ----
 #define LOW_APERTURE_SIZE (1ull << 32)
 
-bool md_mm_low_emulated(void) { return md_host_va_bottom() >= LOW_APERTURE_SIZE; }
+bool pinguin_mm_low_emulated(void) { return pinguin_host_va_bottom() >= LOW_APERTURE_SIZE; }
 
 static uint64_t reserve_low_aperture(void) {
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #ifdef MAP_NORESERVE
     flags |= MAP_NORESERVE;
 #endif
-    void *direct = md_host_map_anywhere(LOW_APERTURE_SIZE, LOW_APERTURE_SIZE, 0, PROT_NONE, flags, -1, 0);
+    void *direct = pinguin_host_map_anywhere(LOW_APERTURE_SIZE, LOW_APERTURE_SIZE, 0, PROT_NONE, flags, -1, 0);
     if (direct != MAP_FAILED) {
         uint64_t addr = (uint64_t)(uintptr_t)direct;
         if ((addr & (LOW_APERTURE_SIZE - 1)) == 0 && (addr >> 48) == 0) return addr;
@@ -79,8 +79,8 @@ static uint64_t reserve_low_aperture(void) {
     return 0;
 }
 
-uint64_t md_mm_ensure_low(struct md_proc *p) {
-    if (!p || !md_mm_low_emulated()) return 0;
+uint64_t pinguin_mm_ensure_low(struct pinguin_proc *p) {
+    if (!p || !pinguin_mm_low_emulated()) return 0;
     uint64_t existing = __atomic_load_n(&p->low_base, __ATOMIC_ACQUIRE);
     if (existing) return existing;
     uint64_t reserved = reserve_low_aperture();
@@ -95,19 +95,19 @@ uint64_t md_mm_ensure_low(struct md_proc *p) {
     __atomic_store_n(&p->low_base, reserved, __ATOMIC_RELEASE);
     p->low_inherited = false;
     pthread_mutex_unlock(&p->lock);
-    md_log(p, "pid %d: low 4 GiB aperture reserved at 0x%llx", p->pid, (unsigned long long)reserved);
+    pinguin_log(p, "pid %d: low 4 GiB aperture reserved at 0x%llx", p->pid, (unsigned long long)reserved);
     return reserved;
 }
 
-void md_mm_release_low(uint64_t low_base, bool inherited) {
+void pinguin_mm_release_low(uint64_t low_base, bool inherited) {
     if (low_base && !inherited) munmap((void *)(uintptr_t)low_base, LOW_APERTURE_SIZE);
 }
 
 // Inside p->low_base, releasing pages replaces them with PROT_NONE instead of munmap so host allocations never
 // sneak into the reserved 4 GiB aperture.
-static void unmap_host_range(struct md_proc *p, uint64_t start, uint64_t len) {
+static void unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t len) {
     if (!len) return;
-    if (md_mm_in_low(p, start)) {
+    if (pinguin_mm_in_low(p, start)) {
         int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
 #ifdef MAP_NORESERVE
         flags |= MAP_NORESERVE;
@@ -119,12 +119,12 @@ static void unmap_host_range(struct md_proc *p, uint64_t start, uint64_t len) {
 }
 
 // Finds a free host-page-aligned slot of `size` bytes below limit_hi inside p->low_base (caller holds p->lock).
-static uint64_t find_low_slot(const struct md_proc *p, uint64_t size, uint64_t limit_hi) {
+static uint64_t find_low_slot(const struct pinguin_proc *p, uint64_t size, uint64_t limit_hi) {
     uint64_t base = p->low_base, lo_bound = up(base + (64u << 10)), hi_bound = down(base + limit_hi);
     if (!base || !size || size > hi_bound - lo_bound) return 0;
     uint64_t cand_end = hi_bound;
     for (size_t i = p->nmaps; i > 0; i--) {
-        const struct md_mapping *m = &p->maps[i - 1];
+        const struct pinguin_mapping *m = &p->maps[i - 1];
         if (m->end <= lo_bound) break;
         if (m->start >= cand_end) continue;
         uint64_t m_end = up(m->end);
@@ -143,7 +143,7 @@ static uint64_t find_low_slot(const struct md_proc *p, uint64_t size, uint64_t l
 // start, and rewriting its tail on each merge, held every thread up (Minecraft's frames waited for seconds).
 
 // The first entry that ends above addr (p->nmaps when there is none).
-static size_t first_after(const struct md_proc *p, uint64_t addr) {
+static size_t first_after(const struct pinguin_proc *p, uint64_t addr) {
     size_t lo = 0, hi = p->nmaps;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
@@ -153,18 +153,18 @@ static size_t first_after(const struct md_proc *p, uint64_t addr) {
 }
 
 // The table is full: say so once, rather than lose track of memory silently.
-static void map_table_full(struct md_proc *p) {
+static void map_table_full(struct pinguin_proc *p) {
     static atomic_bool said;
     if (!atomic_exchange(&said, true))
-        md_log(p, "pid %d: the memory region table is full (%zu entries)", p->pid, p->nmaps);
+        pinguin_log(p, "pid %d: the memory region table is full (%zu entries)", p->pid, p->nmaps);
 }
 
-static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
+static void remove_range(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     size_t out = 0;
-    struct md_mapping split = {0};
+    struct pinguin_mapping split = {0};
     bool have_split = false;
     for (size_t i = 0; i < p->nmaps; i++) {
-        struct md_mapping m = p->maps[i];
+        struct pinguin_mapping m = p->maps[i];
         if (m.end <= start || m.start >= end) { p->maps[out++] = m; continue; }
         if (!m.inherited) {
             uint64_t s0 = m.start > start ? m.start : start, e0 = m.end < end ? m.end : end;
@@ -187,8 +187,8 @@ static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
         }
     }
     p->nmaps = out;
-    if (have_split && p->nmaps >= MD_MAX_MAPS) map_table_full(p);
-    if (have_split && p->nmaps < MD_MAX_MAPS) {
+    if (have_split && p->nmaps >= PINGUIN_MAX_MAPS) map_table_full(p);
+    if (have_split && p->nmaps < PINGUIN_MAX_MAPS) {
         size_t k = p->nmaps;
         while (k > 0 && p->maps[k - 1].start > split.start) { p->maps[k] = p->maps[k - 1]; k--; }
         p->maps[k] = split;
@@ -197,14 +197,14 @@ static void remove_range(struct md_proc *p, uint64_t start, uint64_t end) {
 }
 
 // Splits the entry that strictly contains addr into two that meet there.
-static bool split_at(struct md_proc *p, uint64_t addr) {
+static bool split_at(struct pinguin_proc *p, uint64_t addr) {
     size_t lo = 0, hi = p->nmaps;
     while (lo < hi) {  // the last entry starting below addr
         size_t mid = (lo + hi) / 2;
         if (p->maps[mid].start < addr) lo = mid + 1; else hi = mid;
     }
     if (!lo || p->maps[lo - 1].end <= addr) return true;
-    if (p->nmaps >= MD_MAX_MAPS) { map_table_full(p); return false; }
+    if (p->nmaps >= PINGUIN_MAX_MAPS) { map_table_full(p); return false; }
     memmove(&p->maps[lo + 1], &p->maps[lo], (p->nmaps - lo) * sizeof(*p->maps));
     p->maps[lo] = p->maps[lo - 1];
     if (p->maps[lo].shm_ino) p->maps[lo].shm_off += addr - p->maps[lo].start;
@@ -215,14 +215,14 @@ static bool split_at(struct md_proc *p, uint64_t addr) {
 }
 
 // Merges neighbouring entries that say the same thing, around [start, end), as Linux merges its VMAs.
-static void coalesce(struct md_proc *p, uint64_t start, uint64_t end) {
+static void coalesce(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     size_t i = first_after(p, start);
     if (i) i--;  // the entry just before may merge with the first one in the range
     if (i >= p->nmaps) return;
     size_t out = i;
     for (i++; i < p->nmaps && p->maps[out].start <= end; i++) {
-        struct md_mapping *a = &p->maps[out];
-        const struct md_mapping *b = &p->maps[i];
+        struct pinguin_mapping *a = &p->maps[out];
+        const struct pinguin_mapping *b = &p->maps[i];
         bool shm_same = (!a->shm_ino && !b->shm_ino) ||
                         (a->shm_ino && a->shm_ino == b->shm_ino && a->shm_dev == b->shm_dev &&
                          a->shm_off + (a->end - a->start) == b->shm_off);
@@ -238,40 +238,40 @@ static void coalesce(struct md_proc *p, uint64_t start, uint64_t end) {
     p->nmaps -= removed;
 }
 
-static void insert_range(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
+static void insert_range(struct pinguin_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
     remove_range(p, start, end);
-    if (p->nmaps >= MD_MAX_MAPS) { map_table_full(p); return; }
+    if (p->nmaps >= PINGUIN_MAX_MAPS) { map_table_full(p); return; }
     size_t k = p->nmaps;
     while (k > 0 && p->maps[k - 1].start > start) { p->maps[k] = p->maps[k - 1]; k--; }
-    bool wx = (prot & MD_PROT_WRITE) && (prot & MD_PROT_EXEC);
-    p->maps[k] = (struct md_mapping){start, end, prot, flags, false, false, wx};
+    bool wx = (prot & PINGUIN_PROT_WRITE) && (prot & PINGUIN_PROT_EXEC);
+    p->maps[k] = (struct pinguin_mapping){start, end, prot, flags, false, false, wx};
     p->nmaps++;
     account((int64_t)(end - start));
 }
 
-void md_mm_record(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
+void pinguin_mm_record(struct pinguin_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
     pthread_mutex_lock(&p->lock);
     insert_range(p, down(start), up(end), prot, flags);
     pthread_mutex_unlock(&p->lock);
 }
 
-void md_mm_record_pool(struct md_proc *p, uint64_t start, uint64_t end, int prot) {
+void pinguin_mm_record_pool(struct pinguin_proc *p, uint64_t start, uint64_t end, int prot) {
     pthread_mutex_lock(&p->lock);
     // Private, as FEX maps it on Linux: a fork child runs in its parent's memory here, and the code it compiles into
     // its parent's buffers and the links it patches there must be undone when it execs or exits (procs.c).
-    insert_range(p, down(start), up(end), prot, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS);
+    insert_range(p, down(start), up(end), prot, PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS);
     size_t i = first_after(p, down(start));
     if (i < p->nmaps && p->maps[i].start == down(start)) p->maps[i].pool = true;
     pthread_mutex_unlock(&p->lock);
 }
 
-void md_mm_forget_pool(struct md_proc *p, uint64_t start, uint64_t end) {
+void pinguin_mm_forget_pool(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     pthread_mutex_lock(&p->lock);
     remove_range(p, down(start), up(end));
     pthread_mutex_unlock(&p->lock);
 }
 
-void md_mm_record_borrowed(struct md_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
+void pinguin_mm_record_borrowed(struct pinguin_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
     pthread_mutex_lock(&p->lock);
     insert_range(p, down(start), up(end), prot, flags);
     for (size_t i = 0; i < p->nmaps; i++)
@@ -282,15 +282,15 @@ void md_mm_record_borrowed(struct md_proc *p, uint64_t start, uint64_t end, int 
     pthread_mutex_unlock(&p->lock);
 }
 
-static void release_range(struct md_proc *p, uint64_t start, uint64_t end) {
+static void release_range(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     unmap_host_range(p, down(start), up(end) - down(start));
     forget_code(start, end);
-    md_watch_range_changed_in(p, start, end, true, 0);
+    pinguin_watch_range_changed_in(p, start, end, true, 0);
 }
 
-void md_mm_release_mappings(struct md_proc *p, struct md_mapping *maps, size_t count) {
+void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count) {
     for (size_t i = 0; i < count; i++) {
-        const struct md_mapping *map = &maps[i];
+        const struct pinguin_mapping *map = &maps[i];
         if (map->inherited) continue;
         account(-(int64_t)(map->end - map->start));
         if (!map->pool) release_range(p, map->start, map->end);
@@ -298,37 +298,37 @@ void md_mm_release_mappings(struct md_proc *p, struct md_mapping *maps, size_t c
     free(maps);
 }
 
-void md_mm_release_own(struct md_proc *p) {
+void pinguin_mm_release_own(struct pinguin_proc *p) {
     pthread_mutex_lock(&p->lock);
     size_t n = p->nmaps;
-    struct md_mapping *maps = p->maps;
+    struct pinguin_mapping *maps = p->maps;
     uint64_t low_base = p->low_base;
     bool low_inherited = p->low_inherited;
     p->maps = NULL;
     p->nmaps = 0;
     pthread_mutex_unlock(&p->lock);
-    md_mm_release_mappings(p, maps, n);
-    if (p->brk_room) munmap((void *)(uintptr_t)p->brk_start, MD_BRK_ROOM);
+    pinguin_mm_release_mappings(p, maps, n);
+    if (p->brk_room) munmap((void *)(uintptr_t)p->brk_start, PINGUIN_BRK_ROOM);
     p->brk_room = false;
     p->low_base = 0;
     p->low_inherited = false;
-    md_mm_release_low(low_base, low_inherited);
+    pinguin_mm_release_low(low_base, low_inherited);
 }
 
-static bool overlaps_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
+static bool overlaps_inherited(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++)
         if (p->maps[i].inherited) return true;
     return false;
 }
 
-// FEX's code memory from the layer is given back through MD_SYS_JIT alone.
-static bool overlaps_pool(struct md_proc *p, uint64_t start, uint64_t end) {
+// FEX's code memory from the layer is given back through PINGUIN_SYS_JIT alone.
+static bool overlaps_pool(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++)
         if (p->maps[i].pool) return true;
     return false;
 }
 
-static bool owned(struct md_proc *p, uint64_t start, uint64_t end) {
+static bool owned(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     uint64_t at = start;
     for (size_t i = first_after(p, start); i < p->nmaps && at < end; i++) {
         if (p->maps[i].end <= at) continue;
@@ -338,29 +338,29 @@ static bool owned(struct md_proc *p, uint64_t start, uint64_t end) {
     return at >= end;
 }
 
-bool md_mm_readable_locked(struct md_proc *p, uint64_t addr, uint64_t len) {
+bool pinguin_mm_readable_locked(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     size_t i = first_after(p, addr);
-    return i < p->nmaps && p->maps[i].start <= addr && len <= p->maps[i].end - addr && (p->maps[i].prot & MD_PROT_READ);
+    return i < p->nmaps && p->maps[i].start <= addr && len <= p->maps[i].end - addr && (p->maps[i].prot & PINGUIN_PROT_READ);
 }
 
-bool md_mm_readable(struct md_proc *p, uint64_t addr, uint64_t len) {
+bool pinguin_mm_readable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     pthread_mutex_lock(&p->lock);
-    bool ok = md_mm_readable_locked(p, addr, len);
+    bool ok = pinguin_mm_readable_locked(p, addr, len);
     pthread_mutex_unlock(&p->lock);
     return ok;
 }
 
-bool md_mm_writable(struct md_proc *p, uint64_t addr, uint64_t len) {
+bool pinguin_mm_writable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     pthread_mutex_lock(&p->lock);
     size_t i = first_after(p, addr);
-    bool ok = i < p->nmaps && p->maps[i].start <= addr && len <= p->maps[i].end - addr && (p->maps[i].prot & MD_PROT_WRITE);
+    bool ok = i < p->nmaps && p->maps[i].start <= addr && len <= p->maps[i].end - addr && (p->maps[i].prot & PINGUIN_PROT_WRITE);
     pthread_mutex_unlock(&p->lock);
     return ok;
 }
 
-struct md_futex_key md_mm_futex_key(struct md_proc *p, uint64_t host_addr, bool shared) {
-    if (!shared || !p) return md_futex_key_addr(host_addr);
-    struct md_futex_key k = md_futex_key_addr(host_addr);
+struct pinguin_futex_key pinguin_mm_futex_key(struct pinguin_proc *p, uint64_t host_addr, bool shared) {
+    if (!shared || !p) return pinguin_futex_key_addr(host_addr);
+    struct pinguin_futex_key k = pinguin_futex_key_addr(host_addr);
     pthread_mutex_lock(&p->lock);
     size_t i = first_after(p, host_addr);
     if (i < p->nmaps && p->maps[i].start <= host_addr && p->maps[i].shm_ino) {
@@ -372,7 +372,7 @@ struct md_futex_key md_mm_futex_key(struct md_proc *p, uint64_t host_addr, bool 
     return k;
 }
 
-static bool any_overlap(struct md_proc *p, uint64_t start, uint64_t end) {
+static bool any_overlap(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     size_t i = first_after(p, start);
     return start < end && i < p->nmaps && p->maps[i].start < end;
 }
@@ -384,12 +384,12 @@ static bool any_overlap(struct md_proc *p, uint64_t start, uint64_t end) {
 
 static inline uint64_t up4(uint64_t v) { return (v + 4095) & ~4095ull; }
 
-static bool overlaps(const struct md_mapping *m, uint64_t s, uint64_t e) {
+static bool overlaps(const struct pinguin_mapping *m, uint64_t s, uint64_t e) {
     return s < e && m->start < e && m->end > s;
 }
 
 // Whether a mapping holds part of the host page [ps, pe) outside [lo, hi).
-static bool page_keeps_other(struct md_proc *p, uint64_t ps, uint64_t pe, uint64_t lo, uint64_t hi) {
+static bool page_keeps_other(struct pinguin_proc *p, uint64_t ps, uint64_t pe, uint64_t lo, uint64_t hi) {
     uint64_t a_end = pe < lo ? pe : lo, b_start = ps > hi ? ps : hi;
     for (size_t i = first_after(p, ps); i < p->nmaps && p->maps[i].start < pe; i++)
         if (overlaps(&p->maps[i], ps, a_end) || overlaps(&p->maps[i], b_start, pe)) return true;
@@ -399,32 +399,32 @@ static bool page_keeps_other(struct md_proc *p, uint64_t ps, uint64_t pe, uint64
 // FEX notices a PC program rewriting its code by write-protecting single 4 KiB pages of the program's memory and
 // unprotecting each again from the SIGSEGV a write there raises. A larger host page cannot protect one alone: where
 // such a page is, the whole host page is kept read-only, and a write to its neighbour is reported as one to the
-// protected page (md_mm_write_fault_address), until FEX has released them all. Only for FEX, and only for memory
+// protected page (pinguin_mm_write_fault_address), until FEX has released them all. Only for FEX, and only for memory
 // that has been writable and executable, protected to read-only exactly: what FEX tracks.
-static bool reports_neighbours(const struct md_proc *p) {
+static bool reports_neighbours(const struct pinguin_proc *p) {
     static int forced = -1;
-    if (forced < 0) forced = getenv("MD_NATIVE_SUBPAGE_FAULTS") != NULL;
+    if (forced < 0) forced = getenv("PINGUIN_NATIVE_SUBPAGE_FAULTS") != NULL;
     const char *name = strrchr(p->exe, '/');
     return forced || (name && !strcmp(name, "/FEX"));
 }
 
-static bool tracked(const struct md_mapping *m) { return m->wx && m->prot == MD_PROT_READ; }
+static bool tracked(const struct pinguin_mapping *m) { return m->wx && m->prot == PINGUIN_PROT_READ; }
 
-uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr) {
+uint64_t pinguin_mm_write_fault_address(struct pinguin_proc *p, uint64_t addr) {
     // Called while a fault is handled: never wait for the lock. Left alone, the address is the real one, FEX
     // unprotects its page, and the write faults again.
     if (!reports_neighbours(p) || pthread_mutex_trylock(&p->lock)) return addr;
-    uint64_t page = md_mm_page(), pg = addr & ~(page - 1), reported = addr;
-    const struct md_mapping *own = NULL, *other = NULL;
+    uint64_t page = pinguin_mm_page(), pg = addr & ~(page - 1), reported = addr;
+    const struct pinguin_mapping *own = NULL, *other = NULL;
     for (size_t i = first_after(p, pg); i < p->nmaps; i++) {
-        const struct md_mapping *m = &p->maps[i];
+        const struct pinguin_mapping *m = &p->maps[i];
         if (m->start >= pg + page) break;
         if (m->start <= addr && addr < m->end) own = m;
         if (!other && tracked(m)) other = m;
     }
-    if (own && (own->prot & MD_PROT_WRITE) && other) reported = other->start > pg ? other->start : pg;
-    if (own && tracked(own)) atomic_fetch_add(&md_stats.smc_faults, 1);
-    else if (reported != addr) atomic_fetch_add(&md_stats.smc_neighbour_faults, 1);
+    if (own && (own->prot & PINGUIN_PROT_WRITE) && other) reported = other->start > pg ? other->start : pg;
+    if (own && tracked(own)) atomic_fetch_add(&pinguin_stats.smc_faults, 1);
+    else if (reported != addr) atomic_fetch_add(&pinguin_stats.smc_neighbour_faults, 1);
     pthread_mutex_unlock(&p->lock);
     return reported;
 }
@@ -433,33 +433,33 @@ uint64_t md_mm_write_fault_address(struct md_proc *p, uint64_t addr) {
 // protected that page and read its code to compile it (a thread compiling there while another, Java, patches it): the
 // write would then be lost to FEX, which ran the old code for ever (a thread spinning on the `jmp $` Java writes for
 // a moment while it patches compiled code).
-bool md_mm_neighbour_write(struct md_proc *p, uint64_t addr, uint64_t len, const void *data, bool release) {
+bool pinguin_mm_neighbour_write(struct pinguin_proc *p, uint64_t addr, uint64_t len, const void *data, bool release) {
     if (!len || !reports_neighbours(p)) return false;
-    uint64_t page = md_mm_page(), first = addr & ~(page - 1), last = (addr + len - 1) & ~(page - 1), end = addr + len;
+    uint64_t page = pinguin_mm_page(), first = addr & ~(page - 1), last = (addr + len - 1) & ~(page - 1), end = addr + len;
     bool covered = true, protected_near = false;
     pthread_mutex_lock(&p->lock);
     uint64_t at = addr;  // the bytes not yet found in a writable, unprotected mapping
     for (size_t i = first_after(p, first); i < p->nmaps; i++) {
-        const struct md_mapping *m = &p->maps[i];
+        const struct pinguin_mapping *m = &p->maps[i];
         if (m->start >= last + page) break;
         if (tracked(m)) {
             protected_near = true;
             if (m->start < end && m->end > addr) covered = false;  // the write itself touches protected code
         }
-        if (m->start <= at && at < m->end && (m->prot & MD_PROT_WRITE) && !tracked(m)) at = m->end < end ? m->end : end;
+        if (m->start <= at && at < m->end && (m->prot & PINGUIN_PROT_WRITE) && !tracked(m)) at = m->end < end ? m->end : end;
     }
     bool done = covered && protected_near && at >= end;
     if (done) {
         if (release) __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        done = md_host_write_through(addr, data, (size_t)len) == 0;
+        done = pinguin_host_write_through(addr, data, (size_t)len) == 0;
     }
     pthread_mutex_unlock(&p->lock);
     return done;
 }
 
 // Sets one host page's protection to the union of the guest ranges it holds; false if it holds none.
-static bool apply_page_prot(struct md_proc *p, uint64_t pg) {
-    uint64_t page = md_mm_page();
+static bool apply_page_prot(struct pinguin_proc *p, uint64_t pg) {
+    uint64_t page = pinguin_mm_page();
     int h = 0;
     bool any = false, inherited = false, held = false;
     for (size_t i = first_after(p, pg); i < p->nmaps && p->maps[i].start < pg + page; i++) {
@@ -469,7 +469,7 @@ static bool apply_page_prot(struct md_proc *p, uint64_t pg) {
         held |= tracked(&p->maps[i]);
     }
     if (held && reports_neighbours(p)) h &= ~PROT_WRITE;
-    if (any && !inherited) md_mprotect((void *)(uintptr_t)pg, page, h);
+    if (any && !inherited) pinguin_mprotect((void *)(uintptr_t)pg, page, h);
     return any;
 }
 
@@ -485,9 +485,9 @@ static bool page_free(uint64_t pg, uint64_t len) {
 // share a page with the stack and hold nothing (Minecraft then got the fault FEX's next step past the end raised);
 // placed 4 KiB short of a host page boundary, each wall has a page to itself. Returns how far into its first host
 // page such a mapping starts.
-static uint64_t wall_lead(const struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags) {
-    uint64_t page = md_mm_page(), stack = (4u << 20) + 2 * 4096;
-    bool plain = (flags & MD_MAP_ANONYMOUS) && !(flags & (MD_MAP_SHARED | MD_MAP_FIXED | MD_MAP_FIXED_NOREPLACE));
+static uint64_t wall_lead(const struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot, int flags) {
+    uint64_t page = pinguin_mm_page(), stack = (4u << 20) + 2 * 4096;
+    bool plain = (flags & PINGUIN_MAP_ANONYMOUS) && !(flags & (PINGUIN_MAP_SHARED | PINGUIN_MAP_FIXED | PINGUIN_MAP_FIXED_NOREPLACE));
     return page > 4096 && !addr && len == stack && !prot && plain && reports_neighbours(p) ? page - 4096 : 0;
 }
 
@@ -498,39 +498,39 @@ static uint64_t wall_lead(const struct md_proc *p, uint64_t addr, uint64_t len, 
 // its vDSO under 64 GiB one 4 KiB page at a time (14 million tries each, 18 and 20 s), and kept Java's memory there
 // until none was left. Between the host's top and this one, as below it, a fixed mapping finds the place taken.
 static uint64_t linux_va_top(void) {
-    uint64_t top = md_host_va_top(), size = 1ull << 32;
+    uint64_t top = pinguin_host_va_top(), size = 1ull << 32;
     while (size < top && size < (1ull << 48)) size <<= 1;
     return size;
 }
 
-int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
-    if (!len) return -MD_EINVAL;
-    uint64_t page = md_mm_page();
-    bool fixed = flags & (MD_MAP_FIXED | MD_MAP_FIXED_NOREPLACE);
-    if (fixed && (addr & 4095)) return -MD_EINVAL;
+int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
+    if (!len) return -PINGUIN_EINVAL;
+    uint64_t page = pinguin_mm_page();
+    bool fixed = flags & (PINGUIN_MAP_FIXED | PINGUIN_MAP_FIXED_NOREPLACE);
+    if (fixed && (addr & 4095)) return -PINGUIN_EINVAL;
     bool in_low = false;
-    bool want_low32 = !fixed && (flags & MD_MAP_32BIT) && md_mm_low_emulated();
-    bool want_low_fixed = fixed && addr < LOW_APERTURE_SIZE && md_mm_low_emulated();
-    bool want_low_hint = !fixed && !want_low32 && md_mm_low_emulated() && addr >= (64u << 10) &&
+    bool want_low32 = !fixed && (flags & PINGUIN_MAP_32BIT) && pinguin_mm_low_emulated();
+    bool want_low_fixed = fixed && addr < LOW_APERTURE_SIZE && pinguin_mm_low_emulated();
+    bool want_low_hint = !fixed && !want_low32 && pinguin_mm_low_emulated() && addr >= (64u << 10) &&
                          addr < LOW_APERTURE_SIZE && !(addr & 4095) && len <= LOW_APERTURE_SIZE - addr &&
                          __atomic_load_n(&p->low_base, __ATOMIC_ACQUIRE) != 0;
     if (want_low_fixed) {
-        if (addr < (64u << 10)) return -MD_EINVAL;
-        if (len > LOW_APERTURE_SIZE - addr) return -MD_ENOMEM;
-        uint64_t low = md_mm_ensure_low(p);
-        if (!low) return -MD_ENOMEM;
+        if (addr < (64u << 10)) return -PINGUIN_EINVAL;
+        if (len > LOW_APERTURE_SIZE - addr) return -PINGUIN_ENOMEM;
+        uint64_t low = pinguin_mm_ensure_low(p);
+        if (!low) return -PINGUIN_ENOMEM;
         addr = low + addr;
         in_low = true;
     } else if (want_low32) {
-        if (len > (1ull << 31) - (64u << 10)) return -MD_ENOMEM;
-        if (!md_mm_ensure_low(p)) return -MD_ENOMEM;
+        if (len > (1ull << 31) - (64u << 10)) return -PINGUIN_ENOMEM;
+        if (!pinguin_mm_ensure_low(p)) return -PINGUIN_ENOMEM;
     }
     uint64_t head = fixed ? addr - down(addr) : 0;
     uint64_t start = fixed ? down(addr) : 0;
-    bool anon = flags & MD_MAP_ANONYMOUS;
-    bool shared = flags & MD_MAP_SHARED;
+    bool anon = flags & PINGUIN_MAP_ANONYMOUS;
+    bool shared = flags & PINGUIN_MAP_SHARED;
     // A host mapping needs the file offset congruent with the address modulo the host page. A simulated large
-    // page (MD_NATIVE_PAGE_SIZE) copies file data too: past the end of a file, the real smaller pages fault.
+    // page (PINGUIN_NATIVE_PAGE_SIZE) copies file data too: past the end of a file, the real smaller pages fault.
     bool simulated = page != (uint64_t)getpagesize();
     uint64_t align = 0;
     if (!fixed && !want_low32 && anon && !simulated && len >= (1ull << 30)) align = 1ull << (63 - __builtin_clzll(len));
@@ -539,20 +539,20 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     bool keep_offset = align && !shared && !prot && addr && !(addr & 4095);
     uint64_t residue = keep_offset ? down(addr) & (align - 1) : 0;
     uint64_t lead = keep_offset ? addr - down(addr) : (want_low32 ? 0 : wall_lead(p, addr, len, prot, flags));
-    if (len > UINT64_MAX - head - lead - page) return -MD_ENOMEM;
+    if (len > UINT64_MAX - head - lead - page) return -PINGUIN_ENOMEM;
     uint64_t size = up(len + head + lead);
     uint64_t lo = addr, hi = up4(addr + len);
     bool copy = !anon && (((offset - head) & (page - 1)) || (simulated && !shared));
     // A shared mapping that only reads can be a copy as well (later changes to the file do not show): Java maps the
     // directory of a .jar so, at a 4 KiB offset. One that writes cannot.
-    if (copy && shared && (prot & MD_PROT_WRITE)) return -MD_EINVAL;
+    if (copy && shared && (prot & PINGUIN_PROT_WRITE)) return -PINGUIN_EINVAL;
     pthread_mutex_lock(&p->lock);
     if (want_low_hint && p->low_base) {
         uint64_t hint_lo = p->low_base + addr, hint_hi = up4(hint_lo + len);
         uint64_t hint_start = down(hint_lo), hint_size = up(hint_hi - hint_start);
         uint64_t hint_head = hint_lo - hint_start;
         bool hint_copy = !anon && (((offset - hint_head) & (page - 1)) || (simulated && !shared));
-        if (!(hint_copy && shared && (prot & MD_PROT_WRITE)) && !any_overlap(p, hint_lo, hint_hi) &&
+        if (!(hint_copy && shared && (prot & PINGUIN_PROT_WRITE)) && !any_overlap(p, hint_lo, hint_hi) &&
             !overlaps_inherited(p, hint_start, hint_start + hint_size) &&
             !overlaps_pool(p, hint_start, hint_start + hint_size)) {
             fixed = true;
@@ -569,23 +569,23 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     }
     if (want_low32) {
         uint64_t slot = find_low_slot(p, size, 1ull << 31);
-        if (!slot) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+        if (!slot) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
         fixed = true;
         in_low = true;
         addr = start = lo = slot;
         hi = up4(slot + len);
         head = 0;
     }
-    if ((flags & MD_MAP_FIXED_NOREPLACE) && any_overlap(p, lo, hi)) {
+    if ((flags & PINGUIN_MAP_FIXED_NOREPLACE) && any_overlap(p, lo, hi)) {
         pthread_mutex_unlock(&p->lock);
-        return -MD_EEXIST;
+        return -PINGUIN_EEXIST;
     }
     if (fixed && (overlaps_inherited(p, start, start + size) || overlaps_pool(p, start, start + size))) {
         // The range is the frozen parent's memory: replacing it would destroy the parent's data.
         pthread_mutex_unlock(&p->lock);
-        return -MD_ENOMEM;
+        return -PINGUIN_ENOMEM;
     }
-    bool in_brk_room = fixed && p->brk_room && start >= p->brk_start && start + size <= p->brk_start + MD_BRK_ROOM;
+    bool in_brk_room = fixed && p->brk_room && start >= p->brk_start && start + size <= p->brk_start + PINGUIN_BRK_ROOM;
     if (fixed && !in_low && !in_brk_room && !owned(p, lo, hi)) {
         // Fixed mappings may only land in address space the guest already owns or that is free.
         bool ok = true;
@@ -602,16 +602,16 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
             // process's memory: FEX sizes the address space by asking for its top page. Outside the address space,
             // ENOMEM: FEX looks for memory below 4 GiB one page at a time while it is told EEXIST, half a million
             // pages in the range iOS reserves, and stops at once on anything else.
-            bool taken = (flags & MD_MAP_FIXED_NOREPLACE) && start >= md_host_va_bottom() && start + size > start &&
+            bool taken = (flags & PINGUIN_MAP_FIXED_NOREPLACE) && start >= pinguin_host_va_bottom() && start + size > start &&
                          start + size <= linux_va_top();
-            return taken ? -MD_EEXIST : -MD_ENOMEM;
+            return taken ? -PINGUIN_EEXIST : -PINGUIN_ENOMEM;
         }
     }
     uint64_t end = start + size;
     bool keep_first = fixed && lo != start && page_keeps_other(p, start, start + page, lo, hi);
     bool keep_last = fixed && hi != end && page_keeps_other(p, end - page, end, lo, hi);
     if (keep_first || keep_last) {
-        if (shared) { pthread_mutex_unlock(&p->lock); return -MD_EINVAL; }
+        if (shared) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }
         // Edge host pages that other ranges still use keep their memory: the new bytes are written in place.
         uint64_t in_s = keep_first ? start + page : start, in_e = keep_last ? end - page : end;
         if (in_s < in_e &&
@@ -621,8 +621,8 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
             pthread_mutex_unlock(&p->lock);
             return e;
         }
-        if (keep_first) md_mprotect((void *)(uintptr_t)start, page, PROT_READ | PROT_WRITE);
-        if (keep_last) md_mprotect((void *)(uintptr_t)(end - page), page, PROT_READ | PROT_WRITE);
+        if (keep_first) pinguin_mprotect((void *)(uintptr_t)start, page, PROT_READ | PROT_WRITE);
+        if (keep_last) pinguin_mprotect((void *)(uintptr_t)(end - page), page, PROT_READ | PROT_WRITE);
         memset((void *)(uintptr_t)lo, 0, hi - lo);
         for (uint64_t done = 0; !anon && done < len;) {
             ssize_t n = pread(host_fd, (char *)(uintptr_t)lo + done, len - done, (off_t)(offset + done));
@@ -630,11 +630,11 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
             done += (uint64_t)n;
         }
         insert_range(p, lo, hi, prot, flags);
-        if (in_s < in_e) md_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot));
+        if (in_s < in_e) pinguin_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot));
         if (keep_first) apply_page_prot(p, start);
         if (keep_last) apply_page_prot(p, end - page);
         pthread_mutex_unlock(&p->lock);
-        md_watch_range_changed(lo, hi, true, prot);
+        pinguin_watch_range_changed(lo, hi, true, prot);
         return (int64_t)(in_low ? lo - p->low_base : lo);
     }
     int hflags = shared && !copy ? MAP_SHARED : MAP_PRIVATE;
@@ -645,16 +645,16 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     off_t from = anon || copy ? 0 : (off_t)(offset - head);
     size_t length = size + (simulated && !fixed ? page : 0);
     // A runtime can ask for space near its code. Keep the existing limit for guest hints.
-    bool preferred = !fixed && !simulated && addr && size < (256u << 20) && addr <= md_host_va_top() - size;
+    bool preferred = !fixed && !simulated && addr && size < (256u << 20) && addr <= pinguin_host_va_top() - size;
     void *at = MAP_FAILED;
     if (fixed || preferred) {
         void *hint = (void *)(uintptr_t)(fixed ? start : down(addr));
         at = mmap(hint, length, wanted, hflags, file, from);
     }
     if (at == MAP_FAILED && !fixed)
-        at = md_host_map_anywhere(length, align, residue, wanted, hflags, file, from);
+        at = pinguin_host_map_anywhere(length, align, residue, wanted, hflags, file, from);
     if (at == MAP_FAILED) { int e = HOSTERR(); pthread_mutex_unlock(&p->lock); return e; }
-    md_prot_note(at, length, wanted, 0, "mmap");
+    pinguin_prot_note(at, length, wanted, 0, "mmap");
     if (simulated && !fixed) {
         // Real hosts with large pages align every mapping to them.
         uint64_t raw = (uint64_t)(uintptr_t)at, aligned = (raw + page - 1) & ~(page - 1);
@@ -683,7 +683,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
                 if (n <= 0) break;
                 done += (uint64_t)n;
             }
-            if (hprot != (PROT_READ | PROT_WRITE)) md_mprotect(tail, size - whole, hprot);
+            if (hprot != (PROT_READ | PROT_WRITE)) pinguin_mprotect(tail, size - whole, hprot);
         }
     }
     if (copy) {
@@ -691,7 +691,7 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
         ssize_t n = pread(host_fd, at, want - head, (off_t)offset);
         (void)n;
         if (head) memmove((char *)at + head, at, want - head), memset(at, 0, head);
-        if (hprot != (PROT_READ | PROT_WRITE)) md_mprotect(at, size, hprot);
+        if (hprot != (PROT_READ | PROT_WRITE)) pinguin_mprotect(at, size, hprot);
     }
     uint64_t base = (uint64_t)(uintptr_t)at;
     if (!fixed) { lo = base + lead; hi = lo + up4(len); }
@@ -709,26 +709,26 @@ int64_t md_mm_map(struct md_proc *p, uint64_t addr, uint64_t len, int prot, int 
     }
     coalesce(p, lo, hi);
     pthread_mutex_unlock(&p->lock);
-    if (fixed) md_watch_range_changed(lo, hi, true, prot);
+    if (fixed) pinguin_watch_range_changed(lo, hi, true, prot);
     // Said aloud: a fault past FEX's return stack looks the same whether or not the walls were placed.
     if (lead && !keep_offset)
-        md_log(p, "pid %d: return stack walls placed, from 0x%llx", p->pid, (unsigned long long)lo);
+        pinguin_log(p, "pid %d: return stack walls placed, from 0x%llx", p->pid, (unsigned long long)lo);
     uint64_t ret = base + head + lead;
     return (int64_t)(in_low ? ret - p->low_base : ret);
 }
 
-int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
-    if (addr & 4095) return -MD_EINVAL;
-    addr = md_mm_low_to_host(p, addr);
-    uint64_t page = md_mm_page();
+int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
+    if (addr & 4095) return -PINGUIN_EINVAL;
+    addr = pinguin_mm_low_to_host(p, addr);
+    uint64_t page = pinguin_mm_page();
     uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
     pthread_mutex_lock(&p->lock);
-    if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -MD_EINVAL; }
+    if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }
     // Host pages wholly inside the range lose every guest range: release the ones the guest owns. The rest of the
     // address space belongs to the layer, and inherited ranges belong to a frozen parent.
     uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
     for (size_t i = in_s < in_e ? first_after(p, in_s) : p->nmaps; i < p->nmaps && p->maps[i].start < in_e; i++) {
-        const struct md_mapping *m = &p->maps[i];
+        const struct pinguin_mapping *m = &p->maps[i];
         if (m->inherited) continue;
         uint64_t s = down(m->start > in_s ? m->start : in_s), e = up(m->end < in_e ? m->end : in_e);
         if (!overlaps_inherited(p, s, e)) unmap_host_range(p, s, e - s);
@@ -742,7 +742,7 @@ int md_mm_unmap(struct md_proc *p, uint64_t addr, uint64_t len) {
     if (edge_last && !apply_page_prot(p, end - page) && last_owned) unmap_host_range(p, end - page, page);
     pthread_mutex_unlock(&p->lock);
     forget_code(lo, hi);
-    md_watch_range_changed(lo, hi, true, 0);
+    pinguin_watch_range_changed(lo, hi, true, 0);
     return 0;
 }
 
@@ -754,35 +754,35 @@ struct held_page {
     uint64_t saved;  // how many bytes of it the fork's snapshot covers: those private and writable
 };
 
-static struct held_page page_holds(struct md_proc *p, uint64_t pg) {
-    uint64_t page = md_mm_page();
+static struct held_page page_holds(struct pinguin_proc *p, uint64_t pg) {
+    uint64_t page = pinguin_mm_page();
     struct held_page h = {0, true, false, 0};
     bool held = false;
     for (size_t i = first_after(p, pg); i < p->nmaps && p->maps[i].start < pg + page; i++) {
-        const struct md_mapping *m = &p->maps[i];
+        const struct pinguin_mapping *m = &p->maps[i];
         h.access |= host_prot(m->prot);
         held |= tracked(m);
-        h.plain &= (m->flags & MD_MAP_ANONYMOUS) != 0;
-        h.shared |= (m->flags & MD_MAP_SHARED) != 0;
-        if ((m->prot & MD_PROT_WRITE) && !(m->flags & MD_MAP_SHARED))
+        h.plain &= (m->flags & PINGUIN_MAP_ANONYMOUS) != 0;
+        h.shared |= (m->flags & PINGUIN_MAP_SHARED) != 0;
+        if ((m->prot & PINGUIN_PROT_WRITE) && !(m->flags & PINGUIN_MAP_SHARED))
             h.saved += (m->end < pg + page ? m->end : pg + page) - (m->start > pg ? m->start : pg);
     }
     if (held && reports_neighbours(p)) h.access &= ~PROT_WRITE;
     return h;
 }
 
-void md_mm_reprotect(struct md_proc *p, uint64_t pg) {
+void pinguin_mm_reprotect(struct pinguin_proc *p, uint64_t pg) {
     pthread_mutex_lock(&p->lock);
-    md_mprotect((void *)(uintptr_t)pg, md_mm_page(), page_holds(p, pg).access);
+    pinguin_mprotect((void *)(uintptr_t)pg, pinguin_mm_page(), page_holds(p, pg).access);
     pthread_mutex_unlock(&p->lock);
 }
 
 // A fork child changing the protection of memory that is its parent's. Where its parent's protection is not enough for
 // it (glibc growing a heap, FEX releasing a page it watches) the host page is opened for it. What a page it may write
 // held is kept where the fork's snapshot does not cover it, and the parent gets that and its protection back.
-static void open_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
-    struct md_proc *parent = p->frozen_parent;
-    uint64_t page = md_mm_page();
+static void open_inherited(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    struct pinguin_proc *parent = p->frozen_parent;
+    uint64_t page = pinguin_mm_page();
     for (uint64_t pg = start; pg < end; pg += page) {
         if (!overlaps_inherited(p, pg, pg + page)) {
             apply_page_prot(p, pg);
@@ -796,32 +796,32 @@ static void open_inherited(struct md_proc *p, uint64_t start, uint64_t end) {
         bool more = ours.access & ~theirs.access;
         bool unsaved = (ours.access & PROT_WRITE) && !theirs.shared && theirs.saved < page;
         if (!p->shares_memory && (more || unsaved) &&
-            !md_fork_keep_page(parent, pg, theirs.plain && ours.plain))
+            !pinguin_fork_keep_page(parent, pg, theirs.plain && ours.plain))
             continue;
-        if (more) md_mprotect((void *)(uintptr_t)pg, page, ours.access | theirs.access);
+        if (more) pinguin_mprotect((void *)(uintptr_t)pg, page, ours.access | theirs.access);
     }
 }
 
-int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
-    if (addr & 4095) return -MD_EINVAL;
-    addr = md_mm_low_to_host(p, addr);
-    uint64_t page = md_mm_page();
+int pinguin_mm_protect(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot) {
+    if (addr & 4095) return -PINGUIN_EINVAL;
+    addr = pinguin_mm_low_to_host(p, addr);
+    uint64_t page = pinguin_mm_page();
     uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
     pthread_mutex_lock(&p->lock);
-    if (!owned(p, lo, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
-    if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -MD_EINVAL; }
+    if (!owned(p, lo, hi)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
+    if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }
     bool inherited = overlaps_inherited(p, start, end);
     // Every entry of the range takes the new protection, keeping its flags and whose memory it is.
-    if (!split_at(p, lo) || !split_at(p, hi)) { pthread_mutex_unlock(&p->lock); return -MD_ENOMEM; }
+    if (!split_at(p, lo) || !split_at(p, hi)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
     for (size_t i = first_after(p, lo); i < p->nmaps && p->maps[i].start < hi; i++)
         if (p->maps[i].start >= lo && p->maps[i].end <= hi) {
-            p->maps[i].wx |= (prot & MD_PROT_WRITE) && (prot & MD_PROT_EXEC);
+            p->maps[i].wx |= (prot & PINGUIN_PROT_WRITE) && (prot & PINGUIN_PROT_EXEC);
             p->maps[i].prot = prot;
         }
-    if (inherited && (prot & (MD_PROT_READ | MD_PROT_WRITE | MD_PROT_EXEC))) open_inherited(p, start, end);
+    if (inherited && (prot & (PINGUIN_PROT_READ | PINGUIN_PROT_WRITE | PINGUIN_PROT_EXEC))) open_inherited(p, start, end);
     if (!inherited) {
         uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
-        if (in_s < in_e && md_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot))) {
+        if (in_s < in_e && pinguin_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot))) {
             int e = HOSTERR();
             pthread_mutex_unlock(&p->lock);
             return e;
@@ -832,7 +832,7 @@ int md_mm_protect(struct md_proc *p, uint64_t addr, uint64_t len, int prot) {
     }
     coalesce(p, lo, hi);
     pthread_mutex_unlock(&p->lock);
-    md_watch_range_changed(lo, hi, false, prot);
+    pinguin_watch_range_changed(lo, hi, false, prot);
     return 0;
 }
 
@@ -842,7 +842,7 @@ static struct code_file code_files[4096];
 static size_t code_files_next;
 static pthread_mutex_t code_files_lock = PTHREAD_MUTEX_INITIALIZER;
 
-void md_mm_note_code(uint64_t start, uint64_t len, uint64_t offset, const char *path) {
+void pinguin_mm_note_code(uint64_t start, uint64_t len, uint64_t offset, const char *path) {
     pthread_mutex_lock(&code_files_lock);
     struct code_file *c = &code_files[code_files_next++ % 4096];
     c->start = start;
@@ -863,7 +863,7 @@ static void forget_code(uint64_t start, uint64_t end) {
     pthread_mutex_unlock(&code_files_lock);
 }
 
-bool md_mm_describe_pc(uint64_t pc, char *out, size_t cap) {
+bool pinguin_mm_describe_pc(uint64_t pc, char *out, size_t cap) {
     bool found = false;
     pthread_mutex_lock(&code_files_lock);
     size_t n = code_files_next < 4096 ? code_files_next : 4096;
@@ -878,44 +878,44 @@ bool md_mm_describe_pc(uint64_t pc, char *out, size_t cap) {
     return found;
 }
 
-static void mapping_text(const struct md_mapping *m, char *out, size_t cap) {
+static void mapping_text(const struct pinguin_mapping *m, char *out, size_t cap) {
     if (!m) { snprintf(out, cap, "nothing"); return; }
     snprintf(out, cap, "0x%llx-0x%llx %c%c%c", (unsigned long long)m->start, (unsigned long long)m->end,
-             m->prot & MD_PROT_READ ? 'r' : '-', m->prot & MD_PROT_WRITE ? 'w' : '-', m->prot & MD_PROT_EXEC ? 'x' : '-');
+             m->prot & PINGUIN_PROT_READ ? 'r' : '-', m->prot & PINGUIN_PROT_WRITE ? 'w' : '-', m->prot & PINGUIN_PROT_EXEC ? 'x' : '-');
 }
 
-bool md_mm_describe_page(struct md_proc *p, uint64_t addr, char *out, size_t cap) {
+bool pinguin_mm_describe_page(struct pinguin_proc *p, uint64_t addr, char *out, size_t cap) {
     pthread_mutex_lock(&p->lock);
-    bool writable = md_mm_describe_page_locked(p, addr, out, cap);
+    bool writable = pinguin_mm_describe_page_locked(p, addr, out, cap);
     pthread_mutex_unlock(&p->lock);
     return writable;
 }
 
-bool md_mm_describe_page_locked(struct md_proc *p, uint64_t addr, char *out, size_t cap) {
-    addr = md_mm_low_to_host(p, addr);
-    uint64_t page = md_mm_page(), pg = addr & ~(page - 1);
+bool pinguin_mm_describe_page_locked(struct pinguin_proc *p, uint64_t addr, char *out, size_t cap) {
+    addr = pinguin_mm_low_to_host(p, addr);
+    uint64_t page = pinguin_mm_page(), pg = addr & ~(page - 1);
     size_t n = 0;
     bool writable = false;
     out[0] = 0;
     for (size_t i = 0; i < p->nmaps; i++) {
-        const struct md_mapping *m = &p->maps[i];
+        const struct pinguin_mapping *m = &p->maps[i];
         if (!overlaps(m, pg, pg + page)) continue;
-        if (m->start <= addr && addr < m->end) writable = m->prot & MD_PROT_WRITE;
+        if (m->start <= addr && addr < m->end) writable = m->prot & PINGUIN_PROT_WRITE;
         if (n < cap)
             n += (size_t)snprintf(out + n, cap - n, " 0x%llx-0x%llx %c%c%c%s%s", (unsigned long long)m->start,
-                                  (unsigned long long)m->end, m->prot & MD_PROT_READ ? 'r' : '-',
-                                  m->prot & MD_PROT_WRITE ? 'w' : '-', m->prot & MD_PROT_EXEC ? 'x' : '-',
+                                  (unsigned long long)m->end, m->prot & PINGUIN_PROT_READ ? 'r' : '-',
+                                  m->prot & PINGUIN_PROT_WRITE ? 'w' : '-', m->prot & PINGUIN_PROT_EXEC ? 'x' : '-',
                                   m->wx ? " wx" : "", m->inherited ? " inherited" : "");
     }
     return writable;
 }
 
-void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap) {
-    addr = md_mm_low_to_host(p, addr);
-    const struct md_mapping *below = NULL, *above = NULL;
+void pinguin_mm_describe_addr(struct pinguin_proc *p, uint64_t addr, char *out, size_t cap) {
+    addr = pinguin_mm_low_to_host(p, addr);
+    const struct pinguin_mapping *below = NULL, *above = NULL;
     pthread_mutex_lock(&p->lock);
     for (size_t i = 0; i < p->nmaps; i++) {
-        const struct md_mapping *m = &p->maps[i];
+        const struct pinguin_mapping *m = &p->maps[i];
         if (addr >= m->start && addr < m->end) { below = above = m; break; }
         if (m->end <= addr && (!below || m->end > below->end)) below = m;
         if (m->start > addr && (!above || m->start < above->start)) above = m;
@@ -930,7 +930,7 @@ void md_mm_describe_addr(struct md_proc *p, uint64_t addr, char *out, size_t cap
 
 struct mm_report { char *out; size_t cap, len; uint64_t buckets[5]; };
 
-static void report_proc(struct md_proc *p, void *arg) {
+static void report_proc(struct pinguin_proc *p, void *arg) {
     struct mm_report *r = arg;
     uint64_t total = 0, biggest = 0;
     size_t n = 0;
@@ -956,7 +956,7 @@ static void report_proc(struct md_proc *p, void *arg) {
 static void mm_report(char *out, size_t cap) {
     struct mm_report r = {out, cap, 0, {0}};
     out[0] = 0;
-    md_procs_for_each(report_proc, &r);
+    pinguin_procs_for_each(report_proc, &r);
     if (r.len < cap)
         snprintf(out + r.len, cap - r.len, " by size: <1M %llu, <16M %llu, <128M %llu, <1G %llu, >=1G %llu MiB",
                  (unsigned long long)(r.buckets[0] >> 20), (unsigned long long)(r.buckets[1] >> 20),
@@ -966,63 +966,63 @@ static void mm_report(char *out, size_t cap) {
 
 SYS(mmap) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     int flags = (int)a3;
     int host_fd = -1;
-    struct md_file *f = NULL;
-    if (!(flags & MD_MAP_ANONYMOUS)) {
-        f = md_fd_get(p, (int)a4);
-        if (!f) return -MD_EBADF;
+    struct pinguin_file *f = NULL;
+    if (!(flags & PINGUIN_MAP_ANONYMOUS)) {
+        f = pinguin_fd_get(p, (int)a4);
+        if (!f) return -PINGUIN_EBADF;
         // The layer's devices map nothing: alsa-lib then reads a sound card's status through ioctls.
-        if (f->kind != MD_FILE_HOST || f->device) { md_file_unref(f); return -MD_ENODEV; }
+        if (f->kind != PINGUIN_FILE_HOST || f->device) { pinguin_file_unref(f); return -PINGUIN_ENODEV; }
         host_fd = f->host_fd;
     }
-    if (a5 & 4095) { if (f) md_file_unref(f); return -MD_EINVAL; }
-    int64_t r = md_mm_map(p, a0, a1, (int)a2, flags, host_fd, a5);
-    if (f && r >= 0 && (a2 & MD_PROT_EXEC)) md_mm_note_code((uint64_t)r, a1, a5, f->guest_path);
+    if (a5 & 4095) { if (f) pinguin_file_unref(f); return -PINGUIN_EINVAL; }
+    int64_t r = pinguin_mm_map(p, a0, a1, (int)a2, flags, host_fd, a5);
+    if (f && r >= 0 && (a2 & PINGUIN_PROT_EXEC)) pinguin_mm_note_code((uint64_t)r, a1, a5, f->guest_path);
     // Large requests that fail are worth a line: every guest process shares the host's address space (Chromium
     // reserves gigabytes of it), and the failure otherwise only shows as the program's own out-of-memory error.
     // Reservations of a gigabyte or more are logged with their caller, to see which code holds the address space.
     // Small requests refused for lack of space get a few lines too: Steam's client stopped with "OUT OF MEMORY"
     // after a 15 MiB mapping failed, and nothing here said so.
     static atomic_int small_refusals;
-    bool exhausted = r == -MD_ENOMEM && a1 < (64u << 20) && atomic_fetch_add(&small_refusals, 1) < 3;
+    bool exhausted = r == -PINGUIN_ENOMEM && a1 < (64u << 20) && atomic_fetch_add(&small_refusals, 1) < 3;
     // EEXIST only answers MAP_FIXED_NOREPLACE's question, which a program may ask thousands of times: FEX looks for its
     // stack below another process's one page at a time, and a report for each made starting a program take 7 s.
-    bool refused = r < 0 && r != -MD_EEXIST && a1 >= (64u << 20) &&
+    bool refused = r < 0 && r != -PINGUIN_EEXIST && a1 >= (64u << 20) &&
                    __atomic_fetch_add(&p->large_refusals, 1, __ATOMIC_RELAXED) < 40;
     if (refused || exhausted || (r >= 0 && a1 >= (1ull << 30))) {
         int64_t mapped, peak;
-        md_mm_stats(&mapped, &peak);
+        pinguin_mm_stats(&mapped, &peak);
         char caller[256] = "";
-        if (!md_mm_describe_pc(ctx->x[30], caller, sizeof(caller))) snprintf(caller, sizeof(caller), "%s", p->exe);
+        if (!pinguin_mm_describe_pc(ctx->x[30], caller, sizeof(caller))) snprintf(caller, sizeof(caller), "%s", p->exe);
         if (r >= 0)
-            md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s at 0x%llx; hint 0x%llx; %lld MiB mapped", p->pid,
+            pinguin_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s at 0x%llx; hint 0x%llx; %lld MiB mapped", p->pid,
                    (unsigned long long)(a1 >> 20), (int)a2, flags, caller, (unsigned long long)r,
                    (unsigned long long)a0, (long long)(mapped >> 20));
         else {
             char host[256], limits[256];
-            md_host_address_space(host, sizeof(host));
-            md_host_raise_limits(limits, sizeof(limits));
-            md_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s failed with %lld; %lld MiB mapped; %s; %s",
+            pinguin_host_address_space(host, sizeof(host));
+            pinguin_host_raise_limits(limits, sizeof(limits));
+            pinguin_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s failed with %lld; %lld MiB mapped; %s; %s",
                    p->pid, (unsigned long long)(a1 >> 20), (int)a2, flags, caller, (long long)r,
                    (long long)(mapped >> 20), host, limits);
             static atomic_int mapped_once;
             if (!atomic_exchange(&mapped_once, 1)) {
                 char map[768];
-                md_host_address_map(map, sizeof(map));
-                md_log(p, "host address space %s", map);
+                pinguin_host_address_map(map, sizeof(map));
+                pinguin_log(p, "host address space %s", map);
                 mm_report(map, sizeof(map));
-                md_log(p, "guest memory:%s", map);
+                pinguin_log(p, "guest memory:%s", map);
             }
         }
     }
-    if (f) md_file_unref(f);
+    if (f) pinguin_file_unref(f);
     return r;
 }
 
-SYS(munmap) { UNUSED_ARGS; return md_mm_unmap(PROC(ctx), a0, a1); }
-SYS(mprotect) { UNUSED_ARGS; return md_mm_protect(PROC(ctx), a0, a1, (int)a2); }
+SYS(munmap) { UNUSED_ARGS; return pinguin_mm_unmap(PROC(ctx), a0, a1); }
+SYS(mprotect) { UNUSED_ARGS; return pinguin_mm_protect(PROC(ctx), a0, a1, (int)a2); }
 
 SYS(brk) {
     UNUSED_ARGS;
@@ -1032,37 +1032,37 @@ SYS(brk) {
 
 SYS(mremap) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
-    uint64_t guest_old = a0, old = md_mm_low_to_host(p, a0), old_len = up(a1), new_len = up(a2);
-    if (old & 4095) return -MD_EINVAL;
+    struct pinguin_proc *p = PROC(ctx);
+    uint64_t guest_old = a0, old = pinguin_mm_low_to_host(p, a0), old_len = up(a1), new_len = up(a2);
+    if (old & 4095) return -PINGUIN_EINVAL;
     if (new_len <= old_len) {
-        if (new_len < old_len) md_mm_unmap(p, guest_old + new_len, old_len - new_len);
+        if (new_len < old_len) pinguin_mm_unmap(p, guest_old + new_len, old_len - new_len);
         return (long)guest_old;
     }
-    if (!(a3 & 1)) return -MD_ENOMEM;  // MREMAP_MAYMOVE
-    int prot = MD_PROT_READ | MD_PROT_WRITE;
+    if (!(a3 & 1)) return -PINGUIN_ENOMEM;  // MREMAP_MAYMOVE
+    int prot = PINGUIN_PROT_READ | PINGUIN_PROT_WRITE;
     pthread_mutex_lock(&p->lock);
     bool pool = overlaps_pool(p, old, old + old_len);
     pthread_mutex_unlock(&p->lock);
-    if (pool) return -MD_EINVAL;
+    if (pool) return -PINGUIN_EINVAL;
     pthread_mutex_lock(&p->lock);
     for (size_t i = 0; i < p->nmaps; i++)
         if (p->maps[i].start <= old && p->maps[i].end > old) prot = p->maps[i].prot;
     pthread_mutex_unlock(&p->lock);
-    int64_t fresh = md_mm_map(p, 0, new_len, prot | MD_PROT_WRITE, MD_MAP_PRIVATE | MD_MAP_ANONYMOUS, -1, 0);
+    int64_t fresh = pinguin_mm_map(p, 0, new_len, prot | PINGUIN_PROT_WRITE, PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS, -1, 0);
     if (fresh < 0) return fresh;
     memcpy((void *)(uintptr_t)fresh, (void *)(uintptr_t)old, a1);
-    if (!(prot & MD_PROT_WRITE)) md_mm_protect(p, (uint64_t)fresh, new_len, prot);
-    md_mm_unmap(p, guest_old, old_len);
+    if (!(prot & PINGUIN_PROT_WRITE)) pinguin_mm_protect(p, (uint64_t)fresh, new_len, prot);
+    pinguin_mm_unmap(p, guest_old, old_len);
     return fresh;
 }
 
 // Zeroes [lo, hi), which lies within one host page that other memory shares (4 KiB guest pages on 16 KiB host
 // pages). The page is made writable first, so this never faults while the process lock is held.
-static void zero_part(struct md_proc *p, uint64_t lo, uint64_t hi) {
+static void zero_part(struct pinguin_proc *p, uint64_t lo, uint64_t hi) {
     if (lo >= hi) return;
     uint64_t pg = down(lo);
-    md_mprotect((void *)(uintptr_t)pg, md_mm_page(), PROT_READ | PROT_WRITE);
+    pinguin_mprotect((void *)(uintptr_t)pg, pinguin_mm_page(), PROT_READ | PROT_WRITE);
     memset((void *)(uintptr_t)lo, 0, hi - lo);
     apply_page_prot(p, pg);
 }
@@ -1074,14 +1074,14 @@ static void zero_part(struct md_proc *p, uint64_t lo, uint64_t hi) {
 SYS(madvise) {
     UNUSED_ARGS;
     if (a2 != 4 && a2 != 8) return 0;
-    if (a0 & 4095) return -MD_EINVAL;
-    struct md_proc *p = PROC(ctx);
-    uint64_t start = md_mm_low_to_host(p, a0), end = up4(start + a1), lo = 0, hi = 0;
+    if (a0 & 4095) return -PINGUIN_EINVAL;
+    struct pinguin_proc *p = PROC(ctx);
+    uint64_t start = pinguin_mm_low_to_host(p, a0), end = up4(start + a1), lo = 0, hi = 0;
     pthread_mutex_lock(&p->lock);
     for (size_t i = 0; i < p->nmaps; i++) {
-        const struct md_mapping *m = &p->maps[i];
+        const struct pinguin_mapping *m = &p->maps[i];
         if (m->end <= start || m->start >= end) continue;
-        if (m->inherited || m->pool || (m->flags & MD_MAP_SHARED) || !(m->flags & MD_MAP_ANONYMOUS)) continue;
+        if (m->inherited || m->pool || (m->flags & PINGUIN_MAP_SHARED) || !(m->flags & PINGUIN_MAP_ANONYMOUS)) continue;
         uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
         uint64_t whole = up(s), whole_end = down(e);
         if (whole < whole_end) {
@@ -1091,7 +1091,7 @@ SYS(madvise) {
                 pthread_mutex_unlock(&p->lock);
                 return err;
             }
-            md_prot_note((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot), 0, "madvise");
+            pinguin_prot_note((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot), 0, "madvise");
             zero_part(p, s, whole);
             zero_part(p, whole_end, e);
         } else if (whole == whole_end) {
@@ -1105,27 +1105,27 @@ SYS(madvise) {
     }
     pthread_mutex_unlock(&p->lock);
     // The contents changed: translations of them are stale, and their write protection is gone.
-    if (hi) md_watch_range_changed(lo, hi, true, 0);
+    if (hi) pinguin_watch_range_changed(lo, hi, true, 0);
     return 0;
 }
 
 SYS(mlock) { UNUSED_ARGS; return 0; }
-SYS(msync) { UNUSED_ARGS; return msync((void *)(uintptr_t)md_mm_low_to_host(PROC(ctx), a0), a1, MS_SYNC) ? HOSTERR() : 0; }
-SYS(mincore) { UNUSED_ARGS; memset((void *)(uintptr_t)md_mm_low_to_host(PROC(ctx), a2), 1, (a1 + md_mm_page() - 1) / md_mm_page()); return 0; }
+SYS(msync) { UNUSED_ARGS; return msync((void *)(uintptr_t)pinguin_mm_low_to_host(PROC(ctx), a0), a1, MS_SYNC) ? HOSTERR() : 0; }
+SYS(mincore) { UNUSED_ARGS; memset((void *)(uintptr_t)pinguin_mm_low_to_host(PROC(ctx), a2), 1, (a1 + pinguin_mm_page() - 1) / pinguin_mm_page()); return 0; }
 
 struct vm_iovec { uint64_t base, len; };
 
-static long process_vm_rw(md_ctx *ctx, int pid, uint64_t liov_addr, uint64_t liovcnt, uint64_t riov_addr,
+static long process_vm_rw(pinguin_ctx *ctx, int pid, uint64_t liov_addr, uint64_t liovcnt, uint64_t riov_addr,
                           uint64_t riovcnt, uint64_t flags, bool write_remote) {
-    if (flags != 0) return -MD_EINVAL;
-    if (liovcnt > 1024 || riovcnt > 1024) return -MD_EINVAL;
+    if (flags != 0) return -PINGUIN_EINVAL;
+    if (liovcnt > 1024 || riovcnt > 1024) return -PINGUIN_EINVAL;
     if (!liovcnt || !riovcnt) return 0;
-    struct md_proc *self = PROC(ctx);
-    struct md_proc *target = pid == self->pid ? md_proc_ref(self) : md_procs_find(pid);
-    if (!target) return -MD_ESRCH;
-    if (target->state == MD_PROC_ZOMBIE) { md_proc_unref(target); return -MD_ESRCH; }
-    const struct vm_iovec *liov = (const struct vm_iovec *)(uintptr_t)md_mm_low_to_host(self, liov_addr);
-    const struct vm_iovec *riov = (const struct vm_iovec *)(uintptr_t)md_mm_low_to_host(self, riov_addr);
+    struct pinguin_proc *self = PROC(ctx);
+    struct pinguin_proc *target = pid == self->pid ? pinguin_proc_ref(self) : pinguin_procs_find(pid);
+    if (!target) return -PINGUIN_ESRCH;
+    if (target->state == PINGUIN_PROC_ZOMBIE) { pinguin_proc_unref(target); return -PINGUIN_ESRCH; }
+    const struct vm_iovec *liov = (const struct vm_iovec *)(uintptr_t)pinguin_mm_low_to_host(self, liov_addr);
+    const struct vm_iovec *riov = (const struct vm_iovec *)(uintptr_t)pinguin_mm_low_to_host(self, riov_addr);
     size_t li = 0, ri = 0;
     uint64_t loff = 0, roff = 0;
     int64_t total = 0;
@@ -1135,25 +1135,25 @@ static long process_vm_rw(md_ctx *ctx, int pid, uint64_t liov_addr, uint64_t lio
         if (roff >= riov[ri].len) { ri++; roff = 0; continue; }
         uint64_t lrem = liov[li].len - loff, rrem = riov[ri].len - roff;
         uint64_t chunk = lrem < rrem ? lrem : rrem;
-        uint64_t laddr = md_mm_low_to_host(self, liov[li].base + loff);
-        uint64_t raddr = md_mm_low_to_host(target, riov[ri].base + roff);
-        bool lok = write_remote ? md_mm_readable(self, laddr, chunk) : md_mm_writable(self, laddr, chunk);
-        bool rok = write_remote ? md_mm_writable(target, raddr, chunk) : md_mm_readable(target, raddr, chunk);
-        if (!lok || !rok) { err = -MD_EFAULT; break; }
+        uint64_t laddr = pinguin_mm_low_to_host(self, liov[li].base + loff);
+        uint64_t raddr = pinguin_mm_low_to_host(target, riov[ri].base + roff);
+        bool lok = write_remote ? pinguin_mm_readable(self, laddr, chunk) : pinguin_mm_writable(self, laddr, chunk);
+        bool rok = write_remote ? pinguin_mm_writable(target, raddr, chunk) : pinguin_mm_readable(target, raddr, chunk);
+        if (!lok || !rok) { err = -PINGUIN_EFAULT; break; }
         if (write_remote) memcpy((void *)(uintptr_t)raddr, (const void *)(uintptr_t)laddr, (size_t)chunk);
         else memcpy((void *)(uintptr_t)laddr, (const void *)(uintptr_t)raddr, (size_t)chunk);
         total += (int64_t)chunk;
         loff += chunk;
         roff += chunk;
     }
-    md_proc_unref(target);
+    pinguin_proc_unref(target);
     return total ? (long)total : err;
 }
 
 SYS(process_vm_readv) { UNUSED_ARGS; return process_vm_rw(ctx, (int)a0, a1, a2, a3, a4, a5, false); }
 SYS(process_vm_writev) { UNUSED_ARGS; return process_vm_rw(ctx, (int)a0, a1, a2, a3, a4, a5, true); }
 
-void md_sys_init_mm(void) {
+void pinguin_sys_init_mm(void) {
     REG(222, mmap); REG(215, munmap); REG(226, mprotect); REG(214, brk); REG(216, mremap); REG(233, madvise);
     REG(228, mlock); REG(229, mlock); REG(230, mlock); REG(231, mlock); REG(227, msync); REG(232, mincore);
     REG(270, process_vm_readv); REG(271, process_vm_writev);

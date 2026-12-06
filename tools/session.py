@@ -1,8 +1,8 @@
-"""Runs an X session under mdlinux on the PC and records what it shows, for bring-up of large programs.
+"""Runs an X session under pinguin-linux on the PC and records what it shows, for bring-up of large programs.
 
     python3 tools/session.py --seconds 600 --out /tmp/steam -- /path/in/root/program args...
 
-Starts Xtigervnc and the program in one mdlinux process (as an app does), saves a PNG of the screen every
+Starts Xtigervnc and the program in one pinguin-linux process (as an app does), saves a PNG of the screen every
 --every seconds to OUT/screen-NNN.png, and writes the whole log to OUT/log.txt. Extra guest environment comes from
 --env K=V; GL clients get the guest GLES/EGL libraries and Mesa on the host with --gl.
 """
@@ -23,7 +23,7 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parents[1] / "tests"
 sys.path.insert(0, str(TESTS))
 from native_helpers import BUILD, NATIVE, ROOT, build  # noqa: E402
-from test_native_x11 import CALLBACK, mdlinux  # noqa: E402
+from test_native_x11 import CALLBACK, pinguin_linux  # noqa: E402
 
 
 def png(path, w, h, bgra):
@@ -56,23 +56,23 @@ def main():
     subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)],
                    check=True)
     rfb = C.CDLL(str(library))
-    rfb.md_rfb_new.argtypes, rfb.md_rfb_new.restype = [C.c_int], C.c_void_p
-    rfb.md_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
+    rfb.pinguin_rfb_new.argtypes, rfb.pinguin_rfb_new.restype = [C.c_int], C.c_void_p
+    rfb.pinguin_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
     for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
         try:
             (ROOT / stale).unlink()
         except FileNotFoundError:
             pass
     (ROOT / "dev/shm").mkdir(parents=True, exist_ok=True)  # POSIX shared memory (shm_open)
-    exported = Path(tempfile.mkdtemp(prefix="md-session-")) / "screen"
+    exported = Path(tempfile.mkdtemp(prefix="pinguin-session-")) / "screen"
     host_env, host_libs = {}, None
     if args.gl:
         libs = ROOT / "usr/lib/aarch64-linux-gnu"
         host_libs = ROOT
-        host_env = {"MD_TEST_GL": str(libs), "__EGL_VENDOR_LIBRARY_DIRS": str(ROOT / "usr/share/glvnd/egl_vendor.d"),
+        host_env = {"PINGUIN_TEST_GL": str(libs), "__EGL_VENDOR_LIBRARY_DIRS": str(ROOT / "usr/share/glvnd/egl_vendor.d"),
                     "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "softpipe"}
-    host_env["MD_NATIVE_STATS"] = "1"
-    session = mdlinux(
+    host_env["PINGUIN_NATIVE_STATS"] = "1"
+    session = pinguin_linux(
         [["/opt/pinguin/Xtigervnc", ":0", "-geometry", args.geometry, "-depth", "24", "-fp", "built-ins",
           "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp",
           "-AlwaysShared", "-nocursor"], program],
@@ -93,14 +93,14 @@ def main():
         time.sleep(0.5)
     sock = socket.socket(socket.AF_UNIX)
     sock.connect(str(exported))
-    client = rfb.md_rfb_new(sock.fileno())
+    client = rfb.pinguin_rfb_new(sock.fileno())
     latest = {}
 
     def frame(_, w, h, pixels):
         latest["frame"] = (w, h, C.string_at(pixels, w * h * 4))
 
     callback = CALLBACK(frame)
-    threading.Thread(target=lambda: rfb.md_rfb_run(client, callback, None, C.create_string_buffer(256), 256),
+    threading.Thread(target=lambda: rfb.pinguin_rfb_run(client, callback, None, C.create_string_buffer(256), 256),
                      daemon=True).start()
     started = time.monotonic()
     shot = 0

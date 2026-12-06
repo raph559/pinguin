@@ -10,101 +10,101 @@
 #include <sys/types.h>
 #include <time.h>
 
-typedef struct { void *rw; void *rx; size_t size; } md_jit_region;
+typedef struct { void *rw; void *rx; size_t size; } pinguin_jit_region;
 
-int md_host_jit_reserve(size_t size, md_jit_region *out);
+int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out);
 // The same memory twice: written through rw, read through rx, which is read-only on Linux (FEX's code memory, tested on
-// the PC as iOS lays it out: core/jitpool.c). On iOS, md_host_jit_reserve.
-int md_host_jit_alias(size_t size, md_jit_region *out);
-void md_host_jit_flush(void *rx, size_t len);
-size_t md_host_page_size(void);
+// the PC as iOS lays it out: core/jitpool.c). On iOS, pinguin_host_jit_reserve.
+int pinguin_host_jit_alias(size_t size, pinguin_jit_region *out);
+void pinguin_host_jit_flush(void *rx, size_t len);
+size_t pinguin_host_page_size(void);
 
-int md_host_errno_to_linux(int host_errno);
-int md_host_open_flags(int linux_flags);
-void md_host_stat_to_linux(const struct stat *host, struct md_linux_stat *out);
-void md_host_stat_to_statx(const struct stat *host, struct md_linux_statx *out);
+int pinguin_host_errno_to_linux(int host_errno);
+int pinguin_host_open_flags(int linux_flags);
+void pinguin_host_stat_to_linux(const struct stat *host, struct pinguin_linux_stat *out);
+void pinguin_host_stat_to_statx(const struct stat *host, struct pinguin_linux_statx *out);
 
-// Waits while *addr == expected; returns 0, or -MD_ETIMEDOUT / -MD_EAGAIN / -MD_EINTR.
-int md_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespec *timeout);
-int md_host_wake(_Atomic uint32_t *addr, int count);
+// Waits while *addr == expected; returns 0, or -PINGUIN_ETIMEDOUT / -PINGUIN_EAGAIN / -PINGUIN_EINTR.
+int pinguin_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespec *timeout);
+int pinguin_host_wake(_Atomic uint32_t *addr, int count);
 
-uint64_t md_host_hwcap(void);
-uint64_t md_host_hwcap2(void);
+uint64_t pinguin_host_hwcap(void);
+uint64_t pinguin_host_hwcap2(void);
 // Value of an EL1 ID register the guest reads with MRS; sysreg is op0:op1:CRn:CRm:op2 (16 bits).
-uint64_t md_host_idreg(uint32_t sysreg);
+uint64_t pinguin_host_idreg(uint32_t sysreg);
 
-// While guest code runs, [thread register + md_host_ctx_offset] holds the guest context pointer.
-extern size_t md_host_ctx_offset;
+// While guest code runs, [thread register + pinguin_host_ctx_offset] holds the guest context pointer.
+extern size_t pinguin_host_ctx_offset;
 // 1 when the translator reads TPIDRRO_EL0 (Darwin), 0 when it reads TPIDR_EL0 (Linux).
-extern const int md_host_ctx_register_ro;
+extern const int pinguin_host_ctx_register_ro;
 
-// Installs the handler that routes host faults to md_fault_from_host(); called once.
-void md_host_install_fault_handler(void);
+// Installs the handler that routes host faults to pinguin_fault_from_host(); called once.
+void pinguin_host_install_fault_handler(void);
 // Raises the soft address-space and data limits to their hard values; returns a line saying what they are.
-void md_host_raise_limits(char *out, size_t cap);
+void pinguin_host_raise_limits(char *out, size_t cap);
 // Describes the host address space for a failed large mapping: the process's virtual size, its highest usable
 // address and the largest free range (where the host can tell).
-void md_host_address_space(char *out, size_t cap);
+void pinguin_host_address_space(char *out, size_t cap);
 // Lists what holds the host address space: totals by kind of memory and the largest regions (where the host can tell).
-void md_host_address_map(char *out, size_t cap);
+void pinguin_host_address_map(char *out, size_t cap);
 // Extended attributes of a host file, by path (a final symlink is not followed) or, with path NULL, by fd. Results
 // are the system calls': a length or 0, or -1 with errno.
-ssize_t md_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size);
-int md_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags);
-ssize_t md_host_listxattr(const char *path, int fd, char *list, size_t size);
-int md_host_removexattr(const char *path, int fd, const char *name);
+ssize_t pinguin_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size);
+int pinguin_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags);
+ssize_t pinguin_host_listxattr(const char *path, int fd, char *list, size_t size);
+int pinguin_host_removexattr(const char *path, int fd, const char *name);
 // Reports every host thread's position and callers (where the host can tell), one line each, for a deadlock inside
 // the layer: addresses are given as image+offset, to be symbolized against the build.
-void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg);
+void pinguin_host_dump_threads(void (*line)(const char *text, void *arg), void *arg);
 // Calls fn for each region of the host address space with its written-or-compressed bytes, its kind (VM tag on
 // Darwin) and whether a file backs it. Nothing where the host cannot tell.
-void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
+void pinguin_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
                      void *arg);
 // One past the highest address host mappings may use, and the lowest one: iOS reserves the low 4 GiB.
-uint64_t md_host_va_top(void);
-uint64_t md_host_va_bottom(void);
+uint64_t pinguin_host_va_top(void);
+uint64_t pinguin_host_va_bottom(void);
 // The free address space between those two: in all, and the largest range. Both 0 where the host cannot tell.
-void md_host_va_free(uint64_t *total, uint64_t *largest);
+void pinguin_host_va_free(uint64_t *total, uint64_t *largest);
 // Place a mapping with no exact address. If align is nonzero, prefer addresses congruent to residue modulo align.
-void *md_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int prot, int flags, int fd, off_t offset);
+void *pinguin_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int prot, int flags, int fd, off_t offset);
 // How much more memory the process may use before the system kills it; UINT64_MAX where that is unknown.
-uint64_t md_host_memory_available(void);
+uint64_t pinguin_host_memory_available(void);
 // Memory budget and remaining bytes visible to guest programs.
-void md_host_memory_info(uint64_t *total, uint64_t *available);
+void pinguin_host_memory_info(uint64_t *total, uint64_t *available);
 // For each host page of [addr, addr + len), whether it holds anything, in memory or compressed: anonymous memory never
-// written holds nothing. addr and len are multiples of md_host_page_size(): the answer has len / that many bytes.
+// written holds nothing. addr and len are multiples of pinguin_host_page_size(): the answer has len / that many bytes.
 // Returns 0, or -1 where the host cannot tell.
-int md_host_page_presence(const void *addr, size_t len, unsigned char *present);
+int pinguin_host_page_presence(const void *addr, size_t len, unsigned char *present);
 // The protection (PROT_* bits) the host has on the page at addr, or -1 where it cannot tell. For crash logs.
-int md_host_page_protection(uint64_t addr);
+int pinguin_host_page_protection(uint64_t addr);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
-void md_host_thread_init(void);
+void pinguin_host_thread_init(void);
 // Maps a guest process nice value ([-20, 19]) to host scheduling QoS on the calling thread.
-void md_host_set_thread_nice(int nice);
+void pinguin_host_set_thread_nice(int nice);
 // Processor time a host thread has used, in ns (0 when the host cannot tell).
-uint64_t md_host_thread_cpu_ns(pthread_t thread);
+uint64_t pinguin_host_thread_cpu_ns(pthread_t thread);
 // Where another host thread is running, for the profiler: its pc, read while it is stopped for a moment (0 when the
 // host cannot tell), and its x28 into *x28 when x28 is not NULL (FEX's code keeps its x86 state there).
-uint64_t md_host_sample_pc(pthread_t thread, uint64_t *x28);
+uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28);
 // Names the host code at pc as "image+0xoffset" (the image's base name); false when it is in no loaded image.
-bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap);
-// Releases per-thread state from md_host_thread_init when a guest thread ends.
-void md_host_thread_exit(void);
+bool pinguin_host_describe_host_pc(uint64_t pc, char *out, size_t cap);
+// Releases per-thread state from pinguin_host_thread_init when a guest thread ends.
+void pinguin_host_thread_exit(void);
 // Makes ctx reachable through the thread register while this host thread runs guest code.
-void md_host_bind_ctx(void *ctx);
+void pinguin_host_bind_ctx(void *ctx);
 // Core entry for a host fault on addr; returns true when the faulting access may be retried.
-bool md_fault_from_host(uint64_t addr);
+bool pinguin_fault_from_host(uint64_t addr);
 // Records a fault in guest code that the layer did not handle, for delivery as SIGSEGV/SIGBUS.
-void md_guest_fault(void *ctx, int sig, int code, uint64_t addr);
+void pinguin_guest_fault(void *ctx, int sig, int code, uint64_t addr);
 // Makes a thread that runs FEX's code as it is (core/jitpool.c) leave it: its registers go into its context and it
-// takes the exit md_fault_exit takes, with MD_EXIT_NATIVE. False when the thread was not found in that code.
-bool md_host_kick(pthread_t thread, void *ctx);
+// takes the exit pinguin_fault_exit takes, with PINGUIN_EXIT_NATIVE. False when the thread was not found in that code.
+bool pinguin_host_kick(pthread_t thread, void *ctx);
 // Adds the host's own view of that fault (Mach exception code or si_code, faulting host pc) for the crash log.
-void md_guest_fault_host(void *ctx, uint64_t host_code, uint64_t host_pc);
+void pinguin_guest_fault_host(void *ctx, uint64_t host_code, uint64_t host_pc);
 // A write fault at addr by the store `word` in translated code, with the registers it ran with (x0 to x30 and sp;
-// v, the vector registers, may be NULL until md_store_needs_vectors says they are needed). True when the store was
+// v, the vector registers, may be NULL until pinguin_store_needs_vectors says they are needed). True when the store was
 // done in place, the registers updated (pre- and post-indexing): the caller then resumes after the instruction.
-bool md_store_in_place(void *ctx, uint32_t word, uint64_t addr, uint64_t x[31], uint64_t *sp, const __uint128_t *v);
+bool pinguin_store_in_place(void *ctx, uint32_t word, uint64_t addr, uint64_t x[31], uint64_t *sp, const __uint128_t *v);
 // Writes len bytes at addr through memory the guest has write-protected, without changing that protection.
 // 0, or -1 when the host cannot.
-int md_host_write_through(uint64_t addr, const void *data, size_t len);
+int pinguin_host_write_through(uint64_t addr, const void *data, size_t len);

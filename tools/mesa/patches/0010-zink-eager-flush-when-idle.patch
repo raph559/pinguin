@@ -16,7 +16,7 @@
 + * so far is submitted instead of waiting for the end of the frame. A game that reads the GPU's results every frame
 + * (OptiFine reads the depth at the screen's centre) then waits for the rest of its frame only, and the GPU is not left
 + * idle while the CPU records. This is the oom flush's place, so no render pass is split.
-+ * MD_ZINK_EAGER_FLUSH: unset or 0 off, 1 on, ab alternating every 30 s (off first); every 30 s is logged.
++ * PINGUIN_ZINK_EAGER_FLUSH: unset or 0 off, 1 on, ab alternating every 30 s (off first); every 30 s is logged.
 + */
 +static int pinguin_eager_mode = -1;
 +static bool pinguin_eager_on;
@@ -27,7 +27,7 @@
 +pinguin_eager_flush_due(struct zink_context *ctx)
 +{
 +   if (pinguin_eager_mode < 0) {
-+      const char *mode = debug_get_option("MD_ZINK_EAGER_FLUSH", "0");
++      const char *mode = debug_get_option("PINGUIN_ZINK_EAGER_FLUSH", "0");
 +      pinguin_eager_mode = !strcmp(mode, "ab") ? 2 : mode[0] == '1' ? 1 : 0;
 +      pinguin_eager_on = pinguin_eager_mode == 1;
 +      pinguin_eager_since = os_time_get_nano();

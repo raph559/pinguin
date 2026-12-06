@@ -1,4 +1,4 @@
-// A sampling profiler for guest threads. md_native_thread_report marks the threads that used the processor most as hot;
+// A sampling profiler for guest threads. pinguin_native_thread_report marks the threads that used the processor most as hot;
 // a host thread then stops each of them for a moment about 250 times a second to read where it runs, and the next
 // report gives, per hot thread, how its samples split between kinds of code and the places it was found most.
 #include "profile.h"
@@ -20,15 +20,15 @@
 enum { SLOTS = 512, TOP = 8, RECENT = 1024 };  // RECENT: about 4 s of samples
 enum { KIND_GUEST = 1, KIND_HOST = 2 };  // in a key's low bits: a guest pc (translated code) or a host pc
 
-struct md_profile {
-    struct { uint64_t at_ns, key; } recent[RECENT];  // the last samples, for stalls (md_profile_stall); kept by reports
+struct pinguin_profile {
+    struct { uint64_t at_ns, key; } recent[RECENT];  // the last samples, for stalls (pinguin_profile_stall); kept by reports
     uint32_t recent_at;
     uint32_t samples, dropped;
     uint32_t fex_output;      // samples in translated code with no file behind it: FEX's output
-    uint64_t fex_added;       // of those, the translator's own words (thousandths, md_cache_added_share)
+    uint64_t fex_added;       // of those, the translator's own words (thousandths, pinguin_cache_added_share)
     uint32_t from_files;      // samples in translated code from files: FEX's C++ (its compiler) and libraries
     uint64_t files_added;     // of those, the translator's own words (thousandths)
-    uint64_t files_added_by[MD_ADDED_KINDS];  // the same split by what the words translate (md_cache_added_where)
+    uint64_t files_added_by[PINGUIN_ADDED_KINDS];  // the same split by what the words translate (pinguin_cache_added_where)
     uint64_t pool_x28;        // x28 at the last sample in FEX's code run as it is: FEX's x86 state
     struct { uint64_t key; uint32_t n; } slot[SLOTS];
 };
@@ -36,28 +36,28 @@ struct md_profile {
 static atomic_bool pc_sampling = true;
 static pthread_mutex_t pc_sampling_lock = PTHREAD_MUTEX_INITIALIZER;
 
-bool md_profile_pc_sampling(void) {
+bool pinguin_profile_pc_sampling(void) {
     return atomic_load_explicit(&pc_sampling, memory_order_relaxed);
 }
 
-static void discard_pc_samples(struct md_proc *p, void *arg) {
+static void discard_pc_samples(struct pinguin_proc *p, void *arg) {
     (void)arg;
     pthread_mutex_lock(&p->lock);
-    for (struct md_thread *t = p->threads; t; t = t->next) {
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         free(t->profile);
         t->profile = NULL;
     }
     pthread_mutex_unlock(&p->lock);
 }
 
-void md_profile_set_pc_sampling(bool enabled) {
+void pinguin_profile_set_pc_sampling(bool enabled) {
     pthread_mutex_lock(&pc_sampling_lock);
-    if (md_profile_pc_sampling() && !enabled) md_procs_for_each(discard_pc_samples, NULL);
+    if (pinguin_profile_pc_sampling() && !enabled) pinguin_procs_for_each(discard_pc_samples, NULL);
     atomic_store_explicit(&pc_sampling, enabled, memory_order_relaxed);
     pthread_mutex_unlock(&pc_sampling_lock);
 }
 
-static void add(struct md_profile *prof, uint64_t key) {
+static void add(struct pinguin_profile *prof, uint64_t key) {
     prof->samples++;
     size_t i = (size_t)((key >> 6) * 0x9e3779b97f4a7c15ull >> 55) & (SLOTS - 1);
     for (size_t probe = 0; probe < SLOTS; probe++, i = (i + 1) & (SLOTS - 1)) {
@@ -73,30 +73,30 @@ static uint64_t now_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
-static void sample_proc(struct md_proc *p, void *arg) {
+static void sample_proc(struct pinguin_proc *p, void *arg) {
     (void)arg;
     pthread_mutex_lock(&p->lock);
-    for (struct md_thread *t = p->threads; t; t = t->next) {
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         if (!t->profile_hot || !t->host) continue;
         uint64_t x28;
-        uint64_t pc = md_host_sample_pc(t->host, &x28);
+        uint64_t pc = pinguin_host_sample_pc(t->host, &x28);
         if (!pc) continue;
-        bool translated = md_cache_contains(pc);
-        uint64_t key = translated ? (md_cache_guest_pc(pc) & ~63ull) | KIND_GUEST : (pc & ~63ull) | KIND_HOST;
+        bool translated = pinguin_cache_contains(pc);
+        uint64_t key = translated ? (pinguin_cache_guest_pc(pc) & ~63ull) | KIND_GUEST : (pc & ~63ull) | KIND_HOST;
         if (!t->profile) t->profile = calloc(1, sizeof(*t->profile));
         if (!t->profile) continue;
         add(t->profile, key);
-        if (md_jit_native(pc)) t->profile->pool_x28 = x28;
+        if (pinguin_jit_native(pc)) t->profile->pool_x28 = x28;
         t->profile->recent[t->profile->recent_at % RECENT].at_ns = now_ns();
         t->profile->recent[t->profile->recent_at % RECENT].key = key;
         t->profile->recent_at++;
         char where[8];
-        if (translated && !md_mm_describe_pc(key & ~63ull, where, sizeof(where))) {
+        if (translated && !pinguin_mm_describe_pc(key & ~63ull, where, sizeof(where))) {
             t->profile->fex_output++;
-            t->profile->fex_added += md_cache_added_share(pc);
+            t->profile->fex_added += pinguin_cache_added_share(pc);
         } else if (translated) {
             unsigned share;
-            enum md_added_kind kind = md_cache_added_where(pc, &share);
+            enum pinguin_added_kind kind = pinguin_cache_added_where(pc, &share);
             t->profile->from_files++;
             t->profile->files_added += share;
             t->profile->files_added_by[kind] += share;
@@ -110,9 +110,9 @@ static void *sampler(void *arg) {
     for (;;) {
         struct timespec t = {0, 4000000};
         nanosleep(&t, NULL);
-        md_jit_sample_compiler();
+        pinguin_jit_sample_compiler();
         pthread_mutex_lock(&pc_sampling_lock);
-        if (md_profile_pc_sampling()) md_procs_for_each(sample_proc, NULL);
+        if (pinguin_profile_pc_sampling()) pinguin_procs_for_each(sample_proc, NULL);
         pthread_mutex_unlock(&pc_sampling_lock);
     }
     return NULL;
@@ -123,7 +123,7 @@ static void start_sampler(void) {
     if (!pthread_create(&thread, NULL, sampler, NULL)) pthread_detach(thread);
 }
 
-void md_profile_start(void) {
+void pinguin_profile_start(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, start_sampler);
 }
@@ -136,7 +136,7 @@ static const char *const kind_name[KINDS] = {"x86 code (FEX's)", "FEX", "Linux l
 static int classify(uint64_t key, char *where, size_t cap) {
     uint64_t pc = key & ~63ull;
     if ((key & 3) == KIND_GUEST) {
-        if (!md_mm_describe_pc(pc, where, cap)) {
+        if (!pinguin_mm_describe_pc(pc, where, cap)) {
             snprintf(where, cap, "x86 0x%llx", (unsigned long long)pc);  // FEX's code buffer: no file
             return X86;
         }
@@ -144,11 +144,11 @@ static int classify(uint64_t key, char *where, size_t cap) {
         memmove(where, slash ? slash + 1 : where, strlen(slash ? slash + 1 : where) + 1);
         return !strncmp(where, "FEX+", 4) ? FEX : LIBS;
     }
-    if (!md_host_describe_host_pc(pc, where, cap)) {
+    if (!pinguin_host_describe_host_pc(pc, where, cap)) {
         snprintf(where, cap, "host 0x%llx", (unsigned long long)pc);
         return HOSTLIBS;
     }
-    if (!strncmp(where, "Pinguin+", 8) || !strncmp(where, "mdlinux+", 8)) return PINGUIN;
+    if (!strncmp(where, "Pinguin+", 8) || !strncmp(where, "pinguin-linux+", 14)) return PINGUIN;
     if (!strncmp(where, "libsystem_kernel", 16)) return KERNEL;
     return HOSTLIBS;
 }
@@ -162,19 +162,19 @@ enum { FEX_STATE_RIP = 0x18 };
 
 // Whether the host may read [addr, addr + len) of p's memory: the program's map says so, and so does the host page (a
 // page the layer protects for a neighbour must not be read from here).
-static bool host_readable(struct md_proc *p, uint64_t addr, uint64_t len) {
-    if (!md_mm_readable_locked(p, addr, len)) return false;
-    int a = md_host_page_protection(addr), b = md_host_page_protection(addr + len - 1);
+static bool host_readable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
+    if (!pinguin_mm_readable_locked(p, addr, len)) return false;
+    int a = pinguin_host_page_protection(addr), b = pinguin_host_page_protection(addr + len - 1);
     return a >= 0 && b >= 0 && (a & PROT_READ) && (b & PROT_READ);
 }
 
-void md_profile_describe_x86(struct md_proc *p, uint64_t x28, char *out, size_t cap) {
+void pinguin_profile_describe_x86(struct pinguin_proc *p, uint64_t x28, char *out, size_t cap) {
     if (!x28 || !host_readable(p, x28 + FEX_STATE_RIP, 8)) {
         snprintf(out, cap, "x86 state at 0x%llx, unreadable", (unsigned long long)x28);
         return;
     }
     uint64_t rip = *(const uint64_t *)(uintptr_t)(x28 + FEX_STATE_RIP);
-    uint64_t host_rip = md_mm_low_to_host(p, rip);
+    uint64_t host_rip = pinguin_mm_low_to_host(p, rip);
     int n = snprintf(out, cap, "x86 rip 0x%llx", (unsigned long long)rip);
     if (host_readable(p, host_rip, 16)) {
         const uint8_t *b = (const uint8_t *)(uintptr_t)host_rip;
@@ -184,14 +184,14 @@ void md_profile_describe_x86(struct md_proc *p, uint64_t x28, char *out, size_t 
         n += snprintf(out + n, cap - (size_t)n, ", bytes unreadable");
     }
     char holds[256];
-    md_mm_describe_page_locked(p, host_rip, holds, sizeof(holds));
+    pinguin_mm_describe_page_locked(p, host_rip, holds, sizeof(holds));
     if (n > 0 && (size_t)n < cap)
         snprintf(out + n, cap - (size_t)n, "; its host page holds%s, host protection %d", holds[0] ? holds : " nothing",
-                 md_host_page_protection(host_rip));
+                 pinguin_host_page_protection(host_rip));
 }
 
-void md_profile_report(struct md_proc *p, struct md_thread *t) {
-    struct md_profile *prof = t->profile;
+void pinguin_profile_report(struct pinguin_proc *p, struct pinguin_thread *t) {
+    struct pinguin_profile *prof = t->profile;
     if (!prof || prof->samples < 20) return;
     uint32_t by_kind[KINDS] = {0};
     struct { uint32_t n; uint64_t key; } top[TOP] = {{0, 0}};
@@ -221,16 +221,16 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
     if (prof->from_files >= 20)
         n += snprintf(line + n, sizeof(line) - (size_t)n, "; in translated code from files, %u%% on added words",
                       (unsigned)(prof->files_added / 10 / prof->from_files));
-    md_log(p, "%s", line);
+    pinguin_log(p, "%s", line);
     // Which of the translator's patterns those added words belong to, in % of the time in translated code from files.
     if (prof->from_files >= 20) {
         n = snprintf(line, sizeof(line), "profile tid %d added words:", t->tid);
-        for (int k = 1; k < MD_ADDED_KINDS && n < (int)sizeof(line) - 40; k++) {
+        for (int k = 1; k < PINGUIN_ADDED_KINDS && n < (int)sizeof(line) - 40; k++) {
             unsigned pct = (unsigned)(prof->files_added_by[k] / 10 / prof->from_files);
-            if (pct) n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", md_added_kind_name[k], pct);
+            if (pct) n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", pinguin_added_kind_name[k], pct);
         }
         if (line[n - 1] == ',') line[--n] = 0;
-        if (line[n - 1] != ':') md_log(p, "%s", line);
+        if (line[n - 1] != ':') pinguin_log(p, "%s", line);
     }
     n = snprintf(line, sizeof(line), "profile tid %d top:", t->tid);
     for (int k = 0; k < TOP && top[k].n && n < (int)sizeof(line) - 80; k++) {
@@ -239,18 +239,18 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
         n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", where, top[k].n * 100 / prof->samples);
     }
     if (line[n - 1] == ',') line[--n] = 0;
-    md_log(p, "%s", line);
+    pinguin_log(p, "%s", line);
     // A thread that spends most of its time on one line of FEX's code run as it is spins there (a hang): its 16 words
     // tell what it waits on.
     uint64_t hot = top[0].key & ~63ull;
-    if ((top[0].key & 3) == KIND_HOST && top[0].n * 2 >= prof->samples && md_jit_native(hot) && md_jit_native(hot + 63)) {
+    if ((top[0].key & 3) == KIND_HOST && top[0].n * 2 >= prof->samples && pinguin_jit_native(hot) && pinguin_jit_native(hot + 63)) {
         const uint32_t *w = (const uint32_t *)(uintptr_t)hot;
         n = snprintf(line, sizeof(line), "profile tid %d spins in FEX's code at 0x%llx:", t->tid, (unsigned long long)hot);
         for (int k = 0; k < 16 && n < (int)sizeof(line) - 10; k++) n += snprintf(line + n, sizeof(line) - (size_t)n, " %08x", w[k]);
-        md_log(p, "%s", line);
+        pinguin_log(p, "%s", line);
         char x86[400];
-        md_profile_describe_x86(p, prof->pool_x28, x86, sizeof(x86));
-        md_log(p, "profile tid %d spins with %s", t->tid, x86);
+        pinguin_profile_describe_x86(p, prof->pool_x28, x86, sizeof(x86));
+        pinguin_log(p, "profile tid %d spins with %s", t->tid, x86);
     }
     prof->samples = prof->dropped = prof->fex_output = prof->from_files = 0;
     prof->fex_added = prof->files_added = 0;
@@ -258,7 +258,7 @@ void md_profile_report(struct md_proc *p, struct md_thread *t) {
     memset(prof->slot, 0, sizeof(prof->slot));
 }
 
-void md_profile_stall(struct md_proc *p, struct md_thread *caller, uint64_t waited) {
+void pinguin_profile_stall(struct pinguin_proc *p, struct pinguin_thread *caller, uint64_t waited) {
     static _Atomic uint64_t last_ns;
     uint64_t now = now_ns(), since = now - waited;
     if (waited < 150000000u || now - atomic_load(&last_ns) < 250000000u) return;  // at most four a second
@@ -267,8 +267,8 @@ void md_profile_stall(struct md_proc *p, struct md_thread *caller, uint64_t wait
     char line[640];
     int n = snprintf(line, sizeof(line), "stall: tid %d waited %llu ms for a frame;", caller->tid,
                      (unsigned long long)(waited / 1000000));
-    for (struct md_thread *t = p->threads; t && n < (int)sizeof(line) - 120; t = t->next) {
-        struct md_profile *prof = t->profile;
+    for (struct pinguin_thread *t = p->threads; t && n < (int)sizeof(line) - 120; t = t->next) {
+        struct pinguin_profile *prof = t->profile;
         if (!prof) continue;
         uint32_t by_kind[KINDS] = {0}, total = 0, best = 0;
         uint64_t best_key = 0;
@@ -295,12 +295,12 @@ void md_profile_stall(struct md_proc *p, struct md_thread *caller, uint64_t wait
         classify(best_key, where, sizeof(where));
         n += snprintf(line + n, sizeof(line) - (size_t)n, ", most at %s;", where);
     }
-    md_log(p, "%s", line);
+    pinguin_log(p, "%s", line);
     // What every thread that is blocked now waits in, and who called: the thread a stalled one waits on shows here.
-    for (struct md_thread *t = p->threads; t; t = t->next) {
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         char wait[400];
-        md_thread_wait_where(p, t, wait, sizeof(wait));
-        if (wait[0]) md_log(p, "stall:   tid %d (%s)%s", t->tid, t->name[0] ? t->name : "?", wait);
+        pinguin_thread_wait_where(p, t, wait, sizeof(wait));
+        if (wait[0]) pinguin_log(p, "stall:   tid %d (%s)%s", t->tid, t->name[0] ? t->name : "?", wait);
     }
     pthread_mutex_unlock(&p->lock);
 }

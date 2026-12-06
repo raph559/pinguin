@@ -1,23 +1,23 @@
-// FEX's code memory, given by the layer: the private system call MD_SYS_JIT (0x4d46), which Pinguin's FEX
+// FEX's code memory, given by the layer: the private system call PINGUIN_SYS_JIT (0x4d46), which Pinguin's FEX
 // (FEXCore/Utils/JITMemory.h in github.com/raph559/FEX) makes before it emits any code.
 //   0x4d46(0, &delta)     the modes below; writes the distance from where code runs to where it is written
 //   0x4d46(1, size)       code memory: its address, where the code runs; or -errno
 //   0x4d46(2, addr, size) gives it back; -EINVAL for memory the layer did not give
 //   0x4d46(3, function)   where code FEX emitted calls one of FEX's functions
-//   0x4d46(4, stats)      registers FEX's compiler counters (md_jit_compiler_report)
-// MD_NATIVE_FEX_JIT chooses the mode; without it the call fails with ENOSYS and FEX allocates as anywhere.
+//   0x4d46(4, stats)      registers FEX's compiler counters (pinguin_jit_compiler_report)
+// PINGUIN_NATIVE_FEX_JIT chooses the mode; without it the call fails with ENOSYS and FEX allocates as anywhere.
 //   dual:   the memory is mapped twice, written through one view and read through the other, which is read-only; the
 //           layer still translates the code. On the PC this tests what iOS needs before FEX code runs natively.
 //   native: the layer runs FEX's code as it is, in memory the host can execute (on iOS, the debugger-authorised
 //           region, written through its second view). Only FEX's own C++ is translated. Ways between the two:
-//           - translated code jumping into the pool (a call or a return) goes through md_lookup, whose table maps a
+//           - translated code jumping into the pool (a call or a return) goes through pinguin_lookup, whose table maps a
 //             pool address to itself;
-//           - FEX's calls to its functions go through thunks (0x4d46(3)) that enter md_lookup;
+//           - FEX's calls to its functions go through thunks (0x4d46(3)) that enter pinguin_lookup;
 //           - any other jump out of the pool faults (the guest's code is never host-executable) and leaves with
 //             every register saved, as a fault in the pool does (the host fault handlers);
-//           - a thread asked to leave guest code while it runs in the pool is made to (md_host_kick), since the pool
-//             never looks at exit_request; it comes back with md_native_resume.
-// MD_NATIVE_FEX_JIT_MB sizes the memory (256 MiB by default).
+//           - a thread asked to leave guest code while it runs in the pool is made to (pinguin_host_kick), since the pool
+//             never looks at exit_request; it comes back with pinguin_native_resume.
+// PINGUIN_NATIVE_FEX_JIT_MB sizes the memory (256 MiB by default).
 #pragma once
 #include "dispatch.h"
 #include "host.h"
@@ -25,46 +25,46 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MD_SYS_JIT 0x4d46
+#define PINGUIN_SYS_JIT 0x4d46
 
-struct md_proc;
+struct pinguin_proc;
 
 // The pool's executable range while the native mode runs (0, 0 otherwise).
-extern uint64_t md_native_lo, md_native_hi;
-static inline bool md_jit_native(uint64_t pc) { return pc - md_native_lo < md_native_hi - md_native_lo; }
+extern uint64_t pinguin_native_lo, pinguin_native_hi;
+static inline bool pinguin_jit_native(uint64_t pc) { return pc - pinguin_native_lo < pinguin_native_hi - pinguin_native_lo; }
 
 // The size of FEX's code memory when it runs as it is (0 otherwise), and that memory: the end of the translator's
-// region (md_cache_init), since iOS's debugger authorises a single region per launch.
-size_t md_jit_pool_bytes(void);
-void md_jit_adopt(const md_jit_region *r);
+// region (pinguin_cache_init), since iOS's debugger authorises a single region per launch.
+size_t pinguin_jit_pool_bytes(void);
+void pinguin_jit_adopt(const pinguin_jit_region *r);
 
 // Bytes of FEX's code memory the layer itself wrote (a fork's parent put back as it was): the processor must not run
 // what its instruction cache still holds from before. Any address may be given.
-void md_jit_written(uint64_t addr, size_t len);
+void pinguin_jit_written(uint64_t addr, size_t len);
 // Whether addr is in FEX's code memory, either view: always writable where it is written, so a fork's restore must not
 // re-protect it (on Linux the one view is also where it runs).
-bool md_jit_pool_page(uint64_t addr);
+bool pinguin_jit_pool_page(uint64_t addr);
 // Whether pc in FEX's code run as it is follows a call (bl, blr): a return lands there, after which x16/x17 hold
-// nothing, so md_lookup's table may enter it. Any other place is entered with every register exact: FEX's code
+// nothing, so pinguin_lookup's table may enter it. Any other place is entered with every register exact: FEX's code
 // (translated, in memory of its own once the layer's is full) jumps and returns to its dispatcher with x86
 // registers in x16/x17.
-bool md_jit_return_site(uint64_t pc);
+bool pinguin_jit_return_site(uint64_t pc);
 
-long md_jit_syscall(md_ctx *ctx);
+long pinguin_jit_syscall(pinguin_ctx *ctx);
 // Gives back everything p was given (it ended, or replaced its image).
-void md_jit_release_proc(struct md_proc *p);
+void pinguin_jit_release_proc(struct pinguin_proc *p);
 // One line of counts for the periodic report, empty when the mode is off.
-void md_jit_report(char *out, size_t cap);
+void pinguin_jit_report(char *out, size_t cap);
 // What FEX's compiler did since the last call, from the counters each FEX process registered (0x4d46(4, &stats)).
-void md_jit_compiler_report(char *out, size_t cap);
-void md_jit_trace_compiler(bool enabled);
-void md_jit_sample_compiler(void);  // bounds changes of FEX's cache-clear counter on the profiler sampler
-// Threads were asked to leave guest code (md_request_exits): those running FEX's code are made to.
-void md_jit_kick_request(void);
+void pinguin_jit_compiler_report(char *out, size_t cap);
+void pinguin_jit_trace_compiler(bool enabled);
+void pinguin_jit_sample_compiler(void);  // bounds changes of FEX's cache-clear counter on the profiler sampler
+// Threads were asked to leave guest code (pinguin_request_exits): those running FEX's code are made to.
+void pinguin_jit_kick_request(void);
 
 // Per-thread 3-instruction resume trampoline inside the JIT pool: restores x1 and x0 then branches directly to ctx->pc
 // without triggering a host exception. Returns NULL when no trampoline reaches ctx->pc (caller falls back to trap).
-void *md_jit_prepare_resume(md_ctx *ctx);
-void md_jit_release_resume_slot(int slot);
-// True while pc is inside a resume trampoline chunk (x0/x1 still hold ctx/trampoline; md_host_kick must not interrupt).
-bool md_jit_in_trampoline(uint64_t pc);
+void *pinguin_jit_prepare_resume(pinguin_ctx *ctx);
+void pinguin_jit_release_resume_slot(int slot);
+// True while pc is inside a resume trampoline chunk (x0/x1 still hold ctx/trampoline; pinguin_host_kick must not interrupt).
+bool pinguin_jit_in_trampoline(uint64_t pc);

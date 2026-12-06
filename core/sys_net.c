@@ -3,7 +3,7 @@
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
-#include "md_signal.h"
+#include "pinguin_signal.h"
 #include "syscall.h"
 #include "vfs.h"
 #include <errno.h>
@@ -24,10 +24,10 @@
 #include <unistd.h>
 
 #define G(p) ((void *)(uintptr_t)(p))
-#define HOSTERR() (-md_host_errno_to_linux(errno))
+#define HOSTERR() (-pinguin_host_errno_to_linux(errno))
 
-long md_wait_readable(struct md_file *f);
-long md_wait_writable(struct md_file *f);
+long pinguin_wait_readable(struct pinguin_file *f);
+long pinguin_wait_writable(struct pinguin_file *f);
 
 enum { L_AF_UNIX = 1, L_AF_INET = 2, L_AF_INET6 = 10, L_AF_NETLINK = 16 };
 enum { L_SOCK_CLOEXEC = 0x80000, L_SOCK_NONBLOCK = 0x800 };
@@ -43,14 +43,14 @@ struct unix_cmsg_batch {
     void *events[64];
 };
 
-struct md_unix_peer {
+struct pinguin_unix_peer {
     atomic_int refs;
     pthread_mutex_t lock;
     struct unix_cmsg_batch *head[2], *tail[2];
 };
 
-static struct md_unix_peer *unix_peer_new(void) {
-    struct md_unix_peer *peer = calloc(1, sizeof(*peer));
+static struct pinguin_unix_peer *unix_peer_new(void) {
+    struct pinguin_unix_peer *peer = calloc(1, sizeof(*peer));
     if (!peer) return NULL;
     atomic_init(&peer->refs, 2);
     pthread_mutex_init(&peer->lock, NULL);
@@ -59,11 +59,11 @@ static struct md_unix_peer *unix_peer_new(void) {
 
 static void cmsg_batch_free(struct unix_cmsg_batch *b) {
     if (!b) return;
-    for (int i = 0; i < b->count; i++) md_eventfd_unref(b->events[i]);
+    for (int i = 0; i < b->count; i++) pinguin_eventfd_unref(b->events[i]);
     free(b);
 }
 
-void md_net_peer_release(struct md_unix_peer *peer) {
+void pinguin_net_peer_release(struct pinguin_unix_peer *peer) {
     if (!peer || atomic_fetch_sub(&peer->refs, 1) != 1) return;
     for (int s = 0; s < 2; s++) {
         for (struct unix_cmsg_batch *b = peer->head[s]; b;) {
@@ -76,7 +76,7 @@ void md_net_peer_release(struct md_unix_peer *peer) {
     free(peer);
 }
 
-static void unix_peer_push(struct md_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
+static void unix_peer_push(struct pinguin_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
     pthread_mutex_lock(&peer->lock);
     b->next = NULL;
     if (peer->tail[side]) peer->tail[side]->next = b;
@@ -85,7 +85,7 @@ static void unix_peer_push(struct md_unix_peer *peer, int side, struct unix_cmsg
     pthread_mutex_unlock(&peer->lock);
 }
 
-static void unix_peer_cancel(struct md_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
+static void unix_peer_cancel(struct pinguin_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
     pthread_mutex_lock(&peer->lock);
     struct unix_cmsg_batch *prev = NULL, *cur = peer->head[side];
     while (cur && cur != b) { prev = cur; cur = cur->next; }
@@ -100,7 +100,7 @@ static void unix_peer_cancel(struct md_unix_peer *peer, int side, struct unix_cm
     pthread_mutex_unlock(&peer->lock);
 }
 
-static struct unix_cmsg_batch *unix_peer_pop(struct md_unix_peer *peer, int side) {
+static struct unix_cmsg_batch *unix_peer_pop(struct pinguin_unix_peer *peer, int side) {
     pthread_mutex_lock(&peer->lock);
     struct unix_cmsg_batch *b = peer->head[side];
     if (b) {
@@ -112,11 +112,11 @@ static struct unix_cmsg_batch *unix_peer_pop(struct md_unix_peer *peer, int side
     return b;
 }
 
-struct unix_queued { int fd; struct md_unix_peer *peer; };
+struct unix_queued { int fd; struct pinguin_unix_peer *peer; };
 
-struct md_unix_name {
-    struct md_unix_name *next;
-    char key[MD_PATH_MAX + 1];  // '\0' + bytes for an abstract name, else the resolved guest path
+struct pinguin_unix_name {
+    struct pinguin_unix_name *next;
+    char key[PINGUIN_PATH_MAX + 1];  // '\0' + bytes for an abstract name, else the resolved guest path
     size_t key_len;             // 0 once the path was unlinked
     int type;                   // host SOCK_STREAM or SOCK_DGRAM
     int notify;                 // stream: write end of the notifier
@@ -128,16 +128,16 @@ struct md_unix_name {
 };
 
 static pthread_mutex_t names_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct md_unix_name *names;
+static struct pinguin_unix_name *names;
 
-static struct md_unix_name *find_name_locked(const char *key, size_t len) {
-    for (struct md_unix_name *n = names; n; n = n->next)
+static struct pinguin_unix_name *find_name_locked(const char *key, size_t len) {
+    for (struct pinguin_unix_name *n = names; n; n = n->next)
         if (n->key_len == len && !memcmp(n->key, key, len)) return n;
     return NULL;
 }
 
-static int unix_key(struct md_proc *p, const void *addr, uint32_t len, char key[MD_PATH_MAX + 1], size_t *key_len) {
-    if (len <= 2) return -MD_EINVAL;
+static int unix_key(struct pinguin_proc *p, const void *addr, uint32_t len, char key[PINGUIN_PATH_MAX + 1], size_t *key_len) {
+    if (len <= 2) return -PINGUIN_EINVAL;
     const char *sun_path = (const char *)addr + 2;
     size_t n = len - 2 > 108 ? 108 : len - 2;
     if (sun_path[0] == '\0') {
@@ -149,7 +149,7 @@ static int unix_key(struct md_proc *p, const void *addr, uint32_t len, char key[
     size_t plen = strnlen(sun_path, n);
     memcpy(path, sun_path, plen);
     path[plen] = '\0';
-    int r = md_vfs_resolve(p, MD_AT_FDCWD, path, 0, key);
+    int r = pinguin_vfs_resolve(p, PINGUIN_AT_FDCWD, path, 0, key);
     if (r) return r;
     *key_len = strlen(key);
     return 0;
@@ -166,10 +166,10 @@ static void socket_host_flags(int fd, bool nonblock) {
 }
 
 // Puts `fd` in place of f's host socket, keeping the guest's flags.
-static void replace_host_fd(struct md_file *f, int fd) {
+static void replace_host_fd(struct pinguin_file *f, int fd) {
     dup2(fd, f->host_fd);
     close(fd);
-    socket_host_flags(f->host_fd, f->status_flags & MD_O_NONBLOCK);
+    socket_host_flags(f->host_fd, f->status_flags & PINGUIN_O_NONBLOCK);
 }
 
 static int host_type(int fd) {
@@ -179,34 +179,34 @@ static int host_type(int fd) {
     return type;
 }
 
-void md_net_release(struct md_unix_name *n) {
+void pinguin_net_release(struct pinguin_unix_name *n) {
     pthread_mutex_lock(&names_lock);
-    for (struct md_unix_name **link = &names; *link; link = &(*link)->next)
+    for (struct pinguin_unix_name **link = &names; *link; link = &(*link)->next)
         if (*link == n) { *link = n->next; break; }
     pthread_mutex_unlock(&names_lock);
     if (n->notify >= 0) close(n->notify);
     if (n->dgram >= 0) close(n->dgram);
     for (size_t i = 0; i < n->count; i++) {
         close(n->queue[i].fd);
-        md_net_peer_release(n->queue[i].peer);
+        pinguin_net_peer_release(n->queue[i].peer);
     }
     free(n->queue);
     free(n);
 }
 
-void md_net_unlinked(const char *abs) {
+void pinguin_net_unlinked(const char *abs) {
     pthread_mutex_lock(&names_lock);
-    struct md_unix_name *n = find_name_locked(abs, strlen(abs));
+    struct pinguin_unix_name *n = find_name_locked(abs, strlen(abs));
     if (n) n->key_len = 0;
     pthread_mutex_unlock(&names_lock);
 }
 
 // Queues one end of a new connection for accept; the other end goes to *out.
-static long queue_connection_locked(struct md_unix_name *n, int *out, struct md_unix_peer **peer_out) {
+static long queue_connection_locked(struct pinguin_unix_name *n, int *out, struct pinguin_unix_peer **peer_out) {
     if (n->count == n->cap) {
         size_t cap = n->cap ? 2 * n->cap : 16;
         struct unix_queued *queue = realloc(n->queue, cap * sizeof(*queue));
-        if (!queue) return -MD_ENOMEM;
+        if (!queue) return -PINGUIN_ENOMEM;
         n->queue = queue;
         n->cap = cap;
     }
@@ -220,13 +220,13 @@ static long queue_connection_locked(struct md_unix_name *n, int *out, struct md_
         setsockopt(pair[i], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
         setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
     }
-    struct md_unix_peer *peer = peer_out ? unix_peer_new() : NULL;
+    struct pinguin_unix_peer *peer = peer_out ? unix_peer_new() : NULL;
     // The notifier is non-blocking: a full backlog refuses the connection.
     if (write(n->notify, "c", 1) != 1) {
         close(pair[0]);
         close(pair[1]);
-        if (peer) { md_net_peer_release(peer); md_net_peer_release(peer); }
-        return -MD_ECONNREFUSED;
+        if (peer) { pinguin_net_peer_release(peer); pinguin_net_peer_release(peer); }
+        return -PINGUIN_ECONNREFUSED;
     }
     socket_host_flags(pair[1], false);
     n->queue[n->count++] = (struct unix_queued){pair[1], peer};
@@ -235,10 +235,10 @@ static long queue_connection_locked(struct md_unix_name *n, int *out, struct md_
     return 0;
 }
 
-static long unix_bind(md_ctx *ctx, struct md_file *f, const void *addr, uint32_t len) {
-    if (f->unix_name) return -MD_EINVAL;
-    struct md_unix_name *n = calloc(1, sizeof(*n));
-    if (!n) return -MD_ENOMEM;
+static long unix_bind(pinguin_ctx *ctx, struct pinguin_file *f, const void *addr, uint32_t len) {
+    if (f->unix_name) return -PINGUIN_EINVAL;
+    struct pinguin_unix_name *n = calloc(1, sizeof(*n));
+    if (!n) return -PINGUIN_ENOMEM;
     long r = unix_key(PROC(ctx), addr, len, n->key, &n->key_len);
     if (r) { free(n); return r; }
     n->notify = n->dgram = -1;
@@ -247,12 +247,12 @@ static long unix_bind(md_ctx *ctx, struct md_file *f, const void *addr, uint32_t
     memcpy(n->name, addr, n->name_len);
     int pair[2];
     pthread_mutex_lock(&names_lock);
-    if (find_name_locked(n->key, n->key_len)) r = -MD_EADDRINUSE;
+    if (find_name_locked(n->key, n->key_len)) r = -PINGUIN_EADDRINUSE;
     else if (n->key[0] != '\0') {
         // Linux leaves a file at a bound path, and bind fails while one exists.
-        int fd = openat(PROC(ctx)->root_fd, md_vfs_host_rel(n->key), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC,
+        int fd = openat(PROC(ctx)->root_fd, pinguin_vfs_host_rel(n->key), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC,
                         0777 & ~PROC(ctx)->umask);
-        if (fd < 0) r = errno == EEXIST ? -MD_EADDRINUSE : HOSTERR();
+        if (fd < 0) r = errno == EEXIST ? -PINGUIN_EADDRINUSE : HOSTERR();
         else close(fd);
     }
     if (!r && socketpair(AF_UNIX, n->type, 0, pair)) r = HOSTERR();
@@ -270,24 +270,24 @@ static long unix_bind(md_ctx *ctx, struct md_file *f, const void *addr, uint32_t
     return r;
 }
 
-static long unix_connect(md_ctx *ctx, struct md_file *f, const void *addr, uint32_t len) {
-    char key[MD_PATH_MAX + 1];
+static long unix_connect(pinguin_ctx *ctx, struct pinguin_file *f, const void *addr, uint32_t len) {
+    char key[PINGUIN_PATH_MAX + 1];
     size_t key_len;
     long r = unix_key(PROC(ctx), addr, len, key, &key_len);
     if (r) return r;
     bool dgram = host_type(f->host_fd) == SOCK_DGRAM;
     int fd = -1;
-    struct md_unix_peer *peer = NULL;
+    struct pinguin_unix_peer *peer = NULL;
     pthread_mutex_lock(&names_lock);
-    struct md_unix_name *n = find_name_locked(key, key_len);
-    if (!n) r = key[0] && faccessat(PROC(ctx)->root_fd, md_vfs_host_rel(key), F_OK, 0) ? -MD_ENOENT : -MD_ECONNREFUSED;
+    struct pinguin_unix_name *n = find_name_locked(key, key_len);
+    if (!n) r = key[0] && faccessat(PROC(ctx)->root_fd, pinguin_vfs_host_rel(key), F_OK, 0) ? -PINGUIN_ENOENT : -PINGUIN_ECONNREFUSED;
     else if ((n->type == SOCK_DGRAM) != dgram) r = -91;  // EPROTOTYPE
     else if (dgram) r = (fd = dup(n->dgram)) < 0 ? HOSTERR() : 0;
     else r = queue_connection_locked(n, &fd, &peer);
     pthread_mutex_unlock(&names_lock);
     if (!r) {
         replace_host_fd(f, fd);
-        if (f->unix_peer) md_net_peer_release(f->unix_peer);
+        if (f->unix_peer) pinguin_net_peer_release(f->unix_peer);
         f->unix_peer = peer;
         f->unix_side = 0;
     }
@@ -295,49 +295,49 @@ static long unix_connect(md_ctx *ctx, struct md_file *f, const void *addr, uint3
 }
 
 // A host fd that sends to the datagram socket bound at a guest address, or -1 with *r set.
-static int unix_dgram_target(md_ctx *ctx, const void *addr, uint32_t len, long *r) {
-    char key[MD_PATH_MAX + 1];
+static int unix_dgram_target(pinguin_ctx *ctx, const void *addr, uint32_t len, long *r) {
+    char key[PINGUIN_PATH_MAX + 1];
     size_t key_len;
     *r = unix_key(PROC(ctx), addr, len, key, &key_len);
     if (*r) return -1;
     pthread_mutex_lock(&names_lock);
-    struct md_unix_name *n = find_name_locked(key, key_len);
+    struct pinguin_unix_name *n = find_name_locked(key, key_len);
     int fd = n && n->type == SOCK_DGRAM ? dup(n->dgram) : -1;
     pthread_mutex_unlock(&names_lock);
-    if (fd < 0) *r = n ? -91 : -MD_ECONNREFUSED;
+    if (fd < 0) *r = n ? -91 : -PINGUIN_ECONNREFUSED;
     return fd;
 }
 
-static long install_socket(md_ctx *ctx, int fd, uint64_t flags);
+static long install_socket(pinguin_ctx *ctx, int fd, uint64_t flags);
 
-static long unix_accept(md_ctx *ctx, struct md_file *f, uint64_t addr, uint64_t lenp, uint64_t flags) {
-    struct md_unix_name *n = f->unix_name;
-    if (n->type == SOCK_DGRAM) return -MD_EOPNOTSUPP;
+static long unix_accept(pinguin_ctx *ctx, struct pinguin_file *f, uint64_t addr, uint64_t lenp, uint64_t flags) {
+    struct pinguin_unix_name *n = f->unix_name;
+    if (n->type == SOCK_DGRAM) return -PINGUIN_EOPNOTSUPP;
     for (;;) {
-        long r = md_wait_readable(f);
+        long r = pinguin_wait_readable(f);
         if (r) return r;
         char byte;
         ssize_t got = recv(f->host_fd, &byte, 1, MSG_DONTWAIT);
         if (got == 1) break;
         if (got < 0 && errno != EAGAIN && errno != EINTR) return HOSTERR();
-        if (f->status_flags & MD_O_NONBLOCK) return -MD_EAGAIN;
+        if (f->status_flags & PINGUIN_O_NONBLOCK) return -PINGUIN_EAGAIN;
     }
     pthread_mutex_lock(&names_lock);
     struct unix_queued qc = n->count ? n->queue[0] : (struct unix_queued){-1, NULL};
     if (n->count) memmove(n->queue, n->queue + 1, --n->count * sizeof(*n->queue));
     pthread_mutex_unlock(&names_lock);
-    if (qc.fd < 0) return -MD_EAGAIN;
+    if (qc.fd < 0) return -PINGUIN_EAGAIN;
     long r = install_socket(ctx, qc.fd, flags);
-    if (r < 0) { md_net_peer_release(qc.peer); return r; }
-    struct md_file *accepted = md_fd_get(PROC(ctx), (int)r);
+    if (r < 0) { pinguin_net_peer_release(qc.peer); return r; }
+    struct pinguin_file *accepted = pinguin_fd_get(PROC(ctx), (int)r);
     if (accepted) {
         memcpy(accepted->sockname, n->name, n->name_len);
         accepted->sockname_len = n->name_len;
         accepted->unix_peer = qc.peer;
         accepted->unix_side = 1;
-        md_file_unref(accepted);
+        pinguin_file_unref(accepted);
     } else {
-        md_net_peer_release(qc.peer);
+        pinguin_net_peer_release(qc.peer);
     }
     if (addr && lenp) {
         uint32_t *plen = G(lenp);
@@ -347,11 +347,11 @@ static long unix_accept(md_ctx *ctx, struct md_file *f, uint64_t addr, uint64_t 
     return r;
 }
 
-int md_native_connect_unix(const char *guest_path) {
+int pinguin_native_connect_unix(const char *guest_path) {
     int fd = -1;
     pthread_mutex_lock(&names_lock);
-    struct md_unix_name *n = find_name_locked(guest_path, strlen(guest_path));
-    long r = !n || n->type == SOCK_DGRAM ? -MD_ECONNREFUSED : queue_connection_locked(n, &fd, NULL);
+    struct pinguin_unix_name *n = find_name_locked(guest_path, strlen(guest_path));
+    long r = !n || n->type == SOCK_DGRAM ? -PINGUIN_ECONNREFUSED : queue_connection_locked(n, &fd, NULL);
     pthread_mutex_unlock(&names_lock);
     if (r) { errno = ECONNREFUSED; return -1; }
     socket_host_flags(fd, false);
@@ -360,13 +360,13 @@ int md_native_connect_unix(const char *guest_path) {
 
 // ---- address conversion ----
 
-static int to_host(struct md_proc *p, const void *addr, uint32_t len, struct sockaddr_storage *out, socklen_t *out_len) {
-    if (len < 2) return -MD_EINVAL;
+static int to_host(struct pinguin_proc *p, const void *addr, uint32_t len, struct sockaddr_storage *out, socklen_t *out_len) {
+    if (len < 2) return -PINGUIN_EINVAL;
     uint16_t family = *(const uint16_t *)addr;
     memset(out, 0, sizeof(*out));
     switch (family) {
     case L_AF_INET: {
-        if (len < 16) return -MD_EINVAL;
+        if (len < 16) return -PINGUIN_EINVAL;
         struct sockaddr_in *in = (struct sockaddr_in *)out;
         in->sin_family = AF_INET;
         memcpy(&in->sin_port, (const char *)addr + 2, 2);
@@ -375,7 +375,7 @@ static int to_host(struct md_proc *p, const void *addr, uint32_t len, struct soc
         break;
     }
     case L_AF_INET6: {
-        if (len < 28) return -MD_EINVAL;
+        if (len < 28) return -PINGUIN_EINVAL;
         struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)out;
         in6->sin6_family = AF_INET6;
         memcpy(&in6->sin6_port, (const char *)addr + 2, 2);
@@ -386,7 +386,7 @@ static int to_host(struct md_proc *p, const void *addr, uint32_t len, struct soc
         break;
     }
     default:
-        return -MD_EAFNOSUPPORT;
+        return -PINGUIN_EAFNOSUPPORT;
     }
 #ifdef __APPLE__
     ((struct sockaddr *)out)->sa_len = (uint8_t)*out_len;
@@ -424,7 +424,7 @@ static uint32_t to_linux(const struct sockaddr *host, socklen_t len, void *out, 
     return n;
 }
 
-static void set_linux_addr(struct md_file *f, const struct sockaddr *host, socklen_t len, uint64_t addr, uint64_t lenp) {
+static void set_linux_addr(struct pinguin_file *f, const struct sockaddr *host, socklen_t len, uint64_t addr, uint64_t lenp) {
     if (!addr || !lenp) return;
     uint32_t *plen = G(lenp);
     uint32_t n;
@@ -439,7 +439,7 @@ static void set_linux_addr(struct md_file *f, const struct sockaddr *host, sockl
 
 // ---- sockets ----
 
-static long install_socket(md_ctx *ctx, int fd, uint64_t flags) {
+static long install_socket(pinguin_ctx *ctx, int fd, uint64_t flags) {
     fcntl(fd, F_SETFD, FD_CLOEXEC);
 #ifdef SO_NOSIGPIPE
     int yes = 1;
@@ -447,10 +447,10 @@ static long install_socket(md_ctx *ctx, int fd, uint64_t flags) {
 #endif
     bool nonblock = flags & L_SOCK_NONBLOCK;
     if (nonblock) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-    struct md_file *f = md_file_host(fd, 2 | (nonblock ? MD_O_NONBLOCK : 0), NULL);
-    if (!f) { close(fd); return -MD_ENOMEM; }
+    struct pinguin_file *f = pinguin_file_host(fd, 2 | (nonblock ? PINGUIN_O_NONBLOCK : 0), NULL);
+    if (!f) { close(fd); return -PINGUIN_ENOMEM; }
     f->host_mode = S_IFSOCK;
-    return md_fd_install(PROC(ctx), f, 0, flags & L_SOCK_CLOEXEC);
+    return pinguin_fd_install(PROC(ctx), f, 0, flags & L_SOCK_CLOEXEC);
 }
 
 static int host_family(uint64_t family) {
@@ -458,14 +458,14 @@ static int host_family(uint64_t family) {
 }
 
 // Darwin has no AF_UNIX SOCK_SEQPACKET: a datagram socket keeps message boundaries, though not the end-of-file a
-// closed peer gives. MD_EMULATE_SEQPACKET=1 selects the same on a Linux host, for tests.
+// closed peer gives. PINGUIN_EMULATE_SEQPACKET=1 selects the same on a Linux host, for tests.
 static int host_type_of(int family, uint64_t guest_type) {
     int type = (int)guest_type & 0xf;
 #ifdef __APPLE__
     bool emulate = true;
 #else
     static int env = -1;
-    if (env < 0) env = getenv("MD_EMULATE_SEQPACKET") != NULL;
+    if (env < 0) env = getenv("PINGUIN_EMULATE_SEQPACKET") != NULL;
     bool emulate = env;
 #endif
     return family == AF_UNIX && type == 5 && emulate ? SOCK_DGRAM : type;
@@ -474,7 +474,7 @@ static int host_type_of(int family, uint64_t guest_type) {
 SYS(socket) {
     UNUSED_ARGS;
     int family = host_family(a0);
-    if (family < 0) return -MD_EAFNOSUPPORT;
+    if (family < 0) return -PINGUIN_EAFNOSUPPORT;
     int fd = socket(family, host_type_of(family, a1), (int)a2);
     if (fd < 0) return HOSTERR();
     return install_socket(ctx, fd, a1);
@@ -482,25 +482,25 @@ SYS(socket) {
 
 SYS(socketpair) {
     UNUSED_ARGS;
-    if (a0 != L_AF_UNIX) return -MD_EOPNOTSUPP;
+    if (a0 != L_AF_UNIX) return -PINGUIN_EOPNOTSUPP;
     int fds[2];
     if (socketpair(AF_UNIX, host_type_of(AF_UNIX, a1), 0, fds)) return HOSTERR();
     long r0 = install_socket(ctx, fds[0], a1);
     if (r0 < 0) { close(fds[1]); return r0; }
     long r1 = install_socket(ctx, fds[1], a1);
-    if (r1 < 0) { md_fd_close(PROC(ctx), (int)r0); return r1; }
-    struct md_unix_peer *peer = unix_peer_new();
+    if (r1 < 0) { pinguin_fd_close(PROC(ctx), (int)r0); return r1; }
+    struct pinguin_unix_peer *peer = unix_peer_new();
     if (peer) {
-        struct md_file *f0 = md_fd_get(PROC(ctx), (int)r0), *f1 = md_fd_get(PROC(ctx), (int)r1);
+        struct pinguin_file *f0 = pinguin_fd_get(PROC(ctx), (int)r0), *f1 = pinguin_fd_get(PROC(ctx), (int)r1);
         if (f0 && f1) {
             f0->unix_peer = peer; f0->unix_side = 0;
             f1->unix_peer = peer; f1->unix_side = 1;
         } else {
-            md_net_peer_release(peer);
-            md_net_peer_release(peer);
+            pinguin_net_peer_release(peer);
+            pinguin_net_peer_release(peer);
         }
-        if (f0) md_file_unref(f0);
-        if (f1) md_file_unref(f1);
+        if (f0) pinguin_file_unref(f0);
+        if (f1) pinguin_file_unref(f1);
     }
     int *out = G(a3);
     out[0] = (int)r0;
@@ -508,17 +508,17 @@ SYS(socketpair) {
     return 0;
 }
 
-static struct md_file *sock(md_ctx *ctx, uint64_t fd, long *err) {
-    struct md_file *f = md_fd_get(PROC(ctx), (int)fd);
-    *err = !f ? -MD_EBADF : f->kind != MD_FILE_HOST ? -MD_ENOTSOCK : 0;
-    if (*err && f) { md_file_unref(f); f = NULL; }
+static struct pinguin_file *sock(pinguin_ctx *ctx, uint64_t fd, long *err) {
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)fd);
+    *err = !f ? -PINGUIN_EBADF : f->kind != PINGUIN_FILE_HOST ? -PINGUIN_ENOTSOCK : 0;
+    if (*err && f) { pinguin_file_unref(f); f = NULL; }
     return f;
 }
 
 SYS(bind) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     if (a2 >= 2 && *(const uint16_t *)G(a1) == L_AF_UNIX) {
         r = unix_bind(ctx, f, G(a1), (uint32_t)a2);
@@ -532,35 +532,35 @@ SYS(bind) {
         r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
         if (!r && bind(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(listen) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     struct sockaddr_storage self;
     socklen_t self_len = sizeof(self);
     bool unix_socket = f->unix_name || (!getsockname(f->host_fd, (struct sockaddr *)&self, &self_len) &&
                                         self.ss_family == AF_UNIX);
     r = unix_socket ? 0 : listen(f->host_fd, (int)a1) ? HOSTERR() : 0;
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(accept4) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     if (f->unix_name) {
         r = unix_accept(ctx, f, a1, a2, a3);
-        md_file_unref(f);
+        pinguin_file_unref(f);
         return r;
     }
-    r = md_wait_readable(f);
+    r = pinguin_wait_readable(f);
     if (!r) {
         struct sockaddr_storage peer;
         socklen_t len = sizeof(peer);
@@ -571,7 +571,7 @@ SYS(accept4) {
             if (r >= 0) set_linux_addr(NULL, (struct sockaddr *)&peer, len, a1, a2);
         }
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
@@ -580,7 +580,7 @@ SYS(accept) { return sys_accept4(ctx, a0, a1, a2, 0, a4, a5); }
 SYS(connect) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     if (a2 >= 2 && *(const uint16_t *)G(a1) == L_AF_UNIX) {
         r = unix_connect(ctx, f, G(a1), (uint32_t)a2);
@@ -590,33 +590,33 @@ SYS(connect) {
         r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
         if (!r && connect(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(getsockname) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     struct sockaddr_storage addr;
     socklen_t len = sizeof(addr);
     if (getsockname(f->host_fd, (struct sockaddr *)&addr, &len)) r = HOSTERR();
     else set_linux_addr(f, (struct sockaddr *)&addr, len, a1, a2);
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(getpeername) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     struct sockaddr_storage addr;
     socklen_t len = sizeof(addr);
     if (getpeername(f->host_fd, (struct sockaddr *)&addr, &len)) r = HOSTERR();
     else set_linux_addr(NULL, (struct sockaddr *)&addr, len, a1, a2);
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
@@ -647,13 +647,13 @@ static bool host_option(int level, int name, int *hl, int *hn) {
 SYS(setsockopt) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     int hl, hn;
     if (host_option((int)a1, (int)a2, &hl, &hn)) {
         if (setsockopt(f->host_fd, hl, hn, G(a3), (socklen_t)a4)) r = HOSTERR();
     }
-    md_file_unref(f);  // unknown options (SO_PASSCRED, SO_PRIORITY, ...) are accepted without effect
+    pinguin_file_unref(f);  // unknown options (SO_PASSCRED, SO_PRIORITY, ...) are accepted without effect
     return r;
 }
 
@@ -706,7 +706,7 @@ static long tcp_info(int host_fd, void *out, uint32_t *plen) {
 SYS(getsockopt) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     uint32_t *plen = G(a4);
     int hl, hn;
@@ -720,13 +720,13 @@ SYS(getsockopt) {
         socklen_t len = *plen;
         if (getsockopt(f->host_fd, hl, hn, G(a3), &len)) r = HOSTERR();
         else {
-            if (hn == SO_ERROR && hl == SOL_SOCKET) *(int *)G(a3) = md_host_errno_to_linux(*(int *)G(a3));
+            if (hn == SO_ERROR && hl == SOL_SOCKET) *(int *)G(a3) = pinguin_host_errno_to_linux(*(int *)G(a3));
             *plen = len;
         }
     } else {
-        r = -MD_ENOPROTOOPT;
+        r = -PINGUIN_ENOPROTOOPT;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
@@ -742,9 +742,9 @@ static int host_msg_flags(uint64_t l) {
 SYS(sendto) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
-    if (!(a3 & 0x40)) r = md_wait_writable(f);
+    if (!(a3 & 0x40)) r = pinguin_wait_writable(f);
     if (!r) {
         struct sockaddr_storage addr;
         socklen_t len = 0;
@@ -753,20 +753,20 @@ SYS(sendto) {
         else if (a4) r = to_host(PROC(ctx), G(a4), (uint32_t)a5, &addr, &len);
         if (!r) {
             r = sendto(target, G(a1), (size_t)a2, host_msg_flags(a3), len ? (struct sockaddr *)&addr : NULL, len);
-            if (r < 0) r = errno == EPIPE ? (md_signal_raise_thread(ctx, 13), -MD_EPIPE) : HOSTERR();
+            if (r < 0) r = errno == EPIPE ? (pinguin_signal_raise_thread(ctx, 13), -PINGUIN_EPIPE) : HOSTERR();
         }
         if (target != f->host_fd && target >= 0) close(target);
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(recvfrom) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
-    if (!(a3 & 0x40)) r = md_wait_readable(f);
+    if (!(a3 & 0x40)) r = pinguin_wait_readable(f);
     if (!r) {
         struct sockaddr_storage addr;
         socklen_t len = sizeof(addr);
@@ -777,7 +777,7 @@ SYS(recvfrom) {
             else *(uint32_t *)G(a5) = 0;
         }
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
@@ -794,7 +794,7 @@ static struct { dev_t dev; ino_t ino; char *path; } sent_names[SENT_NAMES];
 static unsigned sent_next;
 static pthread_mutex_t sent_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void remember_sent(const struct md_file *f) {
+static void remember_sent(const struct pinguin_file *f) {
     struct stat st;
     if (!f->guest_path || f->device || f->host_fd < 0 || fstat(f->host_fd, &st)) return;
     pthread_mutex_lock(&sent_lock);
@@ -813,9 +813,9 @@ static void remember_sent(const struct md_file *f) {
 }
 
 // The file for a host descriptor just received: named as it was sent, when it was.
-static struct md_file *received_file(int hfd) {
+static struct pinguin_file *received_file(int hfd) {
     struct stat st;
-    char path[MD_PATH_MAX];
+    char path[PINGUIN_PATH_MAX];
     path[0] = 0;
     if (!fstat(hfd, &st)) {
         pthread_mutex_lock(&sent_lock);
@@ -826,34 +826,34 @@ static struct md_file *received_file(int hfd) {
         }
         pthread_mutex_unlock(&sent_lock);
     }
-    return md_file_host(hfd, fcntl(hfd, F_GETFL) & O_ACCMODE, path[0] ? path : NULL);  // same values as Linux
+    return pinguin_file_host(hfd, fcntl(hfd, F_GETFL) & O_ACCMODE, path[0] ? path : NULL);  // same values as Linux
 }
 
 SYS(sendmsg) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     const struct linux_msghdr *m = G(a1);
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     struct iovec iov[64];
     size_t n = m->iovlen < 64 ? (size_t)m->iovlen : 64;
-    const uint64_t *src = G(md_mm_low_to_host(p, m->iov));
+    const uint64_t *src = G(pinguin_mm_low_to_host(p, m->iov));
     for (size_t i = 0; i < n; i++) {
-        iov[i].iov_base = G(md_mm_low_to_host(p, src[2 * i]));
+        iov[i].iov_base = G(pinguin_mm_low_to_host(p, src[2 * i]));
         iov[i].iov_len = (size_t)src[2 * i + 1];
     }
     struct sockaddr_storage addr;
     socklen_t alen = 0;
     int target = f->host_fd;
-    void *mname = G(md_mm_low_to_host(p, m->name));
-    void *mctrl = G(md_mm_low_to_host(p, m->control));
+    void *mname = G(pinguin_mm_low_to_host(p, m->name));
+    void *mctrl = G(pinguin_mm_low_to_host(p, m->control));
     if (mname && m->namelen >= 2 && *(const uint16_t *)mname == L_AF_UNIX)
         target = unix_dgram_target(ctx, mname, m->namelen, &r);
     else if (mname && m->namelen) r = to_host(p, mname, m->namelen, &addr, &alen);
     char control[CMSG_SPACE(sizeof(int) * 64)];
     size_t clen = 0;
-    struct md_file *passed[64];
+    struct pinguin_file *passed[64];
     int npassed = 0;
     for (uint64_t off = 0; !r && mctrl && off + sizeof(struct linux_cmsghdr) <= m->controllen;) {
         const struct linux_cmsghdr *c = (const void *)((const char *)mctrl + off);
@@ -866,8 +866,8 @@ SYS(sendmsg) {
             h->cmsg_type = SCM_RIGHTS;
             h->cmsg_len = CMSG_LEN(count * sizeof(int));
             for (size_t i = 0; i < count && npassed < 64; i++) {
-                struct md_file *pf = md_fd_get(PROC(ctx), fds[i]);
-                if (!pf || pf->kind != MD_FILE_HOST) { if (pf) md_file_unref(pf); r = -MD_EOPNOTSUPP; break; }
+                struct pinguin_file *pf = pinguin_fd_get(PROC(ctx), fds[i]);
+                if (!pf || pf->kind != PINGUIN_FILE_HOST) { if (pf) pinguin_file_unref(pf); r = -PINGUIN_EOPNOTSUPP; break; }
                 ((int *)CMSG_DATA(h))[i] = pf->host_fd;
                 remember_sent(pf);
                 passed[npassed++] = pf;
@@ -876,13 +876,13 @@ SYS(sendmsg) {
         }
         off += (c->len + 7) & ~7ull;
     }
-    if (!r && !(a2 & 0x40)) r = md_wait_writable(f);
+    if (!r && !(a2 & 0x40)) r = pinguin_wait_writable(f);
     struct unix_cmsg_batch *batch = NULL;
     if (!r && npassed > 0 && f->unix_peer && target == f->host_fd) {
         batch = calloc(1, sizeof(*batch));
         if (batch) {
             batch->count = npassed;
-            for (int i = 0; i < npassed; i++) batch->events[i] = md_eventfd_ref(passed[i]);
+            for (int i = 0; i < npassed; i++) batch->events[i] = pinguin_eventfd_ref(passed[i]);
             unix_peer_push(f->unix_peer, f->unix_side, batch);
         }
     }
@@ -891,39 +891,39 @@ SYS(sendmsg) {
         r = sendmsg(target, &hm, host_msg_flags(a2));
         if (r < 0) {
             if (batch) unix_peer_cancel(f->unix_peer, f->unix_side, batch);
-            r = errno == EPIPE ? (md_signal_raise_thread(ctx, 13), -MD_EPIPE) : HOSTERR();
+            r = errno == EPIPE ? (pinguin_signal_raise_thread(ctx, 13), -PINGUIN_EPIPE) : HOSTERR();
         }
     }
     if (target != f->host_fd && target >= 0) close(target);
-    for (int i = 0; i < npassed; i++) md_file_unref(passed[i]);
-    md_file_unref(f);
+    for (int i = 0; i < npassed; i++) pinguin_file_unref(passed[i]);
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(recvmsg) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     struct linux_msghdr *m = G(a1);
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     struct iovec iov[64];
     size_t n = m->iovlen < 64 ? (size_t)m->iovlen : 64;
-    const uint64_t *src = G(md_mm_low_to_host(p, m->iov));
+    const uint64_t *src = G(pinguin_mm_low_to_host(p, m->iov));
     for (size_t i = 0; i < n; i++) {
-        iov[i].iov_base = G(md_mm_low_to_host(p, src[2 * i]));
+        iov[i].iov_base = G(pinguin_mm_low_to_host(p, src[2 * i]));
         iov[i].iov_len = (size_t)src[2 * i + 1];
     }
-    if (!(a2 & 0x40)) r = md_wait_readable(f);
-    if (r) { md_file_unref(f); return r; }
+    if (!(a2 & 0x40)) r = pinguin_wait_readable(f);
+    if (r) { pinguin_file_unref(f); return r; }
     struct sockaddr_storage addr;
     char control[CMSG_SPACE(sizeof(int) * 64)];
-    void *mname = G(md_mm_low_to_host(p, m->name));
-    void *mctrl = G(md_mm_low_to_host(p, m->control));
+    void *mname = G(pinguin_mm_low_to_host(p, m->name));
+    void *mctrl = G(pinguin_mm_low_to_host(p, m->control));
     struct msghdr hm = {&addr, sizeof(addr), iov, (int)n, mctrl ? control : NULL,
                         mctrl ? (socklen_t)sizeof(control) : 0, 0};
     r = recvmsg(f->host_fd, &hm, host_msg_flags(a2));
-    if (r < 0) { r = HOSTERR(); md_file_unref(f); return r; }
+    if (r < 0) { r = HOSTERR(); pinguin_file_unref(f); return r; }
     if (mname && m->namelen) {
         uint32_t cap = m->namelen;
         m->namelen = hm.msg_namelen ? to_linux((struct sockaddr *)&addr, hm.msg_namelen, mname, cap) : 0;
@@ -942,19 +942,19 @@ SYS(recvmsg) {
         for (size_t i = 0; i < count; i++) {
             int hfd = ((int *)CMSG_DATA(h))[i];
             fcntl(hfd, F_SETFD, FD_CLOEXEC);
-            struct md_file *nf = received_file(hfd);
+            struct pinguin_file *nf = received_file(hfd);
             if (nf && batch && (int)i < batch->count && batch->events[i]) {
-                md_eventfd_attach(nf, batch->events[i]);
+                pinguin_eventfd_attach(nf, batch->events[i]);
                 batch->events[i] = NULL;
             }
-            ((int *)(c + 1))[i] = nf ? md_fd_install(PROC(ctx), nf, 0, a2 & 0x40000000) : -1;  // MSG_CMSG_CLOEXEC
+            ((int *)(c + 1))[i] = nf ? pinguin_fd_install(PROC(ctx), nf, 0, a2 & 0x40000000) : -1;  // MSG_CMSG_CLOEXEC
         }
         cmsg_batch_free(batch);
         out += (need + 7) & ~7ull;
     }
     m->controllen = out;
     m->flags = (hm.msg_flags & MSG_TRUNC) ? 0x20 : 0;
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
@@ -992,14 +992,14 @@ SYS(recvmmsg) {
 SYS(shutdown) {
     UNUSED_ARGS;
     long r;
-    struct md_file *f = sock(ctx, a0, &r);
+    struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     r = shutdown(f->host_fd, (int)a1) ? HOSTERR() : 0;
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
-void md_sys_init_net(void) {
+void pinguin_sys_init_net(void) {
     REG(198, socket); REG(199, socketpair); REG(200, bind); REG(201, listen); REG(202, accept); REG(242, accept4);
     REG(203, connect); REG(204, getsockname); REG(205, getpeername); REG(206, sendto); REG(207, recvfrom);
     REG(208, setsockopt); REG(209, getsockopt); REG(210, shutdown); REG(211, sendmsg); REG(212, recvmsg); REG(269, sendmmsg); REG(243, recvmmsg);

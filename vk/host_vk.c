@@ -12,14 +12,14 @@
 #include <string.h>
 #include <time.h>
 
-#define TABLE_SIZE (MD_VK_FIRST + MD_VK_HELPERS + MD_VK_COUNT)
+#define TABLE_SIZE (PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + PINGUIN_VK_COUNT)
 
-static md_native_hostcall table[TABLE_SIZE];
+static pinguin_native_hostcall table[TABLE_SIZE];
 // Calls that record commands or update descriptors: short, never blocking, never calling back into the guest. Guest
-// code makes them without leaving translated code (md_native_set_fast_hostcalls): zink records thousands a frame.
+// code makes them without leaving translated code (pinguin_native_set_fast_hostcalls): zink records thousands a frame.
 static uint8_t fast[TABLE_SIZE];
 
-const uint8_t *md_vk_fast_hostcalls(void) { return fast; }
+const uint8_t *pinguin_vk_fast_hostcalls(void) { return fast; }
 static void *(*instance_proc)(void *instance, const char *name);
 static int (*create_instance)(const void *info, const void *allocator, void **instance);
 static int (*create_device)(void *physical, const void *info, const void *allocator, void **device);
@@ -27,16 +27,16 @@ static int (*enum_device_exts)(void *physical, const char *layer, uint32_t *coun
 static void (*export_metal_objects)(void *device, void *info);
 static int (*get_memory_metal_handle)(void *device, const void *info, void **handle);
 static void *export_device;
-static md_vk_heap_texture_fn metal_heap_texture;
-static md_vk_release_texture_fn metal_release_texture;
+static pinguin_vk_heap_texture_fn metal_heap_texture;
+static pinguin_vk_release_texture_fn metal_release_texture;
 
-void md_vk_set_metal_heap_bridge(md_vk_heap_texture_fn make_texture, md_vk_release_texture_fn release_texture) {
+void pinguin_vk_set_metal_heap_bridge(pinguin_vk_heap_texture_fn make_texture, pinguin_vk_release_texture_fn release_texture) {
     metal_heap_texture = make_texture;
     metal_release_texture = release_texture;
 }
 
 static uint32_t host_has(uint32_t position) {
-    return position < MD_VK_COUNT && table[MD_VK_FIRST + MD_VK_HELPERS + position].fn != NULL;
+    return position < PINGUIN_VK_COUNT && table[PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + position].fn != NULL;
 }
 
 static void *(*device_proc)(void *device, const char *name);
@@ -422,7 +422,7 @@ static void observe_ended(const void *key) {
     if (owner) *link = owner->next;
     pthread_mutex_unlock(&lifetime);
     if (!owner) return;
-    owner->pid = md_native_hostcall_owner_pid(key);
+    owner->pid = pinguin_native_hostcall_owner_pid(key);
     owner->key = NULL;
     owner->ended_ns = monotonic_ns();
     for (struct owned_instance *instance = owner->instances; instance; instance = instance->next) owner->live_instances++;
@@ -446,9 +446,9 @@ static void observe_ended(const void *key) {
 }
 
 static void track_call(const char *name, struct life_call call) {
-    for (size_t i = 0; i < MD_VK_COUNT; i++) {
-        if (strcmp(md_vk_functions[i].name, name)) continue;
-        size_t index = MD_VK_FIRST + MD_VK_HELPERS + i;
+    for (size_t i = 0; i < PINGUIN_VK_COUNT; i++) {
+        if (strcmp(pinguin_vk_functions[i].name, name)) continue;
+        size_t index = PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i;
         if (life_tracked[index]) {
             fprintf(stderr, "vulkan: duplicate lifetime operation %s; exit cleanup disabled\n", name);
             life_valid = false;
@@ -491,26 +491,26 @@ static void init_lifetimes(void) {
 static void track_lifetimes(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, init_lifetimes);
-    static const md_native_hostcall_lifecycle hooks = {
+    static const pinguin_native_hostcall_lifecycle hooks = {
         .tracked = life_tracked, .count = TABLE_SIZE, .before = observe_before, .complete = observe_complete, .ended = observe_ended,
     };
-    if (life_valid && instance_proc) md_native_set_hostcall_lifecycle(&hooks);
+    if (life_valid && instance_proc) pinguin_native_set_hostcall_lifecycle(&hooks);
 }
 
 // A device has only the functions of what it enabled. A Linux loader's entry point for one it lacks jumps to nothing,
 // and zink tells two names of a function apart by which of them is there.
 static uint32_t host_device_has(void *device, uint32_t position) {
-    return position < MD_VK_COUNT && device_proc && device_proc(device, md_vk_functions[position].name) != NULL;
+    return position < PINGUIN_VK_COUNT && device_proc && device_proc(device, pinguin_vk_functions[position].name) != NULL;
 }
 
-// Queue submissions wait here while the host app is paused (mdnative.h).
+// Queue submissions wait here while the host app is paused (pinguin.h).
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t opened = PTHREAD_COND_INITIALIZER;
 static int paused;
-extern void (*md_on_pause)(int paused);
-extern int md_native_is_paused(void);
+extern void (*pinguin_on_pause)(int paused);
+extern int pinguin_native_is_paused(void);
 
-void md_native_set_gpu_paused(int pause) {
+void pinguin_native_set_gpu_paused(int pause) {
     pthread_mutex_lock(&gate);
     paused = pause;
     if (!pause) pthread_cond_broadcast(&opened);
@@ -523,33 +523,33 @@ static void pass_gate(void) {
     pthread_mutex_unlock(&gate);
 }
 
-// Frames shown without the X server (md_native_set_presenter): MoltenVK gives the Metal texture behind an image.
-static md_native_present_fn presenter;
+// Frames shown without the X server (pinguin_native_set_presenter): MoltenVK gives the Metal texture behind an image.
+static pinguin_native_present_fn presenter;
 static void *presenter_context;
 static void (*image_texture)(void *image, void **texture);
 
-void md_native_set_presenter(md_native_present_fn present, void *context) {
+void pinguin_native_set_presenter(pinguin_native_present_fn present, void *context) {
     __atomic_store_n(&presenter_context, context, __ATOMIC_RELEASE);
     __atomic_store_n(&presenter, present, __ATOMIC_RELEASE);
 }
 
-// The rate shown frames are to be paced to from now on (md_native_set_pace), 0 when the guest keeps its own.
+// The rate shown frames are to be paced to from now on (pinguin_native_set_pace), 0 when the guest keeps its own.
 static uint32_t pace_hz;
 
-void md_native_set_pace(unsigned hz) {
+void pinguin_native_set_pace(unsigned hz) {
     __atomic_store_n(&pace_hz, hz >= 10 && hz <= 240 ? hz : 0, __ATOMIC_RELAXED);
 }
 
-// Microseconds the guest's schedule is to move later (md_native_delay_pace), passed on with the next shown frame.
+// Microseconds the guest's schedule is to move later (pinguin_native_delay_pace), passed on with the next shown frame.
 static uint32_t pace_delay_us;
 
-void md_native_delay_pace(unsigned microseconds) {
+void pinguin_native_delay_pace(unsigned microseconds) {
     __atomic_fetch_add(&pace_delay_us, microseconds, __ATOMIC_RELAXED);
 }
 
 static void note_present(uint64_t image, uint32_t width, uint32_t height);
 static void trace_submit(void *queue, uint32_t count, const void *infos, int version2);
-extern unsigned md_native_x11_resize_generation(void);
+extern unsigned pinguin_native_x11_resize_generation(void);
 static unsigned last_resize_gen;
 
 // VK_EXT_metal_objects (vulkan_metal.h): universal zero-copy MTLTexture export for KosmicKrisp and other Metal ICDs.
@@ -590,11 +590,11 @@ static void *image_device_of(uint64_t image);
 static void *image_heap_texture(uint64_t image, uint32_t width, uint32_t height);
 
 // The guest's frame in `image`, rendered already: 1 when shown (or dropped while paused), 0 when it must go through X.
-// Shown while a rate is set (md_native_set_pace), that rate instead of 1: the guest paces its frames to it.
-// Bits 8-23: how much later the guest's schedule is to go (md_native_delay_pace), in tenths of a millisecond.
-// Bit 31 (0x80000000) notifies guest_wsi that md_native_x11_resize ran, so it checks window geometry right away.
+// Shown while a rate is set (pinguin_native_set_pace), that rate instead of 1: the guest paces its frames to it.
+// Bits 8-23: how much later the guest's schedule is to go (pinguin_native_delay_pace), in tenths of a millisecond.
+// Bit 31 (0x80000000) notifies guest_wsi that pinguin_native_x11_resize ran, so it checks window geometry right away.
 static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
-    md_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
+    pinguin_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
     if (!present) return 0;
     if (__atomic_load_n(&paused, __ATOMIC_ACQUIRE)) return 1;  // no graphics work in the background
 #ifdef __APPLE__
@@ -627,7 +627,7 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     uint32_t ret = hz ? hz : 1;
     uint32_t later = __atomic_exchange_n(&pace_delay_us, 0, __ATOMIC_RELAXED) / 100u;
     ret |= (later > 0xffffu ? 0xffffu : later) << 8;
-    unsigned rgen = md_native_x11_resize_generation();
+    unsigned rgen = pinguin_native_x11_resize_generation();
     if (rgen != __atomic_load_n(&last_resize_gen, __ATOMIC_RELAXED)) {
         __atomic_store_n(&last_resize_gen, rgen, __ATOMIC_RELAXED);
         ret |= 0x80000000u;
@@ -656,7 +656,7 @@ static int host_submit2_khr(void *queue, uint32_t count, const void *infos, uint
     return submit2_khr(queue, count, infos, fence);
 }
 
-// What dynamic render passes ask of the GPU (md_vk_call_report): on a tiled GPU (Apple's) an attachment loaded is read
+// What dynamic render passes ask of the GPU (pinguin_vk_call_report): on a tiled GPU (Apple's) an attachment loaded is read
 // from memory into the tiles and one stored is written back, for the whole render area, each pass. The layouts are
 // Vulkan 1.3's VkRenderingInfo and VkRenderingAttachmentInfo, as far as needed.
 struct rendering_attachment {
@@ -702,7 +702,7 @@ static void count_rendering(const struct rendering_info *info) {
     }
 }
 
-// ---- What happens to what a pass stores (md_vk_store_report) ----
+// ---- What happens to what a pass stores (pinguin_vk_store_report) ----
 // A stored attachment is written from the GPU's tiles back to memory. Its next use says whether that was needed: a
 // pass that loads it, a read (a copy from it, a barrier making it readable, presenting it), or else a pass, clear or
 // discarding barrier that overwrites it all. Images are known by the views passes name; a handle MoltenVK reuses is
@@ -763,7 +763,7 @@ static uint64_t image_of_view(uint64_t view) {
     return 0;
 }
 
-// The depth store prediction (a bench option, md_vk_set_pass_options): a pass, known by its depth image, its depth
+// The depth store prediction (a bench option, pinguin_vk_set_pass_options): a pass, known by its depth image, its depth
 // load and its first colour image, whose stored depth has been overwritten unused PREDICT_AFTER times running stores
 // it no more. The first time its depth is used after all, the pass never predicts again; the frame drawn then had a
 // wrong depth buffer. It only measures what dropping the stores would save: it is on every other 10 s store report
@@ -802,9 +802,9 @@ static void settle(struct image_state *image, enum use_kind use) {
     image->key = -1;
 }
 
-// ---- A trace of the commands around passes (md_vk_pass_trace_line) ----
-// Armed by md_vk_set_pass_options, it records TRACE_EVENTS events from the 7th and the 11th store report on (about 70
-// and 110 s into a session: Minecraft's world), and md_vk_pass_trace_line hands them out a line at a time.
+// ---- A trace of the commands around passes (pinguin_vk_pass_trace_line) ----
+// Armed by pinguin_vk_set_pass_options, it records TRACE_EVENTS events from the 7th and the 11th store report on (about 70
+// and 110 s into a session: Minecraft's world), and pinguin_vk_pass_trace_line hands them out a line at a time.
 enum trace_kind { T_BEGIN_CB, T_END_CB, T_PASS, T_END_PASS, T_COPY, T_CLEAR, T_BARRIER, T_SUBMIT, T_PRESENT };
 struct trace_event {
     uint64_t ns, cb, a, b;
@@ -1385,7 +1385,7 @@ static void *gated(const char *name, void *function) {
     return function;
 }
 
-void md_vk_set_pass_options(int trace_passes, int predict_depth_stores) {
+void pinguin_vk_set_pass_options(int trace_passes, int predict_depth_stores) {
     pthread_mutex_lock(&pass_lock);
     trace_armed = trace_passes;
     trace_recording = 0;
@@ -1397,7 +1397,7 @@ void md_vk_set_pass_options(int trace_passes, int predict_depth_stores) {
     pthread_mutex_unlock(&pass_lock);
 }
 
-void md_vk_store_report(char *out, size_t cap, double seconds) {
+void pinguin_vk_store_report(char *out, size_t cap, double seconds) {
     out[0] = 0;
     if (seconds <= 0) return;
     pthread_mutex_lock(&pass_lock);
@@ -1420,7 +1420,7 @@ void md_vk_store_report(char *out, size_t cap, double seconds) {
              (unsigned long long)untracked);
 }
 
-int md_vk_pass_trace_line(char *out, size_t cap) {
+int pinguin_vk_pass_trace_line(char *out, size_t cap) {
     static const char *names[] = {"begin", "end", "pass", "endpass", "copy", "clear", "barrier", "submit", "present"};
     pthread_mutex_lock(&pass_lock);
     int more = !trace_recording && trace_shown < trace_used;
@@ -1454,15 +1454,15 @@ static void (*kk_stats)(uint64_t *out);
 static void (*kk_set_gpu_hook)(void (*fn)(double start, double end));
 static void (*gpu_span_cb)(double start, double end);
 
-void md_vk_set_gpu_span_callback(void (*fn)(double start, double end)) {
+void pinguin_vk_set_gpu_span_callback(void (*fn)(double start, double end)) {
     __atomic_store_n(&gpu_span_cb, fn, __ATOMIC_RELEASE);
     void (*setter)(void (*)(double, double)) = __atomic_load_n(&kk_set_gpu_hook, __ATOMIC_ACQUIRE);
     if (setter) setter(fn);
 }
 
-// Calls of each kind a second over the last host call report's window (md_native_hostcall_window_calls), and what the
+// Calls of each kind a second over the last host call report's window (pinguin_native_hostcall_window_calls), and what the
 // dynamic render passes loaded and stored: what a frame asks of the GPU beside its pixels.
-void md_vk_call_report(char *out, size_t cap, double seconds) {
+void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
     static const struct { const char *label, *prefix; int exact; } kinds[] = {
         {"submits", "vkQueueSubmit", 0},        {"command buffers", "vkBeginCommandBuffer", 1},
         {"render passes", "vkCmdBeginRender", 0}, {"barriers", "vkCmdPipelineBarrier", 0},
@@ -1476,11 +1476,11 @@ void md_vk_call_report(char *out, size_t cap, double seconds) {
     n += (size_t)snprintf(out + n, cap - n, "vulkan per second:");
     for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]) && n + 40 < cap; k++) {
         uint64_t calls = 0;
-        for (int i = 0; i < MD_VK_COUNT; i++) {
-            const char *name = md_vk_functions[i].name;
+        for (int i = 0; i < PINGUIN_VK_COUNT; i++) {
+            const char *name = pinguin_vk_functions[i].name;
             if (kinds[k].exact ? strcmp(name, kinds[k].prefix) : strncmp(name, kinds[k].prefix, strlen(kinds[k].prefix)))
                 continue;
-            calls += md_native_hostcall_window_calls(MD_VK_FIRST + MD_VK_HELPERS + i);
+            calls += pinguin_native_hostcall_window_calls(PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i);
         }
         n += (size_t)snprintf(out + n, cap - n, " %s %.0f,", kinds[k].label, (double)calls / seconds);
     }
@@ -1579,10 +1579,10 @@ static int host_create_device(void *physical, const void *info, const void *allo
     int result = create_device(physical, use_info, allocator, device);
     free(exts);
     if (!result && device && *device && device_proc) {
-        for (int i = 0; i < MD_VK_COUNT; i++) {
-            md_native_hostcall *call = &table[MD_VK_FIRST + MD_VK_HELPERS + i];
-            if (!call->fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest)
-                call->fn = gated(md_vk_functions[i].name, device_proc(*device, md_vk_functions[i].name));
+        for (int i = 0; i < PINGUIN_VK_COUNT; i++) {
+            pinguin_native_hostcall *call = &table[PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i];
+            if (!call->fn && !pinguin_vk_functions[i].refused && !pinguin_vk_functions[i].guest)
+                call->fn = gated(pinguin_vk_functions[i].name, device_proc(*device, pinguin_vk_functions[i].name));
         }
         if (!image_texture) {
             void *exp = device_proc(*device, "vkExportMetalObjectsEXT");
@@ -1605,21 +1605,21 @@ static int host_create_instance(const void *info, const void *allocator, void **
         if (!enum_device_exts)
             enum_device_exts = (int (*)(void *, const char *, uint32_t *, void *))instance_proc(
                 *instance, "vkEnumerateDeviceExtensionProperties");
-        for (int i = 0; i < MD_VK_COUNT; i++) {
-            md_native_hostcall *call = &table[MD_VK_FIRST + MD_VK_HELPERS + i];
-            if (!call->fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest)
-                call->fn = gated(md_vk_functions[i].name, instance_proc(*instance, md_vk_functions[i].name));
+        for (int i = 0; i < PINGUIN_VK_COUNT; i++) {
+            pinguin_native_hostcall *call = &table[PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i];
+            if (!call->fn && !pinguin_vk_functions[i].refused && !pinguin_vk_functions[i].guest)
+                call->fn = gated(pinguin_vk_functions[i].name, instance_proc(*instance, pinguin_vk_functions[i].name));
         }
     }
     return result;
 }
 
-const char *md_vk_host_call_name(size_t index) {
-    if (index < MD_VK_FIRST + MD_VK_HELPERS || index >= TABLE_SIZE) return NULL;
-    return md_vk_functions[index - MD_VK_FIRST - MD_VK_HELPERS].name;
+const char *pinguin_vk_host_call_name(size_t index) {
+    if (index < PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS || index >= TABLE_SIZE) return NULL;
+    return pinguin_vk_functions[index - PINGUIN_VK_FIRST - PINGUIN_VK_HELPERS].name;
 }
 
-const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcall *gl, size_t gl_count,
+const pinguin_native_hostcall *pinguin_vk_host_table(void *vulkan, const pinguin_native_hostcall *gl, size_t gl_count,
                                            size_t *count) {
     pthread_mutex_lock(&pass_lock);
     for (size_t i = 0; i < (1u << IMAGE_BITS); i++) release_cached_texture(&images[i]);
@@ -1637,10 +1637,10 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
     export_metal_objects = NULL;
     get_memory_metal_handle = NULL;
     __atomic_store_n(&export_device, NULL, __ATOMIC_RELEASE);
-    if (gl && gl_count <= MD_VK_FIRST) memcpy(table, gl, gl_count * sizeof(*gl));
-    table[MD_VK_FIRST] = (md_native_hostcall){(const void *)host_has, "uu"};
-    table[MD_VK_FIRST + 1] = (md_native_hostcall){(const void *)host_device_has, "upu"};
-    table[MD_VK_FIRST + 2] = (md_native_hostcall){(const void *)host_present, "upuu"};
+    if (gl && gl_count <= PINGUIN_VK_FIRST) memcpy(table, gl, gl_count * sizeof(*gl));
+    table[PINGUIN_VK_FIRST] = (pinguin_native_hostcall){(const void *)host_has, "uu"};
+    table[PINGUIN_VK_FIRST + 1] = (pinguin_native_hostcall){(const void *)host_device_has, "upu"};
+    table[PINGUIN_VK_FIRST + 2] = (pinguin_native_hostcall){(const void *)host_present, "upuu"};
     int (*negotiate)(uint32_t *) = (int (*)(uint32_t *))dlsym(vulkan, "vk_icdNegotiateLoaderICDInterfaceVersion");
     if (negotiate) {
         uint32_t ver = 5;
@@ -1658,22 +1658,22 @@ const md_native_hostcall *md_vk_host_table(void *vulkan, const md_native_hostcal
     if (!instance_proc) instance_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vk_icdGetInstanceProcAddr");
     device_proc = (void *(*)(void *, const char *))dlsym(vulkan, "vkGetDeviceProcAddr");
     enum_device_exts = (int (*)(void *, const char *, uint32_t *, void *))dlsym(vulkan, "vkEnumerateDeviceExtensionProperties");
-    for (int i = 0; i < MD_VK_COUNT; i++) {
-        void *fn = md_vk_functions[i].refused ? NULL : dlsym(vulkan, md_vk_functions[i].name);
-        if (!fn && !md_vk_functions[i].refused && !md_vk_functions[i].guest && instance_proc)
-            fn = instance_proc(NULL, md_vk_functions[i].name);
-        if (fn && !strcmp(md_vk_functions[i].name, "vkCreateInstance")) {
+    for (int i = 0; i < PINGUIN_VK_COUNT; i++) {
+        void *fn = pinguin_vk_functions[i].refused ? NULL : dlsym(vulkan, pinguin_vk_functions[i].name);
+        if (!fn && !pinguin_vk_functions[i].refused && !pinguin_vk_functions[i].guest && instance_proc)
+            fn = instance_proc(NULL, pinguin_vk_functions[i].name);
+        if (fn && !strcmp(pinguin_vk_functions[i].name, "vkCreateInstance")) {
             create_instance = (int (*)(const void *, const void *, void **))fn;
             fn = (void *)host_create_instance;
         }
-        table[MD_VK_FIRST + MD_VK_HELPERS + i] =
-            (md_native_hostcall){gated(md_vk_functions[i].name, fn), md_vk_functions[i].sig};
-        const char *name = md_vk_functions[i].name;
-        fast[MD_VK_FIRST + MD_VK_HELPERS + i] = !strncmp(name, "vkCmd", 5) || !strncmp(name, "vkUpdateDescriptorSet", 21);
+        table[PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i] =
+            (pinguin_native_hostcall){gated(pinguin_vk_functions[i].name, fn), pinguin_vk_functions[i].sig};
+        const char *name = pinguin_vk_functions[i].name;
+        fast[PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i] = !strncmp(name, "vkCmd", 5) || !strncmp(name, "vkUpdateDescriptorSet", 21);
     }
     *count = TABLE_SIZE;
-    md_on_pause = md_native_set_gpu_paused;
-    if (md_native_is_paused()) md_native_set_gpu_paused(1);
+    pinguin_on_pause = pinguin_native_set_gpu_paused;
+    if (pinguin_native_is_paused()) pinguin_native_set_gpu_paused(1);
     track_lifetimes();
     return table;
 }

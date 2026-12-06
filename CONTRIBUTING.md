@@ -18,22 +18,22 @@ sudo apt-get install -y clang lld make qemu-user-static \
   libgcc-13-dev-arm64-cross libgcc-s1-arm64-cross
 ```
 
-Then add `MD_SYSROOT=/ MD_LD=/usr/bin/ld.lld MD_QEMU=qemu-aarch64-static` to the `make` commands below, the way `.github/workflows/ci.yml` does.
+Then add `PINGUIN_SYSROOT=/ PINGUIN_LD=/usr/bin/ld.lld PINGUIN_QEMU=qemu-aarch64-static` to the `make` commands below, the way `.github/workflows/ci.yml` does.
 
 ## Tests
 
 ```sh
-make build/linux/mdlinux build/linux/unit guests   # runner, unit tests, freestanding guest ELFs
+make build/linux/pinguin-linux build/linux/unit guests   # runner, unit tests, freestanding guest ELFs
 make check                                         # C unit tests
 make check T=x18_preserved                         # one unit test, by name
-MD_NATIVE_PAGE_SIZE=16384 make check               # with iOS's 16 KiB pages
+PINGUIN_NATIVE_PAGE_SIZE=16384 make check               # with iOS's 16 KiB pages
 ```
 
-The Python integration tests also need an AArch64 Ubuntu root filesystem in `MD_ROOT`:
+The Python integration tests also need an AArch64 Ubuntu root filesystem in `PINGUIN_ROOT`:
 
 ```sh
 make all
-cd tests && MD_ROOT=/path/to/root python3 -m unittest discover -p 'test_*.py'
+cd tests && PINGUIN_ROOT=/path/to/root python3 -m unittest discover -p 'test_*.py'
 ```
 
 ## Code
@@ -41,8 +41,8 @@ cd tests && MD_ROOT=/path/to/root python3 -m unittest discover -p 'test_*.py'
 - C11 (`-std=gnu11`) with `-Wall -Wextra -Werror`. A change has to compile without warnings for both Linux (`host/host_linux.c`) and Darwin (`host/host_darwin.c`). `python3 ios/tools/package.py --check` compiles the Darwin side (it needs the iOS SDK, see the README).
 - Formatting follows `.editorconfig`: 4-space indents for C, assembly, Python and shell, tabs in the `Makefile`, LF line endings.
 - Keep comments short, and write them for what the code can't show: platform constraints and ABI rules such as iOS's 16 KiB pages, `x18` on Darwin, or a Linux or Chromium quirk.
-- Don't mix host `<errno.h>`, `<fcntl.h>` or `<sys/mman.h>` constants with guest values. Use the `MD_*` definitions in `core/linux_abi.h` and the conversion helpers in `host/host.h`.
-- iOS has 16 KiB pages and AArch64 Linux programs expect 4 KiB mapping granularity, so test any change to memory mapping, ELF loading or signal and fault handling with `MD_NATIVE_PAGE_SIZE=16384`.
+- Don't mix host `<errno.h>`, `<fcntl.h>` or `<sys/mman.h>` constants with guest values. Use the `PINGUIN_*` definitions in `core/linux_abi.h` and the conversion helpers in `host/host.h`.
+- iOS has 16 KiB pages and AArch64 Linux programs expect 4 KiB mapping granularity, so test any change to memory mapping, ELF loading or signal and fault handling with `PINGUIN_NATIVE_PAGE_SIZE=16384`.
 
 ## Adding a syscall
 
@@ -64,7 +64,7 @@ python3 vk/gen.py /path/to/khronos/include
 
 ## Before opening a pull request
 
-- `make check` passes with the default 4 KiB pages and with `MD_NATIVE_PAGE_SIZE=16384`.
+- `make check` passes with the default 4 KiB pages and with `PINGUIN_NATIVE_PAGE_SIZE=16384`.
 - If you touched syscall, VFS, process, signal or GL code, the relevant `tests/test_native_*.py` tests pass.
 - Nothing warns under `-Wall -Wextra -Werror`.
 - `docs/` is updated if a public API, a syscall or an environment variable changed.

@@ -139,7 +139,7 @@ Pinguin implements 209 Linux AArch64 syscalls, numbered as in the generic `asm-g
 | 136 | `rt_sigpending` | |
 | 137 | `rt_sigtimedwait` | |
 | 138 | `rt_sigqueueinfo` | |
-| 139 | `rt_sigreturn` | Restores `md_ctx` from guest signal frame |
+| 139 | `rt_sigreturn` | Restores `pinguin_ctx` from guest signal frame |
 | 240 | `rt_tgsigqueueinfo` | |
 
 ## Networking and Sockets (`core/sys_net.c`)

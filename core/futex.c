@@ -1,6 +1,6 @@
 #include "futex.h"
 #include "linux_abi.h"
-#include "md_signal.h"
+#include "pinguin_signal.h"
 #include "pipe.h"
 #include <pthread.h>
 #include <stdbool.h>
@@ -13,11 +13,11 @@ struct waitv_group {
 };
 
 struct waiter {
-    struct md_futex_key key;
+    struct pinguin_futex_key key;
     uint32_t bitset;
     bool woken;
     int index;                  // entry index for waitv_group
-    struct waitv_group *group;  // non-NULL for md_futex_waitv, NULL for single md_futex_wait
+    struct waitv_group *group;  // non-NULL for pinguin_futex_waitv, NULL for single pinguin_futex_wait
     pthread_cond_t cv;          // used when group == NULL
     struct waiter *next;
 };
@@ -29,11 +29,11 @@ static void init(void) {
     for (int i = 0; i < 256; i++) pthread_mutex_init(&buckets[i].lock, NULL);
 }
 
-static inline bool key_eq(struct md_futex_key a, struct md_futex_key b) {
+static inline bool key_eq(struct pinguin_futex_key a, struct pinguin_futex_key b) {
     return a.off == b.off && a.ino == b.ino && a.dev == b.dev;
 }
 
-static struct bucket *bucket_of(struct md_futex_key k) {
+static struct bucket *bucket_of(struct pinguin_futex_key k) {
     pthread_once(&once, init);
     uint64_t h = (k.off >> 2) ^ (k.ino * 0x9e3779b97f4a7c15ull) ^ k.dev;
     return &buckets[(h ^ (h >> 8) ^ (h >> 16)) & 255];
@@ -64,13 +64,13 @@ static int64_t compute_slice_end_rt(int64_t deadline_ns, bool realtime, bool *ti
     return slice_end;
 }
 
-int md_futex_wait(uint64_t addr, struct md_futex_key key, uint32_t expected, uint32_t bitset, int64_t deadline_ns,
+int pinguin_futex_wait(uint64_t addr, struct pinguin_futex_key key, uint32_t expected, uint32_t bitset, int64_t deadline_ns,
                   bool realtime) {
     struct bucket *b = bucket_of(key);
     pthread_mutex_lock(&b->lock);
     if (__atomic_load_n((uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST) != expected) {
         pthread_mutex_unlock(&b->lock);
-        return -MD_EAGAIN;
+        return -PINGUIN_EAGAIN;
     }
     struct waiter w = {key, bitset ? bitset : ~0u, false, 0, NULL, PTHREAD_COND_INITIALIZER, b->head};
     b->head = &w;
@@ -78,14 +78,14 @@ int md_futex_wait(uint64_t addr, struct md_futex_key key, uint32_t expected, uin
     while (!w.woken) {
         bool expired = false;
         int64_t slice_end = compute_slice_end_rt(deadline_ns, realtime, &expired);
-        if (expired) { result = -MD_ETIMEDOUT; break; }
+        if (expired) { result = -PINGUIN_ETIMEDOUT; break; }
         struct timespec until = {slice_end / 1000000000, slice_end % 1000000000};
         pthread_cond_timedwait(&w.cv, &b->lock, &until);
         if (!w.woken) {
             // The check can park this thread while its process forks: never hold the bucket meanwhile. Futex
             // waits stay out of deadlock detection, as glibc aborts on any error it does not expect.
             pthread_mutex_unlock(&b->lock);
-            int r = md_signal_interrupt_check();
+            int r = pinguin_signal_interrupt_check();
             pthread_mutex_lock(&b->lock);
             if (r && !w.woken) { result = r; break; }
             if (!w.woken && __atomic_load_n((uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST) != expected) break;
@@ -98,7 +98,7 @@ int md_futex_wait(uint64_t addr, struct md_futex_key key, uint32_t expected, uin
 }
 
 // Collects unique bucket pointers for items[0..count-1] sorted in ascending address order (strict lock hierarchy).
-static uint32_t sort_unique_buckets(const struct md_futex_waitv_item *items, uint32_t count, struct bucket **out) {
+static uint32_t sort_unique_buckets(const struct pinguin_futex_waitv_item *items, uint32_t count, struct bucket **out) {
     uint32_t n = 0;
     for (uint32_t i = 0; i < count; i++) {
         struct bucket *b = bucket_of(items[i].key);
@@ -117,10 +117,10 @@ static uint32_t sort_unique_buckets(const struct md_futex_waitv_item *items, uin
     return n;
 }
 
-int md_futex_waitv(const struct md_futex_waitv_item *items, uint32_t count, int64_t deadline_ns, bool realtime) {
-    if (!count || count > MD_FUTEX_WAITV_MAX) return -MD_EINVAL;
-    struct bucket *locked[MD_FUTEX_WAITV_MAX];
-    struct waiter waiters[MD_FUTEX_WAITV_MAX];
+int pinguin_futex_waitv(const struct pinguin_futex_waitv_item *items, uint32_t count, int64_t deadline_ns, bool realtime) {
+    if (!count || count > PINGUIN_FUTEX_WAITV_MAX) return -PINGUIN_EINVAL;
+    struct bucket *locked[PINGUIN_FUTEX_WAITV_MAX];
+    struct waiter waiters[PINGUIN_FUTEX_WAITV_MAX];
     uint32_t nbuckets = sort_unique_buckets(items, count, locked);
 
     struct waitv_group g = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, -1};
@@ -131,7 +131,7 @@ int md_futex_waitv(const struct md_futex_waitv_item *items, uint32_t count, int6
             for (uint32_t j = nbuckets; j > 0; j--) pthread_mutex_unlock(&locked[j - 1]->lock);
             pthread_cond_destroy(&g.cv);
             pthread_mutex_destroy(&g.lock);
-            return -MD_EAGAIN;
+            return -PINGUIN_EAGAIN;
         }
     }
     for (uint32_t i = 0; i < count; i++) {
@@ -153,12 +153,12 @@ int md_futex_waitv(const struct md_futex_waitv_item *items, uint32_t count, int6
     while (g.woken_index < 0) {
         bool expired = false;
         int64_t slice_end = compute_slice_end_rt(deadline_ns, realtime, &expired);
-        if (expired) { result = -MD_ETIMEDOUT; break; }
+        if (expired) { result = -PINGUIN_ETIMEDOUT; break; }
         struct timespec until = {slice_end / 1000000000, slice_end % 1000000000};
         pthread_cond_timedwait(&g.cv, &g.lock, &until);
         if (g.woken_index < 0) {
             pthread_mutex_unlock(&g.lock);
-            int r = md_signal_interrupt_check();
+            int r = pinguin_signal_interrupt_check();
             pthread_mutex_lock(&g.lock);
             if (r && g.woken_index < 0) { result = r; break; }
             if (g.woken_index < 0) {
@@ -186,7 +186,7 @@ int md_futex_waitv(const struct md_futex_waitv_item *items, uint32_t count, int6
     return woken >= 0 ? woken : result;
 }
 
-static int wake_locked(struct bucket *b, struct md_futex_key key, int count, uint32_t bitset) {
+static int wake_locked(struct bucket *b, struct pinguin_futex_key key, int count, uint32_t bitset) {
     int woken = 0;
     for (struct waiter **at = &b->head; *at && woken < count;) {
         struct waiter *w = *at;
@@ -213,7 +213,7 @@ static int wake_locked(struct bucket *b, struct md_futex_key key, int count, uin
     return woken;
 }
 
-int md_futex_wake(struct md_futex_key key, int count, uint32_t bitset) {
+int pinguin_futex_wake(struct pinguin_futex_key key, int count, uint32_t bitset) {
     if (count <= 0) return 0;
     struct bucket *b = bucket_of(key);
     pthread_mutex_lock(&b->lock);
@@ -233,13 +233,13 @@ static void unlock_two(struct bucket *a, struct bucket *b) {
     if (a != b) pthread_mutex_unlock(&b->lock);
 }
 
-int md_futex_requeue(uint64_t addr, struct md_futex_key key, int wake, struct md_futex_key key2, int requeue,
+int pinguin_futex_requeue(uint64_t addr, struct pinguin_futex_key key, int wake, struct pinguin_futex_key key2, int requeue,
                      bool compare, uint32_t expected) {
     struct bucket *a = bucket_of(key), *b = bucket_of(key2);
     lock_two(a, b);
     if (compare && __atomic_load_n((uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST) != expected) {
         unlock_two(a, b);
-        return -MD_EAGAIN;
+        return -PINGUIN_EAGAIN;
     }
     int n = wake_locked(a, key, wake, ~0u);
     int moved = 0;
@@ -260,7 +260,7 @@ int md_futex_requeue(uint64_t addr, struct md_futex_key key, int wake, struct md
     return n + moved;
 }
 
-int md_futex_wake_op(struct md_futex_key key, int count, uint64_t addr2, struct md_futex_key key2, int count2,
+int pinguin_futex_wake_op(struct pinguin_futex_key key, int count, uint64_t addr2, struct pinguin_futex_key key2, int count2,
                      uint32_t op) {
     struct bucket *a = bucket_of(key), *b = bucket_of(key2);
     lock_two(a, b);
@@ -275,7 +275,7 @@ int md_futex_wake_op(struct md_futex_key key, int count, uint64_t addr2, struct 
     case 2: value = old | oparg; break;
     case 3: value = old & ~oparg; break;
     case 4: value = old ^ oparg; break;
-    default: unlock_two(a, b); return -MD_ENOSYS;
+    default: unlock_two(a, b); return -PINGUIN_ENOSYS;
     }
     __atomic_store_n(word, value, __ATOMIC_SEQ_CST);
     int n = wake_locked(a, key, count, ~0u);
@@ -299,7 +299,7 @@ int md_futex_wake_op(struct md_futex_key key, int count, uint64_t addr2, struct 
 enum { PI_OWNER_DIED = 0x40000000, PI_TID = 0x3fffffff };
 static const uint32_t pi_waiters = 0x80000000u;
 
-static bool has_waiters(struct md_futex_key key) {
+static bool has_waiters(struct pinguin_futex_key key) {
     struct bucket *b = bucket_of(key);
     pthread_mutex_lock(&b->lock);
     bool found = false;
@@ -308,7 +308,7 @@ static bool has_waiters(struct md_futex_key key) {
     return found;
 }
 
-int md_futex_lock_pi(uint64_t addr, struct md_futex_key key, uint32_t tid, bool try_only, int64_t deadline_ns,
+int pinguin_futex_lock_pi(uint64_t addr, struct pinguin_futex_key key, uint32_t tid, bool try_only, int64_t deadline_ns,
                      bool realtime) {
     uint32_t *word = (uint32_t *)(uintptr_t)addr;
     for (;;) {
@@ -318,20 +318,20 @@ int md_futex_lock_pi(uint64_t addr, struct md_futex_key key, uint32_t tid, bool 
             if (__atomic_compare_exchange_n(word, &value, mine, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return 0;
             continue;
         }
-        if ((value & PI_TID) == tid) return -MD_EDEADLK;
-        if (try_only) return -MD_EAGAIN;
+        if ((value & PI_TID) == tid) return -PINGUIN_EDEADLK;
+        if (try_only) return -PINGUIN_EAGAIN;
         if (!(value & pi_waiters) && !__atomic_compare_exchange_n(word, &value, value | pi_waiters, false,
                                                                  __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
             continue;
-        int r = md_futex_wait(addr, key, value | pi_waiters, ~0u, deadline_ns, realtime);
-        if (r && r != -MD_EAGAIN) return r;
+        int r = pinguin_futex_wait(addr, key, value | pi_waiters, ~0u, deadline_ns, realtime);
+        if (r && r != -PINGUIN_EAGAIN) return r;
     }
 }
 
-int md_futex_unlock_pi(uint64_t addr, struct md_futex_key key, uint32_t tid) {
+int pinguin_futex_unlock_pi(uint64_t addr, struct pinguin_futex_key key, uint32_t tid) {
     uint32_t *word = (uint32_t *)(uintptr_t)addr;
-    if ((__atomic_load_n(word, __ATOMIC_SEQ_CST) & PI_TID) != tid) return -MD_EPERM;  // glibc probes support so
+    if ((__atomic_load_n(word, __ATOMIC_SEQ_CST) & PI_TID) != tid) return -PINGUIN_EPERM;  // glibc probes support so
     __atomic_store_n(word, 0, __ATOMIC_SEQ_CST);
-    md_futex_wake(key, 1, ~0u);  // the woken waiter takes it, keeping the waiters bit while others wait
+    pinguin_futex_wake(key, 1, ~0u);  // the woken waiter takes it, keeping the waiters bit while others wait
     return 0;
 }

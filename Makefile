@@ -1,13 +1,13 @@
 # Host (AArch64 Linux) build of the native layer. Source ~/.cache/pinguin/env.sh first;
 # tools/host-toolchain.sh writes it.
-MD_SYSROOT ?= $(HOME)/.cache/pinguin/sysroot
-MD_QEMU ?= $(MD_SYSROOT)/usr/bin/qemu-aarch64-static
-MD_LD ?= $(MD_SYSROOT)/usr/lib/llvm-18/bin/ld.lld
-MD_KHR ?= $(HOME)/.cache/pinguin/khr/usr/include
+PINGUIN_SYSROOT ?= $(HOME)/.cache/pinguin/sysroot
+PINGUIN_QEMU ?= $(PINGUIN_SYSROOT)/usr/bin/qemu-aarch64-static
+PINGUIN_LD ?= $(PINGUIN_SYSROOT)/usr/lib/llvm-18/bin/ld.lld
+PINGUIN_KHR ?= $(HOME)/.cache/pinguin/khr/usr/include
 
 BUILD := build/linux
-CC := clang --target=aarch64-linux-gnu --sysroot=$(MD_SYSROOT)
-LDFLAGS := -fuse-ld=$(MD_LD)
+CC := clang --target=aarch64-linux-gnu --sysroot=$(PINGUIN_SYSROOT)
+LDFLAGS := -fuse-ld=$(PINGUIN_LD)
 CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Icore -Ihost -Igl -Ivk -I$(BUILD)
 GUEST_CFLAGS := -static-pie -fPIE -nostdlib -ffreestanding -fno-stack-protector -O1
 
@@ -21,7 +21,7 @@ VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth
 STEAM_TOOLS := $(BUILD)/steam/renice
 
 .PHONY: all check guests gl vk steam clean
-all: $(BUILD)/mdlinux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork
+all: $(BUILD)/pinguin-linux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -31,17 +31,17 @@ $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/mdlinux: $(BUILD)/frontend/main_linux.o $(BUILD)/gl/host_gl.o $(BUILD)/vk/host_vk.o $(LIB_OBJ)
+$(BUILD)/pinguin-linux: $(BUILD)/frontend/main_linux.o $(BUILD)/gl/host_gl.o $(BUILD)/vk/host_vk.o $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
 
 $(BUILD)/runner-lifetime: $(BUILD)/tests/runner_lifetime.o $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
 
-$(BUILD)/gl/host_gl.o: gl/host_gl.c gl/host_gl.h gl/generated/gl_functions.h include/mdnative.h
+$(BUILD)/gl/host_gl.o: gl/host_gl.c gl/host_gl.h gl/generated/gl_functions.h include/pinguin.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Igl -c $< -o $@
 
-$(BUILD)/vk/host_vk.o: vk/host_vk.c vk/host_vk.h vk/generated/vk_functions.h include/mdnative.h
+$(BUILD)/vk/host_vk.o: vk/host_vk.c vk/host_vk.h vk/generated/vk_functions.h include/pinguin.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -49,7 +49,7 @@ $(BUILD)/vk/host_vk.o: vk/host_vk.c vk/host_vk.h vk/generated/vk_functions.h inc
 $(BUILD)/vk/libvulkan.so.1: vk/guest_vulkan.c vk/guest_wsi.c vk/guest_wsi.h vk/guest_debug.c vk/generated/vk_stubs.S \
     vk/generated/vk_functions.h vk/merge_inputs.c vk/merge_inputs.h
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(MD_KHR) -Ivk -shared \
+	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(PINGUIN_KHR) -Ivk -shared \
 	    -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic -o $@ vk/guest_vulkan.c vk/guest_wsi.c vk/guest_debug.c vk/merge_inputs.c vk/generated/vk_stubs.S \
 	    -ldl -lpthread
 
@@ -72,10 +72,10 @@ $(BUILD)/vk/gldepth: selftest/gldepth.c
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $< -ldl
 
 $(BUILD)/vk/vkprobe: selftest/vkprobe.c $(BUILD)/vk/libvulkan.so.1
-	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(MD_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(PINGUIN_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
 
 $(BUILD)/vk/vk-orphan: tests/fixtures/vk_orphan.c $(BUILD)/vk/libvulkan.so.1
-	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(MD_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(PINGUIN_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
 
 # The guest GLES/EGL libraries that forward to the host (gl/gen.py writes gl/generated).
 $(BUILD)/gl/libGLESv2.so.2: gl/generated/gles_stubs.S
@@ -84,7 +84,7 @@ $(BUILD)/gl/libGLESv2.so.2: gl/generated/gles_stubs.S
 
 $(BUILD)/gl/libEGL.so.1: gl/guest_egl.c gl/generated/egl_stubs.S gl/generated/gl_functions.h
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(MD_KHR) -Igl -shared 	    -Wl,-soname,libEGL.so.1 -o $@ gl/guest_egl.c gl/generated/egl_stubs.S -ldl -lpthread
+	$(CC) $(LDFLAGS) -fPIC -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -I$(PINGUIN_KHR) -Igl -shared 	    -Wl,-soname,libEGL.so.1 -o $@ gl/guest_egl.c gl/generated/egl_stubs.S -ldl -lpthread
 
 gl: $(GL_LIBS)
 
@@ -106,7 +106,7 @@ steam: $(STEAM_TOOLS)
 guests: $(GUESTS)
 
 check: $(BUILD)/unit
-	$(MD_QEMU) -L $(MD_SYSROOT)/usr/aarch64-linux-gnu $(BUILD)/unit $(T)
+	$(PINGUIN_QEMU) -L $(PINGUIN_SYSROOT)/usr/aarch64-linux-gnu $(BUILD)/unit $(T)
 
 clean:
 	rm -rf build

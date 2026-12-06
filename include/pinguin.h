@@ -8,61 +8,61 @@ typedef struct {
     const char *const *envp;
     const char *cwd;                // guest working directory, "/" when NULL
     int stdio[3];                   // host fds for guest fds 0, 1 and 2
-    int log_fd;                     // host fd for "MD NATIVE" diagnostics
+    int log_fd;                     // host fd for "PINGUIN" diagnostics
     size_t jit_bytes;               // translation cache size; 0 selects 256 MiB
     int x18_raw;                    // leave guest x18 in the host register (probe of the host's behaviour)
-} md_native_config;
+} pinguin_native_config;
 
 // Runs the guest program and every process it starts; returns the first process's wait status.
-int md_native_run(const md_native_config *cfg);
+int pinguin_native_run(const pinguin_native_config *cfg);
 
-// Does now what the first md_native_run does otherwise: reserves the code memory (jit_bytes as in md_native_config)
+// Does now what the first pinguin_native_run does otherwise: reserves the code memory (jit_bytes as in pinguin_native_config)
 // and, on iOS under a debugger, has it authorised. A host calls it at launch, while the debugger that gives JIT is
 // still attached (StikDebug answers one request and leaves). Returns 0 or a negative Linux errno; once only, later
 // calls return the first's result.
-int md_native_prepare(size_t jit_bytes);
+int pinguin_native_prepare(size_t jit_bytes);
 
 // Connects to the guest AF_UNIX stream socket bound at guest_path (absolute, no symlinks).
 // Returns a host socket fd, or -1 with errno set while nothing listens there.
-int md_native_connect_unix(const char *guest_path);
+int pinguin_native_connect_unix(const char *guest_path);
 
 // Logs every guest process and thread, with the syscall each one is in.
-void md_native_dump(void);
+void pinguin_native_dump(void);
 // Logs, per guest process, its threads that used the most processor time since the last call (by name and tid).
-void md_native_thread_report(void);
+void pinguin_native_thread_report(void);
 // Logs what the app's memory is made of: written and compressed pages (what the iOS memory limit counts) of the
 // translation cache, of each guest program, and of the rest of the app (where the host can tell).
-void md_native_memory_report(void);
+void pinguin_native_memory_report(void);
 
-// Sends SIGKILL to every guest process. Each md_native_run then returns as its process ends, so a host can end a
+// Sends SIGKILL to every guest process. Each pinguin_native_run then returns as its process ends, so a host can end a
 // session and start another in the same process.
-void md_native_kill_all(void);
+void pinguin_native_kill_all(void);
 // Sends a Linux signal (its Linux number) to every guest process.
-void md_native_signal_all(int sig);
+void pinguin_native_signal_all(int sig);
 
 // While paused, guest Vulkan programs wait at their next queue submission. A host app pauses when it stops being in
 // front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.
-void md_native_set_gpu_paused(int paused);
+void pinguin_native_set_gpu_paused(int paused);
 // Pauses or resumes the whole guest: GPU submissions and guest CPU threads stop cleanly at their next safe point
 // without holding host locks, so backgrounding uses near-zero CPU and iOS does not kill the app.
-void md_native_set_paused(int paused);
+void pinguin_native_set_paused(int paused);
 
 // Shows guest Vulkan frames without copying them through the CPU: a program whose window fills the X screen has
 // each frame it presents handed to `present` as a Metal texture (an unretained id<MTLTexture>) of width x height,
 // already rendered. `present` returns once the GPU has copied it (nonzero), or 0 when it will not show it: that
 // swapchain then puts its frames into the X window, as without a presenter. NULL removes it.
-typedef int (*md_native_present_fn)(void *texture, unsigned width, unsigned height, void *context);
-void md_native_set_presenter(md_native_present_fn present, void *context);
+typedef int (*pinguin_native_present_fn)(void *texture, unsigned width, unsigned height, void *context);
+void pinguin_native_set_presenter(pinguin_native_present_fn present, void *context);
 // The frames a second those programs are paced to from their next shown frame on (10 to 240), in place of the rate
-// they were started with (MD_DISPLAY_HZ): frame generation changing how many frames it makes between two of theirs.
+// they were started with (PINGUIN_DISPLAY_HZ): frame generation changing how many frames it makes between two of theirs.
 // 0 leaves programs started from now on at their own rate.
-void md_native_set_pace(unsigned hz);
+void pinguin_native_set_pace(unsigned hz);
 // Moves the schedule those programs keep later by `microseconds`, once, from their next shown frame: frames that wait
 // in front of the screen are shown meanwhile, and the next ones wait less.
-void md_native_delay_pace(unsigned microseconds);
+void pinguin_native_delay_pace(unsigned microseconds);
 
 // A host function guest code can call; `sig` is described in core/hostcall.h.
-typedef struct { const void *fn; const char *sig; } md_native_hostcall;
+typedef struct { const void *fn; const char *sig; } pinguin_native_hostcall;
 // Resource ownership belongs to one guest process image. Register a static table before launching its clients.
 // Tracked calls use the dispatcher. args contains the eight guest integer argument registers.
 typedef struct {
@@ -71,83 +71,83 @@ typedef struct {
     void (*before)(const void *owner, size_t index, const uint64_t args[8]);
     void (*complete)(const void *owner, size_t index, const uint64_t args[8], uint64_t result);
     void (*ended)(const void *owner);
-} md_native_hostcall_lifecycle;
-void md_native_set_hostcall_lifecycle(const md_native_hostcall_lifecycle *hooks);
-int md_native_hostcall_owner_pid(const void *owner);  // only during a lifecycle callback
+} pinguin_native_hostcall_lifecycle;
+void pinguin_native_set_hostcall_lifecycle(const pinguin_native_hostcall_lifecycle *hooks);
+int pinguin_native_hostcall_owner_pid(const void *owner);  // only during a lifecycle callback
 // Guest code reaches calls[i] with `mov x16, #i; mov x8, #0x4d44; svc #0`. The table must stay valid.
-void md_native_set_hostcalls(const md_native_hostcall *calls, size_t count);
+void pinguin_native_set_hostcalls(const pinguin_native_hostcall *calls, size_t count);
 // Calls the host marks fast (fast[i] nonzero; set after the table): short, never blocking, never calling back into
 // guest code (recording Vulkan commands). Those whose arguments all travel in registers the same way on the guest
 // and the host (no 8- or 16-bit integer, at most eight of each kind) are made from translated code on the host's
 // stack, without leaving it for the dispatcher, which saves and restores every register. NULL clears them.
-void md_native_set_fast_hostcalls(const uint8_t *fast, size_t count);
+void pinguin_native_set_fast_hostcalls(const uint8_t *fast, size_t count);
 // Enabled by default. When disabled, calls made from translated code skip the per-call count and timer.
 // The setting takes effect on the next call. Dispatcher calls, GPU and frame measurements keep their own counters.
-void md_native_set_fast_hostcall_timing(int enabled);
+void pinguin_native_set_fast_hostcall_timing(int enabled);
 // The four host functions guest code spent the most time in since the last report: "name N x, T ms in all, longest
 // L ms; ..." (name_of(index) names them, or NULL), into out. Empty when none was called.
-void md_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(size_t index));
-// How many times host function `index` was called in the window the last md_native_hostcall_report closed.
-uint64_t md_native_hostcall_window_calls(size_t index);
+void pinguin_native_hostcall_report(char *out, size_t cap, const char *(*name_of)(size_t index));
+// How many times host function `index` was called in the window the last pinguin_native_hostcall_report closed.
+uint64_t pinguin_native_hostcall_window_calls(size_t index);
 
 // The state of the virtual Xbox 360 controller at /dev/input/event0. Sticks point as Linux's do (down and right are
 // positive), triggers are 0 to 255, the d-pad is -1, 0 or 1 in each direction.
-enum { MD_PAD_A = 1 << 0, MD_PAD_B = 1 << 1, MD_PAD_X = 1 << 2, MD_PAD_Y = 1 << 3, MD_PAD_LB = 1 << 4,
-       MD_PAD_RB = 1 << 5, MD_PAD_BACK = 1 << 6, MD_PAD_START = 1 << 7, MD_PAD_GUIDE = 1 << 8, MD_PAD_LS = 1 << 9,
-       MD_PAD_RS = 1 << 10 };
+enum { PINGUIN_PAD_A = 1 << 0, PINGUIN_PAD_B = 1 << 1, PINGUIN_PAD_X = 1 << 2, PINGUIN_PAD_Y = 1 << 3, PINGUIN_PAD_LB = 1 << 4,
+       PINGUIN_PAD_RB = 1 << 5, PINGUIN_PAD_BACK = 1 << 6, PINGUIN_PAD_START = 1 << 7, PINGUIN_PAD_GUIDE = 1 << 8, PINGUIN_PAD_LS = 1 << 9,
+       PINGUIN_PAD_RS = 1 << 10 };
 typedef struct {
-    uint32_t buttons;  // MD_PAD_ bits
+    uint32_t buttons;  // PINGUIN_PAD_ bits
     int16_t lx, ly, rx, ry;
     uint8_t lt, rt;
     int8_t hat_x, hat_y;
-} md_native_gamepad;
-void md_native_set_gamepad(const md_native_gamepad *state);
+} pinguin_native_gamepad;
+void pinguin_native_set_gamepad(const pinguin_native_gamepad *state);
 // How many opens of that controller are live: 0 when no guest program reads it (counted as of the last
-// md_native_set_gamepad, which notices the ones closed since).
-int md_native_gamepad_readers(void);
+// pinguin_native_set_gamepad, which notices the ones closed since).
+int pinguin_native_gamepad_readers(void);
 
 // Keyboard and mouse input into the guest's X session, through its X server's XTEST extension (core/xinput.c): keys by
 // keysym, buttons (1 left, 2 middle, 3 right, 4/5 wheel up/down), and motion by an amount, which games that capture
 // the pointer need (RFB only places it). Open with the server's socket, e.g. "/tmp/.X11-unix/X0": 0, or -1 when no
 // X server answers there. The connection ends by itself with the server. The others return 0, or -1 when it is not
 // open or the keysym has no key.
-int md_native_x11_input_open(const char *socket_path);
-void md_native_x11_input_close(void);
+int pinguin_native_x11_input_open(const char *socket_path);
+void pinguin_native_x11_input_close(void);
 // Requests WM_DELETE_WINDOW on a unique viewable client window with this exact title. Use a fresh connected X11 fd.
 // Returns 0 after the server accepts the event, -1 if unsafe, unsupported, or unanswered within one second.
-int md_native_x11_close_window(int fd, const char *title);
-int md_native_x11_key(uint32_t keysym, int pressed);
-int md_native_x11_button(int button, int pressed);
-int md_native_x11_motion(int dx, int dy);
+int pinguin_native_x11_close_window(int fd, const char *title);
+int pinguin_native_x11_key(uint32_t keysym, int pressed);
+int pinguin_native_x11_button(int button, int pressed);
+int pinguin_native_x11_motion(int dx, int dy);
 // 1 when a program has captured the pointer (it grabbed it: a game's mouse look), 0 when the pointer is free (menus,
 // desktop programs), -1 when that cannot be told. A round trip to the X server.
-int md_native_x11_pointer_captured(void);
+int pinguin_native_x11_pointer_captured(void);
 // The pointer's place on the X screen and its shape, for a front end to draw it (the screen comes without it): its
 // image is width x height pixels, ARGB with premultiplied alpha, its hot spot at (xhot, yhot) placed at (x, y); a
 // program that hides it gives an image that is all transparent. serial changes with the shape. Fills up to
 // max_pixels of `pixels` (width and height are 0 for a bigger one): 0, or -1 when it cannot be told.
-typedef struct { int16_t x, y; uint16_t width, height, xhot, yhot; uint32_t serial; } md_native_cursor;
-int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_pixels);
+typedef struct { int16_t x, y; uint16_t width, height, xhot, yhot; uint32_t serial; } pinguin_native_cursor;
+int pinguin_native_x11_cursor(pinguin_native_cursor *cursor, uint32_t *pixels, size_t max_pixels);
 // Goes up each time the shape shown changes (the server reports it; a new connection counts as one): read the shape
 // again only then. Costs nothing.
-unsigned md_native_x11_cursor_changes(void);
-// Where the pointer is on the X screen: 0, or -1. A round trip, smaller than md_native_x11_cursor's.
-int md_native_x11_pointer_position(int *x, int *y);
+unsigned pinguin_native_x11_cursor_changes(void);
+// Where the pointer is on the X screen: 0, or -1. A round trip, smaller than pinguin_native_x11_cursor's.
+int pinguin_native_x11_pointer_position(int *x, int *y);
 // Current X11 QueryPointer modifier+button mask (Button1Mask 0x100, Button2Mask 0x200, Button3Mask 0x400), or -1.
-int md_native_x11_pointer_buttons(void);
+int pinguin_native_x11_pointer_buttons(void);
 // Resizes the guest X screen live via RANDR (even dimensions, >= 320x200). Fullscreen clients resized by the WM
 // recreate their Vulkan swapchains automatically. Returns 0 on success, -1 on failure.
-int md_native_x11_resize(int width, int height);
+int pinguin_native_x11_resize(int width, int height);
 
 // What guest programs write to /dev/pinguin-audio (signed 16-bit little-endian stereo at 48 kHz, as Pinguin's ALSA
 // configuration sends it) can be read from the socket `sink` receives at each open; the receiver closes it. Writes
 // wait while nothing reads, so reading at playback speed paces the program. Without a sink the device does not open.
-void md_native_set_audio_sink(void (*sink)(int fd, void *context), void *context);
+void pinguin_native_set_audio_sink(void (*sink)(int fd, void *context), void *context);
 
 // Transparent binfmt_misc-style interpreter for x86-64 and i386 ELFs executed from ARM64 (e.g. Steam launching a
 // "native" Linux x86-64 game). Pass a guest path such as "/opt/pinguin/steam-bin/x86-exec", or NULL to disable.
-void md_native_set_x86_interp(const char *guest_path);
+void pinguin_native_set_x86_interp(const char *guest_path);
 // Generic execve suffix redirect: executing a resolved guest path ending with `suffix` invokes `replacement` with
 // [replacement, resolved_path, orig_argv[1..]]. Pass NULL to clear all redirects.
-void md_native_add_exec_redirect(const char *suffix, const char *replacement);
-void md_native_clear_exec_redirects(void);
+void pinguin_native_add_exec_redirect(const char *suffix, const char *replacement);
+void pinguin_native_clear_exec_redirects(void);

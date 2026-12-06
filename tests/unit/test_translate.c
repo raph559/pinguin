@@ -1,4 +1,4 @@
-#include "mdtest.h"
+#include "pinguin_test.h"
 #include "dispatch.h"
 #include "translate.h"
 #include <pthread.h>
@@ -10,7 +10,7 @@
 static uint64_t last_nr, last_x0, calls;
 static bool yield_in_syscall;
 
-static long record_syscall(md_ctx *ctx) {
+static long record_syscall(pinguin_ctx *ctx) {
     last_nr = ctx->x[8];
     last_x0 = ctx->x[0];
     calls++;
@@ -30,22 +30,22 @@ static uint32_t *guest_code(const uint32_t *words, size_t count) {
 
 static uint64_t guest_stack[4096] __attribute__((aligned(16)));
 
-static md_ctx *run(const uint32_t *code) {
-    static md_ctx ctx;
+static pinguin_ctx *run(const uint32_t *code) {
+    static pinguin_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.pc = (uint64_t)(uintptr_t)code;
     ctx.sp = (uint64_t)(uintptr_t)&guest_stack[4096];
     calls = 0;
-    md_run_thread(&ctx, record_syscall);
+    pinguin_run_thread(&ctx, record_syscall);
     return &ctx;
 }
 
-static void setup_cache(int *md_failed) {
+static void setup_cache(int *pinguin_failed) {
     static bool ready;
-    if (!ready) MD_EXPECT_EQ(md_cache_init(16 << 20), 0);
+    if (!ready) PINGUIN_EXPECT_EQ(pinguin_cache_init(16 << 20), 0);
     ready = true;
 }
-#define setup() setup_cache(md_failed)
+#define setup() setup_cache(pinguin_failed)
 
 static const uint32_t loop_sum[] = {
     0xd2800000,  // mov x0, #0
@@ -57,15 +57,15 @@ static const uint32_t loop_sum[] = {
     0xd4000001,  // svc #0
 };
 
-MD_TEST(loop_sum) {
+PINGUIN_TEST(loop_sum) {
     setup();
     uint32_t *code = guest_code(loop_sum, 7);
     run(code);
-    MD_EXPECT_EQ(last_nr, 93);
-    MD_EXPECT_EQ(last_x0, 5050);
+    PINGUIN_EXPECT_EQ(last_nr, 93);
+    PINGUIN_EXPECT_EQ(last_x0, 5050);
 }
 
-MD_TEST(call_ret) {
+PINGUIN_TEST(call_ret) {
     setup();
     static const uint32_t words[] = {
         0xd2800140,  // mov x0, #10
@@ -76,13 +76,13 @@ MD_TEST(call_ret) {
         0xd65f03c0,  // ret
     };
     uint32_t *code = guest_code(words, 6);
-    md_ctx *ctx = run(code);
-    MD_EXPECT_EQ(last_x0, 11);
-    MD_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[2]);
+    pinguin_ctx *ctx = run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 11);
+    PINGUIN_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[2]);
 }
 
-// Returns enter the landing after the host bl of their call (md_lookup_ret), not the block of the return address.
-MD_TEST(returns_land_after_their_call) {
+// Returns enter the landing after the host bl of their call (pinguin_lookup_ret), not the block of the return address.
+PINGUIN_TEST(returns_land_after_their_call) {
     setup();
     static const uint32_t words[] = {
         0xd2800000,  // mov x0, #0
@@ -96,18 +96,18 @@ MD_TEST(returns_land_after_their_call) {
         0xd65f03c0,  // ret
     };
     uint32_t *code = guest_code(words, 9);
-    md_ctx *ctx = run(code);
-    MD_EXPECT_EQ(last_x0, 200);
-    MD_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[3]);
-    const char *predict = getenv("MD_NATIVE_PREDICT_RETURNS");
+    pinguin_ctx *ctx = run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 200);
+    PINGUIN_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[3]);
+    const char *predict = getenv("PINGUIN_NATIVE_PREDICT_RETURNS");
     if (predict && !strcmp(predict, "0")) return;  // calls translated as before: no landing
-    uint64_t landing = md_cache_return_landing((uint64_t)(uintptr_t)&code[3]);
-    MD_EXPECT(landing != 0);
-    MD_EXPECT(landing != (uint64_t)(uintptr_t)md_cache_lookup((uint64_t)(uintptr_t)&code[3]));
+    uint64_t landing = pinguin_cache_return_landing((uint64_t)(uintptr_t)&code[3]);
+    PINGUIN_EXPECT(landing != 0);
+    PINGUIN_EXPECT(landing != (uint64_t)(uintptr_t)pinguin_cache_lookup((uint64_t)(uintptr_t)&code[3]));
 }
 
 // Deeper than any return predictor: every return still goes where the guest's x30 says.
-MD_TEST(deep_recursion_returns) {
+PINGUIN_TEST(deep_recursion_returns) {
     setup();
     static const uint32_t words[] = {
         0xd2800640,  // mov x0, #50
@@ -125,12 +125,12 @@ MD_TEST(deep_recursion_returns) {
         0xd65f03c0,  // ret
     };
     uint32_t *code = guest_code(words, 13);
-    md_ctx *ctx = run(code);
-    MD_EXPECT_EQ(last_x0, 1275);
-    MD_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[2]);
+    pinguin_ctx *ctx = run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 1275);
+    PINGUIN_EXPECT_EQ(ctx->x[30], (uint64_t)(uintptr_t)&code[2]);
 }
 
-MD_TEST(adrp_ldr_literal) {
+PINGUIN_TEST(adrp_ldr_literal) {
     setup();
     static const uint32_t words[] = {
         0x58000100,  // ldr x0, lit64       (+32)
@@ -145,11 +145,11 @@ MD_TEST(adrp_ldr_literal) {
         0x11111111, 0x22222222, 0x33333333, 0x44444444,  // [10] lit128
     };
     uint32_t *code = guest_code(words, 14);
-    md_ctx *ctx = run(code);
-    MD_EXPECT_EQ(ctx->x[0], 0x0123456789abcdefull);
-    MD_EXPECT_EQ(ctx->x[2], 0x2222222211111111ull);
-    MD_EXPECT_EQ(ctx->x[3], 0x4444444433333333ull);
-    MD_EXPECT_EQ(ctx->x[4], (uint64_t)(uintptr_t)&code[12]);
+    pinguin_ctx *ctx = run(code);
+    PINGUIN_EXPECT_EQ(ctx->x[0], 0x0123456789abcdefull);
+    PINGUIN_EXPECT_EQ(ctx->x[2], 0x2222222211111111ull);
+    PINGUIN_EXPECT_EQ(ctx->x[3], 0x4444444433333333ull);
+    PINGUIN_EXPECT_EQ(ctx->x[4], (uint64_t)(uintptr_t)&code[12]);
 }
 
 // CTR_EL0 traps at EL0 on Darwin (libgcc's __clear_cache reads it after writing code): the translator must emulate
@@ -157,23 +157,23 @@ MD_TEST(adrp_ldr_literal) {
 static bool saw_ctr_read;
 static void spot_ctr_read(uint32_t w) { if ((w & 0xffffffe0u) == 0xd53b0020u) saw_ctr_read = true; }
 
-MD_TEST(ctr_el0_is_emulated) {
+PINGUIN_TEST(ctr_el0_is_emulated) {
     setup();
     static const uint32_t words[] = {
         0xd53b0020,  // mrs x0, ctr_el0
         0xd2800ba8,  // mov x8, #93
         0xd4000001,  // svc #0
     };
-    md_cache_invalidate_all();
+    pinguin_cache_invalidate_all();
     saw_ctr_read = false;
-    md_translate_emit_hook = spot_ctr_read;
+    pinguin_translate_emit_hook = spot_ctr_read;
     run(guest_code(words, 3));
-    md_translate_emit_hook = NULL;
-    MD_EXPECT(!saw_ctr_read);
-    MD_EXPECT(last_x0 != 0);
+    pinguin_translate_emit_hook = NULL;
+    PINGUIN_EXPECT(!saw_ctr_read);
+    PINGUIN_EXPECT(last_x0 != 0);
 }
 
-MD_TEST(adrp_page) {
+PINGUIN_TEST(adrp_page) {
     setup();
     static const uint32_t words[] = {
         0xb0000000,  // adrp x0, #0x1000
@@ -181,8 +181,8 @@ MD_TEST(adrp_page) {
         0xd4000001,  // svc #0
     };
     uint32_t *code = guest_code(words, 3);
-    md_ctx *ctx = run(code);
-    MD_EXPECT_EQ(ctx->x[0], ((uint64_t)(uintptr_t)code & ~0xfffull) + 0x1000);
+    pinguin_ctx *ctx = run(code);
+    PINGUIN_EXPECT_EQ(ctx->x[0], ((uint64_t)(uintptr_t)code & ~0xfffull) + 0x1000);
 }
 
 static uint64_t host_tpidr(void) {
@@ -191,7 +191,7 @@ static uint64_t host_tpidr(void) {
     return v;
 }
 
-MD_TEST(tpidr_roundtrip) {
+PINGUIN_TEST(tpidr_roundtrip) {
     setup();
     static const uint32_t words[] = {
         0xd2824681,  // mov x1, #0x1234
@@ -202,13 +202,13 @@ MD_TEST(tpidr_roundtrip) {
     };
     uint64_t before = host_tpidr();
     uint32_t *code = guest_code(words, 5);
-    md_ctx *ctx = run(code);
-    MD_EXPECT_EQ(ctx->x[2], 0x1234);
-    MD_EXPECT_EQ(ctx->tpidr, 0x1234);
-    MD_EXPECT_EQ(host_tpidr(), before);
+    pinguin_ctx *ctx = run(code);
+    PINGUIN_EXPECT_EQ(ctx->x[2], 0x1234);
+    PINGUIN_EXPECT_EQ(ctx->tpidr, 0x1234);
+    PINGUIN_EXPECT_EQ(host_tpidr(), before);
 }
 
-MD_TEST(x18_preserved) {
+PINGUIN_TEST(x18_preserved) {
     setup();
     static const uint32_t words[] = {
         0xd28000f2,  // mov x18, #7
@@ -222,10 +222,10 @@ MD_TEST(x18_preserved) {
     yield_in_syscall = true;
     run(code);
     yield_in_syscall = false;
-    MD_EXPECT_EQ(last_x0, 7);
+    PINGUIN_EXPECT_EQ(last_x0, 7);
 }
 
-MD_TEST(x18_with_sp) {
+PINGUIN_TEST(x18_with_sp) {
     setup();
     static const uint32_t words[] = {
         0xd2800552,  // mov x18, #42
@@ -237,12 +237,12 @@ MD_TEST(x18_with_sp) {
         0xd4000001,  // svc #0
     };
     uint32_t *code = guest_code(words, 7);
-    md_ctx *ctx = run(code);
-    MD_EXPECT_EQ(last_x0, 42);
-    MD_EXPECT_EQ(ctx->sp, (uint64_t)(uintptr_t)&guest_stack[4096]);
+    pinguin_ctx *ctx = run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 42);
+    PINGUIN_EXPECT_EQ(ctx->sp, (uint64_t)(uintptr_t)&guest_stack[4096]);
 }
 
-MD_TEST(flags_survive_exits) {
+PINGUIN_TEST(flags_survive_exits) {
     setup();
     static const uint32_t words[] = {
         0xf100001f,  // cmp x0, #0        (Z set)
@@ -254,20 +254,20 @@ MD_TEST(flags_survive_exits) {
     };
     uint32_t *code = guest_code(words, 6);
     run(code);
-    MD_EXPECT_EQ(last_x0, 1);
+    PINGUIN_EXPECT_EQ(last_x0, 1);
 }
 
-MD_TEST(chaining) {
+PINGUIN_TEST(chaining) {
     setup();
     uint32_t *code = guest_code(loop_sum, 7);
     run(code);
-    uint64_t before = md_stats.lookup_exits;
+    uint64_t before = pinguin_stats.lookup_exits;
     run(code);
-    MD_EXPECT_EQ(md_stats.lookup_exits - before, 0);
-    MD_EXPECT_EQ(last_x0, 5050);
+    PINGUIN_EXPECT_EQ(pinguin_stats.lookup_exits - before, 0);
+    PINGUIN_EXPECT_EQ(last_x0, 5050);
 }
 
-MD_TEST(indirect_calls) {
+PINGUIN_TEST(indirect_calls) {
     setup();
     static const uint32_t words[] = {
         0xd2800000,  // mov x0, #0
@@ -284,10 +284,10 @@ MD_TEST(indirect_calls) {
     };
     uint32_t *code = guest_code(words, 11);
     run(code);
-    MD_EXPECT_EQ(last_x0, 20);
+    PINGUIN_EXPECT_EQ(last_x0, 20);
 }
 
-MD_TEST(x18_branches) {
+PINGUIN_TEST(x18_branches) {
     setup();
     static const uint32_t words[] = {
         0x10000112,  // adr x18, f   (+32 -> words[8])
@@ -303,7 +303,7 @@ MD_TEST(x18_branches) {
     };
     uint32_t *code = guest_code(words, 10);
     run(code);
-    MD_EXPECT_EQ(last_x0, 5);
+    PINGUIN_EXPECT_EQ(last_x0, 5);
 }
 
 // Real AArch64 hardware faults on a load or store through a misaligned sp, which guest code may leave (pixman's NEON
@@ -317,16 +317,16 @@ static void count_sp_based(uint32_t w) {
     if (load_store && !literal && ((w >> 5) & 31) == 31) sp_based_words++;
 }
 
-static void expect_no_sp_access(int *md_failed, const uint32_t *words, size_t count) {
-    md_cache_invalidate_all();
+static void expect_no_sp_access(int *pinguin_failed, const uint32_t *words, size_t count) {
+    pinguin_cache_invalidate_all();
     sp_based_words = 0;
-    md_translate_emit_hook = count_sp_based;
+    pinguin_translate_emit_hook = count_sp_based;
     run(guest_code(words, count));
-    md_translate_emit_hook = NULL;
-    MD_EXPECT_EQ(sp_based_words, 0);
+    pinguin_translate_emit_hook = NULL;
+    PINGUIN_EXPECT_EQ(sp_based_words, 0);
 }
 
-MD_TEST(emitted_code_never_uses_sp) {
+PINGUIN_TEST(emitted_code_never_uses_sp) {
     setup();
     static const uint32_t simd_literal[] = {
         0x9c000081,  // ldr q1, +16
@@ -335,8 +335,8 @@ MD_TEST(emitted_code_never_uses_sp) {
         0xd4000001,  // svc #0
         0x11111111, 0x22222222, 0x33333333, 0x44444444,
     };
-    expect_no_sp_access(md_failed, loop_sum, 7);
-    expect_no_sp_access(md_failed, simd_literal, 8);
+    expect_no_sp_access(pinguin_failed, loop_sum, 7);
+    expect_no_sp_access(pinguin_failed, simd_literal, 8);
     static const uint32_t x18_and_calls[] = {
         0x10000112,  // adr x18, f   (+32 -> words[8])
         0xd2800000,  // mov x0, #0
@@ -350,18 +350,18 @@ MD_TEST(emitted_code_never_uses_sp) {
         0xd65f03c0,  // ret
     };
     // The copied guest stp is the one expected sp access: its rewrite (x18 -> scratch) keeps its own base.
-    md_cache_invalidate_all();
+    pinguin_cache_invalidate_all();
     sp_based_words = 0;
-    md_translate_emit_hook = count_sp_based;
+    pinguin_translate_emit_hook = count_sp_based;
     run(guest_code(x18_and_calls, 10));
-    md_translate_emit_hook = NULL;
-    MD_EXPECT_EQ(sp_based_words, 1);
-    md_cache_invalidate_all();
+    pinguin_translate_emit_hook = NULL;
+    PINGUIN_EXPECT_EQ(sp_based_words, 1);
+    pinguin_cache_invalidate_all();
 }
 
 // Guest code that runs with sp 8 bytes off 16-byte alignment, as pixman's NEON functions do, across x18 use, a
 // call, a loop back edge (the check entry) and a syscall.
-MD_TEST(misaligned_sp) {
+PINGUIN_TEST(misaligned_sp) {
     setup();
     static const uint32_t words[] = {
         0xd10023ff,  // sub sp, sp, #8
@@ -378,12 +378,12 @@ MD_TEST(misaligned_sp) {
         0x8b120000,  // f: add x0, x0, x18
         0xd65f03c0,  // ret
     };
-    md_ctx *ctx = run(guest_code(words, 13));
-    MD_EXPECT_EQ(last_x0, 30);
-    MD_EXPECT_EQ(ctx->sp, (uint64_t)(uintptr_t)&guest_stack[4096]);
+    pinguin_ctx *ctx = run(guest_code(words, 13));
+    PINGUIN_EXPECT_EQ(last_x0, 30);
+    PINGUIN_EXPECT_EQ(ctx->sp, (uint64_t)(uintptr_t)&guest_stack[4096]);
 }
 
-MD_TEST(x18_raw_mode) {
+PINGUIN_TEST(x18_raw_mode) {
     setup();
     static const uint32_t words[] = {
         0xd28000f2,  // mov x18, #7
@@ -393,26 +393,26 @@ MD_TEST(x18_raw_mode) {
         0xd2800ba8,  // mov x8, #93
         0xd4000001,  // svc #0
     };
-    md_cache_invalidate_all();
-    md_x18_raw = 1;
+    pinguin_cache_invalidate_all();
+    pinguin_x18_raw = 1;
     uint32_t *code = guest_code(words, 6);
     run(code);
-    md_x18_raw = 0;
-    md_cache_invalidate_all();
-    MD_EXPECT_EQ(last_x0, 7);
+    pinguin_x18_raw = 0;
+    pinguin_cache_invalidate_all();
+    PINGUIN_EXPECT_EQ(last_x0, 7);
 }
 
-// ic ivau leaves translated code with MD_EXIT_ICACHE at its own pc, the line's address in its register.
+// ic ivau leaves translated code with PINGUIN_EXIT_ICACHE at its own pc, the line's address in its register.
 static uint32_t ic_reason;
 static uint64_t ic_pc, ic_x1;
-static void record_ic(md_ctx *ctx, uint32_t reason) {
+static void record_ic(pinguin_ctx *ctx, uint32_t reason) {
     ic_reason = reason;
     ic_pc = ctx->pc;
     ic_x1 = ctx->x[1];
     ctx->pc += 4;
 }
 
-MD_TEST(ic_ivau_exits) {
+PINGUIN_TEST(ic_ivau_exits) {
     setup();
     static const uint32_t words[] = {
         0xd2800541,  // mov x1, #42
@@ -420,47 +420,47 @@ MD_TEST(ic_ivau_exits) {
         0xd2800ba8,  // mov x8, #93
         0xd4000001,  // svc #0
     };
-    md_cache_invalidate_all();
-    md_fault_fn saved = md_fault_handler;
-    md_fault_handler = record_ic;
+    pinguin_cache_invalidate_all();
+    pinguin_fault_fn saved = pinguin_fault_handler;
+    pinguin_fault_handler = record_ic;
     ic_reason = 0;
     uint32_t *code = guest_code(words, 4);
     run(code);
-    md_fault_handler = saved;
-    MD_EXPECT_EQ(ic_reason, MD_EXIT_ICACHE);
-    MD_EXPECT_EQ(ic_pc, (uint64_t)(uintptr_t)&code[1]);
-    MD_EXPECT_EQ(ic_x1, 42);
-    MD_EXPECT_EQ(calls, 1);  // went on after it to the exit call
+    pinguin_fault_handler = saved;
+    PINGUIN_EXPECT_EQ(ic_reason, PINGUIN_EXIT_ICACHE);
+    PINGUIN_EXPECT_EQ(ic_pc, (uint64_t)(uintptr_t)&code[1]);
+    PINGUIN_EXPECT_EQ(ic_x1, 42);
+    PINGUIN_EXPECT_EQ(calls, 1);  // went on after it to the exit call
 }
 
 // A range retires the blocks whose guest code overlaps it, and no others.
-MD_TEST(invalidate_range_retires_overlapping_blocks) {
+PINGUIN_TEST(invalidate_range_retires_overlapping_blocks) {
     setup();
     static const uint32_t words[] = {
         0xd2800020,  // mov x0, #1
         0xd2800ba8,  // mov x8, #93
         0xd4000001,  // svc #0
     };
-    md_cache_invalidate_all();
+    pinguin_cache_invalidate_all();
     uint32_t *code = aligned_alloc(4096, 4096);
     memset(code, 0, 4096);
     memcpy(code, words, sizeof(words));            // a block at 0
     memcpy(code + 64, words, sizeof(words));       // another at 256
-    MD_EXPECT(md_translate((uint64_t)(uintptr_t)code) != NULL);
-    MD_EXPECT(md_translate((uint64_t)(uintptr_t)(code + 64)) != NULL);
+    PINGUIN_EXPECT(pinguin_translate((uint64_t)(uintptr_t)code) != NULL);
+    PINGUIN_EXPECT(pinguin_translate((uint64_t)(uintptr_t)(code + 64)) != NULL);
     uint64_t base = (uint64_t)(uintptr_t)code;
-    MD_EXPECT_EQ(md_cache_invalidate_range(base + 128, base + 192), 0);  // between them
-    MD_EXPECT(md_cache_lookup(base) != NULL);
-    MD_EXPECT_EQ(md_cache_invalidate_range(base + 256, base + 320), 1);  // the second
-    MD_EXPECT(md_cache_lookup(base) != NULL);
-    MD_EXPECT(md_cache_lookup(base + 256) == NULL);
-    md_cache_invalidate_all();
+    PINGUIN_EXPECT_EQ(pinguin_cache_invalidate_range(base + 128, base + 192), 0);  // between them
+    PINGUIN_EXPECT(pinguin_cache_lookup(base) != NULL);
+    PINGUIN_EXPECT_EQ(pinguin_cache_invalidate_range(base + 256, base + 320), 1);  // the second
+    PINGUIN_EXPECT(pinguin_cache_lookup(base) != NULL);
+    PINGUIN_EXPECT(pinguin_cache_lookup(base + 256) == NULL);
+    pinguin_cache_invalidate_all();
     free(code);
 }
 
 // A loop whose block writes a register before reading it gets the cheaper check entry (emit_fast_check), and still
 // adds up right, chained or not.
-MD_TEST(fast_check_entry) {
+PINGUIN_TEST(fast_check_entry) {
     setup();
     static const uint32_t words[] = {
         0xd2800000,  // mov x0, #0
@@ -472,27 +472,27 @@ MD_TEST(fast_check_entry) {
         0xd2800ba8,  // mov x8, #93
         0xd4000001,  // svc #0
     };
-    md_cache_invalidate_all();
-    uint64_t before = md_stats.fast_checks;
+    pinguin_cache_invalidate_all();
+    uint64_t before = pinguin_stats.fast_checks;
     uint32_t *code = guest_code(words, 8);
     run(code);
-    MD_EXPECT_EQ(last_x0, 300);
-    const char *fast = getenv("MD_NATIVE_FAST_CHECKS");
-    if (!fast || strcmp(fast, "0")) MD_EXPECT(md_stats.fast_checks > before);
-    uint64_t exits = md_stats.lookup_exits;
+    PINGUIN_EXPECT_EQ(last_x0, 300);
+    const char *fast = getenv("PINGUIN_NATIVE_FAST_CHECKS");
+    if (!fast || strcmp(fast, "0")) PINGUIN_EXPECT(pinguin_stats.fast_checks > before);
+    uint64_t exits = pinguin_stats.lookup_exits;
     run(code);
-    MD_EXPECT_EQ(last_x0, 300);
-    MD_EXPECT_EQ(md_stats.lookup_exits - exits, 0);
+    PINGUIN_EXPECT_EQ(last_x0, 300);
+    PINGUIN_EXPECT_EQ(pinguin_stats.lookup_exits - exits, 0);
     free(code);
 }
 
 // A thread asked to leave (signals, exit_group, resets) leaves a loop through its fast check entry with guest x16 and
 // x17 saved, and goes on with them.
 static _Atomic int exits_served, loop_done;
-static void count_exit(md_ctx *ctx) { (void)ctx; exits_served++; }
+static void count_exit(pinguin_ctx *ctx) { (void)ctx; exits_served++; }
 
 static void *keep_asking(void *arg) {
-    md_ctx *ctx = arg;
+    pinguin_ctx *ctx = arg;
     while (!loop_done) {
         __atomic_store_n(&ctx->exit_request, 1, __ATOMIC_RELEASE);
         struct timespec t = {0, 2000000};
@@ -501,7 +501,7 @@ static void *keep_asking(void *arg) {
     return NULL;
 }
 
-MD_TEST(fast_check_entry_leaves_on_request) {
+PINGUIN_TEST(fast_check_entry_leaves_on_request) {
     setup();
     static const uint32_t words[] = {
         0xd2800000,  // mov x0, #0
@@ -519,31 +519,31 @@ MD_TEST(fast_check_entry_leaves_on_request) {
         0xd2800ba8,  // mov x8, #93
         0xd4000001,  // svc #0
     };
-    md_cache_invalidate_all();
+    pinguin_cache_invalidate_all();
     uint32_t *code = guest_code(words, 14);
-    static md_ctx ctx;
+    static pinguin_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.pc = (uint64_t)(uintptr_t)code;
     ctx.sp = (uint64_t)(uintptr_t)&guest_stack[4096];
     exits_served = 0;
     loop_done = 0;
-    md_after_exit = count_exit;
+    pinguin_after_exit = count_exit;
     pthread_t asker;
-    MD_EXPECT_EQ(pthread_create(&asker, NULL, keep_asking, &ctx), 0);
-    md_run_thread(&ctx, record_syscall);
+    PINGUIN_EXPECT_EQ(pthread_create(&asker, NULL, keep_asking, &ctx), 0);
+    pinguin_run_thread(&ctx, record_syscall);
     loop_done = 1;
     pthread_join(asker, NULL);
-    md_after_exit = NULL;
-    MD_EXPECT_EQ(last_x0, 3ull * 1264448);
-    MD_EXPECT_EQ(ctx.x[16], 7);
-    MD_EXPECT_EQ(ctx.x[17], 11);
-    MD_EXPECT(exits_served > 0);
+    pinguin_after_exit = NULL;
+    PINGUIN_EXPECT_EQ(last_x0, 3ull * 1264448);
+    PINGUIN_EXPECT_EQ(ctx.x[16], 7);
+    PINGUIN_EXPECT_EQ(ctx.x[17], 11);
+    PINGUIN_EXPECT(exits_served > 0);
     free(code);
 }
 
 // Literal loads of every size, aligned or not for an adrp + ldr pair, and one to the zero register, which must not
 // become an access through sp.
-MD_TEST(literal_loads) {
+PINGUIN_TEST(literal_loads) {
     setup();
     static const uint32_t words[] = {
         0x580000e0,  // ldr x0, +28     (words[7], 4 bytes off 8-byte alignment)
@@ -555,13 +555,13 @@ MD_TEST(literal_loads) {
         0x00000000,
         0x89abcdef, 0x01234567, 0x80000000,
     };
-    md_cache_invalidate_all();
+    pinguin_cache_invalidate_all();
     sp_based_words = 0;
-    md_translate_emit_hook = count_sp_based;
-    md_ctx *ctx = run(guest_code(words, 10));
-    md_translate_emit_hook = NULL;
-    MD_EXPECT_EQ(sp_based_words, 0);
-    MD_EXPECT_EQ(ctx->x[0], 0x0123456789abcdefull);
-    MD_EXPECT_EQ(ctx->x[1], 0x01234567);
-    MD_EXPECT_EQ(ctx->x[2], 0xffffffff80000000ull);
+    pinguin_translate_emit_hook = count_sp_based;
+    pinguin_ctx *ctx = run(guest_code(words, 10));
+    pinguin_translate_emit_hook = NULL;
+    PINGUIN_EXPECT_EQ(sp_based_words, 0);
+    PINGUIN_EXPECT_EQ(ctx->x[0], 0x0123456789abcdefull);
+    PINGUIN_EXPECT_EQ(ctx->x[1], 0x01234567);
+    PINGUIN_EXPECT_EQ(ctx->x[2], 0xffffffff80000000ull);
 }

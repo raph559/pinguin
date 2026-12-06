@@ -117,7 +117,7 @@ br   x17</code>
               <code class="g">blr  x9</code>
               <code class="j">movz x30, #&lt;ret_pc&gt;
 mov  x16, x9
-b    md_lookup</code>
+b    pinguin_lookup</code>
             </button>
           </div>
 
@@ -251,7 +251,7 @@ b    md_lookup</code>
         <div class="head head-split">
           <div>
             <h2>Implemented Linux AArch64 syscalls</h2>
-            <p>All 209 registered syscalls in <code>core/sys_*.c</code>, grouped by source file. Unimplemented syscalls return <code>-ENOSYS</code> and can be traced with <code>MD_NATIVE_TRACE=1</code>.</p>
+            <p>All 209 registered syscalls in <code>core/sys_*.c</code>, grouped by source file. Unimplemented syscalls return <code>-ENOSYS</code> and can be traced with <code>PINGUIN_NATIVE_TRACE=1</code>.</p>
           </div>
           <div class="search">
             <label for="syscall-search">Find a syscall</label>
@@ -272,7 +272,7 @@ b    md_lookup</code>
       <div class="wrap">
         <div class="head">
           <h2>Embed and build</h2>
-          <p>Pinguin exposes a single C header (<code>include/mdnative.h</code>) with no external dependencies beyond <code>libpthread</code> and <code>libdl</code>.</p>
+          <p>Pinguin exposes a single C header (<code>include/pinguin.h</code>) with no external dependencies beyond <code>libpthread</code> and <code>libdl</code>.</p>
         </div>
 
         <div class="tabs" role="tablist" aria-label="Developer documentation">
@@ -285,16 +285,16 @@ b    md_lookup</code>
         <div class="panel" id="guide-panel-embed" role="tabpanel">
           <div class="code">
             <div class="code-head">
-              <span>include/mdnative.h</span>
+              <span>include/pinguin.h</span>
               <button class="copy-btn" type="button" data-copy="code-embed">Copy</button>
             </div>
-            <pre><code id="code-embed">#include "mdnative.h"
+            <pre><code id="code-embed">#include "pinguin.h"
 #include &lt;unistd.h&gt;
 
 const char *argv[] = {"/usr/bin/bash", "-c", "uname -a", NULL};
 const char *envp[] = {"PATH=/usr/bin:/bin", "HOME=/home/deck", NULL};
 
-md_native_config cfg = {
+pinguin_native_config cfg = {
     .root      = "/path/to/guest/rootfs",
     .argv      = argv,
     .envp      = envp,
@@ -304,9 +304,9 @@ md_native_config cfg = {
     .jit_bytes = 0, // 0 selects the default 256 MiB JIT cache
 };
 
-int wait_status = md_native_run(&amp;cfg);</code></pre>
+int wait_status = pinguin_native_run(&amp;cfg);</code></pre>
           </div>
-          <p class="panel-note">To talk to a guest server (such as <code>Xtigervnc</code> on <code>/tmp/screen</code>), call <code>md_native_connect_unix("/tmp/screen")</code> from another host thread. Call <code>md_native_dump()</code> to log every live guest thread and active syscall.</p>
+          <p class="panel-note">To talk to a guest server (such as <code>Xtigervnc</code> on <code>/tmp/screen</code>), call <code>pinguin_native_connect_unix("/tmp/screen")</code> from another host thread. Call <code>pinguin_native_dump()</code> to log every live guest thread and active syscall.</p>
         </div>
 
         <div class="panel" id="guide-panel-build" role="tabpanel" hidden>
@@ -319,26 +319,26 @@ int wait_status = md_native_run(&amp;cfg);</code></pre>
 bash tools/host-toolchain.sh
 . ~/.cache/pinguin/env.sh
 
-# Build mdlinux, unit tests, freestanding guest ELFs, GL/Vulkan stubs, and Steam tools
+# Build pinguin-linux, unit tests, freestanding guest ELFs, GL/Vulkan stubs, and Steam tools
 make all
 
 # Run all 42 C unit tests (4 KiB pages, then 16 KiB iOS simulation)
 make check
-MD_NATIVE_PAGE_SIZE=16384 make check
+PINGUIN_NATIVE_PAGE_SIZE=16384 make check
 
 # Run all 138 Python integration tests
 cd tests &amp;&amp; python3 -m unittest discover -p 'test_*.py'</code></pre>
           </div>
-          <p class="panel-note">Standalone unit tests only need <code>clang</code>, <code>lld</code>, <code>qemu-user-static</code>, and Debian/Ubuntu <code>libc6-dev-arm64-cross</code>. Integration tests require a guest rootfs at <code>$MD_ROOT</code>.</p>
+          <p class="panel-note">Standalone unit tests only need <code>clang</code>, <code>lld</code>, <code>qemu-user-static</code>, and Debian/Ubuntu <code>libc6-dev-arm64-cross</code>. Integration tests require a guest rootfs at <code>$PINGUIN_ROOT</code>.</p>
         </div>
 
         <div class="panel" id="guide-panel-gl" role="tabpanel" hidden>
           <div class="code">
             <div class="code-head">
-              <span>Registering ANGLE / Mesa via md_gl_host_table</span>
+              <span>Registering ANGLE / Mesa via pinguin_gl_host_table</span>
               <button class="copy-btn" type="button" data-copy="code-gl">Copy</button>
             </div>
-            <pre><code id="code-gl">#include "mdnative.h"
+            <pre><code id="code-gl">#include "pinguin.h"
 #include "host_gl.h"
 #include &lt;dlfcn.h&gt;
 
@@ -346,23 +346,23 @@ void *egl  = dlopen("libEGL.dylib", RTLD_NOW | RTLD_LOCAL);
 void *gles = dlopen("libGLESv2.dylib", RTLD_NOW | RTLD_LOCAL);
 
 size_t count = 0;
-const md_native_hostcall *table = md_gl_host_table(egl, gles, &amp;count);
-md_native_set_hostcalls(table, count);</code></pre>
+const pinguin_native_hostcall *table = pinguin_gl_host_table(egl, gles, &amp;count);
+pinguin_native_set_hostcalls(table, count);</code></pre>
           </div>
           <p class="panel-note">Guest libraries <code>libEGL.so.1</code> and <code>libGLESv2.so.2</code> are generated from Khronos headers by <code>gl/gen.py</code>. Window surfaces map to host pbuffers and present to X11 windows via <code>XPutImage</code> on <code>eglSwapBuffers</code>.</p>
         </div>
 
         <div class="panel" id="guide-panel-env" role="tabpanel" hidden>
           <dl class="env">
-            <div><dt><code>MD_NATIVE_PAGE_SIZE=16384</code></dt><dd>Simulates iOS 16 KiB host pages on a 4 KiB Linux test machine.</dd></div>
-            <div><dt><code>MD_NATIVE_FEX_JIT=native</code></dt><dd>Lets FEX execute generated ARM64 code directly inside Pinguin's authorized JIT pool (<code>0x4d46</code>).</dd></div>
-            <div><dt><code>MD_NATIVE_EMULATE_LOW4G=1</code></dt><dd>Refuses host mappings below 4 GiB on Linux to exercise iOS's virtual <code>&lt; 4 GiB</code> aperture.</dd></div>
-            <div><dt><code>MD_NATIVE_TRACE=1</code></dt><dd>Logs guest syscalls and return values to <code>log_fd</code>.</dd></div>
-            <div><dt><code>MD_NATIVE_TRACE_ONLY</code></dt><dd>Filters syscall traces to selected syscall numbers.</dd></div>
-            <div><dt><code>MD_NATIVE_LOG_EXITS=1|all</code></dt><dd>Logs guest exits and signals (<code>all</code> includes clean exits).</dd></div>
-            <div><dt><code>MD_NATIVE_STATS=1</code></dt><dd>Prints JIT cache usage, block chains, resets, and mapped memory on exit.</dd></div>
-            <div><dt><code>MD_NATIVE_LAZY_FORK=1</code></dt><dd>Enables opt-in copy-on-write fork snapshots instead of freezing the parent.</dd></div>
-            <div><dt><code>MD_EMULATE_SEQPACKET=1</code></dt><dd>Forces Darwin's datagram-backed <code>SOCK_SEQPACKET</code> emulation on Linux.</dd></div>
+            <div><dt><code>PINGUIN_NATIVE_PAGE_SIZE=16384</code></dt><dd>Simulates iOS 16 KiB host pages on a 4 KiB Linux test machine.</dd></div>
+            <div><dt><code>PINGUIN_NATIVE_FEX_JIT=native</code></dt><dd>Lets FEX execute generated ARM64 code directly inside Pinguin's authorized JIT pool (<code>0x4d46</code>).</dd></div>
+            <div><dt><code>PINGUIN_NATIVE_EMULATE_LOW4G=1</code></dt><dd>Refuses host mappings below 4 GiB on Linux to exercise iOS's virtual <code>&lt; 4 GiB</code> aperture.</dd></div>
+            <div><dt><code>PINGUIN_NATIVE_TRACE=1</code></dt><dd>Logs guest syscalls and return values to <code>log_fd</code>.</dd></div>
+            <div><dt><code>PINGUIN_NATIVE_TRACE_ONLY</code></dt><dd>Filters syscall traces to selected syscall numbers.</dd></div>
+            <div><dt><code>PINGUIN_NATIVE_LOG_EXITS=1|all</code></dt><dd>Logs guest exits and signals (<code>all</code> includes clean exits).</dd></div>
+            <div><dt><code>PINGUIN_NATIVE_STATS=1</code></dt><dd>Prints JIT cache usage, block chains, resets, and mapped memory on exit.</dd></div>
+            <div><dt><code>PINGUIN_NATIVE_LAZY_FORK=1</code></dt><dd>Enables opt-in copy-on-write fork snapshots instead of freezing the parent.</dd></div>
+            <div><dt><code>PINGUIN_EMULATE_SEQPACKET=1</code></dt><dd>Forces Darwin's datagram-backed <code>SOCK_SEQPACKET</code> emulation on Linux.</dd></div>
           </dl>
         </div>
       </div>

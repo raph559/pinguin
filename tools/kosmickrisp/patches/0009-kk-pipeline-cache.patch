@@ -186,7 +186,7 @@ diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_
 -      NSError *error;
 +      KKPinguinCompilerCache *cache = nil;
 +
-+      if (getenv("MD_KK_NO_ARCHIVE") == NULL) {
++      if (getenv("PINGUIN_KK_NO_ARCHIVE") == NULL) {
 +         NSString *cachesRoot = NSSearchPathForDirectoriesInDomains(
 +            NSCachesDirectory, NSUserDomainMask, YES).firstObject;
 +         if (cachesRoot.length > 0) {

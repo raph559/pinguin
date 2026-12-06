@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define HOST(name) extern HIDDEN __typeof__(name) mdh_##name
+#define HOST(name) extern HIDDEN __typeof__(name) hostcall_##name
 HOST(vkCreateInstance);
 HOST(vkCreateDevice);
 HOST(vkDestroyDevice);
@@ -31,15 +31,15 @@ HOST(vkGetPhysicalDeviceFeatures2);
 HOST(vkGetPhysicalDeviceFeatures2KHR);
 HOST(vkCreateShaderModule);
 
-extern HIDDEN uint32_t mdh_vk_has(uint32_t position);
-extern HIDDEN uint32_t mdh_vk_device_has(VkDevice device, uint32_t position);
-extern HIDDEN void (*const mdh_vk_entries[MD_VK_COUNT])(void);
+extern HIDDEN uint32_t hostcall_vk_has(uint32_t position);
+extern HIDDEN uint32_t hostcall_vk_device_has(VkDevice device, uint32_t position);
+extern HIDDEN void (*const hostcall_vk_entries[PINGUIN_VK_COUNT])(void);
 
-// MD_VK_TRACE=1 logs what programs ask for and which of it is not there, and how creating an instance and a device
+// PINGUIN_VK_TRACE=1 logs what programs ask for and which of it is not there, and how creating an instance and a device
 // went: a program that calls a function it did not get crashes without naming it.
 static int tracing(void) {
     static int on = -1;
-    if (on < 0) on = getenv("MD_VK_TRACE") != NULL;
+    if (on < 0) on = getenv("PINGUIN_VK_TRACE") != NULL;
     return on;
 }
 
@@ -50,7 +50,7 @@ static int zink_descriptor_pools;  // zink is not offered push descriptors (vkCr
 static int is_kosmickrisp(void) {
     static int kk = -1;
     if (kk < 0) {
-        const char *driver = getenv("MD_VK_DRIVER");
+        const char *driver = getenv("PINGUIN_VK_DRIVER");
         kk = driver && !strcmp(driver, "kosmickrisp");
     }
     return kk;
@@ -85,14 +85,14 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
                                 VkExtensionProperties *out) {
     if (layer) return VK_ERROR_LAYER_NOT_PRESENT;
     uint32_t total = 0;
-    VkResult result = device ? mdh_vkEnumerateDeviceExtensionProperties(device, NULL, &total, NULL)
-                             : mdh_vkEnumerateInstanceExtensionProperties(NULL, &total, NULL);
+    VkResult result = device ? hostcall_vkEnumerateDeviceExtensionProperties(device, NULL, &total, NULL)
+                             : hostcall_vkEnumerateInstanceExtensionProperties(NULL, &total, NULL);
     if (result < 0) return result;
     uint32_t extra = device ? 0 : GUEST_EXTENSIONS;
     VkExtensionProperties *all = calloc(total + extra + 1, sizeof(*all));
     if (!all) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    result = device ? mdh_vkEnumerateDeviceExtensionProperties(device, NULL, &total, all)
-                    : mdh_vkEnumerateInstanceExtensionProperties(NULL, &total, all);
+    result = device ? hostcall_vkEnumerateDeviceExtensionProperties(device, NULL, &total, all)
+                    : hostcall_vkEnumerateInstanceExtensionProperties(NULL, &total, all);
     uint32_t kept = 0, written = 0;
     for (uint32_t i = 0; result >= 0 && i < total + extra; i++) {
         // A Linux loader as host offers some of the guest's extensions as well: only the guest's own count.
@@ -153,10 +153,10 @@ static int is_fex_gl_bridge(struct dl_phdr_info *info, size_t size, void *unused
 
 // FEX's OpenGL bridge talks to the X server over a connection of its own, in this process, and the x86 program's error
 // handler never hears what goes wrong there: Xlib's own handler would end the program. Any program that asks for a
-// newer OpenGL than there is, meaning to carry on when refused, would die. MD_VK_CARRY_ON=1 does the same without the
+// newer OpenGL than there is, meaning to carry on when refused, would die. PINGUIN_VK_CARRY_ON=1 does the same without the
 // bridge, to check it.
 static void keep_bridged_programs_alive(void) {
-    if (!getenv("MD_VK_CARRY_ON") && !dl_iterate_phdr(is_fex_gl_bridge, NULL)) return;
+    if (!getenv("PINGUIN_VK_CARRY_ON") && !dl_iterate_phdr(is_fex_gl_bridge, NULL)) return;
     void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_NOLOAD);
     x_handler (*set)(x_handler) = x11 ? (x_handler (*)(x_handler))dlsym(x11, "XSetErrorHandler") : NULL;
     if (!set) return;
@@ -201,13 +201,13 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
         // Without push descriptors zink keeps its descriptor sets in pools and updates them with templates. MoltenVK's
         // vkCmdPushDescriptorSetWithTemplateKHR cost about 1.9 us a call on an iPhone 16 Pro, its
         // vkUpdateDescriptorSetWithTemplate 0.1 us; on KosmicKrisp each push also forces a 2.2 KiB root-table upload
-        // (~224 MB/s at 100k draws/s). Use descriptor pools by default on both drivers unless MD_ZINK_PUSH_DESCRIPTORS=1.
-        zink_descriptor_pools = getenv("MD_ZINK_PUSH_DESCRIPTORS") == NULL;
+        // (~224 MB/s at 100k draws/s). Use descriptor pools by default on both drivers unless PINGUIN_ZINK_PUSH_DESCRIPTORS=1.
+        zink_descriptor_pools = getenv("PINGUIN_ZINK_PUSH_DESCRIPTORS") == NULL;
         fprintf(stderr, "vulkan: zink (%s) using %s\n", is_kosmickrisp() ? "kosmickrisp" : "host",
                 zink_descriptor_pools ? "descriptor pools" : "push descriptors");
         keep_bridged_programs_alive();
     }
-    VkResult result = mdh_vkCreateInstance(&host, NULL, instance);
+    VkResult result = hostcall_vkCreateInstance(&host, NULL, instance);
     while (removed--) unlinked[removed].previous->pNext = unlinked[removed].removed;
     if (tracing()) fprintf(stderr, "vulkan: vkCreateInstance, %u extensions -> %d\n", host.enabledExtensionCount, result);
     free(names);
@@ -220,7 +220,7 @@ VkResult vkCreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCa
 // usage bits that disable Apple GPU lossless texture/framebuffer compression (kk_image_layout_can_optimize).
 static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
     if (!zink) return;
-    if (!is_kosmickrisp() && !getenv("MD_VK_GEOMETRY")) features->geometryShader = VK_FALSE;
+    if (!is_kosmickrisp() && !getenv("PINGUIN_VK_GEOMETRY")) features->geometryShader = VK_FALSE;
     for (VkBaseOutStructure *at = chain; at; at = at->pNext) {
         if (at->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT)
             ((VkPhysicalDeviceRobustness2FeaturesEXT *)at)->robustBufferAccess2 = VK_FALSE;
@@ -235,17 +235,17 @@ static void adjust_features(VkPhysicalDeviceFeatures *features, void *chain) {
 }
 
 void vkGetPhysicalDeviceFeatures(VkPhysicalDevice physical, VkPhysicalDeviceFeatures *features) {
-    mdh_vkGetPhysicalDeviceFeatures(physical, features);
+    hostcall_vkGetPhysicalDeviceFeatures(physical, features);
     adjust_features(features, NULL);
 }
 
 void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice physical, VkPhysicalDeviceFeatures2 *features) {
-    mdh_vkGetPhysicalDeviceFeatures2(physical, features);
+    hostcall_vkGetPhysicalDeviceFeatures2(physical, features);
     adjust_features(&features->features, features->pNext);
 }
 
 void vkGetPhysicalDeviceFeatures2KHR(VkPhysicalDevice physical, VkPhysicalDeviceFeatures2 *features) {
-    mdh_vkGetPhysicalDeviceFeatures2KHR(physical, features);
+    hostcall_vkGetPhysicalDeviceFeatures2KHR(physical, features);
     adjust_features(&features->features, features->pNext);
 }
 
@@ -253,27 +253,27 @@ VkResult vkCreateDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo *inf
                         const VkAllocationCallbacks *allocator, VkDevice *device) {
     for (uint32_t i = 0; i < info->enabledExtensionCount; i++)
         if (hidden_extension(info->ppEnabledExtensionNames[i])) return VK_ERROR_EXTENSION_NOT_PRESENT;
-    VkResult result = mdh_vkCreateDevice(physical, info, NULL, device);
+    VkResult result = hostcall_vkCreateDevice(physical, info, NULL, device);
     if (tracing()) fprintf(stderr, "vulkan: vkCreateDevice -> %d\n", result);
     if (!result && info->queueCreateInfoCount)
-        mdh_wsi_device_created(*device, physical, info->pQueueCreateInfos[0].queueFamilyIndex);
+        hostcall_wsi_device_created(*device, physical, info->pQueueCreateInfos[0].queueFamilyIndex);
     return result;
 }
 
 void vkDestroyDevice(VkDevice device, const VkAllocationCallbacks *allocator) {
     if (!device) return;
-    mdh_wsi_device_destroyed(device);
-    mdh_vkDestroyDevice(device, NULL);
+    hostcall_wsi_device_destroyed(device);
+    hostcall_vkDestroyDevice(device, NULL);
 }
 
 void vkGetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue *queue) {
-    mdh_vkGetDeviceQueue(device, family, index, queue);
-    mdh_wsi_queue(*queue, device, family);
+    hostcall_vkGetDeviceQueue(device, family, index, queue);
+    hostcall_wsi_queue(*queue, device, family);
 }
 
 void vkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2 *info, VkQueue *queue) {
-    mdh_vkGetDeviceQueue2(device, info, queue);
-    mdh_wsi_queue(*queue, device, info->queueFamilyIndex);
+    hostcall_vkGetDeviceQueue2(device, info, queue);
+    hostcall_wsi_queue(*queue, device, info->queueFamilyIndex);
 }
 
 // One submission at a time: the window system submits inside vkAcquireNextImageKHR, which needs no lock on the queue,
@@ -287,22 +287,22 @@ static VkResult submitted(VkResult result) {
 
 VkResult vkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence) {
     pthread_mutex_lock(&submit_lock);
-    return submitted(mdh_vkQueueSubmit(queue, count, submits, fence));
+    return submitted(hostcall_vkQueueSubmit(queue, count, submits, fence));
 }
 
 VkResult vkQueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence) {
     pthread_mutex_lock(&submit_lock);
-    return submitted(mdh_vkQueueSubmit2(queue, count, submits, fence));
+    return submitted(hostcall_vkQueueSubmit2(queue, count, submits, fence));
 }
 
 VkResult vkQueueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence) {
     pthread_mutex_lock(&submit_lock);
-    return submitted(mdh_vkQueueSubmit2KHR(queue, count, submits, fence));
+    return submitted(hostcall_vkQueueSubmit2KHR(queue, count, submits, fence));
 }
 
 VkResult vkQueueBindSparse(VkQueue queue, uint32_t count, const VkBindSparseInfo *binds, VkFence fence) {
     pthread_mutex_lock(&submit_lock);
-    return submitted(mdh_vkQueueBindSparse(queue, count, binds, fence));
+    return submitted(hostcall_vkQueueBindSparse(queue, count, binds, fence));
 }
 
 // zink splits a varying a fragment shader reads in part, and MoltenVK then makes Metal refuse the shader
@@ -310,8 +310,8 @@ VkResult vkQueueBindSparse(VkQueue queue, uint32_t count, const VkBindSparseInfo
 VkResult vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo *info,
                               const VkAllocationCallbacks *allocator, VkShaderModule *module) {
     size_t words = 0;
-    int merge = zink && (!is_kosmickrisp() || getenv("MD_VK_MERGE_INPUTS") != NULL);
-    uint32_t *merged = merge ? md_spirv_merge_inputs(info->pCode, info->codeSize / 4, &words) : NULL;
+    int merge = zink && (!is_kosmickrisp() || getenv("PINGUIN_VK_MERGE_INPUTS") != NULL);
+    uint32_t *merged = merge ? pinguin_spirv_merge_inputs(info->pCode, info->codeSize / 4, &words) : NULL;
     VkShaderModuleCreateInfo host = *info;
     if (merged) {
         host.pCode = merged;
@@ -320,7 +320,7 @@ VkResult vkCreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo *i
         if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
             fprintf(stderr, "vulkan: merging shader inputs that share a location\n");
     }
-    VkResult result = mdh_vkCreateShaderModule(device, &host, NULL, module);
+    VkResult result = hostcall_vkCreateShaderModule(device, &host, NULL, module);
     free(merged);
     return result;
 }
@@ -332,7 +332,7 @@ void vkCmdBindPipeline(VkCommandBuffer commands, VkPipelineBindPoint point, VkPi
         fprintf(stderr, "vulkan: a pipeline that was never created was bound (did creating it fail?): stopping\n");
         abort();
     }
-    mdh_vkCmdBindPipeline(commands, point, pipeline);
+    hostcall_vkCmdBindPipeline(commands, point, pipeline);
 }
 
 // Loader functions implemented directly in this library even when the host is a raw Vulkan ICD (KosmicKrisp) that
@@ -345,19 +345,19 @@ static int guest_loader_function(const char *name) {
 // This library's own entry point for a function the host has, or that the guest implements; NULL otherwise. With a
 // device, only what that device has.
 static PFN_vkVoidFunction find(VkDevice device, const char *name) {
-    int low = 0, high = MD_VK_COUNT - 1;
+    int low = 0, high = PINGUIN_VK_COUNT - 1;
     while (low <= high) {
         int middle = (low + high) / 2;
-        int order = strcmp(name, md_vk_functions[middle].name);
+        int order = strcmp(name, pinguin_vk_functions[middle].name);
         if (!order) {
-            int there = md_vk_functions[middle].guest || guest_loader_function(name) ||
-                        (device ? mdh_vk_device_has(device, middle) : mdh_vk_has(middle));
-            return there ? (PFN_vkVoidFunction)mdh_vk_entries[middle] : NULL;
+            int there = pinguin_vk_functions[middle].guest || guest_loader_function(name) ||
+                        (device ? hostcall_vk_device_has(device, middle) : hostcall_vk_has(middle));
+            return there ? (PFN_vkVoidFunction)hostcall_vk_entries[middle] : NULL;
         }
         if (order < 0) high = middle - 1;
         else low = middle + 1;
     }
-    return mdh_wsi_lookup(name);
+    return hostcall_wsi_lookup(name);
 }
 
 static PFN_vkVoidFunction lookup(VkDevice device, const char *name) {

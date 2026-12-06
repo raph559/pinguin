@@ -11,10 +11,10 @@
 //   bumpers the wheel, d-pad arrows.
 // In both, a PlayStation controller's touchpad is a laptop's: a finger moving on it moves the pointer, pressing it
 // clicks.
-// A front end with its own layouts uses the same engine calls (include/mdnative.h).
+// A front end with its own layouts uses the same engine calls (include/pinguin.h).
 #import <GameController/GameController.h>
 #import "Gamepad.h"
-#include "mdnative.h"
+#include "pinguin.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -38,7 +38,7 @@ static Output outputs[OUTPUTS] = {
 static GCExtendedGamepad *active_pad;
 static bool mapping;                   // the controller is the keyboard and mouse now
 static int layout_captured = 0;        // the layout in use: 1 for a captured pointer, 0 for a free one
-static md_native_gamepad last;         // the controller's last state
+static pinguin_native_gamepad last;         // the controller's last state
 static bool rt_down, lt_down;          // trigger hysteresis state
 static uint8_t rt_rest, lt_rest;       // resting trigger offset (handles worn DualShock/Xbox triggers)
 static double move_x, move_y, speed;   // pointer motion: stick values (-1 to 1) and pixels a second at full tilt
@@ -72,11 +72,11 @@ static void set_output(int which, bool down) {
     Output *o = &outputs[which];
     if (o->down == down) return;
     int r = 0;
-    if (o->kind == KEY) r = md_native_x11_key(o->code, down);
-    else if (o->kind == BUTTON) r = md_native_x11_button((int)o->code, down);
+    if (o->kind == KEY) r = pinguin_native_x11_key(o->code, down);
+    else if (o->kind == BUTTON) r = pinguin_native_x11_button((int)o->code, down);
     else if (down) {  // a wheel step per press
-        r = md_native_x11_button((int)o->code, 1);
-        md_native_x11_button((int)o->code, 0);
+        r = pinguin_native_x11_button((int)o->code, 1);
+        pinguin_native_x11_button((int)o->code, 0);
     }
     if (!down || r == 0) o->down = down;
     if (which == B_LEFT) {
@@ -84,7 +84,7 @@ static void set_output(int which, bool down) {
         if (b1_log_count < 200 || r != 0) {
             b1_log_count++;
             fprintf(stderr, "gamepad: B_LEFT %s (layout=%d rt=%u A=%d tp=%d r=%d)\n",
-                    down ? "DOWN" : "UP", layout_captured, last.rt, !!(last.buttons & MD_PAD_A), touch_click, r);
+                    down ? "DOWN" : "UP", layout_captured, last.rt, !!(last.buttons & PINGUIN_PAD_A), touch_click, r);
         }
     } else if (which == B_RIGHT) {
         last_b3_edge_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -124,7 +124,7 @@ static void move_tick(void) {
     int dx = (int)carry_x, dy = (int)carry_y;
     carry_x -= dx;
     carry_y -= dy;
-    md_native_x11_motion(dx, dy);
+    pinguin_native_x11_motion(dx, dy);
 }
 
 static void update_motion(void) {
@@ -141,20 +141,20 @@ static void update_motion(void) {
     }
 }
 
-static void map_captured(const md_native_gamepad *s, bool want[OUTPUTS]) {
+static void map_captured(const pinguin_native_gamepad *s, bool want[OUTPUTS]) {
     double lx = s->lx / 32767.0, ly = s->ly / 32767.0;
     want[K_W] = past(outputs[K_W].down, -ly);
     want[K_S] = past(outputs[K_S].down, ly);
     want[K_A] = past(outputs[K_A].down, -lx);
     want[K_D] = past(outputs[K_D].down, lx);
-    want[K_SPACE] = s->buttons & MD_PAD_A;
-    want[K_SHIFT] = s->buttons & MD_PAD_B;
-    want[K_E] = s->buttons & MD_PAD_X;
-    want[K_Q] = s->buttons & MD_PAD_Y;
-    want[K_ESCAPE] = s->buttons & MD_PAD_START;
-    want[K_TAB] = s->buttons & MD_PAD_BACK;
-    want[K_CONTROL] = s->buttons & MD_PAD_LS;
-    want[B_MIDDLE] = s->buttons & MD_PAD_RS;
+    want[K_SPACE] = s->buttons & PINGUIN_PAD_A;
+    want[K_SHIFT] = s->buttons & PINGUIN_PAD_B;
+    want[K_E] = s->buttons & PINGUIN_PAD_X;
+    want[K_Q] = s->buttons & PINGUIN_PAD_Y;
+    want[K_ESCAPE] = s->buttons & PINGUIN_PAD_START;
+    want[K_TAB] = s->buttons & PINGUIN_PAD_BACK;
+    want[K_CONTROL] = s->buttons & PINGUIN_PAD_LS;
+    want[B_MIDDLE] = s->buttons & PINGUIN_PAD_RS;
     want[B_LEFT] = rt_down;
     want[B_RIGHT] = lt_down;
     move_x = s->rx / 32767.0;
@@ -162,13 +162,13 @@ static void map_captured(const md_native_gamepad *s, bool want[OUTPUTS]) {
     speed = 1400;  // a quick turn with the stick all the way over
 }
 
-static void map_free(const md_native_gamepad *s, bool want[OUTPUTS]) {
-    want[B_LEFT] = (s->buttons & MD_PAD_A) || rt_down;
-    want[B_RIGHT] = (s->buttons & MD_PAD_X) || lt_down;
-    want[K_ESCAPE] = s->buttons & (MD_PAD_B | MD_PAD_START);
-    want[K_RETURN] = s->buttons & MD_PAD_Y;
-    want[K_TAB] = s->buttons & MD_PAD_BACK;
-    want[B_MIDDLE] = s->buttons & MD_PAD_RS;
+static void map_free(const pinguin_native_gamepad *s, bool want[OUTPUTS]) {
+    want[B_LEFT] = (s->buttons & PINGUIN_PAD_A) || rt_down;
+    want[B_RIGHT] = (s->buttons & PINGUIN_PAD_X) || lt_down;
+    want[K_ESCAPE] = s->buttons & (PINGUIN_PAD_B | PINGUIN_PAD_START);
+    want[K_RETURN] = s->buttons & PINGUIN_PAD_Y;
+    want[K_TAB] = s->buttons & PINGUIN_PAD_BACK;
+    want[B_MIDDLE] = s->buttons & PINGUIN_PAD_RS;
     // Whichever stick is tilted further moves the pointer.
     bool left = hypot(s->lx, s->ly) >= hypot(s->rx, s->ry);
     move_x = (left ? s->lx : s->rx) / 32767.0;
@@ -184,8 +184,8 @@ static void compute_want(bool want[OUTPUTS]) {
     if (layout_captured) map_captured(&last, want);
     else map_free(&last, want);
     want[B_LEFT] |= touch_click;
-    want[WHEEL_UP] = last.buttons & MD_PAD_LB;
-    want[WHEEL_DOWN] = last.buttons & MD_PAD_RB;
+    want[WHEEL_UP] = last.buttons & PINGUIN_PAD_LB;
+    want[WHEEL_DOWN] = last.buttons & PINGUIN_PAD_RB;
     want[K_UP] = last.hat_y < 0;
     want[K_DOWN] = last.hat_y > 0;
     want[K_LEFT] = last.hat_x < 0;
@@ -203,8 +203,8 @@ static void switch_layout(int captured, const char *reason, int mask) {
     // When entering captured gameplay, defensively release primary mouse buttons in X11 in case a menu click
     // crossed the XGrabPointer boundary without its release clearing the XTEST device.
     if (captured) {
-        md_native_x11_button(1, 0);
-        md_native_x11_button(3, 0);
+        pinguin_native_x11_button(1, 0);
+        pinguin_native_x11_button(3, 0);
     }
     // Any action/click still held from the old layout (e.g. A or RT used to click a menu button) must be released
     // before firing in the new layout, so exiting a menu never sticks left-click or triggers an accidental jump.
@@ -214,7 +214,7 @@ static void switch_layout(int captured, const char *reason, int mask) {
     if (prev != captured) {
         fprintf(stderr, "gamepad: layout %s -> %s (reason=%s mask=0x%x rt=%u A=%d)\n",
                 prev ? "captured" : "free", captured ? "captured" : "free", reason ? reason : "?",
-                mask >= 0 ? mask : 0, last.rt, !!(last.buttons & MD_PAD_A));
+                mask >= 0 ? mask : 0, last.rt, !!(last.buttons & PINGUIN_PAD_A));
     }
 }
 
@@ -253,11 +253,11 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
     bool cur_captured = layout_captured != 0;
     bool local_btn_down = mouse_button_held() || screen_touch_down();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int mask = md_native_x11_pointer_buttons();
+        int mask = pinguin_native_x11_pointer_buttons();
         int captured = -2;  // skipped
         bool x11_btn_down = mask >= 0 && (mask & 0x0700) != 0;
         if (cur_captured || (!local_btn_down && !x11_btn_down)) {
-            captured = md_native_x11_pointer_captured();
+            captured = pinguin_native_x11_pointer_captured();
         }
         atomic_store(&probing, false);
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -267,8 +267,8 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
                 if ((mask & 0x0100) && !outputs[B_LEFT].down && !touch_now &&
                     (t - last_b1_edge_ns) > 120000000ull) {
                     fprintf(stderr, "gamepad: WATCHDOG X11 button1 stuck (mask=0x%x layout=%d rt=%u A=%d tp=%d) -> releasing\n",
-                            mask, layout_captured, last.rt, !!(last.buttons & MD_PAD_A), touch_click);
-                    md_native_x11_button(1, 0);
+                            mask, layout_captured, last.rt, !!(last.buttons & PINGUIN_PAD_A), touch_click);
+                    pinguin_native_x11_button(1, 0);
                     if (release_touch_hook) release_touch_hook();
                     last_b1_edge_ns = t;
                 }
@@ -276,7 +276,7 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
                     (t - last_b3_edge_ns) > 120000000ull) {
                     fprintf(stderr, "gamepad: WATCHDOG X11 button3 stuck (mask=0x%x layout=%d lt=%u) -> releasing\n",
                             mask, layout_captured, last.lt);
-                    md_native_x11_button(3, 0);
+                    pinguin_native_x11_button(3, 0);
                     if (release_touch_hook) release_touch_hook();
                     last_b3_edge_ns = t;
                 }
@@ -316,7 +316,7 @@ static void update_watch_timer(void) {
         dispatch_source_set_timer(watch_timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 15 * NSEC_PER_MSEC);
         dispatch_source_set_event_handler(watch_timer, ^{
             if (!mapping) return;
-            unsigned changes = md_native_x11_cursor_changes();
+            unsigned changes = pinguin_native_x11_cursor_changes();
             if (changes != seen_cursor_changes) {
                 seen_cursor_changes = changes;
                 probe_pointer(true, true, "cursor");
@@ -357,7 +357,7 @@ static void follow_touchpad(GCExtendedGamepad *pad) {
         int dx = (int)carry_x, dy = (int)carry_y;
         carry_x -= dx;
         carry_y -= dy;
-        md_native_x11_motion(dx, dy);
+        pinguin_native_x11_motion(dx, dy);
     }
     touch_x = x;
     touch_y = y;
@@ -366,12 +366,12 @@ static void follow_touchpad(GCExtendedGamepad *pad) {
 
 static void forward(GCExtendedGamepad *pad) {
     if (active_pad && pad != active_pad) return;
-    md_native_gamepad state = {0};
+    pinguin_native_gamepad state = {0};
     struct { GCControllerButtonInput *button; uint32_t bit; } buttons[] = {
-        {pad.buttonA, MD_PAD_A}, {pad.buttonB, MD_PAD_B}, {pad.buttonX, MD_PAD_X}, {pad.buttonY, MD_PAD_Y},
-        {pad.leftShoulder, MD_PAD_LB}, {pad.rightShoulder, MD_PAD_RB}, {pad.buttonOptions, MD_PAD_BACK},
-        {pad.buttonMenu, MD_PAD_START}, {pad.buttonHome, MD_PAD_GUIDE}, {pad.leftThumbstickButton, MD_PAD_LS},
-        {pad.rightThumbstickButton, MD_PAD_RS}};
+        {pad.buttonA, PINGUIN_PAD_A}, {pad.buttonB, PINGUIN_PAD_B}, {pad.buttonX, PINGUIN_PAD_X}, {pad.buttonY, PINGUIN_PAD_Y},
+        {pad.leftShoulder, PINGUIN_PAD_LB}, {pad.rightShoulder, PINGUIN_PAD_RB}, {pad.buttonOptions, PINGUIN_PAD_BACK},
+        {pad.buttonMenu, PINGUIN_PAD_START}, {pad.buttonHome, PINGUIN_PAD_GUIDE}, {pad.leftThumbstickButton, PINGUIN_PAD_LS},
+        {pad.rightThumbstickButton, PINGUIN_PAD_RS}};
     for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
         if (buttons[i].button.isPressed) state.buttons |= buttons[i].bit;
     state.lx = (int16_t)(pad.leftThumbstick.xAxis.value * 32767);
@@ -382,14 +382,14 @@ static void forward(GCExtendedGamepad *pad) {
     state.rt = (uint8_t)(pad.rightTrigger.value * 255);
     state.hat_x = (int8_t)(pad.dpad.right.isPressed - pad.dpad.left.isPressed);
     state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
-    md_native_set_gamepad(&state);  // also notices programs that stopped reading it
+    pinguin_native_set_gamepad(&state);  // also notices programs that stopped reading it
     last = state;
     if (state.rt < rt_rest) rt_rest = state.rt;
     if (state.lt < lt_rest) lt_rest = state.lt;
     rt_down = trigger_past(rt_down, state.rt, rt_rest);
     lt_down = trigger_past(lt_down, state.lt, lt_rest);
     follow_touchpad(pad);
-    bool wanted = md_native_gamepad_readers() == 0;
+    bool wanted = pinguin_native_gamepad_readers() == 0;
     if (mapping && !wanted) {
         release_all();
         memset(latched, 0, sizeof(latched));
@@ -406,8 +406,8 @@ static void forward(GCExtendedGamepad *pad) {
 }
 
 static void release_on_main(void) {
-    md_native_gamepad released = {0};
-    md_native_set_gamepad(&released);
+    pinguin_native_gamepad released = {0};
+    pinguin_native_set_gamepad(&released);
     last = released;
     rt_down = lt_down = false;
     free_streak = 0;
@@ -417,8 +417,8 @@ static void release_on_main(void) {
     memset(latched, 0, sizeof(latched));
     release_all();
     // Defensively release primary mouse buttons in X11 in case a grab transition swallowed a release.
-    md_native_x11_button(1, 0);
-    md_native_x11_button(3, 0);
+    pinguin_native_x11_button(1, 0);
+    pinguin_native_x11_button(3, 0);
     update_motion();
 }
 
@@ -431,7 +431,7 @@ static void session_opened_on_main(void) {
     release_on_main();
     layout_captured = 0;
     b1_log_count = 0;
-    seen_cursor_changes = md_native_x11_cursor_changes();
+    seen_cursor_changes = pinguin_native_x11_cursor_changes();
     last_probe_ns = 0;
     if (active_pad) {
         forward(active_pad);

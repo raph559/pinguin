@@ -5,7 +5,7 @@ from native_helpers import BUILD, ROOT, build, run_guest
 
 
 class NativeJitTests(unittest.TestCase):
-    """FEX's code run as it is (core/jitpool.c, MD_NATIVE_FEX_JIT=native), checked by tests/guest/nativejit.c."""
+    """FEX's code run as it is (core/jitpool.c, PINGUIN_NATIVE_FEX_JIT=native), checked by tests/guest/nativejit.c."""
 
     @classmethod
     def setUpClass(cls):
@@ -22,16 +22,16 @@ class NativeJitTests(unittest.TestCase):
         self.assertEqual(output.count(": ok"), 17, output)
 
     def test_contract(self):
-        self.check(run_guest(["/opt/pinguin/nativejit"], host_env={"MD_NATIVE_FEX_JIT": "native"}))
+        self.check(run_guest(["/opt/pinguin/nativejit"], host_env={"PINGUIN_NATIVE_FEX_JIT": "native"}))
 
     def test_contract_while_the_cache_resets(self):
         # A small cache resets again and again while a thread spins in code memory: each reset waits for it to leave.
         self.check(run_guest(["/opt/pinguin/nativejit"],
-                             host_env={"MD_NATIVE_FEX_JIT": "native", "MD_NATIVE_JIT_KB": "128"}))
+                             host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_JIT_KB": "128"}))
 
     def test_exit_while_a_thread_spins_in_code_memory(self):
         started = time.monotonic()
-        result = run_guest(["/opt/pinguin/nativejit", "exit"], host_env={"MD_NATIVE_FEX_JIT": "native"}, timeout=60)
+        result = run_guest(["/opt/pinguin/nativejit", "exit"], host_env={"PINGUIN_NATIVE_FEX_JIT": "native"}, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
         self.assertLess(time.monotonic() - started, 30)
 

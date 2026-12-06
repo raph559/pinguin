@@ -6,7 +6,7 @@
 CGSize PinguinRenderSize(CGSize target, NSInteger percent);
 CGSize PinguinRenderSizeAt(CGSize target, double percent);  // the same for any percent
 // Frame generation while playing (the app's Frame gen setting: NSUserDefaults "frameGeneration"), on any screen: a game
-// then draws at the screen's rate divided by the multiplier (MD_DISPLAY_HZ) and the app makes the other frames, between
+// then draws at the screen's rate divided by the multiplier (PINGUIN_DISPLAY_HZ) and the app makes the other frames, between
 // each two of the game's (on a 60 Hz screen, x2 has the game draw 30).
 BOOL PinguinFrameGeneration(void);
 // Its preset (NSUserDefaults PinguinFrameGenerationPresetKey): 0 performance (the default), 1 balanced, 2 quality.
@@ -59,7 +59,7 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchFrameGeneration = 1 << 13,  // the screen makes a frame between each two (FrameGen.h); set by the app
 };
 
-// Runs Linux programs from the bundled NativeRoot through Pinguin. Output lines are prefixed "MD NATIVE " and go to
+// Runs Linux programs from the bundled NativeRoot through Pinguin. Output lines are prefixed "PINGUIN " and go to
 // `line` on the main queue and to a log file in Application Support/Pinguin.
 @interface PinguinEngine : NSObject
 // The M1 self-test and the host register probes (NativeSelfTest.log).

@@ -15,9 +15,9 @@ class DeviceTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((BUILD / "guest/devices").read_bytes())
         target.chmod(0o755)
-        with tempfile.TemporaryDirectory(prefix="md-devices-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="pinguin-devices-") as tmp:
             audio = Path(tmp) / "audio.raw"
-            result = run_guest(["/opt/pinguin/devices"], host_env={"MD_TEST_DEVICES": str(audio)}, timeout=120)
+            result = run_guest(["/opt/pinguin/devices"], host_env={"PINGUIN_TEST_DEVICES": str(audio)}, timeout=120)
             output = result.stdout.decode() + result.stderr.decode()
             self.assertNotIn("FAIL", result.stdout.decode(), output)
             self.assertEqual(result.returncode, 0, output)

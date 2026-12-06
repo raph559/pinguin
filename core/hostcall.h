@@ -3,16 +3,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-struct md_ctx;
+struct pinguin_ctx;
 
 // Guest code reaches host function `index` of the registered table with
-//   mov x16, #index; mov x8, #MD_SYS_HOSTCALL; svc #0
-#define MD_SYS_HOSTCALL 0x4d44
+//   mov x16, #index; mov x8, #PINGUIN_SYS_HOSTCALL; svc #0
+#define PINGUIN_SYS_HOSTCALL 0x4d44
 // A guest's frame came late: x0 is how long it waited (ns), ending now. The profiler says what the process's threads
-// did meanwhile (core/profile.c, md_profile_stall).
-#define MD_SYS_STALL 0x4d45
+// did meanwhile (core/profile.c, pinguin_profile_stall).
+#define PINGUIN_SYS_STALL 0x4d45
 
-struct md_call_frame {
+struct pinguin_call_frame {
     uint64_t x[8];
     uint64_t d[8];
     uint8_t stack[256];
@@ -23,12 +23,12 @@ struct md_call_frame {
 // when `darwin` is set and for a Linux one otherwise. `sig` is the return type followed by one letter per argument:
 // c/b int8/uint8, h/H int16/uint16, i/u int32/uint32, l/p 64-bit, f float, d double. Returns -1 when the stack
 // arguments do not fit in the frame.
-int md_hostcall_frame(const char *sig, const uint64_t gx[8], const uint64_t gd[8], const uint8_t *guest_stack,
-                      bool darwin, struct md_call_frame *out);
+int pinguin_hostcall_frame(const char *sig, const uint64_t gx[8], const uint64_t gd[8], const uint8_t *guest_stack,
+                      bool darwin, struct pinguin_call_frame *out);
 
 // Calls fn with the frame's registers and stack; ret[0] receives x0 and ret[1] d0.
-void md_hostcall_invoke(const void *fn, const struct md_call_frame *frame, uint64_t ret[2]);
+void pinguin_hostcall_invoke(const void *fn, const struct pinguin_call_frame *frame, uint64_t ret[2]);
 
-// Serves MD_SYS_HOSTCALL for a guest thread.
-long md_hostcall(struct md_ctx *ctx);
-void md_hostcall_release_owner(const void *owner);
+// Serves PINGUIN_SYS_HOSTCALL for a guest thread.
+long pinguin_hostcall(struct pinguin_ctx *ctx);
+void pinguin_hostcall_release_owner(const void *owner);

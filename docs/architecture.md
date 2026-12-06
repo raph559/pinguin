@@ -11,20 +11,20 @@ Guest code pages are mapped readable and writable in the host address space (`PR
 The translator decodes blocks of up to 128 instructions, ending a block at control flow, and `core/a64.c` sorts each instruction into one of 18 kinds (`core/a64.h`):
 
 - Arithmetic, SIMD and FP, loads and stores, atomics and crypto instructions that don't touch `x18` or the PC are copied as they are (`A64_COPY`).
-- `svc` (`A64_SVC`) saves the guest state and exits to the C dispatcher (`core/dispatch.c`), which sends it to the Linux syscall table (`core/syscall.c`), or to the hostcall bridge (`core/hostcall.c`) when `x8 == 0x4d44`. A hostcall stub's `svc` first tries `md_fast_hostcall`, which makes calls marked fast without the exit (see [fast host calls](#fast-host-calls)).
-- Reads and writes of the thread pointer (`A64_MRS_TPIDR`, `A64_MSR_TPIDR`) go to a field of the per-thread `md_ctx`. Linux keeps TLS in `TPIDR_EL0`, and Darwin uses `TPIDR_EL0` and `TPIDRRO_EL0` for its own libpthread TSD.
-- Reads of EL1 ID registers (`A64_MRS_ID`) are answered by `md_host_idreg()` (`DCZID_EL0`, the feature registers and so on), so guest libraries don't fault on Darwin.
-- `a64_uses_x18()` finds every instruction that names `x18`. Darwin reserves `x18` for the platform, and a value written there from userspace corrupts iOS state or is lost on a context switch. The translator picks a scratch register the instruction doesn't use, loads the guest's `x18` into it from `md_ctx`, runs the rewritten instruction and stores `x18` back. The `x18_raw` option exists only to probe what the host does.
+- `svc` (`A64_SVC`) saves the guest state and exits to the C dispatcher (`core/dispatch.c`), which sends it to the Linux syscall table (`core/syscall.c`), or to the hostcall bridge (`core/hostcall.c`) when `x8 == 0x4d44`. A hostcall stub's `svc` first tries `pinguin_fast_hostcall`, which makes calls marked fast without the exit (see [fast host calls](#fast-host-calls)).
+- Reads and writes of the thread pointer (`A64_MRS_TPIDR`, `A64_MSR_TPIDR`) go to a field of the per-thread `pinguin_ctx`. Linux keeps TLS in `TPIDR_EL0`, and Darwin uses `TPIDR_EL0` and `TPIDRRO_EL0` for its own libpthread TSD.
+- Reads of EL1 ID registers (`A64_MRS_ID`) are answered by `pinguin_host_idreg()` (`DCZID_EL0`, the feature registers and so on), so guest libraries don't fault on Darwin.
+- `a64_uses_x18()` finds every instruction that names `x18`. Darwin reserves `x18` for the platform, and a value written there from userspace corrupts iOS state or is lost on a context switch. The translator picks a scratch register the instruction doesn't use, loads the guest's `x18` into it from `pinguin_ctx`, runs the rewritten instruction and stores `x18` back. The `x18_raw` option exists only to probe what the host does.
 - PC-relative instructions (`A64_ADR`, `A64_ADRP`, `A64_LDR_LIT`) get the guest address they refer to as a constant, because translated code runs at a different address from the guest's text.
-- Direct branches (`B`, `BL`, `B.cond`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ`) end in an exit stub that patches itself on first use (`md_chain()`) to branch straight to the target's translated block.
-- Indirect branches (`BR`, `BLR`, `RET`) look the target up in assembly (`core/entry_darwin.S`, `core/entry_linux.S`), in a lock-free direct-mapped table of 2^20 slots (`md_lookup_table`), and fall back to translating in C on a miss.
-- Calls (`BL`, `BLR`) become a host `bl` over a landing: a block prologue followed by a chained branch to the return address. The table maps each return address to its landing (`landing_for`). A `RET` looks up through `md_lookup_ret`, which enters the landing with a host `ret`, so the CPU's return predictor expects it.
+- Direct branches (`B`, `BL`, `B.cond`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ`) end in an exit stub that patches itself on first use (`pinguin_chain()`) to branch straight to the target's translated block.
+- Indirect branches (`BR`, `BLR`, `RET`) look the target up in assembly (`core/entry_darwin.S`, `core/entry_linux.S`), in a lock-free direct-mapped table of 2^20 slots (`pinguin_lookup_table`), and fall back to translating in C on a miss.
+- Calls (`BL`, `BLR`) become a host `bl` over a landing: a block prologue followed by a chained branch to the return address. The table maps each return address to its landing (`landing_for`). A `RET` looks up through `pinguin_lookup_ret`, which enters the landing with a host `ret`, so the CPU's return predictor expects it.
 
 ### Self-modifying code and cache resets
 
-`core/codewatch.c` write-protects guest pages that have translated blocks. When the guest writes to one (a JIT compiler, or the dynamic linker applying relocations), the host fault handler catches the write, retires the page's blocks with `md_cache_invalidate_page()`, makes the page writable again and retries the store.
+`core/codewatch.c` write-protects guest pages that have translated blocks. When the guest writes to one (a JIT compiler, or the dynamic linker applying relocations), the host fault handler catches the write, retires the page's blocks with `pinguin_cache_invalidate_page()`, makes the page writable again and retries the store.
 
-When the translation cache is full, or its open-addressed block map is more than half full, `safepoint_reset()` sets an atomic barrier and asks every guest thread to leave translated code at its next block boundary check (`md_request_all_exits`). Once `md_in_guest` reaches 0 it clears the cache, and the threads carry on.
+When the translation cache is full, or its open-addressed block map is more than half full, `safepoint_reset()` sets an atomic barrier and asks every guest thread to leave translated code at its next block boundary check (`pinguin_request_all_exits`). Once `pinguin_in_guest` reaches 0 it clears the cache, and the threads carry on.
 
 ## Host backends
 
@@ -36,12 +36,12 @@ In `host/host_darwin.c`:
 
 - JIT memory is mapped twice. `mmap` reserves it and `mach_vm_remap` makes a second view, so the translator writes through an `rw` view while the CPU runs from an `rx` view (W^X).
 - On iOS 26 and later, Apple's Trusted Execution Monitor has to authorize executable pages. Under a debugger (`P_TRACED`), `prepare_jit_region()` runs `brk #0x69` with the `rx` address and size in `x0` and `x1`, and StikDebug catches it and authorizes the pages.
-- Assembly finds `md_ctx` without a function call. A `pthread_key_t` is created once, and its slot is read straight from Darwin's TSD array through `TPIDRRO_EL0` (`md_host_ctx_offset = key * sizeof(void *)`).
-- Per-thread Mach exception ports catch memory faults in guest code. When `md_fault_from_host()` resolves one (a write to watched code, or copy-on-write), the instruction is retried. For any other fault the handler sends the host thread to an exit trampoline without touching the guest's stack pointer, so a guest that crashes with a misaligned `sp` doesn't cause a double fault.
+- Assembly finds `pinguin_ctx` without a function call. A `pthread_key_t` is created once, and its slot is read straight from Darwin's TSD array through `TPIDRRO_EL0` (`pinguin_host_ctx_offset = key * sizeof(void *)`).
+- Per-thread Mach exception ports catch memory faults in guest code. When `pinguin_fault_from_host()` resolves one (a write to watched code, or copy-on-write), the instruction is retried. For any other fault the handler sends the host thread to an exit trampoline without touching the guest's stack pointer, so a guest that crashes with a misaligned `sp` doesn't cause a double fault.
 
 ### Linux test host
 
-`host/host_linux.c` uses `mmap` and POSIX `SIGSEGV`/`SIGBUS` handlers on an alternate signal stack, and reads `md_ctx` through `TPIDR_EL0`. With `MD_NATIVE_PAGE_SIZE=16384`, a machine with 4 KiB pages runs the same 16 KiB host page code as iOS.
+`host/host_linux.c` uses `mmap` and POSIX `SIGSEGV`/`SIGBUS` handlers on an alternate signal stack, and reads `pinguin_ctx` through `TPIDR_EL0`. With `PINGUIN_NATIVE_PAGE_SIZE=16384`, a machine with 4 KiB pages runs the same 16 KiB host page code as iOS.
 
 ## Loading programs
 
@@ -49,7 +49,7 @@ In `host/host_darwin.c`:
 
 ### 4 KiB guest pages on 16 KiB host pages
 
-iOS uses 16 KiB pages, while AArch64 Linux binaries and glibc often map segments and `mmap` regions on 4 KiB boundaries. Pinguin tracks guest memory areas (`struct md_mapping`, managed in `core/sys_mm.c`) at 4 KiB granularity, and the host pages under them at `md_host_page_size()`.
+iOS uses 16 KiB pages, while AArch64 Linux binaries and glibc often map segments and `mmap` regions on 4 KiB boundaries. Pinguin tracks guest memory areas (`struct pinguin_mapping`, managed in `core/sys_mm.c`) at 4 KiB granularity, and the host pages under them at `pinguin_host_page_size()`.
 
 ### Addresses below 4 GiB
 
@@ -57,21 +57,21 @@ iOS reserves the low 4 GiB of every app's address space (`__PAGEZERO`). Position
 
 ### x86 programs and Steam's launchers
 
-`md_native_set_x86_interp()` catches `execve` of `EM_X86_64` and `EM_386` binaries, as `binfmt_misc` does on Linux, and runs them through `steam/x86-exec`. Pinguin has no user or mount namespaces, so `md_native_add_exec_redirect()` sends Steam's container wrappers (`FEX-Emu/fex-compat-tool`, `SteamLinuxRuntime_*/_v2-entry-point`, `scout-on-soldier-entry-point-v2`, `pressure-vessel-wrap`) through `steam/compat-exec` instead.
+`pinguin_native_set_x86_interp()` catches `execve` of `EM_X86_64` and `EM_386` binaries, as `binfmt_misc` does on Linux, and runs them through `steam/x86-exec`. Pinguin has no user or mount namespaces, so `pinguin_native_add_exec_redirect()` sends Steam's container wrappers (`FEX-Emu/fex-compat-tool`, `SteamLinuxRuntime_*/_v2-entry-point`, `scout-on-soldier-entry-point-v2`, `pressure-vessel-wrap`) through `steam/compat-exec` instead.
 
 ## Processes, threads and signals
 
 iOS doesn't let an app start child processes with `fork()` and `execve()`, so every Linux process lives inside the one host process (`core/procs.c`, `core/threads.c`, `core/signal.c`, `core/futex.c`).
 
-Each Linux thread (`clone` or `clone3` with `CLONE_THREAD`) runs on a host `pthread` with its own `md_ctx`, guest stack and signal mask. Futexes (`core/futex.c`) map onto the host's wait primitives: `__ulock_wait` on Darwin, `FUTEX_WAIT` on Linux.
+Each Linux thread (`clone` or `clone3` with `CLONE_THREAD`) runs on a host `pthread` with its own `pinguin_ctx`, guest stack and signal mask. Futexes (`core/futex.c`) map onto the host's wait primitives: `__ulock_wait` on Darwin, `FUTEX_WAIT` on Linux.
 
-On `fork`, the parent's threads are frozen and the child runs in the parent's memory until it calls `execve` or exits, which is how shells and launchers use fork. Fork saves the parent's memory and puts it back afterwards. By default it copies the mappings at once; with `MD_NATIVE_LAZY_FORK=1`, larger mappings turn read-only instead and each page is saved on its first write (`md_snapshot_fault`). `md_proc_deadlock_check` catches a frozen parent and a child waiting on it, which would otherwise hang.
+On `fork`, the parent's threads are frozen and the child runs in the parent's memory until it calls `execve` or exits, which is how shells and launchers use fork. Fork saves the parent's memory and puts it back afterwards. By default it copies the mappings at once; with `PINGUIN_NATIVE_LAZY_FORK=1`, larger mappings turn read-only instead and each page is saved on its first write (`pinguin_snapshot_fault`). `pinguin_proc_deadlock_check` catches a frozen parent and a child waiting on it, which would otherwise hang.
 
 Guest signal handlers (`rt_sigaction`), masks (`rt_sigprocmask`), alternate stacks (`sigaltstack`) and return frames (`rt_sigreturn`) are handled in userspace. Pinguin checks for signals at block exits and around blocking syscalls. A hardware fault the guest can't recover from becomes a guest `SIGSEGV`, `SIGBUS`, `SIGILL` or `SIGTRAP`, logged with the faulting library and offset.
 
 ## Files, `/dev` and `/proc`
 
-The file syscalls are in `core/sys_fs.c`. Guest paths resolve under `cfg.root` one component at a time, following symlinks and guarding against loops and `..` escapes (`md_vfs_resolve` in `core/vfs.c`). Each process has its own descriptor table (`core/fdtable.c`) that tells apart host descriptors, in-process pipes (`core/pipe.c`), virtual `/proc` files, sockets, `epoll`, `eventfd`, `timerfd` and `memfd` objects.
+The file syscalls are in `core/sys_fs.c`. Guest paths resolve under `cfg.root` one component at a time, following symlinks and guarding against loops and `..` escapes (`pinguin_vfs_resolve` in `core/vfs.c`). Each process has its own descriptor table (`core/fdtable.c`) that tells apart host descriptors, in-process pipes (`core/pipe.c`), virtual `/proc` files, sockets, `epoll`, `eventfd`, `timerfd` and `memfd` objects.
 
 `core/vfs.c` also serves `/dev` (`null`, `zero`, `urandom`, `random`, `tty`, `stdin`, `stdout`, `stderr`, `fd/*`) and `/proc` (`/proc/self/*`, `/proc/<pid>/{exe,cwd,fd,task,maps,stat,status,cmdline,environ,limits,mountinfo}`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`, `/proc/filesystems`, `/proc/sys/kernel/*`). Opening `/proc/self/fd/N` reopens the host file with the access mode asked for, which Chromium's shared memory needs.
 
@@ -79,12 +79,12 @@ The file syscalls are in `core/sys_fs.c`. Guest paths resolve under `cfg.root` o
 
 `core/devices.c` serves two devices of Pinguin's own:
 
-- `/dev/input/event0` is a virtual Xbox 360 controller that up to 16 readers can have open at once. It answers the evdev ioctls that SDL2, SDL3, Godot, Unity, Steam Input and Wine use, and the embedding app feeds it with `md_native_set_gamepad()`.
-- `/dev/snd/controlC0` and `/dev/snd/pcmC0D0p` make up a real-time ALSA sound card (`core/sound.c`). Up to 16 playback streams are resampled and mixed in software into the app's 48 kHz stereo sink (`md_native_set_audio_sink()`). `/dev/pinguin-audio` takes raw PCM.
+- `/dev/input/event0` is a virtual Xbox 360 controller that up to 16 readers can have open at once. It answers the evdev ioctls that SDL2, SDL3, Godot, Unity, Steam Input and Wine use, and the embedding app feeds it with `pinguin_native_set_gamepad()`.
+- `/dev/snd/controlC0` and `/dev/snd/pcmC0D0p` make up a real-time ALSA sound card (`core/sound.c`). Up to 16 playback streams are resampled and mixed in software into the app's 48 kHz stereo sink (`pinguin_native_set_audio_sink()`). `/dev/pinguin-audio` takes raw PCM.
 
 ## Host calls
 
-Guest code calls native host functions registered with `md_native_set_hostcalls()`:
+Guest code calls native host functions registered with `pinguin_native_set_hostcalls()`:
 
 ```asm
 mov x16, #<index>
@@ -92,11 +92,11 @@ mov x8, #0x4d44
 svc #0
 ```
 
-`md_hostcall_frame()` moves the arguments from the Linux AAPCS64 convention to Darwin's, which packs arguments narrower than 8 bytes tightly on the stack, or to Linux's 8-byte stack slots, and calls the target through `core/hostcall_darwin.S` or `core/hostcall_linux.S`.
+`pinguin_hostcall_frame()` moves the arguments from the Linux AAPCS64 convention to Darwin's, which packs arguments narrower than 8 bytes tightly on the stack, or to Linux's 8-byte stack slots, and calls the target through `core/hostcall_darwin.S` or `core/hostcall_linux.S`.
 
 ### Fast host calls
 
-Calls the host marks fast with `md_native_set_fast_hostcalls()` skip the dispatcher. They have to be short, never block and never call back, like Vulkan command recording. The translator turns a stub's `mov x8, #0x4d44; svc #0` into a call to `md_fast_hostcall` (`core/entry_*.S`), which checks the call's mark, switches to the host's stack (and on Linux to the host's thread pointer) and calls the function with the guest's argument registers as they are. Only calls whose arguments all travel in registers, none narrower than 32 bits, are made this way, since Linux and Darwin pass those alike. Any other call returns a refusal and the block exits as it does for any `svc`.
+Calls the host marks fast with `pinguin_native_set_fast_hostcalls()` skip the dispatcher. They have to be short, never block and never call back, like Vulkan command recording. The translator turns a stub's `mov x8, #0x4d44; svc #0` into a call to `pinguin_fast_hostcall` (`core/entry_*.S`), which checks the call's mark, switches to the host's stack (and on Linux to the host's thread pointer) and calls the function with the guest's argument registers as they are. Only calls whose arguments all travel in registers, none narrower than 32 bits, are made this way, since Linux and Darwin pass those alike. Any other call returns a refusal and the block exits as it does for any `svc`.
 
 ## OpenGL ES and EGL
 
@@ -108,7 +108,7 @@ Calls the host marks fast with `md_native_set_fast_hostcalls()` skip the dispatc
 
 Vulkan is forwarded the same way (`vk/`). `vk/gen.py` reads `vulkan_core.h` and generates the entry points of a guest `libvulkan.so.1` that acts as both the loader and the driver. `vk/host_vk.c` resolves them in the host's Vulkan: KosmicKrisp on Metal 4 on iOS, built with the patches in `tools/kosmickrisp/patches/`, or the Linux loader with lavapipe on the Linux test host.
 
-Structures, handles and mapped memory pass through unchanged, since guest pointers are host pointers. Allocation callbacks are dropped (`vk/guest_vulkan.c`). `VK_EXT_debug_report` and `VK_EXT_debug_utils` belong to the guest library (`vk/guest_debug.c`), as a Linux loader provides them; callbacks are accepted and never called. `md_vk_host_table()` returns one table with both the GLES and the Vulkan hostcalls.
+Structures, handles and mapped memory pass through unchanged, since guest pointers are host pointers. Allocation callbacks are dropped (`vk/guest_vulkan.c`). `VK_EXT_debug_report` and `VK_EXT_debug_utils` belong to the guest library (`vk/guest_debug.c`), as a Linux loader provides them; callbacks are accepted and never called. `pinguin_vk_host_table()` returns one table with both the GLES and the Vulkan hostcalls.
 
 `vkGetDeviceProcAddr` asks the host what the device has, and doesn't hand out functions of extensions the device didn't enable, since a Linux loader's entry point for one of those jumps to nothing. A Linux loader also exports only some functions, so the host table takes the others from `vkGetInstanceProcAddr` once an instance exists.
 
@@ -118,7 +118,7 @@ Structures, handles and mapped memory pass through unchanged, since guest pointe
 
 ### Presenting straight to the screen
 
-A swapchain whose window fills the X screen skips the X server. Once the queue is past the present's semaphores, `mdh_vk_present` hands the image to the host, which takes its Metal texture from KosmicKrisp (`vkGetMemoryMetalHandleEXT`) and passes it to the app's presenter (`md_native_set_presenter`). On iOS the presenter is `Screen` (`ios/Engine/Screen.m`): the GPU copies the texture into its `CAMetalLayer` drawable, and the call returns once the copy is done, so the guest may draw into the image again. An sRGB swapchain texture is read through a `BGRA8Unorm` view of itself, so it takes the same path. Without a presenter (`mdlinux`), or for a texture the presenter can't take, the swapchain puts its frames into the X window. Presentation is paced to the screen's refresh rate (`MD_DISPLAY_HZ`, up to 120 Hz with ProMotion), with optional FSR 1.0 or MetalFX spatial scaling and frame generation.
+A swapchain whose window fills the X screen skips the X server. Once the queue is past the present's semaphores, `hostcall_vk_present` hands the image to the host, which takes its Metal texture from KosmicKrisp (`vkGetMemoryMetalHandleEXT`) and passes it to the app's presenter (`pinguin_native_set_presenter`). On iOS the presenter is `Screen` (`ios/Engine/Screen.m`): the GPU copies the texture into its `CAMetalLayer` drawable, and the call returns once the copy is done, so the guest may draw into the image again. An sRGB swapchain texture is read through a `BGRA8Unorm` view of itself, so it takes the same path. Without a presenter (`pinguin-linux`), or for a texture the presenter can't take, the swapchain puts its frames into the X window. Presentation is paced to the screen's refresh rate (`PINGUIN_DISPLAY_HZ`, up to 120 Hz with ProMotion), with optional FSR 1.0 or MetalFX spatial scaling and frame generation.
 
 ## Desktop OpenGL
 
@@ -130,7 +130,7 @@ Guest Mesa draws desktop OpenGL on the Vulkan above with its zink driver, so it 
 
 ## Running FEX's code natively
 
-x86-64 programs run under FEX, an AArch64 Linux program that compiles x86 code into AArch64 code at run time. Translating FEX's output again would send every indirect branch and return through `md_lookup`, so with `MD_NATIVE_FEX_JIT=native` the CPU runs it directly (`core/jitpool.c`). Pinguin's FEX ([github.com/raph559/FEX](https://github.com/raph559/FEX), branch `pinguin`) asks for its code memory through a private system call, `0x4d46` (`FEXCore/Utils/JITMemory.h` in the fork):
+x86-64 programs run under FEX, an AArch64 Linux program that compiles x86 code into AArch64 code at run time. Translating FEX's output again would send every indirect branch and return through `pinguin_lookup`, so with `PINGUIN_NATIVE_FEX_JIT=native` the CPU runs it directly (`core/jitpool.c`). Pinguin's FEX ([github.com/raph559/FEX](https://github.com/raph559/FEX), branch `pinguin`) asks for its code memory through a private system call, `0x4d46` (`FEXCore/Utils/JITMemory.h` in the fork):
 
 | Op | Meaning |
 | --- | --- |
@@ -141,14 +141,14 @@ x86-64 programs run under FEX, an AArch64 Linux program that compiles x86 code i
 | 4 | Registers FEX's compiler counters for the periodic report |
 | 5 | Queries or lazily reserves the process's 4 GiB-aligned backing region for addresses below 4 GiB (`p->low_base`) |
 
-The memory is the end of the translator's region (`md_cache_init`), because iOS's debugger authorises one region per launch.
+The memory is the end of the translator's region (`pinguin_cache_init`), because iOS's debugger authorises one region per launch.
 
-Translated code enters FEX's code through md_lookup's table, which maps a place in FEX's code to itself, but only a place right after a `bl` or `blr`: a return lands there, and x16/x17 hold nothing across it. Every other entry comes from the dispatch loop and is exact. `md_native_resume` loads every register from the context (on Darwin through an exception at a trap load), because FEX keeps x86 registers in x16/x17. A guest `br` or `blr` looks up through `md_lookup_br`, which goes back to the loop instead of jumping into FEX's code.
+Translated code enters FEX's code through pinguin_lookup's table, which maps a place in FEX's code to itself, but only a place right after a `bl` or `blr`: a return lands there, and x16/x17 hold nothing across it. Every other entry comes from the dispatch loop and is exact. `pinguin_native_resume` loads every register from the context (on Darwin through an exception at a trap load), because FEX keeps x86 registers in x16/x17. A guest `br` or `blr` looks up through `pinguin_lookup_br`, which goes back to the loop instead of jumping into FEX's code.
 
-FEX's code calls out through thunks (op 3), which enter `md_lookup` like an indirect branch of translated code. Any other jump out of FEX's code faults on fetch, since its targets are never executable on the host, and leaves with every register saved.
+FEX's code calls out through thunks (op 3), which enter `pinguin_lookup` like an indirect branch of translated code. Any other jump out of FEX's code faults on fetch, since its targets are never executable on the host, and leaves with every register saved.
 
 A fault in FEX's code leaves through the fault handlers with the raw pc, so the guest's handler sees exactly the state FEX's code had. A thread asked to leave guest code while it is in FEX's code is moved out by a kicker thread.
 
 `fork` saves and restores FEX's code memory with the rest of the parent's memory, and cleans the instruction cache over what it puts back. Memory handed out again is cleaned too: Linux does that for new executable memory, and FEX relies on it.
 
-When FEX's buffer fills, it starts a new one and sends every thread out of the older ones, which go back to Pinguin once no thread holds them (a thread asleep in a system call still does). With no room left, FEX takes a smaller buffer, then memory of its own, which Pinguin translates. `MD_NATIVE_JIT_DUAL=1` gives the Linux test host iOS's two views of JIT memory, and `tests/test_native_jit.py` with `tests/guest/nativejit.c` checks the contract.
+When FEX's buffer fills, it starts a new one and sends every thread out of the older ones, which go back to Pinguin once no thread holds them (a thread asleep in a system call still does). With no room left, FEX takes a smaller buffer, then memory of its own, which Pinguin translates. `PINGUIN_NATIVE_JIT_DUAL=1` gives the Linux test host iOS's two views of JIT memory, and `tests/test_native_jit.py` with `tests/guest/nativejit.c` checks the contract.

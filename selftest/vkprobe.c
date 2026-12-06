@@ -44,7 +44,7 @@ static int check_zink(void) {
     vkDestroyInstance(instance, NULL);
     printf("vkprobe: zink is offered robustBufferAccess2: %u, geometry shaders: %u, host image copies: %u/%u\n",
            robustness.robustBufferAccess2, features.features.geometryShader, copies.hostImageCopy, listed);
-    const char *driver = getenv("MD_VK_DRIVER");
+    const char *driver = getenv("PINGUIN_VK_DRIVER");
     if (driver && !strcmp(driver, "kosmickrisp"))
         return robustness.robustBufferAccess2 != VK_FALSE || copies.hostImageCopy != VK_FALSE || listed;
     return robustness.robustBufferAccess2 != VK_FALSE || features.features.geometryShader != VK_FALSE ||

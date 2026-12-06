@@ -1,4 +1,4 @@
-// Static guest without libc: calls the test host functions `mdlinux --test-hostcalls` registers and prints
+// Static guest without libc: calls the test host functions `pinguin-linux --test-hostcalls` registers and prints
 // "HOSTCALL ok" when every result matches the same computation done here.
 #include <stdint.h>
 

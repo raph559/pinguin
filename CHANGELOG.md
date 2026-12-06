@@ -9,34 +9,37 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - `ios/tools/package.py` keeps the helpers an app's packager calls (`apple_sdk()`, `ios_compiler()`, `guest_root()`, `embed_graphics()`, `mesa_digest()`) and `--check`, which compiles `ios/Engine` and the engine for iOS and writes nothing. `--version`, `--build`, `--mesa` and `--stock-mesa` are gone.
 - `tools/session.py` builds the RFB client from `ios/Engine/RFB.c` instead of a path outside the repository.
 - Pinguin's files in the guest root are under `/opt/pinguin`, and Mesa is built with that prefix. The guest's host name is `pinguin` and `uname` reports `6.6.0-pinguin`.
-- The build cache is `~/.cache/pinguin` (`MD_NATIVE_CACHE`), with downloaded packages and images in its `downloads/`.
+- The build cache is `~/.cache/pinguin` (`PINGUIN_NATIVE_CACHE`), with downloaded packages and images in its `downloads/`.
 - `tools/host-toolchain.sh` skips the guest root when its image is missing, and `tools/bench-world/bench_world.py` writes to the cache by default.
 - `tools/mesa/build-mesa.sh --release` builds the Mesa the app ships, as `mesa-pinguin-release.tar`. Its `Mesa-source.txt` lists each zink patch applied from `tools/mesa/patches/`.
 - The x86 tests run as soon as the app is installed. Until Steam installs its Linux runtime, the x86 cube, the x86 halves of the Vulkan and OpenGL tests and the FEX test use Pinguin's own x86 root, which now has Debian's `bash`, `uname`, `openssl`, `python3`, `vkcube` and `vulkaninfo` in `/opt/tests` with the libraries only they use (38 MB instead of 14 MB). With Steam's runtime installed they run as before.
 - The FEX test says when it skips the Unity game, and the OpenGL test says whether FEX or the x86 root is missing.
 - Logs start with the app's name and version from its `Info.plist`, then the Pinguin commit (`Pinguin.version`, written by `guest_root()`). The JIT message names the app.
+- Renamed the API and its tools. The header is `include/pinguin.h`. Functions and types take `pinguin_` instead of `md_` (`pinguin_native_run`, `pinguin_rfb_new`), macros and environment variables `PINGUIN_` instead of `MD_` (`PINGUIN_NATIVE_CACHE`, `PINGUIN_NATIVE_TRACE_ERRORS`, `PINGUIN_ZINK_EAGER_FLUSH`, `PINGUIN_KK_NO_ARCHIVE`), and the guest stubs' host entry points `hostcall_` instead of `mdh_`. `MDRFB` and `MDFrame` are `PinguinRFB` and `PinguinFrame`. The Linux runner is `pinguin-linux`, and log lines start with `PINGUIN` instead of `MD NATIVE`.
+- The Mesa the app ships carries Mesa's per-program defaults (`share/drirc.d`) and an empty `etc/drirc`, which Mesa had reported missing.
+- The x86 crash reporter is preloaded through FEX's `Env` option, so only x86 programs load it. ARM64 programs in an x86 session, FEX among them, had each printed that they could not preload it.
 
 ## 1.0.0 (2026-12-06)
 
 ### Linux layer
 
 - Added `futex_waitv` (449), with cross-process futex keys on file-backed `MAP_SHARED` mappings, for Wine's `fsync`.
-- `md_eventfd` handles survive being passed with `SCM_RIGHTS` over `AF_UNIX` sockets, for Wine's `esync`.
+- `pinguin_eventfd` handles survive being passed with `SCM_RIGHTS` over `AF_UNIX` sockets, for Wine's `esync`.
 - Added `process_vm_readv`, `process_vm_writev`, `preadv`, `pwritev`, `preadv2`, `pwritev2`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `kcmp` (`KCMP_FILE`) and the `prctl` options `PR_SET_TIMERSLACK`, `PR_GET_TIMERSLACK` and `PR_SET_VMA`. Pinguin now has 209 Linux AArch64 syscalls.
-- `MD_MAX_FDS` and the guest's `RLIMIT_NOFILE` are 4096. The host's `RLIMIT_NOFILE` is raised up to 10240.
-- On hosts that forbid mappings below 4 GiB (iOS, or Linux with `MD_NATIVE_EMULATE_LOW4G=1`), Pinguin backs low `MAP_FIXED` and `MAP_32BIT` mappings with a 4 GiB-aligned region, and both Pinguin and FEX translate those addresses. Non-PIE x86 programs and Mono's JIT run this way.
+- `PINGUIN_MAX_FDS` and the guest's `RLIMIT_NOFILE` are 4096. The host's `RLIMIT_NOFILE` is raised up to 10240.
+- On hosts that forbid mappings below 4 GiB (iOS, or Linux with `PINGUIN_NATIVE_EMULATE_LOW4G=1`), Pinguin backs low `MAP_FIXED` and `MAP_32BIT` mappings with a 4 GiB-aligned region, and both Pinguin and FEX translate those addresses. Non-PIE x86 programs and Mono's JIT run this way.
 - Non-fixed `mmap` hints below 4 GiB are honoured inside that region.
 - The address space a program sees has a power-of-two top, as on Linux, at or above the host's real top (`linux_va_top`). On an iPad without the increased memory limit, FEX had settled on 36 bits and Minecraft crashed when Java ran out of room.
-- `md_native_set_paused` parks every guest thread when the app leaves the foreground. Before, only Vulkan submissions stopped and iOS killed the app for using CPU in the background.
-- `md_native_prepare` reserves and authorises the code memory as the app opens, while a debugger is attached. Before, StikDebug could run a core flat out until iOS killed it, and the first Play then crashed.
+- `pinguin_native_set_paused` parks every guest thread when the app leaves the foreground. Before, only Vulkan submissions stopped and iOS killed the app for using CPU in the background.
+- `pinguin_native_prepare` reserves and authorises the code memory as the app opens, while a debugger is attached. Before, StikDebug could run a core flat out until iOS killed it, and the first Play then crashed.
 - `setpriority` and `getpriority` map nice values to QoS classes (`QOS_CLASS_BACKGROUND` on the efficiency cores from nice 10). Added `/proc/<pid>/comm`, the nice value in `/proc/<pid>/stat`, and `/proc/stat`.
 - The root has an `/etc/hosts` naming localhost and the machine.
 
 ### ARM64 translator
 
-- Guest calls and returns use the host's return predictor: `bl` and `blr` become a host `bl` over a landing, and `ret` goes through `md_lookup_ret`. Every return used to share one mostly mispredicted indirect branch.
-- Host calls marked fast (`vkCmd*` and descriptor updates) are made straight from translated code (`md_fast_hostcall`) instead of through the dispatcher, which Minecraft went through about 200,000 times a second. `MD_TEST_SLOW_HOSTCALLS=1` turns this off in `mdlinux`.
-- Blocks carry fewer added words: the context arrives in `x16`, check entries take 4 words instead of 16 on 73% of the Minecraft bench's blocks, and addresses within 4 GiB use `adrp`. `MD_NATIVE_FAST_CHECKS=0` and `MD_NATIVE_FAR_ADDRESSES=1` turn the last two off.
+- Guest calls and returns use the host's return predictor: `bl` and `blr` become a host `bl` over a landing, and `ret` goes through `pinguin_lookup_ret`. Every return used to share one mostly mispredicted indirect branch.
+- Host calls marked fast (`vkCmd*` and descriptor updates) are made straight from translated code (`pinguin_fast_hostcall`) instead of through the dispatcher, which Minecraft went through about 200,000 times a second. `PINGUIN_TEST_SLOW_HOSTCALLS=1` turns this off in `pinguin-linux`.
+- Blocks carry fewer added words: the context arrives in `x16`, check entries take 4 words instead of 16 on 73% of the Minecraft bench's blocks, and addresses within 4 GiB use `adrp`. `PINGUIN_NATIVE_FAST_CHECKS=0` and `PINGUIN_NATIVE_FAR_ADDRESSES=1` turn the last two off.
 - Fixed a literal load into `xzr`, which was translated to `ldr xzr, [sp]`.
 - The profiler splits the translator's added words by kind and samples threads from 5% of a core, so Mesa's threads show up.
 
@@ -56,7 +59,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 - KosmicKrisp, built from Mesa in `tools/kosmickrisp/`, is the only Vulkan driver, and MoltenVK is removed. In the Minecraft bench at 120 Hz on an iPhone 16 Pro, KosmicKrisp averaged 117.8 fps against 118.1 on MoltenVK.
 - On KosmicKrisp, zink converts quads and triangle fans on the CPU and uses the first vertex as the provoking vertex, so it no longer breaks Metal render passes with compute work. As with MoltenVK, a flat-shaded face can take another vertex's value.
-- Zink uses descriptor pools instead of push descriptors (`MD_ZINK_PUSH_DESCRIPTORS=1` brings them back). It no longer sets the image usage bits that turned off Apple's lossless framebuffer compression.
+- Zink uses descriptor pools instead of push descriptors (`PINGUIN_ZINK_PUSH_DESCRIPTORS=1` brings them back). It no longer sets the image usage bits that turned off Apple's lossless framebuffer compression.
 - KosmicKrisp keeps a Metal 4 binary archive and Mesa's disk shader cache between runs. On a warm start of Upload Labs (Godot 4.7.2), 190 `vkCreateComputePipelines` calls took 43 ms, against 375 ms on MoltenVK.
 - KosmicKrisp's permanent scratch heap is 8 MiB instead of 128 MiB (`KK_HEAP_SIZE_MB` overrides it). It also caches up to 256 `MTLLibrary` objects and keeps 64 archive slots instead of 12.
 - KosmicKrisp batches command buffers per `vkQueueSubmit`. Under zink at 120 fps that cut Metal 4 commits from 719 to 240 a second.
@@ -70,16 +73,16 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 ### Display and frame generation
 
-- Windows can be resized during a session. `md_native_x11_resize` resizes the X screen through RANDR, Vulkan swapchains return `VK_ERROR_OUT_OF_DATE_KHR` when the window changes size, EGL window surfaces follow the window, and the RFB client handles `DesktopSize`.
+- Windows can be resized during a session. `pinguin_native_x11_resize` resizes the X screen through RANDR, Vulkan swapchains return `VK_ERROR_OUT_OF_DATE_KHR` when the window changes size, EGL window surfaces follow the window, and the RFB client handles `DesktopSize`.
 - A session in landscape uses the whole display, past the safe area.
 - Render scale has presets named after DLSS's: Native 100%, Ultra Quality 77%, Quality 66.7%, Balanced 58%, Performance 50% and Ultra Performance 33.3%.
 - A frame rendered smaller than the screen is scaled with MetalFX (spatial), FSR 1.0 (EASU and RCAS in one compute dispatch), a contrast-adaptive sharpen pass before the display's stretch, or the display's stretch alone. MetalFX and FSR write at most 75% of the display's width and height (1966x904 on an iPhone 16 Pro).
 - The Metal presenter generates frames between the game's frames from the motion it finds between them (`FrameGen`), with x2, x3, x4 and auto multipliers and three presets (Performance, Balanced, Quality). It works on 60 Hz screens too, and the multiplier never takes the game under 10 fps (`PinguinFactor`).
 - The motion search reaches 288 px. A made frame that matches badly is replaced by the later game frame.
 - Balanced takes 1.35 ms per made frame, back to back, at 1310x602 on an iPhone 16 Pro.
-- The shown rate can be the screen's, 80, 60 or 30 a second, and with frame generation the game is paced to that rate divided by the multiplier (`md_native_set_pace` changes the pace while it runs). With made frames off, the game is paced to the shown rate.
+- The shown rate can be the screen's, 80, 60 or 30 a second, and with frame generation the game is paced to that rate divided by the multiplier (`pinguin_native_set_pace` changes the pace while it runs). With made frames off, the game is paced to the shown rate.
 - Frame pacing spaces frames evenly when the rate divides the screen's refresh (60 on 120 Hz is 16.7 ms each), and the presenter no longer holds a game under its own rate.
-- Zink presents on the game's thread (`ZINK_DEBUG=rp,flushsync`), and the app asks the game to start a frame later when shown frames queue up (`md_native_delay_pace`). With x2, a game frame now reaches the screen in 43.9 to 54.6 ms instead of 51 to 68 ms.
+- Zink presents on the game's thread (`ZINK_DEBUG=rp,flushsync`), and the app asks the game to start a frame later when shown frames queue up (`pinguin_native_delay_pace`). With x2, a game frame now reaches the screen in 43.9 to 54.6 ms instead of 51 to 68 ms.
 - `KeepUp` fills idle GPU time with small spin work so iOS keeps the GPU clock up, aiming at about 92% busy and filling more while the game misses its pace.
 - The HUD overlay shows FPS, frame intervals, process RAM, GPU time and thermal state, with 30 s graphs.
 
@@ -88,11 +91,11 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - ALSA mixes up to 16 streams in software into the 48 kHz stereo output. A second open of `/dev/snd/pcmC0D0p` used to fail with `EBUSY`.
 - Fixed a deadlock on iOS where the ALSA readiness socket blocked in `send(..., MSG_DONTWAIT)` and the program could not exit. The internal socketpairs (sound, gamepad, eventfd, timerfd) stay `O_NONBLOCK`.
 - The controller switches faster between menu (pointer free) and game (pointer captured), and needs two probes in a row before it leaves captured mode, so a jump no longer turns into a click.
-- Fixed stuck mouse buttons on those switches and on focus loss, and added `md_native_x11_pointer_buttons`, a stuck-button watchdog and trigger rest calibration. Controller state is released when a session stops.
+- Fixed stuck mouse buttons on those switches and on focus loss, and added `pinguin_native_x11_pointer_buttons`, a stuck-button watchdog and trigger rest calibration. Controller state is released when a session stops.
 
 ### Steam
 
-- Steam's Play button starts x86 games. `core/loader.c` dispatches x86-64 and i386 ELF files to an interpreter as `binfmt_misc` does (`md_native_set_x86_interp`, `MD_NATIVE_X86_INTERP`) and redirects `execve` by path suffix (`md_native_add_exec_redirect`, `MD_NATIVE_EXEC_REDIRECT`).
+- Steam's Play button starts x86 games. `core/loader.c` dispatches x86-64 and i386 ELF files to an interpreter as `binfmt_misc` does (`pinguin_native_set_x86_interp`, `PINGUIN_NATIVE_X86_INTERP`) and redirects `execve` by path suffix (`pinguin_native_add_exec_redirect`, `PINGUIN_NATIVE_EXEC_REDIRECT`).
 - `steam/compat-exec` unwraps Valve's `fex-compat-tool`, the Steam Linux Runtime entry points and `pressure-vessel-wrap` without changing Steam's files on disk. `steam/x86-exec` sets up Pinguin's FEX, the thunks, Mesa, ALSA and the virtual Xbox 360 pad.
 - `steam/x86-exec` links `$STEAM_COMPAT_DATA_PATH/fex-emu/Server` to Pinguin's `FEXServer` directory and removes Valve's stale `Config.json` there.
 - A Steam session assembles `SteamLinuxRuntime_4` into `/home/deck/.fexroot` when it is installed, and falls back to `/opt/pinguin/x86root`. `FEXServer` stays up for 24 hours of idle time instead of 60 s.
@@ -107,15 +110,15 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 ## 0.3.0 (2026-12-01)
 
-- The CPU runs FEX's generated code directly instead of through Pinguin's translator (`MD_NATIVE_FEX_JIT=native`). Only FEX's own C++ is still translated. In Minecraft, FEX's compiling went from 23 to 69% of a core to 1 to 6%.
+- The CPU runs FEX's generated code directly instead of through Pinguin's translator (`PINGUIN_NATIVE_FEX_JIT=native`). Only FEX's own C++ is still translated. In Minecraft, FEX's compiling went from 23 to 69% of a core to 1 to 6%.
 - Pinguin hands FEX its code memory through a private syscall (`0x4d46`). The region the debugger authorises at start is split into 112 MiB for the translator and 272 MiB for FEX.
 - `fork` saves and restores FEX's code memory. A child used to compile into its parent's buffers.
 - Threads can be made to leave FEX's code (`SIGPWR` on Linux, `thread_set_state` on Darwin).
-- `MD_NATIVE_JIT_DUAL=1` reproduces iOS's separate write and execute views of code memory on a PC.
+- `PINGUIN_NATIVE_JIT_DUAL=1` reproduces iOS's separate write and execute views of code memory on a PC.
 - In the FEX fork, code buffers come from the host, start at 128 MiB, and calls from FEX's code to FEX's functions and to host thunks go through thunks. Minecraft used to leave FEX's code by a fault some 30,000 times a second.
 - FEX compiles blocks of at most 100 x86 instructions (`FEX_MAXINST=100`). Java's compilers had FEX recompiling 18 to 40 MiB of code every 10 s.
-- Guest Vulkan presentation follows the screen's refresh rate (`MD_DISPLAY_HZ`, 120 on ProMotion iPhones).
-- A Vulkan window that fills the X screen goes straight from the GPU to the display (`md_native_set_presenter`) instead of through four CPU copies.
+- Guest Vulkan presentation follows the screen's refresh rate (`PINGUIN_DISPLAY_HZ`, 120 on ProMotion iPhones).
+- A Vulkan window that fills the X screen goes straight from the GPU to the display (`pinguin_native_set_presenter`) instead of through four CPU copies.
 - The X screen takes the phone's shape and full resolution (2622x1206 on an iPhone 16 Pro).
 
 ## Before 0.3.0
@@ -123,10 +126,10 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - Pinguin became its own repository, under the Apache-2.0 license.
 - AArch64 block translator that rewrites `svc`, `tpidr_el0`, `mrs` of EL1 ID registers, `x18` and PC-relative addressing, with direct block chaining and a 4096-entry indirect lookup table.
 - Darwin host backend with dual-mapped RW/RX JIT memory (`mach_vm_remap`), StikDebug's `brk #0x69` authorization on iOS 26 and later, and Mach exception handling.
-- Linux host backend with `MD_NATIVE_PAGE_SIZE=16384` to reproduce iOS's 16 KiB pages.
+- Linux host backend with `PINGUIN_NATIVE_PAGE_SIZE=16384` to reproduce iOS's 16 KiB pages.
 - 4 KiB guest mappings on 16 KiB hosts, with code-write detection and per-page block invalidation.
 - Translated code never accesses memory through `sp`, so guest code can run with a misaligned `sp`, as pixman's NEON functions do.
-- 180 Linux AArch64 syscalls, in-process `fork` (`MD_NATIVE_LAZY_FORK=1` for a copy-on-write snapshot) and `execve`.
+- 180 Linux AArch64 syscalls, in-process `fork` (`PINGUIN_NATIVE_LAZY_FORK=1` for a copy-on-write snapshot) and `execve`.
 - A virtual filesystem with a synthesized `/proc` and `/dev`.
 - Hostcall ABI (`x8 = 0x4d44`) with 945 generated OpenGL ES and EGL stubs (`gl/`), and a guest `libvulkan.so.1` forwarding to the host's Vulkan (`vk/`).
 - A test app in `ios/` (self-test, Mines, GL gears over ANGLE).

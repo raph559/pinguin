@@ -135,7 +135,7 @@ static uint32_t find_type(struct module *m, uint32_t op, uint32_t first, uint32_
     return 0;
 }
 
-uint32_t *md_spirv_merge_inputs(const uint32_t *code, size_t words, size_t *merged_words) {
+uint32_t *pinguin_spirv_merge_inputs(const uint32_t *code, size_t words, size_t *merged_words) {
     if (words < 5 || code[0] != 0x07230203) return NULL;
     struct module m = {.code = code, .words = words, .bound = code[3]};
     if (m.bound > (1u << 22) || !(m.made = calloc(m.bound, sizeof(*m.made)))) return NULL;

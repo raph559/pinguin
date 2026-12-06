@@ -27,18 +27,18 @@ extern kern_return_t mach_vm_remap(vm_map_t target_task, mach_vm_address_t *targ
                                    boolean_t copy, vm_prot_t *cur_protection, vm_prot_t *max_protection,
                                    vm_inherit_t inheritance);
 
-size_t md_host_ctx_offset;
-const int md_host_ctx_register_ro = 1;
+size_t pinguin_host_ctx_offset;
+const int pinguin_host_ctx_register_ro = 1;
 static pthread_key_t ctx_key;
 static pthread_once_t key_once = PTHREAD_ONCE_INIT;
 
 static void make_key(void) {
     pthread_key_create(&ctx_key, NULL);
     // Darwin's TSD array starts at TPIDRRO_EL0 (low 3 bits masked); a key indexes it directly.
-    md_host_ctx_offset = (size_t)ctx_key * sizeof(void *);
+    pinguin_host_ctx_offset = (size_t)ctx_key * sizeof(void *);
 }
 
-void md_host_bind_ctx(void *ctx) {
+void pinguin_host_bind_ctx(void *ctx) {
     pthread_once(&key_once, make_key);
     pthread_setspecific(ctx_key, ctx);
 }
@@ -59,28 +59,28 @@ static void prepare_jit_region(mach_vm_address_t addr, size_t len) {
     __asm__ volatile("mov x0, %0\n mov x1, %1\n brk #0x69" : : "r"(addr), "r"(len) : "x0", "x1");
 }
 
-int md_host_jit_reserve(size_t size, md_jit_region *out) {
+int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
     pthread_once(&key_once, make_key);
     int first_prot = PROT_READ | PROT_WRITE;
     if (__builtin_available(iOS 26, *)) first_prot = PROT_READ | PROT_EXEC;
-    void *rw = md_host_map_anywhere(size, 0, 0, first_prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (rw == MAP_FAILED) return -md_host_errno_to_linux(errno);
-    mach_vm_address_t rx = md_host_va_bottom();
+    void *rw = pinguin_host_map_anywhere(size, 0, 0, first_prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (rw == MAP_FAILED) return -pinguin_host_errno_to_linux(errno);
+    mach_vm_address_t rx = pinguin_host_va_bottom();
     vm_prot_t cur, max;
     kern_return_t kr = mach_vm_remap(mach_task_self(), &rx, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
                                      (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE);
-    if (kr != KERN_SUCCESS) { munmap(rw, size); return -MD_ENOMEM; }
+    if (kr != KERN_SUCCESS) { munmap(rw, size); return -PINGUIN_ENOMEM; }
     if (mprotect((void *)(uintptr_t)rx, size, PROT_READ | PROT_EXEC)) {
         munmap((void *)(uintptr_t)rx, size);
         munmap(rw, size);
-        return -MD_EACCES;
+        return -PINGUIN_EACCES;
     }
     if (__builtin_available(iOS 26, *)) {
         if (debugger_attached()) prepare_jit_region(rx, size);
         if (mprotect(rw, size, PROT_READ | PROT_WRITE)) {
             munmap((void *)(uintptr_t)rx, size);
             munmap(rw, size);
-            return -MD_EACCES;
+            return -PINGUIN_EACCES;
         }
     }
     out->rw = rw;
@@ -89,11 +89,11 @@ int md_host_jit_reserve(size_t size, md_jit_region *out) {
     return 0;
 }
 
-int md_host_jit_alias(size_t size, md_jit_region *out) { return md_host_jit_reserve(size, out); }
+int pinguin_host_jit_alias(size_t size, pinguin_jit_region *out) { return pinguin_host_jit_reserve(size, out); }
 
 // Through a second mapping of the same pages, made writable for the moment: the guest's mapping keeps its protection
 // all along, so a write another thread makes meanwhile to the protected part still faults.
-int md_host_write_through(uint64_t addr, const void *data, size_t len) {
+int pinguin_host_write_through(uint64_t addr, const void *data, size_t len) {
     static int works = -1;  // the first write is read back through the guest's mapping
     if (!works) return -1;
     uint64_t page_size = (uint64_t)getpagesize(), page = addr & ~(page_size - 1);
@@ -120,7 +120,7 @@ int md_host_write_through(uint64_t addr, const void *data, size_t len) {
     if (!r && works < 0) {
         works = !memcmp((const void *)(uintptr_t)addr, data, len);
         if (!works) {
-            static const char line[] = "MD NATIVE write through a second mapping did not reach the first: off\n";
+            static const char line[] = "PINGUIN write through a second mapping did not reach the first: off\n";
             ssize_t ignored = write(2, line, sizeof(line) - 1);
             (void)ignored;
             return -1;
@@ -129,7 +129,7 @@ int md_host_write_through(uint64_t addr, const void *data, size_t len) {
     return r;
 }
 
-uint64_t md_host_sample_pc(pthread_t thread, uint64_t *x28) {
+uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28) {
     if (x28) *x28 = 0;
     if (!thread || pthread_equal(thread, pthread_self())) return 0;
     mach_port_t port = pthread_mach_thread_np(thread);
@@ -143,7 +143,7 @@ uint64_t md_host_sample_pc(pthread_t thread, uint64_t *x28) {
     return pc;
 }
 
-bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap) {
+bool pinguin_host_describe_host_pc(uint64_t pc, char *out, size_t cap) {
     Dl_info info;
     if (!dladdr((const void *)(uintptr_t)pc, &info) || !info.dli_fname) return false;
     const char *name = strrchr(info.dli_fname, '/');
@@ -155,7 +155,7 @@ bool md_host_describe_host_pc(uint64_t pc, char *out, size_t cap) {
     return true;
 }
 
-uint64_t md_host_thread_cpu_ns(pthread_t thread) {
+uint64_t pinguin_host_thread_cpu_ns(pthread_t thread) {
     thread_basic_info_data_t info;
     mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
     if (!thread || thread_info(pthread_mach_thread_np(thread), THREAD_BASIC_INFO, (thread_info_t)&info, &n) != KERN_SUCCESS)
@@ -164,40 +164,40 @@ uint64_t md_host_thread_cpu_ns(pthread_t thread) {
            ((uint64_t)info.user_time.microseconds + (uint64_t)info.system_time.microseconds) * 1000u;
 }
 
-void md_host_jit_flush(void *rx, size_t len) {
+void pinguin_host_jit_flush(void *rx, size_t len) {
     sys_icache_invalidate(rx, len);
 }
 
-size_t md_host_page_size(void) {
+size_t pinguin_host_page_size(void) {
     return (size_t)getpagesize();
 }
 
 // ---- constants ----
 
-int md_host_errno_to_linux(int e) {
+int pinguin_host_errno_to_linux(int e) {
     switch (e) {
-    case EAGAIN: return MD_EAGAIN;
-    case EDEADLK: return MD_EDEADLK;
-    case ENAMETOOLONG: return MD_ENAMETOOLONG;
-    case ENOTEMPTY: return MD_ENOTEMPTY;
-    case ELOOP: return MD_ELOOP;
-    case ENOSYS: return MD_ENOSYS;
-    case ETIMEDOUT: return MD_ETIMEDOUT;
-    case ECONNREFUSED: return MD_ECONNREFUSED;
-    case EINPROGRESS: return MD_EINPROGRESS;
-    case EALREADY: return MD_EALREADY;
-    case ENOTSOCK: return MD_ENOTSOCK;
-    case EADDRINUSE: return MD_EADDRINUSE;
-    case ECONNRESET: return MD_ECONNRESET;
-    case ENOBUFS: return MD_ENOBUFS;
-    case EISCONN: return MD_EISCONN;
-    case ENOTCONN: return MD_ENOTCONN;
-    case EOVERFLOW: return MD_EOVERFLOW;
-    case ENODATA: return MD_ENODATA;
-    case ENOATTR: return MD_ENODATA;  // a missing extended attribute
-    case ETIME: return MD_ETIME;
-    case EOPNOTSUPP: return MD_EOPNOTSUPP;
-    case ENOTSUP: return MD_EOPNOTSUPP;
+    case EAGAIN: return PINGUIN_EAGAIN;
+    case EDEADLK: return PINGUIN_EDEADLK;
+    case ENAMETOOLONG: return PINGUIN_ENAMETOOLONG;
+    case ENOTEMPTY: return PINGUIN_ENOTEMPTY;
+    case ELOOP: return PINGUIN_ELOOP;
+    case ENOSYS: return PINGUIN_ENOSYS;
+    case ETIMEDOUT: return PINGUIN_ETIMEDOUT;
+    case ECONNREFUSED: return PINGUIN_ECONNREFUSED;
+    case EINPROGRESS: return PINGUIN_EINPROGRESS;
+    case EALREADY: return PINGUIN_EALREADY;
+    case ENOTSOCK: return PINGUIN_ENOTSOCK;
+    case EADDRINUSE: return PINGUIN_EADDRINUSE;
+    case ECONNRESET: return PINGUIN_ECONNRESET;
+    case ENOBUFS: return PINGUIN_ENOBUFS;
+    case EISCONN: return PINGUIN_EISCONN;
+    case ENOTCONN: return PINGUIN_ENOTCONN;
+    case EOVERFLOW: return PINGUIN_EOVERFLOW;
+    case ENODATA: return PINGUIN_ENODATA;
+    case ENOATTR: return PINGUIN_ENODATA;  // a missing extended attribute
+    case ETIME: return PINGUIN_ETIME;
+    case EOPNOTSUPP: return PINGUIN_EOPNOTSUPP;
+    case ENOTSUP: return PINGUIN_EOPNOTSUPP;
     case EDESTADDRREQ: return 89;
     case EMSGSIZE: return 90;
     case EPROTOTYPE: return 91;
@@ -213,28 +213,28 @@ int md_host_errno_to_linux(int e) {
     case EDQUOT: return 122;
     case EILSEQ: return 84;
     case ECANCELED: return 125;
-    default: return e <= 34 ? e : MD_EIO;  // 1..34 agree between Darwin and Linux
+    default: return e <= 34 ? e : PINGUIN_EIO;  // 1..34 agree between Darwin and Linux
     }
 }
 
-int md_host_open_flags(int l) {
-    int h = l & MD_O_ACCMODE;
-    if (l & MD_O_CREAT) h |= O_CREAT;
-    if (l & MD_O_EXCL) h |= O_EXCL;
-    if (l & MD_O_NOCTTY) h |= O_NOCTTY;
-    if (l & MD_O_TRUNC) h |= O_TRUNC;
-    if (l & MD_O_APPEND) h |= O_APPEND;
-    if (l & MD_O_NONBLOCK) h |= O_NONBLOCK;
-    if (l & MD_O_DIRECTORY) h |= O_DIRECTORY;
-    if (l & MD_O_NOFOLLOW) h |= O_NOFOLLOW;
-    if (l & MD_O_CLOEXEC) h |= O_CLOEXEC;
-    if ((l & MD_O_SYNC) == MD_O_SYNC) h |= O_SYNC;
-    else if (l & MD_O_DSYNC) h |= O_DSYNC;
+int pinguin_host_open_flags(int l) {
+    int h = l & PINGUIN_O_ACCMODE;
+    if (l & PINGUIN_O_CREAT) h |= O_CREAT;
+    if (l & PINGUIN_O_EXCL) h |= O_EXCL;
+    if (l & PINGUIN_O_NOCTTY) h |= O_NOCTTY;
+    if (l & PINGUIN_O_TRUNC) h |= O_TRUNC;
+    if (l & PINGUIN_O_APPEND) h |= O_APPEND;
+    if (l & PINGUIN_O_NONBLOCK) h |= O_NONBLOCK;
+    if (l & PINGUIN_O_DIRECTORY) h |= O_DIRECTORY;
+    if (l & PINGUIN_O_NOFOLLOW) h |= O_NOFOLLOW;
+    if (l & PINGUIN_O_CLOEXEC) h |= O_CLOEXEC;
+    if ((l & PINGUIN_O_SYNC) == PINGUIN_O_SYNC) h |= O_SYNC;
+    else if (l & PINGUIN_O_DSYNC) h |= O_DSYNC;
     return h;
 }
 
-void md_host_stat_to_linux(const struct stat *s, struct md_linux_stat *out) {
-    *out = (struct md_linux_stat){
+void pinguin_host_stat_to_linux(const struct stat *s, struct pinguin_linux_stat *out) {
+    *out = (struct pinguin_linux_stat){
         .st_dev = (uint64_t)s->st_dev, .st_ino = s->st_ino, .st_mode = s->st_mode, .st_nlink = s->st_nlink,
         .st_uid = s->st_uid, .st_gid = s->st_gid, .st_rdev = (uint64_t)s->st_rdev, .st_size = s->st_size,
         .st_blksize = s->st_blksize, .st_blocks = s->st_blocks,
@@ -244,10 +244,10 @@ void md_host_stat_to_linux(const struct stat *s, struct md_linux_stat *out) {
     };
 }
 
-void md_host_stat_to_statx(const struct stat *s, struct md_linux_statx *out) {
-    struct md_linux_stat st;
-    md_host_stat_to_linux(s, &st);
-    *out = (struct md_linux_statx){
+void pinguin_host_stat_to_statx(const struct stat *s, struct pinguin_linux_statx *out) {
+    struct pinguin_linux_stat st;
+    pinguin_host_stat_to_linux(s, &st);
+    *out = (struct pinguin_linux_statx){
         .stx_mask = 0x7ff, .stx_blksize = (uint32_t)st.st_blksize, .stx_nlink = st.st_nlink, .stx_uid = st.st_uid,
         .stx_gid = st.st_gid, .stx_mode = (uint16_t)st.st_mode, .stx_ino = st.st_ino, .stx_size = (uint64_t)st.st_size,
         .stx_blocks = (uint64_t)st.st_blocks,
@@ -263,7 +263,7 @@ void md_host_stat_to_statx(const struct stat *s, struct md_linux_statx *out) {
 static pthread_mutex_t wait_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wait_cond = PTHREAD_COND_INITIALIZER;
 
-int md_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespec *timeout) {
+int pinguin_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespec *timeout) {
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     if (timeout) {
@@ -275,7 +275,7 @@ int md_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespe
     int r = 0;
     while (atomic_load(addr) == expected) {
         if (timeout) {
-            if (pthread_cond_timedwait(&wait_cond, &wait_lock, &until) == ETIMEDOUT) { r = -MD_ETIMEDOUT; break; }
+            if (pthread_cond_timedwait(&wait_cond, &wait_lock, &until) == ETIMEDOUT) { r = -PINGUIN_ETIMEDOUT; break; }
         } else {
             pthread_cond_wait(&wait_cond, &wait_lock);
         }
@@ -284,7 +284,7 @@ int md_host_wait(_Atomic uint32_t *addr, uint32_t expected, const struct timespe
     return r;
 }
 
-int md_host_wake(_Atomic uint32_t *addr, int count) {
+int pinguin_host_wake(_Atomic uint32_t *addr, int count) {
     (void)addr;
     pthread_mutex_lock(&wait_lock);
     pthread_cond_broadcast(&wait_cond);
@@ -300,7 +300,7 @@ static bool feature(const char *name) {
     return sysctlbyname(name, &value, &len, NULL, 0) == 0 && value;
 }
 
-uint64_t md_host_hwcap(void) {
+uint64_t pinguin_host_hwcap(void) {
     uint64_t h = (1ull << 0) | (1ull << 1);  // FP, ASIMD
     if (feature("hw.optional.arm.FEAT_AES")) h |= 1ull << 3;
     if (feature("hw.optional.arm.FEAT_PMULL")) h |= 1ull << 4;
@@ -327,7 +327,7 @@ uint64_t md_host_hwcap(void) {
     return h;
 }
 
-uint64_t md_host_hwcap2(void) {
+uint64_t pinguin_host_hwcap2(void) {
     uint64_t h = 0;
     if (feature("hw.optional.arm.FEAT_DPB2")) h |= 1ull << 0;
     if (feature("hw.optional.arm.FEAT_FlagM2")) h |= 1ull << 7;
@@ -337,9 +337,9 @@ uint64_t md_host_hwcap2(void) {
     return h;
 }
 
-uint64_t md_host_idreg(uint32_t sysreg) {
+uint64_t pinguin_host_idreg(uint32_t sysreg) {
     // Values built from the features above; EL1 registers trap at EL0 on Darwin.
-    uint64_t caps = md_host_hwcap(), caps2 = md_host_hwcap2();
+    uint64_t caps = pinguin_host_hwcap(), caps2 = pinguin_host_hwcap2();
     switch (sysreg) {
     case 0xc000: return 0x610f0000;                                     // MIDR_EL1: Apple
     case 0xd807: {                                                      // DCZID_EL0 is readable at EL0
@@ -412,12 +412,12 @@ typedef struct {
 } exc_reply;
 #pragma pack()
 
-bool md_cache_contains(uint64_t host_pc);
-uint64_t md_cache_guest_pc(uint64_t host_pc);
-void md_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, uint64_t *sp);
-extern uint64_t md_fault_rec[4];
-void md_common_exit(void);
-void md_fault_exit(void);
+bool pinguin_cache_contains(uint64_t host_pc);
+uint64_t pinguin_cache_guest_pc(uint64_t host_pc);
+void pinguin_cache_restore_borrowed(const void *ctx, uint64_t host_pc, uint64_t *x, uint64_t *sp);
+extern uint64_t pinguin_fault_rec[4];
+void pinguin_common_exit(void);
+void pinguin_fault_exit(void);
 
 static mach_port_t exception_port = MACH_PORT_NULL;
 static struct { mach_port_t thread; void *ctx; } bound[1024];
@@ -431,7 +431,7 @@ static void *ctx_of_thread(mach_port_t thread) {
     return ctx;
 }
 
-// A store next to code FEX protects (md_store_in_place): done here, the thread resumes after it.
+// A store next to code FEX protects (pinguin_store_in_place): done here, the thread resumes after it.
 static bool store_in_place(void *ctx, mach_port_t thread, uint64_t pc, uint64_t addr, arm_thread_state64_t *state) {
     uint32_t word = *(const uint32_t *)(uintptr_t)pc;
     uint64_t x[31], sp = __darwin_arm_thread_state64_get_sp(*state);
@@ -440,12 +440,12 @@ static bool store_in_place(void *ctx, mach_port_t thread, uint64_t pc, uint64_t 
     x[30] = (uint64_t)__darwin_arm_thread_state64_get_lr(*state);
     arm_neon_state64_t neon;
     const __uint128_t *v = NULL;
-    if (md_store_needs_vectors(word)) {
+    if (pinguin_store_needs_vectors(word)) {
         mach_msg_type_number_t n = ARM_NEON_STATE64_COUNT;
         if (thread_get_state(thread, ARM_NEON_STATE64, (thread_state_t)&neon, &n) != KERN_SUCCESS) return false;
         v = neon.__v;
     }
-    if (!md_store_in_place(ctx, word, addr, x, &sp, v)) return false;
+    if (!pinguin_store_in_place(ctx, word, addr, x, &sp, v)) return false;
     memcpy(state->__x, x, sizeof(state->__x));
     __darwin_arm_thread_state64_set_fp(*state, x[29]);
     __darwin_arm_thread_state64_set_lr_fptr(*state, (void *)(uintptr_t)x[30]);
@@ -454,17 +454,17 @@ static bool store_in_place(void *ctx, mach_port_t thread, uint64_t pc, uint64_t 
     return true;
 }
 
-extern uint64_t md_native_rec[];
-extern uint64_t md_native_lo, md_native_hi;
-void md_native_resume_trap(void);
-void md_native_fault_counted(void);
-bool md_jit_in_trampoline(uint64_t pc);
-static inline bool in_pool(uint64_t pc) { return pc - md_native_lo < md_native_hi - md_native_lo; }
+extern uint64_t pinguin_native_rec[];
+extern uint64_t pinguin_native_lo, pinguin_native_hi;
+void pinguin_native_resume_trap(void);
+void pinguin_native_fault_counted(void);
+bool pinguin_jit_in_trampoline(uint64_t pc);
+static inline bool in_pool(uint64_t pc) { return pc - pinguin_native_lo < pinguin_native_hi - pinguin_native_lo; }
 static inline bool running(const void *ctx) {
     return __atomic_load_n((const uint32_t *)((const char *)ctx + CTX_RUNNING), __ATOMIC_ACQUIRE) != 0;
 }
 
-// Leaves guest code through md_fault_exit with the record given, as the exit stubs would: the registers it does not
+// Leaves guest code through pinguin_fault_exit with the record given, as the exit stubs would: the registers it does not
 // save itself go into the context, and the guest stack (which may be the cause of a fault) is not touched.
 static void leave(arm_thread_state64_t *state, void *ctx, const uint64_t *rec, uint64_t pc) {
     uint64_t *regs = ctx;
@@ -476,10 +476,10 @@ static void leave(arm_thread_state64_t *state, void *ctx, const uint64_t *rec, u
     state->__x[0] = (uint64_t)(uintptr_t)ctx;
     state->__x[16] = (uint64_t)(uintptr_t)rec;
     state->__x[17] = pc;
-    __darwin_arm_thread_state64_set_pc_fptr(*state, (void *)md_fault_exit);
+    __darwin_arm_thread_state64_set_pc_fptr(*state, (void *)pinguin_fault_exit);
 }
 
-// md_native_resume's load: every register from the context (x1), and on at its pc.
+// pinguin_native_resume's load: every register from the context (x1), and on at its pc.
 static void resume(arm_thread_state64_t *state) {
     const uint64_t *c = (const uint64_t *)(uintptr_t)state->__x[1];
     for (int i = 0; i < 29; i++) state->__x[i] = c[i];
@@ -492,18 +492,18 @@ static void resume(arm_thread_state64_t *state) {
 
 static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
     uint64_t pc = __darwin_arm_thread_state64_get_pc(*state);
-    if (req->exception == EXC_BAD_ACCESS && pc == (uint64_t)(uintptr_t)md_native_resume_trap) {
+    if (req->exception == EXC_BAD_ACCESS && pc == (uint64_t)(uintptr_t)pinguin_native_resume_trap) {
         resume(state);
         return KERN_SUCCESS;
     }
     // Only a bad access names an address; for an undefined instruction the second code is the instruction itself, and
     // Linux gives the pc for SIGILL and SIGTRAP.
     uint64_t addr = req->exception == EXC_BAD_ACCESS && req->code_count > 1 ? (uint64_t)req->code[1] : pc;
-    bool translated = md_cache_contains(pc);
+    bool translated = pinguin_cache_contains(pc);
     void *ctx = NULL;
     // FEX's code run as it is (core/jitpool.c), or a jump out of it: guest code that no translation holds.
     bool native = false;
-    if (!translated && md_native_hi) {
+    if (!translated && pinguin_native_hi) {
         ctx = ctx_of_thread(req->thread.name);
         native = ctx && running(ctx);
     }
@@ -511,14 +511,14 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
         // A jump from FEX's code to code that is never host-executable (FEX's own, translated): pc is the target.
         // The loop runs it, with every register as the jump left it.
         if (req->exception != EXC_BAD_ACCESS || addr != pc) return KERN_FAILURE;
-        leave(state, ctx, md_native_rec, pc);
+        leave(state, ctx, pinguin_native_rec, pc);
         return KERN_SUCCESS;
     }
     // A misaligned access the processor refuses, such as an exclusive or acquire load across a 16-byte boundary.
     // Linux sends SIGBUS (BUS_ADRALN) for it, and FEX repairs its own from that signal.
     bool misaligned = req->exception == EXC_BAD_ACCESS &&
                       (req->code[0] == EXC_ARM_DA_ALIGN || req->code[0] == EXC_ARM_SP_ALIGN);
-    if (req->exception == EXC_BAD_ACCESS && !misaligned && md_fault_from_host(addr)) return KERN_SUCCESS;
+    if (req->exception == EXC_BAD_ACCESS && !misaligned && pinguin_fault_from_host(addr)) return KERN_SUCCESS;
     // Breakpoints the layer did not cause (StikDebug's brk #0x69 among them) go on to the debugger.
     if (!translated && !native) return KERN_FAILURE;
     if (!ctx) ctx = ctx_of_thread(req->thread.name);
@@ -527,23 +527,23 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
         store_in_place(ctx, req->thread.name, pc, addr, state))
         return KERN_SUCCESS;
     int sig = req->exception == EXC_BAD_INSTRUCTION ? 4 : req->exception == EXC_BREAKPOINT ? 5 : misaligned ? 7 : 11;
-    md_guest_fault(ctx, sig, req->exception == EXC_BAD_ACCESS && !misaligned && req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1,
+    pinguin_guest_fault(ctx, sig, req->exception == EXC_BAD_ACCESS && !misaligned && req->code[0] == KERN_PROTECTION_FAILURE ? 2 : 1,
                    addr);
-    md_guest_fault_host(ctx, (uint64_t)req->code[0], pc);
+    pinguin_guest_fault_host(ctx, (uint64_t)req->code[0], pc);
     if (translated) {
         uint64_t sp = __darwin_arm_thread_state64_get_sp(*state);
-        md_cache_restore_borrowed(ctx, pc, state->__x, &sp);
+        pinguin_cache_restore_borrowed(ctx, pc, state->__x, &sp);
         __darwin_arm_thread_state64_set_sp(*state, sp);
     } else {
-        md_native_fault_counted();
+        pinguin_native_fault_counted();
     }
-    leave(state, ctx, md_fault_rec, translated ? md_cache_guest_pc(pc) : pc);
+    leave(state, ctx, pinguin_fault_rec, translated ? pinguin_cache_guest_pc(pc) : pc);
     return KERN_SUCCESS;
 }
 
-// Moves a thread found in FEX's code run as it is to md_fault_exit (md_host_kick). A thread stopped in an exception
+// Moves a thread found in FEX's code run as it is to pinguin_fault_exit (pinguin_host_kick). A thread stopped in an exception
 // keeps what the exception's reply says: the reply comes after and wins, and the kicker tries again.
-bool md_host_kick(pthread_t thread, void *ctx) {
+bool pinguin_host_kick(pthread_t thread, void *ctx) {
     mach_port_t port = pthread_mach_thread_np(thread);
     if (port == MACH_PORT_NULL || thread_suspend(port) != KERN_SUCCESS) return false;
     bool moved = false;
@@ -551,8 +551,8 @@ bool md_host_kick(pthread_t thread, void *ctx) {
     mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
     if (thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS) {
         uint64_t pc = __darwin_arm_thread_state64_get_pc(st);
-        if (in_pool(pc) && !md_jit_in_trampoline(pc) && running(ctx)) {
-            leave(&st, ctx, md_native_rec, pc);
+        if (in_pool(pc) && !pinguin_jit_in_trampoline(pc) && running(ctx)) {
+            leave(&st, ctx, pinguin_native_rec, pc);
             moved = thread_set_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, n) == KERN_SUCCESS;
         }
     }
@@ -562,7 +562,7 @@ bool md_host_kick(pthread_t thread, void *ctx) {
 
 static void *exception_server(void *unused) {
     (void)unused;
-    // Every guest fault waits for this thread: below the guest threads' class (USER_INTERACTIVE, md_host_thread_init) it
+    // Every guest fault waits for this thread: below the guest threads' class (USER_INTERACTIVE, pinguin_host_thread_init) it
     // waited behind busy ones, and threads that spun until a faulting one went on (Java's safepoints) spun for good.
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     for (;;) {
@@ -593,7 +593,7 @@ static void *exception_server(void *unused) {
 static void report(const char *what, kern_return_t kr) {
     if (kr == KERN_SUCCESS) return;
     char line[128];
-    int n = snprintf(line, sizeof(line), "MD NATIVE %s failed: %s (%d)\n", what, mach_error_string(kr), kr);
+    int n = snprintf(line, sizeof(line), "PINGUIN %s failed: %s (%d)\n", what, mach_error_string(kr), kr);
     ssize_t ignored = write(2, line, (size_t)n);
     (void)ignored;
 }
@@ -611,7 +611,7 @@ static void limit_text(const char *name, int which, char *out, size_t cap) {
                   r.rlim_max == RLIM_INFINITY ? 0ull : (unsigned long long)(r.rlim_max >> 20));
 }
 
-void md_host_raise_limits(char *out, size_t cap) {
+void pinguin_host_raise_limits(char *out, size_t cap) {
     out[0] = 0;
     limit_text("address space", RLIMIT_AS, out, cap);
     limit_text("data", RLIMIT_DATA, out, cap);
@@ -642,14 +642,14 @@ static kern_return_t region_info(mach_vm_address_t *at, mach_vm_size_t *size, vm
     return result;
 }
 
-int md_host_page_presence(const void *addr, size_t len, unsigned char *present) {
+int pinguin_host_page_presence(const void *addr, size_t len, unsigned char *present) {
     if (mincore(addr, len, (char *)present)) return -1;
     for (size_t i = 0, n = len / (size_t)getpagesize(); i < n; i++)
         present[i] = (present[i] & (MINCORE_INCORE | MINCORE_PAGED_OUT)) != 0;
     return 0;
 }
 
-int md_host_page_protection(uint64_t addr) {
+int pinguin_host_page_protection(uint64_t addr) {
     mach_vm_address_t at = addr;
     mach_vm_size_t size = 0;
     vm_region_basic_info_data_64_t info;
@@ -660,7 +660,7 @@ int md_host_page_protection(uint64_t addr) {
            (info.protection & VM_PROT_EXECUTE ? PROT_EXEC : 0);
 }
 
-uint64_t md_host_memory_available(void) {
+uint64_t pinguin_host_memory_available(void) {
 #if TARGET_OS_IPHONE
     return os_proc_available_memory();
 #else
@@ -668,11 +668,11 @@ uint64_t md_host_memory_available(void) {
 #endif
 }
 
-void md_host_memory_info(uint64_t *total, uint64_t *available) {
+void pinguin_host_memory_info(uint64_t *total, uint64_t *available) {
     uint64_t physical = 0;
     size_t size = sizeof(physical);
     sysctlbyname("hw.memsize", &physical, &size, NULL, 0);
-    *available = md_host_memory_available();
+    *available = pinguin_host_memory_available();
     task_vm_info_data_t vm;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (*available != UINT64_MAX &&
@@ -688,13 +688,13 @@ void md_host_memory_info(uint64_t *total, uint64_t *available) {
         vm_statistics64_data_t stats;
         count = HOST_VM_INFO64_COUNT;
         *available = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&stats, &count) == KERN_SUCCESS
-            ? (uint64_t)stats.free_count * md_host_page_size() : 0;
+            ? (uint64_t)stats.free_count * pinguin_host_page_size() : 0;
         mach_port_deallocate(mach_task_self(), host);
     }
     if (*available > *total) *available = *total;
 }
 
-void md_host_address_space(char *out, size_t cap) {
+void pinguin_host_address_space(char *out, size_t cap) {
     task_vm_info_data_t vm;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) != KERN_SUCCESS) {
@@ -723,7 +723,7 @@ void md_host_address_space(char *out, size_t cap) {
 }
 
 static size_t describe_host(char *out, size_t cap, uint64_t pc) {
-    if (md_cache_contains(pc)) return (size_t)snprintf(out, cap, " translated");
+    if (pinguin_cache_contains(pc)) return (size_t)snprintf(out, cap, " translated");
     Dl_info info;
     if (!dladdr((void *)(uintptr_t)pc, &info) || !info.dli_fname)
         return (size_t)snprintf(out, cap, " 0x%llx", (unsigned long long)pc);
@@ -736,7 +736,7 @@ static size_t describe_host(char *out, size_t cap, uint64_t pc) {
 extern kern_return_t mach_vm_read_overwrite(vm_map_t task, mach_vm_address_t address, mach_vm_size_t size,
                                             mach_vm_address_t data, mach_vm_size_t *outsize);
 
-void md_host_dump_threads(void (*line)(const char *text, void *arg), void *arg) {
+void pinguin_host_dump_threads(void (*line)(const char *text, void *arg), void *arg) {
     thread_act_array_t threads;
     mach_msg_type_number_t count;
     if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return;
@@ -774,7 +774,7 @@ extern kern_return_t mach_vm_region_recurse(vm_map_t task, mach_vm_address_t *ad
                                             natural_t *depth, vm_region_recurse_info_t info,
                                             mach_msg_type_number_t *count);
 
-void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
+void pinguin_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg),
                      void *arg) {
     mach_vm_address_t at = 0;
     natural_t depth = 0;
@@ -795,27 +795,27 @@ void md_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dirty, u
     }
 }
 
-ssize_t md_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size) {
+ssize_t pinguin_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size) {
     return path ? getxattr(path, name, value, size, 0, XATTR_NOFOLLOW) : fgetxattr(fd, name, value, size, 0, 0);
 }
 
-int md_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags) {
+int pinguin_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags) {
     int flags = (linux_flags & 1 ? XATTR_CREATE : 0) | (linux_flags & 2 ? XATTR_REPLACE : 0);
     return path ? setxattr(path, name, value, size, 0, flags | XATTR_NOFOLLOW)
                 : fsetxattr(fd, name, value, size, 0, flags);
 }
 
-ssize_t md_host_listxattr(const char *path, int fd, char *list, size_t size) {
+ssize_t pinguin_host_listxattr(const char *path, int fd, char *list, size_t size) {
     return path ? listxattr(path, list, size, XATTR_NOFOLLOW) : flistxattr(fd, list, size, 0);
 }
 
-int md_host_removexattr(const char *path, int fd, const char *name) {
+int pinguin_host_removexattr(const char *path, int fd, const char *name) {
     return path ? removexattr(path, name, XATTR_NOFOLLOW) : fremovexattr(fd, name, 0);
 }
 
-uint64_t md_host_va_bottom(void) { return 1ull << 32; }
+uint64_t pinguin_host_va_bottom(void) { return 1ull << 32; }
 
-uint64_t md_host_va_top(void) {
+uint64_t pinguin_host_va_top(void) {
     task_vm_info_data_t vm;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS &&
@@ -824,14 +824,14 @@ uint64_t md_host_va_top(void) {
     return 1ull << 39;
 }
 
-void *md_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int prot, int flags, int fd, off_t offset) {
-    uint64_t bottom = md_host_va_bottom();
+void *pinguin_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int prot, int flags, int fd, off_t offset) {
+    uint64_t bottom = pinguin_host_va_bottom();
     if (!align) {
         // Darwin first searches upward from a hint. Pack ordinary mappings at the low end so large holes survive.
         return mmap((void *)(uintptr_t)bottom, size, prot, flags, fd, offset);
     }
 
-    uint64_t top = md_host_va_top(), end = bottom;
+    uint64_t top = pinguin_host_va_top(), end = bottom;
     while (end < top) {
         mach_vm_address_t next = end;
         mach_vm_size_t length = 0;
@@ -853,8 +853,8 @@ void *md_host_map_anywhere(size_t size, uint64_t align, uint64_t residue, int pr
     return mmap((void *)(uintptr_t)bottom, size, prot, flags, fd, offset);
 }
 
-void md_host_va_free(uint64_t *total, uint64_t *largest) {
-    uint64_t bottom = md_host_va_bottom(), top = md_host_va_top(), prev_end = bottom;
+void pinguin_host_va_free(uint64_t *total, uint64_t *largest) {
+    uint64_t bottom = pinguin_host_va_bottom(), top = pinguin_host_va_top(), prev_end = bottom;
     *total = *largest = 0;
     mach_vm_address_t at = bottom;
     for (;;) {
@@ -876,7 +876,7 @@ void md_host_va_free(uint64_t *total, uint64_t *largest) {
     }
 }
 
-void md_host_address_map(char *out, size_t cap) {
+void pinguin_host_address_map(char *out, size_t cap) {
     // Totals by the region's tag (VM_MEMORY_*: 0 is plain mmap, which guest memory uses) and the largest regions.
     static uint64_t by_tag[256];
     memset(by_tag, 0, sizeof(by_tag));
@@ -923,7 +923,7 @@ void md_host_address_map(char *out, size_t cap) {
     }
 }
 
-void md_host_install_fault_handler(void) {
+void pinguin_host_install_fault_handler(void) {
     if (exception_port != MACH_PORT_NULL) return;
     report("mach_port_allocate", mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &exception_port));
     report("mach_port_insert_right",
@@ -933,14 +933,14 @@ void md_host_install_fault_handler(void) {
     pthread_detach(server);
 }
 
-void md_host_set_thread_nice(int nice) {
+void pinguin_host_set_thread_nice(int nice) {
     qos_class_t qos = nice >= 10 ? QOS_CLASS_BACKGROUND
                     : nice >= 1  ? QOS_CLASS_UTILITY
                                  : QOS_CLASS_USER_INTERACTIVE;
     pthread_set_qos_class_self_np(qos, 0);
 }
 
-void md_host_thread_init(void) {
+void pinguin_host_thread_init(void) {
     // Guest threads run what the user is looking at (a game's server and render threads): the highest class, which iOS
     // keeps on the performance cores. They used to inherit whatever the thread that started them had.
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
@@ -961,12 +961,12 @@ void md_host_thread_init(void) {
     pthread_mutex_unlock(&bound_lock);
 }
 
-void md_host_thread_exit(void) {
+void pinguin_host_thread_exit(void) {
     mach_port_t self = mach_thread_self();
     pthread_mutex_lock(&bound_lock);
     for (int i = 0; i < 1024; i++) {
         if (bound[i].thread == self) {
-            // Drop the reference md_host_thread_init's mach_thread_self() took, along with this one.
+            // Drop the reference pinguin_host_thread_init's mach_thread_self() took, along with this one.
             mach_port_deallocate(mach_task_self(), bound[i].thread);
             bound[i].thread = MACH_PORT_NULL;
             bound[i].ctx = NULL;

@@ -1,4 +1,4 @@
-// Keyboard and mouse input into the guest's X session (include/mdnative.h), through the X server's XTEST extension:
+// Keyboard and mouse input into the guest's X session (include/pinguin.h), through the X server's XTEST extension:
 // the same requests xdotool makes. The screen itself arrives over RFB, whose pointer events only carry a position on
 // the screen; a game that captures the pointer (it warps it back to the middle of its window each frame and reads how
 // far it moved) needs motion relative to wherever the pointer is now, which only the X server knows. XTEST moves it by
@@ -8,7 +8,7 @@
 // XTEST's FakeInput, GrabPointer to learn whether a program holds the pointer, and XFIXES' GetCursorImage for the
 // pointer's shape and place (the screen comes without it: the front end draws it). A thread reads what the server
 // sends afterwards and hands over the one reply waited for.
-#include "mdnative.h"
+#include "pinguin.h"
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
@@ -38,7 +38,7 @@ static uint8_t xfixes_opcode;  // 0 without XFIXES
 static uint8_t xfixes_event;   // its first event number (CursorNotify is the next one)
 static uint8_t randr_opcode;   // 0 without RANDR
 static _Atomic unsigned shape_changes;  // counted by the reader as the server reports them
-static _Atomic unsigned resize_gen;     // bumped after each successful md_native_x11_resize
+static _Atomic unsigned resize_gen;     // bumped after each successful pinguin_native_x11_resize
 static uint8_t min_keycode, keysyms_per_keycode;
 static uint32_t *keymap;     // (max - min + 1) * keysyms_per_keycode keysyms
 static unsigned keymap_count;
@@ -152,7 +152,7 @@ static unsigned close_property(struct close_connection *c, uint32_t window, uint
     return (uint64_t)count * (format / 8) <= (uint64_t)x11_word(reply + 4) * 4 ? count : 0;
 }
 
-int md_native_x11_close_window(int fd, const char *title) {
+int pinguin_native_x11_close_window(int fd, const char *title) {
     if (fd < 0 || !title || !*title) return -1;
 #ifdef SO_NOSIGPIPE
     int yes = 1;
@@ -289,15 +289,15 @@ static void close_locked(void) {
     pthread_cond_broadcast(&answered);
 }
 
-void md_native_x11_input_close(void) {
+void pinguin_native_x11_input_close(void) {
     pthread_mutex_lock(&lock);
     generation++;
     close_locked();
     pthread_mutex_unlock(&lock);
 }
 
-int md_native_x11_input_open(const char *socket_path) {
-    int fd = md_native_connect_unix(socket_path);
+int pinguin_native_x11_input_open(const char *socket_path) {
+    int fd = pinguin_native_connect_unix(socket_path);
     if (fd < 0) return -1;
 #ifdef SO_NOSIGPIPE
     int yes = 1;
@@ -401,7 +401,7 @@ int md_native_x11_input_open(const char *socket_path) {
     pthread_mutex_unlock(&lock);
     pthread_t thread;
     if (pthread_create(&thread, NULL, reader, (void *)(uintptr_t)mine)) {
-        md_native_x11_input_close();
+        pinguin_native_x11_input_close();
         return -1;
     }
     pthread_detach(thread);
@@ -431,7 +431,7 @@ static int fake(uint8_t type, uint8_t detail, int16_t x, int16_t y) {
     return r;
 }
 
-int md_native_x11_key(uint32_t keysym, int pressed) {
+int pinguin_native_x11_key(uint32_t keysym, int pressed) {
     pthread_mutex_lock(&lock);
     int keycode = -1;
     for (unsigned i = 0; keymap && i < keymap_count && keycode < 0; i++)
@@ -441,12 +441,12 @@ int md_native_x11_key(uint32_t keysym, int pressed) {
     return fake(pressed ? 2 : 3, (uint8_t)keycode, 0, 0);
 }
 
-int md_native_x11_button(int button, int pressed) {
+int pinguin_native_x11_button(int button, int pressed) {
     if (button < 1 || button > 255) return -1;
     return fake(pressed ? 4 : 5, (uint8_t)button, 0, 0);
 }
 
-int md_native_x11_motion(int dx, int dy) {
+int pinguin_native_x11_motion(int dx, int dy) {
     if (!dx && !dy) return 0;
     if (dx < INT16_MIN) dx = INT16_MIN;
     if (dx > INT16_MAX) dx = INT16_MAX;
@@ -483,7 +483,7 @@ static int request_reply(const void *req, size_t n, uint8_t head[32], uint8_t **
 // AlreadyGrabbed. GrabPointer and UngrabPointer are pipelined in a single socket write under lock so our temporary
 // grab never spans a round trip, cannot interleave with XTEST events, cannot collide with a game's XGrabPointer, and
 // cannot leak on timeout (UngrabPointer is a no-op when GrabPointer returned AlreadyGrabbed).
-int md_native_x11_pointer_captured(void) {
+int pinguin_native_x11_pointer_captured(void) {
     uint8_t batch[32] = {0};
     batch[0] = 26;   // GrabPointer, owner-events false
     batch[2] = 6;    // length 6 (24 bytes)
@@ -521,9 +521,9 @@ int md_native_x11_pointer_captured(void) {
     return status == 0 ? 0 : status == 1 ? 1 : -1;  // 0: GrabSuccess (free), 1: AlreadyGrabbed (captured)
 }
 
-unsigned md_native_x11_cursor_changes(void) { return atomic_load(&shape_changes); }
+unsigned pinguin_native_x11_cursor_changes(void) { return atomic_load(&shape_changes); }
 
-int md_native_x11_pointer_position(int *x, int *y) {
+int pinguin_native_x11_pointer_position(int *x, int *y) {
     uint8_t req[8] = {38, 0, 2, 0};  // QueryPointer on the root
     pthread_mutex_lock(&lock);
     memcpy(req + 4, &root_window, 4);
@@ -538,7 +538,7 @@ int md_native_x11_pointer_position(int *x, int *y) {
     return 0;
 }
 
-int md_native_x11_pointer_buttons(void) {
+int pinguin_native_x11_pointer_buttons(void) {
     uint8_t req[8] = {38, 0, 2, 0};  // QueryPointer on the root
     pthread_mutex_lock(&lock);
     memcpy(req + 4, &root_window, 4);
@@ -550,7 +550,7 @@ int md_native_x11_pointer_buttons(void) {
     return (int)mask;
 }
 
-int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_pixels) {
+int pinguin_native_x11_cursor(pinguin_native_cursor *cursor, uint32_t *pixels, size_t max_pixels) {
     pthread_mutex_lock(&lock);
     uint8_t opcode = xfixes_opcode;
     pthread_mutex_unlock(&lock);
@@ -574,7 +574,7 @@ int md_native_x11_cursor(md_native_cursor *cursor, uint32_t *pixels, size_t max_
     return 0;
 }
 
-unsigned md_native_x11_resize_generation(void) { return atomic_load_explicit(&resize_gen, memory_order_acquire); }
+unsigned pinguin_native_x11_resize_generation(void) { return atomic_load_explicit(&resize_gen, memory_order_acquire); }
 
 static uint16_t x11_u16(const uint8_t *b) {
     uint16_t v;
@@ -585,7 +585,7 @@ static uint16_t x11_u16(const uint8_t *b) {
 static void put_u16(uint8_t *b, uint16_t v) { memcpy(b, &v, 2); }
 static void put_u32(uint8_t *b, uint32_t v) { memcpy(b, &v, 4); }
 
-int md_native_x11_resize(int width, int height) {
+int pinguin_native_x11_resize(int width, int height) {
     width &= ~1;
     height &= ~1;
     if (width < 320 || height < 200 || width > 8192 || height > 8192) return -1;

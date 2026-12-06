@@ -1,4 +1,4 @@
-// Static guest without libc: after half a second, maps /dev/shm/md-futex-test, stores 1 in its first word and
+// Static guest without libc: after half a second, maps /dev/shm/pinguin-futex-test, stores 1 in its first word and
 // FUTEX_WAKEs it (shared, not private), for the shared-futex test.
 static long sys6(long nr, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = nr;
@@ -15,7 +15,7 @@ static long sys6(long nr, long a, long b, long c, long d, long e, long f) {
 void _start(void) {
     long pause[2] = {0, 500000000};
     sys6(101, (long)pause, 0, 0, 0, 0, 0);  // nanosleep
-    int fd = (int)sys6(56, -100, (long)"/dev/shm/md-futex-test", 2, 0, 0, 0);  // openat O_RDWR
+    int fd = (int)sys6(56, -100, (long)"/dev/shm/pinguin-futex-test", 2, 0, 0, 0);  // openat O_RDWR
     volatile unsigned *word = (volatile unsigned *)sys6(222, 0, 4096, 3, 1, fd, 0);  // mmap shared
     *word = 1;
     sys6(98, (long)word, 1, 1, 0, 0, 0);  // FUTEX_WAKE

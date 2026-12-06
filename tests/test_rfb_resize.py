@@ -34,10 +34,10 @@ class RFBResizeTests(unittest.TestCase):
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-pthread",
                         str(REPO / "ios/Engine/RFB.c"), "-o", str(so)], check=True)
         cls.lib = C.CDLL(str(so))
-        cls.lib.md_rfb_new.argtypes, cls.lib.md_rfb_new.restype = [C.c_int], C.c_void_p
-        cls.lib.md_rfb_free.argtypes = [C.c_void_p]
-        cls.lib.md_rfb_pointer.argtypes = [C.c_void_p, C.c_uint16, C.c_uint16, C.c_uint8]
-        cls.lib.md_rfb_run.argtypes = [C.c_void_p, CB, C.c_void_p, C.c_char_p, C.c_size_t]
+        cls.lib.pinguin_rfb_new.argtypes, cls.lib.pinguin_rfb_new.restype = [C.c_int], C.c_void_p
+        cls.lib.pinguin_rfb_free.argtypes = [C.c_void_p]
+        cls.lib.pinguin_rfb_pointer.argtypes = [C.c_void_p, C.c_uint16, C.c_uint16, C.c_uint8]
+        cls.lib.pinguin_rfb_run.argtypes = [C.c_void_p, CB, C.c_void_p, C.c_char_p, C.c_size_t]
 
     @classmethod
     def tearDownClass(cls):
@@ -51,9 +51,9 @@ class RFBResizeTests(unittest.TestCase):
             frames.append((w, h, C.string_at(ptr, 4)))
 
         cb = CB(on_frame)
-        cli = self.lib.md_rfb_new(s_cli.fileno())
+        cli = self.lib.pinguin_rfb_new(s_cli.fileno())
         err = C.create_string_buffer(256)
-        thread = threading.Thread(target=lambda: self.lib.md_rfb_run(cli, cb, None, err, 256), daemon=True)
+        thread = threading.Thread(target=lambda: self.lib.pinguin_rfb_run(cli, cb, None, err, 256), daemon=True)
         thread.start()
 
         s_srv.sendall(b"RFB 003.008\n")
@@ -96,7 +96,7 @@ class RFBResizeTests(unittest.TestCase):
 
             s_srv.sendall(struct.pack("!BBH", 0, 0, 1) + struct.pack("!HHHHi", 0, 0, 800, 400, -223))
             self.assertEqual(struct.unpack("!BBHHHH", recvall(s_srv, 10)), (3, 0, 0, 0, 800, 400))
-            self.assertEqual(self.lib.md_rfb_pointer(cli, 400, 200, 1), 0)
+            self.assertEqual(self.lib.pinguin_rfb_pointer(cli, 400, 200, 1), 0)
             self.assertEqual(struct.unpack("!BBHH", recvall(s_srv, 6)), (5, 1, 400, 200))
             s_srv.sendall(struct.pack("!BBH", 0, 0, 1) + struct.pack("!HHHHI", 0, 0, 1, 1, 0) + b"\x1f\x00")
             self.assertEqual(struct.unpack("!BBHHHH", recvall(s_srv, 10)), (3, 1, 0, 0, 800, 400))
@@ -106,7 +106,7 @@ class RFBResizeTests(unittest.TestCase):
             thread.join(timeout=5)
             self.assertFalse(thread.is_alive())
             s_cli.close()
-            self.lib.md_rfb_free(cli)
+            self.lib.pinguin_rfb_free(cli)
 
     def test_rejects_invalid_desktop_size(self):
         s_srv, s_cli, cli, thread, _frames, _encs, _cb = self._start(800, 600)
@@ -118,7 +118,7 @@ class RFBResizeTests(unittest.TestCase):
         finally:
             s_srv.close()
             s_cli.close()
-            self.lib.md_rfb_free(cli)
+            self.lib.pinguin_rfb_free(cli)
 
 
 if __name__ == "__main__":

@@ -28,12 +28,12 @@ class RunTests(unittest.TestCase):
             target = root.path / "hostcall"
             target.write_bytes((BUILD / "guest/hostcall").read_bytes())
             target.chmod(0o755)
-            result = run_guest(["/hostcall"], root=root.path, host_env={"MD_TEST_HOSTCALLS": "1"})
+            result = run_guest(["/hostcall"], root=root.path, host_env={"PINGUIN_TEST_HOSTCALLS": "1"})
             slow = run_guest(["/hostcall"], root=root.path,
-                             host_env={"MD_TEST_HOSTCALLS": "1", "MD_TEST_SLOW_HOSTCALLS": "1"})
+                             host_env={"PINGUIN_TEST_HOSTCALLS": "1", "PINGUIN_TEST_SLOW_HOSTCALLS": "1"})
             untimed = run_guest(["/hostcall"], root=root.path,
-                                host_env={"MD_TEST_HOSTCALLS": "1", "MD_TEST_UNTIMED_HOSTCALLS": "1",
-                                          "MD_NATIVE_TRACE_HOSTCALLS": "1"})
+                                host_env={"PINGUIN_TEST_HOSTCALLS": "1", "PINGUIN_TEST_UNTIMED_HOSTCALLS": "1",
+                                          "PINGUIN_NATIVE_TRACE_HOSTCALLS": "1"})
         finally:
             root.cleanup()
         self.assertEqual(result.stdout, b"HOSTCALL ok\n", result.stderr)
@@ -82,7 +82,7 @@ class RunTests(unittest.TestCase):
     def test_x86_binfmt_and_steam_compat_exec(self):
         import shutil
         from native_helpers import ROOT
-        base = ROOT / "tmp/md-exec-test"
+        base = ROOT / "tmp/pinguin-exec-test"
         if base.exists():
             shutil.rmtree(base)
         try:
@@ -136,18 +136,18 @@ class RunTests(unittest.TestCase):
             (compat_data / "fex-emu/Config.json").write_text('{"Config":{"RootFS":"/usr/share/guestos/fex-mesa/"}}\n')
 
             host_env = {
-                "MD_NATIVE_X86_INTERP": "/tmp/md-exec-test/x86-exec",
-                "MD_NATIVE_EXEC_REDIRECT": (
-                    "/FEX-Emu/fex-compat-tool=/tmp/md-exec-test/compat-exec,"
-                    "/_v2-entry-point=/tmp/md-exec-test/compat-exec"
+                "PINGUIN_NATIVE_X86_INTERP": "/tmp/pinguin-exec-test/x86-exec",
+                "PINGUIN_NATIVE_EXEC_REDIRECT": (
+                    "/FEX-Emu/fex-compat-tool=/tmp/pinguin-exec-test/compat-exec,"
+                    "/_v2-entry-point=/tmp/pinguin-exec-test/compat-exec"
                 ),
             }
             guest_env = [
-                "MD_FEX_DIR=/tmp/md-exec-test/fex",
-                "MD_FEX_ROOTFS=/tmp/md-exec-test/fexroot",
-                "MD_PINGUIN_MESA=0",
-                "MD_PINGUIN_LOW_INPUT_LAG=1",
-                "STEAM_COMPAT_DATA_PATH=/tmp/md-exec-test/compatdata/1118200",
+                "PINGUIN_FEX_DIR=/tmp/pinguin-exec-test/fex",
+                "PINGUIN_FEX_ROOTFS=/tmp/pinguin-exec-test/fexroot",
+                "PINGUIN_MESA=0",
+                "PINGUIN_LOW_INPUT_LAG=1",
+                "STEAM_COMPAT_DATA_PATH=/tmp/pinguin-exec-test/compatdata/1118200",
                 "LIBGL_KOPPER_DISABLE=true",
                 "VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection",
                 "LD_PRELOAD=/home/deck/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so:/custom/ok.so",
@@ -157,25 +157,25 @@ class RunTests(unittest.TestCase):
             # 1) Full Steam SLR4 + FEX-Emu launch chain -> spaces & args preserved, overlay & steamrtarm64 stripped.
             res = run_guest(
                 ["/usr/bin/env", *guest_env,
-                 "/tmp/md-exec-test/FEX-Emu/fex-compat-tool", "waitforexitandrun", "--",
-                 "/tmp/md-exec-test/SteamLinuxRuntime_4/_v2-entry-point", "--verb=waitforexitandrun", "--",
-                 "/tmp/md-exec-test/My Game/game.x86_64", "--flag", "two words"],
+                 "/tmp/pinguin-exec-test/FEX-Emu/fex-compat-tool", "waitforexitandrun", "--",
+                 "/tmp/pinguin-exec-test/SteamLinuxRuntime_4/_v2-entry-point", "--verb=waitforexitandrun", "--",
+                 "/tmp/pinguin-exec-test/My Game/game.x86_64", "--flag", "two words"],
                 host_env=host_env,
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             out = res.stdout.decode()
-            self.assertIn("ROOTFS=/tmp/md-exec-test/fexroot\n", out)
+            self.assertIn("ROOTFS=/tmp/pinguin-exec-test/fexroot\n", out)
             self.assertIn("PRELOAD=/custom/ok.so\n", out)
-            self.assertIn("LIBS=/tmp/md-exec-test/fex/usr/lib:/opt/pinguin/vk:/my/game/lib\n", out)
+            self.assertIn("LIBS=/tmp/pinguin-exec-test/fex/usr/lib:/opt/pinguin/vk:/my/game/lib\n", out)
             self.assertIn("ZINK=rp,flushsync\n", out)
             self.assertIn("KOPPER=NONE\n", out)
             self.assertIn("LAYERS=NONE\n", out)
-            self.assertIn("ARGS=[/tmp/md-exec-test/My Game/game.x86_64][--flag][two words]\n", out)
+            self.assertIn("ARGS=[/tmp/pinguin-exec-test/My Game/game.x86_64][--flag][two words]\n", out)
             self.assertFalse((compat_data / "fex-emu/Config.json").exists())
             self.assertTrue((compat_data / "fex-emu/Server").is_symlink())
 
             # 2) Direct "native" x86-64 and i386 execution via binfmt_misc (no compat wrapper).
-            for target_bin in ("/tmp/md-exec-test/My Game/game.x86_64", "/tmp/md-exec-test/My Game/game.x86"):
+            for target_bin in ("/tmp/pinguin-exec-test/My Game/game.x86_64", "/tmp/pinguin-exec-test/My Game/game.x86"):
                 res2 = run_guest(["/usr/bin/env", *guest_env, target_bin, "arg1"], host_env=host_env)
                 self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
                 self.assertIn(f"ARGS=[{target_bin}][arg1]\n", res2.stdout.decode())
@@ -185,7 +185,7 @@ class RunTests(unittest.TestCase):
     def test_priority_and_proc_comm(self):
         import shutil
         from native_helpers import ROOT
-        base = ROOT / "tmp/md-prio-test"
+        base = ROOT / "tmp/pinguin-prio-test"
         if base.exists():
             shutil.rmtree(base)
         try:
@@ -200,14 +200,14 @@ class RunTests(unittest.TestCase):
                 p.chmod(0o755)
             script = (
                 "set -e\n"
-                "export PATH=/tmp/md-prio-test:$PATH\n"
-                "/tmp/md-prio-test/steamwebhelper -c 'sleep 30; true' &\n"
+                "export PATH=/tmp/pinguin-prio-test:$PATH\n"
+                "/tmp/pinguin-prio-test/steamwebhelper -c 'sleep 30; true' &\n"
                 "pid=$!\n"
                 "sleep 0.3\n"
                 "echo COMM=$(cat /proc/$pid/comm)\n"
                 "head -n 1 /proc/stat\n"
                 "read -r -a s0 < /proc/$pid/stat; echo BEFORE=${s0[18]}\n"
-                "during=$(/tmp/md-prio-test/compat-exec /usr/bin/bash -c "
+                "during=$(/tmp/pinguin-prio-test/compat-exec /usr/bin/bash -c "
                 "\"read -r -a s1 < /proc/$pid/stat; echo \\${s1[18]}\")\n"
                 "echo DURING=$during\n"
                 "read -r -a s2 < /proc/$pid/stat; echo AFTER=${s2[18]}\n"
@@ -227,7 +227,7 @@ class RunTests(unittest.TestCase):
 
 
 class KillAllTests(unittest.TestCase):
-    """md_native_kill_all (SIGUSR1 to mdlinux) ends every guest process, including ones blocked in waits, so an app
+    """pinguin_native_kill_all (SIGUSR1 to pinguin-linux) ends every guest process, including ones blocked in waits, so an app
     can stop a session and start another in the same process."""
 
     @classmethod
@@ -238,8 +238,8 @@ class KillAllTests(unittest.TestCase):
         import os, signal, subprocess, time
         from native_helpers import QEMU, ROOT, SYSROOT
         # A shell blocked reading its pipe while a child sleeps and another waits in a FIFO open.
-        script = "sleep 600 & mkfifo /tmp/md-kill-fifo 2>/dev/null; cat /tmp/md-kill-fifo & read line; echo never"
-        command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "mdlinux"), "--root", str(ROOT),
+        script = "sleep 600 & mkfifo /tmp/pinguin-kill-fifo 2>/dev/null; cat /tmp/pinguin-kill-fifo & read line; echo never"
+        command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux"), "--root", str(ROOT),
                    "--", "/usr/bin/bash", "-c", script]
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -251,7 +251,7 @@ class KillAllTests(unittest.TestCase):
         finally:
             if process.poll() is None:
                 process.kill()
-            (ROOT / "tmp/md-kill-fifo").unlink(missing_ok=True)
+            (ROOT / "tmp/pinguin-kill-fifo").unlink(missing_ok=True)
         self.assertLess(time.monotonic() - started, 60)
         self.assertNotIn(b"never", out)
         self.assertEqual(process.returncode, 128 + 9, err.decode(errors="replace")[-2000:])

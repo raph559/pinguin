@@ -54,11 +54,11 @@
     },
     tpidr: {
       title: "mrs x2, tpidr_el0",
-      text: "Darwin uses TPIDR_EL0 and TPIDRRO_EL0 for its own libpthread thread-specific data. Reading or writing the hardware register directly collides with iOS, so the guest value lives in the per-thread md_ctx."
+      text: "Darwin uses TPIDR_EL0 and TPIDRRO_EL0 for its own libpthread thread-specific data. Reading or writing the hardware register directly collides with iOS, so the guest value lives in the per-thread pinguin_ctx."
     },
     svc: {
       title: "svc #0",
-      text: "Darwin traps svc #0x80 with XNU syscall numbers in x16, not Linux numbers in x8. Running Linux svc #0 raw terminates or invokes the wrong kernel call, so the block exits to md_syscall() with the guest context saved."
+      text: "Darwin traps svc #0x80 with XNU syscall numbers in x16, not Linux numbers in x8. Running Linux svc #0 raw terminates or invokes the wrong kernel call, so the block exits to pinguin_syscall() with the guest context saved."
     },
     blr: {
       title: "blr x9",

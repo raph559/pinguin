@@ -4,7 +4,7 @@
 #define _GNU_SOURCE
 #include "host.h"
 #include "linux_abi.h"
-#include "md_signal.h"
+#include "pinguin_signal.h"
 #include "mm.h"
 #include "pipe.h"
 #include "syscall.h"
@@ -72,22 +72,22 @@ SYS(semget) {
     UNUSED_ARGS;
     int32_t key = (int32_t)a0;
     int nsems = (int)a1, flags = (int)a2;
-    long r = -MD_ENOSPC;
+    long r = -PINGUIN_ENOSPC;
     pthread_mutex_lock(&lock);
     if (key != IPC_PRIVATE) {
         for (int i = 0; i < MAX_SETS; i++) {
             if (!sems[i].used || sems[i].removed || sems[i].key != key) continue;
-            r = (flags & IPC_CREAT) && (flags & IPC_EXCL) ? -MD_EEXIST : nsems > sems[i].nsems ? -MD_EINVAL : i;
+            r = (flags & IPC_CREAT) && (flags & IPC_EXCL) ? -PINGUIN_EEXIST : nsems > sems[i].nsems ? -PINGUIN_EINVAL : i;
             goto out;
         }
-        if (!(flags & IPC_CREAT)) { r = -MD_ENOENT; goto out; }
+        if (!(flags & IPC_CREAT)) { r = -PINGUIN_ENOENT; goto out; }
     }
-    if (nsems <= 0 || nsems > 32000) { r = -MD_EINVAL; goto out; }
+    if (nsems <= 0 || nsems > 32000) { r = -PINGUIN_EINVAL; goto out; }
     for (int i = 0; i < MAX_SETS; i++) {
         if (sems[i].used) continue;
         uint16_t *values = calloc((size_t)nsems, sizeof(*values));
         int32_t *pids = calloc((size_t)nsems, sizeof(*pids));
-        if (!values || !pids) { free(values); free(pids); r = -MD_ENOMEM; goto out; }
+        if (!values || !pids) { free(values); free(pids); r = -PINGUIN_ENOMEM; goto out; }
         sems[i] = (struct sem_set){true, false, key, (uint32_t)flags, nsems, values, pids, now(), 0};
         r = i;
         goto out;
@@ -109,9 +109,9 @@ SYS(semctl) {
     long r = 0;
     pthread_mutex_lock(&lock);
     struct sem_set *s = sem_get(a0);
-    if (!s) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
+    if (!s) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
     bool one = cmd == GETVAL || cmd == SETVAL || cmd == GETPID || cmd == GETNCNT || cmd == GETZCNT;
-    if (one && (num < 0 || num >= s->nsems)) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
+    if (one && (num < 0 || num >= s->nsems)) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
     switch (cmd) {
     case IPC_RMID:
         sem_free_locked(s);
@@ -133,7 +133,7 @@ SYS(semctl) {
     case GETNCNT: case GETZCNT: r = 0; break;
     case GETALL: memcpy(G(a3), s->values, (size_t)s->nsems * sizeof(uint16_t)); break;
     case SETVAL:
-        if ((int)a3 < 0 || (int)a3 > 32767) { r = -MD_ERANGE; break; }
+        if ((int)a3 < 0 || (int)a3 > 32767) { r = -PINGUIN_ERANGE; break; }
         s->values[num] = (uint16_t)a3;
         s->ctime = now();
         pthread_cond_broadcast(&changed);
@@ -144,23 +144,23 @@ SYS(semctl) {
         pthread_cond_broadcast(&changed);
         break;
     default:
-        r = -MD_EINVAL;
+        r = -PINGUIN_EINVAL;
     }
     pthread_mutex_unlock(&lock);
     return r;
 }
 
-static long semop_until(md_ctx *ctx, uint64_t id, const struct linux_sembuf *ops, size_t n, int64_t timeout_ns) {
-    if (n == 0 || n > 500) return -MD_EINVAL;
+static long semop_until(pinguin_ctx *ctx, uint64_t id, const struct linux_sembuf *ops, size_t n, int64_t timeout_ns) {
+    if (n == 0 || n > 500) return -PINGUIN_EINVAL;
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
     pthread_mutex_lock(&lock);
     for (;;) {
         struct sem_set *s = sem_get(id);
-        if (!s) { pthread_mutex_unlock(&lock); return -MD_EIDRM; }
+        if (!s) { pthread_mutex_unlock(&lock); return -PINGUIN_EIDRM; }
         bool ready = true, nowait = false;
         for (size_t i = 0; i < n; i++) {
-            if (ops[i].num >= s->nsems) { pthread_mutex_unlock(&lock); return -MD_EFBIG; }
+            if (ops[i].num >= s->nsems) { pthread_mutex_unlock(&lock); return -PINGUIN_EFBIG; }
             int value = s->values[ops[i].num];
             if ((ops[i].op < 0 && value < -ops[i].op) || (ops[i].op == 0 && value != 0)) {
                 ready = false;
@@ -177,17 +177,17 @@ static long semop_until(md_ctx *ctx, uint64_t id, const struct linux_sembuf *ops
             pthread_mutex_unlock(&lock);
             return 0;
         }
-        if (nowait) { pthread_mutex_unlock(&lock); return -MD_EAGAIN; }
+        if (nowait) { pthread_mutex_unlock(&lock); return -PINGUIN_EAGAIN; }
         struct timespec current, until;
         clock_gettime(CLOCK_MONOTONIC, &current);
         int64_t waited = (current.tv_sec - start.tv_sec) * 1000000000ll + (current.tv_nsec - start.tv_nsec);
-        if (timeout_ns >= 0 && waited >= timeout_ns) { pthread_mutex_unlock(&lock); return -MD_EAGAIN; }
+        if (timeout_ns >= 0 && waited >= timeout_ns) { pthread_mutex_unlock(&lock); return -PINGUIN_EAGAIN; }
         clock_gettime(CLOCK_REALTIME, &until);
         until.tv_nsec += 50 * 1000 * 1000;
         if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
         pthread_cond_timedwait(&changed, &lock, &until);
         pthread_mutex_unlock(&lock);
-        int r = timeout_ns < 0 && md_wait_interrupted ? md_wait_interrupted() : md_signal_interrupt_check();
+        int r = timeout_ns < 0 && pinguin_wait_interrupted ? pinguin_wait_interrupted() : pinguin_signal_interrupt_check();
         if (r) return r;
         pthread_mutex_lock(&lock);
     }
@@ -200,7 +200,7 @@ SYS(semop) {
 
 SYS(semtimedop) {
     UNUSED_ARGS;
-    const struct md_linux_timespec *t = G(a3);
+    const struct pinguin_linux_timespec *t = G(a3);
     return semop_until(ctx, a0, G(a1), (size_t)a2, t ? t->tv_sec * 1000000000ll + t->tv_nsec : -1);
 }
 
@@ -220,22 +220,22 @@ SYS(shmget) {
     int32_t key = (int32_t)a0;
     uint64_t size = a1;
     int flags = (int)a2;
-    long r = -MD_ENOSPC;
+    long r = -PINGUIN_ENOSPC;
     pthread_mutex_lock(&lock);
     if (key != IPC_PRIVATE) {
         for (int i = 0; i < MAX_SETS; i++) {
             if (!shms[i].used || shms[i].removed || shms[i].key != key) continue;
-            r = (flags & IPC_CREAT) && (flags & IPC_EXCL) ? -MD_EEXIST : size > shms[i].size ? -MD_EINVAL : i;
+            r = (flags & IPC_CREAT) && (flags & IPC_EXCL) ? -PINGUIN_EEXIST : size > shms[i].size ? -PINGUIN_EINVAL : i;
             goto out;
         }
-        if (!(flags & IPC_CREAT)) { r = -MD_ENOENT; goto out; }
+        if (!(flags & IPC_CREAT)) { r = -PINGUIN_ENOENT; goto out; }
     }
-    if (size == 0 || size > ((uint64_t)1 << 32)) { r = -MD_EINVAL; goto out; }
+    if (size == 0 || size > ((uint64_t)1 << 32)) { r = -PINGUIN_EINVAL; goto out; }
     for (int i = 0; i < MAX_SETS; i++) {
         if (shms[i].used) continue;
-        uint64_t page = md_mm_page(), mapped = (size + page - 1) & ~(page - 1);
-        void *addr = md_host_map_anywhere(mapped, 0, 0, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-        if (addr == MAP_FAILED) { r = -MD_ENOMEM; goto out; }
+        uint64_t page = pinguin_mm_page(), mapped = (size + page - 1) & ~(page - 1);
+        void *addr = pinguin_host_map_anywhere(mapped, 0, 0, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (addr == MAP_FAILED) { r = -PINGUIN_ENOMEM; goto out; }
         shms[i] = (struct shm_seg){true, false, key, (uint32_t)flags, size, mapped, addr, 0, PROC(ctx)->pid, 0,
                                    now(), 0, 0};
         r = i;
@@ -251,16 +251,16 @@ SYS(shmat) {
     pthread_mutex_lock(&lock);
     // Linux attaches a segment marked for removal while it still exists; SDL's MIT-SHM setup relies on it.
     struct shm_seg *s = shm_get(a0);
-    if (!s) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
+    if (!s) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
     // One address space: a segment can only appear at the address it was created at.
-    if (a1 && a1 != (uint64_t)(uintptr_t)s->addr) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
+    if (a1 && a1 != (uint64_t)(uintptr_t)s->addr) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
     s->nattch++;
     s->lpid = PROC(ctx)->pid;
     s->atime = now();
     uint64_t start = (uint64_t)(uintptr_t)s->addr, end = start + s->mapped;
     pthread_mutex_unlock(&lock);
-    int prot = MD_PROT_READ | ((a2 & 010000) ? 0 : MD_PROT_WRITE);  // SHM_RDONLY
-    md_mm_record_borrowed(PROC(ctx), start, end, prot, MD_MAP_SHARED);
+    int prot = PINGUIN_PROT_READ | ((a2 & 010000) ? 0 : PINGUIN_PROT_WRITE);  // SHM_RDONLY
+    pinguin_mm_record_borrowed(PROC(ctx), start, end, prot, PINGUIN_MAP_SHARED);
     return (long)start;
 }
 
@@ -276,11 +276,11 @@ SYS(shmdt) {
         s->dtime = now();
         if (s->removed && !s->nattch) shm_free_locked(s);
         pthread_mutex_unlock(&lock);
-        md_mm_unmap(PROC(ctx), a0, mapped);
+        pinguin_mm_unmap(PROC(ctx), a0, mapped);
         return 0;
     }
     pthread_mutex_unlock(&lock);
-    return -MD_EINVAL;
+    return -PINGUIN_EINVAL;
 }
 
 SYS(shmctl) {
@@ -289,7 +289,7 @@ SYS(shmctl) {
     long r = 0;
     pthread_mutex_lock(&lock);
     struct shm_seg *s = shm_get(a0);
-    if (!s) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
+    if (!s) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
     switch (cmd) {
     case IPC_RMID:
         s->removed = true;
@@ -313,13 +313,13 @@ SYS(shmctl) {
     case 12:  // SHM_UNLOCK
         break;
     default:
-        r = -MD_EINVAL;
+        r = -PINGUIN_EINVAL;
     }
     pthread_mutex_unlock(&lock);
     return r;
 }
 
-void md_sys_init_ipc(void) {
+void pinguin_sys_init_ipc(void) {
     REG(190, semget); REG(191, semctl); REG(192, semtimedop); REG(193, semop);
     REG(194, shmget); REG(195, shmctl); REG(196, shmat); REG(197, shmdt);
 }

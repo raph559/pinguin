@@ -6,7 +6,7 @@
 #include <pthread.h>
 #include <stdint.h>
 
-static md_native_hostcall table[MD_GL_FIRST + MD_GL_COUNT];
+static pinguin_native_hostcall table[PINGUIN_GL_FIRST + PINGUIN_GL_COUNT];
 static void *(*get_platform_display)(unsigned platform, void *native, const intptr_t *attribs);
 static void *(*get_display)(void *native);
 static void *display;
@@ -31,27 +31,27 @@ static void *host_get_display(void) {
 }
 
 static uint32_t host_has(uint32_t index) {
-    return index < MD_GL_FIRST + MD_GL_COUNT && table[index].fn != NULL;
+    return index < PINGUIN_GL_FIRST + PINGUIN_GL_COUNT && table[index].fn != NULL;
 }
 
-const md_native_hostcall *md_gl_host_table(void *egl, void *gles, size_t *count) {
+const pinguin_native_hostcall *pinguin_gl_host_table(void *egl, void *gles, size_t *count) {
     void *(*proc)(const char *) = (void *(*)(const char *))dlsym(egl, "eglGetProcAddress");
     get_platform_display = (void *(*)(unsigned, void *, const intptr_t *))dlsym(egl, "eglGetPlatformDisplay");
     if (!get_platform_display && proc)
         get_platform_display = (void *(*)(unsigned, void *, const intptr_t *))proc("eglGetPlatformDisplayEXT");
     get_display = (void *(*)(void *))dlsym(egl, "eglGetDisplay");
-    table[0] = (md_native_hostcall){(const void *)host_get_display, "p"};
-    table[1] = (md_native_hostcall){(const void *)host_has, "uu"};
-    for (int i = 0; i < MD_GL_COUNT; i++) {
-        const char *name = md_gl_functions[i].name;
+    table[0] = (pinguin_native_hostcall){(const void *)host_get_display, "p"};
+    table[1] = (pinguin_native_hostcall){(const void *)host_has, "uu"};
+    for (int i = 0; i < PINGUIN_GL_COUNT; i++) {
+        const char *name = pinguin_gl_functions[i].name;
         void *fn = NULL;
         // A host function that takes a callback would call guest code directly: the guest has a no-op instead.
-        if (!md_gl_functions[i].callback) {
+        if (!pinguin_gl_functions[i].callback) {
             fn = dlsym(name[0] == 'e' ? egl : gles, name);
             if (!fn && proc) fn = proc(name);
         }
-        table[MD_GL_FIRST + i] = (md_native_hostcall){fn, md_gl_functions[i].sig};
+        table[PINGUIN_GL_FIRST + i] = (pinguin_native_hostcall){fn, pinguin_gl_functions[i].sig};
     }
-    *count = MD_GL_FIRST + MD_GL_COUNT;
+    *count = PINGUIN_GL_FIRST + PINGUIN_GL_COUNT;
     return table;
 }

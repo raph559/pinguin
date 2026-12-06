@@ -17,9 +17,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define HOSTERR() (-md_host_errno_to_linux(errno))
+#define HOSTERR() (-pinguin_host_errno_to_linux(errno))
 
-const char *md_vfs_host_rel(const char *guest_abs) {
+const char *pinguin_vfs_host_rel(const char *guest_abs) {
     while (*guest_abs == '/') guest_abs++;
     return *guest_abs ? guest_abs : ".";
 }
@@ -30,18 +30,18 @@ static int split_into(const char *path, char *storage, char **parts, int max) {
     int n = 0;
     strcpy(storage, path);
     for (char *save = NULL, *tok = strtok_r(storage, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
-        if (n == max) return -MD_ENAMETOOLONG;
+        if (n == max) return -PINGUIN_ENAMETOOLONG;
         parts[n++] = tok;
     }
     return n;
 }
 
-static void join(const path_stack *st, int count, char out[MD_PATH_MAX]) {
+static void join(const path_stack *st, int count, char out[PINGUIN_PATH_MAX]) {
     size_t len = 0;
     out[0] = '\0';
     for (int i = 0; i < count; i++) {
         size_t k = strlen(st->part[i]);
-        if (len + k + 2 >= MD_PATH_MAX) break;
+        if (len + k + 2 >= PINGUIN_PATH_MAX) break;
         out[len++] = '/';
         memcpy(out + len, st->part[i], k);
         len += k;
@@ -54,33 +54,33 @@ static bool is_virtual_dir(const char *abs) {
     return !strncmp(abs, "/proc", 5) && (abs[5] == '\0' || abs[5] == '/');
 }
 
-int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, char out[MD_PATH_MAX]) {
-    if (!path) return -MD_EFAULT;
-    if (strlen(path) >= MD_PATH_MAX) return -MD_ENAMETOOLONG;
-    char base[MD_PATH_MAX];
-    bool in_root = flags & MD_IN_ROOT;
+int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]) {
+    if (!path) return -PINGUIN_EFAULT;
+    if (strlen(path) >= PINGUIN_PATH_MAX) return -PINGUIN_ENAMETOOLONG;
+    char base[PINGUIN_PATH_MAX];
+    bool in_root = flags & PINGUIN_IN_ROOT;
     if (path[0] == '/' && !in_root) {
         strcpy(base, "/");
-    } else if (dirfd == MD_AT_FDCWD) {
+    } else if (dirfd == PINGUIN_AT_FDCWD) {
         snprintf(base, sizeof(base), "%s", p->cwd);
     } else {
-        struct md_file *f = md_fd_get(p, dirfd);
-        if (!f) return -MD_EBADF;
-        if (!f->guest_path) { md_file_unref(f); return -MD_ENOTDIR; }
+        struct pinguin_file *f = pinguin_fd_get(p, dirfd);
+        if (!f) return -PINGUIN_EBADF;
+        if (!f->guest_path) { pinguin_file_unref(f); return -PINGUIN_ENOTDIR; }
         snprintf(base, sizeof(base), "%s", f->guest_path);
-        md_file_unref(f);
+        pinguin_file_unref(f);
     }
-    static __thread char work[MD_PATH_MAX * 2], link_buf[MD_PATH_MAX];
-    char base_store[MD_PATH_MAX], rel_store[MD_PATH_MAX];
+    static __thread char work[PINGUIN_PATH_MAX * 2], link_buf[PINGUIN_PATH_MAX];
+    char base_store[PINGUIN_PATH_MAX], rel_store[PINGUIN_PATH_MAX];
     path_stack st = {0};
     char *queue[1024];
     int qn = 0;
     // Queue holds remaining components; st holds resolved components (pointers into stable storage).
-    char *names_storage = malloc((size_t)MD_PATH_MAX * 48);
-    if (!names_storage) return -MD_ENOMEM;
+    char *names_storage = malloc((size_t)PINGUIN_PATH_MAX * 48);
+    if (!names_storage) return -PINGUIN_ENOMEM;
     size_t names_used = 0;
 #define KEEP(s) ({ size_t _l = strlen(s) + 1; char *_d = names_storage + names_used; \
-                   if (names_used + _l > (size_t)MD_PATH_MAX * 48) { free(names_storage); return -MD_ENAMETOOLONG; } \
+                   if (names_used + _l > (size_t)PINGUIN_PATH_MAX * 48) { free(names_storage); return -PINGUIN_ENAMETOOLONG; } \
                    memcpy(_d, s, _l); names_used += _l; _d; })
     char *bparts[512];
     int bn = split_into(base, base_store, bparts, 512);
@@ -99,13 +99,13 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
         if (!strcmp(c, "..")) { if (st.n > floor) st.n--; continue; }
         bool last = head == qn;
         st.part[st.n++] = c;
-        if (st.n >= 511) { free(names_storage); return -MD_ENAMETOOLONG; }
-        if (last && !(flags & MD_FOLLOW_LAST) && !trailing_slash) break;
+        if (st.n >= 511) { free(names_storage); return -PINGUIN_ENAMETOOLONG; }
+        if (last && !(flags & PINGUIN_FOLLOW_LAST) && !trailing_slash) break;
         join(&st, st.n, work);
         if (is_virtual_dir(work)) continue;
         struct stat s;
-        if (fstatat(p->root_fd, md_vfs_host_rel(work), &s, AT_SYMLINK_NOFOLLOW) != 0) {
-            if (errno == ENOENT && (last || !strcmp(work, "/dev") || md_device_at(work) < 0)) {
+        if (fstatat(p->root_fd, pinguin_vfs_host_rel(work), &s, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno == ENOENT && (last || !strcmp(work, "/dev") || pinguin_device_at(work) < 0)) {
                 if (last) break;
                 continue;  // the device files are synthesized even when the root has no /dev
             }
@@ -114,16 +114,16 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
             return err;
         }
         if (S_ISLNK(s.st_mode)) {
-            if (++links > 40) { free(names_storage); return -MD_ELOOP; }
-            ssize_t n = readlinkat(p->root_fd, md_vfs_host_rel(work), link_buf, sizeof(link_buf) - 1);
+            if (++links > 40) { free(names_storage); return -PINGUIN_ELOOP; }
+            ssize_t n = readlinkat(p->root_fd, pinguin_vfs_host_rel(work), link_buf, sizeof(link_buf) - 1);
             if (n < 0) { int err = HOSTERR(); free(names_storage); return err; }
             link_buf[n] = '\0';
             st.n--;
             if (link_buf[0] == '/') st.n = floor;
-            char tmp[MD_PATH_MAX];
+            char tmp[PINGUIN_PATH_MAX];
             char *lparts[512];
             int ln = split_into(link_buf, tmp, lparts, 512);
-            if (ln < 0 || qn - head + ln > 1000) { free(names_storage); return -MD_ENAMETOOLONG; }
+            if (ln < 0 || qn - head + ln > 1000) { free(names_storage); return -PINGUIN_ENAMETOOLONG; }
             // Replace the consumed prefix with the link's components.
             char *rest[1024];
             int rcount = 0;
@@ -134,7 +134,7 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
             head = 0;
             continue;
         }
-        if (!last && !S_ISDIR(s.st_mode)) { free(names_storage); return -MD_ENOTDIR; }
+        if (!last && !S_ISDIR(s.st_mode)) { free(names_storage); return -PINGUIN_ENOTDIR; }
     }
     join(&st, st.n, out);
     free(names_storage);
@@ -144,7 +144,7 @@ int md_vfs_resolve(struct md_proc *p, int dirfd, const char *path, int flags, ch
 
 // ---- /proc and /dev ----
 
-static long self_pid(const char *abs, const char **rest, struct md_proc *p) {
+static long self_pid(const char *abs, const char **rest, struct pinguin_proc *p) {
     if (!strncmp(abs, "/proc/self", 10) && (abs[10] == '/' || !abs[10])) { *rest = abs + 10; return p->pid; }
     if (!strncmp(abs, "/proc/thread-self", 17)) { *rest = abs + 17; return p->pid; }
     char *end;
@@ -154,17 +154,17 @@ static long self_pid(const char *abs, const char **rest, struct md_proc *p) {
 }
 
 // The process a /proc/<pid> path names: the caller, another live guest process, or NULL.
-static struct md_proc *proc_of(struct md_proc *p, long pid) {
+static struct pinguin_proc *proc_of(struct pinguin_proc *p, long pid) {
     if (pid < 0) return NULL;
-    if (pid == p->pid) return md_proc_ref(p);
-    struct md_proc *q = md_procs_find((int)pid);
-    if (q && q->state == MD_PROC_ZOMBIE) { md_proc_unref(q); return NULL; }
+    if (pid == p->pid) return pinguin_proc_ref(p);
+    struct pinguin_proc *q = pinguin_procs_find((int)pid);
+    if (q && q->state == PINGUIN_PROC_ZOMBIE) { pinguin_proc_unref(q); return NULL; }
     return q;
 }
 
-static bool is_socket(struct md_file *f) {
+static bool is_socket(struct pinguin_file *f) {
     struct stat s;
-    return f->kind == MD_FILE_HOST && f->host_fd >= 0 && !fstat(f->host_fd, &s) && S_ISSOCK(s.st_mode);
+    return f->kind == PINGUIN_FILE_HOST && f->host_fd >= 0 && !fstat(f->host_fd, &s) && S_ISSOCK(s.st_mode);
 }
 
 // ---- /proc/net/tcp and tcp6: the guest's TCP sockets, with their open file's serial as the inode ----
@@ -197,7 +197,7 @@ static void tcp_address(char *out, size_t cap, const struct sockaddr_storage *a)
     }
 }
 
-static void tcp_add_file(struct tcp_list *l, struct md_file *f) {
+static void tcp_add_file(struct tcp_list *l, struct pinguin_file *f) {
     if (!is_socket(f)) return;
     for (size_t i = 0; i < l->nseen; i++) if (l->seen[i] == f->serial) return;  // shared after fork or dup
     int type = 0;
@@ -232,10 +232,10 @@ static void tcp_add_file(struct tcp_list *l, struct md_file *f) {
     tcp_append(l, row);
 }
 
-static void tcp_add_proc(struct md_proc *q, void *arg) {
-    if (q->state == MD_PROC_ZOMBIE || !q->fds) return;
+static void tcp_add_proc(struct pinguin_proc *q, void *arg) {
+    if (q->state == PINGUIN_PROC_ZOMBIE || !q->fds) return;
     pthread_mutex_lock(&q->fds->lock);
-    for (int fd = 0; fd < MD_MAX_FDS; fd++) if (q->fds->files[fd]) tcp_add_file(arg, q->fds->files[fd]);
+    for (int fd = 0; fd < PINGUIN_MAX_FDS; fd++) if (q->fds->files[fd]) tcp_add_file(arg, q->fds->files[fd]);
     pthread_mutex_unlock(&q->fds->lock);
 }
 
@@ -245,23 +245,23 @@ static char *format_tcp(bool v6, size_t *len) {
                         "rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
                       : "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout "
                         "inode\n");
-    md_procs_for_each(tcp_add_proc, &l);
+    pinguin_procs_for_each(tcp_add_proc, &l);
     free(l.seen);
     *len = l.len;
     return l.buf;
 }
 
-bool md_vfs_is_special(const char *abs) {
+bool pinguin_vfs_is_special(const char *abs) {
     return is_virtual_dir(abs) || !strncmp(abs, "/dev/", 5);
 }
 
-static char *format_maps(struct md_proc *p, size_t *len) {
+static char *format_maps(struct pinguin_proc *p, size_t *len) {
     size_t cap = 4096 + p->nmaps * 80, n = 0;
     char *out = malloc(cap);
     if (!out) return NULL;
     pthread_mutex_lock(&p->lock);
     for (size_t i = 0; i < p->nmaps && n + 100 < cap; i++) {
-        const struct md_mapping *m = &p->maps[i];
+        const struct pinguin_mapping *m = &p->maps[i];
         n += (size_t)snprintf(out + n, cap - n, "%012llx-%012llx %c%c%cp 00000000 00:00 0\n",
                               (unsigned long long)m->start, (unsigned long long)m->end, m->prot & 1 ? 'r' : '-',
                               m->prot & 2 ? 'w' : '-', m->prot & 4 ? 'x' : '-');
@@ -271,7 +271,7 @@ static char *format_maps(struct md_proc *p, size_t *len) {
     return out;
 }
 
-static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
+static char *synthesize(struct pinguin_proc *p, const char *abs, size_t *len) {
     char buf[4096];
     const char *rest = "";
     long pid = !strncmp(abs, "/proc/", 6) ? self_pid(abs, &rest, p) : -1;
@@ -279,7 +279,7 @@ static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
     if (!strcmp(abs, "/proc/net/tcp6") || (pid >= 0 && !strcmp(rest, "/net/tcp6"))) return format_tcp(true, len);
     if (pid >= 0) {
         // Files under /proc/<pid> describe that process (lsof reads other processes' stat and fd links).
-        struct md_proc *q __attribute__((cleanup(md_proc_drop))) = proc_of(p, pid);
+        struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) = proc_of(p, pid);
         if (!q) return NULL;
         const char *comm = strrchr(q->exe, '/') ? strrchr(q->exe, '/') + 1 : q->exe;
         if (!strcmp(rest, "/maps")) return format_maps(q, len);
@@ -313,7 +313,7 @@ static char *synthesize(struct md_proc *p, const char *abs, size_t *len) {
                                   "CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x000\nCPU revision\t: 0\n\n", i);
     } else if (!strcmp(abs, "/proc/meminfo")) {
         uint64_t total, available;
-        md_host_memory_info(&total, &available);
+        pinguin_host_memory_info(&total, &available);
         snprintf(buf, sizeof(buf), "MemTotal:      %9llu kB\nMemFree:       %9llu kB\n"
                  "MemAvailable:  %9llu kB\nBuffers:               0 kB\nCached:                0 kB\n"
                  "SwapTotal:             0 kB\nSwapFree:              0 kB\n",
@@ -366,23 +366,23 @@ static void add_name(struct name_list *l, const char *name) {
     l->len += n;
 }
 
-static void add_pid(struct md_proc *q, void *arg) {
+static void add_pid(struct pinguin_proc *q, void *arg) {
     char name[16];
     snprintf(name, sizeof(name), "%d", q->pid);
     add_name(arg, name);
 }
 
-static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
+static char *list_dir(struct pinguin_proc *p, const char *abs, size_t *len) {
     struct name_list l = {0};
     const char *rest = "";
     long pid = !strncmp(abs, "/proc/", 6) ? self_pid(abs, &rest, p) : -1;
     char name[16];
-    struct md_proc *q __attribute__((cleanup(md_proc_drop))) = proc_of(p, pid);
+    struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) = proc_of(p, pid);
     if (!strcmp(abs, "/proc")) {
         static const char *const fixed[] = {"self", "thread-self", "cpuinfo", "meminfo", "stat", "uptime", "loadavg",
                                             "mounts", "filesystems", "sys", "net"};
         for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
-        md_procs_for_each(add_pid, &l);
+        pinguin_procs_for_each(add_pid, &l);
     } else if (!strcmp(abs, "/proc/net")) {
         add_name(&l, "tcp");
         add_name(&l, "tcp6");
@@ -394,14 +394,14 @@ static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
         for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) add_name(&l, fixed[i]);
     } else if (pid >= 0 && !strcmp(rest, "/task")) {
         pthread_mutex_lock(&q->lock);
-        for (struct md_thread *t = q->threads; t; t = t->next) {
+        for (struct pinguin_thread *t = q->threads; t; t = t->next) {
             snprintf(name, sizeof(name), "%d", t->tid);
             add_name(&l, name);
         }
         pthread_mutex_unlock(&q->lock);
     } else if (pid >= 0 && !strcmp(rest, "/fd")) {
         pthread_mutex_lock(&q->fds->lock);
-        for (int fd = 0; fd < MD_MAX_FDS; fd++) {
+        for (int fd = 0; fd < PINGUIN_MAX_FDS; fd++) {
             if (!q->fds->files[fd]) continue;
             snprintf(name, sizeof(name), "%d", fd);
             add_name(&l, name);
@@ -415,7 +415,7 @@ static char *list_dir(struct md_proc *p, const char *abs, size_t *len) {
     return l.buf;
 }
 
-int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_t len, bool *handled) {
+int pinguin_vfs_readlink_special(struct pinguin_proc *p, const char *abs, char *out, size_t len, bool *handled) {
     *handled = false;
     if (!is_virtual_dir(abs)) return 0;
     const char *rest = "";
@@ -427,29 +427,29 @@ int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_
         }
         return 0;
     }
-    struct md_proc *q __attribute__((cleanup(md_proc_drop))) = proc_of(p, pid);
+    struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) = proc_of(p, pid);
     if (!q) {
         if (!strcmp(rest, "/exe") || !strcmp(rest, "/cwd") || !strcmp(rest, "/root") || !strncmp(rest, "/fd/", 4)) {
             *handled = true;
-            return -MD_ENOENT;
+            return -PINGUIN_ENOENT;
         }
         return 0;
     }
     const char *target = NULL;
-    char tmp[MD_PATH_MAX];
+    char tmp[PINGUIN_PATH_MAX];
     if (!strcmp(rest, "/exe")) target = q->exe;
     else if (!strcmp(rest, "/cwd")) target = q->cwd;
     else if (!strcmp(rest, "/root")) target = "/";
     else if (!strncmp(rest, "/fd/", 4)) {
-        struct md_file *f = md_fd_get(q, atoi(rest + 4));
+        struct pinguin_file *f = pinguin_fd_get(q, atoi(rest + 4));
         *handled = true;
-        if (!f) return -MD_ENOENT;
+        if (!f) return -PINGUIN_ENOENT;
         // As Linux names them: lsof finds a socket's process by matching socket:[inode] with /proc/net/tcp.
         if (f->guest_path) snprintf(tmp, sizeof(tmp), "%s", f->guest_path);
         else if (is_socket(f)) snprintf(tmp, sizeof(tmp), "socket:[%llu]", (unsigned long long)f->serial);
-        else if (f->kind == MD_FILE_OBJECT) snprintf(tmp, sizeof(tmp), "anon_inode:[%llu]", (unsigned long long)f->serial);
+        else if (f->kind == PINGUIN_FILE_OBJECT) snprintf(tmp, sizeof(tmp), "anon_inode:[%llu]", (unsigned long long)f->serial);
         else snprintf(tmp, sizeof(tmp), "pipe:[%llu]", (unsigned long long)f->serial);
-        md_file_unref(f);
+        pinguin_file_unref(f);
         target = tmp;
     }
     if (!target) return 0;
@@ -460,40 +460,40 @@ int md_vfs_readlink_special(struct md_proc *p, const char *abs, char *out, size_
     return (int)n;
 }
 
-int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md_file **out) {
-    int device = md_device_at(abs);
-    if (device == MD_DEVICE_INPUT_DIR || device == MD_DEVICE_SND_DIR) {
-        struct md_file *f = md_file_host(-1, flags & ~MD_O_CLOEXEC, abs);
-        if (!f) return -MD_ENOMEM;
-        f->kind = MD_FILE_PROC;
+int pinguin_vfs_open_special(struct pinguin_proc *p, const char *abs, int flags, struct pinguin_file **out) {
+    int device = pinguin_device_at(abs);
+    if (device == PINGUIN_DEVICE_INPUT_DIR || device == PINGUIN_DEVICE_SND_DIR) {
+        struct pinguin_file *f = pinguin_file_host(-1, flags & ~PINGUIN_O_CLOEXEC, abs);
+        if (!f) return -PINGUIN_ENOMEM;
+        f->kind = PINGUIN_FILE_PROC;
         f->synthetic_dir = true;
-        f->synthetic = strdup(device == MD_DEVICE_INPUT_DIR ? "event0\n" : "controlC0\npcmC0D0p\n");
+        f->synthetic = strdup(device == PINGUIN_DEVICE_INPUT_DIR ? "event0\n" : "controlC0\npcmC0D0p\n");
         f->synthetic_len = f->synthetic ? strlen(f->synthetic) : 0;
         *out = f;
         return 0;
     }
-    if (device) return md_device_open(device, abs, flags, out);
+    if (device) return pinguin_device_open(device, abs, flags, out);
     static const char *const devices[] = {"/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty"};
     for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
         if (strcmp(abs, devices[i])) continue;
         const char *host = i == 3 ? "/dev/urandom" : i == 4 ? "/dev/null" : devices[i];
-        int fd = open(host, md_host_open_flags(flags & (MD_O_ACCMODE | MD_O_CLOEXEC)) | O_CLOEXEC);
+        int fd = open(host, pinguin_host_open_flags(flags & (PINGUIN_O_ACCMODE | PINGUIN_O_CLOEXEC)) | O_CLOEXEC);
         if (fd < 0) return HOSTERR();
-        *out = md_file_host(fd, flags & ~MD_O_CLOEXEC, abs);
-        return *out ? 0 : -MD_ENOMEM;
+        *out = pinguin_file_host(fd, flags & ~PINGUIN_O_CLOEXEC, abs);
+        return *out ? 0 : -PINGUIN_ENOMEM;
     }
     const char *rest = "";
     if (!strncmp(abs, "/dev/fd/", 8) || (!strncmp(abs, "/proc/", 6) && self_pid(abs, &rest, p) >= 0 && !strncmp(rest, "/fd/", 4))) {
         int fd = atoi(!strncmp(abs, "/dev/fd/", 8) ? abs + 8 : rest + 4);
-        struct md_proc *q __attribute__((cleanup(md_proc_drop))) =
-            !strncmp(abs, "/dev/fd/", 8) ? md_proc_ref(p) : proc_of(p, self_pid(abs, &rest, p));
-        if (!q) return -MD_ENOENT;
-        struct md_file *f = md_fd_get(q, fd);
-        if (!f) return -MD_ENOENT;
+        struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) =
+            !strncmp(abs, "/dev/fd/", 8) ? pinguin_proc_ref(p) : proc_of(p, self_pid(abs, &rest, p));
+        if (!q) return -PINGUIN_ENOENT;
+        struct pinguin_file *f = pinguin_fd_get(q, fd);
+        if (!f) return -PINGUIN_ENOENT;
         // Linux opens the file again, with the access mode asked for; Chromium makes read-only shared memory so.
-        if (f->kind == MD_FILE_HOST && !f->object && f->host_fd >= 0) {
-            int host_flags = md_host_open_flags(flags & MD_O_ACCMODE) | O_CLOEXEC, copy = -1;
-            char host_path[MD_PATH_MAX];
+        if (f->kind == PINGUIN_FILE_HOST && !f->object && f->host_fd >= 0) {
+            int host_flags = pinguin_host_open_flags(flags & PINGUIN_O_ACCMODE) | O_CLOEXEC, copy = -1;
+            char host_path[PINGUIN_PATH_MAX];
 #ifdef __APPLE__
             if (f->unlink_path) copy = open(f->unlink_path, host_flags);
             else if (!fcntl(f->host_fd, F_GETPATH, host_path)) copy = open(host_path, host_flags);
@@ -503,10 +503,10 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
 #endif
             // Pipes, sockets and the like have no path: a duplicate keeps the original access mode.
             if (copy < 0) copy = fcntl(f->host_fd, F_DUPFD_CLOEXEC, 0);
-            struct md_file *reopened = copy >= 0 ? md_file_host(copy, flags & ~MD_O_CLOEXEC, f->guest_path) : NULL;
+            struct pinguin_file *reopened = copy >= 0 ? pinguin_file_host(copy, flags & ~PINGUIN_O_CLOEXEC, f->guest_path) : NULL;
             if (reopened) reopened->host_mode = f->host_mode;
-            md_file_unref(f);
-            if (!reopened) { if (copy >= 0) close(copy); return -MD_ENOMEM; }
+            pinguin_file_unref(f);
+            if (!reopened) { if (copy >= 0) close(copy); return -PINGUIN_ENOMEM; }
             *out = reopened;
             return 0;
         }
@@ -515,8 +515,8 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
     }
     if (!strcmp(abs, "/dev/stdin") || !strcmp(abs, "/dev/stdout") || !strcmp(abs, "/dev/stderr")) {
         int fd = abs[5] == 'i' ? 0 : abs[8] == 'o' ? 1 : 2;
-        struct md_file *f = md_fd_get(p, fd);
-        if (!f) return -MD_ENOENT;
+        struct pinguin_file *f = pinguin_fd_get(p, fd);
+        if (!f) return -PINGUIN_ENOENT;
         *out = f;
         return 0;
     }
@@ -525,10 +525,10 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
     bool dir = false;
     char *content = synthesize(p, abs, &len);
     if (!content) { content = list_dir(p, abs, &len); dir = content != NULL; }
-    if (!content) return -MD_ENOENT;
-    struct md_file *f = md_file_host(-1, flags & ~MD_O_CLOEXEC, abs);
-    if (!f) { free(content); return -MD_ENOMEM; }
-    f->kind = MD_FILE_PROC;
+    if (!content) return -PINGUIN_ENOENT;
+    struct pinguin_file *f = pinguin_file_host(-1, flags & ~PINGUIN_O_CLOEXEC, abs);
+    if (!f) { free(content); return -PINGUIN_ENOMEM; }
+    f->kind = PINGUIN_FILE_PROC;
     f->synthetic_dir = dir;
     f->synthetic = content;
     f->synthetic_len = len;
@@ -536,10 +536,10 @@ int md_vfs_open_special(struct md_proc *p, const char *abs, int flags, struct md
     return 0;
 }
 
-int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat *st, bool follow, bool *handled) {
+int pinguin_vfs_stat_special(struct pinguin_proc *p, const char *abs, struct pinguin_linux_stat *st, bool follow, bool *handled) {
     *handled = false;
-    if (md_device_at(abs)) {
-        md_device_stat(md_device_at(abs), st);
+    if (pinguin_device_at(abs)) {
+        pinguin_device_stat(pinguin_device_at(abs), st);
         *handled = true;
         return 0;
     }
@@ -551,24 +551,24 @@ int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat
     st->st_blksize = 4096;
     const char *rest = "";
     long pid = self_pid(abs, &rest, p);
-    struct md_proc *q __attribute__((cleanup(md_proc_drop))) = proc_of(p, pid);
-    if (pid >= 0 && !q) return -MD_ENOENT;
+    struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) = proc_of(p, pid);
+    if (pid >= 0 && !q) return -PINGUIN_ENOENT;
     if (follow && q && !strncmp(rest, "/fd/", 4)) {
         // The file a descriptor link refers to; sockets, pipes and epoll/eventfd files carry their serial as the
         // inode, matching the socket:[inode] link text and /proc/net/tcp.
-        struct md_file *f = md_fd_get(q, atoi(rest + 4));
-        if (!f) return -MD_ENOENT;
+        struct pinguin_file *f = pinguin_fd_get(q, atoi(rest + 4));
+        if (!f) return -PINGUIN_ENOENT;
         struct stat hs;
         bool sockish = is_socket(f) || !f->guest_path;
-        if (f->kind == MD_FILE_HOST && f->host_fd >= 0 && !fstat(f->host_fd, &hs)) md_host_stat_to_linux(&hs, st);
-        else st->st_mode = f->kind == MD_FILE_OBJECT ? S_IFREG | 0600 : S_IFIFO | 0600;
+        if (f->kind == PINGUIN_FILE_HOST && f->host_fd >= 0 && !fstat(f->host_fd, &hs)) pinguin_host_stat_to_linux(&hs, st);
+        else st->st_mode = f->kind == PINGUIN_FILE_OBJECT ? S_IFREG | 0600 : S_IFIFO | 0600;
         if (sockish) st->st_ino = f->serial;
-        md_file_unref(f);
+        pinguin_file_unref(f);
         return 0;
     }
-    char link[MD_PATH_MAX];
+    char link[PINGUIN_PATH_MAX];
     bool is_link;
-    if (md_vfs_readlink_special(p, abs, link, sizeof(link), &is_link) >= 0 && is_link) {
+    if (pinguin_vfs_readlink_special(p, abs, link, sizeof(link), &is_link) >= 0 && is_link) {
         st->st_mode = S_IFLNK | 0777;
         return 0;
     }
@@ -586,5 +586,5 @@ int md_vfs_stat_special(struct md_proc *p, const char *abs, struct md_linux_stat
         st->st_nlink = q && !strcmp(rest, "/task") ? 2 + (uint32_t)q->nthreads : 2;
         return 0;
     }
-    return -MD_ENOENT;
+    return -PINGUIN_ENOENT;
 }

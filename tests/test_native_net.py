@@ -100,7 +100,7 @@ class NetworkTests(unittest.TestCase):
         before = set(socket_dir.iterdir()) if socket_dir.exists() else set()
         name = "/tmp/" + "e" * 40 + "/" + "t" * 50
         script = (f"import os, socket\nos.makedirs('{os.path.dirname(name)}', exist_ok=True)\n"
-                  "for address in ('" + name + "', '\\0md-abstract-test'):\n"
+                  "for address in ('" + name + "', '\\0pinguin-abstract-test'):\n"
                   "    if not address.startswith('\\0') and os.path.exists(address): os.unlink(address)\n"
                   "    s = socket.socket(socket.AF_UNIX)\n    s.bind(address)\n    s.listen(1)\n"
                   "    c = socket.socket(socket.AF_UNIX)\n    c.connect(address)\n"
@@ -119,7 +119,7 @@ class NetworkTests(unittest.TestCase):
                   "a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)\n"
                   "a.send(b'first'); a.send(b'second message')\n"
                   "print(b.recv(100).decode(), b.recv(100).decode())\n")
-        result = run_guest(["/usr/bin/python3", "-c", script], host_env={"MD_EMULATE_SEQPACKET": "1"})
+        result = run_guest(["/usr/bin/python3", "-c", script], host_env={"PINGUIN_EMULATE_SEQPACKET": "1"})
         self.assertEqual(result.stdout, b"first second message\n", result.stderr)
 
     def test_nonblocking_recv(self):

@@ -230,7 +230,7 @@ print('threads differ', other[0][0] != main[0])
 SHARED_FUTEX = """
 import ctypes, mmap, os, subprocess, sys, time
 libc = ctypes.CDLL(None, use_errno=True)
-path = '/dev/shm/md-futex-test'
+path = '/dev/shm/pinguin-futex-test'
 with open(path, 'wb') as f: f.write(bytes(4096))
 m = mmap.mmap(os.open(path, os.O_RDWR), 4096)
 addr = ctypes.addressof(ctypes.c_char.from_buffer(m))

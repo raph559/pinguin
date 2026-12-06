@@ -3,11 +3,11 @@
 #   1. Linux tools (mesa_clc, vtn_bindgen2, kk_clc) in Docker (Dockerfile): KosmicKrisp's internal shaders are OpenCL C
 #      compiled at build time.
 #   2. The driver, cross-compiled for arm64 iOS with the iOS SDK's clang (swiftly), using those tools.
-# Output: $MD_NATIVE_CACHE/kosmickrisp/vulkan_kosmickrisp.framework (package.py takes it from there).
+# Output: $PINGUIN_NATIVE_CACHE/kosmickrisp/vulkan_kosmickrisp.framework (package.py takes it from there).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-cache=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin}
+cache=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 commit=14a8017aafb87f471b43274912ca75947c04c6a1   # Mesa main, 2026-12-05
 root=$cache/kosmickrisp
 patches=("$here"/patches/*.patch)

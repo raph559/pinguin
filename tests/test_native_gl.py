@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from native_helpers import BUILD, NATIVE, ROOT, build
-from test_native_x11 import CALLBACK, HEIGHT, WIDTH, mdlinux
+from test_native_x11 import CALLBACK, HEIGHT, WIDTH, pinguin_linux
 
 LIBS = ROOT / "usr/lib/aarch64-linux-gnu"
 ES2GEARS = Path.home() / ".cache/pinguin/x11-debs/mesa-utils-bin/usr/bin/es2gears_x11.aarch64-linux-gnu"
@@ -37,15 +37,15 @@ class GLTests(unittest.TestCase):
         library = BUILD / "librfb-host.so"
         subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)], check=True)
         cls.rfb = C.CDLL(str(library))
-        cls.rfb.md_rfb_new.argtypes, cls.rfb.md_rfb_new.restype = [C.c_int], C.c_void_p
-        cls.rfb.md_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
+        cls.rfb.pinguin_rfb_new.argtypes, cls.rfb.pinguin_rfb_new.restype = [C.c_int], C.c_void_p
+        cls.rfb.pinguin_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
         for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
             try:
                 (ROOT / stale).unlink()
             except FileNotFoundError:
                 pass
-        exported = Path(tempfile.mkdtemp(prefix="md-gl-")) / "screen"
-        cls.session = mdlinux(
+        exported = Path(tempfile.mkdtemp(prefix="pinguin-gl-")) / "screen"
+        cls.session = pinguin_linux(
             [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp", "built-ins",
               "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp",
               "-AlwaysShared", "-nocursor"],
@@ -54,7 +54,7 @@ class GLTests(unittest.TestCase):
             env=["DISPLAY=:0"],
             options=["--wait-unix", "/tmp/.X11-unix/X0", "--export-unix", f"/tmp/screen={exported}"],
             host_libs=ROOT,
-            host_env={"MD_TEST_GL": os.environ.get("MD_TEST_GL_OVERRIDE", str(LIBS)),
+            host_env={"PINGUIN_TEST_GL": os.environ.get("PINGUIN_TEST_GL_OVERRIDE", str(LIBS)),
                       "__EGL_VENDOR_LIBRARY_DIRS": str(ROOT / "usr/share/glvnd/egl_vendor.d"),
                       "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "softpipe"})
         cls.output = []
@@ -66,7 +66,7 @@ class GLTests(unittest.TestCase):
             time.sleep(0.5)
         cls.sock = socket.socket(socket.AF_UNIX)
         cls.sock.connect(str(exported))
-        cls.client = cls.rfb.md_rfb_new(cls.sock.fileno())
+        cls.client = cls.rfb.pinguin_rfb_new(cls.sock.fileno())
         cls.latest = None
 
         def frame(_, w, h, pixels):
@@ -74,7 +74,7 @@ class GLTests(unittest.TestCase):
 
         cls.callback = CALLBACK(frame)
         threading.Thread(
-            target=lambda: cls.rfb.md_rfb_run(cls.client, cls.callback, None, C.create_string_buffer(256), 256),
+            target=lambda: cls.rfb.pinguin_rfb_run(cls.client, cls.callback, None, C.create_string_buffer(256), 256),
             daemon=True).start()
 
     @classmethod
@@ -87,8 +87,8 @@ class GLTests(unittest.TestCase):
         deadline = time.monotonic() + 900
         while time.monotonic() < deadline:
             if self.latest and red_pixels(self.latest) > 100:
-                if os.environ.get("MD_GL_FRAME"):
-                    Path(os.environ["MD_GL_FRAME"]).write_bytes(self.latest)
+                if os.environ.get("PINGUIN_GL_FRAME"):
+                    Path(os.environ["PINGUIN_GL_FRAME"]).write_bytes(self.latest)
                 return
             if self.session.poll() is not None:
                 break

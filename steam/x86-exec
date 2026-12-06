@@ -1,9 +1,9 @@
 #!/bin/bash
 # binfmt_misc-style launcher for x86-64 / i386 binaries executed directly from ARM64 (e.g. Steam games).
-# Invoked via md_native_set_x86_interp as: x86-exec <guest-x86-binary> <orig-args...>
+# Invoked via pinguin_native_set_x86_interp as: x86-exec <guest-x86-binary> <orig-args...>
 set -u
 
-FEX_DIR="${MD_FEX_DIR:-/home/deck/.pinguin-fex}"
+FEX_DIR="${PINGUIN_FEX_DIR:-/home/deck/.pinguin-fex}"
 FEX_BIN="${FEX_DIR}/usr/bin/FEX"
 if [ ! -x "$FEX_BIN" ]; then
   printf '== steam x86-exec: missing FEX at %s\n' "$FEX_BIN" >&2
@@ -11,8 +11,8 @@ if [ ! -x "$FEX_BIN" ]; then
 fi
 
 # Pick assembled Steam Linux Runtime 4.0 rootfs if ready, else Pinguin's bundled Debian x86 root.
-if [ -n "${MD_FEX_ROOTFS:-}" ] && [ -e "${MD_FEX_ROOTFS}/lib64/ld-linux-x86-64.so.2" ]; then
-  ROOTFS="$MD_FEX_ROOTFS"
+if [ -n "${PINGUIN_FEX_ROOTFS:-}" ] && [ -e "${PINGUIN_FEX_ROOTFS}/lib64/ld-linux-x86-64.so.2" ]; then
+  ROOTFS="$PINGUIN_FEX_ROOTFS"
 elif [ -e /home/deck/.fexroot/lib64/ld-linux-x86-64.so.2 ]; then
   ROOTFS=/home/deck/.fexroot
 else
@@ -40,7 +40,7 @@ fi
 # Build LD_LIBRARY_PATH: Pinguin's ARM64 Mesa/FEX/Vulkan first for FEX and its host thunks, followed by any
 # non-steamrtarm64 entries from the caller (e.g. game-bundled x86-64 libraries or Steam/linux64).
 libs=""
-if [ "${MD_PINGUIN_MESA:-1}" != "0" ] && [ -d /opt/pinguin/mesa/lib ]; then
+if [ "${PINGUIN_MESA:-1}" != "0" ] && [ -d /opt/pinguin/mesa/lib ]; then
   libs="/opt/pinguin/mesa/lib"
   export LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri
   export ZINK_PINGUIN_ASYNC_PRESENT=1
@@ -94,13 +94,13 @@ unset LIBGL_KOPPER_DISABLE VK_INSTANCE_LAYERS
 export MESA_LOADER_DRIVER_OVERRIDE=zink
 export GALLIUM_DRIVER=zink
 export LIBGL_KOPPER_DRI2=1
-if [ "${MD_PINGUIN_LOW_INPUT_LAG:-1}" != "0" ]; then
+if [ "${PINGUIN_LOW_INPUT_LAG:-1}" != "0" ]; then
   export ZINK_DEBUG=rp,flushsync
 else
   export ZINK_DEBUG=rp
 fi
 export force_glsl_extensions_warn=true
-export MD_VK_STATS=1
+export PINGUIN_VK_STATS=1
 
 export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH:-/opt/pinguin/x86/asound.conf}"
 export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"

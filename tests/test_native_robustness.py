@@ -6,8 +6,8 @@ from native_helpers import BUILD, TempRoot, bash, build, run_guest
 
 
 def stats(result):
-    """Values from the "MD NATIVE stats" line printed at exit when MD_NATIVE_STATS is set."""
-    match = re.search(rb"MD NATIVE stats (.*)", result.stderr)
+    """Values from the "PINGUIN stats" line printed at exit when PINGUIN_NATIVE_STATS is set."""
+    match = re.search(rb"PINGUIN stats (.*)", result.stderr)
     return dict(item.split("=") for item in match.group(1).decode().split()) if match else {}
 
 
@@ -23,7 +23,7 @@ class RobustnessTests(unittest.TestCase):
             self.assertEqual(int.from_bytes(header[16:18], "little"), 3, name)  # ET_DYN
 
     def test_many_commands(self):
-        result = bash("for i in $(seq 120); do /usr/bin/true; done; echo ok", host_env={"MD_NATIVE_STATS": "1"}, timeout=900)
+        result = bash("for i in $(seq 120); do /usr/bin/true; done; echo ok", host_env={"PINGUIN_NATIVE_STATS": "1"}, timeout=900)
         self.assertEqual(result.stdout, b"ok\n", result.stderr)
         # Ended processes give their memory back: what remains is bash's own working set.
         self.assertLess(int(stats(result).get("mapped_peak_mib", "99999")), 2048, result.stderr)
@@ -41,10 +41,10 @@ class RobustnessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 128 + 11, result.stderr)
 
     def test_returns_stay_in_translated_code(self):
-        # Returns and indirect calls hit md_lookup's table; a block that lost its slot used to miss on every call,
+        # Returns and indirect calls hit pinguin_lookup's table; a block that lost its slot used to miss on every call,
         # 4.5 million dispatcher exits here (about 100 per translated block), and the table is now refilled.
         code = "import json; [json.dumps({'a': [i, str(i)]}) for i in range(50000)]; print(1)"
-        result = run_guest(["/usr/bin/python3", "-c", code], host_env={"MD_NATIVE_STATS": "1"}, timeout=900)
+        result = run_guest(["/usr/bin/python3", "-c", code], host_env={"PINGUIN_NATIVE_STATS": "1"}, timeout=900)
         self.assertEqual(result.stdout, b"1\n", result.stderr)
         values = stats(result)
         self.assertLess(int(values.get("lookups", "999999999")), 4 * int(values.get("blocks", "1")), result.stderr)
@@ -54,7 +54,7 @@ class RobustnessTests(unittest.TestCase):
         # way, through the exit stub's record; before, each such exit went back to the dispatcher every time.
         code = "import json; [json.dumps({'a': [i, str(i)]}) for i in range(50000)]; print(sum(range(10**6)))"
         result = run_guest(["/usr/bin/python3", "-c", code],
-                           host_env={"MD_NATIVE_STATS": "1", "MD_NATIVE_BRANCH_RANGE": "0"}, timeout=900)
+                           host_env={"PINGUIN_NATIVE_STATS": "1", "PINGUIN_NATIVE_BRANCH_RANGE": "0"}, timeout=900)
         self.assertEqual(result.stdout, b"499999500000\n", result.stderr)
         values = stats(result)
         self.assertGreater(int(values.get("far_chains", "0")), 1000, result.stderr)
@@ -97,7 +97,7 @@ class RobustnessTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 60)
 
     def test_pipe_capacity(self):
-        result = bash("yes | sleep 2; echo done", host_env={"MD_NATIVE_STATS": "1"}, timeout=300)
+        result = bash("yes | sleep 2; echo done", host_env={"PINGUIN_NATIVE_STATS": "1"}, timeout=300)
         self.assertEqual(result.stdout, b"done\n", result.stderr)
         self.assertLessEqual(int(stats(result).get("pipe_peak_kib", "999999")), 1024, result.stderr)
 

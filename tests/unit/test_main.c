@@ -1,11 +1,11 @@
-#include "mdtest.h"
+#include "pinguin_test.h"
 #include <string.h>
 
 enum { MAX_TESTS = 512 };
-static struct { const char *name; md_test_fn fn; } tests[MAX_TESTS];
+static struct { const char *name; pinguin_test_fn fn; } tests[MAX_TESTS];
 static int count;
 
-void md_test_register(const char *name, md_test_fn fn) {
+void pinguin_test_register(const char *name, pinguin_test_fn fn) {
     if (count < MAX_TESTS) {
         tests[count].name = name;
         tests[count].fn = fn;

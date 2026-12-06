@@ -1,7 +1,7 @@
 // The window system of the guest's Vulkan. The host has no X windows, so surfaces and swapchains are made here: a
 // swapchain's images are ordinary images, and presenting copies one into memory and puts it into the X window, as the
 // guest's libEGL does (gl/guest_egl.c). A window that fills the X screen is shown by the host app instead, straight
-// from the image on the GPU (mdh_vk_present, md_native_set_presenter). Window resizes return VK_ERROR_OUT_OF_DATE_KHR
+// from the image on the GPU (hostcall_vk_present, pinguin_native_set_presenter). Window resizes return VK_ERROR_OUT_OF_DATE_KHR
 // on acquire so clients recreate their swapchain; Wayland is not handled yet.
 #define _GNU_SOURCE
 #include "guest_wsi.h"
@@ -88,7 +88,7 @@ static struct queue find_queue(VkQueue handle) {
     return found;
 }
 
-void mdh_wsi_queue(VkQueue handle, VkDevice device, uint32_t family) {
+void hostcall_wsi_queue(VkQueue handle, VkDevice device, uint32_t family) {
     if (!handle) return;
     pthread_mutex_lock(&lock);
     int slot = -1;
@@ -100,7 +100,7 @@ void mdh_wsi_queue(VkQueue handle, VkDevice device, uint32_t family) {
     pthread_mutex_unlock(&lock);
 }
 
-void mdh_wsi_device_created(VkDevice handle, VkPhysicalDevice physical, uint32_t family) {
+void hostcall_wsi_device_created(VkDevice handle, VkPhysicalDevice physical, uint32_t family) {
     VkQueue queue = VK_NULL_HANDLE;
     vkGetDeviceQueue(handle, family, 0, &queue);
     pthread_mutex_lock(&lock);
@@ -112,7 +112,7 @@ void mdh_wsi_device_created(VkDevice handle, VkPhysicalDevice physical, uint32_t
     pthread_mutex_unlock(&lock);
 }
 
-void mdh_wsi_device_destroyed(VkDevice handle) {
+void hostcall_wsi_device_destroyed(VkDevice handle) {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < MAX_DEVICES; i++)
         if (devices[i].handle == handle) devices[i] = (struct device){0};
@@ -141,9 +141,9 @@ static VkResult new_surface(xcb_connection_t *connection, uint32_t window, VkSur
 static struct surface *surface_of(VkSurfaceKHR handle) { return (struct surface *)(uintptr_t)handle; }
 
 // 0 when the host app will not show the frame; 1 when it showed it; 10 to 240 when it showed it and asks for frames at
-// that rate from now on (md_native_set_pace: frame generation's multiplier changed while the program runs). Bits 8-23
+// that rate from now on (pinguin_native_set_pace: frame generation's multiplier changed while the program runs). Bits 8-23
 // and 31 carry more (note_pace).
-uint32_t mdh_vk_present(VkImage image, uint32_t width, uint32_t height);
+uint32_t hostcall_vk_present(VkImage image, uint32_t width, uint32_t height);
 
 // Whether the window is as large as its screen: then the host app shows its frames itself.
 static int fills_screen(const struct surface *s, uint32_t width, uint32_t height) {
@@ -196,7 +196,7 @@ VkBool32 vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice physical
     return VK_TRUE;
 }
 
-PFN_vkVoidFunction mdh_wsi_lookup(const char *name) {
+PFN_vkVoidFunction hostcall_wsi_lookup(const char *name) {
     if (!strcmp(name, "vkCreateXcbSurfaceKHR")) return (PFN_vkVoidFunction)vkCreateXcbSurfaceKHR;
     if (!strcmp(name, "vkCreateXlibSurfaceKHR")) return (PFN_vkVoidFunction)vkCreateXlibSurfaceKHR;
     if (!strcmp(name, "vkGetPhysicalDeviceXcbPresentationSupportKHR"))
@@ -300,7 +300,7 @@ struct image {
     uint32_t family;
     int acquired;
     VkFence rendered;  // signalled once the queue is past a present's semaphores (frames shown from the GPU)
-    // MD_VK_STATS, nanoseconds: when it was acquired, when its present was called, and when the presenting thread had
+    // PINGUIN_VK_STATS, nanoseconds: when it was acquired, when its present was called, and when the presenting thread had
     // last left its pacing wait before that (the program reads input for its next frame from there when it presents
     // on its own thread, zink's flushsync).
     uint64_t acquired_at, queued_at, woke_at;
@@ -320,13 +320,13 @@ struct swapchain {
     uint64_t last_frame, longest_gap, slow_frames;  // between presents: the last one's time, the longest wait, and how
                                                     // many waits passed 100 ms (freezes an average hides)
     int direct;  // frames go to the host app from the GPU (fills_screen), not through the X server
-    uint32_t paced_hz;  // the rate the host app last asked frames to be paced to (mdh_vk_present), 0: display_hz()
-    // Nanoseconds the host app asked the schedule to move later (mdh_vk_present: frames waited in front of the
+    uint32_t paced_hz;  // the rate the host app last asked frames to be paced to (hostcall_vk_present), 0: display_hz()
+    // Nanoseconds the host app asked the schedule to move later (hostcall_vk_present: frames waited in front of the
     // screen), taken by the next pacing wait; the requests and their total since the last report.
     uint64_t delay_ns, delayed_ns;
     uint32_t delays;
     uint64_t woke_at;  // when the presenting thread last left its pacing wait
-    // MD_VK_STATS sums since the last report, over `timed` frames (show_frames): the presenting thread from its wake
+    // PINGUIN_VK_STATS sums since the last report, over `timed` frames (show_frames): the presenting thread from its wake
     // to the next present call, the GPU after that call, the app's presenter, and acquiring to the app; and the
     // nanoseconds pace() slept.
     uint64_t on_thread, after_call, in_app, from_acquire, slept, timed;
@@ -438,7 +438,7 @@ static VkResult make_readback(struct swapchain *s, struct image *image) {
         if (r == VK_ERROR_MEMORY_MAP_FAILED) r = VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     if (r) destroy_readback(s->device, image);
-    else if (getenv("MD_VK_STATS"))
+    else if (getenv("PINGUIN_VK_STATS"))
         fprintf(stderr, "vulkan: X11 readback ready for %ux%u swapchain image (%llu bytes, %s)\n", s->width, s->height,
                 (unsigned long long)needs.size, s->eager_readback ? "eager" : "lazy");
     return r;
@@ -491,7 +491,7 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
     s->surface = surface_of(info->surface);
     s->width = info->imageExtent.width;
     s->height = info->imageExtent.height;
-    const char *eager = getenv("MD_VK_EAGER_READBACK");
+    const char *eager = getenv("PINGUIN_VK_EAGER_READBACK");
     s->eager_readback = eager && !strcmp(eager, "1");
     s->count = info->minImageCount < MIN_IMAGES ? MIN_IMAGES
              : info->minImageCount > MAX_IMAGES ? MAX_IMAGES : info->minImageCount;
@@ -522,8 +522,8 @@ VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *i
         return r;
     }
     s->direct = s->width == width && s->height == height && fills_screen(s->surface, width, height) &&
-                !getenv("MD_VK_THROUGH_X");
-    if (getenv("MD_VK_STATS"))
+                !getenv("PINGUIN_VK_THROUGH_X");
+    if (getenv("PINGUIN_VK_STATS"))
         fprintf(stderr, "vulkan: swapchain of %u images, %ux%u, depth %u%s\n", s->count, s->width, s->height, s->depth,
                 s->direct ? ", shown by the app from the GPU" : "");
     *out = (VkSwapchainKHR)(uintptr_t)s;
@@ -548,7 +548,7 @@ static uint64_t now_ns(void) {
 
 static int stats_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("MD_VK_STATS") != NULL;
+    if (on < 0) on = getenv("PINGUIN_VK_STATS") != NULL;
     return on;
 }
 
@@ -718,14 +718,14 @@ static void put(struct swapchain *s, const uint8_t *pixels) {
     X.flush(c);
 }
 
-// The screen's refresh rate: MD_DISPLAY_HZ, which the app sets (120 on iPhones with ProMotion), else 60. 0 (the app's
+// The screen's refresh rate: PINGUIN_DISPLAY_HZ, which the app sets (120 on iPhones with ProMotion), else 60. 0 (the app's
 // bench) presents without waiting, so a program draws as fast as it can whatever the screen's rate. From 10: frame
 // generation can ask for 22 (x4 for 90 shown) or 15 (x4 for 60).
 #define UNPACED 0xffffffffu
 static unsigned display_hz(void) {
     static unsigned hz;
     if (!hz) {
-        const char *v = getenv("MD_DISPLAY_HZ");
+        const char *v = getenv("PINGUIN_DISPLAY_HZ");
         unsigned n = v ? (unsigned)strtoul(v, NULL, 10) : 0;
         hz = v && v[0] == '0' && !v[1] ? UNPACED : n >= 10 && n <= 240 ? n : 60;
     }
@@ -775,7 +775,7 @@ static void pace(struct swapchain *s) {
         uint64_t gap = now - s->last_frame;
         if (gap > s->longest_gap) s->longest_gap = gap;
         if (gap > 100000000u) s->slow_frames++;
-        // Pinguin's profiler then says what the threads did over that wait (MD_SYS_STALL); elsewhere, ENOSYS.
+        // Pinguin's profiler then says what the threads did over that wait (PINGUIN_SYS_STALL); elsewhere, ENOSYS.
         if (gap > 150000000u) {
             register uint64_t x0 __asm__("x0") = gap;
             register uint64_t x8 __asm__("x8") = 0x4d45;
@@ -823,7 +823,7 @@ static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
     return VK_ERROR_DEVICE_LOST;
 }
 
-// mdh_vk_present's answer: in bits 0-7 a rate to pace to from now on, when it gives one; in bits 8-23 how much later
+// hostcall_vk_present's answer: in bits 0-7 a rate to pace to from now on, when it gives one; in bits 8-23 how much later
 // the schedule should go, in tenths of a millisecond (frames waited in front of the screen); bit 31 on a host RANDR
 // resize.
 static void note_pace(struct swapchain *s, uint32_t shown) {
@@ -851,7 +851,7 @@ static void *show_frames(void *argument) {
         uint64_t began = now_ns();
         VkResult result = wait_present_fence(s, image->rendered);
         uint64_t rendered = stats_on() ? now_ns() : 0;
-        if (!result) note_pace(s, mdh_vk_present(image->image, s->width, s->height));
+        if (!result) note_pace(s, hostcall_vk_present(image->image, s->width, s->height));
         uint64_t done = now_ns();
         __atomic_fetch_add(&s->presenting, done - began, __ATOMIC_RELAXED);
         if (!result && rendered && image->woke_at && image->acquired_at && image->queued_at >= image->woke_at &&
@@ -914,7 +914,7 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         if (wait_present_fence(first, first->fence)) return VK_ERROR_DEVICE_LOST;
         semaphores_consumed = waits != 0;
         waits = 0;
-        uint32_t shown = mdh_vk_present(image->image, first->width, first->height);
+        uint32_t shown = hostcall_vk_present(image->image, first->width, first->height);
         note_pace(first, shown);
         if (shown) {
             free_image(image);

@@ -32,7 +32,7 @@ extern NSString *const ScaleNames[Upscalers];
 extern NSString *const ScaleNotes[Upscalers];
 
 @interface Screen : UIView <UIKeyInput, PerformanceHUDSource>
-@property(nonatomic) MDRFB *rfb;
+@property(nonatomic) PinguinRFB *rfb;
 @property(nonatomic, strong) dispatch_queue_t input;
 @property(nonatomic, copy) void (^log)(NSString *line);
 @property(atomic) CGSize frameSize;  // the X screen's size in pixels, (0, 0) before the first frame
@@ -68,7 +68,7 @@ extern NSString *const ScaleNotes[Upscalers];
 @property(atomic, readonly) BOOL generating;      // frames are being made this session (generateFrames:)
 @property(atomic) int shownGeneration;            // while generating without cycle: the GenerationMode shown
 // Playing: the frames shown for each of the game's, 2, 3 or 4, or 0 for auto, from the next game frame. The game is
-// then paced to the screen's rate divided by it (md_native_set_pace). Every change is logged, auto's too.
+// then paced to the screen's rate divided by it (pinguin_native_set_pace). Every change is logged, auto's too.
 - (void)useMultiplier:(int)multiplier;
 // Playing: the frames a second to show (the FPS button: 80 or 60 rather than the screen's 120), from the next game
 // frame. The game is then paced to it divided by the multiplier. Logged.

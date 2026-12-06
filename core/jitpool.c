@@ -28,20 +28,20 @@ enum {
     TRAMP_STRIDE = (256u << 20) / CHUNK - 2,
 };
 
-uint64_t md_native_lo, md_native_hi;
+uint64_t pinguin_native_lo, pinguin_native_hi;
 // The exit a thread takes when it leaves FEX's code with every register saved (the host fault and kick handlers).
-uint64_t md_native_rec[REC_SIZE / 8] = {0, MD_EXIT_NATIVE, ~0ull, 0, 0};
-void md_native_fault_counted(void) { atomic_fetch_add(&md_stats.native_faults, 1); }
+uint64_t pinguin_native_rec[REC_SIZE / 8] = {0, PINGUIN_EXIT_NATIVE, ~0ull, 0, 0};
+void pinguin_native_fault_counted(void) { atomic_fetch_add(&pinguin_stats.native_faults, 1); }
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int mode = -1;
-static md_jit_region region;  // rx: where code runs (and the guest reads it); rw: where it is written
+static pinguin_jit_region region;  // rx: where code runs (and the guest reads it); rw: where it is written
 static uint8_t *used;         // one byte per CHUNK of the region
 static size_t nchunks;
 static size_t tramp_chunks[MAX_TRAMP_CHUNKS];
 static size_t ntramp_chunks;
 static uint8_t tramp_used[MAX_TRAMP_SLOTS];
-static struct alloc { struct md_proc *p; uint64_t rx, size; } allocs[MAX_ALLOCS];
+static struct alloc { struct pinguin_proc *p; uint64_t rx, size; } allocs[MAX_ALLOCS];
 static size_t nallocs;
 static uint64_t in_use, peak, refused;
 static atomic_uint_fast64_t given, returned;
@@ -51,7 +51,7 @@ static size_t nthunks;
 static void *kicker(void *unused);
 
 static int read_mode(void) {
-    const char *v = getenv("MD_NATIVE_FEX_JIT");
+    const char *v = getenv("PINGUIN_NATIVE_FEX_JIT");
     if (v && !strcmp(v, "dual")) return MODE_ALLOCATES;
     if (v && !strcmp(v, "native")) return MODE_NATIVE;
     return MODE_OFF;
@@ -61,12 +61,12 @@ static uint64_t rx_base(void) { return (uint64_t)(uintptr_t)region.rx; }
 static int64_t delta(void) { return (int64_t)((uintptr_t)region.rw - (uintptr_t)region.rx); }
 
 static size_t pool_size(void) {
-    const char *mb = getenv("MD_NATIVE_FEX_JIT_MB");
+    const char *mb = getenv("PINGUIN_NATIVE_FEX_JIT_MB");
     size_t size = (size_t)(mb ? strtoull(mb, NULL, 0) : 256) << 20;
     return (size + CHUNK - 1) / CHUNK * CHUNK;
 }
 
-size_t md_jit_pool_bytes(void) {
+size_t pinguin_jit_pool_bytes(void) {
     pthread_mutex_lock(&lock);
     if (mode < 0) mode = read_mode();
     size_t size = mode == MODE_NATIVE ? pool_size() : 0;
@@ -74,7 +74,7 @@ size_t md_jit_pool_bytes(void) {
     return size;
 }
 
-void md_jit_adopt(const md_jit_region *r) {
+void pinguin_jit_adopt(const pinguin_jit_region *r) {
     pthread_mutex_lock(&lock);
     if (!(used = calloc(r->size / CHUNK, 1))) {
         mode = MODE_OFF;
@@ -98,8 +98,8 @@ void md_jit_adopt(const md_jit_region *r) {
         }
     }
     __atomic_store_n(&ntramp_chunks, tcount, __ATOMIC_RELEASE);
-    md_native_lo = rx_base();
-    __atomic_store_n(&md_native_hi, rx_base() + r->size, __ATOMIC_RELEASE);
+    pinguin_native_lo = rx_base();
+    __atomic_store_n(&pinguin_native_hi, rx_base() + r->size, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&lock);
     pthread_t t;
     pthread_create(&t, NULL, kicker, NULL);
@@ -126,14 +126,14 @@ static int alloc_resume_slot(void) {
     return slot;
 }
 
-void md_jit_release_resume_slot(int slot) {
+void pinguin_jit_release_resume_slot(int slot) {
     if (slot < 0 || slot >= MAX_TRAMP_SLOTS) return;
     pthread_mutex_lock(&lock);
     tramp_used[slot] = 0;
     pthread_mutex_unlock(&lock);
 }
 
-void *md_jit_prepare_resume(md_ctx *ctx) {
+void *pinguin_jit_prepare_resume(pinguin_ctx *ctx) {
     if (!ctx || !ctx->thread || (ctx->pc & 3)) return NULL;
     size_t n = __atomic_load_n(&ntramp_chunks, __ATOMIC_ACQUIRE);
     if (!n) return NULL;
@@ -143,7 +143,7 @@ void *md_jit_prepare_resume(md_ctx *ctx) {
         if (slot < 0) return NULL;
         ctx->thread->resume_slot = slot;
     }
-    uint64_t lo = md_native_lo;
+    uint64_t lo = pinguin_native_lo;
     for (size_t k = 0; k < n; k++) {
         size_t off = tramp_chunks[k] * CHUNK + (size_t)slot * TRAMP_SLOT_SIZE;
         uint64_t rx = lo + off;
@@ -151,14 +151,14 @@ void *md_jit_prepare_resume(md_ctx *ctx) {
         if (delta < -(1ll << 27) || delta >= (1ll << 27)) continue;
         uint32_t *w = (uint32_t *)((uint8_t *)region.rw + off);
         w[2] = 0x14000000u | (((uint32_t)((uint64_t)delta >> 2)) & 0x03ffffffu);
-        md_host_jit_flush((void *)(uintptr_t)rx, 16);
+        pinguin_host_jit_flush((void *)(uintptr_t)rx, 16);
         return (void *)(uintptr_t)rx;
     }
     return NULL;
 }
 
-bool md_jit_in_trampoline(uint64_t pc) {
-    uint64_t lo = md_native_lo;
+bool pinguin_jit_in_trampoline(uint64_t pc) {
+    uint64_t lo = pinguin_native_lo;
     if (!lo || pc < lo) return false;
     size_t n = __atomic_load_n(&ntramp_chunks, __ATOMIC_ACQUIRE);
     for (size_t i = 0; i < n; i++) {
@@ -168,42 +168,42 @@ bool md_jit_in_trampoline(uint64_t pc) {
     return false;
 }
 
-void md_jit_written(uint64_t addr, size_t len) {
-    uint64_t hi = __atomic_load_n(&md_native_hi, __ATOMIC_ACQUIRE);
+void pinguin_jit_written(uint64_t addr, size_t len) {
+    uint64_t hi = __atomic_load_n(&pinguin_native_hi, __ATOMIC_ACQUIRE);
     if (!hi) return;
-    uint64_t rw = (uint64_t)((int64_t)md_native_lo + delta()), size = hi - md_native_lo;
-    if (addr - rw < size) md_host_jit_flush((void *)(uintptr_t)(addr - rw + md_native_lo), len);
-    else if (addr - md_native_lo < size) md_host_jit_flush((void *)(uintptr_t)addr, len);
+    uint64_t rw = (uint64_t)((int64_t)pinguin_native_lo + delta()), size = hi - pinguin_native_lo;
+    if (addr - rw < size) pinguin_host_jit_flush((void *)(uintptr_t)(addr - rw + pinguin_native_lo), len);
+    else if (addr - pinguin_native_lo < size) pinguin_host_jit_flush((void *)(uintptr_t)addr, len);
 }
 
-bool md_jit_return_site(uint64_t pc) {
-    if (!md_jit_native(pc) || pc - 4 < md_native_lo) return false;
+bool pinguin_jit_return_site(uint64_t pc) {
+    if (!pinguin_jit_native(pc) || pc - 4 < pinguin_native_lo) return false;
     uint32_t w = *(const uint32_t *)(uintptr_t)(pc - 4);
     return (w & 0xfc000000u) == 0x94000000u || (w & 0xfffffc1fu) == 0xd63f0000u;  // bl, blr
 }
 
-bool md_jit_pool_page(uint64_t addr) {
+bool pinguin_jit_pool_page(uint64_t addr) {
     if (!region.size) return false;
     uint64_t rx = rx_base(), rw = (uint64_t)(uintptr_t)region.rw;
     return addr - rx < region.size || addr - rw < region.size;
 }
 
 // Under the lock: the region exists, or the mode is off for good.
-static bool ready(struct md_proc *p) {
+static bool ready(struct pinguin_proc *p) {
     static bool told;
     if (mode < 0) mode = read_mode();
     if (mode == MODE_OFF) return false;
     if (!region.size && mode == MODE_NATIVE) {
-        // md_cache_init sets it aside; without it the memory would not be executable on iOS.
-        md_log(p, "FEX code memory: none was set aside at start; FEX allocates its own");
+        // pinguin_cache_init sets it aside; without it the memory would not be executable on iOS.
+        pinguin_log(p, "FEX code memory: none was set aside at start; FEX allocates its own");
         mode = MODE_OFF;
         return false;
     }
     if (!region.size) {
         size_t size = pool_size();
-        int r = md_host_jit_alias(size, &region);
+        int r = pinguin_host_jit_alias(size, &region);
         if (r || !(used = calloc(size / CHUNK, 1))) {
-            md_log(p, "FEX code memory: %zu MiB could not be reserved (%d); FEX allocates its own", size >> 20, r);
+            pinguin_log(p, "FEX code memory: %zu MiB could not be reserved (%d); FEX allocates its own", size >> 20, r);
             mode = MODE_OFF;
             region.size = 0;
             return false;
@@ -212,44 +212,44 @@ static bool ready(struct md_proc *p) {
     }
     if (!told) {
         told = true;
-        md_log(p, "FEX code memory: %zu MiB, written %+lld bytes from where it runs%s", region.size >> 20,
+        pinguin_log(p, "FEX code memory: %zu MiB, written %+lld bytes from where it runs%s", region.size >> 20,
                (long long)delta(), mode == MODE_NATIVE ? ", run as it is" : "");
     }
     return true;
 }
 
-static long query(md_ctx *ctx, uint64_t out) {
-    struct md_proc *p = ctx->thread->proc;
+static long query(pinguin_ctx *ctx, uint64_t out) {
+    struct pinguin_proc *p = ctx->thread->proc;
     pthread_mutex_lock(&lock);
     bool on = ready(p);
     pthread_mutex_unlock(&lock);
-    if (!on) return -MD_ENOSYS;
-    if (!md_mm_readable(p, out, 8)) return -MD_EFAULT;
+    if (!on) return -PINGUIN_ENOSYS;
+    if (!pinguin_mm_readable(p, out, 8)) return -PINGUIN_EFAULT;
     *(int64_t *)(uintptr_t)out = delta();
     return mode;
 }
 
-static void record(struct md_proc *p, uint64_t rx, uint64_t size) {
+static void record(struct pinguin_proc *p, uint64_t rx, uint64_t size) {
     if (!delta()) {
-        md_mm_record_pool(p, rx, rx + size, MD_PROT_READ | MD_PROT_WRITE | MD_PROT_EXEC);
+        pinguin_mm_record_pool(p, rx, rx + size, PINGUIN_PROT_READ | PINGUIN_PROT_WRITE | PINGUIN_PROT_EXEC);
         return;
     }
-    md_mm_record_pool(p, rx, rx + size, MD_PROT_READ | MD_PROT_EXEC);
-    md_mm_record_pool(p, (uint64_t)((int64_t)rx + delta()), (uint64_t)((int64_t)rx + delta()) + size,
-                      MD_PROT_READ | MD_PROT_WRITE);
+    pinguin_mm_record_pool(p, rx, rx + size, PINGUIN_PROT_READ | PINGUIN_PROT_EXEC);
+    pinguin_mm_record_pool(p, (uint64_t)((int64_t)rx + delta()), (uint64_t)((int64_t)rx + delta()) + size,
+                      PINGUIN_PROT_READ | PINGUIN_PROT_WRITE);
 }
 
-static void forget(struct md_proc *p, uint64_t rx, uint64_t size) {
-    md_mm_forget_pool(p, rx, rx + size);
-    if (delta()) md_mm_forget_pool(p, (uint64_t)((int64_t)rx + delta()), (uint64_t)((int64_t)rx + delta()) + size);
+static void forget(struct pinguin_proc *p, uint64_t rx, uint64_t size) {
+    pinguin_mm_forget_pool(p, rx, rx + size);
+    if (delta()) pinguin_mm_forget_pool(p, (uint64_t)((int64_t)rx + delta()), (uint64_t)((int64_t)rx + delta()) + size);
 }
 
-static long allocate(md_ctx *ctx, uint64_t len) {
-    struct md_proc *p = ctx->thread->proc;
-    if (!len || len > (1ull << 40)) return -MD_EINVAL;
+static long allocate(pinguin_ctx *ctx, uint64_t len) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    if (!len || len > (1ull << 40)) return -PINGUIN_EINVAL;
     size_t want = (size_t)((len + CHUNK - 1) / CHUNK);
     pthread_mutex_lock(&lock);
-    if (!ready(p) || nallocs == MAX_ALLOCS) { pthread_mutex_unlock(&lock); return -MD_ENOMEM; }
+    if (!ready(p) || nallocs == MAX_ALLOCS) { pthread_mutex_unlock(&lock); return -PINGUIN_ENOMEM; }
     size_t at = 0, run = 0;
     for (size_t i = 0; i < nchunks && run < want; i++) {
         if (used[i]) run = 0;
@@ -258,9 +258,9 @@ static long allocate(md_ctx *ctx, uint64_t len) {
     if (run < want) {
         refused++;
         pthread_mutex_unlock(&lock);
-        md_log(p, "FEX code memory: no room for %llu KiB (%llu MiB in use)", (unsigned long long)(len >> 10),
+        pinguin_log(p, "FEX code memory: no room for %llu KiB (%llu MiB in use)", (unsigned long long)(len >> 10),
                (unsigned long long)(in_use >> 20));
-        return -MD_ENOMEM;
+        return -PINGUIN_ENOMEM;
     }
     memset(used + at, 1, want);
     uint64_t rx = rx_base() + (uint64_t)at * CHUNK, size = (uint64_t)want * CHUNK;
@@ -269,10 +269,10 @@ static long allocate(md_ctx *ctx, uint64_t len) {
     if (in_use > peak) peak = in_use;
     pthread_mutex_unlock(&lock);
     // Code buffers never run translations made from code a former owner of the range wrote.
-    if (mode != MODE_NATIVE) md_cache_invalidate_range(rx, rx + size);
+    if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(rx, rx + size);
     // Nor what the instruction cache still holds of that code: Linux cleans it for new executable memory, and FEX
     // counts on that, at least for its dispatcher.
-    else md_host_jit_flush((void *)(uintptr_t)rx, size);
+    else pinguin_host_jit_flush((void *)(uintptr_t)rx, size);
     record(p, rx, size);
     atomic_fetch_add(&given, 1);
     return (long)rx;
@@ -287,16 +287,16 @@ static struct alloc take(size_t i) {
     return a;
 }
 
-static long release(md_ctx *ctx, uint64_t rx) {
-    struct md_proc *p = ctx->thread->proc;
+static long release(pinguin_ctx *ctx, uint64_t rx) {
+    struct pinguin_proc *p = ctx->thread->proc;
     pthread_mutex_lock(&lock);
     size_t i = 0;
     while (i < nallocs && !(allocs[i].p == p && allocs[i].rx == rx)) i++;
-    if (i == nallocs) { pthread_mutex_unlock(&lock); return -MD_EINVAL; }
+    if (i == nallocs) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
     struct alloc a = take(i);
     pthread_mutex_unlock(&lock);
     forget(p, a.rx, a.size);
-    if (mode != MODE_NATIVE) md_cache_invalidate_range(a.rx, a.rx + a.size);
+    if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
     atomic_fetch_add(&returned, 1);
     return 0;
 }
@@ -306,7 +306,7 @@ static long release(md_ctx *ctx, uint64_t rx) {
 enum { STAT_VERSION, STAT_COMPILED, STAT_COMPILE_NS, STAT_CODE_BYTES, STAT_REUSED, STAT_WRITE_FAULTS, STAT_CLEARS,
        STAT_LEFT_OLD, STAT_WORDS = 8, MAX_COUNTED = 64 };
 static struct counted {
-    struct md_proc *p;
+    struct pinguin_proc *p;
     uint64_t addr, last[STAT_WORDS];
     uint64_t sample_before_ns, sample_clears;
 } counted[MAX_COUNTED];
@@ -320,24 +320,24 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 
-void md_jit_trace_compiler(bool enabled) {
+void pinguin_jit_trace_compiler(bool enabled) {
     pthread_mutex_lock(&lock);
     if (atomic_load_explicit(&trace_compiler, memory_order_relaxed) != enabled) {
         for (size_t i = 0; i < ncounted; i++) counted[i].sample_before_ns = 0;
         atomic_store_explicit(&trace_compiler, enabled, memory_order_relaxed);
     }
     pthread_mutex_unlock(&lock);
-    if (enabled) md_profile_start();
+    if (enabled) pinguin_profile_start();
 }
 
-void md_jit_sample_compiler(void) {
+void pinguin_jit_sample_compiler(void) {
     if (!atomic_load_explicit(&trace_compiler, memory_order_relaxed) || pthread_mutex_trylock(&lock)) return;
-    struct event { struct md_proc *p; uint64_t lo, hi, total, delta; } events[MAX_COUNTED];
+    struct event { struct pinguin_proc *p; uint64_t lo, hi, total, delta; } events[MAX_COUNTED];
     size_t nevents = 0;
     for (size_t i = 0; i < ncounted && atomic_load_explicit(&trace_compiler, memory_order_relaxed); i++) {
         struct counted *c = &counted[i];
         if (pthread_mutex_trylock(&c->p->lock)) continue;
-        if (md_mm_readable_locked(c->p, c->addr, STAT_WORDS * 8)) {
+        if (pinguin_mm_readable_locked(c->p, c->addr, STAT_WORDS * 8)) {
             const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
             if (__atomic_load_n(&v[STAT_VERSION], __ATOMIC_RELAXED) == 1) {
                 uint64_t before = monotonic_ns();
@@ -345,7 +345,7 @@ void md_jit_sample_compiler(void) {
                 bool baseline = !c->sample_before_ns || cur < c->sample_clears;
                 if (baseline || cur != c->sample_clears) {
                     // The preceding observation could occur anywhere after its clock read; this one completes by hi.
-                    events[nevents++] = (struct event){md_proc_ref(c->p), baseline ? before : c->sample_before_ns,
+                    events[nevents++] = (struct event){pinguin_proc_ref(c->p), baseline ? before : c->sample_before_ns,
                         monotonic_ns(), cur, baseline ? 0 : cur - c->sample_clears};
                 }
                 c->sample_before_ns = before;
@@ -357,33 +357,33 @@ void md_jit_sample_compiler(void) {
     pthread_mutex_unlock(&lock);
     for (size_t i = 0; i < nevents; i++) {
         struct event *e = &events[i];
-        md_log(e->p, "FEX clear trace pid=%d kind=%s lo_ns=%llu hi_ns=%llu delta=%llu total=%llu",
+        pinguin_log(e->p, "FEX clear trace pid=%d kind=%s lo_ns=%llu hi_ns=%llu delta=%llu total=%llu",
                e->p->pid, e->delta ? "clear" : "baseline", (unsigned long long)e->lo, (unsigned long long)e->hi,
                (unsigned long long)e->delta, (unsigned long long)e->total);
-        md_proc_unref(e->p);
+        pinguin_proc_unref(e->p);
     }
 }
 
-static long count_stats(md_ctx *ctx, uint64_t addr) {
-    struct md_proc *p = ctx->thread->proc;
-    if ((addr & 7) || !md_mm_readable(p, addr, STAT_WORDS * 8)) return -MD_EFAULT;
+static long count_stats(pinguin_ctx *ctx, uint64_t addr) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    if ((addr & 7) || !pinguin_mm_readable(p, addr, STAT_WORDS * 8)) return -PINGUIN_EFAULT;
     pthread_mutex_lock(&lock);
     size_t i = 0;
     while (i < ncounted && counted[i].p != p) i++;
     if (i == ncounted && ncounted < MAX_COUNTED) ncounted++;
     if (i < ncounted) counted[i] = (struct counted){.p = p, .addr = addr};
     pthread_mutex_unlock(&lock);
-    return i < MAX_COUNTED ? 0 : -MD_ENOMEM;
+    return i < MAX_COUNTED ? 0 : -PINGUIN_ENOMEM;
 }
 
-void md_jit_compiler_report(char *out, size_t cap) {
+void pinguin_jit_compiler_report(char *out, size_t cap) {
     out[0] = 0;
     uint64_t now = monotonic_ns(), sum[STAT_WORDS] = {0};
     pthread_mutex_lock(&lock);
     for (size_t i = 0; i < ncounted; i++) {
         struct counted *c = &counted[i];
         pthread_mutex_lock(&c->p->lock);
-        if (!md_mm_readable_locked(c->p, c->addr, STAT_WORDS * 8)) { pthread_mutex_unlock(&c->p->lock); continue; }
+        if (!pinguin_mm_readable_locked(c->p, c->addr, STAT_WORDS * 8)) { pthread_mutex_unlock(&c->p->lock); continue; }
         const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
         for (int k = 1; k < STAT_WORDS; k++) {
             uint64_t cur = __atomic_load_n(&v[k], __ATOMIC_RELAXED);
@@ -408,7 +408,7 @@ void md_jit_compiler_report(char *out, size_t cap) {
              (unsigned long long)sum[STAT_LEFT_OLD]);
 }
 
-void md_jit_release_proc(struct md_proc *p) {
+void pinguin_jit_release_proc(struct pinguin_proc *p) {
     pthread_mutex_lock(&lock);
     for (size_t i = 0; i < ncounted;) {
         if (counted[i].p == p) counted[i] = counted[--ncounted];
@@ -418,7 +418,7 @@ void md_jit_release_proc(struct md_proc *p) {
         if (allocs[i].p != p) { i++; continue; }
         struct alloc a = take(i);
         pthread_mutex_unlock(&lock);
-        if (mode != MODE_NATIVE) md_cache_invalidate_range(a.rx, a.rx + a.size);
+        if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
         atomic_fetch_add(&returned, 1);
         pthread_mutex_lock(&lock);
         i = 0;
@@ -428,13 +428,13 @@ void md_jit_release_proc(struct md_proc *p) {
 
 // ---- thunks: FEX's code calling FEX's functions ----
 
-void md_lookup(void);
+void pinguin_lookup(void);
 
 static inline uint32_t ldr_literal(unsigned rt, unsigned from_word, unsigned to_byte) {
     return 0x58000000u | ((((to_byte - from_word * 4) / 4) & 0x7ffff) << 5) | rt;
 }
 
-// A call to target from FEX's code: as an indirect branch of translated code, md_lookup with x16 the context, the
+// A call to target from FEX's code: as an indirect branch of translated code, pinguin_lookup with x16 the context, the
 // context's pc the target, and its x16 and x17 (whose values a call does not keep) the target too. x16 and x17 are
 // free at a call (the procedure call standard lets a veneer use them), which is how a thunk gets its registers.
 static long thunk(uint64_t target) {
@@ -446,32 +446,32 @@ static long thunk(uint64_t target) {
     uint64_t rx = rx_base() + nthunks * THUNK_SIZE;
     uint32_t *w = (uint32_t *)((uint8_t *)region.rw + nthunks * THUNK_SIZE);
     unsigned n = 0;
-    if (md_host_ctx_register_ro) {
+    if (pinguin_host_ctx_register_ro) {
         w[n++] = 0xd53bd060u | 17;                            // mrs x17, tpidrro_el0
         w[n++] = 0x927df000u | (17 << 5) | 17;                // and x17, x17, #~7
-        w[n++] = 0xf9400000u | ((unsigned)(md_host_ctx_offset / 8) << 10) | (17 << 5) | 17;  // ldr x17, [x17, #off]
+        w[n++] = 0xf9400000u | ((unsigned)(pinguin_host_ctx_offset / 8) << 10) | (17 << 5) | 17;  // ldr x17, [x17, #off]
     } else {
         w[n++] = 0xd53bd040u | 17;                            // mrs x17, tpidr_el0
-        if (md_host_ctx_offset)
-            w[n++] = 0xf9400000u | ((unsigned)(md_host_ctx_offset / 8) << 10) | (17 << 5) | 17;
+        if (pinguin_host_ctx_offset)
+            w[n++] = 0xf9400000u | ((unsigned)(pinguin_host_ctx_offset / 8) << 10) | (17 << 5) | 17;
     }
     w[n] = ldr_literal(16, n, 40), n++;                       // ldr x16, target
     w[n++] = 0xf9000000u | ((CTX_PC / 8) << 10) | (17 << 5) | 16;               // str x16, [x17, #pc]
     w[n++] = 0xa9000000u | ((CTX_X16 / 8) << 15) | (16 << 10) | (17 << 5) | 16;  // stp x16, x16, [x17, #x16]
     w[n++] = 0xaa1103f0u;                                     // mov x16, x17
-    w[n] = ldr_literal(17, n, 48), n++;                       // ldr x17, md_lookup
+    w[n] = ldr_literal(17, n, 48), n++;                       // ldr x17, pinguin_lookup
     w[n++] = 0xd61f0220u;                                     // br x17
     while (n < 10) w[n++] = 0xd503201fu;                      // nop
     *(uint64_t *)&w[10] = target;
-    *(uint64_t *)&w[12] = (uint64_t)(uintptr_t)md_lookup;
-    md_host_jit_flush((void *)(uintptr_t)rx, THUNK_SIZE);
+    *(uint64_t *)&w[12] = (uint64_t)(uintptr_t)pinguin_lookup;
+    pinguin_host_jit_flush((void *)(uintptr_t)rx, THUNK_SIZE);
     thunks[nthunks].target = target;
     thunks[nthunks++].rx = rx;
     pthread_mutex_unlock(&lock);
     return (long)rx;
 }
 
-long md_jit_syscall(md_ctx *ctx) {
+long pinguin_jit_syscall(pinguin_ctx *ctx) {
     switch (ctx->x[0]) {
     case 0: return query(ctx, ctx->x[1]);
     case 1: return allocate(ctx, ctx->x[1]);
@@ -479,16 +479,16 @@ long md_jit_syscall(md_ctx *ctx) {
     case 3: return thunk(ctx->x[1]);
     case 4: return count_stats(ctx, ctx->x[1]);
     case 5: {
-        struct md_proc *p = ctx->thread->proc;
-        if (!md_mm_low_emulated()) return -MD_ENOSYS;
-        uint64_t base = md_mm_ensure_low(p);
-        if (!base) return -MD_ENOMEM;
-        uint64_t out = md_mm_low_to_host(p, ctx->x[1]);
-        if (!md_mm_readable(p, out, 8)) return -MD_EFAULT;
+        struct pinguin_proc *p = ctx->thread->proc;
+        if (!pinguin_mm_low_emulated()) return -PINGUIN_ENOSYS;
+        uint64_t base = pinguin_mm_ensure_low(p);
+        if (!base) return -PINGUIN_ENOMEM;
+        uint64_t out = pinguin_mm_low_to_host(p, ctx->x[1]);
+        if (!pinguin_mm_readable(p, out, 8)) return -PINGUIN_EFAULT;
         *(uint64_t *)(uintptr_t)out = base;
         return 0;
     }
-    default: return -MD_EINVAL;
+    default: return -PINGUIN_EINVAL;
     }
 }
 
@@ -498,24 +498,24 @@ static pthread_mutex_t kick_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t kick_cv = PTHREAD_COND_INITIALIZER;
 static bool kick_pending;
 
-void md_jit_kick_request(void) {
-    if (!__atomic_load_n(&md_native_hi, __ATOMIC_ACQUIRE)) return;
+void pinguin_jit_kick_request(void) {
+    if (!__atomic_load_n(&pinguin_native_hi, __ATOMIC_ACQUIRE)) return;
     pthread_mutex_lock(&kick_lock);
     kick_pending = true;
     pthread_cond_signal(&kick_cv);
     pthread_mutex_unlock(&kick_lock);
 }
 
-static void kick_proc(struct md_proc *p, void *arg) {
+static void kick_proc(struct pinguin_proc *p, void *arg) {
     bool *waiting = arg;
     pthread_mutex_lock(&p->lock);
-    for (struct md_thread *t = p->threads; t; t = t->next) {
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         if (!__atomic_load_n(&t->ctx.exit_request, __ATOMIC_ACQUIRE) || !__atomic_load_n(&t->ctx.running, __ATOMIC_ACQUIRE))
             continue;
         *waiting = true;
         // Only a thread found in the pool is moved; one in translated code or in the layer's assembly leaves by itself
         // or is found in the pool on a later round (it may have entered it after looking at its request).
-        if (md_host_kick(t->host, &t->ctx)) atomic_fetch_add(&md_stats.native_kicks, 1);
+        if (pinguin_host_kick(t->host, &t->ctx)) atomic_fetch_add(&pinguin_stats.native_kicks, 1);
     }
     pthread_mutex_unlock(&p->lock);
 }
@@ -530,7 +530,7 @@ static void *kicker(void *unused) {
         pthread_mutex_unlock(&kick_lock);
         for (;;) {
             bool waiting = false;
-            md_procs_for_each(kick_proc, &waiting);
+            pinguin_procs_for_each(kick_proc, &waiting);
             if (!waiting) break;
             struct timespec t = {0, 1000000};
             nanosleep(&t, NULL);
@@ -539,7 +539,7 @@ static void *kicker(void *unused) {
     return NULL;
 }
 
-void md_jit_report(char *out, size_t cap) {
+void pinguin_jit_report(char *out, size_t cap) {
     out[0] = 0;
     pthread_mutex_lock(&lock);
     if (region.size)
@@ -549,10 +549,10 @@ void md_jit_report(char *out, size_t cap) {
                  (unsigned long long)(in_use >> 20), (unsigned long long)(peak >> 20),
                  (unsigned long long)(region.size >> 20), (unsigned long long)atomic_load(&given),
                  (unsigned long long)atomic_load(&returned), (unsigned long long)refused, nthunks,
-                 (unsigned long long)md_stats.native_calls, (unsigned long long)md_stats.native_resumes,
-                 (unsigned long long)md_stats.native_resumes_fast, (unsigned long long)md_stats.native_resumes_trap,
-                 (unsigned long long)atomic_load(&md_stats.native_exits),
-                 (unsigned long long)atomic_load(&md_stats.native_kicks),
-                 (unsigned long long)atomic_load(&md_stats.native_faults));
+                 (unsigned long long)pinguin_stats.native_calls, (unsigned long long)pinguin_stats.native_resumes,
+                 (unsigned long long)pinguin_stats.native_resumes_fast, (unsigned long long)pinguin_stats.native_resumes_trap,
+                 (unsigned long long)atomic_load(&pinguin_stats.native_exits),
+                 (unsigned long long)atomic_load(&pinguin_stats.native_kicks),
+                 (unsigned long long)atomic_load(&pinguin_stats.native_faults));
     pthread_mutex_unlock(&lock);
 }

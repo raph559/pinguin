@@ -10,7 +10,7 @@ int main(int argc, char **argv) {
     if (!in) return 1;
     size_t words = fread(code, 4, sizeof(code) / 4, in), merged_words = 0;
     fclose(in);
-    uint32_t *merged = md_spirv_merge_inputs(code, words, &merged_words);
+    uint32_t *merged = pinguin_spirv_merge_inputs(code, words, &merged_words);
     if (!merged) return 2;
     FILE *out = fopen(argv[2], "wb");
     if (!out || fwrite(merged, 4, merged_words, out) != merged_words) return 1;

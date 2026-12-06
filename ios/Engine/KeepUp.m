@@ -62,7 +62,7 @@ static void say(NSString *format, ...) {
     os_unfair_lock_lock(&log_lock);
     void (^log)(NSString *) = keep_log;
     os_unfair_lock_unlock(&log_lock);
-    if (log) log([@"MD NATIVE keep-up: " stringByAppendingString:line]);
+    if (log) log([@"PINGUIN keep-up: " stringByAppendingString:line]);
 }
 
 static void give_up(NSString *why) {

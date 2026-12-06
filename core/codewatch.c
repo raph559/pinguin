@@ -2,7 +2,7 @@
 #include "codewatch.h"
 #include "protlog.h"
 #include "dispatch.h"
-#include "md_signal.h"
+#include "pinguin_signal.h"
 #include "mm.h"
 #include "translate.h"
 #include <pthread.h>
@@ -23,7 +23,7 @@ static uint64_t now(void) {
 // a fatal SIGSEGV (Steam's web helper crashed so after signing in).
 //
 // A page that keeps being written while its code runs (FEX writes and links the code it emits next to code that is
-// running) is left writable after its third opening when MD_NATIVE_SELFCHECK is set (to the number of openings): each
+// running) is left writable after its third opening when PINGUIN_NATIVE_SELFCHECK is set (to the number of openings): each
 // lock and open used to retire everything translated from the page, and between the open and the retiring other
 // threads wrote and ran new code that still had its old translation. Its translations check their guest code each
 // time they are entered instead (core/translate.c).
@@ -33,12 +33,12 @@ static unsigned check_after;  // openings before a page is left writable; 0 neve
 static struct watched *table[BUCKETS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // also orders the protection changes below
 
-static inline size_t bucket(uint64_t page) { return (page / md_mm_page()) & (BUCKETS - 1); }
+static inline size_t bucket(uint64_t page) { return (page / pinguin_mm_page()) & (BUCKETS - 1); }
 
 // Whether any guest page of this host page is writable: with 4 KiB guest pages on 16 KiB host pages the host page
 // carries the union of their protections.
-static bool page_writable(struct md_proc *p, uint64_t page) {
-    uint64_t end = page + md_mm_page();
+static bool page_writable(struct pinguin_proc *p, uint64_t page) {
+    uint64_t end = page + pinguin_mm_page();
     bool w = false;
     pthread_mutex_lock(&p->lock);
     size_t lo = 0, hi = p->nmaps;  // the entries are sorted: the first one that ends above the page
@@ -46,7 +46,7 @@ static bool page_writable(struct md_proc *p, uint64_t page) {
         size_t mid = (lo + hi) / 2;
         if (p->maps[mid].end <= page) lo = mid + 1; else hi = mid;
     }
-    for (size_t i = lo; i < p->nmaps && p->maps[i].start < end && !w; i++) w = p->maps[i].prot & MD_PROT_WRITE;
+    for (size_t i = lo; i < p->nmaps && p->maps[i].start < end && !w; i++) w = p->maps[i].prot & PINGUIN_PROT_WRITE;
     pthread_mutex_unlock(&p->lock);
     return w;
 }
@@ -54,10 +54,10 @@ static bool page_writable(struct md_proc *p, uint64_t page) {
 // Whether the page is memory of a parent a fork child is borrowing. A child that frees such memory (FEX does, with
 // the code areas of the threads it does not have) only stops seeing it: the memory stays, and so must the watch that
 // write-protects it, or the parent finds a page it may not write and no watch to open it.
-static bool borrowed(struct md_proc *p, uint64_t page) {
-    uint64_t end = page + md_mm_page();
+static bool borrowed(struct pinguin_proc *p, uint64_t page) {
+    uint64_t end = page + pinguin_mm_page();
     bool theirs = false;
-    for (struct md_proc *parent = p->frozen_parent; parent && !theirs; parent = parent->frozen_parent) {
+    for (struct pinguin_proc *parent = p->frozen_parent; parent && !theirs; parent = parent->frozen_parent) {
         pthread_mutex_lock(&parent->lock);
         for (size_t i = 0; i < parent->nmaps && !theirs; i++)
             theirs = parent->maps[i].start < end && parent->maps[i].end > page;
@@ -76,19 +76,19 @@ static struct watched **find(uint64_t page) {
 // Caller holds lock.
 static void protect(struct watched *w) {
     if (w->checked) return;  // left writable: its translations check themselves
-    if (w->guest_writable) md_mprotect((void *)(uintptr_t)w->page, md_mm_page(), PROT_READ);
+    if (w->guest_writable) pinguin_mprotect((void *)(uintptr_t)w->page, pinguin_mm_page(), PROT_READ);
     w->open = false;
     w->retries = 0;
 }
 
-void md_watch_init(void) {
-    const char *n = getenv("MD_NATIVE_SELFCHECK");
+void pinguin_watch_init(void) {
+    const char *n = getenv("PINGUIN_NATIVE_SELFCHECK");
     check_after = n ? (unsigned)strtoul(n, NULL, 0) : 0;
 }
 
-bool md_watch_page(uint64_t page) {
-    md_ctx *self = md_current_ctx();
-    if (self && md_proc_trusts_ic(self->thread->proc)) return false;  // its ic ivau retires what it rewrites
+bool pinguin_watch_page(uint64_t page) {
+    pinguin_ctx *self = pinguin_current_ctx();
+    if (self && pinguin_proc_trusts_ic(self->thread->proc)) return false;  // its ic ivau retires what it rewrites
     // Most translated blocks come from a page already watched: nothing to look up or set then.
     pthread_mutex_lock(&lock);
     const struct watched *known = *find(page);
@@ -96,7 +96,7 @@ bool md_watch_page(uint64_t page) {
     pthread_mutex_unlock(&lock);
     if (checked) return true;
     if (armed) return false;
-    md_ctx *ctx = md_current_ctx();
+    pinguin_ctx *ctx = pinguin_current_ctx();
     bool writable = ctx ? page_writable(ctx->thread->proc, page) : false;
     pthread_mutex_lock(&lock);
     struct watched **at = find(page), *w = *at;
@@ -112,9 +112,9 @@ bool md_watch_page(uint64_t page) {
     return checked;
 }
 
-void md_watch_describe(uint64_t addr, char *out, size_t cap) {
+void pinguin_watch_describe(uint64_t addr, char *out, size_t cap) {
     pthread_mutex_lock(&lock);
-    const struct watched *w = *find(addr & ~(md_mm_page() - 1));
+    const struct watched *w = *find(addr & ~(pinguin_mm_page() - 1));
     if (!w) snprintf(out, cap, "not watched");
     else snprintf(out, cap, "watched (writable %d, open %d, retries %u, openings %u, checked %d)", w->guest_writable,
                   w->open, w->retries, w->openings, w->checked);
@@ -129,19 +129,19 @@ static void open_page(void *arg) {
     struct watched *w = *find(o->page);
     // Gone or no longer writable meanwhile: the write is tried again and faults on what the page is now.
     if (w && w->guest_writable && !w->open) {
-        md_mprotect((void *)(uintptr_t)o->page, md_mm_page(), PROT_READ | PROT_WRITE);
+        pinguin_mprotect((void *)(uintptr_t)o->page, pinguin_mm_page(), PROT_READ | PROT_WRITE);
         w->open = true;
         if (check_after && ++w->openings >= check_after && !w->checked) {
             w->checked = true;
-            md_stats.pages_checked++;
+            pinguin_stats.pages_checked++;
         }
         o->opened = true;
     }
     pthread_mutex_unlock(&lock);
 }
 
-bool md_watch_write_fault(uint64_t addr) {
-    uint64_t page = addr & ~(md_mm_page() - 1), began = now();
+bool pinguin_watch_write_fault(uint64_t addr) {
+    uint64_t page = addr & ~(pinguin_mm_page() - 1), began = now();
     pthread_mutex_lock(&lock);
     struct watched *w = *find(page);
     // A bound on retries: a fault that keeps coming back on an opened page is not this one (an unaligned atomic,
@@ -157,32 +157,32 @@ bool md_watch_write_fault(uint64_t addr) {
     // new code there and run it at once (FEX reuses its code buffer), and until the retiring it still found the old
     // translation of that address and ran code that was no longer there.
     struct opening o = {page, false};
-    md_cache_invalidate_page_then(page, open_page, &o);
+    pinguin_cache_invalidate_page_then(page, open_page, &o);
     if (o.opened) {
-        md_stats.write_faults++;
-        md_stats.write_fault_ns += now() - began;
+        pinguin_stats.write_faults++;
+        pinguin_stats.write_fault_ns += now() - began;
     }
     return true;
 }
 
-void md_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_prot) {
-    md_ctx *ctx = md_current_ctx();
-    md_watch_range_changed_in(ctx ? ctx->thread->proc : NULL, start, end, removed, new_prot);
+void pinguin_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_prot) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    pinguin_watch_range_changed_in(ctx ? ctx->thread->proc : NULL, start, end, removed, new_prot);
 }
 
-void md_watch_range_changed_in(struct md_proc *p, uint64_t start, uint64_t end, bool removed, int new_prot) {
-    uint64_t pagesz = md_mm_page();
+void pinguin_watch_range_changed_in(struct pinguin_proc *p, uint64_t start, uint64_t end, bool removed, int new_prot) {
+    uint64_t pagesz = pinguin_mm_page();
     // Pages of a process that keeps its instruction cache coherent are not watched, but what was translated from
     // memory unmapped, replaced or no longer executable must not run again all the same.
-    if (p && md_proc_trusts_ic(p) && (removed || !(new_prot & (MD_PROT_READ | MD_PROT_EXEC))) &&
+    if (p && pinguin_proc_trusts_ic(p) && (removed || !(new_prot & (PINGUIN_PROT_READ | PINGUIN_PROT_EXEC))) &&
         !(removed && borrowed(p, start & ~(pagesz - 1))))
-        md_cache_invalidate_range(start & ~(pagesz - 1), (end + pagesz - 1) & ~(pagesz - 1));
+        pinguin_cache_invalidate_range(start & ~(pagesz - 1), (end + pagesz - 1) & ~(pagesz - 1));
     for (uint64_t page = start & ~(pagesz - 1); page < end; page += pagesz) {
         pthread_mutex_lock(&lock);
         bool watched = *find(page) != NULL;
         pthread_mutex_unlock(&lock);
         if (!watched || (removed && p && borrowed(p, page))) continue;
-        bool writable = !removed && (p ? page_writable(p, page) : (new_prot & MD_PROT_WRITE) != 0);
+        bool writable = !removed && (p ? page_writable(p, page) : (new_prot & PINGUIN_PROT_WRITE) != 0);
         pthread_mutex_lock(&lock);
         struct watched **at = find(page), *w = *at;
         if (w && removed) {
@@ -195,6 +195,6 @@ void md_watch_range_changed_in(struct md_proc *p, uint64_t start, uint64_t end, 
         }
         pthread_mutex_unlock(&lock);
         // Gone, or no longer readable or executable: what was translated from it must not run again.
-        if (removed || !(new_prot & (MD_PROT_READ | MD_PROT_EXEC))) md_cache_invalidate_page(page);
+        if (removed || !(new_prot & (PINGUIN_PROT_READ | PINGUIN_PROT_EXEC))) pinguin_cache_invalidate_page(page);
     }
 }

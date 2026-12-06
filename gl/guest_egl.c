@@ -14,28 +14,28 @@
 
 #include "generated/gl_functions.h"
 
-#define H(name) mdh_##name
-EGLDisplay mdh_get_display(void);
-EGLBoolean mdh_has(EGLint index);
-EGLBoolean mdh_eglChooseConfig(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
-EGLBoolean mdh_eglGetConfigAttrib(EGLDisplay, EGLConfig, EGLint, EGLint *);
-EGLSurface mdh_eglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint *);
-EGLBoolean mdh_eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
-EGLContext mdh_eglGetCurrentContext(void);
-EGLSurface mdh_eglGetCurrentSurface(EGLint);
-EGLBoolean mdh_eglQuerySurface(EGLDisplay, EGLSurface, EGLint, EGLint *);
-EGLBoolean mdh_eglSurfaceAttrib(EGLDisplay, EGLSurface, EGLint, EGLint);
-EGLBoolean mdh_eglCopyBuffers(EGLDisplay, EGLSurface, EGLNativePixmapType);
-EGLBoolean mdh_eglBindTexImage(EGLDisplay, EGLSurface, EGLint);
-EGLBoolean mdh_eglReleaseTexImage(EGLDisplay, EGLSurface, EGLint);
-EGLBoolean mdh_eglSwapBuffers(EGLDisplay, EGLSurface);
-EGLBoolean mdh_eglDestroySurface(EGLDisplay, EGLSurface);
-EGLBoolean mdh_eglTerminate(EGLDisplay);
-void mdh_glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
-void mdh_glGetIntegerv(GLenum, GLint *);
-void mdh_glBindFramebuffer(GLenum, GLuint);
-void mdh_glPixelStorei(GLenum, GLint);
-extern void *const mdh_entries[];
+#define H(name) hostcall_##name
+EGLDisplay hostcall_get_display(void);
+EGLBoolean hostcall_has(EGLint index);
+EGLBoolean hostcall_eglChooseConfig(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
+EGLBoolean hostcall_eglGetConfigAttrib(EGLDisplay, EGLConfig, EGLint, EGLint *);
+EGLSurface hostcall_eglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint *);
+EGLBoolean hostcall_eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+EGLContext hostcall_eglGetCurrentContext(void);
+EGLSurface hostcall_eglGetCurrentSurface(EGLint);
+EGLBoolean hostcall_eglQuerySurface(EGLDisplay, EGLSurface, EGLint, EGLint *);
+EGLBoolean hostcall_eglSurfaceAttrib(EGLDisplay, EGLSurface, EGLint, EGLint);
+EGLBoolean hostcall_eglCopyBuffers(EGLDisplay, EGLSurface, EGLNativePixmapType);
+EGLBoolean hostcall_eglBindTexImage(EGLDisplay, EGLSurface, EGLint);
+EGLBoolean hostcall_eglReleaseTexImage(EGLDisplay, EGLSurface, EGLint);
+EGLBoolean hostcall_eglSwapBuffers(EGLDisplay, EGLSurface);
+EGLBoolean hostcall_eglDestroySurface(EGLDisplay, EGLSurface);
+EGLBoolean hostcall_eglTerminate(EGLDisplay);
+void hostcall_glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+void hostcall_glGetIntegerv(GLenum, GLint *);
+void hostcall_glBindFramebuffer(GLenum, GLuint);
+void hostcall_glPixelStorei(GLenum, GLint);
+extern void *const hostcall_entries[];
 
 // The few Xlib calls the present path needs, resolved at run time so non-X programs do not need libX11.
 typedef unsigned long XID;
@@ -97,7 +97,7 @@ static struct window_surface *windows;
 
 static EGLDisplay get_display(void *native) {
     if (native) native_display = native;
-    EGLDisplay display = mdh_get_display();
+    EGLDisplay display = hostcall_get_display();
     // Without a host GL table the hostcall returns -ENOSYS.
     return (uintptr_t)display >= (uintptr_t)-4095 ? EGL_NO_DISPLAY : display;
 }
@@ -131,7 +131,7 @@ EGLBoolean eglChooseConfig(EGLDisplay dpy, const EGLint *attribs, EGLConfig *con
             copy[n + 1] = EGL_DONT_CARE;
     }
     copy[n] = EGL_NONE;
-    return mdh_eglChooseConfig(dpy, copy, configs, size, count);
+    return hostcall_eglChooseConfig(dpy, copy, configs, size, count);
 }
 
 EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, EGLint attribute, EGLint *value) {
@@ -142,7 +142,7 @@ EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, EGLint attribute
         return EGL_TRUE;
     }
     if (attribute == EGL_NATIVE_RENDERABLE) { *value = EGL_TRUE; return EGL_TRUE; }
-    EGLBoolean ok = mdh_eglGetConfigAttrib(dpy, config, attribute, value);
+    EGLBoolean ok = hostcall_eglGetConfigAttrib(dpy, config, attribute, value);
     if (ok && attribute == EGL_SURFACE_TYPE && (*value & EGL_PBUFFER_BIT)) *value |= EGL_WINDOW_BIT;
     return ok;
 }
@@ -169,7 +169,7 @@ static int alloc_backing(EGLDisplay dpy, EGLConfig config, void *xdisplay, unsig
                               (char *)pixels, width, height, 32, (int)width * 4);
     }
     EGLint attribs[] = {EGL_WIDTH, (EGLint)width, EGL_HEIGHT, (EGLint)height, EGL_NONE};
-    EGLSurface host = image ? mdh_eglCreatePbufferSurface(dpy, config, attribs) : EGL_NO_SURFACE;
+    EGLSurface host = image ? hostcall_eglCreatePbufferSurface(dpy, config, attribs) : EGL_NO_SURFACE;
     if (host == EGL_NO_SURFACE) {
         free(rgba);
         free_image(image, pixels);
@@ -265,14 +265,14 @@ static void sync_window_size(struct window_surface *w) {
         return;
     }
     EGLSurface old_host = w->host_surface;
-    EGLSurface cur_draw = mdh_eglGetCurrentSurface(EGL_DRAW);
-    EGLSurface cur_read = mdh_eglGetCurrentSurface(EGL_READ);
+    EGLSurface cur_draw = hostcall_eglGetCurrentSurface(EGL_DRAW);
+    EGLSurface cur_read = hostcall_eglGetCurrentSurface(EGL_READ);
     if (cur_draw == old_host || cur_read == old_host) {
-        EGLContext cur_ctx = mdh_eglGetCurrentContext();
+        EGLContext cur_ctx = hostcall_eglGetCurrentContext();
         EGLSurface new_draw = cur_draw == old_host ? new_host : cur_draw;
         EGLSurface new_read = cur_read == old_host ? new_host : cur_read;
-        if (!mdh_eglMakeCurrent(w->dpy, new_draw, new_read, cur_ctx)) {
-            mdh_eglDestroySurface(w->dpy, new_host);
+        if (!hostcall_eglMakeCurrent(w->dpy, new_draw, new_read, cur_ctx)) {
+            hostcall_eglDestroySurface(w->dpy, new_host);
             free(new_rgba);
             free_image(new_image, new_pixels);
             pthread_mutex_unlock(&w->mu);
@@ -290,7 +290,7 @@ static void sync_window_size(struct window_surface *w) {
     w->width = width;
     w->height = height;
     pthread_mutex_unlock(&w->mu);
-    mdh_eglDestroySurface(w->dpy, old_host);
+    hostcall_eglDestroySurface(w->dpy, old_host);
     free(old_rgba);
     free_image(old_image, old_pixels);
 }
@@ -300,11 +300,11 @@ EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLC
     struct window_surface *wr = find_window(read);
     if (wd) sync_window_size(wd);
     if (wr && wr != wd) sync_window_size(wr);
-    return mdh_eglMakeCurrent(dpy, host_surface_of(draw), host_surface_of(read), ctx);
+    return hostcall_eglMakeCurrent(dpy, host_surface_of(draw), host_surface_of(read), ctx);
 }
 
 EGLSurface eglGetCurrentSurface(EGLint readdraw) {
-    EGLSurface host = mdh_eglGetCurrentSurface(readdraw);
+    EGLSurface host = hostcall_eglGetCurrentSurface(readdraw);
     if (host == EGL_NO_SURFACE) return EGL_NO_SURFACE;
     pthread_mutex_lock(&lock);
     for (struct window_surface *w = windows; w; w = w->next) {
@@ -319,37 +319,37 @@ EGLSurface eglGetCurrentSurface(EGLint readdraw) {
 
 EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint *value) {
     struct window_surface *w = find_window(surface);
-    if (!w) return mdh_eglQuerySurface(dpy, surface, attribute, value);
+    if (!w) return hostcall_eglQuerySurface(dpy, surface, attribute, value);
     if (attribute == EGL_WIDTH || attribute == EGL_HEIGHT) sync_window_size(w);
-    return mdh_eglQuerySurface(dpy, host_surface_of(surface), attribute, value);
+    return hostcall_eglQuerySurface(dpy, host_surface_of(surface), attribute, value);
 }
 
 EGLBoolean eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint value) {
-    return mdh_eglSurfaceAttrib(dpy, host_surface_of(surface), attribute, value);
+    return hostcall_eglSurfaceAttrib(dpy, host_surface_of(surface), attribute, value);
 }
 
 EGLBoolean eglCopyBuffers(EGLDisplay dpy, EGLSurface surface, EGLNativePixmapType target) {
-    return mdh_eglCopyBuffers(dpy, host_surface_of(surface), target);
+    return hostcall_eglCopyBuffers(dpy, host_surface_of(surface), target);
 }
 
 EGLBoolean eglBindTexImage(EGLDisplay dpy, EGLSurface surface, EGLint buffer) {
-    return mdh_eglBindTexImage(dpy, host_surface_of(surface), buffer);
+    return hostcall_eglBindTexImage(dpy, host_surface_of(surface), buffer);
 }
 
 EGLBoolean eglReleaseTexImage(EGLDisplay dpy, EGLSurface surface, EGLint buffer) {
-    return mdh_eglReleaseTexImage(dpy, host_surface_of(surface), buffer);
+    return hostcall_eglReleaseTexImage(dpy, host_surface_of(surface), buffer);
 }
 
 static void present(struct window_surface *w) {
     pthread_mutex_lock(&w->mu);
     GLint framebuffer = 0, alignment = 4;
-    mdh_glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
-    mdh_glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
-    if (framebuffer) mdh_glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    mdh_glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    mdh_glReadPixels(0, 0, (GLsizei)w->width, (GLsizei)w->height, GL_RGBA, GL_UNSIGNED_BYTE, w->rgba);
-    mdh_glPixelStorei(GL_PACK_ALIGNMENT, alignment);
-    if (framebuffer) mdh_glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)framebuffer);
+    hostcall_glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+    hostcall_glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+    if (framebuffer) hostcall_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    hostcall_glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    hostcall_glReadPixels(0, 0, (GLsizei)w->width, (GLsizei)w->height, GL_RGBA, GL_UNSIGNED_BYTE, w->rgba);
+    hostcall_glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+    if (framebuffer) hostcall_glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)framebuffer);
     // GL rows start at the bottom; a 24-bit TrueColor ZPixmap stores B, G, R, unused.
     for (unsigned row = 0; row < w->height; row++) {
         const uint8_t *src = w->rgba + (size_t)(w->height - 1 - row) * w->width * 4;
@@ -368,9 +368,9 @@ static void present(struct window_surface *w) {
 
 EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     struct window_surface *w = find_window(surface);
-    if (!w) return mdh_eglSwapBuffers(dpy, surface);
+    if (!w) return hostcall_eglSwapBuffers(dpy, surface);
     present(w);
-    EGLBoolean ok = mdh_eglSwapBuffers(dpy, host_surface_of(surface));
+    EGLBoolean ok = hostcall_eglSwapBuffers(dpy, host_surface_of(surface));
     sync_window_size(w);
     return ok;
 }
@@ -395,7 +395,7 @@ EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface) {
         break;
     }
     pthread_mutex_unlock(&lock);
-    EGLBoolean ok = mdh_eglDestroySurface(dpy, host);
+    EGLBoolean ok = hostcall_eglDestroySurface(dpy, host);
     if (removed) {
         free_image(removed->image, removed->pixels);
         if (removed->gc && X.FreeGC) X.FreeGC(removed->display, removed->gc);
@@ -428,8 +428,8 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *name) {
     if (!name) return NULL;
     for (size_t i = 0; i < sizeof(custom) / sizeof(custom[0]); i++)
         if (!strcmp(custom[i].name, name)) return (__eglMustCastToProperFunctionPointerType)custom[i].fn;
-    for (int i = 0; i < MD_GL_COUNT; i++)
-        if (!strcmp(md_gl_functions[i].name, name))
-            return mdh_has(MD_GL_FIRST + i) ? (__eglMustCastToProperFunctionPointerType)mdh_entries[i] : NULL;
+    for (int i = 0; i < PINGUIN_GL_COUNT; i++)
+        if (!strcmp(pinguin_gl_functions[i].name, name))
+            return hostcall_has(PINGUIN_GL_FIRST + i) ? (__eglMustCastToProperFunctionPointerType)hostcall_entries[i] : NULL;
     return NULL;
 }

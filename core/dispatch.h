@@ -3,9 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-struct md_thread;
+struct pinguin_thread;
 
-typedef struct md_ctx {
+typedef struct pinguin_ctx {
     uint64_t x[31];  // x[18] holds guest x18 unless the raw x18 mode is on
     uint64_t sp, pc, nzcv, tpidr;
     uint64_t entry;
@@ -16,69 +16,69 @@ typedef struct md_ctx {
     uint64_t exit_rec;
     uint64_t host_sp, host_tpidr;
     uint64_t tmp_s, tmp_c;
-    struct md_thread *thread;
+    struct pinguin_thread *thread;
     uint32_t exit_request;  // nonzero: leave translated code at the next backward branch or indirect jump
-    uint32_t running;       // nonzero while the thread runs guest code (inside md_enter or md_native_resume)
+    uint32_t running;       // nonzero while the thread runs guest code (inside pinguin_enter or pinguin_native_resume)
     uint64_t cache_gen;     // cache generation when this thread last entered translated code
-} __attribute__((aligned(16))) md_ctx;
+} __attribute__((aligned(16))) pinguin_ctx;
 
-_Static_assert(offsetof(md_ctx, x[16]) == CTX_X16, "ctx x16");
-_Static_assert(offsetof(md_ctx, sp) == CTX_SP, "ctx sp");
-_Static_assert(offsetof(md_ctx, pc) == CTX_PC, "ctx pc");
-_Static_assert(offsetof(md_ctx, nzcv) == CTX_NZCV, "ctx nzcv");
-_Static_assert(offsetof(md_ctx, tpidr) == CTX_TPIDR, "ctx tpidr");
-_Static_assert(offsetof(md_ctx, entry) == CTX_ENTRY, "ctx entry");
-_Static_assert(offsetof(md_ctx, v) == CTX_V, "ctx v");
-_Static_assert(offsetof(md_ctx, fpcr) == CTX_FPCR, "ctx fpcr");
-_Static_assert(offsetof(md_ctx, exit_reason) == CTX_EXIT_REASON, "ctx exit_reason");
-_Static_assert(offsetof(md_ctx, terminate) == CTX_TERMINATE, "ctx terminate");
-_Static_assert(offsetof(md_ctx, exit_rec) == CTX_EXIT_REC, "ctx exit_rec");
-_Static_assert(offsetof(md_ctx, host_sp) == CTX_HOST_SP, "ctx host_sp");
-_Static_assert(offsetof(md_ctx, host_tpidr) == CTX_HOST_TPIDR, "ctx host_tpidr");
-_Static_assert(offsetof(md_ctx, tmp_s) == CTX_TMP_S, "ctx tmp_s");
-_Static_assert(offsetof(md_ctx, tmp_c) == CTX_TMP_C, "ctx tmp_c");
-_Static_assert(offsetof(md_ctx, thread) == CTX_THREAD, "ctx thread");
-_Static_assert(offsetof(md_ctx, exit_request) == CTX_EXIT_REQUEST, "ctx exit_request");
-_Static_assert(offsetof(md_ctx, running) == CTX_RUNNING, "ctx running");
-_Static_assert(offsetof(md_ctx, cache_gen) == CTX_CACHE_GEN, "ctx cache_gen");
-_Static_assert(sizeof(md_ctx) == CTX_SIZE, "ctx size");
+_Static_assert(offsetof(pinguin_ctx, x[16]) == CTX_X16, "ctx x16");
+_Static_assert(offsetof(pinguin_ctx, sp) == CTX_SP, "ctx sp");
+_Static_assert(offsetof(pinguin_ctx, pc) == CTX_PC, "ctx pc");
+_Static_assert(offsetof(pinguin_ctx, nzcv) == CTX_NZCV, "ctx nzcv");
+_Static_assert(offsetof(pinguin_ctx, tpidr) == CTX_TPIDR, "ctx tpidr");
+_Static_assert(offsetof(pinguin_ctx, entry) == CTX_ENTRY, "ctx entry");
+_Static_assert(offsetof(pinguin_ctx, v) == CTX_V, "ctx v");
+_Static_assert(offsetof(pinguin_ctx, fpcr) == CTX_FPCR, "ctx fpcr");
+_Static_assert(offsetof(pinguin_ctx, exit_reason) == CTX_EXIT_REASON, "ctx exit_reason");
+_Static_assert(offsetof(pinguin_ctx, terminate) == CTX_TERMINATE, "ctx terminate");
+_Static_assert(offsetof(pinguin_ctx, exit_rec) == CTX_EXIT_REC, "ctx exit_rec");
+_Static_assert(offsetof(pinguin_ctx, host_sp) == CTX_HOST_SP, "ctx host_sp");
+_Static_assert(offsetof(pinguin_ctx, host_tpidr) == CTX_HOST_TPIDR, "ctx host_tpidr");
+_Static_assert(offsetof(pinguin_ctx, tmp_s) == CTX_TMP_S, "ctx tmp_s");
+_Static_assert(offsetof(pinguin_ctx, tmp_c) == CTX_TMP_C, "ctx tmp_c");
+_Static_assert(offsetof(pinguin_ctx, thread) == CTX_THREAD, "ctx thread");
+_Static_assert(offsetof(pinguin_ctx, exit_request) == CTX_EXIT_REQUEST, "ctx exit_request");
+_Static_assert(offsetof(pinguin_ctx, running) == CTX_RUNNING, "ctx running");
+_Static_assert(offsetof(pinguin_ctx, cache_gen) == CTX_CACHE_GEN, "ctx cache_gen");
+_Static_assert(sizeof(pinguin_ctx) == CTX_SIZE, "ctx size");
 
-typedef long (*md_syscall_fn)(md_ctx *);
+typedef long (*pinguin_syscall_fn)(pinguin_ctx *);
 
 // Runs guest code from ctx->pc until a syscall handler sets ctx->terminate.
-void md_run_thread(md_ctx *ctx, md_syscall_fn sys);
+void pinguin_run_thread(pinguin_ctx *ctx, pinguin_syscall_fn sys);
 
 // Called for exits other than syscalls and lookups; returns false to stop the thread.
-typedef void (*md_fault_fn)(md_ctx *ctx, uint32_t reason);
-extern md_fault_fn md_fault_handler;
+typedef void (*pinguin_fault_fn)(pinguin_ctx *ctx, uint32_t reason);
+extern pinguin_fault_fn pinguin_fault_handler;
 // Called after every exit back to the dispatcher, for signal delivery.
-extern void (*md_after_exit)(md_ctx *ctx);
-// Checked before entering code at a pc the cache has not seen: a false result raises MD_EXIT_BAD_PC.
-extern _Bool (*md_code_readable)(uint64_t pc);
-// Set only in the serial mode (MD_NATIVE_SERIAL): called before a thread counts itself into translated code and
+extern void (*pinguin_after_exit)(pinguin_ctx *ctx);
+// Checked before entering code at a pc the cache has not seen: a false result raises PINGUIN_EXIT_BAD_PC.
+extern _Bool (*pinguin_code_readable)(uint64_t pc);
+// Set only in the serial mode (PINGUIN_NATIVE_SERIAL): called before a thread counts itself into translated code and
 // after it has counted itself out, so that one thread of a process at a time runs it.
-extern void (*md_guest_enter)(md_ctx *ctx);
-extern void (*md_guest_leave)(md_ctx *ctx);
+extern void (*pinguin_guest_enter)(pinguin_ctx *ctx);
+extern void (*pinguin_guest_leave)(pinguin_ctx *ctx);
 
-uint32_t md_enter(md_ctx *ctx, void *rx_entry);
+uint32_t pinguin_enter(pinguin_ctx *ctx, void *rx_entry);
 // Runs FEX's own code at ctx->pc as it is (core/jitpool.c) with every register the context holds: x16 and x17
-// included, which md_enter uses to reach the entry. When trampoline_rx is non-NULL, it jumps through a per-thread
-// 3-instruction stub in the JIT pool (no fault); otherwise md_native_resume_trap faults on purpose as a fallback.
-uint32_t md_native_resume(md_ctx *ctx, void *trampoline_rx);
-void md_native_resume_trap(void);
+// included, which pinguin_enter uses to reach the entry. When trampoline_rx is non-NULL, it jumps through a per-thread
+// 3-instruction stub in the JIT pool (no fault); otherwise pinguin_native_resume_trap faults on purpose as a fallback.
+uint32_t pinguin_native_resume(pinguin_ctx *ctx, void *trampoline_rx);
+void pinguin_native_resume_trap(void);
 
-// Optional host hook (vk/host_vk.c) called by md_native_set_paused to pause/resume GPU work alongside guest CPU.
-extern void (*md_on_pause)(int paused);
-int md_native_is_paused(void);
-void md_pause_park(md_ctx *ctx);
-void md_pause_wake(void);
+// Optional host hook (vk/host_vk.c) called by pinguin_native_set_paused to pause/resume GPU work alongside guest CPU.
+extern void (*pinguin_on_pause)(int paused);
+int pinguin_native_is_paused(void);
+void pinguin_pause_park(pinguin_ctx *ctx);
+void pinguin_pause_wake(void);
 
 // resets_space and resets_map split resets by cause (translation cache full, block map full); the invalidation
 // counts are pages whose translations a guest write or unmap discarded, and the blocks discarded with them.
-struct md_stats {
+struct pinguin_stats {
     uint64_t lookup_exits, syscall_exits, blocks_translated, chains, resets;
     uint64_t resets_space, resets_map, pages_invalidated, blocks_invalidated, pages_checked, stale_exits, checked_blocks;
-    _Atomic uint64_t translate_ns;  // time threads spent in md_translate, waiting for its lock included
+    _Atomic uint64_t translate_ns;  // time threads spent in pinguin_translate, waiting for its lock included
     uint64_t far_chains;            // chains to blocks beyond a direct branch's reach (counted in chains too)
     uint64_t cache_init_ms;         // reserving the translation cache (on iOS, the debugger prepares its pages)
     // Within translate_ns and chaining: waiting for the translator's lock, translating under it, and of that,
@@ -99,16 +99,16 @@ struct md_stats {
     // Write faults FEX gets in memory it write-protected to see code change: on the page it protected, and on a
     // neighbour that shares the host page with it (reported to FEX as a write to its page, 4 KiB in 16).
     _Atomic uint64_t smc_faults, smc_neighbour_faults;
-    _Atomic uint64_t smc_in_place;  // of the neighbours, stores done in place instead (md_store_in_place)
+    _Atomic uint64_t smc_in_place;  // of the neighbours, stores done in place instead (pinguin_store_in_place)
     // Lookup exits by kind: an indirect branch the fast table missed; a direct branch's exit, chained then or not; any
     // other (a retired block's own exit). And of the dispatcher's lookups, those that had to translate.
     uint64_t exits_indirect, exits_chained, exits_unchained, exits_other, dispatch_translated;
     uint64_t forwards;  // retired blocks made to jump to their pc's new translation
-    // FEX's code run as it is (core/jitpool.c): entries at a call or return (registers from md_enter), entries with
-    // every register (md_native_resume, split into fast trampoline vs trap fallback), exits it was made to take (a
+    // FEX's code run as it is (core/jitpool.c): entries at a call or return (registers from pinguin_enter), entries with
+    // every register (pinguin_native_resume, split into fast trampoline vs trap fallback), exits it was made to take (a
     // request to leave, or a jump out of FEX's code that no bridge took), and faults in it.
     uint64_t native_calls, native_resumes, native_resumes_fast, native_resumes_trap;
     _Atomic uint64_t native_exits, native_kicks, native_faults;
 };
-extern struct md_stats md_stats;
-extern int md_x18_raw;
+extern struct pinguin_stats pinguin_stats;
+extern int pinguin_x18_raw;

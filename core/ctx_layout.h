@@ -1,5 +1,5 @@
 #pragma once
-// Byte offsets into md_ctx, shared by C (checked with static asserts) and the entry assembly.
+// Byte offsets into pinguin_ctx, shared by C (checked with static asserts) and the entry assembly.
 #define CTX_X 0
 #define CTX_X16 128
 #define CTX_X18 144
@@ -33,13 +33,13 @@
 #define REC_SOURCE 32
 #define REC_SIZE 40
 
-#define MD_EXIT_SYSCALL 1
-#define MD_EXIT_LOOKUP 2
-#define MD_EXIT_UNDEFINED 3
-#define MD_EXIT_SIGNAL_CHECK 4
-#define MD_EXIT_SYSREG 5
-#define MD_EXIT_FAULT 6
-#define MD_EXIT_BAD_PC 7
-#define MD_EXIT_STALE 8  // a block that checks its guest code found it changed
-#define MD_EXIT_ICACHE 9  // ic ivau: the guest wrote code at a cache line (md_proc_trusts_ic)
-#define MD_EXIT_NATIVE 10  // left FEX's code run as it is with every register saved: asked to, or it jumped out
+#define PINGUIN_EXIT_SYSCALL 1
+#define PINGUIN_EXIT_LOOKUP 2
+#define PINGUIN_EXIT_UNDEFINED 3
+#define PINGUIN_EXIT_SIGNAL_CHECK 4
+#define PINGUIN_EXIT_SYSREG 5
+#define PINGUIN_EXIT_FAULT 6
+#define PINGUIN_EXIT_BAD_PC 7
+#define PINGUIN_EXIT_STALE 8  // a block that checks its guest code found it changed
+#define PINGUIN_EXIT_ICACHE 9  // ic ivau: the guest wrote code at a cache line (pinguin_proc_trusts_ic)
+#define PINGUIN_EXIT_NATIVE 10  // left FEX's code run as it is with every register saved: asked to, or it jumped out

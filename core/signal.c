@@ -1,4 +1,4 @@
-#include "md_signal.h"
+#include "pinguin_signal.h"
 #include "linux_abi.h"
 #include "procs.h"
 #include "mm.h"
@@ -13,77 +13,77 @@
 #include <string.h>
 #include <time.h>
 
-static _Thread_local md_ctx *current_ctx;
+static _Thread_local pinguin_ctx *current_ctx;
 
-void md_signal_init_thread(md_ctx *ctx) {
+void pinguin_signal_init_thread(pinguin_ctx *ctx) {
     current_ctx = ctx;
-    md_host_bind_ctx(ctx);
+    pinguin_host_bind_ctx(ctx);
 }
-md_ctx *md_current_ctx(void) { return current_ctx; }
-void md_signal_forget_thread(void) {
-    md_host_bind_ctx(NULL);
+pinguin_ctx *pinguin_current_ctx(void) { return current_ctx; }
+void pinguin_signal_forget_thread(void) {
+    pinguin_host_bind_ctx(NULL);
     current_ctx = NULL;
 }
 
-void md_signal_raise_thread(md_ctx *ctx, int sig) {
-    __atomic_or_fetch(&ctx->thread->pending, MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+void pinguin_signal_raise_thread(pinguin_ctx *ctx, int sig) {
+    __atomic_or_fetch(&ctx->thread->pending, PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);
 }
 
-int md_signal_send(struct md_proc *p, int sig, int code, int from_pid) {
-    if (sig < 0 || sig > MD_NSIG) return -MD_EINVAL;
+int pinguin_signal_send(struct pinguin_proc *p, int sig, int code, int from_pid) {
+    if (sig < 0 || sig > PINGUIN_NSIG) return -PINGUIN_EINVAL;
     if (sig == 0) return 0;
     pthread_mutex_lock(&p->lock);
     p->siginfo_code[sig] = code;
     p->siginfo_pid[sig] = from_pid;
     pthread_mutex_unlock(&p->lock);
-    __atomic_or_fetch(&p->pending, MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
-    md_request_exits(p);
-    if (sig == MD_SIGKILL) md_pause_wake();
+    __atomic_or_fetch(&p->pending, PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    pinguin_request_exits(p);
+    if (sig == PINGUIN_SIGKILL) pinguin_pause_wake();
     return 0;
 }
 
 // A signal for one thread (tgkill, which pthread_kill uses) stays pending for that thread alone. Sent to the process
 // instead, another thread could take it: a Mono game's garbage collector, which pauses each thread with one, stopped.
-int md_signal_send_thread(struct md_proc *p, int tid, int sig, int code, int from_pid) {
-    if (sig < 0 || sig > MD_NSIG) return -MD_EINVAL;
+int pinguin_signal_send_thread(struct pinguin_proc *p, int tid, int sig, int code, int from_pid) {
+    if (sig < 0 || sig > PINGUIN_NSIG) return -PINGUIN_EINVAL;
     pthread_mutex_lock(&p->lock);
-    struct md_thread *t = p->threads;
+    struct pinguin_thread *t = p->threads;
     while (t && t->tid != tid) t = t->next;
     if (t && sig) {
         p->siginfo_code[sig] = code;
         p->siginfo_pid[sig] = from_pid;
-        __atomic_or_fetch(&t->pending, MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        __atomic_or_fetch(&t->pending, PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);
     }
     pthread_mutex_unlock(&p->lock);
-    if (!t) return -MD_ESRCH;
-    if (sig) md_request_exits(p);  // the thread notices it in translated code or in its wait
+    if (!t) return -PINGUIN_ESRCH;
+    if (sig) pinguin_request_exits(p);  // the thread notices it in translated code or in its wait
     return 0;
 }
 
-static const uint64_t synchronous = MD_SIG_BIT(MD_SIGILL) | MD_SIG_BIT(MD_SIGTRAP) | MD_SIG_BIT(MD_SIGSEGV) |
-                                    MD_SIG_BIT(MD_SIGBUS) | MD_SIG_BIT(MD_SIGFPE);
+static const uint64_t synchronous = PINGUIN_SIG_BIT(PINGUIN_SIGILL) | PINGUIN_SIG_BIT(PINGUIN_SIGTRAP) | PINGUIN_SIG_BIT(PINGUIN_SIGSEGV) |
+                                    PINGUIN_SIG_BIT(PINGUIN_SIGBUS) | PINGUIN_SIG_BIT(PINGUIN_SIGFPE);
 
-static uint64_t deliverable(md_ctx *ctx) {
-    struct md_thread *t = ctx->thread;
+static uint64_t deliverable(pinguin_ctx *ctx) {
+    struct pinguin_thread *t = ctx->thread;
     uint64_t pending = t->pending | t->proc->pending;
     // A blocked synchronous fault is still delivered (and fatal when it cannot be handled), as on Linux.
     return pending & (~t->sigmask | synchronous);
 }
 
-int md_signal_interrupt_check(void) {
-    md_ctx *ctx = current_ctx;
+int pinguin_signal_interrupt_check(void) {
+    pinguin_ctx *ctx = current_ctx;
     if (!ctx) return 0;
-    md_proc_park(ctx);
-    if (__atomic_load_n(&ctx->thread->proc->exiting, __ATOMIC_ACQUIRE)) return -MD_EINTR;
+    pinguin_proc_park(ctx);
+    if (__atomic_load_n(&ctx->thread->proc->exiting, __ATOMIC_ACQUIRE)) return -PINGUIN_EINTR;
     uint64_t pending = deliverable(ctx);
     // Signals whose action is to ignore them do not interrupt.
-    for (int sig = 1; pending && sig <= MD_NSIG; sig++) {
-        if (!(pending & MD_SIG_BIT(sig))) continue;
+    for (int sig = 1; pending && sig <= PINGUIN_NSIG; sig++) {
+        if (!(pending & PINGUIN_SIG_BIT(sig))) continue;
         uint64_t h = ctx->thread->proc->actions[sig].handler;
-        bool ignored = h == 1 || (h == 0 && (sig == MD_SIGCHLD || sig == MD_SIGCONT || sig == MD_SIGURG ||
-                                             sig == MD_SIGWINCH || sig == MD_SIGSTOP || sig == MD_SIGTSTP ||
-                                             sig == MD_SIGTTIN || sig == MD_SIGTTOU));
-        if (!ignored || (synchronous & MD_SIG_BIT(sig))) return -MD_EINTR;
+        bool ignored = h == 1 || (h == 0 && (sig == PINGUIN_SIGCHLD || sig == PINGUIN_SIGCONT || sig == PINGUIN_SIGURG ||
+                                             sig == PINGUIN_SIGWINCH || sig == PINGUIN_SIGSTOP || sig == PINGUIN_SIGTSTP ||
+                                             sig == PINGUIN_SIGTTIN || sig == PINGUIN_SIGTTOU));
+        if (!ignored || (synchronous & PINGUIN_SIG_BIT(sig))) return -PINGUIN_EINTR;
     }
     return 0;
 }
@@ -97,23 +97,23 @@ enum {
 
 enum { MAX_FAULT_REPORTS = 20, MAX_ALIGNMENT_REPORTS = 3 };
 
-static void terminate(md_ctx *ctx, int sig) {
-    struct md_proc *p = ctx->thread->proc;
-    bool core = sig == MD_SIGQUIT || sig == MD_SIGILL || sig == MD_SIGTRAP || sig == MD_SIGABRT ||
-                sig == MD_SIGBUS || sig == MD_SIGFPE || sig == MD_SIGSEGV || sig == 31;
+static void terminate(pinguin_ctx *ctx, int sig) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    bool core = sig == PINGUIN_SIGQUIT || sig == PINGUIN_SIGILL || sig == PINGUIN_SIGTRAP || sig == PINGUIN_SIGABRT ||
+                sig == PINGUIN_SIGBUS || sig == PINGUIN_SIGFPE || sig == PINGUIN_SIGSEGV || sig == 31;
     pthread_mutex_lock(&p->lock);
     if (!p->exiting) p->exit_status = sig | (core ? 0x80 : 0);
     __atomic_store_n(&p->exiting, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&p->lock);
     // The other threads must leave translated code to see it: one spinning without system calls never did, and the
     // process stayed hung after the crash.
-    md_request_exits(p);
+    pinguin_request_exits(p);
     ctx->terminate = 1;
 }
 
 static bool default_ignores(int sig) {
-    return sig == MD_SIGCHLD || sig == MD_SIGCONT || sig == MD_SIGURG || sig == MD_SIGWINCH || sig == MD_SIGSTOP ||
-           sig == MD_SIGTSTP || sig == MD_SIGTTIN || sig == MD_SIGTTOU;
+    return sig == PINGUIN_SIGCHLD || sig == PINGUIN_SIGCONT || sig == PINGUIN_SIGURG || sig == PINGUIN_SIGWINCH || sig == PINGUIN_SIGSTOP ||
+           sig == PINGUIN_SIGTSTP || sig == PINGUIN_SIGTTIN || sig == PINGUIN_SIGTTOU;
 }
 
 // Linux points handlers without SA_RESTORER at the vDSO's rt_sigreturn trampoline; there is no vDSO here.
@@ -123,17 +123,17 @@ static const uint32_t sigreturn_code[2] __attribute__((aligned(16))) = {
     0xd4000001,  // svc #0
 };
 
-bool md_signal_owns_pc(uint64_t pc) {
+bool pinguin_signal_owns_pc(uint64_t pc) {
     uint64_t base = (uint64_t)(uintptr_t)sigreturn_code;
     return pc >= base && pc < base + sizeof(sigreturn_code);
 }
 
-static void push_frame(md_ctx *ctx, int sig, const struct md_linux_sigaction *act) {
-    struct md_thread *t = ctx->thread;
-    struct md_proc *p = t->proc;
+static void push_frame(pinguin_ctx *ctx, int sig, const struct pinguin_linux_sigaction *act) {
+    struct pinguin_thread *t = ctx->thread;
+    struct pinguin_proc *p = t->proc;
     uint64_t sp = ctx->sp;
     bool on_alt = t->altstack_size && sp > t->altstack_sp && sp <= t->altstack_sp + t->altstack_size;
-    if ((act->flags & MD_SA_ONSTACK) && t->altstack_size && !on_alt) sp = t->altstack_sp + t->altstack_size;
+    if ((act->flags & PINGUIN_SA_ONSTACK) && t->altstack_size && !on_alt) sp = t->altstack_sp + t->altstack_size;
     sp = (sp - FRAME_SIZE - 16) & ~15ull;
     uint8_t *frame = (uint8_t *)(uintptr_t)sp;
     memset(frame, 0, FRAME_SIZE);
@@ -168,18 +168,18 @@ static void push_frame(md_ctx *ctx, int sig, const struct md_linux_sigaction *ac
     ctx->x[1] = sp + FRAME_INFO;
     ctx->x[2] = sp + FRAME_UC;
     ctx->x[29] = sp + FRAME_SIZE;
-    ctx->x[30] = (act->flags & MD_SA_RESTORER) && act->restorer ? act->restorer : (uint64_t)(uintptr_t)sigreturn_code;
+    ctx->x[30] = (act->flags & PINGUIN_SA_RESTORER) && act->restorer ? act->restorer : (uint64_t)(uintptr_t)sigreturn_code;
     ctx->sp = sp;
     ctx->pc = act->handler;
-    t->sigmask |= act->mask | ((act->flags & MD_SA_NODEFER) ? 0 : MD_SIG_BIT(sig));
-    t->sigmask &= ~(MD_SIG_BIT(MD_SIGKILL) | MD_SIG_BIT(MD_SIGSTOP));
+    t->sigmask |= act->mask | ((act->flags & PINGUIN_SA_NODEFER) ? 0 : PINGUIN_SIG_BIT(sig));
+    t->sigmask &= ~(PINGUIN_SIG_BIT(PINGUIN_SIGKILL) | PINGUIN_SIG_BIT(PINGUIN_SIGSTOP));
 }
 
-long md_signal_return(md_ctx *ctx) {
-    struct md_thread *t = ctx->thread;
+long pinguin_signal_return(pinguin_ctx *ctx) {
+    struct pinguin_thread *t = ctx->thread;
     uint8_t *frame = (uint8_t *)(uintptr_t)ctx->sp;
     uint8_t *uc = frame + FRAME_UC, *mc = uc + UC_MCONTEXT, *fp = mc + MC_RESERVED;
-    t->sigmask = *(uint64_t *)(uc + UC_SIGMASK) & ~(MD_SIG_BIT(MD_SIGKILL) | MD_SIG_BIT(MD_SIGSTOP));
+    t->sigmask = *(uint64_t *)(uc + UC_SIGMASK) & ~(PINGUIN_SIG_BIT(PINGUIN_SIGKILL) | PINGUIN_SIG_BIT(PINGUIN_SIGSTOP));
     memcpy(ctx->x, mc + MC_REGS, sizeof(ctx->x));
     ctx->sp = *(uint64_t *)(mc + MC_SP);
     ctx->pc = *(uint64_t *)(mc + MC_PC);
@@ -192,9 +192,9 @@ long md_signal_return(md_ctx *ctx) {
     return (long)ctx->x[0];
 }
 
-bool md_signal_deliver_pending(md_ctx *ctx) {
-    struct md_thread *t = ctx->thread;
-    struct md_proc *p = t->proc;
+bool pinguin_signal_deliver_pending(pinguin_ctx *ctx) {
+    struct pinguin_thread *t = ctx->thread;
+    struct pinguin_proc *p = t->proc;
     for (;;) {
         uint64_t pending = deliverable(ctx);
         if (!pending) {
@@ -205,83 +205,83 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         // Synchronous faults first: they describe the current instruction.
         uint64_t faults = pending & synchronous & t->pending;
         if (faults) sig = __builtin_ctzll(faults) + 1;
-        if (t->pending & MD_SIG_BIT(sig)) __atomic_and_fetch(&t->pending, ~MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
-        else __atomic_and_fetch(&p->pending, ~MD_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        if (t->pending & PINGUIN_SIG_BIT(sig)) __atomic_and_fetch(&t->pending, ~PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        else __atomic_and_fetch(&p->pending, ~PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);
         pthread_mutex_lock(&p->lock);
-        struct md_linux_sigaction act = p->actions[sig];
-        if (act.handler > 1 && (act.flags & MD_SA_RESETHAND)) p->actions[sig].handler = 0;
+        struct pinguin_linux_sigaction act = p->actions[sig];
+        if (act.handler > 1 && (act.flags & PINGUIN_SA_RESETHAND)) p->actions[sig].handler = 0;
         pthread_mutex_unlock(&p->lock);
-        bool fault = synchronous & MD_SIG_BIT(sig);
-        bool blocked_fault = fault && (t->sigmask & MD_SIG_BIT(sig));
+        bool fault = synchronous & PINGUIN_SIG_BIT(sig);
+        bool blocked_fault = fault && (t->sigmask & PINGUIN_SIG_BIT(sig));
         bool fatal = act.handler == 0 || blocked_fault || (fault && act.handler == 1);
         // A crash is otherwise only visible as a crash handler's minidump attempt. Programs that recover from
         // faults raise many (one that never recovered wrote 346 MB of reports), so only the first few of those are
         // reported; a fatal one always is.
         // Unaligned accesses, which FEX repairs this way all the time, have a smaller share of their own.
-        bool alignment = sig == MD_SIGBUS && t->fault_code == 1;  // BUS_ADRALN
+        bool alignment = sig == PINGUIN_SIGBUS && t->fault_code == 1;  // BUS_ADRALN
         if (fault && t->fault_pending == sig) t->faults_delivered++;
         int *reports = alignment ? &p->alignment_reports : &p->fault_reports;
         int limit = alignment ? MAX_ALIGNMENT_REPORTS : MAX_FAULT_REPORTS;
         int report = fault && t->fault_pending == sig && !fatal ? __atomic_fetch_add(reports, 1, __ATOMIC_RELAXED) : 0;
         if (report == limit)
-            md_log(p, "pid %d: further handled %s are not reported", p->pid, alignment ? "unaligned accesses" : "faults");
+            pinguin_log(p, "pid %d: further handled %s are not reported", p->pid, alignment ? "unaligned accesses" : "faults");
         if (fault && t->fault_pending == sig && report < limit) {
             char where[256] = "";
-            if (!md_mm_describe_pc(ctx->pc, where, sizeof(where))) snprintf(where, sizeof(where), "%s", p->exe);
+            if (!pinguin_mm_describe_pc(ctx->pc, where, sizeof(where))) snprintf(where, sizeof(where), "%s", p->exe);
             char around[192];
-            md_mm_describe_addr(p, t->fault_addr, around, sizeof(around));
-            uint32_t word = md_mm_readable(p, ctx->pc, 4) ? *(const uint32_t *)(uintptr_t)ctx->pc : 0;
-            md_log(p, "pid %d tid %d: signal %d at pc 0x%llx (%s), address 0x%llx, code %d, lr 0x%llx, instruction 0x%08x",
+            pinguin_mm_describe_addr(p, t->fault_addr, around, sizeof(around));
+            uint32_t word = pinguin_mm_readable(p, ctx->pc, 4) ? *(const uint32_t *)(uintptr_t)ctx->pc : 0;
+            pinguin_log(p, "pid %d tid %d: signal %d at pc 0x%llx (%s), address 0x%llx, code %d, lr 0x%llx, instruction 0x%08x",
                    p->pid, t->tid, sig, (unsigned long long)ctx->pc, where, (unsigned long long)t->fault_addr,
                    t->fault_code, (unsigned long long)ctx->x[30], word);
-            md_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s; %zu regions", p->pid, t->tid,
+            pinguin_log(p, "pid %d tid %d: sp 0x%llx, x29 0x%llx; address %s; %zu regions", p->pid, t->tid,
                    (unsigned long long)ctx->sp, (unsigned long long)ctx->x[29], around, p->nmaps);
             char holds[512], watch[96];
-            if (sig == MD_SIGSEGV && t->fault_code == 2 &&
-                md_mm_describe_page(p, t->fault_addr, holds, sizeof(holds))) {
-                md_watch_describe(t->fault_addr, watch, sizeof(watch));
-                md_log(p, "pid %d tid %d: refused in writable memory: host protection %d, %s; its host page holds%s",
-                       p->pid, t->tid, md_host_page_protection(t->fault_addr), watch, holds);
-                md_prot_describe(t->fault_addr, holds, sizeof(holds));
-                md_log(p, "pid %d tid %d: access taken away there:%s", p->pid, t->tid, holds);
+            if (sig == PINGUIN_SIGSEGV && t->fault_code == 2 &&
+                pinguin_mm_describe_page(p, t->fault_addr, holds, sizeof(holds))) {
+                pinguin_watch_describe(t->fault_addr, watch, sizeof(watch));
+                pinguin_log(p, "pid %d tid %d: refused in writable memory: host protection %d, %s; its host page holds%s",
+                       p->pid, t->tid, pinguin_host_page_protection(t->fault_addr), watch, holds);
+                pinguin_prot_describe(t->fault_addr, holds, sizeof(holds));
+                pinguin_log(p, "pid %d tid %d: access taken away there:%s", p->pid, t->tid, holds);
             }
-            if (sig == MD_SIGSEGV) {
+            if (sig == PINGUIN_SIGSEGV) {
                 struct timespec now;
                 clock_gettime(CLOCK_MONOTONIC, &now);
                 uint64_t ms = (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
-                md_log(p, "pid %d tid %d: x0-x4 0x%llx 0x%llx 0x%llx 0x%llx 0x%llx, x8 0x%llx; %llu cache resets, the "
+                pinguin_log(p, "pid %d tid %d: x0-x4 0x%llx 0x%llx 0x%llx 0x%llx 0x%llx, x8 0x%llx; %llu cache resets, the "
                           "last %llu ms ago", p->pid, t->tid, (unsigned long long)ctx->x[0], (unsigned long long)ctx->x[1],
                        (unsigned long long)ctx->x[2], (unsigned long long)ctx->x[3], (unsigned long long)ctx->x[4],
-                       (unsigned long long)ctx->x[8], (unsigned long long)md_stats.resets,
-                       (unsigned long long)(md_stats.resets ? ms - md_stats.reset_at_ms : 0));
+                       (unsigned long long)ctx->x[8], (unsigned long long)pinguin_stats.resets,
+                       (unsigned long long)(pinguin_stats.resets ? ms - pinguin_stats.reset_at_ms : 0));
             }
             // The callers, from the frame records x29 links (each holds the caller's x29 and return address).
             char frames[800];
             size_t n = 0;
             frames[0] = 0;
             uint64_t fp = ctx->x[29];
-            for (int i = 0; i < 16 && fp && !(fp & 7) && md_mm_readable(p, fp, 16) && n < sizeof(frames); i++) {
+            for (int i = 0; i < 16 && fp && !(fp & 7) && pinguin_mm_readable(p, fp, 16) && n < sizeof(frames); i++) {
                 uint64_t next = ((const uint64_t *)(uintptr_t)fp)[0];
                 // Return addresses signed with pointer authentication carry the signature in their top bits.
                 uint64_t ret = ((const uint64_t *)(uintptr_t)fp)[1] & 0x0000ffffffffffffull;
                 char caller[192];
-                if (!md_mm_describe_pc(ret, caller, sizeof(caller)))
+                if (!pinguin_mm_describe_pc(ret, caller, sizeof(caller)))
                     snprintf(caller, sizeof(caller), "0x%llx", (unsigned long long)ret);
                 const char *name = strrchr(caller, '/');
                 n += (size_t)snprintf(frames + n, sizeof(frames) - n, " %s", name ? name + 1 : caller);
                 if (next <= fp) break;
                 fp = next;
             }
-            if (n) md_log(p, "pid %d tid %d: called from%s", p->pid, t->tid, frames);
+            if (n) pinguin_log(p, "pid %d tid %d: called from%s", p->pid, t->tid, frames);
             if (t->fault_host_pc) {
                 // An instruction translated into several words leaves some registers holding the translation's own
                 // values: the host pc shows which word faulted.
-                uint64_t entry = md_cache_block_entry(t->fault_host_pc);
-                md_log(p, "pid %d tid %d: host exception code 0x%llx at block entry%+lld", p->pid, t->tid,
+                uint64_t entry = pinguin_cache_block_entry(t->fault_host_pc);
+                pinguin_log(p, "pid %d tid %d: host exception code 0x%llx at block entry%+lld", p->pid, t->tid,
                        (unsigned long long)t->fault_host_code, (long long)(t->fault_host_pc - entry));
             }
         }
-        if (sig == MD_SIGKILL || fatal) {
+        if (sig == PINGUIN_SIGKILL || fatal) {
             if (!fault && act.handler == 0 && default_ignores(sig)) continue;
             terminate(ctx, sig);
             return false;
@@ -289,7 +289,7 @@ bool md_signal_deliver_pending(md_ctx *ctx) {
         if (act.handler == 1) continue;
         if (t->syscall_interrupted) {
             t->syscall_interrupted = false;
-            if (act.flags & MD_SA_RESTART || t->restart_always) { ctx->pc -= 4; ctx->x[0] = t->orig_x0; }
+            if (act.flags & PINGUIN_SA_RESTART || t->restart_always) { ctx->pc -= 4; ctx->x[0] = t->orig_x0; }
         }
         push_frame(ctx, sig, &act);
         return true;

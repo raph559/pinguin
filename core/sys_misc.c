@@ -5,7 +5,7 @@
 #include "mm.h"
 #include "proc.h"
 #include "procs.h"
-#include "md_signal.h"
+#include "pinguin_signal.h"
 #include "syscall.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -20,20 +20,20 @@
 
 #define G(p) ((void *)(uintptr_t)(p))
 
-void (*md_on_process_exit)(md_ctx *ctx, int wait_status);
+void (*pinguin_on_process_exit)(pinguin_ctx *ctx, int wait_status);
 
 SYS(exit_group) {
     UNUSED_ARGS;
-    if (md_on_process_exit) md_on_process_exit(ctx, ((int)a0 & 0xff) << 8);
+    if (pinguin_on_process_exit) pinguin_on_process_exit(ctx, ((int)a0 & 0xff) << 8);
     else { ctx->thread->proc->exit_status = ((int)a0 & 0xff) << 8; ctx->terminate = 1; }
     return 0;
 }
 
-void (*md_on_thread_exit)(md_ctx *ctx, int code);
+void (*pinguin_on_thread_exit)(pinguin_ctx *ctx, int code);
 
 SYS(exit) {
     UNUSED_ARGS;
-    if (md_on_thread_exit) md_on_thread_exit(ctx, (int)a0);
+    if (pinguin_on_thread_exit) pinguin_on_thread_exit(ctx, (int)a0);
     else return sys_exit_group(ctx, a0, a1, a2, a3, a4, a5);
     return 0;
 }
@@ -47,7 +47,7 @@ SYS(set_tid_address) {
 // The list is kept only to be read back (Steam checks it); a dying thread's robust futexes are not released.
 SYS(set_robust_list) {
     UNUSED_ARGS;
-    if (a1 != 24) return -MD_EINVAL;
+    if (a1 != 24) return -PINGUIN_EINVAL;
     ctx->thread->robust_head = a0;
     ctx->thread->robust_len = a1;
     return 0;
@@ -55,14 +55,14 @@ SYS(set_robust_list) {
 
 SYS(get_robust_list) {
     UNUSED_ARGS;
-    struct md_thread *t = ctx->thread;
+    struct pinguin_thread *t = ctx->thread;
     if (a0 && (int)a0 != t->tid) {
-        struct md_proc *p = PROC(ctx);
+        struct pinguin_proc *p = PROC(ctx);
         pthread_mutex_lock(&p->lock);
         for (t = p->threads; t && t->tid != (int)a0; t = t->next) {}
         uint64_t head = t ? t->robust_head : 0, len = t ? t->robust_len : 0;
         pthread_mutex_unlock(&p->lock);
-        if (!t) return -MD_ESRCH;
+        if (!t) return -PINGUIN_ESRCH;
         *(uint64_t *)(uintptr_t)a1 = head;
         *(uint64_t *)(uintptr_t)a2 = len;
         return 0;
@@ -71,7 +71,7 @@ SYS(get_robust_list) {
     *(uint64_t *)(uintptr_t)a2 = t->robust_len ? t->robust_len : 24;
     return 0;
 }
-SYS(rseq) { UNUSED_ARGS; return -MD_ENOSYS; }
+SYS(rseq) { UNUSED_ARGS; return -PINGUIN_ENOSYS; }
 SYS(membarrier) { UNUSED_ARGS; return a0 == 0 ? 0 : 0; }
 
 struct linux_utsname { char sysname[65], nodename[65], release[65], version[65], machine[65], domainname[65]; };
@@ -92,20 +92,20 @@ SYS(uname) {
 SYS(getrandom) {
     UNUSED_ARGS;
     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -MD_EIO;
+    if (fd < 0) return -PINGUIN_EIO;
     ssize_t n = read(fd, G(a0), (size_t)a1);
     close(fd);
-    return n < 0 ? -MD_EIO : n;
+    return n < 0 ? -PINGUIN_EIO : n;
 }
 
 // Landlock (create_ruleset, add_rule, restrict_self) answers as a kernel that has it switched off: the layer does not
 // sandbox guest programs from each other or from the guest root, and programs that probe for it carry on without.
-SYS(landlock) { UNUSED_ARGS; return -MD_EOPNOTSUPP; }
+SYS(landlock) { UNUSED_ARGS; return -PINGUIN_EOPNOTSUPP; }
 
 // FEX-Emu asks which persona it runs as before starting a program. 0xffffffff only queries.
 SYS(personality) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     uint32_t old = p->persona;
     if ((uint32_t)a0 != 0xffffffffu) p->persona = (uint32_t)a0;
     return old;
@@ -126,7 +126,7 @@ static void rlimit_of(int resource, struct linux_rlimit *out) {
     const uint64_t inf = ~0ull;
     switch (resource) {
     case 3: *out = (struct linux_rlimit){8 << 20, inf}; break;    // RLIMIT_STACK
-    case 7: *out = (struct linux_rlimit){MD_MAX_FDS, MD_MAX_FDS}; break;      // RLIMIT_NOFILE
+    case 7: *out = (struct linux_rlimit){PINGUIN_MAX_FDS, PINGUIN_MAX_FDS}; break;      // RLIMIT_NOFILE
     case 6: *out = (struct linux_rlimit){4096, 4096}; break;      // RLIMIT_NPROC
     case 4: *out = (struct linux_rlimit){0, inf}; break;          // RLIMIT_CORE
     default: *out = (struct linux_rlimit){inf, inf};
@@ -157,10 +157,10 @@ static clockid_t host_clock(uint64_t id) {
 SYS(clock_gettime) {
     UNUSED_ARGS;
     clockid_t c = host_clock(a0);
-    if (c == (clockid_t)-1) return -MD_EINVAL;
+    if (c == (clockid_t)-1) return -PINGUIN_EINVAL;
     struct timespec t;
     clock_gettime(c, &t);
-    struct md_linux_timespec *out = G(a1);
+    struct pinguin_linux_timespec *out = G(a1);
     out->tv_sec = t.tv_sec;
     out->tv_nsec = t.tv_nsec;
     return 0;
@@ -168,7 +168,7 @@ SYS(clock_gettime) {
 
 SYS(clock_getres) {
     UNUSED_ARGS;
-    if (a1) { struct md_linux_timespec *out = G(a1); out->tv_sec = 0; out->tv_nsec = 1; }
+    if (a1) { struct pinguin_linux_timespec *out = G(a1); out->tv_sec = 0; out->tv_nsec = 1; }
     return 0;
 }
 
@@ -180,15 +180,15 @@ SYS(gettimeofday) {
     return 0;
 }
 
-static long sleep_until(int64_t deadline_ns, bool absolute_realtime, struct md_linux_timespec *remaining) {
+static long sleep_until(int64_t deadline_ns, bool absolute_realtime, struct pinguin_linux_timespec *remaining) {
     for (;;) {
         struct timespec now;
         clock_gettime(absolute_realtime ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
         int64_t left = deadline_ns - ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
         if (left <= 0) return 0;
-        if (md_signal_interrupt_check()) {
+        if (pinguin_signal_interrupt_check()) {
             if (remaining) { remaining->tv_sec = left / 1000000000; remaining->tv_nsec = left % 1000000000; }
-            return -MD_EINTR;
+            return -PINGUIN_EINTR;
         }
         int64_t slice = left < 20 * 1000 * 1000 ? left : 20 * 1000 * 1000;
         struct timespec pause = {0, (long)slice};
@@ -204,14 +204,14 @@ static int64_t now_ns(bool realtime) {
 
 SYS(nanosleep) {
     UNUSED_ARGS;
-    const struct md_linux_timespec *req = G(a0);
-    if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return -MD_EINVAL;
+    const struct pinguin_linux_timespec *req = G(a0);
+    if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return -PINGUIN_EINVAL;
     return sleep_until(now_ns(false) + req->tv_sec * 1000000000 + req->tv_nsec, false, G(a1));
 }
 
 SYS(clock_nanosleep) {
     UNUSED_ARGS;
-    const struct md_linux_timespec *req = G(a2);
+    const struct pinguin_linux_timespec *req = G(a2);
     bool absolute = a1 & 1;
     bool realtime = a0 == 0 || a0 == 5;
     int64_t target = req->tv_sec * 1000000000 + req->tv_nsec;
@@ -237,14 +237,14 @@ SYS(sched_setscheduler) { UNUSED_ARGS; return 0; }
 // SCHED_FIFO and SCHED_RR span 1 to 99; the other policies have no priorities.
 SYS(sched_get_priority_max) { UNUSED_ARGS; return a0 == 1 || a0 == 2 ? 99 : 0; }
 SYS(sched_get_priority_min) { UNUSED_ARGS; return a0 == 1 || a0 == 2 ? 1 : 0; }
-static struct md_proc *find_prio_proc(struct md_proc *self, int who) {
-    if (who == 0 || who == self->pid) return md_proc_ref(self);
-    struct md_proc *target = md_procs_find(who);
+static struct pinguin_proc *find_prio_proc(struct pinguin_proc *self, int who) {
+    if (who == 0 || who == self->pid) return pinguin_proc_ref(self);
+    struct pinguin_proc *target = pinguin_procs_find(who);
     if (target) return target;
     pthread_mutex_lock(&self->lock);
-    for (struct md_thread *t = self->threads; t; t = t->next) {
+    for (struct pinguin_thread *t = self->threads; t; t = t->next) {
         if (t->tid == who) {
-            target = md_proc_ref(self);
+            target = pinguin_proc_ref(self);
             break;
         }
     }
@@ -254,15 +254,15 @@ static struct md_proc *find_prio_proc(struct md_proc *self, int who) {
 
 struct pgrp_prio { int pgid, nice, matched; };
 
-static void set_pgrp_nice(struct md_proc *q, void *arg) {
+static void set_pgrp_nice(struct pinguin_proc *q, void *arg) {
     struct pgrp_prio *pp = arg;
     if (q->pgid != pp->pgid) return;
     __atomic_store_n(&q->nice, pp->nice, __ATOMIC_RELEASE);
-    md_request_exits(q);
+    pinguin_request_exits(q);
     pp->matched = 1;
 }
 
-static void get_pgrp_nice(struct md_proc *q, void *arg) {
+static void get_pgrp_nice(struct pinguin_proc *q, void *arg) {
     struct pgrp_prio *pp = arg;
     if (q->pgid != pp->pgid) return;
     int n = __atomic_load_n(&q->nice, __ATOMIC_RELAXED);
@@ -272,54 +272,54 @@ static void get_pgrp_nice(struct md_proc *q, void *arg) {
 
 SYS(getpriority) {
     UNUSED_ARGS;
-    struct md_proc *self = PROC(ctx);
+    struct pinguin_proc *self = PROC(ctx);
     int which = (int)a0, who = (int)a1;
     if (which == 0) {
-        struct md_proc *target = find_prio_proc(self, who);
-        if (!target) return -MD_ESRCH;
+        struct pinguin_proc *target = find_prio_proc(self, who);
+        if (!target) return -PINGUIN_ESRCH;
         int n = __atomic_load_n(&target->nice, __ATOMIC_RELAXED);
-        md_proc_unref(target);
+        pinguin_proc_unref(target);
         return 20 - n;
     }
     if (which == 1) {
         struct pgrp_prio pp = {who ? who : self->pgid, 0, 0};
-        md_procs_for_each(get_pgrp_nice, &pp);
-        return pp.matched ? 20 - pp.nice : -MD_ESRCH;
+        pinguin_procs_for_each(get_pgrp_nice, &pp);
+        return pp.matched ? 20 - pp.nice : -PINGUIN_ESRCH;
     }
     if (which == 2) return 20 - __atomic_load_n(&self->nice, __ATOMIC_RELAXED);
-    return -MD_EINVAL;
+    return -PINGUIN_EINVAL;
 }
 
 SYS(setpriority) {
     UNUSED_ARGS;
-    struct md_proc *self = PROC(ctx);
+    struct pinguin_proc *self = PROC(ctx);
     int which = (int)a0, who = (int)a1, prio = (int)a2;
     if (prio < -20) prio = -20;
     if (prio > 19) prio = 19;
     if (which == 0) {
-        struct md_proc *target = find_prio_proc(self, who);
-        if (!target) return -MD_ESRCH;
+        struct pinguin_proc *target = find_prio_proc(self, who);
+        if (!target) return -PINGUIN_ESRCH;
         __atomic_store_n(&target->nice, prio, __ATOMIC_RELEASE);
         if (target == self) {
-            md_host_set_thread_nice(prio);
+            pinguin_host_set_thread_nice(prio);
             ctx->thread->applied_nice = prio;
         }
-        if (target != self || target->nthreads > 1) md_request_exits(target);
-        md_proc_unref(target);
+        if (target != self || target->nthreads > 1) pinguin_request_exits(target);
+        pinguin_proc_unref(target);
         return 0;
     }
     if (which == 1) {
         struct pgrp_prio pp = {who ? who : self->pgid, prio, 0};
-        md_procs_for_each(set_pgrp_nice, &pp);
-        if (!pp.matched) return -MD_ESRCH;
+        pinguin_procs_for_each(set_pgrp_nice, &pp);
+        if (!pp.matched) return -PINGUIN_ESRCH;
         if (self->pgid == pp.pgid) {
-            md_host_set_thread_nice(prio);
+            pinguin_host_set_thread_nice(prio);
             ctx->thread->applied_nice = prio;
         }
         return 0;
     }
     if (which == 2) return 0;
-    return -MD_EINVAL;
+    return -PINGUIN_EINVAL;
 }
 
 struct linux_sysinfo { int64_t uptime; uint64_t loads[3], totalram, freeram, sharedram, bufferram, totalswap, freeswap;
@@ -330,7 +330,7 @@ SYS(sysinfo) {
     struct linux_sysinfo *s = G(a0);
     memset(s, 0, sizeof(*s));
     s->uptime = now_ns(false) / 1000000000;
-    md_host_memory_info(&s->totalram, &s->freeram);
+    pinguin_host_memory_info(&s->totalram, &s->freeram);
     s->procs = 1;
     s->mem_unit = 1;
     return 0;
@@ -338,14 +338,14 @@ SYS(sysinfo) {
 
 SYS(prctl) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     switch (a0) {
-    case 15: strncpy(ctx->thread->name, G(md_mm_low_to_host(p, a1)), 15); ctx->thread->name[15] = 0; return 0;  // PR_SET_NAME
-    case 16: strcpy(G(md_mm_low_to_host(p, a1)), ctx->thread->name[0] ? ctx->thread->name : "pinguin"); return 0;  // PR_GET_NAME
+    case 15: strncpy(ctx->thread->name, G(pinguin_mm_low_to_host(p, a1)), 15); ctx->thread->name[15] = 0; return 0;  // PR_SET_NAME
+    case 16: strcpy(G(pinguin_mm_low_to_host(p, a1)), ctx->thread->name[0] ? ctx->thread->name : "pinguin"); return 0;  // PR_GET_NAME
     case 1: case 36: case 38: case 4: case 22: case 29: case 0x59616d61: case 0x53564d41: return 0;  // pdeathsig, child subreaper, no_new_privs, dumpable, seccomp, timerslack, ptracer, set_vma
     case 30: return 50000;  // PR_GET_TIMERSLACK
     case 3: return 1;  // PR_GET_DUMPABLE
-    default: return -MD_EINVAL;
+    default: return -PINGUIN_EINVAL;
     }
 }
 
@@ -371,33 +371,33 @@ SYS(getcpu) {
 // kcmp(pid1, pid2, type, idx1, idx2): Mesa/DXVK/Wine compare open file descriptions with KCMP_FILE (0).
 SYS(kcmp) {
     UNUSED_ARGS;
-    if (a2 != 0) return -MD_EOPNOTSUPP;
-    struct md_proc *self = PROC(ctx);
-    struct md_proc *p1 = (int)a0 == self->pid ? md_proc_ref(self) : md_procs_find((int)a0);
-    if (!p1) return -MD_ESRCH;
-    struct md_proc *p2 = (int)a1 == self->pid ? md_proc_ref(self) : md_procs_find((int)a1);
-    if (!p2) { md_proc_unref(p1); return -MD_ESRCH; }
-    struct md_file *f1 = md_fd_get(p1, (int)a3), *f2 = md_fd_get(p2, (int)a4);
+    if (a2 != 0) return -PINGUIN_EOPNOTSUPP;
+    struct pinguin_proc *self = PROC(ctx);
+    struct pinguin_proc *p1 = (int)a0 == self->pid ? pinguin_proc_ref(self) : pinguin_procs_find((int)a0);
+    if (!p1) return -PINGUIN_ESRCH;
+    struct pinguin_proc *p2 = (int)a1 == self->pid ? pinguin_proc_ref(self) : pinguin_procs_find((int)a1);
+    if (!p2) { pinguin_proc_unref(p1); return -PINGUIN_ESRCH; }
+    struct pinguin_file *f1 = pinguin_fd_get(p1, (int)a3), *f2 = pinguin_fd_get(p2, (int)a4);
     long r;
-    if (!f1 || !f2) r = -MD_EBADF;
+    if (!f1 || !f2) r = -PINGUIN_EBADF;
     else r = f1 == f2 ? 0 : (uintptr_t)f1 < (uintptr_t)f2 ? 1 : 2;
-    if (f1) md_file_unref(f1);
-    if (f2) md_file_unref(f2);
-    md_proc_unref(p1);
-    md_proc_unref(p2);
+    if (f1) pinguin_file_unref(f1);
+    if (f2) pinguin_file_unref(f2);
+    pinguin_proc_unref(p1);
+    pinguin_proc_unref(p2);
     return r;
 }
 
-void md_sys_init_misc(void) {
+void pinguin_sys_init_misc(void) {
     REG(92, personality);
     REG(444, landlock); REG(445, landlock); REG(446, landlock);
     REG(94, exit_group); REG(93, exit); REG(96, set_tid_address); REG(99, set_robust_list); REG(100, get_robust_list); REG(293, rseq);
     REG(283, membarrier); REG(160, uname); REG(278, getrandom);
-    md_sys_register(174, "getuid", sys_getuid); md_sys_register(175, "geteuid", sys_getuid);
-    md_sys_register(176, "getgid", sys_getuid); md_sys_register(177, "getegid", sys_getuid);
-    md_sys_register(148, "getresuid", sys_getresuid); md_sys_register(150, "getresgid", sys_getresuid);
-    for (unsigned nr = 143; nr <= 152; nr++) if (nr != 148 && nr != 150) md_sys_register(nr, "setid", sys_setid);
-    REG(158, getgroups); md_sys_register(159, "setgroups", sys_setid);
+    pinguin_sys_register(174, "getuid", sys_getuid); pinguin_sys_register(175, "geteuid", sys_getuid);
+    pinguin_sys_register(176, "getgid", sys_getuid); pinguin_sys_register(177, "getegid", sys_getuid);
+    pinguin_sys_register(148, "getresuid", sys_getresuid); pinguin_sys_register(150, "getresgid", sys_getresuid);
+    for (unsigned nr = 143; nr <= 152; nr++) if (nr != 148 && nr != 150) pinguin_sys_register(nr, "setid", sys_setid);
+    REG(158, getgroups); pinguin_sys_register(159, "setgroups", sys_setid);
     REG(172, getpid); REG(173, getppid); REG(178, gettid); REG(261, prlimit64); REG(163, getrlimit);
     REG(164, setrlimit); REG(113, clock_gettime); REG(114, clock_getres); REG(169, gettimeofday);
     REG(101, nanosleep); REG(115, clock_nanosleep); REG(124, sched_yield); REG(123, sched_getaffinity);

@@ -30,7 +30,7 @@ class TasksetShimTests(unittest.TestCase):
         self.dir.cleanup()
 
     def start(self, mode=""):
-        env = dict(os.environ, OUT=str(self.out), MODE=mode, MD_WEBHELPER_FLAGS="--single-process")
+        env = dict(os.environ, OUT=str(self.out), MODE=mode, PINGUIN_WEBHELPER_FLAGS="--single-process")
         return subprocess.Popen(["bash", str(SHIM), "0xff", str(self.helper), "-lang=en_US", "--", "url"], env=env,
                                 stderr=subprocess.DEVNULL)
 

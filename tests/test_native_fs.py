@@ -139,12 +139,12 @@ for _ in range(8):
     assert os.readlink('/proc/self/exe') == image
 print('exec rolled back')
 """
-        with tempfile.TemporaryDirectory(prefix="md-bad-exec-", dir=ROOT / "tmp") as directory:
+        with tempfile.TemporaryDirectory(prefix="pinguin-bad-exec-", dir=ROOT / "tmp") as directory:
             target = Path(directory) / "missing-interpreter"
             target.write_bytes(binary.replace(interpreter, interpreter.replace(b"ld-linux", b"xx-linux"), 1))
             target.chmod(0o755)
             guest_path = "/" + target.relative_to(ROOT).as_posix()
-            result = run_guest(["/usr/bin/python3", "-c", script, guest_path], host_env={"MD_NATIVE_STATS": "1"})
+            result = run_guest(["/usr/bin/python3", "-c", script, guest_path], host_env={"PINGUIN_NATIVE_STATS": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, b"exec rolled back\n", result.stderr)
         self.assertIn(b"mapped_mib=0 ", result.stderr)

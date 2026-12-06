@@ -3,7 +3,7 @@
 # image is in $port_cache, the guest root the Python integration tests run in.
 set -euo pipefail
 
-base=${MD_NATIVE_CACHE:-$HOME/.cache/pinguin}
+base=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 port_cache=$base/downloads
 runtime="$port_cache/ubuntu-r1-rc5.tar.zst"
 packages=(qemu-user-static lld-18 libc6-arm64-cross libc6-dev-arm64-cross linux-libc-dev-arm64-cross
@@ -20,7 +20,7 @@ fi
 
 if [ ! -e "$base/root/.complete" ] && [ ! -f "$runtime" ]; then
     echo "No guest root image at $runtime: skipping the guest root. Only the Python integration tests need it;" >&2
-    echo "point MD_ROOT at an AArch64 Ubuntu root to run them." >&2
+    echo "point PINGUIN_ROOT at an AArch64 Ubuntu root to run them." >&2
 elif [ ! -e "$base/root/.complete" ]; then
     rm -rf "$base/root"
     mkdir -p "$base/root"
@@ -90,9 +90,9 @@ fi
 qemu=$(find "$base/sysroot/usr/bin" -name 'qemu-aarch64-static' -o -name 'qemu-aarch64' | head -n 1)
 lld=$(find "$base/sysroot/usr" -path '*/bin/ld.lld' | head -n 1)
 cat >"$base/env.sh" <<EOF
-export MD_SYSROOT="$base/sysroot"
-export MD_QEMU="$qemu"
-export MD_LD="$lld"
-export MD_ROOT="$base/root"
+export PINGUIN_SYSROOT="$base/sysroot"
+export PINGUIN_QEMU="$qemu"
+export PINGUIN_LD="$lld"
+export PINGUIN_ROOT="$base/root"
 EOF
 echo "Wrote $base/env.sh"

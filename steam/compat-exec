@@ -1,7 +1,7 @@
 #!/bin/bash
 # Replaces Valve's Steam Linux Runtime / FEX-Emu compatibility wrappers on Pinguin, where user/mount namespaces
 # (pressure-vessel / bwrap) are unavailable and Pinguin supplies its own patched FEX and assembled x86 rootfs.
-# Invoked via md_native_add_exec_redirect as: compat-exec <original-wrapper-path> <original-args...>
+# Invoked via pinguin_native_add_exec_redirect as: compat-exec <original-wrapper-path> <original-args...>
 set -u
 
 while [ "$#" -gt 0 ]; do
@@ -80,7 +80,7 @@ fi
 printf '== steam compat-exec: launching %s\n' "$*" >&2
 # Demote Steam's background client and Chromium webhelper off the performance cores while the game runs.
 bg_pids=()
-if [ -z "${MD_COMPAT_RENICED:-}" ] && command -v renice >/dev/null 2>&1; then
+if [ -z "${PINGUIN_COMPAT_RENICED:-}" ] && command -v renice >/dev/null 2>&1; then
   renice -n 0 -p "$$" >/dev/null 2>&1 || true
   for comm_file in /proc/[0-9]*/comm; do
     [ -r "$comm_file" ] || continue
@@ -103,7 +103,7 @@ if [ -z "${MD_COMPAT_RENICED:-}" ] && command -v renice >/dev/null 2>&1; then
   done
 fi
 if [ "${#bg_pids[@]}" -gt 0 ]; then
-  export MD_COMPAT_RENICED=1
+  export PINGUIN_COMPAT_RENICED=1
   restore_bg() {
     renice -n 0 -p "${bg_pids[@]}" >/dev/null 2>&1 || true
   }

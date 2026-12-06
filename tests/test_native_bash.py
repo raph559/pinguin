@@ -45,7 +45,7 @@ class BashTests(unittest.TestCase):
         script = 'rm -f /tmp/g; mkfifo /tmp/g; { read line < /tmp/g; echo "$line"; } & echo hi > /tmp/g; wait; rm -f /tmp/g'
         result = bash(script, timeout=60)
         self.assertLess(time.monotonic() - started, 30)
-        self.assertIn(b"MD NATIVE fork deadlock", result.stderr)
+        self.assertIn(b"PINGUIN fork deadlock", result.stderr)
 
 
 if __name__ == "__main__":

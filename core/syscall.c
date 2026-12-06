@@ -6,7 +6,7 @@
 #include "jitpool.h"
 #include "procs.h"
 #include "linux_abi.h"
-#include "md_signal.h"
+#include "pinguin_signal.h"
 #include "profile.h"
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -17,20 +17,20 @@
 #include <unistd.h>
 
 enum { MAX_SYSCALL = 512 };
-static md_sys_handler handlers[MAX_SYSCALL];
+static pinguin_sys_handler handlers[MAX_SYSCALL];
 static const char *names[MAX_SYSCALL];
 static atomic_bool reported[MAX_SYSCALL];
 
-void md_sys_register(unsigned nr, const char *name, md_sys_handler h) {
+void pinguin_sys_register(unsigned nr, const char *name, pinguin_sys_handler h) {
     if (nr < MAX_SYSCALL) {
         handlers[nr] = h;
         names[nr] = name;
     }
 }
 
-void md_log(struct md_proc *p, const char *fmt, ...) {
+void pinguin_log(struct pinguin_proc *p, const char *fmt, ...) {
     char line[1024];
-    int n = snprintf(line, sizeof(line), "MD NATIVE ");
+    int n = snprintf(line, sizeof(line), "PINGUIN ");
     va_list args;
     va_start(args, fmt);
     n += vsnprintf(line + n, sizeof(line) - (size_t)n - 1, fmt, args);
@@ -48,10 +48,10 @@ static const char *const known_names[] = {
     [221] = "execve", [222] = "mmap", [260] = "wait4", [435] = "clone3", [437] = "openat2",
 };
 
-int md_trace_syscalls = -1;
-// MD_NATIVE_TRACE_ONLY=194,196 limits tracing to those syscall numbers.
+int pinguin_trace_syscalls = -1;
+// PINGUIN_NATIVE_TRACE_ONLY=194,196 limits tracing to those syscall numbers.
 static bool trace_only[MAX_SYSCALL], trace_filtered;
-// MD_NATIVE_TRACE_ERRORS=1 logs failing syscalls (not the routine failures below), up to a limit.
+// PINGUIN_NATIVE_TRACE_ERRORS=1 logs failing syscalls (not the routine failures below), up to a limit.
 static bool trace_errors;
 static atomic_int error_lines;
 
@@ -63,35 +63,35 @@ static const struct { unsigned nr, arg; } path_syscalls[] = {
 
 // Failures programs meet all the time and handle: not worth a line.
 static bool routine_failure(unsigned nr, long r) {
-    if (r == -MD_EAGAIN || r == -MD_EINTR || r == -MD_ETIMEDOUT || r == -25 /* ENOTTY */) return true;
-    if (r == -MD_ENOENT) return nr == 56 || nr == 437 || nr == 79 || nr == 48 || nr == 439 || nr == 78 || nr == 291 || nr == 35;
-    if (r == -MD_EEXIST) return nr == 34 || nr == 222;  // mkdirat; mmap asking with MAP_FIXED_NOREPLACE
-    if (r == -MD_EINVAL) return nr == 78;  // readlinkat on a file that is not a link
+    if (r == -PINGUIN_EAGAIN || r == -PINGUIN_EINTR || r == -PINGUIN_ETIMEDOUT || r == -25 /* ENOTTY */) return true;
+    if (r == -PINGUIN_ENOENT) return nr == 56 || nr == 437 || nr == 79 || nr == 48 || nr == 439 || nr == 78 || nr == 291 || nr == 35;
+    if (r == -PINGUIN_EEXIST) return nr == 34 || nr == 222;  // mkdirat; mmap asking with MAP_FIXED_NOREPLACE
+    if (r == -PINGUIN_EINVAL) return nr == 78;  // readlinkat on a file that is not a link
     return false;
 }
 
-static void trace_error(md_ctx *ctx, unsigned nr, long r) {
+static void trace_error(pinguin_ctx *ctx, unsigned nr, long r) {
     if (atomic_fetch_add(&error_lines, 1) >= 3000) return;
     const char *path = NULL;
-    if (r != -MD_EFAULT)
+    if (r != -PINGUIN_EFAULT)
         for (size_t i = 0; i < sizeof(path_syscalls) / sizeof(path_syscalls[0]); i++)
             if (path_syscalls[i].nr == nr)
-                path = (const char *)(uintptr_t)md_mm_low_to_host(ctx->thread->proc, ctx->thread->orig_x[path_syscalls[i].arg]);
-    md_log(ctx->thread->proc, "pid %d tid %d: %s(0x%llx, 0x%llx, 0x%llx) failed with %ld%s%.160s%s", ctx->thread->proc->pid,
+                path = (const char *)(uintptr_t)pinguin_mm_low_to_host(ctx->thread->proc, ctx->thread->orig_x[path_syscalls[i].arg]);
+    pinguin_log(ctx->thread->proc, "pid %d tid %d: %s(0x%llx, 0x%llx, 0x%llx) failed with %ld%s%.160s%s", ctx->thread->proc->pid,
            ctx->thread->tid, names[nr] ? names[nr] : "?", (unsigned long long)ctx->thread->orig_x[0],
            (unsigned long long)ctx->thread->orig_x[1], (unsigned long long)ctx->thread->orig_x[2], r,
            path ? " (path \"" : "", path ? path : "", path ? "\")" : "");
 }
 
 static void init_trace(void) {
-    md_trace_syscalls = getenv("MD_NATIVE_TRACE") ? atoi(getenv("MD_NATIVE_TRACE")) : 0;
-    trace_errors = getenv("MD_NATIVE_TRACE_ERRORS") && strcmp(getenv("MD_NATIVE_TRACE_ERRORS"), "0");
-    const char *only = getenv("MD_NATIVE_TRACE_ONLY");
+    pinguin_trace_syscalls = getenv("PINGUIN_NATIVE_TRACE") ? atoi(getenv("PINGUIN_NATIVE_TRACE")) : 0;
+    trace_errors = getenv("PINGUIN_NATIVE_TRACE_ERRORS") && strcmp(getenv("PINGUIN_NATIVE_TRACE_ERRORS"), "0");
+    const char *only = getenv("PINGUIN_NATIVE_TRACE_ONLY");
     for (char *end; only && *only; only = *end ? end + 1 : end) {
         long nr = strtol(only, &end, 10);
         if (end == only) break;
         if (nr >= 0 && nr < MAX_SYSCALL) trace_only[nr] = trace_filtered = true;
-        if (!md_trace_syscalls) md_trace_syscalls = 1;
+        if (!pinguin_trace_syscalls) pinguin_trace_syscalls = 1;
     }
 }
 
@@ -117,51 +117,51 @@ static const uint8_t low_ptr_args[MAX_SYSCALL] = {
     [439] = 0x02, [441] = 0x1a,
 };
 
-long md_syscall(md_ctx *ctx) {
+long pinguin_syscall(pinguin_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
-    if (nr == MD_SYS_HOSTCALL) return md_hostcall(ctx);
-    if (nr == MD_SYS_JIT) return md_jit_syscall(ctx);
-    if (nr == MD_SYS_STALL) {
-        md_profile_stall(ctx->thread->proc, ctx->thread, ctx->x[0]);
+    if (nr == PINGUIN_SYS_HOSTCALL) return pinguin_hostcall(ctx);
+    if (nr == PINGUIN_SYS_JIT) return pinguin_jit_syscall(ctx);
+    if (nr == PINGUIN_SYS_STALL) {
+        pinguin_profile_stall(ctx->thread->proc, ctx->thread, ctx->x[0]);
         return 0;
     }
-    if (md_trace_syscalls < 0) init_trace();
+    if (pinguin_trace_syscalls < 0) init_trace();
     if (nr < MAX_SYSCALL && handlers[nr]) {
         uint64_t a0 = ctx->x[0];
-        bool traced = md_trace_syscalls && (!trace_filtered || trace_only[nr]);
+        bool traced = pinguin_trace_syscalls && (!trace_filtered || trace_only[nr]);
         ctx->thread->orig_x0 = a0;
         ctx->thread->restart_always = false;
         if (trace_errors) memcpy(ctx->thread->orig_x, ctx->x, sizeof(ctx->thread->orig_x));
-        if (traced && md_trace_syscalls > 1)
-            md_log(ctx->thread->proc, "pid %d enter %s(0x%llx, 0x%llx, 0x%llx)", ctx->thread->proc->pid, names[nr],
+        if (traced && pinguin_trace_syscalls > 1)
+            pinguin_log(ctx->thread->proc, "pid %d enter %s(0x%llx, 0x%llx, 0x%llx)", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2]);
         uint64_t args[6] = {ctx->x[0], ctx->x[1], ctx->x[2], ctx->x[3], ctx->x[4], ctx->x[5]};
-        struct md_proc *p = ctx->thread->proc;
+        struct pinguin_proc *p = ctx->thread->proc;
         if (p->low_base && low_ptr_args[nr]) {
             uint8_t mask = low_ptr_args[nr];
             for (int k = 0; k < 6; k++)
-                if (mask & (1u << k)) args[k] = md_mm_low_to_host(p, args[k]);
+                if (mask & (1u << k)) args[k] = pinguin_mm_low_to_host(p, args[k]);
         }
         ctx->thread->in_syscall = (int)nr + 1;
         long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
         ctx->thread->in_syscall = 0;
-        ctx->thread->syscall_interrupted = r == -MD_EINTR && nr != 139 && nr != 133;
-        md_wait_done(ctx);
+        ctx->thread->syscall_interrupted = r == -PINGUIN_EINTR && nr != 139 && nr != 133;
+        pinguin_wait_done(ctx);
         if (trace_errors && !traced && r < 0 && r >= -4095 && !routine_failure(nr, r)) trace_error(ctx, nr, r);
         if (traced)
-            md_log(ctx->thread->proc, "pid %d %s(0x%llx, 0x%llx, 0x%llx) = %ld", ctx->thread->proc->pid, names[nr],
+            pinguin_log(ctx->thread->proc, "pid %d %s(0x%llx, 0x%llx, 0x%llx) = %ld", ctx->thread->proc->pid, names[nr],
                    (unsigned long long)a0, (unsigned long long)ctx->x[1], (unsigned long long)ctx->x[2], r);
         return r;
     }
     if (nr < MAX_SYSCALL && !atomic_exchange(&reported[nr], true)) {
         const char *name = nr < sizeof(known_names) / sizeof(known_names[0]) && known_names[nr] ? known_names[nr] : "?";
-        md_log(ctx->thread ? ctx->thread->proc : NULL, "unimplemented syscall %u %s", nr, name);
+        pinguin_log(ctx->thread ? ctx->thread->proc : NULL, "unimplemented syscall %u %s", nr, name);
     }
-    return -MD_ENOSYS;
+    return -PINGUIN_ENOSYS;
 }
 
 // Whether [addr, addr + len) lies in p's readable memory. Caller holds p->lock.
-static bool readable(struct md_proc *p, uint64_t addr, uint64_t len) {
+static bool readable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     if (!addr || addr + len < addr) return false;
     size_t lo = 0, hi = p->nmaps;
     while (lo < hi) {
@@ -169,17 +169,17 @@ static bool readable(struct md_proc *p, uint64_t addr, uint64_t len) {
         if (p->maps[mid].end <= addr) lo = mid + 1; else hi = mid;
     }
     return lo < p->nmaps && p->maps[lo].start <= addr && addr + len <= p->maps[lo].end &&
-           (p->maps[lo].prot & MD_PROT_READ);
+           (p->maps[lo].prot & PINGUIN_PROT_READ);
 }
 
-void md_thread_wait_where(struct md_proc *p, struct md_thread *t, char *out, size_t cap) {
+void pinguin_thread_wait_where(struct pinguin_proc *p, struct pinguin_thread *t, char *out, size_t cap) {
     out[0] = 0;
     int nr = t->in_syscall - 1;
     if (nr < 0 || cap < 64) return;
     size_t n = (size_t)snprintf(out, cap, " in %s(0x%llx)", names[nr] ? names[nr] : "?",
                                 (unsigned long long)t->ctx.x[0]);
     // A glibc mutex: its word, then the count, then the owner's tid (struct __pthread_mutex_s).
-    uint64_t faddr = md_mm_low_to_host(p, t->ctx.x[0]);
+    uint64_t faddr = pinguin_mm_low_to_host(p, t->ctx.x[0]);
     if (names[nr] && !strcmp(names[nr], "futex") && readable(p, faddr, 12)) {
         const int32_t *word = (const int32_t *)(uintptr_t)faddr;
         n += (size_t)snprintf(out + n, cap - n, " word %d, owner if a mutex %d", word[0], word[2]);
@@ -196,7 +196,7 @@ void md_thread_wait_where(struct md_proc *p, struct md_thread *t, char *out, siz
     n += (size_t)snprintf(out + n, cap - n, " from");
     for (int i = 0; i < npcs && n + 48 < cap; i++) {
         char where[160];
-        if (md_mm_describe_pc(pcs[i], where, sizeof(where))) {
+        if (pinguin_mm_describe_pc(pcs[i], where, sizeof(where))) {
             const char *slash = strrchr(where, '/');
             n += (size_t)snprintf(out + n, cap - n, "%s %s", i ? " <" : "", slash ? slash + 1 : where);
         } else {
@@ -205,12 +205,12 @@ void md_thread_wait_where(struct md_proc *p, struct md_thread *t, char *out, siz
     }
 }
 
-static void dump_proc(struct md_proc *p, void *arg) {
+static void dump_proc(struct pinguin_proc *p, void *arg) {
     (void)arg;
     // A stuck thread must not stop the dump: that thread is what it should show.
     for (int tries = 0; pthread_mutex_trylock(&p->lock);) {
         if (++tries == 200) {
-            md_log(p, "dump pid %d: its lock is held (deadlock?)", p->pid);
+            pinguin_log(p, "dump pid %d: its lock is held (deadlock?)", p->pid);
             return;
         }
         struct timespec t = {0, 5000000};
@@ -218,16 +218,16 @@ static void dump_proc(struct md_proc *p, void *arg) {
     }
     struct { int tid; uint64_t pc, x28; } running[16];
     unsigned nrunning = 0;
-    md_log(p, "dump pid %d ppid %d exiting %d running in parent %d", p->pid, p->ppid, p->exiting,
+    pinguin_log(p, "dump pid %d ppid %d exiting %d running in parent %d", p->pid, p->ppid, p->exiting,
            p->frozen_parent ? p->frozen_parent->pid : 0);
-    for (struct md_thread *t = p->threads; t; t = t->next) {
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         int nr = t->in_syscall - 1;
         // The pc as the module and offset it lies in, when it lies in a mapped file (generated code has none).
         char where[200] = "";
-        if (md_mm_describe_pc(t->ctx.pc, where + 2, sizeof(where) - 3)) where[0] = ' ', where[1] = '=';
+        if (pinguin_mm_describe_pc(t->ctx.pc, where + 2, sizeof(where) - 3)) where[0] = ' ', where[1] = '=';
         // A running thread's registers and pc are those of its last exit from translated code. Its fault count, and
         // the last fault, show a thread that keeps faulting on the same access.
-        md_log(p, "dump   tid %d %s%s(0x%llx, 0x%llx, 0x%llx) pc 0x%llx%s%s; %llu faults, last at 0x%llx", t->tid,
+        pinguin_log(p, "dump   tid %d %s%s(0x%llx, 0x%llx, 0x%llx) pc 0x%llx%s%s; %llu faults, last at 0x%llx", t->tid,
                nr < 0 ? "running" : "in ", nr < 0 ? "" : names[nr] ? names[nr] : "?", (unsigned long long)t->ctx.x[0],
                (unsigned long long)t->ctx.x[1], (unsigned long long)t->ctx.x[2], (unsigned long long)t->ctx.pc, where,
                t->waiting ? " (untimed wait)" : "", (unsigned long long)t->faults_delivered,
@@ -242,17 +242,17 @@ static void dump_proc(struct md_proc *p, void *arg) {
     }
     // For a thread that left FEX's code run as it is, the x86 code it ran there (FEX's state is at x28 in that code).
     for (unsigned i = 0; i < nrunning; i++) {
-        if (!md_jit_native(running[i].pc)) continue;
+        if (!pinguin_jit_native(running[i].pc)) continue;
         char x86[400];
-        md_profile_describe_x86(p, running[i].x28, x86, sizeof(x86));
-        md_log(p, "dump   tid %d in FEX's code with %s", running[i].tid, x86);
+        pinguin_profile_describe_x86(p, running[i].x28, x86, sizeof(x86));
+        pinguin_log(p, "dump   tid %d in FEX's code with %s", running[i].tid, x86);
     }
     pthread_mutex_unlock(&p->lock);
-    if (nrunning) md_jit_kick_request();
+    if (nrunning) pinguin_jit_kick_request();
     for (unsigned i = 0; i < nrunning; i++) {
-        if (!md_mm_readable(p, running[i].pc, 64)) continue;
+        if (!pinguin_mm_readable(p, running[i].pc, 64)) continue;
         const uint32_t *w = (const uint32_t *)(uintptr_t)running[i].pc;
-        md_log(p, "dump   tid %d code %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
+        pinguin_log(p, "dump   tid %d code %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
                running[i].tid, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13],
                w[14], w[15]);
         // Diagnosis (FEX exit stubs): the other places nearby followed by the same 8 bytes as this word, and what
@@ -260,7 +260,7 @@ static void dump_proc(struct md_proc *p, void *arg) {
         uint64_t follow = (uint64_t)w[1] | (uint64_t)w[2] << 32, lo = 0, span = 0;
         for (uint64_t try = 0x40000; try >= 0x1000 && !span; try >>= 1) {
             uint64_t start = (running[i].pc & ~(try - 1)) - (try > 0x1000 ? try / 2 : 0);
-            if (md_mm_readable(p, start, try * 2 > 0x2000 ? try * 2 : try)) lo = start, span = try * 2 > 0x2000 ? try * 2 : try;
+            if (pinguin_mm_readable(p, start, try * 2 > 0x2000 ? try * 2 : try)) lo = start, span = try * 2 > 0x2000 ? try * 2 : try;
         }
         if (!span) continue;
         const uint32_t *area = (const uint32_t *)(uintptr_t)lo;
@@ -269,20 +269,20 @@ static void dump_proc(struct md_proc *p, void *arg) {
             if (((uint64_t)area[k + 1] | (uint64_t)area[k + 2] << 32) != follow) continue;
             total++;
             if (shown++ < 12)
-                md_log(p, "dump   tid %d stub at 0x%llx: %08x (word before %08x)", running[i].tid,
+                pinguin_log(p, "dump   tid %d stub at 0x%llx: %08x (word before %08x)", running[i].tid,
                        (unsigned long long)(lo + k * 4), area[k], k ? area[k - 1] : 0);
         }
-        md_log(p, "dump   tid %d: %u stubs alike in 0x%llx+0x%llx", running[i].tid, total, (unsigned long long)lo,
+        pinguin_log(p, "dump   tid %d: %u stubs alike in 0x%llx+0x%llx", running[i].tid, total, (unsigned long long)lo,
                (unsigned long long)span);
     }
 }
 
-static void first_proc(struct md_proc *p, void *arg) {
-    struct md_proc **first = arg;
-    if (!*first) *first = md_proc_ref(p);
+static void first_proc(struct pinguin_proc *p, void *arg) {
+    struct pinguin_proc **first = arg;
+    if (!*first) *first = pinguin_proc_ref(p);
 }
 
-static void log_host_thread(const char *text, void *arg) { md_log(arg, "dump %s", text); }
+static void log_host_thread(const char *text, void *arg) { pinguin_log(arg, "dump %s", text); }
 
 // ---- memory report ----
 
@@ -297,7 +297,7 @@ struct report {
     uint64_t other_tags[256];
 };
 
-static void collect_ranges(struct md_proc *p, void *arg) {
+static void collect_ranges(struct pinguin_proc *p, void *arg) {
     struct report *r = arg;
     if (pthread_mutex_trylock(&p->lock)) return;
     int owner = -1;
@@ -352,17 +352,17 @@ static void count_region(uint64_t start, uint64_t size, uint64_t dirty, unsigned
     }
 }
 
-void md_native_memory_report(void) {
+void pinguin_native_memory_report(void) {
     struct report *r = calloc(1, sizeof(*r));
     if (!r) return;
-    struct md_proc *first __attribute__((cleanup(md_proc_drop))) = NULL;
-    md_procs_for_each(first_proc, &first);
+    struct pinguin_proc *first __attribute__((cleanup(pinguin_proc_drop))) = NULL;
+    pinguin_procs_for_each(first_proc, &first);
     size_t cache_size;
-    md_cache_mappings(&r->cache_rx, &r->cache_rw, &cache_size);
+    pinguin_cache_mappings(&r->cache_rx, &r->cache_rw, &cache_size);
     r->cache_size = cache_size;
-    md_procs_for_each(collect_ranges, r);
+    pinguin_procs_for_each(collect_ranges, r);
     if (r->n > 1) qsort(r->ranges, r->n, sizeof(*r->ranges), by_start);
-    md_host_regions(count_region, r);
+    pinguin_host_regions(count_region, r);
     if (r->total) {
         char line[900];
         size_t len = (size_t)snprintf(line, sizeof(line),
@@ -388,7 +388,7 @@ void md_native_memory_report(void) {
         }
         if (len < sizeof(line) && r->guest_other)
             snprintf(line + len, sizeof(line) - len, " others %llu", (unsigned long long)(r->guest_other >> 20));
-        md_log(first, "%s", line);
+        pinguin_log(first, "%s", line);
     }
     free(r->ranges);
     free(r);
@@ -396,18 +396,18 @@ void md_native_memory_report(void) {
 
 struct cpu_use { int tid; char name[16]; uint64_t ns; };
 
-static void report_proc(struct md_proc *p, void *arg) {
+static void report_proc(struct pinguin_proc *p, void *arg) {
     uint64_t elapsed = *(const uint64_t *)arg;
     struct cpu_use top[8] = {{0}};
     uint64_t all = 0;
     pthread_mutex_lock(&p->lock);
-    for (struct md_thread *t = p->threads; t; t = t->next) {
-        uint64_t now = md_host_thread_cpu_ns(t->host), used = now > t->cpu_ns_seen ? now - t->cpu_ns_seen : 0;
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
+        uint64_t now = pinguin_host_thread_cpu_ns(t->host), used = now > t->cpu_ns_seen ? now - t->cpu_ns_seen : 0;
         t->cpu_ns_seen = now;
         all += used;
         // Where it ran since the last report, if it was sampled; sampled from now on if it was busy (a twentieth of a
         // core or more: Mesa's own threads, which run translated Zink, use 5 to 15% each).
-        md_profile_report(p, t);
+        pinguin_profile_report(p, t);
         t->profile_hot = elapsed && used * 20 >= elapsed;
         for (int k = 0; k < 8; k++) {
             if (used <= top[k].ns) continue;
@@ -426,57 +426,57 @@ static void report_proc(struct md_proc *p, void *arg) {
         n += snprintf(line + n, sizeof(line) - (size_t)n, " %s (%d) %llu%%,", top[k].name[0] ? top[k].name : "?",
                       top[k].tid, (unsigned long long)(top[k].ns * 100 / elapsed));
     if (line[n - 1] == ',') line[n - 1] = 0;
-    md_log(p, "%s", line);
+    pinguin_log(p, "%s", line);
 }
 
-void md_native_thread_report(void) {
+void pinguin_native_thread_report(void) {
     static uint64_t last;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     uint64_t now = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec, elapsed = last ? now - last : 0;
     last = now;
-    md_profile_start();
-    md_procs_for_each(report_proc, &elapsed);
+    pinguin_profile_start();
+    pinguin_procs_for_each(report_proc, &elapsed);
 }
 
-void md_native_dump(void) {
-    struct md_proc *first __attribute__((cleanup(md_proc_drop))) = NULL;
-    md_procs_for_each(first_proc, &first);
-    md_host_dump_threads(log_host_thread, first);
-    md_procs_for_each(dump_proc, NULL);
+void pinguin_native_dump(void) {
+    struct pinguin_proc *first __attribute__((cleanup(pinguin_proc_drop))) = NULL;
+    pinguin_procs_for_each(first_proc, &first);
+    pinguin_host_dump_threads(log_host_thread, first);
+    pinguin_procs_for_each(dump_proc, NULL);
 }
 
-static void kill_proc(struct md_proc *p, void *arg) {
+static void kill_proc(struct pinguin_proc *p, void *arg) {
     (void)arg;
-    md_signal_send(p, MD_SIGKILL, 0, 0);
+    pinguin_signal_send(p, PINGUIN_SIGKILL, 0, 0);
 }
 
-void md_native_kill_all(void) {
-    md_procs_for_each(kill_proc, NULL);
-    md_pause_wake();
+void pinguin_native_kill_all(void) {
+    pinguin_procs_for_each(kill_proc, NULL);
+    pinguin_pause_wake();
 }
 
-static void signal_proc(struct md_proc *p, void *arg) {
-    md_signal_send(p, *(const int *)arg, 0, 0);
+static void signal_proc(struct pinguin_proc *p, void *arg) {
+    pinguin_signal_send(p, *(const int *)arg, 0, 0);
 }
 
-void md_native_signal_all(int sig) {
-    md_procs_for_each(signal_proc, &sig);
+void pinguin_native_signal_all(int sig) {
+    pinguin_procs_for_each(signal_proc, &sig);
 }
 
-void md_sys_init_all(void) {
+void pinguin_sys_init_all(void) {
     static bool done;
     if (done) return;
     done = true;
-    md_sys_init_misc();
-    md_sys_init_signal();
-    md_sys_init_fs();
-    md_sys_init_mm();
-    md_sys_init_thread();
-    md_sys_init_proc();
-    md_sys_init_poll();
-    md_sys_init_timer();
-    md_sys_init_net();
-    md_sys_init_ipc();
-    md_sys_init_timerfd();
+    pinguin_sys_init_misc();
+    pinguin_sys_init_signal();
+    pinguin_sys_init_fs();
+    pinguin_sys_init_mm();
+    pinguin_sys_init_thread();
+    pinguin_sys_init_proc();
+    pinguin_sys_init_poll();
+    pinguin_sys_init_timer();
+    pinguin_sys_init_net();
+    pinguin_sys_init_ipc();
+    pinguin_sys_init_timerfd();
 }

@@ -2,13 +2,13 @@
 // pointer while guest code runs, and the host's thread pointer is saved in the context.
 #include "ctx_layout.h"
 
-    .arch_extension lse  // stadd (md_fast_hostcall's counters)
+    .arch_extension lse  // stadd (pinguin_fast_hostcall's counters)
     .text
     .p2align 4
-    .globl md_enter
-    .type md_enter, %function
-// uint32_t md_enter(md_ctx *ctx, void *rx_entry)
-md_enter:
+    .globl pinguin_enter
+    .type pinguin_enter, %function
+// uint32_t pinguin_enter(pinguin_ctx *ctx, void *rx_entry)
+pinguin_enter:
     stp x29, x30, [sp, #-160]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -51,8 +51,8 @@ md_enter:
     ldp q26, q27, [x2, #416]
     ldp q28, q29, [x2, #448]
     ldp q30, q31, [x2, #480]
-    adrp x2, md_x18_raw
-    ldr w2, [x2, :lo12:md_x18_raw]
+    adrp x2, pinguin_x18_raw
+    ldr w2, [x2, :lo12:pinguin_x18_raw]
     cbz w2, 1f
     ldr x18, [x0, #CTX_X18]
 1:
@@ -75,16 +75,16 @@ md_enter:
     mov x16, x0
     ldr x0, [x0, #0]
     br x17
-    .size md_enter, . - md_enter
+    .size pinguin_enter, . - pinguin_enter
 
     .p2align 4
-    .globl md_native_resume
-    .type md_native_resume, %function
-// uint32_t md_native_resume(md_ctx *ctx, void *trampoline_rx): FEX's code at ctx->pc, run as it is (core/jitpool.c),
+    .globl pinguin_native_resume
+    .type pinguin_native_resume, %function
+// uint32_t pinguin_native_resume(pinguin_ctx *ctx, void *trampoline_rx): FEX's code at ctx->pc, run as it is (core/jitpool.c),
 // with every register the context holds. With a per-thread trampoline (x1 != 0), restores sp, nzcv and x2-x30 here and
 // jumps to the trampoline (ldr x1, [x0,#8]; ldr x0, [x0,#0]; b target) with zero host signals. Without one (x1 == 0),
-// falls back to the intentional fault at md_native_resume_trap.
-md_native_resume:
+// falls back to the intentional fault at pinguin_native_resume_trap.
+pinguin_native_resume:
     stp x29, x30, [sp, #-160]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -126,8 +126,8 @@ md_native_resume:
     mov sp, x2
     ldr x2, [x0, #CTX_NZCV]
     msr nzcv, x2
-    adrp x2, md_x18_raw
-    ldr w2, [x2, :lo12:md_x18_raw]
+    adrp x2, pinguin_x18_raw
+    ldr w2, [x2, :lo12:pinguin_x18_raw]
     cbz w2, 1f
     ldr x18, [x0, #CTX_X18]
 1:
@@ -149,18 +149,18 @@ md_native_resume:
 2:
     mov x1, x0
     mov x0, #0
-    .globl md_native_resume_trap
-md_native_resume_trap:
+    .globl pinguin_native_resume_trap
+pinguin_native_resume_trap:
     ldr x0, [x0]
     brk #0
 
     .p2align 4
-    .globl md_common_exit
-    .type md_common_exit, %function
-// Reached from an exit stub or md_lookup: x16 is the context, which already holds guest x16/x17 and the exit
+    .globl pinguin_common_exit
+    .type pinguin_common_exit, %function
+// Reached from an exit stub or pinguin_lookup: x16 is the context, which already holds guest x16/x17 and the exit
 // record; for a record whose pc is ~0 (a lookup miss) the context's pc is the guest target. The guest stack
 // may be misaligned, so nothing here uses it.
-md_common_exit:
+pinguin_common_exit:
     stp x0, x1, [x16, #0]
     mov x0, x16
     stp x2, x3, [x0, #16]
@@ -170,8 +170,8 @@ md_common_exit:
     stp x10, x11, [x0, #80]
     stp x12, x13, [x0, #96]
     stp x14, x15, [x0, #112]
-    adrp x2, md_x18_raw
-    ldr w2, [x2, :lo12:md_x18_raw]
+    adrp x2, pinguin_x18_raw
+    ldr w2, [x2, :lo12:pinguin_x18_raw]
     cbz w2, 1f
     str x18, [x0, #CTX_X18]
 1:
@@ -185,7 +185,7 @@ md_common_exit:
     str x2, [x0, #CTX_SP]
     ldr x16, [x0, #CTX_EXIT_REC]
     ldr x17, [x0, #CTX_PC]
-md_saved_x0_sp:
+pinguin_saved_x0_sp:
     mrs x2, nzcv
     str x2, [x0, #CTX_NZCV]
     mrs x2, fpcr
@@ -232,13 +232,13 @@ md_saved_x0_sp:
     ldp d14, d15, [sp, #144]
     ldp x29, x30, [sp], #160
     ret
-    .size md_common_exit, . - md_common_exit
+    .size pinguin_common_exit, . - pinguin_common_exit
 
     .p2align 4
-    .globl md_fault_exit
+    .globl pinguin_fault_exit
 // Reached from the fault handler, which leaves the guest stack alone: it may be misaligned. x0 is the
 // context, which already holds guest x0, x1, x16, x17 and sp; x16 points to the exit record.
-md_fault_exit:
+pinguin_fault_exit:
     stp x2, x3, [x0, #16]
     stp x4, x5, [x0, #32]
     stp x6, x7, [x0, #48]
@@ -246,8 +246,8 @@ md_fault_exit:
     stp x10, x11, [x0, #80]
     stp x12, x13, [x0, #96]
     stp x14, x15, [x0, #112]
-    adrp x2, md_x18_raw
-    ldr w2, [x2, :lo12:md_x18_raw]
+    adrp x2, pinguin_x18_raw
+    ldr w2, [x2, :lo12:pinguin_x18_raw]
     cbz w2, 2f
     str x18, [x0, #CTX_X18]
 2:
@@ -257,18 +257,18 @@ md_fault_exit:
     stp x25, x26, [x0, #200]
     stp x27, x28, [x0, #216]
     stp x29, x30, [x0, #232]
-    b md_saved_x0_sp
+    b pinguin_saved_x0_sp
 
     .p2align 4
-    .globl md_lookup
-    .type md_lookup, %function
+    .globl pinguin_lookup
+    .type pinguin_lookup, %function
 // Indirect branch: x16 is the context, which holds guest x16/x17 and, as its pc, the guest target. A hit enters
 // the block's prologue, which reloads x16/x17.
-md_lookup:
+pinguin_lookup:
     stp x0, x1, [x16, #0]
     ldr x17, [x16, #CTX_PC]
-    adrp x0, md_lookup_table
-    add x0, x0, :lo12:md_lookup_table
+    adrp x0, pinguin_lookup_table
+    add x0, x0, :lo12:pinguin_lookup_table
     // Slot (((pc ^ pc >> 20) >> 2) & 0xfffff), as lookup_slot() in translate.c computes it.
     eor x1, x17, x17, lsr #20
     ubfx x1, x1, #2, #20
@@ -287,23 +287,23 @@ md_lookup:
     br x17
 1:
     ldp x0, x1, [x16, #0]
-    adrp x17, md_lookup_miss_rec
-    add x17, x17, :lo12:md_lookup_miss_rec
+    adrp x17, pinguin_lookup_miss_rec
+    add x17, x17, :lo12:pinguin_lookup_miss_rec
     str x17, [x16, #CTX_EXIT_REC]
-    b md_common_exit
-    .size md_lookup, . - md_lookup
+    b pinguin_common_exit
+    .size pinguin_lookup, . - pinguin_lookup
 
     .p2align 4
-    .globl md_lookup_ret
-    .type md_lookup_ret, %function
-// A guest ret: as md_lookup, but it enters with a ret. The slot of a return address holds the landing after the host bl
+    .globl pinguin_lookup_ret
+    .type pinguin_lookup_ret, %function
+// A guest ret: as pinguin_lookup, but it enters with a ret. The slot of a return address holds the landing after the host bl
 // of its call (emit_call in translate.c), which the host's return predictor expects; one indirect branch shared by
 // every return was mispredicted most of the time.
-md_lookup_ret:
+pinguin_lookup_ret:
     stp x0, x1, [x16, #0]
     ldr x17, [x16, #CTX_PC]
-    adrp x0, md_lookup_table
-    add x0, x0, :lo12:md_lookup_table
+    adrp x0, pinguin_lookup_table
+    add x0, x0, :lo12:pinguin_lookup_table
     eor x1, x17, x17, lsr #20
     ubfx x1, x1, #2, #20
     add x0, x0, x1, lsl #4
@@ -318,34 +318,34 @@ md_lookup_ret:
     ret x17
 1:
     ldp x0, x1, [x16, #0]
-    adrp x17, md_lookup_miss_rec
-    add x17, x17, :lo12:md_lookup_miss_rec
+    adrp x17, pinguin_lookup_miss_rec
+    add x17, x17, :lo12:pinguin_lookup_miss_rec
     str x17, [x16, #CTX_EXIT_REC]
-    b md_common_exit
-    .size md_lookup_ret, . - md_lookup_ret
+    b pinguin_common_exit
+    .size pinguin_lookup_ret, . - pinguin_lookup_ret
 
     .p2align 4
-    .globl md_fast_hostcall
-    .type md_fast_hostcall, %function
+    .globl pinguin_fast_hostcall
+    .type pinguin_fast_hostcall, %function
 // A host call from a generated guest stub (`mov x8, #0x4d44; svc #0`), made from translated code (emit_fast_hostcall
-// in translate.c) when the host marked it fast (md_native_set_fast_hostcalls): x16 is the context, which holds guest
+// in translate.c) when the host marked it fast (pinguin_native_set_fast_hostcalls): x16 is the context, which holds guest
 // x16 (the call's index) and x17; the arguments are in x0-x7 and d0-d7 as the guest left them. It runs on the host's
 // stack with the host's thread pointer (TPIDR_EL0 holds the context in guest code) and x18 kept, and returns
 // w17 = 0, the result in x0 or d0, x16 still the context. Any other call returns w17 = 1 and changes nothing else: the
 // block then exits to the dispatcher as for any svc. With timing enabled each call is counted with its elapsed ticks.
-md_fast_hostcall:
+pinguin_fast_hostcall:
     ldr x17, [x16, #CTX_X16]
-    adrp x9, md_hostcall_count
-    ldr x9, [x9, :lo12:md_hostcall_count]
+    adrp x9, pinguin_hostcall_count
+    ldr x9, [x9, :lo12:pinguin_hostcall_count]
     cmp x17, x9
     b.hs 1f
-    adrp x9, md_hostcall_fast
-    ldr x9, [x9, :lo12:md_hostcall_fast]
+    adrp x9, pinguin_hostcall_fast
+    ldr x9, [x9, :lo12:pinguin_hostcall_fast]
     cbz x9, 1f
     ldrb w10, [x9, x17]
     cbz w10, 1f
-    adrp x9, md_hostcall_table
-    ldr x9, [x9, :lo12:md_hostcall_table]
+    adrp x9, pinguin_hostcall_table
+    ldr x9, [x9, :lo12:pinguin_hostcall_table]
     lsl x10, x17, #4
     ldr x9, [x9, x10]
     cbz x9, 1f
@@ -355,8 +355,8 @@ md_fast_hostcall:
     mov sp, x11
     stp x10, x30, [sp]
     stp x16, x17, [sp, #16]
-    adrp x11, md_fast_hostcall_timing
-    ldrb w11, [x11, :lo12:md_fast_hostcall_timing]
+    adrp x11, pinguin_fast_hostcall_timing
+    ldrb w11, [x11, :lo12:pinguin_fast_hostcall_timing]
     cbz w11, .Lfast_untimed
     mrs x10, cntvct_el0
     stp x10, x18, [sp, #32]
@@ -368,8 +368,8 @@ md_fast_hostcall:
     ldp x11, x18, [sp, #32]
     mrs x10, cntvct_el0
     sub x10, x10, x11
-    adrp x11, md_fast_hostcall_stats
-    add x11, x11, :lo12:md_fast_hostcall_stats
+    adrp x11, pinguin_fast_hostcall_stats
+    add x11, x11, :lo12:pinguin_fast_hostcall_stats
     add x11, x11, x17, lsl #4
     mov x12, #1
     stadd x12, [x11]
@@ -392,20 +392,20 @@ md_fast_hostcall:
 1:
     mov w17, #1
     ret
-    .size md_fast_hostcall, . - md_fast_hostcall
+    .size pinguin_fast_hostcall, . - pinguin_fast_hostcall
 
     .p2align 4
-    .globl md_lookup_br
-    .type md_lookup_br, %function
-// A guest br or blr: as md_lookup, but FEX's code run as it is (a slot whose entry is the guest pc itself) is not jumped to
+    .globl pinguin_lookup_br
+    .type pinguin_lookup_br, %function
+// A guest br or blr: as pinguin_lookup, but FEX's code run as it is (a slot whose entry is the guest pc itself) is not jumped to
 // from here, where x16/x17 hold the context and the target: FEX keeps x86 registers in x16/x17 when its code (in
 // memory of its own, translated) jumps to its dispatcher or calls its routines. It and every miss leave through
-// md_lookup_exact_rec, and the loop enters with every register as the guest left it.
-md_lookup_br:
+// pinguin_lookup_exact_rec, and the loop enters with every register as the guest left it.
+pinguin_lookup_br:
     stp x0, x1, [x16, #0]
     ldr x17, [x16, #CTX_PC]
-    adrp x0, md_lookup_table
-    add x0, x0, :lo12:md_lookup_table
+    adrp x0, pinguin_lookup_table
+    add x0, x0, :lo12:pinguin_lookup_table
     eor x1, x17, x17, lsr #20
     ubfx x1, x1, #2, #20
     add x0, x0, x1, lsl #4
@@ -422,10 +422,10 @@ md_lookup_br:
     br x17
 1:
     ldp x0, x1, [x16, #0]
-    adrp x17, md_lookup_exact_rec
-    add x17, x17, :lo12:md_lookup_exact_rec
+    adrp x17, pinguin_lookup_exact_rec
+    add x17, x17, :lo12:pinguin_lookup_exact_rec
     str x17, [x16, #CTX_EXIT_REC]
-    b md_common_exit
-    .size md_lookup_br, . - md_lookup_br
+    b pinguin_common_exit
+    .size pinguin_lookup_br, . - pinguin_lookup_br
 
     .section .note.GNU-stack, "", %progbits

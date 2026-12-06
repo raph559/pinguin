@@ -15,4 +15,4 @@ Bugs in the interfaces Pinguin exposes to the host are in scope, for example:
 - a path that gets out of the configured guest root in `core/vfs.c`, when the embedding app relies on the root to confine the guest
 - memory corruption in `gl/host_gl.c` or `core/hostcall.c`
 
-Say what goes wrong, how to reproduce it (a small guest test case or an `mdlinux` command is best) and which host platform you saw it on.
+Say what goes wrong, how to reproduce it (a small guest test case or an `pinguin-linux` command is best) and which host platform you saw it on.

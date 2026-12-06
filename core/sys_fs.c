@@ -5,7 +5,7 @@
 #include "mm.h"
 #include "pipe.h"
 #include "procs.h"
-#include "md_signal.h"
+#include "pinguin_signal.h"
 #include "syscall.h"
 #include "vfs.h"
 #include "devices.h"
@@ -26,14 +26,14 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-#define HOSTERR() (-md_host_errno_to_linux(errno))
+#define HOSTERR() (-pinguin_host_errno_to_linux(errno))
 #define G(p) ((void *)(uintptr_t)(p))
 
-static int resolve(md_ctx *ctx, uint64_t dirfd, uint64_t path, int flags, char out[MD_PATH_MAX]) {
-    return md_vfs_resolve(PROC(ctx), (int)dirfd, (const char *)G(path), flags, out);
+static int resolve(pinguin_ctx *ctx, uint64_t dirfd, uint64_t path, int flags, char out[PINGUIN_PATH_MAX]) {
+    return pinguin_vfs_resolve(PROC(ctx), (int)dirfd, (const char *)G(path), flags, out);
 }
 
-static int root_fd(md_ctx *ctx) { return PROC(ctx)->root_fd; }
+static int root_fd(pinguin_ctx *ctx) { return PROC(ctx)->root_fd; }
 
 // ---- FIFOs: a blocking open waits for the other end, counted across guest processes ----
 
@@ -53,7 +53,7 @@ static struct fifo_count *fifo_get_locked(uint64_t dev, uint64_t ino) {
     return f;
 }
 
-void md_fifo_release(uint64_t dev, uint64_t ino, int end) {
+void pinguin_fifo_release(uint64_t dev, uint64_t ino, int end) {
     pthread_mutex_lock(&fifo_lock);
     struct fifo_count *f = fifo_get_locked(dev, ino);
     if (f) { if (end == 1) f->readers--; else f->writers--; }
@@ -63,19 +63,19 @@ void md_fifo_release(uint64_t dev, uint64_t ino, int end) {
 // Waits until the other end of the FIFO is open, then counts this end. A reader holds its host fd before it
 // is counted, and a writer opens its host fd before it is counted, so a released peer always finds the host
 // end it needs. Returns the end (1 read, 2 write, 3 both) or -errno.
-static long fifo_open(md_ctx *ctx, const struct stat *st, int flags, int (*open_host)(void *), void *arg) {
-    int access = flags & MD_O_ACCMODE;
+static long fifo_open(pinguin_ctx *ctx, const struct stat *st, int flags, int (*open_host)(void *), void *arg) {
+    int access = flags & PINGUIN_O_ACCMODE;
     int end = access == 0 ? 1 : access == 1 ? 2 : 3;
     pthread_mutex_lock(&fifo_lock);
     struct fifo_count *f = fifo_get_locked(st->st_dev, st->st_ino);
-    if (!f) { pthread_mutex_unlock(&fifo_lock); return -MD_ENOMEM; }
+    if (!f) { pthread_mutex_unlock(&fifo_lock); return -PINGUIN_ENOMEM; }
     if (end == 1) f->readers++;
     for (;;) {
-        bool ready = end == 3 || (flags & MD_O_NONBLOCK && end == 1) || (end == 1 ? f->writers > 0 : f->readers > 0);
+        bool ready = end == 3 || (flags & PINGUIN_O_NONBLOCK && end == 1) || (end == 1 ? f->writers > 0 : f->readers > 0);
         if (ready) break;
-        if (end == 2 && (flags & MD_O_NONBLOCK)) { pthread_mutex_unlock(&fifo_lock); return -MD_ENXIO; }
+        if (end == 2 && (flags & PINGUIN_O_NONBLOCK)) { pthread_mutex_unlock(&fifo_lock); return -PINGUIN_ENXIO; }
         pthread_mutex_unlock(&fifo_lock);
-        int r = md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
         if (!r) { struct timespec pause = {0, 5 * 1000 * 1000}; nanosleep(&pause, NULL); }
         pthread_mutex_lock(&fifo_lock);
         if (r) {
@@ -113,41 +113,41 @@ static int fifo_host_open(void *arg) {
 
 // ---- open / close ----
 
-static long open_path(md_ctx *ctx, uint64_t dirfd, uint64_t path, int flags, uint64_t mode, int vfs_flags) {
-    struct md_proc *p = PROC(ctx);
-    char abs[MD_PATH_MAX];
-    int r = resolve(ctx, dirfd, path, vfs_flags | ((flags & MD_O_NOFOLLOW) ? 0 : MD_FOLLOW_LAST), abs);
+static long open_path(pinguin_ctx *ctx, uint64_t dirfd, uint64_t path, int flags, uint64_t mode, int vfs_flags) {
+    struct pinguin_proc *p = PROC(ctx);
+    char abs[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, dirfd, path, vfs_flags | ((flags & PINGUIN_O_NOFOLLOW) ? 0 : PINGUIN_FOLLOW_LAST), abs);
     if (r) return r;
-    struct md_file *f = NULL;
-    if (md_vfs_is_special(abs)) {
-        r = md_vfs_open_special(p, abs, flags, &f);
+    struct pinguin_file *f = NULL;
+    if (pinguin_vfs_is_special(abs)) {
+        r = pinguin_vfs_open_special(p, abs, flags, &f);
         if (r < 0) return r;
-        if (r == 0) return md_fd_install(p, f, 0, flags & MD_O_CLOEXEC);
+        if (r == 0) return pinguin_fd_install(p, f, 0, flags & PINGUIN_O_CLOEXEC);
     }
-    int host_flags = md_host_open_flags(flags & ~(MD_O_CLOEXEC | MD_O_LARGEFILE | MD_O_NOATIME | MD_O_DIRECT)) | O_CLOEXEC;
+    int host_flags = pinguin_host_open_flags(flags & ~(PINGUIN_O_CLOEXEC | PINGUIN_O_LARGEFILE | PINGUIN_O_NOATIME | PINGUIN_O_DIRECT)) | O_CLOEXEC;
     struct stat st;
-    bool fifo = !fstatat(root_fd(ctx), md_vfs_host_rel(abs), &st, 0) && S_ISFIFO(st.st_mode);
+    bool fifo = !fstatat(root_fd(ctx), pinguin_vfs_host_rel(abs), &st, 0) && S_ISFIFO(st.st_mode);
     int fifo_end = 0, fd = -1;
     if (fifo) {
-        struct fifo_host h = {root_fd(ctx), md_vfs_host_rel(abs), host_flags | O_NONBLOCK, -1};
-        if ((flags & MD_O_ACCMODE) == 0 && fifo_host_open(&h) < 0) return h.fd;
+        struct fifo_host h = {root_fd(ctx), pinguin_vfs_host_rel(abs), host_flags | O_NONBLOCK, -1};
+        if ((flags & PINGUIN_O_ACCMODE) == 0 && fifo_host_open(&h) < 0) return h.fd;
         long e = fifo_open(ctx, &st, flags, fifo_host_open, &h);
         if (e < 0) { if (h.fd >= 0) close(h.fd); return e; }
         fifo_end = (int)e;
         fd = h.fd;
-        if (fd >= 0 && !(flags & MD_O_NONBLOCK)) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+        if (fd >= 0 && !(flags & PINGUIN_O_NONBLOCK)) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
     } else {
-        fd = openat(root_fd(ctx), md_vfs_host_rel(abs), host_flags, (mode_t)(mode & 07777 & ~p->umask));
+        fd = openat(root_fd(ctx), pinguin_vfs_host_rel(abs), host_flags, (mode_t)(mode & 07777 & ~p->umask));
     }
     if (fd < 0) {
         long e = HOSTERR();
-        if (fifo_end) md_fifo_release(st.st_dev, st.st_ino, fifo_end);
+        if (fifo_end) pinguin_fifo_release(st.st_dev, st.st_ino, fifo_end);
         return e;
     }
-    f = md_file_host(fd, flags & ~(MD_O_CLOEXEC | MD_O_CREAT | MD_O_EXCL | MD_O_TRUNC | MD_O_NOCTTY), abs);
-    if (!f) { close(fd); return -MD_ENOMEM; }
+    f = pinguin_file_host(fd, flags & ~(PINGUIN_O_CLOEXEC | PINGUIN_O_CREAT | PINGUIN_O_EXCL | PINGUIN_O_TRUNC | PINGUIN_O_NOCTTY), abs);
+    if (!f) { close(fd); return -PINGUIN_ENOMEM; }
     if (fifo_end) { f->fifo_dev = st.st_dev; f->fifo_ino = st.st_ino; f->fifo_end = fifo_end; }
-    return md_fd_install(p, f, 0, flags & MD_O_CLOEXEC);
+    return pinguin_fd_install(p, f, 0, flags & PINGUIN_O_CLOEXEC);
 }
 
 SYS(openat) {
@@ -160,58 +160,58 @@ SYS(openat) {
 SYS(openat2) {
     UNUSED_ARGS;
     enum { RESOLVE_IN_ROOT = 0x10, HOW_SIZE = 24, HOW_MAX = 4096 };
-    if (a3 < HOW_SIZE) return -MD_EINVAL;
-    if (a3 > HOW_MAX) return -MD_E2BIG;
+    if (a3 < HOW_SIZE) return -PINGUIN_EINVAL;
+    if (a3 > HOW_MAX) return -PINGUIN_E2BIG;
     const uint8_t *bytes = G(a2);
-    if (!bytes) return -MD_EFAULT;
+    if (!bytes) return -PINGUIN_EFAULT;
     for (uint64_t i = HOW_SIZE; i < a3; i++)
-        if (bytes[i]) return -MD_E2BIG;
+        if (bytes[i]) return -PINGUIN_E2BIG;
     uint64_t how[3];  // flags, mode, resolve
     memcpy(how, bytes, sizeof(how));
-    if (how[2] & ~(uint64_t)RESOLVE_IN_ROOT) return -MD_ENOSYS;
-    if (how[0] >> 32 || how[1] & ~07777ull) return -MD_EINVAL;
-    if (how[1] && !(how[0] & MD_O_CREAT) && (how[0] & MD_O_TMPFILE) != MD_O_TMPFILE) return -MD_EINVAL;
-    return open_path(ctx, a0, a1, (int)how[0], how[1], how[2] & RESOLVE_IN_ROOT ? MD_IN_ROOT : 0);
+    if (how[2] & ~(uint64_t)RESOLVE_IN_ROOT) return -PINGUIN_ENOSYS;
+    if (how[0] >> 32 || how[1] & ~07777ull) return -PINGUIN_EINVAL;
+    if (how[1] && !(how[0] & PINGUIN_O_CREAT) && (how[0] & PINGUIN_O_TMPFILE) != PINGUIN_O_TMPFILE) return -PINGUIN_EINVAL;
+    return open_path(ctx, a0, a1, (int)how[0], how[1], how[2] & RESOLVE_IN_ROOT ? PINGUIN_IN_ROOT : 0);
 }
 
 SYS(close) {
     UNUSED_ARGS;
-    return md_fd_close(PROC(ctx), (int)a0);
+    return pinguin_fd_close(PROC(ctx), (int)a0);
 }
 
 // ---- read / write ----
 
 // FIFOs, sockets and terminals can block forever: wait for them in slices that notice signals, exit_group
 // and (for guest-only FIFOs) deadlocks.
-static long wait_host_fd(struct md_file *f, short events) {
+static long wait_host_fd(struct pinguin_file *f, short events) {
     if (!f->host_mode) {
         struct stat st;
         f->host_mode = fstat(f->host_fd, &st) ? S_IFREG : (st.st_mode & S_IFMT);
     }
     if (f->host_mode != S_IFIFO && f->host_mode != S_IFSOCK && f->host_mode != S_IFCHR) return 0;
-    if (f->status_flags & MD_O_NONBLOCK) return 0;
+    if (f->status_flags & PINGUIN_O_NONBLOCK) return 0;
     for (;;) {
         struct pollfd pfd = {f->host_fd, events, 0};
         if (poll(&pfd, 1, 50) != 0) return 0;
-        int r = f->fifo_end && md_wait_interrupted ? md_wait_interrupted() : md_signal_interrupt_check();
+        int r = f->fifo_end && pinguin_wait_interrupted ? pinguin_wait_interrupted() : pinguin_signal_interrupt_check();
         if (r) return r;
     }
 }
 
-long md_wait_readable(struct md_file *f) { return wait_host_fd(f, POLLIN); }
-long md_wait_writable(struct md_file *f) { return wait_host_fd(f, POLLOUT); }
+long pinguin_wait_readable(struct pinguin_file *f) { return wait_host_fd(f, POLLIN); }
+long pinguin_wait_writable(struct pinguin_file *f) { return wait_host_fd(f, POLLOUT); }
 
-bool md_eventfd_is(const struct md_file *f);
-long md_eventfd_read(struct md_file *f, void *buf, size_t len);
-long md_eventfd_write(struct md_file *f, const void *buf, size_t len);
-bool md_timerfd_is(const struct md_file *f);
-long md_timerfd_read(struct md_file *f, void *buf, size_t len);
+bool pinguin_eventfd_is(const struct pinguin_file *f);
+long pinguin_eventfd_read(struct pinguin_file *f, void *buf, size_t len);
+long pinguin_eventfd_write(struct pinguin_file *f, const void *buf, size_t len);
+bool pinguin_timerfd_is(const struct pinguin_file *f);
+long pinguin_timerfd_read(struct pinguin_file *f, void *buf, size_t len);
 
-static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) {
+static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, size_t len) {
     switch (f->kind) {
-    case MD_FILE_HOST: {
-        if (md_eventfd_is(f)) return md_eventfd_read(f, buf, len);
-        if (md_timerfd_is(f)) return md_timerfd_read(f, buf, len);
+    case PINGUIN_FILE_HOST: {
+        if (pinguin_eventfd_is(f)) return pinguin_eventfd_read(f, buf, len);
+        if (pinguin_timerfd_is(f)) return pinguin_timerfd_read(f, buf, len);
         long w = wait_host_fd(f, POLLIN);
         if (w) return w;
         for (;;) {
@@ -220,9 +220,9 @@ static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) 
             if (errno != EINTR) return HOSTERR();
         }
     }
-    case MD_FILE_PIPE_READ:
-        return md_pipe_read(f->pipe, buf, len, f->status_flags & MD_O_NONBLOCK);
-    case MD_FILE_PROC: {
+    case PINGUIN_FILE_PIPE_READ:
+        return pinguin_pipe_read(f->pipe, buf, len, f->status_flags & PINGUIN_O_NONBLOCK);
+    case PINGUIN_FILE_PROC: {
         if (f->offset >= f->synthetic_len) return 0;
         size_t n = f->synthetic_len - f->offset < len ? f->synthetic_len - f->offset : len;
         memcpy(buf, f->synthetic + f->offset, n);
@@ -230,49 +230,49 @@ static ssize_t file_read(md_ctx *ctx, struct md_file *f, void *buf, size_t len) 
         return (ssize_t)n;
     }
     default:
-        return -MD_EBADF;
+        return -PINGUIN_EBADF;
     }
 }
 
-static ssize_t file_write(md_ctx *ctx, struct md_file *f, const void *buf, size_t len) {
+static ssize_t file_write(pinguin_ctx *ctx, struct pinguin_file *f, const void *buf, size_t len) {
     switch (f->kind) {
-    case MD_FILE_HOST: {
-        if (md_eventfd_is(f)) return md_eventfd_write(f, buf, len);
+    case PINGUIN_FILE_HOST: {
+        if (pinguin_eventfd_is(f)) return pinguin_eventfd_write(f, buf, len);
         long w = wait_host_fd(f, POLLOUT);
         if (w) return w;
         for (;;) {
             ssize_t n = write(f->host_fd, buf, len);
             if (n >= 0) return n;
-            if (errno == EPIPE) { md_signal_raise_thread(ctx, 13); return -MD_EPIPE; }
+            if (errno == EPIPE) { pinguin_signal_raise_thread(ctx, 13); return -PINGUIN_EPIPE; }
             if (errno != EINTR) return HOSTERR();
         }
     }
-    case MD_FILE_PIPE_WRITE: {
-        bool bounded = !md_proc_borrows_parent(ctx->thread->proc);
-        ssize_t n = md_pipe_write(f->pipe, buf, len, bounded, f->status_flags & MD_O_NONBLOCK);
-        if (n == -MD_EPIPE) md_signal_raise_thread(ctx, 13);
+    case PINGUIN_FILE_PIPE_WRITE: {
+        bool bounded = !pinguin_proc_borrows_parent(ctx->thread->proc);
+        ssize_t n = pinguin_pipe_write(f->pipe, buf, len, bounded, f->status_flags & PINGUIN_O_NONBLOCK);
+        if (n == -PINGUIN_EPIPE) pinguin_signal_raise_thread(ctx, 13);
         return n;
     }
     default:
-        return -MD_EBADF;
+        return -PINGUIN_EBADF;
     }
 }
 
 SYS(read) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     ssize_t n = file_read(ctx, f, G(a1), (size_t)a2);
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return n;
 }
 
 SYS(write) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     ssize_t n = file_write(ctx, f, G(a1), (size_t)a2);
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return n;
 }
 
@@ -280,82 +280,82 @@ struct linux_iovec { uint64_t base, len; };
 
 SYS(readv) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     const struct linux_iovec *iov = G(a1);
     ssize_t total = 0;
     for (uint64_t i = 0; i < a2; i++) {
         if (!iov[i].len) continue;
-        ssize_t n = file_read(ctx, f, G(md_mm_low_to_host(PROC(ctx), iov[i].base)), (size_t)iov[i].len);
+        ssize_t n = file_read(ctx, f, G(pinguin_mm_low_to_host(PROC(ctx), iov[i].base)), (size_t)iov[i].len);
         if (n < 0) { if (!total) total = n; break; }
         total += n;
         if ((uint64_t)n < iov[i].len) break;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return total;
 }
 
 SYS(writev) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     const struct linux_iovec *iov = G(a1);
     ssize_t total = 0;
     for (uint64_t i = 0; i < a2; i++) {
         if (!iov[i].len) continue;
-        ssize_t n = file_write(ctx, f, G(md_mm_low_to_host(PROC(ctx), iov[i].base)), (size_t)iov[i].len);
+        ssize_t n = file_write(ctx, f, G(pinguin_mm_low_to_host(PROC(ctx), iov[i].base)), (size_t)iov[i].len);
         if (n < 0) { if (!total) total = n; break; }
         total += n;
         if ((uint64_t)n < iov[i].len) break;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return total;
 }
 
 SYS(pread64) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     ssize_t n;
-    if (f->kind == MD_FILE_HOST) n = pread(f->host_fd, G(md_mm_low_to_host(PROC(ctx), a1)), (size_t)a2, (off_t)a3);
-    else { md_file_unref(f); return -MD_ESPIPE; }
+    if (f->kind == PINGUIN_FILE_HOST) n = pread(f->host_fd, G(pinguin_mm_low_to_host(PROC(ctx), a1)), (size_t)a2, (off_t)a3);
+    else { pinguin_file_unref(f); return -PINGUIN_ESPIPE; }
     if (n < 0) n = HOSTERR();
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return n;
 }
 
 SYS(pwrite64) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     ssize_t n;
-    if (f->kind == MD_FILE_HOST) n = pwrite(f->host_fd, G(md_mm_low_to_host(PROC(ctx), a1)), (size_t)a2, (off_t)a3);
-    else { md_file_unref(f); return -MD_ESPIPE; }
+    if (f->kind == PINGUIN_FILE_HOST) n = pwrite(f->host_fd, G(pinguin_mm_low_to_host(PROC(ctx), a1)), (size_t)a2, (off_t)a3);
+    else { pinguin_file_unref(f); return -PINGUIN_ESPIPE; }
     if (n < 0) n = HOSTERR();
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return n;
 }
 
-static long preadv_common(md_ctx *ctx, int fd, uint64_t iov_addr, uint64_t iovcnt, int64_t pos, bool write_op) {
+static long preadv_common(pinguin_ctx *ctx, int fd, uint64_t iov_addr, uint64_t iovcnt, int64_t pos, bool write_op) {
     if (pos == -1) return write_op ? sys_writev(ctx, (uint64_t)fd, iov_addr, iovcnt, 0, 0, 0)
                                    : sys_readv(ctx, (uint64_t)fd, iov_addr, iovcnt, 0, 0, 0);
-    if (pos < 0) return -MD_EINVAL;
-    struct md_proc *p = PROC(ctx);
-    struct md_file *f = md_fd_get(p, fd);
-    if (!f) return -MD_EBADF;
-    if (f->kind != MD_FILE_HOST) { md_file_unref(f); return -MD_ESPIPE; }
-    const struct linux_iovec *iov = G(md_mm_low_to_host(p, iov_addr));
+    if (pos < 0) return -PINGUIN_EINVAL;
+    struct pinguin_proc *p = PROC(ctx);
+    struct pinguin_file *f = pinguin_fd_get(p, fd);
+    if (!f) return -PINGUIN_EBADF;
+    if (f->kind != PINGUIN_FILE_HOST) { pinguin_file_unref(f); return -PINGUIN_ESPIPE; }
+    const struct linux_iovec *iov = G(pinguin_mm_low_to_host(p, iov_addr));
     ssize_t total = 0;
     for (uint64_t i = 0; i < iovcnt; i++) {
         if (!iov[i].len) continue;
-        void *buf = G(md_mm_low_to_host(p, iov[i].base));
+        void *buf = G(pinguin_mm_low_to_host(p, iov[i].base));
         ssize_t n = write_op ? pwrite(f->host_fd, buf, (size_t)iov[i].len, (off_t)(pos + total))
                              : pread(f->host_fd, buf, (size_t)iov[i].len, (off_t)(pos + total));
         if (n < 0) { if (!total) total = HOSTERR(); break; }
         total += n;
         if ((uint64_t)n < iov[i].len) break;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return total;
 }
 
@@ -366,61 +366,61 @@ SYS(pwritev2) { UNUSED_ARGS; return preadv_common(ctx, (int)a0, a1, a2, (int64_t
 
 SYS(lseek) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     long r;
-    if (f->kind == MD_FILE_HOST) {
+    if (f->kind == PINGUIN_FILE_HOST) {
         r = lseek(f->host_fd, (off_t)a1, (int)a2);
         if (r < 0) r = HOSTERR();
         if (r == 0 && f->dir) rewinddir(f->dir);
-    } else if (f->kind == MD_FILE_PROC) {
+    } else if (f->kind == PINGUIN_FILE_PROC) {
         int64_t base = a2 == 0 ? 0 : a2 == 1 ? (int64_t)f->offset : (int64_t)f->synthetic_len;
         int64_t pos = base + (int64_t)a1;
-        r = pos < 0 ? -MD_EINVAL : (long)(f->offset = (uint64_t)pos);
+        r = pos < 0 ? -PINGUIN_EINVAL : (long)(f->offset = (uint64_t)pos);
     } else {
-        r = -MD_ESPIPE;
+        r = -PINGUIN_ESPIPE;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 // ---- stat ----
 
-static long stat_path(md_ctx *ctx, int dirfd, uint64_t path, int at_flags, struct md_linux_stat *out) {
-    struct md_proc *p = PROC(ctx);
+static long stat_path(pinguin_ctx *ctx, int dirfd, uint64_t path, int at_flags, struct pinguin_linux_stat *out) {
+    struct pinguin_proc *p = PROC(ctx);
     const char *s = G(path);
     struct stat st;
-    if ((at_flags & MD_AT_EMPTY_PATH) && s && !*s) {
-        struct md_file *f = md_fd_get(p, dirfd);
-        if (!f) return -MD_EBADF;
+    if ((at_flags & PINGUIN_AT_EMPTY_PATH) && s && !*s) {
+        struct pinguin_file *f = pinguin_fd_get(p, dirfd);
+        if (!f) return -PINGUIN_EBADF;
         long r = 0;
         if (f->device > 0) {
-            md_device_stat(f->device, out);  // the character device, not the socket behind it
-        } else if (f->kind == MD_FILE_HOST) {
+            pinguin_device_stat(f->device, out);  // the character device, not the socket behind it
+        } else if (f->kind == PINGUIN_FILE_HOST) {
             if (fstat(f->host_fd, &st)) r = HOSTERR();
-            else md_host_stat_to_linux(&st, out);
+            else pinguin_host_stat_to_linux(&st, out);
         } else {
             memset(out, 0, sizeof(*out));
-            out->st_mode = f->kind == MD_FILE_PROC ? (f->synthetic_dir ? S_IFDIR | 0555 : S_IFREG | 0444) : S_IFIFO | 0600;
+            out->st_mode = f->kind == PINGUIN_FILE_PROC ? (f->synthetic_dir ? S_IFDIR | 0555 : S_IFREG | 0444) : S_IFIFO | 0600;
             out->st_nlink = 1;
             out->st_uid = out->st_gid = 1000;
             out->st_blksize = 4096;
             out->st_ino = (uint64_t)(uintptr_t)f;
         }
-        md_file_unref(f);
+        pinguin_file_unref(f);
         return r;
     }
-    char abs[MD_PATH_MAX];
-    int r = md_vfs_resolve(p, dirfd, s, (at_flags & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    char abs[PINGUIN_PATH_MAX];
+    int r = pinguin_vfs_resolve(p, dirfd, s, (at_flags & PINGUIN_AT_SYMLINK_NOFOLLOW) ? 0 : PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
     bool handled;
-    r = md_vfs_stat_special(p, abs, out, !(at_flags & MD_AT_SYMLINK_NOFOLLOW), &handled);
+    r = pinguin_vfs_stat_special(p, abs, out, !(at_flags & PINGUIN_AT_SYMLINK_NOFOLLOW), &handled);
     if (handled) return r;
     if (!strncmp(abs, "/dev/", 5)) {
-        if (stat(abs, &st) == 0) { md_host_stat_to_linux(&st, out); return 0; }
+        if (stat(abs, &st) == 0) { pinguin_host_stat_to_linux(&st, out); return 0; }
     }
-    if (fstatat(p->root_fd, md_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW)) return HOSTERR();
-    md_host_stat_to_linux(&st, out);
+    if (fstatat(p->root_fd, pinguin_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW)) return HOSTERR();
+    pinguin_host_stat_to_linux(&st, out);
     return 0;
 }
 
@@ -431,15 +431,15 @@ SYS(newfstatat) {
 
 SYS(fstat) {
     UNUSED_ARGS;
-    return stat_path(ctx, (int)a0, (uint64_t)(uintptr_t)"", MD_AT_EMPTY_PATH, G(a1));
+    return stat_path(ctx, (int)a0, (uint64_t)(uintptr_t)"", PINGUIN_AT_EMPTY_PATH, G(a1));
 }
 
 SYS(statx) {
     UNUSED_ARGS;
-    struct md_linux_stat st;
+    struct pinguin_linux_stat st;
     long r = stat_path(ctx, (int)a0, a1, (int)a2, &st);
     if (r) return r;
-    struct md_linux_statx *x = G(a4);
+    struct pinguin_linux_statx *x = G(a4);
     memset(x, 0, sizeof(*x));
     x->stx_mask = 0x7ff;
     x->stx_blksize = (uint32_t)st.st_blksize;
@@ -450,9 +450,9 @@ SYS(statx) {
     x->stx_ino = st.st_ino;
     x->stx_size = (uint64_t)st.st_size;
     x->stx_blocks = (uint64_t)st.st_blocks;
-    x->stx_atime = (struct md_linux_statx_timestamp){st.st_atim.tv_sec, (uint32_t)st.st_atim.tv_nsec, 0};
-    x->stx_mtime = (struct md_linux_statx_timestamp){st.st_mtim.tv_sec, (uint32_t)st.st_mtim.tv_nsec, 0};
-    x->stx_ctime = (struct md_linux_statx_timestamp){st.st_ctim.tv_sec, (uint32_t)st.st_ctim.tv_nsec, 0};
+    x->stx_atime = (struct pinguin_linux_statx_timestamp){st.st_atim.tv_sec, (uint32_t)st.st_atim.tv_nsec, 0};
+    x->stx_mtime = (struct pinguin_linux_statx_timestamp){st.st_mtim.tv_sec, (uint32_t)st.st_mtim.tv_nsec, 0};
+    x->stx_ctime = (struct pinguin_linux_statx_timestamp){st.st_ctim.tv_sec, (uint32_t)st.st_ctim.tv_nsec, 0};
     x->stx_btime = x->stx_mtime;
     x->stx_dev_major = (uint32_t)(st.st_dev >> 8);
     x->stx_dev_minor = (uint32_t)(st.st_dev & 0xff);
@@ -463,7 +463,7 @@ struct linux_statfs { int64_t type, bsize, blocks, bfree, bavail, files, ffree; 
 
 // The real size and free space of the disk the guest root is on: a made-up 32 GiB free let Steam plan installs that
 // would fill the phone. Reported as ext4, which is what programs expect of a Linux root.
-static long fill_statfs(struct md_proc *p, struct linux_statfs *s) {
+static long fill_statfs(struct pinguin_proc *p, struct linux_statfs *s) {
     struct statvfs host;
     if (fstatvfs(p->root_fd, &host)) return HOSTERR();
     memset(s, 0, sizeof(*s));
@@ -483,39 +483,39 @@ SYS(fstatfs) { UNUSED_ARGS; return fill_statfs(PROC(ctx), G(a1)); }
 
 SYS(faccessat2) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
-    char abs[MD_PATH_MAX];
-    int r = resolve(ctx, a0, a1, (a3 & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    struct pinguin_proc *p = PROC(ctx);
+    char abs[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (a3 & PINGUIN_AT_SYMLINK_NOFOLLOW) ? 0 : PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
     bool handled;
-    struct md_linux_stat st;
-    r = md_vfs_stat_special(p, abs, &st, !(a3 & MD_AT_SYMLINK_NOFOLLOW), &handled);
+    struct pinguin_linux_stat st;
+    r = pinguin_vfs_stat_special(p, abs, &st, !(a3 & PINGUIN_AT_SYMLINK_NOFOLLOW), &handled);
     if (handled) return r;
-    if (md_device_at(abs)) return 0;
+    if (pinguin_device_at(abs)) return 0;
     if (!strncmp(abs, "/dev/", 5)) return access(abs, (int)a2) ? HOSTERR() : 0;
     // Execute permission comes from the mode, as on Linux: iOS answers EPERM for files in the app's data.
     int mode = (int)a2;
     if (mode & X_OK) {
         struct stat host;
-        if (fstatat(p->root_fd, md_vfs_host_rel(abs), &host, 0)) return HOSTERR();
-        if (!(host.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH))) return -MD_EACCES;
+        if (fstatat(p->root_fd, pinguin_vfs_host_rel(abs), &host, 0)) return HOSTERR();
+        if (!(host.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH))) return -PINGUIN_EACCES;
         mode &= ~X_OK;
     }
-    return faccessat(p->root_fd, md_vfs_host_rel(abs), mode, 0) ? HOSTERR() : 0;
+    return faccessat(p->root_fd, pinguin_vfs_host_rel(abs), mode, 0) ? HOSTERR() : 0;
 }
 
 SYS(faccessat) { return sys_faccessat2(ctx, a0, a1, a2, 0, a4, a5); }
 
 SYS(readlinkat) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
-    char abs[MD_PATH_MAX];
+    struct pinguin_proc *p = PROC(ctx);
+    char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
     bool handled;
-    r = md_vfs_readlink_special(p, abs, G(a2), (size_t)a3, &handled);
+    r = pinguin_vfs_readlink_special(p, abs, G(a2), (size_t)a3, &handled);
     if (handled) return r;
-    ssize_t n = readlinkat(p->root_fd, md_vfs_host_rel(abs), G(a2), (size_t)a3);
+    ssize_t n = readlinkat(p->root_fd, pinguin_vfs_host_rel(abs), G(a2), (size_t)a3);
     return n < 0 ? HOSTERR() : n;
 }
 
@@ -523,34 +523,34 @@ SYS(readlinkat) {
 
 SYS(getcwd) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     size_t n = strlen(p->cwd) + 1;
-    if (n > a1) return -MD_ERANGE;
+    if (n > a1) return -PINGUIN_ERANGE;
     memcpy(G(a0), p->cwd, n);
     return (long)n;
 }
 
-static long change_dir(struct md_proc *p, const char *abs) {
+static long change_dir(struct pinguin_proc *p, const char *abs) {
     struct stat st;
-    if (fstatat(p->root_fd, md_vfs_host_rel(abs), &st, 0)) return HOSTERR();
-    if (!S_ISDIR(st.st_mode)) return -MD_ENOTDIR;
+    if (fstatat(p->root_fd, pinguin_vfs_host_rel(abs), &st, 0)) return HOSTERR();
+    if (!S_ISDIR(st.st_mode)) return -PINGUIN_ENOTDIR;
     snprintf(p->cwd, sizeof(p->cwd), "%s", abs);
     return 0;
 }
 
 SYS(chdir) {
     UNUSED_ARGS;
-    char abs[MD_PATH_MAX];
-    int r = resolve(ctx, (uint64_t)(int64_t)MD_AT_FDCWD, a0, MD_FOLLOW_LAST, abs);
+    char abs[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, (uint64_t)(int64_t)PINGUIN_AT_FDCWD, a0, PINGUIN_FOLLOW_LAST, abs);
     return r ? r : change_dir(PROC(ctx), abs);
 }
 
 SYS(fchdir) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    long r = f->guest_path ? change_dir(PROC(ctx), f->guest_path) : -MD_ENOTDIR;
-    md_file_unref(f);
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
+    long r = f->guest_path ? change_dir(PROC(ctx), f->guest_path) : -PINGUIN_ENOTDIR;
+    pinguin_file_unref(f);
     return r;
 }
 
@@ -558,9 +558,9 @@ struct linux_dirent64 { uint64_t ino; int64_t off; uint16_t reclen; uint8_t type
 
 SYS(getdents64) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    if (f->kind == MD_FILE_PROC && f->synthetic_dir) {
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
+    if (f->kind == PINGUIN_FILE_PROC && f->synthetic_dir) {
         char *out = G(a1);
         size_t used = 0;
         while (f->offset < f->synthetic_len) {
@@ -569,7 +569,7 @@ SYS(getdents64) {
             size_t name_len = end ? (size_t)(end - name) : f->synthetic_len - f->offset;
             size_t reclen = (offsetof(struct linux_dirent64, name) + name_len + 1 + 7) & ~(size_t)7;
             if (used + reclen > a2) {
-                if (!used) { md_file_unref(f); return -MD_EINVAL; }
+                if (!used) { pinguin_file_unref(f); return -PINGUIN_EINVAL; }
                 break;
             }
             struct linux_dirent64 *e = (struct linux_dirent64 *)(out + used);
@@ -583,14 +583,14 @@ SYS(getdents64) {
             used += reclen;
             f->offset += name_len + 1;
         }
-        md_file_unref(f);
+        pinguin_file_unref(f);
         return (long)used;
     }
-    if (f->kind != MD_FILE_HOST) { md_file_unref(f); return -MD_ENOTDIR; }
+    if (f->kind != PINGUIN_FILE_HOST) { pinguin_file_unref(f); return -PINGUIN_ENOTDIR; }
     if (!f->dir) {
         int dup_fd = dup(f->host_fd);
         f->dir = dup_fd >= 0 ? fdopendir(dup_fd) : NULL;
-        if (!f->dir) { long e = HOSTERR(); if (dup_fd >= 0) close(dup_fd); md_file_unref(f); return e; }
+        if (!f->dir) { long e = HOSTERR(); if (dup_fd >= 0) close(dup_fd); pinguin_file_unref(f); return e; }
     }
     char *out = G(a1);
     size_t used = 0;
@@ -602,7 +602,7 @@ SYS(getdents64) {
         size_t reclen = (offsetof(struct linux_dirent64, name) + name_len + 1 + 7) & ~(size_t)7;
         if (used + reclen > a2) {
             seekdir(f->dir, pos);
-            if (!used) { md_file_unref(f); return -MD_EINVAL; }
+            if (!used) { pinguin_file_unref(f); return -PINGUIN_EINVAL; }
             break;
         }
         struct linux_dirent64 *e = (struct linux_dirent64 *)(out + used);
@@ -613,21 +613,21 @@ SYS(getdents64) {
         memcpy(e->name, d->d_name, name_len + 1);
         used += reclen;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return (long)used;
 }
 
 SYS(mkdirat) {
     UNUSED_ARGS;
-    char abs[MD_PATH_MAX];
+    char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
-    return mkdirat(root_fd(ctx), md_vfs_host_rel(abs), (mode_t)(a2 & 07777 & ~PROC(ctx)->umask)) ? HOSTERR() : 0;
+    return mkdirat(root_fd(ctx), pinguin_vfs_host_rel(abs), (mode_t)(a2 & 07777 & ~PROC(ctx)->umask)) ? HOSTERR() : 0;
 }
 
 SYS(mknodat) {
     UNUSED_ARGS;
-    char abs[MD_PATH_MAX];
+    char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
     mode_t mode = (mode_t)(a2 & 07777 & ~PROC(ctx)->umask);
@@ -635,85 +635,85 @@ SYS(mknodat) {
     case S_IFIFO:
 #ifdef __APPLE__
         if (__builtin_available(iOS 16.0, macOS 13.0, *))
-            return mkfifoat(root_fd(ctx), md_vfs_host_rel(abs), mode) ? HOSTERR() : 0;
-        return -MD_EPERM;
+            return mkfifoat(root_fd(ctx), pinguin_vfs_host_rel(abs), mode) ? HOSTERR() : 0;
+        return -PINGUIN_EPERM;
 #else
-        return mkfifoat(root_fd(ctx), md_vfs_host_rel(abs), mode) ? HOSTERR() : 0;
+        return mkfifoat(root_fd(ctx), pinguin_vfs_host_rel(abs), mode) ? HOSTERR() : 0;
 #endif
     case 0:
     case S_IFREG: {
-        int fd = openat(root_fd(ctx), md_vfs_host_rel(abs), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode);
+        int fd = openat(root_fd(ctx), pinguin_vfs_host_rel(abs), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode);
         if (fd < 0) return HOSTERR();
         close(fd);
         return 0;
     }
     default:
-        return -MD_EPERM;
+        return -PINGUIN_EPERM;
     }
 }
 
 SYS(unlinkat) {
     UNUSED_ARGS;
-    char abs[MD_PATH_MAX];
+    char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
-    if (unlinkat(root_fd(ctx), md_vfs_host_rel(abs), (a2 & MD_AT_REMOVEDIR) ? AT_REMOVEDIR : 0)) {
+    if (unlinkat(root_fd(ctx), pinguin_vfs_host_rel(abs), (a2 & PINGUIN_AT_REMOVEDIR) ? AT_REMOVEDIR : 0)) {
         // Darwin answers EPERM for unlinking a directory where Linux answers EISDIR, which programs (Steam's file
         // code) take as "remove it as a directory".
         struct stat st;
-        if (errno == EPERM && !(a2 & MD_AT_REMOVEDIR) &&
-            !fstatat(root_fd(ctx), md_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode))
-            return -MD_EISDIR;
+        if (errno == EPERM && !(a2 & PINGUIN_AT_REMOVEDIR) &&
+            !fstatat(root_fd(ctx), pinguin_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode))
+            return -PINGUIN_EISDIR;
         return HOSTERR();
     }
-    if (!(a2 & MD_AT_REMOVEDIR)) md_net_unlinked(abs);
+    if (!(a2 & PINGUIN_AT_REMOVEDIR)) pinguin_net_unlinked(abs);
     return 0;
 }
 
 SYS(renameat2) {
     UNUSED_ARGS;
-    if (a4) return -MD_EINVAL;
-    char from[MD_PATH_MAX], to[MD_PATH_MAX];
+    if (a4) return -PINGUIN_EINVAL;
+    char from[PINGUIN_PATH_MAX], to[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, from);
     if (!r) r = resolve(ctx, a2, a3, 0, to);
     if (r) return r;
-    return renameat(root_fd(ctx), md_vfs_host_rel(from), root_fd(ctx), md_vfs_host_rel(to)) ? HOSTERR() : 0;
+    return renameat(root_fd(ctx), pinguin_vfs_host_rel(from), root_fd(ctx), pinguin_vfs_host_rel(to)) ? HOSTERR() : 0;
 }
 
 SYS(renameat) { return sys_renameat2(ctx, a0, a1, a2, a3, 0, a5); }
 
 SYS(symlinkat) {
     UNUSED_ARGS;
-    char abs[MD_PATH_MAX];
+    char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a1, a2, 0, abs);
     if (r) return r;
-    return symlinkat(G(a0), root_fd(ctx), md_vfs_host_rel(abs)) ? HOSTERR() : 0;
+    return symlinkat(G(a0), root_fd(ctx), pinguin_vfs_host_rel(abs)) ? HOSTERR() : 0;
 }
 
 SYS(linkat) {
     UNUSED_ARGS;
-    char from[MD_PATH_MAX], to[MD_PATH_MAX];
-    int r = resolve(ctx, a0, a1, (a4 & MD_AT_SYMLINK_FOLLOW) ? MD_FOLLOW_LAST : 0, from);
+    char from[PINGUIN_PATH_MAX], to[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (a4 & PINGUIN_AT_SYMLINK_FOLLOW) ? PINGUIN_FOLLOW_LAST : 0, from);
     if (!r) r = resolve(ctx, a2, a3, 0, to);
     if (r) return r;
-    return linkat(root_fd(ctx), md_vfs_host_rel(from), root_fd(ctx), md_vfs_host_rel(to), 0) ? HOSTERR() : 0;
+    return linkat(root_fd(ctx), pinguin_vfs_host_rel(from), root_fd(ctx), pinguin_vfs_host_rel(to), 0) ? HOSTERR() : 0;
 }
 
 SYS(ftruncate) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    long r = f->kind == MD_FILE_HOST ? (ftruncate(f->host_fd, (off_t)a1) ? HOSTERR() : 0) : -MD_EINVAL;
-    md_file_unref(f);
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
+    long r = f->kind == PINGUIN_FILE_HOST ? (ftruncate(f->host_fd, (off_t)a1) ? HOSTERR() : 0) : -PINGUIN_EINVAL;
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(truncate) {
     UNUSED_ARGS;
-    char abs[MD_PATH_MAX];
-    int r = resolve(ctx, (uint64_t)(int64_t)MD_AT_FDCWD, a0, MD_FOLLOW_LAST, abs);
+    char abs[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, (uint64_t)(int64_t)PINGUIN_AT_FDCWD, a0, PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
-    int fd = openat(root_fd(ctx), md_vfs_host_rel(abs), O_WRONLY | O_CLOEXEC);
+    int fd = openat(root_fd(ctx), pinguin_vfs_host_rel(abs), O_WRONLY | O_CLOEXEC);
     if (fd < 0) return HOSTERR();
     r = ftruncate(fd, (off_t)a1) ? HOSTERR() : 0;
     close(fd);
@@ -722,35 +722,35 @@ SYS(truncate) {
 
 SYS(fchmod) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    long r = f->kind == MD_FILE_HOST ? (fchmod(f->host_fd, (mode_t)(a1 & 07777)) ? HOSTERR() : 0) : 0;
-    md_file_unref(f);
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
+    long r = f->kind == PINGUIN_FILE_HOST ? (fchmod(f->host_fd, (mode_t)(a1 & 07777)) ? HOSTERR() : 0) : 0;
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(fchmodat) {
     UNUSED_ARGS;
-    char abs[MD_PATH_MAX];
-    int r = resolve(ctx, a0, a1, MD_FOLLOW_LAST, abs);
+    char abs[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, a0, a1, PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
-    return fchmodat(root_fd(ctx), md_vfs_host_rel(abs), (mode_t)(a2 & 07777), 0) ? HOSTERR() : 0;
+    return fchmodat(root_fd(ctx), pinguin_vfs_host_rel(abs), (mode_t)(a2 & 07777), 0) ? HOSTERR() : 0;
 }
 
 SYS(fchownat) {
     UNUSED_ARGS;
-    char abs[MD_PATH_MAX];
-    int r = resolve(ctx, a0, a1, (a4 & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    char abs[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (a4 & PINGUIN_AT_SYMLINK_NOFOLLOW) ? 0 : PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
     struct stat st;
-    return fstatat(root_fd(ctx), md_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW) ? HOSTERR() : 0;
+    return fstatat(root_fd(ctx), pinguin_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW) ? HOSTERR() : 0;
 }
 
-SYS(fchown) { UNUSED_ARGS; struct md_file *f = md_fd_get(PROC(ctx), (int)a0); if (!f) return -MD_EBADF; md_file_unref(f); return 0; }
+SYS(fchown) { UNUSED_ARGS; struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0); if (!f) return -PINGUIN_EBADF; pinguin_file_unref(f); return 0; }
 
 SYS(utimensat) {
     UNUSED_ARGS;
-    const struct md_linux_timespec *t = G(a2);
+    const struct pinguin_linux_timespec *t = G(a2);
     struct timespec ts[2];
     if (t) {
         for (int i = 0; i < 2; i++) {
@@ -759,21 +759,21 @@ SYS(utimensat) {
         }
     }
     if (!a1) {
-        struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-        if (!f) return -MD_EBADF;
-        long r = f->kind == MD_FILE_HOST ? (futimens(f->host_fd, t ? ts : NULL) ? HOSTERR() : 0) : 0;
-        md_file_unref(f);
+        struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+        if (!f) return -PINGUIN_EBADF;
+        long r = f->kind == PINGUIN_FILE_HOST ? (futimens(f->host_fd, t ? ts : NULL) ? HOSTERR() : 0) : 0;
+        pinguin_file_unref(f);
         return r;
     }
-    char abs[MD_PATH_MAX];
-    int r = resolve(ctx, a0, a1, (a3 & MD_AT_SYMLINK_NOFOLLOW) ? 0 : MD_FOLLOW_LAST, abs);
+    char abs[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, a0, a1, (a3 & PINGUIN_AT_SYMLINK_NOFOLLOW) ? 0 : PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
-    return utimensat(root_fd(ctx), md_vfs_host_rel(abs), t ? ts : NULL, AT_SYMLINK_NOFOLLOW) ? HOSTERR() : 0;
+    return utimensat(root_fd(ctx), pinguin_vfs_host_rel(abs), t ? ts : NULL, AT_SYMLINK_NOFOLLOW) ? HOSTERR() : 0;
 }
 
 SYS(umask) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     uint32_t old = p->umask;
     p->umask = (uint32_t)a0 & 0777;
     return old;
@@ -783,17 +783,17 @@ SYS(umask) {
 
 SYS(dup) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    return md_fd_install(PROC(ctx), f, 0, false);
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
+    return pinguin_fd_install(PROC(ctx), f, 0, false);
 }
 
 SYS(dup3) {
     UNUSED_ARGS;
-    if (a0 == a1) return -MD_EINVAL;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
-    return md_fd_install_at(PROC(ctx), f, (int)a1, a2 & MD_O_CLOEXEC);
+    if (a0 == a1) return -PINGUIN_EINVAL;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
+    return pinguin_fd_install_at(PROC(ctx), f, (int)a1, a2 & PINGUIN_O_CLOEXEC);
 }
 
 enum { F_DUPFD_L = 0, F_GETFD_L = 1, F_SETFD_L = 2, F_GETFL_L = 3, F_SETFL_L = 4, F_GETLK_L = 5, F_SETLK_L = 6,
@@ -802,15 +802,15 @@ enum { F_DUPFD_L = 0, F_GETFD_L = 1, F_SETFD_L = 2, F_GETFL_L = 3, F_SETFL_L = 4
 
 SYS(fcntl) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     int fd = (int)a0;
-    struct md_file *f = md_fd_get(p, fd);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(p, fd);
+    if (!f) return -PINGUIN_EBADF;
     long r = 0;
     switch ((int)a1) {
     case F_DUPFD_L:
     case F_DUPFD_CLOEXEC_L:
-        return md_fd_install(p, f, (int)a2, a1 == F_DUPFD_CLOEXEC_L);
+        return pinguin_fd_install(p, f, (int)a2, a1 == F_DUPFD_CLOEXEC_L);
     case F_GETFD_L:
         pthread_mutex_lock(&p->fds->lock);
         r = p->fds->cloexec[fd] ? 1 : 0;
@@ -825,20 +825,20 @@ SYS(fcntl) {
         r = f->status_flags;
         break;
     case F_SETFL_L: {
-        int keep = MD_O_APPEND | MD_O_NONBLOCK;
+        int keep = PINGUIN_O_APPEND | PINGUIN_O_NONBLOCK;
         f->status_flags = (f->status_flags & ~keep) | ((int)a2 & keep);
-        if (f->kind == MD_FILE_HOST && f->host_fd >= 0 &&
-            f->device != MD_DEVICE_SND_PCM && f->device != MD_DEVICE_SND_CTL) {
+        if (f->kind == PINGUIN_FILE_HOST && f->host_fd >= 0 &&
+            f->device != PINGUIN_DEVICE_SND_PCM && f->device != PINGUIN_DEVICE_SND_CTL) {
             int host = fcntl(f->host_fd, F_GETFL);
-            host = (a2 & MD_O_APPEND) ? host | O_APPEND : host & ~O_APPEND;
-            host = (a2 & MD_O_NONBLOCK) ? host | O_NONBLOCK : host & ~O_NONBLOCK;
+            host = (a2 & PINGUIN_O_APPEND) ? host | O_APPEND : host & ~O_APPEND;
+            host = (a2 & PINGUIN_O_NONBLOCK) ? host | O_NONBLOCK : host & ~O_NONBLOCK;
             fcntl(f->host_fd, F_SETFL, host);
         }
         break;
     }
     case F_GETLK_L:
     case F_OFD_GETLK_L: {
-        int16_t *type = G(md_mm_low_to_host(p, a2));
+        int16_t *type = G(pinguin_mm_low_to_host(p, a2));
         *type = 2;  // F_UNLCK
         break;
     }
@@ -855,29 +855,29 @@ SYS(fcntl) {
         r = 0;
         break;
     default:
-        r = -MD_EINVAL;
+        r = -PINGUIN_EINVAL;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 // BSD locks on the host file. A blocking request polls in slices so signals and exit_group still end the wait.
 SYS(flock) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     long r = 0;
-    if (f->kind == MD_FILE_HOST) {
+    if (f->kind == PINGUIN_FILE_HOST) {
         int op = (int)a1 & (LOCK_SH | LOCK_EX | LOCK_UN);
         for (;;) {
             if (!flock(f->host_fd, op | LOCK_NB)) { r = 0; break; }
             if (errno != EWOULDBLOCK || (a1 & LOCK_NB) || (op & LOCK_UN)) { r = HOSTERR(); break; }
-            r = md_signal_interrupt_check();
+            r = pinguin_signal_interrupt_check();
             if (r) break;
             usleep(20 * 1000);
         }
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
@@ -886,21 +886,21 @@ SYS(memfd_create) {
     UNUSED_ARGS;
     const char *tmp = getenv("TMPDIR");
     char path[1024];
-    snprintf(path, sizeof(path), "%s/md-memfd-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    snprintf(path, sizeof(path), "%s/pinguin-memfd-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     int fd = mkstemp(path);
     if (fd < 0) return HOSTERR();
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     char guest_path[300];
     snprintf(guest_path, sizeof(guest_path), "/memfd:%.250s (deleted)", (const char *)G(a0));
-    struct md_file *f = md_file_host(fd, 2, guest_path);
-    if (!f) { close(fd); unlink(path); return -MD_ENOMEM; }
+    struct pinguin_file *f = pinguin_file_host(fd, 2, guest_path);
+    if (!f) { close(fd); unlink(path); return -PINGUIN_ENOMEM; }
 #ifdef __APPLE__
     // Darwin has no /proc/self/fd: reopening the file (read-only shared memory) goes through its path.
     f->unlink_path = strdup(path);
 #else
     unlink(path);
 #endif
-    return md_fd_install(PROC(ctx), f, 0, a1 & 1);  // MFD_CLOEXEC
+    return pinguin_fd_install(PROC(ctx), f, 0, a1 & 1);  // MFD_CLOEXEC
 }
 
 enum { TCGETS_L = 0x5401, TIOCGWINSZ_L = 0x5413, TIOCGPGRP_L = 0x540f, TIOCSPGRP_L = 0x5410, FIONREAD_L = 0x541b,
@@ -908,35 +908,35 @@ enum { TCGETS_L = 0x5401, TIOCGWINSZ_L = 0x5413, TIOCGPGRP_L = 0x540f, TIOCSPGRP
 
 SYS(ioctl) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
-    a2 = md_mm_low_to_host(p, a2);
-    struct md_file *f = md_fd_get(p, (int)a0);
-    if (!f) return -MD_EBADF;
-    long r = -MD_ENOTTY;
-    if (f->device == MD_DEVICE_GAMEPAD && (((unsigned)a1 >> 8) & 0xff) == 'E') {
-        r = md_gamepad_ioctl((unsigned)a1, G(a2));
-        md_file_unref(f);
+    struct pinguin_proc *p = PROC(ctx);
+    a2 = pinguin_mm_low_to_host(p, a2);
+    struct pinguin_file *f = pinguin_fd_get(p, (int)a0);
+    if (!f) return -PINGUIN_EBADF;
+    long r = -PINGUIN_ENOTTY;
+    if (f->device == PINGUIN_DEVICE_GAMEPAD && (((unsigned)a1 >> 8) & 0xff) == 'E') {
+        r = pinguin_gamepad_ioctl((unsigned)a1, G(a2));
+        pinguin_file_unref(f);
         return r;
     }
-    if (f->device == MD_DEVICE_SND_PCM || f->device == MD_DEVICE_SND_CTL) {
-        r = f->device == MD_DEVICE_SND_PCM ? md_sound_pcm_ioctl(p, f, (unsigned)a1, G(a2))
-                                           : md_sound_ctl_ioctl(f, (unsigned)a1, G(a2));
-        md_file_unref(f);
+    if (f->device == PINGUIN_DEVICE_SND_PCM || f->device == PINGUIN_DEVICE_SND_CTL) {
+        r = f->device == PINGUIN_DEVICE_SND_PCM ? pinguin_sound_pcm_ioctl(p, f, (unsigned)a1, G(a2))
+                                           : pinguin_sound_ctl_ioctl(f, (unsigned)a1, G(a2));
+        pinguin_file_unref(f);
         return r;
     }
     switch ((unsigned)a1) {
     case FIONREAD_L:
-        if (f->kind == MD_FILE_PIPE_READ) { *(int *)G(a2) = (int)md_pipe_available(f->pipe); r = 0; }
-        else if (f->kind == MD_FILE_HOST) {
+        if (f->kind == PINGUIN_FILE_PIPE_READ) { *(int *)G(a2) = (int)pinguin_pipe_available(f->pipe); r = 0; }
+        else if (f->kind == PINGUIN_FILE_HOST) {
             struct stat st;
             off_t pos = lseek(f->host_fd, 0, SEEK_CUR);
             if (!fstat(f->host_fd, &st) && pos >= 0) { *(int *)G(a2) = (int)(st.st_size - pos); r = 0; }
         }
         break;
     case FIONBIO_L:
-        if (*(int *)G(a2)) f->status_flags |= MD_O_NONBLOCK; else f->status_flags &= ~MD_O_NONBLOCK;
-        if (f->kind == MD_FILE_HOST && f->host_fd >= 0 &&
-            f->device != MD_DEVICE_SND_PCM && f->device != MD_DEVICE_SND_CTL) {
+        if (*(int *)G(a2)) f->status_flags |= PINGUIN_O_NONBLOCK; else f->status_flags &= ~PINGUIN_O_NONBLOCK;
+        if (f->kind == PINGUIN_FILE_HOST && f->host_fd >= 0 &&
+            f->device != PINGUIN_DEVICE_SND_PCM && f->device != PINGUIN_DEVICE_SND_CTL) {
             int host = fcntl(f->host_fd, F_GETFL);
             fcntl(f->host_fd, F_SETFL, *(int *)G(a2) ? host | O_NONBLOCK : host & ~O_NONBLOCK);
         }
@@ -952,26 +952,26 @@ SYS(ioctl) {
     default:
         break;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(pipe2) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
-    struct md_pipe *pipe = md_pipe_new();
-    if (!pipe) return -MD_ENOMEM;
-    struct md_file *r = md_file_host(-1, MD_O_ACCMODE & 0, NULL), *w = md_file_host(-1, 1, NULL);
-    if (!r || !w) return -MD_ENOMEM;
-    r->kind = MD_FILE_PIPE_READ;
-    w->kind = MD_FILE_PIPE_WRITE;
+    struct pinguin_proc *p = PROC(ctx);
+    struct pinguin_pipe *pipe = pinguin_pipe_new();
+    if (!pipe) return -PINGUIN_ENOMEM;
+    struct pinguin_file *r = pinguin_file_host(-1, PINGUIN_O_ACCMODE & 0, NULL), *w = pinguin_file_host(-1, 1, NULL);
+    if (!r || !w) return -PINGUIN_ENOMEM;
+    r->kind = PINGUIN_FILE_PIPE_READ;
+    w->kind = PINGUIN_FILE_PIPE_WRITE;
     r->pipe = w->pipe = pipe;
-    r->status_flags |= (int)a1 & MD_O_NONBLOCK;
-    w->status_flags |= (int)a1 & MD_O_NONBLOCK;
-    int rfd = md_fd_install(p, r, 0, a1 & MD_O_CLOEXEC);
-    if (rfd < 0) { md_file_unref(w); return rfd; }
-    int wfd = md_fd_install(p, w, 0, a1 & MD_O_CLOEXEC);
-    if (wfd < 0) { md_fd_close(p, rfd); return wfd; }
+    r->status_flags |= (int)a1 & PINGUIN_O_NONBLOCK;
+    w->status_flags |= (int)a1 & PINGUIN_O_NONBLOCK;
+    int rfd = pinguin_fd_install(p, r, 0, a1 & PINGUIN_O_CLOEXEC);
+    if (rfd < 0) { pinguin_file_unref(w); return rfd; }
+    int wfd = pinguin_fd_install(p, w, 0, a1 & PINGUIN_O_CLOEXEC);
+    if (wfd < 0) { pinguin_fd_close(p, rfd); return wfd; }
     int *fds = G(a0);
     fds[0] = rfd;
     fds[1] = wfd;
@@ -982,39 +982,39 @@ SYS(pipe2) {
 
 // True when only other guest threads can make fd ready: in-layer pipes and guest FIFOs, not host sockets or
 // terminals. Waits on such fds alone take part in deadlock detection.
-bool md_fd_guest_only(struct md_proc *p, int fd) {
-    struct md_file *f = md_fd_get(p, fd);
+bool pinguin_fd_guest_only(struct pinguin_proc *p, int fd) {
+    struct pinguin_file *f = pinguin_fd_get(p, fd);
     if (!f) return true;
-    bool only = f->kind == MD_FILE_PIPE_READ || f->kind == MD_FILE_PIPE_WRITE || f->fifo_end;
-    md_file_unref(f);
+    bool only = f->kind == PINGUIN_FILE_PIPE_READ || f->kind == PINGUIN_FILE_PIPE_WRITE || f->fifo_end;
+    pinguin_file_unref(f);
     return only;
 }
 
-int md_poll_file(struct md_proc *p, int fd, short events, bool *bad) {
-    struct md_file *f = md_fd_get(p, fd);
+int pinguin_poll_file(struct pinguin_proc *p, int fd, short events, bool *bad) {
+    struct pinguin_file *f = pinguin_fd_get(p, fd);
     *bad = !f;
     if (!f) return 0x20;  // POLLNVAL
     int r = 0;
-    if (f->kind == MD_FILE_PIPE_READ || f->kind == MD_FILE_PIPE_WRITE) {
-        r = md_pipe_poll(f->pipe, f->kind == MD_FILE_PIPE_WRITE);
-    } else if (f->kind == MD_FILE_PROC) {
+    if (f->kind == PINGUIN_FILE_PIPE_READ || f->kind == PINGUIN_FILE_PIPE_WRITE) {
+        r = pinguin_pipe_poll(f->pipe, f->kind == PINGUIN_FILE_PIPE_WRITE);
+    } else if (f->kind == PINGUIN_FILE_PROC) {
         r = 1 | 4;
     } else {
         struct pollfd pfd = {f->host_fd, (short)(events & (POLLIN | POLLOUT | POLLPRI)), 0};
         if (poll(&pfd, 1, 0) > 0) r = pfd.revents;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r & (events | 0x8 | 0x10 | 0x20);
 }
 
 // The host fd behind a guest fd that host poll() can wait on, or -1 (in-layer pipes, /proc files, epoll objects).
-int md_fd_host_pollable(struct md_proc *p, int fd) {
-    struct md_file *f = md_fd_get(p, fd);
+int pinguin_fd_host_pollable(struct pinguin_proc *p, int fd) {
+    struct pinguin_file *f = pinguin_fd_get(p, fd);
     if (!f) return -1;
-    bool pollable = f->kind != MD_FILE_PIPE_READ && f->kind != MD_FILE_PIPE_WRITE && f->kind != MD_FILE_PROC &&
-                    f->kind != MD_FILE_OBJECT;
+    bool pollable = f->kind != PINGUIN_FILE_PIPE_READ && f->kind != PINGUIN_FILE_PIPE_WRITE && f->kind != PINGUIN_FILE_PROC &&
+                    f->kind != PINGUIN_FILE_OBJECT;
     int host = pollable ? f->host_fd : -1;
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return host;
 }
 
@@ -1023,7 +1023,7 @@ int md_fd_host_pollable(struct md_proc *p, int fd) {
 // dozens of these waits). In-layer pipes and signals are checked again after each pause. After a wake-up that the
 // caller did not count as ready (a hang-up it did not ask for, say), the next pause is a plain sleep, so a host fd
 // stuck in that state cannot turn the wait into a spin.
-void md_poll_pause(struct pollfd *host, int count, bool *woke) {
+void pinguin_poll_pause(struct pollfd *host, int count, bool *woke) {
     if (count > 0 && !*woke) {
         *woke = poll(host, (nfds_t)count, 2) > 0;
         return;
@@ -1035,7 +1035,7 @@ void md_poll_pause(struct pollfd *host, int count, bool *woke) {
 
 struct linux_pollfd { int32_t fd; int16_t events, revents; };
 
-static int64_t deadline_ns(const struct md_linux_timespec *t) {
+static int64_t deadline_ns(const struct pinguin_linux_timespec *t) {
     if (!t) return -1;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1051,15 +1051,15 @@ static bool past(int64_t deadline) {
 
 SYS(ppoll) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     struct linux_pollfd *fds = G(a0);
     int64_t deadline = deadline_ns(G(a2));
     bool guest_only = true;
-    for (uint64_t i = 0; i < a1; i++) if (fds[i].fd >= 0 && !md_fd_guest_only(p, fds[i].fd)) guest_only = false;
+    for (uint64_t i = 0; i < a1; i++) if (fds[i].fd >= 0 && !pinguin_fd_guest_only(p, fds[i].fd)) guest_only = false;
     struct pollfd host[64];
     int nhost = 0;
     for (uint64_t i = 0; i < a1 && nhost < 64; i++) {
-        int h = fds[i].fd >= 0 ? md_fd_host_pollable(p, fds[i].fd) : -1;
+        int h = fds[i].fd >= 0 ? pinguin_fd_host_pollable(p, fds[i].fd) : -1;
         if (h >= 0) host[nhost++] = (struct pollfd){h, (short)(fds[i].events & (POLLIN | POLLOUT | POLLPRI)), 0};
     }
     bool woke = false;
@@ -1067,20 +1067,20 @@ SYS(ppoll) {
         int ready = 0;
         for (uint64_t i = 0; i < a1; i++) {
             bool bad;
-            fds[i].revents = fds[i].fd < 0 ? 0 : (int16_t)md_poll_file(p, fds[i].fd, fds[i].events, &bad);
+            fds[i].revents = fds[i].fd < 0 ? 0 : (int16_t)pinguin_poll_file(p, fds[i].fd, fds[i].events, &bad);
             if (fds[i].revents) ready++;
         }
-        if (ready || past(deadline) || (a2 && !((struct md_linux_timespec *)G(a2))->tv_sec && !((struct md_linux_timespec *)G(a2))->tv_nsec))
+        if (ready || past(deadline) || (a2 && !((struct pinguin_linux_timespec *)G(a2))->tv_sec && !((struct pinguin_linux_timespec *)G(a2))->tv_nsec))
             return ready;
-        int r = a2 || !guest_only ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = a2 || !guest_only ? pinguin_signal_interrupt_check() : pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
         if (r) return r;
-        md_poll_pause(host, nhost, &woke);
+        pinguin_poll_pause(host, nhost, &woke);
     }
 }
 
 SYS(pselect6) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
+    struct pinguin_proc *p = PROC(ctx);
     int n = (int)a0;
     uint64_t *in = G(a1), *out = G(a2), *ex = G(a3);
     uint64_t want_in[16] = {0}, want_out[16] = {0};
@@ -1091,7 +1091,7 @@ SYS(pselect6) {
     int64_t deadline = deadline_ns(G(a4));
     bool guest_only = true;
     for (int i = 0; i < n && i < 1024; i++)
-        if (((want_in[i / 64] | want_out[i / 64]) >> (i % 64) & 1) && !md_fd_guest_only(p, i)) guest_only = false;
+        if (((want_in[i / 64] | want_out[i / 64]) >> (i % 64) & 1) && !pinguin_fd_guest_only(p, i)) guest_only = false;
     // The guest's sets are written only when the call succeeds: on EINTR (or EBADF) Linux leaves them unchanged,
     // and programs retry with the same sets. Clearing not-ready bits before an interrupted return left xdemineur
     // selecting on nothing once a signal had come in before its X server's events.
@@ -1100,7 +1100,7 @@ SYS(pselect6) {
     int nhost = 0;
     for (int i = 0; i < n && i < 1024 && nhost < 64; i++) {
         bool wi = want_in[i / 64] >> (i % 64) & 1, wo = want_out[i / 64] >> (i % 64) & 1;
-        int h = wi || wo ? md_fd_host_pollable(p, i) : -1;
+        int h = wi || wo ? pinguin_fd_host_pollable(p, i) : -1;
         if (h >= 0) host[nhost++] = (struct pollfd){h, (short)((wi ? POLLIN : 0) | (wo ? POLLOUT : 0)), 0};
     }
     bool woke = false;
@@ -1111,21 +1111,21 @@ SYS(pselect6) {
             bool bad;
             bool wi = want_in[i / 64] >> (i % 64) & 1, wo = want_out[i / 64] >> (i % 64) & 1;
             if (!wi && !wo) continue;
-            int ev = md_poll_file(p, i, (short)((wi ? 1 : 0) | (wo ? 4 : 0)), &bad);
-            if (bad) return -MD_EBADF;
+            int ev = pinguin_poll_file(p, i, (short)((wi ? 1 : 0) | (wo ? 4 : 0)), &bad);
+            if (bad) return -PINGUIN_EBADF;
             if (wi && in && (ev & (1 | 0x10))) { got_in[i / 64] |= 1ull << (i % 64); ready++; }
             if (wo && out && (ev & 4)) { got_out[i / 64] |= 1ull << (i % 64); ready++; }
         }
-        const struct md_linux_timespec *t = G(a4);
+        const struct pinguin_linux_timespec *t = G(a4);
         if (ready || past(deadline) || (t && !t->tv_sec && !t->tv_nsec)) {
             if (in) memcpy(in, got_in, bytes);
             if (out) memcpy(out, got_out, bytes);
             if (ex) memset(ex, 0, bytes);
             return ready;
         }
-        int r = t || !guest_only ? md_signal_interrupt_check() : md_wait_interrupted ? md_wait_interrupted() : 0;
+        int r = t || !guest_only ? pinguin_signal_interrupt_check() : pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
         if (r) return r;
-        md_poll_pause(host, nhost, &woke);
+        pinguin_poll_pause(host, nhost, &woke);
     }
 }
 
@@ -1136,68 +1136,68 @@ SYS(fadvise64) { UNUSED_ARGS; return 0; }
 
 SYS(fallocate) {
     UNUSED_ARGS;
-    struct md_file *f = md_fd_get(PROC(ctx), (int)a0);
-    if (!f) return -MD_EBADF;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
+    if (!f) return -PINGUIN_EBADF;
     long r = 0;
-    if (f->kind == MD_FILE_HOST && !a1) {
+    if (f->kind == PINGUIN_FILE_HOST && !a1) {
         struct stat st;
         if (!fstat(f->host_fd, &st) && st.st_size < (off_t)(a2 + a3)) r = ftruncate(f->host_fd, (off_t)(a2 + a3)) ? HOSTERR() : 0;
     }
-    md_file_unref(f);
+    pinguin_file_unref(f);
     return r;
 }
 
 SYS(sendfile) {
     UNUSED_ARGS;
-    struct md_proc *p = PROC(ctx);
-    struct md_file *in = md_fd_get(p, (int)a1);
-    struct md_file *out = md_fd_get(p, (int)a0);
+    struct pinguin_proc *p = PROC(ctx);
+    struct pinguin_file *in = pinguin_fd_get(p, (int)a1);
+    struct pinguin_file *out = pinguin_fd_get(p, (int)a0);
     long total = 0;
-    if (!in || !out) total = -MD_EBADF;
+    if (!in || !out) total = -PINGUIN_EBADF;
     char buf[65536];
     int64_t *offset = G(a2);
     while (total >= 0 && (uint64_t)total < a3) {
         size_t want = a3 - (uint64_t)total < sizeof(buf) ? a3 - (uint64_t)total : sizeof(buf);
-        ssize_t n = offset && in->kind == MD_FILE_HOST ? pread(in->host_fd, buf, want, (off_t)*offset) : file_read(ctx, in, buf, want);
+        ssize_t n = offset && in->kind == PINGUIN_FILE_HOST ? pread(in->host_fd, buf, want, (off_t)*offset) : file_read(ctx, in, buf, want);
         if (n <= 0) { if (n < 0 && !total) total = n < 0 && offset ? HOSTERR() : n; break; }
         if (offset) *offset += n;
         ssize_t w = file_write(ctx, out, buf, (size_t)n);
         if (w < 0) { if (!total) total = w; break; }
         total += w;
     }
-    if (in) md_file_unref(in);
-    if (out) md_file_unref(out);
+    if (in) pinguin_file_unref(in);
+    if (out) pinguin_file_unref(out);
     return total;
 }
 
-SYS(copy_file_range) { UNUSED_ARGS; return -MD_EXDEV; }
+SYS(copy_file_range) { UNUSED_ARGS; return -PINGUIN_EXDEV; }
 
 // ---- extended attributes ----
 
 // Where a call acts: a host path inside the guest root (symlinks already resolved within it) or a descriptor's host
 // fd. The /proc and /dev files the layer makes up have no attributes.
 struct xattr_target {
-    char path[2 * MD_PATH_MAX];
-    struct md_file *file;
+    char path[2 * PINGUIN_PATH_MAX];
+    struct pinguin_file *file;
     bool virtual_file, by_fd;
 };
 
-static long xattr_open(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, struct xattr_target *t) {
-    struct md_proc *p = PROC(ctx);
+static long xattr_open(pinguin_ctx *ctx, uint64_t where, bool by_fd, bool follow, struct xattr_target *t) {
+    struct pinguin_proc *p = PROC(ctx);
     t->file = NULL;
     t->by_fd = by_fd;
     t->virtual_file = false;
     if (by_fd) {
-        t->file = md_fd_get(p, (int)where);
-        if (!t->file) return -MD_EBADF;
-        t->virtual_file = t->file->kind != MD_FILE_HOST || t->file->host_fd < 0 || t->file->object;
+        t->file = pinguin_fd_get(p, (int)where);
+        if (!t->file) return -PINGUIN_EBADF;
+        t->virtual_file = t->file->kind != PINGUIN_FILE_HOST || t->file->host_fd < 0 || t->file->object;
         return 0;
     }
-    char abs[MD_PATH_MAX];
-    int r = resolve(ctx, (uint64_t)MD_AT_FDCWD, where, follow ? MD_FOLLOW_LAST : 0, abs);
+    char abs[PINGUIN_PATH_MAX];
+    int r = resolve(ctx, (uint64_t)PINGUIN_AT_FDCWD, where, follow ? PINGUIN_FOLLOW_LAST : 0, abs);
     if (r) return r;
-    t->virtual_file = md_vfs_is_special(abs);
-    snprintf(t->path, sizeof(t->path), "%s/%s", p->root_path, md_vfs_host_rel(abs));
+    t->virtual_file = pinguin_vfs_is_special(abs);
+    snprintf(t->path, sizeof(t->path), "%s/%s", p->root_path, pinguin_vfs_host_rel(abs));
     return 0;
 }
 
@@ -1205,7 +1205,7 @@ static const char *xattr_path(const struct xattr_target *t) { return t->by_fd ? 
 static int xattr_fd(const struct xattr_target *t) { return t->by_fd ? t->file->host_fd : -1; }
 
 static long xattr_done(struct xattr_target *t, long r) {
-    if (t->file) md_file_unref(t->file);
+    if (t->file) pinguin_file_unref(t->file);
     return r;
 }
 
@@ -1215,39 +1215,39 @@ static bool linux_xattr_name(const char *name) {
            !strncmp(name, "system.", 7);
 }
 
-static long xattr_get(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name, void *value, size_t size) {
+static long xattr_get(pinguin_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name, void *value, size_t size) {
     struct xattr_target t;
     long r = xattr_open(ctx, where, by_fd, follow, &t);
     if (r) return r;
-    if (!linux_xattr_name(name)) return xattr_done(&t, -MD_EOPNOTSUPP);
-    if (t.virtual_file) return xattr_done(&t, -MD_ENODATA);
-    ssize_t n = md_host_getxattr(xattr_path(&t), xattr_fd(&t), name, size ? value : NULL, size);
+    if (!linux_xattr_name(name)) return xattr_done(&t, -PINGUIN_EOPNOTSUPP);
+    if (t.virtual_file) return xattr_done(&t, -PINGUIN_ENODATA);
+    ssize_t n = pinguin_host_getxattr(xattr_path(&t), xattr_fd(&t), name, size ? value : NULL, size);
     return xattr_done(&t, n < 0 ? HOSTERR() : n);
 }
 
-static long xattr_set(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name, const void *value,
+static long xattr_set(pinguin_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name, const void *value,
                       size_t size, int flags) {
     struct xattr_target t;
     long r = xattr_open(ctx, where, by_fd, follow, &t);
     if (r) return r;
-    if (!linux_xattr_name(name) || t.virtual_file) return xattr_done(&t, -MD_EOPNOTSUPP);
-    return xattr_done(&t, md_host_setxattr(xattr_path(&t), xattr_fd(&t), name, value, size, flags) ? HOSTERR() : 0);
+    if (!linux_xattr_name(name) || t.virtual_file) return xattr_done(&t, -PINGUIN_EOPNOTSUPP);
+    return xattr_done(&t, pinguin_host_setxattr(xattr_path(&t), xattr_fd(&t), name, value, size, flags) ? HOSTERR() : 0);
 }
 
-static long xattr_list(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, char *out, size_t size) {
+static long xattr_list(pinguin_ctx *ctx, uint64_t where, bool by_fd, bool follow, char *out, size_t size) {
     struct xattr_target t;
     long r = xattr_open(ctx, where, by_fd, follow, &t);
     if (r) return r;
     if (t.virtual_file) return xattr_done(&t, 0);
     char all[4096];
-    ssize_t n = md_host_listxattr(xattr_path(&t), xattr_fd(&t), all, sizeof(all));
+    ssize_t n = pinguin_host_listxattr(xattr_path(&t), xattr_fd(&t), all, sizeof(all));
     if (n < 0) return xattr_done(&t, HOSTERR());
     size_t len = 0;
     for (ssize_t at = 0; at < n; at += (ssize_t)strlen(all + at) + 1) {
         if (!linux_xattr_name(all + at)) continue;
         size_t k = strlen(all + at) + 1;
         if (size) {
-            if (len + k > size) return xattr_done(&t, -MD_ERANGE);
+            if (len + k > size) return xattr_done(&t, -PINGUIN_ERANGE);
             memcpy(out + len, all + at, k);
         }
         len += k;
@@ -1255,12 +1255,12 @@ static long xattr_list(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, cha
     return xattr_done(&t, (long)len);
 }
 
-static long xattr_remove(md_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name) {
+static long xattr_remove(pinguin_ctx *ctx, uint64_t where, bool by_fd, bool follow, const char *name) {
     struct xattr_target t;
     long r = xattr_open(ctx, where, by_fd, follow, &t);
     if (r) return r;
-    if (!linux_xattr_name(name) || t.virtual_file) return xattr_done(&t, -MD_EOPNOTSUPP);
-    return xattr_done(&t, md_host_removexattr(xattr_path(&t), xattr_fd(&t), name) ? HOSTERR() : 0);
+    if (!linux_xattr_name(name) || t.virtual_file) return xattr_done(&t, -PINGUIN_EOPNOTSUPP);
+    return xattr_done(&t, pinguin_host_removexattr(xattr_path(&t), xattr_fd(&t), name) ? HOSTERR() : 0);
 }
 
 SYS(setxattr) { UNUSED_ARGS; return xattr_set(ctx, a0, false, true, G(a1), G(a2), (size_t)a3, (int)a4); }
@@ -1276,7 +1276,7 @@ SYS(removexattr) { UNUSED_ARGS; return xattr_remove(ctx, a0, false, true, G(a1))
 SYS(lremovexattr) { UNUSED_ARGS; return xattr_remove(ctx, a0, false, false, G(a1)); }
 SYS(fremovexattr) { UNUSED_ARGS; return xattr_remove(ctx, a0, true, true, G(a1)); }
 
-void md_sys_init_fs(void) {
+void pinguin_sys_init_fs(void) {
     REG(5, setxattr); REG(6, lsetxattr); REG(7, fsetxattr); REG(8, getxattr); REG(9, lgetxattr);
     REG(10, fgetxattr); REG(11, listxattr); REG(12, llistxattr); REG(13, flistxattr); REG(14, removexattr);
     REG(15, lremovexattr); REG(16, fremovexattr);
