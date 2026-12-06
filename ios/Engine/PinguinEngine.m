@@ -23,8 +23,10 @@
 #include <archive_entry.h>
 #include <fcntl.h>
 #include <zlib.h>
+#include <limits.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1568,6 +1570,48 @@ static void release_metal_heap_texture(void *mtl_texture) {
                   }
                      line:line
                    attach:attach];
+}
+
+// A second Steam client finds the first through ~/.steam/steam.pipe, a FIFO the first one made (a real FIFO in the
+// root) and reads line by line. It writes its own command line there, each argument in single quotes, and exits; with
+// no arguments it writes its path and -foreground, and the first client brings its window up.
+- (BOOL)tellSteam:(NSString *)arguments {
+    NSString *pipe = [[self supportDirectory].path stringByAppendingPathComponent:@"NativeRoot/home/deck/.steam/steam.pipe"];
+    // Without a reader, opening for writing without blocking fails (ENXIO): no client is running.
+    int fd = open(pipe.fileSystemRepresentation, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || !S_ISFIFO(st.st_mode)) {
+        [self emit:[NSString stringWithFormat:@"steam: no client reads its pipe (%s)", fd < 0 ? strerror(errno) : "not a FIFO"]];
+        if (fd >= 0) close(fd);
+        return NO;
+    }
+    NSString *line = [NSString stringWithFormat:@"'/home/deck/.local/share/Steam/steamrtarm64/steam' %@\n", arguments];
+    NSData *bytes = [line dataUsingEncoding:NSUTF8StringEncoding];
+    // Up to PIPE_BUF a write lands whole, never mixed with another writer's.
+    ssize_t written = bytes.length <= PIPE_BUF ? write(fd, bytes.bytes, bytes.length) : -1;
+    int error = errno;
+    close(fd);
+    if (written != (ssize_t)bytes.length) {
+        [self emit:[NSString stringWithFormat:@"steam: could not write %@ to its pipe (%s)", arguments,
+                                               written < 0 ? strerror(error) : "too long"]];
+        return NO;
+    }
+    [self emit:[@"steam: handed the client " stringByAppendingString:arguments]];
+    return YES;
+}
+
+- (BOOL)openSteamURL:(NSString *)url {
+    // Quoted as the client quotes, which a URL needs no more than that: a quote in it would need escaping.
+    if (![url hasPrefix:@"steam://"] || [url containsString:@"'"] ||
+        [url rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+        [self emit:[@"steam: not a URL to pass on: " stringByAppendingString:url]];
+        return NO;
+    }
+    return [self tellSteam:[NSString stringWithFormat:@"'%@'", url]];
+}
+
+- (BOOL)showSteamWindow {
+    return [self tellSteam:@"-foreground"];
 }
 
 // Khronos's vkcube on the guest's Vulkan; the library logs the frame rate.

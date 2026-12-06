@@ -115,6 +115,12 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 @property(nonatomic, copy) NSArray<NSString *> *steamArguments;
 // Xtigervnc (at steamGeometry) with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// Hands a steam:// URL to the running Steam client, as `steam <url>` does on Linux when a client already runs: one
+// line in ~/.steam/steam.pipe. E.g. steam://rungameid/<appid>, steam://install/<appid>, steam://open/bigpicture,
+// steam://open/main. NO when no client reads the pipe, or the URL holds a single quote or a line break.
+- (BOOL)openSteamURL:(NSString *)url;
+// Has the running Steam client bring its window up, as a bare `steam` does on Linux (e.g. after -silent).
+- (BOOL)showSteamWindow;
 // Runs a small x86-64 program through the FEX-Emu that Steam installed, inside the guest root (NativeFEXTest.log).
 - (void)runFEXTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
 // Checks the guest's Vulkan on KosmicKrisp: lists the GPU and has it fill a buffer, then runs the PC's
