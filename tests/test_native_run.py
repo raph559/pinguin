@@ -79,6 +79,98 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"a b\n", result.stderr)
         self.assertEqual(result.returncode, 0)
 
+    def test_x86_binfmt_and_steam_compat_exec(self):
+        import shutil
+        from native_helpers import ROOT
+        base = ROOT / "tmp/md-exec-test"
+        if base.exists():
+            shutil.rmtree(base)
+        try:
+            (base / "FEX-Emu").mkdir(parents=True)
+            (base / "SteamLinuxRuntime_4").mkdir(parents=True)
+            (base / "My Game").mkdir(parents=True)
+            (base / "fex/usr/bin").mkdir(parents=True)
+            (base / "fexroot/lib64").mkdir(parents=True)
+            (base / "fexroot/lib64/ld-linux-x86-64.so.2").write_bytes(b"")
+
+            # Fake x86-64 (EM_X86_64=62) and i386 (EM_386=3) ELF headers.
+            elf64 = bytearray(64)
+            elf64[0:4] = b"\x7fELF"
+            elf64[4], elf64[5], elf64[18] = 2, 1, 62
+            elf32 = bytearray(64)
+            elf32[0:4] = b"\x7fELF"
+            elf32[4], elf32[5], elf32[18] = 1, 1, 3
+            game64 = base / "My Game/game.x86_64"
+            game32 = base / "My Game/game.x86"
+            game64.write_bytes(bytes(elf64))
+            game32.write_bytes(bytes(elf32))
+            game64.chmod(0o755)
+            game32.chmod(0o755)
+
+            # Dummy Steam compat tool targets (never executed because redirects intercept them).
+            for stub in (base / "FEX-Emu/fex-compat-tool", base / "SteamLinuxRuntime_4/_v2-entry-point"):
+                stub.write_text("#!/bin/sh\necho SHOULD_NOT_RUN\nexit 99\n")
+                stub.chmod(0o755)
+
+            # Copy real steam/compat-exec and steam/x86-exec scripts into the test root.
+            compat = base / "compat-exec"
+            x86exec = base / "x86-exec"
+            compat.write_bytes((NATIVE / "steam/compat-exec").read_bytes())
+            x86exec.write_bytes((NATIVE / "steam/x86-exec").read_bytes())
+            compat.chmod(0o755)
+            x86exec.chmod(0o755)
+
+            # Stub FEX binary that prints its received env and argv.
+            fake_fex = base / "fex/usr/bin/FEX"
+            fake_fex.write_text(
+                "#!/bin/bash\n"
+                "printf 'ROOTFS=%s\\nPRELOAD=%s\\nLIBS=%s\\nZINK=%s\\nARGS=' "
+                "\"$FEX_ROOTFS\" \"${LD_PRELOAD:-NONE}\" \"$LD_LIBRARY_PATH\" \"$ZINK_DEBUG\"\n"
+                "printf '[%s]' \"$@\"\n"
+                "printf '\\n'\n"
+            )
+            fake_fex.chmod(0o755)
+
+            host_env = {
+                "MD_NATIVE_X86_INTERP": "/tmp/md-exec-test/x86-exec",
+                "MD_NATIVE_EXEC_REDIRECT": (
+                    "/FEX-Emu/fex-compat-tool=/tmp/md-exec-test/compat-exec,"
+                    "/_v2-entry-point=/tmp/md-exec-test/compat-exec"
+                ),
+            }
+            guest_env = [
+                "MD_FEX_DIR=/tmp/md-exec-test/fex",
+                "MD_FEX_ROOTFS=/tmp/md-exec-test/fexroot",
+                "MD_PINGUIN_MESA=0",
+                "MD_PINGUIN_LOW_INPUT_LAG=1",
+                "LD_PRELOAD=/home/deck/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so:/custom/ok.so",
+                "LD_LIBRARY_PATH=/home/deck/.local/share/Steam/steamrtarm64:/home/deck/.local/share/Steam/steamrtarm64/panorama:/my/game/lib",
+            ]
+
+            # 1) Full Steam SLR4 + FEX-Emu launch chain -> spaces & args preserved, overlay & steamrtarm64 stripped.
+            res = run_guest(
+                ["/usr/bin/env", *guest_env,
+                 "/tmp/md-exec-test/FEX-Emu/fex-compat-tool", "waitforexitandrun", "--",
+                 "/tmp/md-exec-test/SteamLinuxRuntime_4/_v2-entry-point", "--verb=waitforexitandrun", "--",
+                 "/tmp/md-exec-test/My Game/game.x86_64", "--flag", "two words"],
+                host_env=host_env,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out = res.stdout.decode()
+            self.assertIn("ROOTFS=/tmp/md-exec-test/fexroot\n", out)
+            self.assertIn("PRELOAD=/custom/ok.so\n", out)
+            self.assertIn("LIBS=/tmp/md-exec-test/fex/usr/lib:/opt/pinguin/vk:/my/game/lib\n", out)
+            self.assertIn("ZINK=rp,flushsync\n", out)
+            self.assertIn("ARGS=[/tmp/md-exec-test/My Game/game.x86_64][--flag][two words]\n", out)
+
+            # 2) Direct "native" x86-64 and i386 execution via binfmt_misc (no compat wrapper).
+            for target_bin in ("/tmp/md-exec-test/My Game/game.x86_64", "/tmp/md-exec-test/My Game/game.x86"):
+                res2 = run_guest(["/usr/bin/env", *guest_env, target_bin, "arg1"], host_env=host_env)
+                self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+                self.assertIn(f"ARGS=[{target_bin}][arg1]\n", res2.stdout.decode())
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+
 
 class KillAllTests(unittest.TestCase):
     """md_native_kill_all (SIGUSR1 to mdlinux) ends every guest process, including ones blocked in waits, so an app

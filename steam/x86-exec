@@ -1,0 +1,95 @@
+#!/bin/bash
+# binfmt_misc-style launcher for x86-64 / i386 binaries executed directly from ARM64 (e.g. Steam games).
+# Invoked via md_native_set_x86_interp as: x86-exec <guest-x86-binary> <orig-args...>
+set -u
+
+FEX_DIR="${MD_FEX_DIR:-/home/deck/.pinguin-fex}"
+FEX_BIN="${FEX_DIR}/usr/bin/FEX"
+if [ ! -x "$FEX_BIN" ]; then
+  printf '== steam x86-exec: missing FEX at %s\n' "$FEX_BIN" >&2
+  exit 127
+fi
+
+# Pick assembled Steam Linux Runtime 4.0 rootfs if ready, else Pinguin's bundled Debian x86 root.
+if [ -n "${MD_FEX_ROOTFS:-}" ] && [ -e "${MD_FEX_ROOTFS}/lib64/ld-linux-x86-64.so.2" ]; then
+  ROOTFS="$MD_FEX_ROOTFS"
+elif [ -e /home/deck/.fexroot/lib64/ld-linux-x86-64.so.2 ]; then
+  ROOTFS=/home/deck/.fexroot
+else
+  ROOTFS=/opt/pinguin/x86root
+fi
+
+# Drop Steam's gameoverlayrenderer.so from LD_PRELOAD (conflicts with FEX host/guest thunks and ARM64 FEX).
+if [ -n "${LD_PRELOAD:-}" ]; then
+  new_preload=""
+  IFS=': ' read -r -a preload_parts <<<"$LD_PRELOAD"
+  for item in "${preload_parts[@]}"; do
+    [ -z "$item" ] && continue
+    case "$item" in
+      *gameoverlayrenderer.so*) continue ;;
+    esac
+    new_preload="${new_preload:+${new_preload}:}${item}"
+  done
+  if [ -n "$new_preload" ]; then
+    export LD_PRELOAD="$new_preload"
+  else
+    unset LD_PRELOAD
+  fi
+fi
+
+# Build LD_LIBRARY_PATH: Pinguin's ARM64 Mesa/FEX/Vulkan first for FEX and its host thunks, followed by any
+# non-steamrtarm64 entries from the caller (e.g. game-bundled x86-64 libraries or Steam/linux64).
+libs=""
+if [ "${MD_PINGUIN_MESA:-1}" != "0" ] && [ -d /opt/pinguin/mesa/lib ]; then
+  libs="/opt/pinguin/mesa/lib"
+  export LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri
+  export ZINK_PINGUIN_ASYNC_PRESENT=1
+fi
+libs="${libs:+${libs}:}${FEX_DIR}/usr/lib:/opt/pinguin/vk"
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  IFS=':' read -r -a lib_parts <<<"$LD_LIBRARY_PATH"
+  for item in "${lib_parts[@]}"; do
+    [ -z "$item" ] && continue
+    case "$item" in
+      */steamrtarm64|*/steamrtarm64/*) continue ;;
+      /opt/pinguin/mesa/lib|"${FEX_DIR}/usr/lib"|/opt/pinguin/vk) continue ;;
+    esac
+    libs="${libs}:${item}"
+  done
+fi
+export LD_LIBRARY_PATH="$libs"
+
+unset FEX_APP_CONFIG FEX_APP_DATA_LOCATION
+export FEX_PORTABLE=1
+export FEX_SILENTLOG=0
+export FEX_OUTPUTLOG=stderr
+export FEX_ROOTFS="$ROOTFS"
+export FEX_VECTORTSOENABLED=1
+export FEX_MEMCPYSETTSOENABLED=1
+export FEX_MAXINST=100
+if [ -f /opt/pinguin/x86/thunks-gl.json ]; then
+  export FEX_THUNKCONFIG=/opt/pinguin/x86/thunks-gl.json
+  export FEX_THUNKHOSTLIBS="${FEX_DIR}/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks"
+  export FEX_THUNKGUESTLIBS="${FEX_DIR}/usr/share/fex-emu/GuestThunks"
+fi
+
+export MESA_LOADER_DRIVER_OVERRIDE=zink
+export GALLIUM_DRIVER=zink
+export LIBGL_KOPPER_DRI2=1
+if [ "${MD_PINGUIN_LOW_INPUT_LAG:-1}" != "0" ]; then
+  export ZINK_DEBUG=rp,flushsync
+else
+  export ZINK_DEBUG=rp
+fi
+export force_glsl_extensions_warn=true
+export MD_VK_STATS=1
+
+export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH:-/opt/pinguin/x86/asound.conf}"
+export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
+export SDL_JOYSTICK_DEVICE="${SDL_JOYSTICK_DEVICE:-/dev/input/event0}"
+export SDL_JOYSTICK_DISABLE_UDEV="${SDL_JOYSTICK_DISABLE_UDEV:-1}"
+unset WAYLAND_DISPLAY
+unset PULSE_SERVER
+
+printf '== steam x86-exec: FEX root=%s target=%s\n' "$ROOTFS" "$*" >&2
+exec "$FEX_BIN" "$@"

@@ -255,8 +255,10 @@ def guest_root(app, mesa_archive=None):
               "/opt/pinguin/x86/glxinfo": mesa_x86 / "glxinfo.x86_64-linux-gnu",
               "/opt/pinguin/x86/glxgears": mesa_x86 / "glxgears.x86_64-linux-gnu",
               "/opt/pinguin/x86/thunks-gl.json": b'{"ThunksDB": {"Vulkan": 1, "GL": 1}}\n',
-              # Steam's web helper launcher, first on PATH for the Steam session (adds --no-zygote).
+              # Steam's web helper launcher and game launch wrappers (PATH / binfmt / compat-tool redirects).
               "/opt/pinguin/steam-bin/taskset": REPO / "steam/taskset",
+              "/opt/pinguin/steam-bin/compat-exec": REPO / "steam/compat-exec",
+              "/opt/pinguin/steam-bin/x86-exec": REPO / "steam/x86-exec",
               "/opt/pinguin/x86hello": x86hello, "/opt/pinguin/x86dyn": x86dyn,
               "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/x86nonpie": x86nonpie,
               "/opt/pinguin/x86vkprobe": x86vkprobe, "/opt/pinguin/unity-launcher": launcher,

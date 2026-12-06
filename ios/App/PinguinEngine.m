@@ -705,7 +705,7 @@ static long frame_rate(void) {
     NSString *socket = [self clearFEXServer:root];
     NSString *server = [FEXDirectory stringByAppendingString:@"/usr/bin/FEXServer"];
     dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        [self run:@[server, @"-f", @"-p", @"60"] root:root x18Raw:NO extraEnv:env];
+        [self run:@[server, @"-f", @"-p", @"86400"] root:root x18Raw:NO extraEnv:env];
     });
     NSDate *began = NSDate.date;
     while (![NSFileManager.defaultManager fileExistsAtPath:socket] && -began.timeIntervalSinceNow < 60)
@@ -833,6 +833,8 @@ static long frame_rate(void) {
 - (void)stopWithDone:(void (^)(void))done {
     _generation++;
     pinguin_gamepad_release();
+    md_native_set_x86_interp(NULL);
+    md_native_clear_exec_redirects();
     md_jit_trace_compiler(false);
     md_vk_set_pass_options(0, 0);
     if (_stats) { dispatch_source_cancel(_stats); _stats = nil; }
@@ -1342,6 +1344,8 @@ static void release_metal_heap_texture(void *mtl_texture) {
     _geometry = self.steamGeometry ?: @"1280x800";  // the Steam Deck's screen, which this client build targets
     NSString *steam = @"/home/deck/.local/share/Steam";
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
+    PinguinBenchSettings settings = self.defaultGLXSettings;
+    BOOL useMesa = (settings & PinguinBenchMesa) != 0;
     [self linkSteamSDKs:root.path];
     [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
     [self startX11Clients:@[@[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
@@ -1357,8 +1361,40 @@ static void release_metal_heap_texture(void *mtl_texture) {
                             // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
                             // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
                             @"MALLOC_ARENA_MAX=2",
+                            useMesa ? @"MD_PINGUIN_MESA=1" : @"MD_PINGUIN_MESA=0",
+                            PinguinLowInputLag() ? @"MD_PINGUIN_LOW_INPUT_LAG=1" : @"MD_PINGUIN_LOW_INPUT_LAG=0",
                             [NSString stringWithFormat:@"LD_LIBRARY_PATH=%@/steamrtarm64:%@/steamrtarm64/panorama", steam, steam]]
-                       gl:NO prepare:nil line:line attach:attach];
+                       gl:YES
+                  prepare:^BOOL(NSURL *prepared) {
+                      [self linkSteamSDKs:prepared.path];
+                      if (![self checkGLXSettings:settings root:prepared]) return NO;
+                      if (![self fexInstalled:prepared]) {
+                          [self emit:@"Steam x86: FEX could not be set up (ARM64 only)"];
+                          return YES;
+                      }
+                      NSString *runtimeDir = [prepared.path stringByAppendingString:
+                                              @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4"];
+                      BOOL hasSLR4 = NO;
+                      for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:runtimeDir error:nil])
+                          if ([name hasPrefix:@"steamrt4_platform_"]) { hasSLR4 = YES; break; }
+                      BOOL assembled = hasSLR4 && [self prepareFEXRoot:prepared path:FEXRootPath];
+                      NSArray<NSString *> *fexEnv = assembled ? [self fexEnvironment] : with_x86_root([self fexEnvironment]);
+                      if (!assembled)
+                          [self emit:@"Steam x86 root: SteamLinuxRuntime_4 not installed yet; using bundled x86root"];
+                      [self startFEXServer:prepared env:fexEnv group:dispatch_group_create()];
+                      // Transparent x86/x86-64 binfmt_misc + compat-tool redirect so Steam -> Play runs unmodified
+                      // games (both SteamLinuxRuntime_* and "native") through Pinguin's FEX, KosmicKrisp and Zink.
+                      md_native_set_x86_interp("/opt/pinguin/steam-bin/x86-exec");
+                      md_native_clear_exec_redirects();
+                      md_native_add_exec_redirect("/FEX-Emu/fex-compat-tool", "/opt/pinguin/steam-bin/compat-exec");
+                      md_native_add_exec_redirect("/_v2-entry-point", "/opt/pinguin/steam-bin/compat-exec");
+                      md_native_add_exec_redirect("/scout-on-soldier-entry-point-v2", "/opt/pinguin/steam-bin/compat-exec");
+                      md_native_add_exec_redirect("/FEX-Emu/usr/bin/FEX", "/opt/pinguin/steam-bin/compat-exec");
+                      [self emit:@"Steam x86 launch chain ready (binfmt + compat-exec + KosmicKrisp/Zink)"];
+                      return YES;
+                  }
+                     line:line
+                   attach:attach];
 }
 
 // Khronos's vkcube on the guest's Vulkan; the library logs the frame rate.

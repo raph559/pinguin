@@ -2,11 +2,13 @@
 #include "loader.h"
 #include "host.h"
 #include "linux_abi.h"
+#include "mdnative.h"
 #include "mm.h"
 #include "vfs.h"
 #include "elf_types.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +16,80 @@
 #include <unistd.h>
 
 #define HOSTERR() (-md_host_errno_to_linux(errno))
+
+enum { MAX_EXEC_REDIRECTS = 16, ELFCLASS32_L = 1, EM_386_L = 3, EM_X86_64_L = 62 };
+
+static pthread_mutex_t exec_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+static char x86_interp_path[MD_PATH_MAX];
+static struct { char suffix[256]; char target[MD_PATH_MAX]; } exec_redirects[MAX_EXEC_REDIRECTS];
+static size_t exec_redirect_count;
+
+void md_native_set_x86_interp(const char *guest_path) {
+    pthread_mutex_lock(&exec_cfg_lock);
+    if (guest_path && guest_path[0]) snprintf(x86_interp_path, sizeof(x86_interp_path), "%s", guest_path);
+    else x86_interp_path[0] = '\0';
+    pthread_mutex_unlock(&exec_cfg_lock);
+}
+
+void md_native_add_exec_redirect(const char *suffix, const char *replacement) {
+    if (!suffix || !suffix[0] || !replacement || !replacement[0]) return;
+    pthread_mutex_lock(&exec_cfg_lock);
+    if (exec_redirect_count < MAX_EXEC_REDIRECTS) {
+        snprintf(exec_redirects[exec_redirect_count].suffix, sizeof(exec_redirects[0].suffix), "%s", suffix);
+        snprintf(exec_redirects[exec_redirect_count].target, sizeof(exec_redirects[0].target), "%s", replacement);
+        exec_redirect_count++;
+    }
+    pthread_mutex_unlock(&exec_cfg_lock);
+}
+
+void md_native_clear_exec_redirects(void) {
+    pthread_mutex_lock(&exec_cfg_lock);
+    exec_redirect_count = 0;
+    pthread_mutex_unlock(&exec_cfg_lock);
+}
+
+static bool get_x86_interp(char out[MD_PATH_MAX]) {
+    pthread_mutex_lock(&exec_cfg_lock);
+    bool set = x86_interp_path[0] != '\0';
+    if (set) snprintf(out, MD_PATH_MAX, "%s", x86_interp_path);
+    pthread_mutex_unlock(&exec_cfg_lock);
+    if (set) return true;
+    const char *env = getenv("MD_NATIVE_X86_INTERP");
+    if (env && env[0]) { snprintf(out, MD_PATH_MAX, "%s", env); return true; }
+    return false;
+}
+
+static bool suffix_matches(const char *path, const char *suffix, size_t suf_len) {
+    size_t len = strlen(path);
+    return suf_len > 0 && len >= suf_len && !memcmp(path + len - suf_len, suffix, suf_len);
+}
+
+static bool match_exec_redirect(const char *abs, char target[MD_PATH_MAX]) {
+    pthread_mutex_lock(&exec_cfg_lock);
+    for (size_t i = 0; i < exec_redirect_count; i++) {
+        if (suffix_matches(abs, exec_redirects[i].suffix, strlen(exec_redirects[i].suffix))) {
+            snprintf(target, MD_PATH_MAX, "%s", exec_redirects[i].target);
+            pthread_mutex_unlock(&exec_cfg_lock);
+            return strcmp(abs, target) != 0;
+        }
+    }
+    pthread_mutex_unlock(&exec_cfg_lock);
+    const char *env = getenv("MD_NATIVE_EXEC_REDIRECT");
+    while (env && *env) {
+        const char *comma = strchr(env, ',');
+        const char *end = comma ? comma : env + strlen(env);
+        const char *eq = memchr(env, '=', (size_t)(end - env));
+        if (eq && eq > env && eq + 1 < end && suffix_matches(abs, env, (size_t)(eq - env))) {
+            size_t tlen = (size_t)(end - (eq + 1));
+            if (tlen >= MD_PATH_MAX) tlen = MD_PATH_MAX - 1;
+            memcpy(target, eq + 1, tlen);
+            target[tlen] = '\0';
+            return strcmp(abs, target) != 0;
+        }
+        env = comma ? comma + 1 : NULL;
+    }
+    return false;
+}
 
 typedef struct {
     Elf64_Ehdr eh;
@@ -211,16 +287,52 @@ static int build_stack(struct md_proc *p, const image *exe, const image *interp,
     return 0;
 }
 
+static int load_wrapped(struct md_proc *p, const char *wrapper, const char *orig_abs, const char *const *argv,
+                        const char *const *envp, uint64_t *entry, uint64_t *sp, int depth) {
+    size_t argc = count(argv);
+    const char **nargv = calloc(argc + 3, sizeof(char *));
+    if (!nargv) return -MD_ENOMEM;
+    size_t k = 0;
+    nargv[k++] = wrapper;
+    nargv[k++] = orig_abs;
+    for (size_t i = 1; i < argc; i++) nargv[k++] = argv[i];
+    nargv[k] = NULL;
+    int r = load(p, wrapper, nargv, envp, entry, sp, depth);
+    free(nargv);
+    return r;
+}
+
 static int load(struct md_proc *p, const char *path, const char *const *argv, const char *const *envp,
                 uint64_t *entry, uint64_t *sp, int depth) {
     char abs[MD_PATH_MAX];
     int fd = open_guest(p, path, abs);
     if (fd < 0) return fd;
+    if (depth == 0) {
+        char redirect[MD_PATH_MAX];
+        if (match_exec_redirect(abs, redirect)) {
+            close(fd);
+            return load_wrapped(p, redirect, abs, argv, envp, entry, sp, depth + 1);
+        }
+    }
     char magic[2] = {0};
     if (pread(fd, magic, 2, 0) == 2 && magic[0] == '#' && magic[1] == '!') {
         int r = depth < 4 ? load_script(p, fd, abs, argv, envp, entry, sp, depth) : -MD_ELOOP;
         close(fd);
         return r;
+    }
+    // binfmt_misc-style dispatch for x86-64 and i386 ELFs when an interpreter is configured.
+    uint8_t eh[20];
+    if (pread(fd, eh, sizeof(eh), 0) == (ssize_t)sizeof(eh) && memcmp(eh, ELFMAG, SELFMAG) == 0) {
+        uint16_t machine = (uint16_t)eh[18] | ((uint16_t)eh[19] << 8);
+        bool is_x86 = (eh[EI_CLASS] == ELFCLASS64 && machine == EM_X86_64_L) ||
+                      (eh[EI_CLASS] == ELFCLASS32_L && machine == EM_386_L);
+        if (is_x86 && depth < 4) {
+            char x86_interp[MD_PATH_MAX];
+            if (get_x86_interp(x86_interp) && strcmp(abs, x86_interp) != 0) {
+                close(fd);
+                return load_wrapped(p, x86_interp, abs, argv, envp, entry, sp, depth + 1);
+            }
+        }
     }
     image *exe = calloc(1, sizeof(*exe)), *interp = calloc(1, sizeof(*interp));
     int r = !exe || !interp ? -MD_ENOMEM : read_headers(fd, exe);

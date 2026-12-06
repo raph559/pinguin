@@ -1,0 +1,44 @@
+#!/bin/bash
+# Replaces Valve's Steam Linux Runtime / FEX-Emu compatibility wrappers on Pinguin, where user/mount namespaces
+# (pressure-vessel / bwrap) are unavailable and Pinguin supplies its own patched FEX and assembled x86 rootfs.
+# Invoked via md_native_add_exec_redirect as: compat-exec <original-wrapper-path> <original-args...>
+set -u
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    */FEX-Emu/fex-compat-tool)
+      shift
+      case "${1:-}" in
+        run|waitforexitandrun|getcompatpath|getnativepath) shift ;;
+      esac
+      [ "${1:-}" = "--" ] && shift
+      ;;
+    */_v2-entry-point|*/scout-on-soldier-entry-point-v2)
+      shift
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --) shift; break ;;
+          --deploy=*|--suite=*|--verb=*|--log-to-file=*|--keep-logs=*|--use-timestamp=*) shift ;;
+          --deploy|--suite|--verb) shift; [ "$#" -gt 0 ] && shift ;;
+          --log-to-file|--keep-logs|--use-timestamp|--verbose|--help) shift ;;
+          -*) shift ;;
+          *) break ;;
+        esac
+      done
+      ;;
+    */FEX-Emu/usr/bin/FEX|*/FEX-Emu/usr/bin/FEXInterpreter)
+      shift
+      [ "${1:-}" = "--" ] && shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ "$#" -eq 0 ]; then
+  printf '== steam compat-exec: no command left after unwrapping\n' >&2
+  exit 125
+fi
+printf '== steam compat-exec: launching %s\n' "$*" >&2
+exec "$@"

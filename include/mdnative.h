@@ -143,3 +143,11 @@ int md_native_x11_resize(int width, int height);
 // configuration sends it) can be read from the socket `sink` receives at each open; the receiver closes it. Writes
 // wait while nothing reads, so reading at playback speed paces the program. Without a sink the device does not open.
 void md_native_set_audio_sink(void (*sink)(int fd, void *context), void *context);
+
+// Transparent binfmt_misc-style interpreter for x86-64 and i386 ELFs executed from ARM64 (e.g. Steam launching a
+// "native" Linux x86-64 game). Pass a guest path such as "/opt/pinguin/steam-bin/x86-exec", or NULL to disable.
+void md_native_set_x86_interp(const char *guest_path);
+// Generic execve suffix redirect: executing a resolved guest path ending with `suffix` invokes `replacement` with
+// [replacement, resolved_path, orig_argv[1..]]. Pass NULL to clear all redirects.
+void md_native_add_exec_redirect(const char *suffix, const char *replacement);
+void md_native_clear_exec_redirects(void);

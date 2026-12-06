@@ -4,6 +4,14 @@ All notable changes to Pinguin are documented in this file.
 
 ## 0.3.0, later builds
 
+### Build 261
+
+- **Generic `Steam -> Play` launch chain (`include/mdnative.h`, `core/loader.c`, `steam/compat-exec`, `steam/x86-exec`, `ios/tools/package.py`, `ios/App/PinguinEngine.m`, `tests/test_native_run.py`)**:
+  - Added Linux `binfmt_misc`-style x86-64/i386 ELF interpreter dispatch (`md_native_set_x86_interp`, `MD_NATIVE_X86_INTERP`) and generic `execve` suffix redirects (`md_native_add_exec_redirect`, `md_native_clear_exec_redirects`, `MD_NATIVE_EXEC_REDIRECT`) in `core/loader.c`.
+  - Added `steam/compat-exec` (unwraps Valve's `FEX-Emu/fex-compat-tool`, `SteamLinuxRuntime_*/_v2-entry-point`, `scout-on-soldier-entry-point-v2`, and `FEX-Emu/usr/bin/FEX` without modifying Steam's files on disk or needing user/mount namespaces) and `steam/x86-exec` (strips `gameoverlayrenderer.so` from `LD_PRELOAD` and `steamrtarm64` from `LD_LIBRARY_PATH`, configures Pinguin's patched FEX, `FEX_ROOTFS`, Vulkan + OpenGL/Zink thunks, KosmicKrisp/Mesa, ALSA, and virtual Xbox 360 pad).
+  - Updated `startSteamWithLine:` to enable host graphics (`gl:YES` — ANGLE + KosmicKrisp), install Pinguin's FEX, assemble `SteamLinuxRuntime_4` into `/home/deck/.fexroot` when present (falling back cleanly to bundled `/opt/pinguin/x86root`), start `FEXServer` with `-p 86400` (24 h idle timeout instead of 60 s), and enable the x86 `binfmt_misc` + compat-tool redirects for the Steam session (cleared on `stopWithDone:`).
+  - Verified in WSL (`make check` 42/42, `test_x86_binfmt_and_steam_compat_exec`, and E2E launch of non-PIE `x86nonpie` at `0x400000` under `MD_NATIVE_EMULATE_LOW4G=1`, 16 KiB pages, and `MD_NATIVE_FEX_JIT=native` through both the `fex-compat-tool` + `SteamLinuxRuntime_4/_v2-entry-point` chain and direct `"native"` `binfmt_misc` exec).
+
 ### Build 260
 
 - **Virtual `< 4 GiB` low-address backing across Pinguin and FEX (`core/sys_mm.c`, `core/mm.h`, `core/proc.h`, `core/procs.c`, `core/jitpool.c`, `core/native.c`, `core/profile.c`, `core/syscall.c`, `core/sys_fs.c`, `core/sys_net.c`, `core/sys_thread.c`, `core/sys_misc.c`, `core/loader.c`, `host/host_linux.c`, and FEX fork `6ca5e2af8`)**:
