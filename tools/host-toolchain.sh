@@ -1,11 +1,12 @@
 #!/bin/bash
 # Prepares, without root, the AArch64 Linux cross toolchain, qemu-user, the Khronos headers and, when its
-# image is in $port_cache, the guest root the Python integration tests run in.
+# image is in $port_cache (tools/guest-root/build-guest-root.sh builds it), the guest root the Python integration
+# tests run in.
 set -euo pipefail
 
 base=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 port_cache=$base/downloads
-runtime="$port_cache/ubuntu-r1-rc5.tar.zst"
+runtime="$port_cache/ubuntu-26.04-pinguin.tar.zst"
 packages=(qemu-user-static lld-18 libc6-arm64-cross libc6-dev-arm64-cross linux-libc-dev-arm64-cross
           libgcc-13-dev-arm64-cross libgcc-s1-arm64-cross)
 
@@ -20,7 +21,7 @@ fi
 
 if [ ! -e "$base/root/.complete" ] && [ ! -f "$runtime" ]; then
     echo "No guest root image at $runtime: skipping the guest root. Only the Python integration tests need it;" >&2
-    echo "point PINGUIN_ROOT at an AArch64 Ubuntu root to run them." >&2
+    echo "build it with tools/guest-root/build-guest-root.sh, or point PINGUIN_ROOT at an AArch64 Ubuntu root." >&2
 elif [ ! -e "$base/root/.complete" ]; then
     rm -rf "$base/root"
     mkdir -p "$base/root"

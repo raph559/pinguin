@@ -29,7 +29,7 @@ make check T=x18_preserved                         # one unit test, by name
 PINGUIN_NATIVE_PAGE_SIZE=16384 make check               # with iOS's 16 KiB pages
 ```
 
-The Python integration tests also need an AArch64 Ubuntu root filesystem in `PINGUIN_ROOT`:
+The Python integration tests also need an AArch64 Ubuntu root filesystem in `PINGUIN_ROOT`. `tools/guest-root/build-guest-root.sh` builds one from Ubuntu 26.04's packages in Docker, and `tools/host-toolchain.sh` unpacks it to `~/.cache/pinguin/root`:
 
 ```sh
 make all

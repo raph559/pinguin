@@ -1,7 +1,7 @@
 """Generates the Vulkan forwarding tables from the Khronos header vulkan_core.h.
 
 Writes vk/generated/vk_functions.h (name and hostcall signature of every function, sorted by name, in hostcall
-order) and vk/generated/vk_stubs.S (libvulkan's entry points; for the ones vk/guest_vulkan.c wraps, only hidden
+order, and the names of the header's extensions) and vk/generated/vk_stubs.S (libvulkan's entry points; for the ones vk/guest_vulkan.c wraps, only hidden
 hostcall_* entry points; none for the window system ones vk/guest_wsi.c implements). Run it after the header changes:
     python3 vk/gen.py ~/.cache/pinguin/khr/usr/include
 """
@@ -72,6 +72,12 @@ def code(types, ctype, function):
     return types[ctype]
 
 
+def extensions(include):
+    """The extensions vulkan_core.h declares: the guest library has every command of these, and of no others."""
+    text = (include / "vulkan/vulkan_core.h").read_text()
+    return sorted(set(re.findall(r'^#define VK_\w+_EXTENSION_NAME\s+"(\w+)"', text, re.M)))
+
+
 def parse(include):
     text = (include / "vulkan/vulkan_core.h").read_text()
     types = header_types(text)
@@ -113,6 +119,12 @@ def main():
               "// guest library implements it without the host.",
               "static const struct { const char *name; const char *sig; int refused; int guest; } pinguin_vk_functions[] = {"]
     header += [f'    {{"{n}", "{functions[n][0]}", {int(functions[n][2])}, {int(n in GUEST)}}},' for n in names]
+    header += ["};", ""]
+    known = extensions(Path(sys.argv[1]))
+    header += ["// The extensions the header declares, sorted: a host's newer ones have commands this library lacks.",
+               f"#define PINGUIN_VK_EXTENSION_COUNT {len(known)}",
+               "static const char *const pinguin_vk_extensions[] = {"]
+    header += [f'    "{e}",' for e in known]
     header += ["};", ""]
     (OUT / "vk_functions.h").write_text("\n".join(header), newline="\n")
 

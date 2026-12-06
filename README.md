@@ -19,7 +19,7 @@ make check
 PINGUIN_NATIVE_PAGE_SIZE=16384 make check    # with iOS's 16 KiB pages
 ```
 
-The Python integration tests run programs in an AArch64 Ubuntu root filesystem:
+The Python integration tests run programs in an AArch64 Ubuntu root filesystem. `tools/guest-root/build-guest-root.sh` builds one from Ubuntu 26.04's packages in Docker, and `tools/host-toolchain.sh` unpacks it to `~/.cache/pinguin/root`:
 
 ```sh
 make all

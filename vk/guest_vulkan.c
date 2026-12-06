@@ -68,10 +68,27 @@ static int guest_extension(const char *name) {
     return 0;
 }
 
-// Not offered: the rest of the window system extensions, and anything that would have the host call functions in the
-// guest.
+// An extension of this library's header. A host built on a newer one offers extensions whose commands this library
+// has no entry points for: Mesa 26.2's lavapipe offers VK_KHR_device_address_commands, and its zink enables it and then
+// calls a command it could not load. VK_KHR_portability_subset is in vulkan_beta.h and has no commands; MoltenVK and
+// KosmicKrisp expect programs to enable it.
+static int known_extension(const char *name) {
+    if (!strcmp(name, "VK_KHR_portability_subset")) return 1;
+    int low = 0, high = PINGUIN_VK_EXTENSION_COUNT - 1;
+    while (low <= high) {
+        int middle = (low + high) / 2, order = strcmp(name, pinguin_vk_extensions[middle]);
+        if (!order) return 1;
+        if (order < 0) high = middle - 1;
+        else low = middle + 1;
+    }
+    return 0;
+}
+
+// Not offered: the rest of the window system extensions, anything that would have the host call functions in the
+// guest, and what this library's header does not know.
 static int hidden_extension(const char *name) {
     if (!strcmp(name, "VK_KHR_surface") || !strcmp(name, "VK_KHR_swapchain") || guest_extension(name)) return 0;
+    if (!known_extension(name)) return 1;
     static const char *const parts[] = {"surface", "swapchain", "display", "incremental_present", "present_id",
                                         "present_wait", "debug_marker", "device_memory_report"};
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
