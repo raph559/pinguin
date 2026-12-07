@@ -100,6 +100,12 @@ else
   export ZINK_DEBUG=rp
 fi
 export force_glsl_extensions_warn=true
+# zink on KosmicKrisp has every extension of OpenGL 4.0 to 4.6 but one: texture buffers of 3 x 32-bit texels
+# (ARB_texture_buffer_object_rgb32), which Apple's GPUs cannot read before family 11. Mesa then stops at 3.3, and a
+# game asking for 4.3 gets no compute shaders: Unity's post-processing threw an exception every frame. Claimed here,
+# that one kind of texture buffer fails to make (zink logs vkCreateBufferView failed), and Mesa reports the version
+# its limits allow (up to 4.6).
+export MESA_EXTENSION_OVERRIDE="${MESA_EXTENSION_OVERRIDE:+${MESA_EXTENSION_OVERRIDE} }+GL_ARB_texture_buffer_object_rgb32"
 export PINGUIN_VK_STATS=1
 
 export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH:-/opt/pinguin/x86/asound.conf}"

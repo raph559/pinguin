@@ -1,0 +1,59 @@
+mesa: the screen's maximum version applies MESA_EXTENSION_OVERRIDE
+
+A context applies the override before it computes its version, but the screen's maximum, which GLX and EGL
+check context requests against, did not: an extension enabled by the override could raise a context's
+version only within the maximum computed without it, so glXCreateContextAttribsARB refused the version
+the extensions allow. On KosmicKrisp, zink lacks only ARB_texture_buffer_object_rgb32 for 4.x.
+
+--- a/src/mesa/main/extensions.c
++++ b/src/mesa/main/extensions.c
+@@ -94,12 +94,22 @@
+ void
+ _mesa_override_extensions(struct gl_context *ctx)
+ {
++   _mesa_apply_extension_overrides(&ctx->Extensions);
++}
++
++/**
++ * Applies _mesa_extension_override_enables and _mesa_extension_override_disables
++ * to \c extensions.
++ */
++void
++_mesa_apply_extension_overrides(struct gl_extensions *extensions)
++{
+    unsigned i;
+    const GLboolean *enables =
+       (GLboolean*) &_mesa_extension_override_enables;
+    const GLboolean *disables =
+       (GLboolean*) &_mesa_extension_override_disables;
+-   GLboolean *ctx_ext = (GLboolean*)&ctx->Extensions;
++   GLboolean *ctx_ext = (GLboolean*)extensions;
+ 
+    for (i = 0; i < MESA_EXTENSION_COUNT; ++i) {
+       size_t offset = _mesa_extension_table[i].offset;
+--- a/src/mesa/main/extensions.h
++++ b/src/mesa/main/extensions.h
+@@ -53,6 +53,8 @@
+ 
+ extern void _mesa_override_extensions(struct gl_context *ctx);
+ 
++extern void _mesa_apply_extension_overrides(struct gl_extensions *extensions);
++
+ extern GLuint
+ _mesa_get_extension_count(struct gl_context *ctx);
+ 
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -1326,6 +1326,12 @@
+ 
+    st_init_limits(screen, &consts, &extensions, api);
+    st_init_extensions(screen, &consts, &extensions, options, api);
++   /* A context applies MESA_EXTENSION_OVERRIDE before it computes its version
++    * (st_create_context): the screen's maximum, which GLX and EGL check
++    * context requests against, does too.
++    */
++   _mesa_initialize(options ? options->mesa_extension_override : NULL);
++   _mesa_apply_extension_overrides(&extensions);
+    version = _mesa_get_version(&extensions, &consts, api);
+    free(consts.SpirVExtensions);
+    return version;
