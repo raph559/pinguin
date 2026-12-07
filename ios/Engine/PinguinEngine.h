@@ -131,6 +131,11 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // Asks the running Steam client to quit, as `steam -shutdown` does on Linux. A client ended any other way starts
 // next time with "didn't shutdown cleanly" and checks for an update.
 - (BOOL)shutdownSteam;
+// shutdownSteam, then waits up to limit seconds for the client to close its pipe. done runs on the main queue, with
+// whether the client quit.
+- (void)shutdownSteamWaiting:(NSTimeInterval)limit done:(void (^)(BOOL exited))done;
+// Whether a Steam client has its pipe open, which it does from early in its start until it quits.
+- (BOOL)steamClientRunning;
 // Ends Steam's running web helper; when the client launches it again, the silent stand-in runs instead
 // (steamWebHelperOff). Returns how many web helper processes it ended.
 - (int)stopSteamWebHelper;

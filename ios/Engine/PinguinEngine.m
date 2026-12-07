@@ -1503,6 +1503,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
     PinguinBenchSettings settings = self.defaultGLXSettings;
     BOOL useMesa = (settings & PinguinBenchMesa) != 0;
     [self linkSteamSDKs:root.path];
+    [self keepSteamDeckChannel:[root.path stringByAppendingString:steam]];
     [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
     NSMutableArray<NSString *> *client = [@[[steam stringByAppendingString:@"/steamrtarm64/steam"], @"-no-cef-sandbox",
                                             @"-cef-ozone-platform=x11"] mutableCopy];
@@ -1582,14 +1583,30 @@ static void release_metal_heap_texture(void *mtl_texture) {
 // A second Steam client finds the first through ~/.steam/steam.pipe, a FIFO the first one made (a real FIFO in the
 // root) and reads line by line. It writes its own command line there, each argument in single quotes, and exits; with
 // no arguments it writes its path and -foreground, and the first client brings its window up.
-- (BOOL)tellSteam:(NSString *)arguments {
+// The write end of the client's pipe, or -1 with errno set. Without a reader, opening for writing without blocking
+// fails (ENXIO): no client is running.
+- (int)openSteamPipe {
     NSString *pipe = [[self supportDirectory].path stringByAppendingPathComponent:@"NativeRoot/home/deck/.steam/steam.pipe"];
-    // Without a reader, opening for writing without blocking fails (ENXIO): no client is running.
     int fd = open(pipe.fileSystemRepresentation, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     struct stat st;
-    if (fd < 0 || fstat(fd, &st) || !S_ISFIFO(st.st_mode)) {
-        [self emit:[NSString stringWithFormat:@"steam: no client reads its pipe (%s)", fd < 0 ? strerror(errno) : "not a FIFO"]];
-        if (fd >= 0) close(fd);
+    if (fd >= 0 && (fstat(fd, &st) || !S_ISFIFO(st.st_mode))) {
+        close(fd);
+        errno = EINVAL;
+        return -1;
+    }
+    return fd;
+}
+
+- (BOOL)steamClientRunning {
+    int fd = [self openSteamPipe];
+    if (fd >= 0) close(fd);
+    return fd >= 0;
+}
+
+- (BOOL)tellSteam:(NSString *)arguments {
+    int fd = [self openSteamPipe];
+    if (fd < 0) {
+        [self emit:[NSString stringWithFormat:@"steam: no client reads its pipe (%s)", strerror(errno)]];
         return NO;
     }
     NSString *line = [NSString stringWithFormat:@"'/home/deck/.local/share/Steam/steamrtarm64/steam' %@\n", arguments];
@@ -1623,6 +1640,46 @@ static void release_metal_heap_texture(void *mtl_texture) {
 
 - (BOOL)shutdownSteam {
     return [self tellSteam:@"'-shutdown'"];
+}
+
+- (void)shutdownSteamWaiting:(NSTimeInterval)limit done:(void (^)(BOOL exited))done {
+    if (![self shutdownSteam]) {
+        if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(![self steamClientRunning]); });
+        return;
+    }
+    NSDate *start = [NSDate date];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL running = YES;
+        while ((running = [self steamClientRunning]) && -start.timeIntervalSinceNow < limit) usleep(250 * 1000);
+        [self emit:running ? [NSString stringWithFormat:@"steam: the client still runs %.0f s after -shutdown", limit]
+                           : [NSString stringWithFormat:@"steam: the client quit %.1f s after -shutdown",
+                                                        -start.timeIntervalSinceNow]];
+        if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(!running); });
+    });
+}
+
+// The client updates itself from the channel in package/beta. Its desktop interface clears a Deck channel it does not
+// list, and the next start downloaded the plain linuxarm64 client over the Deck one (514 MB), which then failed to
+// install. Before each start, a missing or other channel becomes the Deck channel whose files are installed (the
+// newest .installed), else the installer's.
+- (void)keepSteamDeckChannel:(NSString *)steam {
+    NSString *packages = [steam stringByAppendingPathComponent:@"package"];
+    NSString *betaPath = [packages stringByAppendingPathComponent:@"beta"];
+    NSString *beta = [[NSString stringWithContentsOfFile:betaPath encoding:NSUTF8StringEncoding error:NULL]
+                         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([beta hasPrefix:@"steamdeck_"]) return;
+    NSString *prefix = @"steam_client_", *suffix = @"_linuxarm64.installed", *channel = @"steamdeck_publicbeta";
+    NSDate *newest = nil;
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:packages error:NULL]) {
+        if (![name hasPrefix:@"steam_client_steamdeck_"] || ![name hasSuffix:suffix]) continue;
+        NSDate *date = [NSFileManager.defaultManager attributesOfItemAtPath:[packages stringByAppendingPathComponent:name]
+                                                                      error:NULL].fileModificationDate;
+        if (newest && (!date || [date compare:newest] != NSOrderedDescending)) continue;
+        newest = date ?: NSDate.distantPast;
+        channel = [name substringWithRange:NSMakeRange(prefix.length, name.length - prefix.length - suffix.length)];
+    }
+    if (![channel writeToFile:betaPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
+    [self emit:[NSString stringWithFormat:@"steam: update channel %@ set back to %@", beta.length ? beta : @"(none)", channel]];
 }
 
 - (void)setWebHelperLeftOut:(BOOL)off {
