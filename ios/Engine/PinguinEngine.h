@@ -132,6 +132,14 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // line in ~/.steam/steam.pipe. E.g. steam://rungameid/<appid>, steam://install/<appid>, steam://open/bigpicture,
 // steam://open/main. NO when no client reads the pipe, or the URL holds a single quote or a line break.
 - (BOOL)openSteamURL:(NSString *)url;
+// Runs a command of the running client's console through its pipe, as `steam +<command> <arguments>` does on Linux:
+// the client runs the commands a user may type there, without its interface. The client must be past its start (it
+// answers "not allowed yet" before). NO when no client reads the pipe, the command is not a plain name, or an
+// argument is empty, starts with + or -, or holds a single quote or a line break.
+- (BOOL)runSteamConsoleCommand:(NSString *)command arguments:(NSArray<NSString *> *)arguments;
+// Starts installing an app to the default library folder (console command app_install), without the web helper.
+// The download shows in steamapps/appmanifest_<appid>.acf.
+- (BOOL)installSteamApp:(NSUInteger)appid;
 // Has the running Steam client bring its window up, as a bare `steam` does on Linux (e.g. after -silent).
 - (BOOL)showSteamWindow;
 // Asks the running Steam client to quit, as `steam -shutdown` does on Linux. A client ended any other way starts

@@ -1671,6 +1671,33 @@ static void release_metal_heap_texture(void *mtl_texture) {
     return [self tellSteam:[NSString stringWithFormat:@"'%@'", url]];
 }
 
+// The client hands each "+command args" part of a command line it reads to its console, which runs commands a user may
+// type (app_install, ...). It cuts the parts at " +" and " -", so no argument may start with either.
+- (BOOL)runSteamConsoleCommand:(NSString *)command arguments:(NSArray<NSString *> *)arguments {
+    NSCharacterSet *name = [NSCharacterSet characterSetWithCharactersInString:
+                            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"];
+    BOOL valid = command.length && [command stringByTrimmingCharactersInSet:name].length == 0;
+    NSMutableString *line = [NSMutableString stringWithFormat:@"'+%@'", command];
+    for (NSString *argument in arguments ?: @[]) {
+        if (!argument.length || [argument containsString:@"'"] || [argument hasPrefix:@"+"] ||
+            [argument hasPrefix:@"-"] ||
+            [argument rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound)
+            valid = NO;
+        [line appendFormat:@" '%@'", argument];
+    }
+    if (!valid) {
+        [self emit:[@"steam: not a console command to pass on: " stringByAppendingString:line]];
+        return NO;
+    }
+    return [self tellSteam:line];
+}
+
+- (BOOL)installSteamApp:(NSUInteger)appid {
+    if (!appid) return NO;
+    return [self runSteamConsoleCommand:@"app_install"
+                              arguments:@[[NSString stringWithFormat:@"%lu", (unsigned long)appid]]];
+}
+
 - (BOOL)showSteamWindow {
     return [self tellSteam:@"-foreground"];
 }
