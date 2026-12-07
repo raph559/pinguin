@@ -527,6 +527,9 @@ static long frame_rate(void) {
     for (NSUInteger i = 0; i < argv.count; i++) args[i] = argv[i].UTF8String;
     NSArray<NSString *> *base = @[@"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                   @"HOME=/home/deck", @"USER=deck", @"LANG=C.UTF-8", @"TERM=dumb",
+                                  // Without TZ, glibc checks /etc/localtime on every localtime() call: Unity made
+                                  // 2,400 lookups a second. With it, glibc reads the file once.
+                                  @"TZ=:/etc/localtime",
                                   [NSString stringWithFormat:@"PINGUIN_DISPLAY_HZ=%ld", frame_rate()],
                                   @"PINGUIN_VK_DRIVER=kosmickrisp"];
     // An override replaces the base entry with the same name: glibc's getenv returns the first match.

@@ -221,6 +221,10 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
     id<MTLTexture> _texture;
     atomic_bool _inFlight;
     _Atomic uint64_t _directAt;  // when the last frame straight from the GPU came (presentTexture), in uptime ns
+    _Atomic uint64_t _gpuFrames;  // frames straight from the GPU since the screen was made (gpuFrames)
+    atomic_bool _gpuWaiting;      // whenNextGPUFrame: blocks wait in _gpuWaiters, under _gpuWaitersLock
+    NSMutableArray<void (^)(void)> *_gpuWaiters;
+    os_unfair_lock _gpuWaitersLock;
     CGSize _directSize;
     NSInteger _fastestRate;    // the screen's highest refresh rate
     _Atomic long _frameRate;   // the rate frames are shown at: the fastest, or the FPS button's cap
@@ -342,6 +346,7 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
         _snapshotLock = OS_UNFAIR_LOCK_INIT;
         _hudFrameLock = OS_UNFAIR_LOCK_INIT;
         _cadenceLock = OS_UNFAIR_LOCK_INIT;
+        _gpuWaitersLock = OS_UNFAIR_LOCK_INIT;
         atomic_init(&_shortQueue, PinguinShortScreenQueue());
         atomic_init(&_hudEpoch, 0);
         CAMetalLayer *layer = (CAMetalLayer *)self.layer;
@@ -1009,6 +1014,19 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     else [buffer presentDrawable:drawable afterMinimumDuration:1.0 / (double)hz];
 }
 
+- (uint64_t)gpuFrames {
+    return atomic_load(&_gpuFrames);
+}
+
+- (void)whenNextGPUFrame:(void (^)(void))done {
+    if (!done) return;
+    os_unfair_lock_lock(&_gpuWaitersLock);
+    if (!_gpuWaiters) _gpuWaiters = [NSMutableArray array];
+    [_gpuWaiters addObject:[done copy]];
+    atomic_store(&_gpuWaiting, true);
+    os_unfair_lock_unlock(&_gpuWaitersLock);
+}
+
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height {
     double entered = atomic_load_explicit(&_traceQuay, memory_order_relaxed) ? CACurrentMediaTime() : 0;
     ScreenBenchOutput mode = atomic_load(&_benchOutput);
@@ -1025,6 +1043,15 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         return NO;
     }
     atomic_store(&_directAt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    atomic_fetch_add(&_gpuFrames, 1);
+    if (atomic_load(&_gpuWaiting)) {
+        os_unfair_lock_lock(&_gpuWaitersLock);
+        NSArray<void (^)(void)> *waiters = _gpuWaiters;
+        _gpuWaiters = nil;
+        atomic_store(&_gpuWaiting, false);
+        os_unfair_lock_unlock(&_gpuWaitersLock);
+        for (void (^done)(void) in waiters) dispatch_async(dispatch_get_main_queue(), done);
+    }
     double arrived = CACurrentMediaTime();  // the intervals between game frames (queueReport); a pause is no interval
     os_unfair_lock_lock(&_cadenceLock);
     if (_arrivedAt > 0 && arrived > _arrivedAt && arrived - _arrivedAt < 0.25) {

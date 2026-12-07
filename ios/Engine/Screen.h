@@ -42,6 +42,11 @@ extern NSString *const ScaleNotes[Upscalers];
 // Called on the RFB thread for each frame; returns NO when the frame was dropped.
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height;
 - (BOOL)presentTexture:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height;
+// Frames that came straight from the GPU (presentTexture:) since the screen was made. X frames do not count.
+@property(atomic, readonly) uint64_t gpuFrames;
+// Runs done once, on the main queue, when the next frame comes straight from the GPU: a program drawing with Vulkan or
+// OpenGL shows its first frame there and never in X. Each call adds a block; all wait for the same frame.
+- (void)whenNextGPUFrame:(void (^)(void))done;
 - (void)clear;
 // Left clicks at (x, y) of the X screen, as an app's bench makes them: one, or two quickly for a double click.
 - (void)clickAtX:(unsigned)x y:(unsigned)y times:(unsigned)times;
