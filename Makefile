@@ -37,6 +37,9 @@ $(BUILD)/pinguin-linux: $(BUILD)/frontend/main_linux.o $(BUILD)/gl/host_gl.o $(B
 $(BUILD)/runner-lifetime: $(BUILD)/tests/runner_lifetime.o $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
 
+$(BUILD)/runner-session: $(BUILD)/tests/runner_session.o $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
+
 $(BUILD)/gl/host_gl.o: gl/host_gl.c gl/host_gl.h gl/generated/gl_functions.h include/pinguin.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Igl -c $< -o $@

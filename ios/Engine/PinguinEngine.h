@@ -146,6 +146,19 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (BOOL)launchSteamGame:(NSUInteger)appid installDir:(NSString *)installDir executable:(NSString *)executable
               arguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory
                    exit:(void (^)(int status))exit;
+// Whether a game launchSteamGame started still runs.
+@property(nonatomic, readonly) BOOL steamGameRunning;
+// Ends the games launchSteamGame started and every process they started: SIGTERM, then SIGKILL after 5 s. done runs
+// on the main queue once they ended (YES) or 10 s passed (NO). NO, without calling done, when none runs.
+- (BOOL)stopSteamGameWithDone:(void (^)(BOOL ended))done;
+// Whether the Steam client is signed in to Steam's servers, from its connection log (connection_log.txt).
+@property(nonatomic, readonly) BOOL steamSignedIn;
+// Runs on the main queue each time steamSignedIn changes.
+@property(nonatomic, copy) void (^steamSignInChanged)(BOOL signedIn);
+// The web helper runs from the start, as the client's sign-in waits for its interface, and the engine ends it
+// (stopSteamWebHelper) once the client is signed in and the interface has finished signing in, or 15 s after the
+// client signed in. From the next startSteam; steamWebHelperOff, which leaves it out from the start, comes first.
+@property(nonatomic) BOOL steamWebHelperUntilSignedIn;
 // Ends Steam's running web helper; when the client launches it again, the silent stand-in runs instead
 // (steamWebHelperOff). Returns how many web helper processes it ended.
 - (int)stopSteamWebHelper;

@@ -257,6 +257,8 @@ static long frame_rate(void) {
     void (^_line)(NSString *);
     NSArray<NSString *> *_steamEnv;  // the Steam client's environment, for the games launchSteamGame starts
     unsigned _steamSession;          // the session (_generation) the Steam client runs in
+    NSMutableArray<NSMutableData *> *_steamGames;  // each running game's first guest pid, which names its session
+    dispatch_source_t _steamWatch;   // follows the client's sign-in in its logs
 }
 
 - (instancetype)init {
@@ -486,11 +488,11 @@ static long frame_rate(void) {
 }
 
 - (int)run:(NSArray<NSString *> *)argv root:(NSURL *)root x18Raw:(BOOL)raw extraEnv:(NSArray<NSString *> *)extra {
-    return [self run:argv root:root x18Raw:raw extraEnv:extra directory:@"/home/deck"];
+    return [self run:argv root:root x18Raw:raw extraEnv:extra directory:@"/home/deck" pid:NULL];
 }
 
 - (int)run:(NSArray<NSString *> *)argv root:(NSURL *)root x18Raw:(BOOL)raw extraEnv:(NSArray<NSString *> *)extra
-    directory:(NSString *)directory {
+    directory:(NSString *)directory pid:(int *)pid {
     int out[2];
     if (pipe(out)) return -1;
     dispatch_semaphore_t drained = dispatch_semaphore_create(0);
@@ -528,6 +530,7 @@ static long frame_rate(void) {
     pinguin_native_config cfg = {
         .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = directory.fileSystemRepresentation,
         .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = jit_bytes(), .x18_raw = raw,
+        .pid = pid,
     };
     engine_started = YES;
     _running++;
@@ -974,6 +977,11 @@ static long frame_rate(void) {
     pinguin_jit_trace_compiler(false);
     pinguin_vk_set_pass_options(0, 0);
     if (_stats) { dispatch_source_cancel(_stats); _stats = nil; }
+    if (_steamWatch) {
+        dispatch_source_cancel(_steamWatch);
+        _steamWatch = nil;
+        [self setSteamSignedIn:NO state:@"the session stopped"];
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDate *start = NSDate.date;
         // SIGQUIT first: Java answers it with every thread's stack in the log, which shows what a slow program does.
@@ -1557,6 +1565,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
     env = [env arrayByAddingObjectsFromArray:graphics];
     _steamEnv = [x11_client_environment() arrayByAddingObjectsFromArray:env];
     _steamSession = _generation;
+    [self watchSteamSignIn:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs"]];
     [self startX11Clients:@[client]
                  together:NO
                       env:env
@@ -1745,14 +1754,136 @@ static NSString *guest_path(NSString *base, NSString *path) {
     unsigned session = _generation;
     [self emit:[NSString stringWithFormat:@"steam game %@: starting %@ in %@", app, [argv componentsJoinedByString:@" "], cwd]];
     void (^ended)(int) = [exit copy];
+    NSMutableData *slot = [NSMutableData dataWithLength:sizeof(int)];  // the game's pid, once it starts
+    @synchronized (self) {
+        if (!_steamGames) _steamGames = [NSMutableArray array];
+        [_steamGames addObject:slot];
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDate *began = NSDate.date;
-        int status = self->_generation == session ? [self run:argv root:root x18Raw:NO extraEnv:env directory:cwd] : -1;
+        int status = self->_generation == session
+                         ? [self run:argv root:root x18Raw:NO extraEnv:env directory:cwd pid:(int *)slot.mutableBytes]
+                         : -1;
+        @synchronized (self) { [self->_steamGames removeObjectIdenticalTo:slot]; }
         [self emit:[NSString stringWithFormat:@"steam game %@ exited with status %d after %.0f s", app, status,
                                               -began.timeIntervalSinceNow]];
         if (ended) dispatch_async(dispatch_get_main_queue(), ^{ ended(status); });
     });
     return YES;
+}
+
+- (BOOL)steamGameRunning {
+    @synchronized (self) { return _steamGames.count > 0; }
+}
+
+// Signals each running game's session (what it started, less what left it); how many processes got it.
+- (int)signalSteamGames:(int)sig {
+    int count = 0;
+    @synchronized (self) {
+        for (NSMutableData *slot in _steamGames)
+            count += pinguin_native_signal_session(__atomic_load_n((int *)slot.mutableBytes, __ATOMIC_ACQUIRE), sig);
+    }
+    return count;
+}
+
+- (BOOL)stopSteamGameWithDone:(void (^)(BOOL ended))done {
+    if (!self.steamGameRunning) return NO;
+    int count = [self signalSteamGames:15];  // SIGTERM: a game can save and quit
+    [self emit:[NSString stringWithFormat:@"steam game: asked %d process(es) to end", count]];
+    void (^finished)(BOOL) = [done copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDate *start = NSDate.date;
+        BOOL killed = NO;
+        while (self.steamGameRunning && -start.timeIntervalSinceNow < 10) {
+            if (!killed && -start.timeIntervalSinceNow >= 5) {
+                killed = YES;
+                [self emit:[NSString stringWithFormat:@"steam game: still running after 5 s, killed %d process(es)",
+                                                      [self signalSteamGames:9]]];
+            }
+            usleep(100 * 1000);
+        }
+        BOOL over = !self.steamGameRunning;
+        [self emit:over ? [NSString stringWithFormat:@"steam game: ended after %.1f s", -start.timeIntervalSinceNow]
+                        : @"steam game: still running 10 s after it was asked to end"];
+        if (finished) dispatch_async(dispatch_get_main_queue(), ^{ finished(over); });
+    });
+    return YES;
+}
+
+// The client's state at the start of a connection_log.txt line ("[date] [Logged On, 4, 7] [U:1:...] ..."), or nil.
+static NSString *steam_logon_state(NSString *line) {
+    NSRange open = [line rangeOfString:@"] ["];
+    if (open.location == NSNotFound) return nil;
+    NSRange rest = NSMakeRange(NSMaxRange(open), line.length - NSMaxRange(open));
+    NSRange comma = [line rangeOfString:@"," options:0 range:rest];
+    NSRange close = [line rangeOfString:@"]" options:0 range:rest];
+    if (comma.location == NSNotFound || close.location == NSNotFound || comma.location > close.location) return nil;
+    return [line substringWithRange:NSMakeRange(rest.location, comma.location - rest.location)];
+}
+
+- (void)setSteamSignedIn:(BOOL)signedIn state:(NSString *)state {
+    if (_steamSignedIn == signedIn) return;
+    _steamSignedIn = signedIn;
+    [self emit:signedIn ? @"steam: signed in" : [@"steam: not signed in: " stringByAppendingString:state]];
+    void (^changed)(BOOL) = self.steamSignInChanged;
+    if (changed) dispatch_async(dispatch_get_main_queue(), ^{ changed(signedIn); });
+}
+
+// Follows the client's sign-in in its logs: connection_log.txt gives its state on Steam's servers, steamui_login.txt
+// says when the interface has finished signing in (post-logon callbacks done).
+- (void)watchSteamSignIn:(NSString *)logs {
+    if (_steamWatch) dispatch_source_cancel(_steamWatch);
+    BOOL untilSignedIn = self.steamWebHelperUntilSignedIn && !self.steamWebHelperOff;
+    NSArray<NSString *> *paths = @[[logs stringByAppendingPathComponent:@"connection_log.txt"],
+                                   [logs stringByAppendingPathComponent:@"steamui_login.txt"]];
+    NSMutableData *followed = [NSMutableData dataWithLength:2 * sizeof(unsigned long long)];
+    unsigned long long *offsets = followed.mutableBytes;
+    for (int i = 0; i < 2; i++)  // only what this run writes
+        offsets[i] = [NSFileManager.defaultManager attributesOfItemAtPath:paths[i] error:NULL].fileSize;
+    NSArray<NSString *> *(^newLines)(int) = ^NSArray<NSString *> *(int i) {
+        (void)followed;  // keeps offsets alive with the block
+        NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:paths[i]];
+        if (!file) return @[];
+        unsigned long long size = [file seekToEndOfFile];
+        if (size < offsets[i]) offsets[i] = 0;  // started over
+        NSData *data = nil;
+        if (size > offsets[i]) {
+            [file seekToFileOffset:offsets[i]];
+            data = [file readDataOfLength:(NSUInteger)MIN(size - offsets[i], 256 * 1024)];
+        }
+        [file closeFile];
+        // Whole lines only: a line being written is read at the next tick.
+        NSUInteger end = data.length;
+        while (end && ((const char *)data.bytes)[end - 1] != '\n') end--;
+        offsets[i] += end;
+        NSString *text = end ? [[NSString alloc] initWithBytes:data.bytes length:end encoding:NSUTF8StringEncoding] : nil;
+        return [text componentsSeparatedByString:@"\n"] ?: @[];
+    };
+    __block BOOL interfaceDone = NO, helperEnded = NO;
+    __block NSDate *signedInAt = nil;
+    self->_steamSignedIn = NO;
+    dispatch_source_t watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                     dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_timer(watch, DISPATCH_TIME_NOW, NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
+    dispatch_source_set_event_handler(watch, ^{
+        for (NSString *line in newLines(0)) {
+            NSString *state = steam_logon_state(line);
+            if (!state) continue;
+            [self setSteamSignedIn:[state isEqualToString:@"Logged On"] state:state];
+            if (self->_steamSignedIn && !signedInAt) signedInAt = NSDate.date;
+        }
+        for (NSString *line in newLines(1))
+            if ([line containsString:@"SetLoginState: Success"]) interfaceDone = YES;
+        if (untilSignedIn && !helperEnded && self->_steamSignedIn &&
+            (interfaceDone || -signedInAt.timeIntervalSinceNow > 15)) {
+            helperEnded = YES;
+            [self emit:interfaceDone ? @"steam: signed in, the interface is done signing in: ending the web helper"
+                                     : @"steam: signed in 15 s ago: ending the web helper"];
+            [self stopSteamWebHelper];
+        }
+    });
+    _steamWatch = watch;
+    dispatch_resume(watch);
 }
 
 - (void)setWebHelperLeftOut:(BOOL)off {

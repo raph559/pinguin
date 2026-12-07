@@ -11,6 +11,8 @@ typedef struct {
     int log_fd;                     // host fd for "PINGUIN" diagnostics
     size_t jit_bytes;               // translation cache size; 0 selects 256 MiB
     int x18_raw;                    // leave guest x18 in the host register (probe of the host's behaviour)
+    int *pid;                       // when set, gets the first process's guest pid once it starts, which also
+                                    // names its session (pinguin_native_signal_session)
 } pinguin_native_config;
 
 // Runs the guest program and every process it starts; returns the first process's wait status.
@@ -41,6 +43,9 @@ void pinguin_native_kill_all(void);
 void pinguin_native_signal_all(int sig);
 // Sends a Linux signal to every guest process whose program has this file name; returns how many there were.
 int pinguin_native_signal_named(const char *name, int sig);
+// Sends a Linux signal to every guest process in session sid (what a pinguin_native_run starts, less what left it
+// with setsid); returns how many there were.
+int pinguin_native_signal_session(int sid, int sig);
 
 // While paused, guest Vulkan programs wait at their next queue submission. A host app pauses when it stops being in
 // front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.

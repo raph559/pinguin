@@ -591,6 +591,21 @@ int pinguin_native_signal_named(const char *name, int sig) {
     return n.count;
 }
 
+struct session_signal { int sid, sig, count; };
+
+static void signal_session(struct pinguin_proc *p, void *arg) {
+    struct session_signal *s = arg;
+    if (p->sid != s->sid) return;
+    pinguin_signal_send(p, s->sig, 0, 0);
+    s->count++;
+}
+
+int pinguin_native_signal_session(int sid, int sig) {
+    struct session_signal s = {sid, sig, 0};
+    if (sid > 0) pinguin_procs_for_each(signal_session, &s);
+    return s.count;
+}
+
 void pinguin_sys_init_all(void) {
     static bool done;
     if (done) return;

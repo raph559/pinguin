@@ -380,6 +380,7 @@ int pinguin_native_run(const pinguin_native_config *cfg) {
         return (r == -PINGUIN_ENOENT ? 127 : 126) << 8;
     }
     pinguin_procs_register(p);
+    if (cfg->pid) __atomic_store_n(cfg->pid, p->pid, __ATOMIC_RELEASE);
     t->ctx.pc = entry;
     t->ctx.sp = sp;
     pinguin_signal_init_thread(&t->ctx);

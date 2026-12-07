@@ -22,6 +22,13 @@ class RunTests(unittest.TestCase):
             root.cleanup()
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_signal_session_ends_one_run_and_its_children(self):
+        from native_helpers import ROOT
+        subprocess.run(["make", "-s", "-C", str(NATIVE), "build/linux/runner-session"], check=True)
+        result = subprocess.run([QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "runner-session"),
+                                 str(ROOT)], capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace")[-2000:])
+
     def test_hostcall(self):
         root = TempRoot()
         try:
