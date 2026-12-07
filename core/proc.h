@@ -47,6 +47,9 @@ struct pinguin_proc {
     struct pinguin_fdtable *fds;
     struct pinguin_mapping *maps;
     size_t nmaps;
+    // Host pages that recently had stores done in place beside code FEX protects (pinguin_mm_neighbour_write):
+    // the page, the stores since `since` (CLOCK_MONOTONIC ns). Under the lock.
+    struct { uint64_t page, stores, since; } in_place_bursts[4];
     pthread_mutex_t lock;
     uint64_t brk_start, brk_cur, brk_end;
     // [brk_start, brk_start + pinguin_brk_room()) is held free after the program image (see map_image), and is this

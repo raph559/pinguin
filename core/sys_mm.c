@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define HOSTERR() (-pinguin_host_errno_to_linux(errno))
@@ -469,6 +470,33 @@ uint64_t pinguin_mm_write_fault_address(struct pinguin_proc *p, uint64_t addr) {
     return reported;
 }
 
+// A store done in place costs a host exception, about 80 us on an iPhone; letting FEX release the protected page
+// beside it costs one fault of about a millisecond and compiling that page's code again. A program writing many
+// bytes there in a row (Mono writing a compiled method a byte at a time, 6,000 stores a second in People Playground)
+// is then better left to FEX: past IN_PLACE_BURST stores on a host page within IN_PLACE_WINDOW_NS, the stores fault
+// to FEX again, as writes to the protected page, until it has released them all and the host page is writable. A few
+// stores, as Java makes when it patches a call, stay in place.
+#define IN_PLACE_BURST 32
+#define IN_PLACE_WINDOW_NS 50000000u
+
+static bool in_place_burst(struct pinguin_proc *p, uint64_t page) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    size_t n = sizeof(p->in_place_bursts) / sizeof(p->in_place_bursts[0]), oldest = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (p->in_place_bursts[i].page == page && now - p->in_place_bursts[i].since < IN_PLACE_WINDOW_NS)
+            return ++p->in_place_bursts[i].stores > IN_PLACE_BURST;
+        if (p->in_place_bursts[i].since < p->in_place_bursts[oldest].since) oldest = i;
+    }
+    for (size_t i = 0; i < n; i++)
+        if (p->in_place_bursts[i].page == page) oldest = i;  // its window ended: it starts again
+    p->in_place_bursts[oldest].page = page;
+    p->in_place_bursts[oldest].stores = 1;
+    p->in_place_bursts[oldest].since = now;
+    return false;
+}
+
 // The write is made before the lock is let go. Checked first and written after, it could land just after FEX
 // protected that page and read its code to compile it (a thread compiling there while another, Java, patches it): the
 // write would then be lost to FEX, which ran the old code for ever (a thread spinning on the `jmp $` Java writes for
@@ -488,7 +516,7 @@ bool pinguin_mm_neighbour_write(struct pinguin_proc *p, uint64_t addr, uint64_t 
         }
         if (m->start <= at && at < m->end && (m->prot & PINGUIN_PROT_WRITE) && !tracked(m)) at = m->end < end ? m->end : end;
     }
-    bool done = covered && protected_near && at >= end;
+    bool done = covered && protected_near && at >= end && !in_place_burst(p, first);
     if (done) {
         if (release) __atomic_thread_fence(__ATOMIC_SEQ_CST);
         done = pinguin_host_write_through(addr, data, (size_t)len) == 0;

@@ -26,6 +26,18 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count(b": yes"), 3, result.stdout)
 
+    def test_a_run_of_stores_beside_a_tracked_page_goes_to_its_owner(self):
+        # Stores beside tracked pages are done in place, each through a host fault; a long run of them (Mono writing
+        # a compiled method a byte at a time) is reported to the tracked pages instead, which release them.
+        target = ROOT / "opt/pinguin/subpage"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "selftest/subpage").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(["/opt/pinguin/subpage", "burst"], timeout=600,
+                           host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384", "PINGUIN_NATIVE_SUBPAGE_FAULTS": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count(b": yes"), 2, result.stdout)
+
     def test_a_shared_read_mapping_at_a_small_page_offset(self):
         # Java maps the end of a .jar shared and read-only at a 4 KiB offset; iOS has 16 KiB pages.
         code = ("import mmap; data = bytes(i % 251 for i in range(100000)); open('/tmp/pinguin-map', 'wb').write(data); "
