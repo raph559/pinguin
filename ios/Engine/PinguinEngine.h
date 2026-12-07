@@ -94,6 +94,12 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // Invoked on the client's runner queue with the Linux wait status, only for the next Minecraft bench.
 @property(nonatomic, copy) void (^benchClientDidExit)(int status);
 @property(nonatomic, readonly) BOOL hasRunningGuests;
+// Whether this process can run guest programs: a debugger is attached (Launch with JIT), or it authorised the code
+// memory before it left, or a program already ran. Does not wait; while the debugger is still authorising the code
+// memory it says YES, and checkJIT: gives the final answer.
+@property(nonatomic, readonly) BOOL jitAvailable;
+// jitAvailable once the code memory reserved as the app opened is authorised or refused; done runs on the main queue.
+- (void)checkJIT:(void (^)(BOOL available))done;
 @property(nonatomic) PinguinBenchSettings benchSettings;
 @property(nonatomic) NSInteger benchFrameRate;
 @property(nonatomic) CGSize benchRenderSize;

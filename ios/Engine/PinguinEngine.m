@@ -473,6 +473,19 @@ static long frame_rate(void) {
     return ok ? root : nil;
 }
 
+- (BOOL)jitAvailable {
+    return engine_started || code_memory_authorised || process_traced();
+}
+
+- (void)checkJIT:(void (^)(BOOL available))done {
+    void (^answer)(BOOL) = [done copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (code_memory) dispatch_group_wait(code_memory, DISPATCH_TIME_FOREVER);
+        BOOL available = self.jitAvailable;
+        dispatch_async(dispatch_get_main_queue(), ^{ answer(available); });
+    });
+}
+
 - (BOOL)jitAttached {
     if (engine_started) return YES;
     // The debugger leaves once it has authorised the code memory reserved as the app opened: wait for that.
