@@ -914,9 +914,9 @@ ssize_t pinguin_host_getxattr(const char *path, int fd, const char *name, void *
     return path ? getxattr(path, name, value, size, 0, XATTR_NOFOLLOW) : fgetxattr(fd, name, value, size, 0, 0);
 }
 
-int pinguin_host_lookup_without_links(int dirfd, const char *rel) {
-    struct stat st;
-    return fstatat(dirfd, rel, &st, AT_SYMLINK_NOFOLLOW_ANY);
+int pinguin_host_lookup_without_links(int dirfd, const char *rel, struct stat *st) {
+    struct stat own;
+    return fstatat(dirfd, rel, st ? st : &own, AT_SYMLINK_NOFOLLOW_ANY);
 }
 
 int pinguin_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags) {

@@ -53,9 +53,11 @@ ssize_t pinguin_host_getxattr(const char *path, int fd, const char *name, void *
 int pinguin_host_setxattr(const char *path, int fd, const char *name, const void *value, size_t size, int linux_flags);
 ssize_t pinguin_host_listxattr(const char *path, int fd, char *list, size_t size);
 int pinguin_host_removexattr(const char *path, int fd, const char *name);
-// 0 when `rel`, relative to `dirfd`, exists and none of its components is a symbolic link; otherwise -1 with errno
-// (ELOOP for a link, or the lookup's error). Errors other than ENOENT may also mean the host cannot tell.
-int pinguin_host_lookup_without_links(int dirfd, const char *rel);
+// 0 when `rel`, relative to `dirfd`, exists and none of its components is a symbolic link, with its status in *st
+// (st may be NULL); otherwise -1 with errno (ELOOP for a link, or the lookup's error). Errors other than ENOENT may
+// also mean the host cannot tell.
+struct stat;
+int pinguin_host_lookup_without_links(int dirfd, const char *rel, struct stat *st);
 // Reports every host thread's position and callers (where the host can tell), one line each, for a deadlock inside
 // the layer: addresses are given as image+offset, to be symbolized against the build.
 void pinguin_host_dump_threads(void (*line)(const char *text, void *arg), void *arg);

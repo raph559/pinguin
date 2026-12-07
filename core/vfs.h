@@ -11,6 +11,12 @@ enum { PINGUIN_FOLLOW_LAST = 1, PINGUIN_IN_ROOT = 2 };
 // path with every symlink expanded, except a final symlink when PINGUIN_FOLLOW_LAST is clear.
 int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]);
 
+// What the last pinguin_vfs_resolve on this thread learnt with its one host lookup of `abs` (a path without links),
+// taken once: true with its status in *st and *err 0, or true with *err ENOENT, so the call that resolved it needs no
+// second lookup; false when that resolve walked the path or resolved another.
+struct stat;
+bool pinguin_vfs_take_lookup(const struct pinguin_proc *p, const char *abs, struct stat *st, int *err);
+
 // Host path relative to the root directory fd for a canonical guest path ("." for "/").
 const char *pinguin_vfs_host_rel(const char *guest_abs);
 

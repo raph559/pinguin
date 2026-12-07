@@ -85,7 +85,23 @@ static bool under(const char *abs, const char *dir) {
     return !strncmp(abs, dir, n) && (abs[n] == '\0' || abs[n] == '/');
 }
 
+static __thread struct {
+    bool valid;
+    int root_fd, err;
+    struct stat st;
+    char abs[PINGUIN_PATH_MAX];
+} last_lookup;
+
+bool pinguin_vfs_take_lookup(const struct pinguin_proc *p, const char *abs, struct stat *st, int *err) {
+    if (!last_lookup.valid || last_lookup.root_fd != p->root_fd || strcmp(last_lookup.abs, abs)) return false;
+    last_lookup.valid = false;
+    *err = last_lookup.err;
+    if (!*err) *st = last_lookup.st;
+    return true;
+}
+
 int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]) {
+    last_lookup.valid = false;
     if (!path) return -PINGUIN_EFAULT;
     if (strlen(path) >= PINGUIN_PATH_MAX) return -PINGUIN_ENAMETOOLONG;
     char base[PINGUIN_PATH_MAX];
@@ -104,9 +120,17 @@ int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int
     // Most paths have no symbolic link in them. When the host finds the joined path without meeting one, or finds a
     // component missing before meeting one, that path is the walk's result, for one host lookup instead of one per
     // component (iOS checks its sandbox at every lookup). /proc and /dev have entries the root lacks.
-    if (!join_lexically(base, path, out) && !is_virtual_dir(out) && !under(out, "/dev") &&
-        (!pinguin_host_lookup_without_links(p->root_fd, pinguin_vfs_host_rel(out)) || errno == ENOENT))
-        return 0;
+    if (!join_lexically(base, path, out) && !is_virtual_dir(out) && !under(out, "/dev")) {
+        int found = pinguin_host_lookup_without_links(p->root_fd, pinguin_vfs_host_rel(out), &last_lookup.st);
+        if (!found || errno == ENOENT) {
+            // Kept for the stat or access check that asked: on iOS each lookup costs tens of microseconds.
+            last_lookup.err = found ? ENOENT : 0;
+            last_lookup.root_fd = p->root_fd;
+            memcpy(last_lookup.abs, out, strlen(out) + 1);
+            last_lookup.valid = true;
+            return 0;
+        }
+    }
     static __thread char work[PINGUIN_PATH_MAX * 2], link_buf[PINGUIN_PATH_MAX];
     char base_store[PINGUIN_PATH_MAX], rel_store[PINGUIN_PATH_MAX];
     path_stack st = {0};

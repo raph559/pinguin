@@ -428,12 +428,13 @@ void pinguin_host_address_map(char *out, size_t cap) { snprintf(out, cap, "see /
 
 // Darwin's AT_SYMLINK_NOFOLLOW_ANY, through openat2's RESOLVE_NO_SYMLINKS (Linux 5.6). Without openat2 (qemu-user
 // has none), each component is checked in turn, with the same answers.
-int pinguin_host_lookup_without_links(int dirfd, const char *rel) {
+int pinguin_host_lookup_without_links(int dirfd, const char *rel, struct stat *out) {
     struct { uint64_t flags, mode, resolve; } how = {O_PATH | O_CLOEXEC, 0, 0x04 /* RESOLVE_NO_SYMLINKS */};
     long fd = syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
     if (fd >= 0) {
+        int r = out ? fstat((int)fd, out) : 0;
         close((int)fd);
-        return 0;
+        return r;
     }
     if (errno != ENOSYS) return -1;
     char prefix[4096];
@@ -451,6 +452,7 @@ int pinguin_host_lookup_without_links(int dirfd, const char *rel) {
         if (r) return -1;
         if (S_ISLNK(st.st_mode)) return errno = ELOOP, -1;
         if (end && !S_ISDIR(st.st_mode)) return errno = ENOTDIR, -1;
+        if (!end && out) *out = st;
     }
     return 0;
 }

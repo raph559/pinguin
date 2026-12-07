@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -79,12 +80,15 @@ PINGUIN_TEST(lookup_without_links_refuses_any_link) {
     PINGUIN_EXPECT_EQ(mkdirat(fd, "real", 0700), 0);
     PINGUIN_EXPECT_EQ(close(openat(fd, "real/file", O_CREAT | O_WRONLY, 0600)), 0);
     PINGUIN_EXPECT_EQ(symlinkat("real", fd, "link"), 0);
-    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "real/file"), 0);
+    struct stat found, real;
+    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "real/file", &found), 0);
+    PINGUIN_EXPECT_EQ(fstatat(fd, "real/file", &real, 0), 0);
+    PINGUIN_EXPECT_EQ(found.st_ino == real.st_ino && S_ISREG(found.st_mode), 1);  // the file's status, kept for stat
     errno = 0;
-    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "link/file"), -1);
+    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "link/file", NULL), -1);
     PINGUIN_EXPECT_EQ(errno, ELOOP);
     errno = 0;
-    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "real/missing"), -1);
+    PINGUIN_EXPECT_EQ(pinguin_host_lookup_without_links(fd, "real/missing", NULL), -1);
     PINGUIN_EXPECT_EQ(errno, ENOENT);
     unlinkat(fd, "link", 0);
     unlinkat(fd, "real/file", 0);

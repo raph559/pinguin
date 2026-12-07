@@ -419,7 +419,12 @@ static long stat_path(pinguin_ctx *ctx, int dirfd, uint64_t path, int at_flags, 
     if (!strncmp(abs, "/dev/", 5)) {
         if (stat(abs, &st) == 0) { pinguin_host_stat_to_linux(&st, out); return 0; }
     }
-    if (fstatat(p->root_fd, pinguin_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW)) return HOSTERR();
+    int err;
+    if (pinguin_vfs_take_lookup(p, abs, &st, &err)) {
+        if (err) return -pinguin_host_errno_to_linux(err);
+    } else if (fstatat(p->root_fd, pinguin_vfs_host_rel(abs), &st, AT_SYMLINK_NOFOLLOW)) {
+        return HOSTERR();
+    }
     pinguin_host_stat_to_linux(&st, out);
     return 0;
 }
@@ -494,7 +499,9 @@ SYS(faccessat2) {
     if (pinguin_device_at(abs)) return 0;
     if (!strncmp(abs, "/dev/", 5)) return access(abs, (int)a2) ? HOSTERR() : 0;
     // Execute permission comes from the mode, as on Linux: iOS answers EPERM for files in the app's data.
-    int mode = (int)a2;
+    int mode = (int)a2, err;
+    struct stat found;
+    if (mode == F_OK && pinguin_vfs_take_lookup(p, abs, &found, &err)) return err ? -pinguin_host_errno_to_linux(err) : 0;
     if (mode & X_OK) {
         struct stat host;
         if (fstatat(p->root_fd, pinguin_vfs_host_rel(abs), &host, 0)) return HOSTERR();
