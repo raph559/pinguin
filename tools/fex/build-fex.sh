@@ -33,7 +33,9 @@
 # linked below 4 GiB, as Godot's exports are, keeps it in its heap there. thunkgen, which writes their code at build
 # time, is built for this PC (thunkgen/CMakeLists.txt) and given to the ARM64 build (2a88c30a9); the guest side is
 # x86-64, this PC's own architecture. A fault where nothing is mapped is no longer taken for a write to x86 code
-# (3f9aa82af): host code given an untranslated address below 4 GiB faulted there forever instead of crashing.
+# (3f9aa82af): host code given an untranslated address below 4 GiB faulted there forever instead of crashing. An
+# absolute path whose first component the top of the rootfs lacks (/home, for one) is not looked up in the rootfs
+# (179e70d0a): that lookup always failed, and came before nearly every access a game made to its own files.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -41,7 +43,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=3f9aa82afbdc2c61f391661ebf0d5b5d5697a8ff
+COMMIT=179e70d0a10844cf7ab017a1c696df38a2474a89
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
