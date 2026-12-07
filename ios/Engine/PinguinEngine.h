@@ -159,6 +159,10 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // (stopSteamWebHelper) once the client is signed in and the interface has finished signing in, or 15 s after the
 // client signed in. From the next startSteam; steamWebHelperOff, which leaves it out from the start, comes first.
 @property(nonatomic) BOOL steamWebHelperUntilSignedIn;
+// Has the client run its real web helper again, for its interface (store, friends, an install, a new sign-in): the
+// stand-in ends as a killed helper does, within a second, and the client starts the helper as it starts one that
+// died. stopSteamWebHelper leaves it out again.
+- (void)restoreSteamWebHelper;
 // Ends Steam's running web helper; when the client launches it again, the silent stand-in runs instead
 // (steamWebHelperOff). Returns how many web helper processes it ended.
 - (int)stopSteamWebHelper;

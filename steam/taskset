@@ -12,12 +12,15 @@ if [ "$#" -ge 2 ] && [[ "$1" =~ ^(0[xX])?[0-9a-fA-F]+$ ]] && [[ "$2" == */steamw
     if [[ "${args[i]}" == -- ]]; then end=$i; break; fi
   done
   # The app can leave the web helper out (PINGUIN_NO_WEBHELPER names a file that says so): this script then stands
-  # in for it, started but silent, until Steam stops it.
+  # in for it, started but silent, until Steam stops it or the file goes. Then it ends as a killed helper does
+  # (status 137), and Steam starts the helper again, now the real one.
   if [ -n "${PINGUIN_NO_WEBHELPER:-}" ] && [ -e "$PINGUIN_NO_WEBHELPER" ]; then
     printf '== steam: native WebHelper left out\n' >&2
     # The sleep goes with it: left behind, it would hold Steam's log pipe open.
     trap 'kill $nap 2>/dev/null; exit 0' TERM INT HUP QUIT
-    while :; do sleep 3600 & nap=$!; wait $nap; done
+    while [ -e "$PINGUIN_NO_WEBHELPER" ]; do sleep 1 & nap=$!; wait $nap; done
+    printf '== steam: native WebHelper wanted back, the stand-in ends\n' >&2
+    exit 137
   fi
   flags=(--no-zygote --no-sandbox --in-process-gpu)
   [ -n "${PINGUIN_WEBHELPER_FLAGS:-}" ] && read -r -a extra <<<"$PINGUIN_WEBHELPER_FLAGS" && flags+=("${extra[@]}")

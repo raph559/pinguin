@@ -36,6 +36,10 @@ static Output outputs[OUTPUTS] = {
     [B_MIDDLE] = {BUTTON, 2}, [B_RIGHT] = {BUTTON, 3}, [WHEEL_UP] = {WHEEL, 4}, [WHEEL_DOWN] = {WHEEL, 5}};
 
 static GCExtendedGamepad *active_pad;
+static bool guest_input = true;        // the controller drives the guest (else only the app reads it)
+static bool guide_down;                // the Home button, as the guide handler last saw it
+static void (^guide_handler)(bool pressed);
+static void (^pad_listener)(GCExtendedGamepad *pad, GCControllerElement *element);
 static bool mapping;                   // the controller is the keyboard and mouse now
 static int layout_captured = 0;        // the layout in use: 1 for a captured pointer, 0 for a free one
 static pinguin_native_gamepad last;         // the controller's last state
@@ -382,6 +386,18 @@ static void forward(GCExtendedGamepad *pad) {
     state.rt = (uint8_t)(pad.rightTrigger.value * 255);
     state.hat_x = (int8_t)(pad.dpad.right.isPressed - pad.dpad.left.isPressed);
     state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
+    // With a guide handler the Home button is the app's, in a game too.
+    bool guide = (state.buttons & PINGUIN_PAD_GUIDE) != 0;
+    if (guide_handler) {
+        state.buttons &= ~PINGUIN_PAD_GUIDE;
+        if (guide != guide_down) {
+            guide_down = guide;
+            guide_handler(guide);
+        }
+    } else {
+        guide_down = guide;
+    }
+    if (!guest_input) return;
     pinguin_native_set_gamepad(&state);  // also notices programs that stopped reading it
     last = state;
     if (state.rt < rt_rest) rt_rest = state.rt;
@@ -439,6 +455,35 @@ static void session_opened_on_main(void) {
     }
 }
 
+static void on_main(void (^work)(void)) {
+    if (NSThread.isMainThread) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+void pinguin_gamepad_set_guest_input(bool on) {
+    on_main(^{
+        if (guest_input == on) return;
+        guest_input = on;
+        fprintf(stderr, "gamepad: %s\n", on ? "drives the guest again" : "no longer drives the guest");
+        if (!on) release_on_main();
+        else if (active_pad) forward(active_pad);
+    });
+}
+
+void pinguin_gamepad_set_guide_handler(void (^handler)(bool pressed)) {
+    void (^copied)(bool) = [handler copy];
+    on_main(^{
+        guide_handler = copied;
+        guide_down = active_pad && active_pad.buttonHome.isPressed;
+        if (active_pad) forward(active_pad);  // a Home button held for the guest is let go there
+    });
+}
+
+void pinguin_gamepad_set_listener(void (^listener)(GCExtendedGamepad *pad, GCControllerElement *element)) {
+    void (^copied)(GCExtendedGamepad *, GCControllerElement *) = [listener copy];
+    on_main(^{ pad_listener = copied; });
+}
+
 void pinguin_gamepad_session_opened(void) {
     if (NSThread.isMainThread) session_opened_on_main();
     else dispatch_async(dispatch_get_main_queue(), ^{ session_opened_on_main(); });
@@ -465,8 +510,10 @@ static void watch(GCController *controller) {
             controller.vendorName.UTF8String ?: "?", controller.productCategory.UTF8String ?: "?",
             NSStringFromClass(pad.class).UTF8String ?: "?", init_rt, init_lt);
     pad.valueChangedHandler = ^(GCExtendedGamepad *changed, GCControllerElement *element) {
-        if (NSThread.isMainThread) forward(changed);
-        else dispatch_async(dispatch_get_main_queue(), ^{ forward(changed); });
+        on_main(^{
+            forward(changed);
+            if (pad_listener) pad_listener(changed, element);
+        });
     };
     update_watch_timer();
     forward(pad);

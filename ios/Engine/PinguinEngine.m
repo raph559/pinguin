@@ -1893,6 +1893,11 @@ static NSString *steam_logon_state(NSString *line) {
     else [NSFileManager.defaultManager removeItemAtPath:flag error:NULL];
 }
 
+- (void)restoreSteamWebHelper {
+    [self setWebHelperLeftOut:NO];
+    [self emit:@"steam: web helper wanted back; the stand-in ends within a second and the client starts the helper"];
+}
+
 - (int)stopSteamWebHelper {
     [self setWebHelperLeftOut:YES];
     int ended = pinguin_native_signal_named("steamwebhelper", 9);  // SIGKILL

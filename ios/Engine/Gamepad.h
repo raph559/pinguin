@@ -10,3 +10,16 @@ void pinguin_gamepad_release(void);
 void pinguin_gamepad_session_opened(void);
 // Registers Screen touch hooks so Gamepad never probes while a screen touch is held and can clear stuck RFB buttons.
 void pinguin_gamepad_set_touch_hooks(bool (*is_touch_down)(void), void (*release_touch)(void));
+// Whether the controller drives the guest (on at start). Off, the guest's controller and the keys and buttons mapped
+// to X are let go and stay still, for an app's own screens; the app reads the controller (pinguin_gamepad_set_listener).
+void pinguin_gamepad_set_guest_input(bool on);
+
+#ifdef __OBJC__
+@class GCExtendedGamepad, GCControllerElement;
+// Gives the Home (PS, Xbox) button to the app: handler runs on the main queue when it is pressed and let go, and the
+// guest no longer gets it (BTN_MODE). NULL gives it back to the guest.
+void pinguin_gamepad_set_guide_handler(void (^handler)(bool pressed));
+// Runs on the main queue after each change of a controller, as its valueChangedHandler would; the engine keeps that
+// handler, which an app must not replace. NULL removes it.
+void pinguin_gamepad_set_listener(void (^listener)(GCExtendedGamepad *pad, GCControllerElement *element));
+#endif

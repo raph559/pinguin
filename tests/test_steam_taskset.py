@@ -63,8 +63,19 @@ class TasksetShimTests(unittest.TestCase):
         time.sleep(0.2)
         left = subprocess.run(["pgrep", "-P", str(shim.pid)], capture_output=True, text=True).stdout
         self.assertEqual(left, "")
-        lingering = subprocess.run(["pgrep", "-f", "^sleep 3600$"], capture_output=True, text=True).stdout
+        lingering = subprocess.run(["pgrep", "-f", "^sleep 1$"], capture_output=True, text=True).stdout
         self.assertEqual(lingering, "")
+
+    def test_helper_wanted_back(self):
+        # The app removes its file: the stand-in ends as a killed helper does, so Steam starts the real one.
+        flag = Path(self.dir.name) / "no-webhelper"
+        flag.touch()
+        shim = self.start(PINGUIN_NO_WEBHELPER=str(flag))
+        time.sleep(1)
+        self.assertIsNone(shim.poll())
+        flag.unlink()
+        self.assertEqual(shim.wait(timeout=10), 137)
+        self.assertFalse(self.out.exists())
 
     def test_helper_runs_without_the_file(self):
         shim = self.start(mode="exit", PINGUIN_NO_WEBHELPER=str(Path(self.dir.name) / "absent"))
