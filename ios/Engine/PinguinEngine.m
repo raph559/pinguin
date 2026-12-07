@@ -47,6 +47,14 @@ static NSString *const X86ToolsPath = @"/opt/pinguin/x86root/opt/tests";
 static NSString *const SteamRuntimePath = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
 // The crash reporter preloaded into x86 programs (selftest/x86crash.c).
 static NSString *const X86CrashPreload = @"FEX_ENV=LD_PRELOAD=/opt/pinguin/x86/crash.so";
+static NSString *const SteamPath = @"/home/deck/.local/share/Steam";
+
+// What every X11 program of a session gets: sound through ALSA to the app (asound.conf), and the virtual controller
+// where SDL looks without udev.
+static NSArray<NSString *> *x11_client_environment(void) {
+    return @[@"DISPLAY=:0", @"ALSA_CONFIG_PATH=/opt/pinguin/x86/asound.conf", @"SDL_AUDIODRIVER=alsa",
+             @"SDL_JOYSTICK_DEVICE=/dev/input/event0", @"SDL_JOYSTICK_DISABLE_UDEV=1"];
+}
 
 // env with Pinguin's own x86 root in place of the one made from Steam's runtime.
 static NSArray<NSString *> *with_x86_root(NSArray<NSString *> *env) {
@@ -247,6 +255,8 @@ static long frame_rate(void) {
     NSFileHandle *_logFile;
     NSTimeInterval _began;         // when the session or test being logged started
     void (^_line)(NSString *);
+    NSArray<NSString *> *_steamEnv;  // the Steam client's environment, for the games launchSteamGame starts
+    unsigned _steamSession;          // the session (_generation) the Steam client runs in
 }
 
 - (instancetype)init {
@@ -476,6 +486,11 @@ static long frame_rate(void) {
 }
 
 - (int)run:(NSArray<NSString *> *)argv root:(NSURL *)root x18Raw:(BOOL)raw extraEnv:(NSArray<NSString *> *)extra {
+    return [self run:argv root:root x18Raw:raw extraEnv:extra directory:@"/home/deck"];
+}
+
+- (int)run:(NSArray<NSString *> *)argv root:(NSURL *)root x18Raw:(BOOL)raw extraEnv:(NSArray<NSString *> *)extra
+    directory:(NSString *)directory {
     int out[2];
     if (pipe(out)) return -1;
     dispatch_semaphore_t drained = dispatch_semaphore_create(0);
@@ -511,7 +526,7 @@ static long frame_rate(void) {
     for (NSUInteger i = 0; i < all.count; i++) env[i] = all[i].UTF8String;
     int devnull = open("/dev/null", O_RDONLY);
     pinguin_native_config cfg = {
-        .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = "/home/deck",
+        .root = root.fileSystemRepresentation, .argv = args, .envp = env, .cwd = directory.fileSystemRepresentation,
         .stdio = {devnull, out[1], out[1]}, .log_fd = out[1], .jit_bytes = jit_bytes(), .x18_raw = raw,
     };
     engine_started = YES;
@@ -1150,10 +1165,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
         }
         if (self->_generation != session) { close(fd); return; }
         dispatch_async(dispatch_get_main_queue(), ^{ attach(fd); });
-        // Sound through ALSA to the app (asound.conf), and the virtual controller where SDL looks without udev.
-        NSArray<NSString *> *clientEnv = [@[@"DISPLAY=:0", @"ALSA_CONFIG_PATH=/opt/pinguin/x86/asound.conf",
-                                            @"SDL_AUDIODRIVER=alsa", @"SDL_JOYSTICK_DEVICE=/dev/input/event0",
-                                            @"SDL_JOYSTICK_DISABLE_UDEV=1"] arrayByAddingObjectsFromArray:env];
+        NSArray<NSString *> *clientEnv = [x11_client_environment() arrayByAddingObjectsFromArray:env];
         unsigned generation = session;
         int (^runClient)(NSArray<NSString *> *) = ^int(NSArray<NSString *> *client) {
             if (self->_generation != generation) return -1;  // stopped before this client started
@@ -1498,7 +1510,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
     // Process exits with their program names: the client restarts helpers that fail.
     setenv("PINGUIN_NATIVE_LOG_EXITS", "1", 1);
     _geometry = self.steamGeometry ?: @"1280x800";  // the Steam Deck's screen, which this client build targets
-    NSString *steam = @"/home/deck/.local/share/Steam";
+    NSString *steam = SteamPath;
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
     PinguinBenchSettings settings = self.defaultGLXSettings;
     BOOL useMesa = (settings & PinguinBenchMesa) != 0;
@@ -1542,9 +1554,12 @@ static void release_metal_heap_texture(void *mtl_texture) {
         @"MALLOC_ARENA_MAX=2",
         useMesa ? @"PINGUIN_MESA=1" : @"PINGUIN_MESA=0",
         PinguinLowInputLag() ? @"PINGUIN_LOW_INPUT_LAG=1" : @"PINGUIN_LOW_INPUT_LAG=0"];
+    env = [env arrayByAddingObjectsFromArray:graphics];
+    _steamEnv = [x11_client_environment() arrayByAddingObjectsFromArray:env];
+    _steamSession = _generation;
     [self startX11Clients:@[client]
                  together:NO
-                      env:[env arrayByAddingObjectsFromArray:graphics]
+                      env:env
                        gl:YES
                   prepare:^BOOL(NSURL *prepared) {
                       [self emit:[@"Steam interface: " stringByAppendingString:interface]];
@@ -1680,6 +1695,64 @@ static void release_metal_heap_texture(void *mtl_texture) {
     }
     if (![channel writeToFile:betaPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
     [self emit:[NSString stringWithFormat:@"steam: update channel %@ set back to %@", beta.length ? beta : @"(none)", channel]];
+}
+
+// A guest path made of path, or of path under base when it is relative; nil when it is empty or steps up with "..".
+static NSString *guest_path(NSString *base, NSString *path) {
+    NSCharacterSet *nul = [NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)];
+    if (!path.length || [path rangeOfCharacterFromSet:nul].location != NSNotFound) return nil;
+    for (NSString *part in [path componentsSeparatedByString:@"/"])
+        if ([part isEqualToString:@".."]) return nil;
+    return [path hasPrefix:@"/"] ? path.stringByStandardizingPath
+                                 : [base stringByAppendingPathComponent:path].stringByStandardizingPath;
+}
+
+- (BOOL)launchSteamGame:(NSUInteger)appid installDir:(NSString *)installDir executable:(NSString *)executable
+              arguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory
+                   exit:(void (^)(int status))exit {
+    NSString *install = guest_path([SteamPath stringByAppendingString:@"/steamapps/common"], installDir);
+    NSString *program = install ? guest_path(install, executable) : nil;
+    NSString *cwd = install ? (directory.length ? guest_path(install, directory) : install) : nil;
+    NSString *refusal = nil;
+    NSString *rootPath = [[self supportDirectory].path stringByAppendingPathComponent:@"NativeRoot"];
+    // Looked at in the root without following links, which point to guest paths: a link is taken as it is.
+    int (^kind)(NSString *) = ^int(NSString *guest) {
+        struct stat st;
+        if (lstat([rootPath stringByAppendingString:guest].fileSystemRepresentation, &st)) return 0;
+        return S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 'l' : 'f';
+    };
+    if (!appid || !program || !cwd) refusal = @"an app id, its install folder and its program are needed, without \"..\"";
+    else if (!_steamEnv || _steamSession != _generation || ![self steamClientRunning])
+        refusal = @"Steam is not running in this session";
+    else if (kind(program) == 0 || kind(program) == 'd') refusal = [@"no program at " stringByAppendingString:program];
+    else if (kind(cwd) == 0 || kind(cwd) == 'f') refusal = [@"no folder at " stringByAppendingString:cwd];
+    if (refusal) {
+        [self emit:[NSString stringWithFormat:@"steam game %lu not started: %@", (unsigned long)appid, refusal]];
+        return NO;
+    }
+    // What the client sets for a game it starts. compat-exec takes a program as it is, and moves Steam and its web
+    // helper off the fast cores while it runs; an x86 program then goes on to FEX (x86-exec).
+    NSString *app = [NSString stringWithFormat:@"%lu", (unsigned long)appid];
+    NSArray<NSString *> *env = [_steamEnv arrayByAddingObjectsFromArray:@[
+        [@"SteamAppId=" stringByAppendingString:app], [@"SteamGameId=" stringByAppendingString:app],
+        [@"SteamOverlayGameId=" stringByAppendingString:app], [@"STEAM_COMPAT_APP_ID=" stringByAppendingString:app],
+        @"SteamClientLaunch=1", @"SteamEnv=1",
+        [@"STEAM_COMPAT_CLIENT_INSTALL_PATH=" stringByAppendingString:SteamPath],
+        [@"STEAM_COMPAT_INSTALL_PATH=" stringByAppendingString:install]]];
+    NSArray<NSString *> *argv = [@[@"/opt/pinguin/steam-bin/compat-exec", program]
+                                    arrayByAddingObjectsFromArray:arguments ?: @[]];
+    NSURL *root = [NSURL fileURLWithPath:rootPath isDirectory:YES];
+    unsigned session = _generation;
+    [self emit:[NSString stringWithFormat:@"steam game %@: starting %@ in %@", app, [argv componentsJoinedByString:@" "], cwd]];
+    void (^ended)(int) = [exit copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDate *began = NSDate.date;
+        int status = self->_generation == session ? [self run:argv root:root x18Raw:NO extraEnv:env directory:cwd] : -1;
+        [self emit:[NSString stringWithFormat:@"steam game %@ exited with status %d after %.0f s", app, status,
+                                              -began.timeIntervalSinceNow]];
+        if (ended) dispatch_async(dispatch_get_main_queue(), ^{ ended(status); });
+    });
+    return YES;
 }
 
 - (void)setWebHelperLeftOut:(BOOL)off {

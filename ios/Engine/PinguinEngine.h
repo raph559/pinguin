@@ -136,6 +136,16 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (void)shutdownSteamWaiting:(NSTimeInterval)limit done:(void (^)(BOOL exited))done;
 // Whether a Steam client has its pipe open, which it does from early in its start until it quits.
 - (BOOL)steamClientRunning;
+// Starts a game of the Steam session itself, with the environment the client gives the games it starts (SteamAppId,
+// SteamGameId, SteamClientLaunch, ...) and the client's display and libraries, so it works without the client's
+// interface. installDir is the folder under steamapps/common (appinfo's installdir) or a full guest path; executable,
+// and directory when given, are relative to it (a launch option's executable and workingdir); the folder itself is
+// the working directory otherwise. An x86 program runs through FEX. exit runs on the main queue when the game's
+// process ends, with its wait status (-1 when the session stopped before it started). NO, after saying why in the log,
+// when Steam does not run in this session or a path is missing or steps up with "..".
+- (BOOL)launchSteamGame:(NSUInteger)appid installDir:(NSString *)installDir executable:(NSString *)executable
+              arguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory
+                   exit:(void (^)(int status))exit;
 // Ends Steam's running web helper; when the client launches it again, the silent stand-in runs instead
 // (steamWebHelperOff). Returns how many web helper processes it ended.
 - (int)stopSteamWebHelper;
