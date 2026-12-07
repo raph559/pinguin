@@ -1413,7 +1413,9 @@ static NSString *heat_name(void) {
         atomic_store(&_screenRate, shownWanted);
         dispatch_async(dispatch_get_main_queue(), ^{ [self askForFastRefresh]; });
         [self restartAuto:0];
-        [self changeFactor:atomic_load(&_factor)
+        // The multiplier chosen, not the factor now: a lower rate shown may have held it under that (x3 at 30), and a
+        // higher one gives it back. Auto goes on from the factor now.
+        [self changeFactor:atomic_load(&_multiplier) ?: atomic_load(&_factor)
                    because:[NSString stringWithFormat:@"%ld frames a second to show, set in the menu", shownWanted]];
         return;
     }
@@ -1984,9 +1986,11 @@ static double wait_first(double total, int factor, double display) {
 // otherwise keeps an app's display at 60 Hz. It goes once they stop for a second, to spare the battery.
 - (void)askForFastRefresh {
     // The FPS button's cap (NSUserDefaults "maxFps", which the engine passes on as PINGUIN_DISPLAY_HZ): the screen then
-    // refreshes at that rate too. Generating frames, the frames a second to show (useShownRate:; the game at a fraction
-    // of that); on the bench, the screen's fastest.
-    NSInteger cap = self.benchFrameRate ?: [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
+    // refreshes at that rate too. While a game runs, the rate it was paced for when it started (PinguinGameShownRate):
+    // the cap changed since reaches the game only when it starts again, and this runs again at each pause in its frames.
+    // Generating frames, the frames a second to show (useShownRate:; the game at a fraction of that); on the bench, the
+    // screen's fastest.
+    NSInteger cap = self.benchFrameRate ?: PinguinGameShownRate() ?: [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
     if (atomic_load(&_unpaced) || (atomic_load(&_generate) && atomic_load(&_generationCycles))) cap = _fastestRate;
     else if (atomic_load(&_generate)) cap = atomic_load(&_screenRate);
     atomic_store(&_frameRate, cap >= 24 && cap < _fastestRate ? cap : _fastestRate);

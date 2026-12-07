@@ -21,13 +21,18 @@ NSInteger PinguinFrameGenerationMultiplier(void);
 // or 30 (ProMotion's rates: asked for 90, iOS gave 80). Without frame generation a game draws at most that many; with
 // it, that divided by the multiplier, and the app makes the rest.
 NSInteger PinguinShownRate(void);
+// The rate shown that the latest game launchSteamGame started, and which still runs, was paced for; 0 when none runs.
+// The screen refreshes at it without frame generation (Screen), so a cap changed while a game runs reaches neither the
+// game nor the screen until the next game starts.
+NSInteger PinguinGameShownRate(void);
 // The frames shown for each of the game's at `shown` a second: the multiplier (0, auto, counts as its start, 2), but no
 // more than keeps the game at 10 a second or more (guest pacing starts there): x3 at most for 30 shown.
 NSInteger PinguinFactor(NSInteger shown, NSInteger multiplier);
 // The game's rate for that, rounded up: with x3 for 80 shown the game is paced to 27 and the screen holds it at 26.7;
 // paced to 26, a frame would be shown twice now and then.
 NSInteger PinguinGameRate(NSInteger shown, NSInteger factor);
-// Low input lag (NSUserDefaults PinguinLowInputLagKey, on unless set off), read when a game starts: an OpenGL game
+// Low input lag (NSUserDefaults PinguinLowInputLagKey, on unless set off), read when each program starts (a game
+// launchSteamGame starts takes it as set then, not as it was when the session started): an OpenGL game
 // waits for its frame's turn at the end of its swap, before it reads input for the next frame (zink's flushsync),
 // rather than on zink's flush thread after the present, where the game had drawn its next frame with older input.
 extern NSString *const PinguinLowInputLagKey;

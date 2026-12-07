@@ -132,6 +132,11 @@ static NSString *screen_geometry(void) { return [NSString stringWithFormat:@"%ld
 // buffer into the tiles, or write them back, for nothing, and fewer passes are split.
 static NSString *const ZinkTilerTracking = @"ZINK_DEBUG=rp";
 
+// Zink's debug flags: tiler tracking, and with low input lag its flush and present on the game's own thread.
+static NSString *zink_debug(BOOL lowInputLag) {
+    return lowInputLag ? [ZinkTilerTracking stringByAppendingString:@",flushsync"] : ZinkTilerTracking;
+}
+
 // Mesa's option (driconf, read from the environment) that has every shader start as if it said "#extension all : warn":
 // the GLSL of programs written against NVIDIA's and AMD's drivers, which do not ask for the extensions whose functions
 // they call, compiles here too. Mesa otherwise refuses it, for example texture2DLod in a GLSL 1.20 fragment shader
@@ -186,8 +191,7 @@ static NSArray<NSString *> *glx_environment(NSString *libraries, PinguinBenchSet
     // guest's pacing wait is over (guest_wsi.c pace), and the game reads input for its next frame after the wait. On
     // zink's flush thread the wait held back the next frame's submission instead: that frame was drawn already, from
     // input read before the wait.
-    NSString *zink = PinguinLowInputLag() ? [ZinkTilerTracking stringByAppendingString:@",flushsync"]
-                                          : ZinkTilerTracking;
+    NSString *zink = zink_debug(PinguinLowInputLag());
     NSMutableArray<NSString *> *env = [NSMutableArray arrayWithArray:@[
         @"MESA_LOADER_DRIVER_OVERRIDE=zink", @"GALLIUM_DRIVER=zink",
         @"LIBGL_KOPPER_DRI2=1",  // Xtigervnc has no DRI3.
@@ -240,10 +244,40 @@ NSInteger PinguinGameRate(NSInteger shown, NSInteger factor) {
 // less when the app's FPS button caps it (NSUserDefaults "maxFps"). A game that could draw more draws no more, so the GPU
 // does that much less work and the phone heats less. With frame generation, that rate divided by the multiplier (auto
 // starts at 2; the app changes the rate as it goes, pinguin_native_set_pace): 27 with x3 for 80 shown.
-static long frame_rate(void) {
-    NSInteger shown = PinguinShownRate();
+static long frame_rate_for(NSInteger shown) {
     if (PinguinFrameGeneration()) return (long)PinguinGameRate(shown, PinguinFactor(shown, PinguinFrameGenerationMultiplier()));
     return (long)shown;
+}
+
+static long frame_rate(void) { return frame_rate_for(PinguinShownRate()); }
+
+// The rate shown (PinguinShownRate) each running game launchSteamGame started was paced for, the latest last, each in
+// a box of its own (an NSInteger) so a game's exit removes its own.
+static NSMutableArray<NSMutableData *> *game_shown_rates(void) {
+    static NSMutableArray<NSMutableData *> *rates;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ rates = [NSMutableArray array]; });
+    return rates;
+}
+
+NSInteger PinguinGameShownRate(void) {
+    NSMutableArray<NSMutableData *> *rates = game_shown_rates();
+    @synchronized (rates) { return rates.count ? *(const NSInteger *)rates.lastObject.bytes : 0; }
+}
+
+// env with low input lag as it is set now: a session's environment is kept from when the session started.
+static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
+    BOOL low = PinguinLowInputLag();
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:env.count];
+    for (NSString *item in env) {
+        if ([item hasPrefix:@"PINGUIN_LOW_INPUT_LAG="])
+            [out addObject:low ? @"PINGUIN_LOW_INPUT_LAG=1" : @"PINGUIN_LOW_INPUT_LAG=0"];
+        else if ([item isEqualToString:zink_debug(YES)] || [item isEqualToString:zink_debug(NO)])
+            [out addObject:zink_debug(low)];
+        else
+            [out addObject:item];
+    }
+    return out;
 }
 
 @implementation PinguinEngine {
@@ -1938,7 +1972,12 @@ static NSString *guest_path(NSString *base, NSString *path) {
     // What the client sets for a game it starts. compat-exec takes a program as it is, and moves Steam and its web
     // helper off the fast cores while it runs; an x86 program then goes on to FEX (x86-exec).
     NSString *app = [NSString stringWithFormat:@"%lu", (unsigned long)appid];
-    NSArray<NSString *> *env = [_steamEnv arrayByAddingObjectsFromArray:@[
+    // Paced to the rate shown now, which the screen keeps while the game runs (PinguinGameShownRate), and with low
+    // input lag as it is set now.
+    NSInteger shown = PinguinShownRate();
+    NSMutableData *rate = [NSMutableData dataWithBytes:&shown length:sizeof(shown)];
+    NSArray<NSString *> *env = [with_input_lag_now(_steamEnv) arrayByAddingObjectsFromArray:@[
+        [NSString stringWithFormat:@"PINGUIN_DISPLAY_HZ=%ld", frame_rate_for(shown)],
         [@"SteamAppId=" stringByAppendingString:app], [@"SteamGameId=" stringByAppendingString:app],
         [@"SteamOverlayGameId=" stringByAppendingString:app], [@"STEAM_COMPAT_APP_ID=" stringByAppendingString:app],
         @"SteamClientLaunch=1", @"SteamEnv=1",
@@ -1955,12 +1994,15 @@ static NSString *guest_path(NSString *base, NSString *path) {
         if (!_steamGames) _steamGames = [NSMutableArray array];
         [_steamGames addObject:slot];
     }
+    NSMutableArray<NSMutableData *> *rates = game_shown_rates();
+    @synchronized (rates) { [rates addObject:rate]; }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDate *began = NSDate.date;
         int status = self->_generation == session
                          ? [self run:argv root:root x18Raw:NO extraEnv:env directory:cwd pid:(int *)slot.mutableBytes]
                          : -1;
         @synchronized (self) { [self->_steamGames removeObjectIdenticalTo:slot]; }
+        @synchronized (rates) { [rates removeObjectIdenticalTo:rate]; }
         [self emit:[NSString stringWithFormat:@"steam game %@ exited with status %d after %.0f s", app, status,
                                               -began.timeIntervalSinceNow]];
         if (ended) dispatch_async(dispatch_get_main_queue(), ^{ ended(status); });
