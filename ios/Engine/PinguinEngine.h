@@ -128,6 +128,9 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (BOOL)openSteamURL:(NSString *)url;
 // Has the running Steam client bring its window up, as a bare `steam` does on Linux (e.g. after -silent).
 - (BOOL)showSteamWindow;
+// Asks the running Steam client to quit, as `steam -shutdown` does on Linux. A client ended any other way starts
+// next time with "didn't shutdown cleanly" and checks for an update.
+- (BOOL)shutdownSteam;
 // Ends Steam's running web helper; when the client launches it again, the silent stand-in runs instead
 // (steamWebHelperOff). Returns how many web helper processes it ended.
 - (int)stopSteamWebHelper;

@@ -1621,6 +1621,10 @@ static void release_metal_heap_texture(void *mtl_texture) {
     return [self tellSteam:@"-foreground"];
 }
 
+- (BOOL)shutdownSteam {
+    return [self tellSteam:@"'-shutdown'"];
+}
+
 - (void)setWebHelperLeftOut:(BOOL)off {
     NSString *flag = [[self supportDirectory].path stringByAppendingPathComponent:
                                                     [@"NativeRoot" stringByAppendingString:NoWebHelperFlag]];
