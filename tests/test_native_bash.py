@@ -40,6 +40,11 @@ class BashTests(unittest.TestCase):
     def test_exit_status(self):
         self.check("false; echo $?; exit 4", b"1\n", returncode=4)
 
+    def test_sleep_infinity_sleeps(self):
+        # coreutils asks for the largest time_t of seconds, which had overflowed into a deadline already past.
+        self.check("sleep infinity & p=$!; sleep 2; kill -0 $p && echo still; kill $p; wait $p; echo $?",
+                   b"still\n143\n")
+
     def test_fifo_between_processes(self):
         self.check("rm -f /tmp/f; mkfifo /tmp/f; (cat /tmp/f) & echo hi > /tmp/f; wait; rm /tmp/f", b"hi\n")
 

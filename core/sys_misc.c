@@ -202,20 +202,28 @@ static int64_t now_ns(bool realtime) {
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
+// base plus a duration in nanoseconds, held at INT64_MAX: `sleep infinity` asks for the largest time_t of seconds,
+// which overflowed into a deadline already past, so it returned at once.
+static int64_t later_ns(int64_t base, int64_t sec, int64_t nsec) {
+    if (sec > (INT64_MAX - base - nsec) / 1000000000) return INT64_MAX;
+    return base + sec * 1000000000 + nsec;
+}
+
 SYS(nanosleep) {
     UNUSED_ARGS;
     const struct pinguin_linux_timespec *req = G(a0);
-    if (req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return -PINGUIN_EINVAL;
-    return sleep_until(now_ns(false) + req->tv_sec * 1000000000 + req->tv_nsec, false, G(a1));
+    if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return -PINGUIN_EINVAL;
+    return sleep_until(later_ns(now_ns(false), req->tv_sec, req->tv_nsec), false, G(a1));
 }
 
 SYS(clock_nanosleep) {
     UNUSED_ARGS;
     const struct pinguin_linux_timespec *req = G(a2);
+    if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return -PINGUIN_EINVAL;
     bool absolute = a1 & 1;
     bool realtime = a0 == 0 || a0 == 5;
-    int64_t target = req->tv_sec * 1000000000 + req->tv_nsec;
-    return sleep_until(absolute ? target : now_ns(realtime) + target, realtime, absolute ? NULL : G(a3));
+    return sleep_until(later_ns(absolute ? 0 : now_ns(realtime), req->tv_sec, req->tv_nsec), realtime,
+                       absolute ? NULL : G(a3));
 }
 
 SYS(sched_yield) { UNUSED_ARGS; sched_yield(); return 0; }
