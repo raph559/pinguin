@@ -63,7 +63,7 @@ class TasksetShimTests(unittest.TestCase):
         time.sleep(0.2)
         left = subprocess.run(["pgrep", "-P", str(shim.pid)], capture_output=True, text=True).stdout
         self.assertEqual(left, "")
-        lingering = subprocess.run(["pgrep", "-f", "^sleep 1$"], capture_output=True, text=True).stdout
+        lingering = subprocess.run(["pgrep", "-f", "^sleep infinity$"], capture_output=True, text=True).stdout
         self.assertEqual(lingering, "")
 
     def test_helper_wanted_back(self):
@@ -76,6 +76,9 @@ class TasksetShimTests(unittest.TestCase):
         flag.unlink()
         self.assertEqual(shim.wait(timeout=10), 137)
         self.assertFalse(self.out.exists())
+        time.sleep(0.2)
+        lingering = subprocess.run(["pgrep", "-f", "^sleep infinity$"], capture_output=True, text=True).stdout
+        self.assertEqual(lingering, "")
 
     def test_helper_runs_without_the_file(self):
         shim = self.start(mode="exit", PINGUIN_NO_WEBHELPER=str(Path(self.dir.name) / "absent"))

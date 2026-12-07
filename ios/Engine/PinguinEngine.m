@@ -1692,10 +1692,101 @@ static void release_metal_heap_texture(void *mtl_texture) {
     return [self tellSteam:line];
 }
 
+// The whole lines added to a file since *offset, which moves past them; from the start when the file was started over.
+static NSArray<NSString *> *lines_since(NSString *path, unsigned long long *offset) {
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!file) return @[];
+    unsigned long long size = [file seekToEndOfFile];
+    if (size < *offset) *offset = 0;
+    NSData *data = nil;
+    if (size > *offset) {
+        [file seekToFileOffset:*offset];
+        data = [file readDataOfLength:(NSUInteger)MIN(size - *offset, 1024 * 1024)];
+    }
+    [file closeFile];
+    NSUInteger end = data.length;
+    while (end && ((const char *)data.bytes)[end - 1] != '\n') end--;
+    *offset += end;
+    NSString *text = end ? [[NSString alloc] initWithBytes:data.bytes length:end encoding:NSUTF8StringEncoding] : nil;
+    return [text componentsSeparatedByString:@"\n"] ?: @[];
+}
+
+static unsigned long long file_size(NSString *path) {
+    return [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL].fileSize;
+}
+
+// Waits up to limit seconds for a line of path holding text, written from *offset on.
+static BOOL wait_for_line(NSString *path, unsigned long long *offset, NSString *text, NSTimeInterval limit) {
+    NSDate *start = NSDate.date;
+    do {
+        for (NSString *line in lines_since(path, offset))
+            if ([line containsString:text]) return YES;
+        usleep(250 * 1000);
+    } while (-start.timeIntervalSinceNow < limit);
+    return NO;
+}
+
+// The client runs a command line read from its pipe (CSteamDoc::ExecCommandLine, which logs it to console_log.txt)
+// only once its interface allows it: seen running with the web helper, and not with the stand-in. So the line goes
+// first as it is; when the client does not take it, the helper comes back until the interface has signed in, the line
+// goes again, and the helper is left out again once the client took it.
+- (void)installSteamApp:(NSUInteger)appid done:(void (^)(BOOL started))done {
+    void (^finished)(BOOL) = [done copy];
+    void (^answer)(BOOL) = ^(BOOL started) {
+        if (finished) dispatch_async(dispatch_get_main_queue(), ^{ finished(started); });
+    };
+    NSString *app = [NSString stringWithFormat:@"%lu", (unsigned long)appid];
+    if (!appid || ![self steamClientRunning]) {
+        [self emit:[NSString stringWithFormat:@"steam install %@: no client running", app]];
+        answer(NO);
+        return;
+    }
+    NSString *root = [[self supportDirectory].path stringByAppendingPathComponent:@"NativeRoot"];
+    NSString *logs = [root stringByAppendingString:@"/home/deck/.local/share/Steam/logs"];
+    NSString *console = [logs stringByAppendingPathComponent:@"console_log.txt"];
+    NSString *login = [logs stringByAppendingPathComponent:@"steamui_login.txt"];
+    BOOL helperWasOut = [NSFileManager.defaultManager fileExistsAtPath:[root stringByAppendingString:NoWebHelperFlag]];
+    unsigned session = _generation;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDate *start = NSDate.date;
+        unsigned long long consoleAt = file_size(console);
+        if (![self runSteamConsoleCommand:@"app_install" arguments:@[app]]) { answer(NO); return; }
+        if (wait_for_line(console, &consoleAt, @"app_install", 8)) {
+            [self emit:[NSString stringWithFormat:@"steam install %@: the client took it after %.1f s", app,
+                                                  -start.timeIntervalSinceNow]];
+            answer(YES);
+            return;
+        }
+        if (!helperWasOut || self->_generation != session) {
+            [self emit:[NSString stringWithFormat:@"steam install %@: the client did not take it in 8 s", app]];
+            answer(NO);
+            return;
+        }
+        [self emit:[NSString stringWithFormat:@"steam install %@: not taken without the web helper; bringing it back",
+                                              app]];
+        unsigned long long loginAt = file_size(login);
+        [self restoreSteamWebHelper];
+        BOOL ready = wait_for_line(login, &loginAt, @"SetLoginState: Success", 90);
+        [self emit:[NSString stringWithFormat:@"steam install %@: interface %@ after %.1f s", app,
+                                              ready ? @"signed in" : @"not signed in", -start.timeIntervalSinceNow]];
+        BOOL taken = NO;
+        for (int attempt = 0; attempt < 3 && !taken && self->_generation == session; attempt++) {
+            consoleAt = file_size(console);
+            if (![self runSteamConsoleCommand:@"app_install" arguments:@[app]]) break;
+            taken = wait_for_line(console, &consoleAt, @"app_install", 10);
+        }
+        [self emit:[NSString stringWithFormat:@"steam install %@: %@ after %.1f s with the web helper", app,
+                                              taken ? @"the client took it" : @"the client still did not take it",
+                                              -start.timeIntervalSinceNow]];
+        if (self->_generation == session) [self stopSteamWebHelper];
+        answer(taken);
+    });
+}
+
 - (BOOL)installSteamApp:(NSUInteger)appid {
-    if (!appid) return NO;
-    return [self runSteamConsoleCommand:@"app_install"
-                              arguments:@[[NSString stringWithFormat:@"%lu", (unsigned long)appid]]];
+    if (!appid || ![self steamClientRunning]) return NO;
+    [self installSteamApp:appid done:nil];
+    return YES;
 }
 
 - (BOOL)showSteamWindow {

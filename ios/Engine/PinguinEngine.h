@@ -137,8 +137,14 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // answers "not allowed yet" before). NO when no client reads the pipe, the command is not a plain name, or an
 // argument is empty, starts with + or -, or holds a single quote or a line break.
 - (BOOL)runSteamConsoleCommand:(NSString *)command arguments:(NSArray<NSString *> *)arguments;
-// Starts installing an app to the default library folder (console command app_install), without the web helper.
-// The download shows in steamapps/appmanifest_<appid>.acf.
+// Starts installing an app to the default library folder (console command app_install). The download shows in
+// steamapps/appmanifest_<appid>.acf and runs without the web helper. The client takes the command only while its
+// interface runs, so when the helper is left out and the client does not take it within 8 s, the helper comes back
+// until the interface has signed in, the command goes again, and the helper is left out again. done runs on the main
+// queue with whether the client took it (its console_log.txt says ExecCommandLine ... app_install); about 30 s with
+// the helper brought back. The session log says each step.
+- (void)installSteamApp:(NSUInteger)appid done:(void (^)(BOOL started))done;
+// installSteamApp:done: without done; NO when no client runs.
 - (BOOL)installSteamApp:(NSUInteger)appid;
 // Has the running Steam client bring its window up, as a bare `steam` does on Linux (e.g. after -silent).
 - (BOOL)showSteamWindow;

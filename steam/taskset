@@ -16,10 +16,13 @@ if [ "$#" -ge 2 ] && [[ "$1" =~ ^(0[xX])?[0-9a-fA-F]+$ ]] && [[ "$2" == */steamw
   # (status 137), and Steam starts the helper again, now the real one.
   if [ -n "${PINGUIN_NO_WEBHELPER:-}" ] && [ -e "$PINGUIN_NO_WEBHELPER" ]; then
     printf '== steam: native WebHelper left out\n' >&2
-    # The sleep goes with it: left behind, it would hold Steam's log pipe open.
-    trap 'kill $nap 2>/dev/null; exit 0' TERM INT HUP QUIT
-    while [ -e "$PINGUIN_NO_WEBHELPER" ]; do sleep 1 & nap=$!; wait $nap; done
+    # It waits a second at a time reading a pipe nothing writes to, rather than starting sleep each second. The
+    # process holding the pipe goes with it: left behind, it would hold Steam's log pipe open.
+    coproc NAP { exec sleep infinity 2>/dev/null; }
+    trap 'kill $NAP_PID 2>/dev/null; exit 0' TERM INT HUP QUIT
+    while [ -e "$PINGUIN_NO_WEBHELPER" ]; do read -r -t 1 -u "${NAP[0]}" _; done
     printf '== steam: native WebHelper wanted back, the stand-in ends\n' >&2
+    kill $NAP_PID 2>/dev/null
     exit 137
   fi
   flags=(--no-zygote --no-sandbox --in-process-gpu)
