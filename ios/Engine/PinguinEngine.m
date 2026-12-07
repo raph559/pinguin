@@ -1270,7 +1270,8 @@ static void release_metal_heap_texture(void *mtl_texture) {
                  together:YES env:@[@"LD_LIBRARY_PATH=/opt/pinguin/gl"] gl:YES prepare:nil line:line attach:attach];
 }
 
-// The guest resolves names with the servers iOS uses now (Wi-Fi, cellular or a VPN), public ones as a fallback.
+// The guest resolves names with the servers iOS uses now (Wi-Fi, cellular or a VPN), public ones as a fallback, and
+// keeps the device's time zone.
 - (void)writeResolver:(NSURL *)root {
     NSMutableString *text = [NSMutableString stringWithString:@"# written by Pinguin from the iOS resolver\n"];
     struct __res_state state;
@@ -1288,6 +1289,11 @@ static void release_metal_heap_texture(void *mtl_texture) {
     }
     [text appendString:@"nameserver 1.1.1.1\nnameserver 8.8.8.8\n"];
     [text writeToURL:[root URLByAppendingPathComponent:@"etc/resolv.conf"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    // The device's time zone, as glibc reads it: iOS keeps the same TZif data. Without the file a program runs in UTC,
+    // and some look for it again and again (Unity: 37 times a second).
+    NSData *zone = NSTimeZone.localTimeZone.data;
+    if (zone.length > 4 && !memcmp(zone.bytes, "TZif", 4))
+        [zone writeToURL:[root URLByAppendingPathComponent:@"etc/localtime"] atomically:YES];
 }
 
 - (NSURL *)steamDirectory:(NSURL *)root {

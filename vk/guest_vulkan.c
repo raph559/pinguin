@@ -85,9 +85,11 @@ static int known_extension(const char *name) {
 }
 
 // Not offered: the rest of the window system extensions, anything that would have the host call functions in the
-// guest, and what this library's header does not know.
+// guest, and what this library's header does not know. VK_KHR_swapchain_mutable_format only adds a creation flag,
+// which vk/guest_wsi.c gives its images: without it zink drew an sRGB framebuffer as if it were linear.
 static int hidden_extension(const char *name) {
-    if (!strcmp(name, "VK_KHR_surface") || !strcmp(name, "VK_KHR_swapchain") || guest_extension(name)) return 0;
+    if (!strcmp(name, "VK_KHR_surface") || !strcmp(name, "VK_KHR_swapchain") ||
+        !strcmp(name, "VK_KHR_swapchain_mutable_format") || guest_extension(name)) return 0;
     if (!known_extension(name)) return 1;
     static const char *const parts[] = {"surface", "swapchain", "display", "incremental_present", "present_id",
                                         "present_wait", "debug_marker", "device_memory_report"};
