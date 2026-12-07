@@ -70,6 +70,7 @@ void (*pinguin_translate_emit_hook)(uint32_t word);
 static int64_t branch_range = 1ll << 27;
 
 static pinguin_jit_region jit;
+static size_t jit_pool;  // FEX's code memory, after the cache in the same region
 static size_t used;
 static uint64_t generation;
 static struct pinguin_lookup_entry *block_map;  // open addressing, guest pc -> entry
@@ -141,6 +142,7 @@ int pinguin_cache_init(size_t jit_bytes) {
     int r = pinguin_host_jit_reserve(jit_bytes + pool, &jit);
     if (r) return r;
     jit.size = jit_bytes;
+    jit_pool = pool;
     if (pool)
         pinguin_jit_adopt(&(pinguin_jit_region){(uint8_t *)jit.rw + jit_bytes, (uint8_t *)jit.rx + jit_bytes, pool});
     block_map = calloc((size_t)1 << MAP_BITS, sizeof(*block_map));
@@ -209,10 +211,11 @@ void pinguin_cache_invalidate_all(void) {
     safepoint_reset();
 }
 
-void pinguin_cache_mappings(uint64_t *rx, uint64_t *rw, size_t *size) {
+void pinguin_cache_mappings(uint64_t *rx, uint64_t *rw, size_t *size, size_t *pool) {
     *rx = (uint64_t)(uintptr_t)jit.rx;
     *rw = (uint64_t)(uintptr_t)jit.rw;
     *size = jit.size;
+    *pool = jit_pool;
 }
 
 size_t pinguin_cache_used(void) {

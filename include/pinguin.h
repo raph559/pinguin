@@ -39,6 +39,8 @@ void pinguin_native_memory_report(void);
 void pinguin_native_kill_all(void);
 // Sends a Linux signal (its Linux number) to every guest process.
 void pinguin_native_signal_all(int sig);
+// Sends a Linux signal to every guest process whose program has this file name; returns how many there were.
+int pinguin_native_signal_named(const char *name, int sig);
 
 // While paused, guest Vulkan programs wait at their next queue submission. A host app pauses when it stops being in
 // front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.

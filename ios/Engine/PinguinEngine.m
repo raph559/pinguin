@@ -32,6 +32,8 @@
 #include <unistd.h>
 
 static NSString *const NativeRootStamp = @"NativeRoot.version";
+// The file steam/taskset looks for to leave out Steam's web helper, at its path in the guest and in the root.
+static NSString *const NoWebHelperFlag = @"/tmp/pinguin-no-webhelper";
 // The folder Pinguin runs FEX from, which holds the app's own build of FEX and FEXServer (Steam's version, with the
 // fixes on the pinguin branch of github.com/raph559/FEX) and links to its thunks, all from /opt/pinguin/fex; the PC
 // (x86-64) root Steam's games run with, made from Steam's Linux runtime; and Pinguin's own, Debian's libraries for the
@@ -1513,7 +1515,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
     if (self.steamArguments) [client addObjectsFromArray:self.steamArguments];
     NSString *interface = [NSString stringWithFormat:@"%@, web helper on the %@",
                                                      self.steamDeckInterface ? @"Deck" : @"desktop",
-                                                     self.steamWebHelperGPU ? @"GPU (zink)" : @"CPU"];
+                                                     self.steamWebHelperOff ? @"none (left out)"
+                                                     : self.steamWebHelperGPU ? @"GPU (zink)" : @"CPU"];
+    [self setWebHelperLeftOut:self.steamWebHelperOff];
     // Pinguin's libvulkan first: Steam's GPU topology query found no driver through the Linux loader
     // (CVulkanTopology: failed create vulkan instance: -9).
     NSString *libraries = [NSString stringWithFormat:@"/opt/pinguin/vk:%@/steamrtarm64:%@/steamrtarm64/panorama",
@@ -1524,11 +1528,14 @@ static void release_metal_heap_texture(void *mtl_texture) {
     NSArray<NSString *> *env = @[
         @"PATH=/opt/pinguin/steam-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         @"STEAM_RUNTIME=1", @"STEAM_STEAMRT_RECURSION_GUARD=1",
+        [@"PINGUIN_NO_WEBHELPER=" stringByAppendingString:NoWebHelperFlag],
         // Chromium in one process: every guest process shares the app's address space, and each
         // renderer reserves about 8 GiB (V8), which failed with 50 GiB mapped and looped on crashes.
         // V8 keeps its JIT: --jitless (build 30) took the sign-in window from 2 min 42 s
         // to 4 min 46 s after Steam started.
-        @"PINGUIN_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --disable-smooth-scrolling --disable-background-networking --disable-component-update --disable-features=MediaRouter,OptimizationHints,Translate",
+        [@"PINGUIN_WEBHELPER_FLAGS=--single-process --renderer-process-limit=1 --disable-smooth-scrolling --disable-background-networking --disable-component-update --disable-features=MediaRouter,OptimizationHints,Translate"
+            stringByAppendingString:self.steamWebHelperFlags.count
+                ? [@" " stringByAppendingString:[self.steamWebHelperFlags componentsJoinedByString:@" "]] : @""],
         // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
         // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
         @"MALLOC_ARENA_MAX=2",
@@ -1612,6 +1619,20 @@ static void release_metal_heap_texture(void *mtl_texture) {
 
 - (BOOL)showSteamWindow {
     return [self tellSteam:@"-foreground"];
+}
+
+- (void)setWebHelperLeftOut:(BOOL)off {
+    NSString *flag = [[self supportDirectory].path stringByAppendingPathComponent:
+                                                    [@"NativeRoot" stringByAppendingString:NoWebHelperFlag]];
+    if (off) [NSData.data writeToFile:flag atomically:NO];
+    else [NSFileManager.defaultManager removeItemAtPath:flag error:NULL];
+}
+
+- (int)stopSteamWebHelper {
+    [self setWebHelperLeftOut:YES];
+    int ended = pinguin_native_signal_named("steamwebhelper", 9);  // SIGKILL
+    [self emit:[NSString stringWithFormat:@"steam: ended %d web helper process(es); the client gets a stand-in from now on", ended]];
+    return ended;
 }
 
 // Khronos's vkcube on the guest's Vulkan; the library logs the frame rate.

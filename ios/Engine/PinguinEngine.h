@@ -113,6 +113,13 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 @property(nonatomic) BOOL steamWebHelperGPU;
 // More arguments for the Steam client, after Pinguin's, from the next startSteam; e.g. @[@"-steamos3"].
 @property(nonatomic, copy) NSArray<NSString *> *steamArguments;
+// More Chromium switches for Steam's web helper, after Pinguin's, from the next startSteam; e.g.
+// @[@"--enable-low-end-device-mode"]. Chromium keeps the last of a repeated switch: --disable-features given here
+// replaces Pinguin's MediaRouter,OptimizationHints,Translate, so list those again. No switch may hold a space.
+@property(nonatomic, copy) NSArray<NSString *> *steamWebHelperFlags;
+// Starts Steam without its web helper (Chromium, the whole interface), from the next startSteam: each time the client
+// launches it, a silent stand-in runs in its place. For finding out what the client does without it.
+@property(nonatomic) BOOL steamWebHelperOff;
 // Xtigervnc (at steamGeometry) with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Hands a steam:// URL to the running Steam client, as `steam <url>` does on Linux when a client already runs: one
@@ -121,6 +128,9 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (BOOL)openSteamURL:(NSString *)url;
 // Has the running Steam client bring its window up, as a bare `steam` does on Linux (e.g. after -silent).
 - (BOOL)showSteamWindow;
+// Ends Steam's running web helper; when the client launches it again, the silent stand-in runs instead
+// (steamWebHelperOff). Returns how many web helper processes it ended.
+- (int)stopSteamWebHelper;
 // Runs a small x86-64 program through the FEX-Emu that Steam installed, inside the guest root (NativeFEXTest.log).
 - (void)runFEXTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
 // Checks the guest's Vulkan on KosmicKrisp: lists the GPU and has it fill a buffer, then runs the PC's

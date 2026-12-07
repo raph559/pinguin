@@ -29,8 +29,8 @@ class TasksetShimTests(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def start(self, mode=""):
-        env = dict(os.environ, OUT=str(self.out), MODE=mode, PINGUIN_WEBHELPER_FLAGS="--single-process")
+    def start(self, mode="", **extra):
+        env = dict(os.environ, OUT=str(self.out), MODE=mode, PINGUIN_WEBHELPER_FLAGS="--single-process", **extra)
         return subprocess.Popen(["bash", str(SHIM), "0xff", str(self.helper), "-lang=en_US", "--", "url"], env=env,
                                 stderr=subprocess.DEVNULL)
 
@@ -48,6 +48,28 @@ class TasksetShimTests(unittest.TestCase):
         self.assertEqual(shim.wait(timeout=10), 3)
         self.assertIn("ppid %d\n" % shim.pid, text)
         self.assertIn("args -lang=en_US --no-zygote --no-sandbox --in-process-gpu --single-process -- url", text)
+
+    def test_helper_left_out(self):
+        # With the app's file there, the script stands in for the helper until Steam stops it.
+        flag = Path(self.dir.name) / "no-webhelper"
+        flag.touch()
+        shim = self.start(PINGUIN_NO_WEBHELPER=str(flag))
+        time.sleep(1)
+        self.assertIsNone(shim.poll())
+        self.assertFalse(self.out.exists())
+        shim.send_signal(signal.SIGTERM)
+        self.assertEqual(shim.wait(timeout=10), 0)
+        # Nothing of it stays behind holding its output open.
+        time.sleep(0.2)
+        left = subprocess.run(["pgrep", "-P", str(shim.pid)], capture_output=True, text=True).stdout
+        self.assertEqual(left, "")
+        lingering = subprocess.run(["pgrep", "-f", "^sleep 3600$"], capture_output=True, text=True).stdout
+        self.assertEqual(lingering, "")
+
+    def test_helper_runs_without_the_file(self):
+        shim = self.start(mode="exit", PINGUIN_NO_WEBHELPER=str(Path(self.dir.name) / "absent"))
+        self.wait_for_output()
+        self.assertEqual(shim.wait(timeout=10), 3)
 
     def test_signals_reach_the_helper(self):
         shim = self.start()

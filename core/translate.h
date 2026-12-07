@@ -21,8 +21,9 @@ uint64_t pinguin_cache_generation(void);
 void *pinguin_cache_lookup(uint64_t guest_pc);
 // Bytes of the translation cache in use.
 size_t pinguin_cache_used(void);
-// The translation cache's executable and writable mappings (the same memory).
-void pinguin_cache_mappings(uint64_t *rx, uint64_t *rw, size_t *size);
+// The translation cache's executable and writable mappings (the same memory), and how much of the region after the
+// cache is FEX's code memory.
+void pinguin_cache_mappings(uint64_t *rx, uint64_t *rw, size_t *size, size_t *pool);
 
 // Threads in translated code (the dispatcher counts them) and the reset barrier they wait on.
 #include <stdatomic.h>

@@ -386,8 +386,9 @@ struct report {
     size_t n, cap;
     struct { int pid; char name[32]; uint64_t anon, file; } procs[REPORT_PROCS];
     int nprocs;
-    uint64_t cache_rx, cache_rw, cache_size, cache, guest_other, malloc_bytes, stacks, other, total;
+    uint64_t cache_rx, cache_rw, cache_size, pool_size, cache, pool, guest_other, malloc_bytes, stacks, other, total;
     uint64_t other_tags[256];
+    uint64_t biggest_at, biggest_size, biggest_dirty;  // the "other" region holding the most
 };
 
 static void collect_ranges(struct pinguin_proc *p, void *arg) {
@@ -421,10 +422,19 @@ static int by_start(const void *a, const void *b) {
 
 static void count_region(uint64_t start, uint64_t size, uint64_t dirty, unsigned tag, bool file, void *arg) {
     struct report *r = arg;
-    // The cache's two mappings are one memory: count the executable one.
-    if (start < r->cache_rw + r->cache_size && start + size > r->cache_rw) return;
+    // The code region's two mappings are one memory: count the executable one. It holds the cache, then FEX's code.
+    uint64_t region = r->cache_size + r->pool_size;
+    if (start < r->cache_rw + region && start + size > r->cache_rw) return;
     r->total += dirty;
-    if (start < r->cache_rx + r->cache_size && start + size > r->cache_rx) { r->cache += dirty; return; }
+    if (start < r->cache_rx + region && start + size > r->cache_rx) {
+        uint64_t pool_start = r->cache_rx + r->cache_size, end = start + size;
+        uint64_t in_pool = end <= pool_start ? 0 : start >= pool_start ? size : end - pool_start;
+        // The walk gives a region's written pages, not where they are: split them in proportion.
+        uint64_t pool = (uint64_t)((__uint128_t)dirty * in_pool / size);
+        r->pool += pool;
+        r->cache += dirty - pool;
+        return;
+    }
     size_t lo = 0, hi = r->n;
     while (lo < hi) {  // the last guest range starting at or below the region
         size_t mid = (lo + hi) / 2;
@@ -442,6 +452,7 @@ static void count_region(uint64_t start, uint64_t size, uint64_t dirty, unsigned
     } else {
         r->other += dirty;
         if (tag < 256) r->other_tags[tag] += dirty;
+        if (dirty > r->biggest_dirty) { r->biggest_at = start; r->biggest_size = size; r->biggest_dirty = dirty; }
     }
 }
 
@@ -450,18 +461,21 @@ void pinguin_native_memory_report(void) {
     if (!r) return;
     struct pinguin_proc *first __attribute__((cleanup(pinguin_proc_drop))) = NULL;
     pinguin_procs_for_each(first_proc, &first);
-    size_t cache_size;
-    pinguin_cache_mappings(&r->cache_rx, &r->cache_rw, &cache_size);
+    size_t cache_size, pool_size;
+    pinguin_cache_mappings(&r->cache_rx, &r->cache_rw, &cache_size, &pool_size);
     r->cache_size = cache_size;
+    r->pool_size = pool_size;
     pinguin_procs_for_each(collect_ranges, r);
     if (r->n > 1) qsort(r->ranges, r->n, sizeof(*r->ranges), by_start);
     pinguin_host_regions(count_region, r);
     if (r->total) {
         char line[900];
         size_t len = (size_t)snprintf(line, sizeof(line),
-            "memory: %llu MB written or compressed: translation cache %llu, host malloc %llu, stacks %llu, "
-            "other %llu",
+            "memory: %llu MB written or compressed: translation cache %llu of %llu, FEX code memory %llu of %llu, "
+            "host malloc %llu, stacks %llu, other %llu",
             (unsigned long long)(r->total >> 20), (unsigned long long)(r->cache >> 20),
+            (unsigned long long)(r->cache_size >> 20), (unsigned long long)(r->pool >> 20),
+            (unsigned long long)(r->pool_size >> 20),
             (unsigned long long)(r->malloc_bytes >> 20), (unsigned long long)(r->stacks >> 20),
             (unsigned long long)(r->other >> 20));
         for (int i = 0; i < 3 && len < sizeof(line); i++) {
@@ -472,6 +486,10 @@ void pinguin_native_memory_report(void) {
                                     (unsigned long long)(r->other_tags[tag] >> 20));
             r->other_tags[tag] = 0;
         }
+        if (r->biggest_dirty >= (16u << 20) && len < sizeof(line))
+            len += (size_t)snprintf(line + len, sizeof(line) - len, " (the most at 0x%llx, %llu of %llu MB)",
+                                    (unsigned long long)r->biggest_at, (unsigned long long)(r->biggest_dirty >> 20),
+                                    (unsigned long long)(r->biggest_size >> 20));
         if (len < sizeof(line)) len += (size_t)snprintf(line + len, sizeof(line) - len, "; guest");
         for (int i = 0; i < r->nprocs && len < sizeof(line); i++) {
             if (r->procs[i].anon + r->procs[i].file < (8u << 20)) continue;
@@ -555,6 +573,22 @@ static void signal_proc(struct pinguin_proc *p, void *arg) {
 
 void pinguin_native_signal_all(int sig) {
     pinguin_procs_for_each(signal_proc, &sig);
+}
+
+struct named_signal { const char *name; int sig, count; };
+
+static void signal_named(struct pinguin_proc *p, void *arg) {
+    struct named_signal *n = arg;
+    const char *slash = strrchr(p->exe, '/');
+    if (strcmp(slash ? slash + 1 : p->exe, n->name)) return;
+    pinguin_signal_send(p, n->sig, 0, 0);
+    n->count++;
+}
+
+int pinguin_native_signal_named(const char *name, int sig) {
+    struct named_signal n = {name, sig, 0};
+    pinguin_procs_for_each(signal_named, &n);
+    return n.count;
 }
 
 void pinguin_sys_init_all(void) {
