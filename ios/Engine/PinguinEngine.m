@@ -1354,6 +1354,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
     __block uint64_t last_remade = pinguin_stats.remade;
     __block uint64_t last_ic_lines = pinguin_stats.ic_lines, last_ic_blocks = pinguin_stats.ic_blocks;
     __block uint64_t last_smc = pinguin_stats.smc_faults, last_smc_near = pinguin_stats.smc_neighbour_faults;
+    __block uint64_t last_in_place = pinguin_stats.smc_in_place, last_exceptions = pinguin_stats.exceptions;
+    __block uint64_t last_exception_ns = pinguin_stats.exception_ns, last_returns = pinguin_stats.fault_returns;
+    __block uint64_t last_return_ns = pinguin_stats.fault_return_ns;
     __block BOOL dumped = NO;
     struct rusage first;
     if (!getrusage(RUSAGE_SELF, &first))
@@ -1499,11 +1502,28 @@ static void release_metal_heap_texture(void *mtl_texture) {
         last_ic_blocks = ic_blocks;
         // FEX's own view of code changes: writes to x86 code it protected, and writes next to it on the same host
         // page that it is told about as writes to that code (it drops and compiles that code again).
+        // Then the cost of faults: host exceptions and the exception thread's time on them, the stores done in place,
+        // and faults handed to the program, from the fault to its handler's return.
         uint64_t smc = pinguin_stats.smc_faults, smc_near = pinguin_stats.smc_neighbour_faults;
-        [self emit:[NSString stringWithFormat:@"x86 code writes: %llu/s to protected code, %llu/s next to it",
-                                              (smc - last_smc) / 10, (smc_near - last_smc_near) / 10]];
+        uint64_t in_place = pinguin_stats.smc_in_place, exceptions = pinguin_stats.exceptions;
+        uint64_t exception_ns = pinguin_stats.exception_ns, returns = pinguin_stats.fault_returns;
+        uint64_t return_ns = pinguin_stats.fault_return_ns;
+        uint64_t new_returns = returns - last_returns, new_exceptions = exceptions - last_exceptions;
+        [self emit:[NSString stringWithFormat:@"x86 code writes: %llu/s to protected code, %llu/s next to it, %llu/s "
+                                              @"stores done in place; host exceptions %llu/s, %.0f us each in the "
+                                              @"handler; faults returned from %llu/s, %.0f us each from fault to return",
+                                              (smc - last_smc) / 10, (smc_near - last_smc_near) / 10,
+                                              (in_place - last_in_place) / 10, new_exceptions / 10,
+                                              new_exceptions ? (double)(exception_ns - last_exception_ns) / 1e3 / (double)new_exceptions : 0.0,
+                                              new_returns / 10,
+                                              new_returns ? (double)(return_ns - last_return_ns) / 1e3 / (double)new_returns : 0.0]];
         last_smc = smc;
         last_smc_near = smc_near;
+        last_in_place = in_place;
+        last_exceptions = exceptions;
+        last_exception_ns = exception_ns;
+        last_returns = returns;
+        last_return_ns = return_ns;
         // Which guest threads used the processor, by the name the program gave them.
         pinguin_native_thread_report();
         last_faults = faults;

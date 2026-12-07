@@ -20,6 +20,7 @@
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <sys/xattr.h>
+#include <time.h>
 #include <unistd.h>
 
 extern kern_return_t mach_vm_remap(vm_map_t target_task, mach_vm_address_t *target_address, mach_vm_size_t size,
@@ -589,6 +590,7 @@ static void *exception_server(void *unused) {
         if (mach_msg(&req.head, MACH_RCV_MSG | MACH_RCV_LARGE, 0, sizeof(req), exception_port, MACH_MSG_TIMEOUT_NONE,
                      MACH_PORT_NULL) != MACH_MSG_SUCCESS)
             continue;
+        uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         exc_reply reply = {0};
         reply.head.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(req.head.msgh_bits), 0);
         reply.head.msgh_remote_port = req.head.msgh_remote_port;
@@ -603,6 +605,7 @@ static void *exception_server(void *unused) {
                                                       : KERN_FAILURE;
         mach_msg(&reply.head, MACH_SEND_MSG, reply.head.msgh_size, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
                  MACH_PORT_NULL);
+        pinguin_exception_handled(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began);
         mach_port_deallocate(mach_task_self(), req.thread.name);
         mach_port_deallocate(mach_task_self(), req.task.name);
     }

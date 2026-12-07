@@ -177,6 +177,18 @@ static void push_frame(pinguin_ctx *ctx, int sig, const struct pinguin_linux_sig
 
 long pinguin_signal_return(pinguin_ctx *ctx) {
     struct pinguin_thread *t = ctx->thread;
+    if (t->fault_at_ns) {
+        // A fault's whole cost: the host exception, the handler (FEX's, for a write to code it protects) and this
+        // return. A handler that jumped away instead leaves the time to the next return, so longer ones are dropped.
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        uint64_t ns = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec - t->fault_at_ns;
+        t->fault_at_ns = 0;
+        if (ns < 1000000000u) {
+            atomic_fetch_add(&pinguin_stats.fault_returns, 1);
+            atomic_fetch_add(&pinguin_stats.fault_return_ns, ns);
+        }
+    }
     uint8_t *frame = (uint8_t *)(uintptr_t)ctx->sp;
     uint8_t *uc = frame + FRAME_UC, *mc = uc + UC_MCONTEXT, *fp = mc + MC_RESERVED;
     t->sigmask = *(uint64_t *)(uc + UC_SIGMASK) & ~(PINGUIN_SIG_BIT(PINGUIN_SIGKILL) | PINGUIN_SIG_BIT(PINGUIN_SIGSTOP));

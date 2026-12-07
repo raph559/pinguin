@@ -444,9 +444,17 @@ bool pinguin_store_in_place(void *context, uint32_t word, uint64_t addr, uint64_
     return true;
 }
 
+void pinguin_exception_handled(uint64_t ns) {
+    atomic_fetch_add(&pinguin_stats.exceptions, 1);
+    atomic_fetch_add(&pinguin_stats.exception_ns, ns);
+}
+
 void pinguin_guest_fault(void *context, int sig, int code, uint64_t addr) {
     pinguin_ctx *ctx = context;
     struct pinguin_proc *p = ctx->thread->proc;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    ctx->thread->fault_at_ns = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
     if (sig == 11 && code == 2) addr = pinguin_mm_write_fault_address(p, addr);
     addr = pinguin_mm_host_to_low(p, addr);
     ctx->thread->fault_pending = sig;

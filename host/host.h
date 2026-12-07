@@ -104,6 +104,8 @@ void pinguin_guest_fault(void *ctx, int sig, int code, uint64_t addr);
 bool pinguin_host_kick(pthread_t thread, void *ctx);
 // Adds the host's own view of that fault (Mach exception code or si_code, faulting host pc) for the crash log.
 void pinguin_guest_fault_host(void *ctx, uint64_t host_code, uint64_t host_pc);
+// Counts a host exception the exception thread handled, and the ns it took, the reply included.
+void pinguin_exception_handled(uint64_t ns);
 // A write fault at addr by the store `word` in translated code, with the registers it ran with (x0 to x30 and sp;
 // v, the vector registers, may be NULL until pinguin_store_needs_vectors says they are needed). True when the store was
 // done in place, the registers updated (pre- and post-indexing): the caller then resumes after the instruction.
