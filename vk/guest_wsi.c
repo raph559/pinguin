@@ -334,6 +334,7 @@ struct swapchain {
     int resize_watch;   // frames remaining to check window geometry on every acquire after a host RANDR resize
     int eager_readback;  // the previous allocation and recording behavior, for benchmark comparisons
     int present_lost;  // a present fence failed; its image and wait semaphores must not be used again
+    int first_acquired, first_presented;  // PINGUIN_VK_STATS: the first acquire and present were reported
     // Once the first such frame was shown (on the program's thread), the others are shown by a thread of the
     // swapchain's own, in order, as each is rendered: the program draws the next frame meanwhile.
     int shower_running, stopping;
@@ -610,10 +611,24 @@ VkResult vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR handle, uint64_t 
     if (watch > 0 || ((++s->acquires & 15u) == 0)) {
         uint32_t w = 0, h = 0;
         if (!window_size(s->surface, &w, &h, NULL)) return VK_ERROR_SURFACE_LOST_KHR;
-        if (w > 0 && h > 0 && (w != s->width || h != s->height)) return VK_ERROR_OUT_OF_DATE_KHR;
+        if (w > 0 && h > 0 && (w != s->width || h != s->height)) {
+            if (stats_on())
+                fprintf(stderr, "vulkan: the window is now %ux%u, the %ux%u swapchain is out of date\n", w, h,
+                        s->width, s->height);
+            return VK_ERROR_OUT_OF_DATE_KHR;
+        }
     }
     uint32_t k;
+    uint64_t asked = stats_on() ? now_ns() : 0;
     VkResult acquired = take_image(s, timeout, &k);
+    if (asked) {
+        uint64_t waited = now_ns() - asked;
+        if (!s->first_acquired || waited > 1000000000u)
+            fprintf(stderr, "vulkan: %s image of the %ux%u swapchain: %d after %.1f ms\n",
+                    s->first_acquired ? "slow acquire of an" : "first acquire of an", s->width, s->height,
+                    (int)acquired, (double)waited / 1e6);
+        s->first_acquired = 1;
+    }
     if (acquired) return acquired;
     if (semaphore || fence) {
         struct device d = find_device(device);
@@ -813,8 +828,10 @@ static void pace(struct swapchain *s) {
 }
 
 static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
-    if (!vkWaitForFences(s->device, 1, &fence, VK_TRUE, 5000000000u) &&
-        !vkResetFences(s->device, 1, &fence)) return VK_SUCCESS;
+    VkResult waited = vkWaitForFences(s->device, 1, &fence, VK_TRUE, 5000000000u);
+    if (!waited && !vkResetFences(s->device, 1, &fence)) return VK_SUCCESS;
+    fprintf(stderr, "vulkan: a frame of the %ux%u swapchain was not rendered within 5 s (%d): presents fail from now on\n",
+            s->width, s->height, (int)waited);
     // Reacquiring an image tells the client it can reuse the previous present's binary wait semaphores.
     // A failed wait cannot give that guarantee, even if the app stops producing any more frames.
     pthread_mutex_lock(&images_lock);
@@ -953,12 +970,23 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         struct image *image = &first->images[info->pImageIndices[0]];
         VkSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
                              .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages};
+        int report = stats_on() && !first->first_presented;
+        first->first_presented = 1;
+        if (report)
+            fprintf(stderr, "vulkan: first present of the %ux%u swapchain, %u wait semaphore(s): waiting for it to be "
+                            "rendered\n", first->width, first->height, waits);
         VkResult r = vkQueueSubmit(queue, 1, &wait, first->fence);
         if (r) return r;
         if (wait_present_fence(first, first->fence)) return VK_ERROR_DEVICE_LOST;
         semaphores_consumed = waits != 0;
         waits = 0;
+        uint64_t rendered = now_ns();
+        if (report)
+            fprintf(stderr, "vulkan: rendered after %.1f ms, handed to the app\n", (double)(rendered - began) / 1e6);
         uint32_t shown = hostcall_vk_present(image->image, first->width, first->height);
+        if (report)
+            fprintf(stderr, "vulkan: the app %s it after %.1f ms\n", shown ? "showed" : "refused",
+                    (double)(now_ns() - rendered) / 1e6);
         note_pace(first, shown);
         if (shown) {
             if (info->pResults) info->pResults[0] = VK_SUCCESS;
@@ -970,6 +998,11 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
             return VK_SUCCESS;
         }
         first->direct = 0;  // no app shows frames (the PC's tests): through the X server from now on
+    }
+    if (stats_on() && !first->first_presented) {
+        first->first_presented = 1;
+        fprintf(stderr, "vulkan: first present of the %ux%u swapchain, through the X server\n", first->width,
+                first->height);
     }
     // The first direct attempt may already have consumed the app's semaphores. In that case the caller cannot retry
     // the same present on allocation or submission failure.
