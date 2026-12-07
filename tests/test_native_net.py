@@ -130,6 +130,23 @@ class NetworkTests(unittest.TestCase):
         result = self.python(script, timeout=120)
         self.assertEqual(result.stdout, b"would block\n", result.stderr)
 
+    def test_uevent_netlink_socket(self):
+        # What libudev's monitor does (SDL's HIDAPI and libusb start one): a kernel device event socket, bound to the
+        # udev group, its address read back, then polled. No device is plugged in, so it never has an event.
+        script = ("import os, select, socket\n"
+                  "s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_NONBLOCK | socket.SOCK_CLOEXEC, 15)\n"
+                  "s.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)\n"
+                  "s.setsockopt(socket.SOL_SOCKET, 26, b'\\0' * 16)\n"  # SO_ATTACH_FILTER, accepted without effect
+                  "s.bind((0, 2))\n"
+                  "port, groups = s.getsockname()\n"
+                  "print(s.family == socket.AF_NETLINK, port == os.getpid(), groups)\n"
+                  "print(select.select([s], [], [], 0.5)[0])\n"
+                  "try:\n    s.recv(8192)\nexcept BlockingIOError:\n    print('no event')\n"
+                  "try:\n    socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)\nexcept OSError as e:\n"
+                  "    print('route', e.errno)\n")
+        result = self.python(script, timeout=120)
+        self.assertEqual(result.stdout, b"True True 2\n[]\nno event\nroute 97\n", result.stderr)
+
     def test_kill_blocked_accept(self):
         started = time.monotonic()
         script = ("python3 -c \"import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); s.accept()\" & "

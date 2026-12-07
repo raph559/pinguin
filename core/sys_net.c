@@ -471,8 +471,33 @@ static int host_type_of(int family, uint64_t guest_type) {
     return family == AF_UNIX && type == 5 && emulate ? SOCK_DGRAM : type;
 }
 
+// Netlink's kernel device events (NETLINK_KOBJECT_UEVENT), which udev monitors read. Nothing is ever plugged in here,
+// so the socket never has an event: an unbound host datagram socket, never readable, that answers bind and
+// getsockname with a netlink address. Without it libudev made no monitor, and SDL's HIDAPI and libusb, which need one,
+// failed to start and were started again many times a second (Steam's controller thread: 14% of a core).
+static long uevent_socket(pinguin_ctx *ctx, uint64_t type) {
+    if ((type & 0xf) != 2 && (type & 0xf) != 3) return -94;  // ESOCKTNOSUPPORT: only SOCK_DGRAM and SOCK_RAW
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return HOSTERR();
+    long r = install_socket(ctx, fd, type);
+    if (r < 0) return r;
+    struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)r);
+    if (f) {
+        memset(f->sockname, 0, 12);  // struct sockaddr_nl: family, pad, port id, groups
+        *(uint16_t *)f->sockname = L_AF_NETLINK;
+        f->sockname_len = 12;
+        pinguin_file_unref(f);
+    }
+    return r;
+}
+
+static bool is_uevent_socket(const struct pinguin_file *f) {
+    return f->sockname_len == 12 && *(const uint16_t *)f->sockname == L_AF_NETLINK;
+}
+
 SYS(socket) {
     UNUSED_ARGS;
+    if (a0 == L_AF_NETLINK && a2 == 15) return uevent_socket(ctx, a1);
     int family = host_family(a0);
     if (family < 0) return -PINGUIN_EAFNOSUPPORT;
     int fd = socket(family, host_type_of(family, a1), (int)a2);
@@ -520,7 +545,16 @@ SYS(bind) {
     long r;
     struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
-    if (a2 >= 2 && *(const uint16_t *)G(a1) == L_AF_UNIX) {
+    if (is_uevent_socket(f)) {
+        const uint8_t *nl = G(a1);
+        if (a2 < 12 || *(const uint16_t *)nl != L_AF_NETLINK) {
+            r = -PINGUIN_EINVAL;
+        } else {
+            memcpy(f->sockname + 4, nl + 4, 8);
+            uint32_t port = PROC(ctx)->pid;  // port id 0: the kernel gives the process id
+            if (!*(const uint32_t *)(nl + 4)) memcpy(f->sockname + 4, &port, 4);
+        }
+    } else if (a2 >= 2 && *(const uint16_t *)G(a1) == L_AF_UNIX) {
         r = unix_bind(ctx, f, G(a1), (uint32_t)a2);
         if (!r && a2 <= sizeof(f->sockname)) {
             memcpy(f->sockname, G(a1), a2);
@@ -601,7 +635,11 @@ SYS(getsockname) {
     if (!f) return r;
     struct sockaddr_storage addr;
     socklen_t len = sizeof(addr);
-    if (getsockname(f->host_fd, (struct sockaddr *)&addr, &len)) r = HOSTERR();
+    if (is_uevent_socket(f)) {
+        uint32_t *plen = G(a2);
+        memcpy(G(a1), f->sockname, *plen < 12 ? *plen : 12);
+        *plen = 12;
+    } else if (getsockname(f->host_fd, (struct sockaddr *)&addr, &len)) r = HOSTERR();
     else set_linux_addr(f, (struct sockaddr *)&addr, len, a1, a2);
     pinguin_file_unref(f);
     return r;
