@@ -257,6 +257,7 @@ static long frame_rate(void) {
     void (^_line)(NSString *);
     NSArray<NSString *> *_steamEnv;  // the Steam client's environment, for the games launchSteamGame starts
     unsigned _steamSession;          // the session (_generation) the Steam client runs in
+    BOOL _steamClientless;           // that session runs games without the client (startSteamGameSession)
     NSMutableArray<NSMutableData *> *_steamGames;  // each running game's first guest pid, which names its session
     dispatch_source_t _steamWatch;   // follows the client's sign-in in its logs
 }
@@ -1534,7 +1535,6 @@ static void release_metal_heap_texture(void *mtl_texture) {
     NSString *steam = SteamPath;
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
     PinguinBenchSettings settings = self.defaultGLXSettings;
-    BOOL useMesa = (settings & PinguinBenchMesa) != 0;
     [self linkSteamSDKs:root.path];
     [self keepSteamDeckChannel:[root.path stringByAppendingString:steam]];
     [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
@@ -1552,6 +1552,49 @@ static void release_metal_heap_texture(void *mtl_texture) {
                                                      self.steamWebHelperOff ? @"none (left out)"
                                                      : self.steamWebHelperGPU ? @"GPU (zink)" : @"CPU"];
     [self setWebHelperLeftOut:self.steamWebHelperOff];
+    NSArray<NSString *> *env = [self steamEnvironment:settings];
+    _steamEnv = [x11_client_environment() arrayByAddingObjectsFromArray:env];
+    _steamSession = _generation;
+    _steamClientless = NO;
+    [self watchSteamSignIn:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs"]];
+    [self startX11Clients:@[client]
+                 together:NO
+                      env:env
+                       gl:YES
+                  prepare:^BOOL(NSURL *prepared) {
+                      [self emit:[@"Steam interface: " stringByAppendingString:interface]];
+                      return [self prepareSteamRoot:prepared settings:settings];
+                  }
+                     line:line
+                   attach:attach];
+}
+
+- (void)startSteamGameSessionWithLine:(void (^)(NSString *))line attach:(void (^)(int))attach {
+    setenv("PINGUIN_NATIVE_LOG_EXITS", "1", 1);
+    _geometry = self.steamGeometry ?: screen_geometry();
+    NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
+    PinguinBenchSettings settings = self.defaultGLXSettings;
+    [self linkSteamSDKs:root.path];
+    [self startStatsFollowing:nil];
+    NSArray<NSString *> *env = [self steamEnvironment:settings];
+    _steamEnv = [x11_client_environment() arrayByAddingObjectsFromArray:env];
+    _steamSession = _generation;
+    _steamClientless = YES;
+    [self startX11Clients:@[]
+                 together:NO
+                      env:env
+                       gl:YES
+                  prepare:^BOOL(NSURL *prepared) {
+                      [self emit:@"Steam games without the Steam client"];
+                      return [self prepareSteamRoot:prepared settings:settings];
+                  }
+                     line:line
+                   attach:attach];
+}
+
+// The environment the Steam client and its games run with, less the X11 client environment the session adds.
+- (NSArray<NSString *> *)steamEnvironment:(PinguinBenchSettings)settings {
+    NSString *steam = SteamPath;
     // Pinguin's libvulkan first: Steam's GPU topology query found no driver through the Linux loader
     // (CVulkanTopology: failed create vulkan instance: -9).
     NSString *libraries = [NSString stringWithFormat:@"/opt/pinguin/vk:%@/steamrtarm64:%@/steamrtarm64/panorama",
@@ -1573,48 +1616,41 @@ static void release_metal_heap_texture(void *mtl_texture) {
         // glibc gives each thread its own 64 MiB malloc arena reservation; with Steam's hundreds
         // of threads that is gigabytes of the 64 GiB the app can map. Two arenas are enough.
         @"MALLOC_ARENA_MAX=2",
-        useMesa ? @"PINGUIN_MESA=1" : @"PINGUIN_MESA=0",
+        (settings & PinguinBenchMesa) ? @"PINGUIN_MESA=1" : @"PINGUIN_MESA=0",
         PinguinLowInputLag() ? @"PINGUIN_LOW_INPUT_LAG=1" : @"PINGUIN_LOW_INPUT_LAG=0"];
-    env = [env arrayByAddingObjectsFromArray:graphics];
-    _steamEnv = [x11_client_environment() arrayByAddingObjectsFromArray:env];
-    _steamSession = _generation;
-    [self watchSteamSignIn:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs"]];
-    [self startX11Clients:@[client]
-                 together:NO
-                      env:env
-                       gl:YES
-                  prepare:^BOOL(NSURL *prepared) {
-                      [self emit:[@"Steam interface: " stringByAppendingString:interface]];
-                      [self linkSteamSDKs:prepared.path];
-                      if (![self checkGLXSettings:settings root:prepared]) return NO;
-                      if (![self fexInstalled:prepared]) {
-                          [self emit:@"Steam x86: FEX could not be set up (ARM64 only)"];
-                          return YES;
-                      }
-                      NSString *runtimeDir = [prepared.path stringByAppendingString:
-                                              @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4"];
-                      BOOL hasSLR4 = NO;
-                      for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:runtimeDir error:nil])
-                          if ([name hasPrefix:@"steamrt4_platform_"]) { hasSLR4 = YES; break; }
-                      BOOL assembled = hasSLR4 && [self prepareFEXRoot:prepared path:FEXRootPath];
-                      NSArray<NSString *> *fexEnv = assembled ? [self fexEnvironment] : with_x86_root([self fexEnvironment]);
-                      if (!assembled)
-                          [self emit:@"Steam x86 root: SteamLinuxRuntime_4 not installed yet; using bundled x86root"];
-                      [self startFEXServer:prepared env:fexEnv group:dispatch_group_create()];
-                      // Transparent x86/x86-64 binfmt_misc + compat-tool redirect so Steam -> Play runs unmodified
-                      // games (both SteamLinuxRuntime_* and "native") through Pinguin's FEX, KosmicKrisp and Zink.
-                      pinguin_native_set_x86_interp("/opt/pinguin/steam-bin/x86-exec");
-                      pinguin_native_clear_exec_redirects();
-                      pinguin_native_add_exec_redirect("/FEX-Emu/fex-compat-tool", "/opt/pinguin/steam-bin/compat-exec");
-                      pinguin_native_add_exec_redirect("/_v2-entry-point", "/opt/pinguin/steam-bin/compat-exec");
-                      pinguin_native_add_exec_redirect("/scout-on-soldier-entry-point-v2", "/opt/pinguin/steam-bin/compat-exec");
-                      pinguin_native_add_exec_redirect("/pressure-vessel-wrap", "/opt/pinguin/steam-bin/compat-exec");
-                      pinguin_native_add_exec_redirect("/FEX-Emu/usr/bin/FEX", "/opt/pinguin/steam-bin/compat-exec");
-                      [self emit:@"Steam x86 launch chain ready (binfmt + compat-exec + KosmicKrisp/Zink)"];
-                      return YES;
-                  }
-                     line:line
-                   attach:attach];
+    return [env arrayByAddingObjectsFromArray:graphics];
+}
+
+// Readies a Steam session's root: Steam's SDK links, the OpenGL settings, then FEX, its server and the redirects that
+// send Steam's x86 launch chain through Pinguin. NO when the OpenGL settings do not fit; without FEX, ARM64 only.
+- (BOOL)prepareSteamRoot:(NSURL *)prepared settings:(PinguinBenchSettings)settings {
+    [self linkSteamSDKs:prepared.path];
+    if (![self checkGLXSettings:settings root:prepared]) return NO;
+    if (![self fexInstalled:prepared]) {
+        [self emit:@"Steam x86: FEX could not be set up (ARM64 only)"];
+        return YES;
+    }
+    NSString *runtimeDir = [prepared.path stringByAppendingString:
+                            @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4"];
+    BOOL hasSLR4 = NO;
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:runtimeDir error:nil])
+        if ([name hasPrefix:@"steamrt4_platform_"]) { hasSLR4 = YES; break; }
+    BOOL assembled = hasSLR4 && [self prepareFEXRoot:prepared path:FEXRootPath];
+    NSArray<NSString *> *fexEnv = assembled ? [self fexEnvironment] : with_x86_root([self fexEnvironment]);
+    if (!assembled)
+        [self emit:@"Steam x86 root: SteamLinuxRuntime_4 not installed yet; using bundled x86root"];
+    [self startFEXServer:prepared env:fexEnv group:dispatch_group_create()];
+    // Transparent x86/x86-64 binfmt_misc + compat-tool redirect so Steam -> Play runs unmodified
+    // games (both SteamLinuxRuntime_* and "native") through Pinguin's FEX, KosmicKrisp and Zink.
+    pinguin_native_set_x86_interp("/opt/pinguin/steam-bin/x86-exec");
+    pinguin_native_clear_exec_redirects();
+    pinguin_native_add_exec_redirect("/FEX-Emu/fex-compat-tool", "/opt/pinguin/steam-bin/compat-exec");
+    pinguin_native_add_exec_redirect("/_v2-entry-point", "/opt/pinguin/steam-bin/compat-exec");
+    pinguin_native_add_exec_redirect("/scout-on-soldier-entry-point-v2", "/opt/pinguin/steam-bin/compat-exec");
+    pinguin_native_add_exec_redirect("/pressure-vessel-wrap", "/opt/pinguin/steam-bin/compat-exec");
+    pinguin_native_add_exec_redirect("/FEX-Emu/usr/bin/FEX", "/opt/pinguin/steam-bin/compat-exec");
+    [self emit:@"Steam x86 launch chain ready (binfmt + compat-exec + KosmicKrisp/Zink)"];
+    return YES;
 }
 
 // A second Steam client finds the first through ~/.steam/steam.pipe, a FIFO the first one made (a real FIFO in the
@@ -1862,8 +1898,8 @@ static NSString *guest_path(NSString *base, NSString *path) {
         return S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 'l' : 'f';
     };
     if (!appid || !program || !cwd) refusal = @"an app id, its install folder and its program are needed, without \"..\"";
-    else if (!_steamEnv || _steamSession != _generation || ![self steamClientRunning])
-        refusal = @"Steam is not running in this session";
+    else if (!_steamEnv || _steamSession != _generation || (!_steamClientless && ![self steamClientRunning]))
+        refusal = @"neither Steam nor a game session runs";
     else if (kind(program) == 0 || kind(program) == 'd') refusal = [@"no program at " stringByAppendingString:program];
     else if (kind(cwd) == 0 || kind(cwd) == 'f') refusal = [@"no folder at " stringByAppendingString:cwd];
     if (refusal) {

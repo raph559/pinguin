@@ -128,6 +128,10 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 @property(nonatomic) BOOL steamWebHelperOff;
 // Xtigervnc (at steamGeometry) with matchbox and the Steam client (NativeSession.log; Steam's own logs in its logs/ folder).
 - (void)startSteamWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// A session for launchSteamGame without the Steam client: Xtigervnc (at steamGeometry, or the screen's size) with
+// matchbox, FEXServer and the redirects that run Steam's x86 launch chain through FEX, as startSteam sets them up.
+// Nothing serves Steamworks then: a game whose SteamAPI_Init must succeed (most with Steam DRM) quits or asks for Steam.
+- (void)startSteamGameSessionWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
 // Hands a steam:// URL to the running Steam client, as `steam <url>` does on Linux when a client already runs: one
 // line in ~/.steam/steam.pipe. E.g. steam://rungameid/<appid>, steam://install/<appid>, steam://open/bigpicture,
 // steam://open/main. NO when no client reads the pipe, or the URL holds a single quote or a line break.
@@ -162,7 +166,7 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // and directory when given, are relative to it (a launch option's executable and workingdir); the folder itself is
 // the working directory otherwise. An x86 program runs through FEX. exit runs on the main queue when the game's
 // process ends, with its wait status (-1 when the session stopped before it started). NO, after saying why in the log,
-// when Steam does not run in this session or a path is missing or steps up with "..".
+// when neither the Steam client nor startSteamGameSession runs in this session, or a path is missing or steps up with "..".
 - (BOOL)launchSteamGame:(NSUInteger)appid installDir:(NSString *)installDir executable:(NSString *)executable
               arguments:(NSArray<NSString *> *)arguments directory:(NSString *)directory
                    exit:(void (^)(int status))exit;
