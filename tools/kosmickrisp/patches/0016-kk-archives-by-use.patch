@@ -1,0 +1,193 @@
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -24,6 +24,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
++#include <sys/time.h>
+ #include <time.h>
+ #include <unistd.h>
+ 
+@@ -47,6 +48,11 @@
+    pthread_rwlock_t rwlock;
+    id<MTL4PipelineDataSetSerializer> serializer;
+    NSArray<id<MTL4Archive>> *archives;
++   NSArray<NSString *> *archivePaths;
++   uint8_t *archiveUsed;
++   uint32_t compiledSinceFlush;
++   uint32_t hitsSinceFlush;
++   uint64_t missLookupNsSinceFlush;
+    MTL4CompilerTaskOptions *taskOptions;
+    NSString *sessionPrefix;
+    dispatch_queue_t flushQueue;
+@@ -108,6 +114,9 @@
+    @autoreleasepool {
+       pthread_rwlock_wrlock(&rwlock);
+       uint32_t seq = ++chunkSeq;
++      uint32_t compiled = __atomic_exchange_n(&compiledSinceFlush, 0, __ATOMIC_ACQ_REL);
++      uint32_t hits = __atomic_exchange_n(&hitsSinceFlush, 0, __ATOMIC_ACQ_REL);
++      uint64_t lookupNs = __atomic_exchange_n(&missLookupNsSinceFlush, 0, __ATOMIC_ACQ_REL);
+       NSString *chunkPath = [NSString stringWithFormat:@"%@-%u.mtlarc", sessionPrefix, seq];
+       NSString *tmpPath = [chunkPath stringByAppendingString:@".tmp"];
+       NSURL *tmpURL = [NSURL fileURLWithPath:tmpPath];
+@@ -119,8 +128,10 @@
+          struct stat st;
+          if (stat(tmpPath.fileSystemRepresentation, &st) == 0 && st.st_size > 0) {
+             if (rename(tmpPath.fileSystemRepresentation, chunkPath.fileSystemRepresentation) == 0) {
+-               fprintf(stderr, "kosmickrisp: saved pipeline archive #%u (%llu KB)\n",
+-                       seq, (unsigned long long)(st.st_size / 1024));
++               fprintf(stderr, "kosmickrisp: saved pipeline archive #%u (%llu KB): %u pipelines compiled and %u "
++                       "found in %lu archives since the last one, %.1f ms spent looking in them for the ones compiled\n",
++                       seq, (unsigned long long)(st.st_size / 1024), compiled, hits,
++                       (unsigned long)archives.count, lookupNs / 1e6);
+             } else {
+                unlink(tmpPath.fileSystemRepresentation);
+             }
+@@ -179,6 +190,8 @@
+       dispatch_release(flushQueue);
+    [taskOptions release];
+    [archives release];
++   [archivePaths release];
++   free(archiveUsed);
+    [serializer release];
+    [sessionPrefix release];
+    pthread_rwlock_destroy(&rwlock);
+@@ -200,6 +213,22 @@
+    return (KKPinguinCompilerCache *)objc_getAssociatedObject(comp, &kk_cache_assoc_key);
+ }
+ 
++static void
++kk_archive_hit(KKPinguinCompilerCache *cache, NSUInteger index)
++{
++   __atomic_add_fetch(&cache->hitsSinceFlush, 1, __ATOMIC_RELAXED);
++   if (__atomic_exchange_n(&cache->archiveUsed[index], 1, __ATOMIC_ACQ_REL) == 0)
++      utimes(cache->archivePaths[index].fileSystemRepresentation, NULL);
++}
++
++static void
++kk_compiled(KKPinguinCompilerCache *cache, uint64_t lookupNs)
++{
++   __atomic_add_fetch(&cache->compiledSinceFlush, 1, __ATOMIC_RELAXED);
++   __atomic_add_fetch(&cache->missLookupNsSinceFlush, lookupNs, __ATOMIC_RELAXED);
++   [cache markDirtyAndScheduleFlush];
++}
++
+ static uint64_t
+ kk_fnv1a64(const char *data, size_t len)
+ {
+@@ -246,22 +275,33 @@
+             }];
+ 
+             NSMutableArray<id<MTL4Archive>> *loaded = [NSMutableArray array];
++            NSMutableArray<NSString *> *loadedPaths = [NSMutableArray array];
+             const NSUInteger maxArchives = 64;
++            uint64_t loadStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++            unsigned long long loadedBytes = 0;
++            unsigned removed = 0;
+             for (NSUInteger i = 0; i < files.count; i++) {
+                NSString *full = files[i][@"path"];
+                if (loaded.count >= maxArchives) {
+                   [fm removeItemAtPath:full error:nil];
++                  removed++;
+                   continue;
+                }
+                NSError *aerr = nil;
+                id<MTL4Archive> arch = [dev newArchiveWithURL:[NSURL fileURLWithPath:full] error:&aerr];
+                if (arch) {
++                  struct stat ast;
++                  if (stat(full.fileSystemRepresentation, &ast) == 0)
++                     loadedBytes += (unsigned long long)ast.st_size;
+                   [loaded addObject:arch];
++                  [loadedPaths addObject:full];
+                   [arch release];
+                } else {
+                   [fm removeItemAtPath:full error:nil];
++                  removed++;
+                }
+             }
++            double loadMs = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - loadStart) / 1e6;
+ 
+             MTL4PipelineDataSetSerializerDescriptor *sdesc =
+                [[MTL4PipelineDataSetSerializerDescriptor new] autorelease];
+@@ -274,6 +314,8 @@
+                pthread_mutex_init(&cache->libLock, NULL);
+                cache->serializer = ser;
+                cache->archives = [[NSArray alloc] initWithArray:loaded];
++               cache->archivePaths = [[NSArray alloc] initWithArray:loadedPaths];
++               cache->archiveUsed = (uint8_t *)calloc(loaded.count ? loaded.count : 1, 1);
+                if (loaded.count > 0) {
+                   cache->taskOptions = [MTL4CompilerTaskOptions new];
+                   cache->taskOptions.lookupArchives = cache->archives;
+@@ -281,8 +323,10 @@
+                cache->sessionPrefix = [[NSString alloc] initWithFormat:@"%@/s-%lld-%d",
+                                        dir, (long long)time(NULL), (int)getpid()];
+                cache->flushQueue = dispatch_queue_create("io.pinguin.kk.archive", DISPATCH_QUEUE_SERIAL);
+-               fprintf(stderr, "kosmickrisp: pipeline cache %lu archive(s) loaded\n",
+-                       (unsigned long)cache->archives.count);
++               fprintf(stderr, "kosmickrisp: pipeline cache %lu archive(s) loaded (%llu KB in %.0f ms, the most "
++                       "recently used first), %u removed beyond %lu or unreadable\n",
++                       (unsigned long)cache->archives.count, loadedBytes / 1024, loadMs, removed,
++                       (unsigned long)maxArchives);
+             }
+          }
+       }
+@@ -445,9 +489,10 @@
+ 
+       id<MTLComputePipelineState> pipeline = nil;
+       if (cache && cache->archives.count > 0) {
+-         for (id<MTL4Archive> arch in cache->archives) {
+-            pipeline = [arch newComputePipelineStateWithDescriptor:desc error:nil];
++         for (NSUInteger i = 0; i < cache->archives.count; i++) {
++            pipeline = [cache->archives[i] newComputePipelineStateWithDescriptor:desc error:nil];
+             if (pipeline != nil) {
++               kk_archive_hit(cache, i);
+                kk_pinguin_count(KK_STAT_COMPILE_ARCHIVE_HITS, 1u);
+                kk_pinguin_count(KK_STAT_COMPILE_PSO_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+                return pipeline;
+@@ -455,6 +500,7 @@
+          }
+       }
+ 
++      uint64_t lookupNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+       NSError *error = nil;
+       if (cache) pthread_rwlock_rdlock(&cache->rwlock);
+       pipeline = [comp newComputePipelineStateWithDescriptor:desc
+@@ -463,7 +509,7 @@
+       if (cache) {
+          pthread_rwlock_unlock(&cache->rwlock);
+          if (pipeline != nil)
+-            [cache markDirtyAndScheduleFlush];
++            kk_compiled(cache, lookupNs);
+       }
+ 
+       kk_pinguin_count(KK_STAT_COMPILE_PSO_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+@@ -568,9 +614,10 @@
+ 
+       id<MTLRenderPipelineState> pipeline = nil;
+       if (cache && cache->archives.count > 0) {
+-         for (id<MTL4Archive> arch in cache->archives) {
+-            pipeline = [arch newRenderPipelineStateWithDescriptor:desc error:nil];
++         for (NSUInteger i = 0; i < cache->archives.count; i++) {
++            pipeline = [cache->archives[i] newRenderPipelineStateWithDescriptor:desc error:nil];
+             if (pipeline != nil) {
++               kk_archive_hit(cache, i);
+                kk_pinguin_count(KK_STAT_COMPILE_ARCHIVE_HITS, 1u);
+                kk_pinguin_count(KK_STAT_COMPILE_PSO_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+                return pipeline;
+@@ -578,6 +625,7 @@
+          }
+       }
+ 
++      uint64_t lookupNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+       NSError *error = nil;
+       if (cache) pthread_rwlock_rdlock(&cache->rwlock);
+       pipeline = [comp newRenderPipelineStateWithDescriptor:desc
+@@ -586,7 +634,7 @@
+       if (cache) {
+          pthread_rwlock_unlock(&cache->rwlock);
+          if (pipeline != nil)
+-            [cache markDirtyAndScheduleFlush];
++            kk_compiled(cache, lookupNs);
+       }
+ 
+       kk_pinguin_count(KK_STAT_COMPILE_PSO_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
