@@ -212,10 +212,28 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
 }
 
 
+// What the fingers on the screen stand for (touchesBegan: and the rest): one finger is the left button, two the right
+// button (a tap), the middle button (a drag) or the wheel (a pinch).
+typedef NS_ENUM(int, TouchGesture) {
+    GestureNone,     // no finger down
+    GesturePending,  // one finger, not yet pressed: a second may still come
+    GestureLeft,     // one finger holding the left button
+    GestureTwo,      // two fingers, not yet a tap, a drag or a pinch
+    GesturePan,      // two fingers holding the middle button
+    GesturePinch,    // two fingers turning the wheel
+    GestureDone,     // over: the fingers left down do nothing
+};
+
 @implementation Screen {
     uint8_t _buttons;
     uint16_t _lastPx, _lastPy;
     unsigned _logged;
+    NSMutableArray<UITouch *> *_fingers;  // the first two fingers down, in the order they landed
+    TouchGesture _gesture;
+    CGPoint _gestureStart;    // where the first finger landed, or the two fingers' midpoint when the second did
+    CGFloat _pinchLast;       // the distance between the two fingers at the last wheel step
+    CFTimeInterval _secondAt;  // when the second finger landed
+    unsigned _gestureSerial;  // bumped at each first finger, for the press GesturePending makes after a moment
     id<MTLDevice> _device;
     id<MTLCommandQueue> _commands;
     id<MTLTexture> _texture;
@@ -331,6 +349,8 @@ static void gpu_totals(uint64_t *busy_ns, uint64_t *keep_ns) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
+        self.multipleTouchEnabled = YES;
+        _fingers = [NSMutableArray array];
         _device = MTLCreateSystemDefaultDevice();
         _commands = [_device newCommandQueue];
         if (_commands) {
@@ -2193,7 +2213,9 @@ static double wait_first(double total, int factor, double display) {
         [self press:c == '\n' || c == '\r' ? 0xff0d : c <= 255 ? c : 0x01000000 | c];
     }
 }
-- (void)sendTouch:(UITouch *)touch buttons:(uint8_t)buttons {
+// `buttons` is RFB's mask: 1 left, 2 middle, 4 right, 8 and 16 a wheel step up and down. `edge`: a press or release
+// of the left button, which the log counts.
+- (void)sendPoint:(CGPoint)p buttons:(uint8_t)buttons edge:(BOOL)edge {
     PinguinRFB *rfb = self.rfb;
     CGSize size = self.frameSize;
     if (!size.width || !rfb) {
@@ -2211,7 +2233,6 @@ static double wait_first(double total, int factor, double display) {
         }
         return;
     }
-    CGPoint p = [touch locationInView:self];
     CGFloat x = (p.x - (self.bounds.size.width - size.width * scale) / 2) / scale;
     CGFloat y = (p.y - (self.bounds.size.height - size.height * scale) / 2) / scale;
     if (buttons && !_buttons && (x < 0 || x >= size.width || y < 0 || y >= size.height)) return;
@@ -2221,8 +2242,7 @@ static double wait_first(double total, int factor, double display) {
     _lastPx = px;
     _lastPy = py;
     // The first presses and releases are logged, and every failed send, to tell lost input from a stuck server.
-    BOOL edge = buttons != 1 || touch.phase == UITouchPhaseBegan;
-    BOOL logThis = edge && _logged < 24;
+    BOOL logThis = (edge || buttons > 1) && _logged < 24;
     if (logThis) _logged++;
     void (^log)(NSString *) = self.log;
     dispatch_async(self.input, ^{
@@ -2238,6 +2258,7 @@ static double wait_first(double total, int factor, double display) {
     [self forceReleaseRFBButtons];
 }
 - (void)forceReleaseRFBButtons {
+    if (_gesture != GestureNone) _gesture = GestureDone;  // the fingers still down press nothing more
     _buttons = 0;
     atomic_store_explicit(&gScreenTouchDown, false, memory_order_relaxed);
     PinguinRFB *rfb = self.rfb;
@@ -2268,16 +2289,154 @@ static double wait_first(double total, int factor, double display) {
         if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
     });
 }
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self sendTouch:touches.anyObject buttons:1]; }
+// Touch input, as a mouse: one finger presses the left button where it lands and drags with it. A second finger that
+// lands before the first has pressed (120 ms, or a move of 10 points) makes the pair a right click when both lift
+// soon without moving, the middle button when they move together (dragging a camera in most strategy and sandbox
+// games), or the wheel when they pinch: a step up for each 12 % they spread, down for each 12 % they close.
+static const CGFloat TouchSlop = 10, PinchStep = 1.12;
+static const CFTimeInterval TouchHold = 0.12, TwoFingerTap = 0.35;
+
+static CGPoint midpoint(CGPoint a, CGPoint b) { return CGPointMake((a.x + b.x) / 2, (a.y + b.y) / 2); }
+static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
+
+// A press and release of `buttons` at `p`, with the button held 50 ms: programs that read the buttons once a frame see it.
+- (void)clickButtons:(uint8_t)buttons at:(CGPoint)p {
+    [self sendPoint:p buttons:buttons edge:YES];
+    uint8_t held = _buttons;
+    if (held != buttons) return;  // outside the picture
+    _buttons = 0;
+    atomic_store_explicit(&gScreenTouchDown, false, memory_order_relaxed);
+    PinguinRFB *rfb = self.rfb;
+    uint16_t px = _lastPx, py = _lastPy;
+    dispatch_async(self.input, ^{
+        usleep(50000);
+        pinguin_rfb_pointer(rfb, px, py, 0);
+    });
+}
+
+- (void)wheelStep:(uint8_t)button at:(CGPoint)p {
+    [self sendPoint:p buttons:button edge:NO];
+    if (_buttons == button) [self sendPoint:p buttons:0 edge:NO];
+}
+
+- (void)pressLeftFrom:(CGPoint)start to:(CGPoint)now {
+    _gesture = GestureLeft;
+    [self sendPoint:start buttons:1 edge:YES];
+    if (!_buttons) {  // landed outside the picture
+        _gesture = GestureDone;
+        return;
+    }
+    if (!CGPointEqualToPoint(start, now)) [self sendPoint:now buttons:1 edge:NO];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *touch in touches) {
+        if (_fingers.count >= 2) break;
+        [_fingers addObject:touch];
+        if (_fingers.count == 1) {
+            if (_gesture != GestureNone) continue;  // a finger left down after a gesture ended
+            _gesture = GesturePending;
+            _gestureStart = [touch locationInView:self];
+            unsigned serial = ++_gestureSerial;
+            __weak Screen *weak = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(TouchHold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                Screen *s = weak;
+                if (!s || s->_gestureSerial != serial || s->_gesture != GesturePending || !s->_fingers.count) return;
+                [s pressLeftFrom:s->_gestureStart to:[s->_fingers.firstObject locationInView:s]];
+            });
+        } else if (_gesture == GesturePending) {
+            CGPoint a = [_fingers[0] locationInView:self], b = [_fingers[1] locationInView:self];
+            _gesture = GestureTwo;
+            _gestureStart = midpoint(a, b);
+            _pinchLast = distance(a, b);
+            _secondAt = CACurrentMediaTime();
+        }
+    }
+}
+
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (_buttons) [self sendTouch:touches.anyObject buttons:_buttons];
+    if (!_fingers.count) return;
+    CGPoint first = [_fingers[0] locationInView:self];
+    switch (_gesture) {
+    case GesturePending:
+        if (distance(first, _gestureStart) > TouchSlop) [self pressLeftFrom:_gestureStart to:first];
+        break;
+    case GestureLeft:
+        if (_buttons) [self sendPoint:first buttons:_buttons edge:NO];
+        break;
+    case GestureTwo:
+    case GesturePan:
+    case GesturePinch: {
+        if (_fingers.count < 2) break;
+        CGPoint second = [_fingers[1] locationInView:self], mid = midpoint(first, second);
+        CGFloat apart = distance(first, second);
+        if (_gesture == GestureTwo) {
+            if (_pinchLast > 0 && (apart > _pinchLast * PinchStep || apart < _pinchLast / PinchStep)) {
+                _gesture = GesturePinch;
+            } else if (distance(mid, _gestureStart) > TouchSlop) {
+                _gesture = GesturePan;
+                [self sendPoint:_gestureStart buttons:2 edge:YES];
+                if (!_buttons) _gesture = GestureDone;
+            }
+        }
+        if (_gesture == GesturePan && _buttons) {
+            [self sendPoint:mid buttons:2 edge:NO];
+        } else if (_gesture == GesturePinch && _pinchLast > 0) {
+            while (apart > _pinchLast * PinchStep) {
+                [self wheelStep:8 at:mid];
+                _pinchLast *= PinchStep;
+            }
+            while (apart < _pinchLast / PinchStep) {
+                [self wheelStep:16 at:mid];
+                _pinchLast /= PinchStep;
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (_buttons) [self sendTouch:touches.anyObject buttons:0];
+
+- (void)endTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
+    BOOL tracked = NO;
+    CGPoint first = _fingers.count ? [_fingers[0] locationInView:self] : CGPointZero;
+    for (UITouch *touch in touches) {
+        if ([_fingers containsObject:touch]) tracked = YES;
+    }
+    // A finger that lands while the first holds the left button does not end its drag.
+    if (_gesture == GestureLeft && _fingers.count && ![touches containsObject:_fingers[0]]) tracked = NO;
+    if (tracked) {
+        switch (_gesture) {
+        case GesturePending:
+            if (!cancelled) [self clickButtons:1 at:_gestureStart];
+            break;
+        case GestureLeft:
+            if (_buttons) [self sendPoint:first buttons:0 edge:YES];
+            break;
+        case GestureTwo:
+            if (!cancelled && CACurrentMediaTime() - _secondAt < TwoFingerTap) [self clickButtons:4 at:_gestureStart];
+            break;
+        case GesturePan:
+            if (_buttons) [self sendPoint:[self panPoint] buttons:0 edge:YES];
+            break;
+        default:
+            break;
+        }
+        if (_gesture != GestureNone) _gesture = GestureDone;
+    }
+    for (UITouch *touch in touches) [_fingers removeObject:touch];
+    if (!_fingers.count) _gesture = GestureNone;
 }
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self touchesEnded:touches withEvent:event];
+
+// Where the middle button is let go: the two fingers' midpoint, or the last place sent when one already lifted.
+- (CGPoint)panPoint {
+    if (_fingers.count < 2) return [_fingers.firstObject locationInView:self];
+    return midpoint([_fingers[0] locationInView:self], [_fingers[1] locationInView:self]);
 }
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self endTouches:touches cancelled:NO]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self endTouches:touches cancelled:YES]; }
 @end
 
 void ScreenInstall(Screen *screen) {

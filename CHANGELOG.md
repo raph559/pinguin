@@ -94,6 +94,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 - `sched_getattr` reports `SCHED_OTHER` and the thread's nice value. .NET calls it for each thread it starts; it had been unimplemented.
 - The Mesa the app ships gives the X server multisampled GLX configs (2, 4 and 8 samples) when it has no device (`tools/mesa/patches/0013`), and the engine starts Xtigervnc with `LIBGL_DRIVERS_PATH` set to that Mesa. Ubuntu's dril offers none without a GPU, so SDL found no visual for a window that asks for multisampling: Hearts of Iron IV failed with "Couldn't find matching GLX visual".
 - The X screen reports the screen's highest refresh rate: once the X server runs, the engine adds a RandR mode of the screen's size at that rate (120 Hz with ProMotion) and selects it. Xtigervnc's modes are all 60 Hz, so a program that paces itself by the monitor's rate drew 60 frames a second on a 120 Hz screen.
+- Touch reaches every mouse button (`Screen`): a two-finger tap is a right click, a two-finger drag holds the middle button, and a pinch turns the wheel, a step for each 12 % the fingers spread or close. A finger still presses the left button where it lands and drags with it, after 120 ms or a 10-point move so a second finger can make a pair; a quick tap clicks with the button held 50 ms. Touch had given programs only the left button, so cameras in RimWorld and People Playground could not pan or zoom.
 
 ## 1.0.0 (2026-12-06)
 
