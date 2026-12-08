@@ -1,0 +1,544 @@
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index 2b09576..700442c 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -382,7 +382,7 @@ mtl_new_library(mtl_compiler *compiler, const char *src,
+                e->stamp = ++cache->libClock;
+                id<MTLLibrary> hit = [e->lib retain];
+                pthread_mutex_unlock(&cache->libLock);
+-               kk_pinguin_count(KK_STAT_COMPILE_ARCHIVE_HITS, 1u);
++               kk_pinguin_count(KK_STAT_COMPILE_LIB_HITS, 1u);
+                kk_pinguin_count(KK_STAT_COMPILE_LIB_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+                return hit;
+             }
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 6f69453..678719a 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -254,6 +254,9 @@ struct kk_cmd_buffer {
+    } metal;
+    /* Pending timestamp resolves (struct kk_ts_resolve), flushed at cs_end. */
+    struct util_dynarray ts_resolves;
++   /* Pinguin: inside kk_meta_begin/end, where a pipeline still compiling is
++    * waited for instead of skipped. */
++   uint32_t pinguin_meta_depth;
+    /* Timestamps already sampled by the current render encoder. (struct
+     * kk_ts_stage_entry). */
+    struct util_dynarray ts_stage_map;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index c4be1a4..1c5ae7c 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -2568,6 +2568,9 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
++   if (!kk_pinguin_pipeline_ready(cmd, cmd->state.shaders[MESA_SHADER_VERTEX]))
++      return;
++
+    kk_flush_gfx_state(cmd);
+ 
+    data->restart = dyn->ia.primitive_restart_enable;
+@@ -2849,6 +2852,9 @@ kk_CmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
+ 
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+ 
++   if (!kk_pinguin_pipeline_ready(cmd, cmd->state.shaders[MESA_SHADER_VERTEX]))
++      return;
++
+    if (likely(kk_can_fast_draw_indexed(cmd))) {
+       kk_flush_gfx_state(cmd);
+       mtl_render_encoder *enc = cmd->metal.render;
+@@ -2911,6 +2917,9 @@ kk_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
+ 
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+ 
++   if (!kk_pinguin_pipeline_ready(cmd, cmd->state.shaders[MESA_SHADER_VERTEX]))
++      return;
++
+    if (likely(kk_can_fast_draw_indexed(cmd))) {
+       if (drawCount == 1u) {
+          if (unlikely(pIndexInfo->indexCount == 0u))
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_meta.c b/src/kosmickrisp/vulkan/kk_cmd_meta.c
+index 9163df5..ce61dfc 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_meta.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_meta.c
+@@ -95,6 +95,8 @@ kk_meta_begin(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+ {
+    struct kk_descriptor_state *desc = kk_get_descriptors_state(cmd, bind_point);
+ 
++   cmd->pinguin_meta_depth++;
++
+    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+       save->dynamic = cmd->vk.dynamic_graphics_state;
+       save->_dynamic_vi = cmd->state.gfx._dynamic_vi;
+@@ -147,6 +149,8 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+    struct kk_descriptor_state *desc = kk_get_descriptors_state(cmd, bind_point);
+    desc->root_dirty = true;
+ 
++   cmd->pinguin_meta_depth--;
++
+    if (kk_device_physical(kk_cmd_buffer_device(cmd))
+           ->settings.gpu_capture_enabled) {
+       kk_CmdEndDebugUtilsLabelEXT(kk_cmd_buffer_to_handle(cmd));
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index a41dea5..0fb2400 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -452,6 +452,10 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+       mtl_stop_gpu_capture();
+    }
+ 
++   /* Pinguin: no render pipeline may still be compiling with this device's
++    * compiler when it is released. */
++   kk_pinguin_wait_pipelines();
++
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
+    kk_device_finish_lib(dev);
+diff --git a/src/kosmickrisp/vulkan/kk_pinguin_stats.h b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+index 8345a47..c7c8e13 100644
+--- a/src/kosmickrisp/vulkan/kk_pinguin_stats.h
++++ b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+@@ -29,6 +29,8 @@ enum kk_pinguin_stat {
+    KK_STAT_COMPILE_NIR_NS,       /* SPIR-V -> NIR -> MSL wall time */
+    KK_STAT_COMPILE_LIB_NS,       /* mtl_new_library wall time */
+    KK_STAT_COMPILE_PSO_NS,       /* mtl_new_*_pipeline wall time */
++   KK_STAT_COMPILE_LIB_HITS,     /* mtl_new_library answered from the in-memory library cache */
++   KK_STAT_DRAWS_SKIPPED,        /* draws dropped while their pipeline compiles in the background */
+    KK_STAT_DELTA_END = 20,
+ 
+    /* Live gauges (not cleared by kk_pinguin_stats) */
+@@ -41,6 +43,7 @@ enum kk_pinguin_stat {
+    KK_STAT_MEM_DESC_BYTES,       /* kk_descriptor_pool BOs */
+    KK_STAT_MEM_HEAP_BYTES,       /* dev->heap geometry/tess scratch BO */
+    KK_STAT_ALLOCATORS_LIVE,      /* live MTL4CommandAllocators */
++   KK_STAT_PIPELINES_COMPILING,  /* render pipelines still compiling in the background */
+    KK_STAT_COUNT = 32,
+ };
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 53eb935..042b30d 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -17,6 +17,8 @@
+ #include "kk_physical_device.h"
+ #include "kk_pinguin_stats.h"
+ #include <time.h>
++#include <dispatch/dispatch.h>
++#include <pthread/qos.h>
+ #include "kk_sampler.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -840,6 +842,7 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+ }
+ 
+ static const struct vk_shader_ops kk_shader_ops;
++static void kk_pinguin_finish_pipeline(struct kk_shader *vs);
+ 
+ static void
+ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+@@ -853,6 +856,8 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+       mtl_release(pipe->cs);
+       pipe->cs = NULL;
+    } else if (shader->info.stage == MESA_SHADER_VERTEX) {
++      kk_pinguin_finish_pipeline(shader);
++
+       /* Pre-render compute pipelines. */
+       for (uint32_t i = 0u; i < pipe->gfx.pre_render_count; ++i) {
+          mtl_release(pipe->gfx.pre_render[i]);
+@@ -1585,11 +1590,267 @@ gather_graphics_pipeline_create_info(
+       vk_primitive_topology_to_mtl_primitive_topology_class(topology);
+ }
+ 
++/* Pinguin: a render pipeline seen for the first time costs about a second of
++ * Metal compilation, which froze the game for as long as the draw waited for
++ * it. Its two libraries are compiled at once, and when it is the only pipeline
++ * of a draw (no stage run as compute before it) it is compiled in the
++ * background: draws with it are skipped until it is ready. Pipelines found in
++ * Metal's caches are ready in a few ms and are waited for. */
++#define KK_PINGUIN_WAIT_NS (10ull * 1000000ull)
++#define KK_PINGUIN_LOG_NS (50ull * 1000000ull)
++
++struct kk_pinguin_lib_job {
++   struct kk_device *dev;
++   const char *code;
++   mtl_library *lib;
++   uint64_t ns;
++};
++
++static void
++kk_pinguin_lib_job_run(void *data)
++{
++   struct kk_pinguin_lib_job *job = data;
++   struct kk_physical_device *pdev = kk_device_physical(job->dev);
++   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++   job->lib = mtl_new_library(job->dev->mtl_compiler_handle, job->code,
++                              pdev->info.msl_version, MTL_MATH_MODE_FAST,
++                              MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++   job->ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
++}
++
++struct kk_pinguin_render_times {
++   uint64_t vs_ns, fs_ns, pso_ns;
++   size_t vs_bytes, fs_bytes;
++};
++
++static const char *
++kk_pinguin_qos_name(qos_class_t qos)
++{
++   switch (qos) {
++   case QOS_CLASS_USER_INTERACTIVE: return "user interactive";
++   case QOS_CLASS_USER_INITIATED: return "user initiated";
++   case QOS_CLASS_DEFAULT: return "default";
++   case QOS_CLASS_UTILITY: return "utility";
++   case QOS_CLASS_BACKGROUND: return "background";
++   default: return "unspecified";
++   }
++}
++
++/* The global queue of the calling thread's QoS: work the caller waits for is
++ * not left at a lower priority than the caller. */
++static dispatch_queue_t
++kk_pinguin_queue_for_caller(void)
++{
++   qos_class_t qos = qos_class_self();
++   if (qos == QOS_CLASS_UNSPECIFIED)
++      qos = QOS_CLASS_USER_INITIATED;
++   return dispatch_get_global_queue(qos, 0);
++}
++
++static void
++kk_pinguin_log_compile(const struct kk_pinguin_render_times *t,
++                       uint64_t total_ns, bool background, uint32_t skipped,
++                       const char *qos)
++{
++   if (total_ns < KK_PINGUIN_LOG_NS && skipped == 0u)
++      return;
++   fprintf(stderr,
++           "kosmickrisp: render pipeline took %.0f ms%s: vertex library %.0f ms "
++           "(%zu bytes of MSL), fragment library %.0f ms (%zu bytes), both at "
++           "once, pipeline state %.0f ms; %u draws skipped meanwhile; asked "
++           "from a %s thread\n",
++           total_ns / 1e6, background ? " in the background" : "",
++           t->vs_ns / 1e6, t->vs_bytes, t->fs_ns / 1e6, t->fs_bytes,
++           t->pso_ns / 1e6, skipped, qos);
++}
++
++/* The Metal render pipeline of vs, its two libraries compiled at once. */
++static mtl_render_pipeline_state *
++kk_build_render_pipeline(struct kk_device *device, struct kk_shader *vs,
++                         mesa_shader_stage vs_stage,
++                         struct kk_pinguin_render_times *t)
++{
++   const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
++   const struct msl_compile_data *fs_data = &vs->msl_data[MESA_SHADER_FRAGMENT];
++   struct kk_pinguin_lib_job vj = {.dev = device, .code = vs_data->code};
++   struct kk_pinguin_lib_job fj = {.dev = device, .code = fs_data->code};
++
++   dispatch_group_t libs = dispatch_group_create();
++   dispatch_group_async_f(libs, kk_pinguin_queue_for_caller(), &fj,
++                          kk_pinguin_lib_job_run);
++   kk_pinguin_lib_job_run(&vj);
++   dispatch_group_wait(libs, DISPATCH_TIME_FOREVER);
++   dispatch_release(libs);
++
++   t->vs_ns = vj.ns;
++   t->fs_ns = fj.ns;
++   t->vs_bytes = vs_data->code ? strlen(vs_data->code) : 0u;
++   t->fs_bytes = fs_data->code ? strlen(fs_data->code) : 0u;
++
++   mtl_render_pipeline_state *render = NULL;
++   if (vj.lib != NULL && fj.lib != NULL) {
++      mtl_function_descriptor *vertex_function =
++         mtl_new_library_function_descriptor(vj.lib, vs_data->entrypoint_name);
++      mtl_function_descriptor *fragment_function =
++         mtl_new_library_function_descriptor(fj.lib, fs_data->entrypoint_name);
++
++      mtl_render_pipeline_descriptor *pipeline_descriptor =
++         mtl_new_render_pipeline_descriptor();
++      mtl_render_pipeline_descriptor_set_vertex_shader(pipeline_descriptor,
++                                                       vertex_function);
++      mtl_render_pipeline_descriptor_set_fragment_shader(pipeline_descriptor,
++                                                         fragment_function);
++
++      /* Layered rendering in Metal requires setting primitive topology class */
++      mtl_render_pipeline_descriptor_set_input_primitive_topology(
++         pipeline_descriptor, vs->info.vs.topology);
++
++      /* If color attachments are reordered there might be unused / invalid
++       * gaps in the array so need to check them all, not just first
++       * color_attachment_count entries.
++       */
++      for (uint8_t i = 0; i < MAX_DRAW_BUFFERS; ++i) {
++         if (vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID)
++            mtl_render_pipeline_descriptor_set_color_attachment_format(
++               pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
++      }
++
++      if (vs->info.vs.view_mask) {
++         uint32_t max_amplification = util_bitcount(vs->info.vs.view_mask);
++         mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(
++            pipeline_descriptor, max_amplification);
++      }
++
++      if (vs->info.vs.has_ms) {
++         mtl_render_pipeline_descriptor_set_raster_sample_count(
++            pipeline_descriptor, vs->info.vs.sample_count);
++      }
++
++      uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++      render = mtl_new_render_pipeline(device->mtl_compiler_handle,
++                                       pipeline_descriptor);
++      t->pso_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
++
++      mtl_release(pipeline_descriptor);
++      mtl_release(fragment_function);
++      mtl_release(vertex_function);
++   }
++
++   if (fj.lib != NULL)
++      mtl_release(fj.lib);
++   if (vj.lib != NULL)
++      mtl_release(vj.lib);
++
++   return render;
++}
++
++struct kk_pinguin_pipeline_job {
++   struct kk_device *dev;
++   struct kk_shader *vs;
++   uint64_t start;
++   const char *qos;
++};
++
++/* Every background compile, so that a device is not destroyed under one. */
++static dispatch_group_t kk_pinguin_all_pipelines;
++
++static void
++kk_pinguin_all_pipelines_init(void *unused)
++{
++   kk_pinguin_all_pipelines = dispatch_group_create();
++}
++
++void
++kk_pinguin_wait_pipelines(void)
++{
++   if (kk_pinguin_all_pipelines != NULL)
++      dispatch_group_wait(kk_pinguin_all_pipelines, DISPATCH_TIME_FOREVER);
++}
++
++static void
++kk_pinguin_pipeline_job_run(void *data)
++{
++   struct kk_pinguin_pipeline_job *job = data;
++   struct kk_shader *vs = job->vs;
++   struct kk_pinguin_render_times t = {0};
++
++   mtl_render_pipeline_state *render =
++      kk_build_render_pipeline(job->dev, vs, MESA_SHADER_VERTEX, &t);
++   if (render != NULL)
++      __atomic_store_n(&vs->pipeline.gfx.render, render, __ATOMIC_RELEASE);
++   else
++      fprintf(stderr, "kosmickrisp: a render pipeline failed to compile in "
++                      "the background, its draws stay skipped\n");
++   kk_pinguin_gauge_sub(KK_STAT_PIPELINES_COMPILING, 1u);
++
++   /* The shader is not destroyed before this group is done. */
++   kk_pinguin_log_compile(&t,
++                          clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - job->start,
++                          true, __atomic_load_n(&vs->pinguin_skipped,
++                                                __ATOMIC_RELAXED),
++                          job->qos);
++   free(job);
++   dispatch_group_leave(kk_pinguin_all_pipelines);
++}
++
++/* Starts the render pipeline of vs in the background. False when it could
++ * not be started, and the caller compiles it in place. */
++static bool
++kk_pinguin_start_pipeline(struct kk_device *device, struct kk_shader *vs)
++{
++   static dispatch_once_t once;
++   dispatch_once_f(&once, NULL, kk_pinguin_all_pipelines_init);
++   if (kk_pinguin_all_pipelines == NULL)
++      return false;
++
++   struct kk_pinguin_pipeline_job *job = calloc(1, sizeof(*job));
++   if (job == NULL)
++      return false;
++   job->dev = device;
++   job->vs = vs;
++   job->start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++   job->qos = kk_pinguin_qos_name(qos_class_self());
++
++   dispatch_group_t group = dispatch_group_create();
++   vs->pinguin_compile = group;
++   kk_pinguin_gauge_add(KK_STAT_PIPELINES_COMPILING, 1u);
++   dispatch_group_enter(kk_pinguin_all_pipelines);
++   dispatch_group_async_f(group, kk_pinguin_queue_for_caller(), job,
++                          kk_pinguin_pipeline_job_run);
++   dispatch_group_wait(group,
++                       dispatch_time(DISPATCH_TIME_NOW, KK_PINGUIN_WAIT_NS));
++   return true;
++}
++
++static void
++kk_pinguin_finish_pipeline(struct kk_shader *vs)
++{
++   if (vs->pinguin_compile == NULL)
++      return;
++   dispatch_group_t group = vs->pinguin_compile;
++   dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
++   dispatch_release(group);
++   vs->pinguin_compile = NULL;
++}
++
++bool
++kk_pinguin_pipeline_wait_or_skip(struct kk_cmd_buffer *cmd,
++                                 struct kk_shader *vs)
++{
++   if (vs->pinguin_compile != NULL && cmd->pinguin_meta_depth > 0u) {
++      dispatch_group_wait((dispatch_group_t)vs->pinguin_compile,
++                          DISPATCH_TIME_FOREVER);
++      if (__atomic_load_n(&vs->pipeline.gfx.render, __ATOMIC_ACQUIRE) != NULL)
++         return true;
++   }
++   __atomic_fetch_add(&vs->pinguin_skipped, 1u, __ATOMIC_RELAXED);
++   kk_pinguin_count(KK_STAT_DRAWS_SKIPPED, 1u);
++   return false;
++}
++
+ static VkResult
+ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+ {
+-   struct kk_physical_device *pdev = kk_device_physical(device);
+-
+    VkResult result = VK_SUCCESS;
+    struct kk_pipeline_handles *pipe = &vs->pipeline;
+    mesa_shader_stage vs_stage = MESA_SHADER_VERTEX;
+@@ -1637,77 +1898,22 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+       }
+    }
+ 
+-   const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
+-   mtl_library *vertex_library = mtl_new_library(
+-      device->mtl_compiler_handle, vs_data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+-   if (vertex_library == NULL)
+-      return VK_ERROR_INVALID_SHADER_NV;
+-
+-   mtl_function_descriptor *vertex_function =
+-      mtl_new_library_function_descriptor(vertex_library,
+-                                          vs_data->entrypoint_name);
+-
+-   const struct msl_compile_data *fs_data = &vs->msl_data[MESA_SHADER_FRAGMENT];
+-   mtl_library *fragment_library = mtl_new_library(
+-      device->mtl_compiler_handle, fs_data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+-   if (fragment_library == NULL) {
+-      result = VK_ERROR_INVALID_SHADER_NV;
+-      goto destroy_vertex;
+-   }
+-   mtl_function_descriptor *fragment_function =
+-      mtl_new_library_function_descriptor(fragment_library,
+-                                          fs_data->entrypoint_name);
+-
+-   mtl_render_pipeline_descriptor *pipeline_descriptor =
+-      mtl_new_render_pipeline_descriptor();
+-   mtl_render_pipeline_descriptor_set_vertex_shader(pipeline_descriptor,
+-                                                    vertex_function);
+-   mtl_render_pipeline_descriptor_set_fragment_shader(pipeline_descriptor,
+-                                                      fragment_function);
+-
+-   /* Layered rendering in Metal requires setting primitive topology class */
+-   mtl_render_pipeline_descriptor_set_input_primitive_topology(
+-      pipeline_descriptor, vs->info.vs.topology);
+-
+-   /* If color attachments are reordered there might be unused / invalid gaps
+-    * in the array so need to check them all, not just first
+-    * color_attachment_count entries.
+-    */
+-   for (uint8_t i = 0; i < MAX_DRAW_BUFFERS; ++i) {
+-      if (vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID)
+-         mtl_render_pipeline_descriptor_set_color_attachment_format(
+-            pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
+-   }
+-
+    if (vs->info.vs.has_ds) {
+       pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
+    }
+ 
+-   if (vs->info.vs.view_mask) {
+-      uint32_t max_amplification = util_bitcount(vs->info.vs.view_mask);
+-      mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(
+-         pipeline_descriptor, max_amplification);
+-   }
++   if (pipe->gfx.pre_render_count == 0u &&
++       kk_pinguin_start_pipeline(device, vs))
++      return VK_SUCCESS;
+ 
+-   if (vs->info.vs.has_ms) {
+-      mtl_render_pipeline_descriptor_set_raster_sample_count(
+-         pipeline_descriptor, vs->info.vs.sample_count);
+-   }
+-
+-   pipe->gfx.render =
+-      mtl_new_render_pipeline(device->mtl_compiler_handle, pipeline_descriptor);
++   struct kk_pinguin_render_times times = {0};
++   uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++   pipe->gfx.render = kk_build_render_pipeline(device, vs, vs_stage, &times);
++   kk_pinguin_log_compile(&times, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start,
++                          false, 0u, kk_pinguin_qos_name(qos_class_self()));
+    if (pipe->gfx.render == NULL)
+       result = VK_ERROR_INVALID_SHADER_NV;
+ 
+-   mtl_release(pipeline_descriptor);
+-   mtl_release(fragment_function);
+-   mtl_release(fragment_library);
+-destroy_vertex:
+-   mtl_release(vertex_function);
+-   mtl_release(vertex_library);
+-
+    return result;
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index aedb5cb..81f2637 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -154,11 +154,34 @@ struct kk_shader {
+    struct msl_compile_data gs_main;
+    struct msl_compile_data gs_count;
+    struct msl_compile_data gs_pre;
++
++   /* Pinguin: a VS whose render pipeline is still compiling in the background
++    * (a dispatch_group_t, NULL when the pipeline was made in place). Until
++    * pipeline.gfx.render is set, draws with it are skipped. */
++   void *pinguin_compile;
++   uint32_t pinguin_skipped;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
+                                VK_OBJECT_TYPE_SHADER_EXT);
+ 
++/* Waits for the render pipelines still compiling in the background. */
++void kk_pinguin_wait_pipelines(void);
++
++/* True when the bound VS's render pipeline can be used. Otherwise the draw is
++ * skipped, or, inside KosmicKrisp's own meta operations, waited for. */
++bool kk_pinguin_pipeline_wait_or_skip(struct kk_cmd_buffer *cmd,
++                                      struct kk_shader *vs);
++
++static inline bool
++kk_pinguin_pipeline_ready(struct kk_cmd_buffer *cmd, struct kk_shader *vs)
++{
++   if (vs == NULL ||
++       __atomic_load_n(&vs->pipeline.gfx.render, __ATOMIC_ACQUIRE) != NULL)
++      return true;
++   return kk_pinguin_pipeline_wait_or_skip(cmd, vs);
++}
++
+ extern const struct vk_device_shader_ops kk_device_shader_ops;
+ 
+ static inline nir_address_format

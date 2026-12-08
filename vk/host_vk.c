@@ -1496,7 +1496,7 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
                               depth_clears / 1e6 / seconds, depth_stores / 1e6 / seconds);
     void (*stats)(uint64_t *) = __atomic_load_n(&kk_stats, __ATOMIC_ACQUIRE);
     if (stats && n + 420 < cap) {
-        // The order of enum kk_pinguin_stat (patches 0002 + 0008).
+        // The order of enum kk_pinguin_stat (patches 0002, 0008 and 0017).
         uint64_t c[32] = {0};
         stats(c);
         double s = seconds;
@@ -1514,11 +1514,16 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
                                   c[20] / 1048576.0, c[21] / 1048576.0, (unsigned long long)c[22], c[23] / 1048576.0,
                                   (unsigned long long)c[24], c[25] / 1048576.0, c[26] / 1048576.0, c[27] / 1048576.0,
                                   other / 1048576.0, (unsigned long long)c[28]);
-        if ((c[12] || c[13] || c[14] || c[16] || c[17]) && n + 140 < cap)
+        if ((c[12] || c[13] || c[14] || c[16] || c[17] || c[18]) && n + 180 < cap)
             n += (size_t)snprintf(out + n, cap - n,
-                                  " kk compile: %llu (%llu vkcache, %llu archive), nir %.0f ms, mtllib %.0f ms, pso %.0f ms,",
+                                  " kk compile: %llu (%llu vkcache, %llu archive, %llu library cache), nir %.0f ms, "
+                                  "mtllib %.0f ms, pso %.0f ms,",
                                   (unsigned long long)c[12], (unsigned long long)c[13], (unsigned long long)c[14],
-                                  c[15] / 1e6, c[16] / 1e6, c[17] / 1e6);
+                                  (unsigned long long)c[18], c[15] / 1e6, c[16] / 1e6, c[17] / 1e6);
+        // Patch 0017: draws skipped while their pipeline compiles, and pipelines still compiling.
+        if ((c[19] || c[29]) && n + 80 < cap)
+            n += (size_t)snprintf(out + n, cap - n, " draws skipped %llu, pipelines compiling %llu,",
+                                  (unsigned long long)c[19], (unsigned long long)c[29]);
     }
     if (out[n - 1] == ',') out[n - 1] = 0;
 }
