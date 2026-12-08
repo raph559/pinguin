@@ -68,7 +68,9 @@ extern NSString *const ScaleNotes[Upscalers];
 // bench), one between each two (the game at half the screen's rate), the presets and none in turn, a screen report
 // (5 s) each, so each 20 s of the run holds all four on much the same scene; without, the chosen preset and multiplier
 // (playing: PinguinFrameGenerationPreset, PinguinFrameGenerationMultiplier). NO ends it. NO when the generator's
-// shaders do not build on this device.
+// shaders do not build on this device. It can be called while a game runs, on the main thread: generation starts or
+// stops at the game's next frame, the game's pace and the screen's refresh rate follow, and the first call builds the
+// generator's shaders there.
 - (BOOL)generateFrames:(BOOL)generate screenRate:(NSInteger)screenRate cycle:(BOOL)cycle;
 @property(atomic, readonly) BOOL generating;      // frames are being made this session (generateFrames:)
 @property(atomic) int shownGeneration;            // while generating without cycle: the GenerationMode shown

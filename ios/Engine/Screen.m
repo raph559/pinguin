@@ -306,6 +306,7 @@ typedef NS_ENUM(int, TouchGesture) {
     _Atomic int _factorWanted;    // a setting chosen since the last game frame (useMultiplier:), -1 for none
     atomic_bool _startNoted;      // the setting in use was logged at this session's first game frame (pace:gap:mode:)
     uint64_t _presenterLeftAt;    // presenter thread: uptime ns when it last finished a game frame's frames
+    atomic_bool _presenterRestart;  // generateFrames: was called: the presenter thread starts its own counts over
     _Atomic uint64_t _presenterIdleNs, _sharedMilli;  // for the report: its waits for the game's next frame, and the
                                                       // refreshes each game frame's frames shared (thousandths)
     // Auto, on the presenter thread: the game's rate over windows of about a second in which it drew without a break.
@@ -1318,15 +1319,19 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     pinguin_native_set_pace(cycle ? 0 : generate && _generator ? (unsigned)atomic_load(&_gameRate) : (unsigned)shown);
     _generationReports = 0;
     for (int i = 0; i < GenerationOff; i++) atomic_store(&_dumps[i], 0);
-    _madeSinceProbe = 0;
-    _lastDumpAt = 0;
-    _lastGameFrameAt = 0;
-    _presenterLeftAt = 0;
+    // The presenter thread's own counts start over on that thread, at its next game frame: a game may be running.
+    atomic_store(&_presenterRestart, YES);
     atomic_store(&_presenterIdleNs, 0);
     atomic_store(&_sharedMilli, 0);
     atomic_store(&_generationCycles, cycle);
     atomic_store(&_generationMode, cycle ? 0 : (int)PinguinFrameGenerationPreset());
     atomic_store(&_generate, generate && _generator != nil);
+    // A game may be running: the screen's refresh rate follows at once, as for useShownRate:.
+    __weak Screen *weak = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Screen *s = weak;
+        if (s && s->_rateLink) [s askForFastRefresh];
+    });
     return !generate || _generator != nil;
 }
 
@@ -1789,6 +1794,12 @@ static double wait_first(double total, int factor, double display) {
                   tracing:(double)traceEntered {
     double entered = CACurrentMediaTime();
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (atomic_exchange(&_presenterRestart, NO)) {
+        _madeSinceProbe = 0;
+        _lastDumpAt = 0;
+        _lastGameFrameAt = 0;
+        _presenterLeftAt = 0;
+    }
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
     FrameGenerator *generator = _generator;
     int mode = atomic_load(&_generationMode);
