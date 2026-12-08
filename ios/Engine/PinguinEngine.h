@@ -64,6 +64,20 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
     PinguinBenchFrameGeneration = 1 << 13,  // the screen makes a frame between each two (FrameGen.h); set by the app
 };
 
+// What a game launchSteamGame started does while it loads (PinguinEngine.steamGameLoad), for the app to show until the
+// game draws. Rates are over the time since the previous steamGameLoad, and 0 on the first.
+@interface PinguinGameLoad : NSObject
+@property(nonatomic, readonly) NSTimeInterval seconds;         // since launchSteamGame
+@property(nonatomic, readonly, copy) NSString *window;         // the first window that appeared since, or nil
+@property(nonatomic, readonly) double megabytesRead;           // what the game read from files so far
+@property(nonatomic, readonly) double megabytesPerSecond;      // what it reads from files
+@property(nonatomic, readonly) double blocksPerSecond;         // x86 blocks FEX compiles for it: code run the first time
+@property(nonatomic, readonly) double cores;                   // the processor it uses, in cores
+@property(nonatomic, readonly, copy) NSString *busiestThread;  // the name of its thread that used the most, or nil
+@property(nonatomic, readonly) double busiestCores;            // what that thread used, in cores
+@property(nonatomic, readonly, copy) NSString *summary;        // all of it in one English line
+@end
+
 // Runs Linux programs from the bundled NativeRoot through Pinguin. Output lines are prefixed "PINGUIN " and go to
 // `line` on the main queue and to a log file in Application Support/Pinguin.
 @interface PinguinEngine : NSObject
@@ -189,6 +203,9 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
                    exit:(void (^)(int status))exit;
 // Whether a game launchSteamGame started still runs.
 @property(nonatomic, readonly) BOOL steamGameRunning;
+// What the game launchSteamGame started last does now (PinguinGameLoad); nil once it ended. Meant to be called about
+// once a second, from any queue, while the game has drawn nothing yet.
+- (PinguinGameLoad *)steamGameLoad;
 // Ends the games launchSteamGame started and every process they started: SIGTERM, then SIGKILL after 5 s. done runs
 // on the main queue once they ended (YES) or 10 s passed (NO). NO, without calling done, when none runs.
 - (BOOL)stopSteamGameWithDone:(void (^)(BOOL ended))done;

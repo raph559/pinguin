@@ -280,6 +280,31 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     return out;
 }
 
+@interface PinguinGameLoad ()
+@property(nonatomic) NSTimeInterval seconds;
+@property(nonatomic, copy) NSString *window;
+@property(nonatomic) double megabytesRead, megabytesPerSecond, blocksPerSecond, cores, busiestCores;
+@property(nonatomic, copy) NSString *busiestThread;
+@end
+
+@implementation PinguinGameLoad
+- (NSString *)summary {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (!self.window) [parts addObject:@"no window yet"];
+    if (self.megabytesPerSecond >= 1)
+        [parts addObject:[NSString stringWithFormat:@"reading files at %.0f MB/s (%.0f MB so far)", self.megabytesPerSecond,
+                                                    self.megabytesRead]];
+    if (self.blocksPerSecond >= 50)
+        [parts addObject:[NSString stringWithFormat:@"translating x86 code run for the first time (%.0f blocks/s)",
+                                                    self.blocksPerSecond]];
+    if (self.busiestCores >= 0.3)
+        [parts addObject:[NSString stringWithFormat:@"%@ at %.0f%% of a core", self.busiestThread ?: @"a thread",
+                                                    self.busiestCores * 100]];
+    if (!parts.count) [parts addObject:self.cores >= 0.1 ? @"working" : @"waiting"];
+    return [NSString stringWithFormat:@"%.0f s: %@", self.seconds, [parts componentsJoinedByString:@"; "]];
+}
+@end
+
 @implementation PinguinEngine {
     NSString *_geometry;
     _Atomic int _running;          // pinguin_native_run calls in progress
@@ -293,6 +318,12 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     unsigned _steamSession;          // the session (_generation) the Steam client runs in
     BOOL _steamClientless;           // that session runs games without the client (startSteamGameSession)
     NSMutableArray<NSMutableData *> *_steamGames;  // each running game's first guest pid, which names its session
+    NSMutableData *_lastGame;        // the one launchSteamGame started last, for steamGameLoad
+    NSDate *_lastGameLaunched;
+    NSString *_lastGameWindow;       // the first window that appeared after it started
+    pinguin_session_activity _activity;  // steamGameLoad's previous look, at _activityAt, of session _activitySid
+    NSDate *_activityAt;
+    int _activitySid;
     dispatch_source_t _steamWatch;   // follows the client's sign-in in its logs
     NSMutableDictionary<NSString *, void (^)(int)> *_guestUnixServers;  // listenGuestUnixPath's accept blocks
 }
@@ -1297,8 +1328,13 @@ static void release_metal_heap_texture(void *mtl_texture) {
                 NSMutableSet<NSString *> *now = [NSMutableSet set];
                 for (NSString *title in [text componentsSeparatedByString:@"\n"])
                     if (title.length) [now addObject:title];
-                for (NSString *title in now)
-                    if (![shown containsObject:title]) [self emit:[@"window: " stringByAppendingString:title]];
+                for (NSString *title in now) {
+                    if ([shown containsObject:title]) continue;
+                    [self emit:[@"window: " stringByAppendingString:title]];
+                    @synchronized (self) {
+                        if (self->_lastGame && !self->_lastGameWindow) self->_lastGameWindow = title;
+                    }
+                }
                 shown = now;
             }
             sleep(1);
@@ -2067,6 +2103,9 @@ static NSString *guest_path(NSString *base, NSString *path) {
     @synchronized (self) {
         if (!_steamGames) _steamGames = [NSMutableArray array];
         [_steamGames addObject:slot];
+        _lastGame = slot;
+        _lastGameLaunched = NSDate.date;
+        _lastGameWindow = nil;
     }
     NSMutableArray<NSMutableData *> *rates = game_shown_rates();
     @synchronized (rates) { [rates addObject:rate]; }
@@ -2086,6 +2125,36 @@ static NSString *guest_path(NSString *base, NSString *path) {
 
 - (BOOL)steamGameRunning {
     @synchronized (self) { return _steamGames.count > 0; }
+}
+
+- (PinguinGameLoad *)steamGameLoad {
+    NSMutableData *slot;
+    PinguinGameLoad *load = [PinguinGameLoad new];
+    @synchronized (self) {
+        if (!_lastGame || [_steamGames indexOfObjectIdenticalTo:_lastGame] == NSNotFound) return nil;
+        slot = _lastGame;
+        load.seconds = -_lastGameLaunched.timeIntervalSinceNow;
+        load.window = _lastGameWindow;
+    }
+    int sid = __atomic_load_n((int *)slot.mutableBytes, __ATOMIC_ACQUIRE);
+    pinguin_session_activity now;
+    pinguin_native_session_activity(sid, &now);
+    load.megabytesRead = (double)now.file_bytes_read / 1e6;
+    @synchronized (self) {
+        double since = _activityAt ? -_activityAt.timeIntervalSinceNow : 0;
+        if (since > 0.05 && _activitySid == sid) {
+            uint64_t (^grew)(uint64_t, uint64_t) = ^uint64_t(uint64_t to, uint64_t from) { return to > from ? to - from : 0; };
+            load.megabytesPerSecond = (double)grew(now.file_bytes_read, _activity.file_bytes_read) / 1e6 / since;
+            load.blocksPerSecond = (double)grew(now.fex_blocks, _activity.fex_blocks) / since;
+            load.cores = (double)grew(now.cpu_ns, _activity.cpu_ns) / 1e9 / since;
+            load.busiestCores = (double)now.busiest_ns / 1e9 / since;
+            load.busiestThread = now.busiest[0] ? [NSString stringWithUTF8String:now.busiest] : nil;
+        }
+        _activity = now;
+        _activityAt = NSDate.date;
+        _activitySid = sid;
+    }
+    return load;
 }
 
 // Signals each running game's session (what it started, less what left it); how many processes got it.

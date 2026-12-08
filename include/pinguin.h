@@ -56,6 +56,19 @@ int pinguin_native_signal_named(const char *name, int sig);
 // with setsid); returns how many there were.
 int pinguin_native_signal_session(int sid, int sig);
 
+// What the processes of session sid do, for a loading screen. The totals only grow while the processes live; a
+// process that ended takes its counts with it.
+typedef struct pinguin_session_activity {
+    int processes, threads;
+    uint64_t cpu_ns;           // processor time their threads used so far
+    uint64_t file_bytes_read;  // what their reads from files returned so far
+    uint64_t fex_blocks;       // x86 blocks FEX compiled for them so far
+    uint64_t busiest_ns;       // processor time the busiest thread used since the previous call (0 on the first)
+    char busiest[16];          // that thread's name (prctl), empty when it has none
+} pinguin_session_activity;
+// Fills *out; returns how many processes session sid has (0 when none).
+int pinguin_native_session_activity(int sid, pinguin_session_activity *out);
+
 // While paused, guest Vulkan programs wait at their next queue submission. A host app pauses when it stops being in
 // front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.
 void pinguin_native_set_gpu_paused(int paused);

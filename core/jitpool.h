@@ -57,6 +57,8 @@ void pinguin_jit_release_proc(struct pinguin_proc *p);
 void pinguin_jit_report(char *out, size_t cap);
 // What FEX's compiler did since the last call, from the counters each FEX process registered (0x4d46(4, &stats)).
 void pinguin_jit_compiler_report(char *out, size_t cap);
+// The x86 blocks FEX compiled so far for the living processes of session sid, from the same counters.
+uint64_t pinguin_jit_compiled_in_session(int sid);
 void pinguin_jit_trace_compiler(bool enabled);
 void pinguin_jit_sample_compiler(void);  // bounds changes of FEX's cache-clear counter on the profiler sampler
 // Threads were asked to leave guest code (pinguin_request_exits): those running FEX's code are made to.

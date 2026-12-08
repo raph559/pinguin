@@ -42,6 +42,7 @@ struct pinguin_proc {
     char root_path[PINGUIN_PATH_MAX]; // host path of the guest root, for Unix socket addresses
     char cwd[PINGUIN_PATH_MAX];      // guest path
     char exe[PINGUIN_PATH_MAX];      // guest path of the running image
+    uint64_t file_bytes_read;   // what reads from files returned, added to atomically (pinguin_native_session_activity)
     uint32_t umask;
     uint32_t persona;           // personality(2): kept and reported; nothing behaves differently
     struct pinguin_fdtable *fds;
@@ -129,6 +130,7 @@ struct pinguin_thread {
     uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list
     char name[16];          // prctl(PR_SET_NAME): Java names its threads ("Server thread")
     uint64_t cpu_ns_seen;   // its host thread's processor time at the last pinguin_native_thread_report
+    uint64_t cpu_ns_activity;  // the same at the last pinguin_native_session_activity
     bool profile_hot;       // busy at the last report: the profiler samples where it runs (core/profile.c)
     struct pinguin_profile *profile;
     int resume_slot;        // per-thread JIT trampoline slot in core/jitpool.c (-1 when unassigned)

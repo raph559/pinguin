@@ -211,6 +211,11 @@ long pinguin_eventfd_write(struct pinguin_file *f, const void *buf, size_t len);
 bool pinguin_timerfd_is(const struct pinguin_file *f);
 long pinguin_timerfd_read(struct pinguin_file *f, void *buf, size_t len);
 
+// Counts what a read of a file returned (not a socket's: those have no path), for pinguin_native_session_activity.
+static void count_read(pinguin_ctx *ctx, const struct pinguin_file *f, ssize_t n) {
+    if (n > 0 && f->guest_path) __atomic_fetch_add(&PROC(ctx)->file_bytes_read, (uint64_t)n, __ATOMIC_RELAXED);
+}
+
 static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, size_t len) {
     switch (f->kind) {
     case PINGUIN_FILE_HOST: {
@@ -220,7 +225,7 @@ static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, si
         if (w) return w;
         for (;;) {
             ssize_t n = read(f->host_fd, buf, len);
-            if (n >= 0) return n;
+            if (n >= 0) { count_read(ctx, f, n); return n; }
             if (errno != EINTR) return HOSTERR();
         }
     }
@@ -325,6 +330,7 @@ SYS(pread64) {
     if (f->kind == PINGUIN_FILE_HOST) n = pread(f->host_fd, G(pinguin_mm_low_to_host(PROC(ctx), a1)), (size_t)a2, (off_t)a3);
     else { pinguin_file_unref(f); return -PINGUIN_ESPIPE; }
     if (n < 0) n = HOSTERR();
+    count_read(ctx, f, n);
     pinguin_file_unref(f);
     return n;
 }
@@ -362,6 +368,7 @@ static long preadv_common(pinguin_ctx *ctx, int fd, uint64_t iov_addr, uint64_t 
         if ((uint64_t)n < iov[i].len) break;
     }
     if (write_op && total > 0) pinguin_vfs_forget_path(f->guest_path);
+    if (!write_op) count_read(ctx, f, total);
     pinguin_file_unref(f);
     return total;
 }

@@ -411,6 +411,21 @@ void pinguin_jit_compiler_report(char *out, size_t cap) {
              (unsigned long long)sum[STAT_LEFT_OLD]);
 }
 
+uint64_t pinguin_jit_compiled_in_session(int sid) {
+    uint64_t sum = 0;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < ncounted; i++) {
+        struct counted *c = &counted[i];
+        if (c->p->sid != sid) continue;
+        pthread_mutex_lock(&c->p->lock);
+        if (pinguin_mm_readable_locked(c->p, c->addr, c->words * 8))
+            sum += __atomic_load_n(&((const uint64_t *)(uintptr_t)c->addr)[STAT_COMPILED], __ATOMIC_RELAXED);
+        pthread_mutex_unlock(&c->p->lock);
+    }
+    pthread_mutex_unlock(&lock);
+    return sum;
+}
+
 void pinguin_jit_release_proc(struct pinguin_proc *p) {
     pthread_mutex_lock(&lock);
     for (size_t i = 0; i < ncounted;) {

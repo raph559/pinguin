@@ -8,6 +8,7 @@
 #include "linux_abi.h"
 #include "pinguin_signal.h"
 #include "profile.h"
+#include "pinguin.h"
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -614,6 +615,39 @@ int pinguin_native_signal_session(int sid, int sig) {
     struct session_signal s = {sid, sig, 0};
     if (sid > 0) pinguin_procs_for_each(signal_session, &s);
     return s.count;
+}
+
+struct session_walk { int sid; pinguin_session_activity *out; };
+
+static void session_activity(struct pinguin_proc *p, void *arg) {
+    struct session_walk *w = arg;
+    if (p->sid != w->sid) return;
+    pinguin_session_activity *out = w->out;
+    out->processes++;
+    out->file_bytes_read += __atomic_load_n(&p->file_bytes_read, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&p->lock);
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
+        if (!t->host) continue;
+        uint64_t now = pinguin_host_thread_cpu_ns(t->host);
+        uint64_t used = t->cpu_ns_activity && now > t->cpu_ns_activity ? now - t->cpu_ns_activity : 0;
+        t->cpu_ns_activity = now;
+        out->threads++;
+        out->cpu_ns += now;
+        if (used <= out->busiest_ns) continue;
+        out->busiest_ns = used;
+        memcpy(out->busiest, t->name, sizeof(out->busiest));
+        out->busiest[sizeof(out->busiest) - 1] = 0;
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+int pinguin_native_session_activity(int sid, pinguin_session_activity *out) {
+    memset(out, 0, sizeof(*out));
+    if (sid <= 0) return 0;
+    struct session_walk w = {sid, out};
+    pinguin_procs_for_each(session_activity, &w);
+    out->fex_blocks = pinguin_jit_compiled_in_session(sid);
+    return out->processes;
 }
 
 void pinguin_sys_init_all(void) {
