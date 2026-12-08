@@ -33,7 +33,7 @@ struct pinguin_filemem_stats {
     uint64_t punch_waiting;   // bytes given back and not punched out yet
     uint64_t punches, punch_longest_ms;
     uint64_t rescued;         // pages reported absent that still held data in the file (pinguin_filemem_rescued)
-    uint64_t page_ins;        // the process's major faults: pages read back from a disk
+    uint64_t page_ins;        // the process's major faults: on iOS also the first touch of each page of the file
     uint64_t found_on_disk;   // pages out of memory that pinguin_mm_presence found holding data in the file
     uint64_t refused;         // mappings left anonymous because the file could not take them
     const char *where;        // the file's folder, "unused" or "off"
