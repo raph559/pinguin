@@ -1543,11 +1543,18 @@ static void release_metal_heap_texture(void *mtl_texture) {
             [file closeFile];
         }
         if (++tick % 5) return;
-        if (tick % 30 == 0) pinguin_native_memory_report();  // every minute
         task_vm_info_data_t info;
         mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
         long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS ?
             (long long)info.phys_footprint : -1;
+        // Where the memory is, every minute, and as soon as the footprint has grown 512 MB since the last report: a
+        // game that loads fast can use the phone's memory up between two minutes, and iOS ends the app without a word.
+        static long long reported_footprint;
+        if (footprint > 0 && footprint < reported_footprint) reported_footprint = footprint;  // freed, or a new session
+        if (tick % 30 == 0 || (footprint > 0 && footprint - reported_footprint >= 512LL << 20)) {
+            pinguin_native_memory_report();
+            if (footprint > 0) reported_footprint = footprint;
+        }
         uint64_t syscalls = pinguin_stats.syscall_exits, blocks = pinguin_stats.blocks_translated;
         uint64_t pages = pinguin_stats.pages_invalidated, dropped = pinguin_stats.blocks_invalidated;
         // CPU time of the whole app (all cores) against the time spent translating: whether the translator or
