@@ -17,7 +17,7 @@
 #include <sys/mman.h>
 #include <time.h>
 
-enum { SLOTS = 512, TOP = 8, RECENT = 1024, X86_CHUNKS = 64, X86_FILES = 12 };  // RECENT: about 4 s of samples
+enum { SLOTS = 512, TOP = 8, RECENT = 1024, X86_CHUNKS = 64, X86_FILES = 12, X86_SPOTS = 256, X86_TOP = 12 };  // RECENT: about 4 s of samples
 enum { KIND_GUEST = 1, KIND_HOST = 2 };  // in a key's low bits: a guest pc (translated code) or a host pc
 
 struct pinguin_profile {
@@ -34,6 +34,9 @@ struct pinguin_profile {
     // in it), for which x86 file the time goes to. Blocks linked to each other do not store that address: it lags.
     struct { uint64_t chunk, rip; uint32_t n; } x86[X86_CHUNKS];
     uint32_t x86_native, x86_unread;
+    uint32_t x86_exact;       // of those, samples whose x86 address came from the block FEX was running (fex_block_rip)
+    struct { uint64_t spot; uint32_t n; } x86_spot[X86_SPOTS];  // exact x86 addresses, by 64 bytes
+    uint32_t x86_spot_lost;
     struct { uint64_t key; uint32_t n; } slot[SLOTS];
 };
 
@@ -102,6 +105,72 @@ static void note_x86(struct pinguin_profile *prof, uint64_t rip) {
     prof->x86_unread++;
 }
 
+// FEX's code blocks start with a JITCodeHeader {uint32 OffsetToBlockTail} and end with a JITCodeTail; each block stores
+// its start in CPUState.InlineJITBlockHeader (x28 + 0) when it is entered (FEXCore/Source/Interface/Core/CPUBackend.h,
+// JIT.cpp EmitEntryPoint). The tail's RIP entries are pairs of host and x86 distances, encoded as vl64pair
+// (FEXCore/Source/Utils/variable_length_integer.h); walking them up to pc gives the x86 instruction the sample is in, as
+// ContextImpl::RestoreRIPFromHostPC does.
+struct fex_tail { uint64_t size, rip, guest_size; uint32_t entries, entries_at; };
+
+static bool in_pool(uint64_t addr, uint64_t len) { return pinguin_jit_native(addr) && pinguin_jit_native(addr + len - 1); }
+
+static bool fex_block_rip(struct pinguin_proc *p, uint64_t pc, uint64_t x28, uint64_t *rip) {
+    if (!x28 || !host_readable(p, x28, 8)) return false;
+    uint64_t begin = *(const uint64_t *)(uintptr_t)x28;
+    if (!in_pool(begin, 4)) return false;
+    uint64_t at = begin + *(const uint32_t *)(uintptr_t)begin;
+    if (!in_pool(at, sizeof(struct fex_tail))) return false;
+    struct fex_tail tail;
+    memcpy(&tail, (const void *)(uintptr_t)at, sizeof(tail));
+    if (pc < begin || pc - begin >= tail.size) return false;
+    uint64_t entry = at + tail.entries_at, host = begin, x86 = tail.rip;
+    for (uint32_t i = 0; i < tail.entries && i < 65536; i++) {
+        if (!in_pool(entry, 1)) return false;
+        const uint8_t *b = (const uint8_t *)(uintptr_t)entry;
+        int64_t dh, dx;
+        size_t size;
+        if (!(b[0] & 0x80)) {  // vl8: host (4 bits, in words, minus one), x86 (3 bits, minus one), type 0
+            dh = (int64_t)(((b[0] & 15) + 1) << 2);
+            dx = ((b[0] >> 4) & 7) + 1;
+            size = 1;
+        } else if ((b[0] >> 6) == 2) {  // vl16: x86 (signed 6 bits), type 0b10; then host in words (signed byte)
+            if (!in_pool(entry, 2)) return false;
+            dx = (int64_t)((int8_t)(uint8_t)(b[0] << 2) >> 2);
+            dh = (int64_t)(int8_t)b[1] * 4;
+            size = 2;
+        } else if (b[0] == 0xc0) {  // vl32: type byte, two signed 32-bit values
+            if (!in_pool(entry, 9)) return false;
+            int32_t h, x;
+            memcpy(&h, b + 1, 4);
+            memcpy(&x, b + 5, 4);
+            dh = h;
+            dx = x;
+            size = 9;
+        } else {  // vl64
+            if (!in_pool(entry, 17)) return false;
+            memcpy(&dh, b + 1, 8);
+            memcpy(&dx, b + 9, 8);
+            size = 17;
+        }
+        entry += size;
+        if (pc < host + (uint64_t)dh) break;
+        host += (uint64_t)dh;
+        x86 += (uint64_t)dx;
+    }
+    *rip = x86;
+    return true;
+}
+
+static void note_x86_spot(struct pinguin_profile *prof, uint64_t rip) {
+    uint64_t spot = (rip & ~63ull) | 1;
+    size_t i = (size_t)((spot >> 6) * 0x9e3779b97f4a7c15ull >> 56) & (X86_SPOTS - 1);
+    for (size_t probe = 0; probe < X86_SPOTS; probe++, i = (i + 1) & (X86_SPOTS - 1)) {
+        if (prof->x86_spot[i].spot == spot) { prof->x86_spot[i].n++; return; }
+        if (!prof->x86_spot[i].spot) { prof->x86_spot[i].spot = spot; prof->x86_spot[i].n = 1; return; }
+    }
+    prof->x86_spot_lost++;
+}
+
 static void sample_proc(struct pinguin_proc *p, void *arg) {
     (void)arg;
     pthread_mutex_lock(&p->lock);
@@ -118,8 +187,16 @@ static void sample_proc(struct pinguin_proc *p, void *arg) {
         if (pinguin_jit_native(pc)) {
             t->profile->pool_x28 = x28;
             t->profile->x86_native++;
-            if (x28 && host_readable(p, x28 + FEX_STATE_RIP, 8)) note_x86(t->profile, *(const uint64_t *)(uintptr_t)(x28 + FEX_STATE_RIP));
-            else t->profile->x86_unread++;
+            uint64_t rip;
+            if (fex_block_rip(p, pc, x28, &rip)) {
+                t->profile->x86_exact++;
+                note_x86(t->profile, rip);
+                note_x86_spot(t->profile, rip);
+            } else if (x28 && host_readable(p, x28 + FEX_STATE_RIP, 8)) {
+                note_x86(t->profile, *(const uint64_t *)(uintptr_t)(x28 + FEX_STATE_RIP));
+            } else {
+                t->profile->x86_unread++;
+            }
         }
         t->profile->recent[t->profile->recent_at % RECENT].at_ns = now_ns();
         t->profile->recent[t->profile->recent_at % RECENT].key = key;
@@ -247,7 +324,46 @@ static void x86_place(struct pinguin_proc *p, uint64_t rip, char *out, size_t ca
     snprintf(out, cap, "unmapped");
 }
 
-// Which x86 files FEX's code run as it is spent the thread's samples on, by the address FEX last looked up.
+// The x86 instruction at rip as "file+0xoffset", or the kind of memory and the address. Caller holds p->lock.
+static void x86_spot_name(struct pinguin_proc *p, uint64_t rip, char *out, size_t cap) {
+    uint64_t host = pinguin_mm_low_to_host(p, rip);
+    char where[PINGUIN_PATH_MAX + 32];
+    if (pinguin_mm_describe_pc(host, where, sizeof(where))) {
+        const char *slash = strrchr(where, '/');
+        snprintf(out, cap, "%s", slash ? slash + 1 : where);
+        return;
+    }
+    char kind[64];
+    x86_place(p, rip, kind, sizeof(kind));
+    snprintf(out, cap, "%s 0x%llx", kind, (unsigned long long)rip);
+}
+
+// The 64-byte stretches of x86 code the thread's samples in FEX's code fell in most (fex_block_rip).
+static void report_x86_spots(struct pinguin_proc *p, struct pinguin_thread *t, struct pinguin_profile *prof) {
+    struct { uint64_t spot; uint32_t n; } top[X86_TOP] = {{0, 0}};
+    for (int i = 0; i < X86_SPOTS; i++) {
+        if (!prof->x86_spot[i].n) continue;
+        for (int k = 0; k < X86_TOP; k++) {
+            if (prof->x86_spot[i].n <= top[k].n) continue;
+            memmove(&top[k + 1], &top[k], (X86_TOP - 1 - (size_t)k) * sizeof(top[0]));
+            top[k].n = prof->x86_spot[i].n;
+            top[k].spot = prof->x86_spot[i].spot;
+            break;
+        }
+    }
+    char line[900];
+    int n = snprintf(line, sizeof(line), "profile tid %d x86 code most run (64 bytes from):", t->tid);
+    for (int k = 0; k < X86_TOP && top[k].n && n < (int)sizeof(line) - 100; k++) {
+        char name[96];
+        x86_spot_name(p, top[k].spot & ~63ull, name, sizeof(name));
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", name, top[k].n * 100 / prof->x86_native);
+    }
+    if (line[n - 1] == ',') line[--n] = 0;
+    pinguin_log(p, "%s", line);
+}
+
+// Which x86 files FEX's code run as it is spent the thread's samples on: by the x86 instruction each sample was in when
+// the block FEX ran tells it, else by the address FEX last looked up.
 static void report_x86_files(struct pinguin_proc *p, struct pinguin_thread *t, struct pinguin_profile *prof) {
     struct { char name[64]; uint32_t n; } files[X86_FILES + 1];
     int count = 0;
@@ -272,8 +388,8 @@ static void report_x86_files(struct pinguin_proc *p, struct pinguin_thread *t, s
             files[k - 1] = files[X86_FILES];
         }
     char line[640];
-    int n = snprintf(line, sizeof(line), "profile tid %d in FEX's code run as it is (%u%% of samples), by the x86 file FEX "
-                     "last looked up:", t->tid, prof->x86_native * 100 / prof->samples);
+    int n = snprintf(line, sizeof(line), "profile tid %d in FEX's code run as it is (%u%% of samples, %u%% of them placed "
+                     "exactly), by x86 file:", t->tid, prof->x86_native * 100 / prof->samples, prof->x86_exact * 100 / prof->x86_native);
     for (int k = 0; k < count && n < (int)sizeof(line) - 80; k++)
         n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", files[k].name, files[k].n * 100 / prof->x86_native);
     if (other && n < (int)sizeof(line) - 40) n += snprintf(line + n, sizeof(line) - (size_t)n, " others %u%%,", other * 100 / prof->x86_native);
@@ -334,6 +450,7 @@ void pinguin_profile_report(struct pinguin_proc *p, struct pinguin_thread *t) {
     if (line[n - 1] == ',') line[--n] = 0;
     pinguin_log(p, "%s", line);
     if (prof->x86_native >= 20) report_x86_files(p, t, prof);
+    if (prof->x86_exact >= 20) report_x86_spots(p, t, prof);
     // A thread that spends most of its time on one line of FEX's code run as it is spins there (a hang): its 16 words
     // tell what it waits on.
     uint64_t hot = top[0].key & ~63ull;
@@ -347,8 +464,9 @@ void pinguin_profile_report(struct pinguin_proc *p, struct pinguin_thread *t) {
         pinguin_log(p, "profile tid %d spins with %s", t->tid, x86);
     }
     prof->samples = prof->dropped = prof->fex_output = prof->from_files = 0;
-    prof->x86_native = prof->x86_unread = 0;
+    prof->x86_native = prof->x86_unread = prof->x86_exact = prof->x86_spot_lost = 0;
     memset(prof->x86, 0, sizeof(prof->x86));
+    memset(prof->x86_spot, 0, sizeof(prof->x86_spot));
     prof->fex_added = prof->files_added = 0;
     memset(prof->files_added_by, 0, sizeof(prof->files_added_by));
     memset(prof->slot, 0, sizeof(prof->slot));
