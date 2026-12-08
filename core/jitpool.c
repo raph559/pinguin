@@ -301,13 +301,13 @@ static long release(pinguin_ctx *ctx, uint64_t rx) {
     return 0;
 }
 
-// ---- what FEX's compiler did: 0x4d46(4, &stats), eight 64-bit counters FEX only adds to ----
+// ---- what FEX's compiler did: 0x4d46(4, &stats), 64-bit counters FEX only adds to (eight in version 1, ten from 2) ----
 
 enum { STAT_VERSION, STAT_COMPILED, STAT_COMPILE_NS, STAT_CODE_BYTES, STAT_REUSED, STAT_WRITE_FAULTS, STAT_CLEARS,
-       STAT_LEFT_OLD, STAT_WORDS = 8, MAX_COUNTED = 64 };
+       STAT_LEFT_OLD, STAT_RECOMPILED, STAT_RECOMPILED_SAME, STAT_WORDS_V1 = 8, STAT_WORDS = 10, MAX_COUNTED = 64 };
 static struct counted {
     struct pinguin_proc *p;
-    uint64_t addr, last[STAT_WORDS];
+    uint64_t addr, words, last[STAT_WORDS];
     uint64_t sample_before_ns, sample_clears;
 } counted[MAX_COUNTED];
 static size_t ncounted;
@@ -337,9 +337,9 @@ void pinguin_jit_sample_compiler(void) {
     for (size_t i = 0; i < ncounted && atomic_load_explicit(&trace_compiler, memory_order_relaxed); i++) {
         struct counted *c = &counted[i];
         if (pthread_mutex_trylock(&c->p->lock)) continue;
-        if (pinguin_mm_readable_locked(c->p, c->addr, STAT_WORDS * 8)) {
+        if (pinguin_mm_readable_locked(c->p, c->addr, c->words * 8)) {
             const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
-            if (__atomic_load_n(&v[STAT_VERSION], __ATOMIC_RELAXED) == 1) {
+            if (__atomic_load_n(&v[STAT_VERSION], __ATOMIC_RELAXED) >= 1) {
                 uint64_t before = monotonic_ns();
                 uint64_t cur = __atomic_load_n(&v[STAT_CLEARS], __ATOMIC_RELAXED);
                 bool baseline = !c->sample_before_ns || cur < c->sample_clears;
@@ -366,12 +366,14 @@ void pinguin_jit_sample_compiler(void) {
 
 static long count_stats(pinguin_ctx *ctx, uint64_t addr) {
     struct pinguin_proc *p = ctx->thread->proc;
-    if ((addr & 7) || !pinguin_mm_readable(p, addr, STAT_WORDS * 8)) return -PINGUIN_EFAULT;
+    if ((addr & 7) || !pinguin_mm_readable(p, addr, STAT_WORDS_V1 * 8)) return -PINGUIN_EFAULT;
+    uint64_t words = *(const uint64_t *)(uintptr_t)addr >= 2 ? STAT_WORDS : STAT_WORDS_V1;
+    if (!pinguin_mm_readable(p, addr, words * 8)) return -PINGUIN_EFAULT;
     pthread_mutex_lock(&lock);
     size_t i = 0;
     while (i < ncounted && counted[i].p != p) i++;
     if (i == ncounted && ncounted < MAX_COUNTED) ncounted++;
-    if (i < ncounted) counted[i] = (struct counted){.p = p, .addr = addr};
+    if (i < ncounted) counted[i] = (struct counted){.p = p, .addr = addr, .words = words};
     pthread_mutex_unlock(&lock);
     return i < MAX_COUNTED ? 0 : -PINGUIN_ENOMEM;
 }
@@ -383,9 +385,9 @@ void pinguin_jit_compiler_report(char *out, size_t cap) {
     for (size_t i = 0; i < ncounted; i++) {
         struct counted *c = &counted[i];
         pthread_mutex_lock(&c->p->lock);
-        if (!pinguin_mm_readable_locked(c->p, c->addr, STAT_WORDS * 8)) { pthread_mutex_unlock(&c->p->lock); continue; }
+        if (!pinguin_mm_readable_locked(c->p, c->addr, c->words * 8)) { pthread_mutex_unlock(&c->p->lock); continue; }
         const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
-        for (int k = 1; k < STAT_WORDS; k++) {
+        for (uint64_t k = 1; k < c->words; k++) {
             uint64_t cur = __atomic_load_n(&v[k], __ATOMIC_RELAXED);
             sum[k] += cur - c->last[k];
             c->last[k] = cur;
@@ -399,11 +401,12 @@ void pinguin_jit_compiler_report(char *out, size_t cap) {
     if (!any || !since) return;
     double seconds = (double)since / 1e9;
     snprintf(out, cap,
-             "FEX compiler, %.0f s: %llu blocks compiled (%llu KiB of code), %.0f%% of a core compiling; %llu dropped "
-             "blocks used again unchanged; %llu writes to pages with code; %llu full code buffers thrown away, %llu times "
-             "every thread sent out of the old ones",
+             "FEX compiler, %.0f s: %llu blocks compiled (%llu KiB of code), %.0f%% of a core compiling; %llu of them at "
+             "a RIP compiled before, %llu from the same bytes; %llu dropped blocks used again unchanged; %llu writes to "
+             "pages with code; %llu full code buffers thrown away, %llu times every thread sent out of the old ones",
              seconds, (unsigned long long)sum[STAT_COMPILED], (unsigned long long)(sum[STAT_CODE_BYTES] >> 10),
-             100.0 * (double)sum[STAT_COMPILE_NS] / (double)since, (unsigned long long)sum[STAT_REUSED],
+             100.0 * (double)sum[STAT_COMPILE_NS] / (double)since, (unsigned long long)sum[STAT_RECOMPILED],
+             (unsigned long long)sum[STAT_RECOMPILED_SAME], (unsigned long long)sum[STAT_REUSED],
              (unsigned long long)sum[STAT_WRITE_FAULTS], (unsigned long long)sum[STAT_CLEARS],
              (unsigned long long)sum[STAT_LEFT_OLD]);
 }

@@ -35,7 +35,8 @@
 # x86-64, this PC's own architecture. A fault where nothing is mapped is no longer taken for a write to x86 code
 # (3f9aa82af): host code given an untranslated address below 4 GiB faulted there forever instead of crashing. An
 # absolute path whose first component the top of the rootfs lacks (/home, for one) is not looked up in the rootfs
-# (179e70d0a): that lookup always failed, and came before nearly every access a game made to its own files.
+# (179e70d0a): that lookup always failed, and came before nearly every access a game made to its own files. FEX counts
+# the blocks it compiles at a RIP it compiled before, and those made from the same bytes (fbbdb35d2), for Pinguin's log.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -43,7 +44,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=179e70d0a10844cf7ab017a1c696df38a2474a89
+COMMIT=fbbdb35d261d4cbc0c8e056b4330a9816e465252
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
