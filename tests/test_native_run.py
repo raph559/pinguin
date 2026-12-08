@@ -248,6 +248,22 @@ class RunTests(unittest.TestCase):
         res = run_guest(["/usr/bin/python3", "-c", script])
         self.assertEqual(res.stdout, b"1 1 1 1\nok ok ok ok\nTrue\n", res.stderr)
 
+    def test_controller_readers_are_logged(self):
+        # A program holding /dev/input/event0 turns the app's keyboard and mouse mapping off: the log names it, and
+        # its close counts at once, not at the controller's next event.
+        script = ("import os\n"
+                  "fd = os.open('/dev/input/event0', os.O_RDONLY | os.O_NONBLOCK)\n"
+                  "dup = os.dup(fd)\n"
+                  "os.close(fd)\n"
+                  "print('one left', flush=True)\n"
+                  "os.close(dup)\n")
+        res = run_guest(["/usr/bin/python3", "-c", script])
+        err = res.stderr.decode(errors="replace")
+        self.assertEqual(res.stdout, b"one left\n", err)
+        self.assertRegex(err, r"gamepad: pid \d+ \(python3[^)]*\) opened /dev/input/event0; 1 reader\(s\)")
+        self.assertRegex(err, r"gamepad: pid \d+ \(python3[^)]*\) closed /dev/input/event0; 0 reader\(s\) left")
+        self.assertEqual(err.count("closed /dev/input/event0"), 1, err)
+
     def test_sched_getattr(self):
         # .NET reads each thread's scheduling attributes (sched_getattr, 275 on arm64).
         script = ("import ctypes, os, struct\n"

@@ -2,13 +2,15 @@
 // engine serves at /dev/input/event0. Linux points Y down, iOS up.
 //
 // While no guest program reads that controller (a game without controller support, such as Minecraft Java, or a
-// desktop program), the controller drives the X session's keyboard and mouse instead, in one of two layouts:
+// desktop program), or while the app says the game has no controller support (pinguin_gamepad_set_guest_pad), the
+// controller drives the X session's keyboard and mouse instead, in one of two layouts:
 // - a program has captured the pointer (a game's mouse look): left stick W/A/S/D, right stick looks (mouse motion by
 //   amounts), right trigger left click, left trigger right click, bumpers the wheel, A space, B left shift, X e, Y q,
 //   Start Escape, Back Tab, left stick click left control, right stick click middle button, d-pad arrows;
-// - the pointer is free (menus, desktop programs, which are used with the mouse): either stick moves the pointer,
-//   A or the right trigger left click, X or the left trigger right click, B or Start Escape, Y Return, Back Tab,
-//   bumpers the wheel, d-pad arrows.
+// - the pointer is free (menus, desktop programs, strategy and sim games, which are used with the mouse): the left
+//   stick moves the pointer, the right stick and the d-pad hold the arrow keys (which move the camera in most such
+//   games), A or the right trigger left click, X or the left trigger right click, B or Start Escape, Y Return, Back
+//   Tab, bumpers the wheel.
 // In both, a PlayStation controller's touchpad is a laptop's: a finger moving on it moves the pointer, pressing it
 // clicks.
 // A front end with its own layouts uses the same engine calls (include/pinguin.h).
@@ -37,6 +39,8 @@ static Output outputs[OUTPUTS] = {
 
 static GCExtendedGamepad *active_pad;
 static bool guest_input = true;        // the controller drives the guest (else only the app reads it)
+static bool guest_pad = true;          // the game may read the controller itself (pinguin_gamepad_set_guest_pad)
+static void (^note)(NSString *line);   // the session log (pinguin_gamepad_set_log)
 static bool guide_down;                // the Home button, as the guide handler last saw it
 static void (^guide_handler)(bool pressed);
 static void (^pad_listener)(GCExtendedGamepad *pad, GCControllerElement *element);
@@ -173,10 +177,13 @@ static void map_free(const pinguin_native_gamepad *s, bool want[OUTPUTS]) {
     want[K_RETURN] = s->buttons & PINGUIN_PAD_Y;
     want[K_TAB] = s->buttons & PINGUIN_PAD_BACK;
     want[B_MIDDLE] = s->buttons & PINGUIN_PAD_RS;
-    // Whichever stick is tilted further moves the pointer.
-    bool left = hypot(s->lx, s->ly) >= hypot(s->rx, s->ry);
-    move_x = (left ? s->lx : s->rx) / 32767.0;
-    move_y = (left ? s->ly : s->ry) / 32767.0;
+    double rx = s->rx / 32767.0, ry = s->ry / 32767.0;
+    want[K_UP] = past(outputs[K_UP].down, -ry);
+    want[K_DOWN] = past(outputs[K_DOWN].down, ry);
+    want[K_LEFT] = past(outputs[K_LEFT].down, -rx);
+    want[K_RIGHT] = past(outputs[K_RIGHT].down, rx);
+    move_x = s->lx / 32767.0;
+    move_y = s->ly / 32767.0;
     speed = 900;  // across the screen in about a second
 }
 
@@ -190,10 +197,10 @@ static void compute_want(bool want[OUTPUTS]) {
     want[B_LEFT] |= touch_click;
     want[WHEEL_UP] = last.buttons & PINGUIN_PAD_LB;
     want[WHEEL_DOWN] = last.buttons & PINGUIN_PAD_RB;
-    want[K_UP] = last.hat_y < 0;
-    want[K_DOWN] = last.hat_y > 0;
-    want[K_LEFT] = last.hat_x < 0;
-    want[K_RIGHT] = last.hat_x > 0;
+    want[K_UP] |= last.hat_y < 0;
+    want[K_DOWN] |= last.hat_y > 0;
+    want[K_LEFT] |= last.hat_x < 0;
+    want[K_RIGHT] |= last.hat_x > 0;
 }
 
 static bool mouse_button_held(void) {
@@ -405,7 +412,12 @@ static void forward(GCExtendedGamepad *pad) {
     rt_down = trigger_past(rt_down, state.rt, rt_rest);
     lt_down = trigger_past(lt_down, state.lt, lt_rest);
     follow_touchpad(pad);
-    bool wanted = pinguin_native_gamepad_readers() == 0;
+    int readers = pinguin_native_gamepad_readers();
+    bool wanted = readers == 0 || !guest_pad;
+    if (wanted != mapping && note)
+        note([NSString stringWithFormat:@"PINGUIN gamepad: keyboard and mouse mapping %@ (%d program(s) read the "
+                                        @"controller, the game %@ it)", wanted ? @"on" : @"off", readers,
+                                        guest_pad ? @"may read" : @"has no support for"]);
     if (mapping && !wanted) {
         release_all();
         memset(latched, 0, sizeof(latched));
@@ -468,6 +480,23 @@ void pinguin_gamepad_set_guest_input(bool on) {
         if (!on) release_on_main();
         else if (active_pad) forward(active_pad);
     });
+}
+
+void pinguin_gamepad_set_guest_pad(bool offered) {
+    on_main(^{
+        if (guest_pad == offered) return;
+        guest_pad = offered;
+        if (note)
+            note([NSString stringWithFormat:@"PINGUIN gamepad: the game %@", offered ? @"may read the controller"
+                                                                                  : @"has no controller support: the "
+                                                                                    @"controller stays the keyboard and mouse"]);
+        if (active_pad) forward(active_pad);
+    });
+}
+
+void pinguin_gamepad_set_log(void (^log)(NSString *line)) {
+    void (^copied)(NSString *) = [log copy];
+    on_main(^{ note = copied; });
 }
 
 void pinguin_gamepad_set_guide_handler(void (^handler)(bool pressed)) {

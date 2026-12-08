@@ -2,10 +2,13 @@
 // 360 pad, which SDL and Godot know by its identifiers.
 #include "devices.h"
 #include "pinguin.h"
+#include "pinguin_signal.h"
+#include "proc.h"
 #include "sound.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -31,6 +34,40 @@ enum { MAX_OPEN = 16 };
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pinguin_native_gamepad pad;
 static int readers[MAX_OPEN];  // our end of each open of the controller, plus one; 0 is free
+// Who opened each, for the log: a program that keeps the controller open turns the app's keyboard and mouse
+// mapping off (ios/Engine/Gamepad.m).
+static struct { int pid; unsigned serial; char name[48]; } reader_owner[MAX_OPEN];
+static unsigned reader_serial;
+
+static int reader_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_OPEN; i++) n += readers[i] != 0;
+    return n;
+}
+
+static struct pinguin_proc *current_proc(void) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    return ctx && ctx->thread ? ctx->thread->proc : NULL;
+}
+
+// Caller holds lock.
+static void drop_reader(int i, const char *why) {
+    close(readers[i] - 1);
+    readers[i] = 0;
+    pinguin_log(current_proc(), "gamepad: pid %d (%s) %s /dev/input/event0; %d reader(s) left", reader_owner[i].pid,
+                reader_owner[i].name, why, reader_count());
+}
+
+// The guest's file for an open of the controller is gone (its last descriptor closed): that open stops counting
+// as a reader at once, not at the controller's next event.
+struct reader_ticket { int slot; unsigned serial; };
+static void reader_closed(void *object) {
+    struct reader_ticket *ticket = object;
+    pthread_mutex_lock(&lock);
+    if (readers[ticket->slot] && reader_owner[ticket->slot].serial == ticket->serial) drop_reader(ticket->slot, "closed");
+    pthread_mutex_unlock(&lock);
+    free(ticket);
+}
 static void (*audio_sink)(int fd, void *context);
 static void *audio_context;
 
@@ -63,8 +100,7 @@ static void send_event(uint16_t type, uint16_t code, int32_t value) {
         if (!readers[i]) continue;
         if (send(readers[i] - 1, &event, sizeof(event), MSG_DONTWAIT) >= 0) continue;
         if (errno == EAGAIN || errno == ENOBUFS) continue;  // a reader far behind misses events
-        close(readers[i] - 1);
-        readers[i] = 0;
+        drop_reader(i, "no longer reads");
     }
 }
 
@@ -145,7 +181,8 @@ int pinguin_device_audio_stream(void) {
 
 int pinguin_device_open(int device, const char *abs, int flags, struct pinguin_file **out) {
     if (device == PINGUIN_DEVICE_SND_CTL || device == PINGUIN_DEVICE_SND_PCM) return pinguin_sound_open(device, flags, out);
-    int guest, ours;
+    int guest, ours, ticket_slot = -1;
+    unsigned ticket_serial = 0;
     pthread_mutex_lock(&lock);
     int r = 0;
     if (device == PINGUIN_DEVICE_GAMEPAD) {
@@ -156,6 +193,18 @@ int pinguin_device_open(int device, const char *abs, int flags, struct pinguin_f
         else {
             fcntl(ours, F_SETFL, fcntl(ours, F_GETFL) | O_NONBLOCK);
             readers[slot] = ours + 1;
+            pinguin_ctx *ctx = pinguin_current_ctx();
+            struct pinguin_proc *p = current_proc();
+            const char *base = p ? strrchr(p->exe, '/') : NULL;
+            bool named = ctx && ctx->thread && ctx->thread->name[0];
+            reader_owner[slot].pid = p ? p->pid : 0;
+            reader_owner[slot].serial = ++reader_serial;
+            snprintf(reader_owner[slot].name, sizeof(reader_owner[slot].name), "%s%s%s", base ? base + 1 : "?",
+                     named ? ", thread " : "", named ? ctx->thread->name : "");
+            pinguin_log(p, "gamepad: pid %d (%s) opened /dev/input/event0; %d reader(s)", reader_owner[slot].pid,
+                        reader_owner[slot].name, reader_count());
+            ticket_slot = slot;
+            ticket_serial = reader_serial;
         }
     } else {
         // A small buffer: what is written waits there before it is heard.
@@ -172,6 +221,14 @@ int pinguin_device_open(int device, const char *abs, int flags, struct pinguin_f
         return -PINGUIN_ENOMEM;
     }
     f->device = device;
+    if (ticket_slot >= 0) {
+        struct reader_ticket *ticket = malloc(sizeof(*ticket));
+        if (ticket) {
+            *ticket = (struct reader_ticket){ticket_slot, ticket_serial};
+            f->object = ticket;
+            f->object_free = reader_closed;
+        }
+    }
     *out = f;
     return 0;
 }

@@ -218,9 +218,8 @@ typedef NS_ENUM(int, TouchGesture) {
     GestureNone,     // no finger down
     GesturePending,  // one finger, not yet pressed: a second may still come
     GestureLeft,     // one finger holding the left button
-    GestureTwo,      // two fingers, not yet a tap, a drag or a pinch
-    GesturePan,      // two fingers holding the middle button
-    GesturePinch,    // two fingers turning the wheel
+    GestureTwo,      // two fingers, not yet a tap or a move
+    GestureCamera,   // two fingers moving: the middle button drags, the pinch turns the wheel
     GestureDone,     // over: the fingers left down do nothing
 };
 
@@ -2291,8 +2290,10 @@ static double wait_first(double total, int factor, double display) {
 }
 // Touch input, as a mouse: one finger presses the left button where it lands and drags with it. A second finger that
 // lands before the first has pressed (120 ms, or a move of 10 points) makes the pair a right click when both lift
-// soon without moving, the middle button when they move together (dragging a camera in most strategy and sandbox
-// games), or the wheel when they pinch: a step up for each 12 % they spread, down for each 12 % they close.
+// soon without moving. Once they move, the pair works a camera as in a map: the middle button is held from where they
+// started and drags to their midpoint once it has moved 10 points (dragging a camera in most strategy and sandbox
+// games), and the pinch turns the wheel at the same time, a step up for each 12 % they spread, down for each 12 % they
+// close.
 static const CGFloat TouchSlop = 10, PinchStep = 1.12;
 static const CFTimeInterval TouchHold = 0.12, TwoFingerTap = 0.35;
 
@@ -2314,9 +2315,11 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
     });
 }
 
+// A wheel step with the buttons already held kept held, so a middle drag goes on through it.
 - (void)wheelStep:(uint8_t)button at:(CGPoint)p {
-    [self sendPoint:p buttons:button edge:NO];
-    if (_buttons == button) [self sendPoint:p buttons:0 edge:NO];
+    uint8_t held = _buttons;
+    [self sendPoint:p buttons:held | button edge:NO];
+    if (_buttons == (held | button)) [self sendPoint:p buttons:held edge:NO];
 }
 
 - (void)pressLeftFrom:(CGPoint)start to:(CGPoint)now {
@@ -2365,23 +2368,17 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         if (_buttons) [self sendPoint:first buttons:_buttons edge:NO];
         break;
     case GestureTwo:
-    case GesturePan:
-    case GesturePinch: {
+    case GestureCamera: {
         if (_fingers.count < 2) break;
         CGPoint second = [_fingers[1] locationInView:self], mid = midpoint(first, second);
         CGFloat apart = distance(first, second);
-        if (_gesture == GestureTwo) {
-            if (_pinchLast > 0 && (apart > _pinchLast * PinchStep || apart < _pinchLast / PinchStep)) {
-                _gesture = GesturePinch;
-            } else if (distance(mid, _gestureStart) > TouchSlop) {
-                _gesture = GesturePan;
-                [self sendPoint:_gestureStart buttons:2 edge:YES];
-                if (!_buttons) _gesture = GestureDone;
-            }
-        }
-        if (_gesture == GesturePan && _buttons) {
-            [self sendPoint:mid buttons:2 edge:NO];
-        } else if (_gesture == GesturePinch && _pinchLast > 0) {
+        BOOL pinched = _pinchLast > 0 && (apart > _pinchLast * PinchStep || apart < _pinchLast / PinchStep);
+        BOOL moved = distance(mid, _gestureStart) > TouchSlop;
+        if (_gesture == GestureTwo && (pinched || moved)) _gesture = GestureCamera;
+        if (_gesture != GestureCamera) break;
+        if (!(_buttons & 2) && moved) [self sendPoint:_gestureStart buttons:2 edge:YES];
+        if (_buttons & 2) [self sendPoint:mid buttons:_buttons edge:NO];
+        if (_pinchLast > 0) {
             while (apart > _pinchLast * PinchStep) {
                 [self wheelStep:8 at:mid];
                 _pinchLast *= PinchStep;
@@ -2417,7 +2414,7 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         case GestureTwo:
             if (!cancelled && CACurrentMediaTime() - _secondAt < TwoFingerTap) [self clickButtons:4 at:_gestureStart];
             break;
-        case GesturePan:
+        case GestureCamera:
             if (_buttons) [self sendPoint:[self panPoint] buttons:0 edge:YES];
             break;
         default:
@@ -2442,5 +2439,10 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
 void ScreenInstall(Screen *screen) {
     gActiveScreen = screen;
     pinguin_gamepad_set_touch_hooks(screen_is_touch_down, screen_force_release_rfb);
+    __weak Screen *weak = screen;
+    pinguin_gamepad_set_log(^(NSString *line) {
+        void (^log)(NSString *) = weak.log;
+        if (log) log(line);
+    });
     pinguin_native_set_presenter(present_frame, (__bridge void *)screen);
 }
