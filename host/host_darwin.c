@@ -55,9 +55,38 @@ static int debugger_attached(void) {
     return (info.kp_proc.p_flag & P_TRACED) != 0;
 }
 
-static void prepare_jit_region(mach_vm_address_t addr, size_t len) {
+// What x0 holds after the breakpoint: the address again, or 0xE0000069 from StikDebug's universal script, which takes
+// the request as brk #0xf00d instead and authorises nothing for this one.
+static uint64_t prepare_jit_region(mach_vm_address_t addr, size_t len) {
     // StikDebug's script answers this breakpoint by authorizing the region's executable pages (TXM).
-    __asm__ volatile("mov x0, %0\n mov x1, %1\n brk #0x69" : : "r"(addr), "r"(len) : "x0", "x1");
+    register uint64_t x0 __asm__("x0") = addr;
+    register uint64_t x1 __asm__("x1") = len;
+    __asm__ volatile("brk #0x69" : "+r"(x0) : "r"(x1) : "memory");
+    return x0;
+}
+
+// StikDebug authorises the pages by writing a byte to each through debugserver ("$M<addr>,1:69"), with the address
+// in 9 hex digits: only its low 36 bits. Code memory at 64 GiB or above had its writes land elsewhere, silently, and
+// was refused; where the region lands depends on what the app has mapped by then.
+#define DEBUGGER_REACH (1ull << 36)
+
+static kern_return_t region_info(mach_vm_address_t *at, mach_vm_size_t *size, vm_region_flavor_t flavor,
+                                 vm_region_info_t info, mach_msg_type_number_t *count);
+
+// The lowest hole of `size` bytes from `bottom` that ends below `limit`, or 0.
+static mach_vm_address_t hole_below(mach_vm_address_t bottom, mach_vm_size_t size, uint64_t limit) {
+    mach_vm_address_t at = bottom;
+    while (at + size <= limit) {
+        mach_vm_address_t next = at;
+        mach_vm_size_t len = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+        if (region_info(&next, &len, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n) != KERN_SUCCESS)
+            return at;  // nothing mapped from here up
+        if (next >= at + size) return at;
+        at = (next + len + 0xffff) & ~(mach_vm_address_t)0xffff;
+    }
+    return 0;
 }
 
 // 1 when code written through rw runs at rx, 0 when the kernel refuses it, -1 when it could not be tried.
@@ -74,6 +103,23 @@ int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
     kern_return_t kr = mach_vm_remap(mach_task_self(), &rx, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
                                      (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE);
     if (kr != KERN_SUCCESS) { munmap(rw, size); return -PINGUIN_ENOMEM; }
+    // Below the debugger's reach, in a hole there if the first place found is above it (another thread may take the
+    // hole meanwhile: a few tries).
+    uint64_t first_rx = rx;
+    for (int tries = 0; tries < 4 && rx + size > DEBUGGER_REACH; tries++) {
+        mach_vm_address_t hole = hole_below(pinguin_host_va_bottom(), size, DEBUGGER_REACH), moved = hole;
+        if (!hole) break;
+        if (mach_vm_remap(mach_task_self(), &moved, size, 0, VM_FLAGS_FIXED, mach_task_self(),
+                          (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE) == KERN_SUCCESS) {
+            munmap((void *)(uintptr_t)rx, size);
+            rx = moved;
+        }
+    }
+    if (rx != first_rx || rx + size > DEBUGGER_REACH)
+        fprintf(stderr, "PINGUIN code memory at 0x%llx, first placed at 0x%llx: %s\n", (unsigned long long)rx,
+                (unsigned long long)first_rx,
+                rx + size > DEBUGGER_REACH ? "still above the 64 GiB StikDebug can reach"
+                                           : "moved below the 64 GiB StikDebug can reach");
     if (mprotect((void *)(uintptr_t)rx, size, PROT_READ | PROT_EXEC)) {
         munmap((void *)(uintptr_t)rx, size);
         munmap(rw, size);
@@ -84,11 +130,14 @@ int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
         // that came too late, one with the debugger still there is a wrong answer.
         int before = debugger_attached();
         uint64_t asked = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        if (before) prepare_jit_region(rx, size);
+        uint64_t answer = before ? prepare_jit_region(rx, size) : rx;
         uint64_t answered = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        fprintf(stderr, "PINGUIN code memory: debugger attached %s, %s (%.0f ms), attached after: %s\n",
-                before ? "yes" : "no", before ? "brk #0x69 answered" : "brk #0x69 not sent",
-                (double)(answered - asked) / 1e6, debugger_attached() ? "yes" : "no");
+        fprintf(stderr, "PINGUIN code memory at 0x%llx-0x%llx: debugger attached %s, %s (%.0f ms), attached after: %s%s\n",
+                (unsigned long long)rx, (unsigned long long)(rx + size), before ? "yes" : "no",
+                before ? "brk #0x69 answered" : "brk #0x69 not sent", (double)(answered - asked) / 1e6,
+                debugger_attached() ? "yes" : "no",
+                (answer & 0xffffffffu) == 0xE0000069u ? "; it answered 0xE0000069: StikDebug's universal script, which "
+                                                        "takes brk #0xf00d, not this one (choose the legacy script)" : "");
         bool writable = !mprotect(rw, size, PROT_READ | PROT_WRITE);
         int runs = writable ? code_runs(rw, (void *)(uintptr_t)rx) : -1;
         if (!runs && debugger_attached()) {
