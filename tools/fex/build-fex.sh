@@ -49,7 +49,9 @@
 # blocks so multi-process launchers and Electron/Chromium helpers share the host JIT pool (4dc406acb). The GL thunk
 # also answers for GLVND's libGLX.so.0 and libOpenGL.so.0 (04a51e0a7): HOI4 links libOpenGL.so.0, and the root has no
 # x86 GL driver for GLVND to dispatch to. A forwarded guest fault names the file and offset of its rip, and when the
-# host pc is outside the JIT (a call through a null pointer) the guest code that made the call (9ca9b1769).
+# host pc is outside the JIT (a call through a null pointer) the guest code that made the call (9ca9b1769). Clearing a
+# thread's call-ret stack writes only each entry's guest address (b6e39939f): another thread's clear could land
+# between a push's two words and leave a matching entry that returned to host address 0 (RimWorld, CoreCLR's JIT).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -57,7 +59,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=9ca9b1769a95b601a0d6daf12875d1b7935faae2
+COMMIT=b6e39939fed8399902fb02a127e83ef8c31e0990
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
