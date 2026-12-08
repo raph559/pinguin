@@ -143,6 +143,10 @@ void pinguin_native_set_gamepad(const pinguin_native_gamepad *state);
 // How many opens of that controller are live: 0 when no guest program reads it (counted as of the last
 // pinguin_native_set_gamepad, which notices the ones closed since).
 int pinguin_native_gamepad_readers(void);
+// Force feedback a program plays on that controller (EV_FF: rumble, and periodic effects as rumble, scaled by its gain,
+// as Linux's xpad plays them): the levels of its strong (low-frequency) and weak (high-frequency) motor, 0 to 65535,
+// each time either changes; 0, 0 stops. Called on the layer's own thread. NULL drops it; the effects play unheard.
+void pinguin_native_set_rumble_sink(void (*sink)(uint16_t strong, uint16_t weak, void *context), void *context);
 
 // Keyboard and mouse input into the guest's X session, through its X server's XTEST extension (core/xinput.c): keys by
 // keysym, buttons (1 left, 2 middle, 3 right, 4/5 wheel up/down), and motion by an amount, which games that capture

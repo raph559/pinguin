@@ -14,6 +14,10 @@
 // In both, a PlayStation controller's touchpad is a laptop's: a finger moving on it moves the pointer, pressing it
 // clicks.
 // A front end with its own layouts uses the same engine calls (include/pinguin.h).
+//
+// A game's rumble (force feedback on /dev/input/event0) plays on the controller's motors, its strong motor on the
+// left handle and its weak one on the right when the controller has both, else on the phone's Taptic Engine.
+#import <CoreHaptics/CoreHaptics.h>
 #import <GameController/GameController.h>
 #import "Gamepad.h"
 #include "pinguin.h"
@@ -68,6 +72,20 @@ static unsigned b1_log_count;          // cap routine B_LEFT edge logs per sessi
 static atomic_bool probing;
 static bool (*touch_down_hook)(void);
 static void (*release_touch_hook)(void);
+
+// Rumble. Everything below runs on rumble_queue.
+static dispatch_queue_t rumble_queue;
+static bool rumble_on = true;              // pinguin_gamepad_set_rumble
+static GCController *rumble_pad;           // the controller in use, as watch() last chose it
+static GCController *rumble_built_for;     // whose motors the engines drive (nil: the phone's)
+static bool rumble_built;
+static int rumble_engines;                 // 2: strong and weak motor apart; 1: one engine for both
+static CHHapticEngine *engines[2];
+static id<CHHapticAdvancedPatternPlayer> players[2];
+static bool playing[2];
+static NSString *rumble_place;             // where it plays, for the log; logged when it changes
+static NSString *rumble_logged_place;
+static uint16_t rumble_strong, rumble_weak;  // the guest's levels
 
 void pinguin_gamepad_set_touch_hooks(bool (*is_touch_down)(void), void (*release_touch)(void)) {
     touch_down_hook = is_touch_down;
@@ -472,6 +490,148 @@ static void on_main(void (^work)(void)) {
     else dispatch_async(dispatch_get_main_queue(), work);
 }
 
+static void rumble_log(NSString *line) {
+    fprintf(stderr, "gamepad: %s\n", line.UTF8String);
+    on_main(^{ if (note) note([@"PINGUIN gamepad: " stringByAppendingString:line]); });
+}
+
+static void rumble_drop(void) {
+    for (int i = 0; i < 2; i++) {
+        if (players[i]) [players[i] stopAtTime:CHHapticTimeImmediate error:nil];
+        [engines[i] stopWithCompletionHandler:nil];
+        players[i] = nil;
+        engines[i] = nil;
+        playing[i] = false;
+    }
+    rumble_engines = 0;
+    rumble_built = false;
+}
+
+// A looping continuous event at full intensity; the level is its intensity control. Sharper on the weak motor.
+static id<CHHapticAdvancedPatternPlayer> rumble_player(CHHapticEngine *engine, float sharpness) {
+    if (!engine) return nil;
+    engine.playsHapticsOnly = YES;
+    // iOS stopped or reset it (the app went to the background, the server restarted): built again at the next change.
+    // Only while it is still in use, not after a newer one replaced it.
+    __weak CHHapticEngine *weak = engine;
+    void (^lost)(void) = ^{
+        dispatch_async(rumble_queue, ^{
+            CHHapticEngine *gone = weak;
+            if (gone && (gone == engines[0] || gone == engines[1])) rumble_drop();
+        });
+    };
+    engine.resetHandler = lost;
+    engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+        (void)reason;
+        lost();
+    };
+    NSError *error = nil;
+    if (![engine startAndReturnError:&error]) {
+        rumble_log([NSString stringWithFormat:@"rumble engine did not start: %@", error.localizedDescription]);
+        return nil;
+    }
+    NSArray *parameters = @[
+        [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1],
+        [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness]
+    ];
+    CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+                                                         parameters:parameters relativeTime:0 duration:1];
+    CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:&error];
+    id<CHHapticAdvancedPatternPlayer> player = pattern ? [engine createAdvancedPlayerWithPattern:pattern error:&error] : nil;
+    if (!player) {
+        rumble_log([NSString stringWithFormat:@"rumble pattern failed: %@", error.localizedDescription]);
+        return nil;
+    }
+    player.loopEnabled = YES;
+    return player;
+}
+
+static void rumble_build(void) {
+    rumble_drop();
+    rumble_built = true;
+    rumble_built_for = rumble_pad;
+    GCDeviceHaptics *haptics = rumble_pad.haptics;
+    NSString *name = rumble_pad.vendorName ?: @"the controller";
+    if (haptics) {
+        NSSet<GCHapticsLocality> *places = haptics.supportedLocalities;
+        if ([places containsObject:GCHapticsLocalityLeftHandle] && [places containsObject:GCHapticsLocalityRightHandle]) {
+            engines[0] = [haptics createEngineWithLocality:GCHapticsLocalityLeftHandle];
+            engines[1] = [haptics createEngineWithLocality:GCHapticsLocalityRightHandle];
+            rumble_engines = 2;
+            rumble_place = [NSString stringWithFormat:@"%@, strong motor left, weak right", name];
+        } else {
+            engines[0] = [haptics createEngineWithLocality:GCHapticsLocalityDefault];
+            rumble_engines = 1;
+            rumble_place = name;
+        }
+    }
+    if (!engines[0] && CHHapticEngine.capabilitiesForHardware.supportsHaptics) {
+        engines[0] = [[CHHapticEngine alloc] initAndReturnError:nil];
+        rumble_engines = 1;
+        rumble_place = haptics || !rumble_pad ? @"the phone" : [NSString stringWithFormat:@"the phone (%@ has no motors iOS drives)", name];
+    }
+    if (!engines[0]) {
+        rumble_engines = 0;
+        rumble_place = @"nothing: neither a controller nor the phone has haptics";
+    }
+    for (int i = 0; i < rumble_engines; i++)
+        players[i] = rumble_player(engines[i], rumble_engines == 2 ? (i ? 0.6f : 0.2f) : 0.4f);
+    if (![rumble_place isEqualToString:rumble_logged_place]) {
+        rumble_logged_place = rumble_place;
+        rumble_log([NSString stringWithFormat:@"a game rumbles; it plays on %@", rumble_place]);
+    }
+}
+
+static void rumble_apply(void) {
+    uint16_t strong = rumble_on ? rumble_strong : 0, weak = rumble_on ? rumble_weak : 0;
+    if ((strong || weak) && (!rumble_built || rumble_built_for != rumble_pad)) rumble_build();
+    float level[2] = {strong / 65535.0f, weak / 65535.0f};
+    if (rumble_engines == 1) level[0] = MAX(level[0], level[1]);
+    for (int i = 0; i < rumble_engines; i++) {
+        if (!players[i]) continue;
+        if (level[i] > 0) {
+            if (!playing[i]) playing[i] = [players[i] startAtTime:CHHapticTimeImmediate error:nil];
+            CHHapticDynamicParameter *intensity =
+                [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
+                                                                value:level[i] relativeTime:0];
+            [players[i] sendParameters:@[intensity] atTime:CHHapticTimeImmediate error:nil];
+        } else if (playing[i]) {
+            [players[i] stopAtTime:CHHapticTimeImmediate error:nil];
+            playing[i] = false;
+        }
+    }
+}
+
+static void rumble_from_guest(uint16_t strong, uint16_t weak, void *context) {
+    (void)context;
+    dispatch_async(rumble_queue, ^{
+        rumble_strong = strong;
+        rumble_weak = weak;
+        rumble_apply();
+    });
+}
+
+// Called on main when the controller in use changes.
+static void rumble_use(GCController *controller) {
+    dispatch_async(rumble_queue, ^{
+        if (rumble_pad == controller) return;
+        rumble_pad = controller;
+        if (rumble_built) rumble_drop();
+        rumble_apply();  // a rumble already playing moves to it
+    });
+}
+
+void pinguin_gamepad_set_rumble(bool on) {
+    pinguin_gamepad_start();
+    dispatch_async(rumble_queue, ^{
+        if (rumble_on == on) return;
+        rumble_on = on;
+        fprintf(stderr, "gamepad: rumble %s\n", on ? "on" : "off");
+        rumble_apply();
+        if (!on) rumble_drop();
+    });
+}
+
 void pinguin_gamepad_set_guest_input(bool on) {
     on_main(^{
         if (guest_input == on) return;
@@ -531,6 +691,7 @@ static void watch(GCController *controller) {
     }
     if (active_pad && active_pad != pad) release_on_main();
     active_pad = pad;
+    rumble_use(controller);
     uint8_t init_rt = (uint8_t)(pad.rightTrigger.value * 255);
     uint8_t init_lt = (uint8_t)(pad.leftTrigger.value * 255);
     rt_rest = init_rt < 120 ? init_rt : 0;
@@ -552,6 +713,8 @@ void pinguin_gamepad_start(void) {
     static BOOL started;
     if (started) return;
     started = YES;
+    rumble_queue = dispatch_queue_create("pinguin.rumble", DISPATCH_QUEUE_SERIAL);
+    pinguin_native_set_rumble_sink(rumble_from_guest, NULL);
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) { watch(note.object); }];
@@ -563,6 +726,7 @@ void pinguin_gamepad_start(void) {
         release_on_main();
         if (c.extendedGamepad == active_pad) {
             active_pad = nil;
+            rumble_use(nil);
             for (GCController *other in GCController.controllers) {
                 if (other != c && other.extendedGamepad) { watch(other); break; }
             }

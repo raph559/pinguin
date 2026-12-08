@@ -16,7 +16,12 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { EV_SYN_L = 0, EV_KEY_L = 1, EV_ABS_L = 3 };
+enum { EV_SYN_L = 0, EV_KEY_L = 1, EV_ABS_L = 3, EV_FF_L = 0x15 };
+// Force feedback, as xpad gets it from the kernel's ff-memless: rumble, periodic effects played as rumble, and a gain.
+enum { FF_RUMBLE_L = 0x50, FF_PERIODIC_L = 0x51, FF_SQUARE_L = 0x58, FF_TRIANGLE_L = 0x59, FF_SINE_L = 0x5a,
+       FF_SAW_UP_L = 0x5b, FF_SAW_DOWN_L = 0x5c, FF_GAIN_L = 0x60 };
+static const uint8_t ff_bits[] = {FF_RUMBLE_L, FF_PERIODIC_L, FF_SQUARE_L, FF_TRIANGLE_L, FF_SINE_L, FF_SAW_UP_L,
+                                  FF_SAW_DOWN_L, FF_GAIN_L};
 enum { ABS_X_L = 0, ABS_Y_L = 1, ABS_Z_L = 2, ABS_RX_L = 3, ABS_RY_L = 4, ABS_RZ_L = 5, ABS_HAT0X_L = 0x10,
        ABS_HAT0Y_L = 0x11 };
 
@@ -29,6 +34,18 @@ static const uint8_t axes[] = {ABS_X_L, ABS_Y_L, ABS_Z_L, ABS_RX_L, ABS_RY_L, AB
 
 struct linux_input_event { int64_t seconds, microseconds; uint16_t type, code; int32_t value; };
 struct linux_absinfo { int32_t value, minimum, maximum, fuzz, flat, resolution; };
+// struct ff_effect (48 bytes on arm64 and x86-64: the union holds a pointer, so it starts at 16).
+struct linux_ff_effect {
+    uint16_t type;
+    int16_t id;
+    uint16_t direction, trigger_button, trigger_interval, length, delay, padding;
+    union {
+        struct { uint16_t strong, weak; } rumble;
+        struct { uint16_t waveform, period; int16_t magnitude, offset; uint16_t phase; } periodic;
+        uint64_t raw[4];
+    } u;
+};
+_Static_assert(sizeof(struct linux_ff_effect) == 48, "struct ff_effect");
 
 enum { MAX_OPEN = 16 };
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -36,8 +53,24 @@ static pinguin_native_gamepad pad;
 static int readers[MAX_OPEN];  // our end of each open of the controller, plus one; 0 is free
 // Who opened each, for the log: a program that keeps the controller open turns the app's keyboard and mouse
 // mapping off (ios/Engine/Gamepad.m).
-static struct { int pid; unsigned serial; char name[48]; } reader_owner[MAX_OPEN];
+static struct { int pid; unsigned serial; bool used_ff; char name[48]; } reader_owner[MAX_OPEN];
 static unsigned reader_serial;
+
+// Uploaded effects, 16 as ff-memless keeps, each owned by the open that uploaded it (its serial; 0 is free) and gone
+// with it. Levels are 0 to 65535 for the strong and the weak motor; times are CLOCK_MONOTONIC nanoseconds.
+enum { EFFECTS = 16 };
+static struct effect {
+    unsigned owner;
+    uint16_t strong, weak, length, delay;  // length 0: until stopped
+    int32_t plays;                         // plays left; 0 stopped
+    uint64_t play_at, stop_at;
+} effects[EFFECTS];
+static uint32_t gain = 0xffff;
+static void (*rumble_sink)(uint16_t strong, uint16_t weak, void *context);
+static void *rumble_context;
+static pthread_cond_t rumble_wake = PTHREAD_COND_INITIALIZER;
+static bool rumble_running;
+static void erase_effects(unsigned owner);
 
 static int reader_count(void) {
     int n = 0;
@@ -65,6 +98,7 @@ static void reader_closed(void *object) {
     struct reader_ticket *ticket = object;
     pthread_mutex_lock(&lock);
     if (readers[ticket->slot] && reader_owner[ticket->slot].serial == ticket->serial) drop_reader(ticket->slot, "closed");
+    erase_effects(ticket->serial);  // as Linux flushes an evdev file's effects when it is closed
     pthread_mutex_unlock(&lock);
     free(ticket);
 }
@@ -199,6 +233,7 @@ int pinguin_device_open(int device, const char *abs, int flags, struct pinguin_f
             bool named = ctx && ctx->thread && ctx->thread->name[0];
             reader_owner[slot].pid = p ? p->pid : 0;
             reader_owner[slot].serial = ++reader_serial;
+            reader_owner[slot].used_ff = false;
             snprintf(reader_owner[slot].name, sizeof(reader_owner[slot].name), "%s%s%s", base ? base + 1 : "?",
                      named ? ", thread " : "", named ? ctx->thread->name : "");
             pinguin_log(p, "gamepad: pid %d (%s) opened /dev/input/event0; %d reader(s)", reader_owner[slot].pid,
@@ -263,7 +298,213 @@ static long copy_text(void *argument, size_t size, const char *text) {
     return (long)n;
 }
 
-long pinguin_gamepad_ioctl(unsigned long request, void *argument) {
+static uint64_t monotonic_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+// Caller holds lock. The motors' levels now, summed over the effects playing and scaled by the gain as ff-memless
+// does, and when they next change: UINT64_MAX when only a write can change them.
+static uint64_t rumble_levels(uint64_t now, uint32_t *strong, uint32_t *weak) {
+    uint64_t next = UINT64_MAX;
+    *strong = *weak = 0;
+    for (int i = 0; i < EFFECTS; i++) {
+        struct effect *e = &effects[i];
+        if (!e->owner || !e->plays) continue;
+        while (e->plays && e->length && now >= e->stop_at) {  // one play over: the next starts after the delay
+            if (--e->plays) {
+                e->play_at = e->stop_at + e->delay * 1000000ull;
+                e->stop_at = e->play_at + e->length * 1000000ull;
+            }
+        }
+        if (!e->plays) continue;
+        if (now < e->play_at) {
+            if (e->play_at < next) next = e->play_at;
+            continue;
+        }
+        *strong += e->strong * gain / 0xffff;
+        *weak += e->weak * gain / 0xffff;
+        if (e->length && e->stop_at < next) next = e->stop_at;
+    }
+    if (*strong > 0xffff) *strong = 0xffff;
+    if (*weak > 0xffff) *weak = 0xffff;
+    return next;
+}
+
+// Gives the app the motors' levels each time they change, until the process ends.
+static void *rumble_main(void *unused) {
+    (void)unused;
+    uint32_t sent_strong = 0, sent_weak = 0;
+    pthread_mutex_lock(&lock);
+    for (;;) {
+        uint64_t now = monotonic_ns();
+        uint32_t strong, weak;
+        uint64_t next = rumble_levels(now, &strong, &weak);
+        if (strong != sent_strong || weak != sent_weak) {
+            void (*sink)(uint16_t, uint16_t, void *) = rumble_sink;
+            void *context = rumble_context;
+            sent_strong = strong;
+            sent_weak = weak;
+            pthread_mutex_unlock(&lock);
+            if (sink) sink((uint16_t)strong, (uint16_t)weak, context);
+            pthread_mutex_lock(&lock);
+            continue;
+        }
+        if (next == UINT64_MAX) {
+            pthread_cond_wait(&rumble_wake, &lock);
+            continue;
+        }
+        struct timespec at;
+        clock_gettime(CLOCK_REALTIME, &at);
+        uint64_t wait = next - now, ns = (uint64_t)at.tv_nsec + wait % 1000000000ull;
+        at.tv_sec += (time_t)(wait / 1000000000ull + ns / 1000000000ull);
+        at.tv_nsec = (long)(ns % 1000000000ull);
+        pthread_cond_timedwait(&rumble_wake, &lock, &at);
+    }
+    return NULL;
+}
+
+// Caller holds lock.
+static void rumble_changed(void) {
+    if (!rumble_running) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, rumble_main, NULL)) return;
+        pthread_detach(thread);
+        rumble_running = true;
+    }
+    pthread_cond_signal(&rumble_wake);
+}
+
+// Caller holds lock.
+static void erase_effects(unsigned owner) {
+    bool any = false;
+    for (int i = 0; i < EFFECTS; i++) {
+        if (effects[i].owner != owner) continue;
+        effects[i] = (struct effect){0};
+        any = true;
+    }
+    if (any) rumble_changed();
+}
+
+void pinguin_native_set_rumble_sink(void (*sink)(uint16_t strong, uint16_t weak, void *context), void *context) {
+    pthread_mutex_lock(&lock);
+    rumble_sink = sink;
+    rumble_context = context;
+    pthread_mutex_unlock(&lock);
+}
+
+static unsigned file_serial(const struct pinguin_file *f) {
+    const struct reader_ticket *ticket = f ? f->object : NULL;
+    return ticket ? ticket->serial : 0;
+}
+
+// Caller holds lock. Logs a program's first effect, so the log tells which games ask for rumble.
+static void note_first_effect(unsigned owner, const struct linux_ff_effect *e) {
+    for (int i = 0; i < MAX_OPEN; i++) {
+        if (!readers[i] || reader_owner[i].serial != owner || reader_owner[i].used_ff) continue;
+        reader_owner[i].used_ff = true;
+        pinguin_log(current_proc(), "gamepad: pid %d (%s) uploads force feedback: type 0x%x, strong %u weak %u, %u ms%s",
+                    reader_owner[i].pid, reader_owner[i].name, e->type,
+                    e->type == FF_RUMBLE_L ? e->u.rumble.strong : (unsigned)abs(e->u.periodic.magnitude),
+                    e->type == FF_RUMBLE_L ? e->u.rumble.weak : (unsigned)abs(e->u.periodic.magnitude), e->length,
+                    rumble_sink ? "" : " (nothing plays it)");
+    }
+}
+
+// EVIOCSFF: input_ff_upload. A new effect (id -1) gets a free slot; an existing one must be the caller's.
+static long upload_effect(const struct pinguin_file *f, struct linux_ff_effect *e) {
+    unsigned owner = file_serial(f);
+    if (!owner) return -PINGUIN_EINVAL;
+    uint16_t strong, weak;
+    if (e->type == FF_RUMBLE_L) {
+        strong = e->u.rumble.strong;
+        weak = e->u.rumble.weak;
+    } else if (e->type == FF_PERIODIC_L) {
+        uint16_t w = e->u.periodic.waveform;
+        if (w != FF_SQUARE_L && w != FF_TRIANGLE_L && w != FF_SINE_L && w != FF_SAW_UP_L && w != FF_SAW_DOWN_L)
+            return -PINGUIN_EINVAL;
+        // Both motors at the magnitude (0x7fff full), the envelope left out.
+        uint32_t level = (uint32_t)abs(e->u.periodic.magnitude) * 0xffff / 0x7fff;
+        strong = weak = (uint16_t)(level > 0xffff ? 0xffff : level);
+    } else {
+        return -PINGUIN_EINVAL;
+    }
+    pthread_mutex_lock(&lock);
+    int id = e->id;
+    long r = 0;
+    if (id == -1) {
+        for (id = 0; id < EFFECTS && effects[id].owner; id++) {}
+        if (id == EFFECTS) r = -PINGUIN_ENOSPC;
+    } else if (id < 0 || id >= EFFECTS || !effects[id].owner) {
+        r = -PINGUIN_EINVAL;
+    } else if (effects[id].owner != owner) {
+        r = -PINGUIN_EACCES;
+    }
+    if (!r) {
+        struct effect *slot = &effects[id];
+        bool playing = slot->owner && slot->plays;
+        slot->owner = owner;
+        slot->strong = strong;
+        slot->weak = weak;
+        slot->delay = e->delay;
+        if (playing && slot->length != e->length) slot->stop_at = slot->play_at + e->length * 1000000ull;
+        slot->length = e->length;
+        e->id = (int16_t)id;
+        note_first_effect(owner, e);
+        if (playing) rumble_changed();  // a playing effect changes at once, as ff-memless updates it
+    }
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+
+// EVIOCRMFF: input_ff_erase.
+static long remove_effect(const struct pinguin_file *f, long id) {
+    unsigned owner = file_serial(f);
+    pthread_mutex_lock(&lock);
+    long r = 0;
+    if (id < 0 || id >= EFFECTS || !effects[id].owner) r = -PINGUIN_EINVAL;
+    else if (effects[id].owner != owner) r = -PINGUIN_EACCES;
+    else {
+        effects[id] = (struct effect){0};
+        rumble_changed();
+    }
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+
+long pinguin_gamepad_write(struct pinguin_file *f, const void *buffer, size_t length) {
+    (void)f;
+    struct linux_input_event event;
+    if (length && length < sizeof(event)) return -PINGUIN_EINVAL;
+    size_t done = 0;
+    bool changed = false;
+    pthread_mutex_lock(&lock);
+    for (; done + sizeof(event) <= length; done += sizeof(event)) {
+        memcpy(&event, (const uint8_t *)buffer + done, sizeof(event));
+        if (event.type != EV_FF_L) continue;  // xpad takes no other events from programs (its lights are LEDs)
+        if (event.code == FF_GAIN_L) {
+            if ((uint32_t)event.value <= 0xffff) gain = (uint32_t)event.value;
+            changed = true;
+        } else if (event.code < EFFECTS && effects[event.code].owner) {
+            // Any open may play or stop an effect (input_ff_event checks only that it exists).
+            struct effect *e = &effects[event.code];
+            if (event.value > 0) {
+                e->plays = event.value;
+                e->play_at = monotonic_ns() + e->delay * 1000000ull;
+                e->stop_at = e->play_at + e->length * 1000000ull;
+            } else {
+                e->plays = 0;
+            }
+            changed = true;
+        }
+    }
+    if (changed) rumble_changed();
+    pthread_mutex_unlock(&lock);
+    return (long)done;
+}
+
+long pinguin_gamepad_ioctl(struct pinguin_file *f, unsigned long request, void *argument, uint64_t value) {
     unsigned nr = request & 0xff, type = (request >> 8) & 0xff, size = (request >> 16) & 0x3fff;
     if (type != 'E') return -PINGUIN_ENOTTY;
     if (nr == 0x01) {  // EVIOCGVERSION
@@ -297,6 +538,9 @@ long pinguin_gamepad_ioctl(unsigned long request, void *argument) {
             set_bit(argument, size, EV_SYN_L);
             set_bit(argument, size, EV_KEY_L);
             set_bit(argument, size, EV_ABS_L);
+            set_bit(argument, size, EV_FF_L);
+        } else if (event == EV_FF_L) {
+            for (unsigned i = 0; i < COUNT(ff_bits); i++) set_bit(argument, size, ff_bits[i]);
         } else if (event == EV_KEY_L) {
             for (unsigned i = 0; i < COUNT(keys); i++) set_bit(argument, size, keys[i]);
         } else if (event == EV_ABS_L) {
@@ -316,8 +560,17 @@ long pinguin_gamepad_ioctl(unsigned long request, void *argument) {
         memcpy(argument, &info, size < sizeof(info) ? size : sizeof(info));
         return 0;
     }
-    if (nr == 0x84) {  // EVIOCGEFFECTS: no force feedback
-        *(int32_t *)argument = 0;
+    if (nr == 0x80) {  // EVIOCSFF: the effect's new id is written back
+        if (size != sizeof(struct linux_ff_effect)) return -PINGUIN_EINVAL;
+        struct linux_ff_effect effect;
+        memcpy(&effect, argument, sizeof(effect));
+        long r = upload_effect(f, &effect);
+        if (!r) memcpy(argument, &effect, sizeof(effect));
+        return r;
+    }
+    if (nr == 0x81) return remove_effect(f, (long)(int32_t)value);  // EVIOCRMFF: the id is the argument itself
+    if (nr == 0x84) {  // EVIOCGEFFECTS: how many effects play at once
+        *(int32_t *)argument = EFFECTS;
         return 0;
     }
     if (nr == 0x90 || nr == 0x91 || nr == 0xa0) return 0;  // grab, revoke, clock: nothing to do

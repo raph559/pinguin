@@ -77,6 +77,31 @@ __attribute__((used, noreturn)) static void start(long *stack) {
     }
     check("A pressed and the stick moved", a && x);
 
+    // Force feedback as SDL drives xpad: upload a rumble effect, play it, and let it end by its length.
+    unsigned char ff[16] = {0};
+    ioctl_file(pad, 0x80104535 /* EVIOCGBIT(EV_FF, 16) */, ff);
+    check("it rumbles", (ff[0x50 / 8] & (1 << (0x50 % 8))) && (ff[0x60 / 8] & (1 << (0x60 % 8))));
+    int slots = 0;
+    ioctl_file(pad, 0x80044584 /* EVIOCGEFFECTS */, &slots);
+    check("16 effects at once", slots == 16);
+    struct { unsigned short type; short id; unsigned short direction, button, interval, length, delay, pad;
+             unsigned short strong, weak; unsigned char rest[28]; } effect = {0};
+    effect.type = 0x50;
+    effect.id = -1;
+    effect.length = 200;
+    effect.strong = 40000;
+    effect.weak = 20000;
+    check("a rumble uploads", ioctl_file(pad, 0x40304580 /* EVIOCSFF */, &effect) == 0 && effect.id == 0);
+    effect.type = 0x52;  // constant force: xpad has none
+    effect.id = -1;
+    check("a constant force does not", ioctl_file(pad, 0x40304580, &effect) == -22);
+    struct { long s, us; unsigned short type, code; int value; } play = {0, 0, 0x15, 0, 1};
+    check("it plays", sys6(64, pad, (long)&play, sizeof(play), 0, 0, 0) == sizeof(play));
+    struct { long s, ns; } nap = {0, 400 * 1000 * 1000};
+    sys6(101, (long)&nap, 0, 0, 0, 0, 0);  // past its 200 ms
+    check("an effect never uploaded is not removed", ioctl_file(pad, 0x40044581 /* EVIOCRMFF */, (void *)1) == -22);
+    check("it is removed", ioctl_file(pad, 0x40044581, (void *)0) == 0);
+
     long audio = open_file("/dev/pinguin-audio", 1 /* O_WRONLY */ | 0100 /* O_CREAT */ | 01000 /* O_TRUNC */);
     check("the audio device opens as ALSA opens a file", audio >= 0);
     for (int i = 0; i < (int)sizeof(buffer); i++) buffer[i] = (unsigned char)i;

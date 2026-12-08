@@ -18,6 +18,9 @@ void pinguin_gamepad_set_guest_input(bool on);
 // /dev/input/event0 open, as Steam Input gives such games a keyboard and mouse template. The guest's controller still
 // gets every change. Set it when a game starts and back to true when it ends.
 void pinguin_gamepad_set_guest_pad(bool offered);
+// Whether a game's rumble plays (on at start): on the controller's motors, or on the phone's Taptic Engine when the
+// controller in use has none iOS drives or there is no controller. Needs CoreHaptics linked.
+void pinguin_gamepad_set_rumble(bool on);
 
 #ifdef __OBJC__
 @class GCExtendedGamepad, GCControllerElement;

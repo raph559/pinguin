@@ -75,6 +75,11 @@ static void audio_opened(int fd, void *context) {
     pthread_detach(thread);
 }
 
+static void rumble_played(uint16_t strong, uint16_t weak, void *context) {
+    (void)context;
+    fprintf(stderr, "pinguin-linux: rumble strong %u weak %u\n", strong, weak);
+}
+
 static void *move_controller(void *unused) {
     for (;;) {
         pinguin_native_gamepad state = {0};
@@ -306,6 +311,7 @@ int main(int argc, char **argv) {
     }
     if (getenv("PINGUIN_TEST_DEVICES")) {
         pinguin_native_set_audio_sink(audio_opened, NULL);
+        pinguin_native_set_rumble_sink(rumble_played, NULL);
         pthread_t mover;
         pthread_create(&mover, NULL, move_controller, NULL);
         pthread_detach(mover);

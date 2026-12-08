@@ -256,6 +256,7 @@ static ssize_t file_write(pinguin_ctx *ctx, struct pinguin_file *f, const void *
     switch (f->kind) {
     case PINGUIN_FILE_HOST: {
         if (pinguin_eventfd_is(f)) { res = pinguin_eventfd_write(f, buf, len); break; }
+        if (f->device == PINGUIN_DEVICE_GAMEPAD) { res = pinguin_gamepad_write(f, buf, len); break; }
         long w = wait_host_fd(f, POLLOUT);
         if (w) { res = w; break; }
         for (;;) {
@@ -969,12 +970,13 @@ enum { TCGETS_L = 0x5401, TIOCGWINSZ_L = 0x5413, TIOCGPGRP_L = 0x540f, TIOCSPGRP
 SYS(ioctl) {
     UNUSED_ARGS;
     struct pinguin_proc *p = PROC(ctx);
+    uint64_t value = a2;
     a2 = pinguin_mm_low_to_host(p, a2);
     struct pinguin_file *f = pinguin_fd_get(p, (int)a0);
     if (!f) return -PINGUIN_EBADF;
     long r = -PINGUIN_ENOTTY;
     if (f->device == PINGUIN_DEVICE_GAMEPAD && (((unsigned)a1 >> 8) & 0xff) == 'E') {
-        r = pinguin_gamepad_ioctl((unsigned)a1, G(a2));
+        r = pinguin_gamepad_ioctl(f, (unsigned)a1, G(a2), value);
         pinguin_file_unref(f);
         return r;
     }

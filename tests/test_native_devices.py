@@ -27,6 +27,11 @@ class DeviceTests(unittest.TestCase):
                     break
                 time.sleep(0.1)
             data = audio.read_bytes()
+        # The rumble played at its levels and stopped by itself after its length.
+        err = result.stderr.decode(errors="replace")
+        self.assertIn("rumble strong 40000 weak 20000", err)
+        self.assertGreater(err.find("rumble strong 0 weak 0"), err.find("rumble strong 40000 weak 20000"), err)
+        self.assertRegex(err, r"gamepad: pid \d+ \(devices\) uploads force feedback: type 0x50, strong 40000 weak 20000, 200 ms")
         self.assertEqual(data[:4096], bytes(i & 255 for i in range(4096)))
         self.assertGreaterEqual(len(data), 4096 * 8, "most of the audio arrived")
 

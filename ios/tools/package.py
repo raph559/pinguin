@@ -91,7 +91,7 @@ def ios_compiler():
 
 # What ios/Engine and the engine link against, besides libSystem and the SDK's libarchive, libresolv and zlib.
 CHECK_FRAMEWORKS = ["Foundation", "UIKit", "QuartzCore", "CoreGraphics", "Metal", "MetalFX", "GameController",
-                    "AVFoundation"]
+                    "AVFoundation", "CoreHaptics"]
 
 
 def check():
