@@ -233,6 +233,8 @@ typedef NS_ENUM(int, TouchGesture) {
     CGFloat _pinchLast;       // the distance between the two fingers at the last wheel step
     CFTimeInterval _secondAt;  // when the second finger landed
     CGPoint _aim;              // where the first finger landed: a two-finger tap right-clicks there
+    CGPoint _hovered;          // where the pointer was last sent without a button (hoverAt:), and when
+    CFTimeInterval _hoveredAt;
     unsigned _gestureSerial;  // bumped at each first finger, for the press GesturePending makes after a moment
     id<MTLDevice> _device;
     id<MTLCommandQueue> _commands;
@@ -1312,7 +1314,8 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     _pacedOff = NO;
     atomic_store(&_gameRate, generate ? (long)PinguinGameRate(shown, factor) : (long)screenRate);
     [self restartAuto:0];
-    if (!generate || cycle) pinguin_native_set_pace(0);
+    // Without frame generation the game is paced to the rate shown, at once if it runs; the bench keeps its own.
+    pinguin_native_set_pace(cycle ? 0 : generate && _generator ? (unsigned)atomic_load(&_gameRate) : (unsigned)shown);
     _generationReports = 0;
     for (int i = 0; i < GenerationOff; i++) atomic_store(&_dumps[i], 0);
     _madeSinceProbe = 0;
@@ -1339,7 +1342,20 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
 
 - (void)useShownRate:(long)rate {
     if (rate < 24 || rate > _fastestRate) rate = _fastestRate;
-    if (atomic_load(&_generate) && !atomic_load(&_generationCycles)) atomic_store(&_screenRateWanted, rate);
+    if (atomic_load(&_generate)) {
+        if (!atomic_load(&_generationCycles)) atomic_store(&_screenRateWanted, rate);
+        return;
+    }
+    // Without frame generation, the game draws at the rate shown: paced to it from its next frame, and the screen
+    // refreshes at it.
+    PinguinSetGameShownRate(rate);
+    pinguin_native_set_pace((unsigned)rate);
+    [self note:[NSString stringWithFormat:@"PINGUIN screen: %ld frames a second shown, the game paced to it", rate]];
+    __weak Screen *weak = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Screen *s = weak;
+        if (s && s->_rateLink) [s askForFastRefresh];
+    });
 }
 
 // A line for the log from any thread (the screen's log block runs on the main thread).
@@ -2006,8 +2022,8 @@ static double wait_first(double total, int factor, double display) {
 // otherwise keeps an app's display at 60 Hz. It goes once they stop for a second, to spare the battery.
 - (void)askForFastRefresh {
     // The FPS button's cap (NSUserDefaults "maxFps", which the engine passes on as PINGUIN_DISPLAY_HZ): the screen then
-    // refreshes at that rate too. While a game runs, the rate it was paced for when it started (PinguinGameShownRate):
-    // the cap changed since reaches the game only when it starts again, and this runs again at each pause in its frames.
+    // refreshes at that rate too. While a game runs, the rate it is paced for (PinguinGameShownRate, which useShownRate:
+    // changes), and this runs again at each pause in its frames.
     // Generating frames, the frames a second to show (useShownRate:; the game at a fraction of that); on the bench, the
     // screen's fastest.
     NSInteger cap = self.benchFrameRate ?: PinguinGameShownRate() ?: [NSUserDefaults.standardUserDefaults integerForKey:@"maxFps"];
@@ -2297,13 +2313,35 @@ static double wait_first(double total, int factor, double display) {
 // games), and the pinch turns the wheel at the same time, a step up for each 12 % they spread, down for each 12 % they
 // close.
 static const CGFloat TouchSlop = 10, PinchStep = 1.12;
-static const CFTimeInterval TouchHold = 0.5, TwoFingerTap = 0.35;
+static const CFTimeInterval TouchHold = 0.5, TwoFingerTap = 0.35, PressSettle = 0.05;
 
 static CGPoint midpoint(CGPoint a, CGPoint b) { return CGPointMake((a.x + b.x) / 2, (a.y + b.y) / 2); }
 static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
 
+// The pointer, with no button: it goes where a finger lands, before anything is pressed there.
+- (void)hoverAt:(CGPoint)p {
+    if (_buttons) return;
+    [self sendPoint:p buttons:0 edge:NO];
+    _hovered = p;
+    _hoveredAt = CACurrentMediaTime();
+}
+
+// Before a press at `p`: the pointer goes there first, and the press follows 50 ms after it, in a later frame of the
+// program. A game that moves its camera by the pointer's motion while a button is held took the jump from where the
+// pointer last was, sent with the press, as part of the drag.
+- (void)readyPressAt:(CGPoint)p {
+    if (_buttons) return;  // a button is held: the pointer is where it is dragged
+    if (!CGPointEqualToPoint(p, _hovered)) [self hoverAt:p];
+    double wait = PressSettle - (CACurrentMediaTime() - _hoveredAt);
+    if (wait > 0) {
+        useconds_t us = (useconds_t)(wait * 1e6);
+        dispatch_async(self.input, ^{ usleep(us); });
+    }
+}
+
 // A press and release of `buttons` at `p`, with the button held 50 ms: programs that read the buttons once a frame see it.
 - (void)clickButtons:(uint8_t)buttons at:(CGPoint)p {
+    [self readyPressAt:p];
     [self sendPoint:p buttons:buttons edge:YES];
     uint8_t held = _buttons;
     if (held != buttons) return;  // outside the picture
@@ -2322,10 +2360,15 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
     uint8_t held = _buttons;
     [self sendPoint:p buttons:held | button edge:NO];
     if (_buttons == (held | button)) [self sendPoint:p buttons:held edge:NO];
+    if (!held) {
+        _hovered = p;
+        _hoveredAt = CACurrentMediaTime();
+    }
 }
 
 - (void)pressLeftFrom:(CGPoint)start to:(CGPoint)now {
     _gesture = GestureLeft;
+    [self readyPressAt:start];
     [self sendPoint:start buttons:1 edge:YES];
     if (!_buttons) {  // landed outside the picture
         _gesture = GestureDone;
@@ -2342,6 +2385,7 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
             if (_gesture != GestureNone) continue;  // a finger left down after a gesture ended
             _gesture = GesturePending;
             _gestureStart = _aim = [touch locationInView:self];
+            [self hoverAt:_gestureStart];
             unsigned serial = ++_gestureSerial;
             __weak Screen *weak = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(TouchHold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -2356,6 +2400,7 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
             CGPoint a = [_fingers[0] locationInView:self], b = [_fingers[1] locationInView:self];
             _gesture = GestureTwo;
             _gestureStart = midpoint(a, b);
+            [self hoverAt:_gestureStart];
             _pinchLast = distance(a, b);
             _secondAt = CACurrentMediaTime();
         }
@@ -2381,7 +2426,10 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         BOOL moved = distance(mid, _gestureStart) > TouchSlop;
         if (_gesture == GestureTwo && (pinched || moved)) _gesture = GestureCamera;
         if (_gesture != GestureCamera) break;
-        if (!(_buttons & 2) && moved) [self sendPoint:_gestureStart buttons:2 edge:YES];
+        if (!(_buttons & 2) && moved) {
+            [self readyPressAt:_gestureStart];
+            [self sendPoint:_gestureStart buttons:2 edge:YES];
+        }
         if (_buttons & 2) [self sendPoint:mid buttons:_buttons edge:NO];
         if (_pinchLast > 0) {
             while (apart > _pinchLast * PinchStep) {

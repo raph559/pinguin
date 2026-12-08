@@ -141,7 +141,8 @@ static VkResult new_surface(xcb_connection_t *connection, uint32_t window, VkSur
 static struct surface *surface_of(VkSurfaceKHR handle) { return (struct surface *)(uintptr_t)handle; }
 
 // 0 when the host app will not show the frame; 1 when it showed it; 10 to 240 when it showed it and asks for frames at
-// that rate from now on (pinguin_native_set_pace: frame generation's multiplier changed while the program runs). Bits 8-23
+// that rate from now on (pinguin_native_set_pace: the rate shown or frame generation's multiplier changed while the
+// program runs); 255 when it showed it and the program keeps its own rate. Bits 8-23
 // and 31 carry more (note_pace).
 uint32_t hostcall_vk_present(VkImage image, uint32_t width, uint32_t height);
 
@@ -841,13 +842,15 @@ static VkResult wait_present_fence(struct swapchain *s, VkFence fence) {
     return VK_ERROR_DEVICE_LOST;
 }
 
-// hostcall_vk_present's answer: in bits 0-7 a rate to pace to from now on, when it gives one; in bits 8-23 how much later
+// hostcall_vk_present's answer: in bits 0-7 a rate to pace to from now on, when it gives one (255: the program's own,
+// display_hz()); in bits 8-23 how much later
 // the schedule should go, in tenths of a millisecond (frames waited in front of the screen); bit 31 on a host RANDR
 // resize.
 static void note_pace(struct swapchain *s, uint32_t shown) {
     if (shown & 0x80000000u) __atomic_store_n(&s->resize_watch, 30, __ATOMIC_RELAXED);
     uint32_t rate = shown & 0xffu, later = (shown >> 8) & 0xffffu;
     if (rate >= 10 && rate <= 240) __atomic_store_n(&s->paced_hz, rate, __ATOMIC_RELAXED);
+    else if (rate == 255) __atomic_store_n(&s->paced_hz, 0, __ATOMIC_RELAXED);
     if (later) __atomic_fetch_add(&s->delay_ns, (uint64_t)later * 100000u, __ATOMIC_RELAXED);
 }
 

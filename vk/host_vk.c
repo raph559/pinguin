@@ -590,7 +590,8 @@ static void *image_device_of(uint64_t image);
 static void *image_heap_texture(uint64_t image, uint32_t width, uint32_t height);
 
 // The guest's frame in `image`, rendered already: 1 when shown (or dropped while paused), 0 when it must go through X.
-// Shown while a rate is set (pinguin_native_set_pace), that rate instead of 1: the guest paces its frames to it.
+// Shown, in bits 0-7 the rate the guest paces its frames to from now on (pinguin_native_set_pace), or 255 for its own
+// (PINGUIN_DISPLAY_HZ) when none is set: a new game then starts at its own rate, not at one asked of an earlier game.
 // Bits 8-23: how much later the guest's schedule is to go (pinguin_native_delay_pace), in tenths of a millisecond.
 // Bit 31 (0x80000000) notifies guest_wsi that pinguin_native_x11_resize ran, so it checks window geometry right away.
 static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
@@ -624,7 +625,7 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     }
     if (!texture || !present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
     uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
-    uint32_t ret = hz ? hz : 1;
+    uint32_t ret = hz ? hz : 255;
     uint32_t later = __atomic_exchange_n(&pace_delay_us, 0, __ATOMIC_RELAXED) / 100u;
     ret |= (later > 0xffffu ? 0xffffu : later) << 8;
     unsigned rgen = pinguin_native_x11_resize_generation();

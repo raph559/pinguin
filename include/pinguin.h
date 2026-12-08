@@ -83,8 +83,8 @@ void pinguin_native_set_paused(int paused);
 typedef int (*pinguin_native_present_fn)(void *texture, unsigned width, unsigned height, void *context);
 void pinguin_native_set_presenter(pinguin_native_present_fn present, void *context);
 // The frames a second those programs are paced to from their next shown frame on (10 to 240), in place of the rate
-// they were started with (PINGUIN_DISPLAY_HZ): frame generation changing how many frames it makes between two of theirs.
-// 0 leaves programs started from now on at their own rate.
+// they were started with (PINGUIN_DISPLAY_HZ): the rate shown changed, or frame generation changing how many frames it
+// makes between two of theirs. 0 brings every program back to its own rate from its next shown frame.
 void pinguin_native_set_pace(unsigned hz);
 // Moves the schedule those programs keep later by `microseconds`, once, from their next shown frame: frames that wait
 // in front of the screen are shown meanwhile, and the next ones wait less.

@@ -267,6 +267,13 @@ NSInteger PinguinGameShownRate(void) {
     @synchronized (rates) { return rates.count ? *(const NSInteger *)rates.lastObject.bytes : 0; }
 }
 
+void PinguinSetGameShownRate(NSInteger rate) {
+    NSMutableArray<NSMutableData *> *rates = game_shown_rates();
+    @synchronized (rates) {
+        for (NSMutableData *box in rates) *(NSInteger *)box.mutableBytes = rate;
+    }
+}
+
 // env with low input lag as it is set now: a session's environment is kept from when the session started.
 static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     BOOL low = PinguinLowInputLag();
@@ -2192,6 +2199,8 @@ static NSString *guest_path(NSString *base, NSString *path) {
     }
     NSMutableArray<NSMutableData *> *rates = game_shown_rates();
     @synchronized (rates) { [rates addObject:rate]; }
+    // The game paces itself to its PINGUIN_DISPLAY_HZ, not to a rate the app asked of an earlier game.
+    pinguin_native_set_pace(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDate *began = NSDate.date;
         int status = self->_generation == session

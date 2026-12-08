@@ -21,10 +21,11 @@ NSInteger PinguinFrameGenerationMultiplier(void);
 // or 30 (ProMotion's rates: asked for 90, iOS gave 80). Without frame generation a game draws at most that many; with
 // it, that divided by the multiplier, and the app makes the rest.
 NSInteger PinguinShownRate(void);
-// The rate shown that the latest game launchSteamGame started, and which still runs, was paced for; 0 when none runs.
-// The screen refreshes at it without frame generation (Screen), so a cap changed while a game runs reaches neither the
-// game nor the screen until the next game starts.
+// The rate shown that the latest game launchSteamGame started, and which still runs, is paced for; 0 when none runs.
+// The screen refreshes at it without frame generation (Screen).
 NSInteger PinguinGameShownRate(void);
+// A new rate shown for the games running (Screen's useShownRate: without frame generation, a cap changed mid-game).
+void PinguinSetGameShownRate(NSInteger rate);
 // The frames shown for each of the game's at `shown` a second: the multiplier (0, auto, counts as its start, 2), but no
 // more than keeps the game at 10 a second or more (guest pacing starts there): x3 at most for 30 shown.
 NSInteger PinguinFactor(NSInteger shown, NSInteger multiplier);
