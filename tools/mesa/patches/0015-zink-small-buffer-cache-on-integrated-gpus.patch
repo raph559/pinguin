@@ -1,0 +1,24 @@
+--- a/src/gallium/drivers/zink/zink_bo.c
++++ b/src/gallium/drivers/zink/zink_bo.c
+@@ -1396,10 +1396,20 @@
+    uint64_t total_mem = 0;
+    for (uint32_t i = 0; i < screen->info.mem_props.memoryHeapCount; ++i)
+       total_mem += screen->info.mem_props.memoryHeaps[i].size;
++   /* Pinguin: freed buffers are kept for reuse up to an eighth of the heap. On an integrated GPU the heap is the
++    * system's memory, so the cache is the app's own memory and can reach most of a gigabyte while a game loads; there
++    * it keeps at most 64 MB, and a buffer it no longer holds costs one more allocation.
++    */
++   uint64_t cache_max = total_mem / 8;
++   if (screen->info.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && cache_max > (64ull << 20)) {
++      mesa_logi("ZINK: Pinguin keeps at most 64 MB of freed buffers for reuse, not %" PRIu64 " MB (heap %" PRIu64 " MB)",
++                cache_max >> 20, total_mem >> 20);
++      cache_max = 64ull << 20;
++   }
+    /* Create managers. */
+    pb_cache_init(&screen->pb.bo_cache, screen->info.mem_props.memoryTypeCount,
+                  500000, 2.0f, 0,
+-                 total_mem / 8, offsetof(struct zink_bo, cache_entry), screen,
++                 cache_max, offsetof(struct zink_bo, cache_entry), screen,
+                  (void*)bo_destroy, (void*)bo_can_reclaim);
+ 
+    unsigned min_slab_order = MIN_SLAB_ORDER;  /* 256 bytes */

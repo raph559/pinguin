@@ -89,6 +89,7 @@ static BOOL engine_started;
 // it for that, and the first Play then ended the app on a brk #0x69 nothing answered.
 static dispatch_group_t code_memory;
 static _Atomic BOOL code_memory_authorised;
+static BOOL code_memory_later;  // +setPreparesCodeMemoryLater: the app calls prepareCodeMemory itself
 
 static BOOL process_traced(void) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
@@ -359,9 +360,18 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     // 90 shown a second (build 213) is 80 now: iOS gave 80 for it.
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if ([defaults integerForKey:@"maxFps"] == 90) [defaults setInteger:80 forKey:@"maxFps"];
-    // The code memory now, while the debugger is attached, so StikDebug answers within seconds of the app opening and
-    // leaves, rather than at the first Play (pinguin_native_run waits for this if a game starts first). Not without a
-    // debugger: the first run reports that as before.
+    if (!code_memory_later) [self prepareCodeMemory];
+    return self;
+}
+
++ (void)setPreparesCodeMemoryLater:(BOOL)later {
+    code_memory_later = later;
+}
+
+// The code memory now, while the debugger is attached, so StikDebug answers within seconds of the app opening and
+// leaves, rather than at the first Play (pinguin_native_run waits for this if a game starts first). Not without a
+// debugger: the first run reports that as before. While StikDebug answers, the whole process is stopped.
+- (void)prepareCodeMemory {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         if (!process_traced()) return;
@@ -370,11 +380,11 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
             uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             int status = pinguin_native_prepare(jit_bytes());
             if (!status) code_memory_authorised = YES;
-            fprintf(stderr, "Pinguin: code memory reserved and authorised as the app opened, in %.0f ms%s\n",
+            fprintf(stderr, "Pinguin: code memory reserved and authorised %s, in %.0f ms%s\n",
+                    code_memory_later ? "when the app asked" : "as the app opened",
                     (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1e6, status ? " (it failed)" : "");
         });
     });
-    return self;
 }
 
 - (NSURL *)supportDirectory {
@@ -554,6 +564,7 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
 }
 
 - (void)checkJIT:(void (^)(BOOL available))done {
+    [self prepareCodeMemory];
     void (^answer)(BOOL) = [done copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         if (code_memory) dispatch_group_wait(code_memory, DISPATCH_TIME_FOREVER);
@@ -564,6 +575,7 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
 
 - (BOOL)jitAttached {
     if (engine_started) return YES;
+    [self prepareCodeMemory];
     // The debugger leaves once it has authorised the code memory reserved as the app opened: wait for that.
     if (code_memory) dispatch_group_wait(code_memory, DISPATCH_TIME_FOREVER);
     if (code_memory_authorised || process_traced()) return YES;

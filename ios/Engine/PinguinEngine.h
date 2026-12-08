@@ -119,7 +119,15 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // memory it says YES, and checkJIT: gives the final answer.
 @property(nonatomic, readonly) BOOL jitAvailable;
 // jitAvailable once the code memory reserved as the app opened is authorised or refused; done runs on the main queue.
+// Starts that authorisation if it has not started.
 - (void)checkJIT:(void (^)(BOOL available))done;
+// YES before the first engine is made: init does not start the code memory's authorisation, which stops the whole
+// process while StikDebug answers (2.5 to 3 s, no frame drawn), and the app calls prepareCodeMemory once its first
+// frame is on screen. Call it within seconds: until it is asked, StikDebug runs a core flat out, and iOS kills it after
+// about 48 s. checkJIT:, and a game's start, begin it too if it has not begun.
++ (void)setPreparesCodeMemoryLater:(BOOL)later;
+// Reserves the code memory and asks the debugger to authorise it, once a launch; returns at once.
+- (void)prepareCodeMemory;
 @property(nonatomic) PinguinBenchSettings benchSettings;
 @property(nonatomic) NSInteger benchFrameRate;
 @property(nonatomic) CGSize benchRenderSize;

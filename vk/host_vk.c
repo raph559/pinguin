@@ -1567,7 +1567,9 @@ static void tell_texture_formats(void *physical) {
     void (*features)(void *, uint32_t *) = (void (*)(void *, uint32_t *))instance_proc(last_instance, "vkGetPhysicalDeviceFeatures");
     void (*memory)(void *, void *) = (void (*)(void *, void *))instance_proc(last_instance, "vkGetPhysicalDeviceMemoryProperties");
     uint32_t f[55] = {0};  // VkPhysicalDeviceFeatures: textureCompressionETC2, _ASTC_LDR and _BC are 20, 21 and 22
-    struct { uint32_t types, type[64], heaps, padding; struct { uint64_t size; uint32_t flags, padding; } heap[16]; } m;
+    // VkPhysicalDeviceMemoryProperties: 32 types of 8 bytes, the heap count at 260, 16 heaps of 16 bytes from 264.
+    struct { uint32_t types, type[64], heaps; struct { uint64_t size; uint32_t flags, padding; } heap[16]; } m;
+    _Static_assert(sizeof(m) == 520, "VkPhysicalDeviceMemoryProperties");
     memset(&m, 0, sizeof(m));
     if (features) features(physical, f);
     if (memory) memory(physical, &m);
