@@ -11,6 +11,7 @@ PROGRAMS = ["/usr/bin/bash", "/usr/bin/python3", "/usr/bin/grep", "/usr/bin/date
             "/usr/bin/xkbcomp", "/opt/pinguin/Xtigervnc", "/opt/pinguin/xdemineur",
             # The desktop session: a window manager and small X tools.
             "/usr/bin/matchbox-window-manager", "/usr/bin/xsetroot", "/usr/bin/xmessage", "/usr/bin/xdpyinfo",
+            "/usr/bin/xrandr",  # the session selects a mode at the display's refresh rate (PinguinEngine setScreenRefresh)
             # Commands Steam's scripts run.
             "/usr/bin/sed", "/usr/bin/awk", "/usr/bin/mawk", "/usr/bin/find", "/usr/bin/xargs", "/usr/bin/which",
             "/usr/bin/taskset", "/usr/bin/getopt", "/usr/bin/tar", "/usr/bin/gzip", "/usr/bin/xz", "/usr/bin/ps",
