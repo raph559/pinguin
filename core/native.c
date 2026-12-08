@@ -455,6 +455,7 @@ void pinguin_guest_fault(void *context, int sig, int code, uint64_t addr) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     ctx->thread->fault_at_ns = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+    ctx->thread->fault_futex_ns = ctx->thread->fault_syscall_ns = ctx->thread->fault_syscalls = 0;
     if (sig == 11 && code == 2) addr = pinguin_mm_write_fault_address(p, addr);
     addr = pinguin_mm_host_to_low(p, addr);
     ctx->thread->fault_pending = sig;

@@ -102,6 +102,9 @@ void pinguin_native_syscall_report(char *out, size_t cap);
 // The four paths opened or checked most since the last report (openat, faccessat, newfstatat): "path N x (F failed);
 // ..." into out, a long path shortened to its end. Empty when none was.
 void pinguin_native_path_report(char *out, size_t cap);
+// Path resolves since the last report: those one host lookup answered and those that walked the path one name at a
+// time, with their cost. Empty when there were none.
+void pinguin_vfs_lookup_report(char *out, size_t cap);
 
 // The state of the virtual Xbox 360 controller at /dev/input/event0. Sticks point as Linux's do (down and right are
 // positive), triggers are 0 to 255, the d-pad is -1, 0 or 1 in each direction.

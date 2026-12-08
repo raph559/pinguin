@@ -17,7 +17,7 @@
 #include <sys/mman.h>
 #include <time.h>
 
-enum { SLOTS = 512, TOP = 8, RECENT = 1024 };  // RECENT: about 4 s of samples
+enum { SLOTS = 512, TOP = 8, RECENT = 1024, X86_CHUNKS = 64, X86_FILES = 12 };  // RECENT: about 4 s of samples
 enum { KIND_GUEST = 1, KIND_HOST = 2 };  // in a key's low bits: a guest pc (translated code) or a host pc
 
 struct pinguin_profile {
@@ -30,6 +30,10 @@ struct pinguin_profile {
     uint64_t files_added;     // of those, the translator's own words (thousandths)
     uint64_t files_added_by[PINGUIN_ADDED_KINDS];  // the same split by what the words translate (pinguin_cache_added_where)
     uint64_t pool_x28;        // x28 at the last sample in FEX's code run as it is: FEX's x86 state
+    // Samples in FEX's code run as it is, by the x86 address FEX last looked up (2 MiB chunks, each with an address seen
+    // in it), for which x86 file the time goes to. Blocks linked to each other do not store that address: it lags.
+    struct { uint64_t chunk, rip; uint32_t n; } x86[X86_CHUNKS];
+    uint32_t x86_native, x86_unread;
     struct { uint64_t key; uint32_t n; } slot[SLOTS];
 };
 
@@ -73,6 +77,31 @@ static uint64_t now_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
+// FEX's CpuStateFrame starts with its CPUState, whose rip follows InlineJITBlockHeader, DeferredSignalRefCount, pf_raw
+// and af_raw (FEXCore/include/FEXCore/Core/CoreState.h; the fill after a call loads gregs from x28 + 0x20). It holds the
+// x86 address the thread last looked up in FEX's dispatcher (exits linked to their block do not store it): for a thread
+// that went from there into a loop on HotSpot's `jmp $` (eb fe), the jump's address. Other bytes there now mean the
+// rewrite never reached FEX's code.
+enum { FEX_STATE_RIP = 0x18 };
+
+// Whether the host may read [addr, addr + len) of p's memory: the program's map says so, and so does the host page (a
+// page the layer protects for a neighbour must not be read from here).
+static bool host_readable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
+    if (!pinguin_mm_readable_locked(p, addr, len)) return false;
+    int a = pinguin_host_page_protection(addr), b = pinguin_host_page_protection(addr + len - 1);
+    return a >= 0 && b >= 0 && (a & PROT_READ) && (b & PROT_READ);
+}
+
+static void note_x86(struct pinguin_profile *prof, uint64_t rip) {
+    uint64_t chunk = (rip >> 21) + 1;
+    size_t i = (size_t)(chunk * 0x9e3779b97f4a7c15ull >> 58) & (X86_CHUNKS - 1);
+    for (size_t probe = 0; probe < X86_CHUNKS; probe++, i = (i + 1) & (X86_CHUNKS - 1)) {
+        if (prof->x86[i].chunk == chunk) { prof->x86[i].n++; return; }
+        if (!prof->x86[i].chunk) { prof->x86[i].chunk = chunk; prof->x86[i].rip = rip; prof->x86[i].n = 1; return; }
+    }
+    prof->x86_unread++;
+}
+
 static void sample_proc(struct pinguin_proc *p, void *arg) {
     (void)arg;
     pthread_mutex_lock(&p->lock);
@@ -86,7 +115,12 @@ static void sample_proc(struct pinguin_proc *p, void *arg) {
         if (!t->profile) t->profile = calloc(1, sizeof(*t->profile));
         if (!t->profile) continue;
         add(t->profile, key);
-        if (pinguin_jit_native(pc)) t->profile->pool_x28 = x28;
+        if (pinguin_jit_native(pc)) {
+            t->profile->pool_x28 = x28;
+            t->profile->x86_native++;
+            if (x28 && host_readable(p, x28 + FEX_STATE_RIP, 8)) note_x86(t->profile, *(const uint64_t *)(uintptr_t)(x28 + FEX_STATE_RIP));
+            else t->profile->x86_unread++;
+        }
         t->profile->recent[t->profile->recent_at % RECENT].at_ns = now_ns();
         t->profile->recent[t->profile->recent_at % RECENT].key = key;
         t->profile->recent_at++;
@@ -133,7 +167,20 @@ enum { X86, FEX, LIBS, PINGUIN, KERNEL, HOSTLIBS, KINDS };
 static const char *const kind_name[KINDS] = {"x86 code (FEX's)", "FEX", "Linux libraries", "Pinguin", "iOS kernel",
                                              "other host code"};
 
+// The start of this image's name as pinguin_host_describe_host_pc gives it ("Name+"): the engine is linked into the
+// app, whatever the app is called.
+static char own_image[96];
+
+static void find_own_image(void) {
+    char where[160];
+    if (!pinguin_host_describe_host_pc((uint64_t)(uintptr_t)&find_own_image, where, sizeof(where))) return;
+    char *plus = strchr(where, '+');
+    if (plus && (size_t)(plus + 1 - where) < sizeof(own_image)) memcpy(own_image, where, (size_t)(plus + 1 - where));
+}
+
 static int classify(uint64_t key, char *where, size_t cap) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, find_own_image);
     uint64_t pc = key & ~63ull;
     if ((key & 3) == KIND_GUEST) {
         if (!pinguin_mm_describe_pc(pc, where, cap)) {
@@ -144,28 +191,17 @@ static int classify(uint64_t key, char *where, size_t cap) {
         memmove(where, slash ? slash + 1 : where, strlen(slash ? slash + 1 : where) + 1);
         return !strncmp(where, "FEX+", 4) ? FEX : LIBS;
     }
+    if (pinguin_jit_native(pc)) {
+        snprintf(where, cap, "FEX output 0x%llx", (unsigned long long)pc);  // FEX's code run as it is
+        return X86;
+    }
     if (!pinguin_host_describe_host_pc(pc, where, cap)) {
         snprintf(where, cap, "host 0x%llx", (unsigned long long)pc);
         return HOSTLIBS;
     }
-    if (!strncmp(where, "Pinguin+", 8) || !strncmp(where, "pinguin-linux+", 14)) return PINGUIN;
+    if (own_image[0] && !strncmp(where, own_image, strlen(own_image))) return PINGUIN;
     if (!strncmp(where, "libsystem_kernel", 16)) return KERNEL;
     return HOSTLIBS;
-}
-
-// FEX's CpuStateFrame starts with its CPUState, whose rip follows InlineJITBlockHeader, DeferredSignalRefCount, pf_raw
-// and af_raw (FEXCore/include/FEXCore/Core/CoreState.h; the fill after a call loads gregs from x28 + 0x20). It holds the
-// x86 address the thread last looked up in FEX's dispatcher (exits linked to their block do not store it): for a thread
-// that went from there into a loop on HotSpot's `jmp $` (eb fe), the jump's address. Other bytes there now mean the
-// rewrite never reached FEX's code.
-enum { FEX_STATE_RIP = 0x18 };
-
-// Whether the host may read [addr, addr + len) of p's memory: the program's map says so, and so does the host page (a
-// page the layer protects for a neighbour must not be read from here).
-static bool host_readable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
-    if (!pinguin_mm_readable_locked(p, addr, len)) return false;
-    int a = pinguin_host_page_protection(addr), b = pinguin_host_page_protection(addr + len - 1);
-    return a >= 0 && b >= 0 && (a & PROT_READ) && (b & PROT_READ);
 }
 
 void pinguin_profile_describe_x86(struct pinguin_proc *p, uint64_t x28, char *out, size_t cap) {
@@ -188,6 +224,63 @@ void pinguin_profile_describe_x86(struct pinguin_proc *p, uint64_t x28, char *ou
     if (n > 0 && (size_t)n < cap)
         snprintf(out + n, cap - (size_t)n, "; its host page holds%s, host protection %d", holds[0] ? holds : " nothing",
                  pinguin_host_page_protection(host_rip));
+}
+
+// What holds x86 address rip: its file's name, or the kind of memory. Caller holds p->lock.
+static void x86_place(struct pinguin_proc *p, uint64_t rip, char *out, size_t cap) {
+    uint64_t host = pinguin_mm_low_to_host(p, rip);
+    char where[PINGUIN_PATH_MAX + 32];
+    if (pinguin_mm_describe_pc(host, where, sizeof(where))) {
+        char *off = strstr(where, "+0x"), *next;
+        while (off && (next = strstr(off + 1, "+0x"))) off = next;
+        if (off) *off = 0;
+        const char *slash = strrchr(where, '/');
+        snprintf(out, cap, "%s", slash ? slash + 1 : where);
+        return;
+    }
+    for (size_t i = 0; i < p->nmaps; i++) {
+        const struct pinguin_mapping *m = &p->maps[i];
+        if (host < m->start || host >= m->end) continue;
+        snprintf(out, cap, "%s", m->wx ? "code written at run time" : (m->prot & PINGUIN_PROT_EXEC) ? "other executable memory" : "memory not executable");
+        return;
+    }
+    snprintf(out, cap, "unmapped");
+}
+
+// Which x86 files FEX's code run as it is spent the thread's samples on, by the address FEX last looked up.
+static void report_x86_files(struct pinguin_proc *p, struct pinguin_thread *t, struct pinguin_profile *prof) {
+    struct { char name[64]; uint32_t n; } files[X86_FILES + 1];
+    int count = 0;
+    uint32_t other = 0;
+    for (int i = 0; i < X86_CHUNKS; i++) {
+        if (!prof->x86[i].n) continue;
+        char name[64];
+        x86_place(p, prof->x86[i].rip, name, sizeof(name));
+        int k = 0;
+        while (k < count && strcmp(files[k].name, name)) k++;
+        if (k == count) {
+            if (count == X86_FILES) { other += prof->x86[i].n; continue; }
+            memcpy(files[count].name, name, sizeof(name));
+            files[count++].n = 0;
+        }
+        files[k].n += prof->x86[i].n;
+    }
+    for (int i = 1; i < count; i++)
+        for (int k = i; k > 0 && files[k].n > files[k - 1].n; k--) {
+            files[X86_FILES] = files[k];
+            files[k] = files[k - 1];
+            files[k - 1] = files[X86_FILES];
+        }
+    char line[640];
+    int n = snprintf(line, sizeof(line), "profile tid %d in FEX's code run as it is (%u%% of samples), by the x86 file FEX "
+                     "last looked up:", t->tid, prof->x86_native * 100 / prof->samples);
+    for (int k = 0; k < count && n < (int)sizeof(line) - 80; k++)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", files[k].name, files[k].n * 100 / prof->x86_native);
+    if (other && n < (int)sizeof(line) - 40) n += snprintf(line + n, sizeof(line) - (size_t)n, " others %u%%,", other * 100 / prof->x86_native);
+    if (prof->x86_unread && n < (int)sizeof(line) - 40)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " unread %u%%,", prof->x86_unread * 100 / prof->x86_native);
+    if (line[n - 1] == ',') line[--n] = 0;
+    pinguin_log(p, "%s", line);
 }
 
 void pinguin_profile_report(struct pinguin_proc *p, struct pinguin_thread *t) {
@@ -240,6 +333,7 @@ void pinguin_profile_report(struct pinguin_proc *p, struct pinguin_thread *t) {
     }
     if (line[n - 1] == ',') line[--n] = 0;
     pinguin_log(p, "%s", line);
+    if (prof->x86_native >= 20) report_x86_files(p, t, prof);
     // A thread that spends most of its time on one line of FEX's code run as it is spins there (a hang): its 16 words
     // tell what it waits on.
     uint64_t hot = top[0].key & ~63ull;
@@ -253,6 +347,8 @@ void pinguin_profile_report(struct pinguin_proc *p, struct pinguin_thread *t) {
         pinguin_log(p, "profile tid %d spins with %s", t->tid, x86);
     }
     prof->samples = prof->dropped = prof->fex_output = prof->from_files = 0;
+    prof->x86_native = prof->x86_unread = 0;
+    memset(prof->x86, 0, sizeof(prof->x86));
     prof->fex_added = prof->files_added = 0;
     memset(prof->files_added_by, 0, sizeof(prof->files_added_by));
     memset(prof->slot, 0, sizeof(prof->slot));

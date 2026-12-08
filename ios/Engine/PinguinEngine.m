@@ -1391,6 +1391,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
     __block uint64_t last_in_place = pinguin_stats.smc_in_place, last_exceptions = pinguin_stats.exceptions;
     __block uint64_t last_exception_ns = pinguin_stats.exception_ns, last_returns = pinguin_stats.fault_returns;
     __block uint64_t last_return_ns = pinguin_stats.fault_return_ns;
+    __block uint64_t last_return_futex_ns = pinguin_stats.fault_return_futex_ns;
+    __block uint64_t last_return_syscall_ns = pinguin_stats.fault_return_syscall_ns;
+    __block uint64_t last_return_syscalls = pinguin_stats.fault_return_syscalls;
     __block BOOL dumped = NO;
     struct rusage first;
     if (!getrusage(RUSAGE_SELF, &first))
@@ -1510,6 +1513,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
         char opened[600];
         pinguin_native_path_report(opened, sizeof(opened));
         if (opened[0]) [self emit:[@"paths opened or checked most, 10 s: " stringByAppendingString:@(opened)]];
+        char resolved[300];
+        pinguin_vfs_lookup_report(resolved, sizeof(resolved));
+        if (resolved[0]) [self emit:[@"path lookups, 10 s: " stringByAppendingString:@(resolved)]];
         // What the frames ask of the GPU besides pixels: submits, passes and what those load and store, barriers.
         char vk[1536];
         if (drawCounters && calls[0]) {
@@ -1542,15 +1548,25 @@ static void release_metal_heap_texture(void *mtl_texture) {
         uint64_t in_place = pinguin_stats.smc_in_place, exceptions = pinguin_stats.exceptions;
         uint64_t exception_ns = pinguin_stats.exception_ns, returns = pinguin_stats.fault_returns;
         uint64_t return_ns = pinguin_stats.fault_return_ns;
+        uint64_t return_futex_ns = pinguin_stats.fault_return_futex_ns;
+        uint64_t return_syscall_ns = pinguin_stats.fault_return_syscall_ns;
+        uint64_t return_syscalls = pinguin_stats.fault_return_syscalls;
         uint64_t new_returns = returns - last_returns, new_exceptions = exceptions - last_exceptions;
+        double per_return = new_returns ? 1.0 / (double)new_returns : 0.0;
         [self emit:[NSString stringWithFormat:@"x86 code writes: %llu/s to protected code, %llu/s next to it, %llu/s "
                                               @"stores done in place; host exceptions %llu/s, %.0f us each in the "
-                                              @"handler; faults returned from %llu/s, %.0f us each from fault to return",
+                                              @"handler; faults returned from %llu/s, %.0f us each from fault to return "
+                                              @"(%.0f us in futex waits, %.0f us in %.1f other system calls)",
                                               (smc - last_smc) / 10, (smc_near - last_smc_near) / 10,
                                               (in_place - last_in_place) / 10, new_exceptions / 10,
                                               new_exceptions ? (double)(exception_ns - last_exception_ns) / 1e3 / (double)new_exceptions : 0.0,
-                                              new_returns / 10,
-                                              new_returns ? (double)(return_ns - last_return_ns) / 1e3 / (double)new_returns : 0.0]];
+                                              new_returns / 10, (double)(return_ns - last_return_ns) / 1e3 * per_return,
+                                              (double)(return_futex_ns - last_return_futex_ns) / 1e3 * per_return,
+                                              (double)(return_syscall_ns - last_return_syscall_ns) / 1e3 * per_return,
+                                              (double)(return_syscalls - last_return_syscalls) * per_return]];
+        last_return_futex_ns = return_futex_ns;
+        last_return_syscall_ns = return_syscall_ns;
+        last_return_syscalls = return_syscalls;
         last_smc = smc;
         last_smc_near = smc_near;
         last_in_place = in_place;

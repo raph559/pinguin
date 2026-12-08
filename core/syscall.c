@@ -232,8 +232,18 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         ctx->thread->in_syscall = (int)nr + 1;
         uint64_t began = now_ns();
         long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
+        uint64_t took = now_ns() - began;
         atomic_fetch_add_explicit(&timing[nr].calls, 1, memory_order_relaxed);
-        atomic_fetch_add_explicit(&timing[nr].ns, now_ns() - began, memory_order_relaxed);
+        atomic_fetch_add_explicit(&timing[nr].ns, took, memory_order_relaxed);
+        // Inside a fault's handler (core/signal.c counts it at its return): where its time goes.
+        if (ctx->thread->fault_at_ns) {
+            if (nr == 98) {
+                ctx->thread->fault_futex_ns += took;
+            } else {
+                ctx->thread->fault_syscall_ns += took;
+                ctx->thread->fault_syscalls++;
+            }
+        }
         // The handler has read the path unless it answered EFAULT.
         if (path_call(nr) && args[1] && r != -PINGUIN_EFAULT && *(const char *)(uintptr_t)args[1])
             pinguin_syscall_note_path((const char *)(uintptr_t)args[1], r);

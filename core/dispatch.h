@@ -104,6 +104,8 @@ struct pinguin_stats {
     _Atomic uint64_t exceptions, exception_ns;
     // Faults handed to the guest whose handler returned (rt_sigreturn), and the time from each fault to that return.
     _Atomic uint64_t fault_returns, fault_return_ns;
+    // Of that time, the handlers' system calls: futex waits (FEX's code invalidation lock), and the others.
+    _Atomic uint64_t fault_return_futex_ns, fault_return_syscall_ns, fault_return_syscalls;
     // Lookup exits by kind: an indirect branch the fast table missed; a direct branch's exit, chained then or not; any
     // other (a retired block's own exit). And of the dispatcher's lookups, those that had to translate.
     uint64_t exits_indirect, exits_chained, exits_unchained, exits_other, dispatch_translated;

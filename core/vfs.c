@@ -4,13 +4,16 @@
 #include "fdtable.h"
 #include "host.h"
 #include "linux_abi.h"
+#include "pinguin.h"
 #include "procs.h"
 #include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -100,7 +103,51 @@ bool pinguin_vfs_take_lookup(const struct pinguin_proc *p, const char *abs, stru
     return true;
 }
 
+// How the last resolve on this thread went, for pinguin_vfs_lookup_report: one host lookup, or a walk one name at a
+// time (with its host lookups and the links it followed).
+static __thread struct { bool quick, walked; unsigned lookups, links; } resolve_seen;
+static struct { _Atomic uint64_t quick, quick_ns, walks, walk_ns, walk_lookups, walks_through_links; } resolves;
+
+static uint64_t resolve_now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+static int resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]);
+
 int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]) {
+    resolve_seen.quick = resolve_seen.walked = false;
+    resolve_seen.lookups = resolve_seen.links = 0;
+    uint64_t began = resolve_now_ns();
+    int r = resolve(p, dirfd, path, flags, out);
+    uint64_t ns = resolve_now_ns() - began;
+    if (resolve_seen.quick) {
+        atomic_fetch_add_explicit(&resolves.quick, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&resolves.quick_ns, ns, memory_order_relaxed);
+    } else if (resolve_seen.walked) {
+        atomic_fetch_add_explicit(&resolves.walks, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&resolves.walk_ns, ns, memory_order_relaxed);
+        atomic_fetch_add_explicit(&resolves.walk_lookups, resolve_seen.lookups, memory_order_relaxed);
+        if (resolve_seen.links) atomic_fetch_add_explicit(&resolves.walks_through_links, 1, memory_order_relaxed);
+    }
+    return r;
+}
+
+void pinguin_vfs_lookup_report(char *out, size_t cap) {
+    uint64_t quick = atomic_exchange(&resolves.quick, 0), quick_ns = atomic_exchange(&resolves.quick_ns, 0);
+    uint64_t walks = atomic_exchange(&resolves.walks, 0), walk_ns = atomic_exchange(&resolves.walk_ns, 0);
+    uint64_t lookups = atomic_exchange(&resolves.walk_lookups, 0), links = atomic_exchange(&resolves.walks_through_links, 0);
+    out[0] = 0;
+    if (!quick && !walks) return;
+    snprintf(out, cap, "%llu in one host lookup (%.0f us each), %llu walked one name at a time (%.1f host lookups and "
+                       "%.0f us each; %llu through links)",
+             (unsigned long long)quick, quick ? (double)quick_ns / 1e3 / (double)quick : 0.0, (unsigned long long)walks,
+             walks ? (double)lookups / (double)walks : 0.0, walks ? (double)walk_ns / 1e3 / (double)walks : 0.0,
+             (unsigned long long)links);
+}
+
+static int resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]) {
     last_lookup.valid = false;
     if (!path) return -PINGUIN_EFAULT;
     if (strlen(path) >= PINGUIN_PATH_MAX) return -PINGUIN_ENAMETOOLONG;
@@ -128,9 +175,11 @@ int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int
             last_lookup.root_fd = p->root_fd;
             memcpy(last_lookup.abs, out, strlen(out) + 1);
             last_lookup.valid = true;
+            resolve_seen.quick = true;
             return 0;
         }
     }
+    resolve_seen.walked = true;
     static __thread char work[PINGUIN_PATH_MAX * 2], link_buf[PINGUIN_PATH_MAX];
     char base_store[PINGUIN_PATH_MAX], rel_store[PINGUIN_PATH_MAX];
     path_stack st = {0};
@@ -165,6 +214,7 @@ int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int
         join(&st, st.n, work);
         if (is_virtual_dir(work)) continue;
         struct stat s;
+        resolve_seen.lookups++;
         if (fstatat(p->root_fd, pinguin_vfs_host_rel(work), &s, AT_SYMLINK_NOFOLLOW) != 0) {
             if (errno == ENOENT && (last || !strcmp(work, "/dev") || pinguin_device_at(work) < 0)) {
                 if (last) break;
@@ -176,6 +226,7 @@ int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int
         }
         if (S_ISLNK(s.st_mode)) {
             if (++links > 40) { free(names_storage); return -PINGUIN_ELOOP; }
+            resolve_seen.links++;
             ssize_t n = readlinkat(p->root_fd, pinguin_vfs_host_rel(work), link_buf, sizeof(link_buf) - 1);
             if (n < 0) { int err = HOSTERR(); free(names_storage); return err; }
             link_buf[n] = '\0';

@@ -187,6 +187,9 @@ long pinguin_signal_return(pinguin_ctx *ctx) {
         if (ns < 1000000000u) {
             atomic_fetch_add(&pinguin_stats.fault_returns, 1);
             atomic_fetch_add(&pinguin_stats.fault_return_ns, ns);
+            atomic_fetch_add(&pinguin_stats.fault_return_futex_ns, t->fault_futex_ns);
+            atomic_fetch_add(&pinguin_stats.fault_return_syscall_ns, t->fault_syscall_ns);
+            atomic_fetch_add(&pinguin_stats.fault_return_syscalls, t->fault_syscalls);
         }
     }
     uint8_t *frame = (uint8_t *)(uintptr_t)ctx->sp;

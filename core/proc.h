@@ -117,6 +117,8 @@ struct pinguin_thread {
     uint64_t fault_addr;
     uint64_t faults_delivered;  // synchronous faults handed to the guest, for thread dumps
     uint64_t fault_at_ns;       // CLOCK_MONOTONIC ns of the last such fault until its handler returns, else 0
+    // Of that time, the system calls the handler made: futex waits, and the others with their count.
+    uint64_t fault_futex_ns, fault_syscall_ns, fault_syscalls;
     uint64_t fault_host_code, fault_host_pc;
     uint64_t orig_x[3];  // a syscall's first arguments as it entered (PINGUIN_NATIVE_TRACE_ERRORS)  // the host's exception code and faulting host pc, for crash logs
     bool suspend_mask_active;  // rt_sigsuspend: the frame must save the caller's mask, not the suspend mask
