@@ -32,7 +32,7 @@
 // File pages are not compressed, and when they do not fit in memory the system writes them out and reads them back:
 // anonymous memory is better while the app is far from its limit. New mappings go to the file once less than this
 // much is left under it (PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB; PINGUIN_NATIVE_FILE_MEMORY=always for every mapping).
-#define BELOW_MB 3072
+#define BELOW_MB 2048
 // The most punched out at once: the file system holds the file while it punches, and a fault on it waits that long.
 #define PUNCH_CHUNK (8ull << 20)
 

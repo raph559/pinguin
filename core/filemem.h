@@ -7,7 +7,7 @@
 // (phys_footprint); the pages of a file it maps do not count there, and the system writes them back to the file and
 // drops them when memory runs short. Large private anonymous guest mappings are therefore mapped shared from one
 // unlinked sparse file, each at file offsets never used again, and what the guest gives back is punched out of it.
-// The file only takes new mappings once less than PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB (3072) is left under the app's
+// The file only takes new mappings once less than PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB (2048) is left under the app's
 // limit, or always with PINGUIN_NATIVE_FILE_MEMORY=always; =0 turns it off. PINGUIN_NATIVE_FILE_MEMORY_DIR names the
 // folder (default $TMPDIR, /tmp).
 
