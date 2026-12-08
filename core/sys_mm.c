@@ -7,6 +7,7 @@
 #include "procs.h"
 #include "linux_abi.h"
 #include "mm.h"
+#include "dispatch.h"
 #include <stdio.h>
 #include "syscall.h"
 #include <errno.h>
@@ -1154,6 +1155,38 @@ SYS(brk) {
     return (long)want;
 }
 
+// mremap's copy into the new mapping. Linux moves the pages; here they are copied, but only the host pages written in
+// anonymous memory: one never written reads as zero, as the new mapping does. Copying them all wrote every page of a
+// mostly untouched allocation (an allocator grows a large block with mremap), and each became memory the app pays for.
+static void move_contents(struct pinguin_proc *p, uint64_t to, uint64_t from, uint64_t len) {
+    atomic_fetch_add_explicit(&pinguin_stats.mremap_bytes, len, memory_order_relaxed);
+    bool anonymous = true;
+    pthread_mutex_lock(&p->lock);
+    for (size_t i = first_after(p, from); i < p->nmaps && p->maps[i].start < from + len; i++)
+        if (!(p->maps[i].flags & PINGUIN_MAP_ANONYMOUS) || (p->maps[i].flags & PINGUIN_MAP_SHARED)) anonymous = false;
+    pthread_mutex_unlock(&p->lock);
+    uint64_t page = pinguin_host_page_size(), first = down(from), last = up(from + len);
+    size_t pages = (size_t)((last - first) / page);
+    unsigned char chunk[1024];
+    for (size_t done = 0; anonymous && done < pages;) {
+        size_t n = pages - done < sizeof(chunk) ? pages - done : sizeof(chunk);
+        uint64_t at = first + done * page;
+        if (pinguin_host_page_presence((const void *)(uintptr_t)at, n * page, chunk)) break;
+        for (size_t i = 0; i < n; i++) {
+            if (!chunk[i]) continue;
+            uint64_t lo = at + i * page, hi = lo + page;
+            if (lo < from) lo = from;
+            if (hi > from + len) hi = from + len;
+            memcpy((void *)(uintptr_t)(to + (lo - from)), (const void *)(uintptr_t)lo, hi - lo);
+            atomic_fetch_add_explicit(&pinguin_stats.mremap_copied, hi - lo, memory_order_relaxed);
+        }
+        done += n;
+        if (done == pages) return;
+    }
+    memcpy((void *)(uintptr_t)to, (const void *)(uintptr_t)from, len);
+    atomic_fetch_add_explicit(&pinguin_stats.mremap_copied, len, memory_order_relaxed);
+}
+
 SYS(mremap) {
     UNUSED_ARGS;
     struct pinguin_proc *p = PROC(ctx);
@@ -1175,7 +1208,7 @@ SYS(mremap) {
     pthread_mutex_unlock(&p->lock);
     int64_t fresh = pinguin_mm_map(p, 0, new_len, prot | PINGUIN_PROT_WRITE, PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS, -1, 0);
     if (fresh < 0) return fresh;
-    memcpy((void *)(uintptr_t)fresh, (void *)(uintptr_t)old, a1);
+    move_contents(p, (uint64_t)fresh, old, a1);
     if (!(prot & PINGUIN_PROT_WRITE)) pinguin_mm_protect(p, (uint64_t)fresh, new_len, prot);
     pinguin_mm_unmap(p, guest_old, old_len);
     return fresh;
@@ -1215,6 +1248,7 @@ SYS(madvise) {
                 return err;
             }
             pinguin_prot_note((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot), 0, "madvise");
+            atomic_fetch_add_explicit(&pinguin_stats.madvise_freed, whole_end - whole, memory_order_relaxed);
             zero_part(p, s, whole);
             zero_part(p, whole_end, e);
         } else if (whole == whole_end) {

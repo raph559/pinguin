@@ -172,6 +172,18 @@ int main(void) {
         printf("vkprobe: GPU %u: %s, Vulkan %u.%u.%u, %u device extensions, largest 2D image %u\n", i, p.deviceName,
                VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion),
                VK_API_VERSION_PATCH(p.apiVersion), device_extensions, p.limits.maxImageDimension2D);
+        // What OpenGL games are told through zink: compressed textures (without BC, Mesa keeps each S3TC texture's
+        // data in memory as well and gives the GPU the unpacked texels) and the memory a device-local heap offers.
+        VkPhysicalDeviceFeatures f;
+        vkGetPhysicalDeviceFeatures(devices[i], &f);
+        VkPhysicalDeviceMemoryProperties m;
+        vkGetPhysicalDeviceMemoryProperties(devices[i], &m);
+        unsigned long long local = 0;
+        for (uint32_t h = 0; h < m.memoryHeapCount; h++)
+            if ((m.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && m.memoryHeaps[h].size > local)
+                local = m.memoryHeaps[h].size;
+        printf("vkprobe: GPU %u: BC textures %u, ETC2 %u, ASTC %u; device-local heap %llu MiB\n", i,
+               f.textureCompressionBC, f.textureCompressionETC2, f.textureCompressionASTC_LDR, local >> 20);
     }
     int failed = !found || run_on(devices[0]);
     vkDestroyInstance(instance, NULL);

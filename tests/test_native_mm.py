@@ -312,6 +312,25 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"zero True\none page True True True\ninaccessible first True\n"
                                         b"shared kept True\n", result.stderr[-2000:])
 
+    def test_mremap_keeps_written_pages_and_zero_elsewhere(self):
+        # mremap copies only the host pages written (core/sys_mm.c move_contents): the guest's pages there, a 4 KiB one
+        # inside a larger host page among them, keep their contents; every other page reads as zero.
+        code = ("import mmap\n"
+                "N = 8 << 20\n"
+                "m = mmap.mmap(-1, N, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)\n"
+                "marks = {4096 * 5: b'a', 4096 * 700: b'b', N - 4096: b'c'}\n"
+                "for at, c in marks.items():\n"
+                "    m[at:at + 4096] = c * 4096\n"
+                "_ = m[4096 * 900:4096 * 901]\n"
+                "m.resize(2 * N)\n"
+                "ok = all(m[at:at + 4096] == c * 4096 for at, c in marks.items())\n"
+                "rest = bytearray(m[:])\n"
+                "for at in marks:\n"
+                "    rest[at:at + 4096] = bytes(4096)\n"
+                "print('kept', ok, 'zero', rest == bytes(2 * N))\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300)
+        self.assertEqual(result.stdout, b"kept True zero True\n", result.stderr[-2000:])
+
     def test_the_page_after_the_program_break_is_free(self):
         # FEX-Emu claims it at startup; iOS had put another mapping there, and FEX stopped with
         # "Couldn't allocate page after SBRK".

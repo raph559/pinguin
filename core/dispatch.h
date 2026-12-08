@@ -115,6 +115,9 @@ struct pinguin_stats {
     // request to leave, or a jump out of FEX's code that no bridge took), and faults in it.
     uint64_t native_calls, native_resumes, native_resumes_fast, native_resumes_trap;
     _Atomic uint64_t native_exits, native_kicks, native_faults;
+    // Guest memory: bytes mremap moved and, of them, the bytes it copied (pages never written are not); bytes madvise
+    // gave back (MADV_DONTNEED, MADV_FREE).
+    _Atomic uint64_t mremap_bytes, mremap_copied, madvise_freed;
 };
 extern struct pinguin_stats pinguin_stats;
 extern int pinguin_x18_raw;

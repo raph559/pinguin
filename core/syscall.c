@@ -1,6 +1,7 @@
 #include "syscall.h"
 #include "mm.h"
 #include "translate.h"
+#include "dispatch.h"
 #include "host.h"
 #include "hostcall.h"
 #include "jitpool.h"
@@ -400,6 +401,7 @@ struct report {
     uint64_t cache_rx, cache_rw, cache_size, pool_size, cache, pool, guest_other, malloc_bytes, stacks, other, total;
     uint64_t other_tags[256];
     uint64_t biggest_at, biggest_size, biggest_dirty;  // the "other" region holding the most
+    struct { uint64_t at, size, dirty; int owner; } guest_top[3];  // the guest's regions holding the most
 };
 
 static void collect_ranges(struct pinguin_proc *p, void *arg) {
@@ -453,6 +455,15 @@ static void count_region(uint64_t start, uint64_t size, uint64_t dirty, unsigned
     }
     const struct range *g = lo && r->ranges[lo - 1].end > start ? &r->ranges[lo - 1] : NULL;
     if (g) {
+        for (int i = 0; i < 3; i++) {
+            if (dirty <= r->guest_top[i].dirty) continue;
+            memmove(&r->guest_top[i + 1], &r->guest_top[i], (size_t)(2 - i) * sizeof(r->guest_top[0]));
+            r->guest_top[i].at = start;
+            r->guest_top[i].size = size;
+            r->guest_top[i].dirty = dirty;
+            r->guest_top[i].owner = g->owner;
+            break;
+        }
         if (g->owner < 0) r->guest_other += dirty;
         else if (file) r->procs[g->owner].file += dirty;
         else r->procs[g->owner].anon += dirty;
@@ -480,7 +491,7 @@ void pinguin_native_memory_report(void) {
     if (r->n > 1) qsort(r->ranges, r->n, sizeof(*r->ranges), by_start);
     pinguin_host_regions(count_region, r);
     if (r->total) {
-        char line[900];
+        char line[1200];
         size_t len = (size_t)snprintf(line, sizeof(line),
             "memory: %llu MB written or compressed: translation cache %llu of %llu, FEX code memory %llu of %llu, "
             "host malloc %llu, stacks %llu, other %llu",
@@ -509,7 +520,19 @@ void pinguin_native_memory_report(void) {
                                     (unsigned long long)(r->procs[i].file >> 20));
         }
         if (len < sizeof(line) && r->guest_other)
-            snprintf(line + len, sizeof(line) - len, " others %llu", (unsigned long long)(r->guest_other >> 20));
+            len += (size_t)snprintf(line + len, sizeof(line) - len, " others %llu", (unsigned long long)(r->guest_other >> 20));
+        // The guest's largest written regions (one allocator arena, or many small ones), and how much it gave back.
+        for (int i = 0; i < 3 && len < sizeof(line) && r->guest_top[i].dirty >= (16u << 20); i++)
+            len += (size_t)snprintf(line + len, sizeof(line) - len, "%s %llu of %llu MB at 0x%llx (pid %d)",
+                                    i ? "," : "; largest", (unsigned long long)(r->guest_top[i].dirty >> 20),
+                                    (unsigned long long)(r->guest_top[i].size >> 20),
+                                    (unsigned long long)r->guest_top[i].at,
+                                    r->guest_top[i].owner >= 0 ? r->procs[r->guest_top[i].owner].pid : 0);
+        if (len < sizeof(line))
+            snprintf(line + len, sizeof(line) - len, "; mremap moved %llu MB (copied %llu), madvise gave back %llu MB",
+                     (unsigned long long)(atomic_load(&pinguin_stats.mremap_bytes) >> 20),
+                     (unsigned long long)(atomic_load(&pinguin_stats.mremap_copied) >> 20),
+                     (unsigned long long)(atomic_load(&pinguin_stats.madvise_freed) >> 20));
         pinguin_log(first, "%s", line);
     }
     free(r->ranges);
