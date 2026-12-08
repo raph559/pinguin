@@ -1484,6 +1484,20 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
             calls += pinguin_native_hostcall_window_calls(PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i);
         }
         n += (size_t)snprintf(out + n, cap - n, " %s %.0f,", kinds[k].label, (double)calls / seconds);
+        if (strcmp(kinds[k].label, "copies") || !calls || n + 100 >= cap) continue;
+        // Which copies: a copy into a buffer a draw already read ends zink's render pass (tools/mesa/patches/0017).
+        uint64_t by[4] = {0};  // buffer to buffer, buffer to image, image to image, image to buffer
+        for (int i = 0; i < PINGUIN_VK_COUNT; i++) {
+            const char *name = pinguin_vk_functions[i].name;
+            if (strncmp(name, "vkCmdCopy", 9)) continue;
+            int kind = strstr(name, "BufferToImage") ? 1 : strstr(name, "ImageToBuffer") ? 3 :
+                       !strncmp(name, "vkCmdCopyImage", 14) ? 2 : !strncmp(name, "vkCmdCopyBuffer", 15) ? 0 : -1;
+            if (kind >= 0) by[kind] += pinguin_native_hostcall_window_calls(PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i);
+        }
+        n--;  // the comma
+        n += (size_t)snprintf(out + n, cap - n, " (buffer %.0f, buffer to image %.0f, image %.0f, image to buffer %.0f),",
+                              (double)by[0] / seconds, (double)by[1] / seconds, (double)by[2] / seconds,
+                              (double)by[3] / seconds);
     }
     uint64_t count = atomic_exchange(&passes.passes, 0), pixels = atomic_exchange(&passes.pixels, 0);
     uint64_t color_loads = atomic_exchange(&passes.color_loads, 0), color_clears = atomic_exchange(&passes.color_clears, 0);

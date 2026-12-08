@@ -1,0 +1,92 @@
+zink: give a busy buffer new storage for a partial write on an integrated GPU
+
+A partial write (glBufferSubData) to a buffer the GPU still reads went through a staging buffer and a
+copy on the GPU. When draws had already read the buffer in the batch, the copy could not be reordered
+ahead of them, so the render pass ended and the next one loaded colour and depth again. Hearts of Iron
+IV's map had about 200 passes a frame on KosmicKrisp, nearly each after a copy. With cached, coherent memory, a small buffer
+the GPU only reads is renamed instead, as a discarded whole buffer is, and the CPU copies what it held.
+
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2321,6 +2321,68 @@
+    }
+ }
+ 
++/* Pinguin: at most this much of a buffer's old contents is copied by the CPU to give it new storage (rename_buffer). */
++#define PINGUIN_RENAME_MAX (256u << 10)
++
++/* Pinguin: a partial write to a buffer the GPU still reads goes through a staging buffer and a copy on the GPU, and
++ * when draws already read the buffer in this batch, that copy cannot move ahead of them: the render pass ends for it,
++ * and the next one loads colour and depth again (Hearts of Iron IV's map: about 200 passes a frame, nearly each after a copy).
++ * On an integrated GPU with cached, coherent memory, a small buffer the GPU only reads gets new storage instead, as a
++ * discarded whole buffer does: the CPU copies what it held outside the written range, the draws already recorded keep
++ * the old storage, and the write needs no copy on the GPU. True when the buffer was renamed.
++ */
++static bool
++rename_buffer(struct zink_context *ctx, struct zink_resource *res, const struct pipe_box *box)
++{
++   static bool said;
++   struct zink_screen *screen = zink_screen(ctx->base.screen);
++   if (screen->info.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || !res->obj->host_visible ||
++       res->base.is_shared || res->base.is_user_ptr || res->real_buffer_range || res->so_valid ||
++       res->obj->modifier != DRM_FORMAT_MOD_INVALID ||
++       (screen->info.mem_props.memoryTypes[res->obj->bo->base.base.placement].propertyFlags & VK_STAGING_RAM) !=
++          VK_STAGING_RAM)
++      return false;
++   /* Idle, the write goes straight in; written by the GPU and not done yet, what it holds is not known. */
++   if (zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_RW) ||
++       !zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_WRITE))
++      return false;
++   unsigned start = res->valid_buffer_range.start, end = res->valid_buffer_range.end;
++   unsigned from = box->x, to = box->x + box->width;
++   unsigned before = start < from ? MIN2(from, end) - start : 0;
++   unsigned after = end > to ? end - MAX2(to, start) : 0;
++   if (start >= end || before + after > PINGUIN_RENAME_MAX)
++      return false;
++   struct zink_bo *old_bo = res->obj->bo;
++   uint8_t *old = zink_bo_map(screen, old_bo);
++   if (!old)
++      return false;
++   /* The batch keeps the old storage until its work is done: it stays mapped and readable for the copy. */
++   if (!invalidate_buffer(ctx, res)) {
++      zink_bo_unmap(screen, old_bo);
++      return false;
++   }
++   uint8_t *fresh = zink_bo_map(screen, res->obj->bo);
++   if (!fresh) {
++      zink_bo_unmap(screen, old_bo);
++      mesa_loge("ZINK: Pinguin could not map a renamed buffer: %u bytes of it are lost", before + after);
++      return false;
++   }
++   if (before)
++      memcpy(fresh + start, old + start, before);
++   if (after)
++      memcpy(fresh + MAX2(to, start), old + MAX2(to, start), after);
++   zink_bo_unmap(screen, res->obj->bo);
++   zink_bo_unmap(screen, old_bo);
++   util_range_add(&res->base.b, &res->valid_buffer_range, start, end);
++   if (!said) {
++      said = true;
++      mesa_logi("ZINK: Pinguin gives a busy buffer new storage for a partial write instead of copying into it on the "
++                "GPU, which would end the render pass (first: %u bytes kept of %u)", before + after,
++                res->base.b.width0);
++   }
++   return true;
++}
++
+ static void *
+ zink_buffer_map(struct pipe_context *pctx,
+                     struct pipe_resource *pres,
+@@ -2383,6 +2445,12 @@
+       }
+    }
+ 
++   if (usage & PIPE_MAP_DISCARD_RANGE && !force_discard_range &&
++       !(usage & (PIPE_MAP_DISCARD_WHOLE_RESOURCE | PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_PERSISTENT | PIPE_MAP_READ |
++                  PIPE_MAP_THREAD_SAFE | TC_TRANSFER_MAP_THREADED_UNSYNC | TC_TRANSFER_MAP_NO_INVALIDATE)) &&
++       rename_buffer(ctx, res, box))
++      usage |= PIPE_MAP_UNSYNCHRONIZED;
++
+    unsigned map_offset = box->x;
+    /* ideally never ever read or write to non-cached mem */
+    bool is_cached_mem = (screen->info.mem_props.memoryTypes[res->obj->bo->base.base.placement].propertyFlags & VK_STAGING_RAM) == VK_STAGING_RAM;
