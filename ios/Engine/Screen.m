@@ -232,6 +232,7 @@ typedef NS_ENUM(int, TouchGesture) {
     CGPoint _gestureStart;    // where the first finger landed, or the two fingers' midpoint when the second did
     CGFloat _pinchLast;       // the distance between the two fingers at the last wheel step
     CFTimeInterval _secondAt;  // when the second finger landed
+    CGPoint _aim;              // where the first finger landed: a two-finger tap right-clicks there
     unsigned _gestureSerial;  // bumped at each first finger, for the press GesturePending makes after a moment
     id<MTLDevice> _device;
     id<MTLCommandQueue> _commands;
@@ -2289,13 +2290,13 @@ static double wait_first(double total, int factor, double display) {
     });
 }
 // Touch input, as a mouse: one finger presses the left button where it lands and drags with it. A second finger that
-// lands before the first has pressed (120 ms, or a move of 10 points) makes the pair a right click when both lift
-// soon without moving. Once they move, the pair works a camera as in a map: the middle button is held from where they
+// lands before the first has pressed (400 ms held still, or a move of 10 points) makes the pair a right click where the
+// first finger landed when both lift soon without moving: a finger rests on the target and another taps beside it. Once they move, the pair works a camera as in a map: the middle button is held from where they
 // started and drags to their midpoint once it has moved 10 points (dragging a camera in most strategy and sandbox
 // games), and the pinch turns the wheel at the same time, a step up for each 12 % they spread, down for each 12 % they
 // close.
 static const CGFloat TouchSlop = 10, PinchStep = 1.12;
-static const CFTimeInterval TouchHold = 0.12, TwoFingerTap = 0.35;
+static const CFTimeInterval TouchHold = 0.4, TwoFingerTap = 0.35;
 
 static CGPoint midpoint(CGPoint a, CGPoint b) { return CGPointMake((a.x + b.x) / 2, (a.y + b.y) / 2); }
 static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
@@ -2339,7 +2340,7 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         if (_fingers.count == 1) {
             if (_gesture != GestureNone) continue;  // a finger left down after a gesture ended
             _gesture = GesturePending;
-            _gestureStart = [touch locationInView:self];
+            _gestureStart = _aim = [touch locationInView:self];
             unsigned serial = ++_gestureSerial;
             __weak Screen *weak = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(TouchHold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -2412,7 +2413,7 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
             if (_buttons) [self sendPoint:first buttons:0 edge:YES];
             break;
         case GestureTwo:
-            if (!cancelled && CACurrentMediaTime() - _secondAt < TwoFingerTap) [self clickButtons:4 at:_gestureStart];
+            if (!cancelled && CACurrentMediaTime() - _secondAt < TwoFingerTap) [self clickButtons:4 at:_aim];
             break;
         case GestureCamera:
             if (_buttons) [self sendPoint:[self panPoint] buttons:0 edge:YES];
