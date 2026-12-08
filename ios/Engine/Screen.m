@@ -2367,10 +2367,16 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
 }
 
 // A wheel step with the buttons already held kept held, so a middle drag goes on through it.
+// A wheel step comes with the middle button up: a pinch drags with it once its fingers' midpoint moves, and a game may
+// take no wheel while it drags (in Hearts of Iron IV a pinch could then zoom one way only until the fingers lifted).
+// The button goes down again where it was, so the drag goes on from there.
 - (void)wheelStep:(uint8_t)button at:(CGPoint)p {
-    uint8_t held = _buttons;
-    [self sendPoint:p buttons:held | button edge:NO];
-    if (_buttons == (held | button)) [self sendPoint:p buttons:held edge:NO];
+    uint8_t held = _buttons, dragging = held & 2;
+    if (dragging) [self sendPoint:p buttons:held & ~2 edge:NO];
+    uint8_t rest = _buttons;
+    [self sendPoint:p buttons:rest | button edge:NO];
+    if (_buttons == (rest | button)) [self sendPoint:p buttons:rest edge:NO];
+    if (dragging && _buttons == rest) [self sendPoint:p buttons:rest | 2 edge:NO];
     if (!held) {
         _hovered = p;
         _hoveredAt = CACurrentMediaTime();
