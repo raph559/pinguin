@@ -474,6 +474,24 @@ class MemoryTests(unittest.TestCase):
         # address space (core/sys_mm.c, pinguin_mm_keep_spare_low).
         self.assertIn(b"the one kept since the engine started", result.stderr)
 
+    def test_mempolicy_returns_enosys_silently(self):
+        # ARM64 mbind (235), get_mempolicy (236), set_mempolicy (237) answer -ENOSYS like a non-NUMA kernel.
+        code = (
+            "import ctypes, errno\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "libc.syscall.restype = ctypes.c_long\n"
+            "out = []\n"
+            "for nr in (235, 236, 237):\n"
+            "    ctypes.set_errno(0)\n"
+            "    r = libc.syscall(nr, 0, 0, 0, 0, 0, 0)\n"
+            "    out.append((r, ctypes.get_errno() == errno.ENOSYS))\n"
+            "print(out)\n"
+        )
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"[(-1, True), (-1, True), (-1, True)]", result.stderr)
+        self.assertNotIn(b"unimplemented syscall", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

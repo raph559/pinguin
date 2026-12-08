@@ -1276,8 +1276,14 @@ static long process_vm_rw(pinguin_ctx *ctx, int pid, uint64_t liov_addr, uint64_
 SYS(process_vm_readv) { UNUSED_ARGS; return process_vm_rw(ctx, (int)a0, a1, a2, a3, a4, a5, false); }
 SYS(process_vm_writev) { UNUSED_ARGS; return process_vm_rw(ctx, (int)a0, a1, a2, a3, a4, a5, true); }
 
+// NUMA memory policy (mbind, get_mempolicy, set_mempolicy): answered as a single-node kernel without CONFIG_NUMA.
+SYS(mempolicy) { UNUSED_ARGS; return -PINGUIN_ENOSYS; }
+
 void pinguin_sys_init_mm(void) {
     REG(222, mmap); REG(215, munmap); REG(226, mprotect); REG(214, brk); REG(216, mremap); REG(233, madvise);
     REG(228, mlock); REG(229, mlock); REG(230, mlock); REG(231, mlock); REG(227, msync); REG(232, mincore);
+    pinguin_sys_register(235, "mbind", sys_mempolicy);
+    pinguin_sys_register(236, "get_mempolicy", sys_mempolicy);
+    pinguin_sys_register(237, "set_mempolicy", sys_mempolicy);
     REG(270, process_vm_readv); REG(271, process_vm_writev);
 }

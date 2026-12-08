@@ -30,5 +30,8 @@ void pinguin_proc_park(pinguin_ctx *ctx);
 bool pinguin_snapshot_fault(uint64_t addr);
 // True while p or one of its ancestors runs in the memory of a parent frozen by fork.
 bool pinguin_proc_borrows_parent(struct pinguin_proc *p);
+struct pinguin_pipe;
+// True when a single-threaded fork child blocks reading an empty pipe whose every writer is frozen.
+bool pinguin_proc_pipe_writers_frozen(struct pinguin_proc *p, struct pinguin_pipe *pipe);
 // Stop and join timer workers before the process is freed. A successful exec keeps ITIMER_REAL.
 void pinguin_timers_release(struct pinguin_proc *p, bool exec);

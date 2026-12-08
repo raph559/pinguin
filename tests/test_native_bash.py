@@ -100,6 +100,32 @@ class BashTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 30)
         self.assertIn(b"PINGUIN fork deadlock", result.stderr)
 
+    def test_fork_pipe_deadlock_fails_fast(self):
+        # Crash handlers (such as .NET createdump) fork and read a sync byte from a pipe whose only writer is the
+        # frozen parent; Pinguin fails the read with EDEADLK immediately instead of stalling 2 seconds.
+        code = (
+            "import errno, os, time\n"
+            "r, w = os.pipe()\n"
+            "t0 = time.monotonic()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    os.close(w)\n"
+            "    try:\n"
+            "        os.read(r, 1)\n"
+            "        os._exit(99)\n"
+            "    except OSError as exc:\n"
+            "        os._exit(42 if exc.errno == errno.EDEADLK else 100 + exc.errno)\n"
+            "os.close(r)\n"
+            "_, st = os.waitpid(pid, 0)\n"
+            "dt = time.monotonic() - t0\n"
+            "os.close(w)\n"
+            "print(os.waitstatus_to_exitcode(st), dt < 1.2)\n"
+        )
+        result = bash(f"python3 -c \"{code}\"", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"42 True", result.stderr)
+        self.assertIn(b"PINGUIN fork deadlock", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

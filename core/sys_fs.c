@@ -229,8 +229,15 @@ static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, si
             if (errno != EINTR) return HOSTERR();
         }
     }
-    case PINGUIN_FILE_PIPE_READ:
-        return pinguin_pipe_read(f->pipe, buf, len, f->status_flags & PINGUIN_O_NONBLOCK);
+    case PINGUIN_FILE_PIPE_READ: {
+        bool nonblock = (f->status_flags & PINGUIN_O_NONBLOCK) != 0;
+        if (!nonblock && len > 0 && pinguin_proc_borrows_parent(PROC(ctx)) &&
+            !pinguin_pipe_poll(f->pipe, false) &&
+            pinguin_proc_pipe_writers_frozen(PROC(ctx), f->pipe)) {
+            return -PINGUIN_EDEADLK;
+        }
+        return pinguin_pipe_read(f->pipe, buf, len, nonblock);
+    }
     case PINGUIN_FILE_PROC: {
         if (f->offset >= f->synthetic_len) return 0;
         size_t n = f->synthetic_len - f->offset < len ? f->synthetic_len - f->offset : len;

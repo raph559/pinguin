@@ -11,6 +11,7 @@
 #include "loader.h"
 #include "pinguin_signal.h"
 #include "mm.h"
+#include "pipe.h"
 #include "threads.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -861,4 +862,43 @@ bool pinguin_proc_borrows_parent(struct pinguin_proc *p) {
     for (struct pinguin_proc *a = p; a; a = a->parent)
         if (a->frozen_parent) return true;
     return false;
+}
+
+struct pipe_writer_probe {
+    struct pinguin_proc *self;
+    struct pinguin_pipe *pipe;
+    bool live_writer;
+};
+
+static void check_live_pipe_writer(struct pinguin_proc *q, void *arg) {
+    struct pipe_writer_probe *pr = arg;
+    if (pr->live_writer || q == pr->self || q->state == PINGUIN_PROC_FROZEN || !q->fds) return;
+    struct pinguin_fdtable *t = q->fds;
+    pthread_mutex_lock(&t->lock);
+    for (int i = 0; i < PINGUIN_MAX_FDS; i++) {
+        struct pinguin_file *f = t->files[i];
+        if (f && f->kind == PINGUIN_FILE_PIPE_WRITE && f->pipe == pr->pipe) {
+            pr->live_writer = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&t->lock);
+}
+
+bool pinguin_proc_pipe_writers_frozen(struct pinguin_proc *p, struct pinguin_pipe *pipe) {
+    if (!pinguin_proc_borrows_parent(p) || pinguin_timer_armed(p)) return false;
+    pthread_mutex_lock(&p->lock);
+    int nthreads = p->nthreads;
+    pthread_mutex_unlock(&p->lock);
+    if (nthreads != 1) return false;
+    struct pipe_writer_probe pr = {p, pipe, false};
+    pinguin_procs_for_each(check_live_pipe_writer, &pr);
+    if (pr.live_writer) return false;
+    // Re-check after the scan in case a live writer wrote or closed its end before we visited it.
+    if (pinguin_pipe_poll(pipe, false)) return false;
+    struct pinguin_proc *frozen = p->parent;
+    while (frozen && frozen->state != PINGUIN_PROC_FROZEN) frozen = frozen->parent;
+    if (frozen) pinguin_log(p, "fork deadlock: pid %d waits while pid %d is frozen", p->pid, frozen->pid);
+    else pinguin_log(p, "fork deadlock: pid %d waits on frozen pipe writers", p->pid);
+    return true;
 }

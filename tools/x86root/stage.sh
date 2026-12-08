@@ -4,7 +4,7 @@
 # checks that every program and library in /verify (if mounted) finds what it needs there, and packs it as
 # /out/x86root.tar for the user $OWNER.
 set -euo pipefail
-PACKAGES="libc6 libgcc-s1 libstdc++6 zlib1g libx11-6 libxext6 libxcursor1 libxrandr2 libxxf86vm1 libxrender1 libxi6
+PACKAGES="libc6 libgcc-s1 libstdc++6 zlib1g libicu76 libx11-6 libxext6 libxcursor1 libxrandr2 libxxf86vm1 libxrender1 libxi6
           libxtst6 libxfixes3 libxcb1 libxau6 libxdmcp6 libbsd0 libmd0 libasound2t64 libfreetype6 libfontconfig1
           libexpat1 libpng16-16t64 libbrotli1 libbz2-1.0 libuuid1"
 # The programs the app's x86 tests run when Steam's Linux runtime is not installed (ios/Engine/PinguinEngine.m). They
@@ -73,6 +73,13 @@ for program in "$R$TOOLS"/bin/*; do
     if ! out=$(chroot "$R" /lib64/ld-linux-x86-64.so.2 --library-path "$TOOLS/lib" --list "${program#$R}" 2>&1) ||
        grep -q "not found" <<< "$out"; then
         echo "FAIL: ${program#$R} in the root:"; echo "$out"; exit 1
+    fi
+done
+# Verify ICU shared libraries resolve cleanly through the root's ld.so.cache (required by .NET / CoreCLR).
+for lib in /usr/lib/x86_64-linux-gnu/libicuuc.so.76 /usr/lib/x86_64-linux-gnu/libicui18n.so.76; do
+    if ! out=$(chroot "$R" /lib64/ld-linux-x86-64.so.2 --list "$lib" 2>&1) ||
+       grep -q "not found" <<< "$out"; then
+        echo "FAIL: $lib in the root:"; echo "$out"; exit 1
     fi
 done
 env -i PATH="$TOOLS/bin" LD_LIBRARY_PATH="$TOOLS/lib" /usr/sbin/chroot "$R" "$TOOLS/bin/bash" -c \
