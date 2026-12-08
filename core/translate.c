@@ -58,10 +58,12 @@ pinguin_page_note_fn pinguin_on_translated_page;
 // x16/x17 travel between blocks and the dispatcher in the context, never on the guest stack: guest code may run with a
 // misaligned sp (pixman's NEON functions do), and an access through a misaligned sp faults on real hardware. Every way
 // into a prologue has the context in x16 (pinguin_enter, pinguin_lookup and its variants, a check entry, a far chain's exit stub),
-// so the prologue is a single load.
+// so the prologue is two loads, one per register: the spill before it stores x16 and x17 one at a time, and a load
+// pair reading both would span two stores, which the store buffer cannot forward. It waits for both to reach the
+// cache instead, on every return, indirect branch and check entry (40-47% of the time in translated code from files).
 // MAP_BITS: the block map is reset when half full; Steam filled 2^20 slots about four times a session while the
 // translation cache never filled, and each reset translates everything again.
-enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 21, CHECK_WORDS = 16, PROLOGUE_WORDS = 1 };
+enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 21, CHECK_WORDS = 16, PROLOGUE_WORDS = 2 };
 
 void (*pinguin_translate_emit_hook)(uint32_t word);
 
@@ -411,10 +413,11 @@ static void emit_spill16(emitter *e) {
     put(e, str_x_imm(17, 16, CTX_X16 + 8));
 }
 
-// Block entry, with the context in x16: guest x16/x17 come back from it.
+// Block entry, with the context in x16: guest x16/x17 come back from it, x16 last as it is the base.
 static void emit_prologue(emitter *e) {
     uint32_t start = e->n;
-    put(e, 0xa9400000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (16 << 5) | 16);  // ldp x16, x17, [x16, #x16]
+    put(e, ldr_x_imm(17, 16, CTX_X16 + 8));
+    put(e, ldr_x_imm(16, 16, CTX_X16));
     if (e->n - start != PROLOGUE_WORDS) abort();
 }
 
@@ -642,7 +645,8 @@ static void emit_self_check(emitter *e, const uint32_t *words, uint32_t insns) {
         uint32_t at = e->n;
         emit_ctx(e, 17);
         put(e, ldr_x_imm(15, 17, CTX_TMP_C));
-        put(e, 0xa9400000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (17 << 5) | 16);  // ldp x16, x17, [x17, #x16]
+        put(e, ldr_x_imm(16, 17, CTX_X16));  // one load per register, as in the prologue
+        put(e, ldr_x_imm(17, 17, CTX_X16 + 8));
         if (!changed) { put(e, b_to(here(e), body)); continue; }
         stub_ref(e, PINGUIN_EXIT_STALE, e->guest_pc);
         uint32_t *code = (uint32_t *)rw_of(e->start_rx);
