@@ -52,10 +52,10 @@ class RuntimeRootTests(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def assemble(self, manifest):
+    def assemble(self, manifest, *extra):
         with gzip.open(self.platform / "usr-mtree.txt.gz", "wt") as out:
             out.write(manifest)
-        return subprocess.run([self.tool, self.platform, self.root], capture_output=True, text=True, timeout=60)
+        return subprocess.run([self.tool, self.platform, self.root, *extra], capture_output=True, text=True, timeout=60)
 
     def test_builds_the_listed_tree(self):
         result = self.assemble(MANIFEST)
@@ -82,6 +82,25 @@ class RuntimeRootTests(unittest.TestCase):
                 self.assertIn("unexpected manifest entry", result.stderr)
                 self.assertFalse((Path(self.dir.name) / "escape").exists())
                 subprocess.run(["rm", "-rf", self.root], check=True)
+
+    def test_adds_the_libraries_the_runtime_lacks(self):
+        libs = Path(self.dir.name) / "extra/usr/lib/x86_64-linux-gnu"
+        libs.mkdir(parents=True)
+        (libs / "libdemo.so.1.2").write_text("other")  # the runtime has this name: kept as it is
+        (libs / "libdemo.so.1.5").write_text("newer")  # another version of a library the runtime has (libdemo.so.1)
+        (libs / "libGLU.so.1.3.1").write_text("glu")
+        os.symlink("libGLU.so.1.3.1", libs / "libGLU.so.1")
+        (libs / "notes.txt").write_text("not a library")
+        (libs / "pulseaudio").mkdir()
+        result = self.assemble(MANIFEST, libs.parents[2])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"added 2: (libGLU.so.1, libGLU.so.1.3.1|libGLU.so.1.3.1, libGLU.so.1)\n")
+        usr = self.root / "usr/lib/x86_64-linux-gnu"
+        self.assertEqual((usr / "libdemo.so.1.2").read_text(), "demo")
+        self.assertEqual(os.readlink(usr / "libGLU.so.1"), "libGLU.so.1.3.1")
+        self.assertEqual((usr / "libGLU.so.1").read_text(), "glu")
+        self.assertFalse((usr / "notes.txt").exists())
+        self.assertFalse((usr / "libdemo.so.1.5").exists())
 
     def test_reports_a_missing_file(self):
         result = self.assemble("#mtree\n./bin type=dir\n./bin/gone type=file mode=755 size=9\n")

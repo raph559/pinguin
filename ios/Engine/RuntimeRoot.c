@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "RuntimeRoot.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -162,17 +163,85 @@ int runtime_root_assemble(const char *platform, const char *dest, runtime_counts
     return result;
 }
 
+int runtime_root_add_missing(const char *extra, const char *dest, char *added, size_t added_cap, char *error,
+                             size_t cap) {
+    static const char libs[] = "usr/lib/x86_64-linux-gnu";
+    char from[PATH_CAP], to[PATH_CAP], link[PATH_CAP];
+    if (added_cap) added[0] = 0;
+    snprintf(from, sizeof(from), "%s/%s", extra, libs);
+    DIR *dir = opendir(from);
+    if (!dir) return fail(error, cap, "cannot open %s: %s", from, strerror(errno));
+    // First the names to add, all decided on DEST as the runtime made it: a library whose name up to its major version
+    // (libSDL2-2.0.so.0 for libSDL2-2.0.so.0.3200.4) DEST has is the runtime's to give, in whatever version it has.
+    size_t listed = 0, list_cap = 4096;
+    char *list = malloc(list_cap);
+    if (!list) { closedir(dir); return fail(error, cap, "out of memory"); }
+    for (struct dirent *entry; (entry = readdir(dir));) {
+        const char *name = entry->d_name, *so = strstr(name, ".so");
+        if (strncmp(name, "lib", 3) || !so) continue;
+        size_t key = so[3] == '.' ? (size_t)(so + 4 - name) + strcspn(so + 4, ".") : strlen(name);
+        struct stat st;
+        snprintf(to, sizeof(to), "%s/%s/%.*s", dest, libs, (int)key, name);
+        if (!lstat(to, &st)) continue;
+        size_t length = strlen(name) + 1;
+        if (listed + length > list_cap) {
+            char *grown = realloc(list, list_cap *= 2);
+            if (!grown) { free(list); closedir(dir); return fail(error, cap, "out of memory"); }
+            list = grown;
+        }
+        memcpy(list + listed, name, length);
+        listed += length;
+    }
+    closedir(dir);
+    int count = 0;
+    runtime_counts unused = {0};
+    for (size_t at = 0; at < listed; at += strlen(list + at) + 1) {
+        const char *name = list + at;
+        struct stat st;
+        snprintf(to, sizeof(to), "%s/%s/%s", dest, libs, name);
+        if (!lstat(to, &st)) continue;
+        snprintf(from, sizeof(from), "%s/%s/%s", extra, libs, name);
+        if (lstat(from, &st)) continue;
+        if (S_ISLNK(st.st_mode)) {
+            ssize_t n = readlink(from, link, sizeof(link) - 1);
+            if (n >= 0) link[n] = 0;
+            if (n < 0 || symlink(link, to)) { count = fail(error, cap, "link %s: %s", name, strerror(errno)); break; }
+        } else if (S_ISREG(st.st_mode)) {
+            if (place_file(from, to, &unused) || chmod(to, st.st_mode & 0777)) {
+                count = fail(error, cap, "file %s: %s", name, strerror(errno));
+                break;
+            }
+        } else {
+            continue;
+        }
+        count++;
+        size_t used = strlen(added);
+        if (used + strlen(name) + 3 < added_cap) snprintf(added + used, added_cap - used, "%s%s", used ? ", " : "", name);
+    }
+    free(list);
+    return count;
+}
+
 #ifdef RUNTIME_ROOT_TOOL  // tests/test_runtime_root.py builds this on the PC
+// runtime-root PLATFORM DEST [EXTRA]
 int main(int argc, char **argv) {
     runtime_counts counts;
-    char error[PATH_CAP * 2];
-    if (argc != 3) return 2;
+    char error[PATH_CAP * 2], added[PATH_CAP * 4];
+    if (argc != 3 && argc != 4) return 2;
     if (runtime_root_assemble(argv[1], argv[2], &counts, error, sizeof(error))) {
         fprintf(stderr, "%s\n", error);
         return 1;
     }
     printf("%u directories, %u links, %u files, %u copied\n", counts.directories, counts.links, counts.files,
            counts.copied);
+    if (argc == 4) {
+        int n = runtime_root_add_missing(argv[3], argv[2], added, sizeof(added), error, sizeof(error));
+        if (n < 0) {
+            fprintf(stderr, "%s\n", error);
+            return 1;
+        }
+        printf("added %d: %s\n", n, added);
+    }
     return 0;
 }
 #endif

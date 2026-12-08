@@ -126,7 +126,7 @@ Guest Mesa draws desktop OpenGL on the Vulkan above with its zink driver, so it 
 
 ## Graphics for x86 programs
 
-64-bit (`x86-64`) and 32-bit (`i386`) programs reach the same Mesa and Vulkan libraries through FEX's thunks (`HostThunks`, `HostThunks_32`, `GuestThunks`, `GuestThunks_32`), which `tools/fex/build-fex.sh` builds with pointer translation below 4 GiB. x86 programs that don't come from Steam (Java, Minecraft) load their libraries from Pinguin's own x86 root (`/opt/pinguin/x86root`, made from Debian's packages by `tools/x86root`). Steam games use the root assembled from Steam Linux Runtime 4.
+64-bit (`x86-64`) and 32-bit (`i386`) programs reach the same Mesa and Vulkan libraries through FEX's thunks (`HostThunks`, `HostThunks_32`, `GuestThunks`, `GuestThunks_32`), which `tools/fex/build-fex.sh` builds with pointer translation below 4 GiB. x86 programs that don't come from Steam (Java, Minecraft) load their libraries from Pinguin's own x86 root (`/opt/pinguin/x86root`, made from Debian's packages by `tools/x86root`). Steam games use the root assembled from Steam Linux Runtime 4 once `appmanifest_4183110.acf` says it is fully installed, with the libraries of Pinguin's root it lacks added, and Pinguin's root until then. The OpenGL thunk answers for `libGL.so.1` and for GLVND's `libGLX.so.0` and `libOpenGL.so.0`, and the Vulkan thunk for `libvulkan.so.1`, whatever the root has under those names.
 
 ## Running FEX's code natively
 

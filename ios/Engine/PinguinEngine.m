@@ -45,6 +45,8 @@ static NSString *const FEXRootPath = @"/home/deck/.fexroot";
 static NSString *const X86RootPath = @"/opt/pinguin/x86root";
 static NSString *const X86ToolsPath = @"/opt/pinguin/x86root/opt/tests";
 static NSString *const SteamRuntimePath = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
+// Steam's record of that runtime's install (app 4183110), with its state.
+static NSString *const SteamRuntimeManifest = @"/home/deck/.local/share/Steam/steamapps/appmanifest_4183110.acf";
 // The crash reporter preloaded into x86 programs (selftest/x86crash.c).
 static NSString *const X86CrashPreload = @"FEX_ENV=LD_PRELOAD=/opt/pinguin/x86/crash.so";
 static NSString *const SteamPath = @"/home/deck/.local/share/Steam";
@@ -677,8 +679,27 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     if (jit[0]) [self emit:@(jit)];
 }
 
-// The newest platform of Steam's Linux runtime 4 on the device, or nil before Steam has installed it.
+// The StateFlags of Steam's Linux runtime 4 in its app manifest, or -1 without one.
+static long steam_runtime_state(NSURL *root) {
+    NSString *acf = [NSString stringWithContentsOfFile:[root.path stringByAppendingString:SteamRuntimeManifest]
+                                              encoding:NSUTF8StringEncoding error:NULL];
+    if (!acf) return -1;
+    NSRegularExpression *flags = [NSRegularExpression regularExpressionWithPattern:@"\"StateFlags\"\\s+\"([0-9]+)\""
+                                                                           options:0 error:NULL];
+    NSTextCheckingResult *match = [flags firstMatchInString:acf options:0 range:NSMakeRange(0, acf.length)];
+    return match ? [acf substringWithRange:[match rangeAtIndex:1]].integerValue : -1;
+}
+
+// Whether every file of the runtime is in place: fully installed (4), with nothing being written, checked or found
+// missing. An update Steam has not started yet (2) leaves the files as they were. A download written in place and
+// interrupted leaves 1026 (started, required), and its files part old, part new.
+static BOOL steam_runtime_complete(long flags) {
+    return flags >= 0 && (flags & 4) && !(flags & ~(2L | 4 | 8 | 16 | 64));
+}
+
+// The newest platform of Steam's Linux runtime 4 on the device, or nil while it is not completely installed.
 - (NSString *)steamRuntimePlatform:(NSURL *)root {
+    if (!steam_runtime_complete(steam_runtime_state(root))) return nil;
     NSString *platform = nil;
     for (NSString *name in [NSFileManager.defaultManager
              contentsOfDirectoryAtPath:[root.path stringByAppendingString:SteamRuntimePath] error:nil])
@@ -694,13 +715,20 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *platform = [self steamRuntimePlatform:root];
     if (!platform) {
-        [self emit:@"FAIL x86 root: Steam's Linux runtime is not installed (it comes with the first PC game)"];
+        [self emit:[NSString stringWithFormat:@"FAIL x86 root: Steam's Linux runtime is not completely installed "
+                                              @"(StateFlags %ld)", steam_runtime_state(root)]];
         return NO;
     }
     [self emit:[NSString stringWithFormat:@"x86 libraries from %@", platform]];
     NSString *dir = [root.path stringByAppendingString:rootfs];
     NSString *stamp = [dir stringByAppendingPathComponent:@".assembled"];
-    if ([[NSString stringWithContentsOfFile:stamp encoding:NSUTF8StringEncoding error:NULL] isEqualToString:platform]) {
+    // What it was made from: the platform, and the libraries of Pinguin's x86 root (its loader cache lists them).
+    NSString *extra = [root.path stringByAppendingString:X86RootPath];
+    NSData *cache = [NSData dataWithContentsOfFile:[extra stringByAppendingString:@"/etc/ld.so.cache"]];
+    uint64_t hash = 0xcbf29ce484222325ull;  // FNV-1a
+    for (NSUInteger i = 0; i < cache.length; i++) hash = (hash ^ ((const uint8_t *)cache.bytes)[i]) * 0x100000001b3ull;
+    NSString *made = [NSString stringWithFormat:@"%@ x86root %016llx", platform, (unsigned long long)hash];
+    if ([[NSString stringWithContentsOfFile:stamp encoding:NSUTF8StringEncoding error:NULL] isEqualToString:made]) {
         [self emit:@"x86 root: already assembled"];
         return YES;
     }
@@ -717,8 +745,17 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
         [self emit:[NSString stringWithFormat:@"FAIL x86 root: %s", error]];
         return NO;
     }
+    // Games made for Steam's older runtime link a few libraries runtime 4 left out; Pinguin's x86 root has some.
+    char added[2048];
+    int count = runtime_root_add_missing(extra.fileSystemRepresentation, fresh.fileSystemRepresentation, added,
+                                         sizeof(added), error, sizeof(error));
+    if (count < 0) {
+        [self emit:[NSString stringWithFormat:@"FAIL x86 root: %s", error]];
+        return NO;
+    }
+    if (count) [self emit:[NSString stringWithFormat:@"x86 root: %d libraries from Pinguin's x86 root: %s", count, added]];
     NSError *problem = nil;
-    if (![platform writeToFile:[fresh stringByAppendingPathComponent:@".assembled"] atomically:NO
+    if (![made writeToFile:[fresh stringByAppendingPathComponent:@".assembled"] atomically:NO
                       encoding:NSUTF8StringEncoding error:&problem] ||
         ![files moveItemAtPath:fresh toPath:dir error:&problem]) {
         [self emit:[NSString stringWithFormat:@"FAIL x86 root: %@", problem.localizedDescription]];
@@ -1803,15 +1840,20 @@ static void guest_unix_accept(int fd, void *block) {
         [self emit:@"Steam x86: FEX could not be set up (ARM64 only)"];
         return YES;
     }
-    NSString *runtimeDir = [prepared.path stringByAppendingString:
-                            @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4"];
-    BOOL hasSLR4 = NO;
-    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:runtimeDir error:nil])
-        if ([name hasPrefix:@"steamrt4_platform_"]) { hasSLR4 = YES; break; }
-    BOOL assembled = hasSLR4 && [self prepareFEXRoot:prepared path:FEXRootPath];
+    BOOL installed = [self steamRuntimePlatform:prepared] != nil;
+    BOOL assembled = installed && [self prepareFEXRoot:prepared path:FEXRootPath];
     NSArray<NSString *> *fexEnv = assembled ? [self fexEnvironment] : with_x86_root([self fexEnvironment]);
-    if (!assembled)
-        [self emit:@"Steam x86 root: SteamLinuxRuntime_4 not installed yet; using bundled x86root"];
+    if (!assembled) {
+        // steam/x86-exec takes the assembled root whenever it is there: one from an earlier version of the runtime
+        // goes too, so games use the same root as FEXServer.
+        [NSFileManager.defaultManager removeItemAtPath:[prepared.path stringByAppendingString:FEXRootPath] error:nil];
+        if (installed)
+            [self emit:@"Steam x86 root: SteamLinuxRuntime_4 could not be assembled; using bundled x86root"];
+        else
+            [self emit:[NSString stringWithFormat:@"Steam x86 root: SteamLinuxRuntime_4 not installed yet "
+                                                  @"(StateFlags %ld); using bundled x86root",
+                                                  steam_runtime_state(prepared)]];
+    }
     [self startFEXServer:prepared env:fexEnv group:dispatch_group_create()];
     // Transparent x86/x86-64 binfmt_misc + compat-tool redirect so Steam -> Play runs unmodified
     // games (both SteamLinuxRuntime_* and "native") through Pinguin's FEX, KosmicKrisp and Zink.
