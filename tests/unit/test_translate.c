@@ -267,6 +267,59 @@ PINGUIN_TEST(chaining) {
     PINGUIN_EXPECT_EQ(last_x0, 5050);
 }
 
+// Conditional branches leave the block where taken and the block goes on past them: tbz, b.cond and cbz, each taken
+// and not, and chained on the second run.
+PINGUIN_TEST(side_exits) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800000,  // mov x0, #0
+        0xd28000c1,  // mov x1, #6
+        0x36000061,  // L: tbz w1, #0, even
+        0x91002800,  // add x0, x0, #10
+        0x14000002,  // b next
+        0x91000400,  // even: add x0, x0, #1
+        0xf1000421,  // next: subs x1, x1, #1
+        0x54ffff61,  // b.ne L
+        0xb4000060,  // cbz x0, bad
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        0xd2800c60,  // bad: mov x0, #99
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    uint32_t *code = guest_code(words, 14);
+    run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 33);
+    uint64_t before = pinguin_stats.lookup_exits;
+    run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 33);
+    PINGUIN_EXPECT_EQ(pinguin_stats.lookup_exits - before, 0);
+}
+
+// x2 is written past the loop's side exit, and read where that exit goes: it is live on entry, so the loop's check
+// entry must not take it for the context (emit_fast_check).
+PINGUIN_TEST(written_past_side_exit_is_live) {
+    setup();
+    static const uint32_t words[] = {
+        0xd28000e2,  // mov x2, #7
+        0xd2800061,  // mov x1, #3
+        0xd2800000,  // mov x0, #0
+        0xb40000a1,  // L: cbz x1, out
+        0xd2800022,  // mov x2, #1
+        0x8b020000,  // add x0, x0, x2
+        0xd1000421,  // sub x1, x1, #1
+        0x17fffffc,  // b L
+        0x8b020000,  // out: add x0, x0, x2
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    uint32_t *code = guest_code(words, 11);
+    run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 4);
+    run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 4);
+}
+
 PINGUIN_TEST(indirect_calls) {
     setup();
     static const uint32_t words[] = {

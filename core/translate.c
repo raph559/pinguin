@@ -353,6 +353,7 @@ typedef struct {
     uint64_t guest_pc;         // first guest instruction of the block
     bool checked;              // from a page left writable: the block checks its guest code on entry
     uint64_t guard;            // the check's first word that retiring replaces (checked blocks)
+    unsigned side_exits;       // conditional branches the block went on past
 } emitter;
 
 // Instructions go through put(); exit records and literals are data written in place.
@@ -378,6 +379,25 @@ static void emit_mov(emitter *e, unsigned rd, uint64_t value) {
 static inline uint32_t ldr_x_imm(unsigned rt, unsigned rn, unsigned off) { return 0xf9400000u | ((off / 8) << 10) | (rn << 5) | rt; }
 static inline uint32_t str_x_imm(unsigned rt, unsigned rn, unsigned off) { return 0xf9000000u | ((off / 8) << 10) | (rn << 5) | rt; }
 static inline uint32_t b_to(uint64_t from, uint64_t to) { return 0x14000000u | (uint32_t)(((int64_t)(to - from) >> 2) & 0x3ffffff); }
+
+// Exit sites are a b, or a b.cond or cbz/cbnz (a side exit, whose 19-bit offset reaches 1 MiB either way).
+static inline bool conditional_site(uint32_t w) { return (w & 0xfc000000u) != 0x14000000u; }
+
+static inline bool site_reaches(uint32_t w, uint64_t from, uint64_t to) {
+    int64_t off = (int64_t)(to - from), reach = conditional_site(w) ? 1ll << 20 : branch_range;
+    return off > -reach && off < reach;
+}
+
+// The site's word sent from `from` to `to`, its kind and condition kept.
+static inline uint32_t site_to(uint32_t w, uint64_t from, uint64_t to) {
+    if (!conditional_site(w)) return b_to(from, to);
+    return (w & ~(0x7ffffu << 5)) | (uint32_t)((((int64_t)(to - from) >> 2) & 0x7ffff) << 5);
+}
+
+// Where a conditional site's word branches.
+static inline uint64_t site_target(uint32_t w, uint64_t at) {
+    return at + (uint64_t)(((int64_t)(int32_t)(w << 8) >> 13) * 4);
+}
 
 // Loads the guest context pointer into reg.
 static void emit_ctx(emitter *e, unsigned reg) {
@@ -474,13 +494,17 @@ static void x18_end(emitter *e, unsigned s, unsigned c) {
     put(e, ldr_x_imm(c, c, CTX_TMP_C));
 }
 
-static void stub_ref(emitter *e, uint32_t reason, uint64_t pc) {
+// An exit through a stub: word is the site's branch (b, or a b.cond or cbz/cbnz for a side exit), patched in
+// finish_block to reach the stub.
+static void stub_site(emitter *e, uint32_t reason, uint64_t pc, uint32_t word) {
     e->stubs[e->nstubs].site = e->n;
     e->stubs[e->nstubs].reason = reason;
     e->stubs[e->nstubs].pc = pc;
     e->nstubs++;
-    put(e, 0x14000000u);  // patched below to branch to the stub
+    put(e, word);
 }
+
+static void stub_ref(emitter *e, uint32_t reason, uint64_t pc) { stub_site(e, reason, pc, 0x14000000u); }
 
 // A guest call (bl, blr) returning to ret_pc, before x30 gets ret_pc: a host bl over a landing, so the host's return
 // predictor expects the callee's return there, where pinguin_lookup_ret's ret goes (landing_for). The landing is entered as a
@@ -537,13 +561,6 @@ static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     put(e, 0xd61f0220u);  // br x17
 }
 
-// Conditional branch with its condition register already in place: cond word jumps 8 bytes ahead.
-static void emit_cond_exits(emitter *e, uint32_t cond_word, uint64_t fall, uint64_t taken) {
-    put(e, cond_word);
-    stub_ref(e, PINGUIN_EXIT_LOOKUP, fall);
-    stub_ref(e, PINGUIN_EXIT_LOOKUP, taken);
-}
-
 // The check entry precedes the prologue: backward chained branches enter here, so loops leave translated code
 // when the thread is asked to (signal delivery, exit_group, cache reset). Guest x16/x17 are live on entry.
 static void emit_check_entry(emitter *e) {
@@ -585,8 +602,8 @@ static void emit_fast_check(emitter *e, unsigned r) {
 }
 
 // The general registers an instruction reads, and those it writes whole, as far as the translator knows; one it does
-// not know reads every register it names. Instructions that end a block (branches, svc) are never asked about a
-// register they do not name: by then the register was seen, or it is not known dead.
+// not know reads every register it names. Branches and svc are never asked about a register they do not name: by then
+// the register was seen, or it is not known dead, as nothing past a branch is taken as dead.
 static void reads_writes(uint32_t w, uint32_t *reads, uint32_t *writes) {
     a64_insn i = a64_decode(w);
     *writes = 0;
@@ -677,7 +694,10 @@ static void finish_block(emitter *e) {
         uint64_t stub = here(e);
         bool has_site = e->stubs[k].site != UINT32_MAX;
         uint64_t site_rx = has_site ? e->start_rx + (uint64_t)e->stubs[k].site * 4 : 0;
-        if (has_site) *((uint32_t *)rw_of(e->start_rx) + e->stubs[k].site) = b_to(site_rx, stub);
+        if (has_site) {
+            uint32_t *site = (uint32_t *)rw_of(e->start_rx) + e->stubs[k].site;
+            *site = site_to(*site, site_rx, stub);
+        }
         else e->self_stub = stub;
         emit_spill16(e);
         if (!has_site) e->self_stub_saved = here(e);
@@ -811,18 +831,22 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         stub_ref(e, PINGUIN_EXIT_LOOKUP, pc + (uint64_t)i.imm);
         *end = true;
         break;
+    // A conditional branch leaves the block where the guest takes it, and the block goes on with the instruction after
+    // it: code that falls through runs on in line instead of jumping to another block. b.cond and cbz/cbnz go to their
+    // exit themselves (and once chained, to their target when it is within 1 MiB); tbz/tbnz, which reach 32 KiB,
+    // skip over a b when the guest does not branch.
     case A64_BCOND:
         if (i.cond >= 14) {  // always
             stub_ref(e, PINGUIN_EXIT_LOOKUP, pc + (uint64_t)i.imm);
+            *end = true;
         } else {
-            emit_cond_exits(e, 0x54000040u | i.cond, pc + 4, pc + (uint64_t)i.imm);
+            stub_site(e, PINGUIN_EXIT_LOOKUP, pc + (uint64_t)i.imm, 0x54000000u | i.cond);
+            e->side_exits++;
         }
-        *end = true;
         break;
     case A64_CBZ:
     case A64_TBZ: {
         uint32_t keep = i.kind == A64_CBZ ? 0xff00001fu : 0xfff8001fu;
-        uint32_t cond = (w & keep) | (2u << 5);
         if (i.rt == 18 && !pinguin_x18_raw) {
             unsigned s = 9, c = 10;
             x18_begin(e, s, c);
@@ -832,10 +856,15 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
             stub_ref(e, PINGUIN_EXIT_LOOKUP, pc + 4);
             x18_end(e, s, c);
             stub_ref(e, PINGUIN_EXIT_LOOKUP, pc + (uint64_t)i.imm);
+            *end = true;
+        } else if (i.kind == A64_CBZ) {
+            stub_site(e, PINGUIN_EXIT_LOOKUP, pc + (uint64_t)i.imm, w & keep);
+            e->side_exits++;
         } else {
-            emit_cond_exits(e, cond, pc + 4, pc + (uint64_t)i.imm);
+            put(e, ((w & keep) ^ (1u << 24)) | (2u << 5));  // the opposite test, over the exit
+            stub_ref(e, PINGUIN_EXIT_LOOKUP, pc + (uint64_t)i.imm);
+            e->side_exits++;
         }
-        *end = true;
         break;
     }
     case A64_BR:
@@ -888,6 +917,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     e->self_stub = e->self_stub_saved = 0;
     e->checked = false;
     e->guard = 0;
+    e->side_exits = 0;
     e->start_rx = rx_now();
     e->guest_pc = guest_pc;
     emit_check_entry(e);
@@ -915,12 +945,14 @@ static uint64_t translate_locked(uint64_t guest_pc) {
             if (pinguin_on_translated_page && pinguin_on_translated_page(protected_page)) e->checked = true;
         }
         uint32_t w = *(const uint32_t *)(uintptr_t)pc, before = e->n;
+        bool past_exit = e->side_exits;
         translate_insn(e, pc, w, &end);
         words = words * 0x100000001b3u ^ w;
         guest_words[insns] = w;
         uint32_t reads, writes;
         reads_writes(w, &reads, &writes);
-        dead |= writes & ~reads & ~named;
+        // A register written only past a side exit may be read where that exit goes: not dead on entry.
+        if (!past_exit) dead |= writes & ~reads & ~named;
         named |= reads | writes;
         counts[MAX_BLOCK_INSNS + insns] = insn_kind(w);
         counts[insns++] = (uint8_t)(e->n - before);
@@ -1032,9 +1064,14 @@ bool pinguin_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
         // block that checks its guest code, as its body comes after the check.
         bool backward = guest_target <= source;
         uint64_t body = backward || checks(entry) ? entry - CHECK_WORDS * 4 : entry + PROLOGUE_WORDS * 4;
-        int64_t off = (int64_t)(body - site);
-        if (off > -branch_range && off < branch_range) {
-            __atomic_store_n((uint32_t *)rw_of(site), b_to(site, body), __ATOMIC_RELEASE);
+        uint32_t word = *(const uint32_t *)rw_of(site);
+        if (conditional_site(word) && !site_reaches(word, site, body)) {
+            // A side exit too far for its condition: its stub, reached from that site alone, takes the jump instead.
+            site = site_target(word, site);
+            word = 0x14000000u;
+        }
+        if (site_reaches(word, site, body)) {
+            __atomic_store_n((uint32_t *)rw_of(site), site_to(word, site, body), __ATOMIC_RELEASE);
             pinguin_host_jit_flush((void *)(uintptr_t)site, 4);
         } else {
             // Too far for B. The exit stub (already spilling x16/x17, leaving x16 = context) jumps to its record's
