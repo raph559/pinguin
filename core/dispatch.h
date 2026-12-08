@@ -118,6 +118,9 @@ struct pinguin_stats {
     // Guest memory: bytes mremap moved and, of them, the bytes it copied (pages never written are not); bytes madvise
     // gave back (MADV_DONTNEED, MADV_FREE).
     _Atomic uint64_t mremap_bytes, mremap_copied, madvise_freed;
+    // Anonymous memory the guest mapped (and of it, at a fixed address) and unmapped; what MADV_DONTNEED/MADV_FREE asked
+    // to give back; zeros the layer wrote for the guest into host pages shared by several ranges.
+    _Atomic uint64_t mmap_anon, mmap_anon_fixed, munmap_bytes, madvise_asked, zeros_written;
 };
 extern struct pinguin_stats pinguin_stats;
 extern int pinguin_x18_raw;

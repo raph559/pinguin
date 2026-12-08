@@ -572,6 +572,8 @@ static uint64_t linux_va_top(void) {
     return size;
 }
 
+static bool page_untouched(struct pinguin_proc *p, uint64_t pg);
+
 int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
     if (!len) return -PINGUIN_EINVAL;
     uint64_t page = pinguin_mm_page();
@@ -695,9 +697,20 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
             pthread_mutex_unlock(&p->lock);
             return e;
         }
+        // The interior was just mapped and reads as zero: only the kept edge pages may hold old bytes. Zeroing the
+        // whole range wrote every page of a large mapping placed next to another, where Linux writes none.
         if (keep_first) pinguin_mprotect((void *)(uintptr_t)start, page, PROT_READ | PROT_WRITE);
         if (keep_last) pinguin_mprotect((void *)(uintptr_t)(end - page), page, PROT_READ | PROT_WRITE);
-        memset((void *)(uintptr_t)lo, 0, hi - lo);
+        if (keep_first && !page_untouched(p, start)) {
+            uint64_t e = start + page < hi ? start + page : hi;
+            memset((void *)(uintptr_t)lo, 0, e - lo);
+            atomic_fetch_add_explicit(&pinguin_stats.zeros_written, e - lo, memory_order_relaxed);
+        }
+        if (keep_last && !(keep_first && end - page == start) && !page_untouched(p, end - page)) {
+            uint64_t s = end - page > lo ? end - page : lo;
+            memset((void *)(uintptr_t)s, 0, hi - s);
+            atomic_fetch_add_explicit(&pinguin_stats.zeros_written, hi - s, memory_order_relaxed);
+        }
         for (uint64_t done = 0; !anon && done < len;) {
             ssize_t n = pread(host_fd, (char *)(uintptr_t)lo + done, len - done, (off_t)(offset + done));
             if (n <= 0) break;
@@ -708,6 +721,8 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         if (keep_first) apply_page_prot(p, start);
         if (keep_last) apply_page_prot(p, end - page);
         pthread_mutex_unlock(&p->lock);
+        if (anon) atomic_fetch_add_explicit(&pinguin_stats.mmap_anon_fixed, hi - lo, memory_order_relaxed);
+        if (anon) atomic_fetch_add_explicit(&pinguin_stats.mmap_anon, hi - lo, memory_order_relaxed);
         pinguin_watch_range_changed(lo, hi, true, prot);
         return (int64_t)(in_low ? lo - p->low_base : lo);
     }
@@ -792,6 +807,10 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     }
     coalesce(p, lo, hi);
     pthread_mutex_unlock(&p->lock);
+    if (anon) {
+        atomic_fetch_add_explicit(&pinguin_stats.mmap_anon, hi - lo, memory_order_relaxed);
+        if (fixed) atomic_fetch_add_explicit(&pinguin_stats.mmap_anon_fixed, hi - lo, memory_order_relaxed);
+    }
     if (fixed) pinguin_watch_range_changed(lo, hi, true, prot);
     // Said aloud: a fault past FEX's return stack looks the same whether or not the walls were placed.
     if (lead && !keep_offset)
@@ -807,6 +826,7 @@ int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
     pthread_mutex_lock(&p->lock);
     if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }
+    atomic_fetch_add_explicit(&pinguin_stats.munmap_bytes, hi - lo, memory_order_relaxed);
     // Host pages wholly inside the range lose every guest range: release the ones the guest owns. The rest of the
     // address space belongs to the layer, and inherited ranges belong to a frozen parent.
     uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
@@ -1216,9 +1236,20 @@ SYS(mremap) {
 
 // Zeroes [lo, hi), which lies within one host page that other memory shares (4 KiB guest pages on 16 KiB host
 // pages). The page is made writable first, so this never faults while the process lock is held.
+// Caller holds p->lock. Whether a host page holds only anonymous memory and was never written: it reads as zero, and
+// writing zeros there would make it memory the app pays for (Linux gives such a page nothing).
+static bool page_untouched(struct pinguin_proc *p, uint64_t pg) {
+    unsigned char present[1];
+    if (pinguin_mm_page() != (uint64_t)getpagesize()) return false;  // a simulated large page spans several
+    if (pinguin_host_page_presence((const void *)(uintptr_t)pg, (size_t)pinguin_mm_page(), present)) return false;
+    return !present[0] && page_holds(p, pg).plain;
+}
+
 static void zero_part(struct pinguin_proc *p, uint64_t lo, uint64_t hi) {
     if (lo >= hi) return;
     uint64_t pg = down(lo);
+    if (page_untouched(p, pg)) return;
+    atomic_fetch_add_explicit(&pinguin_stats.zeros_written, hi - lo, memory_order_relaxed);
     pinguin_mprotect((void *)(uintptr_t)pg, pinguin_mm_page(), PROT_READ | PROT_WRITE);
     memset((void *)(uintptr_t)lo, 0, hi - lo);
     apply_page_prot(p, pg);
@@ -1234,6 +1265,7 @@ SYS(madvise) {
     if (a0 & 4095) return -PINGUIN_EINVAL;
     struct pinguin_proc *p = PROC(ctx);
     uint64_t start = pinguin_mm_low_to_host(p, a0), end = up4(start + a1), lo = 0, hi = 0;
+    atomic_fetch_add_explicit(&pinguin_stats.madvise_asked, end - start, memory_order_relaxed);
     pthread_mutex_lock(&p->lock);
     for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++) {
         const struct pinguin_mapping *m = &p->maps[i];

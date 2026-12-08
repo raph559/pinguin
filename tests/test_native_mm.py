@@ -312,6 +312,23 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"zero True\none page True True True\ninaccessible first True\n"
                                         b"shared kept True\n", result.stderr[-2000:])
 
+    def test_a_fixed_mapping_inside_written_host_pages_reads_as_zero(self):
+        # A fixed anonymous mapping whose ends fall inside 16 KiB host pages that keep other bytes: only those edge
+        # pages are zeroed by the layer (the interior is fresh), and the bytes around it stay.
+        code = ("import ctypes\n"
+                "l = ctypes.CDLL(None)\n"
+                "l.mmap.restype = ctypes.c_void_p\n"
+                "l.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]\n"
+                "N = 1 << 20\n"
+                "base = l.mmap(None, N, 3, 0x22, -1, 0)\n"
+                "ctypes.memset(base, 0x61, N)\n"
+                "lo, hi = 4096 * 5, 4096 * 201\n"
+                "r = l.mmap(base + lo, hi - lo, 3, 0x32, -1, 0)\n"
+                "b = ctypes.string_at(base, N)\n"
+                "print(r == base + lo, b[:lo] == b'a' * lo, b[lo:hi] == bytes(hi - lo), b[hi:] == b'a' * (N - hi))\n")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=300, host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384"})
+        self.assertEqual(result.stdout, b"True True True True\n", result.stderr[-2000:])
+
     def test_mremap_keeps_written_pages_and_zero_elsewhere(self):
         # mremap copies only the host pages written (core/sys_mm.c move_contents): the guest's pages there, a 4 KiB one
         # inside a larger host page among them, keep their contents; every other page reads as zero.

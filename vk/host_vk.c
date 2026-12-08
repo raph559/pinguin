@@ -1556,6 +1556,28 @@ static bool physical_has_ext(void *physical, const char *want) {
     return found;
 }
 
+static void *last_instance;
+
+// Once a process: which compressed texture formats the GPU takes, and its largest device-local heap. Without BC (the
+// DXT formats of PC games) Mesa keeps a copy of each such texture in the program's memory and gives the GPU it unpacked.
+static void tell_texture_formats(void *physical) {
+    static bool told;
+    if (told || !last_instance || !instance_proc) return;
+    told = true;
+    void (*features)(void *, uint32_t *) = (void (*)(void *, uint32_t *))instance_proc(last_instance, "vkGetPhysicalDeviceFeatures");
+    void (*memory)(void *, void *) = (void (*)(void *, void *))instance_proc(last_instance, "vkGetPhysicalDeviceMemoryProperties");
+    uint32_t f[55] = {0};  // VkPhysicalDeviceFeatures: textureCompressionETC2, _ASTC_LDR and _BC are 20, 21 and 22
+    struct { uint32_t types, type[64], heaps, padding; struct { uint64_t size; uint32_t flags, padding; } heap[16]; } m;
+    memset(&m, 0, sizeof(m));
+    if (features) features(physical, f);
+    if (memory) memory(physical, &m);
+    uint64_t local = 0;
+    for (uint32_t i = 0; i < m.heaps && i < 16; i++)
+        if ((m.heap[i].flags & 1) && m.heap[i].size > local) local = m.heap[i].size;  // VK_MEMORY_HEAP_DEVICE_LOCAL_BIT
+    fprintf(stderr, "vulkan: GPU takes BC textures %s, ETC2 %s, ASTC %s; device-local heap %llu MB\n", f[22] ? "yes" : "no",
+            f[20] ? "yes" : "no", f[21] ? "yes" : "no", (unsigned long long)(local >> 20));
+}
+
 static int host_create_device(void *physical, const void *info, const void *allocator, void **device) {
     const struct device_create *orig = info;
     struct device_create copy;
@@ -1584,6 +1606,7 @@ static int host_create_device(void *physical, const void *info, const void *allo
     }
     int result = create_device(physical, use_info, allocator, device);
     free(exts);
+    if (!result) tell_texture_formats(physical);
     if (!result && device && *device && device_proc) {
         for (int i = 0; i < PINGUIN_VK_COUNT; i++) {
             pinguin_native_hostcall *call = &table[PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i];
@@ -1606,6 +1629,7 @@ static int host_create_device(void *physical, const void *info, const void *allo
 // exports what it implements.
 static int host_create_instance(const void *info, const void *allocator, void **instance) {
     int result = create_instance(info, allocator, instance);
+    if (!result && instance && *instance) last_instance = *instance;
     if (!result && instance && *instance && instance_proc) {
         if (!device_proc) device_proc = (void *(*)(void *, const char *))instance_proc(*instance, "vkGetDeviceProcAddr");
         if (!enum_device_exts)
@@ -1635,6 +1659,7 @@ const pinguin_native_hostcall *pinguin_vk_host_table(void *vulkan, const pinguin
     memset(table, 0, sizeof(table));
     memset(fast, 0, sizeof(fast));
     image_texture = NULL;
+    last_instance = NULL;
     instance_proc = NULL;
     device_proc = NULL;
     create_instance = NULL;

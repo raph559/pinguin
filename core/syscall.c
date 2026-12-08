@@ -402,6 +402,7 @@ struct report {
     uint64_t other_tags[256];
     uint64_t biggest_at, biggest_size, biggest_dirty;  // the "other" region holding the most
     struct { uint64_t at, size, dirty; int owner; } guest_top[3];  // the guest's regions holding the most
+    uint64_t class_count[3], class_dirty[3];  // the guest's written regions under 1 MB, under 16 MB, and larger
 };
 
 static void collect_ranges(struct pinguin_proc *p, void *arg) {
@@ -455,6 +456,9 @@ static void count_region(uint64_t start, uint64_t size, uint64_t dirty, unsigned
     }
     const struct range *g = lo && r->ranges[lo - 1].end > start ? &r->ranges[lo - 1] : NULL;
     if (g) {
+        int size_class = size < (1u << 20) ? 0 : size < (16u << 20) ? 1 : 2;
+        r->class_count[size_class]++;
+        r->class_dirty[size_class] += dirty;
         for (int i = 0; i < 3; i++) {
             if (dirty <= r->guest_top[i].dirty) continue;
             memmove(&r->guest_top[i + 1], &r->guest_top[i], (size_t)(2 - i) * sizeof(r->guest_top[0]));
@@ -491,7 +495,7 @@ void pinguin_native_memory_report(void) {
     if (r->n > 1) qsort(r->ranges, r->n, sizeof(*r->ranges), by_start);
     pinguin_host_regions(count_region, r);
     if (r->total) {
-        char line[1200];
+        char line[1600];
         size_t len = (size_t)snprintf(line, sizeof(line),
             "memory: %llu MB written or compressed: translation cache %llu of %llu, FEX code memory %llu of %llu, "
             "host malloc %llu, stacks %llu, other %llu",
@@ -528,11 +532,24 @@ void pinguin_native_memory_report(void) {
                                     (unsigned long long)(r->guest_top[i].size >> 20),
                                     (unsigned long long)r->guest_top[i].at,
                                     r->guest_top[i].owner >= 0 ? r->procs[r->guest_top[i].owner].pid : 0);
-        if (len < sizeof(line))
-            snprintf(line + len, sizeof(line) - len, "; mremap moved %llu MB (copied %llu), madvise gave back %llu MB",
-                     (unsigned long long)(atomic_load(&pinguin_stats.mremap_bytes) >> 20),
-                     (unsigned long long)(atomic_load(&pinguin_stats.mremap_copied) >> 20),
-                     (unsigned long long)(atomic_load(&pinguin_stats.madvise_freed) >> 20));
+        pinguin_log(first, "%s", line);
+        // A second line: a log line holds 1 KiB. Where the guest's memory is by region size, and since the start, for
+        // all processes, what the guest mapped and gave back and the zeros the layer wrote for it.
+        snprintf(line, sizeof(line),
+                 "memory, guest: regions under 1 MB %llu holding %llu MB, under 16 MB %llu holding %llu, larger %llu "
+                 "holding %llu; mmap anonymous %llu MB (%llu fixed), munmap %llu MB, mremap moved %llu MB (copied %llu), "
+                 "madvise asked %llu MB and gave back %llu, zeros written %llu MB",
+                 (unsigned long long)r->class_count[0], (unsigned long long)(r->class_dirty[0] >> 20),
+                 (unsigned long long)r->class_count[1], (unsigned long long)(r->class_dirty[1] >> 20),
+                 (unsigned long long)r->class_count[2], (unsigned long long)(r->class_dirty[2] >> 20),
+                 (unsigned long long)(atomic_load(&pinguin_stats.mmap_anon) >> 20),
+                 (unsigned long long)(atomic_load(&pinguin_stats.mmap_anon_fixed) >> 20),
+                 (unsigned long long)(atomic_load(&pinguin_stats.munmap_bytes) >> 20),
+                 (unsigned long long)(atomic_load(&pinguin_stats.mremap_bytes) >> 20),
+                 (unsigned long long)(atomic_load(&pinguin_stats.mremap_copied) >> 20),
+                 (unsigned long long)(atomic_load(&pinguin_stats.madvise_asked) >> 20),
+                 (unsigned long long)(atomic_load(&pinguin_stats.madvise_freed) >> 20),
+                 (unsigned long long)(atomic_load(&pinguin_stats.zeros_written) >> 20));
         pinguin_log(first, "%s", line);
     }
     free(r->ranges);
