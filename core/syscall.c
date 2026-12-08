@@ -339,7 +339,7 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
         if (nr < 0) {
             // Asked to step out of guest code, so that the next dump shows where it now runs, with its code. FEX's code
             // run as it is never looks at the request: the kick below moves a thread found there.
-            __atomic_store_n(&t->ctx.exit_request, 1, __ATOMIC_RELEASE);
+            pinguin_request_thread_exit(&t->ctx);
             if (nrunning < 16)
                 running[nrunning].tid = t->tid, running[nrunning].x28 = t->ctx.x[28], running[nrunning++].pc = t->ctx.pc & ~3ull;
         }

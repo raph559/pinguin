@@ -42,7 +42,9 @@
 # copies (6733a2db5): x86 orders a string instruction against its neighbours as a whole, not element by element.
 # A new writable MAP_SHARED alias of a file that already has an executable alias (such as .NET's W^X double mapper)
 # starts write-protected under SMC mtrack so its first write traps and invalidates cached translations of the
-# executable alias (cb92260e6).
+# executable alias (cb92260e6). 64-bit blocks at >= 4 GiB speculatively omit per-access LowBase checks and recover
+# on SEGV_MAPERR if they touch a mapped < 4 GiB page, and CallRetStack is shrunk to 64 KiB and cleared in user space
+# without madvise MADV_DONTNEED syscalls during SMC invalidation (10e4c2eff).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -50,7 +52,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=cb92260e6e64c4c121108ac67600c5cad42d818f
+COMMIT=10e4c2effe438428ab5ba556c75deafd1bb02e4a
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

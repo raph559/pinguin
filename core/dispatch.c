@@ -11,6 +11,13 @@ struct pinguin_stats pinguin_stats;
 extern uint64_t pinguin_lookup_miss_rec[];
 extern uint64_t pinguin_lookup_exact_rec[];
 int pinguin_x18_raw;
+uint32_t pinguin_exit_pending;
+
+static void clear_exit_pending(void) {
+    uint32_t v = __atomic_load_n(&pinguin_exit_pending, __ATOMIC_ACQUIRE);
+    while (v && !__atomic_compare_exchange_n(&pinguin_exit_pending, &v, v - 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+    if (v <= 1) pinguin_cache_disarm_kicks();
+}
 pinguin_fault_fn pinguin_fault_handler;
 void (*pinguin_after_exit)(pinguin_ctx *ctx);
 bool (*pinguin_code_readable)(uint64_t pc);
@@ -25,11 +32,14 @@ void pinguin_run_thread(pinguin_ctx *ctx, pinguin_syscall_fn sys) {
     bool exact = true;
     while (!ctx->terminate) {
         // A request to leave translated code is served here: deliver what it was for before going back in.
-        if (__atomic_exchange_n(&ctx->exit_request, 0, __ATOMIC_ACQ_REL) && pinguin_after_exit) {
-            uint64_t pc = ctx->pc;
-            pinguin_after_exit(ctx);
-            if (ctx->pc != pc) exact = true;
-            if (ctx->terminate) break;
+        if (__atomic_exchange_n(&ctx->exit_request, 0, __ATOMIC_ACQ_REL)) {
+            clear_exit_pending();
+            if (pinguin_after_exit) {
+                uint64_t pc = ctx->pc;
+                pinguin_after_exit(ctx);
+                if (ctx->pc != pc) exact = true;
+                if (ctx->terminate) break;
+            }
         }
         if (pinguin_native_is_paused()) {
             pinguin_pause_park(ctx);
@@ -124,4 +134,5 @@ void pinguin_run_thread(pinguin_ctx *ctx, pinguin_syscall_fn sys) {
             if (ctx->pc != pc) exact = true;
         }
     }
+    if (__atomic_exchange_n(&ctx->exit_request, 0, __ATOMIC_ACQ_REL)) clear_exit_pending();
 }

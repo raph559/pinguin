@@ -535,8 +535,8 @@ PINGUIN_TEST(invalidate_range_spanning_regions) {
     free(code);
 }
 
-// A loop whose block writes a register before reading it gets the cheaper check entry (emit_fast_check), and still
-// adds up right, chained or not.
+// A loop chains its back edge straight to the target body (no per-iteration check entry) and runs with zero lookup
+// exits on the second pass.
 PINGUIN_TEST(fast_check_entry) {
     setup();
     static const uint32_t words[] = {
@@ -550,12 +550,9 @@ PINGUIN_TEST(fast_check_entry) {
         0xd4000001,  // svc #0
     };
     pinguin_cache_invalidate_all();
-    uint64_t before = pinguin_stats.fast_checks;
     uint32_t *code = guest_code(words, 8);
     run(code);
     PINGUIN_EXPECT_EQ(last_x0, 300);
-    const char *fast = getenv("PINGUIN_NATIVE_FAST_CHECKS");
-    if (!fast || strcmp(fast, "0")) PINGUIN_EXPECT(pinguin_stats.fast_checks > before);
     uint64_t exits = pinguin_stats.lookup_exits;
     run(code);
     PINGUIN_EXPECT_EQ(last_x0, 300);
@@ -563,15 +560,18 @@ PINGUIN_TEST(fast_check_entry) {
     free(code);
 }
 
-// A thread asked to leave (signals, exit_group, resets) leaves a loop through its fast check entry with guest x16 and
-// x17 saved, and goes on with them.
+// A thread asked to leave (signals, exit_group, resets) leaves a tight loop when its block is armed by the kicker,
+// with guest x16 and x17 saved, and goes on with them after the block is disarmed.
 static _Atomic int exits_served, loop_done;
+static uint64_t loop_guest_pc;
 static void count_exit(pinguin_ctx *ctx) { (void)ctx; exits_served++; }
 
 static void *keep_asking(void *arg) {
     pinguin_ctx *ctx = arg;
     while (!loop_done) {
-        __atomic_store_n(&ctx->exit_request, 1, __ATOMIC_RELEASE);
+        pinguin_request_thread_exit(ctx);
+        void *entry = pinguin_cache_lookup(loop_guest_pc);
+        if (entry) pinguin_cache_kick_pc((uint64_t)(uintptr_t)entry + 8);
         struct timespec t = {0, 2000000};
         nanosleep(&t, NULL);
     }
@@ -598,6 +598,7 @@ PINGUIN_TEST(fast_check_entry_leaves_on_request) {
     };
     pinguin_cache_invalidate_all();
     uint32_t *code = guest_code(words, 14);
+    loop_guest_pc = (uint64_t)(uintptr_t)&code[5];
     static pinguin_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.pc = (uint64_t)(uintptr_t)code;
@@ -611,10 +612,40 @@ PINGUIN_TEST(fast_check_entry_leaves_on_request) {
     loop_done = 1;
     pthread_join(asker, NULL);
     pinguin_after_exit = NULL;
+    pinguin_cache_disarm_kicks();
     PINGUIN_EXPECT_EQ(last_x0, 3ull * 1264448);
     PINGUIN_EXPECT_EQ(ctx.x[16], 7);
     PINGUIN_EXPECT_EQ(ctx.x[17], 11);
     PINGUIN_EXPECT(exits_served > 0);
+    free(code);
+}
+
+// Fast RET trampoline (no spill/prologue) and dead-register x18 ALU translations keep all registers, flags, and x18 exact.
+PINGUIN_TEST(fast_ret_and_x18_liveness) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800541,  // mov x1, #42
+        0xaa0103f2,  // mov x18, x1          (fast write-only x18 with dead regs)
+        0xd2800000,  // mov x0, #0
+        0x94000004,  // bl f
+        0x8b120000,  // add x0, x0, x18      (x18 still 42 across call/ret)
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+        // f: read x18 into dead dest x2, modify x18 via ALU, return via fast ret trampoline with flags set
+        0x91002242,  // add x2, x18, #8      (x2 = 50, dead dest fast path)
+        0x8b020000,  // add x0, x0, x2       (x0 = 50)
+        0xf100005f,  // cmp x2, #0           (flags must survive fast RET)
+        0xd65f03c0,  // ret
+    };
+    pinguin_cache_invalidate_all();
+    uint32_t *code = guest_code(words, 11);
+    run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 92);
+    // Second run hits ret_table with zero lookup exits.
+    uint64_t exits = pinguin_stats.lookup_exits;
+    run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 92);
+    PINGUIN_EXPECT_EQ(pinguin_stats.lookup_exits - exits, 0);
     free(code);
 }
 

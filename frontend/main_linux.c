@@ -158,6 +158,8 @@ static int run(const char *const *argv) {
         char jit[400];
         pinguin_jit_report(jit, sizeof(jit));
         if (jit[0]) fprintf(stderr, "PINGUIN %s\n", jit);
+        pinguin_jit_compiler_report(jit, sizeof(jit));
+        if (jit[0]) fprintf(stderr, "PINGUIN %s\n", jit);
     }
     return status;
 }

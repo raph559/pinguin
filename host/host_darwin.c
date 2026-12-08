@@ -398,6 +398,28 @@ uint64_t pinguin_host_idreg(uint32_t sysreg) {
         if (caps2 & (1ull << 13)) v |= 1ull << 52;
         return v;
     }
+    case 0xc032: {                                                      // ID_AA64ISAR2_EL1
+        uint64_t v = 0;
+        if (feature("hw.optional.arm.FEAT_WFxT")) v |= 2ull << 0;
+        if (feature("hw.optional.arm.FEAT_RPRES")) v |= 1ull << 4;
+        if (feature("hw.optional.arm.FEAT_CSSC")) v |= 1ull << 52;
+        return v;
+    }
+    case 0xc038: {                                                      // ID_AA64MMFR0_EL1
+        uint64_t v = 0;
+        if (feature("hw.optional.arm.FEAT_ECV")) v |= 2ull << 60;
+        return v;
+    }
+    case 0xc039: {                                                      // ID_AA64MMFR1_EL1
+        uint64_t v = 0;
+        if (feature("hw.optional.arm.FEAT_AFP")) v |= 1ull << 44;
+        return v;
+    }
+    case 0xc03a: {                                                      // ID_AA64MMFR2_EL1
+        uint64_t v = 0;
+        if (caps & (1ull << 25)) v |= 1ull << 32;                       // FEAT_LSE2 (AT)
+        return v;
+    }
     default: return 0;
     }
 }
@@ -562,8 +584,10 @@ static kern_return_t handle(exc_request *req, arm_thread_state64_t *state) {
 }
 
 // Moves a thread found in FEX's code run as it is to pinguin_fault_exit (pinguin_host_kick). A thread stopped in an exception
-// keeps what the exception's reply says: the reply comes after and wins, and the kicker tries again.
-bool pinguin_host_kick(pthread_t thread, void *ctx) {
+// keeps what the exception's reply says: the reply comes after and wins, and the kicker tries again. When the thread is
+// running translated code instead, reports its host pc in *translated_pc so the kicker can arm that block's exit word.
+bool pinguin_host_kick(pthread_t thread, void *ctx, uint64_t *translated_pc) {
+    if (translated_pc) *translated_pc = 0;
     mach_port_t port = pthread_mach_thread_np(thread);
     if (port == MACH_PORT_NULL || thread_suspend(port) != KERN_SUCCESS) return false;
     bool moved = false;
@@ -574,10 +598,18 @@ bool pinguin_host_kick(pthread_t thread, void *ctx) {
         if (in_pool(pc) && !pinguin_jit_in_trampoline(pc) && running(ctx)) {
             leave(&st, ctx, pinguin_native_rec, pc);
             moved = thread_set_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, n) == KERN_SUCCESS;
+        } else if (translated_pc && pinguin_cache_contains(pc) && running(ctx)) {
+            *translated_pc = pc;
         }
     }
     thread_resume(port);
     return moved;
+}
+
+size_t pinguin_host_take_kick_pcs(uint64_t *out, size_t cap) {
+    (void)out;
+    (void)cap;
+    return 0;
 }
 
 static void *exception_server(void *unused) {

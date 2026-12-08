@@ -80,7 +80,10 @@ export FEX_PORTABLE=1
 export FEX_SILENTLOG=0
 export FEX_OUTPUTLOG=stderr
 export FEX_ROOTFS="$ROOTFS"
-export FEX_VECTORTSOENABLED=1
+# Upstream FEX defaults VectorTSOEnabled=0 for Linux/Steam games: vector/FP TSO without FEAT_LRCPC3 emits DMB ISH /
+# DMB ISHLD around every SSE/FP load and store (including glibc SSE2 memcpy and Unity decompression/audio loops).
+# Scalar TSO (FEAT_LRCPC2) and fast rep movs/stos TSO stay enabled; set PINGUIN_FEX_VECTOR_TSO=1 to override.
+export FEX_VECTORTSOENABLED="${PINGUIN_FEX_VECTOR_TSO:-0}"
 export FEX_MEMCPYSETTSOENABLED=1
 export FEX_MAXINST=100
 export FEX_DISABLEL2CACHE=1

@@ -554,9 +554,9 @@ static bool page_free(uint64_t pg, uint64_t len) {
 // placed 4 KiB short of a host page boundary, each wall has a page to itself. Returns how far into its first host
 // page such a mapping starts.
 static uint64_t wall_lead(const struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot, int flags) {
-    uint64_t page = pinguin_mm_page(), stack = (4u << 20) + 2 * 4096;
+    uint64_t page = pinguin_mm_page(), stack4m = (4u << 20) + 2 * 4096, stack64k = (64u << 10) + 2 * 4096;
     bool plain = (flags & PINGUIN_MAP_ANONYMOUS) && !(flags & (PINGUIN_MAP_SHARED | PINGUIN_MAP_FIXED | PINGUIN_MAP_FIXED_NOREPLACE));
-    return page > 4096 && !addr && len == stack && !prot && plain && reports_neighbours(p) ? page - 4096 : 0;
+    return page > 4096 && !addr && (len == stack4m || len == stack64k) && !prot && plain && reports_neighbours(p) ? page - 4096 : 0;
 }
 
 // The top of the address space as Linux programs see it: a power of two, as on every Linux kernel (39, 42, 47 or 48

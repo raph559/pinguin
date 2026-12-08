@@ -118,3 +118,10 @@ struct pinguin_stats {
 };
 extern struct pinguin_stats pinguin_stats;
 extern int pinguin_x18_raw;
+// Number of threads with ctx->exit_request nonzero; checked in a single load by fast return lookup.
+extern uint32_t pinguin_exit_pending;
+
+static inline void pinguin_request_thread_exit(pinguin_ctx *ctx) {
+    if (!__atomic_exchange_n(&ctx->exit_request, 1, __ATOMIC_ACQ_REL))
+        __atomic_fetch_add(&pinguin_exit_pending, 1, __ATOMIC_RELEASE);
+}

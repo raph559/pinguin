@@ -81,6 +81,10 @@ uint64_t pinguin_cache_block_entry(uint64_t host_pc);
 void pinguin_cache_verify(uint64_t guest_pc, uint64_t entry);
 // A checking block found its guest code changed (PINGUIN_EXIT_STALE): retires it so the next lookup translates it again.
 void pinguin_cache_retire_stale(uint64_t guest_pc);
+// Temporarily arms the retiring word of the translated block containing host_pc so a thread looping there exits cleanly.
+bool pinguin_cache_kick_pc(uint64_t host_pc);
+// Restores any temporarily armed block retiring words back to nop (leaving genuinely retired blocks retired).
+void pinguin_cache_disarm_kicks(void);
 
 // Guest code pages already translated, for code-write detection. True: the page is not write-protected, and blocks
 // from it check on entry that their guest code is unchanged.

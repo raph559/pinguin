@@ -28,6 +28,13 @@ struct pinguin_lookup_entry pinguin_lookup_table[1 << LOOKUP_BITS] __attribute__
 static inline struct pinguin_lookup_entry *lookup_slot(uint64_t pc) {
     return &pinguin_lookup_table[((pc ^ (pc >> 20)) >> 2) & ((1u << LOOKUP_BITS) - 1)];
 }
+// Compact L2-resident return lookup table (512 KiB): maps guest return pc -> landing (or body for non-checked blocks,
+// or native FEX pc). Probed directly by the JIT-resident ret trampoline without spilling registers or reading TPIDR.
+enum { RET_BITS = 15 };
+static struct pinguin_lookup_entry ret_table[1 << RET_BITS] __attribute__((aligned(16)));
+static inline struct pinguin_lookup_entry *ret_slot(uint64_t pc) {
+    return &ret_table[((pc ^ (pc >> RET_BITS)) >> 2) & ((1u << RET_BITS) - 1)];
+}
 // Guest return address -> its landing (landing_for).
 enum { LANDING_BITS = 18 };
 static struct pinguin_lookup_entry landings[1 << LANDING_BITS];
@@ -44,26 +51,24 @@ atomic_int pinguin_in_guest, pinguin_barrier;
 void (*pinguin_request_all_exits)(void);
 
 // Translated blocks in allocation order (increasing rx), to map a host pc back to its guest instruction. `counts`
-// is the cache's own record of how many words each instruction of the block took: the fault handler must not work
-// them out again from guest code that may have changed since. The kind of each instruction's words (enum
-// pinguin_added_kind, for the profiler) follows the counts. Reserved once and never moved, as the handler reads it
-// without the lock.
-static struct block_record { uint64_t rx, guest_pc; const uint8_t *counts; uint32_t insns; uint64_t words; } *block_order;
+// is stored outside the executable JIT buffer in ordinary RW memory chunks so hot code stays dense in L1 I-cache.
+static struct block_record {
+    uint64_t rx, guest_pc, self_stub, checked_entry;
+    const uint8_t *counts;
+    uint32_t insns, hot_words;
+    uint64_t words;
+} *block_order;
 static _Atomic size_t block_order_len;
 static size_t block_order_cap;
 
 pinguin_page_note_fn pinguin_on_translated_page;
 
-// A block is its check entry (CHECK_WORDS), its prologue (PROLOGUE_WORDS, the entry point), then the body. Guest
-// x16/x17 travel between blocks and the dispatcher in the context, never on the guest stack: guest code may run with a
-// misaligned sp (pixman's NEON functions do), and an access through a misaligned sp faults on real hardware. Every way
-// into a prologue has the context in x16 (pinguin_enter, pinguin_lookup and its variants, a check entry, a far chain's exit stub),
-// so the prologue is two loads, one per register: the spill before it stores x16 and x17 one at a time, and a load
-// pair reading both would span two stores, which the store buffer cannot forward. It waits for both to reach the
-// cache instead, on every return, indirect branch and check entry (40-47% of the time in translated code from files).
-// MAP_BITS: the block map is reset when half full; Steam filled 2^20 slots about four times a session while the
-// translation cache never filled, and each reset translates everything again.
-enum { MAX_BLOCK_INSNS = 128, BLOCK_RESERVE = 64 * 1024, MAP_BITS = 21, CHECK_WORDS = 16, PROLOGUE_WORDS = 2 };
+// A block starts directly at its prologue (PROLOGUE_WORDS, the entry point), followed by the retiring nop (body) and
+// the hot translated instructions. Cold exit stubs, self_stub, self-checks and lookup literals live in the cold portion
+// of the same 1 MiB slab (within +-1 MiB so b.cond, cbz and adr reach directly). Backward branches chain straight to
+// body with zero per-loop check instructions; when an exit is requested, the kicker temporarily arms the running
+// block's retiring nop to branch to self_stub and restores it once exits are served.
+enum { MAX_BLOCK_INSNS = 128, MAP_BITS = 21, PROLOGUE_WORDS = 2, TRAMP_BYTES = 128 };
 
 void (*pinguin_translate_emit_hook)(uint32_t word);
 
@@ -73,11 +78,43 @@ static int64_t branch_range = 1ll << 27;
 
 static pinguin_jit_region jit;
 static size_t jit_pool;  // FEX's code memory, after the cache in the same region
-static size_t used;
+// Hot/cold slab allocator within jit.size: each slab is at most 1 MiB (first quarter hot, rest cold).
+static size_t slab_size, hot_cap, cold_cap, hot_reserve, cold_reserve;
+static size_t slab_base, hot_used, cold_used;
 static uint64_t generation;
 static struct pinguin_lookup_entry *block_map;  // open addressing, guest pc -> entry
 static size_t block_count, tombstones;
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// Out-of-JIT metadata storage for block instruction counts & kinds.
+struct count_chunk { struct count_chunk *next; size_t used, cap; uint8_t data[]; };
+static struct count_chunk *count_chunks;
+
+static uint8_t *alloc_counts(size_t bytes) {
+    if (!count_chunks || count_chunks->used + bytes > count_chunks->cap) {
+        size_t cap = 256 * 1024;
+        if (bytes > cap) cap = bytes;
+        struct count_chunk *c = malloc(sizeof(*c) + cap);
+        if (!c) return NULL;
+        c->next = count_chunks;
+        c->used = 0;
+        c->cap = cap;
+        count_chunks = c;
+    }
+    uint8_t *p = count_chunks->data + count_chunks->used;
+    count_chunks->used += bytes;
+    return p;
+}
+
+static void free_count_chunks(void) {
+    for (struct count_chunk *c = count_chunks, *next; c; c = next) { next = c->next; free(c); }
+    count_chunks = NULL;
+}
+
+// Temporarily armed retiring words for threads kicked out of direct-branch loops (restored by pinguin_cache_disarm_kicks).
+enum { MAX_ARMED_KICKS = 64 };
+static struct { uint64_t body, guest_pc, entry, gen; } armed_kicks[MAX_ARMED_KICKS];
+static size_t narmed_kicks;
 
 // Blocks translated from each guest page, so that a write to the page can retire them.
 // guard: for a block that checks its guest code, the word its check passes first (0 for the others), and guard_word
@@ -110,25 +147,63 @@ static inline struct forward *forward_of(uint64_t pc) {
 }
 
 static inline uint8_t *rw_of(uint64_t rx) { return (uint8_t *)jit.rw + (rx - (uint64_t)(uintptr_t)jit.rx); }
-static inline uint64_t rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + used; }
+static inline uint64_t hot_rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + slab_base + hot_used; }
+static inline uint64_t cold_rx_now(void) { return (uint64_t)(uintptr_t)jit.rx + slab_base + hot_cap + cold_used; }
+static inline uint64_t ret_trampoline_rx(void) { return (uint64_t)(uintptr_t)jit.rx; }
 
-// Calls translated with a host bl over a landing, returns through pinguin_lookup_ret (emit_call). PINGUIN_NATIVE_PREDICT_RETURNS=0
-// translates them as before: x30 set, a chained branch, and returns through pinguin_lookup's shared indirect branch.
+// Calls translated with a host bl over a landing, returns through the fast ret trampoline / pinguin_lookup_ret.
 static bool predict_returns = true;
 // Guest addresses (adr, adrp, literals, return addresses) made with adrp from the translation's own pc when within its
 // 4 GiB reach, else with a mov sequence. PINGUIN_NATIVE_FAR_ADDRESSES=1 always takes the mov sequence (tests).
 static bool near_addresses = true;
-// Check entries that use a register the block writes before reading it (emit_fast_check). PINGUIN_NATIVE_FAST_CHECKS=0
-// keeps the spilling check entry everywhere.
-static bool fast_checks = true;
+
+// Shared fast-return stub at jit.rx + 0 (TRAMP_BYTES): probes ret_table with x16/x17 only (dead across RET per AAPCS64),
+// zero spills, zero TPIDR read, zero NZCV touch. Misses (or pending exit requests) fall through to pinguin_lookup_ret.
+static void emit_ret_trampoline(void) {
+    uint32_t *w = (uint32_t *)jit.rw;
+    unsigned n = 0;
+    enum { LIT_EXIT = 22, LIT_TABLE = 24, LIT_SLOW = 26 };  // 8-byte aligned literals at bytes 88, 96, 104
+    w[n] = 0x58000000u | (((LIT_EXIT - n) & 0x7ffffu) << 5) | 16; n++;         // ldr x16, lit_exit
+    w[n++] = 0xb9400000u | (16u << 5) | 16;                                    // ldr w16, [x16]
+    unsigned br_exit = n++;                                                    // cbnz w16, .Lmiss
+    w[n] = 0x58000000u | (((LIT_TABLE - n) & 0x7ffffu) << 5) | 16; n++;        // ldr x16, lit_table
+    w[n++] = 0xca400000u | (30u << 16) | (RET_BITS << 10) | (30u << 5) | 17;   // eor x17, x30, x30, lsr #RET_BITS
+    w[n++] = 0xd3400000u | (2u << 16) | ((2u + RET_BITS - 1u) << 10) | (17u << 5) | 17;  // ubfx x17, x17, #2, #RET_BITS
+    w[n++] = 0x8b000000u | (17u << 16) | (4u << 10) | (16u << 5) | 16;         // add x16, x16, x17, lsl #4
+    w[n++] = 0xa9400000u | (17u << 10) | (16u << 5) | 16;                      // ldp x16, x17, [x16]
+    w[n++] = 0xca000000u | (30u << 16) | (16u << 5) | 16;                      // eor x16, x16, x30
+    unsigned br_miss = n++;                                                    // cbnz x16, .Lmiss
+    unsigned br_null = n++;                                                    // cbz  x17, .Lmiss
+    w[n++] = predict_returns ? 0xd65f0220u : 0xd61f0220u;                      // ret x17 / br x17
+    unsigned miss = n;
+    w[br_exit] = 0x35000000u | (((miss - br_exit) & 0x7ffffu) << 5) | 16;      // cbnz w16, .Lmiss
+    w[br_miss] = 0xb5000000u | (((miss - br_miss) & 0x7ffffu) << 5) | 16;      // cbnz x16, .Lmiss
+    w[br_null] = 0xb4000000u | (((miss - br_null) & 0x7ffffu) << 5) | 17;      // cbz  x17, .Lmiss
+    if (pinguin_host_ctx_register_ro) {
+        w[n++] = 0xd53bd060u | 16;                                             // mrs x16, tpidrro_el0
+        w[n++] = 0x927df000u | (16u << 5) | 16;                                // and x16, x16, #~7
+        w[n++] = 0xf9400000u | (((unsigned)pinguin_host_ctx_offset / 8u) << 10) | (16u << 5) | 16;  // ldr x16, [x16, #off]
+    } else {
+        w[n++] = 0xd53bd040u | 16;                                             // mrs x16, tpidr_el0
+        if (pinguin_host_ctx_offset)
+            w[n++] = 0xf9400000u | (((unsigned)pinguin_host_ctx_offset / 8u) << 10) | (16u << 5) | 16;
+    }
+    w[n++] = 0xf9000000u | ((CTX_PC / 8u) << 10) | (16u << 5) | 30;            // str x30, [x16, #CTX_PC]
+    w[n] = 0x58000000u | (((LIT_SLOW - n) & 0x7ffffu) << 5) | 17; n++;         // ldr x17, lit_slow
+    w[n++] = 0xd61f0220u;                                                      // br x17
+    if (n > LIT_EXIT) abort();
+    while (n < LIT_EXIT) w[n++] = 0xd503201fu;
+    *(uint64_t *)&w[LIT_EXIT] = (uint64_t)(uintptr_t)&pinguin_exit_pending;
+    *(uint64_t *)&w[LIT_TABLE] = (uint64_t)(uintptr_t)ret_table;
+    *(uint64_t *)&w[LIT_SLOW] = (uint64_t)(uintptr_t)(predict_returns ? pinguin_lookup_ret : pinguin_lookup);
+    pinguin_host_jit_flush(jit.rx, TRAMP_BYTES);
+}
 
 int pinguin_cache_init(size_t jit_bytes) {
     const char *predict = getenv("PINGUIN_NATIVE_PREDICT_RETURNS");
     predict_returns = !predict || strcmp(predict, "0");
     const char *far = getenv("PINGUIN_NATIVE_FAR_ADDRESSES");
     near_addresses = !far || !strcmp(far, "0");
-    const char *fast = getenv("PINGUIN_NATIVE_FAST_CHECKS");
-    fast_checks = !fast || strcmp(fast, "0");
     const char *kib = getenv("PINGUIN_NATIVE_JIT_KB");  // a small cache makes tests reset it often
     if (kib && strtoull(kib, NULL, 0)) jit_bytes = (size_t)strtoull(kib, NULL, 0) << 10;
     // FEX's code memory (core/jitpool.c) is the end of the same region: on iOS the debugger authorises one region per
@@ -157,19 +232,27 @@ int pinguin_cache_init(size_t jit_bytes) {
     jit_pool = pool;
     if (pool)
         pinguin_jit_adopt(&(pinguin_jit_region){(uint8_t *)jit.rw + jit_bytes, (uint8_t *)jit.rx + jit_bytes, pool});
+    slab_size = jit.size < (1u << 20) ? jit.size : (1u << 20);
+    hot_cap = (slab_size / 8) & ~(size_t)15;
+    cold_cap = slab_size - hot_cap;
+    hot_reserve = hot_cap < 16384 ? hot_cap / 2 : 8192;
+    cold_reserve = cold_cap < (96u << 10) ? cold_cap / 2 : (48u << 10);
+    slab_base = 0;
+    hot_used = TRAMP_BYTES;
+    cold_used = 0;
     block_map = calloc((size_t)1 << MAP_BITS, sizeof(*block_map));
     if (!block_map) return -PINGUIN_ENOMEM;
     forwards = calloc((size_t)1 << FORWARD_BITS, sizeof(*forwards));
     if (!forwards) return -PINGUIN_ENOMEM;
-    // Every block takes more than 128 bytes of the cache; untouched pages of the array cost nothing.
-    block_order_cap = jit.size / 128 + 16;
+    // Hot blocks are ~40 bytes; untouched pages of the array cost nothing.
+    block_order_cap = jit.size / 64 + 64;
     block_order = calloc(block_order_cap, sizeof(*block_order));
     if (!block_order) return -PINGUIN_ENOMEM;
     pinguin_lookup_miss_rec[0] = (uint64_t)(uintptr_t)pinguin_common_exit;
     pinguin_fault_rec[0] = (uint64_t)(uintptr_t)pinguin_common_exit;
     const char *range = getenv("PINGUIN_NATIVE_BRANCH_RANGE");
     if (range) branch_range = strtoll(range, NULL, 0);
-    used = 0;
+    emit_ret_trampoline();
     return 0;
 }
 
@@ -184,8 +267,12 @@ static void reset_locked(void) {
         for (struct page_block *b = page_index[i], *next; b; b = next) { next = b->next; free(b); }
         page_index[i] = NULL;
     }
+    free_count_chunks();
     memset(code_regions, 0, sizeof(code_regions));
-    used = 0;
+    slab_base = 0;
+    hot_used = TRAMP_BYTES;
+    cold_used = 0;
+    narmed_kicks = 0;
     block_count = 0;
     tombstones = 0;
     atomic_store(&block_order_len, 0);
@@ -195,12 +282,25 @@ static void reset_locked(void) {
     memset(block_map, 0, ((size_t)1 << MAP_BITS) * sizeof(*block_map));
     memset(forwards, 0, ((size_t)1 << FORWARD_BITS) * sizeof(*forwards));
     memset(pinguin_lookup_table, 0, sizeof(pinguin_lookup_table));
+    memset(ret_table, 0, sizeof(ret_table));
     memset(landings, 0, sizeof(landings));
 }
 
+static bool has_slab_room_locked(void) {
+    if (hot_used + hot_reserve <= hot_cap && cold_used + cold_reserve <= cold_cap) return true;
+    return slab_base + slab_size + slab_size <= jit.size;
+}
+
 static bool needs_reset_locked(void) {
-    return used + BLOCK_RESERVE > jit.size || (block_count + tombstones) * 2 > ((size_t)1 << MAP_BITS) ||
+    return !has_slab_room_locked() || (block_count + tombstones) * 2 > ((size_t)1 << MAP_BITS) ||
            atomic_load_explicit(&block_order_len, memory_order_relaxed) == block_order_cap;
+}
+
+static void ensure_slab_locked(void) {
+    if (hot_used + hot_reserve <= hot_cap && cold_used + cold_reserve <= cold_cap) return;
+    slab_base += slab_size;
+    hot_used = 0;
+    cold_used = 0;
 }
 
 // Resets the cache once no thread runs translated code: every thread leaves at its next check and parks.
@@ -232,7 +332,8 @@ void pinguin_cache_mappings(uint64_t *rx, uint64_t *rw, size_t *size, size_t *po
 }
 
 size_t pinguin_cache_used(void) {
-    return __atomic_load_n(&used, __ATOMIC_RELAXED);
+    return __atomic_load_n(&slab_base, __ATOMIC_RELAXED) + __atomic_load_n(&hot_used, __ATOMIC_RELAXED) +
+           __atomic_load_n(&cold_used, __ATOMIC_RELAXED);
 }
 
 uint64_t pinguin_cache_generation(void) {
@@ -248,6 +349,15 @@ static void fill_slot(uint64_t pc, uint64_t entry) {
     if (old == BUSY || (old == pc && __atomic_load_n(&slot->entry, __ATOMIC_RELAXED) == entry)) return;
     if (!__atomic_compare_exchange_n(&slot->guest_pc, &old, BUSY, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
     __atomic_store_n(&slot->entry, entry, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot->guest_pc, pc, __ATOMIC_RELEASE);
+}
+
+static void fill_ret_slot(uint64_t pc, uint64_t target) {
+    struct pinguin_lookup_entry *slot = ret_slot(pc);
+    uint64_t old = __atomic_load_n(&slot->guest_pc, __ATOMIC_RELAXED);
+    if (old == BUSY || (old == pc && __atomic_load_n(&slot->entry, __ATOMIC_RELAXED) == target)) return;
+    if (!__atomic_compare_exchange_n(&slot->guest_pc, &old, BUSY, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    __atomic_store_n(&slot->entry, target, __ATOMIC_RELEASE);
     __atomic_store_n(&slot->guest_pc, pc, __ATOMIC_RELEASE);
 }
 
@@ -273,14 +383,16 @@ static uint64_t map_find(uint64_t pc) {
     }
 }
 
-// FEX's code run as it is (core/jitpool.c): pinguin_lookup jumps straight to it, as to a block.
-void pinguin_cache_note_native(uint64_t pc) { fill_slot(pc, pc); }
+// FEX's code run as it is (core/jitpool.c): pinguin_lookup and ret_table jump straight to it, as to a block.
+void pinguin_cache_note_native(uint64_t pc) {
+    fill_slot(pc, pc);
+    fill_ret_slot(pc, pc);
+}
 
-// Where a return to a guest pc lands: the landing that follows the host bl of the call before it (emit_call). pinguin_lookup's
-// table holds the landing rather than the block, so pinguin_lookup_ret's ret goes where the host's return predictor expects
-// it, instead of an indirect branch that every return shares and that is mispredicted most of the time. A landing is
-// the block's prologue and a chained branch to it, valid until a reset whatever is retired meanwhile. A collision only
-// loses a landing (the return then enters the block, as before).
+// Where a return to a guest pc lands: the 1-instruction landing (`b body`) that follows the host bl of the call before
+// it (emit_call). ret_table holds the landing (or body when no landing exists) so the ret trampoline's ret goes where
+// the host's return predictor expects it, skipping the prologue altogether. pinguin_lookup_table always holds entry
+// (with its prologue) for br/blr and slow-path return misses.
 static uint64_t landing_for(uint64_t pc) {
     struct pinguin_lookup_entry *slot = landing_slot(pc);
     if (__atomic_load_n(&slot->guest_pc, __ATOMIC_ACQUIRE) != pc) return 0;
@@ -298,10 +410,15 @@ static void landing_put(uint64_t pc, uint64_t landing) {
 
 uint64_t pinguin_cache_return_landing(uint64_t pc) { return landing_for(pc); }
 
-// pinguin_lookup's slot for a block: its landing if a call returns there.
+static inline bool checks(uint64_t entry);
+
+// Refills both pinguin_lookup_table (always entry, for br/blr/slow ret) and ret_table (landing or body, for fast ret).
 static void fill_block_slot(uint64_t pc, uint64_t entry) {
-    uint64_t landing = landing_for(pc);
-    fill_slot(pc, landing ? landing : entry);
+    fill_slot(pc, entry);
+    if (!checks(entry)) {
+        uint64_t landing = landing_for(pc);
+        fill_ret_slot(pc, landing ? landing : entry + PROLOGUE_WORDS * 4);
+    }
 }
 
 void *pinguin_cache_lookup(uint64_t guest_pc) {
@@ -338,23 +455,37 @@ static void map_insert(uint64_t pc, uint64_t entry) {
 
 // ---- emitter ----
 
+enum { LOOKUP_RET_SLOW = 0, LOOKUP_BR = 1, LOOKUP_RET_TRAMP = 2 };
+
 typedef struct {
-    uint64_t start_rx;
-    uint32_t n;  // words emitted
-    struct { uint32_t site; uint32_t reason; uint64_t pc; } stubs[MAX_BLOCK_INSNS * 2 + 3];
+    uint64_t hot_rx;       // hot block start in slab
+    uint64_t cold_rx;      // cold stubs start in same slab
+    uint64_t start_rx;     // active emit base (hot_rx while emitting body, cold_rx in finish_block/self_check)
+    uint32_t n;            // words emitted into active buffer
+    uint32_t hot_words;    // hot words emitted before switching to cold
+    bool in_cold;
+    struct { uint32_t site; uint32_t reason; uint64_t pc; bool cold; } stubs[MAX_BLOCK_INSNS * 2 + 3];
     unsigned nstubs;
     uint32_t lookup_literals[MAX_BLOCK_INSNS + 1];
-    bool lookup_br[MAX_BLOCK_INSNS + 1];  // through pinguin_lookup_br, else pinguin_lookup_ret (a return)
+    uint8_t lookup_kind[MAX_BLOCK_INSNS + 1];
     unsigned nlookups;
     uint64_t landing_pc;   // the return address of the call that ends the block (emit_call), or 0
-    uint32_t landing_at;   // its landing's first word
-    uint64_t self_stub;        // exit used once the block is retired
+    uint32_t landing_at;   // its landing's first word (in hot_rx)
+    uint64_t self_stub;        // exit used once the block is retired or kicked
     uint64_t self_stub_saved;  // the same exit past its spill, for callers that already saved x16/x17
+    uint64_t checked_entry;    // cold entry (with spill) for direct chains to checked blocks
     uint64_t guest_pc;         // first guest instruction of the block
     bool checked;              // from a page left writable: the block checks its guest code on entry
     uint64_t guard;            // the check's first word that retiring replaces (checked blocks)
     unsigned side_exits;       // conditional branches the block went on past
 } emitter;
+
+static void switch_to_cold(emitter *e) {
+    e->hot_words = e->n;
+    e->start_rx = e->cold_rx;
+    e->n = 0;
+    e->in_cold = true;
+}
 
 // Instructions go through put(); exit records and literals are data written in place.
 static inline void put(emitter *e, uint32_t w) {
@@ -488,34 +619,34 @@ static void x18_begin(emitter *e, unsigned s, unsigned c) {
     put(e, ldr_x_imm(s, c, CTX_X18));
 }
 
-static void x18_end(emitter *e, unsigned s, unsigned c) {
-    put(e, str_x_imm(s, c, CTX_X18));
+static void x18_end(emitter *e, unsigned s, unsigned c, bool write_x18) {
+    if (write_x18) put(e, str_x_imm(s, c, CTX_X18));
     put(e, ldr_x_imm(s, c, CTX_TMP_S));
     put(e, ldr_x_imm(c, c, CTX_TMP_C));
 }
 
 // An exit through a stub: word is the site's branch (b, or a b.cond or cbz/cbnz for a side exit), patched in
-// finish_block to reach the stub.
+// finish_block to reach the stub in the cold slab.
 static void stub_site(emitter *e, uint32_t reason, uint64_t pc, uint32_t word) {
     e->stubs[e->nstubs].site = e->n;
     e->stubs[e->nstubs].reason = reason;
     e->stubs[e->nstubs].pc = pc;
+    e->stubs[e->nstubs].cold = e->in_cold;
     e->nstubs++;
     put(e, word);
 }
 
 static void stub_ref(emitter *e, uint32_t reason, uint64_t pc) { stub_site(e, reason, pc, 0x14000000u); }
 
-// A guest call (bl, blr) returning to ret_pc, before x30 gets ret_pc: a host bl over a landing, so the host's return
-// predictor expects the callee's return there, where pinguin_lookup_ret's ret goes (landing_for). The landing is entered as a
-// block is, through pinguin_lookup's table: a prologue, then a chained branch to ret_pc.
+// A guest call (bl, blr) returning to ret_pc, before x30 gets ret_pc: a host bl over a 1-instruction landing (`b body`),
+// so the host's return predictor expects the callee's return there, where the fast ret trampoline's ret goes.
+// Because x16/x17 are dead across RET, the landing needs no prologue at all.
 static void emit_call(emitter *e, uint64_t ret_pc) {
     if (!predict_returns) return;
     uint32_t bl_at = e->n;
-    put(e, 0x94000000u);  // bl past the landing (patched below)
+    put(e, 0x94000000u);  // bl past the 1-word landing (patched below)
     e->landing_pc = ret_pc;
     e->landing_at = e->n;
-    emit_prologue(e);
     stub_ref(e, PINGUIN_EXIT_LOOKUP, ret_pc);
     *((uint32_t *)rw_of(e->start_rx) + bl_at) = 0x94000000u | ((e->n - bl_at) & 0x3ffffffu);
 }
@@ -539,8 +670,24 @@ static void emit_fast_hostcall(emitter *e, uint64_t pc) {
     stub_ref(e, PINGUIN_EXIT_SYSCALL, pc + 4);
 }
 
-// Indirect branch: pinguin_lookup takes the context in x16 and the guest target in the context's pc.
+// Indirect branch: standard RET (x30, unauthenticated) jumps directly to the shared JIT-resident ret trampoline
+// without spilling x16/x17 (dead across RET per AAPCS64). BR, BLR, and non-x30/authenticated RET spill x16/x17 and go
+// through pinguin_lookup_br / pinguin_lookup_ret.
 static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
+    if (i->kind == A64_RET && i->rn == 30 && !i->auth) {
+        uint64_t tramp = ret_trampoline_rx();
+        int64_t off = (int64_t)(tramp - here(e));
+        if (off > -branch_range && off < branch_range) {
+            put(e, b_to(here(e), tramp));
+        } else {
+            e->lookup_kind[e->nlookups] = LOOKUP_RET_TRAMP;
+            e->lookup_literals[e->nlookups++] = e->n;
+            put(e, 0x10000011u);  // adr x17, literal (patched)
+            put(e, 0xf9400231u);  // ldr x17, [x17]
+            put(e, 0xd61f0220u);  // br x17
+        }
+        return;
+    }
     emit_spill16(e);
     if (i->rn == 16) put(e, ldr_x_imm(17, 16, CTX_X16));
     else if (i->rn == 17) put(e, ldr_x_imm(17, 16, CTX_X16 + 8));
@@ -554,56 +701,15 @@ static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     put(e, str_x_imm(17, 16, CTX_PC));
     // A br, or a blr (FEX's code calls its dispatcher's routines so, x86 registers still in x16/x17), must reach FEX's
     // code run as it is exactly. A ret need not: x16/x17 hold nothing across a return.
-    e->lookup_br[e->nlookups] = i->kind == A64_BR || i->kind == A64_BLR;
+    e->lookup_kind[e->nlookups] = (i->kind == A64_BR || i->kind == A64_BLR) ? LOOKUP_BR : LOOKUP_RET_SLOW;
     e->lookup_literals[e->nlookups++] = e->n;
     put(e, 0x10000011u);  // adr x17, literal (patched)
     put(e, 0xf9400231u);  // ldr x17, [x17]
     put(e, 0xd61f0220u);  // br x17
 }
 
-// The check entry precedes the prologue: backward chained branches enter here, so loops leave translated code
-// when the thread is asked to (signal delivery, exit_group, cache reset). Guest x16/x17 are live on entry.
-static void emit_check_entry(emitter *e) {
-    uint32_t start = e->n;
-    unsigned ctx_words = pinguin_host_ctx_register_ro ? 3 : pinguin_host_ctx_offset ? 2 : 1;
-    unsigned words = 6 + ctx_words + 4 + 3;  // emit_spill16, then the test and two branches
-    for (unsigned k = words; k < CHECK_WORDS; k++) put(e, 0xd503201fu);  // nop
-    emit_spill16(e);
-    put(e, 0xb9400000u | ((CTX_EXIT_REQUEST / 4) << 10) | (16 << 5) | 17);  // ldr w17, [x16, #exit_request]
-    put(e, 0x34000000u | (2u << 5) | 17);               // cbz w17, prologue (two words ahead)
-    put(e, 0x14000000u);                                // b self stub past its spill (patched in finish_block)
-    if (e->n - start != CHECK_WORDS) abort();
-}
-
-// The check entry of a block that writes register r before it reads it (r is dead on entry): r takes the context and
-// then the exit request, x16/x17 stay the guest's, and the loop goes straight on into the body, six words instead of
-// a spill, the test and the prologue. Only a thread asked to leave spills x16/x17 and takes the block's own exit (the
-// guest r it leaves is dead). The last three words stay as emit_check_entry made them: far backward chains enter there
-// with x16/x17 already saved. Written over the check entry once the body is known; the block is not yet reachable.
-// A retired block's check entry no longer clobbers r (retire_locked): the code translated next may read it.
-static void emit_fast_check(emitter *e, unsigned r) {
-    uint32_t end = e->n;
-    e->n = 0;
-    emit_ctx(e, r);
-    put(e, 0xb9400000u | ((CTX_EXIT_REQUEST / 4) << 10) | (r << 5) | r);  // ldr wR, [xR, #exit_request]
-    uint32_t test = e->n;
-    put(e, 0x35000000u | r);                                                  // cbnz wR, leave (patched below)
-    put(e, b_to(here(e), e->start_rx + (CHECK_WORDS + PROLOGUE_WORDS) * 4));   // b body
-    uint32_t leave = e->n;
-    emit_ctx(e, r);
-    put(e, 0xa9000000u | ((CTX_X16 / 8) << 15) | (17 << 10) | (r << 5) | 16);  // stp x16, x17, [xR, #x16]
-    put(e, 0xaa0003f0u | (r << 16));                                          // mov x16, xR
-    put(e, b_to(here(e), e->self_stub_saved));                                // the block's exit, past its spill
-    while (e->n < CHECK_WORDS - 3) put(e, 0xd503201fu);                       // nop
-    if (e->n != CHECK_WORDS - 3) abort();
-    ((uint32_t *)rw_of(e->start_rx))[test] |= ((leave - test) & 0x7ffffu) << 5;
-    e->n = end;
-    pinguin_stats.fast_checks++;
-}
-
 // The general registers an instruction reads, and those it writes whole, as far as the translator knows; one it does
-// not know reads every register it names. Branches and svc are never asked about a register they do not name: by then
-// the register was seen, or it is not known dead, as nothing past a branch is taken as dead.
+// not know reads every register it names.
 static void reads_writes(uint32_t w, uint32_t *reads, uint32_t *writes) {
     a64_insn i = a64_decode(w);
     *writes = 0;
@@ -645,16 +751,16 @@ static uint8_t insn_kind(uint32_t w) {
 // Whether the block entered at entry checks its guest code: its prologue then starts with a branch to the check.
 static inline bool checks(uint64_t entry) { return (*(const uint32_t *)rw_of(entry) & 0xfc000000u) == 0x14000000u; }
 
-// The check of a block from a page left writable (core/codewatch.c), placed after its body: the prologue's first word
-// jumps here, so every way in passes it (direct forward chains to such a block go through its check entry instead of
-// its body). Guest x16/x17 are in the context at the prologue; x15 is borrowed through the context's spare slot. The
-// guest words are compared with the ones translated, without touching the flags (guest code may still need them).
-// Changed: the block leaves with PINGUIN_EXIT_STALE and is retired. Retired: the guard sends it straight to its exit.
+// The check of a block from a page left writable (core/codewatch.c), placed in the cold slab:
+//   - checked_entry (direct chains where x16/x17 are live): spills x16/x17, then falls into from_entry.
+//   - from_entry (entry[0] jumps here; x16 is already ctx): guards against retirement, compares all guest words without
+//     touching flags, then reloads x16/x17 and jumps to hot body (or exits with PINGUIN_EXIT_STALE if changed).
 static void emit_self_check(emitter *e, const uint32_t *words, uint32_t insns) {
-    uint32_t start = e->n;
-    emit_ctx(e, 16);
+    e->checked_entry = here(e);
+    emit_spill16(e);
+    uint64_t from_entry = here(e);
     e->guard = here(e);
-    put(e, 0xd503201fu);  // nop: the guard
+    put(e, 0xd503201fu);  // nop: the guard (patched to b self_stub_saved on retire)
     put(e, str_x_imm(15, 16, CTX_TMP_C));
     emit_mov(e, 17, e->guest_pc);
     uint32_t loads[MAX_BLOCK_INSNS / 2 + 1], fails[MAX_BLOCK_INSNS / 2 + 1];
@@ -668,7 +774,7 @@ static void emit_self_check(emitter *e, const uint32_t *words, uint32_t insns) {
         fails[chunks] = e->n;
         put(e, pair ? 0xb500000fu : 0x3500000fu);  // cbnz x15, changed (patched below)
     }
-    uint64_t body = e->start_rx + (CHECK_WORDS + PROLOGUE_WORDS) * 4;
+    uint64_t body = e->hot_rx + PROLOGUE_WORDS * 4;
     for (int changed = 0; changed < 2; changed++) {
         uint32_t at = e->n;
         emit_ctx(e, 17);
@@ -677,28 +783,31 @@ static void emit_self_check(emitter *e, const uint32_t *words, uint32_t insns) {
         put(e, ldr_x_imm(17, 17, CTX_X16 + 8));
         if (!changed) { put(e, b_to(here(e), body)); continue; }
         stub_ref(e, PINGUIN_EXIT_STALE, e->guest_pc);
-        uint32_t *code = (uint32_t *)rw_of(e->start_rx);
-        for (unsigned c = 0; c < chunks; c++) code[fails[c]] |= ((at - fails[c]) & 0x7ffff) << 5;
+        uint32_t *cold = (uint32_t *)rw_of(e->cold_rx);
+        for (unsigned c = 0; c < chunks; c++) cold[fails[c]] |= ((at - fails[c]) & 0x7ffff) << 5;
     }
     if (e->n & 1) put(e, 0xd503201fu);  // the 8-byte literals 8-byte aligned
-    uint32_t pool = e->n, *code = (uint32_t *)rw_of(e->start_rx);
-    for (uint32_t k = 0; k < insns; k++) code[e->n++] = words[k];  // data: not through put()
-    for (unsigned c = 0; c < chunks; c++) code[loads[c]] |= ((pool + 2 * c - loads[c]) & 0x7ffff) << 5;
-    code[CHECK_WORDS] = b_to(e->start_rx + CHECK_WORDS * 4, e->start_rx + (uint64_t)start * 4);
+    uint32_t pool = e->n, *cold = (uint32_t *)rw_of(e->cold_rx);
+    for (uint32_t k = 0; k < insns; k++) cold[e->n++] = words[k];  // data: not through put()
+    for (unsigned c = 0; c < chunks; c++) cold[loads[c]] |= ((pool + 2 * c - loads[c]) & 0x7ffff) << 5;
+    ((uint32_t *)rw_of(e->hot_rx))[0] = b_to(e->hot_rx, from_entry);
 }
 
 static void finish_block(emitter *e) {
+    // Runs in cold buffer (switch_to_cold already called).
     // Stubs: spill x16/x17 into the context (x16 = context) ; adr x17, rec ; str x17, [x16, #exit_rec] ;
     // ldr x17, [x17] ; br x17 ; rec (REC_SIZE bytes, 8-byte aligned)
     for (unsigned k = 0; k < e->nstubs; k++) {
         uint64_t stub = here(e);
         bool has_site = e->stubs[k].site != UINT32_MAX;
-        uint64_t site_rx = has_site ? e->start_rx + (uint64_t)e->stubs[k].site * 4 : 0;
+        uint64_t site_base = e->stubs[k].cold ? e->cold_rx : e->hot_rx;
+        uint64_t site_rx = has_site ? site_base + (uint64_t)e->stubs[k].site * 4 : 0;
         if (has_site) {
-            uint32_t *site = (uint32_t *)rw_of(e->start_rx) + e->stubs[k].site;
+            uint32_t *site = (uint32_t *)rw_of(site_base) + e->stubs[k].site;
             *site = site_to(*site, site_rx, stub);
+        } else {
+            e->self_stub = stub;
         }
-        else e->self_stub = stub;
         emit_spill16(e);
         if (!has_site) e->self_stub_saved = here(e);
         if ((e->n + 4) & 1) put(e, 0xd503201fu);  // keep the record 8-byte aligned
@@ -715,37 +824,91 @@ static void finish_block(emitter *e) {
         e->n += REC_SIZE / 4;
         (void)stub;
     }
-    // The check entry's last word exits through the self stub, past its spill (x16/x17 are already saved).
-    uint64_t check_b = e->start_rx + (CHECK_WORDS - 1) * 4;
-    *((uint32_t *)rw_of(e->start_rx) + CHECK_WORDS - 1) = b_to(check_b, e->self_stub_saved);
     if (e->nlookups) {
         if (e->n & 1) put(e, 0xd503201fu);
         uint64_t lit = here(e);
         *(uint64_t *)rw_of(lit) = (uint64_t)(uintptr_t)(predict_returns ? pinguin_lookup_ret : pinguin_lookup);
         *(uint64_t *)rw_of(lit + 8) = (uint64_t)(uintptr_t)pinguin_lookup_br;
-        e->n += 4;
+        *(uint64_t *)rw_of(lit + 16) = ret_trampoline_rx();
+        e->n += 6;
         for (unsigned k = 0; k < e->nlookups; k++) {
-            uint64_t at = e->start_rx + (uint64_t)e->lookup_literals[k] * 4;
-            int64_t off = (int64_t)(lit + (e->lookup_br[k] ? 8 : 0) - at);
-            uint32_t *w = (uint32_t *)rw_of(e->start_rx) + e->lookup_literals[k];
+            uint64_t at = e->hot_rx + (uint64_t)e->lookup_literals[k] * 4;
+            int64_t off = (int64_t)(lit + (uint64_t)e->lookup_kind[k] * 8 - at);
+            uint32_t *w = (uint32_t *)rw_of(e->hot_rx) + e->lookup_literals[k];
             *w = 0x10000011u | (uint32_t)((off & 3) << 29) | (uint32_t)(((off >> 2) & 0x7ffff) << 5);
         }
     }
 }
 
-static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
+static bool block_ending_kind(a64_insn i) {
+    switch (i.kind) {
+    case A64_B: case A64_BL: case A64_BR: case A64_BLR: case A64_RET:
+    case A64_SVC: case A64_MRS_ID: case A64_IC_IVAU: case A64_UNDEFINED:
+        return true;
+    case A64_BCOND:
+        return i.cond >= 14;
+    case A64_CBZ: case A64_TBZ:
+        return !pinguin_x18_raw && i.rt == 18;
+    default:
+        return false;
+    }
+}
+
+static bool is_mem_insn(uint32_t w) { return (w & 0x0a000000u) == 0x08000000u; }
+
+static void translate_insn(emitter *e, uint64_t pc, uint32_t w, uint32_t dead_after, bool *end) {
     a64_insn i = a64_decode(w);
     uint32_t mask = a64_gpr_mask(w);
     bool x18 = !pinguin_x18_raw && (mask & (1u << 18));
     switch (i.kind) {
     case A64_COPY: {
         if (!x18) { put(e, w); break; }
+        uint32_t r = 0, wr = 0;
+        bool known_rw = a64_reads_writes(w, &r, &wr);
+        bool x18_r = !known_rw || (r & (1u << 18)) != 0;
+        bool x18_w = !known_rw || (wr & (1u << 18)) != 0;
+        if (!is_mem_insn(w) && known_rw) {
+            // Non-memory instructions never fault: dead registers can be used directly without emit_free or spills.
+            uint32_t free_regs = dead_after & ~(r | wr | (1u << 18) | (1u << 31));
+            if (!x18_w && (wr & ~r)) {
+                unsigned d = (unsigned)__builtin_ctz(wr & ~r);
+                uint32_t rewritten = w;
+                a64_uses_x18(w, &rewritten, d);
+                pinguin_stats.x18_insns++;
+                emit_ctx(e, d);
+                put(e, ldr_x_imm(d, d, CTX_X18));
+                put(e, rewritten);
+                break;
+            }
+            if ((w & 0xffe0ffffu) == 0xaa0003f2u && free_regs) {  // mov x18, xRm (64-bit)
+                unsigned rm = (w >> 16) & 31;
+                if (rm != 18) {
+                    unsigned c = (unsigned)__builtin_ctz(free_regs);
+                    pinguin_stats.x18_insns++;
+                    emit_ctx(e, c);
+                    put(e, str_x_imm(rm, c, CTX_X18));
+                    break;
+                }
+            }
+            if (__builtin_popcount(free_regs) >= 2) {
+                unsigned c = (unsigned)__builtin_ctz(free_regs);
+                unsigned s = (unsigned)__builtin_ctz(free_regs & ~(1u << c));
+                uint32_t rewritten = w;
+                a64_uses_x18(w, &rewritten, s);
+                pinguin_stats.x18_insns++;
+                emit_ctx(e, c);
+                if (x18_r) put(e, ldr_x_imm(s, c, CTX_X18));
+                put(e, rewritten);
+                if (x18_w) put(e, str_x_imm(s, c, CTX_X18));
+                break;
+            }
+        }
         unsigned s = pick(mask, 99), c = pick(mask | (1u << s), 99);
         uint32_t rewritten = w;
         a64_uses_x18(w, &rewritten, s);
         x18_begin(e, s, c);
         put(e, rewritten);
-        x18_end(e, s, c);
+        x18_end(e, s, c, x18_w);
         break;
     }
     case A64_ADR:
@@ -753,10 +916,20 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         uint64_t value = i.kind == A64_ADR ? pc + (uint64_t)i.imm : (pc & ~0xfffull) + (uint64_t)i.imm;
         if (i.rd == 31) break;  // to the zero register: nothing
         if (i.rd == 18 && !pinguin_x18_raw) {
-            unsigned s = 9, c = 10;
-            x18_begin(e, s, c);
-            emit_addr(e, s, value);
-            x18_end(e, s, c);
+            uint32_t free_regs = dead_after & ~(1u << 18);
+            if (__builtin_popcount(free_regs) >= 2) {
+                unsigned c = (unsigned)__builtin_ctz(free_regs);
+                unsigned s = (unsigned)__builtin_ctz(free_regs & ~(1u << c));
+                pinguin_stats.x18_insns++;
+                emit_ctx(e, c);
+                emit_addr(e, s, value);
+                put(e, str_x_imm(s, c, CTX_X18));
+            } else {
+                unsigned s = 9, c = 10;
+                x18_begin(e, s, c);
+                emit_addr(e, s, value);
+                x18_end(e, s, c, true);
+            }
         } else {
             emit_addr(e, i.rd, value);
         }
@@ -789,7 +962,7 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
             unsigned s = 9, c = 10;
             x18_begin(e, s, c);
             emit_literal_load(e, op, s, addr, size);
-            x18_end(e, s, c);
+            x18_end(e, s, c, true);
         } else {
             emit_literal_load(e, op, i.rt, addr, size);
         }
@@ -798,10 +971,20 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
     case A64_MRS_TPIDR:
         if (i.rd == 31) break;
         if (i.rd == 18 && !pinguin_x18_raw) {
-            unsigned s = 9, c = 10;
-            x18_begin(e, s, c);
-            put(e, ldr_x_imm(s, c, CTX_TPIDR));
-            x18_end(e, s, c);
+            uint32_t free_regs = dead_after & ~(1u << 18);
+            if (__builtin_popcount(free_regs) >= 2) {
+                unsigned c = (unsigned)__builtin_ctz(free_regs);
+                unsigned s = (unsigned)__builtin_ctz(free_regs & ~(1u << c));
+                pinguin_stats.x18_insns++;
+                emit_ctx(e, c);
+                put(e, ldr_x_imm(s, c, CTX_TPIDR));
+                put(e, str_x_imm(s, c, CTX_X18));
+            } else {
+                unsigned s = 9, c = 10;
+                x18_begin(e, s, c);
+                put(e, ldr_x_imm(s, c, CTX_TPIDR));
+                x18_end(e, s, c, true);
+            }
         } else {
             emit_ctx(e, i.rd);
             put(e, ldr_x_imm(i.rd, i.rd, CTX_TPIDR));
@@ -812,13 +995,20 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
             unsigned s = 9, c = 10;
             x18_begin(e, s, c);
             put(e, str_x_imm(s, c, CTX_TPIDR));
-            x18_end(e, s, c);
+            x18_end(e, s, c, false);
         } else {
-            unsigned c = i.rt == 31 ? 9 : pick(1u << i.rt, 99);
-            unsigned b = i.rt == 31 ? 10 : i.rt;
-            emit_free(e, c, b, CTX_TMP_C);
-            put(e, str_x_imm(i.rt, c, CTX_TPIDR));  // rt 31 stores xzr
-            put(e, ldr_x_imm(c, c, CTX_TMP_C));
+            uint32_t free_regs = dead_after & ~((i.rt == 31 ? 0u : (1u << i.rt)) | (1u << 18));
+            if (free_regs) {
+                unsigned c = (unsigned)__builtin_ctz(free_regs);
+                emit_ctx(e, c);
+                put(e, str_x_imm(i.rt, c, CTX_TPIDR));
+            } else {
+                unsigned c = i.rt == 31 ? 9 : pick(1u << i.rt, 99);
+                unsigned b = i.rt == 31 ? 10 : i.rt;
+                emit_free(e, c, b, CTX_TMP_C);
+                put(e, str_x_imm(i.rt, c, CTX_TPIDR));  // rt 31 stores xzr
+                put(e, ldr_x_imm(c, c, CTX_TMP_C));
+            }
         }
         break;
     case A64_B:
@@ -850,11 +1040,11 @@ static void translate_insn(emitter *e, uint64_t pc, uint32_t w, bool *end) {
         if (i.rt == 18 && !pinguin_x18_raw) {
             unsigned s = 9, c = 10;
             x18_begin(e, s, c);
-            // Taken path starts 5 words ahead: past the 3-word restore and the fall-through branch.
-            put(e, ((w & keep) & ~0x1fu) | s | (5u << 5));
-            x18_end(e, s, c);
+            // Taken path starts 4 words ahead: past the 2-word restore (read-only x18) and the fall-through branch.
+            put(e, ((w & keep) & ~0x1fu) | s | (4u << 5));
+            x18_end(e, s, c, false);
             stub_ref(e, PINGUIN_EXIT_LOOKUP, pc + 4);
-            x18_end(e, s, c);
+            x18_end(e, s, c, false);
             stub_ref(e, PINGUIN_EXIT_LOOKUP, pc + (uint64_t)i.imm);
             *end = true;
         } else if (i.kind == A64_CBZ) {
@@ -909,86 +1099,106 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         return found;
     }
     uint64_t began = now_ns();
+    ensure_slab_locked();
     emitter block, *e = &block;  // only the counters need clearing; the arrays are written before they are read
+    e->hot_rx = hot_rx_now();
+    e->cold_rx = cold_rx_now();
+    e->start_rx = e->hot_rx;
     e->n = 0;
+    e->hot_words = 0;
+    e->in_cold = false;
     e->nstubs = 0;
     e->nlookups = 0;
     e->landing_pc = 0;
     e->self_stub = e->self_stub_saved = 0;
+    e->checked_entry = 0;
     e->checked = false;
     e->guard = 0;
     e->side_exits = 0;
-    e->start_rx = rx_now();
     e->guest_pc = guest_pc;
-    emit_check_entry(e);
     emit_prologue(e);
-    // The word retiring a block replaces with a branch to its exit (see retire_locked). Never a guest instruction: a
-    // block already running, which retired itself by writing into its own page, still finishes the write. With the
-    // first instruction there instead, the write was replaced before it ran again, and the block looped forever.
+    // The word retiring or kicking a block replaces with a branch to its exit (see retire_locked / kick_pc). Never a
+    // guest instruction: a block already running, which retired itself by writing into its own page, still finishes
+    // the write.
     put(e, 0xd503201fu);  // nop
-    e->stubs[e->nstubs++] = (typeof(e->stubs[0])){UINT32_MAX, PINGUIN_EXIT_LOOKUP, guest_pc};
+    e->stubs[e->nstubs++] = (typeof(e->stubs[0])){UINT32_MAX, PINGUIN_EXIT_LOOKUP, guest_pc, false};
     uint64_t pc = guest_pc, page_size = pinguin_host_page_size(), protected_page = 1;
-    bool end = false;
-    uint8_t counts[MAX_BLOCK_INSNS * 2];  // then each instruction's kind (pinguin_added_kind)
     uint32_t insns = 0, guest_words[MAX_BLOCK_INSNS];
+    uint32_t insn_r[MAX_BLOCK_INSNS], insn_w[MAX_BLOCK_INSNS], dead_after[MAX_BLOCK_INSNS];
     uint64_t words = 0;
-    // Registers the block names so far, and of those, the ones it wrote before reading: dead on entry.
-    uint32_t named = 0, dead = 0;
-    for (; !end;) {
-        if (insns == MAX_BLOCK_INSNS) {
-            stub_ref(e, PINGUIN_EXIT_LOOKUP, pc);
-            break;
-        }
-        // Watched before it is read, so a write that lands meanwhile retires this block rather than going unnoticed.
+    bool hit_end = false;
+    // Pass 1: watch pages before reading guest words, decode block length, and collect per-instruction read/write sets.
+    while (insns < MAX_BLOCK_INSNS) {
         if ((pc & ~(page_size - 1)) != protected_page) {
             protected_page = pc & ~(page_size - 1);
             if (pinguin_on_translated_page && pinguin_on_translated_page(protected_page)) e->checked = true;
         }
-        uint32_t w = *(const uint32_t *)(uintptr_t)pc, before = e->n;
-        bool past_exit = e->side_exits;
-        translate_insn(e, pc, w, &end);
-        words = words * 0x100000001b3u ^ w;
+        uint32_t w = *(const uint32_t *)(uintptr_t)pc;
         guest_words[insns] = w;
-        uint32_t reads, writes;
-        reads_writes(w, &reads, &writes);
-        // A register written only past a side exit may be read where that exit goes: not dead on entry.
-        if (!past_exit) dead |= writes & ~reads & ~named;
-        named |= reads | writes;
-        counts[MAX_BLOCK_INSNS + insns] = insn_kind(w);
-        counts[insns++] = (uint8_t)(e->n - before);
+        words = words * 0x100000001b3u ^ w;
+        reads_writes(w, &insn_r[insns], &insn_w[insns]);
+        insns++;
         pc += 4;
+        if (block_ending_kind(a64_decode(w))) { hit_end = true; break; }
     }
+    // Backward liveness: registers guaranteed overwritten before read before any exit/branch.
+    uint32_t dead = 0;
+    if (hit_end && insns > 0) {
+        a64_insn last = a64_decode(guest_words[insns - 1]);
+        if (last.kind == A64_RET && last.rn == 30 && !last.auth) dead = (1u << 16) | (1u << 17);
+    }
+    for (uint32_t k = insns; k-- > 0;) {
+        a64_insn d = a64_decode(guest_words[k]);
+        if (d.kind == A64_BCOND || d.kind == A64_CBZ || d.kind == A64_TBZ || d.kind == A64_SVC ||
+            d.kind == A64_BL || d.kind == A64_BLR || d.kind == A64_BR || d.kind == A64_B)
+            dead = 0;
+        dead_after[k] = dead;
+        dead = (dead | insn_w[k]) & ~insn_r[k];
+    }
+    // Pass 2: emit hot body.
+    uint8_t counts[MAX_BLOCK_INSNS * 2];  // then each instruction's kind (pinguin_added_kind)
+    bool end = false;
+    for (uint32_t k = 0; k < insns; k++) {
+        uint32_t before = e->n, w = guest_words[k];
+        translate_insn(e, guest_pc + (uint64_t)k * 4, w, dead_after[k], &end);
+        counts[MAX_BLOCK_INSNS + k] = insn_kind(w);
+        counts[k] = (uint8_t)(e->n - before);
+    }
+    if (!end) stub_ref(e, PINGUIN_EXIT_LOOKUP, pc);
+    // Switch to cold portion of the same 1 MiB slab for self-checks, exit stubs, records and lookup literals.
+    switch_to_cold(e);
     if (e->checked) {
         emit_self_check(e, guest_words, insns);
         pinguin_stats.checked_blocks++;
     }
     finish_block(e);
-    // x16/x17 hold the guest's through the fast check; x18 is the context's (unless raw). A block that checks its code
-    // keeps the spilling check entry: its forward chains go through it too, with r live.
-    dead &= ~(1u << 16 | 1u << 17 | 1u << 18);
-    if (fast_checks && !e->checked && dead) {
-        unsigned r = 0;
-        while (!(dead & (1u << r))) r++;
-        emit_fast_check(e, r);
+    uint8_t *table = alloc_counts(2 * insns);
+    if (table) {
+        memcpy(table, counts, insns);
+        memcpy(table + insns, counts + MAX_BLOCK_INSNS, insns);
     }
-    uint8_t *table = (uint8_t *)rw_of(here(e));
-    memcpy(table, counts, insns);
-    memcpy(table + insns, counts + MAX_BLOCK_INSNS, insns);
-    const uint8_t *table_rx = (const uint8_t *)(uintptr_t)here(e);
-    e->n += (2 * insns + 3) / 4;
-    uint64_t entry = e->start_rx + CHECK_WORDS * 4, self_stub = e->self_stub, guard = e->guard;
+    uint64_t entry = e->hot_rx, self_stub = e->self_stub, guard = e->guard;
     uint32_t guard_word = guard ? b_to(guard, e->self_stub_saved) : 0;
-    used += ((size_t)e->n * 4 + 15) & ~(size_t)15;
-    pinguin_host_jit_flush((void *)(uintptr_t)e->start_rx, (size_t)e->n * 4);
+    size_t hot_bytes = ((size_t)e->hot_words * 4 + 15) & ~(size_t)15;
+    size_t cold_bytes = ((size_t)e->n * 4 + 15) & ~(size_t)15;
+    hot_used += hot_bytes;
+    cold_used += cold_bytes;
+    pinguin_host_jit_flush((void *)(uintptr_t)e->hot_rx, (size_t)e->hot_words * 4);
+    if (e->n) pinguin_host_jit_flush((void *)(uintptr_t)e->cold_rx, (size_t)e->n * 4);
+    size_t len = atomic_load_explicit(&block_order_len, memory_order_relaxed);
+    if (len < block_order_cap) {
+        block_order[len] = (struct block_record){entry, guest_pc, self_stub, e->checked_entry, table, insns, e->hot_words, words};
+        atomic_store_explicit(&block_order_len, len + 1, memory_order_release);
+    }
     if (e->landing_pc) {
-        uint64_t landing = e->start_rx + (uint64_t)e->landing_at * 4;
+        uint64_t landing = e->hot_rx + (uint64_t)e->landing_at * 4;
         landing_put(e->landing_pc, landing);
-        fill_slot(e->landing_pc, landing);
+        uint64_t target_entry = map_find(e->landing_pc);
+        if (!target_entry || !checks(target_entry)) fill_ret_slot(e->landing_pc, landing);
     }
     map_insert(guest_pc, entry);
     pinguin_stats.blocks_translated++;
-    // A retired block of the same pc jumps here from now on: its body into this body (not into a block that checks its
-    // code: that would skip the check), its check entry, which loops chained to it still take, into this check entry.
+    // A retired block of the same pc jumps here from now on (unless this block checks its code).
     struct forward *f = forward_of(guest_pc);
     if (f->pc == guest_pc) {
         uint64_t body = entry + PROLOGUE_WORDS * 4;
@@ -998,23 +1208,12 @@ static uint64_t translate_locked(uint64_t guest_pc) {
             pinguin_host_jit_flush((void *)(uintptr_t)f->body, 4);
             pinguin_stats.forwards++;
         }
-        uint64_t old_check = f->body - (PROLOGUE_WORDS + CHECK_WORDS) * 4, check = entry - CHECK_WORDS * 4;
-        off = (int64_t)(check - old_check);
-        if (off > -branch_range && off < branch_range) {
-            __atomic_store_n((uint32_t *)rw_of(old_check), b_to(old_check, check), __ATOMIC_RELEASE);
-            pinguin_host_jit_flush((void *)(uintptr_t)old_check, 4);
-        }
         f->pc = 0;
     }
     size_t seen = (guest_pc >> 2) & ((1 << 18) - 1);
     if (last_seen[seen].pc == guest_pc && last_seen[seen].words == words) pinguin_stats.remade++;
     last_seen[seen].pc = guest_pc;
     last_seen[seen].words = words;
-    size_t len = atomic_load_explicit(&block_order_len, memory_order_relaxed);
-    if (len < block_order_cap) {
-        block_order[len] = (struct block_record){entry, guest_pc, table_rx, insns, words};
-        atomic_store_explicit(&block_order_len, len + 1, memory_order_release);
-    }
     uint64_t watching = now_ns();
     uint64_t page_mask = ~(uint64_t)(pinguin_host_page_size() - 1);
     for (uint64_t page = guest_pc & page_mask; page <= ((pc - 4) & page_mask); page += pinguin_host_page_size()) {
@@ -1037,7 +1236,7 @@ void *pinguin_translate(uint64_t guest_pc) {
     pthread_mutex_lock(&cache_lock);
     atomic_fetch_add(&pinguin_stats.lock_wait_ns, now_ns() - started);
     if (needs_reset_locked()) {
-        if (used + BLOCK_RESERVE > jit.size) pinguin_stats.resets_space++;
+        if (!has_slab_room_locked()) pinguin_stats.resets_space++;
         else pinguin_stats.resets_map++;
         pthread_mutex_unlock(&cache_lock);
         safepoint_reset();
@@ -1049,6 +1248,15 @@ void *pinguin_translate(uint64_t guest_pc) {
     return (void *)(uintptr_t)entry;
 }
 
+static size_t block_index(uint64_t host_pc, size_t len);
+
+static uint64_t checked_entry_for(uint64_t entry) {
+    size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
+    if (!len) return entry;
+    const struct block_record *b = &block_order[block_index(entry, len)];
+    return (b->rx == entry && b->checked_entry) ? b->checked_entry : entry;
+}
+
 bool pinguin_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     uint64_t started = now_ns();
     pthread_mutex_lock(&cache_lock);
@@ -1056,14 +1264,13 @@ bool pinguin_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     // The record belongs to the generation the thread ran in; after a reset its memory holds other code.
     if (gen != generation || needs_reset_locked()) { pthread_mutex_unlock(&cache_lock); return false; }
     const uint64_t *rec = (const uint64_t *)(uintptr_t)rec_rx;
-    uint64_t site = rec[3], source = rec[4];
+    uint64_t site = rec[3];
     uint64_t entry = translate_locked(guest_target);
     bool ok = false;
     if (site) {
-        // Backward branches go through the check entry, so a loop can be asked to leave; so do all branches to a
-        // block that checks its guest code, as its body comes after the check.
-        bool backward = guest_target <= source;
-        uint64_t body = backward || checks(entry) ? entry - CHECK_WORDS * 4 : entry + PROLOGUE_WORDS * 4;
+        // Both forward and backward direct branches chain straight to body (kicker arms body when an exit is requested).
+        // Checked blocks enter through their cold checked_entry (which spills x16/x17 and verifies guest code).
+        uint64_t body = checks(entry) ? checked_entry_for(entry) : entry + PROLOGUE_WORDS * 4;
         uint32_t word = *(const uint32_t *)rw_of(site);
         if (conditional_site(word) && !site_reaches(word, site, body)) {
             // A side exit too far for its condition: its stub, reached from that site alone, takes the jump instead.
@@ -1074,11 +1281,8 @@ bool pinguin_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
             __atomic_store_n((uint32_t *)rw_of(site), site_to(word, site, body), __ATOMIC_RELEASE);
             pinguin_host_jit_flush((void *)(uintptr_t)site, 4);
         } else {
-            // Too far for B. The exit stub (already spilling x16/x17, leaving x16 = context) jumps to its record's
-            // first word, pinguin_common_exit: point that at the target instead. Forward chains enter the prologue;
-            // backward ones the check entry past its own spill (its last three words), keeping loops interruptible.
-            // Before this, such exits went through the dispatcher and took the cache lock every single time.
-            __atomic_store_n((uint64_t *)rw_of(rec_rx), backward ? entry - 3 * 4 : entry, __ATOMIC_RELEASE);
+            // Too far for B. The cold exit stub (already spilling x16/x17, leaving x16 = context) jumps to rec[0].
+            __atomic_store_n((uint64_t *)rw_of(rec_rx), entry, __ATOMIC_RELEASE);
             pinguin_stats.far_chains++;
         }
         pinguin_stats.chains++;
@@ -1094,14 +1298,10 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub,
         pinguin_host_jit_flush((void *)(uintptr_t)guard, 4);
     }
     // Chained jumps enter at the body: send them to the block's own exit so they retranslate, until the pc has a new
-    // translation, which the body then jumps to (translate_locked). The check entry's first word too: a fast check
-    // entry gives the block's dead register to the context, and the code translated next for this pc may read it. The
-    // self stub spills x16/x17 without touching any other register.
-    uint64_t body = entry + PROLOGUE_WORDS * 4, check = entry - CHECK_WORDS * 4;
+    // translation, which the body then jumps to (translate_locked).
+    uint64_t body = entry + PROLOGUE_WORDS * 4;
     __atomic_store_n((uint32_t *)rw_of(body), b_to(body, self_stub), __ATOMIC_RELEASE);
-    __atomic_store_n((uint32_t *)rw_of(check), b_to(check, self_stub), __ATOMIC_RELEASE);
     pinguin_host_jit_flush((void *)(uintptr_t)body, 4);
-    pinguin_host_jit_flush((void *)(uintptr_t)check, 4);
     *forward_of(guest_pc) = (struct forward){guest_pc, body};
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     for (size_t i = map_home(guest_pc); block_map[i].guest_pc; i = (i + 1) & mask) {
@@ -1112,13 +1312,14 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub,
             break;
         }
     }
-    // A landing for this pc chains into the retired body: returns go back to entering the block (a block that checks
-    // its code is never reached through the forward above, and its landing would leave through the dispatcher each time).
     uint64_t landing = landing_for(guest_pc);
     if (landing) __atomic_store_n(&landing_slot(guest_pc)->guest_pc, 0, __ATOMIC_RELEASE);
     struct pinguin_lookup_entry *slot = lookup_slot(guest_pc);
     uint64_t in_slot = __atomic_load_n(&slot->entry, __ATOMIC_ACQUIRE);
     if (in_slot == entry || (landing && in_slot == landing)) __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
+    struct pinguin_lookup_entry *rslot = ret_slot(guest_pc);
+    uint64_t in_rslot = __atomic_load_n(&rslot->entry, __ATOMIC_ACQUIRE);
+    if (in_rslot == body || (landing && in_rslot == landing)) __atomic_store_n(&rslot->guest_pc, 0, __ATOMIC_RELEASE);
 }
 
 static void invalidate_page_locked(uint64_t page) {
@@ -1188,6 +1389,45 @@ void pinguin_cache_retire_stale(uint64_t guest_pc) {
     pthread_mutex_unlock(&cache_lock);
 }
 
+bool pinguin_cache_kick_pc(uint64_t host_pc) {
+    if (!pinguin_cache_contains(host_pc) || host_pc < ret_trampoline_rx() + TRAMP_BYTES) return false;
+    pthread_mutex_lock(&cache_lock);
+    size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
+    if (!len) { pthread_mutex_unlock(&cache_lock); return false; }
+    const struct block_record *block = &block_order[block_index(host_pc, len)];
+    if (map_find(block->guest_pc) != block->rx) { pthread_mutex_unlock(&cache_lock); return false; }
+    uint64_t body = block->rx + PROLOGUE_WORDS * 4;
+    for (size_t i = 0; i < narmed_kicks; i++) {
+        if (armed_kicks[i].body == body && armed_kicks[i].gen == generation) {
+            pthread_mutex_unlock(&cache_lock);
+            return true;
+        }
+    }
+    if (*(const uint32_t *)rw_of(body) != 0xd503201fu || narmed_kicks >= MAX_ARMED_KICKS) {
+        pthread_mutex_unlock(&cache_lock);
+        return false;
+    }
+    armed_kicks[narmed_kicks] = (typeof(armed_kicks[0])){body, block->guest_pc, block->rx, generation};
+    __atomic_store_n(&narmed_kicks, narmed_kicks + 1, __ATOMIC_RELEASE);
+    __atomic_store_n((uint32_t *)rw_of(body), b_to(body, block->self_stub), __ATOMIC_RELEASE);
+    pinguin_host_jit_flush((void *)(uintptr_t)body, 4);
+    pthread_mutex_unlock(&cache_lock);
+    return true;
+}
+
+void pinguin_cache_disarm_kicks(void) {
+    if (!__atomic_load_n(&narmed_kicks, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&cache_lock);
+    for (size_t i = 0; i < narmed_kicks; i++) {
+        if (armed_kicks[i].gen == generation && map_find(armed_kicks[i].guest_pc) == armed_kicks[i].entry) {
+            __atomic_store_n((uint32_t *)rw_of(armed_kicks[i].body), 0xd503201fu, __ATOMIC_RELEASE);
+            pinguin_host_jit_flush((void *)(uintptr_t)armed_kicks[i].body, 4);
+        }
+    }
+    __atomic_store_n(&narmed_kicks, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&cache_lock);
+}
+
 bool pinguin_cache_contains(uint64_t host_pc) {
     uint64_t base = (uint64_t)(uintptr_t)jit.rx;
     return host_pc >= base && host_pc < base + jit.size;
@@ -1205,10 +1445,12 @@ static size_t block_index(uint64_t host_pc, size_t len) {
 
 // The guest instruction whose translation holds host_pc, for a fault's signal: programs read and resume at that pc.
 uint64_t pinguin_cache_guest_pc(uint64_t host_pc) {
+    if (host_pc < ret_trampoline_rx() + TRAMP_BYTES) return 0;
     size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
     if (!len) return 0;
     const struct block_record *block = &block_order[block_index(host_pc, len)];
-    if (host_pc < block->rx) return block->guest_pc;
+    if (host_pc < block->rx || host_pc >= block->rx + (uint64_t)block->hot_words * 4 || !block->counts)
+        return block->guest_pc;
     uint64_t word = (host_pc - block->rx) / 4, at = PROLOGUE_WORDS + 1;  // the prologue and the retiring word
     for (uint32_t i = 0; i < block->insns; i++) {
         at += block->counts[i];
@@ -1223,14 +1465,17 @@ const char *const pinguin_added_kind_name[PINGUIN_ADDED_KINDS] = {
 
 enum pinguin_added_kind pinguin_cache_added_where(uint64_t host_pc, unsigned *share) {
     *share = 0;
+    if (host_pc < ret_trampoline_rx() + TRAMP_BYTES) {
+        *share = 1000;
+        return PINGUIN_ADDED_RETURN;
+    }
     size_t len = atomic_load_explicit(&block_order_len, memory_order_acquire);
     if (!len) return PINGUIN_ADDED_NONE;
     size_t index = block_index(host_pc, len);
     const struct block_record *block = &block_order[index];
     *share = 1000;
-    if (host_pc < block->rx) return PINGUIN_ADDED_CHECK;  // the first block's check entry
-    // The next block's check entry lies just before its entry, after this block's stubs and tables.
-    if (index + 1 < len && host_pc >= block_order[index + 1].rx - CHECK_WORDS * 4) return PINGUIN_ADDED_CHECK;
+    if (host_pc < block->rx || host_pc >= block->rx + (uint64_t)block->hot_words * 4 || !block->counts)
+        return PINGUIN_ADDED_STUBS;
     uint64_t word = (host_pc - block->rx) / 4, at = PROLOGUE_WORDS + 1;  // the prologue and the retiring word
     if (word < at) return PINGUIN_ADDED_PROLOGUE;
     for (uint32_t i = 0; i < block->insns; i++) {
@@ -1241,7 +1486,7 @@ enum pinguin_added_kind pinguin_cache_added_where(uint64_t host_pc, unsigned *sh
         }
         at += n;
     }
-    return PINGUIN_ADDED_STUBS;  // the exit stubs and self-check after the body
+    return PINGUIN_ADDED_STUBS;
 }
 
 unsigned pinguin_cache_added_share(uint64_t host_pc) {

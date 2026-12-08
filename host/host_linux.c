@@ -312,22 +312,43 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
     signal(sig, SIG_DFL);
 }
 
-// pinguin_host_kick's signal: a thread in FEX's code run as it is leaves it, with every register.
+// pinguin_host_kick's signal: a thread in FEX's code run as it is leaves it, with every register; one in translated
+// code records its host pc into a small lock-free table so the kicker arms that block's exit word outside signal context.
 #define KICK_SIGNAL SIGPWR
+static _Atomic uint64_t kick_pcs[32];
+static _Atomic uint32_t kick_pc_idx;
+
 static void on_kick(int sig, siginfo_t *info, void *context) {
     (void)sig;
     (void)info;
     ucontext_t *uc = context;
     uint64_t pc = uc->uc_mcontext.pc, thread_reg;
     __asm__ volatile("mrs %0, tpidr_el0" : "=r"(thread_reg));
-    if (!in_pool(pc) || pinguin_jit_in_trampoline(pc) || !thread_reg || thread_reg != (uint64_t)(uintptr_t)bound_ctx()) return;
-    leave(uc, thread_reg, pinguin_native_rec, pc);
+    if (!thread_reg || thread_reg != (uint64_t)(uintptr_t)bound_ctx()) return;
+    if (in_pool(pc) && !pinguin_jit_in_trampoline(pc)) {
+        leave(uc, thread_reg, pinguin_native_rec, pc);
+        return;
+    }
+    if (pinguin_cache_contains(pc)) {
+        uint32_t slot = atomic_fetch_add_explicit(&kick_pc_idx, 1, memory_order_relaxed) & 31;
+        atomic_store_explicit(&kick_pcs[slot], pc, memory_order_release);
+    }
 }
 
-// Under qemu the signal lands between its translation blocks, which is enough: the handler only moves a thread it finds
-// in the pool. One found elsewhere gets another on the kicker's next round if it still runs guest code.
-bool pinguin_host_kick(pthread_t thread, void *ctx) {
+size_t pinguin_host_take_kick_pcs(uint64_t *out, size_t cap) {
+    size_t n = 0;
+    for (size_t i = 0; i < 32 && n < cap; i++) {
+        uint64_t pc = atomic_exchange_explicit(&kick_pcs[i], 0, memory_order_acq_rel);
+        if (pc) out[n++] = pc;
+    }
+    return n;
+}
+
+// Under qemu the signal lands between its translation blocks, which is enough: the handler moves a thread it finds in
+// the pool or records its translated pc. One found elsewhere gets another on the kicker's next round.
+bool pinguin_host_kick(pthread_t thread, void *ctx, uint64_t *translated_pc) {
     (void)ctx;
+    if (translated_pc) *translated_pc = 0;
     return !pthread_kill(thread, KICK_SIGNAL);
 }
 

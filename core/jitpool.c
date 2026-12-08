@@ -101,9 +101,7 @@ void pinguin_jit_adopt(const pinguin_jit_region *r) {
     pinguin_native_lo = rx_base();
     __atomic_store_n(&pinguin_native_hi, rx_base() + r->size, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&lock);
-    pthread_t t;
-    pthread_create(&t, NULL, kicker, NULL);
-    pthread_detach(t);
+    pinguin_jit_start_kicker();
 }
 
 static int alloc_resume_slot(void) {
@@ -510,30 +508,48 @@ long pinguin_jit_syscall(pinguin_ctx *ctx) {
     }
 }
 
-// ---- making threads leave FEX's code ----
+// ---- making threads leave FEX's code and translated loops ----
 
 static pthread_mutex_t kick_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t kick_cv = PTHREAD_COND_INITIALIZER;
 static bool kick_pending;
+static pthread_once_t kicker_once = PTHREAD_ONCE_INIT;
+static atomic_bool kicker_started;
+
+static void launch_kicker(void) {
+    pthread_t t;
+    if (!pthread_create(&t, NULL, kicker, NULL)) {
+        pthread_detach(t);
+        atomic_store_explicit(&kicker_started, true, memory_order_release);
+    }
+}
+
+void pinguin_jit_start_kicker(void) { pthread_once(&kicker_once, launch_kicker); }
 
 void pinguin_jit_kick_request(void) {
-    if (!__atomic_load_n(&pinguin_native_hi, __ATOMIC_ACQUIRE)) return;
+    if (!atomic_load_explicit(&kicker_started, memory_order_acquire)) return;
     pthread_mutex_lock(&kick_lock);
     kick_pending = true;
     pthread_cond_signal(&kick_cv);
     pthread_mutex_unlock(&kick_lock);
 }
 
+struct kick_batch {
+    bool waiting;
+    uint64_t pcs[64];
+    size_t npcs;
+};
+
 static void kick_proc(struct pinguin_proc *p, void *arg) {
-    bool *waiting = arg;
+    struct kick_batch *b = arg;
     pthread_mutex_lock(&p->lock);
     for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         if (!__atomic_load_n(&t->ctx.exit_request, __ATOMIC_ACQUIRE) || !__atomic_load_n(&t->ctx.running, __ATOMIC_ACQUIRE))
             continue;
-        *waiting = true;
-        // Only a thread found in the pool is moved; one in translated code or in the layer's assembly leaves by itself
-        // or is found in the pool on a later round (it may have entered it after looking at its request).
-        if (pinguin_host_kick(t->host, &t->ctx)) atomic_fetch_add(&pinguin_stats.native_kicks, 1);
+        b->waiting = true;
+        uint64_t tpc = 0;
+        if (pinguin_host_kick(t->host, &t->ctx, &tpc)) atomic_fetch_add(&pinguin_stats.native_kicks, 1);
+        if (tpc && b->npcs < 64) b->pcs[b->npcs++] = tpc;
     }
     pthread_mutex_unlock(&p->lock);
 }
@@ -547,9 +563,15 @@ static void *kicker(void *unused) {
         kick_pending = false;
         pthread_mutex_unlock(&kick_lock);
         for (;;) {
-            bool waiting = false;
-            pinguin_procs_for_each(kick_proc, &waiting);
-            if (!waiting) break;
+            struct kick_batch b = {0};
+            pinguin_procs_for_each(kick_proc, &b);
+            if (b.npcs < 64) b.npcs += pinguin_host_take_kick_pcs(b.pcs + b.npcs, 64 - b.npcs);
+            // Arm translated blocks outside p->lock (lock order is cache_lock -> p->lock).
+            for (size_t i = 0; i < b.npcs; i++) pinguin_cache_kick_pc(b.pcs[i]);
+            if (!b.waiting) {
+                pinguin_cache_disarm_kicks();
+                break;
+            }
             struct timespec t = {0, 1000000};
             nanosleep(&t, NULL);
         }

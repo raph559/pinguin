@@ -61,7 +61,8 @@ void pinguin_jit_compiler_report(char *out, size_t cap);
 uint64_t pinguin_jit_compiled_in_session(int sid);
 void pinguin_jit_trace_compiler(bool enabled);
 void pinguin_jit_sample_compiler(void);  // bounds changes of FEX's cache-clear counter on the profiler sampler
-// Threads were asked to leave guest code (pinguin_request_exits): those running FEX's code are made to.
+// Threads were asked to leave guest code (pinguin_request_exits): those running FEX's code or translated loops are made to.
+void pinguin_jit_start_kicker(void);
 void pinguin_jit_kick_request(void);
 
 // Per-thread 3-instruction resume trampoline inside the JIT pool: restores x1 and x0 then branches directly to ctx->pc

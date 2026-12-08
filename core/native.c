@@ -104,7 +104,7 @@ static void fault(pinguin_ctx *ctx, uint32_t reason) {
 
 void pinguin_request_exits(struct pinguin_proc *p) {
     pthread_mutex_lock(&p->lock);
-    for (struct pinguin_thread *t = p->threads; t; t = t->next) __atomic_store_n(&t->ctx.exit_request, 1, __ATOMIC_RELEASE);
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) pinguin_request_thread_exit(&t->ctx);
     pthread_mutex_unlock(&p->lock);
     pinguin_jit_kick_request();
 }
@@ -282,9 +282,10 @@ static void serial_preempt_one(struct pinguin_proc *p, void *arg) {
     pthread_mutex_lock(&s->m);
     if (s->holder && atomic_load(&s->waiting)) {
         s->yielder = s->holder;
-        __atomic_store_n(&s->holder->exit_request, 1, __ATOMIC_RELEASE);
+        pinguin_request_thread_exit(s->holder);
     }
     pthread_mutex_unlock(&s->m);
+    pinguin_jit_kick_request();
 }
 
 static void *serial_preempter(void *arg) {
@@ -306,6 +307,7 @@ static void initialize_once(void) {
     clock_gettime(CLOCK_MONOTONIC, &before);
     size_t jit_bytes = __atomic_load_n(&init_jit_bytes, __ATOMIC_RELAXED);
     init_status = pinguin_cache_init(jit_bytes ? jit_bytes : (size_t)256 << 20);
+    if (!init_status) pinguin_jit_start_kicker();
     clock_gettime(CLOCK_MONOTONIC, &after);
     pinguin_stats.cache_init_ms = (uint64_t)((after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000);
     if (init_status) return;

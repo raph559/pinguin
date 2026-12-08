@@ -102,8 +102,12 @@ bool pinguin_fault_from_host(uint64_t addr);
 // Records a fault in guest code that the layer did not handle, for delivery as SIGSEGV/SIGBUS.
 void pinguin_guest_fault(void *ctx, int sig, int code, uint64_t addr);
 // Makes a thread that runs FEX's code as it is (core/jitpool.c) leave it: its registers go into its context and it
-// takes the exit pinguin_fault_exit takes, with PINGUIN_EXIT_NATIVE. False when the thread was not found in that code.
-bool pinguin_host_kick(pthread_t thread, void *ctx);
+// takes the exit pinguin_fault_exit takes, with PINGUIN_EXIT_NATIVE. False when the thread was not found in that code;
+// if it was running translated code, writes its host pc into *translated_pc (when non-NULL) so the kicker can arm
+// that block's exit word outside the process lock.
+bool pinguin_host_kick(pthread_t thread, void *ctx, uint64_t *translated_pc);
+// Drains translated-code kick pcs recorded asynchronously by the host's kick signal handler (Linux); returns count.
+size_t pinguin_host_take_kick_pcs(uint64_t *out, size_t cap);
 // Adds the host's own view of that fault (Mach exception code or si_code, faulting host pc) for the crash log.
 void pinguin_guest_fault_host(void *ctx, uint64_t host_code, uint64_t host_pc);
 // Counts a host exception the exception thread handled, and the ns it took, the reply included.
