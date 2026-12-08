@@ -2,6 +2,7 @@
 #include "mm.h"
 #include "translate.h"
 #include "dispatch.h"
+#include "filemem.h"
 #include "host.h"
 #include "hostcall.h"
 #include "jitpool.h"
@@ -551,6 +552,15 @@ void pinguin_native_memory_report(void) {
                  (unsigned long long)(atomic_load(&pinguin_stats.madvise_freed) >> 20),
                  (unsigned long long)(atomic_load(&pinguin_stats.zeros_written) >> 20));
         pinguin_log(first, "%s", line);
+        // A third: guest memory kept in a file (core/filemem.c), which iOS does not count against the app.
+        struct pinguin_filemem_stats fm;
+        pinguin_filemem_stats(&fm);
+        pinguin_log(first, "memory, file: %llu MB mapped from it, %llu MB of it on the disk, %llu MB punched out (%llu "
+                    "refused, %llu ms), %llu pages found on the disk, %llu mappings it could not take (%s)",
+                    (unsigned long long)(fm.mapped >> 20), (unsigned long long)(fm.on_disk >> 20),
+                    (unsigned long long)(fm.punched >> 20), (unsigned long long)fm.punch_failures,
+                    (unsigned long long)fm.punch_ms, (unsigned long long)fm.found_on_disk,
+                    (unsigned long long)fm.refused, fm.where);
     }
     free(r->ranges);
     free(r);

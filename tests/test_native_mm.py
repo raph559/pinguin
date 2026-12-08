@@ -312,6 +312,44 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"zero True\none page True True True\ninaccessible first True\n"
                                         b"shared kept True\n", result.stderr[-2000:])
 
+    def test_large_anonymous_memory_lives_in_a_file(self):
+        # Large private anonymous mappings are mapped from a file iOS does not count (core/filemem.c). They must still
+        # behave as private memory: released pages read as zero, mremap keeps the contents, a fork child's writes do
+        # not reach the parent, and a fixed mapping over one starts empty.
+        code = ("import ctypes, mmap, os\n"
+                "l = ctypes.CDLL(None)\n"
+                "l.mmap.restype = l.mremap.restype = ctypes.c_void_p\n"
+                "l.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]\n"
+                "l.mremap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int]\n"
+                "l.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]\n"
+                "N = 8 << 20\n"
+                "a = l.mmap(None, N, 3, 0x22, -1, 0)\n"
+                "for i in range(0, N, 65536):\n"
+                "    ctypes.memset(a + i, (i >> 16) % 251 + 1, 65536)\n"
+                "def same(base, size, skip=0):\n"
+                "    b = ctypes.string_at(base + skip, size)\n"
+                "    return all(b[i] == ((skip + i) >> 16) % 251 + 1 for i in range(0, size, 4096))\n"
+                "print('written', same(a, N))\n"
+                "l.madvise(a + (1 << 20), 1 << 20, 4)\n"
+                "print('released', ctypes.string_at(a + (1 << 20), 1 << 20) == bytes(1 << 20), same(a, 1 << 20),"
+                " same(a, 1 << 20, 2 << 20))\n"
+                "b = l.mremap(a, N, 2 * N, 1)\n"
+                "print('moved', same(b, 1 << 20), ctypes.string_at(b + N, N) == bytes(N))\n"
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    ctypes.memset(b, 0, 1 << 20)\n"
+                "    os._exit(0)\n"
+                "os.waitpid(pid, 0)\n"
+                "print('fork', same(b, 1 << 20))\n"
+                "c = l.mmap(b + (2 << 20), 1 << 20, 3, 0x32, -1, 0)\n"
+                "print('fixed', c == b + (2 << 20), ctypes.string_at(c, 1 << 20) == bytes(1 << 20), same(b, 1 << 20, 3 << 20))\n")
+        for page in ("", "16384"):
+            result = run_guest(["/usr/bin/python3", "-c", code], timeout=600,
+                               host_env={"PINGUIN_NATIVE_PAGE_SIZE": page} if page else None)
+            self.assertEqual(result.stdout, b"written True\nreleased True True True\nmoved True True\nfork True\n"
+                                            b"fixed True True True\n", result.stderr[-2000:])
+            self.assertIn(b"are kept in a file in", result.stderr)
+
     def test_a_fixed_mapping_inside_written_host_pages_reads_as_zero(self):
         # A fixed anonymous mapping whose ends fall inside 16 KiB host pages that keep other bytes: only those edge
         # pages are zeroed by the layer (the interior is fresh), and the bytes around it stay.

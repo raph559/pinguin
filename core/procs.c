@@ -3,6 +3,7 @@
 #include "pinguin.h"
 #include "protlog.h"
 #include "codewatch.h"
+#include "filemem.h"
 #include "fdtable.h"
 #include "host.h"
 #include "hostcall.h"
@@ -260,7 +261,7 @@ bool pinguin_fork_keep_page(struct pinguin_proc *parent, uint64_t page, bool pla
     if (!kept && parent->nopened < parent->opened_cap) {
         unsigned char present = 1;
         void *copy = NULL;
-        kept = plain && !pinguin_host_page_presence((const void *)(uintptr_t)page, len, &present) && !present;
+        kept = plain && !pinguin_mm_presence((const void *)(uintptr_t)page, len, &present) && !present;
         // Read access for the copy: the parent may have had none.
         if (!kept && (copy = malloc(len)) && !pinguin_mprotect((void *)(uintptr_t)page, len, PROT_READ | PROT_WRITE)) {
             memcpy(copy, (const void *)(uintptr_t)page, len);
@@ -350,7 +351,7 @@ static bool present_runs(uint64_t start, uint64_t end, bool (*each)(void *, uint
     uint64_t base = start & ~(page - 1), limit = (end + page - 1) & ~(page - 1);
     for (uint64_t at = base; at < limit; at += PRESENCE_PAGES * page) {
         size_t n = (limit - at) / page < PRESENCE_PAGES ? (limit - at) / page : PRESENCE_PAGES;
-        if (pinguin_host_page_presence((const void *)(uintptr_t)at, n * page, present)) return false;
+        if (pinguin_mm_presence((const void *)(uintptr_t)at, n * page, present)) return false;
         for (size_t i = 0, j; i < n; i = j + 1) {
             for (j = i; j < n && present[j]; j++) {}
             if (j == i) continue;

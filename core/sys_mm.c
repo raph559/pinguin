@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "codewatch.h"
+#include "filemem.h"
 #include "futex.h"
 #include "protlog.h"
 #include "fdtable.h"
@@ -93,6 +94,7 @@ static void give_back_low(uint64_t base) {
     flags |= MAP_NORESERVE;
 #endif
     // The whole aperture back to reserved, empty pages: the next process sees nothing of the last one's memory.
+    pinguin_filemem_forget(base, LOW_APERTURE_SIZE);
     if (mmap((void *)(uintptr_t)base, LOW_APERTURE_SIZE, PROT_NONE, flags, -1, 0) == (void *)(uintptr_t)base &&
         atomic_compare_exchange_strong(&spare_low, &none, base))
         return;
@@ -146,6 +148,7 @@ void pinguin_mm_release_low(uint64_t low_base, bool inherited) {
 // sneak into the reserved 4 GiB aperture.
 static void unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t len) {
     if (!len) return;
+    pinguin_filemem_forget(start, len);
     // The room after the program image is held the same way, for the break and the guest's own mappings there.
     bool in_room = p->brk_room && start >= p->brk_start && start - p->brk_start < pinguin_brk_room() &&
                    len <= pinguin_brk_room() - (start - p->brk_start);
@@ -350,7 +353,10 @@ void pinguin_mm_release_own(struct pinguin_proc *p) {
     p->nmaps = 0;
     pthread_mutex_unlock(&p->lock);
     pinguin_mm_release_mappings(p, maps, n);
-    if (p->brk_room) munmap((void *)(uintptr_t)p->brk_start, pinguin_brk_room());
+    if (p->brk_room) {
+        pinguin_filemem_forget(p->brk_start, pinguin_brk_room());
+        munmap((void *)(uintptr_t)p->brk_start, pinguin_brk_room());
+    }
     p->brk_room = false;
     p->low_base = 0;
     p->low_inherited = false;
@@ -690,6 +696,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         if (shared) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }
         // Edge host pages that other ranges still use keep their memory: the new bytes are written in place.
         uint64_t in_s = keep_first ? start + page : start, in_e = keep_last ? end - page : end;
+        if (in_s < in_e) pinguin_filemem_forget(in_s, in_e - in_s);
         if (in_s < in_e &&
             mmap((void *)(uintptr_t)in_s, in_e - in_s, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
                  -1, 0) == MAP_FAILED) {
@@ -736,6 +743,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     // A runtime can ask for space near its code. Keep the existing limit for guest hints.
     bool preferred = !fixed && !simulated && addr && size < (256u << 20) && addr <= pinguin_host_va_top() - size;
     void *at = MAP_FAILED;
+    if (fixed) pinguin_filemem_forget(start, length);
     if (fixed || preferred) {
         void *hint = (void *)(uintptr_t)(fixed ? start : down(addr));
         at = mmap(hint, length, wanted, hflags, file, from);
@@ -760,6 +768,8 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         }
         at = (void *)(uintptr_t)aligned;
     }
+    // Large private anonymous memory is kept in a file, which iOS does not count against the app (core/filemem.c).
+    if (anon && !shared && pinguin_filemem_wanted(size)) pinguin_filemem_map((uint64_t)(uintptr_t)at, size, wanted);
     if (!anon && !copy && !shared) {
         // A host page that reaches the end of the file is plain memory filled from the file instead: on Darwin a
         // write or read past EOF in a file-backed page faults ("pagein error"), and with 4 KiB guest pages on 16 KiB
@@ -1191,7 +1201,7 @@ static void move_contents(struct pinguin_proc *p, uint64_t to, uint64_t from, ui
     for (size_t done = 0; anonymous && done < pages;) {
         size_t n = pages - done < sizeof(chunk) ? pages - done : sizeof(chunk);
         uint64_t at = first + done * page;
-        if (pinguin_host_page_presence((const void *)(uintptr_t)at, n * page, chunk)) break;
+        if (pinguin_mm_presence((const void *)(uintptr_t)at, n * page, chunk)) break;
         for (size_t i = 0; i < n; i++) {
             if (!chunk[i]) continue;
             uint64_t lo = at + i * page, hi = lo + page;
@@ -1241,7 +1251,7 @@ SYS(mremap) {
 static bool page_untouched(struct pinguin_proc *p, uint64_t pg) {
     unsigned char present[1];
     if (pinguin_mm_page() != (uint64_t)getpagesize()) return false;  // a simulated large page spans several
-    if (pinguin_host_page_presence((const void *)(uintptr_t)pg, (size_t)pinguin_mm_page(), present)) return false;
+    if (pinguin_mm_presence((const void *)(uintptr_t)pg, (size_t)pinguin_mm_page(), present)) return false;
     return !present[0] && page_holds(p, pg).plain;
 }
 
@@ -1273,8 +1283,11 @@ SYS(madvise) {
         uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
         uint64_t whole = up(s), whole_end = down(e);
         if (whole < whole_end) {
-            if (mmap((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot),
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
+            // Memory kept in the file gets fresh file pages, which read as zero; the old ones are punched out.
+            bool in_file = pinguin_filemem_backs(whole, whole_end - whole) &&
+                           pinguin_filemem_map(whole, whole_end - whole, host_prot(m->prot));
+            if (!in_file && mmap((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot),
+                                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
                 int err = HOSTERR();
                 pthread_mutex_unlock(&p->lock);
                 return err;

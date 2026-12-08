@@ -1,0 +1,35 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// Guest anonymous memory kept in a file (core/filemem.c). iOS limits what a process may hold by its anonymous memory
+// (phys_footprint); the pages of a file it maps do not count there, and the system writes them back to the file and
+// drops them when memory runs short. Large private anonymous guest mappings are therefore mapped shared from one
+// unlinked sparse file, each at file offsets never used again, and what the guest gives back is punched out of it.
+// PINGUIN_NATIVE_FILE_MEMORY=0 turns it off; PINGUIN_NATIVE_FILE_MEMORY_DIR names the folder (default $TMPDIR, /tmp).
+
+// Whether a new private anonymous mapping of `size` bytes should be kept in the file.
+bool pinguin_filemem_wanted(uint64_t size);
+// Maps fresh memory that reads as zero over [at, at + size), host-page aligned, from the file, with host protection
+// `prot`; what was at those addresses is forgotten first. False if the file cannot back it: the range then holds fresh
+// anonymous memory instead.
+bool pinguin_filemem_map(uint64_t at, uint64_t size, int prot);
+// The host pages [at, at + size) are about to be unmapped or replaced: what the file held for them is punched out.
+void pinguin_filemem_forget(uint64_t at, uint64_t size);
+// Whether any of [at, at + size) is memory kept in the file.
+bool pinguin_filemem_backs(uint64_t at, uint64_t size);
+// pinguin_host_page_presence, and also present: a page of the file that the system wrote back and dropped, which still
+// holds what was written. Pages of anonymous memory hold something only while in memory or compressed.
+int pinguin_mm_presence(const void *addr, size_t len, unsigned char *present);
+struct pinguin_filemem_stats {
+    uint64_t mapped;          // address space mapped from the file now, reservations never touched included
+    uint64_t on_disk;         // what the file takes on its disk: what was written back and not punched out
+    uint64_t punched;         // bytes punched out of it since the start
+    uint64_t punch_failures;  // punches the file system refused
+    uint64_t punch_ms;        // time spent punching
+    uint64_t found_on_disk;   // pages out of memory that pinguin_mm_presence found holding data in the file
+    uint64_t refused;         // mappings left anonymous because the file could not take them
+    const char *where;        // the file's folder, "unused" or "off"
+};
+void pinguin_filemem_stats(struct pinguin_filemem_stats *s);
