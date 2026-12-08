@@ -80,7 +80,15 @@ int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
         return -PINGUIN_EACCES;
     }
     if (__builtin_available(iOS 26, *)) {
-        if (debugger_attached()) prepare_jit_region(rx, size);
+        // Whether the debugger was there to answer, and how long it took: a refusal with no debugger left is a request
+        // that came too late, one with the debugger still there is a wrong answer.
+        int before = debugger_attached();
+        uint64_t asked = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (before) prepare_jit_region(rx, size);
+        uint64_t answered = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        fprintf(stderr, "PINGUIN code memory: debugger attached %s, %s (%.0f ms), attached after: %s\n",
+                before ? "yes" : "no", before ? "brk #0x69 answered" : "brk #0x69 not sent",
+                (double)(answered - asked) / 1e6, debugger_attached() ? "yes" : "no");
         bool writable = !mprotect(rw, size, PROT_READ | PROT_WRITE);
         int runs = writable ? code_runs(rw, (void *)(uintptr_t)rx) : -1;
         if (!runs && debugger_attached()) {
