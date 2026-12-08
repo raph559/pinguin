@@ -19,6 +19,7 @@
 // left handle and its weak one on the right when the controller has both, else on the phone's Taptic Engine.
 #import <CoreHaptics/CoreHaptics.h>
 #import <GameController/GameController.h>
+#import <UIKit/UIKit.h>
 #import "Gamepad.h"
 #include "pinguin.h"
 #include <math.h>
@@ -413,6 +414,13 @@ static void forward(GCExtendedGamepad *pad) {
     state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
     // With a guide handler the Home button is the app's, in a game too.
     bool guide = (state.buttons & PINGUIN_PAD_GUIDE) != 0;
+    if (guide != guide_down)
+        // Each press is logged with what the app asked of iOS for the button and what iOS applies: when iOS opens its
+        // Games app instead, this tells whether the press reached the app at all.
+        fprintf(stderr, "gamepad: Home %s (%s), system gesture asked %ld, bound to one %s\n", guide ? "down" : "up",
+                guide_handler ? "the app's guide handler takes it" : "no guide handler: the guest gets it",
+                (long)pad.buttonHome.preferredSystemGestureState,
+                pad.buttonHome.boundToSystemGesture ? "yes" : "no");
     if (guide_handler) {
         state.buttons &= ~PINGUIN_PAD_GUIDE;
         if (guide != guide_down) {
@@ -678,16 +686,37 @@ void pinguin_gamepad_session_opened(void) {
     else dispatch_async(dispatch_get_main_queue(), ^{ session_opened_on_main(); });
 }
 
+// iOS keeps the Home (PS, Xbox) button for its Games app and Share/View for screenshots and recordings unless the app
+// asks for them; Linux programs read them as MODE and SELECT. Asked through the gamepad profile and the physical input
+// profile both, on connect and again shortly after and whenever the app comes back to the front: with the controller
+// connecting during a game, iOS opened its Games app on the PS button (build 154).
+static void refuse_system_gestures(GCController *controller) {
+    GCExtendedGamepad *pad = controller.extendedGamepad;
+    NSMutableArray *elements = [NSMutableArray array];
+    if (pad.buttonHome) [elements addObject:pad.buttonHome];
+    if (pad.buttonOptions) [elements addObject:pad.buttonOptions];
+    if (pad.buttonMenu) [elements addObject:pad.buttonMenu];
+    NSDictionary<NSString *, GCControllerButtonInput *> *physical = controller.physicalInputProfile.buttons;
+    for (NSString *name in @[GCInputButtonHome, GCInputButtonShare, GCInputButtonOptions, GCInputButtonMenu]) {
+        GCControllerButtonInput *button = physical[name];
+        if (button) [elements addObject:button];
+    }
+    for (GCControllerElement *element in elements)
+        element.preferredSystemGestureState = GCSystemGestureStateDisabled;
+}
+
 static void watch(GCController *controller) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
     if (!pad) return;
     controller.handlerQueue = dispatch_get_main_queue();
-    // iOS keeps the Home (PS, Xbox) button for its games overlay and Share/View for screenshots and recordings
-    // unless the app asks for them; Linux programs read them as MODE and SELECT.
-    for (GCControllerButtonInput *button in @[pad.buttonHome ?: NSNull.null, pad.buttonOptions ?: NSNull.null,
-                                               pad.buttonMenu]) {
-        if ([button isKindOfClass:GCControllerButtonInput.class])
-            button.preferredSystemGestureState = GCSystemGestureStateDisabled;
+    refuse_system_gestures(controller);
+    for (NSNumber *delay in @[@0.5, @2.0]) {
+        __weak GCController *weak = controller;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            GCController *again = weak;
+            if (again) refuse_system_gestures(again);
+        });
     }
     if (active_pad && active_pad != pad) release_on_main();
     active_pad = pad;
@@ -718,6 +747,11 @@ void pinguin_gamepad_start(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) { watch(note.object); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *note) {
+        for (GCController *controller in GCController.controllers) refuse_system_gestures(controller);
+    }];
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidDisconnectNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) {
