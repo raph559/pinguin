@@ -238,6 +238,14 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         uint64_t took = now_ns() - began;
         atomic_fetch_add_explicit(&timing[nr].calls, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&timing[nr].ns, took, memory_order_relaxed);
+        if (took >= 100000) {
+            struct pinguin_thread *t = ctx->thread;
+            unsigned k = t->recent_calls_at++ % (sizeof(t->recent_calls) / sizeof(t->recent_calls[0]));
+            t->recent_calls[k].began_ns = began;
+            t->recent_calls[k].took_ns = took;
+            // clock_nanosleep to a time (the frame pacing's, say) apart from one for a time (a program's own sleep)
+            t->recent_calls[k].nr = nr | (nr == 115 && (args[1] & 1) ? 0x10000u : 0);
+        }
         // Inside a fault's handler (core/signal.c counts it at its return): where its time goes.
         if (ctx->thread->fault_at_ns) {
             if (nr == 98) {
@@ -276,6 +284,34 @@ static bool readable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     }
     return lo < p->nmaps && p->maps[lo].start <= addr && addr + len <= p->maps[lo].end &&
            (p->maps[lo].prot & PINGUIN_PROT_READ);
+}
+
+void pinguin_thread_recent_calls(struct pinguin_thread *t, uint64_t since, char *out, size_t cap) {
+    struct { uint32_t nr, calls; uint64_t ns, longest; } by[8] = {{0, 0, 0, 0}};
+    uint64_t total = 0;
+    size_t ring = sizeof(t->recent_calls) / sizeof(t->recent_calls[0]);
+    uint32_t count = t->recent_calls_at < ring ? t->recent_calls_at : (uint32_t)ring;
+    for (uint32_t i = 0; i < count; i++) {
+        const __typeof__(t->recent_calls[0]) *c = &t->recent_calls[i];
+        if (c->began_ns < since) continue;
+        total += c->took_ns;
+        for (int k = 0; k < 8; k++) {
+            if (by[k].calls && by[k].nr != c->nr) continue;
+            by[k].nr = c->nr;
+            by[k].calls++;
+            by[k].ns += c->took_ns;
+            if (c->took_ns > by[k].longest) by[k].longest = c->took_ns;
+            break;
+        }
+    }
+    size_t n = (size_t)snprintf(out, cap, "%llu ms in system calls of 0.1 ms or more",
+                                (unsigned long long)(total / 1000000));
+    for (int k = 0; k < 8 && by[k].calls && n + 80 < cap; k++) {
+        const char *name = names[by[k].nr & 0xffff];
+        n += (size_t)snprintf(out + n, cap - n, "%s %s%s %u x, %.1f ms (longest %.1f)", k ? ";" : ":", name ? name : "?",
+                              by[k].nr >> 16 ? " to a time" : "", by[k].calls, (double)by[k].ns / 1e6,
+                              (double)by[k].longest / 1e6);
+    }
 }
 
 void pinguin_thread_wait_where(struct pinguin_proc *p, struct pinguin_thread *t, char *out, size_t cap) {

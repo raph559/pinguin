@@ -1,10 +1,14 @@
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 struct pinguin_proc;
 struct pinguin_thread;
 // What a thread blocked in a system call waits in, as " in futex(0x...) word W, owner if a mutex T from
 // module+offset < ..." (empty when it runs). Caller holds p->lock.
 void pinguin_thread_wait_where(struct pinguin_proc *p, struct pinguin_thread *t, char *out, size_t cap);
+// What thread t's system calls of 0.1 ms or more since `since` (CLOCK_MONOTONIC ns) added up to, by call. Only for t
+// itself: another thread's calls may be written meanwhile.
+void pinguin_thread_recent_calls(struct pinguin_thread *t, uint64_t since, char *out, size_t cap);
 #include "dispatch.h"
 #include "proc.h"
 

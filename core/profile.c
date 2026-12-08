@@ -510,6 +510,10 @@ void pinguin_profile_stall(struct pinguin_proc *p, struct pinguin_thread *caller
         n += snprintf(line + n, sizeof(line) - (size_t)n, ", most at %s;", where);
     }
     pinguin_log(p, "%s", line);
+    // Where the waiting thread's own time went: the dump below shows it in this report's call, not what it waited in.
+    char calls[640];
+    pinguin_thread_recent_calls(caller, since, calls, sizeof(calls));
+    pinguin_log(p, "stall: tid %d over those %llu ms: %s", caller->tid, (unsigned long long)(waited / 1000000), calls);
     // What every thread that is blocked now waits in, and who called: the thread a stalled one waits on shows here.
     for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         char wait[400];

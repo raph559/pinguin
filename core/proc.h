@@ -126,7 +126,10 @@ struct pinguin_thread {
     uint64_t suspend_saved_mask;
     bool waiting;           // inside an untimed wait in the layer
     int in_syscall;         // syscall number + 1 while a handler runs, for pinguin_native_dump
-    bool parked;            // stopped while its process forks
+    // Its last system calls of 0.1 ms or more, for the stall report: what a thread slow to show a frame waited in.
+    struct { uint64_t began_ns, took_ns; uint32_t nr; } recent_calls[128];
+    uint32_t recent_calls_at;
+    bool parked;           // stopped while its process forks
     uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list
     char name[16];          // prctl(PR_SET_NAME): Java names its threads ("Server thread")
     uint64_t cpu_ns_seen;   // its host thread's processor time at the last pinguin_native_thread_report
