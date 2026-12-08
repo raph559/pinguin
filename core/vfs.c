@@ -53,9 +53,24 @@ static void join(const path_stack *st, int count, char out[PINGUIN_PATH_MAX]) {
     if (!len) strcpy(out, "/");
 }
 
-static bool is_virtual_dir(const char *abs) {
-    return !strncmp(abs, "/proc", 5) && (abs[5] == '\0' || abs[5] == '/');
+#define SYS_CPU "/sys/devices/system/cpu"
+
+static bool is_sys_cpu(const char *abs) {
+    size_t n = strlen(SYS_CPU);
+    return !strncmp(abs, SYS_CPU, n) && (abs[n] == '\0' || abs[n] == '/');
 }
+
+// /sys/devices and /sys/devices/system, which lead to it whether the root has them or not.
+static bool leads_to_sys_cpu(const char *abs) {
+    size_t n = strlen(abs);
+    return n > 1 && !strncmp(SYS_CPU, abs, n) && SYS_CPU[n] == '/';
+}
+
+static bool is_virtual_dir(const char *abs) {
+    return (!strncmp(abs, "/proc", 5) && (abs[5] == '\0' || abs[5] == '/')) || is_sys_cpu(abs);
+}
+
+static char *sys_cpu(const char *abs, bool listing, size_t *len);
 
 // `base` and `path` joined, without "." and empty components. -1 for a "..", which depends on what came before it,
 // or for a result too long.
@@ -309,9 +324,9 @@ walk:
         struct stat s;
         resolve_seen.lookups++;
         if (fstatat(p->root_fd, pinguin_vfs_host_rel(work), &s, AT_SYMLINK_NOFOLLOW) != 0) {
-            if (errno == ENOENT && (last || !strcmp(work, "/dev") || pinguin_device_at(work) < 0)) {
+            if (errno == ENOENT && (last || !strcmp(work, "/dev") || pinguin_device_at(work) < 0 || leads_to_sys_cpu(work))) {
                 if (last) break;
-                continue;  // the device files are synthesized even when the root has no /dev
+                continue;  // the device and CPU files are synthesized even when the root has no /dev or /sys
             }
             int err = HOSTERR();
             free(names_storage);
@@ -478,6 +493,7 @@ static char *format_maps(struct pinguin_proc *p, size_t *len) {
 
 static char *synthesize(struct pinguin_proc *p, const char *abs, size_t *len) {
     char buf[4096];
+    if (is_sys_cpu(abs)) return sys_cpu(abs, false, len);
     const char *rest = "";
     long pid = !strncmp(abs, "/proc/", 6) ? self_pid(abs, &rest, p) : -1;
     if (!strcmp(abs, "/proc/net/tcp") || (pid >= 0 && !strcmp(rest, "/net/tcp"))) return format_tcp(false, len);
@@ -574,6 +590,73 @@ static void add_name(struct name_list *l, const char *name) {
     l->len += n;
 }
 
+// /sys/devices/system/cpu, as Linux describes one package of cores without SMT: the online and present lists, and
+// each core's online flag and topology. FEX counts the cpuN folders for the x86 /proc/cpuinfo and online list it
+// gives programs; without them it said one core.
+static char *sys_cpu(const char *abs, bool listing, size_t *len) {
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus < 1) cpus = 1;
+    if (cpus > 64) cpus = 64;
+    char all[32], text[64];
+    if (cpus == 1) snprintf(all, sizeof(all), "0");
+    else snprintf(all, sizeof(all), "0-%ld", cpus - 1);
+    unsigned long long mask = cpus == 64 ? ~0ull : (1ull << cpus) - 1;
+    const char *rest = abs + strlen(SYS_CPU);
+    struct name_list l = {0};
+    if (!*rest) {
+        if (!listing) return NULL;
+        add_name(&l, "online");
+        add_name(&l, "present");
+        add_name(&l, "possible");
+        for (long i = 0; i < cpus; i++) {
+            snprintf(text, sizeof(text), "cpu%ld", i);
+            add_name(&l, text);
+        }
+    } else if (!strcmp(rest, "/online") || !strcmp(rest, "/present") || !strcmp(rest, "/possible")) {
+        if (listing) return NULL;
+        snprintf(text, sizeof(text), "%s\n", all);
+        l.buf = strdup(text);
+    } else {
+        char *end;
+        if (strncmp(rest, "/cpu", 4) || rest[4] < '0' || rest[4] > '9') return NULL;
+        long cpu = strtol(rest + 4, &end, 10);
+        if (cpu >= cpus || (rest[4] == '0' && end != rest + 5)) return NULL;
+        static const char *const topology[] = {"core_id", "physical_package_id", "die_id", "cluster_id",
+                                               "thread_siblings_list", "thread_siblings", "core_cpus_list", "core_cpus",
+                                               "core_siblings_list", "core_siblings", "package_cpus_list",
+                                               "package_cpus", "die_cpus_list", "die_cpus", "cluster_cpus_list",
+                                               "cluster_cpus"};
+        const size_t count = sizeof(topology) / sizeof(topology[0]);
+        if (!*end) {
+            if (!listing) return NULL;
+            add_name(&l, "online");
+            add_name(&l, "topology");
+        } else if (!strcmp(end, "/online")) {
+            if (listing) return NULL;
+            l.buf = strdup("1\n");
+        } else if (!strcmp(end, "/topology")) {
+            if (!listing) return NULL;
+            for (size_t i = 0; i < count; i++) add_name(&l, topology[i]);
+        } else if (!strncmp(end, "/topology/", 10)) {
+            const char *name = end + 10;
+            size_t i = 0;
+            while (i < count && strcmp(name, topology[i])) i++;
+            if (i == count || listing) return NULL;
+            bool own = i < 8;  // the core itself (no SMT) for thread and core; the whole package beyond
+            if (i < 4) snprintf(text, sizeof(text), "%ld\n", i == 0 ? cpu : 0);
+            else if (!strstr(name, "_list")) snprintf(text, sizeof(text), "%llx\n", own ? 1ull << cpu : mask);
+            else if (own) snprintf(text, sizeof(text), "%ld\n", cpu);
+            else snprintf(text, sizeof(text), "%s\n", all);
+            l.buf = strdup(text);
+        } else {
+            return NULL;
+        }
+    }
+    if (!l.buf) l.buf = strdup("");
+    *len = listing ? l.len : strlen(l.buf);
+    return l.buf;
+}
+
 static void add_pid(struct pinguin_proc *q, void *arg) {
     char name[16];
     snprintf(name, sizeof(name), "%d", q->pid);
@@ -581,6 +664,7 @@ static void add_pid(struct pinguin_proc *q, void *arg) {
 }
 
 static char *list_dir(struct pinguin_proc *p, const char *abs, size_t *len) {
+    if (is_sys_cpu(abs)) return sys_cpu(abs, true, len);
     struct name_list l = {0};
     const char *rest = "";
     long pid = !strncmp(abs, "/proc/", 6) ? self_pid(abs, &rest, p) : -1;
@@ -757,6 +841,17 @@ int pinguin_vfs_stat_special(struct pinguin_proc *p, const char *abs, struct pin
     st->st_nlink = 1;
     st->st_uid = st->st_gid = 1000;
     st->st_blksize = 4096;
+    if (is_sys_cpu(abs)) {
+        size_t len;
+        char *content = sys_cpu(abs, false, &len);
+        bool dir = !content && (content = sys_cpu(abs, true, &len));
+        if (!content) return -PINGUIN_ENOENT;
+        free(content);
+        st->st_uid = st->st_gid = 0;
+        st->st_mode = dir ? S_IFDIR | 0555 : S_IFREG | 0444;
+        st->st_nlink = dir ? 2 : 1;
+        return 0;
+    }
     const char *rest = "";
     long pid = self_pid(abs, &rest, p);
     struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) = proc_of(p, pid);

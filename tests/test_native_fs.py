@@ -70,6 +70,24 @@ class FilesystemTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", script])
         self.assertEqual(result.stdout, b"self listed True\nfd listed True\ntasks True\nis dir True\nnlink True\n", result.stderr)
 
+    def test_sys_cpu_lists_every_core(self):
+        # FEX counts /sys/devices/system/cpu/cpuN to tell x86 programs how many cores there are.
+        cores = min(os.cpu_count(), 64)
+        script = ("import os\n"
+                  "d = '/sys/devices/system/cpu'\n"
+                  "print(open(d + '/online').read().strip())\n"
+                  "print(sorted(n for n in os.listdir(d) if n.startswith('cpu')) == "
+                  "sorted(f'cpu{i}' for i in range(os.cpu_count())))\n"
+                  "last = f'{d}/cpu{os.cpu_count() - 1}'\n"
+                  "print(os.path.isdir(last), os.path.exists(f'{d}/cpu{os.cpu_count()}'), os.path.exists(d + '/cpu00'))\n"
+                  "print(open(last + '/topology/core_id').read().strip(), "
+                  "open(last + '/topology/thread_siblings_list').read().strip())\n"
+                  "print(os.cpu_count())\n")
+        result = run_guest(["/usr/bin/python3", "-c", script])
+        online = "0" if cores == 1 else f"0-{cores - 1}"
+        expected = f"{online}\nTrue\nTrue False False\n{cores - 1} {cores - 1}\n{cores}\n".encode()
+        self.assertEqual(result.stdout, expected, result.stderr)
+
     def test_reopen_proc_fd_read_only(self):
         # Chromium makes read-only shared memory by reopening /proc/self/fd/N with O_RDONLY.
         script = ("import fcntl, os\n"

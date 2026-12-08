@@ -73,7 +73,7 @@ Guest signal handlers (`rt_sigaction`), masks (`rt_sigprocmask`), alternate stac
 
 The file syscalls are in `core/sys_fs.c`. Guest paths resolve under `cfg.root` one component at a time, following symlinks and guarding against loops and `..` escapes (`pinguin_vfs_resolve` in `core/vfs.c`). Each process has its own descriptor table (`core/fdtable.c`) that tells apart host descriptors, in-process pipes (`core/pipe.c`), virtual `/proc` files, sockets, `epoll`, `eventfd`, `timerfd` and `memfd` objects.
 
-`core/vfs.c` also serves `/dev` (`null`, `zero`, `urandom`, `random`, `tty`, `stdin`, `stdout`, `stderr`, `fd/*`) and `/proc` (`/proc/self/*`, `/proc/<pid>/{exe,cwd,fd,task,maps,stat,status,cmdline,environ,limits,mountinfo}`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`, `/proc/filesystems`, `/proc/sys/kernel/*`). Opening `/proc/self/fd/N` reopens the host file with the access mode asked for, which Chromium's shared memory needs.
+`core/vfs.c` also serves `/dev` (`null`, `zero`, `urandom`, `random`, `tty`, `stdin`, `stdout`, `stderr`, `fd/*`) and `/proc` (`/proc/self/*`, `/proc/<pid>/{exe,cwd,fd,task,maps,stat,status,cmdline,environ,limits,mountinfo}`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg`, `/proc/mounts`, `/proc/filesystems`, `/proc/sys/kernel/*`) and `/sys/devices/system/cpu` (the online list and one `cpuN` with its topology per host core, which FEX counts). Opening `/proc/self/fd/N` reopens the host file with the access mode asked for, which Chromium's shared memory needs.
 
 ## Devices
 

@@ -48,7 +48,8 @@
 # fallback down to 4 MiB under contention) and extend in place via 0x4d46(6) up to 192 MiB without discarding compiled
 # blocks so multi-process launchers and Electron/Chromium helpers share the host JIT pool (4dc406acb). The GL thunk
 # also answers for GLVND's libGLX.so.0 and libOpenGL.so.0 (04a51e0a7): HOI4 links libOpenGL.so.0, and the root has no
-# x86 GL driver for GLVND to dispatch to.
+# x86 GL driver for GLVND to dispatch to. A forwarded guest fault names the file and offset of its rip, and when the
+# host pc is outside the JIT (a call through a null pointer) the guest code that made the call (9ca9b1769).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -56,7 +57,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=04a51e0a70741810ec3a3f192eb1e3d7a749627a
+COMMIT=9ca9b1769a95b601a0d6daf12875d1b7935faae2
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
