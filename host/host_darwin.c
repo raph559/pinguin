@@ -73,6 +73,31 @@ static uint64_t prepare_jit_region(mach_vm_address_t addr, size_t len) {
 static kern_return_t region_info(mach_vm_address_t *at, mach_vm_size_t *size, vm_region_flavor_t flavor,
                                  vm_region_info_t info, mach_msg_type_number_t *count);
 
+// Room for the code memory below that reach, held without access from the engine's load: by the time the app asks
+// for the code memory (after its first frame), the space below 64 GiB could hold no hole that large, and the region
+// landed at 0x7000000000 and was refused (build 150). Taken from the top down, to leave the low space to the 4 GiB
+// apertures. The code memory is mapped into it when it fits.
+#define CODE_ROOM (1ull << 30)
+static mach_vm_address_t code_room;
+static char code_room_note[160];
+
+__attribute__((constructor)) static void hold_code_room(void) {
+#if TARGET_OS_IPHONE
+    for (mach_vm_address_t at = DEBUGGER_REACH - CODE_ROOM; at >= (8ull << 30); at -= CODE_ROOM) {
+        vm_address_t slot = (vm_address_t)at;
+        if (vm_allocate(mach_task_self(), &slot, (vm_size_t)CODE_ROOM, VM_FLAGS_FIXED) != KERN_SUCCESS) continue;
+        vm_protect(mach_task_self(), slot, (vm_size_t)CODE_ROOM, true, VM_PROT_NONE);
+        vm_protect(mach_task_self(), slot, (vm_size_t)CODE_ROOM, false, VM_PROT_NONE);
+        code_room = slot;
+        snprintf(code_room_note, sizeof(code_room_note), "room held at 0x%llx since the engine loaded",
+                 (unsigned long long)slot);
+        return;
+    }
+    snprintf(code_room_note, sizeof(code_room_note), "no room of %llu MiB below 64 GiB when the engine loaded",
+             (unsigned long long)(CODE_ROOM >> 20));
+#endif
+}
+
 // The lowest hole of `size` bytes from `bottom` that ends below `limit`, or 0.
 static mach_vm_address_t hole_below(mach_vm_address_t bottom, mach_vm_size_t size, uint64_t limit) {
     mach_vm_address_t at = bottom;
@@ -100,26 +125,46 @@ int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
     if (rw == MAP_FAILED) return -pinguin_host_errno_to_linux(errno);
     mach_vm_address_t rx = pinguin_host_va_bottom();
     vm_prot_t cur, max;
-    kern_return_t kr = mach_vm_remap(mach_task_self(), &rx, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
-                                     (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE);
+    kern_return_t kr = KERN_FAILURE;
+    if (code_room && size <= CODE_ROOM) {
+        // Into the room held since the engine loaded, once: what the region leaves of it stays held.
+        rx = code_room;
+        kr = mach_vm_remap(mach_task_self(), &rx, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+                           (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE);
+        if (kr == KERN_SUCCESS) code_room = 0;
+        else rx = pinguin_host_va_bottom();
+    }
+    if (kr != KERN_SUCCESS)
+        kr = mach_vm_remap(mach_task_self(), &rx, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                           (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE);
     if (kr != KERN_SUCCESS) { munmap(rw, size); return -PINGUIN_ENOMEM; }
     // Below the debugger's reach, in a hole there if the first place found is above it (another thread may take the
     // hole meanwhile: a few tries).
     uint64_t first_rx = rx;
+    mach_vm_address_t last_hole = 0;
+    kern_return_t last_kr = KERN_SUCCESS;
     for (int tries = 0; tries < 4 && rx + size > DEBUGGER_REACH; tries++) {
         mach_vm_address_t hole = hole_below(pinguin_host_va_bottom(), size, DEBUGGER_REACH), moved = hole;
+        last_hole = hole;
         if (!hole) break;
-        if (mach_vm_remap(mach_task_self(), &moved, size, 0, VM_FLAGS_FIXED, mach_task_self(),
-                          (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE) == KERN_SUCCESS) {
+        last_kr = mach_vm_remap(mach_task_self(), &moved, size, 0, VM_FLAGS_FIXED, mach_task_self(),
+                                (mach_vm_address_t)(uintptr_t)rw, false, &cur, &max, VM_INHERIT_NONE);
+        if (last_kr == KERN_SUCCESS) {
             munmap((void *)(uintptr_t)rx, size);
             rx = moved;
         }
     }
-    if (rx != first_rx || rx + size > DEBUGGER_REACH)
-        fprintf(stderr, "PINGUIN code memory at 0x%llx, first placed at 0x%llx: %s\n", (unsigned long long)rx,
-                (unsigned long long)first_rx,
+    if (code_room_note[0] || rx != first_rx || rx + size > DEBUGGER_REACH)
+        fprintf(stderr, "PINGUIN code memory at 0x%llx (%llu MiB), first placed at 0x%llx: %s; %s%s\n",
+                (unsigned long long)rx, (unsigned long long)(size >> 20), (unsigned long long)first_rx,
+                code_room_note[0] ? code_room_note : "no room held",
                 rx + size > DEBUGGER_REACH ? "still above the 64 GiB StikDebug can reach"
-                                           : "moved below the 64 GiB StikDebug can reach");
+                : rx != first_rx            ? "moved below the 64 GiB StikDebug can reach"
+                                            : "below the 64 GiB StikDebug can reach",
+                rx + size <= DEBUGGER_REACH ? ""
+                : last_hole                 ? " (a hole was found there, but mapping into it failed)"
+                                            : " (no hole that large there)");
+    (void)last_kr;
     if (mprotect((void *)(uintptr_t)rx, size, PROT_READ | PROT_EXEC)) {
         munmap((void *)(uintptr_t)rx, size);
         munmap(rw, size);
