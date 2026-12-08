@@ -6,6 +6,7 @@
 #include "mm.h"
 #include "translate.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -31,6 +32,15 @@ struct watched { uint64_t page; bool guest_writable, open, checked; unsigned ret
 enum { BUCKETS = 4096, MAX_RETRIES = 4096 };
 static unsigned check_after;  // openings before a page is left writable; 0 never
 static struct watched *table[BUCKETS];
+// The 2 MiB regions with a watched page (a hash of the region picks the bit), so that a change to a large range (FEX's
+// madvise of its 4 MiB return stack, say) skips the rest instead of taking the lock for each of its pages. Bits are
+// set under lock and never cleared.
+enum { REGION_SHIFT = 21, REGIONS = 1 << 16 };
+static _Atomic uint64_t watched_regions[REGIONS / 64];
+static inline size_t region_of(uint64_t addr) { return (addr >> REGION_SHIFT) & (REGIONS - 1); }
+static bool region_watched(uint64_t addr) {
+    return atomic_load_explicit(&watched_regions[region_of(addr) / 64], memory_order_seq_cst) >> (region_of(addr) % 64) & 1;
+}
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // also orders the protection changes below
 
 static inline size_t bucket(uint64_t page) { return (page / pinguin_mm_page()) & (BUCKETS - 1); }
@@ -104,6 +114,9 @@ bool pinguin_watch_page(uint64_t page) {
         if (w->open) { w->guest_writable = writable; protect(w); }
     } else if ((w = malloc(sizeof(*w)))) {
         *w = (struct watched){.page = page, .guest_writable = writable};
+        // The bit before the entry: a range change that sees it clear ran before the page was watched.
+        atomic_fetch_or_explicit(&watched_regions[region_of(page) / 64], 1ull << (region_of(page) % 64),
+                                 memory_order_seq_cst);
         *at = w;
         protect(w);
     }
@@ -178,6 +191,12 @@ void pinguin_watch_range_changed_in(struct pinguin_proc *p, uint64_t start, uint
         !(removed && borrowed(p, start & ~(pagesz - 1))))
         pinguin_cache_invalidate_range(start & ~(pagesz - 1), (end + pagesz - 1) & ~(pagesz - 1));
     for (uint64_t page = start & ~(pagesz - 1); page < end; page += pagesz) {
+        if (!region_watched(page)) {
+            uint64_t next = ((page >> REGION_SHIFT) + 1) << REGION_SHIFT;
+            if (next <= page) break;
+            page = next - pagesz;  // the loop steps on to the next region
+            continue;
+        }
         pthread_mutex_lock(&lock);
         bool watched = *find(page) != NULL;
         pthread_mutex_unlock(&lock);

@@ -458,6 +458,30 @@ PINGUIN_TEST(invalidate_range_retires_overlapping_blocks) {
     free(code);
 }
 
+// A range many regions wide still finds the blocks inside it, wherever they are, and one beside them retires nothing.
+PINGUIN_TEST(invalidate_range_spanning_regions) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800020,  // mov x0, #1
+        0xd2800ba8,  // mov x8, #93
+        0xd4000001,  // svc #0
+    };
+    pinguin_cache_invalidate_all();
+    uint32_t *code = aligned_alloc(4096, 4096);
+    memset(code, 0, 4096);
+    memcpy(code + 512, words, sizeof(words));  // a block 2 KiB into the page
+    uint64_t base = (uint64_t)(uintptr_t)(code + 512);
+    PINGUIN_EXPECT(pinguin_translate(base) != NULL);
+    uint64_t mib = 1 << 20;
+    PINGUIN_EXPECT_EQ(pinguin_cache_invalidate_range(base + 64 * mib, base + 128 * mib), 0);  // regions without code
+    PINGUIN_EXPECT_EQ(pinguin_cache_invalidate_range(base > 64 * mib ? base - 64 * mib : 0, base - 64), 0);
+    PINGUIN_EXPECT(pinguin_cache_lookup(base) != NULL);
+    PINGUIN_EXPECT_EQ(pinguin_cache_invalidate_range(base > 9 * mib ? base - 9 * mib : 0, base + 9 * mib), 1);
+    PINGUIN_EXPECT(pinguin_cache_lookup(base) == NULL);
+    pinguin_cache_invalidate_all();
+    free(code);
+}
+
 // A loop whose block writes a register before reading it gets the cheaper check entry (emit_fast_check), and still
 // adds up right, chained or not.
 PINGUIN_TEST(fast_check_entry) {

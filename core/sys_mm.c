@@ -1188,9 +1188,8 @@ SYS(madvise) {
     struct pinguin_proc *p = PROC(ctx);
     uint64_t start = pinguin_mm_low_to_host(p, a0), end = up4(start + a1), lo = 0, hi = 0;
     pthread_mutex_lock(&p->lock);
-    for (size_t i = 0; i < p->nmaps; i++) {
+    for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++) {
         const struct pinguin_mapping *m = &p->maps[i];
-        if (m->end <= start || m->start >= end) continue;
         if (m->inherited || m->pool || (m->flags & PINGUIN_MAP_SHARED) || !(m->flags & PINGUIN_MAP_ANONYMOUS)) continue;
         uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
         uint64_t whole = up(s), whole_end = down(e);

@@ -86,7 +86,17 @@ static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 struct page_block { uint64_t page, guest_pc, end, entry, self_stub, guard; uint32_t guard_word; struct page_block *next; };
 enum { PAGE_BUCKETS = 1 << 16 };
 static struct page_block *page_index[PAGE_BUCKETS];
-static inline size_t page_bucket(uint64_t page) { return (page >> 12) & (PAGE_BUCKETS - 1); }
+// Both shifts: with 16 KiB host pages, page >> 12 alone left three buckets in four empty.
+static inline size_t page_bucket(uint64_t page) { return ((page >> 12) ^ (page >> 14)) & (PAGE_BUCKETS - 1); }
+
+// The 2 MiB regions that hold guest code with translations (a hash of the region picks the bit; regions sharing one
+// only cost a walk), so that pinguin_cache_invalidate_range passes over the rest without looking up each page. FEX
+// zeroes its 4 MiB return stack with madvise each time a write retires x86 code, and walking each of its pages here
+// cost 0.4 ms a time: a quarter of a core while a Unity game's JIT wrote its code. Under the translator's lock.
+enum { REGION_SHIFT = 21, REGIONS = 1 << 18 };
+static uint64_t code_regions[REGIONS / 64];
+static inline size_t region_of(uint64_t addr) { return (addr >> REGION_SHIFT) & (REGIONS - 1); }
+static inline bool region_has_code(uint64_t addr) { return code_regions[region_of(addr) / 64] >> (region_of(addr) % 64) & 1; }
 #define TOMBSTONE 1ull
 
 // The body of the latest retired block of each guest pc (a hash of the pc picks the slot; a collision only loses one).
@@ -174,6 +184,7 @@ static void reset_locked(void) {
         for (struct page_block *b = page_index[i], *next; b; b = next) { next = b->next; free(b); }
         page_index[i] = NULL;
     }
+    memset(code_regions, 0, sizeof(code_regions));
     used = 0;
     block_count = 0;
     tombstones = 0;
@@ -979,6 +990,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
         if (b) {
             *b = (struct page_block){page, guest_pc, pc, entry, self_stub, guard, guard_word, page_index[page_bucket(page)]};
             page_index[page_bucket(page)] = b;
+            code_regions[region_of(page) / 64] |= 1ull << (region_of(page) % 64);
         }
         if (pinguin_on_translated_page) pinguin_on_translated_page(page);
     }
@@ -1097,6 +1109,12 @@ uint64_t pinguin_cache_invalidate_range(uint64_t lo, uint64_t hi) {
     uint64_t page_size = pinguin_host_page_size(), retired = 0;
     pthread_mutex_lock(&cache_lock);
     for (uint64_t page = lo & ~(page_size - 1); page < hi; page += page_size) {
+        if (!region_has_code(page)) {
+            uint64_t next = ((page >> REGION_SHIFT) + 1) << REGION_SHIFT;
+            if (next <= page) break;
+            page = next - page_size;  // the loop steps on to the next region
+            continue;
+        }
         for (struct page_block **at = &page_index[page_bucket(page)]; *at;) {
             struct page_block *b = *at;
             if (b->page != page || b->end <= lo || b->guest_pc >= hi) { at = &b->next; continue; }
