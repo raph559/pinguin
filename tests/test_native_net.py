@@ -1,5 +1,8 @@
 import os
 from pathlib import Path
+import socket
+import tempfile
+import threading
 import time
 import unittest
 
@@ -112,6 +115,38 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"ok\nok\nrebound\n", result.stderr)
         after = set(socket_dir.iterdir()) if socket_dir.exists() else set()
         self.assertEqual(after - before, set())
+
+    def test_host_served_unix_name(self):
+        # A host program serves a guest path (pinguin_native_serve_unix): several guest connections at once, each
+        # relayed by pinguin-linux to its own connection to a host socket, and no file at the guest path.
+        host_path = tempfile.mktemp(prefix="pinguin-served-", dir="/tmp")
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(host_path)
+        server.listen(4)
+
+        def answer():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                threading.Thread(target=lambda c=conn: (c.sendall(c.recv(16).upper()), c.close())).start()
+
+        threading.Thread(target=answer, daemon=True).start()
+        script = ("import os, socket\n"
+                  "a = socket.socket(socket.AF_UNIX); a.connect('/tmp/host-served.sock')\n"
+                  "b = socket.socket(socket.AF_UNIX); b.connect('/tmp/host-served.sock')\n"
+                  "b.sendall(b'two'); a.sendall(b'one')\n"
+                  "print(a.recv(16).decode(), b.recv(16).decode(), os.path.exists('/tmp/host-served.sock'))\n"
+                  "try:\n    socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).connect('/tmp/host-served.sock')\n"
+                  "except OSError as e:\n    print('dgram', e.errno)\n")
+        try:
+            result = run_guest(["/usr/bin/python3", "-c", script], timeout=300,
+                               options=["--serve-unix", f"/tmp/host-served.sock={host_path}"])
+        finally:
+            server.close()
+            os.unlink(host_path)
+        self.assertEqual(result.stdout, b"ONE TWO False\ndgram 91\n", result.stderr)
 
     def test_seqpacket_pair_keeps_boundaries(self):
         # Forced emulation on the PC exercises the path iOS always takes.

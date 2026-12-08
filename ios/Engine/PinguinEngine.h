@@ -137,6 +137,18 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // matchbox, FEXServer and the redirects that run Steam's x86 launch chain through FEX, as startSteam sets them up.
 // Nothing serves Steamworks then: a game whose SteamAPI_Init must succeed (most with Steam DRM) quits or asks for Steam.
 - (void)startSteamGameSessionWithLine:(void (^)(NSString *line))line attach:(void (^)(int fd))attach;
+// A guest folder holding a Steam client library (steamclient.so) for that session. When set, the session points
+// ~/.steam/sdk64 at it (replacing the link there) and, while its X server runs, names that server's guest pid in
+// ~/.steam/steam.pid, where Steamworks looks for a running client; the file is removed when the session ends. nil:
+// sdk64 stays as it is, and the session has no steam.pid (one left by an earlier session is removed).
+@property(nonatomic, copy) NSString *steamClientDirectory;
+// Serves AF_UNIX stream connections at a guest path (absolute, no symlinks): each guest connect() there gets a
+// connected socket, and accept receives the host end (blocking; the caller closes it). accept runs on the connecting
+// guest's thread before its connect() returns, so it should hand the fd off. No file appears at the path, and
+// descriptors sent over these connections are not passed. Lasts across sessions. NO when the path is served or bound.
+- (BOOL)listenGuestUnixPath:(NSString *)guestPath accept:(void (^)(int fd))accept;
+// Stops serving the path; returns once no accept call for it runs. Connections already made stay open.
+- (void)stopGuestUnixPath:(NSString *)guestPath;
 // Hands a steam:// URL to the running Steam client, as `steam <url>` does on Linux when a client already runs: one
 // line in ~/.steam/steam.pipe. E.g. steam://rungameid/<appid>, steam://install/<appid>, steam://open/bigpicture,
 // steam://open/main. NO when no client reads the pipe, or the URL holds a single quote or a line break.

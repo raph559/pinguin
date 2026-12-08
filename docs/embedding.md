@@ -47,6 +47,18 @@ int fd = pinguin_native_connect_unix("/tmp/screen");
 
 The path has to be absolute, with no symlinks. It returns a connected host socket, or `-1` with `errno` set while nothing listens there yet.
 
+The other way round, the host can serve a guest path itself:
+
+```c
+static void accepted(int fd, void *arg) { /* hand fd to a thread; close it when done */ }
+
+pinguin_native_serve_unix("/tmp/service.sock", accepted, NULL);
+/* ... */
+pinguin_native_stop_unix("/tmp/service.sock");
+```
+
+Each guest `connect()` to the path gets a connected stream socket, and `accepted` receives the host end on the guest's thread before `connect()` returns. No file appears at the path, and descriptors sent over these connections are not passed.
+
 ## Hostcalls
 
 Guest libraries call host functions through a table the host registers. For OpenGL ES and EGL, `host_gl.h` builds it from the host's libraries:
@@ -85,7 +97,7 @@ Guest code reaches entry `i` of the table with `mov x16, #i; mov x8, #0x4d44; sv
 
 ```sh
 pinguin-linux --root DIR [--env K=V]... [--cwd DIR] \
-        [--wait-unix PATH] [--export-unix GUEST=HOST]... \
+        [--wait-unix PATH] [--export-unix GUEST=HOST]... [--serve-unix GUEST=HOST]... \
         -- PROGRAM ARGS... [::: PROGRAM ARGS...]...
 ```
 
@@ -95,6 +107,7 @@ pinguin-linux --root DIR [--env K=V]... [--cwd DIR] \
 - `:::` starts another guest program alongside the first, in the same Pinguin instance.
 - `--wait-unix PATH`: the programs after the first wait until it binds the guest Unix socket `PATH`, so `Xtigervnc` is up before its X11 clients start.
 - `--export-unix GUEST=HOST`: relays the host Unix socket at `HOST` to a guest Unix socket at `GUEST`.
+- `--serve-unix GUEST=HOST`: serves the guest path `GUEST` (`pinguin_native_serve_unix`) and relays each connection to the host Unix socket at `HOST`.
 
 ## Recording an X11 session
 

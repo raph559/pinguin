@@ -1,7 +1,8 @@
 // pinguin-linux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] [--export-unix GUEST=HOST]...
-//         -- PROGRAM ARGS... [::: PROGRAM ARGS...]...
+//         [--serve-unix GUEST=HOST]... -- PROGRAM ARGS... [::: PROGRAM ARGS...]...
 // Programs after the first start once a guest socket is bound at the --wait-unix path, each on its own thread in
 // this process, the way an app runs an X server and its clients. --export-unix relays a host socket to a guest one.
+// --serve-unix serves guest connections at GUEST (pinguin_native_serve_unix), each relayed to a new one to host HOST.
 // PINGUIN_TEST_GL=DIR serves the guest GLES/EGL libraries from DIR/libEGL.so.1 and DIR/libGLESv2.so.2, and
 // PINGUIN_TEST_VK=FILE the guest libvulkan from that Vulkan library. PINGUIN_TEST_DEVICES=FILE presses A and moves the left
 // stick of the virtual controller, again and again, and appends what guests play to FILE. PINGUIN_TEST_GPU_PAUSE=SECONDS
@@ -225,6 +226,20 @@ static void *export(void *arg) {
     }
 }
 
+static void serve(int fd, void *arg) {
+    int host = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s", (const char *)arg);
+    if (host < 0 || connect(host, (struct sockaddr *)&address, sizeof(address))) {
+        perror("pinguin-linux: serve");
+        if (host >= 0) close(host);
+        close(fd);
+        return;
+    }
+    start_copy(fd, host);
+    start_copy(host, dup(fd));
+}
+
 int main(int argc, char **argv) {
     const char *wait_unix = NULL;
     char *exports[16];
@@ -236,12 +251,18 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wait-unix") && i + 1 < argc) wait_unix = argv[++i];
         else if (!strcmp(argv[i], "--export-unix") && i + 1 < argc && nexports < 16 && strchr(argv[i + 1], '='))
             exports[nexports++] = argv[++i];
+        else if (!strcmp(argv[i], "--serve-unix") && i + 1 < argc && strchr(argv[i + 1], '=')) {
+            char *spec = argv[++i], *host = strchr(spec, '=');
+            *host++ = '\0';
+            if (pinguin_native_serve_unix(spec, serve, host)) { perror("pinguin-linux: --serve-unix"); return 2; }
+        }
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else break;
     }
     if (!root || i >= argc) {
         fprintf(stderr, "usage: pinguin-linux --root DIR [--env K=V]... [--cwd DIR] [--wait-unix PATH] "
-                        "[--export-unix GUEST=HOST]... -- PROGRAM ARGS... [::: PROGRAM ARGS...]...\n");
+                        "[--export-unix GUEST=HOST]... [--serve-unix GUEST=HOST]... -- PROGRAM ARGS... "
+                        "[::: PROGRAM ARGS...]...\n");
         return 2;
     }
     static const char *const defaults[] = {"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",

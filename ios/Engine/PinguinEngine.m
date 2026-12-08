@@ -294,6 +294,7 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     BOOL _steamClientless;           // that session runs games without the client (startSteamGameSession)
     NSMutableArray<NSMutableData *> *_steamGames;  // each running game's first guest pid, which names its session
     dispatch_source_t _steamWatch;   // follows the client's sign-in in its logs
+    NSMutableDictionary<NSString *, void (^)(int)> *_guestUnixServers;  // listenGuestUnixPath's accept blocks
 }
 
 - (instancetype)init {
@@ -1190,13 +1191,19 @@ static void release_metal_heap_texture(void *mtl_texture) {
         [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingPathComponent:@"tmp/.X11-unix"]
                                 withIntermediateDirectories:YES attributes:nil error:NULL];
         [self emit:@"starting the X server"];
+        // A Steam session with steamClientDirectory names the X server in ~/.steam/steam.pid while it runs: Steamworks
+        // reads the file to find a running client.
+        NSString *steamPid = self->_steamClientless && self->_steamSession == session && self.steamClientDirectory.length
+                             ? [root.path stringByAppendingPathComponent:@"home/deck/.steam/steam.pid"] : nil;
+        NSMutableData *serverPid = [NSMutableData dataWithLength:sizeof(int)];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             if (self->_generation != session) return;  // stopped while the root was being prepared
             int status = [self run:@[@"/opt/pinguin/Xtigervnc", @":0", @"-geometry", self->_geometry ?: screen_geometry(), @"-depth", @"24",
                                      @"-fp", @"built-ins", @"-SecurityTypes", @"None", @"-rfbport", @"-1",
                                      @"-rfbunixpath", @"/tmp/screen", @"-nolisten", @"tcp", @"-AlwaysShared",
                                      @"-nocursor", @"-desktop", @"Pinguin"]
-                              root:root x18Raw:NO extraEnv:@[]];
+                              root:root x18Raw:NO extraEnv:@[] directory:@"/home/deck" pid:(int *)serverPid.mutableBytes];
+            if (steamPid) [NSFileManager.defaultManager removeItemAtPath:steamPid error:NULL];
             [self emit:[NSString stringWithFormat:@"X server exited with status %d", status]];
         });
         int fd = -1;
@@ -1208,6 +1215,13 @@ static void release_metal_heap_texture(void *mtl_texture) {
         int yes = 1;
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
         [self emit:@"display connected"];
+        int pid = __atomic_load_n((int *)serverPid.mutableBytes, __ATOMIC_ACQUIRE);
+        if (steamPid && pid > 0 && self->_generation == session) {
+            [[NSString stringWithFormat:@"%d\n", pid] writeToFile:steamPid atomically:YES encoding:NSUTF8StringEncoding
+                                                             error:NULL];
+            [self emit:[NSString stringWithFormat:@"Steam client stand-in: guest pid %d, sdk64 at %@", pid,
+                                                  self.steamClientDirectory]];
+        }
         int x11 = -1;
         for (int attempt = 0; attempt < 600 && x11 < 0; attempt++) {
             x11 = pinguin_native_connect_unix("/tmp/.X11-unix/X0");
@@ -1587,20 +1601,59 @@ static void release_metal_heap_texture(void *mtl_texture) {
     dispatch_resume(_stats);
 }
 
+static void guest_unix_accept(int fd, void *block) {
+    ((__bridge void (^)(int))block)(fd);
+}
+
+- (BOOL)listenGuestUnixPath:(NSString *)guestPath accept:(void (^)(int))accept {
+    void (^block)(int) = [accept copy];
+    @synchronized(self) {
+        if (!_guestUnixServers) _guestUnixServers = [NSMutableDictionary dictionary];
+        if (_guestUnixServers[guestPath]) return NO;
+        // The dictionary keeps the block alive until stopGuestUnixPath, which waits for running accept calls first.
+        if (pinguin_native_serve_unix(guestPath.fileSystemRepresentation, guest_unix_accept, (__bridge void *)block))
+            return NO;
+        _guestUnixServers[guestPath] = block;
+    }
+    return YES;
+}
+
+- (void)stopGuestUnixPath:(NSString *)guestPath {
+    void (^block)(int);
+    @synchronized(self) {
+        block = _guestUnixServers[guestPath];
+        if (!block) return;
+        [_guestUnixServers removeObjectForKey:guestPath];
+    }
+    pinguin_native_stop_unix(guestPath.fileSystemRepresentation);
+    block = nil;
+}
+
 // Steam's launch script links ~/.steam/sdk* to the matching folders; this session starts the client directly, so
 // game launches found no ~/.steam/sdkarm64/steam-launch-wrapper and exited with "command not found".
+// A session without the client and with steamClientDirectory points sdk64 there instead; any other session puts back
+// Steam's own folder in place of such a link (one that leads outside /home/deck).
 - (void)linkSteamSDKs:(NSString *)root {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *dot = [root stringByAppendingPathComponent:@"home/deck/.steam"];
     [files createDirectoryAtPath:dot withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *client = _steamClientless && self.steamClientDirectory.length ? self.steamClientDirectory : nil;
     NSDictionary *links = @{@"sdkarm64" : @"linuxarm64", @"sdk64" : @"linux64", @"sdk32" : @"linux32"};
     for (NSString *name in links) {
         NSString *folder = links[name];
+        NSString *link = [dot stringByAppendingPathComponent:name];
+        NSString *current = [files destinationOfSymbolicLinkAtPath:link error:nil];
+        if (client && [name isEqualToString:@"sdk64"]) {
+            if ([current isEqualToString:client]) continue;
+            [files removeItemAtPath:link error:nil];
+            [files createSymbolicLinkAtPath:link withDestinationPath:client error:nil];
+            continue;
+        }
         BOOL isDirectory = NO;
         NSString *inRoot = [NSString stringWithFormat:@"%@/home/deck/.local/share/Steam/%@", root, folder];
         if (![files fileExistsAtPath:inRoot isDirectory:&isDirectory] || !isDirectory) continue;
-        NSString *link = [dot stringByAppendingPathComponent:name];
-        if ([files attributesOfItemAtPath:link error:nil]) continue;
+        if (current && ![current hasPrefix:@"/home/deck/"]) [files removeItemAtPath:link error:nil];
+        else if ([files attributesOfItemAtPath:link error:nil]) continue;
         [files createSymbolicLinkAtPath:link
                     withDestinationPath:[@"/home/deck/.local/share/Steam/" stringByAppendingString:folder]
                                   error:nil];
@@ -1614,6 +1667,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
     NSString *steam = SteamPath;
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
     PinguinBenchSettings settings = self.defaultGLXSettings;
+    _steamClientless = NO;
     [self linkSteamSDKs:root.path];
     [self keepSteamDeckChannel:[root.path stringByAppendingString:steam]];
     [self startStatsFollowing:[root.path stringByAppendingPathComponent:@"home/deck/.local/share/Steam/logs/bootstrap_log.txt"]];
@@ -1653,12 +1707,16 @@ static void release_metal_heap_texture(void *mtl_texture) {
     _geometry = self.steamGeometry ?: screen_geometry();
     NSURL *root = [[self supportDirectory] URLByAppendingPathComponent:@"NativeRoot" isDirectory:YES];
     PinguinBenchSettings settings = self.defaultGLXSettings;
+    _steamClientless = YES;
     [self linkSteamSDKs:root.path];
+    // No client runs in this session: a steam.pid left by an earlier one is stale (startX11Clients writes a new one
+    // when steamClientDirectory is set).
+    [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingPathComponent:@"home/deck/.steam/steam.pid"]
+                                             error:nil];
     [self startStatsFollowing:nil];
     NSArray<NSString *> *env = [self steamEnvironment:settings];
     _steamEnv = [x11_client_environment() arrayByAddingObjectsFromArray:env];
     _steamSession = _generation;
-    _steamClientless = YES;
     [self startX11Clients:@[]
                  together:NO
                       env:env

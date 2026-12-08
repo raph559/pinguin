@@ -28,6 +28,15 @@ int pinguin_native_prepare(size_t jit_bytes);
 // Returns a host socket fd, or -1 with errno set while nothing listens there.
 int pinguin_native_connect_unix(const char *guest_path);
 
+// Serves AF_UNIX stream connections at guest_path (absolute, no symlinks) from the host: each guest connect() there
+// gets a connected socket, and accept receives the other end (blocking, close-on-exec; the host closes it). accept
+// runs on the connecting guest thread before connect() returns, so it should hand the fd off quickly. No file appears
+// at the path, and descriptors sent over these connections are not passed. Returns 0, or -1 with errno EINVAL or
+// EADDRINUSE (the path is served or bound already). Lasts across sessions until pinguin_native_stop_unix.
+int pinguin_native_serve_unix(const char *guest_path, void (*accept)(int fd, void *arg), void *arg);
+// Stops serving guest_path; returns once no accept call for it is running. Open connections stay open.
+void pinguin_native_stop_unix(const char *guest_path);
+
 // Logs every guest process and thread, with the syscall each one is in.
 void pinguin_native_dump(void);
 // Logs, per guest process, its threads that used the most processor time since the last call (by name and tid).

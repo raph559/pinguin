@@ -114,6 +114,13 @@ static struct unix_cmsg_batch *unix_peer_pop(struct pinguin_unix_peer *peer, int
 
 struct unix_queued { int fd; struct pinguin_unix_peer *peer; };
 
+// A name the host serves (pinguin_native_serve_unix): each guest connect gets a socketpair, and accept the other end.
+struct unix_host_listener {
+    void (*accept)(int fd, void *arg);
+    void *arg;
+    int calls;  // accept calls under way, which pinguin_native_stop_unix waits for
+};
+
 struct pinguin_unix_name {
     struct pinguin_unix_name *next;
     char key[PINGUIN_PATH_MAX + 1];  // '\0' + bytes for an abstract name, else the resolved guest path
@@ -125,9 +132,11 @@ struct pinguin_unix_name {
     size_t count, cap;
     uint8_t name[112];          // guest address, for getsockname on accepted sockets
     uint32_t name_len;
+    struct unix_host_listener *host;  // served by the host: no guest socket, no file at the path
 };
 
 static pthread_mutex_t names_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t host_calls_done = PTHREAD_COND_INITIALIZER;
 static struct pinguin_unix_name *names;
 
 static struct pinguin_unix_name *find_name_locked(const char *key, size_t len) {
@@ -197,7 +206,7 @@ void pinguin_net_release(struct pinguin_unix_name *n) {
 void pinguin_net_unlinked(const char *abs) {
     pthread_mutex_lock(&names_lock);
     struct pinguin_unix_name *n = find_name_locked(abs, strlen(abs));
-    if (n) n->key_len = 0;
+    if (n && !n->host) n->key_len = 0;  // a name the host serves has no file to unlink
     pthread_mutex_unlock(&names_lock);
 }
 
@@ -232,6 +241,24 @@ static long queue_connection_locked(struct pinguin_unix_name *n, int *out, struc
     n->queue[n->count++] = (struct unix_queued){pair[1], peer};
     *out = pair[0];
     if (peer_out) *peer_out = peer;
+    return 0;
+}
+
+// A connection to a name the host serves: the guest's end in *out, the host's in *host_end for host->accept, which
+// the caller makes after dropping names_lock (calls counted, for pinguin_native_stop_unix).
+static long host_connection_locked(struct pinguin_unix_name *n, int *out, int *host_end, struct unix_host_listener **host) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return HOSTERR();
+    for (int i = 0; i < 2; i++) {
+        int size = 1 << 20;  // as for guest names (queue_connection_locked)
+        setsockopt(pair[i], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+        setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    }
+    socket_host_flags(pair[1], false);
+    *out = pair[0];
+    *host_end = pair[1];
+    *host = n->host;
+    n->host->calls++;
     return 0;
 }
 
@@ -280,11 +307,20 @@ static long unix_connect(pinguin_ctx *ctx, struct pinguin_file *f, const void *a
     struct pinguin_unix_peer *peer = NULL;
     pthread_mutex_lock(&names_lock);
     struct pinguin_unix_name *n = find_name_locked(key, key_len);
+    struct unix_host_listener *host = NULL;
+    int host_end = -1;
     if (!n) r = key[0] && faccessat(PROC(ctx)->root_fd, pinguin_vfs_host_rel(key), F_OK, 0) ? -PINGUIN_ENOENT : -PINGUIN_ECONNREFUSED;
     else if ((n->type == SOCK_DGRAM) != dgram) r = -91;  // EPROTOTYPE
     else if (dgram) r = (fd = dup(n->dgram)) < 0 ? HOSTERR() : 0;
+    else if (n->host) r = host_connection_locked(n, &fd, &host_end, &host);
     else r = queue_connection_locked(n, &fd, &peer);
     pthread_mutex_unlock(&names_lock);
+    if (host) {
+        host->accept(host_end, host->arg);
+        pthread_mutex_lock(&names_lock);
+        if (--host->calls == 0) pthread_cond_broadcast(&host_calls_done);
+        pthread_mutex_unlock(&names_lock);
+    }
     if (!r) {
         replace_host_fd(f, fd);
         if (f->unix_peer) pinguin_net_peer_release(f->unix_peer);
@@ -351,11 +387,55 @@ int pinguin_native_connect_unix(const char *guest_path) {
     int fd = -1;
     pthread_mutex_lock(&names_lock);
     struct pinguin_unix_name *n = find_name_locked(guest_path, strlen(guest_path));
-    long r = !n || n->type == SOCK_DGRAM ? -PINGUIN_ECONNREFUSED : queue_connection_locked(n, &fd, NULL);
+    long r = !n || n->type == SOCK_DGRAM || n->host ? -PINGUIN_ECONNREFUSED : queue_connection_locked(n, &fd, NULL);
     pthread_mutex_unlock(&names_lock);
     if (r) { errno = ECONNREFUSED; return -1; }
     socket_host_flags(fd, false);
     return fd;
+}
+
+int pinguin_native_serve_unix(const char *guest_path, void (*accept)(int fd, void *arg), void *arg) {
+    size_t len = guest_path ? strlen(guest_path) : 0;
+    if (!accept || !len || guest_path[0] != '/' || len > PINGUIN_PATH_MAX) { errno = EINVAL; return -1; }
+    struct pinguin_unix_name *n = calloc(1, sizeof(*n));
+    struct unix_host_listener *host = calloc(1, sizeof(*host));
+    if (!n || !host) { free(n); free(host); errno = ENOMEM; return -1; }
+    memcpy(n->key, guest_path, len);
+    n->key_len = len;
+    n->type = SOCK_STREAM;
+    n->notify = n->dgram = -1;
+    *(uint16_t *)n->name = L_AF_UNIX;
+    size_t shown = len < sizeof(n->name) - 3 ? len : sizeof(n->name) - 3;
+    memcpy(n->name + 2, guest_path, shown);
+    n->name_len = (uint32_t)(2 + shown + 1);
+    host->accept = accept;
+    host->arg = arg;
+    n->host = host;
+    pthread_mutex_lock(&names_lock);
+    bool taken = find_name_locked(n->key, n->key_len) != NULL;
+    if (!taken) {
+        n->next = names;
+        names = n;
+    }
+    pthread_mutex_unlock(&names_lock);
+    if (taken) { free(n); free(host); errno = EADDRINUSE; return -1; }
+    return 0;
+}
+
+void pinguin_native_stop_unix(const char *guest_path) {
+    size_t len = guest_path ? strlen(guest_path) : 0;
+    struct pinguin_unix_name *found = NULL;
+    pthread_mutex_lock(&names_lock);
+    for (struct pinguin_unix_name **link = &names; *link; link = &(*link)->next) {
+        struct pinguin_unix_name *n = *link;
+        if (!n->host || n->key_len != len || memcmp(n->key, guest_path, len)) continue;
+        *link = n->next;
+        found = n;
+        break;
+    }
+    while (found && found->host->calls) pthread_cond_wait(&host_calls_done, &names_lock);
+    pthread_mutex_unlock(&names_lock);
+    if (found) { free(found->host); free(found); }
 }
 
 // ---- address conversion ----

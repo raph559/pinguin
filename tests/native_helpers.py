@@ -17,9 +17,10 @@ def build():
     subprocess.run(["make", "-s", "-C", str(NATIVE), "all"], check=True)
 
 
-def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None, host_env=None):
+def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None, host_env=None, options=()):
     """Returns the CompletedProcess of `argv` run inside the guest root."""
-    command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux"), "--root", str(root)]
+    command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux"), "--root", str(root),
+               *options]
     for item in env:
         command += ["--env", item]
     if cwd:
