@@ -6,7 +6,7 @@ batch, the copy could not be reordered ahead of them, so the render pass ended a
 colour and depth again. Hearts of Iron IV's map had about 200 passes a frame on KosmicKrisp, nearly
 each after a buffer-to-buffer copy. With cached, coherent memory, a small buffer the GPU only reads is
 renamed instead, and the CPU copies what it held and the new bytes: in zink_copy_buffer and in a
-partial-write map.
+partial-write map. At most 16 MB of new storage a batch, since each old storage waits for the batch.
 
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
@@ -23,12 +23,17 @@ partial-write map.
        util_queue_fence_reset(&ctx->unsync_fence);
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -2321,6 +2321,105 @@
+@@ -2321,6 +2321,119 @@
     }
  }
  
 +/* Pinguin: at most this much of a buffer's old contents is copied by the CPU to give it new storage. */
 +#define PINGUIN_RENAME_MAX (256u << 10)
++/* Pinguin: at most this much new storage a batch. Each rename keeps the old storage until the batch's work is done, and
++ * Hearts of Iron IV renamed 2.9 MB buffers by the hundred a frame: the GPU's memory went up by 900 MB in 20 s and the
++ * app died (build 152). Past it, the write takes the copy on the GPU, as before.
++ */
++#define PINGUIN_RENAME_BATCH (16u << 20)
 +
 +/* Pinguin: a partial write to a buffer the GPU still reads goes through a staging buffer and a copy on the GPU (the
 + * threaded context's own staging, or zink's), and when draws already read the buffer in this batch, that copy cannot
@@ -56,6 +61,14 @@ partial-write map.
 +   unsigned before = start < end && start < from ? MIN2(from, end) - start : 0;
 +   unsigned after = start < end && end > to ? end - MAX2(to, start) : 0;
 +   if (before + after > PINGUIN_RENAME_MAX)
++      return false;
++   static const void *budget_batch;
++   static uint64_t budget_used;
++   if (budget_batch != ctx->bs) {
++      budget_batch = ctx->bs;
++      budget_used = 0;
++   }
++   if (budget_used + res->base.b.width0 > PINGUIN_RENAME_BATCH)
 +      return false;
 +   struct zink_bo *old_bo = res->obj->bo;
 +   uint8_t *old = zink_bo_map(screen, old_bo);
@@ -89,6 +102,7 @@ partial-write map.
 +   if (after)
 +      memcpy(*fresh + MAX2(to, start), old + MAX2(to, start), after);
 +   zink_bo_unmap(screen, old_bo);
++   budget_used += res->base.b.width0;
 +   util_range_add(&res->base.b, &res->valid_buffer_range, from, to);
 +   static bool said;
 +   if (!said) {
@@ -129,7 +143,7 @@ partial-write map.
  static void *
  zink_buffer_map(struct pipe_context *pctx,
                      struct pipe_resource *pres,
-@@ -2383,6 +2482,15 @@
+@@ -2383,6 +2496,15 @@
        }
     }
  

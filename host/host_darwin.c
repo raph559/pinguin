@@ -73,31 +73,6 @@ static uint64_t prepare_jit_region(mach_vm_address_t addr, size_t len) {
 static kern_return_t region_info(mach_vm_address_t *at, mach_vm_size_t *size, vm_region_flavor_t flavor,
                                  vm_region_info_t info, mach_msg_type_number_t *count);
 
-// Room for the code memory below that reach, held without access from the engine's load: by the time the app asks
-// for the code memory (after its first frame), the space below 64 GiB could hold no hole that large, and the region
-// landed at 0x7000000000 and was refused (build 150). Taken from the top down, to leave the low space to the 4 GiB
-// apertures. The code memory is mapped into it when it fits.
-#define CODE_ROOM (1ull << 30)
-static mach_vm_address_t code_room;
-static char code_room_note[160];
-
-__attribute__((constructor)) static void hold_code_room(void) {
-#if TARGET_OS_IPHONE
-    for (mach_vm_address_t at = DEBUGGER_REACH - CODE_ROOM; at >= (8ull << 30); at -= CODE_ROOM) {
-        vm_address_t slot = (vm_address_t)at;
-        if (vm_allocate(mach_task_self(), &slot, (vm_size_t)CODE_ROOM, VM_FLAGS_FIXED) != KERN_SUCCESS) continue;
-        vm_protect(mach_task_self(), slot, (vm_size_t)CODE_ROOM, true, VM_PROT_NONE);
-        vm_protect(mach_task_self(), slot, (vm_size_t)CODE_ROOM, false, VM_PROT_NONE);
-        code_room = slot;
-        snprintf(code_room_note, sizeof(code_room_note), "room held at 0x%llx since the engine loaded",
-                 (unsigned long long)slot);
-        return;
-    }
-    snprintf(code_room_note, sizeof(code_room_note), "no room of %llu MiB below 64 GiB when the engine loaded",
-             (unsigned long long)(CODE_ROOM >> 20));
-#endif
-}
-
 // The lowest hole of `size` bytes from `bottom` that ends below `limit`, or 0.
 static mach_vm_address_t hole_below(mach_vm_address_t bottom, mach_vm_size_t size, uint64_t limit) {
     mach_vm_address_t at = bottom;
@@ -112,6 +87,40 @@ static mach_vm_address_t hole_below(mach_vm_address_t bottom, mach_vm_size_t siz
         at = (next + len + 0xffff) & ~(mach_vm_address_t)0xffff;
     }
     return 0;
+}
+
+// Room for the code memory below that reach, held without access from the engine's load: by the time the app asks
+// for the code memory (after its first frame), the space below 64 GiB could hold no hole that large, and the region
+// landed at 0x7000000000 and was refused (build 150). The lowest hole there that takes it; the code memory is mapped
+// into it when it fits. Trying 1 GiB-aligned places from the top down found none on build 152, while a 560 MiB region
+// still fit at 5 GiB: the note says what happened.
+#define CODE_ROOM (640ull << 20)
+static mach_vm_address_t code_room;
+static char code_room_note[160];
+
+__attribute__((constructor)) static void hold_code_room(void) {
+#if TARGET_OS_IPHONE
+    for (int tries = 0; tries < 4; tries++) {
+        mach_vm_address_t hole = hole_below(pinguin_host_va_bottom(), CODE_ROOM, DEBUGGER_REACH);
+        if (!hole) {
+            snprintf(code_room_note, sizeof(code_room_note), "no hole of %llu MiB below 64 GiB when the engine loaded",
+                     (unsigned long long)(CODE_ROOM >> 20));
+            return;
+        }
+        vm_address_t slot = (vm_address_t)hole;
+        kern_return_t kr = vm_allocate(mach_task_self(), &slot, (vm_size_t)CODE_ROOM, VM_FLAGS_FIXED);
+        if (kr == KERN_SUCCESS) {
+            vm_protect(mach_task_self(), slot, (vm_size_t)CODE_ROOM, true, VM_PROT_NONE);
+            vm_protect(mach_task_self(), slot, (vm_size_t)CODE_ROOM, false, VM_PROT_NONE);
+            code_room = slot;
+            snprintf(code_room_note, sizeof(code_room_note), "room held at 0x%llx since the engine loaded",
+                     (unsigned long long)slot);
+            return;
+        }
+        snprintf(code_room_note, sizeof(code_room_note), "a hole at 0x%llx when the engine loaded, but holding it "
+                 "failed (%d)", (unsigned long long)hole, kr);
+    }
+#endif
 }
 
 // 1 when code written through rw runs at rx, 0 when the kernel refuses it, -1 when it could not be tried.
