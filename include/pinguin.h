@@ -55,6 +55,8 @@ int pinguin_native_signal_named(const char *name, int sig);
 // Sends a Linux signal to every guest process in session sid (what a pinguin_native_run starts, less what left it
 // with setsid); returns how many there were.
 int pinguin_native_signal_session(int sid, int sig);
+// How many guest processes are in session sid now.
+int pinguin_native_session_processes(int sid);
 
 // What the processes of session sid do, for a loading screen. The totals only grow while the processes live; a
 // process that ended takes its counts with it.

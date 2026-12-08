@@ -2218,6 +2218,18 @@ static NSString *guest_path(NSString *base, NSString *path) {
         int status = self->_generation == session
                          ? [self run:argv root:root x18Raw:NO extraEnv:env directory:cwd pid:(int *)slot.mutableBytes]
                          : -1;
+        // The game is what its session runs, not only the program started: a wrapper script (compat-exec, a game's
+        // launch script) can end while the program it started goes on. Hearts of Iron IV's run_hoi4 ended on SIGTERM
+        // while hoi4 kept running with its sound, out of reach of stopSteamGameWithDone: once the slot was gone. The slot
+        // stays until the session is empty; what is left runs on (a launcher may start its game and leave), and is
+        // ended with the rest when the app asks the game to end.
+        int sid = __atomic_load_n((int *)slot.mutableBytes, __ATOMIC_ACQUIRE);
+        int left = sid > 0 ? pinguin_native_session_processes(sid) : 0;
+        if (left > 0) {
+            [self emit:[NSString stringWithFormat:@"steam game %@: its program ended with status %d, %d process(es) of "
+                                                  @"its session still run", app, status, left]];
+            while (self->_generation == session && pinguin_native_session_processes(sid) > 0) usleep(200 * 1000);
+        }
         @synchronized (self) { [self->_steamGames removeObjectIdenticalTo:slot]; }
         @synchronized (rates) { [rates removeObjectIdenticalTo:rate]; }
         [self emit:[NSString stringWithFormat:@"steam game %@ exited with status %d after %.0f s", app, status,

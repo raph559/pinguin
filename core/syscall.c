@@ -709,6 +709,17 @@ int pinguin_native_signal_session(int sid, int sig) {
     return s.count;
 }
 
+static void count_session(struct pinguin_proc *p, void *arg) {
+    struct session_signal *s = arg;
+    if (p->sid == s->sid) s->count++;
+}
+
+int pinguin_native_session_processes(int sid) {
+    struct session_signal s = {sid, 0, 0};
+    if (sid > 0) pinguin_procs_for_each(count_session, &s);
+    return s.count;
+}
+
 struct session_walk { int sid; pinguin_session_activity *out; };
 
 static void session_activity(struct pinguin_proc *p, void *arg) {
