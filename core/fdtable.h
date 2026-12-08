@@ -40,6 +40,7 @@ struct pinguin_file {
     int unix_side;
     void (*object_free)(void *object);
     uint64_t serial;       // unique per open file, so an fd number reused for another file can be told apart
+    atomic_uint_fast64_t read_gen, write_gen;  // bumped on guest read/write activity to re-arm EPOLLET
     int device;            // PINGUIN_DEVICE_ (devices.h) for the layer's own devices, else 0
 };
 

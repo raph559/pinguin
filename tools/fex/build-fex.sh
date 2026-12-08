@@ -44,7 +44,9 @@
 # starts write-protected under SMC mtrack so its first write traps and invalidates cached translations of the
 # executable alias (cb92260e6). 64-bit blocks at >= 4 GiB speculatively omit per-access LowBase checks and recover
 # on SEGV_MAPERR if they touch a mapped < 4 GiB page, and CallRetStack is shrunk to 64 KiB and cleared in user space
-# without madvise MADV_DONTNEED syscalls during SMC invalidation (10e4c2eff).
+# without madvise MADV_DONTNEED syscalls during SMC invalidation (10e4c2eff). Host code buffers start at 16 MiB (with
+# fallback down to 4 MiB under contention) and extend in place via 0x4d46(6) up to 192 MiB without discarding compiled
+# blocks so multi-process launchers and Electron/Chromium helpers share the host JIT pool (4dc406acb).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -52,7 +54,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=10e4c2effe438428ab5ba556c75deafd1bb02e4a
+COMMIT=4dc406acb1f6f7af9f28b572d5f95a7c96df4f30
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

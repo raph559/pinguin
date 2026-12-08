@@ -217,6 +217,7 @@ static void count_read(pinguin_ctx *ctx, const struct pinguin_file *f, ssize_t n
 }
 
 static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, size_t len) {
+    atomic_fetch_add_explicit(&f->read_gen, 1, memory_order_release);
     switch (f->kind) {
     case PINGUIN_FILE_HOST: {
         if (pinguin_eventfd_is(f)) return pinguin_eventfd_read(f, buf, len);
@@ -251,28 +252,33 @@ static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, si
 }
 
 static ssize_t file_write(pinguin_ctx *ctx, struct pinguin_file *f, const void *buf, size_t len) {
+    ssize_t res = -PINGUIN_EBADF;
     switch (f->kind) {
     case PINGUIN_FILE_HOST: {
-        if (pinguin_eventfd_is(f)) return pinguin_eventfd_write(f, buf, len);
+        if (pinguin_eventfd_is(f)) { res = pinguin_eventfd_write(f, buf, len); break; }
         long w = wait_host_fd(f, POLLOUT);
-        if (w) return w;
+        if (w) { res = w; break; }
         for (;;) {
             ssize_t n = write(f->host_fd, buf, len);
             if (n > 0) pinguin_vfs_forget_path(f->guest_path);
-            if (n >= 0) return n;
-            if (errno == EPIPE) { pinguin_signal_raise_thread(ctx, 13); return -PINGUIN_EPIPE; }
-            if (errno != EINTR) return HOSTERR();
+            if (n >= 0) { res = n; break; }
+            if (errno == EPIPE) { pinguin_signal_raise_thread(ctx, 13); res = -PINGUIN_EPIPE; break; }
+            if (errno != EINTR) { res = HOSTERR(); break; }
         }
+        break;
     }
     case PINGUIN_FILE_PIPE_WRITE: {
         bool bounded = !pinguin_proc_borrows_parent(ctx->thread->proc);
-        ssize_t n = pinguin_pipe_write(f->pipe, buf, len, bounded, f->status_flags & PINGUIN_O_NONBLOCK);
-        if (n == -PINGUIN_EPIPE) pinguin_signal_raise_thread(ctx, 13);
-        return n;
+        res = pinguin_pipe_write(f->pipe, buf, len, bounded, f->status_flags & PINGUIN_O_NONBLOCK);
+        if (res == -PINGUIN_EPIPE) pinguin_signal_raise_thread(ctx, 13);
+        break;
     }
     default:
-        return -PINGUIN_EBADF;
+        break;
     }
+    if (res == -PINGUIN_EAGAIN || (res >= 0 && (size_t)res < len))
+        atomic_fetch_add_explicit(&f->write_gen, 1, memory_order_release);
+    return res;
 }
 
 SYS(read) {

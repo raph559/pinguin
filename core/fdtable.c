@@ -54,6 +54,8 @@ struct pinguin_file *pinguin_file_host(int host_fd, int status_flags, const char
     if (!f) return NULL;
     static _Atomic uint64_t next_serial = 1;
     atomic_init(&f->refs, 1);
+    atomic_init(&f->read_gen, 0);
+    atomic_init(&f->write_gen, 0);
     f->serial = atomic_fetch_add(&next_serial, 1);
     f->kind = PINGUIN_FILE_HOST;
     f->host_fd = host_fd;

@@ -16,6 +16,8 @@ void pinguin_pipe_close_end(struct pinguin_pipe *p, bool write_end);
 void pinguin_pipe_add_end(struct pinguin_pipe *p, bool write_end);
 // Bitmask of Linux POLLIN (1), POLLOUT (4), POLLHUP (16) for the given end.
 int pinguin_pipe_poll(struct pinguin_pipe *p, bool write_end);
+// Monotonic sequence bumped when the opposite end changes the pipe's state (writes/reads/closes), for EPOLLET.
+uint64_t pinguin_pipe_seq(struct pinguin_pipe *p, bool write_end);
 size_t pinguin_pipe_available(struct pinguin_pipe *p);
 // Largest amount ever buffered in one pipe, for diagnostics.
 int64_t pinguin_pipe_peak_bytes(void);

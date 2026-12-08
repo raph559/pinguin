@@ -249,9 +249,18 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
     pthread_mutex_lock(&lock);
     if (!ready(p) || nallocs == MAX_ALLOCS) { pthread_mutex_unlock(&lock); return -PINGUIN_ENOMEM; }
     size_t at = 0, run = 0;
-    for (size_t i = 0; i < nchunks && run < want; i++) {
-        if (used[i]) run = 0;
-        else if (!run++) at = i;
+    if (want <= 16) {
+        // Place small allocations (FEX dispatchers, <= 1 MiB) from the top of the pool so they stay out of the main
+        // contiguous code-buffer span and never block in-place buffer growth.
+        for (size_t i = nchunks; i-- > 0 && run < want;) {
+            if (used[i]) run = 0;
+            else { run++; at = i; }
+        }
+    } else {
+        for (size_t i = 0; i < nchunks && run < want; i++) {
+            if (used[i]) run = 0;
+            else if (!run++) at = i;
+        }
     }
     if (run < want) {
         refused++;
@@ -296,6 +305,35 @@ static long release(pinguin_ctx *ctx, uint64_t rx) {
     forget(p, a.rx, a.size);
     if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
     atomic_fetch_add(&returned, 1);
+    return 0;
+}
+
+static long grow(pinguin_ctx *ctx, uint64_t rx, uint64_t new_len) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    if (!new_len || new_len > (1ull << 40)) return -PINGUIN_EINVAL;
+    size_t want = (size_t)((new_len + CHUNK - 1) / CHUNK);
+    pthread_mutex_lock(&lock);
+    size_t i = 0;
+    while (i < nallocs && !(allocs[i].p == p && allocs[i].rx == rx)) i++;
+    if (i == nallocs) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
+    size_t start = (size_t)((allocs[i].rx - rx_base()) / CHUNK);
+    size_t cur = (size_t)(allocs[i].size / CHUNK);
+    if (want <= cur) { pthread_mutex_unlock(&lock); return 0; }
+    if (start + want > nchunks) { pthread_mutex_unlock(&lock); return -PINGUIN_ENOMEM; }
+    for (size_t c = start + cur; c < start + want; c++) {
+        if (used[c]) { pthread_mutex_unlock(&lock); return -PINGUIN_ENOMEM; }
+    }
+    size_t add_chunks = want - cur;
+    uint64_t tail_rx = rx + allocs[i].size;
+    uint64_t add_size = (uint64_t)add_chunks * CHUNK;
+    memset(used + start + cur, 1, add_chunks);
+    allocs[i].size += add_size;
+    in_use += add_size;
+    if (in_use > peak) peak = in_use;
+    pthread_mutex_unlock(&lock);
+    if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(tail_rx, tail_rx + add_size);
+    else pinguin_host_jit_flush((void *)(uintptr_t)tail_rx, add_size);
+    record(p, tail_rx, add_size);
     return 0;
 }
 
@@ -504,6 +542,7 @@ long pinguin_jit_syscall(pinguin_ctx *ctx) {
         *(uint64_t *)(uintptr_t)out = base;
         return 0;
     }
+    case 6: return grow(ctx, ctx->x[1], ctx->x[2]);
     default: return -PINGUIN_EINVAL;
     }
 }

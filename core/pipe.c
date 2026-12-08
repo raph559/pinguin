@@ -20,6 +20,7 @@ struct pinguin_pipe {
     char *data;
     size_t start, len, cap;
     int readers, writers;
+    atomic_uint_fast64_t read_seq, write_seq;
 };
 
 struct pinguin_pipe *pinguin_pipe_new(void) {
@@ -28,6 +29,8 @@ struct pinguin_pipe *pinguin_pipe_new(void) {
     pthread_mutex_init(&p->lock, NULL);
     pthread_cond_init(&p->changed, NULL);
     p->readers = p->writers = 1;
+    atomic_init(&p->read_seq, 0);
+    atomic_init(&p->write_seq, 0);
     return p;
 }
 
@@ -57,6 +60,7 @@ ssize_t pinguin_pipe_read(struct pinguin_pipe *p, void *buf, size_t len, bool no
     p->start += n;
     p->len -= n;
     if (!p->len) p->start = 0;
+    if (n) atomic_fetch_add_explicit(&p->read_seq, 1, memory_order_release);
     pthread_cond_broadcast(&p->changed);
     pthread_mutex_unlock(&p->lock);
     return (ssize_t)n;
@@ -95,6 +99,7 @@ ssize_t pinguin_pipe_write(struct pinguin_pipe *p, const void *buf, size_t len, 
             size_t n = want < room ? want : room;
             if (!append_locked(p, at + done, n)) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -PINGUIN_ENOMEM; }
             done += n;
+            atomic_fetch_add_explicit(&p->write_seq, 1, memory_order_release);
             pthread_cond_broadcast(&p->changed);
             continue;
         }
@@ -117,7 +122,13 @@ void pinguin_pipe_add_end(struct pinguin_pipe *p, bool write_end) {
 
 void pinguin_pipe_close_end(struct pinguin_pipe *p, bool write_end) {
     pthread_mutex_lock(&p->lock);
-    if (write_end) p->writers--; else p->readers--;
+    if (write_end) {
+        p->writers--;
+        atomic_fetch_add_explicit(&p->write_seq, 1, memory_order_release);
+    } else {
+        p->readers--;
+        atomic_fetch_add_explicit(&p->read_seq, 1, memory_order_release);
+    }
     bool gone = p->readers == 0 && p->writers == 0;
     pthread_cond_broadcast(&p->changed);
     pthread_mutex_unlock(&p->lock);
@@ -147,4 +158,8 @@ size_t pinguin_pipe_available(struct pinguin_pipe *p) {
     size_t n = p->len;
     pthread_mutex_unlock(&p->lock);
     return n;
+}
+
+uint64_t pinguin_pipe_seq(struct pinguin_pipe *p, bool write_end) {
+    return atomic_load_explicit(write_end ? &p->read_seq : &p->write_seq, memory_order_acquire);
 }

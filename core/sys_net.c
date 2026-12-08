@@ -669,6 +669,7 @@ SYS(accept4) {
     long r;
     struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
+    atomic_fetch_add_explicit(&f->read_gen, 1, memory_order_release);
     if (f->unix_name) {
         r = unix_accept(ctx, f, a1, a2, a3);
         pinguin_file_unref(f);
@@ -704,6 +705,8 @@ SYS(connect) {
         r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
         if (!r && connect(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
     }
+    if (r == 0 || r == -PINGUIN_EINPROGRESS || r == -PINGUIN_EALREADY)
+        atomic_fetch_add_explicit(&f->write_gen, 1, memory_order_release);
     pinguin_file_unref(f);
     return r;
 }
@@ -875,6 +878,8 @@ SYS(sendto) {
         }
         if (target != f->host_fd && target >= 0) close(target);
     }
+    if (r == -PINGUIN_EAGAIN || (r >= 0 && (size_t)r < (size_t)a2))
+        atomic_fetch_add_explicit(&f->write_gen, 1, memory_order_release);
     pinguin_file_unref(f);
     return r;
 }
@@ -884,6 +889,7 @@ SYS(recvfrom) {
     long r;
     struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
+    atomic_fetch_add_explicit(&f->read_gen, 1, memory_order_release);
     if (!(a3 & 0x40)) r = pinguin_wait_readable(f);
     if (!r) {
         struct sockaddr_storage addr;
@@ -957,9 +963,11 @@ SYS(sendmsg) {
     struct iovec iov[64];
     size_t n = m->iovlen < 64 ? (size_t)m->iovlen : 64;
     const uint64_t *src = G(pinguin_mm_low_to_host(p, m->iov));
+    size_t total_len = 0;
     for (size_t i = 0; i < n; i++) {
         iov[i].iov_base = G(pinguin_mm_low_to_host(p, src[2 * i]));
         iov[i].iov_len = (size_t)src[2 * i + 1];
+        total_len += iov[i].iov_len;
     }
     struct sockaddr_storage addr;
     socklen_t alen = 0;
@@ -1013,6 +1021,8 @@ SYS(sendmsg) {
         }
     }
     if (target != f->host_fd && target >= 0) close(target);
+    if (r == -PINGUIN_EAGAIN || (r >= 0 && (size_t)r < total_len))
+        atomic_fetch_add_explicit(&f->write_gen, 1, memory_order_release);
     for (int i = 0; i < npassed; i++) pinguin_file_unref(passed[i]);
     pinguin_file_unref(f);
     return r;
@@ -1023,6 +1033,7 @@ SYS(recvmsg) {
     long r;
     struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
+    atomic_fetch_add_explicit(&f->read_gen, 1, memory_order_release);
     struct linux_msghdr *m = G(a1);
     struct pinguin_proc *p = PROC(ctx);
     struct iovec iov[64];

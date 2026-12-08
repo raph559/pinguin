@@ -343,6 +343,65 @@ class EventfdTests(unittest.TestCase):
         self.assertEqual(lines[0], "same fd True", result.stderr)
         self.assertRegex(lines[1], r"^events \[\(\d+, 1\)\]$", result.stderr)
 
+    def test_epoll_regular_file_returns_eperm_and_epollet_does_not_spin(self):
+        # Go's runtime probes epoll_ctl on every opened file expecting EPERM on regular files, and registers every
+        # pipe/socket with EPOLLIN|EPOLLOUT|EPOLLET; ignoring EPOLLET turned epoll_pwait into a 100% CPU spin loop.
+        code = (
+            "import errno, os, select, socket, time\n"
+            "ep = select.epoll()\n"
+            "f = open('/etc/hostname', 'rb')\n"
+            "try:\n"
+            "    ep.register(f.fileno(), select.EPOLLIN | select.EPOLLET)\n"
+            "    raise AssertionError('regular file registered in epoll')\n"
+            "except OSError as exc:\n"
+            "    assert exc.errno == errno.EPERM, exc\n"
+            "f.close()\n"
+            "d = os.open('/tmp', os.O_RDONLY)\n"
+            "try:\n"
+            "    ep.register(d, select.EPOLLIN)\n"
+            "    raise AssertionError('directory registered in epoll')\n"
+            "except OSError as exc:\n"
+            "    assert exc.errno == errno.EPERM, exc\n"
+            "os.close(d)\n"
+            "a, b = socket.socketpair()\n"
+            "a.setblocking(False); b.setblocking(False)\n"
+            "ep.register(a.fileno(), select.EPOLLIN | select.EPOLLOUT | select.EPOLLET)\n"
+            "ev1 = ep.poll(0.1)\n"
+            "assert len(ev1) == 1 and (ev1[0][1] & select.EPOLLOUT), ev1\n"
+            "t0 = time.monotonic()\n"
+            "ev2 = ep.poll(0.06)\n"
+            "dt = time.monotonic() - t0\n"
+            "assert ev2 == [] and dt >= 0.04, (ev2, dt)\n"
+            "b.send(b'hi')\n"
+            "ev3 = ep.poll(1.0)\n"
+            "assert len(ev3) == 1 and (ev3[0][1] & select.EPOLLIN), ev3\n"
+            "assert ep.poll(0.03) == []\n"
+            "assert a.recv(2) == b'hi'\n"
+            "b.send(b'yo')\n"
+            "ev4 = ep.poll(1.0)\n"
+            "assert len(ev4) == 1 and (ev4[0][1] & select.EPOLLIN), ev4\n"
+            "assert a.recv(2) == b'yo'\n"
+            "assert ep.poll(0.03) == []\n"
+            "r, w = os.pipe()\n"
+            "os.set_blocking(r, False)\n"
+            "ep.register(r, select.EPOLLIN | select.EPOLLET)\n"
+            "assert ep.poll(0.03) == []\n"
+            "os.write(w, b'1')\n"
+            "ev5 = ep.poll(1.0)\n"
+            "assert len(ev5) == 1 and ev5[0][0] == r and (ev5[0][1] & select.EPOLLIN), ev5\n"
+            "assert ep.poll(0.03) == []\n"
+            "os.write(w, b'2')\n"
+            "ev6 = ep.poll(1.0)\n"
+            "assert len(ev6) == 1 and ev6[0][0] == r and (ev6[0][1] & select.EPOLLIN), ev6\n"
+            "assert os.read(r, 2) == b'12'\n"
+            "assert ep.poll(0.03) == []\n"
+            "os.close(r); os.close(w); a.close(); b.close(); ep.close()\n"
+            "print('EPOLL_ET_OK')\n"
+        )
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"EPOLL_ET_OK", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -492,6 +492,41 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), b"[(-1, True), (-1, True), (-1, True)]", result.stderr)
         self.assertNotIn(b"unimplemented syscall", result.stderr)
 
+    def test_jitpool_in_place_grow_and_top_down_dispatchers(self):
+        # FEX starts with a 16 MiB host code buffer and grows it in place via 0x4d46(6, rx, new_size); small
+        # allocations (<= 1 MiB, dispatchers) allocate from the top so they never block in-place growth.
+        code = (
+            "import ctypes, errno\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "libc.syscall.restype = ctypes.c_long\n"
+            "libc.syscall.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]\n"
+            "delta = ctypes.c_int64(0)\n"
+            "mode = libc.syscall(0x4d46, 0, ctypes.addressof(delta), 0, 0, 0, 0)\n"
+            "assert mode == 3, mode\n"
+            "disp = libc.syscall(0x4d46, 1, 65536, 0, 0, 0, 0)\n"
+            "buf = libc.syscall(0x4d46, 1, 16 << 20, 0, 0, 0, 0)\n"
+            "assert disp > buf, (hex(disp), hex(buf))\n"
+            "r1 = libc.syscall(0x4d46, 6, buf, 32 << 20, 0, 0, 0)\n"
+            "assert r1 == 0, (r1, ctypes.get_errno())\n"
+            "buf2 = libc.syscall(0x4d46, 1, 16 << 20, 0, 0, 0, 0)\n"
+            "assert buf2 == buf + (32 << 20), (hex(buf2), hex(buf))\n"
+            "ctypes.set_errno(0)\n"
+            "r2 = libc.syscall(0x4d46, 6, buf, 48 << 20, 0, 0, 0)\n"
+            "assert r2 == -1 and ctypes.get_errno() == errno.ENOMEM, (r2, ctypes.get_errno())\n"
+            "assert libc.syscall(0x4d46, 2, buf2, 16 << 20, 0, 0, 0) == 0\n"
+            "assert libc.syscall(0x4d46, 6, buf, 48 << 20, 0, 0, 0) == 0\n"
+            "assert libc.syscall(0x4d46, 2, buf, 48 << 20, 0, 0, 0) == 0\n"
+            "assert libc.syscall(0x4d46, 2, disp, 65536, 0, 0, 0) == 0\n"
+            "print('JITPOOL_GROW_OK')\n"
+        )
+        result = run_guest(
+            ["/usr/bin/python3", "-c", code],
+            timeout=120,
+            host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "64"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"JITPOOL_GROW_OK", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,6 +90,7 @@ long pinguin_eventfd_write(struct pinguin_file *f, const void *buf, size_t len) 
     else if (value) {
         if (!e->counter) send(e->notify, "e", 1, MSG_DONTWAIT);
         e->counter += value;
+        atomic_fetch_add_explicit(&f->read_gen, 1, memory_order_release);
     }
     pthread_mutex_unlock(&e->lock);
     return r;
@@ -143,10 +144,34 @@ SYS(inotify_rm_watch) {
 // Linux drops a registration when its file is closed; here the entry remembers which open file it was made for
 // (serial), and entries whose fd no longer holds that file are dropped. Steam closes sockets and adds new ones that
 // get the same fd number: keeping the old entry made EPOLL_CTL_ADD fail with EEXIST.
-struct epoll_interest { int fd; uint32_t events; uint64_t data; uint64_t serial; };
+struct epoll_interest {
+    int fd;
+    uint32_t events;
+    uint64_t data;
+    uint64_t serial;
+    uint32_t et_reported;
+    uint64_t et_read_gen, et_write_gen, et_pipe_seq;
+};
 struct pinguin_epoll { pthread_mutex_t lock; struct epoll_interest *items; size_t n, cap; };
 struct linux_epoll_event { uint32_t events; uint32_t pad; uint64_t data; };
 _Static_assert(sizeof(struct linux_epoll_event) == 16, "AArch64 struct epoll_event is not packed");
+
+static bool epoll_file_pollable(struct pinguin_file *f) {
+    if (f->kind == PINGUIN_FILE_PROC) return false;
+    if (f->kind != PINGUIN_FILE_HOST || f->object) return true;
+    int mode = f->host_mode;
+    if (!mode && f->host_fd >= 0) {
+        struct stat st;
+        if (!fstat(f->host_fd, &st)) mode = f->host_mode = st.st_mode & S_IFMT;
+    }
+    return !S_ISREG(mode) && !S_ISDIR(mode);
+}
+
+static uint64_t file_pipe_seq(struct pinguin_file *f) {
+    return (f->kind == PINGUIN_FILE_PIPE_READ || f->kind == PINGUIN_FILE_PIPE_WRITE)
+               ? pinguin_pipe_seq(f->pipe, f->kind == PINGUIN_FILE_PIPE_WRITE)
+               : 0;
+}
 
 static uint64_t fd_serial(struct pinguin_proc *p, int fd) {
     struct pinguin_file *f = pinguin_fd_get(p, fd);
@@ -189,15 +214,18 @@ SYS(epoll_ctl) {
     if (f->kind != PINGUIN_FILE_OBJECT || f->object_free != epoll_free) { pinguin_file_unref(f); return -PINGUIN_EINVAL; }
     struct pinguin_epoll *e = f->object;
     const struct linux_epoll_event *ev = G(a3);
+    struct pinguin_file *tf = pinguin_fd_get(PROC(ctx), (int)a2);
+    if (!tf) { pinguin_file_unref(f); return -PINGUIN_EBADF; }
+    if ((int)a2 == (int)a0) { pinguin_file_unref(tf); pinguin_file_unref(f); return -PINGUIN_EINVAL; }
     long r = 0;
-    uint64_t serial = fd_serial(PROC(ctx), (int)a2);
-    if (!serial) { pinguin_file_unref(f); return -PINGUIN_EBADF; }
+    uint64_t serial = tf->serial;
     pthread_mutex_lock(&e->lock);
     drop_closed(PROC(ctx), e);
     size_t at = e->n;
     for (size_t i = 0; i < e->n; i++) if (e->items[i].fd == (int)a2) at = i;
     switch (a1) {
     case 1:  // EPOLL_CTL_ADD
+        if (!epoll_file_pollable(tf)) { r = -PINGUIN_EPERM; break; }
         if (at != e->n) { r = -PINGUIN_EEXIST; break; }
         if (e->n == e->cap) {
             size_t cap = e->cap ? e->cap * 2 : 16;
@@ -206,7 +234,16 @@ SYS(epoll_ctl) {
             e->items = grown;
             e->cap = cap;
         }
-        e->items[e->n++] = (struct epoll_interest){(int)a2, ev->events, ev->data, serial};
+        e->items[e->n++] = (struct epoll_interest){
+            .fd = (int)a2,
+            .events = ev->events,
+            .data = ev->data,
+            .serial = serial,
+            .et_reported = 0,
+            .et_read_gen = atomic_load_explicit(&tf->read_gen, memory_order_acquire),
+            .et_write_gen = atomic_load_explicit(&tf->write_gen, memory_order_acquire),
+            .et_pipe_seq = file_pipe_seq(tf),
+        };
         break;
     case 2:  // EPOLL_CTL_DEL
         if (at == e->n) { r = -PINGUIN_ENOENT; break; }
@@ -216,11 +253,16 @@ SYS(epoll_ctl) {
         if (at == e->n) { r = -PINGUIN_ENOENT; break; }
         e->items[at].events = ev->events;
         e->items[at].data = ev->data;
+        e->items[at].et_reported = 0;
+        e->items[at].et_read_gen = atomic_load_explicit(&tf->read_gen, memory_order_acquire);
+        e->items[at].et_write_gen = atomic_load_explicit(&tf->write_gen, memory_order_acquire);
+        e->items[at].et_pipe_seq = file_pipe_seq(tf);
         break;
     default:
         r = -PINGUIN_EINVAL;
     }
     pthread_mutex_unlock(&e->lock);
+    pinguin_file_unref(tf);
     pinguin_file_unref(f);
     return r;
 }
@@ -234,33 +276,65 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
     long result;
-    bool guest_only = true;
-    pthread_mutex_lock(&e->lock);
-    drop_closed(p, e);
-    for (size_t i = 0; i < e->n; i++) if (!pinguin_fd_guest_only(p, e->items[i].fd)) guest_only = false;
-    // The interest list is read once per call for the host pause below; changes from other threads are seen on
-    // the next 2 ms pass, as before.
-    struct pollfd host[64];
-    int nhost = 0;
-    for (size_t i = 0; i < e->n && nhost < 64; i++) {
-        int h = pinguin_fd_host_pollable(p, e->items[i].fd);
-        if (h >= 0) host[nhost++] = (struct pollfd){h, (short)(e->items[i].events & (POLLIN | POLLOUT | POLLPRI)), 0};
-    }
-    pthread_mutex_unlock(&e->lock);
     bool woke = false;
     for (;;) {
         int n = 0;
+        bool guest_only = true;
+        struct pollfd host[64];
+        int nhost = 0;
         pthread_mutex_lock(&e->lock);
+        drop_closed(p, e);
         for (size_t i = 0; i < e->n && n < max; i++) {
+            struct epoll_interest *it = &e->items[i];
+            if (!it->events) continue;
+            struct pinguin_file *tf = pinguin_fd_get(p, it->fd);
+            if (!tf) continue;
+            bool et = (it->events & 0x80000000u) != 0;  // EPOLLET
+            if (et) {
+                uint64_t rgen = atomic_load_explicit(&tf->read_gen, memory_order_acquire);
+                uint64_t wgen = atomic_load_explicit(&tf->write_gen, memory_order_acquire);
+                uint64_t pseq = file_pipe_seq(tf);
+                if (rgen != it->et_read_gen) {
+                    it->et_reported &= ~(uint32_t)(POLLIN | POLLPRI | 0x2000u);
+                    it->et_read_gen = rgen;
+                }
+                if (wgen != it->et_write_gen) {
+                    it->et_reported &= ~(uint32_t)POLLOUT;
+                    it->et_write_gen = wgen;
+                }
+                if (pseq != it->et_pipe_seq) {
+                    it->et_reported = 0;
+                    it->et_pipe_seq = pseq;
+                }
+            }
             bool bad;
-            short want = (short)(e->items[i].events & (POLLIN | POLLOUT | POLLPRI));
-            int got = pinguin_poll_file(p, e->items[i].fd, want, &bad);
-            got &= (int)(e->items[i].events | 0x8 | 0x10);
-            if (!got) continue;
-            out[n].events = (uint32_t)got;
-            out[n].data = e->items[i].data;
-            n++;
-            if (e->items[i].events & (1u << 30)) e->items[i].events = 0;  // EPOLLONESHOT
+            short want = (short)(it->events & (POLLIN | POLLOUT | POLLPRI));
+            int got = pinguin_poll_file(p, it->fd, want, &bad);
+            got &= (int)(it->events | 0x8 | 0x10);
+            if (et) {
+                it->et_reported &= (uint32_t)got;
+                if ((uint32_t)got & ~it->et_reported) it->et_reported = (uint32_t)got;
+                else got = 0;
+            }
+            if (got) {
+                out[n].events = (uint32_t)got;
+                out[n].data = it->data;
+                n++;
+                if (it->events & (1u << 30)) it->events = 0;  // EPOLLONESHOT
+            } else if (!n) {
+                if (!(tf->kind == PINGUIN_FILE_PIPE_READ || tf->kind == PINGUIN_FILE_PIPE_WRITE || tf->fifo_end))
+                    guest_only = false;
+                if (nhost < 64 && tf->kind == PINGUIN_FILE_HOST && tf->host_fd >= 0) {
+                    short hmask = want;
+                    bool skip = false;
+                    if (et) {
+                        hmask &= ~(short)(it->et_reported & (POLLIN | POLLOUT | POLLPRI));
+                        if (it->et_reported & (POLLERR | POLLHUP)) skip = true;
+                    }
+                    if (!skip) host[nhost++] = (struct pollfd){tf->host_fd, hmask, 0};
+                }
+            }
+            pinguin_file_unref(tf);
         }
         pthread_mutex_unlock(&e->lock);
         if (n) { result = n; break; }
