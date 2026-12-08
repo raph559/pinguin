@@ -47,6 +47,38 @@ class MemoryTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384"})
         self.assertEqual(result.stdout, b"True\n", result.stderr)
 
+    def test_a_shared_write_mapping_at_a_small_page_offset(self):
+        # .NET's W^X double mapping: a memfd of 2 TiB, code mapped from it executable, and written through a second,
+        # writable mapping of the same pages at a 4 KiB offset; also a fixed PROT_NONE shared mapping at an incongruent
+        # 4 KiB offset must fail with EINVAL instead of silently detaching into a private copy.
+        code = ("import ctypes, errno, mmap, os\n"
+                "libc = ctypes.CDLL(None, use_errno=True)\n"
+                "libc.mmap.restype = ctypes.c_void_p\n"
+                "libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]\n"
+                "libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]\n"
+                "libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]\n"
+                "fd = os.memfd_create('doublemapper'); os.ftruncate(fd, 2 << 40)\n"
+                "rx = mmap.mmap(fd, 65536, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ | mmap.PROT_EXEC)\n"
+                "seen = []\n"
+                "for off, size in ((12288, 8192), (4096, 4096), (61440, 4096), (20480, 28672)):\n"
+                "    rw = mmap.mmap(fd, size, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ | mmap.PROT_WRITE, offset=off)\n"
+                "    data = bytes((off // 4096 + i) % 251 for i in range(size))\n"
+                "    rw[:] = data\n"
+                "    seen.append(rx[off:off + size] == data and os.pread(fd, size, off) == data)\n"
+                "    rw.close()\n"
+                "arena = libc.mmap(None, 131072, 0, 0x22, -1, 0)\n"
+                "bad = libc.mmap(arena, 65536, 0, 0x11, fd, 73728)\n"
+                "seen.append(bad == (1 << 64) - 1 and ctypes.get_errno() == errno.EINVAL)\n"
+                "rx2 = libc.mmap(None, 65536, 0, 0x01, fd, 73728)\n"
+                "seen.append(rx2 != (1 << 64) - 1 and libc.mprotect(rx2, 65536, 5) == 0)\n"
+                "rw2 = mmap.mmap(fd, 4096, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ | mmap.PROT_WRITE, offset=77824)\n"
+                "rw2[:8] = b'CORECLR!'\n"
+                "seen.append(ctypes.string_at(rx2 + 4096, 8) == b'CORECLR!')\n"
+                "rw2.close(); libc.munmap(rx2, 65536); libc.munmap(arena, 131072)\n"
+                "print(all(seen), seen)")
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384"})
+        self.assertEqual(result.stdout, b"True [True, True, True, True, True, True, True]\n", result.stderr)
+
     def test_large_alloc(self):
         result = run_guest(["/usr/bin/python3", "-c", "b=bytearray(256*1024*1024); print(len(b))"], timeout=600)
         self.assertEqual(result.stdout, b"268435456\n", result.stderr)

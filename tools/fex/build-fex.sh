@@ -40,6 +40,9 @@
 # Under TSO emulation, rep movs/stos of bytes and 64-bit words run FEX's wide copy loops between two full barriers
 # instead of one ordered access per element, and Enhanced REP MOVSB is advertised again so glibc uses it for large
 # copies (6733a2db5): x86 orders a string instruction against its neighbours as a whole, not element by element.
+# A new writable MAP_SHARED alias of a file that already has an executable alias (such as .NET's W^X double mapper)
+# starts write-protected under SMC mtrack so its first write traps and invalidates cached translations of the
+# executable alias (cb92260e6).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -47,7 +50,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=6733a2db5adb4b7c79c5a217b8e10b84a1e6c87b
+COMMIT=cb92260e6e64c4c121108ac67600c5cad42d818f
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

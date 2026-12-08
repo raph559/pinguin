@@ -597,6 +597,10 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     uint64_t start = fixed ? down(addr) : 0;
     bool anon = flags & PINGUIN_MAP_ANONYMOUS;
     bool shared = flags & PINGUIN_MAP_SHARED;
+    // A shared file mapping placed here starts as far into a host page as its offset is into one, so that it maps
+    // the file itself. .NET writes its code through such a mapping of a memfd at a 4 KiB offset (its W^X double
+    // mapping), and a copy would not show the writes in the executable one.
+    if (!fixed && shared && !anon) head = offset & (page - 1);
     // A host mapping needs the file offset congruent with the address modulo the host page. A simulated large
     // page (PINGUIN_NATIVE_PAGE_SIZE) copies file data too: past the end of a file, the real smaller pages fault.
     bool simulated = page != (uint64_t)getpagesize();
@@ -612,15 +616,16 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     uint64_t lo = addr, hi = up4(addr + len);
     bool copy = !anon && (((offset - head) & (page - 1)) || (simulated && !shared));
     // A shared mapping that only reads can be a copy as well (later changes to the file do not show): Java maps the
-    // directory of a .jar so, at a 4 KiB offset. One that writes cannot.
-    if (copy && shared && (prot & PINGUIN_PROT_WRITE)) return -PINGUIN_EINVAL;
+    // directory of a .jar so, at a 4 KiB offset. Writing, executing, or reserving PROT_NONE to mprotect later cannot,
+    // since a private copy would detach from the shared file.
+    if (copy && shared && prot != PINGUIN_PROT_READ) return -PINGUIN_EINVAL;
     pthread_mutex_lock(&p->lock);
     if (want_low_hint && p->low_base) {
         uint64_t hint_lo = p->low_base + addr, hint_hi = up4(hint_lo + len);
         uint64_t hint_start = down(hint_lo), hint_size = up(hint_hi - hint_start);
         uint64_t hint_head = hint_lo - hint_start;
         bool hint_copy = !anon && (((offset - hint_head) & (page - 1)) || (simulated && !shared));
-        if (!(hint_copy && shared && (prot & PINGUIN_PROT_WRITE)) && !any_overlap(p, hint_lo, hint_hi) &&
+        if (!(hint_copy && shared && prot != PINGUIN_PROT_READ) && !any_overlap(p, hint_lo, hint_hi) &&
             !overlaps_inherited(p, hint_start, hint_start + hint_size) &&
             !overlaps_pool(p, hint_start, hint_start + hint_size)) {
             fixed = true;
@@ -640,9 +645,9 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         if (!slot) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
         fixed = true;
         in_low = true;
-        addr = start = lo = slot;
-        hi = up4(slot + len);
-        head = 0;
+        start = slot;
+        addr = lo = slot + head;
+        hi = up4(lo + len);
     }
     if ((flags & PINGUIN_MAP_FIXED_NOREPLACE) && any_overlap(p, lo, hi)) {
         pthread_mutex_unlock(&p->lock);
@@ -728,6 +733,15 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         uint64_t raw = (uint64_t)(uintptr_t)at, aligned = (raw + page - 1) & ~(page - 1);
         if (aligned > raw) munmap(at, aligned - raw);
         if (aligned + size < raw + size + page) munmap((void *)(uintptr_t)(aligned + size), raw + page - aligned);
+        if (aligned > raw && !anon && !copy) {
+            // Trimming the unaligned prefix shifted the file offset by (aligned - raw); remap at exact `from`.
+            if (mmap((void *)(uintptr_t)aligned, size, wanted, hflags | MAP_FIXED, file, from) == MAP_FAILED) {
+                int e = HOSTERR();
+                munmap((void *)(uintptr_t)aligned, size);
+                pthread_mutex_unlock(&p->lock);
+                return e;
+            }
+        }
         at = (void *)(uintptr_t)aligned;
     }
     if (!anon && !copy && !shared) {
@@ -762,7 +776,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         if (hprot != (PROT_READ | PROT_WRITE)) pinguin_mprotect(at, size, hprot);
     }
     uint64_t base = (uint64_t)(uintptr_t)at;
-    if (!fixed) { lo = base + lead; hi = lo + up4(len); }
+    if (!fixed) { lo = base + head + lead; hi = lo + up4(len); }
     insert_range(p, lo, hi, prot, flags);
     if (shared && !anon && !copy && host_fd >= 0) {
         struct stat st;
@@ -771,7 +785,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
             if (idx < p->nmaps && p->maps[idx].start == lo) {
                 p->maps[idx].shm_dev = (uint64_t)st.st_dev;
                 p->maps[idx].shm_ino = (uint64_t)st.st_ino;
-                p->maps[idx].shm_off = offset - head;
+                p->maps[idx].shm_off = offset;
             }
         }
     }
