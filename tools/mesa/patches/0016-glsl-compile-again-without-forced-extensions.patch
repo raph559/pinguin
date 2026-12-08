@@ -1,0 +1,72 @@
+glsl: compile a shader again with only its own extensions when forced ones break it
+
+force_glsl_extensions_warn enables every extension in every shader. Some extensions reserve words:
+ARB_gpu_shader5 makes "sample" and "precise" keywords, so a GLSL 1.20 shader with a variable named
+"sample" fails with "syntax error, unexpected SAMPLE" (Hearts of Iron IV: its map, water, border, tree
+and model shaders). A shader that fails with the forced extensions is compiled again as written.
+
+--- a/src/compiler/glsl/glsl_parser_extras.cpp
++++ b/src/compiler/glsl/glsl_parser_extras.cpp
+@@ -60,6 +60,11 @@
+    {  20,  21,  30,  31,  32,  33,  40,  41,  42,  43,  44,  45, 46 };
+ 
+ 
++/* Set while a shader that failed with force_glsl_extensions_warn compiles again with only the extensions it asks
++ * for (see _mesa_glsl_compile_shader).
++ */
++static thread_local bool extensions_as_written;
++
+ _mesa_glsl_parse_state::_mesa_glsl_parse_state(struct gl_context *_ctx,
+ 					       mesa_shader_stage stage,
+                                                void *mem_ctx)
+@@ -285,7 +290,7 @@
+ 
+    this->supported_version_string = supported;
+ 
+-   if (ctx->Const.ForceGLSLExtensionsWarn)
++   if (ctx->Const.ForceGLSLExtensionsWarn && !extensions_as_written)
+       _mesa_glsl_process_extension("all", NULL, "warn", NULL, this);
+ 
+    this->default_uniform_qualifier = new(this) ast_type_qualifier();
+@@ -2382,10 +2387,10 @@
+    }
+ }
+ 
+-void
+-_mesa_glsl_compile_shader(struct gl_context *ctx, struct gl_shader *shader,
+-                          FILE *dump_ir_file, bool dump_ast, bool dump_hir,
+-                          bool force_recompile)
++static void
++compile_shader(struct gl_context *ctx, struct gl_shader *shader,
++               FILE *dump_ir_file, bool dump_ast, bool dump_hir,
++               bool force_recompile)
+ {
+    const char *source;
+    const uint8_t *source_blake3;
+@@ -2553,6 +2558,26 @@
+    }
+ }
+ 
++/* force_glsl_extensions_warn enables every extension in every shader, and some extensions make words keywords:
++ * ARB_gpu_shader5 makes "sample" and "precise" one, ARB_shader_storage_buffer_object "buffer". A GLSL 1.20 shader
++ * that names a variable "sample" then fails, though it compiles on any driver. Such a shader is compiled again with
++ * only the extensions it asks for, and keeps that result.
++ */
++void
++_mesa_glsl_compile_shader(struct gl_context *ctx, struct gl_shader *shader,
++                          FILE *dump_ir_file, bool dump_ast, bool dump_hir,
++                          bool force_recompile)
++{
++   compile_shader(ctx, shader, dump_ir_file, dump_ast, dump_hir, force_recompile);
++   if (!ctx->Const.ForceGLSLExtensionsWarn || shader->CompileStatus != COMPILE_FAILURE)
++      return;
++   extensions_as_written = true;
++   compile_shader(ctx, shader, dump_ir_file, dump_ast, dump_hir, force_recompile);
++   extensions_as_written = false;
++   mesa_logi("Pinguin: GLSL shader %u failed with every extension enabled, and %s with only those it asks for",
++             shader->Name, shader->CompileStatus == COMPILE_FAILURE ? "fails too" : "compiles");
++}
++
+ } /* extern "C" */
+ /**
+  * Do the set of common optimizations passes
