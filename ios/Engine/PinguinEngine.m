@@ -1231,9 +1231,14 @@ static void release_metal_heap_texture(void *mtl_texture) {
 - (void)setScreenRefresh:(NSURL *)root {
     NSArray<NSString *> *size = [(self->_geometry ?: screen_geometry()) componentsSeparatedByString:@"x"];
     long w = size.count == 2 ? size[0].integerValue : 0, h = size.count == 2 ? size[1].integerValue : 0, hz = display_hz;
-    if (w <= 0 || h <= 0 || hz <= 60 ||
-        ![NSFileManager.defaultManager fileExistsAtPath:[root.path stringByAppendingPathComponent:@"usr/bin/xrandr"]])
+    NSString *skip = w <= 0 || h <= 0 ? @"no screen size"
+                   : hz <= 60 ? [NSString stringWithFormat:@"the display gives %ld Hz", hz]
+                   : ![NSFileManager.defaultManager fileExistsAtPath:[root.path stringByAppendingPathComponent:@"usr/bin/xrandr"]]
+                   ? @"no /usr/bin/xrandr in the guest root" : nil;
+    if (skip) {
+        [self emit:[NSString stringWithFormat:@"X screen: left at Xtigervnc's 60 Hz (%@)", skip]];
         return;
+    }
     long htotal = w + 160, vtotal = h + MAX(10L, h * 6 / 100);
     NSString *mode = [NSString stringWithFormat:@"%ldx%ld_%ld", w, h, hz];
     // Xtigervnc names its one output VNC-0.

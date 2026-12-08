@@ -648,10 +648,30 @@ int pinguin_native_x11_resize(int width, int height) {
     }
     uint32_t crtc = x11_word(extra);
     uint32_t output = x11_word(extra + off_outputs);
+
+    // The new mode keeps the refresh rate of the one shown now: the session selects a mode at the screen's rate
+    // (PinguinEngine setScreenRefresh), and Xtigervnc's own modes are all 60 Hz.
+    uint8_t crtc_req[12] = {op, 20, 3, 0};  // RRGetCrtcInfo
+    put_u32(crtc_req + 4, crtc);
+    put_u32(crtc_req + 8, config_ts);
+    uint8_t crtc_head[32];
+    uint32_t current = 0;
+    if (!request_reply(crtc_req, sizeof(crtc_req), crtc_head, NULL, NULL) && crtc_head[1] == 0)
+        current = x11_word(crtc_head + 20);
+    unsigned hz = 60;
+    for (uint16_t i = 0; current && i < nmodes; i++) {
+        const uint8_t *m = extra + off_modes + (size_t)i * 32;
+        uint32_t clock = x11_word(m + 8), total = (uint32_t)x11_u16(m + 16) * x11_u16(m + 24);
+        if (x11_word(m) == current && clock && total) hz = (unsigned)((clock + total / 2) / total);
+    }
+    if (hz < 24 || hz > 480) hz = 60;
+
     uint32_t mode_id = 0;
     for (uint16_t i = 0; i < nmodes; i++) {
         const uint8_t *m = extra + off_modes + (size_t)i * 32;
-        if (x11_u16(m + 4) == (uint16_t)width && x11_u16(m + 6) == (uint16_t)height) {
+        uint32_t clock = x11_word(m + 8), total = (uint32_t)x11_u16(m + 16) * x11_u16(m + 24);
+        if (x11_u16(m + 4) == (uint16_t)width && x11_u16(m + 6) == (uint16_t)height && total &&
+            (clock + total / 2) / total == hz) {
             mode_id = x11_word(m);
             break;
         }
@@ -660,8 +680,10 @@ int pinguin_native_x11_resize(int width, int height) {
 
     // 2. Create the mode if Xtigervnc does not already list it.
     if (!mode_id) {
+        // Timings as in PinguinEngine setScreenRefresh: blanking that makes dotClock / (hTotal * vTotal) the rate.
+        uint32_t htotal = (uint32_t)width + 160, vtotal = (uint32_t)height + (height * 6 / 100 > 10 ? height * 6 / 100 : 10);
         char name[32];
-        int nlen = snprintf(name, sizeof(name), "%dx%d", width, height);
+        int nlen = snprintf(name, sizeof(name), "%dx%d_%u", width, height, hz);
         size_t padded = ((size_t)nlen + 3) & ~(size_t)3;
         uint8_t create[72] = {0};
         size_t bytes = 40 + padded;
@@ -672,13 +694,13 @@ int pinguin_native_x11_resize(int width, int height) {
         // xRRModeInfo at offset 8
         put_u16(create + 12, (uint16_t)width);
         put_u16(create + 14, (uint16_t)height);
-        put_u32(create + 16, (uint32_t)width * (uint32_t)height * 60u);  // dotClock
-        put_u16(create + 20, (uint16_t)width);   // hSyncStart
-        put_u16(create + 22, (uint16_t)width);   // hSyncEnd
-        put_u16(create + 24, (uint16_t)width);   // hTotal
-        put_u16(create + 28, (uint16_t)height);  // vSyncStart
-        put_u16(create + 30, (uint16_t)height);  // vSyncEnd
-        put_u16(create + 32, (uint16_t)height);  // vTotal
+        put_u32(create + 16, htotal * vtotal * hz);        // dotClock
+        put_u16(create + 20, (uint16_t)(width + 48));      // hSyncStart
+        put_u16(create + 22, (uint16_t)(width + 80));      // hSyncEnd
+        put_u16(create + 24, (uint16_t)htotal);            // hTotal
+        put_u16(create + 28, (uint16_t)(height + 3));      // vSyncStart
+        put_u16(create + 30, (uint16_t)(height + 8));      // vSyncEnd
+        put_u16(create + 32, (uint16_t)vtotal);            // vTotal
         put_u16(create + 34, (uint16_t)nlen);    // nameLength
         memcpy(create + 40, name, (size_t)nlen);
         if (request_reply(create, bytes, head, NULL, NULL)) return -1;

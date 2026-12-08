@@ -2289,14 +2289,15 @@ static double wait_first(double total, int factor, double display) {
         if (log) dispatch_async(dispatch_get_main_queue(), ^{ log(line); });
     });
 }
-// Touch input, as a mouse: one finger presses the left button where it lands and drags with it. A second finger that
-// lands before the first has pressed (400 ms held still, or a move of 10 points) makes the pair a right click where the
-// first finger landed when both lift soon without moving: a finger rests on the target and another taps beside it. Once they move, the pair works a camera as in a map: the middle button is held from where they
+// Touch input, as a mouse: a tap clicks the left button, and a finger that moves 10 points presses it where it landed
+// and drags with it. A finger held still for half a second right-clicks where it landed, with a tick, as a long press
+// does on a touch screen; the finger left down then does nothing more. A second finger that lands before either makes
+// the pair a right click where the first finger landed when both lift soon without moving. Once they move, the pair works a camera as in a map: the middle button is held from where they
 // started and drags to their midpoint once it has moved 10 points (dragging a camera in most strategy and sandbox
 // games), and the pinch turns the wheel at the same time, a step up for each 12 % they spread, down for each 12 % they
 // close.
 static const CGFloat TouchSlop = 10, PinchStep = 1.12;
-static const CFTimeInterval TouchHold = 0.4, TwoFingerTap = 0.35;
+static const CFTimeInterval TouchHold = 0.5, TwoFingerTap = 0.35;
 
 static CGPoint midpoint(CGPoint a, CGPoint b) { return CGPointMake((a.x + b.x) / 2, (a.y + b.y) / 2); }
 static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
@@ -2346,7 +2347,10 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(TouchHold * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 Screen *s = weak;
                 if (!s || s->_gestureSerial != serial || s->_gesture != GesturePending || !s->_fingers.count) return;
-                [s pressLeftFrom:s->_gestureStart to:[s->_fingers.firstObject locationInView:s]];
+                s->_gesture = GestureDone;
+                [s clickButtons:4 at:s->_aim];
+                UIImpactFeedbackGenerator *tick = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+                [tick impactOccurred];
             });
         } else if (_gesture == GesturePending) {
             CGPoint a = [_fingers[0] locationInView:self], b = [_fingers[1] locationInView:self];

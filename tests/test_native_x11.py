@@ -185,5 +185,77 @@ class WindowTitleTests(unittest.TestCase):
             session.wait(timeout=30)
 
 
+class ResizeTests(unittest.TestCase):
+    """pinguin_native_x11_resize (core/xinput.c), which an app calls to change the X screen's shape, keeps the refresh
+    rate of the mode shown: the session selects one at the display's rate, and Xtigervnc's own modes are 60 Hz."""
+
+    def test_resize_keeps_refresh_rate(self):
+        build()
+        work = Path(tempfile.mkdtemp(prefix="pinguin-resize-"))
+        (work / "stub.c").write_text(r"""#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+int pinguin_native_connect_unix(const char *path) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    strncpy(a.sun_path, path, sizeof(a.sun_path) - 1);
+    if (fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof(a))) { close(fd); fd = -1; }
+    return fd;
+}
+""")
+        library = work / "libxinput-host.so"
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", "-I", str(NATIVE / "include"),
+                        "-I", str(NATIVE / "core"), "-I", str(NATIVE / "host"), str(NATIVE / "core/xinput.c"),
+                        str(work / "stub.c"), "-o", str(library)], check=True)
+        xinput = C.CDLL(str(library))
+        xinput.pinguin_native_x11_input_open.argtypes = [C.c_char_p]
+        xinput.pinguin_native_x11_resize.argtypes = [C.c_int, C.c_int]
+        for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+            try:
+                (ROOT / stale).unlink()
+            except FileNotFoundError:
+                pass
+        (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
+        exported = work / "X0"
+        # The session's mode at 120 Hz, as PinguinEngine setScreenRefresh makes it, then the shown mode every second.
+        script = ("xrandr --newmode 640x480_120 48.768 640 688 720 800 480 483 488 508 -hsync +vsync && "
+                  "xrandr --addmode VNC-0 640x480_120 && xrandr --output VNC-0 --mode 640x480_120 && echo RATE-SET; "
+                  "while :; do xrandr | grep '[*]' | sed 's/^ */MODE /'; sleep 1; done")
+        session = pinguin_linux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", "640x480", "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+             ["/bin/sh", "-c", "while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 1; done; " + script]],
+            env=["DISPLAY=:0"],
+            options=["--export-unix", f"/tmp/.X11-unix/X0={exported}"])
+        output = []
+        threading.Thread(target=lambda: output.extend(session.stdout), daemon=True).start()
+
+        def text():
+            return b"".join(output).decode(errors="replace")
+
+        def wait_for(predicate, what):
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                if predicate(text()):
+                    return
+                if session.poll() is not None:
+                    self.fail("the X session exited: " + text())
+                time.sleep(0.5)
+            self.fail(f"no {what}: " + text())
+
+        try:
+            wait_for(lambda s: "RATE-SET" in s, "120 Hz mode")
+            self.assertEqual(xinput.pinguin_native_x11_input_open(str(exported).encode()), 0, text())
+            for width, name in ((600, "600x480_120"), (640, "640x480_120")):
+                start = len(text())
+                self.assertEqual(xinput.pinguin_native_x11_resize(width, 480), 0, text())
+                wait_for(lambda s: any(line.startswith("MODE ") and line.split()[1:2] == [name] and "*" in line
+                                       for line in s[start:].splitlines()), f"{name} shown")
+        finally:
+            session.terminate()
+            session.wait(timeout=30)
+
+
 if __name__ == "__main__":
     unittest.main()
