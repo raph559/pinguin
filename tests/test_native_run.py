@@ -232,6 +232,33 @@ class RunTests(unittest.TestCase):
         finally:
             shutil.rmtree(base, ignore_errors=True)
 
+    def test_unprivileged_user_ids(self):
+        # The X server calls seteuid(0) to learn whether it runs setuid, and then ignores LIBGL_DRIVERS_PATH.
+        script = ("import os\n"
+                  "def call(f, *a):\n"
+                  "    try:\n"
+                  "        f(*a); return 'ok'\n"
+                  "    except OSError as e:\n"
+                  "        return e.errno\n"
+                  "me = os.getuid()\n"
+                  "print(call(os.seteuid, 0), call(os.setuid, 0), call(os.setresuid, -1, 0, -1), call(os.setgid, 0))\n"
+                  "print(call(os.seteuid, me), call(os.setresuid, me, me, me), call(os.setreuid, -1, -1), "
+                  "call(os.setresgid, -1, os.getgid(), -1))\n"
+                  "print(os.getresuid() == (me, me, me))\n")
+        res = run_guest(["/usr/bin/python3", "-c", script])
+        self.assertEqual(res.stdout, b"1 1 1 1\nok ok ok ok\nTrue\n", res.stderr)
+
+    def test_sched_getattr(self):
+        # .NET reads each thread's scheduling attributes (sched_getattr, 275 on arm64).
+        script = ("import ctypes, os, struct\n"
+                  "libc = ctypes.CDLL(None, use_errno=True)\n"
+                  "os.nice(3)\n"
+                  "buf = ctypes.create_string_buffer(b'\\xff' * 64)\n"
+                  "print(libc.syscall(275, 0, buf, 64, 0), struct.unpack('<IIQiI', buf.raw[:24]), buf.raw[24:64] == bytes(40))\n"
+                  "print(libc.syscall(275, 0, buf, 40, 0), ctypes.get_errno())\n")
+        res = run_guest(["/usr/bin/python3", "-c", script])
+        self.assertEqual(res.stdout, b"0 (56, 0, 0, 3, 0) True\n-1 22\n", res.stderr)
+
 
 class KillAllTests(unittest.TestCase):
     """pinguin_native_kill_all (SIGUSR1 to pinguin-linux) ends every guest process, including ones blocked in waits, so an app

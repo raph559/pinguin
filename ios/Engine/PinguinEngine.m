@@ -1225,6 +1225,27 @@ static void release_metal_heap_texture(void *mtl_texture) {
     [self startX11Clients:clients together:NO env:env gl:gl prepare:nil line:line attach:attach];
 }
 
+// Xtigervnc's RandR modes are all 60 Hz, so a program that times its frames by the monitor's refresh rate (RandR, or
+// SDL's display mode) drew 60 a second on a 120 Hz screen. Add a mode of the X screen's size at the screen's highest
+// rate and select it, as the X server of a Linux machine with that monitor reports it.
+- (void)setScreenRefresh:(NSURL *)root {
+    NSArray<NSString *> *size = [(self->_geometry ?: screen_geometry()) componentsSeparatedByString:@"x"];
+    long w = size.count == 2 ? size[0].integerValue : 0, h = size.count == 2 ? size[1].integerValue : 0, hz = display_hz;
+    if (w <= 0 || h <= 0 || hz <= 60 ||
+        ![NSFileManager.defaultManager fileExistsAtPath:[root.path stringByAppendingPathComponent:@"usr/bin/xrandr"]])
+        return;
+    long htotal = w + 160, vtotal = h + MAX(10L, h * 6 / 100);
+    NSString *mode = [NSString stringWithFormat:@"%ldx%ld_%ld", w, h, hz];
+    // Xtigervnc names its one output VNC-0.
+    NSString *script = [NSString stringWithFormat:
+        @"xrandr --newmode %@ %.3f %ld %ld %ld %ld %ld %ld %ld %ld -hsync +vsync && "
+        @"xrandr --addmode VNC-0 %@ && xrandr --output VNC-0 --mode %@",
+        mode, (double)htotal * vtotal * hz / 1e6, w, w + 48, w + 80, htotal, h, h + 3, h + 8, vtotal, mode, mode];
+    int status = [self run:@[@"/bin/sh", @"-c", script] root:root x18Raw:NO extraEnv:@[@"DISPLAY=:0"]];
+    [self emit:[NSString stringWithFormat:@"X screen: %@ (%ld Hz) %@", mode, hz,
+                                          status == 0 ? @"selected" : [NSString stringWithFormat:@"not set, status %d", status]]];
+}
+
 // Every session has a window manager first, as a Linux desktop does: without one X gives the keyboard to no window,
 // and programs that wait for it (LWJGL, SDL) believe they are in the background (Minecraft opened its pause menu by
 // itself). matchbox shows each window full screen; a session may start its own as the first client. The clients
@@ -1264,13 +1285,20 @@ static void release_metal_heap_texture(void *mtl_texture) {
         NSString *steamPid = self->_steamClientless && self->_steamSession == session && self.steamClientDirectory.length
                              ? [root.path stringByAppendingPathComponent:@"home/deck/.steam/steam.pid"] : nil;
         NSMutableData *serverPid = [NSMutableData dataWithLength:sizeof(int)];
+        // The server's GLX configs come from Mesa's dril shim. The bundled Mesa's has multisampled ones
+        // (tools/mesa/patches/0013), which Ubuntu's leaves out without a GPU: SDL then found no visual for a game
+        // that asks for multisampling.
+        NSString *bundledDRI = @"/opt/pinguin/mesa/lib/dri";
+        NSArray<NSString *> *serverEnv =
+            [NSFileManager.defaultManager fileExistsAtPath:[root.path stringByAppendingFormat:@"%@/swrast_dri.so", bundledDRI]]
+            ? @[[@"LIBGL_DRIVERS_PATH=" stringByAppendingString:bundledDRI]] : @[];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             if (self->_generation != session) return;  // stopped while the root was being prepared
             int status = [self run:@[@"/opt/pinguin/Xtigervnc", @":0", @"-geometry", self->_geometry ?: screen_geometry(), @"-depth", @"24",
                                      @"-fp", @"built-ins", @"-SecurityTypes", @"None", @"-rfbport", @"-1",
                                      @"-rfbunixpath", @"/tmp/screen", @"-nolisten", @"tcp", @"-AlwaysShared",
                                      @"-nocursor", @"-desktop", @"Pinguin"]
-                              root:root x18Raw:NO extraEnv:@[] directory:@"/home/deck" pid:(int *)serverPid.mutableBytes];
+                              root:root x18Raw:NO extraEnv:serverEnv directory:@"/home/deck" pid:(int *)serverPid.mutableBytes];
             if (steamPid) [NSFileManager.defaultManager removeItemAtPath:steamPid error:NULL];
             [self emit:[NSString stringWithFormat:@"X server exited with status %d", status]];
         });
@@ -1296,6 +1324,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
             if (x11 < 0) usleep(100 * 1000);
         }
         if (x11 >= 0) close(x11);
+        if (x11 >= 0) [self setScreenRefresh:root];
         // Keyboard and mouse input by XTEST, for a controller standing in for them (Gamepad.m).
         if (x11 >= 0) {
             if (pinguin_native_x11_input_open("/tmp/.X11-unix/X0") != 0)

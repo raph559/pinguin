@@ -114,6 +114,19 @@ SYS(personality) {
 SYS(getuid) { UNUSED_ARGS; return PINGUIN_GUEST_UID; }
 SYS(getresuid) { UNUSED_ARGS; uint32_t *r = G(a0), *e = G(a1), *s = G(a2); *r = *e = *s = 1000; return 0; }
 SYS(setid) { UNUSED_ARGS; return 0; }
+
+// A guest runs as one unprivileged user: real, effective and saved user and group ids are all PINGUIN_GUEST_UID.
+// Linux lets such a process set an id only to one it already has (-1 keeps it) and refuses any other with EPERM.
+// The X server tries seteuid(0) to learn whether it runs setuid; when that works it ignores LIBGL_DRIVERS_PATH.
+static bool own_id(uint64_t id) { return (uint32_t)id == 0xffffffffu || (uint32_t)id == PINGUIN_GUEST_UID; }
+SYS(setid1) {  // setuid, setgid
+    UNUSED_ARGS;
+    if ((uint32_t)a0 == 0xffffffffu) return -PINGUIN_EINVAL;
+    return own_id(a0) ? 0 : -PINGUIN_EPERM;
+}
+SYS(setid2) { UNUSED_ARGS; return own_id(a0) && own_id(a1) ? 0 : -PINGUIN_EPERM; }  // setreuid, setregid
+SYS(setid3) { UNUSED_ARGS; return own_id(a0) && own_id(a1) && own_id(a2) ? 0 : -PINGUIN_EPERM; }  // setresuid, setresgid
+SYS(setfsid) { UNUSED_ARGS; return PINGUIN_GUEST_UID; }  // setfsuid, setfsgid: the previous id, and never an error
 SYS(getgroups) { UNUSED_ARGS; if (a0 >= 1) *(uint32_t *)G(a1) = 1000; return 1; }
 
 SYS(getpid) { UNUSED_ARGS; return PROC(ctx)->pid; }
@@ -298,6 +311,24 @@ SYS(getpriority) {
     return -PINGUIN_EINVAL;
 }
 
+// struct sched_attr of the size Linux knows (SCHED_ATTR_SIZE_VER1): every guest thread runs under SCHED_OTHER with
+// its process's nice value. .NET reads it for each thread it starts.
+SYS(sched_getattr) {
+    UNUSED_ARGS;
+    uint32_t size = (uint32_t)a2;
+    if (!a1 || (int)a0 < 0 || size < 48 || size > 4096 || a3) return -PINGUIN_EINVAL;
+    struct pinguin_proc *target = find_prio_proc(PROC(ctx), (int)a0);
+    if (!target) return -PINGUIN_ESRCH;
+    int nice = __atomic_load_n(&target->nice, __ATOMIC_RELAXED);
+    pinguin_proc_unref(target);
+    uint8_t *attr = G(a1);
+    memset(attr, 0, size);
+    uint32_t known = size < 56 ? size : 56;
+    memcpy(attr, &known, 4);       // size; sched_policy 0 (SCHED_OTHER) and sched_flags 0 follow
+    memcpy(attr + 16, &nice, 4);   // sched_nice; priority, runtime, deadline, period and clamps stay 0
+    return 0;
+}
+
 SYS(setpriority) {
     UNUSED_ARGS;
     struct pinguin_proc *self = PROC(ctx);
@@ -404,12 +435,15 @@ void pinguin_sys_init_misc(void) {
     pinguin_sys_register(174, "getuid", sys_getuid); pinguin_sys_register(175, "geteuid", sys_getuid);
     pinguin_sys_register(176, "getgid", sys_getuid); pinguin_sys_register(177, "getegid", sys_getuid);
     pinguin_sys_register(148, "getresuid", sys_getresuid); pinguin_sys_register(150, "getresgid", sys_getresuid);
-    for (unsigned nr = 143; nr <= 152; nr++) if (nr != 148 && nr != 150) pinguin_sys_register(nr, "setid", sys_setid);
+    pinguin_sys_register(143, "setregid", sys_setid2); pinguin_sys_register(144, "setgid", sys_setid1);
+    pinguin_sys_register(145, "setreuid", sys_setid2); pinguin_sys_register(146, "setuid", sys_setid1);
+    pinguin_sys_register(147, "setresuid", sys_setid3); pinguin_sys_register(149, "setresgid", sys_setid3);
+    pinguin_sys_register(151, "setfsuid", sys_setfsid); pinguin_sys_register(152, "setfsgid", sys_setfsid);
     REG(158, getgroups); pinguin_sys_register(159, "setgroups", sys_setid);
     REG(172, getpid); REG(173, getppid); REG(178, gettid); REG(261, prlimit64); REG(163, getrlimit);
     REG(164, setrlimit); REG(113, clock_gettime); REG(114, clock_getres); REG(169, gettimeofday);
     REG(101, nanosleep); REG(115, clock_nanosleep); REG(124, sched_yield); REG(123, sched_getaffinity);
-    REG(122, sched_setaffinity); REG(121, sched_getparam); REG(120, sched_getscheduler);
+    REG(122, sched_setaffinity); REG(121, sched_getparam); REG(120, sched_getscheduler); REG(275, sched_getattr);
     REG(119, sched_setscheduler); REG(125, sched_get_priority_max); REG(126, sched_get_priority_min);
     REG(141, getpriority); REG(140, setpriority); REG(179, sysinfo);
     REG(167, prctl); REG(153, times); REG(165, getrusage); REG(168, getcpu); REG(272, kcmp);

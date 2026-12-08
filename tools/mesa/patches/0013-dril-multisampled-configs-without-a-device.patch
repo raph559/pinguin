@@ -1,0 +1,61 @@
+dril: offer multisampled configs without a device
+
+Without a render node (Xvnc, Xtigervnc and other X servers on swrast), dril gives the X server a fixed list of
+configs with no multisampling, where with a GPU it copies the EGL configs, samples included. A GLX client of such a
+server finds no multisampled visual, so SDL's window creation fails for a program that sets
+SDL_GL_MULTISAMPLEBUFFERS: Hearts of Iron IV asks for the sample counts its GL context reports. Add 2, 4 and 8
+samples for the 24- and 32-bit formats; the client keeps the configs its own driver renders.
+
+--- a/src/gallium/targets/dril/dril_target.c
++++ b/src/gallium/targets/dril/dril_target.c
+@@ -454,6 +454,18 @@
+    return NULL;
+ }
+ 
++/* Sample counts offered without a device to ask (Xvnc and other servers on swrast): a client keeps the configs its
++ * own driver can render, as it matches them to its driver's configs.
++ */
++static const unsigned dril_msaa_samples[] = { 2, 4, 8 };
++
++/* The formats of a 24- and 32-bit X visual, which multisampled configs are offered for. */
++static bool
++dril_msaa_format(enum pipe_format color_format)
++{
++   return color_format == PIPE_FORMAT_B8G8R8A8_UNORM || color_format == PIPE_FORMAT_B8G8R8X8_UNORM;
++}
++
+ static bool
+ filter_rgba(enum pipe_format color_format)
+ {
+@@ -498,7 +510,7 @@
+       if (fd != -1)
+          return NULL;
+       // otherwise set configs to point to our config list
+-      configs = calloc(ARRAY_SIZE(drilConfigs) * 2 + 1, sizeof(void *));
++      configs = calloc(ARRAY_SIZE(drilConfigs) * 2 * (1 + ARRAY_SIZE(dril_msaa_samples)) + 1, sizeof(void *));
+       int c = 0;
+       for (int i = 0; i < ARRAY_SIZE(drilConfigs); i++) {
+          /* If GBM init was successful, we'd be checking against a list
+@@ -517,6 +529,22 @@
+          struct gl_config *cfg = (void*)configs[c++];
+          cfg->doubleBufferMode = 1;
+       }
++      /* Multisampled configs, after the others as dri_fill_in_modes() puts them. Without them a GLX client of
++       * this server finds no multisampled visual, which a client with a GPU's server does: SDL's window creation
++       * then fails for a program that asks for multisampling (SDL_GL_MULTISAMPLEBUFFERS).
++       */
++      for (unsigned s = 0; s < ARRAY_SIZE(dril_msaa_samples); s++) {
++         for (int i = 0; i < ARRAY_SIZE(drilConfigs); i++) {
++            if (filter_rgba(drilConfigs[i].color_format) || !dril_msaa_format(drilConfigs[i].color_format))
++               continue;
++            for (int db = 0; db < 2; db++) {
++               configs[c] = mem_dup(&drilConfigs[i], sizeof(drilConfigs[i]));
++               struct gl_config *cfg = (void*)configs[c++];
++               cfg->doubleBufferMode = db;
++               cfg->samples = dril_msaa_samples[s];
++            }
++         }
++      }
+    }
+ 
+    // outpointer it
