@@ -126,7 +126,9 @@ static long open_path(pinguin_ctx *ctx, uint64_t dirfd, uint64_t path, int flags
     }
     int host_flags = pinguin_host_open_flags(flags & ~(PINGUIN_O_CLOEXEC | PINGUIN_O_LARGEFILE | PINGUIN_O_NOATIME | PINGUIN_O_DIRECT)) | O_CLOEXEC;
     struct stat st;
-    bool fifo = !fstatat(root_fd(ctx), pinguin_vfs_host_rel(abs), &st, 0) && S_ISFIFO(st.st_mode);
+    int err = 0;
+    bool known = pinguin_vfs_take_lookup(p, abs, &st, &err);
+    bool fifo = known ? !err && S_ISFIFO(st.st_mode) : !fstatat(root_fd(ctx), pinguin_vfs_host_rel(abs), &st, 0) && S_ISFIFO(st.st_mode);
     int fifo_end = 0, fd = -1;
     if (fifo) {
         struct fifo_host h = {root_fd(ctx), pinguin_vfs_host_rel(abs), host_flags | O_NONBLOCK, -1};
@@ -144,6 +146,8 @@ static long open_path(pinguin_ctx *ctx, uint64_t dirfd, uint64_t path, int flags
         if (fifo_end) pinguin_fifo_release(st.st_dev, st.st_ino, fifo_end);
         return e;
     }
+    if ((flags & PINGUIN_O_CREAT) && !(known && !err)) pinguin_vfs_forget();
+    else if (flags & PINGUIN_O_TRUNC) pinguin_vfs_forget_path(abs);
     f = pinguin_file_host(fd, flags & ~(PINGUIN_O_CLOEXEC | PINGUIN_O_CREAT | PINGUIN_O_EXCL | PINGUIN_O_TRUNC | PINGUIN_O_NOCTTY), abs);
     if (!f) { close(fd); return -PINGUIN_ENOMEM; }
     if (fifo_end) { f->fifo_dev = st.st_dev; f->fifo_ino = st.st_ino; f->fifo_end = fifo_end; }
@@ -242,6 +246,7 @@ static ssize_t file_write(pinguin_ctx *ctx, struct pinguin_file *f, const void *
         if (w) return w;
         for (;;) {
             ssize_t n = write(f->host_fd, buf, len);
+            if (n > 0) pinguin_vfs_forget_path(f->guest_path);
             if (n >= 0) return n;
             if (errno == EPIPE) { pinguin_signal_raise_thread(ctx, 13); return -PINGUIN_EPIPE; }
             if (errno != EINTR) return HOSTERR();
@@ -332,6 +337,7 @@ SYS(pwrite64) {
     if (f->kind == PINGUIN_FILE_HOST) n = pwrite(f->host_fd, G(pinguin_mm_low_to_host(PROC(ctx), a1)), (size_t)a2, (off_t)a3);
     else { pinguin_file_unref(f); return -PINGUIN_ESPIPE; }
     if (n < 0) n = HOSTERR();
+    else if (n) pinguin_vfs_forget_path(f->guest_path);
     pinguin_file_unref(f);
     return n;
 }
@@ -355,6 +361,7 @@ static long preadv_common(pinguin_ctx *ctx, int fd, uint64_t iov_addr, uint64_t 
         total += n;
         if ((uint64_t)n < iov[i].len) break;
     }
+    if (write_op && total > 0) pinguin_vfs_forget_path(f->guest_path);
     pinguin_file_unref(f);
     return total;
 }
@@ -629,11 +636,12 @@ SYS(mkdirat) {
     char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
-    return mkdirat(root_fd(ctx), pinguin_vfs_host_rel(abs), (mode_t)(a2 & 07777 & ~PROC(ctx)->umask)) ? HOSTERR() : 0;
+    r = mkdirat(root_fd(ctx), pinguin_vfs_host_rel(abs), (mode_t)(a2 & 07777 & ~PROC(ctx)->umask)) ? HOSTERR() : 0;
+    pinguin_vfs_forget();
+    return r;
 }
 
-SYS(mknodat) {
-    UNUSED_ARGS;
+static long make_node(pinguin_ctx *ctx, uint64_t a0, uint64_t a1, uint64_t a2) {
     char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
@@ -659,12 +667,23 @@ SYS(mknodat) {
     }
 }
 
+SYS(mknodat) {
+    UNUSED_ARGS;
+    long r = make_node(ctx, a0, a1, a2);
+    pinguin_vfs_forget();
+    return r;
+}
+
 SYS(unlinkat) {
     UNUSED_ARGS;
     char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, 0, abs);
     if (r) return r;
-    if (unlinkat(root_fd(ctx), pinguin_vfs_host_rel(abs), (a2 & PINGUIN_AT_REMOVEDIR) ? AT_REMOVEDIR : 0)) {
+    int failed = unlinkat(root_fd(ctx), pinguin_vfs_host_rel(abs), (a2 & PINGUIN_AT_REMOVEDIR) ? AT_REMOVEDIR : 0);
+    int host_err = errno;
+    pinguin_vfs_forget();
+    errno = host_err;
+    if (failed) {
         // Darwin answers EPERM for unlinking a directory where Linux answers EISDIR, which programs (Steam's file
         // code) take as "remove it as a directory".
         struct stat st;
@@ -684,7 +703,9 @@ SYS(renameat2) {
     int r = resolve(ctx, a0, a1, 0, from);
     if (!r) r = resolve(ctx, a2, a3, 0, to);
     if (r) return r;
-    return renameat(root_fd(ctx), pinguin_vfs_host_rel(from), root_fd(ctx), pinguin_vfs_host_rel(to)) ? HOSTERR() : 0;
+    r = renameat(root_fd(ctx), pinguin_vfs_host_rel(from), root_fd(ctx), pinguin_vfs_host_rel(to)) ? HOSTERR() : 0;
+    pinguin_vfs_forget();
+    return r;
 }
 
 SYS(renameat) { return sys_renameat2(ctx, a0, a1, a2, a3, 0, a5); }
@@ -694,7 +715,9 @@ SYS(symlinkat) {
     char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a1, a2, 0, abs);
     if (r) return r;
-    return symlinkat(G(a0), root_fd(ctx), pinguin_vfs_host_rel(abs)) ? HOSTERR() : 0;
+    r = symlinkat(G(a0), root_fd(ctx), pinguin_vfs_host_rel(abs)) ? HOSTERR() : 0;
+    pinguin_vfs_forget();
+    return r;
 }
 
 SYS(linkat) {
@@ -703,7 +726,9 @@ SYS(linkat) {
     int r = resolve(ctx, a0, a1, (a4 & PINGUIN_AT_SYMLINK_FOLLOW) ? PINGUIN_FOLLOW_LAST : 0, from);
     if (!r) r = resolve(ctx, a2, a3, 0, to);
     if (r) return r;
-    return linkat(root_fd(ctx), pinguin_vfs_host_rel(from), root_fd(ctx), pinguin_vfs_host_rel(to), 0) ? HOSTERR() : 0;
+    r = linkat(root_fd(ctx), pinguin_vfs_host_rel(from), root_fd(ctx), pinguin_vfs_host_rel(to), 0) ? HOSTERR() : 0;
+    pinguin_vfs_forget();
+    return r;
 }
 
 SYS(ftruncate) {
@@ -711,6 +736,7 @@ SYS(ftruncate) {
     struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
     if (!f) return -PINGUIN_EBADF;
     long r = f->kind == PINGUIN_FILE_HOST ? (ftruncate(f->host_fd, (off_t)a1) ? HOSTERR() : 0) : -PINGUIN_EINVAL;
+    pinguin_vfs_forget_path(f->guest_path);
     pinguin_file_unref(f);
     return r;
 }
@@ -723,6 +749,7 @@ SYS(truncate) {
     int fd = openat(root_fd(ctx), pinguin_vfs_host_rel(abs), O_WRONLY | O_CLOEXEC);
     if (fd < 0) return HOSTERR();
     r = ftruncate(fd, (off_t)a1) ? HOSTERR() : 0;
+    pinguin_vfs_forget_path(abs);
     close(fd);
     return r;
 }
@@ -732,6 +759,7 @@ SYS(fchmod) {
     struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
     if (!f) return -PINGUIN_EBADF;
     long r = f->kind == PINGUIN_FILE_HOST ? (fchmod(f->host_fd, (mode_t)(a1 & 07777)) ? HOSTERR() : 0) : 0;
+    pinguin_vfs_forget_path(f->guest_path);
     pinguin_file_unref(f);
     return r;
 }
@@ -741,7 +769,9 @@ SYS(fchmodat) {
     char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
-    return fchmodat(root_fd(ctx), pinguin_vfs_host_rel(abs), (mode_t)(a2 & 07777), 0) ? HOSTERR() : 0;
+    r = fchmodat(root_fd(ctx), pinguin_vfs_host_rel(abs), (mode_t)(a2 & 07777), 0) ? HOSTERR() : 0;
+    pinguin_vfs_forget_path(abs);
+    return r;
 }
 
 SYS(fchownat) {
@@ -769,13 +799,16 @@ SYS(utimensat) {
         struct pinguin_file *f = pinguin_fd_get(PROC(ctx), (int)a0);
         if (!f) return -PINGUIN_EBADF;
         long r = f->kind == PINGUIN_FILE_HOST ? (futimens(f->host_fd, t ? ts : NULL) ? HOSTERR() : 0) : 0;
+        pinguin_vfs_forget_path(f->guest_path);
         pinguin_file_unref(f);
         return r;
     }
     char abs[PINGUIN_PATH_MAX];
     int r = resolve(ctx, a0, a1, (a3 & PINGUIN_AT_SYMLINK_NOFOLLOW) ? 0 : PINGUIN_FOLLOW_LAST, abs);
     if (r) return r;
-    return utimensat(root_fd(ctx), pinguin_vfs_host_rel(abs), t ? ts : NULL, AT_SYMLINK_NOFOLLOW) ? HOSTERR() : 0;
+    r = utimensat(root_fd(ctx), pinguin_vfs_host_rel(abs), t ? ts : NULL, AT_SYMLINK_NOFOLLOW) ? HOSTERR() : 0;
+    pinguin_vfs_forget_path(abs);
+    return r;
 }
 
 SYS(umask) {
@@ -1149,6 +1182,7 @@ SYS(fallocate) {
     if (f->kind == PINGUIN_FILE_HOST && !a1) {
         struct stat st;
         if (!fstat(f->host_fd, &st) && st.st_size < (off_t)(a2 + a3)) r = ftruncate(f->host_fd, (off_t)(a2 + a3)) ? HOSTERR() : 0;
+        pinguin_vfs_forget_path(f->guest_path);
     }
     pinguin_file_unref(f);
     return r;
@@ -1238,7 +1272,9 @@ static long xattr_set(pinguin_ctx *ctx, uint64_t where, bool by_fd, bool follow,
     long r = xattr_open(ctx, where, by_fd, follow, &t);
     if (r) return r;
     if (!linux_xattr_name(name) || t.virtual_file) return xattr_done(&t, -PINGUIN_EOPNOTSUPP);
-    return xattr_done(&t, pinguin_host_setxattr(xattr_path(&t), xattr_fd(&t), name, value, size, flags) ? HOSTERR() : 0);
+    r = pinguin_host_setxattr(xattr_path(&t), xattr_fd(&t), name, value, size, flags) ? HOSTERR() : 0;
+    pinguin_vfs_forget();
+    return xattr_done(&t, r);
 }
 
 static long xattr_list(pinguin_ctx *ctx, uint64_t where, bool by_fd, bool follow, char *out, size_t size) {
@@ -1267,7 +1303,9 @@ static long xattr_remove(pinguin_ctx *ctx, uint64_t where, bool by_fd, bool foll
     long r = xattr_open(ctx, where, by_fd, follow, &t);
     if (r) return r;
     if (!linux_xattr_name(name) || t.virtual_file) return xattr_done(&t, -PINGUIN_EOPNOTSUPP);
-    return xattr_done(&t, pinguin_host_removexattr(xattr_path(&t), xattr_fd(&t), name) ? HOSTERR() : 0);
+    r = pinguin_host_removexattr(xattr_path(&t), xattr_fd(&t), name) ? HOSTERR() : 0;
+    pinguin_vfs_forget();
+    return xattr_done(&t, r);
 }
 
 SYS(setxattr) { UNUSED_ARGS; return xattr_set(ctx, a0, false, true, G(a1), G(a2), (size_t)a3, (int)a4); }

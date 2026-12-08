@@ -156,6 +156,17 @@ print('exec rolled back')
         result = run_guest(["/usr/bin/bash", "-c", script])
         self.assertEqual(result.stdout, b"run\nnot-plain\ndirectory\nread\n", result.stderr)
 
+    def test_status_follows_changes(self):
+        # Lookups are answered from memory once made: each change, by this process or another, must show at once.
+        script = ("cd /tmp; rm -rf sc; mkdir sc; cd sc; [ -e a ] || echo no-a; echo hello > a; [ -e a ] && echo a; "
+                  "stat -c %s a; echo more >> a; stat -c %s a; truncate -s 2 a; stat -c %s a; mv a b; "
+                  "[ -e a ] || echo moved; [ -e b ] && echo b; [ -d d ] || echo no-d; mkdir d; [ -d d ] && echo d; "
+                  "touch d/f; ln -s d l; [ -e l/f ] && echo through-link; stat -c %a b; chmod 600 b; stat -c %a b; "
+                  "rm b; [ -e b ] || echo removed; cd /; rm -rf /tmp/sc")
+        result = run_guest(["/usr/bin/bash", "-c", script])
+        self.assertEqual(result.stdout, b"no-a\na\n6\n11\n2\nmoved\nb\nno-d\nd\nthrough-link\n644\n600\nremoved\n",
+                         result.stderr)
+
     def test_relative_paths_and_cwd(self):
         result = run_guest(["/usr/bin/ls", "aarch64-linux-gnu/libc.so.6"], cwd="/usr/lib")
         self.assertEqual(result.stdout, b"aarch64-linux-gnu/libc.so.6\n", result.stderr)

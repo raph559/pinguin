@@ -17,6 +17,11 @@ int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int
 struct stat;
 bool pinguin_vfs_take_lookup(const struct pinguin_proc *p, const char *abs, struct stat *st, int *err);
 
+// The guest changed what is in its directories (a name made, removed or moved) or a file's status: earlier lookups
+// are no longer answered from memory. pinguin_vfs_forget_path drops only what was known of one canonical guest path.
+void pinguin_vfs_forget(void);
+void pinguin_vfs_forget_path(const char *abs);
+
 // Host path relative to the root directory fd for a canonical guest path ("." for "/").
 const char *pinguin_vfs_host_rel(const char *guest_abs);
 

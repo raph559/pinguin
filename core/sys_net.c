@@ -280,7 +280,7 @@ static long unix_bind(pinguin_ctx *ctx, struct pinguin_file *f, const void *addr
         int fd = openat(PROC(ctx)->root_fd, pinguin_vfs_host_rel(n->key), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC,
                         0777 & ~PROC(ctx)->umask);
         if (fd < 0) r = errno == EEXIST ? -PINGUIN_EADDRINUSE : HOSTERR();
-        else close(fd);
+        else { close(fd); pinguin_vfs_forget(); }
     }
     if (!r && socketpair(AF_UNIX, n->type, 0, pair)) r = HOSTERR();
     if (!r) {

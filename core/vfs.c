@@ -103,10 +103,10 @@ bool pinguin_vfs_take_lookup(const struct pinguin_proc *p, const char *abs, stru
     return true;
 }
 
-// How the last resolve on this thread went, for pinguin_vfs_lookup_report: one host lookup, or a walk one name at a
-// time (with its host lookups and the links it followed).
-static __thread struct { bool quick, walked; unsigned lookups, links; } resolve_seen;
-static struct { _Atomic uint64_t quick, quick_ns, walks, walk_ns, walk_lookups, walks_through_links; } resolves;
+// How the last resolve on this thread went, for pinguin_vfs_lookup_report: answered from an earlier lookup, one host
+// lookup, or a walk one name at a time (with its host lookups and the links it followed).
+static __thread struct { bool cached, quick, walked; unsigned lookups, links; } resolve_seen;
+static struct { _Atomic uint64_t cached, cached_ns, quick, quick_ns, walks, walk_ns, walk_lookups, walks_through_links; } resolves;
 
 static uint64_t resolve_now_ns(void) {
     struct timespec t;
@@ -114,15 +114,99 @@ static uint64_t resolve_now_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
+// What one host lookup found for a path without links, kept so the same path asked again costs nothing: Mono stats
+// every directory of a path and some files thousands of times while a game loads, at 50-120 us a lookup on iOS.
+// The guest's own changes drop what they may have made wrong (pinguin_vfs_forget, pinguin_vfs_forget_path). Changes
+// the guest's calls do not show (the host app writing into the root, writes through shared mappings, another name for
+// the same file) are seen once an entry is LOOKUP_TTL_NS old.
+enum { LOOKUP_SLOTS = 1024, LOOKUP_PATH = 232 };
+#define LOOKUP_TTL_NS 1000000000ull
+static struct cached_lookup {
+    uint64_t gen, born;
+    uint32_t hash;
+    int root_fd, err;
+    struct stat st;
+    char abs[LOOKUP_PATH];
+} lookup_cache[LOOKUP_SLOTS];
+static pthread_mutex_t lookup_lock = PTHREAD_MUTEX_INITIALIZER;
+// gen: entries from an older one are gone. changes: counts every forget, so a lookup that raced one is not kept.
+static uint64_t lookup_gen = 1, lookup_changes;
+
+static uint32_t lookup_hash(const char *s, size_t len) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 16777619u;
+    return h;
+}
+
+static bool lookup_matches(const struct cached_lookup *c, int root_fd, const char *abs, size_t len, uint32_t h) {
+    return c->gen == lookup_gen && c->hash == h && c->root_fd == root_fd && !memcmp(c->abs, abs, len + 1);
+}
+
+// Fills *st and *err and answers true when the path's status is known; otherwise answers false with the count of
+// changes so far in *changes, for lookup_keep.
+static bool lookup_find(int root_fd, const char *abs, size_t len, uint32_t h, uint64_t now, struct stat *st, int *err,
+                        uint64_t *changes) {
+    if (len >= LOOKUP_PATH) return false;
+    struct cached_lookup *c = &lookup_cache[h % LOOKUP_SLOTS];
+    pthread_mutex_lock(&lookup_lock);
+    bool hit = lookup_matches(c, root_fd, abs, len, h) && now - c->born < LOOKUP_TTL_NS;
+    if (hit) {
+        *err = c->err;
+        if (!c->err) *st = c->st;
+    }
+    *changes = lookup_changes;
+    pthread_mutex_unlock(&lookup_lock);
+    return hit;
+}
+
+static void lookup_keep(int root_fd, const char *abs, size_t len, uint32_t h, uint64_t now, uint64_t changes,
+                        const struct stat *st, int err) {
+    if (len >= LOOKUP_PATH) return;
+    struct cached_lookup *c = &lookup_cache[h % LOOKUP_SLOTS];
+    pthread_mutex_lock(&lookup_lock);
+    if (changes == lookup_changes) {
+        c->gen = lookup_gen;
+        c->born = now;
+        c->hash = h;
+        c->root_fd = root_fd;
+        c->err = err;
+        if (!err) c->st = *st;
+        memcpy(c->abs, abs, len + 1);
+    }
+    pthread_mutex_unlock(&lookup_lock);
+}
+
+void pinguin_vfs_forget(void) {
+    pthread_mutex_lock(&lookup_lock);
+    lookup_gen++;
+    lookup_changes++;
+    pthread_mutex_unlock(&lookup_lock);
+}
+
+void pinguin_vfs_forget_path(const char *abs) {
+    if (!abs) return;
+    size_t len = strlen(abs);
+    if (len >= LOOKUP_PATH) return;
+    uint32_t h = lookup_hash(abs, len);
+    struct cached_lookup *c = &lookup_cache[h % LOOKUP_SLOTS];
+    pthread_mutex_lock(&lookup_lock);
+    if (c->hash == h && !memcmp(c->abs, abs, len + 1)) c->gen = 0;
+    lookup_changes++;
+    pthread_mutex_unlock(&lookup_lock);
+}
+
 static int resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]);
 
 int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]) {
-    resolve_seen.quick = resolve_seen.walked = false;
+    resolve_seen.cached = resolve_seen.quick = resolve_seen.walked = false;
     resolve_seen.lookups = resolve_seen.links = 0;
     uint64_t began = resolve_now_ns();
     int r = resolve(p, dirfd, path, flags, out);
     uint64_t ns = resolve_now_ns() - began;
-    if (resolve_seen.quick) {
+    if (resolve_seen.cached) {
+        atomic_fetch_add_explicit(&resolves.cached, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&resolves.cached_ns, ns, memory_order_relaxed);
+    } else if (resolve_seen.quick) {
         atomic_fetch_add_explicit(&resolves.quick, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&resolves.quick_ns, ns, memory_order_relaxed);
     } else if (resolve_seen.walked) {
@@ -135,14 +219,15 @@ int pinguin_vfs_resolve(struct pinguin_proc *p, int dirfd, const char *path, int
 }
 
 void pinguin_vfs_lookup_report(char *out, size_t cap) {
+    uint64_t cached = atomic_exchange(&resolves.cached, 0), cached_ns = atomic_exchange(&resolves.cached_ns, 0);
     uint64_t quick = atomic_exchange(&resolves.quick, 0), quick_ns = atomic_exchange(&resolves.quick_ns, 0);
     uint64_t walks = atomic_exchange(&resolves.walks, 0), walk_ns = atomic_exchange(&resolves.walk_ns, 0);
     uint64_t lookups = atomic_exchange(&resolves.walk_lookups, 0), links = atomic_exchange(&resolves.walks_through_links, 0);
     out[0] = 0;
-    if (!quick && !walks) return;
-    snprintf(out, cap, "%llu in one host lookup (%.0f us each), %llu walked one name at a time (%.1f host lookups and "
-                       "%.0f us each; %llu through links)",
-             (unsigned long long)quick, quick ? (double)quick_ns / 1e3 / (double)quick : 0.0, (unsigned long long)walks,
+    if (!cached && !quick && !walks) return;
+    snprintf(out, cap, "%llu known from an earlier lookup (%.1f us each), %llu in one host lookup (%.0f us each), %llu "
+                       "walked one name at a time (%.1f host lookups and %.0f us each; %llu through links)",
+             (unsigned long long)cached, cached ? (double)cached_ns / 1e3 / (double)cached : 0.0, (unsigned long long)quick, quick ? (double)quick_ns / 1e3 / (double)quick : 0.0, (unsigned long long)walks,
              walks ? (double)lookups / (double)walks : 0.0, walks ? (double)walk_ns / 1e3 / (double)walks : 0.0,
              (unsigned long long)links);
 }
@@ -168,17 +253,25 @@ static int resolve(struct pinguin_proc *p, int dirfd, const char *path, int flag
     // component missing before meeting one, that path is the walk's result, for one host lookup instead of one per
     // component (iOS checks its sandbox at every lookup). /proc and /dev have entries the root lacks.
     if (!join_lexically(base, path, out) && !is_virtual_dir(out) && !under(out, "/dev")) {
-        int found = pinguin_host_lookup_without_links(p->root_fd, pinguin_vfs_host_rel(out), &last_lookup.st);
-        if (!found || errno == ENOENT) {
-            // Kept for the stat or access check that asked: on iOS each lookup costs tens of microseconds.
+        size_t len = strlen(out);
+        uint32_t h = lookup_hash(out, len);
+        uint64_t now = resolve_now_ns(), changes;
+        bool known = lookup_find(p->root_fd, out, len, h, now, &last_lookup.st, &last_lookup.err, &changes);
+        if (!known) {
+            int found = pinguin_host_lookup_without_links(p->root_fd, pinguin_vfs_host_rel(out), &last_lookup.st);
+            if (found && errno != ENOENT) goto walk;
             last_lookup.err = found ? ENOENT : 0;
-            last_lookup.root_fd = p->root_fd;
-            memcpy(last_lookup.abs, out, strlen(out) + 1);
-            last_lookup.valid = true;
-            resolve_seen.quick = true;
-            return 0;
+            lookup_keep(p->root_fd, out, len, h, now, changes, &last_lookup.st, last_lookup.err);
         }
+        // Kept for the stat or access check that asked: on iOS each lookup costs tens of microseconds.
+        last_lookup.root_fd = p->root_fd;
+        memcpy(last_lookup.abs, out, len + 1);
+        last_lookup.valid = true;
+        if (known) resolve_seen.cached = true;
+        else resolve_seen.quick = true;
+        return 0;
     }
+walk:
     resolve_seen.walked = true;
     static __thread char work[PINGUIN_PATH_MAX * 2], link_buf[PINGUIN_PATH_MAX];
     char base_store[PINGUIN_PATH_MAX], rel_store[PINGUIN_PATH_MAX];

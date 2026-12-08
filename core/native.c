@@ -15,6 +15,7 @@
 #include "threads.h"
 #include "procs.h"
 #include "translate.h"
+#include "vfs.h"
 #include "storeemu.h"
 #include <fcntl.h>
 #include <sched.h>
@@ -182,7 +183,10 @@ struct pinguin_proc *pinguin_proc_ref(struct pinguin_proc *p) {
 
 void pinguin_proc_unref(struct pinguin_proc *p) {
     if (!p || __atomic_sub_fetch(&p->references, 1, __ATOMIC_ACQ_REL)) return;
-    if (p->root_fd >= 0) close(p->root_fd);
+    if (p->root_fd >= 0) {
+        close(p->root_fd);
+        pinguin_vfs_forget();  // a root opened later may get the same number
+    }
     if (p->log_fd >= 0) close(p->log_fd);
     if (p->serial) {
         pthread_mutex_destroy(&p->serial->m);
