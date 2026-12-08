@@ -2321,9 +2321,9 @@ static double wait_first(double total, int factor, double display) {
 // does on a touch screen; the finger left down then does nothing more. A second finger that lands before either makes
 // the pair a right click where the first finger landed when both lift soon without moving. Once they move, the pair works a camera as in a map: the middle button is held from where they
 // started and drags to their midpoint once it has moved 10 points (dragging a camera in most strategy and sandbox
-// games), and the pinch turns the wheel at the same time, a step up for each 12 % they spread, down for each 12 % they
-// close.
-static const CGFloat TouchSlop = 10, PinchStep = 1.12;
+// games), and the pinch turns the wheel at the same time, a step up for each 6 % they spread, down for each 6 % they
+// close. A game zooms by a fixed amount for each step: at 12 % a pinch came in a few visible jumps (Hearts of Iron IV).
+static const CGFloat TouchSlop = 10, PinchStep = 1.06;
 static const CFTimeInterval TouchHold = 0.5, TwoFingerTap = 0.35, PressSettle = 0.05;
 
 static CGPoint midpoint(CGPoint a, CGPoint b) { return CGPointMake((a.x + b.x) / 2, (a.y + b.y) / 2); }
