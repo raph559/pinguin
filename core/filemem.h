@@ -7,7 +7,9 @@
 // (phys_footprint); the pages of a file it maps do not count there, and the system writes them back to the file and
 // drops them when memory runs short. Large private anonymous guest mappings are therefore mapped shared from one
 // unlinked sparse file, each at file offsets never used again, and what the guest gives back is punched out of it.
-// PINGUIN_NATIVE_FILE_MEMORY=0 turns it off; PINGUIN_NATIVE_FILE_MEMORY_DIR names the folder (default $TMPDIR, /tmp).
+// The file only takes new mappings once less than PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB (3072) is left under the app's
+// limit, or always with PINGUIN_NATIVE_FILE_MEMORY=always; =0 turns it off. PINGUIN_NATIVE_FILE_MEMORY_DIR names the
+// folder (default $TMPDIR, /tmp).
 
 // Whether a new private anonymous mapping of `size` bytes should be kept in the file.
 bool pinguin_filemem_wanted(uint64_t size);
@@ -27,9 +29,16 @@ struct pinguin_filemem_stats {
     uint64_t on_disk;         // what the file takes on its disk: what was written back and not punched out
     uint64_t punched;         // bytes punched out of it since the start
     uint64_t punch_failures;  // punches the file system refused
-    uint64_t punch_ms;        // time spent punching
+    uint64_t punch_ms;        // time spent punching (by a thread of its own, not the guest's)
+    uint64_t punch_waiting;   // bytes given back and not punched out yet
+    uint64_t punches, punch_longest_ms;
+    uint64_t rescued;         // pages reported absent that still held data in the file (pinguin_filemem_rescued)
+    uint64_t page_ins;        // the process's major faults: pages read back from a disk
     uint64_t found_on_disk;   // pages out of memory that pinguin_mm_presence found holding data in the file
     uint64_t refused;         // mappings left anonymous because the file could not take them
     const char *where;        // the file's folder, "unused" or "off"
 };
 void pinguin_filemem_stats(struct pinguin_filemem_stats *s);
+// A copy found `pages` pages that pinguin_mm_presence called absent but that held data: the file system's SEEK_DATA
+// missed them.
+void pinguin_filemem_rescued(uint64_t pages);

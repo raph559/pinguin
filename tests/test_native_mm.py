@@ -343,12 +343,20 @@ class MemoryTests(unittest.TestCase):
                 "print('fork', same(b, 1 << 20))\n"
                 "c = l.mmap(b + (2 << 20), 1 << 20, 3, 0x32, -1, 0)\n"
                 "print('fixed', c == b + (2 << 20), ctypes.string_at(c, 1 << 20) == bytes(1 << 20), same(b, 1 << 20, 3 << 20))\n")
-        for page in ("", "16384"):
-            result = run_guest(["/usr/bin/python3", "-c", code], timeout=600,
-                               host_env={"PINGUIN_NATIVE_PAGE_SIZE": page} if page else None)
+        # Every mapping in the file at both page sizes; in it once little is left under a limit; never without a limit.
+        cases = (({"PINGUIN_NATIVE_FILE_MEMORY": "always"}, b"are kept in a file in"),
+                 ({"PINGUIN_NATIVE_FILE_MEMORY": "always", "PINGUIN_NATIVE_PAGE_SIZE": "16384"}, b"are kept in a file in"),
+                 ({"PINGUIN_NATIVE_FILE_MEMORY": "", "PINGUIN_NATIVE_MEMORY_MB": "1024",
+                   "PINGUIN_NATIVE_PAGE_SIZE": "16384"}, b"go to a file while that lasts"),
+                 ({"PINGUIN_NATIVE_FILE_MEMORY": ""}, None))
+        for env, log in cases:
+            result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env=env)
             self.assertEqual(result.stdout, b"written True\nreleased True True True\nmoved True True\nfork True\n"
                                             b"fixed True True True\n", result.stderr[-2000:])
-            self.assertIn(b"are kept in a file in", result.stderr)
+            if log:
+                self.assertIn(log, result.stderr)
+            else:
+                self.assertNotIn(b"are kept in a file in", result.stderr)
 
     def test_a_fixed_mapping_inside_written_host_pages_reads_as_zero(self):
         # A fixed anonymous mapping whose ends fall inside 16 KiB host pages that keep other bytes: only those edge

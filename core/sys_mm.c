@@ -1188,6 +1188,13 @@ SYS(brk) {
 // mremap's copy into the new mapping. Linux moves the pages; here they are copied, but only the host pages written in
 // anonymous memory: one never written reads as zero, as the new mapping does. Copying them all wrote every page of a
 // mostly untouched allocation (an allocator grows a large block with mremap), and each became memory the app pays for.
+static bool nothing_in(const void *at, size_t len) {
+    const uint64_t *w = at;
+    for (size_t i = 0; i < len / sizeof(*w); i++)
+        if (w[i]) return false;
+    return true;
+}
+
 static void move_contents(struct pinguin_proc *p, uint64_t to, uint64_t from, uint64_t len) {
     atomic_fetch_add_explicit(&pinguin_stats.mremap_bytes, len, memory_order_relaxed);
     bool anonymous = true;
@@ -1198,21 +1205,33 @@ static void move_contents(struct pinguin_proc *p, uint64_t to, uint64_t from, ui
     uint64_t page = pinguin_host_page_size(), first = down(from), last = up(from + len);
     size_t pages = (size_t)((last - first) / page);
     unsigned char chunk[1024];
+    uint64_t rescued = 0;
     for (size_t done = 0; anonymous && done < pages;) {
         size_t n = pages - done < sizeof(chunk) ? pages - done : sizeof(chunk);
         uint64_t at = first + done * page;
         if (pinguin_mm_presence((const void *)(uintptr_t)at, n * page, chunk)) break;
+        bool in_file = pinguin_filemem_backs(at, n * page);
         for (size_t i = 0; i < n; i++) {
-            if (!chunk[i]) continue;
             uint64_t lo = at + i * page, hi = lo + page;
             if (lo < from) lo = from;
             if (hi > from + len) hi = from + len;
+            if (!chunk[i]) {
+                // A page of the file called absent is read anyway (a hole reads as zero without costing memory): if
+                // SEEK_DATA missed one the system wrote back, the copy would lose what it held.
+                if (!in_file || !pinguin_filemem_backs(lo, hi - lo) || nothing_in((const void *)(uintptr_t)lo, hi - lo))
+                    continue;
+                rescued++;
+            }
             memcpy((void *)(uintptr_t)(to + (lo - from)), (const void *)(uintptr_t)lo, hi - lo);
             atomic_fetch_add_explicit(&pinguin_stats.mremap_copied, hi - lo, memory_order_relaxed);
         }
         done += n;
-        if (done == pages) return;
+        if (done == pages) {
+            if (rescued) pinguin_filemem_rescued(rescued);
+            return;
+        }
     }
+    if (rescued) pinguin_filemem_rescued(rescued);
     memcpy((void *)(uintptr_t)to, (const void *)(uintptr_t)from, len);
     atomic_fetch_add_explicit(&pinguin_stats.mremap_copied, len, memory_order_relaxed);
 }
@@ -1283,8 +1302,10 @@ SYS(madvise) {
         uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
         uint64_t whole = up(s), whole_end = down(e);
         if (whole < whole_end) {
-            // Memory kept in the file gets fresh file pages, which read as zero; the old ones are punched out.
-            bool in_file = pinguin_filemem_backs(whole, whole_end - whole) &&
+            // Memory kept in the file gets fresh file pages, which read as zero; the old ones are punched out. Anonymous
+            // memory given back moves to the file as well once the file takes new mappings.
+            bool in_file = (pinguin_filemem_backs(whole, whole_end - whole) ||
+                            pinguin_filemem_wanted(whole_end - whole)) &&
                            pinguin_filemem_map(whole, whole_end - whole, host_prot(m->prot));
             if (!in_file && mmap((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot),
                                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {

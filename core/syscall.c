@@ -556,10 +556,14 @@ void pinguin_native_memory_report(void) {
         struct pinguin_filemem_stats fm;
         pinguin_filemem_stats(&fm);
         pinguin_log(first, "memory, file: %llu MB mapped from it, %llu MB of it on the disk, %llu MB punched out (%llu "
-                    "refused, %llu ms), %llu pages found on the disk, %llu mappings it could not take (%s)",
+                    "punches, %llu refused, %llu ms, longest %llu ms, %llu MB waiting), %llu pages found on the disk, "
+                    "%llu missed by SEEK_DATA, %llu page-ins, %llu mappings it could not take (%s)",
                     (unsigned long long)(fm.mapped >> 20), (unsigned long long)(fm.on_disk >> 20),
-                    (unsigned long long)(fm.punched >> 20), (unsigned long long)fm.punch_failures,
-                    (unsigned long long)fm.punch_ms, (unsigned long long)fm.found_on_disk,
+                    (unsigned long long)(fm.punched >> 20), (unsigned long long)fm.punches,
+                    (unsigned long long)fm.punch_failures, (unsigned long long)fm.punch_ms,
+                    (unsigned long long)fm.punch_longest_ms, (unsigned long long)(fm.punch_waiting >> 20),
+                    (unsigned long long)fm.found_on_disk, (unsigned long long)fm.rescued,
+                    (unsigned long long)fm.page_ins,
                     (unsigned long long)fm.refused, fm.where);
     }
     free(r->ranges);
