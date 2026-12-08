@@ -6,7 +6,11 @@
 set -euo pipefail
 PACKAGES="libc6 libgcc-s1 libstdc++6 zlib1g libicu76 libx11-6 libxext6 libxcursor1 libxrandr2 libxxf86vm1 libxrender1 libxi6
           libxtst6 libxfixes3 libxcb1 libxau6 libxdmcp6 libbsd0 libmd0 libasound2t64 libfreetype6 libfontconfig1
-          libexpat1 libpng16-16t64 libbrotli1 libbz2-1.0 libuuid1"
+          libexpat1 libpng16-16t64 libbrotli1 libbz2-1.0 libuuid1
+          libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libx11-xcb1 libxinerama1 libxss1
+          libopenal1 libglu1-mesa"
+# Libraries FEX's thunks stand in for (thunks-gl.json): no x86 file of theirs is in the root.
+THUNKED="libGL.so.1 libGLX.so.0 libOpenGL.so.0 libvulkan.so.1"
 # The programs the app's x86 tests run when Steam's Linux runtime is not installed (ios/Engine/PinguinEngine.m). They
 # go in a folder of their own with the libraries they need beyond the ones above and Python's standard library, so the
 # x86 programs that run with this root (Java, Minecraft) find exactly what they found before. vkcube and vulkaninfo
@@ -31,6 +35,10 @@ for package in $PACKAGES; do dpkg -L "$package:amd64"; done | sort -u | while re
     mkdir -p "$R$(dirname "$real")"
     cp -a "$real" "$R$real"
 done
+# SDL2, built in the image (Dockerfile), and its notice.
+cp -a /opt/sdl2/lib/libSDL2-2.0.so.0* "$R/usr/lib/x86_64-linux-gnu/"
+mkdir -p "$R/usr/share/doc/libsdl2"
+cp /opt/sdl2/copyright "$R/usr/share/doc/libsdl2/copyright"
 mkdir -p "$R$TOOLS/bin" "$R$TOOLS/lib"
 : > /tmp/tool-packages
 for program in $TOOL_PROGRAMS; do
@@ -75,13 +83,17 @@ for program in "$R$TOOLS"/bin/*; do
         echo "FAIL: ${program#$R} in the root:"; echo "$out"; exit 1
     fi
 done
-# Verify ICU shared libraries resolve cleanly through the root's ld.so.cache (required by .NET / CoreCLR).
-for lib in /usr/lib/x86_64-linux-gnu/libicuuc.so.76 /usr/lib/x86_64-linux-gnu/libicui18n.so.76; do
-    if ! out=$(chroot "$R" /lib64/ld-linux-x86-64.so.2 --list "$lib" 2>&1) ||
+# Every library in the root finds what it links there. The names the thunks give are stood in for by another library
+# for the check (the loader stops at the first library it cannot open).
+mkdir "$R/thunked"
+for name in $THUNKED; do ln -s /usr/lib/x86_64-linux-gnu/libuuid.so.1 "$R/thunked/$name"; done
+find "$R/usr/lib/x86_64-linux-gnu" -name "*.so*" -type f | sort | while read -r lib; do
+    if ! out=$(chroot "$R" /lib64/ld-linux-x86-64.so.2 --library-path /thunked --list "${lib#$R}" 2>&1) ||
        grep -q "not found" <<< "$out"; then
-        echo "FAIL: $lib in the root:"; echo "$out"; exit 1
+        echo "FAIL: ${lib#$R} in the root:"; echo "$out"; exit 1
     fi
 done
+rm -rf "$R/thunked"
 env -i PATH="$TOOLS/bin" LD_LIBRARY_PATH="$TOOLS/lib" /usr/sbin/chroot "$R" "$TOOLS/bin/bash" -c \
     'echo "bash $BASH_VERSION, $(uname -sm), $(openssl version)"; python3 -c "import sys; print(\"python\", sys.version.split()[0], sys.prefix)"'
 if [ -d /verify ]; then
