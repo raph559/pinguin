@@ -29,9 +29,9 @@
 // memory; reservations larger than that (a runtime's address space cage) only take file offsets.
 #define MIN_SIZE (128ull << 10)
 #define MAX_SIZE (4ull << 30)
-// XNU tracks dirty pages per vnode in a sparse cluster hash (vfs_drt, 256 KiB per bucket, capped at 2039 buckets =
-// ~509 MiB on < 8 GiB iOS devices, or 8179 buckets = ~2 GiB with PUSH_ALL on >= 8 GiB). Once full, every write fault
-// synchronously pushes dirty pages to disk inside vm_fault. Capping each unlinked file at 256 MiB (1024 buckets) keeps
+// By a reading of XNU not checked against its source here: it tracks dirty pages per vnode in a sparse cluster hash
+// (vfs_drt, 256 KiB per bucket, a few thousand buckets), and once that is full a write fault pushes dirty pages to the
+// disk from inside vm_fault. Capping each unlinked file at 256 MiB (1024 buckets) keeps
 // vfs_drt under half full, isolates faults on new allocations from punches and pageouts on older files, and lets a
 // whole file be closed (freeing its RAM and disk blocks without F_PUNCHHOLE) as soon as its last extent goes.
 #define FILE_CAP (256ull << 20)
