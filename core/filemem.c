@@ -16,6 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/vm_map.h>
+#include <mach/vm_sync.h>
 #include <sys/mount.h>
 #else
 #include <linux/falloc.h>
@@ -26,7 +29,14 @@
 // memory; reservations larger than that (a runtime's address space cage) only take file offsets.
 #define MIN_SIZE (128ull << 10)
 #define MAX_SIZE (4ull << 30)
-#define GROW (64ull << 30)       // the file's length grows by this much at a time; never written, it takes no space
+// XNU tracks dirty pages per vnode in a sparse cluster hash (vfs_drt, 256 KiB per bucket, capped at 2039 buckets =
+// ~509 MiB on < 8 GiB iOS devices, or 8179 buckets = ~2 GiB with PUSH_ALL on >= 8 GiB). Once full, every write fault
+// synchronously pushes dirty pages to disk inside vm_fault. Capping each unlinked file at 256 MiB (1024 buckets) keeps
+// vfs_drt under half full, isolates faults on new allocations from punches and pageouts on older files, and lets a
+// whole file be closed (freeing its RAM and disk blocks without F_PUNCHHOLE) as soon as its last extent goes.
+#define FILE_CAP (256ull << 20)
+#define MAX_FILES 128            // 32 GiB of live 256 MiB files before extending the active file instead
+#define GROW (256ull << 20)      // growth step if MAX_FILES is reached and a file must extend past FILE_CAP
 #define DISK_LOW (1ull << 30)    // below this much free space on its disk, no more mappings go to the file
 #define DISK_CHECK (1ull << 30)  // how many bytes of new mappings between checks of the free space
 // File pages are not compressed, and when they do not fit in memory the system writes them out and reads them back:
@@ -34,11 +44,27 @@
 // much is left under it (PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB; PINGUIN_NATIVE_FILE_MEMORY=always for every mapping).
 #define BELOW_MB 2048
 // The most punched out at once: the file system holds the file while it punches, and a fault on it waits that long.
-#define PUNCH_CHUNK (8ull << 20)
+#define PUNCH_CHUNK (1ull << 20)
+// While total disk use of the backing files is below PUNCH_DEFER_ON_DISK and at least PUNCH_DEFER_FREE_DISK is free,
+// invalidated ranges wait for page-ins to settle before calling F_PUNCHHOLE.
+#define PUNCH_DEFER_ON_DISK (1ull << 30)
+#define PUNCH_DEFER_FREE_DISK (2 * DISK_LOW)
+#define PUNCH_DEFER_MS 100
+#define PUNCH_QUIET_FAULTS 64    // 1 MiB of 16 KiB page-ins per PUNCH_DEFER_MS
 
-struct extent { uint64_t start, end, off; };  // host addresses [start, end) map the file from off
-struct hole { uint64_t off, len; };
+struct backing {
+    int fd;
+    uint64_t next_off, length;
+    uint64_t live_extents;   // protected by `lock`: extents[] currently pointing here
+    _Atomic uint32_t refs;   // 1 while on `backings`, plus 1 per queued hole and 1 while puncher holds it
+    _Atomic bool dead;       // retired under `lock`; puncher drops remaining work for it
+    struct backing *next;    // linked list of live backings, protected by `lock`
+};
 
+struct extent { uint64_t start, end, off; struct backing *file; };  // host [start, end) maps file from off
+struct hole { struct backing *file; uint64_t off, len; bool invalidated; };
+
+// Lock order: `lock` before `punch_lock`, never the reverse.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int state;  // 0 not tried yet, 1 in use, -1 off
 static pthread_once_t settings_once = PTHREAD_ONCE_INIT;
@@ -46,11 +72,11 @@ static bool always;
 static uint64_t below = (uint64_t)BELOW_MB << 20;
 static _Atomic bool announced;
 static _Atomic bool disk_short;
-static int fd = -1;
-static uint64_t next_off, length, unchecked;
+static struct backing *active, *backings;
+static uint64_t nfiles, unchecked;
 static struct extent *extents;
 static size_t count, capacity;
-static _Atomic uint64_t mapped, punched, refused;
+static _Atomic uint64_t mapped, punched, punch_skipped, refused;
 static _Atomic uint64_t punch_failures, punch_ns, found_on_disk;  // pages present only because the file holds them
 static _Atomic uint64_t punch_waiting, punches, punch_longest_ns, rescued;
 static char where[512];
@@ -74,15 +100,102 @@ static void read_settings(void) {
     if (mb && *mb) below = strtoull(mb, NULL, 10) << 20;
 }
 
-static uint64_t free_disk(void) {
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t page_ins_now(void) {
+    struct rusage usage;
+    return getrusage(RUSAGE_SELF, &usage) ? 0 : (uint64_t)usage.ru_majflt;
+}
+
+static uint64_t free_disk(int fd) {
     struct statfs s;
     if (fstatfs(fd, &s)) return UINT64_MAX;
     return (uint64_t)s.f_bavail * (uint64_t)s.f_bsize;
 }
 
+static uint64_t file_on_disk(int fd) {
+    struct stat st;
+    return fstat(fd, &st) ? UINT64_MAX : (uint64_t)st.st_blocks * 512;
+}
+
+static void backing_ref(struct backing *b) {
+    atomic_fetch_add_explicit(&b->refs, 1, memory_order_relaxed);
+}
+
+static void backing_unref(struct backing *b) {
+    if (atomic_fetch_sub_explicit(&b->refs, 1, memory_order_acq_rel) == 1) {
+        close(b->fd);
+        free(b);
+    }
+}
+
+// Total disk space taken by all live backing files (caller must NOT hold `lock` or `punch_lock`).
+static uint64_t total_on_disk(void) {
+    if (state <= 0) return 0;
+    uint64_t total = 0;
+    pthread_mutex_lock(&lock);
+    for (struct backing *b = backings; b; b = b->next) {
+        struct stat st;
+        if (!fstat(b->fd, &st)) total += (uint64_t)st.st_blocks * 512;
+    }
+    pthread_mutex_unlock(&lock);
+    return total;
+}
+
 static void start_puncher(void);
 
-static bool open_file(void) {
+static struct backing *open_backing(const char *dir, uint64_t min_free, bool initial) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s%sPinguin-memory-XXXXXX", dir, dir[strlen(dir) - 1] == '/' ? "" : "/");
+    int fd = mkstemp(path);
+    if (fd < 0) {
+        if (initial) {
+            pinguin_log(NULL, "guest memory: no file in %s for it (%s): it stays anonymous memory", dir, strerror(errno));
+            snprintf(where, sizeof(where), "off");
+        }
+        return NULL;
+    }
+    unlink(path);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    uint64_t space = free_disk(fd);
+    if (space < min_free || ftruncate(fd, (off_t)FILE_CAP)) {
+        if (initial) {
+            pinguin_log(NULL, "guest memory: not kept in a file in %s (%llu MB free there%s): it stays anonymous memory",
+                        dir, (unsigned long long)(space >> 20), space < min_free ? "" : ", and the file cannot grow");
+            snprintf(where, sizeof(where), "off");
+        } else if (space < min_free) {
+            disk_short = true;
+            pinguin_log(NULL, "guest memory: %llu MB left on the disk of its file: new mappings stay anonymous memory",
+                        (unsigned long long)(space >> 20));
+        }
+        close(fd);
+        return NULL;
+    }
+    struct backing *b = calloc(1, sizeof(*b));
+    if (!b) { close(fd); return NULL; }
+    b->fd = fd;
+    b->length = FILE_CAP;
+    atomic_init(&b->refs, 1);
+    atomic_init(&b->dead, false);
+    b->next = backings;
+    backings = b;
+    nfiles++;
+    if (initial) {
+        snprintf(where, sizeof(where), "%s", dir);
+        start_puncher();
+        pinguin_log(NULL, "guest memory: anonymous mappings of 128 KiB to 4 GiB are kept in a file in %s (%llu MB free "
+                    "there), which the system does not count as the app's memory%s", dir,
+                    (unsigned long long)(space >> 20),
+                    puncher_running ? "" : "; no thread for punching out what the guest gives back: it is done at once");
+    }
+    return b;
+}
+
+static bool open_initial(void) {
     const char *dir = getenv("PINGUIN_NATIVE_FILE_MEMORY_DIR");
     if (!dir || !*dir) dir = getenv("TMPDIR");
 #ifdef __APPLE__
@@ -90,37 +203,13 @@ static bool open_file(void) {
     if ((!dir || !*dir) && confstr(_CS_DARWIN_USER_TEMP_DIR, temporary, sizeof(temporary)) > 0) dir = temporary;
 #endif
     if (!dir || !*dir) dir = "/tmp";
-    char path[1024];
-    snprintf(path, sizeof(path), "%s%sPinguin-memory-XXXXXX", dir, dir[strlen(dir) - 1] == '/' ? "" : "/");
-    fd = mkstemp(path);
-    if (fd < 0) {
-        pinguin_log(NULL, "guest memory: no file in %s for it (%s): it stays anonymous memory", dir, strerror(errno));
-        snprintf(where, sizeof(where), "off");
-        return false;
-    }
-    unlink(path);
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-    uint64_t space = free_disk();
-    if (space < 2 * DISK_LOW || ftruncate(fd, (off_t)GROW)) {
-        pinguin_log(NULL, "guest memory: not kept in a file in %s (%llu MB free there%s): it stays anonymous memory", dir,
-                    (unsigned long long)(space >> 20), space < 2 * DISK_LOW ? "" : ", and the file cannot grow");
-        close(fd);
-        fd = -1;
-        snprintf(where, sizeof(where), "off");
-        return false;
-    }
-    length = GROW;
-    snprintf(where, sizeof(where), "%s", dir);
-    start_puncher();
-    pinguin_log(NULL, "guest memory: anonymous mappings of 128 KiB to 4 GiB are kept in a file in %s (%llu MB free "
-                "there), which the system does not count as the app's memory%s", dir, (unsigned long long)(space >> 20),
-                puncher_running ? "" : "; no thread for punching out what the guest gives back: it is done at once");
-    return true;
+    active = open_backing(dir, 2 * DISK_LOW, true);
+    return active != NULL;
 }
 
 static bool started(void) {
     pthread_once(&settings_once, read_settings);
-    if (state == 0) state = open_file() ? 1 : -1;
+    if (state == 0) state = open_initial() ? 1 : -1;
     return state > 0;
 }
 
@@ -144,9 +233,61 @@ static bool make_room(void) {
     return true;
 }
 
+// Discards resident dirty and clean vnode pages in [at, at + len) straight from RAM before unmapping.
+// On Darwin, VM_SYNC_INVALIDATE without SYNCHRONOUS or ASYNCHRONOUS calls vm_object_update with
+// MEMORY_OBJECT_RETURN_NONE | MEMORY_OBJECT_DATA_FLUSH: resident pages (dirty or clean) are freed without writeback or
+// touching APFS, and any page already in pageout completes first. With VM_SYNC_CONTIGUOUS, a hole returns an error so
+// we fall back to punching the whole range.
+static bool discard_resident(uint64_t at, uint64_t len) {
+#ifdef __APPLE__
+    const uint64_t step = 16ull << 20;  // keep vm_object_lock hold times short on huge sparse reservations
+    for (uint64_t done = 0; done < len;) {
+        uint64_t n = len - done < step ? len - done : step;
+        if (vm_msync(mach_task_self(), (vm_address_t)(at + done), (vm_size_t)n,
+                     VM_SYNC_INVALIDATE | VM_SYNC_CONTIGUOUS) != KERN_SUCCESS)
+            return false;
+        done += n;
+    }
+    return true;
+#else
+    (void)at;
+    (void)len;
+    return false;
+#endif
+}
+
+// Finds the first sub-range [data_start, data_end) inside [off, end) that holds allocated blocks on disk.
+static bool next_on_disk(int fd, uint64_t off, uint64_t end, uint64_t *data_start, uint64_t *data_end) {
+#ifdef SEEK_DATA
+    off_t d = lseek(fd, (off_t)off, SEEK_DATA);
+    if (d < 0) {
+        if (errno == ENXIO) return false;
+        *data_start = off;
+        *data_end = end;
+        return true;
+    }
+    if ((uint64_t)d >= end) return false;
+    off_t h = lseek(fd, d, SEEK_HOLE);
+    uint64_t page = pinguin_host_page_size();
+    uint64_t ds = (uint64_t)d & ~(page - 1);
+    if (ds < off) ds = off;
+    uint64_t de = h < 0 || (uint64_t)h >= end ? end : (((uint64_t)h + page - 1) & ~(page - 1));
+    if (de > end) de = end;
+    if (de <= ds) return false;
+    *data_start = ds;
+    *data_end = de;
+    return true;
+#else
+    (void)fd;
+    *data_start = off;
+    *data_end = end;
+    return true;
+#endif
+}
+
 // Offsets are never used again, so a hole left unpunched only costs disk space; it is counted, and the first failure
 // logged, since the file would then keep everything ever written.
-static void punch(uint64_t off, uint64_t len) {
+static void punch(int fd, uint64_t off, uint64_t len) {
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int failed = 0;
@@ -158,6 +299,7 @@ static void punch(uint64_t off, uint64_t len) {
 #elif defined(FALLOC_FL_PUNCH_HOLE)
     failed = fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)off, (off_t)len) == -1;
 #else
+    (void)fd;
     (void)off;
     (void)len;
     errno = ENOTSUP;
@@ -174,20 +316,105 @@ static void punch(uint64_t off, uint64_t len) {
     while (ns > longest && !atomic_compare_exchange_weak(&punch_longest_ns, &longest, ns)) {}
 }
 
+static void punch_sync(int fd, uint64_t off, uint64_t len, bool invalidated) {
+    if (!invalidated) { punch(fd, off, len); return; }
+    if (file_on_disk(fd) == 0) { atomic_fetch_add(&punch_skipped, len); return; }
+    uint64_t end = off + len;
+    while (off < end) {
+        uint64_t ds = 0, de = 0;
+        if (!next_on_disk(fd, off, end, &ds, &de)) {
+            atomic_fetch_add(&punch_skipped, end - off);
+            return;
+        }
+        if (ds > off) atomic_fetch_add(&punch_skipped, ds - off);
+        uint64_t chunk = de - ds < PUNCH_CHUNK ? de - ds : PUNCH_CHUNK;
+        punch(fd, ds, chunk);
+        off = ds + chunk;
+    }
+}
+
 // It runs at the guest's own priority: a slow puncher would hold the file while the game's threads fault on it.
 static void *puncher(void *unused) {
     (void)unused;
+    uint64_t last_faults = page_ins_now(), last_faults_ns = now_ns();
+    bool faults_quiet = false;
     pthread_mutex_lock(&punch_lock);
     for (;;) {
-        while (!nholes) pthread_cond_wait(&punch_wake, &punch_lock);
-        struct hole *h = &holes[nholes - 1];
-        uint64_t off = h->off, len = h->len < PUNCH_CHUNK ? h->len : PUNCH_CHUNK;
-        h->off += len;
-        h->len -= len;
-        if (!h->len) nholes--;
+        while (!nholes) {
+            faults_quiet = false;
+            pthread_cond_wait(&punch_wake, &punch_lock);
+        }
+        // Punch non-invalidated ranges first (dirty pages still in RAM); otherwise take the newest hole.
+        size_t idx = nholes - 1;
+        for (size_t k = nholes; k > 0; k--)
+            if (!holes[k - 1].invalidated) { idx = k - 1; break; }
+        struct hole h = holes[idx];
+        holes[idx] = holes[--nholes];
         pthread_mutex_unlock(&punch_lock);
-        punch(off, len);
-        atomic_fetch_sub(&punch_waiting, len);
+
+        while (h.len > 0) {
+            if (atomic_load_explicit(&h.file->dead, memory_order_acquire)) {
+                atomic_fetch_sub(&punch_waiting, h.len);
+                atomic_fetch_add(&punch_skipped, h.len);
+                break;
+            }
+            if (!h.invalidated) {
+                uint64_t chunk = h.len < PUNCH_CHUNK ? h.len : PUNCH_CHUNK;
+                punch(h.file->fd, h.off, chunk);
+                atomic_fetch_sub(&punch_waiting, chunk);
+                h.off += chunk;
+                h.len -= chunk;
+                continue;
+            }
+            if (file_on_disk(h.file->fd) == 0) {
+                atomic_fetch_sub(&punch_waiting, h.len);
+                atomic_fetch_add(&punch_skipped, h.len);
+                break;
+            }
+            bool urgent = total_on_disk() >= PUNCH_DEFER_ON_DISK || free_disk(h.file->fd) < PUNCH_DEFER_FREE_DISK;
+            if (!urgent) {
+                uint64_t t = now_ns();
+                if (!faults_quiet || t - last_faults_ns >= (uint64_t)PUNCH_DEFER_MS * 1000000u) {
+                    uint64_t f = page_ins_now();
+                    uint64_t delta = f >= last_faults ? f - last_faults : 0;
+                    if (faults_quiet && delta < PUNCH_QUIET_FAULTS) {
+                        last_faults = f;
+                        last_faults_ns = t;
+                    } else {
+                        faults_quiet = false;
+                        last_faults = f;
+                        last_faults_ns = t;
+                        struct timespec delay = {0, (long)PUNCH_DEFER_MS * 1000000L};
+                        nanosleep(&delay, NULL);
+                        uint64_t f2 = page_ins_now();
+                        uint64_t delta2 = f2 >= last_faults ? f2 - last_faults : 0;
+                        faults_quiet = delta2 < PUNCH_QUIET_FAULTS;
+                        last_faults = f2;
+                        last_faults_ns = now_ns();
+                        if (!faults_quiet) continue;
+                    }
+                }
+            }
+            uint64_t ds = 0, de = 0;
+            if (!next_on_disk(h.file->fd, h.off, h.off + h.len, &ds, &de)) {
+                atomic_fetch_sub(&punch_waiting, h.len);
+                atomic_fetch_add(&punch_skipped, h.len);
+                break;
+            }
+            if (ds > h.off) {
+                uint64_t skipped = ds - h.off;
+                atomic_fetch_sub(&punch_waiting, skipped);
+                atomic_fetch_add(&punch_skipped, skipped);
+                h.off = ds;
+                h.len -= skipped;
+            }
+            uint64_t chunk = de - ds < PUNCH_CHUNK ? de - ds : PUNCH_CHUNK;
+            punch(h.file->fd, ds, chunk);
+            atomic_fetch_sub(&punch_waiting, chunk);
+            h.off += chunk;
+            h.len -= chunk;
+        }
+        backing_unref(h.file);
         pthread_mutex_lock(&punch_lock);
     }
     return NULL;
@@ -206,20 +433,24 @@ static void start_puncher(void) {
     pthread_sigmask(SIG_SETMASK, &old, NULL);
 }
 
-static void give_back(uint64_t off, uint64_t len) {
+static void give_back(struct backing *file, uint64_t off, uint64_t len, bool invalidated) {
     if (puncher_running) {
         pthread_mutex_lock(&punch_lock);
         struct hole *last = nholes ? &holes[nholes - 1] : NULL;
         bool queued = true;
-        if (last && last->off + last->len == off) last->len += len;
-        else if (nholes < holes_cap) holes[nholes++] = (struct hole){off, len};
-        else {
+        if (last && last->file == file && last->invalidated == invalidated && last->off + last->len == off) {
+            last->len += len;
+        } else if (nholes < holes_cap) {
+            backing_ref(file);
+            holes[nholes++] = (struct hole){file, off, len, invalidated};
+        } else {
             size_t cap = holes_cap ? holes_cap * 2 : 256;
             struct hole *grown = realloc(holes, cap * sizeof(*grown));
             if (grown) {
                 holes = grown;
                 holes_cap = cap;
-                holes[nholes++] = (struct hole){off, len};
+                backing_ref(file);
+                holes[nholes++] = (struct hole){file, off, len, invalidated};
             } else {
                 queued = false;
             }
@@ -231,7 +462,30 @@ static void give_back(uint64_t off, uint64_t len) {
         pthread_mutex_unlock(&punch_lock);
         if (queued) return;
     }
-    punch(off, len);
+    punch_sync(file->fd, off, len, invalidated);
+}
+
+// Retires a backing file that has no live extents left: purges queued punches for it and drops the list ref so its
+// unlinked fd closes at once (or as soon as an in-flight punch finishes). Caller holds `lock`.
+static void retire_backing_locked(struct backing *b) {
+    atomic_store_explicit(&b->dead, true, memory_order_release);
+    if (active == b) active = NULL;
+    for (struct backing **pp = &backings; *pp; pp = &(*pp)->next)
+        if (*pp == b) { *pp = b->next; nfiles--; break; }
+    pthread_mutex_lock(&punch_lock);
+    size_t out = 0;
+    for (size_t k = 0; k < nholes; k++) {
+        if (holes[k].file == b) {
+            atomic_fetch_sub(&punch_waiting, holes[k].len);
+            atomic_fetch_add(&punch_skipped, holes[k].len);
+            backing_unref(b);  // list ref still >= 1, so close() never runs under punch_lock
+        } else {
+            holes[out++] = holes[k];
+        }
+    }
+    nholes = out;
+    pthread_mutex_unlock(&punch_lock);
+    backing_unref(b);
 }
 
 static void forget_locked(uint64_t at, uint64_t size) {
@@ -240,15 +494,22 @@ static void forget_locked(uint64_t at, uint64_t size) {
     while (i < count && extents[i].start < end) {
         struct extent *x = &extents[i];
         uint64_t s = x->start > at ? x->start : at, e = x->end < end ? x->end : end;
-        give_back(x->off + (s - x->start), e - s);
-        atomic_fetch_add(&punched, e - s);
-        atomic_fetch_sub(&mapped, e - s);
+        struct backing *file = x->file;
+        uint64_t off = x->off + (s - x->start), len = e - s;
+        bool whole = s == x->start && e == x->end;
+        bool closing = whole && file->live_extents == 1 && (file != active || file->next_off >= FILE_CAP / 2);
+        bool inv = discard_resident(s, len);
+        atomic_fetch_add(&punched, len);
+        atomic_fetch_sub(&mapped, len);
+        if (closing) atomic_fetch_add(&punch_skipped, len);
+        else give_back(file, off, len, inv);
         if (s > x->start && e < x->end) {  // the middle goes: two extents remain
             // Without room the extent stays whole: its middle then counts as file memory, which only costs copies.
             if (!make_room()) return;
             x = &extents[i];
             memmove(&extents[i + 2], &extents[i + 1], (count - i - 1) * sizeof(*extents));
-            extents[i + 1] = (struct extent){e, x->end, x->off + (e - x->start)};
+            extents[i + 1] = (struct extent){e, x->end, x->off + (e - x->start), file};
+            file->live_extents++;
             x->end = s;
             count++;
             return;
@@ -257,6 +518,8 @@ static void forget_locked(uint64_t at, uint64_t size) {
         if (e < x->end) { x->off += e - x->start; x->start = e; return; }
         memmove(&extents[i], &extents[i + 1], (count - i - 1) * sizeof(*extents));
         count--;
+        file->live_extents--;
+        if (closing) retire_backing_locked(file);
     }
 }
 
@@ -274,35 +537,65 @@ bool pinguin_filemem_wanted(uint64_t size) {
     return true;
 }
 
+static struct backing *pick_backing_locked(uint64_t slice) {
+    if (active && active->next_off + slice <= FILE_CAP) return active;
+    if (!active || nfiles < MAX_FILES) {
+        struct backing *fresh = open_backing(where, DISK_LOW, false);
+        if (fresh) {
+            struct backing *old = active;
+            active = fresh;
+            if (old && old->live_extents == 0) retire_backing_locked(old);
+            return active;
+        }
+        if (disk_short) return NULL;
+    }
+    return active;  // fall back to extending the active file if MAX_FILES or FD limit was hit
+}
+
 bool pinguin_filemem_map(uint64_t at, uint64_t size, int prot) {
     pthread_mutex_lock(&lock);
-    if (!started() || disk_short) { pthread_mutex_unlock(&lock); return false; }
+    if (!started()) { pthread_mutex_unlock(&lock); return false; }
     forget_locked(at, size);
-    uint64_t page = pinguin_host_page_size(), off = next_off;
-    if (off + size > length) {
-        uint64_t want = (off + size + GROW - 1) / GROW * GROW;
-        if (!ftruncate(fd, (off_t)want)) length = want;
-    }
-    bool ok = off + size <= length && make_room() &&
-              mmap((void *)(uintptr_t)at, size, prot, MAP_SHARED | MAP_FIXED, fd, (off_t)off) == (void *)(uintptr_t)at;
-    if (ok) {
-        next_off = (off + size + page - 1) & ~(page - 1);
-        size_t i = first_after(at);
+    if (disk_short) { pthread_mutex_unlock(&lock); return false; }
+    uint64_t page = pinguin_host_page_size(), done = 0;
+    bool ok = true;
+    while (done < size) {
+        uint64_t slice = size - done < FILE_CAP ? size - done : FILE_CAP;
+        struct backing *b = pick_backing_locked(slice);
+        if (!b) { ok = false; break; }
+        uint64_t off = b->next_off;
+        if (off + slice > b->length) {
+            uint64_t want = (off + slice + GROW - 1) / GROW * GROW;
+            if (!ftruncate(b->fd, (off_t)want)) b->length = want;
+        }
+        uint64_t addr = at + done;
+        if (off + slice > b->length || !make_room() ||
+            mmap((void *)(uintptr_t)addr, slice, prot, MAP_SHARED | MAP_FIXED, b->fd, (off_t)off) !=
+                (void *)(uintptr_t)addr) {
+            ok = false;
+            break;
+        }
+        b->next_off = (off + slice + page - 1) & ~(page - 1);
+        b->live_extents++;
+        size_t i = first_after(addr);
         memmove(&extents[i + 1], &extents[i], (count - i) * sizeof(*extents));
-        extents[i] = (struct extent){at, at + size, off};
+        extents[i] = (struct extent){addr, addr + slice, off, b};
         count++;
-        atomic_fetch_add(&mapped, size);
-        unchecked += size;
+        atomic_fetch_add(&mapped, slice);
+        done += slice;
+        unchecked += slice;
         if (unchecked >= DISK_CHECK) {
             unchecked = 0;
-            uint64_t space = free_disk();
+            uint64_t space = free_disk(b->fd);
             if (space < DISK_LOW) {
                 disk_short = true;
                 pinguin_log(NULL, "guest memory: %llu MB left on the disk of its file: new mappings stay anonymous memory",
                             (unsigned long long)(space >> 20));
             }
         }
-    } else {
+    }
+    if (!ok) {
+        if (done) forget_locked(at, done);
         // A failed fixed mapping may have taken the old one away: fresh anonymous memory, as the caller had asked for.
         atomic_fetch_add(&refused, 1);
         mmap((void *)(uintptr_t)at, size, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
@@ -341,11 +634,11 @@ int pinguin_mm_presence(const void *addr, size_t len, unsigned char *present) {
         for (uint64_t pos = from; pos < to;) {
             uint64_t data = pos, hole = to;
 #ifdef SEEK_DATA
-            off_t d = lseek(fd, (off_t)pos, SEEK_DATA);
+            off_t d = lseek(x->file->fd, (off_t)pos, SEEK_DATA);
             if (d < 0 && errno == ENXIO) break;
             if (d >= 0) {
                 if ((uint64_t)d >= to) break;
-                off_t h = lseek(fd, d, SEEK_HOLE);
+                off_t h = lseek(x->file->fd, d, SEEK_HOLE);
                 data = (uint64_t)d;
                 hole = h < 0 || (uint64_t)h > to ? to : (uint64_t)h;
             }  // else the host cannot tell: the rest counts as written
@@ -365,18 +658,27 @@ int pinguin_mm_presence(const void *addr, size_t len, unsigned char *present) {
 void pinguin_filemem_rescued(uint64_t pages) { atomic_fetch_add(&rescued, pages); }
 
 void pinguin_filemem_stats(struct pinguin_filemem_stats *s) {
-    struct stat st;
     s->mapped = atomic_load(&mapped);
-    s->on_disk = state > 0 && !fstat(fd, &st) ? (uint64_t)st.st_blocks * 512 : 0;
+    s->files = 0;
+    s->on_disk = 0;
+    if (state > 0) {
+        pthread_mutex_lock(&lock);
+        s->files = nfiles;
+        for (struct backing *b = backings; b; b = b->next) {
+            struct stat st;
+            if (!fstat(b->fd, &st)) s->on_disk += (uint64_t)st.st_blocks * 512;
+        }
+        pthread_mutex_unlock(&lock);
+    }
     s->punched = atomic_load(&punched);
+    s->punch_skipped = atomic_load(&punch_skipped);
     s->punch_failures = atomic_load(&punch_failures);
     s->punch_ms = atomic_load(&punch_ns) / 1000000;
     s->punch_waiting = atomic_load(&punch_waiting);
     s->punches = atomic_load(&punches);
     s->punch_longest_ms = atomic_load(&punch_longest_ns) / 1000000;
     s->rescued = atomic_load(&rescued);
-    struct rusage usage;
-    s->page_ins = getrusage(RUSAGE_SELF, &usage) ? 0 : (uint64_t)usage.ru_majflt;
+    s->page_ins = page_ins_now();
     s->found_on_disk = atomic_load(&found_on_disk);
     s->refused = atomic_load(&refused);
     s->where = where[0] ? where : "unused";

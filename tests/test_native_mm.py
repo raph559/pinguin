@@ -358,6 +358,64 @@ class MemoryTests(unittest.TestCase):
             else:
                 self.assertNotIn(b"are kept in a file in", result.stderr)
 
+    def test_file_memory_spans_and_retires_multiple_backing_files(self):
+        # Mappings past 256 MiB span more than one unlinked backing file (core/filemem.c FILE_CAP): madvise, mremap,
+        # fork and MAP_FIXED across a file boundary must keep the same private anonymous semantics, and unmapping a
+        # whole mapping retires its emptied files cleanly.
+        code = ("import ctypes, os\n"
+                "l = ctypes.CDLL(None)\n"
+                "l.mmap.restype = l.mremap.restype = ctypes.c_void_p\n"
+                "l.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]\n"
+                "l.mremap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int]\n"
+                "l.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]\n"
+                "l.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]\n"
+                "N, S = 300 << 20, 256 << 20\n"
+                "spots = (0, S - 65536, S, N - 65536)\n"
+                "a = l.mmap(None, N, 3, 0x22, -1, 0)\n"
+                "for k, off in enumerate(spots, 1):\n"
+                "    ctypes.memset(a + off, k * 17, 16384)\n"
+                "def check(base, skip=()):\n"
+                "    return all(ctypes.string_at(base + off, 16384) == bytes([0 if off in skip else k * 17]) * 16384\n"
+                "               for k, off in enumerate(spots, 1))\n"
+                "print('written', check(a))\n"
+                # Release across the 256 MiB file boundary: clears S - 65536 and S, keeps ends.
+                "l.madvise(a + S - 65536, 131072, 4)\n"
+                "print('madvise', check(a, skip=(S - 65536, S)))\n"
+                "for k, off in enumerate(spots, 1):\n"
+                "    ctypes.memset(a + off, k * 17, 16384)\n"
+                # Fixed mapping across the 256 MiB boundary starts empty while keeping ends.
+                "f = l.mmap(a + S - 65536, 131072, 3, 0x32, -1, 0)\n"
+                "print('fixed', f == a + S - 65536, check(a, skip=(S - 65536, S)))\n"
+                "for k, off in enumerate(spots, 1):\n"
+                "    ctypes.memset(a + off, k * 17, 16384)\n"
+                # mremap across multiple files keeps written pages in both slices and zeroes the grown tail.
+                "b = l.mremap(a, N, N + (64 << 20), 1)\n"
+                "print('mremap', check(b), ctypes.string_at(b + N, 16384) == bytes(16384))\n"
+                # fork child writing in both files does not affect the parent.
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    for off in spots:\n"
+                "        ctypes.memset(b + off, 99, 16384)\n"
+                "    os._exit(0)\n"
+                "os.waitpid(pid, 0)\n"
+                "print('fork', check(b))\n"
+                "print('unmap', l.munmap(b, N + (64 << 20)))\n"
+                # Repeated map/unmap cycles spanning multiple files retire emptied files cleanly.
+                "ok = True\n"
+                "for r in range(3):\n"
+                "    p = l.mmap(None, N, 3, 0x22, -1, 0)\n"
+                "    ctypes.memset(p, r + 1, 4096)\n"
+                "    ctypes.memset(p + S, r + 2, 4096)\n"
+                "    ok &= ctypes.string_at(p, 1)[0] == r + 1 and ctypes.string_at(p + S, 1)[0] == r + 2\n"
+                "    ok &= l.munmap(p, N) == 0\n"
+                "print('cycles', ok)\n")
+        for env in ({"PINGUIN_NATIVE_FILE_MEMORY": "always"},
+                    {"PINGUIN_NATIVE_FILE_MEMORY": "always", "PINGUIN_NATIVE_PAGE_SIZE": "16384"}):
+            result = run_guest(["/usr/bin/python3", "-c", code], timeout=600, host_env=env)
+            self.assertEqual(result.stdout, b"written True\nmadvise True\nfixed True True\nmremap True True\n"
+                                            b"fork True\nunmap 0\ncycles True\n", result.stderr[-2000:])
+            self.assertIn(b"are kept in a file in", result.stderr)
+
     def test_a_fixed_mapping_inside_written_host_pages_reads_as_zero(self):
         # A fixed anonymous mapping whose ends fall inside 16 KiB host pages that keep other bytes: only those edge
         # pages are zeroed by the layer (the interior is fresh), and the bytes around it stay.
