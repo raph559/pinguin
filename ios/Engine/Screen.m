@@ -231,6 +231,10 @@ typedef NS_ENUM(int, TouchGesture) {
     TouchGesture _gesture;
     CGPoint _gestureStart;    // where the first finger landed, or the two fingers' midpoint when the second did
     CGFloat _pinchLast;       // the distance between the two fingers at the last wheel step
+    // A two-finger gesture's wheel steps up and down, and its fingers' distance at the start, least, most and last:
+    // logged once when it ends, to tell a game's zoom from steps lost on one side.
+    unsigned _pinchUps, _pinchDowns;
+    CGFloat _pinchStart, _pinchLeast, _pinchMost, _pinchApart;
     CFTimeInterval _secondAt;  // when the second finger landed
     CGPoint _aim;              // where the first finger landed: a two-finger tap right-clicks there
     CGPoint _hovered;          // where the pointer was last sent without a button (hoverAt:), and when
@@ -2419,6 +2423,8 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
             _gestureStart = midpoint(a, b);
             [self hoverAt:_gestureStart];
             _pinchLast = distance(a, b);
+            _pinchUps = _pinchDowns = 0;
+            _pinchStart = _pinchLeast = _pinchMost = _pinchApart = _pinchLast;
             _secondAt = CACurrentMediaTime();
         }
     }
@@ -2439,6 +2445,9 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         if (_fingers.count < 2) break;
         CGPoint second = [_fingers[1] locationInView:self], mid = midpoint(first, second);
         CGFloat apart = distance(first, second);
+        _pinchApart = apart;
+        _pinchLeast = MIN(_pinchLeast, apart);
+        _pinchMost = MAX(_pinchMost, apart);
         BOOL pinched = _pinchLast > 0 && (apart > _pinchLast * PinchStep || apart < _pinchLast / PinchStep);
         BOOL moved = distance(mid, _gestureStart) > TouchSlop;
         if (_gesture == GestureTwo && (pinched || moved)) _gesture = GestureCamera;
@@ -2450,10 +2459,12 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         if (_buttons & 2) [self sendPoint:mid buttons:_buttons edge:NO];
         if (_pinchLast > 0) {
             while (apart > _pinchLast * PinchStep) {
+                _pinchUps++;
                 [self wheelStep:8 at:mid];
                 _pinchLast *= PinchStep;
             }
             while (apart < _pinchLast / PinchStep) {
+                _pinchDowns++;
                 [self wheelStep:16 at:mid];
                 _pinchLast /= PinchStep;
             }
@@ -2489,6 +2500,16 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
             break;
         default:
             break;
+        }
+        if ((_gesture == GestureTwo || _gesture == GestureCamera) && _pinchStart > 0) {
+            [self note:[NSString stringWithFormat:@"PINGUIN input: pinch ended (%@): %u wheel step(s) up, %u down; fingers "
+                                                  @"%.0f pt apart at the start, %.0f least, %.0f most, %.0f last",
+                                                  cancelled ? @"cancelled" : _fingers.count > touches.count
+                                                                                 ? @"one finger lifted"
+                                                                                 : @"lifted",
+                                                  _pinchUps, _pinchDowns, _pinchStart, _pinchLeast, _pinchMost,
+                                                  _pinchApart]];
+            _pinchStart = 0;
         }
         if (_gesture != GestureNone) _gesture = GestureDone;
     }
