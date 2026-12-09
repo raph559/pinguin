@@ -48,6 +48,8 @@ static bool guest_pad = true;          // the game may read the controller itsel
 static void (^note)(NSString *line);   // the session log (pinguin_gamepad_set_log)
 static bool guide_down;                // the Home button, as the guide handler last saw it
 static NSString *since(void);          // when a gamepad line came, for the log
+static void refuse_system_gestures(GCController *controller);
+static double home_down_at;            // CACurrentMediaTime of the last Home press, for its length
 static void (^guide_handler)(bool pressed);
 static void (^pad_listener)(GCExtendedGamepad *pad, GCControllerElement *element);
 static bool mapping;                   // the controller is the keyboard and mouse now
@@ -415,13 +417,20 @@ static void forward(GCExtendedGamepad *pad) {
     state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
     // With a guide handler the Home button is the app's, in a game too.
     bool guide = (state.buttons & PINGUIN_PAD_GUIDE) != 0;
-    if (guide != guide_down)
+    if (guide != guide_down) {
         // Each press is logged with what the app asked of iOS for the button and what iOS applies: when iOS opens its
-        // Games app instead, this tells whether the press reached the app at all.
-        fprintf(stderr, "gamepad: Home %s (%s), system gesture asked %ld, bound to one %s, %s\n", guide ? "down" : "up",
-                guide_handler ? "the app's guide handler takes it" : "no guide handler: the guest gets it",
+        // Games app instead, this tells whether the press reached the app at all. Its length tells a short press from
+        // a long one, which iOS may take for another gesture; after it the buttons are asked of iOS again.
+        double now = CACurrentMediaTime();
+        char held[48] = "";
+        if (guide) home_down_at = now;
+        else if (home_down_at) snprintf(held, sizeof(held), ", held %.2f s", now - home_down_at);
+        fprintf(stderr, "gamepad: Home %s (%s)%s, system gesture asked %ld, bound to one %s, %s\n", guide ? "down" : "up",
+                guide_handler ? "the app's guide handler takes it" : "no guide handler: the guest gets it", held,
                 (long)pad.buttonHome.preferredSystemGestureState,
                 pad.buttonHome.boundToSystemGesture ? "yes" : "no", since().UTF8String);
+        if (!guide && pad.controller) refuse_system_gestures(pad.controller);
+    }
     if (guide_handler) {
         state.buttons &= ~PINGUIN_PAD_GUIDE;
         if (guide != guide_down) {
@@ -766,6 +775,14 @@ void pinguin_gamepad_start(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) { watch(note.object); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidBecomeCurrentNotification object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *note) {
+        GCController *c = note.object;
+        refuse_system_gestures(c);
+        fprintf(stderr, "gamepad: \"%s\" became the current controller: the Home, Share and Menu buttons asked of iOS "
+                "again, %s\n", c.vendorName.UTF8String ?: "?", since().UTF8String);
+    }];
     // Made active, the app's and its scene's: what is asked of iOS then is what it kept on build 179.
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification,
                                       UISceneWillEnterForegroundNotification]) {
