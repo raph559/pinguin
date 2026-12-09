@@ -238,6 +238,8 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         uint64_t took = now_ns() - began;
         atomic_fetch_add_explicit(&timing[nr].calls, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&timing[nr].ns, took, memory_order_relaxed);
+        ctx->thread->sys_calls[nr]++;
+        ctx->thread->sys_ns[nr] += took;
         if (took >= 100000) {
             struct pinguin_thread *t = ctx->thread;
             unsigned k = t->recent_calls_at++ % (sizeof(t->recent_calls) / sizeof(t->recent_calls[0]));
@@ -610,9 +612,35 @@ void pinguin_native_memory_report(void) {
 
 struct cpu_use { int tid; char name[16]; uint64_t ns; };
 
+_Static_assert(sizeof(((struct pinguin_thread *)0)->sys_ns) / sizeof(uint64_t) == MAX_SYSCALL, "one count per call");
+
+// A thread's three system calls that took the most time since the last report, then counted again from zero: what a
+// thread that uses little of a core waits in (People Playground's loading thread and main thread, both mostly waiting).
+static void thread_calls(struct pinguin_thread *t, char *out, size_t cap) {
+    int best[3] = {-1, -1, -1};
+    for (int nr = 0; nr < MAX_SYSCALL; nr++) {
+        if (!t->sys_calls[nr]) continue;
+        for (int k = 0; k < 3; k++) {
+            if (best[k] >= 0 && t->sys_ns[nr] <= t->sys_ns[best[k]]) continue;
+            memmove(&best[k + 1], &best[k], (2 - (size_t)k) * sizeof(best[0]));
+            best[k] = nr;
+            break;
+        }
+    }
+    size_t n = 0;
+    out[0] = 0;
+    for (int k = 0; k < 3 && best[k] >= 0 && n + 64 < cap; k++)
+        n += (size_t)snprintf(out + n, cap - n, "%s%s %u x, %llu ms", k ? "; " : "",
+                              names[best[k]] ? names[best[k]] : "?", t->sys_calls[best[k]],
+                              (unsigned long long)(t->sys_ns[best[k]] / 1000000));
+    memset(t->sys_calls, 0, sizeof(t->sys_calls));
+    memset(t->sys_ns, 0, sizeof(t->sys_ns));
+}
+
 static void report_proc(struct pinguin_proc *p, void *arg) {
     uint64_t elapsed = *(const uint64_t *)arg;
     struct cpu_use top[8] = {{0}};
+    char calls[8][200] = {{0}};
     uint64_t all = 0;
     pthread_mutex_lock(&p->lock);
     for (struct pinguin_thread *t = p->threads; t; t = t->next) {
@@ -626,10 +654,15 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
         for (int k = 0; k < 8; k++) {
             if (used <= top[k].ns) continue;
             memmove(&top[k + 1], &top[k], (7 - (size_t)k) * sizeof(top[0]));
+            memmove(&calls[k + 1], &calls[k], (7 - (size_t)k) * sizeof(calls[0]));
             top[k] = (struct cpu_use){t->tid, {0}, used};
             memcpy(top[k].name, t->name, sizeof(top[k].name));
+            thread_calls(t, calls[k], sizeof(calls[k]));
             break;
         }
+        // Counted from zero again for every thread, listed or not.
+        memset(t->sys_calls, 0, sizeof(t->sys_calls));
+        memset(t->sys_ns, 0, sizeof(t->sys_ns));
     }
     pthread_mutex_unlock(&p->lock);
     if (!elapsed || all * 100 / elapsed < 5) return;  // first call, or idle
@@ -641,6 +674,10 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
                       top[k].tid, (unsigned long long)(top[k].ns * 100 / elapsed));
     if (line[n - 1] == ',') line[n - 1] = 0;
     pinguin_log(p, "%s", line);
+    for (int k = 0; k < 8 && top[k].ns * 100 / elapsed >= 3; k++)
+        if (calls[k][0])
+            pinguin_log(p, "threads pid %d: %s (%d) spent the most in %s", p->pid, top[k].name[0] ? top[k].name : "?",
+                        top[k].tid, calls[k]);
 }
 
 void pinguin_native_thread_report(void) {

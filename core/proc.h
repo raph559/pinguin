@@ -129,6 +129,9 @@ struct pinguin_thread {
     // Its last system calls of 0.1 ms or more, for the stall report: what a thread slow to show a frame waited in.
     struct { uint64_t began_ns, took_ns; uint32_t nr; } recent_calls[128];
     uint32_t recent_calls_at;
+    // Its system calls since the last thread report, by number: how many, and how long they took (core/syscall.c).
+    uint32_t sys_calls[512];
+    uint64_t sys_ns[512];
     bool parked;           // stopped while its process forks
     uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list
     char name[16];          // prctl(PR_SET_NAME): Java names its threads ("Server thread")
