@@ -234,6 +234,13 @@ typedef NS_ENUM(int, TouchGesture) {
     // A two-finger gesture's wheel steps up and down, and its fingers' distance at the start, least, most and last:
     // logged once when it ends, to tell a game's zoom from steps lost on one side.
     unsigned _pinchUps, _pinchDowns;
+    // Wheel steps waiting to go (up positive), sent one every WheelPace at the fingers' last midpoint; and when each of
+    // a gesture's steps came, for the log.
+    int _wheelQueue;
+    CGPoint _wheelAt;
+    dispatch_source_t _wheelTimer;
+    CFTimeInterval _stepTimes[512];
+    unsigned _stepCount;
     CGFloat _pinchStart, _pinchLeast, _pinchMost, _pinchApart;
     CFTimeInterval _secondAt;  // when the second finger landed
     CGPoint _aim;              // where the first finger landed: a two-finger tap right-clicks there
@@ -2424,6 +2431,7 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
             [self hoverAt:_gestureStart];
             _pinchLast = distance(a, b);
             _pinchUps = _pinchDowns = 0;
+            _stepCount = 0;
             _pinchStart = _pinchLeast = _pinchMost = _pinchApart = _pinchLast;
             _secondAt = CACurrentMediaTime();
         }
@@ -2461,12 +2469,12 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         if (_pinchLast > 0) {
             while (apart > _pinchLast + step) {
                 _pinchUps++;
-                [self wheelStep:8 at:mid];
+                [self queueWheel:1 at:mid];
                 _pinchLast += step;
             }
             while (apart < _pinchLast - step) {
                 _pinchDowns++;
-                [self wheelStep:16 at:mid];
+                [self queueWheel:-1 at:mid];
                 _pinchLast -= step;
             }
         }
@@ -2503,13 +2511,20 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
             break;
         }
         if ((_gesture == GestureTwo || _gesture == GestureCamera) && _pinchStart > 0) {
+            // What is still waiting goes on for at most WheelTail steps: a pinch's last steps, not a long run after it.
+            int queued = _wheelQueue, dropped = 0;
+            if (abs(_wheelQueue) > WheelTail) {
+                dropped = abs(_wheelQueue) - WheelTail;
+                _wheelQueue = _wheelQueue > 0 ? WheelTail : -WheelTail;
+            }
             [self note:[NSString stringWithFormat:@"PINGUIN input: pinch ended (%@): %u wheel step(s) up, %u down; fingers "
-                                                  @"%.0f pt apart at the start, %.0f least, %.0f most, %.0f last",
+                                                  @"%.0f pt apart at the start, %.0f least, %.0f most, %.0f last; %@; "
+                                                  @"%d step(s) still queued, %d dropped",
                                                   cancelled ? @"cancelled" : _fingers.count > touches.count
                                                                                  ? @"one finger lifted"
                                                                                  : @"lifted",
                                                   _pinchUps, _pinchDowns, _pinchStart, _pinchLeast, _pinchMost,
-                                                  _pinchApart]];
+                                                  _pinchApart, [self stepTiming], abs(queued), dropped]];
             _pinchStart = 0;
         }
         if (_gesture != GestureNone) _gesture = GestureDone;
@@ -2524,6 +2539,55 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
 // zoomed out more than in); at 12 % a pinch came in a few visible jumps.
 - (CGFloat)pinchStep {
     return MAX(10, MIN(self.bounds.size.width, self.bounds.size.height) * 0.03);
+}
+
+// A pinch's wheel steps go one every WheelPace, not as its fingers make them: fingers closing speed up at the end, and
+// the several steps one move then made came as a burst, which many games turn into a faster zoom (zooming out started
+// slow and ended in a rush, in most games). Steps either way cancel each other in the queue.
+static const CFTimeInterval WheelPace = 0.030;
+static const int WheelTail = 5;
+
+- (void)queueWheel:(int)direction at:(CGPoint)p {
+    if (_stepCount < sizeof(_stepTimes) / sizeof(_stepTimes[0])) _stepTimes[_stepCount++] = CACurrentMediaTime();
+    _wheelQueue += direction;
+    _wheelAt = p;
+    if (_wheelTimer) return;
+    _wheelTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(_wheelTimer, DISPATCH_TIME_NOW, (uint64_t)(WheelPace * NSEC_PER_SEC),
+                              (uint64_t)(0.002 * NSEC_PER_SEC));
+    __weak Screen *weak = self;
+    dispatch_source_set_event_handler(_wheelTimer, ^{
+        Screen *s = weak;
+        if (!s) return;
+        if (!s->_wheelQueue) {
+            dispatch_source_cancel(s->_wheelTimer);
+            s->_wheelTimer = nil;
+            return;
+        }
+        int sign = s->_wheelQueue > 0 ? 1 : -1;
+        s->_wheelQueue -= sign;
+        [s wheelStep:sign > 0 ? 8 : 16 at:s->_wheelAt];
+    });
+    dispatch_resume(_wheelTimer);
+}
+
+// When a gesture's steps came: the most in any 100 ms, and how many a second in its first and last third.
+- (NSString *)stepTiming {
+    if (_stepCount < 2) return @"steps too few to time";
+    unsigned most = 0;
+    for (unsigned i = 0, j = 0; i < _stepCount; i++) {
+        while (_stepTimes[i] - _stepTimes[j] > 0.1) j++;
+        most = MAX(most, i - j + 1);
+    }
+    CFTimeInterval begin = _stepTimes[0], span = _stepTimes[_stepCount - 1] - begin;
+    if (span <= 0) return [NSString stringWithFormat:@"%u step(s) at once", _stepCount];
+    unsigned first = 0, last = 0;
+    for (unsigned i = 0; i < _stepCount; i++) {
+        if (_stepTimes[i] - begin < span / 3) first++;
+        if (_stepTimes[i] - begin > span * 2 / 3) last++;
+    }
+    return [NSString stringWithFormat:@"steps over %.2f s, at most %u in 100 ms, %.0f a second in the first third, %.0f "
+                                      @"in the last", span, most, first / (span / 3), last / (span / 3)];
 }
 
 // Where the middle button is let go: the two fingers' midpoint, or the last place sent when one already lifted.
