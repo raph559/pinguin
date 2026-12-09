@@ -1,6 +1,8 @@
 // A controller paired with the iPhone drives the guest's controller (/dev/input/event0).
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
+#include "pinguin.h"
 
 // Watches for controllers and forwards their state. Safe to call again.
 void pinguin_gamepad_start(void);
@@ -21,6 +23,20 @@ void pinguin_gamepad_set_guest_pad(bool offered);
 // Whether a game's rumble plays (on at start): on the controller's motors, or on the phone's Taptic Engine when the
 // controller in use has none iOS drives or there is no controller. Needs CoreHaptics linked.
 void pinguin_gamepad_set_rumble(bool on);
+// The app's on-screen controller, as a second controller beside a physical one; NULL when there is none (the controls
+// hidden). Main thread, at each change. The guest's controller is the two merged: buttons either holds, each stick the
+// one farther from its centre, each trigger the higher, the d-pad per axis the one not centred (the physical one when
+// both are off centre). It goes where a physical controller's state goes: to the guest's controller, or through the
+// keyboard and mouse mapping (with the same layouts) when no program reads the controller or the game has no
+// controller support; its Home goes to the guide handler. pinguin_gamepad_release and the other releases let it go,
+// and the app sends it again at its next change; a controller connecting or going leaves it. No listener call.
+void pinguin_gamepad_set_onscreen(const pinguin_native_gamepad *state);
+// X keys (by keysym) and mouse buttons (1 left, 2 middle, 3 right; 4 and 5 one wheel step per press) the on-screen
+// controls hold under the player's own mapping. Main thread. A key or button the controller's mapping also holds stays
+// down until both let it go; the stuck-button watchdog leaves a button held here alone; the releases let these go too.
+// 0, or -1 when X took nothing (no session, or no key for the keysym).
+int pinguin_gamepad_onscreen_key(uint32_t keysym, bool down);
+int pinguin_gamepad_onscreen_button(int button, bool down);
 
 #ifdef __OBJC__
 @class GCExtendedGamepad, GCControllerElement;

@@ -43,6 +43,10 @@ static Output outputs[OUTPUTS] = {
     [B_MIDDLE] = {BUTTON, 2}, [B_RIGHT] = {BUTTON, 3}, [WHEEL_UP] = {WHEEL, 4}, [WHEEL_DOWN] = {WHEEL, 5}};
 
 static GCExtendedGamepad *active_pad;
+static pinguin_native_gamepad phys;         // the physical controller's last state (all zero without one)
+static pinguin_native_gamepad screen_pad;   // the app's on-screen controller (pinguin_gamepad_set_onscreen)
+static bool screen_on;                 // the app shows one
+static bool phys_home;                 // the physical Home button, for its log lines
 static bool guest_input = true;        // the controller drives the guest (else only the app reads it)
 static bool guest_pad = true;          // the game may read the controller itself (pinguin_gamepad_set_guest_pad)
 static void (^note)(NSString *line);   // the session log (pinguin_gamepad_set_log)
@@ -98,12 +102,57 @@ void pinguin_gamepad_set_touch_hooks(bool (*is_touch_down)(void), void (*release
 
 static bool screen_touch_down(void) { return touch_down_hook && touch_down_hook(); }
 
+// The X keys and mouse buttons held, and by whom: the mapping's outputs and the app's on-screen controls. One goes down
+// in X when the first holds it and up once the last lets it go. A press X refused leaves it as it was, to be tried
+// again.
+typedef struct { int kind; uint32_t code; bool mapped; int app; } Hold;
+static Hold holds[64];
+static int nholds;
+
+static int x_send(int kind, uint32_t code, bool down) {
+    return kind == KEY ? pinguin_native_x11_key(code, down) : pinguin_native_x11_button((int)code, down);
+}
+
+static Hold *hold_for(int kind, uint32_t code) {
+    for (int i = 0; i < nholds; i++)
+        if (holds[i].kind == kind && holds[i].code == code) return &holds[i];
+    if (nholds == (int)(sizeof(holds) / sizeof(holds[0]))) return NULL;
+    holds[nholds] = (Hold){kind, code, false, 0};
+    return &holds[nholds++];
+}
+
+static int hold_set(int kind, uint32_t code, bool by_app, bool down) {
+    Hold *h = hold_for(kind, code);
+    if (!h) return x_send(kind, code, down);
+    Hold before = *h;
+    if (by_app) h->app = down ? h->app + 1 : h->app > 0 ? h->app - 1 : 0;
+    else h->mapped = down;
+    bool was = before.mapped || before.app > 0, is = h->mapped || h->app > 0;
+    if (was == is) return 0;
+    int r = x_send(kind, code, is);
+    if (r != 0 && is) *h = before;
+    return r;
+}
+
+static bool app_holds(int kind, uint32_t code) {
+    for (int i = 0; i < nholds; i++)
+        if (holds[i].kind == kind && holds[i].code == code) return holds[i].app > 0;
+    return false;
+}
+
+static void release_app_holds(void) {
+    for (int i = 0; i < nholds; i++) {
+        if (!holds[i].app) continue;
+        holds[i].app = 0;
+        if (!holds[i].mapped) x_send(holds[i].kind, holds[i].code, false);
+    }
+}
+
 static void set_output(int which, bool down) {
     Output *o = &outputs[which];
     if (o->down == down) return;
     int r = 0;
-    if (o->kind == KEY) r = pinguin_native_x11_key(o->code, down);
-    else if (o->kind == BUTTON) r = pinguin_native_x11_button((int)o->code, down);
+    if (o->kind == KEY || o->kind == BUTTON) r = hold_set(o->kind, o->code, false, down);
     else if (down) {  // a wheel step per press
         r = pinguin_native_x11_button((int)o->code, 1);
         pinguin_native_x11_button((int)o->code, 0);
@@ -225,8 +274,13 @@ static void compute_want(bool want[OUTPUTS]) {
     want[K_RIGHT] |= last.hat_x > 0;
 }
 
+static bool button_held(int button) {
+    int which = button == 1 ? B_LEFT : button == 2 ? B_MIDDLE : B_RIGHT;
+    return outputs[which].down || app_holds(BUTTON, (uint32_t)button);
+}
+
 static bool mouse_button_held(void) {
-    return outputs[B_LEFT].down || outputs[B_RIGHT].down || outputs[B_MIDDLE].down;
+    return button_held(1) || button_held(2) || button_held(3);
 }
 
 static void switch_layout(int captured, const char *reason, int mask) {
@@ -236,8 +290,8 @@ static void switch_layout(int captured, const char *reason, int mask) {
     // When entering captured gameplay, defensively release primary mouse buttons in X11 in case a menu click
     // crossed the XGrabPointer boundary without its release clearing the XTEST device.
     if (captured) {
-        pinguin_native_x11_button(1, 0);
-        pinguin_native_x11_button(3, 0);
+        if (!app_holds(BUTTON, 1)) pinguin_native_x11_button(1, 0);
+        if (!app_holds(BUTTON, 3)) pinguin_native_x11_button(3, 0);
     }
     // Any action/click still held from the old layout (e.g. A or RT used to click a menu button) must be released
     // before firing in the new layout, so exiting a menu never sticks left-click or triggers an accidental jump.
@@ -297,7 +351,7 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
             uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             bool touch_now = screen_touch_down();
             if (mask >= 0) {
-                if ((mask & 0x0100) && !outputs[B_LEFT].down && !touch_now &&
+                if ((mask & 0x0100) && !button_held(1) && !touch_now &&
                     (t - last_b1_edge_ns) > 120000000ull) {
                     fprintf(stderr, "gamepad: WATCHDOG X11 button1 stuck (mask=0x%x layout=%d rt=%u A=%d tp=%d) -> releasing\n",
                             mask, layout_captured, last.rt, !!(last.buttons & PINGUIN_PAD_A), touch_click);
@@ -305,7 +359,7 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
                     if (release_touch_hook) release_touch_hook();
                     last_b1_edge_ns = t;
                 }
-                if ((mask & 0x0400) && !outputs[B_RIGHT].down && !touch_now &&
+                if ((mask & 0x0400) && !button_held(3) && !touch_now &&
                     (t - last_b3_edge_ns) > 120000000ull) {
                     fprintf(stderr, "gamepad: WATCHDOG X11 button3 stuck (mask=0x%x layout=%d lt=%u) -> releasing\n",
                             mask, layout_captured, last.lt);
@@ -343,7 +397,7 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
 }
 
 static void update_watch_timer(void) {
-    bool need = active_pad != nil;
+    bool need = active_pad != nil || screen_on;
     if (need && !watch_timer) {
         watch_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(watch_timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 15 * NSEC_PER_MSEC);
@@ -397,40 +451,28 @@ static void follow_touchpad(GCExtendedGamepad *pad) {
     touching = now;
 }
 
-static void forward(GCExtendedGamepad *pad) {
-    if (active_pad && pad != active_pad) return;
-    pinguin_native_gamepad state = {0};
-    struct { GCControllerButtonInput *button; uint32_t bit; } buttons[] = {
-        {pad.buttonA, PINGUIN_PAD_A}, {pad.buttonB, PINGUIN_PAD_B}, {pad.buttonX, PINGUIN_PAD_X}, {pad.buttonY, PINGUIN_PAD_Y},
-        {pad.leftShoulder, PINGUIN_PAD_LB}, {pad.rightShoulder, PINGUIN_PAD_RB}, {pad.buttonOptions, PINGUIN_PAD_BACK},
-        {pad.buttonMenu, PINGUIN_PAD_START}, {pad.buttonHome, PINGUIN_PAD_GUIDE}, {pad.leftThumbstickButton, PINGUIN_PAD_LS},
-        {pad.rightThumbstickButton, PINGUIN_PAD_RS}};
-    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
-        if (buttons[i].button.isPressed) state.buttons |= buttons[i].bit;
-    state.lx = (int16_t)(pad.leftThumbstick.xAxis.value * 32767);
-    state.ly = (int16_t)(-pad.leftThumbstick.yAxis.value * 32767);
-    state.rx = (int16_t)(pad.rightThumbstick.xAxis.value * 32767);
-    state.ry = (int16_t)(-pad.rightThumbstick.yAxis.value * 32767);
-    state.lt = (uint8_t)(pad.leftTrigger.value * 255);
-    state.rt = (uint8_t)(pad.rightTrigger.value * 255);
-    state.hat_x = (int8_t)(pad.dpad.right.isPressed - pad.dpad.left.isPressed);
-    state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
-    // With a guide handler the Home button is the app's, in a game too.
+// The guest's controller: the physical one merged with the app's on-screen one (pinguin_gamepad_set_onscreen).
+static int16_t centred_less(int16_t a, int16_t b) { return a ? a : b; }
+
+static pinguin_native_gamepad merged(void) {
+    pinguin_native_gamepad m = phys;
+    if (!screen_on) return m;
+    const pinguin_native_gamepad *s = &screen_pad;
+    m.buttons |= s->buttons;
+    if (hypot(s->lx, s->ly) > hypot(m.lx, m.ly)) { m.lx = s->lx; m.ly = s->ly; }
+    if (hypot(s->rx, s->ry) > hypot(m.rx, m.ry)) { m.rx = s->rx; m.ry = s->ry; }
+    m.lt = MAX(m.lt, s->lt);
+    m.rt = MAX(m.rt, s->rt);
+    m.hat_x = (int8_t)centred_less(m.hat_x, s->hat_x);
+    m.hat_y = (int8_t)centred_less(m.hat_y, s->hat_y);
+    return m;
+}
+
+// Sends the merged controller on: to the guide handler for Home, then to the guest's controller or through the
+// keyboard and mouse mapping. pad is the physical one that changed, for its touchpad, or nil.
+static void feed(GCExtendedGamepad *pad) {
+    pinguin_native_gamepad state = merged();
     bool guide = (state.buttons & PINGUIN_PAD_GUIDE) != 0;
-    if (guide != guide_down) {
-        // Each press is logged with what the app asked of iOS for the button and what iOS applies: when iOS opens its
-        // Games app instead, this tells whether the press reached the app at all. Its length tells a short press from
-        // a long one, which iOS may take for another gesture; after it the buttons are asked of iOS again.
-        double now = CACurrentMediaTime();
-        char held[48] = "";
-        if (guide) home_down_at = now;
-        else if (home_down_at) snprintf(held, sizeof(held), ", held %.2f s", now - home_down_at);
-        fprintf(stderr, "gamepad: Home %s (%s)%s, system gesture asked %ld, bound to one %s, %s\n", guide ? "down" : "up",
-                guide_handler ? "the app's guide handler takes it" : "no guide handler: the guest gets it", held,
-                (long)pad.buttonHome.preferredSystemGestureState,
-                pad.buttonHome.boundToSystemGesture ? "yes" : "no", since().UTF8String);
-        if (!guide && pad.controller) refuse_system_gestures(pad.controller);
-    }
     if (guide_handler) {
         state.buttons &= ~PINGUIN_PAD_GUIDE;
         if (guide != guide_down) {
@@ -447,7 +489,7 @@ static void forward(GCExtendedGamepad *pad) {
     if (state.lt < lt_rest) lt_rest = state.lt;
     rt_down = trigger_past(rt_down, state.rt, rt_rest);
     lt_down = trigger_past(lt_down, state.lt, lt_rest);
-    follow_touchpad(pad);
+    if (pad) follow_touchpad(pad);
     int readers = pinguin_native_gamepad_readers();
     bool wanted = readers == 0 || !guest_pad;
     if (wanted != mapping && note)
@@ -469,10 +511,58 @@ static void forward(GCExtendedGamepad *pad) {
     }
 }
 
+static void forward(GCExtendedGamepad *pad) {
+    if (active_pad && pad != active_pad) return;
+    pinguin_native_gamepad state = {0};
+    struct { GCControllerButtonInput *button; uint32_t bit; } buttons[] = {
+        {pad.buttonA, PINGUIN_PAD_A}, {pad.buttonB, PINGUIN_PAD_B}, {pad.buttonX, PINGUIN_PAD_X}, {pad.buttonY, PINGUIN_PAD_Y},
+        {pad.leftShoulder, PINGUIN_PAD_LB}, {pad.rightShoulder, PINGUIN_PAD_RB}, {pad.buttonOptions, PINGUIN_PAD_BACK},
+        {pad.buttonMenu, PINGUIN_PAD_START}, {pad.buttonHome, PINGUIN_PAD_GUIDE}, {pad.leftThumbstickButton, PINGUIN_PAD_LS},
+        {pad.rightThumbstickButton, PINGUIN_PAD_RS}};
+    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
+        if (buttons[i].button.isPressed) state.buttons |= buttons[i].bit;
+    state.lx = (int16_t)(pad.leftThumbstick.xAxis.value * 32767);
+    state.ly = (int16_t)(-pad.leftThumbstick.yAxis.value * 32767);
+    state.rx = (int16_t)(pad.rightThumbstick.xAxis.value * 32767);
+    state.ry = (int16_t)(-pad.rightThumbstick.yAxis.value * 32767);
+    state.lt = (uint8_t)(pad.leftTrigger.value * 255);
+    state.rt = (uint8_t)(pad.rightTrigger.value * 255);
+    state.hat_x = (int8_t)(pad.dpad.right.isPressed - pad.dpad.left.isPressed);
+    state.hat_y = (int8_t)(pad.dpad.down.isPressed - pad.dpad.up.isPressed);
+    // With a guide handler the Home button is the app's, in a game too.
+    bool guide = (state.buttons & PINGUIN_PAD_GUIDE) != 0;
+    if (guide != phys_home) {
+        phys_home = guide;
+        // Each press is logged with what the app asked of iOS for the button and what iOS applies: when iOS opens its
+        // Games app instead, this tells whether the press reached the app at all. Its length tells a short press from
+        // a long one, which iOS may take for another gesture; after it the buttons are asked of iOS again.
+        double now = CACurrentMediaTime();
+        char held[48] = "";
+        if (guide) home_down_at = now;
+        else if (home_down_at) snprintf(held, sizeof(held), ", held %.2f s", now - home_down_at);
+        fprintf(stderr, "gamepad: Home %s (%s)%s, system gesture asked %ld, bound to one %s, %s\n", guide ? "down" : "up",
+                guide_handler ? "the app's guide handler takes it" : "no guide handler: the guest gets it", held,
+                (long)pad.buttonHome.preferredSystemGestureState,
+                pad.buttonHome.boundToSystemGesture ? "yes" : "no", since().UTF8String);
+        if (!guide && pad.controller) refuse_system_gestures(pad.controller);
+    }
+    phys = state;
+    feed(pad);
+}
+
+// The controllers as they are now, sent on again (after a setting changed).
+static void refeed(void) {
+    if (active_pad) forward(active_pad);
+    else if (screen_on) feed(nil);
+}
+
 static void release_on_main(void) {
     pinguin_native_gamepad released = {0};
     pinguin_native_set_gamepad(&released);
     last = released;
+    phys = released;
+    screen_pad = released;  // the app sends its state again at its next change
+    phys_home = false;
     rt_down = lt_down = false;
     free_streak = 0;
     pending_cursor_probe = false;
@@ -480,6 +570,7 @@ static void release_on_main(void) {
     touching = false;
     memset(latched, 0, sizeof(latched));
     release_all();
+    release_app_holds();
     // Defensively release primary mouse buttons in X11 in case a grab transition swallowed a release.
     pinguin_native_x11_button(1, 0);
     pinguin_native_x11_button(3, 0);
@@ -497,8 +588,8 @@ static void session_opened_on_main(void) {
     b1_log_count = 0;
     seen_cursor_changes = pinguin_native_x11_cursor_changes();
     last_probe_ns = 0;
-    if (active_pad) {
-        forward(active_pad);
+    if (active_pad || screen_on) {
+        refeed();
         if (mapping) probe_pointer(true, false, "session-open");
     }
 }
@@ -656,7 +747,7 @@ void pinguin_gamepad_set_guest_input(bool on) {
         guest_input = on;
         fprintf(stderr, "gamepad: %s\n", on ? "drives the guest again" : "no longer drives the guest");
         if (!on) release_on_main();
-        else if (active_pad) forward(active_pad);
+        else refeed();
     });
 }
 
@@ -668,7 +759,7 @@ void pinguin_gamepad_set_guest_pad(bool offered) {
             note([NSString stringWithFormat:@"PINGUIN gamepad: the game %@", offered ? @"may read the controller"
                                                                                   : @"has no controller support: the "
                                                                                     @"controller stays the keyboard and mouse"]);
-        if (active_pad) forward(active_pad);
+        refeed();
     });
 }
 
@@ -681,9 +772,39 @@ void pinguin_gamepad_set_guide_handler(void (^handler)(bool pressed)) {
     void (^copied)(bool) = [handler copy];
     on_main(^{
         guide_handler = copied;
-        guide_down = active_pad && active_pad.buttonHome.isPressed;
-        if (active_pad) forward(active_pad);  // a Home button held for the guest is let go there
+        guide_down = (merged().buttons & PINGUIN_PAD_GUIDE) != 0;
+        refeed();  // a Home button held for the guest is let go there
     });
+}
+
+void pinguin_gamepad_set_onscreen(const pinguin_native_gamepad *state) {
+    pinguin_native_gamepad copy = state ? *state : (pinguin_native_gamepad){0};
+    bool on = state != NULL;
+    on_main(^{
+        screen_on = on;
+        screen_pad = copy;
+        update_watch_timer();
+        feed(active_pad);
+    });
+}
+
+int pinguin_gamepad_onscreen_key(uint32_t keysym, bool down) {
+    return hold_set(KEY, keysym, true, down);
+}
+
+int pinguin_gamepad_onscreen_button(int button, bool down) {
+    if (button == 4 || button == 5) {
+        if (!down) return 0;
+        int r = pinguin_native_x11_button(button, 1);
+        pinguin_native_x11_button(button, 0);
+        return r;
+    }
+    if (button < 1 || button > 3) return -1;
+    int r = hold_set(BUTTON, (uint32_t)button, true, down);
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (button == 1) last_b1_edge_ns = now;
+    else if (button == 3) last_b3_edge_ns = now;
+    return r;
 }
 
 void pinguin_gamepad_set_listener(void (^listener)(GCExtendedGamepad *pad, GCControllerElement *element)) {
