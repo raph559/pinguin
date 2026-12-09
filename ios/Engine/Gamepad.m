@@ -47,6 +47,7 @@ static bool guest_input = true;        // the controller drives the guest (else 
 static bool guest_pad = true;          // the game may read the controller itself (pinguin_gamepad_set_guest_pad)
 static void (^note)(NSString *line);   // the session log (pinguin_gamepad_set_log)
 static bool guide_down;                // the Home button, as the guide handler last saw it
+static NSString *since(void);          // when a gamepad line came, for the log
 static void (^guide_handler)(bool pressed);
 static void (^pad_listener)(GCExtendedGamepad *pad, GCControllerElement *element);
 static bool mapping;                   // the controller is the keyboard and mouse now
@@ -417,10 +418,10 @@ static void forward(GCExtendedGamepad *pad) {
     if (guide != guide_down)
         // Each press is logged with what the app asked of iOS for the button and what iOS applies: when iOS opens its
         // Games app instead, this tells whether the press reached the app at all.
-        fprintf(stderr, "gamepad: Home %s (%s), system gesture asked %ld, bound to one %s\n", guide ? "down" : "up",
+        fprintf(stderr, "gamepad: Home %s (%s), system gesture asked %ld, bound to one %s, %s\n", guide ? "down" : "up",
                 guide_handler ? "the app's guide handler takes it" : "no guide handler: the guest gets it",
                 (long)pad.buttonHome.preferredSystemGestureState,
-                pad.buttonHome.boundToSystemGesture ? "yes" : "no");
+                pad.buttonHome.boundToSystemGesture ? "yes" : "no", since().UTF8String);
     if (guide_handler) {
         state.buttons &= ~PINGUIN_PAD_GUIDE;
         if (guide != guide_down) {
@@ -690,6 +691,18 @@ void pinguin_gamepad_session_opened(void) {
 // asks for them; Linux programs read them as MODE and SELECT. Asked through the gamepad profile and the physical input
 // profile both, on connect and again shortly after and whenever the app comes back to the front: with the controller
 // connecting during a game, iOS opened its Games app on the PS button (build 154).
+// When the app was last made active and the controller in use connected (CACurrentMediaTime), for the Home lines: iOS
+// took the PS button for its Games app on every press until the app had gone to the back and come again after the
+// controller connected, then never (build 179). Each line says how long after both it came.
+static double activated_at, connected_at;
+
+static NSString *since(void) {
+    double now = CACurrentMediaTime();
+    return [NSString stringWithFormat:@"at %.1f s, %.1f s after the controller connected, %.1f s after the app was last "
+                                      @"made active", now, connected_at ? now - connected_at : -1.0,
+                                      activated_at ? now - activated_at : -1.0];
+}
+
 static void refuse_system_gestures(GCController *controller) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
     NSMutableArray *elements = [NSMutableArray array];
@@ -701,8 +714,13 @@ static void refuse_system_gestures(GCController *controller) {
         GCControllerButtonInput *button = physical[name];
         if (button) [elements addObject:button];
     }
-    for (GCControllerElement *element in elements)
+    // Set again when already set, through Enabled: if iOS passes the request on only when it changes, the same value
+    // set again does not reach it.
+    for (GCControllerElement *element in elements) {
+        if (element.preferredSystemGestureState == GCSystemGestureStateDisabled)
+            element.preferredSystemGestureState = GCSystemGestureStateEnabled;
         element.preferredSystemGestureState = GCSystemGestureStateDisabled;
+    }
 }
 
 static void watch(GCController *controller) {
@@ -725,9 +743,10 @@ static void watch(GCController *controller) {
     uint8_t init_lt = (uint8_t)(pad.leftTrigger.value * 255);
     rt_rest = init_rt < 120 ? init_rt : 0;
     lt_rest = init_lt < 120 ? init_lt : 0;
-    fprintf(stderr, "gamepad: connected \"%s\" (%s) pad=%s (init rt=%u lt=%u)\n",
+    connected_at = CACurrentMediaTime();
+    fprintf(stderr, "gamepad: connected \"%s\" (%s) pad=%s (init rt=%u lt=%u), %s\n",
             controller.vendorName.UTF8String ?: "?", controller.productCategory.UTF8String ?: "?",
-            NSStringFromClass(pad.class).UTF8String ?: "?", init_rt, init_lt);
+            NSStringFromClass(pad.class).UTF8String ?: "?", init_rt, init_lt, since().UTF8String);
     pad.valueChangedHandler = ^(GCExtendedGamepad *changed, GCControllerElement *element) {
         on_main(^{
             forward(changed);
@@ -747,11 +766,17 @@ void pinguin_gamepad_start(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) { watch(note.object); }];
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
-                                                     queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *note) {
-        for (GCController *controller in GCController.controllers) refuse_system_gestures(controller);
-    }];
+    // Made active, the app's and its scene's: what is asked of iOS then is what it kept on build 179.
+    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification,
+                                      UISceneWillEnterForegroundNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *note) {
+            if (![note.name isEqualToString:UISceneWillEnterForegroundNotification]) activated_at = CACurrentMediaTime();
+            for (GCController *controller in GCController.controllers) refuse_system_gestures(controller);
+            fprintf(stderr, "gamepad: %s: the Home, Share and Menu buttons asked of iOS again, %s\n",
+                    note.name.UTF8String, since().UTF8String);
+        }];
+    }
     [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidDisconnectNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) {
