@@ -2325,9 +2325,9 @@ static double wait_first(double total, int factor, double display) {
 // does on a touch screen; the finger left down then does nothing more. A second finger that lands before either makes
 // the pair a right click where the first finger landed when both lift soon without moving. Once they move, the pair works a camera as in a map: the middle button is held from where they
 // started and drags to their midpoint once it has moved 10 points (dragging a camera in most strategy and sandbox
-// games), and the pinch turns the wheel at the same time, a step up for each 6 % they spread, down for each 6 % they
-// close. A game zooms by a fixed amount for each step: at 12 % a pinch came in a few visible jumps (Hearts of Iron IV).
-static const CGFloat TouchSlop = 10, PinchStep = 1.06;
+// games), and the pinch turns the wheel at the same time: a step up each time they spread by pinchStep points, down
+// each time they close by as much.
+static const CGFloat TouchSlop = 10;
 static const CFTimeInterval TouchHold = 0.5, TwoFingerTap = 0.35, PressSettle = 0.05;
 
 static CGPoint midpoint(CGPoint a, CGPoint b) { return CGPointMake((a.x + b.x) / 2, (a.y + b.y) / 2); }
@@ -2448,7 +2448,8 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         _pinchApart = apart;
         _pinchLeast = MIN(_pinchLeast, apart);
         _pinchMost = MAX(_pinchMost, apart);
-        BOOL pinched = _pinchLast > 0 && (apart > _pinchLast * PinchStep || apart < _pinchLast / PinchStep);
+        CGFloat step = [self pinchStep];
+        BOOL pinched = _pinchLast > 0 && fabs(apart - _pinchLast) > step;
         BOOL moved = distance(mid, _gestureStart) > TouchSlop;
         if (_gesture == GestureTwo && (pinched || moved)) _gesture = GestureCamera;
         if (_gesture != GestureCamera) break;
@@ -2458,15 +2459,15 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
         }
         if (_buttons & 2) [self sendPoint:mid buttons:_buttons edge:NO];
         if (_pinchLast > 0) {
-            while (apart > _pinchLast * PinchStep) {
+            while (apart > _pinchLast + step) {
                 _pinchUps++;
                 [self wheelStep:8 at:mid];
-                _pinchLast *= PinchStep;
+                _pinchLast += step;
             }
-            while (apart < _pinchLast / PinchStep) {
+            while (apart < _pinchLast - step) {
                 _pinchDowns++;
                 [self wheelStep:16 at:mid];
-                _pinchLast /= PinchStep;
+                _pinchLast -= step;
             }
         }
         break;
@@ -2515,6 +2516,14 @@ static CGFloat distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.
     }
     for (UITouch *touch in touches) [_fingers removeObject:touch];
     if (!_fingers.count) _gesture = GestureNone;
+}
+
+// The fingers' travel for one wheel step: 3 % of the screen's short side (12 points on an iPhone), at least 10. A game
+// zooms by a fixed amount for each step. Steps by a ratio of the distance (6 %) came closer together as the fingers did,
+// so a pinch closing to the fingers touching sent about twice the steps of one spreading as far (Hearts of Iron IV
+// zoomed out more than in); at 12 % a pinch came in a few visible jumps.
+- (CGFloat)pinchStep {
+    return MAX(10, MIN(self.bounds.size.width, self.bounds.size.height) * 0.03);
 }
 
 // Where the middle button is let go: the two fingers' midpoint, or the last place sent when one already lifted.
