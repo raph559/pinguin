@@ -2,7 +2,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "pinguin.h"
+// By its place from here, so the header needs only its own folder on the include path, as the others here do.
+#include "../../include/pinguin.h"
 
 // Watches for controllers and forwards their state. Safe to call again.
 void pinguin_gamepad_start(void);
