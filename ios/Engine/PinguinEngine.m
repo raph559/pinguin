@@ -2629,22 +2629,48 @@ static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
         } else {
             // An X server of the check's own, on a display no session uses and nothing shows: glxinfo needs one.
             NSString *display = @"7";
-            NSString *socket = [root.path stringByAppendingFormat:@"/tmp/.X11-unix/X%@", display];
-            [NSFileManager.defaultManager removeItemAtPath:socket error:NULL];
+            // Guest AF_UNIX names live in the layer's table (core/sys_net.c), not in host files: the server is up once
+            // a connection to its name is accepted, as for the session's own server.
+            const char *x11Name = [@"/tmp/.X11-unix/X" stringByAppendingString:display].UTF8String;
             [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingFormat:@"/tmp/.X%@-lock", display]
                                                      error:NULL];
+            [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingPathComponent:@"tmp/.X11-unix"]
+                                    withIntermediateDirectories:YES attributes:nil error:NULL];
             NSMutableData *serverPid = [NSMutableData dataWithLength:sizeof(int)];
+            NSMutableArray<NSString *> *serverLines = [NSMutableArray array];
+            __block int serverStatus = 0;
+            __block BOOL serverEnded = NO;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                [self run:@[@"/opt/pinguin/Xtigervnc", [@":" stringByAppendingString:display], @"-geometry", @"64x64",
-                            @"-depth", @"24", @"-fp", @"built-ins", @"-SecurityTypes", @"None", @"-rfbport", @"-1",
-                            @"-nolisten", @"tcp"]
-                     root:root x18Raw:NO extraEnv:@[] directory:@"/home/deck" pid:(int *)serverPid.mutableBytes
-                     sink:^(NSString *line) { (void)line; }];
+                int status = [self run:@[@"/opt/pinguin/Xtigervnc", [@":" stringByAppendingString:display],
+                                         @"-geometry", @"64x64", @"-depth", @"24", @"-fp", @"built-ins",
+                                         @"-SecurityTypes", @"None", @"-rfbport", @"-1", @"-nolisten", @"tcp"]
+                                  root:root x18Raw:NO extraEnv:@[] directory:@"/home/deck"
+                                   pid:(int *)serverPid.mutableBytes
+                                  sink:^(NSString *line) { @synchronized (serverLines) { [serverLines addObject:line]; } }];
+                @synchronized (serverLines) { serverStatus = status; serverEnded = YES; }
             });
-            while (![NSFileManager.defaultManager fileExistsAtPath:socket] && deadline.timeIntervalSinceNow > 0)
+            int x11 = -1;
+            for (;;) {
+                x11 = pinguin_native_connect_unix(x11Name);
+                BOOL ended;
+                @synchronized (serverLines) { ended = serverEnded; }
+                if (x11 >= 0 || ended || deadline.timeIntervalSinceNow <= 0) break;
                 usleep(100 * 1000);
-            if (![NSFileManager.defaultManager fileExistsAtPath:socket]) {
-                failure = @"the check's X server did not start";
+            }
+            if (x11 >= 0) close(x11);
+            if (x11 < 0) {
+                NSArray<NSString *> *said;
+                BOOL ended;
+                int status;
+                @synchronized (serverLines) { said = [serverLines copy]; ended = serverEnded; status = serverStatus; }
+                failure = ended ? [NSString stringWithFormat:@"the check's X server exited with status %d", status]
+                                : [NSString stringWithFormat:@"the check's X server did not answer within %.0f s",
+                                                             DiagnosticLimit];
+                // Its own words, for the reason: the last lines are where Xorg says why it stops.
+                NSUInteger from = said.count > 30 ? said.count - 30 : 0;
+                for (NSUInteger i = from; i < said.count; i++)
+                    [self emit:[@"diagnostics: X server: " stringByAppendingString:said[i]]];
+                if (!said.count) [self emit:@"diagnostics: X server: no output"];
             } else {
                 // zink on KosmicKrisp, set up as the app's OpenGL sessions set it up.
                 NSArray<NSString *> *argv = [[@[@"/usr/bin/env"]
