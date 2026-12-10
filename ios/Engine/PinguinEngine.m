@@ -2523,6 +2523,14 @@ static void end_session(int sid) {
     if (pinguin_native_session_processes(sid) > 0) pinguin_native_signal_session(sid, 9);
 }
 
+// A failed check's program output, for the reason: its last 30 lines, as "diagnostics: <name>: <line>".
+- (void)emitLast:(NSArray<NSString *> *)lines as:(NSString *)name {
+    NSUInteger from = lines.count > 30 ? lines.count - 30 : 0;
+    for (NSUInteger i = from; i < lines.count; i++)
+        [self emit:[NSString stringWithFormat:@"diagnostics: %@: %@", name, lines[i]]];
+    if (!lines.count) [self emit:[NSString stringWithFormat:@"diagnostics: %@: no output", name]];
+}
+
 static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
     for (NSString *line in lines)
         if ([line hasPrefix:prefix]) return line;
@@ -2643,7 +2651,10 @@ static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                 int status = [self run:@[@"/opt/pinguin/Xtigervnc", [@":" stringByAppendingString:display],
                                          @"-geometry", @"64x64", @"-depth", @"24", @"-fp", @"built-ins",
-                                         @"-SecurityTypes", @"None", @"-rfbport", @"-1", @"-nolisten", @"tcp"]
+                                         // Without an RFB port or path, Xtigervnc stops as it starts ("No path or
+                                         // port configured for incoming connections"): a path nothing connects to.
+                                         @"-SecurityTypes", @"None", @"-rfbport", @"-1",
+                                         @"-rfbunixpath", @"/tmp/.pinguin-check-screen", @"-nolisten", @"tcp"]
                                   root:root x18Raw:NO extraEnv:@[] directory:@"/home/deck"
                                    pid:(int *)serverPid.mutableBytes
                                   sink:^(NSString *line) { @synchronized (serverLines) { [serverLines addObject:line]; } }];
@@ -2666,11 +2677,7 @@ static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
                 failure = ended ? [NSString stringWithFormat:@"the check's X server exited with status %d", status]
                                 : [NSString stringWithFormat:@"the check's X server did not answer within %.0f s",
                                                              DiagnosticLimit];
-                // Its own words, for the reason: the last lines are where Xorg says why it stops.
-                NSUInteger from = said.count > 30 ? said.count - 30 : 0;
-                for (NSUInteger i = from; i < said.count; i++)
-                    [self emit:[@"diagnostics: X server: " stringByAppendingString:said[i]]];
-                if (!said.count) [self emit:@"diagnostics: X server: no output"];
+                [self emitLast:said as:@"X server"];
             } else {
                 // zink on KosmicKrisp, set up as the app's OpenGL sessions set it up.
                 NSArray<NSString *> *argv = [[@[@"/usr/bin/env"]
@@ -2688,8 +2695,23 @@ static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
                 renderer = value(@"OpenGL renderer string:");
                 version = value(@"OpenGL version string:") ?: value(@"OpenGL core profile version string:");
                 if (late) failure = [NSString stringWithFormat:@"no answer within %.0f s", DiagnosticLimit];
-                else if (!renderer || !version)
-                    failure = lines.lastObject ?: [NSString stringWithFormat:@"glxinfo exited with status %d", status];
+                else if (!renderer || !version) {
+                    // The layer's own "pid N (...) exits with status" comes last: the program's reason is before it.
+                    NSString *reason = nil;
+                    @synchronized (lines) {
+                        for (NSString *line in lines.reverseObjectEnumerator)
+                            if (![line hasPrefix:@"pid "] && line.length) { reason = line; break; }
+                    }
+                    failure = [NSString stringWithFormat:@"glxinfo exited with status %d%@", status >> 8 & 0xff,
+                                                         reason ? [@": " stringByAppendingString:reason] : @""];
+                }
+                if (failure) {
+                    NSArray<NSString *> *said;
+                    @synchronized (lines) { said = [lines copy]; }
+                    [self emitLast:said as:@"glxinfo"];
+                    @synchronized (serverLines) { said = [serverLines copy]; }
+                    [self emitLast:said as:@"X server"];
+                }
             }
             end_session(*(int *)serverPid.mutableBytes);
         }
