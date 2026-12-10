@@ -29,10 +29,10 @@ static const double AutoFirstWait = 15, AutoLongestWait = 120;
 // The generator's wide search and hold (FrameGen.h), on by default (registered by the app): the HUD menu's Made frames.
 NSString *const FrameGenWideKey = @"frameGenerationWide", *const FrameGenHoldKey = @"frameGenerationHold";
 NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp", @"FSR 1.0"};
-NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to 75%, then display stretch",
+NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to the screen's pixels",
                                          @"The display stretches the frame: no GPU work",
                                          @"Sharpened at render size, then display stretch",
-                                         @"AMD FSR 1.0 (EASU + RCAS) to 75%, then display stretch"};
+                                         @"AMD FSR 1.0 (EASU + RCAS) to the screen's pixels"};
 
 static _Atomic bool gScreenTouchDown;
 static __weak Screen *gActiveScreen;
@@ -483,16 +483,17 @@ typedef NS_ENUM(int, TouchGesture) {
 // scaler, which sharpens edges, unless the Scale button says linear or sharp (NSUserDefaults "upscaler" 1 or 2): the
 // frame then keeps its size in the drawable (copied, or sharpened: placeFrame:) and the display stretches it. MetalFX
 // needs iOS 16 and a frame the GPU can read in a shader.
-// Spatial upscalers (MetalFX and FSR 1.0) target at most 75% of the display's native pixels (1966x904 on iPhone 16
-// Pro: 44% fewer pixels written than 2622x1206, near-indistinguishable on a handheld screen, and the display stretches
-// the remaining 1.33x for free). Linear and Sharp keep the rendered size in the drawable.
+// Spatial upscalers (MetalFX and FSR 1.0) enlarge the frame to the view's own pixels, as DLSS does from its render
+// scale: a frame rendered at 77% (the Ultra Quality preset) is enlarged too. They stopped at 75% of the view (1966x904
+// on an iPhone 16 Pro) to write 44% fewer pixels, which left a frame of 77% or more to the display's stretch alone and
+// the others stretched by the display past 75%. Linear and Sharp keep the rendered size in the drawable.
 - (CGSize)outputFor:(unsigned)width height:(unsigned)height texture:(id<MTLTexture>)texture upscaler:(int)upscaler {
     CGSize same = CGSizeMake(width, height);
     // Not for the bench, whose frames compare from one device to another.
     if ((upscaler != UpscalerMetalFX && upscaler != UpscalerFSR) || atomic_load(&_unpaced) || self.benchFrameRate ||
         !(texture.usage & MTLTextureUsageShaderRead)) return same;
     uint64_t view = atomic_load(&_viewPixels);
-    double capW = (double)(view >> 32) * 0.75, capH = (double)(view & 0xffffffffu) * 0.75;
+    double capW = (double)(view >> 32), capH = (double)(view & 0xffffffffu);
     double k = MIN(capW / width, capH / height);
     if (k < 1.05) return same;
     if (upscaler == UpscalerFSR) {
@@ -2145,12 +2146,16 @@ static double wait_first(double total, int factor, double display) {
                                                     gpu_taken_gaps[1] / f, gpu_taken_gap_ns[1] / 1e6 / f,
                                                     gpu_taken_gaps[2] / f, gpu_taken_gap_ns[2] / 1e6 / f,
                                                     gpu_taken_gaps[3] / f, gpu_taken_gap_ns[3] / 1e6 / f];
+        // The size an upscaler enlarged the frames to, when it did (outputFor:).
+        NSString *enlarged = frames && !CGSizeEqualToSize(_outputSize, _directSize) && _outputSize.width > 0
+                             ? [NSString stringWithFormat:@" enlarged to %.0fx%.0f", _outputSize.width, _outputSize.height]
+                             : @"";
         NSString *line = [NSString stringWithFormat:@"PINGUIN screen: refreshed %.1f times/s; heat %@%@; %.1f frames/s "
-                                                    @"from the GPU at %.0fx%.0f, the GPU busy %.1f ms a frame (%.0f%% of "
+                                                    @"from the GPU at %.0fx%.0f%@, the GPU busy %.1f ms a frame (%.0f%% of "
                                                     @"the time, %.0f command buffers/s), the app's copy %.2f ms%@%@",
                                                     (_ticks - 1) / seconds, state >= 0 && state < 4 ? heat[state] : @"unknown",
                                                     info.lowPowerModeEnabled ? @", Low Power Mode on" : @"",
-                                                    frames / seconds, _directSize.width, _directSize.height,
+                                                    frames / seconds, _directSize.width, _directSize.height, enlarged,
                                                     per_frame, busy_ns / 1e7 / seconds,
                                                     buffers / seconds, frames ? copy_ns / 1e6 / (double)frames : 0.0, idle,
                                                     shown];

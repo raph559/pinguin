@@ -24,8 +24,8 @@ typedef enum { GenerationPerformance, GenerationBalanced, GenerationQuality, Gen
 extern NSString *const GenerationTitles[GenerationModes];
 // The generator's wide search and hold (FrameGen.h), on by default: the HUD menu's Made frames.
 extern NSString *const FrameGenWideKey, *const FrameGenHoldKey;
-// The Scale button's choices (NSUserDefaults "upscaler"): MetalFX spatial (capped at 75% of the display), the
-// display's own stretching, sharpening at render size, and AMD FSR 1.0 (EASU + RCAS, capped at 75% of the display).
+// The Scale button's choices (NSUserDefaults "upscaler"): MetalFX spatial (to the display's pixels), the
+// display's own stretching, sharpening at render size, and AMD FSR 1.0 (EASU + RCAS, to the display's pixels).
 enum { UpscalerMetalFX, UpscalerLinear, UpscalerSharp, UpscalerFSR, Upscalers };
 // Their names and what each costs, in the HUD menu.
 extern NSString *const ScaleNames[Upscalers];
