@@ -2531,8 +2531,9 @@ static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
 
 - (void)checkFEXWithDone:(void (^)(BOOL ok, NSString *detail, NSTimeInterval seconds))done {
     void (^reply)(BOOL, NSString *, NSTimeInterval) = [done copy];
-    NSDate *began = NSDate.date;
     dispatch_async(diagnostics_queue(), ^{
+        // From when the check starts, not when it was asked for: one waiting behind another keeps its whole time.
+        NSDate *began = NSDate.date;
         NSDate *deadline = [began dateByAddingTimeInterval:DiagnosticLimit];
         BOOL ok = NO;
         NSString *detail = nil;
@@ -2580,8 +2581,9 @@ static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
 - (void)vulkanDeviceWithDone:(void (^)(NSDictionary<NSString *, NSString *> *info, NSString *error,
                                        NSTimeInterval seconds))done {
     void (^reply)(NSDictionary<NSString *, NSString *> *, NSString *, NSTimeInterval) = [done copy];
-    NSDate *began = NSDate.date;
     dispatch_async(diagnostics_queue(), ^{
+        // From when the check starts, not when it was asked for: one waiting behind another keeps its whole time.
+        NSDate *began = NSDate.date;
         NSDate *deadline = [began dateByAddingTimeInterval:DiagnosticLimit];
         NSMutableDictionary<NSString *, NSString *> *info = [NSMutableDictionary dictionary];
         NSString *error = nil;
@@ -2616,8 +2618,9 @@ static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
 
 - (void)checkOpenGLWithDone:(void (^)(BOOL ok, NSString *renderer, NSString *version, NSTimeInterval seconds))done {
     void (^reply)(BOOL, NSString *, NSString *, NSTimeInterval) = [done copy];
-    NSDate *began = NSDate.date;
     dispatch_async(diagnostics_queue(), ^{
+        // From when the check starts, not when it was asked for: one waiting behind another keeps its whole time.
+        NSDate *began = NSDate.date;
         NSDate *deadline = [began dateByAddingTimeInterval:DiagnosticLimit];
         NSString *renderer = nil, *version = nil, *failure = nil;
         NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;

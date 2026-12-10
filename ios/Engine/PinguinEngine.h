@@ -239,9 +239,10 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // vulkaninfo through FEX's Vulkan thunk if FEX is installed (NativeVulkanTest.log).
 - (void)runVulkanTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
 // Diagnostics for an app's settings: each runs a small program in a session of its own beside whatever runs (Steam, a
-// game, or nothing), stops nothing, and takes at most about 20 s, past which it is killed and the check fails. done runs
-// on the main queue with the seconds it took; one line goes to the open log. They need the JIT authorised, and they run
-// one after another.
+// game, or nothing), stops nothing, and takes at most about 20 s from when it starts, past which it is killed and the
+// check fails. They run one after another; a check asked for while another runs starts, and counts its time, once that
+// one is over. done runs on the main queue with the seconds the check itself took; one line goes to the open log. They
+// need the JIT authorised.
 // FEX: an x86-64 program without libraries (selftest/x86hello.c) through FEX, with the session's FEXServer when one
 // runs, else one of its own that it ends. detail is the line the program wrote, or why it failed.
 - (void)checkFEXWithDone:(void (^)(BOOL ok, NSString *detail, NSTimeInterval seconds))done;
