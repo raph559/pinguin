@@ -594,6 +594,12 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
 
 - (int)run:(NSArray<NSString *> *)argv root:(NSURL *)root x18Raw:(BOOL)raw extraEnv:(NSArray<NSString *> *)extra
     directory:(NSString *)directory pid:(int *)pid {
+    return [self run:argv root:root x18Raw:raw extraEnv:extra directory:directory pid:pid sink:nil];
+}
+
+// With a sink, the program's lines go to it instead of the log.
+- (int)run:(NSArray<NSString *> *)argv root:(NSURL *)root x18Raw:(BOOL)raw extraEnv:(NSArray<NSString *> *)extra
+    directory:(NSString *)directory pid:(int *)pid sink:(void (^)(NSString *line))sink {
     int out[2];
     if (pipe(out)) return -1;
     dispatch_semaphore_t drained = dispatch_semaphore_create(0);
@@ -605,7 +611,8 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
             NSString *text = [[NSString alloc] initWithUTF8String:buffer] ?: @"(binary output)";
             NSString *trimmed = [text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
             if ([trimmed hasPrefix:@"PINGUIN "]) trimmed = [trimmed substringFromIndex:8];
-            [self emit:trimmed];
+            if (sink) sink(trimmed);
+            else [self emit:trimmed];
         }
         if (stream) fclose(stream);
         dispatch_semaphore_signal(drained);
@@ -2472,6 +2479,199 @@ static NSString *steam_logon_state(NSString *line) {
                   }
                      line:line
                    attach:attach];
+}
+
+// ---- Diagnostics: short checks an app runs from its settings beside whatever runs (Steam, a game), each program in a
+// session of its own, which is killed past the limit. They wait for nothing else and stop nothing else.
+
+static const NSTimeInterval DiagnosticLimit = 20;
+
+static dispatch_queue_t diagnostics_queue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("pinguin.diagnostics", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
+
+// Runs argv in a session of its own with its output into lines, and kills that session at deadline. The wait status;
+// *late says whether it was killed for the deadline.
+- (int)diagnose:(NSArray<NSString *> *)argv root:(NSURL *)root env:(NSArray<NSString *> *)env until:(NSDate *)deadline
+          lines:(NSMutableArray<NSString *> *)lines late:(BOOL *)late {
+    NSMutableData *pid = [NSMutableData dataWithLength:sizeof(int)];
+    __block BOOL finished = NO, killed = NO;
+    NSObject *guard = [NSObject new];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(deadline.timeIntervalSinceNow, 0.1) * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @synchronized (guard) {
+            if (finished) return;
+            killed = YES;
+            pinguin_native_signal_session(__atomic_load_n((int *)pid.mutableBytes, __ATOMIC_ACQUIRE), 9);
+        }
+    });
+    int status = [self run:argv root:root x18Raw:NO extraEnv:env directory:@"/home/deck" pid:(int *)pid.mutableBytes
+                      sink:^(NSString *line) { @synchronized (lines) { [lines addObject:line]; } }];
+    @synchronized (guard) { finished = YES; }
+    if (late) *late = killed;
+    return status;
+}
+
+// Ends a session the diagnostics started: SIGTERM, then SIGKILL after 2 s.
+static void end_session(int sid) {
+    if (sid <= 0) return;
+    pinguin_native_signal_session(sid, 15);
+    for (int i = 0; i < 20 && pinguin_native_session_processes(sid) > 0; i++) usleep(100 * 1000);
+    if (pinguin_native_session_processes(sid) > 0) pinguin_native_signal_session(sid, 9);
+}
+
+static NSString *line_starting(NSArray<NSString *> *lines, NSString *prefix) {
+    for (NSString *line in lines)
+        if ([line hasPrefix:prefix]) return line;
+    return nil;
+}
+
+- (void)checkFEXWithDone:(void (^)(BOOL ok, NSString *detail, NSTimeInterval seconds))done {
+    void (^reply)(BOOL, NSString *, NSTimeInterval) = [done copy];
+    NSDate *began = NSDate.date;
+    dispatch_async(diagnostics_queue(), ^{
+        NSDate *deadline = [began dateByAddingTimeInterval:DiagnosticLimit];
+        BOOL ok = NO;
+        NSString *detail = nil;
+        NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
+        if (!root) {
+            detail = @"no JIT, or no guest root";
+        } else if (![self fexInstalled:root]) {
+            detail = @"FEX could not be set up";
+        } else {
+            NSArray<NSString *> *env = [self fexEnvironment];
+            // FEX needs its server, which it cannot start itself in the layer. The session's own one serves when it runs
+            // (Steam's, a game's); else one of the check's own, ended after it.
+            NSMutableData *serverPid = nil;
+            if (pinguin_native_processes_named("FEXServer") == 0) {
+                serverPid = [NSMutableData dataWithLength:sizeof(int)];
+                NSString *socket = [self clearFEXServer:root];
+                NSString *server = [FEXDirectory stringByAppendingString:@"/usr/bin/FEXServer"];
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    [self run:@[server, @"-f", @"-p", @"30"] root:root x18Raw:NO extraEnv:env directory:@"/home/deck"
+                          pid:(int *)serverPid.mutableBytes sink:^(NSString *line) { (void)line; }];
+                });
+                while (![NSFileManager.defaultManager fileExistsAtPath:socket] && deadline.timeIntervalSinceNow > 0)
+                    usleep(100 * 1000);
+            }
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            BOOL late = NO;
+            int status = [self diagnose:@[[FEXDirectory stringByAppendingString:@"/usr/bin/FEX"], @"/opt/pinguin/x86hello"]
+                                   root:root env:env until:deadline lines:lines late:&late];
+            // selftest/x86hello.c writes one line and exits 7.
+            NSString *said = line_starting(lines, @"x86 hello");
+            ok = !late && status == 7 << 8 && said != nil;
+            detail = late ? [NSString stringWithFormat:@"no answer within %.0f s", DiagnosticLimit]
+                   : ok   ? said
+                          : [NSString stringWithFormat:@"exited with status %d%@", status,
+                                                       lines.lastObject ? [@": " stringByAppendingString:lines.lastObject] : @""];
+            if (serverPid) end_session(*(int *)serverPid.mutableBytes);
+        }
+        NSTimeInterval seconds = -began.timeIntervalSinceNow;
+        [self emit:[NSString stringWithFormat:@"diagnostics: FEX %@ in %.1f s: %@", ok ? @"works" : @"FAILED", seconds,
+                                              detail]];
+        dispatch_async(dispatch_get_main_queue(), ^{ if (reply) reply(ok, detail, seconds); });
+    });
+}
+
+- (void)vulkanDeviceWithDone:(void (^)(NSDictionary<NSString *, NSString *> *info, NSString *error,
+                                       NSTimeInterval seconds))done {
+    void (^reply)(NSDictionary<NSString *, NSString *> *, NSString *, NSTimeInterval) = [done copy];
+    NSDate *began = NSDate.date;
+    dispatch_async(diagnostics_queue(), ^{
+        NSDate *deadline = [began dateByAddingTimeInterval:DiagnosticLimit];
+        NSMutableDictionary<NSString *, NSString *> *info = [NSMutableDictionary dictionary];
+        NSString *error = nil;
+        NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
+        if (!root || ![self registerHostGraphics]) {
+            error = root ? @"the host's graphics could not be set up" : @"no JIT, or no guest root";
+        } else {
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            BOOL late = NO;
+            int status = [self diagnose:@[@"/opt/pinguin/vk/vkprobe", @"--device"] root:root
+                                    env:@[@"LD_LIBRARY_PATH=/opt/pinguin/vk"] until:deadline lines:lines late:&late];
+            // selftest/vkprobe.c --device: "vkprobe device" and key=value fields, tab-separated.
+            NSString *line = line_starting(lines, @"vkprobe device\t");
+            NSArray<NSString *> *fields = line ? [line componentsSeparatedByString:@"\t"] : @[];
+            for (NSUInteger i = 1; i < fields.count; i++) {
+                NSRange equals = [fields[i] rangeOfString:@"="];
+                if (equals.location != NSNotFound)
+                    info[[fields[i] substringToIndex:equals.location]] = [fields[i] substringFromIndex:equals.location + 1];
+            }
+            if (late) error = [NSString stringWithFormat:@"no answer within %.0f s", DiagnosticLimit];
+            else if (!line) error = lines.lastObject ?: [NSString stringWithFormat:@"exited with status %d", status];
+        }
+        NSTimeInterval seconds = -began.timeIntervalSinceNow;
+        [self emit:[NSString stringWithFormat:@"diagnostics: Vulkan %@ in %.1f s: %@", error ? @"FAILED" : @"works",
+                                              seconds, error ?: [NSString stringWithFormat:@"%@, %@ %@, Vulkan %@",
+                                                                 info[@"deviceName"] ?: @"?", info[@"driverName"] ?: @"?",
+                                                                 info[@"driverVersion"] ?: @"?", info[@"apiVersion"] ?: @"?"]]];
+        NSDictionary<NSString *, NSString *> *result = [info copy];
+        dispatch_async(dispatch_get_main_queue(), ^{ if (reply) reply(result, error, seconds); });
+    });
+}
+
+- (void)checkOpenGLWithDone:(void (^)(BOOL ok, NSString *renderer, NSString *version, NSTimeInterval seconds))done {
+    void (^reply)(BOOL, NSString *, NSString *, NSTimeInterval) = [done copy];
+    NSDate *began = NSDate.date;
+    dispatch_async(diagnostics_queue(), ^{
+        NSDate *deadline = [began dateByAddingTimeInterval:DiagnosticLimit];
+        NSString *renderer = nil, *version = nil, *failure = nil;
+        NSURL *root = [self jitAttached] ? [self preparedRoot] : nil;
+        if (!root || ![self registerHostGraphics]) {
+            failure = root ? @"the host's graphics could not be set up" : @"no JIT, or no guest root";
+        } else {
+            // An X server of the check's own, on a display no session uses and nothing shows: glxinfo needs one.
+            NSString *display = @"7";
+            NSString *socket = [root.path stringByAppendingFormat:@"/tmp/.X11-unix/X%@", display];
+            [NSFileManager.defaultManager removeItemAtPath:socket error:NULL];
+            [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingFormat:@"/tmp/.X%@-lock", display]
+                                                     error:NULL];
+            NSMutableData *serverPid = [NSMutableData dataWithLength:sizeof(int)];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                [self run:@[@"/opt/pinguin/Xtigervnc", [@":" stringByAppendingString:display], @"-geometry", @"64x64",
+                            @"-depth", @"24", @"-fp", @"built-ins", @"-SecurityTypes", @"None", @"-rfbport", @"-1",
+                            @"-nolisten", @"tcp"]
+                     root:root x18Raw:NO extraEnv:@[] directory:@"/home/deck" pid:(int *)serverPid.mutableBytes
+                     sink:^(NSString *line) { (void)line; }];
+            });
+            while (![NSFileManager.defaultManager fileExistsAtPath:socket] && deadline.timeIntervalSinceNow > 0)
+                usleep(100 * 1000);
+            if (![NSFileManager.defaultManager fileExistsAtPath:socket]) {
+                failure = @"the check's X server did not start";
+            } else {
+                // zink on KosmicKrisp, set up as the app's OpenGL sessions set it up.
+                NSArray<NSString *> *argv = [[@[@"/usr/bin/env"]
+                    arrayByAddingObjectsFromArray:glx_environment(@"/opt/pinguin/vk", self.defaultGLXSettings)]
+                    arrayByAddingObjectsFromArray:@[@"/opt/pinguin/glxinfo", @"-B"]];
+                NSMutableArray<NSString *> *lines = [NSMutableArray array];
+                BOOL late = NO;
+                int status = [self diagnose:argv root:root env:@[[@"DISPLAY=:" stringByAppendingString:display]]
+                                      until:deadline lines:lines late:&late];
+                NSString *(^value)(NSString *) = ^NSString *(NSString *prefix) {
+                    NSString *line = line_starting(lines, prefix);
+                    return line ? [[line substringFromIndex:prefix.length]
+                                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] : nil;
+                };
+                renderer = value(@"OpenGL renderer string:");
+                version = value(@"OpenGL version string:") ?: value(@"OpenGL core profile version string:");
+                if (late) failure = [NSString stringWithFormat:@"no answer within %.0f s", DiagnosticLimit];
+                else if (!renderer || !version)
+                    failure = lines.lastObject ?: [NSString stringWithFormat:@"glxinfo exited with status %d", status];
+            }
+            end_session(*(int *)serverPid.mutableBytes);
+        }
+        BOOL ok = failure == nil;
+        NSTimeInterval seconds = -began.timeIntervalSinceNow;
+        [self emit:[NSString stringWithFormat:@"diagnostics: OpenGL %@ in %.1f s: %@", ok ? @"works" : @"FAILED", seconds,
+                                              ok ? [NSString stringWithFormat:@"%@, %@", renderer, version] : failure]];
+        // Without an answer, the reason is in renderer's place.
+        NSString *shown = ok ? renderer : failure;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (reply) reply(ok, shown, version, seconds); });
+    });
 }
 
 // The guest path of the first installed Godot game whose engine tools/build-godot.sh can stand in for: a program

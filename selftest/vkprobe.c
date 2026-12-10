@@ -134,8 +134,48 @@ static int run_on(VkPhysicalDevice physical) {
     return right != BYTES / 4;
 }
 
-int main(void) {
+// --device: the first GPU on one line, for an app's diagnostics: "vkprobe device" then key=value fields, tab-separated,
+// leaving out a value the driver gives empty.
+static void field(const char *key, const char *value) {
+    if (value && *value) printf("\t%s=%s", key, value);
+}
+
+static int device_info(void) {
+    VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
+    VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &application};
+    VkInstance instance;
+    CHECK(vkCreateInstance(&info, NULL, &instance));
+    VkPhysicalDevice device;
+    uint32_t one = 1;
+    VkResult r = vkEnumeratePhysicalDevices(instance, &one, &device);
+    if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || !one) {
+        printf("vkprobe: no GPU (%d)\n", (int)r);
+        return 1;
+    }
+    VkPhysicalDeviceDriverProperties driver = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver};
+    vkGetPhysicalDeviceProperties2(device, &properties);
+    const VkPhysicalDeviceProperties *p = &properties.properties;
+    char driver_version[32], api_version[32];
+    // Mesa's drivers, KosmicKrisp among them, give their version as Vulkan versions are made.
+    snprintf(driver_version, sizeof(driver_version), "%u.%u.%u", VK_API_VERSION_MAJOR(p->driverVersion),
+             VK_API_VERSION_MINOR(p->driverVersion), VK_API_VERSION_PATCH(p->driverVersion));
+    snprintf(api_version, sizeof(api_version), "%u.%u.%u", VK_API_VERSION_MAJOR(p->apiVersion),
+             VK_API_VERSION_MINOR(p->apiVersion), VK_API_VERSION_PATCH(p->apiVersion));
+    printf("vkprobe device");
+    field("deviceName", p->deviceName);
+    field("driverName", driver.driverName);
+    field("driverInfo", driver.driverInfo);
+    field("driverVersion", driver_version);
+    field("apiVersion", api_version);
+    printf("\n");
+    vkDestroyInstance(instance, NULL);
+    return 0;
+}
+
+int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "--device")) return device_info();
     uint32_t count = 0;
     CHECK(vkEnumerateInstanceExtensionProperties(NULL, &count, NULL));
     VkExtensionProperties *extensions = calloc(count + 1, sizeof(*extensions));

@@ -52,6 +52,8 @@ void pinguin_native_kill_all(void);
 void pinguin_native_signal_all(int sig);
 // Sends a Linux signal to every guest process whose program has this file name; returns how many there were.
 int pinguin_native_signal_named(const char *name, int sig);
+// How many guest processes run a program with this file name.
+int pinguin_native_processes_named(const char *name);
 // Sends a Linux signal to every guest process in session sid (what a pinguin_native_run starts, less what left it
 // with setsid); returns how many there were.
 int pinguin_native_signal_session(int sid, int sig);

@@ -725,6 +725,18 @@ static void signal_named(struct pinguin_proc *p, void *arg) {
     n->count++;
 }
 
+static void count_named(struct pinguin_proc *p, void *arg) {
+    struct named_signal *n = arg;
+    const char *slash = strrchr(p->exe, '/');
+    if (!strcmp(slash ? slash + 1 : p->exe, n->name)) n->count++;
+}
+
+int pinguin_native_processes_named(const char *name) {
+    struct named_signal n = {name, 0, 0};
+    pinguin_procs_for_each(count_named, &n);
+    return n.count;
+}
+
 int pinguin_native_signal_named(const char *name, int sig) {
     struct named_signal n = {name, sig, 0};
     pinguin_procs_for_each(signal_named, &n);

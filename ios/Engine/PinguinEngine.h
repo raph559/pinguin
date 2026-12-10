@@ -238,6 +238,21 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // Checks the guest's Vulkan on KosmicKrisp: lists the GPU and has it fill a buffer, then runs the PC's
 // vulkaninfo through FEX's Vulkan thunk if FEX is installed (NativeVulkanTest.log).
 - (void)runVulkanTestWithLine:(void (^)(NSString *line))line done:(void (^)(void))done;
+// Diagnostics for an app's settings: each runs a small program in a session of its own beside whatever runs (Steam, a
+// game, or nothing), stops nothing, and takes at most about 20 s, past which it is killed and the check fails. done runs
+// on the main queue with the seconds it took; one line goes to the open log. They need the JIT authorised, and they run
+// one after another.
+// FEX: an x86-64 program without libraries (selftest/x86hello.c) through FEX, with the session's FEXServer when one
+// runs, else one of its own that it ends. detail is the line the program wrote, or why it failed.
+- (void)checkFEXWithDone:(void (^)(BOOL ok, NSString *detail, NSTimeInterval seconds))done;
+// Vulkan: the first GPU the guest is given (vkprobe --device), with the keys deviceName, driverName, driverInfo
+// (VkPhysicalDeviceDriverProperties), driverVersion and apiVersion ("1.3.x"), each left out when the driver gives it
+// empty. error is nil when the device was read.
+- (void)vulkanDeviceWithDone:(void (^)(NSDictionary<NSString *, NSString *> *info, NSString *error,
+                                       NSTimeInterval seconds))done;
+// OpenGL: GL_RENDERER and GL_VERSION from zink on KosmicKrisp (glxinfo -B, ARM64), on an X server of its own that
+// nothing shows. When it fails, renderer holds the reason and version is nil.
+- (void)checkOpenGLWithDone:(void (^)(BOOL ok, NSString *renderer, NSString *version, NSTimeInterval seconds))done;
 // The test ios/tools/device.py asked to run as the app opens ("fextest", "selftest", "vktest", "vkcube", "x86cube", "opengl" or "godot"), once; nil otherwise.
 - (NSString *)takeAutorun;
 // Logs every guest process and thread with the syscall it is in (to the open log).

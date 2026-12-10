@@ -117,6 +117,25 @@ class VulkanTests(unittest.TestCase):
         self.assertIn("filled 16384 of 16384 words", output)
         self.assertEqual(session.returncode, 0, output[-3000:])
 
+    def test_names_the_gpu_and_its_driver_on_one_line(self):
+        # vkprobe --device: what an app's diagnostics show (PinguinEngine vulkanDeviceWithDone:).
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+            session = pinguin_linux(
+                [["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "/opt/pinguin/vk/vkprobe", "--device"]],
+                env=[], options=[], host_libs=ROOT, host_env=host_vulkan(tmp))
+            try:
+                output = session.communicate(timeout=300)[0].decode(errors="replace")
+            finally:
+                session.kill()
+        line = next((l for l in output.splitlines() if l.startswith("vkprobe device\t")), None)
+        self.assertIsNotNone(line, output[-3000:])
+        fields = dict(f.split("=", 1) for f in line.split("\t")[1:])
+        self.assertTrue(fields.get("deviceName"), line)
+        self.assertRegex(fields.get("apiVersion", ""), r"^1\.\d+\.\d+$", line)
+        self.assertRegex(fields.get("driverVersion", ""), r"^\d+\.\d+\.\d+$", line)
+        self.assertNotIn("vkprobe: passed", output)  # the GPU work is left out
+        self.assertEqual(session.returncode, 0, output[-3000:])
+
     def test_graphics_work_waits_while_paused(self):
         with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
             session = pinguin_linux(
