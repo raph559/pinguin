@@ -578,8 +578,6 @@ static uint64_t linux_va_top(void) {
     return size;
 }
 
-static bool page_untouched(struct pinguin_proc *p, uint64_t pg);
-
 int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
     if (!len) return -PINGUIN_EINVAL;
     uint64_t page = pinguin_mm_page();
@@ -705,15 +703,17 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
             return e;
         }
         // The interior was just mapped and reads as zero: only the kept edge pages may hold old bytes. Zeroing the
-        // whole range wrote every page of a large mapping placed next to another, where Linux writes none.
+        // whole range wrote every page of a large mapping placed next to another, where Linux writes none. The edge
+        // pages are always zeroed: skipping one that the host called absent (never written) corrupted .NET's GC heap
+        // on the iPhone (RimWorld, a bad object header in gc_heap::mark_object_simple1).
         if (keep_first) pinguin_mprotect((void *)(uintptr_t)start, page, PROT_READ | PROT_WRITE);
         if (keep_last) pinguin_mprotect((void *)(uintptr_t)(end - page), page, PROT_READ | PROT_WRITE);
-        if (keep_first && !page_untouched(p, start)) {
+        if (keep_first) {
             uint64_t e = start + page < hi ? start + page : hi;
             memset((void *)(uintptr_t)lo, 0, e - lo);
             atomic_fetch_add_explicit(&pinguin_stats.zeros_written, e - lo, memory_order_relaxed);
         }
-        if (keep_last && !(keep_first && end - page == start) && !page_untouched(p, end - page)) {
+        if (keep_last && !(keep_first && end - page == start)) {
             uint64_t s = end - page > lo ? end - page : lo;
             memset((void *)(uintptr_t)s, 0, hi - s);
             atomic_fetch_add_explicit(&pinguin_stats.zeros_written, hi - s, memory_order_relaxed);
@@ -1265,19 +1265,11 @@ SYS(mremap) {
 
 // Zeroes [lo, hi), which lies within one host page that other memory shares (4 KiB guest pages on 16 KiB host
 // pages). The page is made writable first, so this never faults while the process lock is held.
-// Caller holds p->lock. Whether a host page holds only anonymous memory and was never written: it reads as zero, and
-// writing zeros there would make it memory the app pays for (Linux gives such a page nothing).
-static bool page_untouched(struct pinguin_proc *p, uint64_t pg) {
-    unsigned char present[1];
-    if (pinguin_mm_page() != (uint64_t)getpagesize()) return false;  // a simulated large page spans several
-    if (pinguin_mm_presence((const void *)(uintptr_t)pg, (size_t)pinguin_mm_page(), present)) return false;
-    return !present[0] && page_holds(p, pg).plain;
-}
-
+// Always written, as in a fixed mapping's edge pages (pinguin_mm_map): the host's word that a page was never written
+// is not trusted to mean it reads as zero.
 static void zero_part(struct pinguin_proc *p, uint64_t lo, uint64_t hi) {
     if (lo >= hi) return;
     uint64_t pg = down(lo);
-    if (page_untouched(p, pg)) return;
     atomic_fetch_add_explicit(&pinguin_stats.zeros_written, hi - lo, memory_order_relaxed);
     pinguin_mprotect((void *)(uintptr_t)pg, pinguin_mm_page(), PROT_READ | PROT_WRITE);
     memset((void *)(uintptr_t)lo, 0, hi - lo);
