@@ -8,7 +8,7 @@ when you tap it in its own list. The script then asks you to tap Pinguin. Starti
 
 The phone must be paired with this PC, unlocked, reachable over Wi-Fi (PINGUIN_PHONE can hold its address) and in
 developer mode with its developer image mounted (StikDebug needs both too). Pinguin must already be installed in
-LiveContainer once. Starting it closes LiveContainer and whatever runs in it.
+LiveContainer once. Installing and starting it close LiveContainer and whatever runs in it.
 """
 
 import argparse
@@ -297,14 +297,39 @@ class Debugger:
         raise RuntimeError("the app stopped 200 times without asking for JIT")
 
 
-async def start_with_jit(host, container, data_uuid):
-    """Starts Pinguin in LiveContainer and gives it JIT, as tapping it and StikDebug would."""
-
+def tunnel(host):
     async def provider():
         lockdown = await create_using_mobdev2(hostname=host, timeout=5)
         return TunnelProvider(await CoreDeviceTunnelProxy.create(lockdown), lockdown)
 
-    async with UserspaceRsdTunnel(provider_factory=provider) as phone:
+    return UserspaceRsdTunnel(provider_factory=provider)
+
+
+async def end_livecontainer(host, container):
+    """Ends LiveContainer and the apps it runs, if any. LiveContainer keeps LCAppInfo.plist in memory: a copy left
+    running through an install still sees the old patch revision, signs the new files without patching them, and
+    iOS then refuses to start them ("its code signature is invalid"). Returns how many processes were ended."""
+    async with tunnel(host) as phone:
+        async with AppServiceService(phone) as apps:
+            bundle = next((a.get("path") or a.get("url") for a in await apps.list_apps(include_default_apps=False)
+                           if a.get("bundleIdentifier") == container), None)
+            if not bundle:
+                raise RuntimeError(f"{container} is not in the phone's app list")
+            # ".../Bundle/Application/<its own UUID>/LiveContainer.app/": the same with or without /private or file://.
+            inside = "/".join(bundle.rstrip("/").split("/")[-2:]) + "/"
+            ended = 0
+            for process in await apps.list_processes():
+                url = process.get("executableURL") or {}
+                path = url.get("relative", "") if isinstance(url, dict) else str(url)
+                if inside in path:
+                    await apps.send_signal_to_process(process["processIdentifier"], 9)
+                    ended += 1
+            return ended
+
+
+async def start_with_jit(host, container, data_uuid):
+    """Starts Pinguin in LiveContainer and gives it JIT, as tapping it and StikDebug would."""
+    async with tunnel(host) as phone:
         async with AppServiceService(phone) as apps:
             # LiveContainer reads which app to open from its preferences, which these arguments override. Suspended,
             # so the debugger is there before LiveContainer checks for JIT.
@@ -344,6 +369,14 @@ async def main():
             unpacked = Path(tmp) / "Payload/Pinguin.app"
             build = plistlib.loads((unpacked / "Info.plist").read_bytes())["CFBundleVersion"]
             print(f"Installing build {build}.", flush=True)
+            container = await on_phone(options.host, lambda files, name: name, "finding LiveContainer")
+            try:
+                if await asyncio.wait_for(end_livecontainer(options.host, container), 60):
+                    print("  ended LiveContainer, which was running", flush=True)
+            except Exception as error:
+                print(f"  could not check whether LiveContainer runs: {type(error).__name__}: {error}\n"
+                      "  If it does, close it in the app switcher after the install, before tapping Pinguin: a running "
+                      "copy signs the new files without patching them.", flush=True)
             await on_phone(options.host, lambda files, _: install(files, unpacked, logs / "LCAppInfo.before.plist"),
                            "installing")
 
