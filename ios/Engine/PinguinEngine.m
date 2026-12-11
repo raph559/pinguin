@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <zlib.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -314,6 +315,11 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     return [NSString stringWithFormat:@"%.0f s: %@", self.seconds, [parts componentsJoinedByString:@"; "]];
 }
 @end
+
+// The 10 s report's progress, for report_watchdog: when the last one began and ended, and the step it is in.
+static _Atomic uint64_t report_began_ns, report_ended_ns;
+static const char *_Atomic report_step;
+static __weak PinguinEngine *report_engine;
 
 @implementation PinguinEngine {
     NSString *_geometry;
@@ -1167,6 +1173,7 @@ static BOOL steam_runtime_complete(long flags) {
                          env:env limit:45];
                 running = NO;
                 if (self->_stats) { dispatch_source_cancel(self->_stats); self->_stats = nil; }
+                atomic_store(&report_began_ns, 0);
             }
             pinguin_native_kill_all();
             dispatch_group_wait(helper, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
@@ -1187,6 +1194,7 @@ static BOOL steam_runtime_complete(long flags) {
     pinguin_jit_trace_compiler(false);
     pinguin_vk_set_pass_options(0, 0);
     if (_stats) { dispatch_source_cancel(_stats); _stats = nil; }
+    atomic_store(&report_began_ns, 0);
     if (_steamWatch) {
         dispatch_source_cancel(_steamWatch);
         _steamWatch = nil;
@@ -1584,6 +1592,75 @@ static void release_metal_heap_texture(void *mtl_texture) {
     return [[[SteamInstaller alloc] initWithSteamDirectory:[self steamDirectory:root]] installedVersion] != nil;
 }
 
+static void report_at(const char *step) {
+    atomic_store(&report_step, step);
+    if (!step) atomic_store(&report_ended_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+}
+
+// A report that has not finished 20 s after it began is stuck, and whatever it waits for most likely holds the
+// game too (build 267: the reports, the game's own lines and its menu all stopped at once). Once per stuck report,
+// logs the step it is in and every host thread's stack. A thread of its own: a stuck GCD queue cannot hold it up.
+static void *report_watchdog(void *unused) {
+    (void)unused;
+    uint64_t told = 0;
+    for (;;) {
+        sleep(5);
+        uint64_t began = atomic_load(&report_began_ns), ended = atomic_load(&report_ended_ns);
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        // Stuck in a step, or no longer run at all (its queue held up): the timer fires every 2 s.
+        bool in_step = began && ended < began && now - began >= 20 * NSEC_PER_SEC;
+        bool not_run = began && ended >= began && now - ended >= 30 * NSEC_PER_SEC;
+        if (!(in_step || not_run) || told == began) continue;
+        told = began;
+        @autoreleasepool {
+            PinguinEngine *engine = report_engine;
+            [engine reportStuckFor:(double)(now - (in_step ? began : ended)) / 1e9
+                                in:in_step ? atomic_load(&report_step) : NULL];
+        }
+    }
+    return NULL;
+}
+
+struct stuck_log { int fd; double began; };
+
+// Written straight to the session log's file: the lock emit takes, and the program's log pipe, may be what is held.
+static void stuck_line(const char *text, void *arg) {
+    const struct stuck_log *to = arg;
+    char line[1100];
+    int n = snprintf(line, sizeof(line), "PINGUIN [%.1f] %s\n",
+                     to->began ? NSDate.date.timeIntervalSince1970 - to->began : 0.0, text);
+    if (n > (int)sizeof(line) - 1) {
+        n = (int)sizeof(line) - 1;
+        line[n - 1] = '\n';
+    }
+    ssize_t ignored = write(to->fd, line, (size_t)n);
+    (void)ignored;
+}
+
+static void *dump_guest_threads(void *unused) {
+    (void)unused;
+    pinguin_native_dump();  // each guest thread and the system call it is in, through the program's log
+    return NULL;
+}
+
+- (void)reportStuckFor:(double)seconds in:(const char *)step {
+    struct stuck_log to = {_logFile ? _logFile.fileDescriptor : STDERR_FILENO, _began};
+    char head[200];
+    if (step)
+        snprintf(head, sizeof(head), "stuck: the 10 s report has not finished after %.0f s, in %s; host threads:",
+                 seconds, step);
+    else
+        snprintf(head, sizeof(head), "stuck: no 10 s report has run for %.0f s; host threads:", seconds);
+    stuck_line(head, &to);
+    void (^sink)(NSString *) = _line;
+    NSString *said = [self stamped:@(head)];
+    dispatch_async(dispatch_get_main_queue(), ^{ if (sink) sink(said); });
+    pinguin_host_dump_threads(stuck_line, &to);
+    // Last, on a thread of its own: it writes through the program's log, which may be full.
+    pthread_t guest;
+    if (!pthread_create(&guest, NULL, dump_guest_threads, NULL)) pthread_detach(guest);
+}
+
 // Every 10 s: the app's memory footprint (iOS ends apps over it without a log) and translator activity.
 // Every 10 s: how busy the guest is (syscalls and translated blocks per second, so a still screen is not mistaken
 // for a hang), the app's memory footprint (iOS ends apps over it without a log) and translator resets. With a
@@ -1615,7 +1692,15 @@ static void release_metal_heap_texture(void *mtl_texture) {
     _stats = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     dispatch_source_set_timer(_stats, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), 2 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
     __block unsigned tick = 0;
+    report_engine = self;
+    static dispatch_once_t watching;
+    dispatch_once(&watching, ^{
+        pthread_t watchdog;
+        if (!pthread_create(&watchdog, NULL, report_watchdog, NULL)) pthread_detach(watchdog);
+    });
     dispatch_source_set_event_handler(_stats, ^{
+        atomic_store(&report_began_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+        report_at("following Steam's log");
         if (follow) {
             NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:follow];
             unsigned long long size = [file seekToEndOfFile];
@@ -1632,7 +1717,8 @@ static void release_metal_heap_texture(void *mtl_texture) {
             }
             [file closeFile];
         }
-        if (++tick % 5) return;
+        if (++tick % 5) { report_at(NULL); return; }
+        report_at("footprint");
         task_vm_info_data_t info;
         mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
         long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS ?
@@ -1642,9 +1728,11 @@ static void release_metal_heap_texture(void *mtl_texture) {
         static long long reported_footprint;
         if (footprint > 0 && footprint < reported_footprint) reported_footprint = footprint;  // freed, or a new session
         if (tick % 30 == 0 || (footprint > 0 && footprint - reported_footprint >= 512LL << 20)) {
+            report_at("memory report");
             pinguin_native_memory_report();
             if (footprint > 0) reported_footprint = footprint;
         }
+        report_at("cpu");
         uint64_t syscalls = pinguin_stats.syscall_exits, blocks = pinguin_stats.blocks_translated;
         uint64_t pages = pinguin_stats.pages_invalidated, dropped = pinguin_stats.blocks_invalidated;
         // CPU time of the whole app (all cores) against the time spent translating: whether the translator or
@@ -1660,6 +1748,7 @@ static void release_metal_heap_texture(void *mtl_texture) {
             NSDate.date.timeIntervalSince1970 - self->_began > 30) {
             dumped = YES;
             [self emit:@"quiet: dumping what the threads are waiting in"];
+            report_at("quiet dump");
             pinguin_native_dump();
         }
         // Lookups are indirect branches and returns that missed the 4096-entry table and left translated code.
@@ -1793,7 +1882,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
         last_returns = returns;
         last_return_ns = return_ns;
         // Which guest threads used the processor, by the name the program gave them.
+        report_at("thread and sound report");
         pinguin_native_thread_report();
+        report_at(NULL);
         last_faults = faults;
         last_fault_ns = fault_ns;
         last_remade = remade;
