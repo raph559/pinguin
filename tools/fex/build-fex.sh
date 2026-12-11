@@ -52,6 +52,9 @@
 # host pc is outside the JIT (a call through a null pointer) the guest code that made the call (9ca9b1769). Clearing a
 # thread's call-ret stack writes only each entry's guest address (b6e39939f): another thread's clear could land
 # between a push's two words and leave a matching entry that returned to host address 0 (RimWorld, CoreCLR's JIT).
+# Register allocation no longer merges a prior register move or constant across OP_GUESTOPCODE into a faulting
+# instruction (4d237e649): doing so deleted the prior write before a fault boundary, so a speculative < 4 GiB fault
+# in SDL3's SDL_SetAtomicPointer_REAL resumed at xchg with stale %rax == _this and crashed Terraria on startup.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -59,7 +62,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=b6e39939fed8399902fb02a127e83ef8c31e0990
+COMMIT=4d237e649662f1c5449a8487dcb0d65f1ed20634
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
