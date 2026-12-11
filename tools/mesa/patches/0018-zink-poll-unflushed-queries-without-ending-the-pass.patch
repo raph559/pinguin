@@ -1,0 +1,51 @@
+zink: answer a poll of an unflushed query without ending the render pass
+
+glGetQueryObject(GL_QUERY_RESULT_AVAILABLE) on a query whose batch was still being recorded copied
+its results (update_qbo, which ends the render pass) and flushed the batch, so the frame's passes
+started again in a new command buffer, loading colour and depth back. Games with occlusion queries
+poll in the middle of their frames: Rocket League made about three submits a frame on KosmicKrisp.
+Such a poll now answers "not yet" without either; the batch is flushed at the frame's end, and a
+program that keeps polling within the frame gets its flush after 64 tries, as before.
+
+--- a/src/gallium/drivers/zink/zink_query.c
++++ b/src/gallium/drivers/zink/zink_query.c
+@@ -12,6 +12,7 @@
+ 
+ #define NUM_QUERIES 500
+ #define NOWAIT_CHECK_THRESHOLD 10 //prevent spinning
++#define NOWAIT_UNFLUSHED_POLLS 64 //nowait checks answered "not yet" before flushing an unflushed batch
+ 
+ #define ZINK_QUERY_RENDER_PASSES (PIPE_QUERY_DRIVER_SPECIFIC + 0)
+ 
+@@ -79,6 +80,7 @@
+ 
+    struct zink_batch_usage *batch_uses; //batch that the query was started in
+    unsigned result_check_counter; //incremented for nowait checks
++   unsigned unflushed_polls; //nowait checks while its batch was not yet flushed, since it began
+ 
+    struct list_head buffers;
+    unsigned buffer_count;
+@@ -975,6 +977,7 @@
+ 
+    /* drop all past results */
+    reset_qbo(query);
++   query->unflushed_polls = 0;
+ 
+    if (query->type < PIPE_QUERY_DRIVER_SPECIFIC && query->vkqtype == VK_QUERY_TYPE_OCCLUSION)
+       ctx->occlusion_query_active = true;
+@@ -1143,6 +1146,15 @@
+       return true;
+    }
+ 
++   /* A result asked for without waiting, while the batch that ends the query is still being recorded, is not there:
++    * say so without copying it or flushing, which ends the render pass (and on a tiled GPU stores every attachment and
++    * loads it back). The batch is flushed at the frame's end anyway; a program that keeps asking within the frame gets
++    * its flush after NOWAIT_UNFLUSHED_POLLS tries, so the result still becomes available.
++    */
++   if (!wait && zink_batch_usage_is_unflushed(query->batch_uses) &&
++       query->unflushed_polls++ < NOWAIT_UNFLUSHED_POLLS)
++      return false;
++
+    if (query->needs_update) {
+       assert(!ctx->tc || !threaded_query(q)->flushed);
+       update_qbo(ctx, query);
