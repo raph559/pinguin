@@ -1,0 +1,277 @@
+diff --git a/src/kosmickrisp/vulkan/kk_pinguin_budget.h b/src/kosmickrisp/vulkan/kk_pinguin_budget.h
+new file mode 100644
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_pinguin_budget.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++
++#include <stdint.h>
++
++/* Leave room for non-GPU work (uploads, stacks and the next guest allocation).
++ * Remaining memory already excludes Metal pages charged to the process.
++ */
++#define KK_APP_RESERVE (UINT64_C(128) << 20)
++
++static inline uint64_t
++kk_app_room(uint64_t ceiling, uint64_t used, uint64_t remaining, uint64_t pending)
++{
++   uint64_t heap = used < ceiling ? ceiling - used : 0;
++   uint64_t app = remaining > KK_APP_RESERVE ? remaining - KK_APP_RESERVE : 0;
++   uint64_t room = app < heap ? app : heap;
++   return room > pending ? room - pending : 0;
++}
++
++static inline uint64_t
++kk_app_budget(uint64_t ceiling, uint64_t used, uint64_t remaining, uint64_t pending)
++{
++   uint64_t budget = used >= ceiling ? ceiling :
++      used + kk_app_room(ceiling, used, remaining, pending);
++   /* Vulkan requires a nonzero budget for every reported heap. */
++   return budget ? budget : 1;
++}
+diff --git a/src/kosmickrisp/vulkan/kk_bo.h b/src/kosmickrisp/vulkan/kk_bo.h
+--- a/src/kosmickrisp/vulkan/kk_bo.h
++++ b/src/kosmickrisp/vulkan/kk_bo.h
+@@ -37,6 +37,10 @@
+ VkResult kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+                      uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out);
+
++VkResult kk_alloc_device_bo(struct kk_device *dev, uint64_t size_B,
++                            uint64_t align_B, struct kk_bo **bo_out);
++uint64_t kk_pending_device_bytes(void);
++
+ void kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo);
+
+ VkResult kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr);
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -8,6 +8,7 @@
+
+ #include "kk_device.h"
+ #include "kk_pinguin_stats.h"
++#include "kk_pinguin_budget.h"
+ #include "kk_physical_device.h"
+
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+@@ -16,6 +17,10 @@
+
+ #if DETECT_OS_APPLE
+ #include <TargetConditionals.h>
++#if TARGET_OS_IPHONE
++#include <os/proc.h>
++#include <pthread.h>
++#endif
+ #include <mach/mach_init.h>
+ #if TARGET_OS_IPHONE
+ /* iOS has no mach_vm.h; the vm_ routines take the same 64-bit values on arm64. */
+@@ -59,9 +64,54 @@
+ #endif
+ #endif /* DETECT_OS_APPLE */
+
+-VkResult
+-kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
+-            uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out)
++/* All devices in the app spend the same headroom. Reserve the aligned
++ * request across Metal allocation without holding a lock inside Metal. */
++#if TARGET_OS_IPHONE
++static pthread_mutex_t budget_lock = PTHREAD_MUTEX_INITIALIZER;
++static uint64_t pending_bytes;
++static unsigned refusals;
++
++uint64_t
++kk_pending_device_bytes(void)
++{
++   pthread_mutex_lock(&budget_lock);
++   uint64_t pending = pending_bytes;
++   pthread_mutex_unlock(&budget_lock);
++   return pending;
++}
++
++static bool
++kk_reserve_device_bytes(struct kk_physical_device *pdev, uint64_t size)
++{
++   pthread_mutex_lock(&budget_lock);
++   uint64_t used = mtl_device_current_allocated_size(pdev->mtl_dev_handle);
++   uint64_t remaining = os_proc_available_memory();
++   uint64_t room = kk_app_room(pdev->mem_heaps[0].size, used, remaining,
++                               pending_bytes);
++   bool ok = size <= room;
++   bool log = !ok && refusals++ < 8;
++   if (ok)
++      pending_bytes += size;
++   pthread_mutex_unlock(&budget_lock);
++   if (log)
++      fprintf(stderr, "vulkan: refused %" PRIu64 " KiB, room %" PRIu64
++                      " KiB, Metal %" PRIu64 " MiB, app left %" PRIu64 " MiB\n",
++              size >> 10, room >> 10, used >> 20, remaining >> 20);
++   return ok;
++}
++
++static void
++kk_finish_device_bytes(uint64_t size)
++{
++   pthread_mutex_lock(&budget_lock);
++   pending_bytes -= size;
++   pthread_mutex_unlock(&budget_lock);
++}
++#endif
++
++static VkResult
++alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj, uint64_t size_B,
++         uint64_t align_B, struct kk_bo **bo_out, bool device_memory)
+ {
+    VkResult result = VK_SUCCESS;
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+@@ -79,6 +129,8 @@
+    }
+ #endif
+
++   if (!size_B || size_B > UINT64_MAX - (minimum_alignment - 1))
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    size_B = align64(size_B, minimum_alignment);
+
+    /* KK_WORKAROUND_20 */
+@@ -88,17 +140,22 @@
+       uint64_t used = mtl_device_current_allocated_size(dev->mtl_handle);
+       /* Only allow 95% */
+       uint64_t limit = (budget / 100) * 95;
+-      if (size_B > limit - used)
++      if (used >= limit || size_B > limit - used)
+          return vk_errorf(
+             log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+             "Allocation could potentially trigger a known kernel panic");
+    }
++
++#if TARGET_OS_IPHONE
++   if (device_memory && !kk_reserve_device_bytes(pdev, size_B))
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++#endif
+
+    mtl_heap *handle =
+       mtl_new_heap(dev->mtl_handle, size_B, KK_MTL_RESOURCE_OPTIONS);
+    if (handle == NULL) {
+       result = vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%m");
+-      goto fail_heap;
++      goto done;
+    }
+
+    mtl_buffer *map = mtl_new_buffer_with_length(handle, size_B, 0u);
+@@ -125,14 +182,32 @@
+    kk_pinguin_gauge_add(KK_STAT_MEM_TOTAL_BO_COUNT, 1u);
+
+    *bo_out = bo;
+-   return result;
++   goto done;
+
+ fail_alloc:
+    mtl_release(map);
+ fail_map:
+    mtl_release(handle);
+-fail_heap:
++done:
++#if TARGET_OS_IPHONE
++   if (device_memory)
++      kk_finish_device_bytes(size_B);
++#endif
+    return result;
++}
++
++VkResult
++kk_alloc_bo(struct kk_device *dev, struct vk_object_base *log_obj,
++            uint64_t size_B, uint64_t align_B, struct kk_bo **bo_out)
++{
++   return alloc_bo(dev, log_obj, size_B, align_B, bo_out, false);
++}
++
++VkResult
++kk_alloc_device_bo(struct kk_device *dev, uint64_t size_B, uint64_t align_B,
++                   struct kk_bo **bo_out)
++{
++   return alloc_bo(dev, &dev->vk.base, size_B, align_B, bo_out, true);
+ }
+
+ void
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -102,6 +102,8 @@
+    uint64_t alignment = 4096;
+    os_get_page_size(&alignment);
+
++   if (pAllocateInfo->allocationSize > UINT64_MAX - (alignment - 1))
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    const uint64_t aligned_size =
+       align64(pAllocateInfo->allocationSize, alignment);
+
+@@ -143,8 +145,7 @@
+       mem->bo->gpu = mtl_buffer_get_gpu_address(mem->bo->map);
+       mem->bo->cpu = mtl_get_contents(mem->bo->map);
+    } else {
+-      result =
+-         kk_alloc_bo(dev, &dev->vk.base, aligned_size, alignment, &mem->bo);
++      result = kk_alloc_device_bo(dev, aligned_size, alignment, &mem->bo);
+       if (result != VK_SUCCESS)
+          goto fail_alloc;
+       mem->pinguin_dev_bytes = mem->bo->size_B;
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -6,6 +6,14 @@
+  */
+
+ #include "kk_physical_device.h"
++#include "kk_bo.h"
++#include "kk_pinguin_budget.h"
++#if DETECT_OS_APPLE
++#include <TargetConditionals.h>
++#endif
++#if TARGET_OS_IPHONE
++#include <os/proc.h>
++#endif
+
+ #include "kk_debug.h"
+ #include "kk_entrypoints.h"
+@@ -1048,14 +1056,19 @@
+ static uint64_t
+ kk_get_sysmem_heap_budget(struct kk_physical_device *pdev)
+ {
+-   uint64_t heap_size = kk_get_sysmem_heap_size(pdev);
++   uint64_t heap_size = pdev->mem_heaps[0].size;
+    uint64_t used = kk_get_sysmem_heap_used(pdev);
+
++#if TARGET_OS_IPHONE
++   return kk_app_budget(heap_size, used, os_proc_available_memory(),
++                        kk_pending_device_bytes());
++#else
+    /* Budget is calculated using the default Mesa logic, based on available
+     * system memory. Available memory is reduced to 90% to avoid thrashing. */
+    const float available_percent = 0.9f;
+    return vk_physical_device_heap_budget_from_system(
+       &pdev->vk, available_percent, heap_size, used);
++#endif
+ }
+
+ static void
+@@ -1222,6 +1235,20 @@
+       goto fail_disk_cache;
+    }
+
++#if TARGET_OS_IPHONE
++   /* The heap size stays fixed for this physical device. Only the budget
++    * follows the app's headroom as the CPU and GPU share memory. */
++   uint64_t remaining = os_proc_available_memory();
++   uint64_t used = kk_get_sysmem_heap_used(pdev);
++   uint64_t recommended = sysmem_size_B;
++   if (!(pdev->settings.disabled_workarounds & BITFIELD64_BIT(20)))
++      sysmem_size_B = (sysmem_size_B / 100) * 95;
++   sysmem_size_B = kk_app_budget(sysmem_size_B, used, remaining, 0);
++   fprintf(stderr, "vulkan: shared heap %" PRIu64 " MiB (Metal %" PRIu64
++                   ", used %" PRIu64 ", app left %" PRIu64 ", reserve %" PRIu64 ")\n",
++           sysmem_size_B >> 20, recommended >> 20, used >> 20, remaining >> 20,
++           KK_APP_RESERVE >> 20);
++#endif
+    uint32_t sysmem_heap_idx = pdev->mem_heap_count++;
+    pdev->mem_heaps[sysmem_heap_idx] = (struct kk_memory_heap){
+       .size = sysmem_size_B,
