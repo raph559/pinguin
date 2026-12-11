@@ -203,9 +203,14 @@ print('exec rolled back')
         (top / "real/sub/jump").symlink_to("../../other/inner")
         try:
             script = ("cat ../marker; cat ../../../dotdot/real/marker; cat jump/../marker; "
-                      "test -e ../../nowhere/x || echo missing; /usr/bin/pwd -P")
+                      "test -e ../../nowhere/x || echo missing; /usr/bin/pwd -P; "
+                      # absolute paths with ".." after their own components: a directory, a link, a link in a link
+                      "cat /tmp/dotdot/real/sub/../marker; cat /tmp/dotdot/link/../marker; "
+                      "cat /tmp/dotdot/real/sub/jump/../marker; cat /tmp/dotdot/real/sub/../sub/../marker; "
+                      "test -e /tmp/dotdot/real/nowhere/../marker || echo missing")
             result = run_guest(["/usr/bin/bash", "-c", script], cwd="/tmp/dotdot/link")
-            self.assertEqual(result.stdout, b"real\nreal\nother\nmissing\n/tmp/dotdot/real/sub\n", result.stderr)
+            self.assertEqual(result.stdout, b"real\nreal\nother\nmissing\n/tmp/dotdot/real/sub\n"
+                                            b"real\nreal\nother\nreal\nmissing\n", result.stderr)
         finally:
             shutil.rmtree(top, ignore_errors=True)
 

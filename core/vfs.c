@@ -74,11 +74,14 @@ static char *sys_cpu(const char *abs, bool listing, size_t *len);
 
 // `base` and `path` joined, without "." and empty components. A ".." in `path` takes away the component before it when
 // that one is base's and pop_base says so: base is a resolved directory (the cwd, a directory's descriptor), with no
-// link in it, so its parent is the one Linux finds. -1 for any other "..", whose result depends on whether the
+// link in it, so its parent is the one Linux finds. A component of `path` itself is taken away when plain_dir says the
+// path up to it is a directory with no link on the way. -1 for any other "..", whose result depends on whether the
 // component before it is a link, or for a result too long. Unreal Engine 3 games open thousands of files as
-// "../../Game/Cooked/x.upk" from their binary's directory, and each walked one name at a time (Rocket League: 11
-// host lookups and 0.5-1.4 ms a path, with no cache, ~25 s of its start).
-static int join_lexically(const char *base, const char *path, bool pop_base, char out[PINGUIN_PATH_MAX]) {
+// "../../Game/Cooked/x.upk" from their binary's directory, or as that directory's absolute path followed by
+// "../../Game/...", and each walked one name at a time (Rocket League: 13 host lookups and 1.5 ms a path, with no
+// cache, ~40 s of its start).
+static int join_lexically(const char *base, const char *path, bool pop_base, bool (*plain_dir)(void *, const char *),
+                          void *arg, char out[PINGUIN_PATH_MAX]) {
     size_t len = 0, starts[512];
     int n = 0, from_base = 0;
     const char *sources[2] = {base, path};
@@ -90,9 +93,15 @@ static int join_lexically(const char *base, const char *path, bool pop_base, cha
             size_t k = (size_t)(end - c);
             if (!k) break;
             if (k == 2 && c[0] == '.' && c[1] == '.') {
-                if (s == 0 || !pop_base || n > from_base) return -1;
+                if (s == 0) return -1;
+                if (n > from_base) {
+                    out[len] = '\0';
+                    if (!plain_dir || !plain_dir(arg, out)) return -1;
+                } else if (!pop_base) {
+                    return -1;
+                }
                 if (n) len = starts[--n];  // ".." at the root stays there
-                from_base = n;
+                if (from_base > n) from_base = n;
             } else if (k != 1 || c[0] != '.') {
                 if (len + k + 2 >= PINGUIN_PATH_MAX || n == 512) return -1;
                 starts[n++] = len;
@@ -258,6 +267,26 @@ void pinguin_vfs_lookup_report(char *out, size_t cap) {
              (unsigned long long)links);
 }
 
+// For join_lexically: whether `abs` is a directory reached without a link, from the lookup cache, whose entries come
+// from host lookups that met no link, or from one such lookup, kept there. "/a/b/Linux/../.." then costs one lookup of
+// the directory now and then instead of a walk of every path that goes through it.
+static bool plain_dir(void *arg, const char *abs) {
+    struct pinguin_proc *p = arg;
+    if (is_virtual_dir(abs) || under(abs, "/dev")) return false;
+    size_t len = strlen(abs);
+    uint32_t h = lookup_hash(abs, len);
+    uint64_t now = resolve_now_ns(), changes;
+    struct stat st;
+    int err;
+    if (!lookup_find(p->root_fd, abs, len, h, now, &st, &err, &changes)) {
+        int missing = pinguin_host_lookup_without_links(p->root_fd, pinguin_vfs_host_rel(abs), &st);
+        if (missing && errno != ENOENT) return false;  // a link on the way: the walk follows it
+        err = missing ? ENOENT : 0;
+        lookup_keep(p->root_fd, abs, len, h, now, changes, &st, err);
+    }
+    return !err && S_ISDIR(st.st_mode);
+}
+
 static int resolve(struct pinguin_proc *p, int dirfd, const char *path, int flags, char out[PINGUIN_PATH_MAX]) {
     last_lookup.valid = false;
     if (!path) return -PINGUIN_EFAULT;
@@ -281,7 +310,7 @@ static int resolve(struct pinguin_proc *p, int dirfd, const char *path, int flag
     // A ".." may take away base's components, except under in_root (which ".." does not leave) and in /proc and /dev,
     // whose entries the walk makes up.
     bool pop_base = !in_root && !is_virtual_dir(base) && !under(base, "/dev");
-    if (!join_lexically(base, path, pop_base, out) && !is_virtual_dir(out) && !under(out, "/dev")) {
+    if (!join_lexically(base, path, pop_base, plain_dir, p, out) && !is_virtual_dir(out) && !under(out, "/dev")) {
         size_t len = strlen(out);
         uint32_t h = lookup_hash(out, len);
         uint64_t now = resolve_now_ns(), changes;
