@@ -1,5 +1,6 @@
 #include "pinguin_test.h"
 #include "host.h"
+#include "region_alias.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -9,6 +10,16 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+PINGUIN_TEST(gpu_mapping_aliases_require_the_same_object_offset_and_length) {
+    struct pinguin_shared_range ranges[] = {
+        {1, 0, 64, 48}, {2, 0, 64, 48}, {1, 0, 32, 32}, {1, 32, 64, 48},
+        {1, 0, 64, 64}, {0, 0, 64, 64}, {1, 0, 64, 16}, {0, 0, 64, 64},
+        {0x100000001ull, 0, 64, 48}, {2, 0, 64, 48},
+    };
+    PINGUIN_EXPECT_EQ(pinguin_repeated_bytes(NULL, 0), 0);
+    PINGUIN_EXPECT_EQ(pinguin_repeated_bytes(ranges, sizeof(ranges) / sizeof(*ranges)), 48 + 16 + 48);
+}
 
 PINGUIN_TEST(jit_executes) {
     pinguin_jit_region region;

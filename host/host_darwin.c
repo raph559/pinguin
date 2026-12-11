@@ -2,6 +2,7 @@
 // for code-write and guest faults, and Darwin-to-Linux constant translation.
 #include "host.h"
 #include "ctx_layout.h"
+#include "region_alias.h"
 #include "storeemu.h"
 #include <TargetConditionals.h>
 #include <errno.h>
@@ -1036,6 +1037,11 @@ void pinguin_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dir
                      void *arg) {
     mach_vm_address_t at = 0;
     natural_t depth = 0;
+    // A placed Vulkan mapping can alias the buffer's CPU address. Keep the raw VM tag count and measure
+    // how much of it we can identify twice, separately from the footprint charged to this process.
+    struct pinguin_shared_range *gpu = NULL;
+    size_t n = 0, cap = 0;
+    uint64_t gpu_bytes = 0, identified = 0;
     for (;;) {
         mach_vm_size_t size = 0;
         vm_region_submap_info_data_64_t info;
@@ -1048,9 +1054,29 @@ void pinguin_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dir
             continue;
         }
         uint64_t dirty = ((uint64_t)info.pages_dirtied + info.pages_swapped_out) * (uint64_t)getpagesize();
+        if (dirty && info.user_tag == VM_MEMORY_IOACCELERATOR) {
+            gpu_bytes += dirty;
+            if (count >= VM_REGION_SUBMAP_INFO_V2_COUNT_64 && info.object_id_full &&
+                (info.share_mode == SM_SHARED || info.share_mode == SM_TRUESHARED || info.share_mode == SM_SHARED_ALIASED)) {
+                if (n == cap && cap < 8192) {
+                    size_t next = cap ? cap * 2 : 128;
+                    struct pinguin_shared_range *more = realloc(gpu, next * sizeof(*gpu));
+                    if (more) { gpu = more; cap = next; }
+                }
+                if (n < cap) {
+                    gpu[n++] = (struct pinguin_shared_range){info.object_id_full, info.offset, size, dirty};
+                    identified += dirty;
+                }
+            }
+        }
         if (dirty) fn(at, size, dirty, info.user_tag, info.external_pager != 0, arg);
         at += size;
     }
+    if (gpu_bytes)
+        fprintf(stderr, "PINGUIN memory, GPU mappings: %llu MiB dirty or compressed, %llu MiB identified shared, "
+                        "%llu MiB repeated in matching ranges\n", (unsigned long long)(gpu_bytes >> 20),
+                (unsigned long long)(identified >> 20), (unsigned long long)(pinguin_repeated_bytes(gpu, n) >> 20));
+    free(gpu);
 }
 
 ssize_t pinguin_host_getxattr(const char *path, int fd, const char *name, void *value, size_t size) {
