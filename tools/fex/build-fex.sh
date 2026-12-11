@@ -66,7 +66,12 @@
 # and SeccompEmulator), and 32-bit libGL thunks (lock-free proc-token and recyclable opaque-handle tables for
 # glXGetProcAddress/GLXContext/GLXFBConfig/GLsync, guest-cached returned C strings, GuestMalloc/GuestFree shadow-buffer
 # bridge for glMapBuffer*/glFlushMappedBufferRange*/glUnmapBuffer*/glGet*BufferPointerv*, and expanded gl_low4g void*
-# coverage across ARB/EXT/DSA/legacy GL calls) (0670fc1a3).
+# coverage across ARB/EXT/DSA/legacy GL calls) (0670fc1a3). Internal mprotected fault and guard pages
+# (InterruptFaultPage in InternalThreadState, JITGuardPage, CallRetStack guards, AltStackPtr overflow guard, and
+# non-host CodeBuffer tail guard) are aligned and sized to 16 KiB (HOST_GUARD_PAGE_SIZE) with Dispatcher's deferred-signal
+# exit store switched from strb to 64-bit str, so mprotect(PROT_NONE) on 16 KiB hosts (iOS / Apple Silicon) never shares
+# a host page with BaseFrameState or writable neighbours and deferred async signals such as Mono GC's SIGPWR always trap
+# and deliver (67d0a7341).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -74,7 +79,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=0670fc1a3d4d49c72c83ba864d0b27e4727b0261
+COMMIT=67d0a73419942bc384538da73ca4b6c381aef09a
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

@@ -583,7 +583,7 @@ static void kick_proc(struct pinguin_proc *p, void *arg) {
     struct kick_batch *b = arg;
     pthread_mutex_lock(&p->lock);
     for (struct pinguin_thread *t = p->threads; t; t = t->next) {
-        if (!__atomic_load_n(&t->ctx.exit_request, __ATOMIC_ACQUIRE) || !__atomic_load_n(&t->ctx.running, __ATOMIC_ACQUIRE))
+        if (!__atomic_load_n(&t->ctx.exit_request, __ATOMIC_SEQ_CST) || !__atomic_load_n(&t->ctx.running, __ATOMIC_SEQ_CST))
             continue;
         b->waiting = true;
         uint64_t tpc = 0;

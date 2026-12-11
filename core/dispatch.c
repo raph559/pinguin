@@ -79,7 +79,13 @@ void pinguin_run_thread(pinguin_ctx *ctx, pinguin_syscall_fn sys) {
         }
         if (verify) pinguin_cache_verify(ctx->pc, (uint64_t)(uintptr_t)entry);
         ctx->cache_gen = pinguin_cache_generation();
-        __atomic_store_n(&ctx->running, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&ctx->running, 1, __ATOMIC_SEQ_CST);
+        if (__builtin_expect(__atomic_load_n(&ctx->exit_request, __ATOMIC_SEQ_CST), 0)) {
+            __atomic_store_n(&ctx->running, 0, __ATOMIC_RELEASE);
+            atomic_fetch_sub(&pinguin_in_guest, 1);
+            if (pinguin_guest_leave) pinguin_guest_leave(ctx);
+            continue;
+        }
         uint32_t reason;
         if (native && exact) {
             void *trampoline = pinguin_jit_prepare_resume(ctx);
