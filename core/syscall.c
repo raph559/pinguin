@@ -680,6 +680,7 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
         memset(t->sys_ns, 0, sizeof(t->sys_ns));
     }
     pthread_mutex_unlock(&p->lock);
+    if (elapsed) pinguin_sleep_report(p);
     if (!elapsed || all * 100 / elapsed < 5) return;  // first call, or idle
     char line[512];
     int n = snprintf(line, sizeof(line), "threads pid %d: %llu%% of a core in all, %zu memory regions;", p->pid,

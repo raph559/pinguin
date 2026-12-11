@@ -38,3 +38,6 @@ void pinguin_sys_init_timerfd(void);
 #define REG(nr, name) pinguin_sys_register(nr, #name, sys_##name)
 #define PROC(ctx) ((ctx)->thread->proc)
 #define UNUSED_ARGS (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5
+// The 10 s report's line on a process's sleeps and how far its clocks moved (core/sys_misc.c).
+struct pinguin_proc;
+void pinguin_sleep_report(struct pinguin_proc *p);

@@ -72,6 +72,13 @@ struct pinguin_proc {
     int fault_reports;          // faults reported in the log so far (signal.c)
     int alignment_reports;      // the same for unaligned accesses
     int thread_end_reports;     // threads whose end the log named (threads.c): the first 64, then one in 64
+    // Sleeps since the last 10 s report (sys_misc.c, pinguin_sleep_report): how many by the time asked (under 1, 5, 20,
+    // 50 and 100 ms, and more), relative or to a deadline, on which clock, the time asked and slept in all, and the
+    // longest oversleep. Updated without a lock: a count a report reads while it changes is off by one.
+    struct {
+        uint64_t by_asked[6], relative, absolute, realtime, monotonic, asked_ns, slept_ns, over_ns, longest_over_ns;
+        uint64_t clocks_at[3];  // CLOCK_REALTIME, CLOCK_MONOTONIC and gettimeofday at the last report, in ns
+    } sleeps;
     int undefined_reports;      // undefined instructions reported (native.c)
     int large_refusals;         // refused large mappings reported (sys_mm.c)
     int exiting;                // set by exit_group: every thread stops at its next exit

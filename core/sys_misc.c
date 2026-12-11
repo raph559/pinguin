@@ -222,11 +222,32 @@ static int64_t later_ns(int64_t base, int64_t sec, int64_t nsec) {
     return base + sec * 1000000000 + nsec;
 }
 
+// A sleep for the 10 s report: what was asked (from now to the deadline) and what it took.
+static long counted_sleep(struct pinguin_proc *p, int64_t deadline, bool realtime, bool absolute,
+                          struct pinguin_linux_timespec *remaining) {
+    int64_t began = now_ns(realtime);
+    long r = sleep_until(deadline, realtime, remaining);
+    int64_t asked = deadline > began ? deadline - began : 0, slept = now_ns(realtime) - began;
+    static const int64_t bounds[5] = {1000000, 5000000, 20000000, 50000000, 100000000};
+    int k = 0;
+    while (k < 5 && asked >= bounds[k]) k++;
+    p->sleeps.by_asked[k]++;
+    if (absolute) p->sleeps.absolute++; else p->sleeps.relative++;
+    if (realtime) p->sleeps.realtime++; else p->sleeps.monotonic++;
+    p->sleeps.asked_ns += (uint64_t)(asked < INT64_MAX / 4 ? asked : 0);
+    p->sleeps.slept_ns += (uint64_t)slept;
+    if (!r && slept > asked) {
+        p->sleeps.over_ns += (uint64_t)(slept - asked);
+        if ((uint64_t)(slept - asked) > p->sleeps.longest_over_ns) p->sleeps.longest_over_ns = (uint64_t)(slept - asked);
+    }
+    return r;
+}
+
 SYS(nanosleep) {
     UNUSED_ARGS;
     const struct pinguin_linux_timespec *req = G(a0);
     if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return -PINGUIN_EINVAL;
-    return sleep_until(later_ns(now_ns(false), req->tv_sec, req->tv_nsec), false, G(a1));
+    return counted_sleep(PROC(ctx), later_ns(now_ns(false), req->tv_sec, req->tv_nsec), false, false, G(a1));
 }
 
 SYS(clock_nanosleep) {
@@ -235,8 +256,41 @@ SYS(clock_nanosleep) {
     if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return -PINGUIN_EINVAL;
     bool absolute = a1 & 1;
     bool realtime = a0 == 0 || a0 == 5;
-    return sleep_until(later_ns(absolute ? 0 : now_ns(realtime), req->tv_sec, req->tv_nsec), realtime,
-                       absolute ? NULL : G(a3));
+    return counted_sleep(PROC(ctx), later_ns(absolute ? 0 : now_ns(realtime), req->tv_sec, req->tv_nsec), realtime,
+                         absolute, absolute ? NULL : G(a3));
+}
+
+// The 10 s report's line on p's sleeps, and how far its three clocks went since the last one: they move together on a
+// host whose clocks are right, so a game that sleeps much longer than it means to computes its sleeps from another
+// time source (an x86 time stamp counter scaled at the wrong rate, say).
+void pinguin_sleep_report(struct pinguin_proc *p) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    uint64_t now[3] = {(uint64_t)now_ns(true), (uint64_t)now_ns(false), (uint64_t)tv.tv_sec * 1000000000u + (uint64_t)tv.tv_usec * 1000u};
+    uint64_t moved[3];
+    for (int k = 0; k < 3; k++) {
+        moved[k] = p->sleeps.clocks_at[k] ? now[k] - p->sleeps.clocks_at[k] : 0;
+        p->sleeps.clocks_at[k] = now[k];
+    }
+    uint64_t n = 0;
+    for (int k = 0; k < 6; k++) n += p->sleeps.by_asked[k];
+    if (n)
+        pinguin_log(p, "sleeps pid %d, 10 s: %llu (asked under 1 ms %llu, 1-5 %llu, 5-20 %llu, 20-50 %llu, 50-100 %llu, "
+                       "more %llu; %llu relative, %llu to a deadline; %llu on the real-time clock, %llu monotonic): %.1f "
+                       "ms asked a sleep, %.1f ms slept, %.2f ms over on average, %.1f ms at most; clocks moved: real time "
+                       "%.3f s, monotonic %.3f s, gettimeofday %.3f s",
+                    p->pid, (unsigned long long)n, (unsigned long long)p->sleeps.by_asked[0],
+                    (unsigned long long)p->sleeps.by_asked[1], (unsigned long long)p->sleeps.by_asked[2],
+                    (unsigned long long)p->sleeps.by_asked[3], (unsigned long long)p->sleeps.by_asked[4],
+                    (unsigned long long)p->sleeps.by_asked[5], (unsigned long long)p->sleeps.relative,
+                    (unsigned long long)p->sleeps.absolute, (unsigned long long)p->sleeps.realtime,
+                    (unsigned long long)p->sleeps.monotonic, (double)p->sleeps.asked_ns / 1e6 / (double)n,
+                    (double)p->sleeps.slept_ns / 1e6 / (double)n, (double)p->sleeps.over_ns / 1e6 / (double)n,
+                    (double)p->sleeps.longest_over_ns / 1e6, (double)moved[0] / 1e9, (double)moved[1] / 1e9,
+                    (double)moved[2] / 1e9);
+    memset(p->sleeps.by_asked, 0, sizeof(p->sleeps.by_asked));
+    p->sleeps.relative = p->sleeps.absolute = p->sleeps.realtime = p->sleeps.monotonic = 0;
+    p->sleeps.asked_ns = p->sleeps.slept_ns = p->sleeps.over_ns = p->sleeps.longest_over_ns = 0;
 }
 
 SYS(sched_yield) { UNUSED_ARGS; sched_yield(); return 0; }
