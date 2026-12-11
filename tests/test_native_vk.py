@@ -23,7 +23,7 @@ VKCUBE = Path.home() / ".cache/pinguin/vulkan-tools/usr/bin/vkcube"
 def install():
     build()
     (ROOT / "opt/pinguin/vk").mkdir(parents=True, exist_ok=True)
-    for source in (BUILD / "vk/libvulkan.so.1", BUILD / "vk/vkprobe", BUILD / "vk/gldepth", VKCUBE):
+    for source in (BUILD / "vk/libvulkan.so.1", BUILD / "vk/vkprobe", BUILD / "vk/gldepth", BUILD / "vk/sdlgpu", VKCUBE):
         shutil.copy2(source, ROOT / "opt/pinguin/vk" / source.name)
 
 
@@ -243,6 +243,46 @@ class VulkanTests(unittest.TestCase):
                 self.assertEqual(total, other, line)  # no vkCmdCopyQueryPoolResults
         else:
             self.assertTrue(again, "\n".join(drawing))  # upstream zink flushes at each poll
+
+    def test_sdl_gpu_frames_go_to_the_app(self):
+        # SDL3's GPU API on Vulkan, as FNA3D draws (Terraria): a window as large as the screen has its frames shown by
+        # the app from the GPU. The session's bus address (the app's base environment) keeps libdbus from launching a
+        # bus, whose babysitter process would never exec and so keep SDL frozen in its fork.
+        sdl = Path.home() / ".cache/pinguin/libSDL3.so.0"  # an ARM64 SDL 3 with the GPU API
+        if not sdl.exists():
+            self.skipTest("no ARM64 libSDL3.so.0 in the cache")
+        (ROOT / "tmp/sdlgpu").mkdir(parents=True, exist_ok=True)
+        shutil.copy(sdl, ROOT / "tmp/sdlgpu/libSDL3.so.0")
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+            for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+                (ROOT / stale).unlink(missing_ok=True)
+            session = pinguin_linux(
+                [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
+                  "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
+                  "tcp"],
+                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "PINGUIN_VK_STATS=1",
+                  "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus", "/opt/pinguin/vk/sdlgpu",
+                  "/tmp/sdlgpu/libSDL3.so.0", f"{WIDTH}x{HEIGHT}"]],
+                env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
+                host_env={**host_vulkan(tmp), "PINGUIN_TEST_PRESENTER": "1"})
+            output = []
+            reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
+            reader.start()
+            try:
+                deadline = time.monotonic() + 240
+                while not any(b"sdlgpu:" in line for line in output):
+                    self.assertTrue(time.monotonic() < deadline and session.poll() is None,
+                                    b"".join(output).decode(errors="replace")[-3000:])
+                    time.sleep(1)
+            finally:
+                session.terminate()
+                session.wait(timeout=30)
+                reader.join(timeout=5)
+        said = b"".join(output).decode(errors="replace")
+        self.assertIn("sdlgpu: 60 frames presented", said, said[-3000:])
+        self.assertIn("shown by the app from the GPU", said, said[-3000:])
+        self.assertIn("the app showed it", said, said[-3000:])
+        self.assertNotIn("fork deadlock", said)
 
     def test_the_last_frame_shown_from_the_gpu_is_in_the_x_window_too(self):
         # The app shows the X screen again when no frame came for a while; the window behind other windows must not be

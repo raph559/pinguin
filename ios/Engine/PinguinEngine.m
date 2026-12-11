@@ -697,6 +697,13 @@ static void forward_host_stderr(PinguinEngine *engine) {
                                   // Without TZ, glibc checks /etc/localtime on every localtime() call: Unity made
                                   // 2,400 lookups a second. With it, glibc reads the file once.
                                   @"TZ=:/etc/localtime",
+                                  // A desktop session's runtime directory and session bus, at a socket nothing serves:
+                                  // a program finds no bus instead of launching one. libdbus's autolaunch forks a
+                                  // babysitter that never execs and polls for good, and a fork child that never execs
+                                  // keeps its parent frozen here (Garry's Mod hung in its fork). SDL warns without the
+                                  // directory.
+                                  @"XDG_RUNTIME_DIR=/run/user/1000",
+                                  @"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
                                   [NSString stringWithFormat:@"PINGUIN_DISPLAY_HZ=%ld", frame_rate()],
                                   @"PINGUIN_VK_DRIVER=kosmickrisp"];
     // An override replaces the base entry with the same name: glibc's getenv returns the first match.
@@ -1412,6 +1419,9 @@ static void release_metal_heap_texture(void *mtl_texture) {
             [NSFileManager.defaultManager removeItemAtPath:[root.path stringByAppendingPathComponent:stale] error:NULL];
         [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingPathComponent:@"tmp/.X11-unix"]
                                 withIntermediateDirectories:YES attributes:nil error:NULL];
+        // XDG_RUNTIME_DIR (the base environment): its owner's alone, as programs check.
+        [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingPathComponent:@"run/user/1000"]
+                                withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:NULL];
         [self emit:@"starting the X server"];
         // A Steam session with steamClientDirectory or steamClientDirectory32 names the X server in ~/.steam/steam.pid
         // while it runs: Steamworks reads the file to find a running client.

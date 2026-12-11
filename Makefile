@@ -17,7 +17,7 @@ LIB_OBJ := $(CORE_C:%.c=$(BUILD)/%.o) $(CORE_S:%.S=$(BUILD)/%.o) $(patsubst %.c,
 UNIT_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(wildcard tests/unit/*.c))
 GUESTS := $(patsubst tests/guest/%.c,$(BUILD)/guest/%,$(wildcard tests/guest/*.c))
 GL_LIBS := $(BUILD)/gl/libGLESv2.so.2 $(BUILD)/gl/libEGL.so.1
-VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth
+VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth $(BUILD)/vk/sdlgpu
 STEAM_TOOLS := $(BUILD)/steam/renice
 
 .PHONY: all check guests gl vk steam clean
@@ -71,6 +71,11 @@ $(BUILD)/selftest/subpage: selftest/subpage.c
 
 # Says whether OpenGL's depth test works, by reading back what it drew.
 $(BUILD)/vk/gldepth: selftest/gldepth.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $< -ldl
+
+# Presents frames with SDL3's GPU API on Vulkan (FNA3D's path), SDL3 opened at run time.
+$(BUILD)/vk/sdlgpu: selftest/sdlgpu.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $< -ldl
 
