@@ -113,6 +113,18 @@ static void *report_threads(void *unused) {
     return NULL;
 }
 
+// PINGUIN_TEST_VK_CALLS=1: the app's per-second Vulkan report (pinguin_vk_call_report) every 2 s, for the tests.
+static void *report_vk_calls(void *unused) {
+    (void)unused;
+    for (;;) {
+        sleep(2);
+        char line[1536];
+        pinguin_vk_call_report(line, sizeof(line), 2);
+        if (line[0]) fprintf(stderr, "PINGUIN vulkan: %s\n", line);
+    }
+    return NULL;
+}
+
 static void *dump_on_signal(void *arg) {
     sigset_t *set = arg;
     for (int sig; !sigwait(set, &sig);) {
@@ -341,6 +353,10 @@ int main(int argc, char **argv) {
     if (getenv("PINGUIN_TEST_PRESENTER")) pinguin_native_set_presenter(count_frame, NULL);
     // PINGUIN_TEST_DUMP_FRAME=<directory>: dumps the second frame shown from the GPU there (pinguin_native_dump_frame).
     if (getenv("PINGUIN_TEST_DUMP_FRAME")) pinguin_native_dump_frame(getenv("PINGUIN_TEST_DUMP_FRAME"));
+    if (getenv("PINGUIN_TEST_VK_CALLS")) {
+        pthread_t reporter;
+        if (!pthread_create(&reporter, NULL, report_vk_calls, NULL)) pthread_detach(reporter);
+    }
     if (getenv("PINGUIN_TEST_GPU_PAUSE")) {
         pinguin_native_set_gpu_paused(1);
         pthread_t resumer;

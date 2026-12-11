@@ -2,7 +2,10 @@
 // the same pixels, in a window and in an offscreen framebuffer. With the argument "ask-too-much" it instead asks for
 // an OpenGL that does not exist, without an X error handler of its own, to see that it is told no and lives
 // (vk/guest_vulkan.c). With "rest" it draws three frames in a window as large as the screen, which the app shows from the
-// GPU, then stops and reads the X window: the last frame must be there too (vk/guest_wsi.c, keep_in_window). Built without OpenGL or X headers, which the build does not have; the libraries are opened at
+// GPU, then stops and reads the X window: the last frame must be there too (vk/guest_wsi.c, keep_in_window). With
+// "queries" it draws frames as games with occlusion queries do: a square, a square counted by a query, whether that
+// query's result is there yet asked in the middle of the frame, then a last square; what zink does with the passes
+// shows in the host's Vulkan report (pinguin_vk_call_report). Built without OpenGL or X headers, which the build does not have; the libraries are opened at
 // run time.
 #include <dlfcn.h>
 #include <stdio.h>
@@ -142,6 +145,46 @@ static int rest(void *x11, void *display, XID window, unsigned width, unsigned h
     return pixel != 0xff00ff;
 }
 
+#define GL_SAMPLES_PASSED 0x8914
+#define GL_QUERY_RESULT_AVAILABLE 0x8867
+
+static int queries(void *display, XID window, unsigned width, unsigned height) {
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glClearColor, float, float, float, float);
+    LOAD(gl, void, glClearDepth, double);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glEnable, unsigned);
+    LOAD(gl, void, glDepthFunc, unsigned);
+    LOAD(gl, void, glGenQueries, int, unsigned *);
+    LOAD(gl, void, glBeginQuery, unsigned, unsigned);
+    LOAD(gl, void, glEndQuery, unsigned);
+    LOAD(gl, void, glGetQueryObjectuiv, unsigned, unsigned, unsigned *);
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    unsigned ids[120], available = 0;
+    glGenQueries(120, ids);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    for (int frame = 0; frame < 120; frame++) {
+        glViewport(0, 0, (int)width, (int)height);
+        glClearColor(0, 0, 1, 1);
+        glClearDepth(1);
+        glClear(GL_COLOR_AND_DEPTH_BITS);
+        square(0.5f, 0, 1);
+        glBeginQuery(GL_SAMPLES_PASSED, ids[frame]);
+        square(-0.5f, 1, 0);
+        glEndQuery(GL_SAMPLES_PASSED);
+        unsigned ready = 0;
+        glGetQueryObjectuiv(ids[frame], GL_QUERY_RESULT_AVAILABLE, &ready);
+        available += ready != 0;
+        square(-0.6f, 1, 1);
+        glXSwapBuffers(display, window);
+        usleep(16000);
+    }
+    sleep(3);  // a report of the host's comes in between
+    printf("gldepth: 120 frames with a query each, %u results there at once\n", available);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_GLOBAL);
     gl = dlopen("libGL.so.1", RTLD_NOW | RTLD_GLOBAL);
@@ -168,7 +211,7 @@ int main(int argc, char **argv) {
     if (!visual) return puts("gldepth: no visual with a depth buffer"), 2;
     XID root = XRootWindow(display, screen);
     XSetWindowAttributes attributes = {.colormap = XCreateColormap(display, root, visual->visual, 0)};
-    int resting = argc > 1 && !strcmp(argv[1], "rest");
+    int resting = argc > 1 && (!strcmp(argv[1], "rest") || !strcmp(argv[1], "queries"));
     unsigned width = resting ? (unsigned)XDisplayWidth(display, screen) : SIZE;
     unsigned height = resting ? (unsigned)XDisplayHeight(display, screen) : SIZE;
     XID window = XCreateWindow(display, root, 0, 0, width, height, 0, visual->depth, 1, visual->visual,
@@ -178,6 +221,7 @@ int main(int argc, char **argv) {
     void *context = glXCreateContext(display, visual, NULL, 1);
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
+    if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
     if (resting) return rest(x11, display, window, width, height);
     int works = check("window");
 

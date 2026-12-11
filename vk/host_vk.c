@@ -860,6 +860,64 @@ static uint32_t op(uint32_t value) { return value > 2 ? 3 : value; }
 
 static void dump_note_pass(void *cb, const struct rendering_info *info);
 
+// ---- Passes that start again on what the pass before stored (pinguin_vk_call_report) ----
+// A pass that loads the colour and depth the pass before it stored, at the same size, could have been one pass with it:
+// on a tiled GPU each split writes the attachments to memory and reads them back. What came between says what ended the
+// first one: zink ends its pass for a query result copy, a blit, a copy, a clear or a barrier outside a pass, and a flush
+// starts a new command buffer. Each start again is counted under the first kind in this order that came between, for
+// the 10 s report; its last slot, nothing at all. All under pass_lock; the counts are read without it.
+enum between_kind { BETWEEN_NEW_CB, BETWEEN_QUERY_COPY, BETWEEN_QUERY_RESET, BETWEEN_BLIT, BETWEEN_COPY, BETWEEN_CLEAR,
+                    BETWEEN_COMPUTE, BETWEEN_BARRIER, BETWEEN_KINDS };
+static struct { uint64_t colour0, depth; uint32_t width, height, between; int ended; } last_pass;
+static _Atomic uint64_t restarts[BETWEEN_KINDS + 1];
+static _Atomic uint64_t blits_same_size, blits_scaled;
+
+static void note_between_locked(enum between_kind kind) {
+    if (last_pass.ended) last_pass.between |= 1u << kind;
+}
+
+static void note_between(enum between_kind kind) {
+    pthread_mutex_lock(&pass_lock);
+    note_between_locked(kind);
+    pthread_mutex_unlock(&pass_lock);
+}
+
+// After the attachments of a starting pass are known: whether it starts again on what the last pass stored.
+static void note_pass_start_locked(const struct rendering_info *info, uint64_t colour0, uint64_t depth, int loads) {
+    if (last_pass.ended && loads && (colour0 || depth) && colour0 == last_pass.colour0 && depth == last_pass.depth &&
+        info->width == last_pass.width && info->height == last_pass.height) {
+        int kind = 0;
+        while (kind < BETWEEN_KINDS && !(last_pass.between >> kind & 1)) kind++;
+        atomic_fetch_add(&restarts[kind], 1);
+    }
+    last_pass.colour0 = colour0, last_pass.depth = depth;
+    last_pass.width = info->width, last_pass.height = info->height;
+    last_pass.between = 0, last_pass.ended = 0;
+}
+
+static void note_pass_end(void) {
+    pthread_mutex_lock(&pass_lock);
+    last_pass.ended = 1;
+    last_pass.between = 0;
+    pthread_mutex_unlock(&pass_lock);
+}
+
+// VkImageBlit's offsets (srcOffsets at 16 bytes, dstOffsets at 56; VkImageBlit2 has 16 more in front): a blit whose
+// regions keep their size could be a copy.
+static void count_blit(const uint8_t *regions, uint32_t n, size_t stride, size_t head) {
+    int scaled = 0;
+    for (uint32_t i = 0; regions && i < n; i++) {
+        int32_t o[12];
+        memcpy(o, regions + i * stride + head + 16, 24);
+        memcpy(o + 6, regions + i * stride + head + 56, 24);
+        for (int axis = 0; axis < 3; axis++) {
+            int32_t src = o[3 + axis] - o[axis], dst = o[9 + axis] - o[6 + axis];
+            if ((src < 0 ? -src : src) != (dst < 0 ? -dst : dst)) scaled = 1;
+        }
+    }
+    atomic_fetch_add(scaled ? &blits_scaled : &blits_same_size, 1);
+}
+
 static const struct rendering_info *track_rendering(void *command_buffer, const struct rendering_info *info,
                                                     struct rendering_info *copy, struct rendering_attachment *depth,
                                                     struct rendering_attachment *stencil) {
@@ -868,18 +926,21 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
     pthread_mutex_lock(&pass_lock);
     uint64_t colour0 = 0, depth_image = 0;
     uint32_t ops = 0;
+    int loads = 0;
     for (uint32_t i = 0; info->color && i < info->colors; i++) {
         if (!info->color[i].view) continue;
         struct image_state *image = attach(info, &info->color[i], COLOUR);
         if (!colour0) {
             colour0 = image ? image->image : 0;
             ops = op(info->color[i].load) | op(info->color[i].store) << 2;
+            loads = info->color[i].load == LOAD_OP_LOAD;
         }
     }
     const struct rendering_info *out = info;
     if (info->depth && info->depth->view) {
         struct image_state *image = attach(info, info->depth, DEPTH);
         ops |= (op(info->depth->load) | op(info->depth->store) << 2) << 4;
+        loads |= info->depth->load == LOAD_OP_LOAD;
         if (image) {
             depth_image = image->image;
             int key = key_of(image->image, colour0, info->depth->load);
@@ -904,6 +965,7 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
         }
     }
     trace_add(T_PASS, (uint64_t)command_buffer, colour0, depth_image, ops, info->width, info->height | info->colors << 16);
+    note_pass_start_locked(info, colour0, depth_image, loads);
     dump_note_pass(command_buffer, info);
     pthread_mutex_unlock(&pass_lock);
     return out;
@@ -927,6 +989,7 @@ static void image_use(void *command_buffer, uint64_t image, enum use_kind use, e
     pthread_mutex_lock(&pass_lock);
     settle(image_entry(image, 0), use);
     trace_add(kind, (uint64_t)command_buffer, image, other, detail, 0, 0);
+    note_between_locked(kind == T_CLEAR ? BETWEEN_CLEAR : detail == 3 ? BETWEEN_BLIT : BETWEEN_COPY);
     pthread_mutex_unlock(&pass_lock);
 }
 
@@ -981,12 +1044,14 @@ static barrier2_function pipeline_barrier2, pipeline_barrier2_khr;
 static void host_pipeline_barrier(void *cb, uint32_t src, uint32_t dst, uint32_t flags, uint32_t memory_count,
                                   const void *memory, uint32_t buffer_count, const void *buffers, uint32_t image_count,
                                   const struct image_barrier *barriers) {
+    note_between(BETWEEN_BARRIER);
     for (uint32_t i = 0; barriers && i < image_count; i++)
         barrier_use(cb, barriers[i].image, barriers[i].old_layout, barriers[i].new_layout, barriers[i].dst_access);
     pipeline_barrier(cb, src, dst, flags, memory_count, memory, buffer_count, buffers, image_count, barriers);
 }
 
 static void barriers2(void *cb, const struct dependency_info *info) {
+    note_between(BETWEEN_BARRIER);
     for (uint32_t i = 0; info && info->images && i < info->image_count; i++)
         barrier_use(cb, info->images[i].image, info->images[i].old_layout, info->images[i].new_layout,
                     info->images[i].dst_access);
@@ -1039,6 +1104,7 @@ static void host_resolve_image(void *cb, uint64_t src, uint32_t sl, uint64_t dst
 static void host_blit_image(void *cb, uint64_t src, uint32_t sl, uint64_t dst, uint32_t dl, uint32_t n, const void *r,
                             uint32_t filter) {
     image_use(cb, src, USE_READ, T_COPY, dst, 3);
+    count_blit(r, n, 80, 0);
     blit_image(cb, src, sl, dst, dl, n, r, filter);
 }
 
@@ -1050,6 +1116,7 @@ static void host_copy_image_to_buffer(void *cb, uint64_t src, uint32_t sl, uint6
 static void host_copy_buffer_to_image(void *cb, uint64_t src, uint64_t dst, uint32_t dl, uint32_t n, const void *r) {
     pthread_mutex_lock(&pass_lock);
     if (image_entry(dst, 0)) trace_add(T_COPY, (uint64_t)cb, src, dst, 2, 0, 0);
+    note_between_locked(BETWEEN_COPY);
     pthread_mutex_unlock(&pass_lock);
     copy_buffer_to_image(cb, src, dst, dl, n, r);
 }
@@ -1075,6 +1142,13 @@ static void host_copy_image2(void *cb, const void *info) {
 static void host_blit_image2(void *cb, const void *info) {
     const struct copy_info2 *c = info;
     if (c) image_use(cb, c->src, USE_READ, T_COPY, c->dst, 3);
+    if (c) {
+        uint32_t n;
+        const uint8_t *regions;
+        memcpy(&n, (const uint8_t *)info + 44, 4);  // VkBlitImageInfo2: regionCount, then pRegions
+        memcpy(&regions, (const uint8_t *)info + 48, sizeof(regions));
+        count_blit(regions, n, 96, 16);
+    }
     blit_image2(cb, info);
 }
 
@@ -1082,6 +1156,64 @@ static void host_copy_image_to_buffer2(void *cb, const void *info) {
     const struct copy_info2 *c = info;
     if (c) image_use(cb, c->src, USE_READ, T_COPY, c->dst, 1);
     copy_image_to_buffer2(cb, info);
+}
+
+// Commands outside passes that touch no tracked image: only noted as what came between two passes.
+typedef void (*query_copy_function)(void *, uint64_t, uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint32_t);
+typedef void (*query_reset_function)(void *, uint64_t, uint32_t, uint32_t);
+typedef void (*dispatch_function)(void *, uint32_t, uint32_t, uint32_t);
+typedef void (*dispatch_indirect_function)(void *, uint64_t, uint64_t);
+typedef void (*copy_buffer_function)(void *, uint64_t, uint64_t, uint32_t, const void *);
+typedef void (*update_buffer_function)(void *, uint64_t, uint64_t, uint64_t, const void *);
+typedef void (*fill_buffer_function)(void *, uint64_t, uint64_t, uint64_t, uint32_t);
+static query_copy_function copy_query_results;
+static query_reset_function reset_query_pool;
+static dispatch_function dispatch;
+static dispatch_indirect_function dispatch_indirect;
+static copy_buffer_function copy_buffer;
+static info2_function copy_buffer2;
+static update_buffer_function update_buffer;
+static fill_buffer_function fill_buffer;
+
+static void host_copy_query_results(void *cb, uint64_t pool, uint32_t first, uint32_t count, uint64_t dst,
+                                    uint64_t offset, uint64_t stride, uint32_t flags) {
+    note_between(BETWEEN_QUERY_COPY);
+    copy_query_results(cb, pool, first, count, dst, offset, stride, flags);
+}
+
+static void host_reset_query_pool(void *cb, uint64_t pool, uint32_t first, uint32_t count) {
+    note_between(BETWEEN_QUERY_RESET);
+    reset_query_pool(cb, pool, first, count);
+}
+
+static void host_dispatch(void *cb, uint32_t x, uint32_t y, uint32_t z) {
+    note_between(BETWEEN_COMPUTE);
+    dispatch(cb, x, y, z);
+}
+
+static void host_dispatch_indirect(void *cb, uint64_t buffer, uint64_t offset) {
+    note_between(BETWEEN_COMPUTE);
+    dispatch_indirect(cb, buffer, offset);
+}
+
+static void host_copy_buffer(void *cb, uint64_t src, uint64_t dst, uint32_t n, const void *regions) {
+    note_between(BETWEEN_COPY);
+    copy_buffer(cb, src, dst, n, regions);
+}
+
+static void host_copy_buffer2(void *cb, const void *info) {
+    note_between(BETWEEN_COPY);
+    copy_buffer2(cb, info);
+}
+
+static void host_update_buffer(void *cb, uint64_t dst, uint64_t offset, uint64_t size, const void *data) {
+    note_between(BETWEEN_COPY);
+    update_buffer(cb, dst, offset, size, data);
+}
+
+static void host_fill_buffer(void *cb, uint64_t dst, uint64_t offset, uint64_t size, uint32_t data) {
+    note_between(BETWEEN_COPY);
+    fill_buffer(cb, dst, offset, size, data);
 }
 
 static void *image_device_of(uint64_t image) {
@@ -1293,6 +1425,7 @@ static void trace_only(enum trace_kind kind, void *cb) {
 
 static int host_begin_command_buffer(void *cb, const void *info) {
     trace_only(T_BEGIN_CB, cb);
+    note_between(BETWEEN_NEW_CB);
     return begin_command_buffer(cb, info);
 }
 
@@ -1639,6 +1772,7 @@ static void dump_boundary(void) {
 static void host_end_rendering(void *cb) {
     trace_only(T_END_PASS, cb);
     end_rendering(cb);
+    note_pass_end();
     if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) == DUMP_RECORDING) {
         pthread_mutex_lock(&pass_lock);
         dump_after_pass(cb);
@@ -1649,6 +1783,7 @@ static void host_end_rendering(void *cb) {
 static void host_end_rendering_khr(void *cb) {
     trace_only(T_END_PASS, cb);
     end_rendering_khr(cb);
+    note_pass_end();
     if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) == DUMP_RECORDING) {
         pthread_mutex_lock(&pass_lock);
         dump_after_pass(cb);
@@ -1729,6 +1864,14 @@ static void *gated(const char *name, void *function) {
     WRAP("vkCmdCopyImage2", copy_image2, info2_function, host_copy_image2);
     WRAP("vkCmdBlitImage2", blit_image2, info2_function, host_blit_image2);
     WRAP("vkCmdCopyImageToBuffer2", copy_image_to_buffer2, info2_function, host_copy_image_to_buffer2);
+    WRAP("vkCmdCopyQueryPoolResults", copy_query_results, query_copy_function, host_copy_query_results);
+    WRAP("vkCmdResetQueryPool", reset_query_pool, query_reset_function, host_reset_query_pool);
+    WRAP("vkCmdDispatch", dispatch, dispatch_function, host_dispatch);
+    WRAP("vkCmdDispatchIndirect", dispatch_indirect, dispatch_indirect_function, host_dispatch_indirect);
+    WRAP("vkCmdCopyBuffer", copy_buffer, copy_buffer_function, host_copy_buffer);
+    WRAP("vkCmdCopyBuffer2", copy_buffer2, info2_function, host_copy_buffer2);
+    WRAP("vkCmdUpdateBuffer", update_buffer, update_buffer_function, host_update_buffer);
+    WRAP("vkCmdFillBuffer", fill_buffer, fill_buffer_function, host_fill_buffer);
     WRAP("vkCreateImage", create_image, create_function, host_create_image);
     WRAP("vkDestroyImage", destroy_image, destroy_image_function, host_destroy_image);
     WRAP("vkBindImageMemory", bind_image_memory, bind_image_function, host_bind_image_memory);
@@ -1851,6 +1994,20 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
         n += (size_t)snprintf(out + n, cap - n, " (buffer %.0f, buffer to image %.0f, image %.0f, image to buffer %.0f),",
                               (double)by[0] / seconds, (double)by[1] / seconds, (double)by[2] / seconds,
                               (double)by[3] / seconds);
+    }
+    uint64_t again[BETWEEN_KINDS + 1], again_all = 0;
+    for (int k = 0; k <= BETWEEN_KINDS; k++) again_all += again[k] = atomic_exchange(&restarts[k], 0);
+    uint64_t same_size = atomic_exchange(&blits_same_size, 0), scaled = atomic_exchange(&blits_scaled, 0);
+    if ((again_all || same_size || scaled) && n + 330 < cap) {
+        double s = seconds;
+        n += (size_t)snprintf(out + n, cap - n, " passes started again on what the one before stored %.0f (after a new "
+                                                "command buffer %.0f, a query copy %.0f, a query reset %.0f, a blit %.0f, a "
+                                                "copy %.0f, a clear %.0f, compute %.0f, barriers only %.0f, nothing %.0f), "
+                                                "blits keeping their size %.0f, scaled %.0f,",
+                              again_all / s, again[BETWEEN_NEW_CB] / s, again[BETWEEN_QUERY_COPY] / s,
+                              again[BETWEEN_QUERY_RESET] / s, again[BETWEEN_BLIT] / s, again[BETWEEN_COPY] / s,
+                              again[BETWEEN_CLEAR] / s, again[BETWEEN_COMPUTE] / s, again[BETWEEN_BARRIER] / s,
+                              again[BETWEEN_KINDS] / s, same_size / s, scaled / s);
     }
     uint64_t count = atomic_exchange(&passes.passes, 0), pixels = atomic_exchange(&passes.pixels, 0);
     uint64_t color_loads = atomic_exchange(&passes.color_loads, 0), color_clears = atomic_exchange(&passes.color_clears, 0);
