@@ -116,7 +116,7 @@ struct owned_queue {
     bool pending;
 };
 
-enum { CHILD_BUCKETS = 64 };
+enum { CHILD_BUCKETS = 4096 };
 struct owned_device {
     struct owned_device *next;
     void *handle;
@@ -171,7 +171,7 @@ static struct owned_instance **instance_link(struct vk_owner *owner, void *handl
 
 static struct owned_child **child_link(struct owned_device *device, unsigned type, void *handle) {
     uintptr_t id = (uintptr_t)handle;
-    struct owned_child **link = &device->objects[((id >> 4) ^ (id >> 17) ^ type) % CHILD_BUCKETS];
+    struct owned_child **link = &device->objects[((id >> 4) ^ (id >> 16) ^ (type * 2654435761u)) % CHILD_BUCKETS];
     while (*link && ((*link)->handle != handle || (*link)->type != type)) link = &(*link)->next;
     return link;
 }
