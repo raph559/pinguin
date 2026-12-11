@@ -420,18 +420,33 @@ int pinguin_host_page_protection(uint64_t addr) {
     return prot;
 }
 
-// The tests set a limit to stand for the one iOS puts on an app.
+// Tests can supply fixed headroom or simulate an app limit. Approximate anonymous memory with
+// resident pages less file-backed and shared pages, so reserving address space alone costs nothing.
 uint64_t pinguin_host_memory_available(void) {
     const char *mib = getenv("PINGUIN_NATIVE_MEMORY_MB");
-    return mib ? strtoull(mib, NULL, 10) << 20 : UINT64_MAX;
+    if (mib) return strtoull(mib, NULL, 10) << 20;
+    const char *limit_mib = getenv("PINGUIN_NATIVE_MEMORY_LIMIT_MB");
+    if (!limit_mib) return UINT64_MAX;
+    uint64_t limit = strtoull(limit_mib, NULL, 10) << 20;
+    unsigned long long size, resident, shared;
+    FILE *statm = fopen("/proc/self/statm", "r");
+    if (!statm) return UINT64_MAX;
+    int fields = fscanf(statm, "%llu %llu %llu", &size, &resident, &shared);
+    fclose(statm);
+    if (fields != 3 || resident < shared) return UINT64_MAX;
+    uint64_t used = (uint64_t)(resident - shared) * (uint64_t)sysconf(_SC_PAGESIZE);
+    return used < limit ? limit - used : 0;
 }
 
 void pinguin_host_memory_info(uint64_t *total, uint64_t *available) {
     struct sysinfo info = {0};
     sysinfo(&info);
     *total = (uint64_t)info.totalram * info.mem_unit;
-    uint64_t limit = pinguin_host_memory_available();
-    *available = limit == UINT64_MAX ? (uint64_t)info.freeram * info.mem_unit : limit;
+    uint64_t left = pinguin_host_memory_available();
+    const char *limit_mib = getenv("PINGUIN_NATIVE_MEMORY_LIMIT_MB");
+    if (limit_mib && !getenv("PINGUIN_NATIVE_MEMORY_MB") && left != UINT64_MAX)
+        *total = strtoull(limit_mib, NULL, 10) << 20;
+    *available = left == UINT64_MAX ? (uint64_t)info.freeram * info.mem_unit : left;
     if (*available > *total) *available = *total;
 }
 

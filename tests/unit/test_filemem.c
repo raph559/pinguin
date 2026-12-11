@@ -1,0 +1,34 @@
+#include "pinguin_test.h"
+#include "filemem.h"
+
+#define MIB (1ull << 20)
+#define SECOND 1000000000ull
+
+PINGUIN_TEST(memory_pressure_tracks_a_load_after_idle) {
+    struct pinguin_memory_trend t = {0};
+    uint64_t rate;
+    for (unsigned i = 0; i <= 24; i++)
+        PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, i * SECOND / 2, 2800 * MIB, 2048 * MIB, &rate));
+    // The app still has 2400 MiB left. Two seconds at 200 MiB/s are enough to predict pressure.
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, 13 * SECOND, 2600 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT(pinguin_filemem_pressure(&t, 14 * SECOND, 2400 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT_EQ(rate, 200 * MIB);
+    // Same headroom, now stable.
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, 16 * SECOND, 2400 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT_EQ(rate, 0);
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, 17 * SECOND, 2800 * MIB, 2048 * MIB, &rate));
+}
+
+PINGUIN_TEST(memory_pressure_ignores_noise_and_stale_samples) {
+    struct pinguin_memory_trend t = {0};
+    uint64_t rate;
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, 0, 4800 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, SECOND / 4, 4200 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, 12 * SECOND, 2200 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT_EQ(rate, 0);
+    PINGUIN_EXPECT(pinguin_filemem_pressure(&t, 12 * SECOND, 2000 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, 14 * SECOND, 4800 * MIB, 2048 * MIB, &rate));
+    // Even with infrequent allocations a sustained fall is visible.
+    PINGUIN_EXPECT(pinguin_filemem_pressure(&t, 20 * SECOND, 3000 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT_EQ(rate, 300 * MIB);
+}

@@ -41,8 +41,11 @@
 #define DISK_CHECK (1ull << 30)  // how many bytes of new mappings between checks of the free space
 // File pages are not compressed, and when they do not fit in memory the system writes them out and reads them back:
 // anonymous memory is better while the app is far from its limit. New mappings go to the file once less than this
-// much is left under it (PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB; PINGUIN_NATIVE_FILE_MEMORY=always for every mapping).
+// much is left under it (PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB; PINGUIN_NATIVE_FILE_MEMORY=always for every mapping),
+// or sooner if the recent fall in available memory would use up the rest within GROWTH_AHEAD_S seconds.
 #define BELOW_MB 2048
+#define GROWTH_AHEAD_S 15
+#define SECOND_NS 1000000000ull
 // The most punched out at once: the file system holds the file while it punches, and a fault on it waits that long.
 #define PUNCH_CHUNK (1ull << 20)
 // While total disk use of the backing files is below PUNCH_DEFER_ON_DISK and at least PUNCH_DEFER_FREE_DISK is free,
@@ -70,7 +73,11 @@ static _Atomic int state;  // 0 not tried yet, 1 in use, -1 off
 static pthread_once_t settings_once = PTHREAD_ONCE_INIT;
 static bool always;
 static uint64_t below = (uint64_t)BELOW_MB << 20;
-static _Atomic bool announced;
+// Sample available memory as mappings come. The budget belongs to the whole process, across all guests.
+static pthread_mutex_t growth_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct pinguin_memory_trend growth;
+static bool using_file;
+static unsigned changes_logged;
 static _Atomic bool disk_short;
 static struct backing *active, *backings;
 static uint64_t nfiles, unchecked;
@@ -98,6 +105,12 @@ static void read_settings(void) {
     always = setting && !strcmp(setting, "always");
     const char *mb = getenv("PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB");
     if (mb && *mb) below = strtoull(mb, NULL, 10) << 20;
+    if (state < 0 || always || pinguin_host_memory_available() == UINT64_MAX) return;
+    uint64_t limit, left;
+    pinguin_host_memory_info(&limit, &left);
+    pinguin_log(NULL, "guest memory: file from %llu MB left, or sooner if memory runs out within %d s at the "
+                "current rate, limit %llu MB, %llu MB left", (unsigned long long)(below >> 20), GROWTH_AHEAD_S,
+                (unsigned long long)(limit >> 20), (unsigned long long)(left >> 20));
 }
 
 static uint64_t now_ns(void) {
@@ -523,18 +536,58 @@ static void forget_locked(uint64_t at, uint64_t size) {
     }
 }
 
+// Aim for two seconds of history so an idle period before a load does not mask the burst. With sparse
+// mappings accept an older sample, up to ten seconds. Ignore sub-second noise and expired observations.
+bool pinguin_filemem_pressure(struct pinguin_memory_trend *t, uint64_t now, uint64_t left, uint64_t floor,
+                              uint64_t *bytes_per_second) {
+    const unsigned n = sizeof(t->samples) / sizeof(t->samples[0]);
+    unsigned last = (t->next + n - 1) % n;
+    if (!t->count || now - t->samples[last].ns >= SECOND_NS / 2) {
+        t->samples[t->next].ns = now;
+        t->samples[t->next].left = left;
+        t->next = (t->next + 1) % n;
+        if (t->count < n) t->count++;
+    }
+    uint64_t dt = 0, before = left;
+    for (unsigned i = 1; i <= t->count; i++) {
+        unsigned k = (t->next + n - i) % n;
+        uint64_t age = now - t->samples[k].ns;
+        if (age > 10 * SECOND_NS || (dt && age > 3 * SECOND_NS)) break;
+        if (age < SECOND_NS) continue;
+        dt = age;
+        before = t->samples[k].left;
+        if (dt >= 2 * SECOND_NS) break;
+    }
+    *bytes_per_second = before > left ? (uint64_t)((__uint128_t)(before - left) * SECOND_NS / dt) : 0;
+    return left < floor || *bytes_per_second > left / GROWTH_AHEAD_S;
+}
+
 bool pinguin_filemem_wanted(uint64_t size) {
     if (size < MIN_SIZE || size > MAX_SIZE || disk_short) return false;
     pthread_once(&settings_once, read_settings);
     if (state < 0) return false;
     if (always) return true;
+    pthread_mutex_lock(&growth_lock);
     uint64_t left = pinguin_host_memory_available();
-    if (left >= below) return false;
-    if (!atomic_exchange(&announced, true))
+    if (left == UINT64_MAX) {
+        pthread_mutex_unlock(&growth_lock);
+        return false;
+    }
+    uint64_t rate;
+    bool wanted = pinguin_filemem_pressure(&growth, now_ns(), left, below, &rate);
+    bool say = wanted != using_file && changes_logged < 16;
+    using_file = wanted;
+    if (say) changes_logged++;
+    pthread_mutex_unlock(&growth_lock);
+    if (say && left < below)
         pinguin_log(NULL, "guest memory: %llu MB left under the app's limit (below %llu MB): new large anonymous "
                     "mappings go to a file while that lasts", (unsigned long long)(left >> 20),
                     (unsigned long long)(below >> 20));
-    return true;
+    else if (say)
+        pinguin_log(NULL, "guest memory: %llu MB left, growing %llu MB/s: new large anonymous mappings %s",
+                    (unsigned long long)(left >> 20), (unsigned long long)(rate >> 20),
+                    wanted ? "go to a file" : "stay in RAM again");
+    return wanted;
 }
 
 static struct backing *pick_backing_locked(uint64_t slice) {

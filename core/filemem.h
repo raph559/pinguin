@@ -9,9 +9,17 @@
 // sparse files (capped at 256 MiB each so XNU's per-vnode dirty cluster map does not fill up and push dirty pages to
 // disk inside write faults), each at file offsets never used again. When a file loses its last mapping it is closed at
 // once; partial frees discard resident pages in RAM (on Darwin) and punch only blocks that reached the disk.
-// The file only takes new mappings once less than PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB (2048) is left under the app's
-// limit, or always with PINGUIN_NATIVE_FILE_MEMORY=always; =0 turns it off. PINGUIN_NATIVE_FILE_MEMORY_DIR names the
-// folder (default $TMPDIR, /tmp).
+// New mappings go to the file when the app has less than PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB (2048) left,
+// or sooner if growth would use the rest within 15 s. PINGUIN_NATIVE_FILE_MEMORY=always forces the file,
+// =0 turns it off. PINGUIN_NATIVE_FILE_MEMORY_DIR names the folder (default $TMPDIR, /tmp).
+
+// Recent available memory at half-second intervals. One history per host process.
+struct pinguin_memory_trend {
+    struct { uint64_t ns, left; } samples[5];
+    unsigned next, count;
+};
+bool pinguin_filemem_pressure(struct pinguin_memory_trend *trend, uint64_t ns, uint64_t left, uint64_t floor,
+                              uint64_t *bytes_per_second);
 
 // Whether a new private anonymous mapping of `size` bytes should be kept in the file.
 bool pinguin_filemem_wanted(uint64_t size);

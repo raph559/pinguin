@@ -312,6 +312,24 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"zero True\none page True True True\ninaccessible first True\n"
                                         b"shared kept True\n", result.stderr[-2000:])
 
+    def test_fast_growth_sends_new_memory_to_the_file_early(self):
+        # Stay above the floor throughout. Only touching the pages should send the next mapping to the file.
+        # Giving the memory back should reverse the decision, even within the same sampling window.
+        target = ROOT / "opt/pinguin/memgrowth"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "guest/memgrowth").read_bytes())
+        target.chmod(0o755)
+        env = {"PINGUIN_NATIVE_FILE_MEMORY": "", "PINGUIN_NATIVE_MEMORY_LIMIT_MB": "640",
+               "PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB": "128"}
+        for args, expected in ((["touch"], True), ([], False)):
+            result = run_guest(["/opt/pinguin/memgrowth", *args], host_env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"guest memory: file from 128 MB left", result.stderr)
+            self.assertIn(b"limit 640 MB,", result.stderr)
+            for message in (b"MB/s: new large anonymous mappings go to a file", b"are kept in a file in",
+                            b"MB/s: new large anonymous mappings stay in RAM again"):
+                self.assertEqual(message in result.stderr, expected, (args, result.stderr[-2000:]))
+
     def test_large_anonymous_memory_lives_in_a_file(self):
         # Large private anonymous mappings are mapped from a file iOS does not count (core/filemem.c). They must still
         # behave as private memory: released pages read as zero, mremap keeps the contents, a fork child's writes do
