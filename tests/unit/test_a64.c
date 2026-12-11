@@ -75,9 +75,11 @@ static const uint32_t with_x18[] = {
     0xf2a00032, 0xd3421012, 0x93c14a40, 0xdac00c12, 0x9ad20820, 0x9a010012, 0xc85ffe40, 0xc89ffc12,
     0xd51b4212, 0xd50b7432, 0xf8408c12, 0x4e0c1e40, 0x1e270240, 0x3cf27a40, 0x38401412, 0x1e7e0012,
     0x4e0a2c12, 0xf8bfc012, 0x48327c40, 0x91000652, 0xa9414e52, 0x910043f2, 0xd53b4212,
+    0x9e43f640, 0x9e58f412,  // ucvtf d0, x18, #3; fcvtzs x18, d0, #3 (fixed point)
 };
 static const uint32_t without_x18[] = {
     0x3dc00012, 0x8b024820, 0xad404c12, 0x910003e0, 0xa9bf7bfd, 0x8b020020, 0xd65f03c0,
+    0x6e010c32, 0x6e012c32, 0x6e011e40,  // mov v18.b[0], v1.b[1]; mov v18.b[0], v1.b[5]; mov v0.b[0], v18.b[3]
 };
 
 PINGUIN_TEST(a64_gpr_usage) {

@@ -161,12 +161,19 @@ int pinguin_host_wake(_Atomic uint32_t *addr, int count) {
     return r < 0 ? -pinguin_host_errno_to_linux(errno) : (int)r;
 }
 
+// What the guest is told it may use: the host's features among those the iOS host offers (host_darwin.c), which the
+// translator knows the general registers of. qemu-user's CPU offers SVE, SME, MTE and the memory-copy instructions,
+// whose register operands core/a64.c does not decode: OpenSSL's SVE ChaCha20 and SHA-3 then gave wrong results here,
+// in code the iPhone never runs.
 uint64_t pinguin_host_hwcap(void) {
-    return getauxval(AT_HWCAP) & ~PINGUIN_HWCAP_CPUID;
+    // host_darwin.c's bits: 0-1, 3-10, 12-17, 20-21 and 23-29; not EVTSTRM (2), CPUID (11), SM3/SM4 (18-19), SVE (22)
+    const uint64_t offered = 0x3fb3f7fbull;
+    return getauxval(AT_HWCAP) & offered;
 }
 
 uint64_t pinguin_host_hwcap2(void) {
-    return getauxval(AT_HWCAP2);
+    const uint64_t offered = (1ull << 0) | (1ull << 7) | (1ull << 8) | (1ull << 13) | (1ull << 14);  // DPB2, FlagM2,
+    return getauxval(AT_HWCAP2) & offered;                                                          // FRINT, I8MM, BF16
 }
 
 #define READ_ID(name) ({ uint64_t _v; __asm__ volatile("mrs %0, " #name : "=r"(_v)); _v; })

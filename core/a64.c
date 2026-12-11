@@ -165,7 +165,10 @@ static unsigned gpr_fields(uint32_t w, unsigned shift[4]) {
         if ((w & 0x5f20fc00) == 0x1e200000 && !bits(w, 30, 30)) {  // conversion with integer
             unsigned opcode = bits(w, 18, 16);
             FIELD(opcode == 2 || opcode == 3 || opcode == 7 ? 5 : 0);
-        } else if ((w & 0x9fe08400) == 0x0e000400) {  // AdvSIMD copy
+        } else if ((w & 0x5f200000) == 0x1e000000) {  // conversion with fixed point: scvtf/ucvtf, fcvtzs/fcvtzu #fbits
+            unsigned opcode = bits(w, 18, 16);
+            FIELD(opcode == 2 || opcode == 3 ? 5 : 0);
+        } else if ((w & 0xbfe08400) == 0x0e000400) {  // AdvSIMD copy, op 0 (INS from an element, op 1, has no GPR)
             unsigned imm4 = bits(w, 14, 11);
             if (imm4 == 1 || imm4 == 3) FIELD(5);
             else if (imm4 == 5 || imm4 == 7) FIELD(0);
