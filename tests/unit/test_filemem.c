@@ -4,6 +4,20 @@
 #define MIB (1ull << 20)
 #define SECOND 1000000000ull
 
+PINGUIN_TEST(memory_pressure_holds_the_file_across_small_rate_changes) {
+    // At 2324 MiB left a change from 155 to 154 MiB/s crossed the 15 s threshold repeatedly on iPad.
+    struct pinguin_memory_trend t = {0};
+    uint64_t rate;
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, 0, 2634 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, SECOND / 2, 2632 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT(pinguin_filemem_pressure(&t, 2 * SECOND, 2324 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT_EQ(rate, 155 * MIB);
+    PINGUIN_EXPECT(pinguin_filemem_pressure(&t, 5 * SECOND / 2, 2324 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT_EQ(rate, 154 * MIB);
+    PINGUIN_EXPECT(!pinguin_filemem_pressure(&t, 4 * SECOND, 2324 * MIB, 2048 * MIB, &rate));
+    PINGUIN_EXPECT_EQ(rate, 0);
+}
+
 PINGUIN_TEST(memory_pressure_tracks_a_load_after_idle) {
     struct pinguin_memory_trend t = {0};
     uint64_t rate;

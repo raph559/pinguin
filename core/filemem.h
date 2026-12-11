@@ -10,13 +10,15 @@
 // disk inside write faults), each at file offsets never used again. When a file loses its last mapping it is closed at
 // once; partial frees discard resident pages in RAM (on Darwin) and punch only blocks that reached the disk.
 // New mappings go to the file when the app has less than PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB (2048) left,
-// or sooner if growth would use the rest within 15 s. PINGUIN_NATIVE_FILE_MEMORY=always forces the file,
-// =0 turns it off. PINGUIN_NATIVE_FILE_MEMORY_DIR names the folder (default $TMPDIR, /tmp).
+// or sooner if growth would use the rest within 15 s. Return to RAM above the floor with at least 20 s left.
+// PINGUIN_NATIVE_FILE_MEMORY=always forces the file, =0 turns it off. PINGUIN_NATIVE_FILE_MEMORY_DIR names
+// the folder (default $TMPDIR, /tmp).
 
 // Recent available memory at half-second intervals. One history per host process.
 struct pinguin_memory_trend {
     struct { uint64_t ns, left; } samples[5];
     unsigned next, count;
+    bool using_file;
 };
 bool pinguin_filemem_pressure(struct pinguin_memory_trend *trend, uint64_t ns, uint64_t left, uint64_t floor,
                               uint64_t *bytes_per_second);

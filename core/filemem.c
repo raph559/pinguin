@@ -45,6 +45,7 @@
 // or sooner if the recent fall in available memory would use up the rest within GROWTH_AHEAD_S seconds.
 #define BELOW_MB 2048
 #define GROWTH_AHEAD_S 15
+#define GROWTH_RECOVERY_S 20
 #define SECOND_NS 1000000000ull
 // The most punched out at once: the file system holds the file while it punches, and a fault on it waits that long.
 #define PUNCH_CHUNK (1ull << 20)
@@ -76,7 +77,6 @@ static uint64_t below = (uint64_t)BELOW_MB << 20;
 // Sample available memory as mappings come. The budget belongs to the whole process, across all guests.
 static pthread_mutex_t growth_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pinguin_memory_trend growth;
-static bool using_file;
 static unsigned changes_logged;
 static _Atomic bool disk_short;
 static struct backing *active, *backings;
@@ -109,7 +109,8 @@ static void read_settings(void) {
     uint64_t limit, left;
     pinguin_host_memory_info(&limit, &left);
     pinguin_log(NULL, "guest memory: file from %llu MB left, or sooner if memory runs out within %d s at the "
-                "current rate, limit %llu MB, %llu MB left", (unsigned long long)(below >> 20), GROWTH_AHEAD_S,
+                "current rate, back to RAM above the floor with %d s left, limit %llu MB, %llu MB left",
+                (unsigned long long)(below >> 20), GROWTH_AHEAD_S, GROWTH_RECOVERY_S,
                 (unsigned long long)(limit >> 20), (unsigned long long)(left >> 20));
 }
 
@@ -559,7 +560,10 @@ bool pinguin_filemem_pressure(struct pinguin_memory_trend *t, uint64_t now, uint
         if (dt >= 2 * SECOND_NS) break;
     }
     *bytes_per_second = before > left ? (uint64_t)((__uint128_t)(before - left) * SECOND_NS / dt) : 0;
-    return left < floor || *bytes_per_second > left / GROWTH_AHEAD_S;
+    // Hysteresis keeps consecutive allocations on the same backing when the estimate hovers near 15 s.
+    unsigned horizon = t->using_file ? GROWTH_RECOVERY_S : GROWTH_AHEAD_S;
+    t->using_file = left < floor || *bytes_per_second > left / horizon;
+    return t->using_file;
 }
 
 bool pinguin_filemem_wanted(uint64_t size) {
@@ -574,9 +578,9 @@ bool pinguin_filemem_wanted(uint64_t size) {
         return false;
     }
     uint64_t rate;
+    bool was_using_file = growth.using_file;
     bool wanted = pinguin_filemem_pressure(&growth, now_ns(), left, below, &rate);
-    bool say = wanted != using_file && changes_logged < 16;
-    using_file = wanted;
+    bool say = wanted != was_using_file && changes_logged < 16;
     if (say) changes_logged++;
     pthread_mutex_unlock(&growth_lock);
     if (say && left < below)
