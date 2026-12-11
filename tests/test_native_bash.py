@@ -153,6 +153,36 @@ class BashTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), b"42 True", result.stderr)
         self.assertIn(b"PINGUIN fork deadlock", result.stderr)
 
+    # A known failure until a fork child can block while its parent runs (swap on blocking, after the matrix, the
+    # class audits and the efficiency pass): unittest then reports an unexpected success, and this mark goes.
+    @unittest.expectedFailure
+    def test_chromium_style_launcher_handshakes_before_exec(self):
+        # Chromium and CEF (Garry's Mod's Awesomium menu), and launchers like them: the child of a fork talks to its
+        # parent over a socketpair, the parent answers, and only then does the child exec. Here the parent stays
+        # frozen until the child execs, so the child waits for an answer that cannot come.
+        code = (
+            "import os, socket\n"
+            "parent, child = socket.socketpair()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    parent.close()\n"
+            "    child.sendall(b'ready')\n"
+            "    try:\n"
+            "        if child.recv(2) != b'go':\n"
+            "            os._exit(98)\n"
+            "    except OSError:\n"
+            "        os._exit(97)\n"
+            "    os.execv('/usr/bin/true', ['true'])\n"
+            "child.close()\n"
+            "parent.settimeout(20)\n"
+            "print(parent.recv(5).decode())\n"
+            "parent.sendall(b'go')\n"
+            "_, st = os.waitpid(pid, 0)\n"
+            "print(os.waitstatus_to_exitcode(st))\n"
+        )
+        result = bash(f"python3 -c \"{code}\"", timeout=60)
+        self.assertEqual(result.stdout.strip(), b"ready\n0", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
