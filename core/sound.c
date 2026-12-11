@@ -823,6 +823,15 @@ static long pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned l
     case PCM_IOCTL(IOC_NONE, 0x42, 0):  // start
         pthread_mutex_lock(&s->lock);
         if (s->state != STATE_PREPARED) { pthread_mutex_unlock(&s->lock); return -PINGUIN_EBADFD; }
+        // As Linux (snd_pcm_pre_start): playback with nothing queued does not start, and stays prepared, unless running
+        // dry never stops it (stop_threshold at the boundary). Started empty, the stream ran dry at the clock's next
+        // step: SDL3's ALSA output then prepared and started again ~180 times a second without ever writing, gave
+        // the device up after 0.36 s and opened it again, and a game waiting on its audio during a load hung there
+        // (Rocket League, build 260).
+        if (!queued(s) && s->stop_threshold < s->boundary) {
+            pthread_mutex_unlock(&s->lock);
+            return -PINGUIN_EPIPE;
+        }
         start_locked(s);
         set_ready(s);
         pthread_mutex_unlock(&s->lock);

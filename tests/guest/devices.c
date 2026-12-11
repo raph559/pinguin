@@ -153,6 +153,12 @@ __attribute__((used, noreturn)) static void start(long *stack) {
           pcm2 >= 0 && ioctl_file(pcm2, 0xc2604111u /* HW_PARAMS */, hw2) == 0 &&
               ioctl_file(pcm2, 0x00004140u /* PREPARE */, 0) == 0);
 
+    // As Linux: a prepared playback stream with nothing written does not start (EPIPE) and stays prepared.
+    check("start with nothing queued answers EPIPE", pcm1 >= 0 && ioctl_file(pcm1, 0x00004142u /* START */, 0) == -32);
+    long delay = -1;  // DELAY answers EPIPE once a stream ran dry: 0 frames and no error means still prepared
+    check("and stays prepared, nothing queued",
+          pcm1 >= 0 && ioctl_file(pcm1, 0x80084121u /* DELAY */, &delay) == 0 && delay == 0);
+
     static short tone1[256], tone2[256];
     for (int i = 0; i < 256; i++) { tone1[i] = 1000; tone2[i] = 2000; }
     struct { long result; unsigned long buf; unsigned long frames; } x1, x2;
