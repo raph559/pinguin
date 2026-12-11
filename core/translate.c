@@ -28,16 +28,17 @@ struct pinguin_lookup_entry pinguin_lookup_table[1 << LOOKUP_BITS] __attribute__
 static inline struct pinguin_lookup_entry *lookup_slot(uint64_t pc) {
     return &pinguin_lookup_table[((pc ^ (pc >> 20)) >> 2) & ((1u << LOOKUP_BITS) - 1)];
 }
-// Compact L2-resident return lookup table (512 KiB): maps guest return pc -> landing (or body for non-checked blocks,
-// or native FEX pc). Probed directly by the JIT-resident ret trampoline without spilling registers or reading TPIDR.
-enum { RET_BITS = 15 };
+// Compact return lookup table (2^18 slots, 4 MiB): maps guest return pc -> landing (or body for non-checked blocks,
+// or native FEX pc). Probed directly by the JIT-resident ret trampoline without spilling registers or reading TPIDR;
+// a collision probes landings[] next (independent hash) before falling back to pinguin_lookup_ret.
+enum { RET_BITS = 18 };
 static struct pinguin_lookup_entry ret_table[1 << RET_BITS] __attribute__((aligned(16)));
 static inline struct pinguin_lookup_entry *ret_slot(uint64_t pc) {
     return &ret_table[((pc ^ (pc >> RET_BITS)) >> 2) & ((1u << RET_BITS) - 1)];
 }
 // Guest return address -> its landing (landing_for).
 enum { LANDING_BITS = 18 };
-static struct pinguin_lookup_entry landings[1 << LANDING_BITS];
+static struct pinguin_lookup_entry landings[1 << LANDING_BITS] __attribute__((aligned(16)));
 static inline struct pinguin_lookup_entry *landing_slot(uint64_t pc) {
     return &landings[((pc ^ (pc >> 20)) >> 2) & ((1u << LANDING_BITS) - 1)];
 }
@@ -68,7 +69,7 @@ pinguin_page_note_fn pinguin_on_translated_page;
 // of the same 1 MiB slab (within +-1 MiB so b.cond, cbz and adr reach directly). Backward branches chain straight to
 // body with zero per-loop check instructions; when an exit is requested, the kicker temporarily arms the running
 // block's retiring nop to branch to self_stub and restores it once exits are served.
-enum { MAX_BLOCK_INSNS = 128, MAP_BITS = 21, PROLOGUE_WORDS = 2, TRAMP_BYTES = 128 };
+enum { MAX_BLOCK_INSNS = 128, MAP_BITS = 21, PROLOGUE_WORDS = 2, TRAMP_BYTES = 192 };
 
 void (*pinguin_translate_emit_hook)(uint32_t word);
 
@@ -157,28 +158,46 @@ static bool predict_returns = true;
 // 4 GiB reach, else with a mov sequence. PINGUIN_NATIVE_FAR_ADDRESSES=1 always takes the mov sequence (tests).
 static bool near_addresses = true;
 
-// Shared fast-return stub at jit.rx + 0 (TRAMP_BYTES): probes ret_table with x16/x17 only (dead across RET per AAPCS64),
-// zero spills, zero TPIDR read, zero NZCV touch. Misses (or pending exit requests) fall through to pinguin_lookup_ret.
+// Shared fast-return stub at jit.rx + 0 (TRAMP_BYTES): probes ret_table (and landings[] on collision, with an
+// independent shift) using x16/x17 only (dead across RET per AAPCS64), zero spills, zero TPIDR read, zero NZCV touch.
+// Misses (or pending exit requests) fall through to pinguin_lookup_ret.
 static void emit_ret_trampoline(void) {
     uint32_t *w = (uint32_t *)jit.rw;
     unsigned n = 0;
-    enum { LIT_EXIT = 22, LIT_TABLE = 24, LIT_SLOW = 26 };  // 8-byte aligned literals at bytes 88, 96, 104
+    enum { LIT_EXIT = 38, LIT_TABLE = 40, LIT_LANDINGS = 42, LIT_SLOW = 44 };  // 8-byte aligned literals at bytes 152..184
     w[n] = 0x58000000u | (((LIT_EXIT - n) & 0x7ffffu) << 5) | 16; n++;         // ldr x16, lit_exit
     w[n++] = 0xb9400000u | (16u << 5) | 16;                                    // ldr w16, [x16]
-    unsigned br_exit = n++;                                                    // cbnz w16, .Lmiss
+    unsigned br_exit = n++;                                                    // cbnz w16, .Lslow
     w[n] = 0x58000000u | (((LIT_TABLE - n) & 0x7ffffu) << 5) | 16; n++;        // ldr x16, lit_table
     w[n++] = 0xca400000u | (30u << 16) | (RET_BITS << 10) | (30u << 5) | 17;   // eor x17, x30, x30, lsr #RET_BITS
     w[n++] = 0xd3400000u | (2u << 16) | ((2u + RET_BITS - 1u) << 10) | (17u << 5) | 17;  // ubfx x17, x17, #2, #RET_BITS
     w[n++] = 0x8b000000u | (17u << 16) | (4u << 10) | (16u << 5) | 16;         // add x16, x16, x17, lsl #4
     w[n++] = 0xa9400000u | (17u << 10) | (16u << 5) | 16;                      // ldp x16, x17, [x16]
     w[n++] = 0xca000000u | (30u << 16) | (16u << 5) | 16;                      // eor x16, x16, x30
-    unsigned br_miss = n++;                                                    // cbnz x16, .Lmiss
-    unsigned br_null = n++;                                                    // cbz  x17, .Lmiss
+    unsigned br_miss1 = n++;                                                   // cbnz x16, .Lnext
+    unsigned br_null1 = n++;                                                   // cbz  x17, .Lnext
     w[n++] = predict_returns ? 0xd65f0220u : 0xd61f0220u;                      // ret x17 / br x17
-    unsigned miss = n;
-    w[br_exit] = 0x35000000u | (((miss - br_exit) & 0x7ffffu) << 5) | 16;      // cbnz w16, .Lmiss
-    w[br_miss] = 0xb5000000u | (((miss - br_miss) & 0x7ffffu) << 5) | 16;      // cbnz x16, .Lmiss
-    w[br_null] = 0xb4000000u | (((miss - br_null) & 0x7ffffu) << 5) | 17;      // cbz  x17, .Lmiss
+    unsigned next = n;
+    unsigned br_miss2 = 0, br_null2 = 0;
+    if (predict_returns) {
+        w[n] = 0x58000000u | (((LIT_LANDINGS - n) & 0x7ffffu) << 5) | 16; n++; // ldr x16, lit_landings
+        w[n++] = 0xca400000u | (30u << 16) | (20u << 10) | (30u << 5) | 17;    // eor x17, x30, x30, lsr #20
+        w[n++] = 0xd3400000u | (2u << 16) | ((2u + LANDING_BITS - 1u) << 10) | (17u << 5) | 17;  // ubfx x17, x17, #2, #LANDING_BITS
+        w[n++] = 0x8b000000u | (17u << 16) | (4u << 10) | (16u << 5) | 16;     // add x16, x16, x17, lsl #4
+        w[n++] = 0xa9400000u | (17u << 10) | (16u << 5) | 16;                  // ldp x16, x17, [x16]
+        w[n++] = 0xca000000u | (30u << 16) | (16u << 5) | 16;                  // eor x16, x16, x30
+        br_miss2 = n++;                                                        // cbnz x16, .Lslow
+        br_null2 = n++;                                                        // cbz  x17, .Lslow
+        w[n++] = 0xd65f0220u;                                                  // ret x17
+    }
+    unsigned slow = n;
+    w[br_exit] = 0x35000000u | (((slow - br_exit) & 0x7ffffu) << 5) | 16;      // cbnz w16, .Lslow
+    w[br_miss1] = 0xb5000000u | (((next - br_miss1) & 0x7ffffu) << 5) | 16;    // cbnz x16, .Lnext
+    w[br_null1] = 0xb4000000u | (((next - br_null1) & 0x7ffffu) << 5) | 17;    // cbz  x17, .Lnext
+    if (predict_returns) {
+        w[br_miss2] = 0xb5000000u | (((slow - br_miss2) & 0x7ffffu) << 5) | 16;
+        w[br_null2] = 0xb4000000u | (((slow - br_null2) & 0x7ffffu) << 5) | 17;
+    }
     if (pinguin_host_ctx_register_ro) {
         w[n++] = 0xd53bd060u | 16;                                             // mrs x16, tpidrro_el0
         w[n++] = 0x927df000u | (16u << 5) | 16;                                // and x16, x16, #~7
@@ -195,6 +214,7 @@ static void emit_ret_trampoline(void) {
     while (n < LIT_EXIT) w[n++] = 0xd503201fu;
     *(uint64_t *)&w[LIT_EXIT] = (uint64_t)(uintptr_t)&pinguin_exit_pending;
     *(uint64_t *)&w[LIT_TABLE] = (uint64_t)(uintptr_t)ret_table;
+    *(uint64_t *)&w[LIT_LANDINGS] = (uint64_t)(uintptr_t)landings;
     *(uint64_t *)&w[LIT_SLOW] = (uint64_t)(uintptr_t)(predict_returns ? pinguin_lookup_ret : pinguin_lookup);
     pinguin_host_jit_flush(jit.rx, TRAMP_BYTES);
 }
@@ -233,7 +253,7 @@ int pinguin_cache_init(size_t jit_bytes) {
     if (pool)
         pinguin_jit_adopt(&(pinguin_jit_region){(uint8_t *)jit.rw + jit_bytes, (uint8_t *)jit.rx + jit_bytes, pool});
     slab_size = jit.size < (1u << 20) ? jit.size : (1u << 20);
-    hot_cap = (slab_size / 8) & ~(size_t)15;
+    hot_cap = (slab_size / 4) & ~(size_t)15;
     cold_cap = slab_size - hot_cap;
     hot_reserve = hot_cap < 16384 ? hot_cap / 2 : 8192;
     cold_reserve = cold_cap < (96u << 10) ? cold_cap / 2 : (48u << 10);
@@ -400,10 +420,10 @@ static uint64_t landing_for(uint64_t pc) {
     return __atomic_load_n(&slot->guest_pc, __ATOMIC_ACQUIRE) == pc ? landing : 0;  // any landing of pc will do
 }
 
-// Under the translator's lock.
+// Under the translator's lock; BUSY prevents a concurrent ret trampoline probe from pairing old guest_pc with new entry.
 static void landing_put(uint64_t pc, uint64_t landing) {
     struct pinguin_lookup_entry *slot = landing_slot(pc);
-    __atomic_store_n(&slot->guest_pc, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot->guest_pc, BUSY, __ATOMIC_RELEASE);
     __atomic_store_n(&slot->entry, landing, __ATOMIC_RELEASE);
     __atomic_store_n(&slot->guest_pc, pc, __ATOMIC_RELEASE);
 }
@@ -478,6 +498,10 @@ typedef struct {
     bool checked;              // from a page left writable: the block checks its guest code on entry
     uint64_t guard;            // the check's first word that retiring replaces (checked blocks)
     unsigned side_exits;       // conditional branches the block went on past
+    bool has_blr_ic;           // monomorphic inline cache for BLR xN (rn < 30, unauthenticated)
+    uint8_t blr_rn;
+    uint64_t blr_ret_pc;
+    uint32_t blr_ldr_at, blr_cbnz_at, blr_b_at;
 } emitter;
 
 static void switch_to_cold(emitter *e) {
@@ -671,8 +695,11 @@ static void emit_fast_hostcall(emitter *e, uint64_t pc) {
 }
 
 // Indirect branch: standard RET (x30, unauthenticated) jumps directly to the shared JIT-resident ret trampoline
-// without spilling x16/x17 (dead across RET per AAPCS64). BR, BLR, and non-x30/authenticated RET spill x16/x17 and go
-// through pinguin_lookup_br / pinguin_lookup_ret.
+// without spilling x16/x17 (dead across RET per AAPCS64). Unauthenticated BLR xN (rn < 30, not emulated x18) probes a
+// per-site 1-target inline cache using dead x30 before x30 receives pc + 4: on a hit it branches straight to the
+// callee's body with zero register spills, zero TPIDR read, zero NZCV touch and no prologue; on a miss it branches to
+// the cold slab, spills x16/x17, binds the IC on first run, and falls back to pinguin_lookup_br on polymorphic sites.
+// BR and other indirect branches spill x16/x17 and go through pinguin_lookup_br / pinguin_lookup_ret.
 static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     if (i->kind == A64_RET && i->rn == 30 && !i->auth) {
         uint64_t tramp = ret_trampoline_rx();
@@ -686,6 +713,21 @@ static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
             put(e, 0xf9400231u);  // ldr x17, [x17]
             put(e, 0xd61f0220u);  // br x17
         }
+        return;
+    }
+    if (i->kind == A64_BLR && predict_returns && !i->auth && i->rn < 30 && (pinguin_x18_raw || i->rn != 18)) {
+        emit_call(e, pc + 4);  // host bl pushes landing onto RSB; x30 is dead until emit_addr below
+        e->has_blr_ic = true;
+        e->blr_rn = (uint8_t)i->rn;
+        e->blr_ret_pc = pc + 4;
+        e->blr_ldr_at = e->n;
+        put(e, 0x5800001eu);                                      // ldr x30, .Lcold_ic_pc (patched in finish_block)
+        put(e, 0xca1e001eu | ((uint32_t)i->rn << 5));             // eor x30, xRn, x30 (no flags touched)
+        e->blr_cbnz_at = e->n;
+        put(e, 0xb500001eu);                                      // cbnz x30, .Lcold_ic_miss (patched in finish_block)
+        emit_addr(e, 30, pc + 4);
+        e->blr_b_at = e->n;
+        put(e, 0x14000000u);                                      // b target_body (patched in finish_block / pinguin_chain)
         return;
     }
     emit_spill16(e);
@@ -837,6 +879,52 @@ static void finish_block(emitter *e) {
             uint32_t *w = (uint32_t *)rw_of(e->hot_rx) + e->lookup_literals[k];
             *w = 0x10000011u | (uint32_t)((off & 3) << 29) | (uint32_t)(((off >> 2) & 0x7ffff) << 5);
         }
+    }
+    if (e->has_blr_ic) {
+        uint64_t miss_rx = here(e);
+        uint64_t cbnz_rx = e->hot_rx + (uint64_t)e->blr_cbnz_at * 4;
+        uint64_t b_rx = e->hot_rx + (uint64_t)e->blr_b_at * 4;
+        int64_t cbnz_off = (int64_t)(miss_rx - cbnz_rx) >> 2;
+        *((uint32_t *)rw_of(e->hot_rx) + e->blr_cbnz_at) = 0xb500001eu | (((uint32_t)cbnz_off & 0x7ffffu) << 5);
+        *((uint32_t *)rw_of(e->hot_rx) + e->blr_b_at) = b_to(b_rx, miss_rx);
+        emit_spill16(e);
+        if (e->blr_rn == 16) put(e, ldr_x_imm(17, 16, CTX_X16));
+        else if (e->blr_rn == 17) put(e, ldr_x_imm(17, 16, CTX_X16 + 8));
+        else put(e, 0xaa0003f1u | ((uint32_t)e->blr_rn << 16));  // mov x17, xRn
+        emit_addr(e, 30, e->blr_ret_pc);
+        put(e, str_x_imm(17, 16, CTX_PC));
+        uint64_t guard_rx = here(e);
+        uint32_t guard_at = e->n;
+        put(e, 0x14000000u);  // b bind_stub (patched to nop once bound)
+        uint64_t adr_rx = here(e);
+        uint32_t adr_at = e->n;
+        put(e, 0x10000011u);  // adr x17, lit_lookup_br (patched below)
+        put(e, 0xf9400231u);  // ldr x17, [x17]
+        put(e, 0xd61f0220u);  // br x17
+        if (e->n & 1) put(e, 0xd503201fu);  // keep the 8-byte record aligned after 4 exit words
+        uint64_t bind_stub_rx = here(e);
+        *((uint32_t *)rw_of(e->cold_rx) + guard_at) = b_to(guard_rx, bind_stub_rx);
+        put(e, 0x10000091u);  // adr x17, rec (16 bytes ahead)
+        put(e, str_x_imm(17, 16, CTX_EXIT_REC));
+        put(e, 0xf9400231u);  // ldr x17, [x17]
+        put(e, 0xd61f0220u);  // br x17
+        uint64_t rec_rx = here(e);
+        uint64_t *rec = (uint64_t *)rw_of(rec_rx);
+        rec[0] = (uint64_t)(uintptr_t)pinguin_common_exit;
+        rec[1] = PINGUIN_EXIT_LOOKUP;
+        rec[2] = ~0ull;       // ctx->pc already holds x17; marks this record as a BLR IC bind
+        rec[3] = b_rx;
+        rec[4] = e->guest_pc;
+        rec[5] = 1ull;        // .Lcold_ic_pc: unbound sentinel (odd address)
+        rec[6] = guard_rx;
+        rec[7] = (uint64_t)(uintptr_t)pinguin_lookup_br;
+        e->n += (REC_SIZE + 24) / 4;
+        uint64_t ldr_rx = e->hot_rx + (uint64_t)e->blr_ldr_at * 4;
+        int64_t ldr_off = (int64_t)(rec_rx + REC_SIZE - ldr_rx) >> 2;
+        *((uint32_t *)rw_of(e->hot_rx) + e->blr_ldr_at) = 0x5800001eu | (((uint32_t)ldr_off & 0x7ffffu) << 5);
+        int64_t adr_off = (int64_t)(rec_rx + REC_SIZE + 16 - adr_rx);
+        *((uint32_t *)rw_of(e->cold_rx) + adr_at) =
+            0x10000011u | (uint32_t)((adr_off & 3) << 29) | (uint32_t)(((adr_off >> 2) & 0x7ffff) << 5);
     }
 }
 
@@ -1115,6 +1203,7 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     e->checked = false;
     e->guard = 0;
     e->side_exits = 0;
+    e->has_blr_ic = false;
     e->guest_pc = guest_pc;
     emit_prologue(e);
     // The word retiring or kicking a block replaces with a branch to its exit (see retire_locked / kick_pc). Never a
@@ -1258,6 +1347,11 @@ static uint64_t checked_entry_for(uint64_t entry) {
 }
 
 bool pinguin_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
+    bool native_target = pinguin_jit_native(guest_target);
+    // Checked before cache_lock so lock order stays process VM lock -> cache_lock.
+    if (!native_target && ((guest_target & 3) != 0 ||
+                           (!map_find(guest_target) && pinguin_code_readable && !pinguin_code_readable(guest_target))))
+        return false;
     uint64_t started = now_ns();
     pthread_mutex_lock(&cache_lock);
     atomic_fetch_add(&pinguin_stats.lock_wait_ns, now_ns() - started);
@@ -1265,6 +1359,28 @@ bool pinguin_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     if (gen != generation || needs_reset_locked()) { pthread_mutex_unlock(&cache_lock); return false; }
     const uint64_t *rec = (const uint64_t *)(uintptr_t)rec_rx;
     uint64_t site = rec[3];
+    if (rec[2] == ~0ull && site) {
+        // BLR inline-cache bind record: disarm the one-shot bind guard so future polymorphic misses go straight to
+        // pinguin_lookup_br, and bind the hot direct branch when the target is a reachable translated block.
+        uint64_t ic_pc_rx = rec_rx + REC_SIZE, guard_rx = rec[6];
+        if (*(const uint64_t *)rw_of(ic_pc_rx) == 1ull && *(const uint32_t *)rw_of(guard_rx) != 0xd503201fu) {
+            __atomic_store_n((uint32_t *)rw_of(guard_rx), 0xd503201fu, __ATOMIC_RELEASE);
+            pinguin_host_jit_flush((void *)(uintptr_t)guard_rx, 4);
+            if (!native_target) {
+                uint64_t entry = translate_locked(guest_target);
+                uint64_t body = checks(entry) ? checked_entry_for(entry) : entry + PROLOGUE_WORDS * 4;
+                if (site_reaches(0x14000000u, site, body)) {
+                    __atomic_store_n((uint32_t *)rw_of(site), b_to(site, body), __ATOMIC_RELEASE);
+                    pinguin_host_jit_flush((void *)(uintptr_t)site, 4);
+                    __atomic_store_n((uint64_t *)rw_of(ic_pc_rx), guest_target, __ATOMIC_RELEASE);
+                    pinguin_stats.chains++;
+                }
+            }
+        }
+        pthread_mutex_unlock(&cache_lock);
+        return true;
+    }
+    if (native_target) { pthread_mutex_unlock(&cache_lock); return false; }
     uint64_t entry = translate_locked(guest_target);
     bool ok = false;
     if (site) {

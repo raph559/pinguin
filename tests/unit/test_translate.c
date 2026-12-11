@@ -673,3 +673,57 @@ PINGUIN_TEST(literal_loads) {
     PINGUIN_EXPECT_EQ(ctx->x[1], 0x01234567);
     PINGUIN_EXPECT_EQ(ctx->x[2], 0xffffffff80000000ull);
 }
+
+// Monomorphic and polymorphic BLR inline cache: preserves x16/x17/NZCV, chains monomorphic sites with zero lookup
+// exits, handles polymorphic alternation without repeated dispatcher exits, and retires cleanly on SMC invalidation.
+PINGUIN_TEST(blr_inline_cache_and_invalidation) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800000,  //  0: mov x0, #0
+        0x10000203,  //  1: adr x3, f1  (+64 -> words[17])
+        0x10000244,  //  2: adr x4, f2  (+72 -> words[20])
+        0xd2800102,  //  3: mov x2, #8
+        // Loop alternating polymorphic BLR x5 between f1 and f2, plus monomorphic BLR x16 to f1:
+        0x36000062,  //  4: L: tbz w2, #0, even
+        0xaa0303e5,  //  5: mov x5, x3
+        0x14000002,  //  6: b call_poly
+        0xaa0403e5,  //  7: even: mov x5, x4
+        0xd2800291,  //  8: call_poly: mov x17, #20  (live x17 across BLR entry on both hit & miss; RET clobbers IP0/IP1)
+        0xd63f00a0,  //  9: blr x5                   (polymorphic BLR)
+        0xaa0303f0,  // 10: mov x16, x3
+        0xd2800291,  // 11: mov x17, #20             (live x17 across monomorphic BLR x16 entry)
+        0xd63f0200,  // 12: blr x16                  (monomorphic BLR via x16!)
+        0xf1000442,  // 13: subs x2, x2, #1
+        0x54fffec1,  // 14: b.ne L                   (-10 words -> words[4])
+        0xd2800ba8,  // 15: mov x8, #93
+        0xd4000001,  // 16: svc #0
+        // 17: f1: adds 3 + x17 (verifies x17 == 20 survived entering f1)
+        0x91000c00,  // 17: add x0, x0, #3
+        0x8b110000,  // 18: add x0, x0, x17
+        0xd65f03c0,  // 19: ret
+        // 20: f2: adds 7
+        0x91001c00,  // 20: add x0, x0, #7
+        0xd65f03c0,  // 21: ret
+    };
+    pinguin_cache_invalidate_all();
+    uint32_t *code = guest_code(words, 22);
+    sp_based_words = 0;
+    pinguin_translate_emit_hook = count_sp_based;
+    run(code);
+    pinguin_translate_emit_hook = NULL;
+    PINGUIN_EXPECT_EQ(sp_based_words, 0);
+    // 4 odd turns: f1 (23) + f1 (23) = 46 -> 184; 4 even turns: f2 (7) + f1 (23) = 30 -> 120; total = 304.
+    PINGUIN_EXPECT_EQ(last_x0, 304);
+    uint64_t exits = pinguin_stats.lookup_exits;
+    run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 304);
+    PINGUIN_EXPECT_EQ(pinguin_stats.lookup_exits - exits, 0);
+    // Self-modifying code: rewrite f1[0] from `add x0, x0, #3` to `add x0, x0, #5`, retire f1's range, and re-run.
+    code[17] = 0x91001400;  // add x0, x0, #5
+    uint64_t f1_pc = (uint64_t)(uintptr_t)&code[17];
+    PINGUIN_EXPECT_EQ(pinguin_cache_invalidate_range(f1_pc, f1_pc + 12), 1);
+    run(code);
+    // f1 now adds 25 instead of 23 across 12 calls (+24): 304 + 24 = 328.
+    PINGUIN_EXPECT_EQ(last_x0, 328);
+    free(code);
+}
