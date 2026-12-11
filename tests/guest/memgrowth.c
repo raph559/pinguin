@@ -38,6 +38,16 @@ __attribute__((used, noreturn)) static void start(long argc) {
     long after = available();
     if (before < 0 || after < 0 || (argc > 1 ? before - after > (4 << 20) : before - after < (12 << 20)))
         goto fail;
+    // Replace the middle of the allocation while keeping 4 KiB live at either end. With
+    // 16 KiB host pages, the interior still has to follow the current pressure decision.
+    long middle = b + 4096, span = (16 << 20) - 8192;
+    if (call(222, middle, span, 3, 0x32, -1, 0) != middle) goto fail;
+    for (long i = 0; i < span; i += 4096) {
+        volatile char *p = (volatile char *)(middle + i);
+        if (*p) goto fail;
+        *p = 42;
+    }
+    if (argc > 1 && before - available() > (4 << 20)) goto fail;
     if (call(215, a, size, 0, 0, 0, 0)) goto fail;  // munmap
     long c = allocate(1 << 20);
     if (c < 0 || *(volatile char *)c) goto fail;

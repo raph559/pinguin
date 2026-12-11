@@ -46,6 +46,10 @@
 #define BELOW_MB 2048
 #define GROWTH_AHEAD_S 15
 #define GROWTH_RECOVERY_S 20
+// A burst of texture uploads can spend what is left above the floor in a few seconds.
+// Start putting new allocations in the file while the CPU is still loading those resources.
+#define FLOOR_AHEAD_S 5
+#define FLOOR_RECOVERY_S 10
 #define SECOND_NS 1000000000ull
 // The most punched out at once: the file system holds the file while it punches, and a fault on it waits that long.
 #define PUNCH_CHUNK (1ull << 20)
@@ -108,9 +112,9 @@ static void read_settings(void) {
     if (state < 0 || always || pinguin_host_memory_available() == UINT64_MAX) return;
     uint64_t limit, left;
     pinguin_host_memory_info(&limit, &left);
-    pinguin_log(NULL, "guest memory: file from %llu MB left, or sooner if memory runs out within %d s at the "
-                "current rate, back to RAM above the floor with %d s left, limit %llu MB, %llu MB left",
-                (unsigned long long)(below >> 20), GROWTH_AHEAD_S, GROWTH_RECOVERY_S,
+    pinguin_log(NULL, "guest memory: file from %llu MB left, or within %d s of that floor or %d s of the limit "
+                "at the current rate, limit %llu MB, %llu MB left",
+                (unsigned long long)(below >> 20), FLOOR_AHEAD_S, GROWTH_AHEAD_S,
                 (unsigned long long)(limit >> 20), (unsigned long long)(left >> 20));
 }
 
@@ -560,9 +564,10 @@ bool pinguin_filemem_pressure(struct pinguin_memory_trend *t, uint64_t now, uint
         if (dt >= 2 * SECOND_NS) break;
     }
     *bytes_per_second = before > left ? (uint64_t)((__uint128_t)(before - left) * SECOND_NS / dt) : 0;
-    // Hysteresis keeps consecutive allocations on the same backing when the estimate hovers near 15 s.
+    // Use longer horizons on recovery so consecutive allocations don't alternate backing.
     unsigned horizon = t->using_file ? GROWTH_RECOVERY_S : GROWTH_AHEAD_S;
-    t->using_file = left < floor || *bytes_per_second > left / horizon;
+    unsigned to_floor = t->using_file ? FLOOR_RECOVERY_S : FLOOR_AHEAD_S;
+    t->using_file = left < floor || *bytes_per_second > left / horizon || *bytes_per_second > (left - floor) / to_floor;
     return t->using_file;
 }
 

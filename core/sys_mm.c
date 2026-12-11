@@ -710,6 +710,10 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
             pthread_mutex_unlock(&p->lock);
             return e;
         }
+        // The interior is private scratch space even for a fixed mapping between two live subpages.
+        // Leave those edge pages and their neighbours on their original backing.
+        if (!shared && in_s < in_e && pinguin_filemem_wanted(in_e - in_s))
+            pinguin_filemem_map(in_s, in_e - in_s, PROT_READ | PROT_WRITE);
         // The interior was just mapped and reads as zero: only the kept edge pages may hold old bytes. Zeroing the
         // whole range wrote every page of a large mapping placed next to another, where Linux writes none. The edge
         // pages are always zeroed: skipping one that the host called absent (never written) corrupted .NET's GC heap
@@ -783,8 +787,10 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         }
         at = (void *)(uintptr_t)aligned;
     }
-    // Large private anonymous memory is kept in a file, which iOS does not count against the app (core/filemem.c).
-    if (anon && !shared && pinguin_filemem_wanted(size)) pinguin_filemem_map((uint64_t)(uintptr_t)at, size, wanted);
+    // A private copy at a misaligned file offset costs as much anonymous RAM as a heap allocation.
+    // Leave direct file mappings alone: they already have their original backing.
+    if ((anon || copy) && !shared && pinguin_filemem_wanted(size))
+        pinguin_filemem_map((uint64_t)(uintptr_t)at, size, wanted);
     if (!anon && !copy && !shared) {
         // A host page that reaches the end of the file is plain memory filled from the file instead: on Darwin a
         // write or read past EOF in a file-backed page faults ("pagein error"), and with 4 KiB guest pages on 16 KiB
