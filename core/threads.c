@@ -16,7 +16,7 @@ static void *thread_main(void *arg) {
     struct pinguin_thread *t = arg;
     pinguin_signal_init_thread(&t->ctx);
     pinguin_host_thread_init();
-    int nice = __atomic_load_n(&t->proc->nice, __ATOMIC_RELAXED);
+    int nice = pinguin_thread_nice(t);
     if (nice) pinguin_host_set_thread_nice(nice);
     t->applied_nice = nice;
     pinguin_thread_running(1);
@@ -107,6 +107,8 @@ long pinguin_clone_thread(pinguin_ctx *ctx, uint64_t flags, uint64_t stack, uint
     if (stack) t->ctx.sp = stack;
     if (flags & CLONE_SETTLS) t->ctx.tpidr = tls;
     t->sigmask = ctx->thread->sigmask;
+    t->has_own_nice = ctx->thread->has_own_nice;  // a new thread starts at its creator's nice, as on Linux
+    t->own_nice = ctx->thread->own_nice;
     if (flags & CLONE_PARENT_SETTID) *(int32_t *)(uintptr_t)parent_tid = tid;
     if (flags & CLONE_CHILD_SETTID) *(int32_t *)(uintptr_t)child_tid = tid;
     if (flags & CLONE_CHILD_CLEARTID) t->clear_child_tid = child_tid;

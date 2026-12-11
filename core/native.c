@@ -138,7 +138,7 @@ static bool code_readable(uint64_t pc) {
 
 static void after_exit(pinguin_ctx *ctx) {
     struct pinguin_proc *p = ctx->thread->proc;
-    int nice = __atomic_load_n(&p->nice, __ATOMIC_RELAXED);
+    int nice = pinguin_thread_nice(ctx->thread);
     if (__builtin_expect(ctx->thread->applied_nice != nice, 0)) {
         pinguin_host_set_thread_nice(nice);
         ctx->thread->applied_nice = nice;
@@ -399,7 +399,7 @@ int pinguin_native_run(const pinguin_native_config *cfg) {
     t->ctx.sp = sp;
     pinguin_signal_init_thread(&t->ctx);
     pinguin_host_thread_init();
-    int nice = __atomic_load_n(&p->nice, __ATOMIC_RELAXED);
+    int nice = pinguin_thread_nice(t);
     if (nice) pinguin_host_set_thread_nice(nice);
     t->applied_nice = nice;
     t->host = pthread_self();

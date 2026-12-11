@@ -29,6 +29,22 @@ class ThreadTests(unittest.TestCase):
         result = run_guest(["/usr/bin/python3", "-c", LOCK_SCRIPT], timeout=600)
         self.assertEqual(result.stdout, b"160000\n", result.stderr)
 
+    def test_nice_is_a_threads_own(self):
+        # As on Linux, setpriority(PRIO_PROCESS, 0) sets the calling thread's nice only, and a thread starts at its
+        # creator's: lowering a worker left the main thread (on iOS, the whole game) at the low class before.
+        script = ("import ctypes, threading\n"
+                  "l = ctypes.CDLL(None, use_errno=True)\n"
+                  "seen = {}\n"
+                  "def child(): seen['child'] = l.getpriority(0, 0)\n"
+                  "def worker():\n"
+                  "    l.setpriority(0, 0, 10)\n"
+                  "    seen['worker'] = l.getpriority(0, 0)\n"
+                  "    t = threading.Thread(target=child); t.start(); t.join()\n"
+                  "w = threading.Thread(target=worker); w.start(); w.join()\n"
+                  "print(l.getpriority(0, 0), seen['worker'], seen['child'])\n")
+        result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
+        self.assertEqual(result.stdout, b"0 10 10\n", result.stderr[-2000:])
+
     def test_thread_join(self):
         script = 'import threading; t=threading.Thread(target=print,args=("x",)); t.start(); t.join()'
         result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)

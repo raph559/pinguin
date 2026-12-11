@@ -140,6 +140,10 @@ struct pinguin_thread {
     // When the system call it is in began, and the start of the last long wait the thread report named (core/syscall.c).
     uint64_t syscall_began_ns, long_wait_told;
     uint64_t born_ns;       // when pinguin_thread_new made it, for the line its end writes
+    // A nice value of its own (setpriority on this thread: who 0, or its tid), which its process's does not change, as
+    // on Linux, where nice is a thread's; inherited by the threads it starts. has_own_nice false: the process's.
+    bool has_own_nice;
+    int own_nice;
     // Its system calls since the last thread report, by number: how many, and how long they took (core/syscall.c).
     uint32_t sys_calls[512];
     uint64_t sys_ns[512];
@@ -155,6 +159,10 @@ struct pinguin_thread {
 };
 
 static inline struct pinguin_thread *pinguin_current(pinguin_ctx *ctx) { return ctx->thread; }
+// The nice value a thread runs at: its own, or its process's.
+static inline int pinguin_thread_nice(const struct pinguin_thread *t) {
+    return t->has_own_nice ? __atomic_load_n(&t->own_nice, __ATOMIC_RELAXED) : __atomic_load_n(&t->proc->nice, __ATOMIC_RELAXED);
+}
 
 int pinguin_next_pid(void);
 // Asks every thread of p to leave translated code at its next check (signals, exit_group).

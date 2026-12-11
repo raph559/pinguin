@@ -614,6 +614,8 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     struct pinguin_thread *t = pinguin_thread_new(c, c->pid);
     if (!t) goto failed;
     c->main_thread = t;
+    t->has_own_nice = ctx->thread->has_own_nice;  // the child starts at the forking thread's nice, as on Linux
+    t->own_nice = ctx->thread->own_nice;
     memcpy(&t->ctx, ctx, sizeof(pinguin_ctx));
     t->ctx.thread = t;
     t->ctx.terminate = 0;

@@ -345,11 +345,31 @@ static void get_pgrp_nice(struct pinguin_proc *q, void *arg) {
     pp->matched = 1;
 }
 
+// For PRIO_PROCESS: the thread `who` names on its own, as Linux takes it (nice is a thread's there): 0, the calling
+// thread, or the tid of one of the process's threads other than its first, whose tid is the process's pid. NULL for a
+// process's pid, which sets the whole process (renice -p of Steam's helpers by compat-exec moves all their threads).
+// An engine that lowers one worker thread (an asynchronous loader, an audio streamer) lowered every thread of the game
+// before: on iOS its main thread then ran at the background class, whose timers fire up to ~100 ms late, and Rocket
+// League's 10 ms frame sleeps took 97 ms (build 261, 9-10 fps).
+static struct pinguin_thread *own_thread(pinguin_ctx *ctx, int who) {
+    if (who == 0) return ctx->thread;
+    struct pinguin_proc *self = PROC(ctx);
+    if (who == self->pid) return NULL;
+    struct pinguin_thread *found = NULL;
+    pthread_mutex_lock(&self->lock);
+    for (struct pinguin_thread *t = self->threads; t && !found; t = t->next)
+        if (t->tid == who) found = t;
+    pthread_mutex_unlock(&self->lock);
+    return found;
+}
+
 SYS(getpriority) {
     UNUSED_ARGS;
     struct pinguin_proc *self = PROC(ctx);
     int which = (int)a0, who = (int)a1;
     if (which == 0) {
+        struct pinguin_thread *t = own_thread(ctx, who);
+        if (t) return 20 - pinguin_thread_nice(t);
         struct pinguin_proc *target = find_prio_proc(self, who);
         if (!target) return -PINGUIN_ESRCH;
         int n = __atomic_load_n(&target->nice, __ATOMIC_RELAXED);
@@ -371,10 +391,16 @@ SYS(sched_getattr) {
     UNUSED_ARGS;
     uint32_t size = (uint32_t)a2;
     if (!a1 || (int)a0 < 0 || size < 48 || size > 4096 || a3) return -PINGUIN_EINVAL;
-    struct pinguin_proc *target = find_prio_proc(PROC(ctx), (int)a0);
-    if (!target) return -PINGUIN_ESRCH;
-    int nice = __atomic_load_n(&target->nice, __ATOMIC_RELAXED);
-    pinguin_proc_unref(target);
+    int nice;
+    struct pinguin_thread *own = own_thread(ctx, (int)a0);
+    if (own) {
+        nice = pinguin_thread_nice(own);
+    } else {
+        struct pinguin_proc *target = find_prio_proc(PROC(ctx), (int)a0);
+        if (!target) return -PINGUIN_ESRCH;
+        nice = __atomic_load_n(&target->nice, __ATOMIC_RELAXED);
+        pinguin_proc_unref(target);
+    }
     uint8_t *attr = G(a1);
     memset(attr, 0, size);
     uint32_t known = size < 56 ? size : 56;
@@ -390,12 +416,25 @@ SYS(setpriority) {
     if (prio < -20) prio = -20;
     if (prio > 19) prio = 19;
     if (which == 0) {
+        struct pinguin_thread *t = own_thread(ctx, who);
+        if (t) {
+            __atomic_store_n(&t->own_nice, prio, __ATOMIC_RELEASE);
+            t->has_own_nice = true;
+            if (t == ctx->thread) {
+                pinguin_host_set_thread_nice(prio);
+                t->applied_nice = prio;
+            } else {
+                pinguin_request_exits(self);  // the other thread applies it at its next exit (native.c after_exit)
+            }
+            return 0;
+        }
         struct pinguin_proc *target = find_prio_proc(self, who);
         if (!target) return -PINGUIN_ESRCH;
         __atomic_store_n(&target->nice, prio, __ATOMIC_RELEASE);
         if (target == self) {
-            pinguin_host_set_thread_nice(prio);
-            ctx->thread->applied_nice = prio;
+            int nice = pinguin_thread_nice(ctx->thread);  // a thread with a nice of its own keeps it
+            pinguin_host_set_thread_nice(nice);
+            ctx->thread->applied_nice = nice;
         }
         if (target != self || target->nthreads > 1) pinguin_request_exits(target);
         pinguin_proc_unref(target);
