@@ -10,6 +10,7 @@
 #include "threads.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static void *thread_main(void *arg) {
     struct pinguin_thread *t = arg;
@@ -53,6 +54,17 @@ void pinguin_thread_finished(struct pinguin_thread *t) {
     t->profile = NULL;
     bool last = --p->nthreads == 0;
     if (last && !p->exiting) p->exit_status = (t->exit_code & 0xff) << 8;
+    // A thread of a process that goes on: whether one a program waits for ended, and how (the process's own end is
+    // logged on its own).
+    int told = p->thread_end_reports++;
+    if (!last && t != p->main_thread && (told < 64 || !(told % 64))) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        uint64_t ns = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+        pinguin_log(p, "pid %d tid %d (%s) ended after %.2f s with code %d; %d threads left", p->pid, t->tid,
+                    t->name[0] ? t->name : "?", t->born_ns && ns > t->born_ns ? (double)(ns - t->born_ns) / 1e9 : 0.0,
+                    t->exit_code, p->nthreads);
+    }
     if (t != p->main_thread) free(t);
     pthread_mutex_unlock(&p->lock);
     if (last) pinguin_proc_ended(p);
@@ -65,6 +77,9 @@ struct pinguin_thread *pinguin_thread_new(struct pinguin_proc *p, int tid) {
     if (!t) return NULL;
     t->proc = p;
     t->tid = tid;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    t->born_ns = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
     t->ctx.thread = t;
     t->resume_slot = -1;
     pthread_mutex_lock(&p->lock);

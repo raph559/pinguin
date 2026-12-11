@@ -71,6 +71,7 @@ struct pinguin_proc {
     int log_fd;
     int fault_reports;          // faults reported in the log so far (signal.c)
     int alignment_reports;      // the same for unaligned accesses
+    int thread_end_reports;     // threads whose end the log named (threads.c): the first 64, then one in 64
     int undefined_reports;      // undefined instructions reported (native.c)
     int large_refusals;         // refused large mappings reported (sys_mm.c)
     int exiting;                // set by exit_group: every thread stops at its next exit
@@ -131,6 +132,7 @@ struct pinguin_thread {
     uint32_t recent_calls_at;
     // When the system call it is in began, and the start of the last long wait the thread report named (core/syscall.c).
     uint64_t syscall_began_ns, long_wait_told;
+    uint64_t born_ns;       // when pinguin_thread_new made it, for the line its end writes
     // Its system calls since the last thread report, by number: how many, and how long they took (core/syscall.c).
     uint32_t sys_calls[512];
     uint64_t sys_ns[512];
