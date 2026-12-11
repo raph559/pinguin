@@ -17,7 +17,9 @@ PHONE = {"PINGUIN_NATIVE_PAGE_SIZE": "16384", "PINGUIN_NATIVE_EMULATE_LOW4G": "1
 
 
 def under_fex(command, until, timeout=240):
-    """Runs `command` (a shell command line) beside FEXServer; returns the output once a line holds `until`."""
+    """Runs `command` (a shell command line) beside FEXServer; returns the output once a line holds `until` (or one of
+    them, given a tuple)."""
+    until = until if isinstance(until, tuple) else (until,)
     session = pinguin_linux([["/tmp/pinguin-fex/FEXServer", "-f", "-p", "20"],
                              ["/bin/sh", "-c", "sleep 3; export LD_LIBRARY_PATH=/tmp/pinguin-fex/usr/lib; " + command]],
                             host_env={**os.environ, **PHONE})
@@ -26,7 +28,7 @@ def under_fex(command, until, timeout=240):
     reader.start()
     deadline = time.monotonic() + timeout
     try:
-        while time.monotonic() < deadline and not any(until in line for line in output):
+        while time.monotonic() < deadline and not any(u in line for line in output for u in until):
             time.sleep(1)
     finally:
         session.terminate()
@@ -51,6 +53,17 @@ class X86Tests(unittest.TestCase):
         # into a bitset of the pages of 4 GiB and aborted.
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/addresses32; true", b"x86_32: ")
         self.assertIn("x86_32: ok", said, said[-3000:])
+
+    def test_a_32_bit_program_maps_a_large_file_shared(self):
+        # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared
+        # mmap of all of it. Tomb Raider's CEF could not, in "Tomb Raider/bin", and aborted. Each word holds its offset.
+        folder = ROOT / "tmp/pinguin-fex/Tomb Raider/bin"
+        folder.mkdir(parents=True, exist_ok=True)
+        size = 10457856
+        (folder / "icudtl.dat").write_bytes(b"".join(o.to_bytes(4, "little") for o in range(0, size, 4)))
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/filemap32 '/tmp/pinguin-fex/Tomb Raider/bin/icudtl.dat';"
+                         " true", (b"filemap32: ok", b"filemap32: done", b"filemap32: no"))
+        self.assertIn("filemap32: ok", said, said[-3000:])
 
 
 if __name__ == "__main__":

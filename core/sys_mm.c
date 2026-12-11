@@ -691,7 +691,15 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     bool keep_first = fixed && lo != start && page_keeps_other(p, start, start + page, lo, hi);
     bool keep_last = fixed && hi != end && page_keeps_other(p, end - page, end, lo, hi);
     if (keep_first || keep_last) {
-        if (shared) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }
+        // Shared only when it reads a file: a copy then shows the same bytes (as above). FEX packs a 32-bit program's
+        // mappings 4 KiB apart, so Chromium's read-only shared map of icudtl.dat (Tomb Raider's CEF) ended inside a
+        // host page another mapping used, and was refused.
+        if (shared && (anon || prot != PINGUIN_PROT_READ)) {
+            pthread_mutex_unlock(&p->lock);
+            pinguin_log(p, "mmap of %llu KiB shared (prot %d) at 0x%llx refused: a host page at its edge holds another "
+                        "mapping", (unsigned long long)(len >> 10), (int)prot, (unsigned long long)lo);
+            return -PINGUIN_EINVAL;
+        }
         // Edge host pages that other ranges still use keep their memory: the new bytes are written in place.
         uint64_t in_s = keep_first ? start + page : start, in_e = keep_last ? end - page : end;
         if (in_s < in_e) pinguin_filemem_forget(in_s, in_e - in_s);
