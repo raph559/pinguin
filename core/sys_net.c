@@ -39,32 +39,67 @@ enum { L_SOCK_CLOEXEC = 0x80000, L_SOCK_NONBLOCK = 0x800 };
 
 struct unix_cmsg_batch {
     struct unix_cmsg_batch *next;
-    int count;
-    void *events[64];
+    atomic_uint refs;
+    int count, pid;
+    struct {
+        void *event;
+        uint64_t peer_id;
+        int side;
+    } rights[];
 };
 
 struct pinguin_unix_peer {
-    atomic_int refs;
+    int refs;
+    uint64_t id;
+    struct pinguin_unix_peer *next;
     pthread_mutex_t lock;
+    bool packet;
+    atomic_bool passcred[2];
     struct unix_cmsg_batch *head[2], *tail[2];
 };
+
+// SCM_RIGHTS can send a socket through itself. Keep only a weak ID in queued messages so
+// circular transfers cannot keep peers and their queues alive after both ends close.
+static pthread_mutex_t peers_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct pinguin_unix_peer *peers;
+static uint64_t next_peer;
 
 static struct pinguin_unix_peer *unix_peer_new(void) {
     struct pinguin_unix_peer *peer = calloc(1, sizeof(*peer));
     if (!peer) return NULL;
-    atomic_init(&peer->refs, 2);
+    peer->refs = 2;
     pthread_mutex_init(&peer->lock, NULL);
+    pthread_mutex_lock(&peers_lock);
+    peer->id = ++next_peer;
+    peer->next = peers;
+    peers = peer;
+    pthread_mutex_unlock(&peers_lock);
+    return peer;
+}
+
+static struct pinguin_unix_peer *peer_from_id(uint64_t id) {
+    pthread_mutex_lock(&peers_lock);
+    struct pinguin_unix_peer *peer = peers;
+    while (peer && peer->id != id) peer = peer->next;
+    if (peer) peer->refs++;
+    pthread_mutex_unlock(&peers_lock);
     return peer;
 }
 
 static void cmsg_batch_free(struct unix_cmsg_batch *b) {
-    if (!b) return;
-    for (int i = 0; i < b->count; i++) pinguin_eventfd_unref(b->events[i]);
+    if (!b || atomic_fetch_sub(&b->refs, 1) != 1) return;
+    for (int i = 0; i < b->count; i++) pinguin_eventfd_unref(b->rights[i].event);
     free(b);
 }
 
 void pinguin_net_peer_release(struct pinguin_unix_peer *peer) {
-    if (!peer || atomic_fetch_sub(&peer->refs, 1) != 1) return;
+    if (!peer) return;
+    pthread_mutex_lock(&peers_lock);
+    if (--peer->refs) { pthread_mutex_unlock(&peers_lock); return; }
+    struct pinguin_unix_peer **link = &peers;
+    while (*link != peer) link = &(*link)->next;
+    *link = peer->next;
+    pthread_mutex_unlock(&peers_lock);
     for (int s = 0; s < 2; s++) {
         for (struct unix_cmsg_batch *b = peer->head[s]; b;) {
             struct unix_cmsg_batch *next = b->next;
@@ -76,13 +111,11 @@ void pinguin_net_peer_release(struct pinguin_unix_peer *peer) {
     free(peer);
 }
 
-static void unix_peer_push(struct pinguin_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
-    pthread_mutex_lock(&peer->lock);
+static void unix_peer_push_locked(struct pinguin_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
     b->next = NULL;
     if (peer->tail[side]) peer->tail[side]->next = b;
     else peer->head[side] = b;
     peer->tail[side] = b;
-    pthread_mutex_unlock(&peer->lock);
 }
 
 static void unix_peer_cancel(struct pinguin_unix_peer *peer, int side, struct unix_cmsg_batch *b) {
@@ -100,15 +133,14 @@ static void unix_peer_cancel(struct pinguin_unix_peer *peer, int side, struct un
     pthread_mutex_unlock(&peer->lock);
 }
 
-static struct unix_cmsg_batch *unix_peer_pop(struct pinguin_unix_peer *peer, int side) {
-    pthread_mutex_lock(&peer->lock);
+static struct unix_cmsg_batch *unix_peer_pop_locked(struct pinguin_unix_peer *peer, int side, bool peek) {
     struct unix_cmsg_batch *b = peer->head[side];
-    if (b) {
+    if (b && peek) atomic_fetch_add(&b->refs, 1);
+    else if (b) {
         peer->head[side] = b->next;
         if (!peer->head[side]) peer->tail[side] = NULL;
         b->next = NULL;
     }
-    pthread_mutex_unlock(&peer->lock);
     return b;
 }
 
@@ -596,10 +628,12 @@ SYS(socketpair) {
     if (r1 < 0) { pinguin_fd_close(PROC(ctx), (int)r0); return r1; }
     struct pinguin_unix_peer *peer = unix_peer_new();
     if (peer) {
+        peer->packet = (a1 & 15) == 2 || (a1 & 15) == 5;
         struct pinguin_file *f0 = pinguin_fd_get(PROC(ctx), (int)r0), *f1 = pinguin_fd_get(PROC(ctx), (int)r1);
         if (f0 && f1) {
             f0->unix_peer = peer; f0->unix_side = 0;
             f1->unix_peer = peer; f1->unix_side = 1;
+            f0->unix_packet = f1->unix_packet = peer->packet;
         } else {
             pinguin_net_peer_release(peer);
             pinguin_net_peer_release(peer);
@@ -773,10 +807,13 @@ SYS(setsockopt) {
     struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     int hl, hn;
-    if (host_option((int)a1, (int)a2, &hl, &hn)) {
+    if (a1 == 1 && a2 == 16 && f->unix_packet) {  // SO_PASSCRED
+        if (a4 < sizeof(int)) r = -PINGUIN_EINVAL;
+        else atomic_store(&f->unix_peer->passcred[f->unix_side], *(int *)G(a3) != 0);
+    } else if (host_option((int)a1, (int)a2, &hl, &hn)) {
         if (setsockopt(f->host_fd, hl, hn, G(a3), (socklen_t)a4)) r = HOSTERR();
     }
-    pinguin_file_unref(f);  // unknown options (SO_PASSCRED, SO_PRIORITY, ...) are accepted without effect
+    pinguin_file_unref(f);  // unknown options are accepted without effect
     return r;
 }
 
@@ -835,6 +872,10 @@ SYS(getsockopt) {
     int hl, hn;
     if (a1 == 6 && a2 == 11) {  // TCP_INFO
         r = tcp_info(f->host_fd, G(a3), plen);
+    } else if (a1 == 1 && a2 == 16 && f->unix_packet) {
+        int enabled = atomic_load(&f->unix_peer->passcred[f->unix_side]);
+        if (*plen > sizeof(enabled)) *plen = sizeof(enabled);
+        memcpy(G(a3), &enabled, *plen);
     } else if (a1 == 1 && a2 == 17) {  // SO_PEERCRED
         int32_t cred[3] = {PROC(ctx)->pid, 1000, 1000};
         memcpy(G(a3), cred, *plen < 12 ? *plen : 12);
@@ -862,13 +903,63 @@ static int host_msg_flags(uint64_t l) {
     return h;
 }
 
+static struct unix_cmsg_batch *new_batch(int pid, struct pinguin_file **passed, int count) {
+    struct unix_cmsg_batch *b = calloc(1, sizeof(*b) + count * sizeof(*b->rights));
+    if (!b) return NULL;
+    atomic_init(&b->refs, 1);
+    b->pid = pid;
+    b->count = count;
+    for (int i = 0; i < count; i++) {
+        b->rights[i].event = pinguin_eventfd_ref(passed[i]);
+        if (passed[i]->unix_peer) {
+            b->rights[i].peer_id = passed[i]->unix_peer->id;
+            b->rights[i].side = passed[i]->unix_side;
+        }
+    }
+    return b;
+}
+
+// Each datagram carries one sender, even when the guest sent no ancillary data. Serialize the
+// actual packet and its metadata together, never sleeping for the other end with its lock held.
+static long packet_message(struct pinguin_file *f, struct msghdr *msg, int flags, bool send,
+                           struct unix_cmsg_batch **batch) {
+    struct pinguin_unix_peer *peer = f->unix_peer;
+    for (;;) {
+        pthread_mutex_lock(&peer->lock);
+        ssize_t n = send ? sendmsg(f->host_fd, msg, flags | MSG_DONTWAIT) : recvmsg(f->host_fd, msg, flags | MSG_DONTWAIT);
+        int err = n < 0 ? HOSTERR() : 0;
+        if (!err && send) {
+            unix_peer_push_locked(peer, f->unix_side, *batch);
+            *batch = NULL;
+        } else if (!err) *batch = unix_peer_pop_locked(peer, 1 - f->unix_side, flags & MSG_PEEK);
+        pthread_mutex_unlock(&peer->lock);
+        if (!err) return n;
+        if (err != -PINGUIN_EAGAIN || (flags & MSG_DONTWAIT) || (f->status_flags & PINGUIN_O_NONBLOCK)) return err;
+        long wait = send ? pinguin_wait_writable(f) : pinguin_wait_readable(f);
+        if (wait) return wait;
+    }
+}
+
+long pinguin_unix_packet_io(struct pinguin_file *f, int pid, void *data, size_t len, bool send, int flags) {
+    struct iovec vec = {data, len};
+    struct msghdr msg = {.msg_iov = &vec, .msg_iovlen = 1};
+    struct unix_cmsg_batch *batch = send ? new_batch(pid, NULL, 0) : NULL;
+    if (send && !batch) return -PINGUIN_ENOMEM;
+    long r = packet_message(f, &msg, flags, send, &batch);
+    cmsg_batch_free(batch);
+    return r;
+}
+
 SYS(sendto) {
     UNUSED_ARGS;
     long r;
     struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     if (!(a3 & 0x40)) r = pinguin_wait_writable(f);
-    if (!r) {
+    if (!r && f->unix_packet && !a4) {
+        r = pinguin_unix_packet_io(f, PROC(ctx)->pid, G(a1), a2, true, host_msg_flags(a3));
+        if (r == -PINGUIN_EPIPE) pinguin_signal_raise_thread(ctx, 13);
+    } else if (!r) {
         struct sockaddr_storage addr;
         socklen_t len = 0;
         int target = f->host_fd;
@@ -893,7 +984,10 @@ SYS(recvfrom) {
     if (!f) return r;
     atomic_fetch_add_explicit(&f->read_gen, 1, memory_order_release);
     if (!(a3 & 0x40)) r = pinguin_wait_readable(f);
-    if (!r) {
+    if (!r && f->unix_packet) {
+        r = pinguin_unix_packet_io(f, PROC(ctx)->pid, G(a1), a2, false, host_msg_flags(a3));
+        if (r >= 0 && a4 && a5) *(uint32_t *)G(a5) = 0;
+    } else if (!r) {
         struct sockaddr_storage addr;
         socklen_t len = sizeof(addr);
         r = recvfrom(f->host_fd, G(a1), (size_t)a2, host_msg_flags(a3), (struct sockaddr *)&addr, &len);
@@ -952,7 +1046,15 @@ static struct pinguin_file *received_file(int hfd) {
         }
         pthread_mutex_unlock(&sent_lock);
     }
-    return pinguin_file_host(hfd, fcntl(hfd, F_GETFL) & O_ACCMODE, path[0] ? path : NULL);  // same values as Linux
+    // wait_host_fd consults guest flags before polling. A transferred nonblocking control
+    // socket must still return EAGAIN immediately, including before a child calls exec.
+    int host = fcntl(hfd, F_GETFL);
+    int flags = host & O_ACCMODE;
+    if (host & O_NONBLOCK) flags |= PINGUIN_O_NONBLOCK;
+    if (host & O_APPEND) flags |= PINGUIN_O_APPEND;
+    struct pinguin_file *f = host < 0 ? NULL : pinguin_file_host(hfd, flags, path[0] ? path : NULL);
+    if (!f) close(hfd);
+    return f;
 }
 
 SYS(sendmsg) {
@@ -985,9 +1087,13 @@ SYS(sendmsg) {
     int npassed = 0;
     for (uint64_t off = 0; !r && mctrl && off + sizeof(struct linux_cmsghdr) <= m->controllen;) {
         const struct linux_cmsghdr *c = (const void *)((const char *)mctrl + off);
-        if (c->len < sizeof(*c)) break;
+        if (c->len < sizeof(*c) || c->len > m->controllen - off) { r = -PINGUIN_EINVAL; break; }
         if (c->level == 1 && c->type == 1) {  // SCM_RIGHTS
             size_t count = (c->len - sizeof(*c)) / sizeof(int);
+            if (count > 64 - (size_t)npassed || CMSG_SPACE(count * sizeof(int)) > sizeof(control) - clen) {
+                r = -PINGUIN_EINVAL;
+                break;
+            }
             const int *fds = (const int *)(c + 1);
             struct cmsghdr *h = (struct cmsghdr *)(control + clen);
             h->cmsg_level = SOL_SOCKET;
@@ -1006,21 +1112,28 @@ SYS(sendmsg) {
     }
     if (!r && !(a2 & 0x40)) r = pinguin_wait_writable(f);
     struct unix_cmsg_batch *batch = NULL;
-    if (!r && npassed > 0 && f->unix_peer && target == f->host_fd) {
-        batch = calloc(1, sizeof(*batch));
-        if (batch) {
-            batch->count = npassed;
-            for (int i = 0; i < npassed; i++) batch->events[i] = pinguin_eventfd_ref(passed[i]);
-            unix_peer_push(f->unix_peer, f->unix_side, batch);
+    if (!r && (npassed || f->unix_packet) && f->unix_peer && target == f->host_fd) {
+        batch = new_batch(p->pid, passed, npassed);
+        if (!batch) r = -PINGUIN_ENOMEM;
+        else if (!f->unix_packet) {
+            pthread_mutex_lock(&f->unix_peer->lock);
+            unix_peer_push_locked(f->unix_peer, f->unix_side, batch);
+            pthread_mutex_unlock(&f->unix_peer->lock);
         }
     }
     if (!r) {
         struct msghdr hm = {alen ? &addr : NULL, alen, iov, (int)n, clen ? control : NULL, (socklen_t)clen, 0};
-        r = sendmsg(target, &hm, host_msg_flags(a2));
-        if (r < 0) {
-            if (batch) unix_peer_cancel(f->unix_peer, f->unix_side, batch);
-            r = errno == EPIPE ? (pinguin_signal_raise_thread(ctx, 13), -PINGUIN_EPIPE) : HOSTERR();
+        if (f->unix_packet && batch) {
+            r = packet_message(f, &hm, host_msg_flags(a2), true, &batch);
+            cmsg_batch_free(batch);
+        } else {
+            r = sendmsg(target, &hm, host_msg_flags(a2));
+            if (r < 0) {
+                r = HOSTERR();
+                if (batch) unix_peer_cancel(f->unix_peer, f->unix_side, batch);
+            }
         }
+        if (r == -PINGUIN_EPIPE) pinguin_signal_raise_thread(ctx, 13);
     }
     if (target != f->host_fd && target >= 0) close(target);
     if (r == -PINGUIN_EAGAIN || (r >= 0 && (size_t)r < total_len))
@@ -1053,19 +1166,44 @@ SYS(recvmsg) {
     void *mctrl = G(pinguin_mm_low_to_host(p, m->control));
     struct msghdr hm = {&addr, sizeof(addr), iov, (int)n, mctrl ? control : NULL,
                         mctrl ? (socklen_t)sizeof(control) : 0, 0};
-    r = recvmsg(f->host_fd, &hm, host_msg_flags(a2));
-    if (r < 0) { r = HOSTERR(); pinguin_file_unref(f); return r; }
+    struct unix_cmsg_batch *batch = NULL;
+    if (f->unix_packet) r = packet_message(f, &hm, host_msg_flags(a2), false, &batch);
+    else if ((r = recvmsg(f->host_fd, &hm, host_msg_flags(a2))) < 0) r = HOSTERR();
+    if (r < 0) { pinguin_file_unref(f); return r; }
     if (mname && m->namelen) {
         uint32_t cap = m->namelen;
         m->namelen = hm.msg_namelen ? to_linux((struct sockaddr *)&addr, hm.msg_namelen, mname, cap) : 0;
     }
     uint64_t out = 0;
+    m->flags = (hm.msg_flags & MSG_TRUNC ? 0x20 : 0) | (hm.msg_flags & MSG_CTRUNC ? 0x8 : 0);
+    if (batch && atomic_load(&f->unix_peer->passcred[f->unix_side])) {
+        // The host sees a single process. Linux SCM_CREDENTIALS carries the sending guest's PID.
+        int32_t cred[3] = {batch->pid, 1000, 1000};
+        size_t need = sizeof(struct linux_cmsghdr) + sizeof(cred);
+        if (!mctrl || m->controllen < need) m->flags |= 0x8;
+        else {
+            struct linux_cmsghdr *c = mctrl;
+            *c = (struct linux_cmsghdr){need, 1, 2};
+            memcpy(c + 1, cred, sizeof(cred));
+            out = (need + 7) & ~7ull;
+        }
+    }
     for (struct cmsghdr *h = hm.msg_controllen ? CMSG_FIRSTHDR(&hm) : NULL; h; h = CMSG_NXTHDR(&hm, h)) {
         if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
         size_t count = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-        struct unix_cmsg_batch *batch = f->unix_peer ? unix_peer_pop(f->unix_peer, 1 - f->unix_side) : NULL;
+        if (f->unix_peer && !f->unix_packet) {
+            pthread_mutex_lock(&f->unix_peer->lock);
+            batch = unix_peer_pop_locked(f->unix_peer, 1 - f->unix_side, a2 & 2);
+            pthread_mutex_unlock(&f->unix_peer->lock);
+        }
         size_t need = sizeof(struct linux_cmsghdr) + count * sizeof(int);
-        if (out + need > m->controllen) { cmsg_batch_free(batch); m->flags |= 0x8; break; }  // MSG_CTRUNC
+        if (out + need > m->controllen) {
+            for (size_t i = 0; i < count; i++) close(((int *)CMSG_DATA(h))[i]);
+            cmsg_batch_free(batch);
+            batch = NULL;
+            m->flags |= 0x8;
+            continue;
+        }
         struct linux_cmsghdr *c = (void *)((char *)mctrl + out);
         c->len = need;
         c->level = 1;
@@ -1074,17 +1212,22 @@ SYS(recvmsg) {
             int hfd = ((int *)CMSG_DATA(h))[i];
             fcntl(hfd, F_SETFD, FD_CLOEXEC);
             struct pinguin_file *nf = received_file(hfd);
-            if (nf && batch && (int)i < batch->count && batch->events[i]) {
-                pinguin_eventfd_attach(nf, batch->events[i]);
-                batch->events[i] = NULL;
+            if (nf && batch && (int)i < batch->count) {
+                if (batch->rights[i].event) pinguin_eventfd_attach(nf, batch->rights[i].event);
+                if (batch->rights[i].peer_id) {
+                    nf->unix_peer = peer_from_id(batch->rights[i].peer_id);
+                    nf->unix_side = batch->rights[i].side;
+                    nf->unix_packet = nf->unix_peer && nf->unix_peer->packet;
+                }
             }
             ((int *)(c + 1))[i] = nf ? pinguin_fd_install(PROC(ctx), nf, 0, a2 & 0x40000000) : -1;  // MSG_CMSG_CLOEXEC
         }
         cmsg_batch_free(batch);
+        batch = NULL;
         out += (need + 7) & ~7ull;
     }
-    m->controllen = out;
-    m->flags = (hm.msg_flags & MSG_TRUNC) ? 0x20 : 0;
+    cmsg_batch_free(batch);
+    if (out < m->controllen) m->controllen = out;
     pinguin_file_unref(f);
     return r;
 }

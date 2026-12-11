@@ -51,6 +51,7 @@ void *pinguin_eventfd_ref(const struct pinguin_file *f) {
 
 void pinguin_eventfd_attach(struct pinguin_file *f, void *ev) {
     if (!f || !ev) return;
+    atomic_fetch_add(&((struct pinguin_eventfd *)ev)->refs, 1);  // the message keeps its own reference until consumed
     f->host_mode = S_IFSOCK;
     f->object = ev;
     f->object_free = pinguin_eventfd_unref;

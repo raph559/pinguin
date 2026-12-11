@@ -148,6 +148,79 @@ class NetworkTests(unittest.TestCase):
             os.unlink(host_path)
         self.assertEqual(result.stdout, b"ONE TWO False\ndgram 91\n", result.stderr)
 
+    def test_fork_child_reports_its_pid_over_a_passed_socket(self):
+        # The browser transfers a socket to the launcher. The renderer pings it before exec
+        # and waits for the real PID. Neither the host PID nor the launcher's PID will do.
+        script = """
+import array, os, socket, struct
+pair = lambda: socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+browser, launcher = pair()
+receiver, sender = pair()
+receiver.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+assert receiver.getsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED) == 1
+browser.sendmsg([b'f'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [sender.fileno()]))])
+sender.close()
+_, anc, _, _ = launcher.recvmsg(1, socket.CMSG_SPACE(4))
+passed = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET, 0, fileno=struct.unpack('i', anc[0][2])[0])
+passed.send(b'old')
+assert os.read(receiver.fileno(), 3) == b'old'
+pid = os.fork()
+if not pid:
+    receiver.close()
+    passed.sendmsg([b'ping'])
+    data = passed.recvmsg(4)[0]
+    os._exit(0 if struct.unpack('i', data)[0] == os.getpid() else 1)
+passed.close()
+for flags in (socket.MSG_PEEK, 0):
+    data, anc, _, _ = receiver.recvmsg(4, socket.CMSG_SPACE(12), flags)
+    assert data == b'ping' and len(anc) == 1
+    assert anc[0][:2] == (socket.SOL_SOCKET, socket.SCM_CREDENTIALS)
+    assert struct.unpack('3i', anc[0][2]) == (pid, os.getuid(), os.getgid())
+receiver.send(struct.pack('i', pid))
+assert os.waitpid(pid, 0)[1] == 0
+print('ok')
+"""
+        result = run_guest(["/usr/bin/python3", "-c", script], timeout=30, host_env={"PINGUIN_EMULATE_SEQPACKET": "1"})
+        self.assertEqual(result.stdout, b"ok\n", result.stderr)
+
+    def test_packet_credentials_and_rights_survive_truncation_of_the_previous_message(self):
+        script = """
+import array, os, socket, struct
+a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+b.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+os.write(a.fileno(), b'x')
+assert b.recvmsg(1, 4)[2] & socket.MSG_CTRUNC
+fd = os.eventfd(3)
+a.sendmsg([b'y'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [fd]))])
+os.close(fd)
+data, anc, flags, _ = b.recvmsg(1, socket.CMSG_SPACE(12) + socket.CMSG_SPACE(4))
+assert data == b'y' and not flags and len(anc) == 2
+assert struct.unpack('3i', anc[0][2])[0] == os.getpid()
+assert os.eventfd_read(struct.unpack('i', anc[1][2])[0]) == 3
+print('ok')
+"""
+        result = self.python(script, timeout=30)
+        self.assertEqual(result.stdout, b"ok\n", result.stderr)
+
+    def test_passed_packet_socket_does_not_wait_when_nonblocking(self):
+        script = """
+import os, socket
+control, other = socket.socketpair()
+client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+client.setblocking(False)
+socket.send_fds(control, [b'x'], [client.fileno()])
+client.close()
+fd = socket.recv_fds(other, 1, 1)[1][0]
+assert not os.get_blocking(fd)
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET, 0, fileno=fd)
+try:
+    sock.recvmsg(1)
+except BlockingIOError:
+    print('would block')
+"""
+        result = self.python(script, timeout=30)
+        self.assertEqual(result.stdout, b"would block\n", result.stderr)
+
     def test_seqpacket_pair_keeps_boundaries(self):
         # Forced emulation on the PC exercises the path iOS always takes.
         script = ("import socket\n"

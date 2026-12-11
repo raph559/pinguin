@@ -276,6 +276,100 @@ class BashTests(unittest.TestCase):
         )
         self.check(f"python3 -c \"{code}\"", b"ok\n", timeout=30)
 
+    def test_fork_parent_waits_for_a_delayed_packet_before_pipe_reply(self):
+        # A browser's reply can take more than one poll slice. The blocked child needs that reply too.
+        code = """
+import os, socket
+left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+right.set_inheritable(True)
+server = os.fork()
+if not server:
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -n1 <&{right.fileno()} && sleep 0.3 && printf z >&{right.fileno()}'])
+right.close()
+r,w = os.pipe()
+pid = os.fork()
+if not pid:
+    os.close(w)
+    os._exit(0 if os.read(r, 1) == b'z' else 2)
+os.close(r)
+left.send(b'x')
+reply = left.recvmsg(1)[0]
+os.write(w, reply)
+assert os.waitpid(pid, 0)[1] == 0
+assert os.waitpid(server, 0)[1] == 0
+print('ok')
+"""
+        self.check(f'python3 -c "{code}"', b"ok\n", timeout=30)
+
+    def test_fork_parent_releases_a_third_process_to_answer_recvmsg(self):
+        # A launcher keeps the same control socket as its child. A separate process owns
+        # the opposite end and cannot send the first packet until the launcher signals it.
+        code = """
+import os, socket
+reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+r, w = os.pipe()
+for f in (r, writer.fileno()):
+    os.set_inheritable(f, True)
+server = os.fork()
+if not server:
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -n1 <&{r} && printf x >&{writer.fileno()}'])
+os.close(r)
+writer.close()
+pid = os.fork()
+if not pid:
+    os.close(w)
+    os._exit(0 if reader.recvmsg(1)[0] == b'x' else 2)
+os.write(w, b'x')
+assert os.waitpid(pid, 0)[1] == 0
+assert os.waitpid(server, 0)[1] == 0
+print('ok')
+"""
+        self.check(f'python3 -c "{code}"', b"ok\n", timeout=30)
+
+    def test_fork_parent_discards_private_pages_before_reply(self):
+        code = """
+import mmap, os, socket
+data = mmap.mmap(-1, 8 << 20, flags=mmap.MAP_PRIVATE)
+data[4096] = 11
+parent, child = socket.socketpair()
+pid = os.fork()
+if pid == 0:
+    parent.close()
+    data[4096] = data[65536] = 29
+    for i in range(2):
+        assert child.recvmsg(1)[0] == b'y'
+        assert data[4096] == data[65536] == 29
+    os._exit(0)
+child.close()
+for advice in (mmap.MADV_DONTNEED, mmap.MADV_FREE):
+    data[0] = 7
+    data[4096] = data[65536] = 12
+    data.madvise(advice, 4096, 4096)
+    data.madvise(advice, 65536, 16384)
+    assert data[0] == 7 and data[4096] == data[65536] == 0
+    parent.sendall(b'y')
+assert os.waitpid(pid, 0)[1] == 0 and data[0] == 7 and data[4096] == data[65536] == 0
+print('ok')
+"""
+        self.check(f'python3 -c "{code}"', b"ok\n", timeout=30)
+
+    def test_fork_parent_kills_child_waiting_for_a_reply(self):
+        code = """
+import os, signal
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(w)
+    os.read(r, 1)
+    os._exit(99)
+os.close(r)
+os.kill(pid, signal.SIGKILL)
+assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == -signal.SIGKILL
+print('ok')
+"""
+        result = self.check(f'python3 -c "{code}"', b"ok\n", timeout=30)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+
     def test_fork_reply_keeps_translated_code_private_until_signal_exit(self):
         # Execute different code at the same address on both sides, including a page first touched after fork.
         code = (

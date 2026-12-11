@@ -185,6 +185,18 @@ SYS(close) {
 
 // ---- read / write ----
 
+struct relay_probe {
+    struct pinguin_proc *parent;
+    struct pinguin_file *reader;
+    bool found;
+};
+
+static void check_relay_writer(struct pinguin_proc *p, void *arg) {
+    struct relay_probe *probe = arg;
+    if (!probe->found && p != probe->parent && p->frozen_parent != probe->parent && p->fds)
+        probe->found = pinguin_fork_has_writer(p, probe->reader);
+}
+
 // FIFOs, sockets and terminals can block forever: wait for them in slices that notice signals, exit_group
 // and (for guest-only FIFOs) deadlocks.
 static long wait_host_fd(struct pinguin_file *f, short events) {
@@ -197,6 +209,7 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
     pinguin_ctx *ctx = pinguin_current_ctx();
     bool try_parent = ctx && events == POLLIN && f->unix_peer && PROC(ctx)->frozen_parent;
     bool waiting_on_parent = false;
+    unsigned relay_slices = 0;
     for (;;) {
         struct pollfd pfd = {f->host_fd, events, 0};
         int ready = poll(&pfd, 1, try_parent ? 0 : 50);
@@ -207,11 +220,32 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
             if (r) return r;
             continue;
         }
-        if (ctx && ctx->thread->in_fork_turn) { pinguin_fork_return(ctx, false); continue; }
+        if (ctx && ctx->thread->in_fork_turn) {
+            // A launcher may need a PID from a separate process before it can answer its child.
+            // Give that peer the usual two-second fork grace period. A child waiting on its own
+            // parent is suspended here and cannot be the one making progress.
+            if (events == POLLIN && f->unix_packet && !relay_slices) {
+                struct relay_probe probe = {PROC(ctx), f, false};
+                pinguin_procs_for_each(check_relay_writer, &probe);
+                if (probe.found) relay_slices = 40;
+            }
+            if (relay_slices > 1) {
+                relay_slices--;
+                int r = pinguin_signal_interrupt_check();
+                if (r) return r;
+                pinguin_fork_reply(ctx);
+                continue;
+            }
+            pinguin_fork_return(ctx, false);
+            continue;
+        }
         if (try_parent) {
             try_parent = false;
             waiting_on_parent = pinguin_fork_has_writer(PROC(ctx)->frozen_parent, f);
-            if (waiting_on_parent && pinguin_fork_read(ctx, f)) continue;
+            bool relay = !waiting_on_parent && pinguin_fork_can_relay(PROC(ctx)->frozen_parent, f);
+            if (relay) pinguin_log(PROC(ctx), "fork: pid %d waits on a packet socket shared with parent %d",
+                                   PROC(ctx)->pid, PROC(ctx)->frozen_parent->pid);
+            if ((waiting_on_parent || relay) && pinguin_fork_read(ctx, f)) continue;
         }
         int r = (f->fifo_end || waiting_on_parent) && pinguin_wait_interrupted ?
                 pinguin_wait_interrupted() : pinguin_signal_interrupt_check();
@@ -241,6 +275,7 @@ static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, si
         if (pinguin_timerfd_is(f)) return pinguin_timerfd_read(f, buf, len);
         long w = wait_host_fd(f, POLLIN);
         if (w) return w;
+        if (f->unix_packet) return pinguin_unix_packet_io(f, PROC(ctx)->pid, buf, len, false, 0);
         for (;;) {
             ssize_t n = read(f->host_fd, buf, len);
             if (n >= 0) { count_read(ctx, f, n); return n; }
@@ -252,7 +287,11 @@ static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, si
         if (!nonblock && len > 0 && (ctx->thread->in_fork_turn || PROC(ctx)->frozen_parent) &&
             !pinguin_pipe_poll(f->pipe, false)) {
             if (ctx->thread->in_fork_turn) pinguin_fork_return(ctx, false);
-            else if (pinguin_fork_has_writer(PROC(ctx)->frozen_parent, f)) pinguin_fork_read(ctx, f);
+            else if (pinguin_fork_has_writer(PROC(ctx)->frozen_parent, f) && pinguin_fork_read(ctx, f)) {
+                // The parent can cancel the child instead of writing a reply.
+                int interrupted = pinguin_signal_interrupt_check();
+                if (interrupted) return interrupted;
+            }
         }
         if (!nonblock && len > 0 && pinguin_proc_borrows_parent(PROC(ctx)) &&
             !pinguin_pipe_poll(f->pipe, false) &&
@@ -281,6 +320,11 @@ static ssize_t file_write(pinguin_ctx *ctx, struct pinguin_file *f, const void *
         if (f->device == PINGUIN_DEVICE_GAMEPAD) { res = pinguin_gamepad_write(f, buf, len); break; }
         long w = wait_host_fd(f, POLLOUT);
         if (w) { res = w; break; }
+        if (f->unix_packet) {
+            res = pinguin_unix_packet_io(f, PROC(ctx)->pid, (void *)buf, len, true, 0);
+            if (res == -PINGUIN_EPIPE) pinguin_signal_raise_thread(ctx, 13);
+            break;
+        }
         for (;;) {
             ssize_t n = write(f->host_fd, buf, len);
             if (n > 0) pinguin_vfs_forget_path(f->guest_path);

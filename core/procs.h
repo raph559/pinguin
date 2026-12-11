@@ -17,6 +17,7 @@ struct pinguin_fork_reader {
     struct pinguin_fork_reader *next;
 };
 bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader);
+bool pinguin_fork_can_relay(struct pinguin_proc *p, const struct pinguin_file *reader);
 bool pinguin_fork_read(pinguin_ctx *ctx, struct pinguin_file *reader);
 void pinguin_fork_watch(struct pinguin_proc *p, int fd, struct pinguin_fork_reader **list);
 bool pinguin_fork_poll(pinguin_ctx *ctx, struct pinguin_fork_reader *list);

@@ -13,17 +13,27 @@ static void done(int status) {
 static volatile int own;
 
 // i386 socketcall(SYS_RECVMSG) with the guest's 32-bit iovec and msghdr.
-static int receive(int fd, char *byte) {
+static int receive(int fd, char *byte, int pid) {
     int vec[] = {(int)byte, 1};
-    int msg[] = {0, 0, (int)vec, 1, 0, 0, 0};
+    int cred[8] = {0};  // leave space for the host's trailing CMSG alignment
+    int msg[] = {0, 0, (int)vec, 1, (int)cred, sizeof(cred), 0};
     int args[] = {fd, (int)msg, 0};
-    return call(102, 17, (int)args, 0);
+    int n = call(102, 17, (int)args, 0);
+    if (pid && (msg[5] < 24 || msg[5] > (int)sizeof(cred) || cred[0] != 24 || cred[1] != 1 || cred[2] != 2 || cred[3] != pid))
+        done(16);
+    return n;
 }
 
 void _start(void) {
     int fds[2], sockets[2], status = -1;
-    int pair[] = {1, 1, 0, (int)sockets};
+    int pair[] = {1, 5, 0, (int)sockets};
     if (call(102, 8, (int)pair, 0)) done(10);
+    int yes = 1, opt[] = {sockets[0], 1, 16, (int)&yes, sizeof(yes)};
+    if (call(102, 14, (int)opt, 0)) done(14);
+    int map[] = {0, 32768, 3, 0x22, -1, 0};
+    volatile int *page = (volatile int *)call(90, (int)map, 0, 0);
+    if ((unsigned)page >= (unsigned)-4095) done(15);
+    *page = 123;
     if (call(42, (int)fds, 0, 0)) done(1);
     own = 12;
     int pid = call(2, 0, 0, 0);
@@ -37,16 +47,17 @@ void _start(void) {
         if (own != 23) done(4);
         own = 45;
         if (call(4, sockets[1], (int)"y", 1) != 1) done(11);
-        if (receive(sockets[1], &reply) != 1 || reply != 'z' || own != 45) done(12);
+        if (receive(sockets[1], &reply, 0) != 1 || reply != 'z' || own != 45 || *page != 123) done(12);
         done(0);
     }
     call(6, fds[0], 0, 0);
     call(6, sockets[1], 0, 0);
     if (own != 12) done(5);
+    if (call(219, (int)page, 32768, 4) || *page) done(17);
     own = 34;
     int sent = call(4, fds[1], (int)"x", 1);
     char request;
-    if (sent != 1 || receive(sockets[0], &request) != 1 || request != 'y' || own != 34) done(13);
+    if (sent != 1 || receive(sockets[0], &request, pid) != 1 || request != 'y' || own != 34) done(13);
     own = 56;
     sent = call(4, sockets[0], (int)"z", 1);
     call(6, fds[1], 0, 0);

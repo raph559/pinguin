@@ -622,6 +622,17 @@ bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *
     return found;
 }
 
+// A launcher may have to tell a third process to send on an inherited control channel.
+// The parent holds the same end here, so its suspension alone doesn't prove a deadlock.
+bool pinguin_fork_can_relay(struct pinguin_proc *p, const struct pinguin_file *reader) {
+    if (!p || !reader->unix_packet) return false;
+    pthread_mutex_lock(&p->fds->lock);
+    bool inherited = false;
+    for (int i = 0; i < PINGUIN_MAX_FDS && !inherited; i++) inherited = p->fds->files[i] == reader;
+    pthread_mutex_unlock(&p->fds->lock);
+    return inherited;
+}
+
 static bool handoff(pinguin_ctx *ctx, const struct pinguin_fork_reader *readers) {
     struct pinguin_proc *c = ctx->thread->proc, *p = c->frozen_parent;
     if (!p || c->shares_memory || lazy_enabled()) return false;
@@ -666,7 +677,8 @@ bool pinguin_fork_read(pinguin_ctx *ctx, struct pinguin_file *reader) {
 void pinguin_fork_watch(struct pinguin_proc *p, int fd, struct pinguin_fork_reader **list) {
     struct pinguin_file *f = pinguin_fd_get(p, fd);
     if (!f) return;
-    if ((f->kind == PINGUIN_FILE_PIPE_READ || f->unix_peer) && pinguin_fork_has_writer(p->frozen_parent, f)) {
+    if ((f->kind == PINGUIN_FILE_PIPE_READ || f->unix_peer) &&
+        (pinguin_fork_has_writer(p->frozen_parent, f) || pinguin_fork_can_relay(p->frozen_parent, f))) {
         struct pinguin_fork_reader *r = malloc(sizeof(*r));
         if (r) {
             *r = (struct pinguin_fork_reader){f, *list};

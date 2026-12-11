@@ -221,9 +221,6 @@ static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
     case 214:  // brk(0) just asks for the current break
         if (!ctx->x[0]) return;
         break;
-    case 233:  // madvise: only DONTNEED and FREE discard pages
-        if (ctx->x[2] != 4 && ctx->x[2] != 8) return;
-        break;
     case PINGUIN_SYS_JIT:
         if (ctx->x[0] == 0 || ctx->x[0] == 4) return;  // query and counters
         break;

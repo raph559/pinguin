@@ -38,11 +38,15 @@ struct pinguin_file {
     struct pinguin_unix_name *unix_name;  // the guest AF_UNIX name this socket bound
     struct pinguin_unix_peer *unix_peer;  // shared peer sideband for in-layer SCM_RIGHTS objects (e.g. eventfd)
     int unix_side;
+    bool unix_packet;
     void (*object_free)(void *object);
     uint64_t serial;       // unique per open file, so an fd number reused for another file can be told apart
     atomic_uint_fast64_t read_gen, write_gen;  // bumped on guest read/write activity to re-arm EPOLLET
     int device;            // PINGUIN_DEVICE_ (devices.h) for the layer's own devices, else 0
 };
+
+// Keep sender metadata aligned with packet boundaries even across plain read and write.
+long pinguin_unix_packet_io(struct pinguin_file *f, int pid, void *data, size_t len, bool send, int flags);
 
 struct pinguin_fdtable {
     pthread_mutex_t lock;

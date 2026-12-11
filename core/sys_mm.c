@@ -1323,6 +1323,10 @@ static void zero_part(struct pinguin_proc *p, uint64_t lo, uint64_t hi) {
     apply_page_prot(p, pg);
 }
 
+static bool discardable(const struct pinguin_mapping *m) {
+    return !m->inherited && !m->pool && !(m->flags & PINGUIN_MAP_SHARED) && (m->flags & PINGUIN_MAP_ANONYMOUS);
+}
+
 // MADV_DONTNEED and MADV_FREE give private anonymous memory back: it reads as zero afterwards. Whole host pages are
 // replaced by fresh ones, which releases them. Writing zeros instead (as before) made every page Chromium or glibc
 // returned count against the app's memory, and skipped memory that had been made inaccessible first. Other advice is
@@ -1335,9 +1339,20 @@ SYS(madvise) {
     uint64_t start = pinguin_mm_low_to_host(p, a0), end = up4(start + a1), lo = 0, hi = 0;
     atomic_fetch_add_explicit(&pinguin_stats.madvise_asked, end - start, memory_order_relaxed);
     pthread_mutex_lock(&p->lock);
+    // Discard changes bytes, not the guest layout. During a reply the child's writable bytes are
+    // saved, including sparse holes. A non-writable range has no such copy: wait before touching it.
+    if (ctx->thread->in_fork_turn) {
+        for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++) {
+            if (!discardable(&p->maps[i]) || (p->maps[i].prot & PINGUIN_PROT_WRITE)) continue;
+            pthread_mutex_unlock(&p->lock);
+            pinguin_fork_return(ctx, true);
+            pthread_mutex_lock(&p->lock);
+            break;
+        }
+    }
     for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++) {
         const struct pinguin_mapping *m = &p->maps[i];
-        if (m->inherited || m->pool || (m->flags & PINGUIN_MAP_SHARED) || !(m->flags & PINGUIN_MAP_ANONYMOUS)) continue;
+        if (!discardable(m)) continue;
         uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
         uint64_t whole = up(s), whole_end = down(e);
         if (whole < whole_end) {
