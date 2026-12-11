@@ -232,8 +232,9 @@ long pinguin_syscall(pinguin_ctx *ctx) {
             for (int k = 0; k < 6; k++)
                 if (mask & (1u << k)) args[k] = pinguin_mm_low_to_host(p, args[k]);
         }
-        ctx->thread->in_syscall = (int)nr + 1;
         uint64_t began = now_ns();
+        ctx->thread->syscall_began_ns = began;
+        ctx->thread->in_syscall = (int)nr + 1;
         long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
         uint64_t took = now_ns() - began;
         atomic_fetch_add_explicit(&timing[nr].calls, 1, memory_order_relaxed);
@@ -641,9 +642,21 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
     uint64_t elapsed = *(const uint64_t *)arg;
     struct cpu_use top[8] = {{0}};
     char calls[8][200] = {{0}};
-    uint64_t all = 0;
+    uint64_t all = 0, wall = now_ns();
     pthread_mutex_lock(&p->lock);
     for (struct pinguin_thread *t = p->threads; t; t = t->next) {
+        // A thread in one system call for 10 s or more, named once a wait: what a hang waits on (a futex's word and
+        // owner, a descriptor), whether or not frames still come (a loading screen keeps drawing while its loader
+        // waits). The stall report only covers a frame that is late.
+        uint64_t since = t->syscall_began_ns;
+        if (t->in_syscall && since && wall - since >= 10000000000ull && t->long_wait_told != since) {
+            t->long_wait_told = since;
+            char wait[400];
+            pinguin_thread_wait_where(p, t, wait, sizeof(wait));
+            if (wait[0])
+                pinguin_log(p, "waits: tid %d (%s) for %llu s%s", t->tid, t->name[0] ? t->name : "?",
+                            (unsigned long long)((wall - since) / 1000000000u), wait);
+        }
         uint64_t now = pinguin_host_thread_cpu_ns(t->host), used = now > t->cpu_ns_seen ? now - t->cpu_ns_seen : 0;
         t->cpu_ns_seen = now;
         all += used;

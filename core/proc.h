@@ -129,6 +129,8 @@ struct pinguin_thread {
     // Its last system calls of 0.1 ms or more, for the stall report: what a thread slow to show a frame waited in.
     struct { uint64_t began_ns, took_ns; uint32_t nr; } recent_calls[128];
     uint32_t recent_calls_at;
+    // When the system call it is in began, and the start of the last long wait the thread report named (core/syscall.c).
+    uint64_t syscall_began_ns, long_wait_told;
     // Its system calls since the last thread report, by number: how many, and how long they took (core/syscall.c).
     uint32_t sys_calls[512];
     uint64_t sys_ns[512];

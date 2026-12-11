@@ -17,6 +17,7 @@
 #include "linux_abi.h"
 #include "mm.h"
 #include "pipe.h"
+#include "proc.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -349,6 +350,9 @@ struct stream {
     // Conversion to the app's 48 kHz stereo.
     double phase, step;
     float prev[2];
+    // For the line its close writes: who opened it, when, the frames it played, and how often it ran dry.
+    int pid;
+    uint64_t opened_ns, played, xruns;
 };
 
 enum { MAX_STREAMS = 16, MIX_MAX_FRAMES = 2048 };
@@ -480,12 +484,14 @@ static void *clock_main(void *unused) {
                     size_t produced = 0;
                     uint64_t consumed = mix_frames(s, n, mix, MIX_MAX_FRAMES, &produced);
                     s->hw += consumed;
+                    s->played += consumed;
                     if (produced > max_produced) max_produced = produced;
                 }
                 if (s->state == STATE_DRAINING && !queued(s)) {
                     s->state = STATE_SETUP;
                 } else if (due > s->hw && s->state == STATE_RUNNING && room(s) >= s->stop_threshold) {
                     s->state = STATE_XRUN;  // ran dry: as a card does, it stops until prepared again
+                    s->xruns++;
                 } else if (due > s->hw) {
                     // Behind but not stopped: the clock waits for the program rather than run ahead of it.
                     s->started_ns = now;
@@ -519,6 +525,11 @@ static void start_locked(struct stream *s) {
 
 static void stream_free(void *object) {
     struct stream *s = object;
+    if (s->rate && (s->played || s->xruns))
+        pinguin_log(NULL, "sound: pid %d closed a %u Hz stream (period %llu, buffer %llu frames) after %.1f s: %.1f s "
+                          "played, %llu times dry", s->pid, s->rate, (unsigned long long)s->period_size,
+                    (unsigned long long)s->buffer_size, (double)(now_ns() - s->opened_ns) / 1e9,
+                    (double)s->played / s->rate, (unsigned long long)s->xruns);
     pthread_mutex_lock(&streams_lock);
     int remaining = 0;
     for (int i = 0; i < MAX_STREAMS; i++) {
@@ -675,7 +686,17 @@ long pinguin_sound_pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, uns
         p->cmask = (uint32_t)r;
         return 0;
     }
-    case PCM_IOCTL(IOC_RW, 0x11, sizeof(struct snd_pcm_hw_params)): return hw_params(s, arg);
+    case PCM_IOCTL(IOC_RW, 0x11, sizeof(struct snd_pcm_hw_params)): {
+        long r = hw_params(s, arg);
+        s->pid = p ? p->pid : 0;
+        // The program's choice, whose period and buffer decide how late its writes may come before the card runs dry.
+        if (!r)
+            pinguin_log(p, "sound: pid %d set a stream to %u Hz, %u channels, format %u, period %llu frames, buffer "
+                           "%llu frames (%.1f ms)", s->pid, s->rate, s->channels, s->format,
+                        (unsigned long long)s->period_size, (unsigned long long)s->buffer_size,
+                        s->rate ? (double)s->buffer_size * 1000.0 / s->rate : 0.0);
+        return r;
+    }
     case PCM_IOCTL(IOC_NONE, 0x12, 0):
         pthread_mutex_lock(&s->lock);
         s->state = STATE_OPEN;
@@ -867,6 +888,7 @@ int pinguin_sound_open(int device, int flags, struct pinguin_file **out) {
         s->poll_fd = dup(guest);
         s->peer_fd = ours;
         s->ready_now = true;
+        s->opened_ns = now_ns();
         pthread_mutex_lock(&streams_lock);
         int slot = -1;
         for (int i = 0; i < MAX_STREAMS; i++) {
