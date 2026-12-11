@@ -535,7 +535,9 @@ static char *format_maps(struct pinguin_proc *p, bool below_4g, size_t *len) {
             bool low = base ? m->start >= base && m->end <= top : m->end <= (1ull << 32);
             if (low != (pass == 0) || (pass == 1 && below_4g)) continue;
             uint64_t shift = low ? base : 0;
-            n += (size_t)snprintf(out + n, cap - n, "%012llx-%012llx %c%c%cp 00000000 00:00 0\n",
+            // At least 8 hexadecimal digits, as the kernel writes them (seq_put_hex_ll(..., 8)): a 32-bit program only
+            // ever sees 8, and a parser may count on it. Wider when the address needs it.
+            n += (size_t)snprintf(out + n, cap - n, "%08llx-%08llx %c%c%cp 00000000 00:00 0\n",
                                   (unsigned long long)(m->start - shift), (unsigned long long)(m->end - shift),
                                   m->prot & 1 ? 'r' : '-', m->prot & 2 ? 'w' : '-', m->prot & 4 ? 'x' : '-');
         }

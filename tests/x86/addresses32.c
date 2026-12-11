@@ -66,8 +66,10 @@ static void ranges(const char *source) {
     for (char *line = buffer; *line;) {
         char *p = line;
         u64 start = 0, end = 0;
-        int ok = 0;
-        while (digit(*p) >= 0) start = start * 16 + (u64)digit(*p++), ok = 1;
+        int ok = 0, width = 0;
+        while (digit(*p) >= 0) start = start * 16 + (u64)digit(*p++), ok = 1, width++;
+        // Linux writes a 32-bit program's addresses with 8 digits exactly; a parser may count on that width.
+        if (ok && *p == '-' && width != 8) report("an address not 8 digits wide in", (u64)width);
         if (ok && *p == '-') {
             p++;
             while (digit(*p) >= 0) end = end * 16 + (u64)digit(*p++);

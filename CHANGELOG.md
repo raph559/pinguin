@@ -4,6 +4,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 ## Unreleased
 
+- `/proc/<pid>/maps` writes addresses with at least 8 hexadecimal digits, as the kernel does, instead of always 12: a 32-bit program only ever sees 8 there. `tests/x86/addresses32` checks the width.
 - With simulated 16 KiB pages (`PINGUIN_NATIVE_PAGE_SIZE`), a free address a program asks for in `mmap` is used, as iOS does: the simulation had ignored every hint, which the test matrix's first phone run caught (`test_a_free_preferred_address_is_used`). The mapping is made exactly at the page-aligned hint and kept only if it lands there.
 - `tests/matrix.py` runs every guest suite as on the PC and with the phone's 16 KiB pages, one process per suite, and exits 1 if any failed: to run before each push. `tests/test_native_x86.py` runs x86 programs from `tests/x86` (freestanding, built by the Makefile for i386 or x86-64) under FEX with FEXServer beside it, in the phone's conditions (16 KiB pages and the emulated low 4 GiB aperture).
 - A 32-bit x86 program reading another process's `/proc/<pid>/maps` (its launch script's shell, a crash reporter) sees only what lies below 4 GiB there too, as under a 32-bit kernel. The first such reads are logged with whose maps they were. Tomb Raider still aborted on an address above 4 GiB after 32-bit programs were shown only their own low mappings.
