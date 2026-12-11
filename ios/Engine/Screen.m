@@ -270,6 +270,11 @@ typedef NS_ENUM(int, TouchGesture) {
     _Atomic uint64_t _sharpenedFrames;        // of those, sharpened before the display stretched them
     _Atomic uint64_t _viewPixels;             // the view's size in pixels, width << 32 | height (layoutSubviews)
     _Atomic uint64_t _pendingDrawableSize;    // shared by the RFB and direct presenters
+    // The part of the X screen shown, as gamescope does with a window smaller than the screen: the box around the
+    // windows (pinguin_native_x11_shown_area), x << 48 | y << 32 | width << 16 | height, 0 for the whole screen. Wanted:
+    // the latest asked of the X server; shown: the one the last X screen frame used, which input and the pointer follow
+    // (0 while frames come from the GPU).
+    _Atomic uint64_t _wantedArea, _shownArea;
     _Atomic int _upscaler;                    // the Scale button (Upscalers): MetalFX, Linear, Sharp, or FSR 1.0
     id<MTLRenderPipelineState> _sharpenPipeline;
     atomic_bool _sharpenFailed;               // the pass could not be built: frames are copied as they are
@@ -411,7 +416,22 @@ typedef NS_ENUM(int, TouchGesture) {
     __block unsigned seen = 0;              // pinguin_native_x11_cursor_changes() when the shape was read
     __block pinguin_native_cursor shape = {0};   // the shape last read, at the place last known
     __block BOOL visible = NO, shown = NO;  // the shape has opaque pixels; the layer shows it
+    __block unsigned ticks = 0;
     dispatch_source_set_event_handler(_pointerTimer, ^{
+        // Twice a second, while the X screen comes over RFB: where its windows are.
+        if (++ticks % 15 == 0) {
+            Screen *screen = weakSelf;
+            if (screen && screen.rfb) {
+                int fd = pinguin_native_connect_unix("/tmp/.X11-unix/X0");
+                int x = 0, y = 0, w = 0, h = 0;
+                int found = fd >= 0 ? pinguin_native_x11_shown_area(fd, &x, &y, &w, &h) : -1;
+                if (fd >= 0) close(fd);
+                uint64_t area = found > 0 ? (uint64_t)x << 48 | (uint64_t)y << 32 | (uint64_t)w << 16 | (uint64_t)h : 0;
+                id<MTLTexture> last = screen->_texture;
+                if (found >= 0 && atomic_exchange(&screen->_wantedArea, area) != area && last)
+                    [screen showFrame:NULL width:(unsigned)last.width height:(unsigned)last.height];
+            }
+        }
         unsigned changes = pinguin_native_x11_cursor_changes();
         CGImageRef image = NULL;
         BOOL moved = NO;
@@ -456,8 +476,19 @@ typedef NS_ENUM(int, TouchGesture) {
     dispatch_resume(_pointerTimer);
 }
 
-- (void)placePointer:(pinguin_native_cursor)c show:(BOOL)show image:(CGImageRef)image serial:(uint32_t)serial {
+// The part of the X screen the view shows, in X pixels: what touches and the pointer are placed in.
+- (CGRect)shownArea {
+    uint64_t area = atomic_load(&_shownArea);
+    if (area)
+        return CGRectMake((CGFloat)(area >> 48), (CGFloat)(area >> 32 & 0xffff), (CGFloat)(area >> 16 & 0xffff),
+                          (CGFloat)(area & 0xffff));
     CGSize size = self.frameSize;
+    return CGRectMake(0, 0, size.width, size.height);
+}
+
+- (void)placePointer:(pinguin_native_cursor)c show:(BOOL)show image:(CGImageRef)image serial:(uint32_t)serial {
+    CGRect area = [self shownArea];
+    CGSize size = area.size;
     CGFloat scale = size.width ? MIN(self.bounds.size.width / size.width, self.bounds.size.height / size.height) : 0;
     show = show && scale > 0;
     [CATransaction begin];
@@ -469,8 +500,8 @@ typedef NS_ENUM(int, TouchGesture) {
     if (show) {
         CGFloat left = (self.bounds.size.width - size.width * scale) / 2;
         CGFloat top = (self.bounds.size.height - size.height * scale) / 2;
-        _pointer.frame = CGRectMake(left + (c.x - c.xhot) * scale, top + (c.y - c.yhot) * scale, c.width * scale,
-                                    c.height * scale);
+        _pointer.frame = CGRectMake(left + (c.x - c.xhot - area.origin.x) * scale,
+                                    top + (c.y - c.yhot - area.origin.y) * scale, c.width * scale, c.height * scale);
     }
     _pointer.hidden = !show;
     [CATransaction commit];
@@ -1119,6 +1150,7 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
     }
     _directSize = size;
     _outputSize = output;
+    if (atomic_load_explicit(&_shownArea, memory_order_relaxed)) atomic_store(&_shownArea, 0);
     if (!CGSizeEqualToSize(self.frameSize, size)) self.frameSize = size;
     if (![self drawableSizeReady:output]) return YES;
     // Unpaced (the bench), a frame the display cannot take at once is dropped rather than waited for: one handed over
@@ -2187,11 +2219,16 @@ static double wait_first(double total, int factor, double display) {
     atomic_store(&_rateWanted, false);
 }
 
+// With bgra NULL, shows the last frame again (the part shown changed while the X screen stood still).
 - (BOOL)showFrame:(const uint8_t *)bgra width:(unsigned)width height:(unsigned)height {
     // While a program's frames come straight from the GPU, the X server's screen behind them is not shown.
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 500000000u) return NO;
     if (!_device || atomic_exchange(&_inFlight, true)) return NO;
     CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+    if (!bgra && (!_texture || _texture.width != width || _texture.height != height)) {
+        atomic_store(&_inFlight, false);
+        return NO;
+    }
     if (!_texture || _texture.width != width || _texture.height != height) {
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:width height:height
@@ -2202,21 +2239,38 @@ static double wait_first(double total, int factor, double display) {
     }
     CGSize size = CGSizeMake(width, height);
     if (!CGSizeEqualToSize(self.frameSize, size)) self.frameSize = size;
-    if (!_texture || ![self drawableSizeReady:size]) {
+    // Only the windows' box when they leave part of the screen empty: the drawable takes its size, and the layer
+    // scales it to the view keeping its shape, centred (a 512x512 splash in a corner fills the height instead).
+    uint64_t area = atomic_load(&_wantedArea);
+    unsigned ax = (unsigned)(area >> 48), ay = (unsigned)(area >> 32 & 0xffff);
+    unsigned aw = (unsigned)(area >> 16 & 0xffff), ah = (unsigned)(area & 0xffff);
+    if (!area || !aw || !ah || ax + aw > width || ay + ah > height) area = 0, ax = ay = 0, aw = width, ah = height;
+    if (!_texture) {
         atomic_store(&_inFlight, false);
         return NO;
     }
     // The texture is free: the previous frame's copy completed before _inFlight was cleared.
-    [_texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:bgra bytesPerRow:width * 4];
+    if (bgra)
+        [_texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:bgra bytesPerRow:width * 4];
+    if (![self drawableSizeReady:CGSizeMake(aw, ah)]) {
+        // The drawables change size on the main thread: the frame is shown once they have, even if no other comes.
+        atomic_store(&_inFlight, false);
+        __weak Screen *weak = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+            @autoreleasepool { [weak showFrame:NULL width:width height:height]; }
+        });
+        return NO;
+    }
     id<CAMetalDrawable> drawable = [layer nextDrawable];
-    if (!drawable || drawable.texture.width != width || drawable.texture.height != height) {
+    if (!drawable || drawable.texture.width != aw || drawable.texture.height != ah) {
         atomic_store(&_inFlight, false);
         return NO;
     }
+    atomic_store(&_shownArea, area);
     id<MTLCommandBuffer> buffer = [_commands commandBuffer];
     id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
-    [blit copyFromTexture:_texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-               sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
+    [blit copyFromTexture:_texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(ax, ay, 0)
+               sourceSize:MTLSizeMake(aw, ah, 1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0
         destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
     [self trackHUDDrawable:drawable];
@@ -2261,7 +2315,8 @@ static double wait_first(double total, int factor, double display) {
 // of the left button, which the log counts.
 - (void)sendPoint:(CGPoint)p buttons:(uint8_t)buttons edge:(BOOL)edge {
     PinguinRFB *rfb = self.rfb;
-    CGSize size = self.frameSize;
+    CGRect area = [self shownArea];
+    CGSize size = area.size, screen = self.frameSize;
     if (!size.width || !rfb) {
         if (!buttons) {
             _buttons = 0;
@@ -2280,6 +2335,9 @@ static double wait_first(double total, int factor, double display) {
     CGFloat x = (p.x - (self.bounds.size.width - size.width * scale) / 2) / scale;
     CGFloat y = (p.y - (self.bounds.size.height - size.height * scale) / 2) / scale;
     if (buttons && !_buttons && (x < 0 || x >= size.width || y < 0 || y >= size.height)) return;
+    x += area.origin.x;
+    y += area.origin.y;
+    if (screen.width) size = screen;  // clamped to the whole screen
     _buttons = buttons;
     atomic_store_explicit(&gScreenTouchDown, buttons != 0, memory_order_relaxed);
     uint16_t px = (uint16_t)MIN(MAX(x, 0), size.width - 1), py = (uint16_t)MIN(MAX(y, 0), size.height - 1);

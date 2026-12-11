@@ -107,7 +107,8 @@ static uint32_t x11_word(const uint8_t *bytes) {
     return value;
 }
 
-static uint32_t close_setup(struct close_connection *c) {
+// The root window of the first screen, and that screen's size when width and height are given; 0 on failure.
+static uint32_t close_setup_screen(struct close_connection *c, unsigned *width, unsigned *height) {
     uint8_t setup[12] = {'l', 0, 11};  // X11, little-endian, no authentication on the guest display
     uint8_t head[8];
     if (!close_transfer(c, setup, sizeof(setup), true) || !close_transfer(c, head, sizeof(head), false) || head[0] != 1)
@@ -120,11 +121,17 @@ static uint32_t close_setup(struct close_connection *c) {
     if (close_transfer(c, info, length, false)) {
         size_t vendor = (size_t)info[16] | (size_t)info[17] << 8;
         size_t offset = 32 + ((vendor + 3) & ~(size_t)3) + (size_t)info[21] * 8;
-        if (info[20] && offset + 4 <= length) root = x11_word(info + offset);
+        if (info[20] && offset + 24 <= length) {
+            root = x11_word(info + offset);
+            if (width) *width = (unsigned)info[offset + 20] | (unsigned)info[offset + 21] << 8;
+            if (height) *height = (unsigned)info[offset + 22] | (unsigned)info[offset + 23] << 8;
+        }
     }
     free(info);
     return root;
 }
+
+static uint32_t close_setup(struct close_connection *c) { return close_setup_screen(c, NULL, NULL); }
 
 static bool close_query(struct close_connection *c, void *request, size_t bytes, uint8_t *head, void *extra, size_t cap) {
     if (!close_transfer(c, request, bytes, true) || !close_transfer(c, head, 32, false) || head[0] != 1) return false;
@@ -189,6 +196,57 @@ int pinguin_native_x11_window_titles(int fd, char *out, size_t cap) {
         count++;
     }
     return count;
+}
+
+int pinguin_native_x11_shown_area(int fd, int *x, int *y, int *width, int *height) {
+    if (fd < 0 || !x || !y || !width || !height) return -1;
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+    struct close_connection c = {.fd = fd, .deadline_ms = monotonic_ms() + 1000};
+    unsigned screen_w = 0, screen_h = 0;
+    uint32_t root = close_setup_screen(&c, &screen_w, &screen_h);
+    if (!root || !screen_w || !screen_h) return -1;
+    uint32_t tree[2] = {15 | (2u << 16), root};  // QueryTree
+    uint8_t reply[32];
+    uint32_t children[1024];
+    if (!close_query(&c, tree, sizeof(tree), reply, children, sizeof(children))) return -1;
+    unsigned count = (unsigned)reply[16] | (unsigned)reply[17] << 8;
+    if (count > sizeof(children) / 4) return -1;
+    int left = (int)screen_w, top = (int)screen_h, right = 0, bottom = 0;
+    for (unsigned i = 0; i < count; i++) {
+        uint32_t attributes[2] = {3 | (2u << 16), children[i]};  // GetWindowAttributes
+        uint8_t rest[16];
+        reply[0] = 0xff;  // an error read in full leaves 0 here; a broken connection leaves this
+        // A window that went away between the two requests answers with an error: it is skipped.
+        if (!close_query(&c, attributes, sizeof(attributes), reply, rest, sizeof(rest))) {
+            if (reply[0] == 0) continue;
+            return -1;
+        }
+        if (reply[26] != 2 || reply[12] != 1) continue;  // viewable, and drawn in (not InputOnly)
+        uint32_t geometry[2] = {14 | (2u << 16), children[i]};  // GetGeometry
+        reply[0] = 0xff;
+        if (!close_query(&c, geometry, sizeof(geometry), reply, NULL, 0)) {
+            if (reply[0] == 0) continue;
+            return -1;
+        }
+        int16_t wx = (int16_t)(reply[12] | reply[13] << 8), wy = (int16_t)(reply[14] | reply[15] << 8);
+        int border = reply[20] | reply[21] << 8;
+        int ww = (reply[16] | reply[17] << 8) + 2 * border, wh = (reply[18] | reply[19] << 8) + 2 * border;
+        // On the screen only; a window manager's 1x1 helpers and the like do not count.
+        int l = wx > 0 ? wx : 0, t = wy > 0 ? wy : 0;
+        int r = wx + ww < (int)screen_w ? wx + ww : (int)screen_w, b = wy + wh < (int)screen_h ? wy + wh : (int)screen_h;
+        if (r - l < 16 || b - t < 16) continue;
+        if (l < left) left = l;
+        if (t < top) top = t;
+        if (r > right) right = r;
+        if (b > bottom) bottom = b;
+    }
+    if (right <= left || bottom <= top) return 0;  // nothing shown
+    if (left == 0 && top == 0 && right == (int)screen_w && bottom == (int)screen_h) return 0;
+    *x = left, *y = top, *width = right - left, *height = bottom - top;
+    return 1;
 }
 
 int pinguin_native_x11_close_window(int fd, const char *title) {

@@ -185,6 +185,76 @@ class WindowTitleTests(unittest.TestCase):
             session.wait(timeout=30)
 
 
+class ShownAreaTests(unittest.TestCase):
+    """pinguin_native_x11_shown_area (core/xinput.c): the app shows only the box around the windows when they leave
+    part of the screen empty (a game's 512x512 splash), and the whole screen once a window covers it."""
+
+    def test_box_around_a_small_window_then_the_whole_screen(self):
+        build()
+        work = Path(tempfile.mkdtemp(prefix="pinguin-area-"))
+        (work / "stub.c").write_text("int pinguin_native_connect_unix(const char *path) { (void)path; return -1; }\n")
+        library = work / "libxinput-host.so"
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", "-I", str(NATIVE / "include"),
+                        "-I", str(NATIVE / "core"), "-I", str(NATIVE / "host"), str(NATIVE / "core/xinput.c"),
+                        str(work / "stub.c"), "-o", str(library)], check=True)
+        xinput = C.CDLL(str(library))
+        xinput.pinguin_native_x11_shown_area.argtypes = [C.c_int] + [C.POINTER(C.c_int)] * 4
+        for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0", "tmp/pinguin-area-second"):
+            try:
+                (ROOT / stale).unlink()
+            except FileNotFoundError:
+                pass
+        (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
+        exported = work / "X0"
+        # No window manager: each window stays where and as big as its program asks.
+        script = ("while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 1; done; "
+                  "xmessage -geometry 300x200+40+30 small & "
+                  "while [ ! -e /tmp/pinguin-area-second ]; do sleep 1; done; "
+                  f"xmessage -geometry {WIDTH}x{HEIGHT}+0+0 whole")
+        session = pinguin_linux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+             ["/bin/sh", "-c", script]],
+            env=["DISPLAY=:0"],
+            options=["--export-unix", f"/tmp/.X11-unix/X0={exported}"])
+        output = []
+        threading.Thread(target=lambda: output.extend(session.stdout), daemon=True).start()
+
+        def area():
+            if not exported.is_socket():
+                return None
+            box = [C.c_int() for _ in range(4)]
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(str(exported))
+                found = xinput.pinguin_native_x11_shown_area(s.fileno(), *[C.byref(v) for v in box])
+            return found, [v.value for v in box]
+
+        def wait_for(predicate, what):
+            deadline, seen = time.monotonic() + 300, None
+            while time.monotonic() < deadline:
+                if session.poll() is not None:
+                    self.fail("the X session exited: " + b"".join(output).decode(errors="replace"))
+                seen = area()
+                if seen and predicate(seen):
+                    return seen
+                time.sleep(1)
+            self.fail(f"{what}: last {seen}; " + b"".join(output).decode(errors="replace")[-3000:])
+
+        try:
+            found, (x, y, w, h) = wait_for(lambda a: a[0] == 1, "no box around the small window")
+            self.assertEqual((x, y), (40, 30))
+            self.assertGreaterEqual(w, 300)
+            self.assertGreaterEqual(h, 200)
+            self.assertLess(w, 320)
+            self.assertLess(h, 220)
+            (ROOT / "tmp/pinguin-area-second").touch()
+            wait_for(lambda a: a[0] == 0, "the whole screen once a window covers it")
+        finally:
+            session.terminate()
+            session.wait(timeout=30)
+            (ROOT / "tmp/pinguin-area-second").unlink(missing_ok=True)
+
+
 class ResizeTests(unittest.TestCase):
     """pinguin_native_x11_resize (core/xinput.c), which an app calls to change the X screen's shape, keeps the refresh
     rate of the mode shown: the session selects one at the display's rate, and Xtigervnc's own modes are 60 Hz."""

@@ -171,6 +171,11 @@ int pinguin_native_x11_close_window(int fd, const char *title);
 // bytes, NUL-terminated). Use a fresh connected X11 fd. Returns how many, 0 before a window manager runs, -1 if the
 // server does not answer within one second.
 int pinguin_native_x11_window_titles(int fd, char *out, size_t cap);
+// The box on the X screen around the windows shown (viewable top-level windows of at least 16x16 pixels), for a
+// front end to scale it to fit as gamescope does with a window smaller than the screen (a game's splash, a launcher).
+// Use a fresh connected X11 fd. 1 with the box, 0 when the windows cover the whole screen or none is shown, -1 if the
+// server does not answer within one second.
+int pinguin_native_x11_shown_area(int fd, int *x, int *y, int *width, int *height);
 int pinguin_native_x11_key(uint32_t keysym, int pressed);
 int pinguin_native_x11_button(int button, int pressed);
 int pinguin_native_x11_motion(int dx, int dy);
