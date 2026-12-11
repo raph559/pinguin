@@ -1,0 +1,51 @@
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index 700442c..8dac85b 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -396,6 +396,9 @@ mtl_new_library(mtl_compiler *compiler, const char *src,
+       opts.languageVersion = (MTLLanguageVersion)msl_version;
+       opts.mathMode = (MTLMathMode)math_mode;
+       opts.mathFloatingPointFunctions = (MTLMathFloatingPointFunctions)math_fp_fns;
++      /* Positions marked [[invariant]] come out the same in every pipeline
++       * that computes them the same way; only those outputs are affected. */
++      opts.preserveInvariance = YES;
+ 
+       MTL4LibraryDescriptor *desc = [[MTL4LibraryDescriptor new] autorelease];
+       desc.source = ns_src;
+diff --git a/src/kosmickrisp/compiler/msl_iomap.c b/src/kosmickrisp/compiler/msl_iomap.c
+index 669e655..36a6ed3 100644
+--- a/src/kosmickrisp/compiler/msl_iomap.c
++++ b/src/kosmickrisp/compiler/msl_iomap.c
+@@ -184,7 +184,11 @@ vs_output_block(nir_shader *shader, struct nir_to_msl_ctx *ctx)
+          P_IND(ctx, "%s%s ", type, vector_suffix);
+          varying_slot_name(ctx, location, c);
+          P(ctx, " ");
+-         varying_slot_semantic(ctx, location, c);
++         if (location == VARYING_SLOT_POS) {
++            P(ctx, "[[position, invariant]]");
++         } else {
++            varying_slot_semantic(ctx, location, c);
++         }
+          P(ctx, ";\n");
+       }
+    }
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 042b30d..ab25f66 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -85,8 +85,13 @@ kk_preprocess_nir(struct vk_physical_device *vk_pdev, nir_shader *nir,
+ 
+    msl_preprocess_nir(nir);
+ 
+-   if (instance->drirc.misc.position_always_invariant)
+-      NIR_PASS(_, nir, nir_propagate_invariant, true);
++   /* Always: OpenGL and D3D programs draw the same geometry again with a
++    * depth test of EQUAL (lighting passes, decals) and expect the same
++    * depth. With fast math, Metal compiles the position of two different
++    * shaders differently, and the second pass loses pixels in patches. The
++    * position is also marked [[invariant]] in the MSL. */
++   (void)instance;
++   NIR_PASS(_, nir, nir_propagate_invariant, true);
+ 
+    /* Cannot be part of msl_preprocess_nir since clc does not expose
+     * has_base_workgroup_id */
