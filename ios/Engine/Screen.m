@@ -29,10 +29,10 @@ static const double AutoFirstWait = 15, AutoLongestWait = 120;
 // The generator's wide search and hold (FrameGen.h), on by default (registered by the app): the HUD menu's Made frames.
 NSString *const FrameGenWideKey = @"frameGenerationWide", *const FrameGenHoldKey = @"frameGenerationHold";
 NSString *const ScaleNames[Upscalers] = {@"MetalFX", @"Linear", @"Sharp", @"FSR 1.0"};
-NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to the screen's pixels",
+NSString *const ScaleNotes[Upscalers] = {@"Apple's upscaler to 75%, then display stretch",
                                          @"The display stretches the frame: no GPU work",
                                          @"Sharpened at render size, then display stretch",
-                                         @"AMD FSR 1.0 (EASU + RCAS) to the screen's pixels"};
+                                         @"AMD FSR 1.0 (EASU + RCAS) to 75%, then display stretch"};
 
 static _Atomic bool gScreenTouchDown;
 static __weak Screen *gActiveScreen;
@@ -483,17 +483,18 @@ typedef NS_ENUM(int, TouchGesture) {
 // scaler, which sharpens edges, unless the Scale button says linear or sharp (NSUserDefaults "upscaler" 1 or 2): the
 // frame then keeps its size in the drawable (copied, or sharpened: placeFrame:) and the display stretches it. MetalFX
 // needs iOS 16 and a frame the GPU can read in a shader.
-// Spatial upscalers (MetalFX and FSR 1.0) enlarge the frame to the view's own pixels, as DLSS does from its render
-// scale: a frame rendered at 77% (the Ultra Quality preset) is enlarged too. They stopped at 75% of the view (1966x904
-// on an iPhone 16 Pro) to write 44% fewer pixels, which left a frame of 77% or more to the display's stretch alone and
-// the others stretched by the display past 75%. Linear and Sharp keep the rendered size in the drawable.
+// Spatial upscalers (MetalFX and FSR 1.0) target at most 75% of the view's pixels (1966x904 on an iPhone 16 Pro),
+// with frame generation or without: 44% fewer pixels written than the whole view, for the upscaler and for frame
+// generation, which works on its output, and the display stretches the remaining 1.33x for free. Enlarging to the
+// whole view (360b300d) cost 3.5 ms a game frame cool and 9-12 ms hot in Rocket League, ~25% of the GPU's time, and
+// the phone heated fast. Linear and Sharp keep the rendered size in the drawable.
 - (CGSize)outputFor:(unsigned)width height:(unsigned)height texture:(id<MTLTexture>)texture upscaler:(int)upscaler {
     CGSize same = CGSizeMake(width, height);
     // Not for the bench, whose frames compare from one device to another.
     if ((upscaler != UpscalerMetalFX && upscaler != UpscalerFSR) || atomic_load(&_unpaced) || self.benchFrameRate ||
         !(texture.usage & MTLTextureUsageShaderRead)) return same;
     uint64_t view = atomic_load(&_viewPixels);
-    double capW = (double)(view >> 32), capH = (double)(view & 0xffffffffu);
+    double capW = (double)(view >> 32) * 0.75, capH = (double)(view & 0xffffffffu) * 0.75;
     double k = MIN(capW / width, capH / height);
     if (k < 1.05) return same;
     if (upscaler == UpscalerFSR) {
