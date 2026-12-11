@@ -136,8 +136,15 @@ int pinguin_proc_deadlock_check(pinguin_ctx *ctx) {
     if (now_ms() - t->blocked_since < (in_frozen_parent ? 2000 : 1000)) return 0;
     struct pinguin_proc *p = t->proc, *frozen = p->parent;
     while (frozen && frozen->state != PINGUIN_PROC_FROZEN) frozen = frozen->parent;
-    if (frozen) pinguin_log(p, "fork deadlock: pid %d waits while pid %d is frozen", p->pid, frozen->pid);
-    else pinguin_log(p, "deadlock: pid %d waits and no guest thread can run", p->pid);
+    if (frozen) {
+        int threads = -1;
+        if (!pthread_mutex_trylock(&p->lock)) {
+            threads = p->nthreads;
+            pthread_mutex_unlock(&p->lock);
+        }
+        pinguin_log(p, "fork deadlock: pid %d waits while pid %d is frozen (tid %d, syscall %d, "
+                    "%d threads, exchanged %d)", p->pid, frozen->pid, t->tid, t->in_syscall - 1, threads, p->gave_turn);
+    } else pinguin_log(p, "deadlock: pid %d waits and no guest thread can run", p->pid);
     t->blocked_since = 0;
     return -PINGUIN_EDEADLK;
 }
@@ -232,17 +239,17 @@ static struct lazy_region lazy[MAX_LAZY];
 static size_t nlazy;
 
 static bool add_saved_locked(struct pinguin_proc *p, uint64_t start, size_t len) {
-    if (p->nsnapshot == p->snapshot_cap) {
-        size_t cap = p->snapshot_cap ? p->snapshot_cap * 2 : 64;
-        struct pinguin_snapshot *grown = realloc(p->snapshot, cap * sizeof(*grown));
+    if (p->saved.nsnapshot == p->saved.snapshot_cap) {
+        size_t cap = p->saved.snapshot_cap ? p->saved.snapshot_cap * 2 : 64;
+        struct pinguin_snapshot *grown = realloc(p->saved.snapshot, cap * sizeof(*grown));
         if (!grown) return false;
-        p->snapshot = grown;
-        p->snapshot_cap = cap;
+        p->saved.snapshot = grown;
+        p->saved.snapshot_cap = cap;
     }
     void *copy = malloc(len);
     if (!copy) return false;
     memcpy(copy, (void *)(uintptr_t)start, len);
-    p->snapshot[p->nsnapshot++] = (struct pinguin_snapshot){start, len, copy};
+    p->saved.snapshot[p->saved.nsnapshot++] = (struct pinguin_snapshot){start, len, copy};
     return true;
 }
 
@@ -309,8 +316,8 @@ bool pinguin_snapshot_fault(uint64_t addr) {
     if (!r) { pthread_mutex_unlock(&lazy_lock); return false; }
     struct pinguin_proc *p = r->owner;
     bool saved = false;
-    for (size_t i = 0; i < p->nsnapshot && !saved; i++)
-        saved = p->snapshot[i].start <= page && page < p->snapshot[i].start + p->snapshot[i].len;
+    for (size_t i = 0; i < p->saved.nsnapshot && !saved; i++)
+        saved = p->saved.snapshot[i].start <= page && page < p->saved.snapshot[i].start + p->saved.snapshot[i].len;
     if (saved) { pthread_mutex_unlock(&lazy_lock); return false; }  // another reason, such as a watched code page
     // A page that cannot be saved must not become writable: the fault then reaches the guest as SIGSEGV.
     if (!add_saved_locked(p, page, page_size)) { pthread_mutex_unlock(&lazy_lock); return false; }
@@ -384,14 +391,14 @@ static bool add_size(void *total, uint64_t start, uint64_t end) {
 static bool save_run(void *p, uint64_t start, uint64_t end) { return add_saved_locked(p, start, end - start); }
 
 static bool add_untouched(struct pinguin_proc *p, uint64_t start, uint64_t end) {
-    if (p->nuntouched == p->untouched_cap) {
-        size_t cap = p->untouched_cap ? p->untouched_cap * 2 : 64;
-        struct pinguin_untouched *grown = realloc(p->untouched, cap * sizeof(*grown));
+    if (p->saved.nuntouched == p->saved.untouched_cap) {
+        size_t cap = p->saved.untouched_cap ? p->saved.untouched_cap * 2 : 64;
+        struct pinguin_untouched *grown = realloc(p->saved.untouched, cap * sizeof(*grown));
         if (!grown) return false;
-        p->untouched = grown;
-        p->untouched_cap = cap;
+        p->saved.untouched = grown;
+        p->saved.untouched_cap = cap;
     }
-    p->untouched[p->nuntouched++] = (struct pinguin_untouched){start, end, NULL};
+    p->saved.untouched[p->saved.nuntouched++] = (struct pinguin_untouched){start, end, NULL};
     return true;
 }
 
@@ -402,7 +409,7 @@ static bool snapshot_parent(struct pinguin_proc *p, uint64_t sp) {
     int64_t began = now_ms();
     pthread_mutex_lock(&p->lock);
     pthread_mutex_lock(&lazy_lock);
-    p->nsnapshot = p->nuntouched = 0;
+    p->saved.nsnapshot = p->saved.nuntouched = 0;
     // What is copied costs its size in memory. Over the app's limit iOS kills it, all of it: refuse the fork instead.
     uint64_t need = 0, available = pinguin_host_memory_available();
     for (size_t i = 0; i < p->nmaps; i++) {
@@ -436,7 +443,7 @@ static bool snapshot_parent(struct pinguin_proc *p, uint64_t sp) {
     }
     pthread_mutex_unlock(&lazy_lock);
     pthread_mutex_unlock(&p->lock);
-    p->snapshot_ms = now_ms() - began;
+    p->saved.snapshot_ms = now_ms() - began;
     return ok;
 }
 
@@ -513,12 +520,12 @@ static bool zero_run(void *context, uint64_t start, uint64_t end) {
 
 static void zero_what_was_empty(struct pinguin_proc *p, bool exchange) {
     size_t next = 0;
-    for (size_t r = 0; r < p->nuntouched; r++) {
-        const struct pinguin_untouched *range = &p->untouched[r];
-        while (next < p->nsnapshot && p->snapshot[next].start < range->start) next++;
+    for (size_t r = 0; r < p->saved.nuntouched; r++) {
+        const struct pinguin_untouched *range = &p->saved.untouched[r];
+        while (next < p->saved.nsnapshot && p->saved.snapshot[next].start < range->start) next++;
         size_t first = next;
-        while (next < p->nsnapshot && p->snapshot[next].start < range->end) next++;
-        struct zeroing z = {.owner = p, .saved = p->snapshot ? p->snapshot + first : NULL, .n = next - first,
+        while (next < p->saved.nsnapshot && p->saved.snapshot[next].start < range->end) next++;
+        struct zeroing z = {.owner = p, .saved = p->saved.snapshot ? p->saved.snapshot + first : NULL, .n = next - first,
                            .base = range->start & ~(pinguin_mm_page() - 1), .shadow = range->shadow, .exchange = exchange};
         present_runs_both(range->start, range->end, range->shadow, zero_run, &z);
         next = first;  // the ranges are searched from where this one's runs began
@@ -537,12 +544,12 @@ static void restore_parent(struct pinguin_proc *p, bool restore_data) {
         restore_opened(p);
         zero_what_was_empty(p, false);
     }
-    for (size_t i = 0; i < p->nsnapshot; i++) {
+    for (size_t i = 0; i < p->saved.nsnapshot; i++) {
         if (restore_data) {
-            saved += p->snapshot[i].len;
-            written += copy_back(p, &p->snapshot[i], false);
+            saved += p->saved.snapshot[i].len;
+            written += copy_back(p, &p->saved.snapshot[i], false);
         }
-        free(p->snapshot[i].copy);
+        free(p->saved.snapshot[i].copy);
     }
     size_t out = 0, nmine = 0;
     struct lazy_region *mine = malloc(nlazy * sizeof(*mine) + 1);
@@ -561,21 +568,21 @@ static void restore_parent(struct pinguin_proc *p, bool restore_data) {
     p->nopened = p->opened_cap = 0;
     if (saved >= (64u << 20))
         pinguin_log(p, "pid %d: fork saved %llu MiB of the parent in %lld ms and wrote %llu MiB back in %lld ms", p->pid,
-               (unsigned long long)(saved >> 20), (long long)p->snapshot_ms, (unsigned long long)(written >> 20),
+               (unsigned long long)(saved >> 20), (long long)p->saved.snapshot_ms, (unsigned long long)(written >> 20),
                (long long)(now_ms() - began));
     // Pages with translated code go back to read-only for code watching.
     for (size_t i = 0; i < nmine; i++) pinguin_watch_range_changed(mine[i].start, mine[i].end, false, mine[i].prot);
     free(mine);
-    for (size_t i = 0; i < p->nuntouched; i++) {
-        struct pinguin_untouched *u = &p->untouched[i];
+    for (size_t i = 0; i < p->saved.nuntouched; i++) {
+        struct pinguin_untouched *u = &p->saved.untouched[i];
         uint64_t mask = pinguin_mm_page() - 1;
         if (u->shadow) munmap(u->shadow, ((u->end + mask) & ~mask) - (u->start & ~mask));
     }
-    free(p->snapshot);
-    free(p->untouched);
-    p->snapshot = NULL;
-    p->untouched = NULL;
-    p->nsnapshot = p->snapshot_cap = p->nuntouched = p->untouched_cap = 0;
+    free(p->saved.snapshot);
+    free(p->saved.untouched);
+    p->saved.snapshot = NULL;
+    p->saved.untouched = NULL;
+    p->saved.nsnapshot = p->saved.snapshot_cap = p->saved.nuntouched = p->saved.untouched_cap = 0;
 }
 
 // A sparse mapping can acquire new pages on either turn. Reserve zero-filled space before switching, so giving the
@@ -583,12 +590,12 @@ static void restore_parent(struct pinguin_proc *p, bool restore_data) {
 static bool prepare_turn(struct pinguin_proc *p) {
     uint64_t page = pinguin_mm_page(), mask = page - 1;
     size_t next = 0;
-    for (size_t i = 0; i < p->nuntouched; i++) {
-        struct pinguin_untouched *u = &p->untouched[i];
+    for (size_t i = 0; i < p->saved.nuntouched; i++) {
+        struct pinguin_untouched *u = &p->saved.untouched[i];
         if (u->shadow) continue;
-        while (next < p->nsnapshot && p->snapshot[next].start < u->start) next++;
-        if (next < p->nsnapshot && p->snapshot[next].start == u->start &&
-            p->snapshot[next].len == u->end - u->start) continue;
+        while (next < p->saved.nsnapshot && p->saved.snapshot[next].start < u->start) next++;
+        if (next < p->saved.nsnapshot && p->saved.snapshot[next].start == u->start &&
+            p->saved.snapshot[next].len == u->end - u->start) continue;
         size_t len = ((u->end + mask) & ~mask) - (u->start & ~mask);
         size_t extra = page > (uint64_t)getpagesize() ? page : 0;
         char *area = mmap(NULL, len + extra, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -603,7 +610,7 @@ static bool prepare_turn(struct pinguin_proc *p) {
 
 static void exchange_images(struct pinguin_proc *p) {
     zero_what_was_empty(p, true);
-    for (size_t i = 0; i < p->nsnapshot; i++) copy_back(p, &p->snapshot[i], true);
+    for (size_t i = 0; i < p->saved.nsnapshot; i++) copy_back(p, &p->saved.snapshot[i], true);
 }
 
 bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader) {
@@ -624,8 +631,12 @@ bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *
 
 // A launcher may have to tell a third process to send on an inherited control channel.
 // The parent holds the same end here, so its suspension alone doesn't prove a deadlock.
-bool pinguin_fork_can_relay(struct pinguin_proc *p, const struct pinguin_file *reader) {
-    if (!p || !reader->unix_packet) return false;
+// After the initial exchange a child can switch from the startup pipe to a stream
+// the launcher must activate through a different process. Leave ordinary streams
+// alone before that exchange.
+bool pinguin_fork_can_relay(struct pinguin_proc *child, const struct pinguin_file *reader) {
+    struct pinguin_proc *p = child->frozen_parent;
+    if (!p || !reader->unix_peer || (!reader->unix_packet && !child->gave_turn)) return false;
     pthread_mutex_lock(&p->fds->lock);
     bool inherited = false;
     for (int i = 0; i < PINGUIN_MAX_FDS && !inherited; i++) inherited = p->fds->files[i] == reader;
@@ -678,7 +689,7 @@ void pinguin_fork_watch(struct pinguin_proc *p, int fd, struct pinguin_fork_read
     struct pinguin_file *f = pinguin_fd_get(p, fd);
     if (!f) return;
     if ((f->kind == PINGUIN_FILE_PIPE_READ || f->unix_peer) &&
-        (pinguin_fork_has_writer(p->frozen_parent, f) || pinguin_fork_can_relay(p->frozen_parent, f))) {
+        (pinguin_fork_has_writer(p->frozen_parent, f) || pinguin_fork_can_relay(p, f))) {
         struct pinguin_fork_reader *r = malloc(sizeof(*r));
         if (r) {
             *r = (struct pinguin_fork_reader){f, *list};
@@ -712,10 +723,10 @@ void pinguin_fork_reply(pinguin_ctx *ctx) {
 }
 
 // Only the thread that called fork can run during a turn. Its siblings stay parked until exec or exit.
-static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final) {
+static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final, bool sibling) {
     struct pinguin_proc *p = ctx->thread->proc;
     pthread_mutex_lock(&p->lock);
-    if (ctx->thread->in_fork_turn) {
+    if (!sibling && ctx->thread->in_fork_turn) {
         atomic_fetch_add(&frozen_procs, 1);
         pinguin_thread_running(-1);
         p->state = PINGUIN_PROC_FROZEN;
@@ -723,12 +734,12 @@ static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final) {
         p->fork_turn = false;
         pthread_cond_broadcast(&p->ended_cv);
     }
-    while (!p->released && !p->fork_turn) pthread_cond_wait(&p->ended_cv, &p->lock);
-    ctx->thread->in_fork_turn = p->fork_turn;
+    while (!p->released && (sibling || !p->fork_turn)) pthread_cond_wait(&p->ended_cv, &p->lock);
+    if (!sibling) ctx->thread->in_fork_turn = p->fork_turn;
     pthread_mutex_unlock(&p->lock);
-    if (!ctx->thread->in_fork_turn) {
+    if (sibling || !ctx->thread->in_fork_turn) {
         if (!shared_vm) restore_parent(p, true);
-        if (p->freezing) thaw_others(p);
+        if (!sibling && p->freezing) thaw_others(p);
     }
     p->state = PINGUIN_PROC_RUNNING;
     atomic_fetch_sub(&frozen_procs, 1);
@@ -736,7 +747,7 @@ static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final) {
 }
 
 void pinguin_fork_return(pinguin_ctx *ctx, bool final) {
-    if (ctx->thread->in_fork_turn) wait_for_child(ctx, false, final);
+    if (ctx->thread->in_fork_turn) wait_for_child(ctx, false, final, false);
 }
 
 static void release_parent(struct pinguin_proc *child) {
@@ -778,9 +789,19 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     struct pinguin_proc *p = ctx->thread->proc;
     // vfork (CLONE_VM): the child shares memory and its writes are meant for the parent, so nothing is restored.
     bool shared_vm = flags & 0x100;
-    bool frozen = !shared_vm && p->nthreads > 1;
+    const bool sibling = ctx->thread->in_fork_turn;
+    bool frozen = !sibling && !shared_vm && p->nthreads > 1;
+    // A launcher can fork a second process before replying to the first. The first
+    // stays asleep on fork_turn throughout, including spurious wakes when its sibling
+    // exits. Give the second child its own snapshot and keep the launcher's other
+    // threads parked. Only exec or exit releases this inner fork.
+    struct pinguin_fork_image outer = {0};
+    if (sibling) {
+        outer = p->saved;
+        p->saved = (struct pinguin_fork_image){0};
+    }
     struct pinguin_proc *c = NULL;
-    long failure = -PINGUIN_ENOMEM;
+    long result = -PINGUIN_ENOMEM;
     if (frozen) freeze_others(ctx);
     if (!shared_vm && !snapshot_parent(p, ctx->sp)) {
         pinguin_log(p, "fork: the parent's memory was not saved");
@@ -795,7 +816,7 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     c->persona = p->persona;
     c->parent = p;
     c->root_fd = fcntl(p->root_fd, F_DUPFD_CLOEXEC, 0);
-    if (c->root_fd < 0) { failure = -pinguin_host_errno_to_linux(errno); goto failed; }
+    if (c->root_fd < 0) { result = -pinguin_host_errno_to_linux(errno); goto failed; }
     memcpy(c->cwd, p->cwd, sizeof(c->cwd));
     memcpy(c->root_path, p->root_path, sizeof(c->root_path));
     memcpy(c->exe, p->exe, sizeof(c->exe));
@@ -837,12 +858,12 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     c->frozen_parent = p;
     c->shares_memory = shared_vm;
     int pid = c->pid;
-    if (!publish_child(p, c)) { failure = -PINGUIN_EAGAIN; goto failed; }
+    if (!publish_child(p, c)) { result = -PINGUIN_EAGAIN; goto failed; }
     int32_t *tid_word = flags & 0x01000000 ? (int32_t *)(uintptr_t)child_tid : NULL;  // CLONE_CHILD_SETTID
     int32_t saved_tid = tid_word ? *tid_word : 0;
     if (tid_word) *tid_word = pid;
     p->released = false;
-    p->allow_turn = !shared_vm && !p->frozen_parent;
+    p->allow_turn = !sibling && !shared_vm && !p->frozen_parent;
     p->state = PINGUIN_PROC_FROZEN;
     atomic_fetch_add(&frozen_procs, 1);
     pinguin_thread_running(-1);  // the parent's thread stops counting while frozen
@@ -852,17 +873,25 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
         p->state = PINGUIN_PROC_RUNNING;
         if (tid_word) *tid_word = saved_tid;
         withdraw_child(p, c);
-        failure = -PINGUIN_EAGAIN;
+        result = -PINGUIN_EAGAIN;
         goto failed;
     }
-    wait_for_child(ctx, shared_vm, false);
-    return pid;
+    if (sibling) pinguin_log(p, "fork: pid %d started pid %d before replying", p->pid, pid);
+    wait_for_child(ctx, shared_vm, false, sibling);
+    result = pid;
+    goto done;
 
 failed:
     pinguin_proc_unref(c);
     if (!shared_vm) restore_parent(p, false);
     if (frozen) thaw_others(p);
-    return failure;
+done:
+    if (sibling) {
+        p->saved = outer;
+        p->released = false;
+        p->allow_turn = true;
+    }
+    return result;
 }
 
 // ---- exec ----

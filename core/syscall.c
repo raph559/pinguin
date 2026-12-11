@@ -227,7 +227,7 @@ static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
     case 93: case 94:  // exit, exit_group
     case 196: case 197:  // shmat, shmdt
     case 215: case 216: case 222: case 226:  // munmap, mremap, mmap, mprotect
-    case 220: case 221: case 281: case 435:  // clone, execve, execveat, clone3
+    case 221: case 281:  // execve, execveat (clone and clone3 check the flags in sys_clone)
     case PINGUIN_SYS_HOSTCALL:
         break;
     default:

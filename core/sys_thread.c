@@ -2,6 +2,7 @@
 #include "linux_abi.h"
 #include "pinguin_signal.h"
 #include "mm.h"
+#include "procs.h"
 #include "syscall.h"
 #include <string.h>
 #include "threads.h"
@@ -116,6 +117,12 @@ SYS(clone) {
     struct pinguin_proc *p = PROC(ctx);
     a2 = pinguin_mm_low_to_host(p, a2);
     a4 = pinguin_mm_low_to_host(p, a4);
+    // A second process can run on a separate snapshot. Starting a thread or
+    // sharing writable memory still requires the first child to finish.
+    if (ctx->thread->in_fork_turn && (a0 & (0x10000 | 0x100))) {
+        pinguin_log(p, "fork: pid %d waits for child before shared clone (flags 0x%llx)", p->pid, (unsigned long long)a0);
+        pinguin_fork_return(ctx, true);
+    }
     if (a0 & 0x10000) return pinguin_clone_thread(ctx, a0, a1, a2, a3, a4);  // CLONE_THREAD
     return pinguin_clone_process ? pinguin_clone_process(ctx, a0, a1, a2, a3, a4) : -PINGUIN_ENOSYS;
 }

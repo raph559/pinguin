@@ -14,6 +14,14 @@ enum { PINGUIN_PROC_RUNNING = 0, PINGUIN_PROC_FROZEN = 1, PINGUIN_PROC_ZOMBIE = 
 struct pinguin_snapshot;
 struct pinguin_timer;
 
+struct pinguin_fork_image {
+    struct pinguin_snapshot *snapshot;           // the parent's writable memory while it is frozen
+    size_t nsnapshot, snapshot_cap;
+    struct pinguin_untouched *untouched;         // anonymous ranges of which only the pages holding something were saved
+    size_t nuntouched, untouched_cap;
+    int64_t snapshot_ms;        // how long the last fork took to save this memory
+};
+
 struct pinguin_mapping {
     uint64_t start, end;  // guest-visible range, page-rounded to the host page size
     int prot, flags;
@@ -100,11 +108,7 @@ struct pinguin_proc {
     int freezing;                           // its other threads stop at their next safe point (fork, model B)
     struct pinguin_thread *freezer;              // the forking thread, which keeps running
     int parked;                             // threads stopped for freezing
-    struct pinguin_snapshot *snapshot;           // the parent's writable memory while it is frozen
-    size_t nsnapshot, snapshot_cap;
-    struct pinguin_untouched *untouched;         // anonymous ranges of which only the pages holding something were saved
-    size_t nuntouched, untouched_cap;
-    int64_t snapshot_ms;        // how long the last fork took to save this memory
+    struct pinguin_fork_image saved;
     bool runner_owned;  // pinguin_native_run reads the process after it ends and frees it itself
     struct pinguin_timer *real_timer;  // setitimer(ITIMER_REAL)
     struct pinguin_serial *serial;     // PINGUIN_NATIVE_SERIAL: which of its threads runs translated code (native.c)

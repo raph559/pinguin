@@ -5,7 +5,7 @@ import threading
 import time
 import unittest
 
-from native_helpers import ROOT, bash, build
+from native_helpers import ROOT, bash, build, run_guest
 
 
 class BashTests(unittest.TestCase):
@@ -325,6 +325,109 @@ assert os.waitpid(server, 0)[1] == 0
 print('ok')
 """
         self.check(f'python3 -c "{code}"', b"ok\n", timeout=30)
+
+    def test_launcher_starts_another_process_before_replying(self):
+        # A long-lived helper waits for the launcher, which first forks and execs a sibling.
+        # Check a page dirtied before fork and two initially sparse pages in all three images.
+        code = """
+import mmap, os, select, socket
+page = mmap.mmap(-1, 8 << 20, flags=mmap.MAP_PRIVATE)
+page[0] = 10
+parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+first = os.fork()
+if not first:
+    parent.close()
+    page[0] = page[49152] = 11
+    with select.epoll() as ep:
+        ep.register(child, select.EPOLLIN)
+        assert ep.poll(15)
+    assert child.recv(1) == b'b'
+    assert page[0] == page[49152] == 11 and page[131072] == 0
+    child.send(b'c')
+    assert child.recv(1) == b'd'
+    os._exit(0 if page[0] == 11 else 7)
+child.close()
+assert page[0] == 10 and page[49152] == 0
+page[0] = page[131072] = 12
+second = os.fork()
+if not second:
+    assert page[0] == page[131072] == 12 and page[49152] == 0
+    page[0] = page[49152] = page[131072] = 13
+    os.execv('/usr/bin/true', ['true'])
+assert page[0] == page[131072] == 12 and page[49152] == 0
+page[0] = 14
+parent.send(b'b')
+assert parent.recv(1) == b'c'
+assert page[0] == 14
+parent.send(b'd')
+assert os.waitpid(first, 0)[1] == os.waitpid(second, 0)[1] == 0
+assert page[0] == 14 and page[49152] == 0
+print('ok')
+"""
+        result = self.check(f'python3 -c "{code}"', b"ok\n", timeout=60)
+        self.assertIn(b"before replying", result.stderr)
+
+    def test_epoll_on_a_shared_stream_after_the_startup_pipe(self):
+        # The launcher has to tell a third process that its child is ready.
+        code = """
+import os, select, socket
+reader, writer = socket.socketpair()
+r, w = os.pipe()
+for fd in (r, writer.fileno()):
+    os.set_inheritable(fd, True)
+server = os.fork()
+if not server:
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -n1 <&{r} && printf y >&{writer.fileno()}'])
+os.close(r)
+writer.close()
+ready, signal = os.pipe()
+pid = os.fork()
+if not pid:
+    os.close(w)
+    os.close(signal)
+    assert os.read(ready, 1) == b'x'
+    with select.epoll() as ep:
+        ep.register(reader, select.EPOLLIN)
+        assert ep.poll(15)
+    os._exit(0 if reader.recv(1) == b'y' else 1)
+os.close(ready)
+os.write(signal, b'x')
+os.write(w, b'g')
+assert os.waitpid(pid, 0)[1] == 0
+assert os.waitpid(server, 0)[1] == 0
+print('ok')
+"""
+        self.check(f'python3 -c "{code}"', b"ok\n", timeout=60)
+
+    def test_refused_sibling_fork_preserves_the_pending_reply(self):
+        # The first snapshot is sparse. Dirtying the rest puts the second one over budget.
+        code = """
+import errno, mmap, os
+heap = mmap.mmap(-1, 64 << 20, flags=mmap.MAP_PRIVATE)
+heap[0] = 4
+r, w = os.pipe()
+pid = os.fork()
+if not pid:
+    os.close(w)
+    heap[0] = 5
+    assert os.read(r, 1) == b'x'
+    os._exit(0 if heap[0] == 5 and heap[1 << 20] == 0 else 8)
+os.close(r)
+for i in range(0, len(heap), 4096):
+    heap[i] = 6
+try:
+    if not os.fork(): os._exit(9)
+    raise AssertionError('second fork unexpectedly fit')
+except OSError as exc:
+    assert exc.errno == errno.ENOMEM
+os.write(w, b'x')
+assert os.waitpid(pid, 0)[1] == 0
+assert heap[0] == heap[1 << 20] == 6
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=60,
+                           host_env={"PINGUIN_NATIVE_MEMORY_MB": "176", "PINGUIN_NATIVE_FILE_MEMORY": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"fork refused", result.stderr)
 
     def test_fork_parent_discards_private_pages_before_reply(self):
         code = """

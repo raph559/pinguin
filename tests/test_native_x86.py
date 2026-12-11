@@ -23,19 +23,19 @@ STEAMRT = CACHE / "downloads/slr4/assembled/usr/lib/i386-linux-gnu"
 SCOUT = CACHE / "steamroot/home/deck/.local/share/Steam/ubuntu12_32/steam-runtime.tar.xz"
 
 
-def under_fex(command, until, timeout=240, env=()):
+def under_fex(command, until, timeout=240, env=(), host_env=None):
     """Runs `command` (a shell command line) beside FEXServer; returns the output once a line holds `until` (or one of
     them, given a tuple)."""
     until = until if isinstance(until, tuple) else (until,)
     session = pinguin_linux([["/tmp/pinguin-fex/FEXServer", "-f", "-p", "20"],
                              ["/bin/sh", "-c", "sleep 3; export LD_LIBRARY_PATH=/tmp/pinguin-fex/usr/lib; " + command]],
-                            env=env, host_env={**os.environ, **PHONE})
+                            env=env, host_env={**os.environ, **PHONE, **(host_env or {})})
     output = []
     reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
     reader.start()
     deadline = time.monotonic() + timeout
     try:
-        while time.monotonic() < deadline and not any(u in line for line in output for u in until):
+        while session.poll() is None and time.monotonic() < deadline and not any(u in line for line in output for u in until):
             time.sleep(1)
     finally:
         session.terminate()
@@ -67,6 +67,24 @@ class X86Tests(unittest.TestCase):
                          b"forkreply32-exit=", timeout=60)
         self.assertIn("forkreply32: ok", said, said[-3000:])
         self.assertIn("forkreply32-exit=0", said, said[-3000:])
+
+    def test_sibling_fork_with_native_fex_code_pages(self):
+        # A misaligned end of the code pool made the simulated 16 KiB snapshot
+        # read past the mapping, even at the very first fork.
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/forkreply32; echo native-exit=$?",
+                         b"native-exit=", timeout=60, env=["FEX_MAXINST=100", "FEX_DISABLEL2CACHE=1"],
+                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+        self.assertIn("before replying", said, said[-3000:])
+        self.assertIn("forkreply32: ok", said, said[-3000:])
+        self.assertIn("native-exit=0", said, said[-3000:])
+
+    def test_x87_and_sse_arithmetic_and_extended_precision(self):
+        # Compare answers, never use wall-clock time as a pass criterion.
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87math32; echo math-exit=$?",
+                         b"math-exit=", timeout=60, env=["FEX_X87REDUCEDPRECISION=0"])
+        self.assertIn("extended precision", said, said[-3000:])
+        self.assertIn("x87math32: ok", said, said[-3000:])
+        self.assertIn("math-exit=0", said, said[-3000:])
 
     def test_a_32_bit_program_maps_a_large_file_shared(self):
         # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared

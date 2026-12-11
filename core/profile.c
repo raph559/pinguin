@@ -202,6 +202,7 @@ static void sample_proc(struct pinguin_proc *p, void *arg) {
         t->profile->recent[t->profile->recent_at % RECENT].key = key;
         t->profile->recent_at++;
         char where[8];
+        if (translated && !(key & ~63ull)) continue;  // no guest PC, e.g. the return trampoline
         if (translated && !pinguin_mm_describe_pc(key & ~63ull, where, sizeof(where))) {
             t->profile->fex_output++;
             t->profile->fex_added += pinguin_cache_added_share(pc);
@@ -260,6 +261,10 @@ static int classify(uint64_t key, char *where, size_t cap) {
     pthread_once(&once, find_own_image);
     uint64_t pc = key & ~63ull;
     if ((key & 3) == KIND_GUEST) {
+        if (!pc) {
+            snprintf(where, cap, "translation cache (no guest PC)");
+            return PINGUIN;
+        }
         if (!pinguin_mm_describe_pc(pc, where, cap)) {
             snprintf(where, cap, "x86 0x%llx", (unsigned long long)pc);  // FEX's code buffer: no file
             return X86;
@@ -422,10 +427,10 @@ void pinguin_profile_report(struct pinguin_proc *p, struct pinguin_thread *t) {
     for (int k = 0; k < KINDS && n < (int)sizeof(line) - 40; k++)
         if (by_kind[k]) n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %u%%,", kind_name[k], by_kind[k] * 100 / prof->samples);
     if (line[n - 1] == ',') line[--n] = 0;
-    // How much running FEX's output costs here beyond the output itself: the words the translator added to it.
+    // This subset excludes the FEX code running directly in the native pool.
     if (prof->fex_output >= 20)
-        n += snprintf(line + n, sizeof(line) - (size_t)n, "; in FEX's output, %u%% of the time on words the translator added",
-                      (unsigned)(prof->fex_added / 10 / prof->fex_output));
+        n += snprintf(line + n, sizeof(line) - (size_t)n, "; translated anonymous code (%u samples), %u%% on added words",
+                      prof->fex_output, (unsigned)(prof->fex_added / 10 / prof->fex_output));
     // The same for translated code from files (FEX's compiler, libraries): what translating C++ costs beyond itself.
     if (prof->from_files >= 20)
         n += snprintf(line + n, sizeof(line) - (size_t)n, "; in translated code from files, %u%% on added words",

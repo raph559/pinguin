@@ -55,6 +55,16 @@ void _start(void) {
     if (own != 12) done(5);
     if (call(219, (int)page, 32768, 4) || *page) done(17);
     own = 34;
+    // Fork a second process before unblocking the first, while all three see the same addresses.
+    int sibling = call(2, 0, 0, 0);
+    if (sibling < 0) done(18);
+    if (!sibling) {
+        if (own != 34 || *page) done(19);
+        own = 67;
+        *page = 89;
+        done(0);
+    }
+    if (own != 34 || *page) done(20);
     int sent = call(4, fds[1], (int)"x", 1);
     char request;
     if (sent != 1 || receive(sockets[0], &request, pid) != 1 || request != 'y' || own != 34) done(13);
@@ -62,6 +72,7 @@ void _start(void) {
     sent = call(4, sockets[0], (int)"z", 1);
     call(6, fds[1], 0, 0);
     if (call(7, pid, (int)&status, 0) != pid || status || own != 56 || sent != 1) done(6);
+    if (call(7, sibling, (int)&status, 0) != sibling || status || *page) done(21);
     call(4, 1, (int)"forkreply32: ok\n", 16);
     done(0);
 }

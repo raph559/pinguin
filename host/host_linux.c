@@ -63,6 +63,28 @@ uint64_t pinguin_host_thread_cpu_ns(pthread_t thread) {
 size_t pinguin_host_ctx_offset = 0;
 const int pinguin_host_ctx_register_ro = 0;
 
+// Fork snapshots include the entire host page at either end of a FEX code mapping.
+// In the 16 KiB simulation a 4 KiB-aligned pool could extend that last page past
+// the reservation. Align both views, keeping offset zero for the shared file.
+static void *map_jit(size_t size, int prot, int flags, int fd) {
+    size_t page = pinguin_host_page_size();
+    if (page <= (size_t)getpagesize()) return mmap(NULL, size, prot, flags, fd, 0);
+    if (size > SIZE_MAX - page) { errno = ENOMEM; return MAP_FAILED; }
+    char *area = mmap(NULL, size + page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (area == MAP_FAILED) return MAP_FAILED;
+    size_t prefix = (-(uintptr_t)area) & (page - 1);
+    char *base = area + prefix;
+    if (mmap(base, size, prot, flags | MAP_FIXED, fd, 0) == MAP_FAILED) {
+        int error = errno;
+        munmap(area, size + page);
+        errno = error;
+        return MAP_FAILED;
+    }
+    if (prefix) munmap(area, prefix);
+    munmap(base + size, page - prefix);
+    return base;
+}
+
 int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
     // PINGUIN_NATIVE_JIT_DUAL=1: as on iOS, code is written through one view and runs from another, which is never
     // writable (tests of FEX's code run as it is, whose writes must all go through the writable view).
@@ -71,7 +93,7 @@ int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
         if (!r && mprotect(out->rx, size, PROT_READ | PROT_EXEC)) r = -pinguin_host_errno_to_linux(errno);
         return r;
     }
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *p = map_jit(size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1);
     if (p == MAP_FAILED) return -pinguin_host_errno_to_linux(errno);
     out->rw = out->rx = p;
     out->size = size;
@@ -83,8 +105,8 @@ int pinguin_host_jit_alias(size_t size, pinguin_jit_region *out) {
     if (fd < 0) return -pinguin_host_errno_to_linux(errno);
     void *rw = MAP_FAILED, *rx = MAP_FAILED;
     if (!ftruncate(fd, (off_t)size)) {
-        rw = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        rx = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+        rw = map_jit(size, PROT_READ | PROT_WRITE, MAP_SHARED, fd);
+        rx = map_jit(size, PROT_READ, MAP_SHARED, fd);
     }
     int e = errno;
     close(fd);

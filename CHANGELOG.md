@@ -4,6 +4,9 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 ## Unreleased
 
+- A launcher can fork a second process while its first child waits for a reply. The second child gets a separate snapshot and must exit or call `exec` before the exchange resumes. A launcher can also relay a reply over an inherited Unix stream after the first exchange. Shared-memory clones still wait for the first child.
+- The Linux test host aligns both views of the JIT pool to the simulated host page size. This keeps a fork snapshot on a simulated 16 KiB host inside the reserved range.
+- The profiler now separates samples without an x86 address from translated instructions. A new i386 test checks x87 and scalar SSE arithmetic and detects the loss of precision when reduced x87 precision is explicitly selected.
 - Before a burst of uploads, a large private allocation can use the temporary file immediately if it would spend at least one sixteenth of the remaining margin above the memory floor. This applies within one floor's worth of headroom to mappings of 16–256 MiB. On Linux, touching 122 MiB of an early 128 MiB mapping added 0.8 MiB of anonymous memory instead of 122.7 MiB, with about the same resident size.
 - Direct presentation releases the temporary X11 copy after the GPU fence and the transfer to XCB. Two pauses at 2360 × 1640 left 29.5 MiB less allocated in a lavapipe test. Continuous X presentation still reuses its buffers.
 - On the first three Vulkan device allocation failures, the log reports live allocations and the size requirements queried for images and buffers. Images can be unbound or share storage, so these sums do not measure physical usage.

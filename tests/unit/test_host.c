@@ -24,6 +24,8 @@ PINGUIN_TEST(gpu_mapping_aliases_require_the_same_object_offset_and_length) {
 PINGUIN_TEST(jit_executes) {
     pinguin_jit_region region;
     PINGUIN_EXPECT_EQ(pinguin_host_jit_reserve(1 << 20, &region), 0);
+    PINGUIN_EXPECT_EQ((uintptr_t)region.rw % pinguin_host_page_size(), 0);
+    PINGUIN_EXPECT_EQ((uintptr_t)region.rx % pinguin_host_page_size(), 0);
     static const uint32_t code[] = {0x52800540, 0xd65f03c0};
     memcpy(region.rw, code, sizeof(code));
     pinguin_host_jit_flush(region.rx, sizeof(code));

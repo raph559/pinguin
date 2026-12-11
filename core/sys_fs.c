@@ -242,8 +242,8 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
         if (try_parent) {
             try_parent = false;
             waiting_on_parent = pinguin_fork_has_writer(PROC(ctx)->frozen_parent, f);
-            bool relay = !waiting_on_parent && pinguin_fork_can_relay(PROC(ctx)->frozen_parent, f);
-            if (relay) pinguin_log(PROC(ctx), "fork: pid %d waits on a packet socket shared with parent %d",
+            bool relay = !waiting_on_parent && pinguin_fork_can_relay(PROC(ctx), f);
+            if (relay) pinguin_log(PROC(ctx), "fork: pid %d waits on a socket shared with parent %d",
                                    PROC(ctx)->pid, PROC(ctx)->frozen_parent->pid);
             if ((waiting_on_parent || relay) && pinguin_fork_read(ctx, f)) continue;
         }
