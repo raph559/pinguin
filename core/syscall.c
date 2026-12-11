@@ -208,8 +208,41 @@ void pinguin_native_path_report(char *out, size_t cap) {
                               (unsigned long long)top[k].calls, (unsigned long long)top[k].failed);
 }
 
+// A parent may answer the child using the saved address space. A syscall that can replace it or start another
+// user of it must first wait for exec or exit. A blocking wait for the child cannot produce another reply either.
+static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
+    switch (nr) {
+    case 95: case 260:  // waitid, wait4
+        if (!(ctx->x[nr == 95 ? 3 : 2] & 1)) pinguin_fork_return(ctx, true);
+        return;
+    case 101: case 115: case 133: case 137:  // nanosleep, clock_nanosleep, rt_sigsuspend, rt_sigtimedwait
+        pinguin_fork_return(ctx, false);
+        return;
+    case 214:  // brk(0) just asks for the current break
+        if (!ctx->x[0]) return;
+        break;
+    case 233:  // madvise: only DONTNEED and FREE discard pages
+        if (ctx->x[2] != 4 && ctx->x[2] != 8) return;
+        break;
+    case PINGUIN_SYS_JIT:
+        if (ctx->x[0] == 0 || ctx->x[0] == 4) return;  // query and counters
+        break;
+    case 93: case 94:  // exit, exit_group
+    case 196: case 197:  // shmat, shmdt
+    case 215: case 216: case 222: case 226:  // munmap, mremap, mmap, mprotect
+    case 220: case 221: case 281: case 435:  // clone, execve, execveat, clone3
+    case PINGUIN_SYS_HOSTCALL:
+        break;
+    default:
+        return;
+    }
+    pinguin_log(ctx->thread->proc, "fork: pid %d waits for child before syscall %u", ctx->thread->proc->pid, nr);
+    pinguin_fork_return(ctx, true);
+}
+
 long pinguin_syscall(pinguin_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
+    if (__builtin_expect(ctx->thread->in_fork_turn, 0)) fork_parent_call(ctx, nr);
     if (nr == PINGUIN_SYS_HOSTCALL) return pinguin_hostcall(ctx);
     if (nr == PINGUIN_SYS_JIT) return pinguin_jit_syscall(ctx);
     if (nr == PINGUIN_SYS_STALL) {
@@ -265,6 +298,8 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         ctx->thread->in_syscall = 0;
         ctx->thread->syscall_interrupted = r == -PINGUIN_EINTR && nr != 139 && nr != 133;
         pinguin_wait_done(ctx);
+        if (__builtin_expect(ctx->thread->in_fork_turn, 0) && r >= 0)
+            pinguin_fork_reply(ctx);
         if (trace_errors && !traced && r < 0 && r >= -4095 && !routine_failure(nr, r)) trace_error(ctx, nr, r);
         if (traced)
             pinguin_log(ctx->thread->proc, "pid %d %s(0x%llx, 0x%llx, 0x%llx) = %ld", ctx->thread->proc->pid, names[nr],

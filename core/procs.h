@@ -10,6 +10,18 @@ void pinguin_procs_for_each(void (*fn)(struct pinguin_proc *p, void *arg), void 
 // the parent gets back when it resumes. `plain`: it is anonymous memory, so a page holding nothing reads as zero.
 bool pinguin_fork_keep_page(struct pinguin_proc *parent, uint64_t page, bool plain);
 long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stack, uint64_t tls);
+// Only one side runs with its private memory installed. Collect poll interests before switching away from the
+// child's copy of the poll array. No file or process lock may be held across the switch.
+struct pinguin_fork_reader {
+    struct pinguin_file *file;
+    struct pinguin_fork_reader *next;
+};
+bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader);
+bool pinguin_fork_read(pinguin_ctx *ctx, struct pinguin_file *reader);
+void pinguin_fork_watch(struct pinguin_proc *p, int fd, struct pinguin_fork_reader **list);
+bool pinguin_fork_poll(pinguin_ctx *ctx, struct pinguin_fork_reader *list);
+void pinguin_fork_reply(pinguin_ctx *ctx);
+void pinguin_fork_return(pinguin_ctx *ctx, bool final);
 long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[], char *const envp[]);
 // Records that the last thread ended: releases a frozen parent, makes the process a zombie, notifies.
 void pinguin_proc_on_ended(struct pinguin_proc *p);

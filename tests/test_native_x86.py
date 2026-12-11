@@ -62,6 +62,12 @@ class X86Tests(unittest.TestCase):
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/addresses32; true", b"x86_32: ")
         self.assertIn("x86_32: ok", said, said[-3000:])
 
+    def test_a_forked_renderer_reads_its_parents_reply(self):
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/forkreply32; echo forkreply32-exit=$?",
+                         b"forkreply32-exit=", timeout=60)
+        self.assertIn("forkreply32: ok", said, said[-3000:])
+        self.assertIn("forkreply32-exit=0", said, said[-3000:])
+
     def test_a_32_bit_program_maps_a_large_file_shared(self):
         # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared
         # mmap of all of it. Tomb Raider's CEF could not, in "Tomb Raider/bin", and aborted. Each word holds its offset.

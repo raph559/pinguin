@@ -37,6 +37,7 @@ int pinguin_thread_start(struct pinguin_thread *t) {
 }
 
 void pinguin_thread_finished(struct pinguin_thread *t) {
+    pinguin_fork_return(&t->ctx, true);
     struct pinguin_proc *p = t->proc;
     pinguin_thread_running(-1);
     if (t->clear_child_tid) {

@@ -153,13 +153,9 @@ class BashTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), b"42 True", result.stderr)
         self.assertIn(b"PINGUIN fork deadlock", result.stderr)
 
-    # A known failure until a fork child can block while its parent runs (swap on blocking, after the matrix, the
-    # class audits and the efficiency pass): unittest then reports an unexpected success, and this mark goes.
-    @unittest.expectedFailure
     def test_chromium_style_launcher_handshakes_before_exec(self):
         # Chromium and CEF (Garry's Mod's Awesomium menu), and launchers like them: the child of a fork talks to its
-        # parent over a socketpair, the parent answers, and only then does the child exec. Here the parent stays
-        # frozen until the child execs, so the child waits for an answer that cannot come.
+        # parent over a socketpair, the parent answers, and only then does the child exec.
         code = (
             "import os, socket\n"
             "parent, child = socket.socketpair()\n"
@@ -180,9 +176,150 @@ class BashTests(unittest.TestCase):
             "_, st = os.waitpid(pid, 0)\n"
             "print(os.waitstatus_to_exitcode(st))\n"
         )
-        # 20 s: the child's recv does not yet fail with EDEADLK either (the class audit of waits on a frozen parent).
         result = bash(f"python3 -c \"{code}\"", timeout=20)
         self.assertEqual(result.stdout.strip(), b"ready\n0", result.stderr)
+
+    def test_socketpair_read_when_the_parent_only_waits(self):
+        code = (
+            "import errno, os, socket\n"
+            "parent, child = socket.socketpair()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    parent.close()\n"
+            "    try:\n"
+            "        child.recv(1)\n"
+            "    except OSError as exc:\n"
+            "        os._exit(42 if exc.errno == errno.EDEADLK else 99)\n"
+            "    os._exit(98)\n"
+            "child.close()\n"
+            "print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))\n"
+        )
+        self.check(f"python3 -c \"{code}\"", b"42\n", timeout=30)
+
+    def test_child_only_poll_does_not_resume_the_parent(self):
+        code = (
+            "import os, select\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    r, w = os.pipe()\n"
+            "    poll = select.poll()\n"
+            "    poll.register(r, select.POLLIN)\n"
+            "    os._exit(1 if poll.poll(25) else 0)\n"
+            "print(os.waitpid(pid, 0)[1])\n"
+        )
+        result = self.check(f"python3 -c \"{code}\"", b"0\n", timeout=30)
+        self.assertNotIn(b"lets parent", result.stderr)
+
+    def test_fork_reply_passes_a_descriptor_then_closes_the_socket(self):
+        code = (
+            "import array, os, socket\n"
+            "parent, child = socket.socketpair()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    parent.close()\n"
+            "    data, control, _, _ = child.recvmsg(1, socket.CMSG_SPACE(4))\n"
+            "    fd = array.array('i', control[0][2])[0]\n"
+            "    assert data == b'x' and os.read(fd, 1) == b'y'\n"
+            "    assert child.recv(1) == b''\n"
+            "    os._exit(0)\n"
+            "child.close()\n"
+            "fd = os.memfd_create('reply')\n"
+            "os.write(fd, b'y')\n"
+            "os.lseek(fd, 0, 0)\n"
+            "parent.sendmsg([b'x'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [fd]))])\n"
+            "parent.close()\n"
+            "print(os.waitpid(pid, 0)[1])\n"
+        )
+        self.check(f"python3 -c \"{code}\"", b"0\n", timeout=30)
+
+    def test_repeated_fork_replies_keep_private_and_shared_pages_separate(self):
+        code = (
+            "import mmap, os, select, socket\n"
+            "data = mmap.mmap(-1, 8 << 20, flags=mmap.MAP_PRIVATE)\n"
+            "shared = mmap.mmap(-1, 16384, flags=mmap.MAP_SHARED)\n"
+            "data[0] = 9\n"
+            "parent, child = socket.socketpair()\n"
+            "idle_r, idle_w = os.pipe()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    parent.close()\n"
+            "    data[0] = data[40960] = 11\n"
+            "    for turn in range(4):\n"
+            "        shared[0] = 41\n"
+            "        child.sendall(b'x')\n"
+            "        if turn == 0:\n"
+            "            assert select.select([idle_r, child], [], [], 5)[0] == [child]\n"
+            "        if turn == 1:\n"
+            "            poll = select.poll()\n"
+            "            poll.register(child, select.POLLIN)\n"
+            "            poll.register(idle_r, select.POLLIN)\n"
+            "            assert poll.poll(5000)\n"
+            "        if turn == 2:\n"
+            "            with select.epoll() as ep:\n"
+            "                ep.register(child, select.EPOLLIN)\n"
+            "                ep.register(idle_r, select.EPOLLIN)\n"
+            "                assert ep.poll(5)\n"
+            "        assert child.recv(1) == b'y'\n"
+            "        assert shared[0] == 42 and data[0] == data[40960] == 11 and data[65536] == 0\n"
+            "    os._exit(0)\n"
+            "child.close()\n"
+            "for turn in range(4):\n"
+            "    assert parent.recv(1) == b'x'\n"
+            "    assert shared[0] == 41 and data[40960] == 0 and data[0] == 9 + turn\n"
+            "    shared[0] = 42\n"
+            "    data[0] += 1\n"
+            "    data[65536] = 33\n"
+            "    parent.sendall(b'y')\n"
+            "_, st = os.waitpid(pid, 0)\n"
+            "assert st == 0 and data[0] == 13 and data[40960] == 0 and data[65536] == 33\n"
+            "print('ok')\n"
+        )
+        self.check(f"python3 -c \"{code}\"", b"ok\n", timeout=30)
+
+    def test_fork_reply_keeps_translated_code_private_until_signal_exit(self):
+        # Execute different code at the same address on both sides, including a page first touched after fork.
+        code = (
+            "import ctypes, mmap, os, signal\n"
+            "page = mmap.mmap(-1, 131072, flags=mmap.MAP_PRIVATE, prot=7)\n"
+            "fn = ctypes.CFUNCTYPE(ctypes.c_int)(ctypes.addressof(ctypes.c_char.from_buffer(page, 65536)))\n"
+            "def install(v):\n"
+            "    page[65536:65544] = (0xd2800000 + (v << 5)).to_bytes(4, 'little') + bytes.fromhex('c0035fd6')\n"
+            "r, w = os.pipe()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    os.close(w)\n"
+            "    install(23)\n"
+            "    assert fn() == 23 and os.read(r, 1) == b'x' and fn() == 23\n"
+            "    os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    os._exit(99)\n"
+            "os.close(r)\n"
+            "assert page[65536:65544] == bytes(8)\n"
+            "install(34)\n"
+            "assert fn() == 34 and os.write(w, b'x') == 1\n"
+            "assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == -signal.SIGKILL\n"
+            "print(fn())\n"
+        )
+        self.check(f"python3 -c \"{code}\"", b"34\n", timeout=30)
+
+    def test_fork_parent_cannot_unmap_the_blocked_childs_pages(self):
+        code = (
+            "import errno, mmap, os\n"
+            "page = mmap.mmap(-1, 16384, flags=mmap.MAP_PRIVATE)\n"
+            "r, w = os.pipe()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    os.close(w)\n"
+            "    page[0] = 23\n"
+            "    try: os.read(r, 1)\n"
+            "    except OSError as exc:\n"
+            "        os._exit(0 if exc.errno == errno.EDEADLK and page[0] == 23 else 98)\n"
+            "    os._exit(99)\n"
+            "assert page[0] == 0\n"
+            "page.close()\n"
+            "print(os.waitpid(pid, 0)[1], page.closed)\n"
+        )
+        result = self.check(f"python3 -c \"{code}\"", b"0 True\n", timeout=30)
+        self.assertIn(b"waits for child before syscall 215", result.stderr)
 
 
 if __name__ == "__main__":

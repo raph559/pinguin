@@ -4,6 +4,7 @@
 #include "linux_abi.h"
 #include "pinguin_signal.h"
 #include "pipe.h"
+#include "procs.h"
 #include "syscall.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -276,7 +277,7 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
     long result;
-    bool woke = false;
+    bool woke = false, tried = false;
     for (;;) {
         int n = 0;
         bool guest_only = true;
@@ -342,7 +343,16 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
         clock_gettime(CLOCK_MONOTONIC, &now);
         int64_t waited = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
         if (timeout_ms >= 0 && waited >= timeout_ms) { result = 0; break; }
-        // As in ppoll: a fork child in its frozen parent's memory waits for it whatever the descriptors.
+        if (ctx->thread->in_fork_turn) { pinguin_fork_return(ctx, false); continue; }
+        if (!tried && p->frozen_parent) {
+            tried = true;
+            struct pinguin_fork_reader *list = NULL;
+            pthread_mutex_lock(&e->lock);
+            for (size_t i = 0; i < e->n; i++)
+                if (e->items[i].events & POLLIN) pinguin_fork_watch(p, e->items[i].fd, &list);
+            pthread_mutex_unlock(&e->lock);
+            if (pinguin_fork_poll(ctx, list)) continue;
+        }
         int r = timeout_ms < 0 && (guest_only || p->frozen_parent) && pinguin_wait_interrupted ? pinguin_wait_interrupted()
                                                                                                : pinguin_signal_interrupt_check();
         if (r) { result = r; break; }
