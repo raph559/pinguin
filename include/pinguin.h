@@ -102,11 +102,12 @@ void pinguin_native_delay_pace(unsigned microseconds);
 // A host function guest code can call; `sig` is described in core/hostcall.h.
 typedef struct { const void *fn; const char *sig; } pinguin_native_hostcall;
 // Resource ownership belongs to one guest process image. Register a static table before launching its clients.
-// Tracked calls use the dispatcher. args contains the eight guest integer argument registers.
+// Tracked calls use the dispatcher. before can edit the outgoing integer registers for this call only.
+// complete sees the original guest registers.
 typedef struct {
     const uint8_t *tracked;
     size_t count;
-    void (*before)(const void *owner, size_t index, const uint64_t args[8]);
+    void (*before)(const void *owner, size_t index, uint64_t args[8]);
     void (*complete)(const void *owner, size_t index, const uint64_t args[8], uint64_t result);
     void (*ended)(const void *owner);
 } pinguin_native_hostcall_lifecycle;

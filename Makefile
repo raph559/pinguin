@@ -87,6 +87,9 @@ $(BUILD)/vk/vkprobe: selftest/vkprobe.c $(BUILD)/vk/libvulkan.so.1
 $(BUILD)/vk/vk-orphan: tests/fixtures/vk_orphan.c $(BUILD)/vk/libvulkan.so.1
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(PINGUIN_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
 
+$(BUILD)/vk/vk-limit.so: tests/fixtures/vk_limit.c $(BUILD)/vk/libvulkan.so.1
+	$(CC) $(LDFLAGS) -fPIC -shared -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(PINGUIN_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
+
 # The guest GLES/EGL libraries that forward to the host (gl/gen.py writes gl/generated).
 $(BUILD)/gl/libGLESv2.so.2: gl/generated/gles_stubs.S
 	@mkdir -p $(dir $@)

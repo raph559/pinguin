@@ -52,20 +52,33 @@ class VulkanTests(unittest.TestCase):
     def setUpClass(cls):
         install()
 
-    def run_lifetime_probe(self, script, *arguments):
+    def run_lifetime_probe(self, script, *arguments, limit_memory=False):
         fixture = BUILD / "vk/vk-orphan"
         subprocess.run(["make", "-s", "-C", str(NATIVE), str(fixture.relative_to(NATIVE))], check=True)
         shutil.copy2(fixture, ROOT / "opt/pinguin/vk/vk-orphan")
         with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+            host = host_vulkan(tmp)
+            if limit_memory:
+                subprocess.run(["make", "-s", "-C", str(NATIVE), "build/linux/vk/vk-limit.so"], check=True)
+                host["PINGUIN_TEST_VK"] = str(BUILD / "vk/vk-limit.so")
             session = pinguin_linux(
                 [["/usr/bin/bash", "-c", script, "vk-orphan-test", *arguments]], env=["LD_LIBRARY_PATH=/opt/pinguin/vk"],
-                host_libs=ROOT, host_env={**host_vulkan(tmp), "LP_NUM_THREADS": "2"})
+                host_libs=ROOT, host_env={**host, "LP_NUM_THREADS": "2"})
             try:
                 output = session.communicate(timeout=180)[0].decode(errors="replace")
             finally:
                 session.kill()
         self.assertEqual(session.returncode, 0, output[-5000:])
         return output
+
+    def test_repeated_texture_cleanup_after_device_oom(self):
+        output = self.run_lifetime_probe("set -e; /opt/pinguin/vk/vk-orphan oom; /opt/pinguin/vk/vk-orphan clean",
+                                         limit_memory=True)
+        self.assertEqual(output.count("vk-orphan: VK_ERROR_OUT_OF_DEVICE_MEMORY"), 3, output)
+        self.assertEqual(output.count("ignored stale vkDestroyImage"), 3, output)
+        self.assertIn("oom finished", output)
+        self.assertIn("reclaimed 7/7 objects, 1/1 devices, 1/1 instances", output)
+        self.assertIn("clean finished", output)
 
     def test_guest_exit_reclaims_only_its_own_vulkan_objects(self):
         (ROOT / "tmp").mkdir(exist_ok=True)

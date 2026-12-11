@@ -52,6 +52,35 @@ int main(int argc, char **argv) {
     VkQueue queue;
     vkGetDeviceQueue(device, family, 0, &queue);
 
+    if (!strcmp(mode, "oom")) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+            .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {64, 64, 1}, .mipLevels = 1, .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT, .usage = VK_IMAGE_USAGE_SAMPLED_BIT};
+        for (int i = 0; i < 3; i++) {
+            VkImage image;
+            CHECK(vkCreateImage(device, &ci, NULL, &image));
+            VkMemoryRequirements req;
+            vkGetImageMemoryRequirements(device, image, &req);
+            if (!req.memoryTypeBits) return 1;
+            uint32_t type = __builtin_ctz(req.memoryTypeBits);
+            VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .memoryTypeIndex = type,
+                .allocationSize = (i == 2 ? 64u : 16u) << 20};
+            VkDeviceMemory mem;
+            VkResult status = vkAllocateMemory(device, &ai, NULL, &mem);
+            if (status != VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+                fprintf(stderr, "vk-orphan: expected device OOM, got %d\n", status);
+                return 1;
+            }
+            puts("vk-orphan: VK_ERROR_OUT_OF_DEVICE_MEMORY");
+            fflush(stdout);
+            // SDL_GPU's bind failure path destroys the image, then generic texture cleanup repeats it.
+            vkDestroyImage(device, image, NULL);
+            vkDestroyImage(device, image, NULL);
+            vkDestroyImage(device, VK_NULL_HANDLE, NULL);
+        }
+        // Continue through normal allocation, submit and readback on this same device.
+    }
+
     VkDescriptorSetLayoutBinding binding = {.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1,
         .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
     VkDescriptorSetLayoutCreateInfo layout_info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,

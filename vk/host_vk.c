@@ -123,6 +123,7 @@ struct owned_device {
     destroy_root destroy;
     wait_device idle;
     bool incomplete, unknown_queue_pending;
+    unsigned stale_logged;
     struct owned_queue *queues;
     destroy_child destroyers[LIFE_TYPES];
     struct owned_child *objects[CHILD_BUCKETS];
@@ -220,7 +221,7 @@ static void *read_handle(uint64_t pointer, uint32_t index) {
     return handle;
 }
 
-static void observe_before(const void *key, size_t index, const uint64_t args[8]) {
+static void observe_before(const void *key, size_t index, uint64_t args[8]) {
     struct life_call call = life_calls[index];
     if (call.action != DESTROY_INSTANCE && call.action != DESTROY_DEVICE && call.action != DESTROY_CHILD &&
         call.action != SUBMIT && call.action != QUEUE_IDLE && call.action != DEVICE_IDLE) return;
@@ -257,6 +258,19 @@ static void observe_before(const void *key, size_t index, const uint64_t args[8]
             struct owned_child **child = child_link(device, call.type, (void *)(uintptr_t)args[1]);
             struct owned_child *object = *child;
             if (object) { *child = object->next; free(object); }
+            else if (args[1] && !device->incomplete && device->destroyers[call.type]) {
+                // A failed bind can send the same resource through both local and outer cleanup.
+                // For these individually owned objects the live set is authoritative. Translate a
+                // stale handle to Vulkan's no-op, leaving the guest's allocation result untouched.
+                const char *name = lifetimes[call.type].destroy;
+                if (!strcmp(name, "vkDestroyImage") || !strcmp(name, "vkDestroyBuffer") || !strcmp(name, "vkFreeMemory")) {
+                    if (device->stale_logged < 8) {
+                        device->stale_logged++;
+                        fprintf(stderr, "vulkan: ignored stale %s(%p) on device %p\n", name, (void *)(uintptr_t)args[1], parent);
+                    }
+                    args[1] = 0;
+                }
+            }
         }
     }
     if (!owner->instances && !owner->devices && !owner->incomplete && !owner->submitting) {

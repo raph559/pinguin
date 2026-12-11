@@ -209,7 +209,7 @@ long pinguin_hostcall(pinguin_ctx *ctx) {
     uint64_t ret[2];
     const pinguin_native_hostcall_lifecycle *hooks = atomic_load_explicit(&lifecycle, memory_order_acquire);
     bool tracked = hooks && index < hooks->count && hooks->tracked[index];
-    if (tracked && hooks->before) hooks->before(ctx->thread->proc, index, ctx->x);
+    if (tracked && hooks->before) hooks->before(ctx->thread->proc, index, frame.x);
     uint64_t began = now_ns();
     pinguin_hostcall_invoke(calls[index].fn, &frame, ret);
     if (tracked && hooks->complete) hooks->complete(ctx->thread->proc, index, ctx->x, ret[0]);
