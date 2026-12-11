@@ -10,6 +10,7 @@
 #include "linux_abi.h"
 #include "pinguin_signal.h"
 #include "profile.h"
+#include "sound.h"
 #include "pinguin.h"
 #include <pthread.h>
 #include <stdarg.h>
@@ -649,7 +650,8 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
         // owner, a descriptor), whether or not frames still come (a loading screen keeps drawing while its loader
         // waits). The stall report only covers a frame that is late.
         uint64_t since = t->syscall_began_ns;
-        if (t->in_syscall && since && wall - since >= 10000000000ull && t->long_wait_told != since) {
+        // since can be after wall: the thread began a call while this report ran.
+        if (t->in_syscall && since && since < wall && wall - since >= 10000000000ull && t->long_wait_told != since) {
             t->long_wait_told = since;
             char wait[400];
             pinguin_thread_wait_where(p, t, wait, sizeof(wait));
@@ -701,6 +703,7 @@ void pinguin_native_thread_report(void) {
     last = now;
     pinguin_profile_start();
     pinguin_procs_for_each(report_proc, &elapsed);
+    pinguin_sound_report();
 }
 
 void pinguin_native_dump(void) {

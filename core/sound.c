@@ -353,6 +353,8 @@ struct stream {
     // For the line its close writes: who opened it, when, the frames it played, and how often it ran dry.
     int pid;
     uint64_t opened_ns, played, xruns;
+    // Since the last 10 s report (pinguin_sound_report): what the program did with it, and what came of it.
+    uint64_t r_writes, r_written, r_played, r_xruns, r_prepares, r_starts, r_epipe;
 };
 
 enum { MAX_STREAMS = 16, MIX_MAX_FRAMES = 2048 };
@@ -485,6 +487,7 @@ static void *clock_main(void *unused) {
                     uint64_t consumed = mix_frames(s, n, mix, MIX_MAX_FRAMES, &produced);
                     s->hw += consumed;
                     s->played += consumed;
+                    s->r_played += consumed;
                     if (produced > max_produced) max_produced = produced;
                 }
                 if (s->state == STATE_DRAINING && !queued(s)) {
@@ -492,6 +495,7 @@ static void *clock_main(void *unused) {
                 } else if (due > s->hw && s->state == STATE_RUNNING && room(s) >= s->stop_threshold) {
                     s->state = STATE_XRUN;  // ran dry: as a card does, it stops until prepared again
                     s->xruns++;
+                    s->r_xruns++;
                 } else if (due > s->hw) {
                     // Behind but not stopped: the clock waits for the program rather than run ahead of it.
                     s->started_ns = now;
@@ -517,14 +521,22 @@ static void *clock_main(void *unused) {
 }
 
 static void start_locked(struct stream *s) {
+    s->r_starts++;
     s->state = STATE_RUNNING;
     s->started_ns = now_ns();
     s->consumed_at_start = s->hw;
     s->trigger = ts_now();
 }
 
+// Streams closed without playing since the last report: a program that opens the card again and again.
+static _Atomic uint64_t closed_unplayed, closed_unplayed_set;
+
 static void stream_free(void *object) {
     struct stream *s = object;
+    if (!s->played && !s->xruns) {
+        atomic_fetch_add(&closed_unplayed, 1);
+        if (s->rate) atomic_fetch_add(&closed_unplayed_set, 1);
+    }
     if (s->rate && (s->played || s->xruns))
         pinguin_log(NULL, "sound: pid %d closed a %u Hz stream (period %llu, buffer %llu frames) after %.1f s: %.1f s "
                           "played, %llu times dry", s->pid, s->rate, (unsigned long long)s->period_size,
@@ -568,8 +580,13 @@ static void fill_status(struct stream *s, struct snd_pcm_status *st) {
 static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames, bool nonblock) {
     uint64_t done = 0;
     pthread_mutex_lock(&s->lock);
+    s->r_writes++;
     while (done < frames) {
-        if (s->state == STATE_XRUN) { pthread_mutex_unlock(&s->lock); return done ? (long)done : -PINGUIN_EPIPE; }
+        if (s->state == STATE_XRUN) {
+            if (!done) s->r_epipe++;
+            pthread_mutex_unlock(&s->lock);
+            return done ? (long)done : -PINGUIN_EPIPE;
+        }
         if (s->state != STATE_PREPARED && s->state != STATE_RUNNING && s->state != STATE_PAUSED) {
             pthread_mutex_unlock(&s->lock);
             return done ? (long)done : -PINGUIN_EBADFD;
@@ -589,6 +606,7 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
             continue;
         }
         uint64_t n = frames - done < space ? frames - done : space;
+        s->r_written += n;
         for (uint64_t k = 0; k < n; k++)
             memcpy(s->ring + ((s->appl + k) % s->buffer_size) * s->frame_bytes, data + (done + k) * s->frame_bytes,
                    s->frame_bytes);
@@ -748,6 +766,7 @@ long pinguin_sound_pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, uns
     }
     case PCM_IOCTL(IOC_NONE, 0x40, 0):  // prepare
         pthread_mutex_lock(&s->lock);
+        s->r_prepares++;
         if (s->state == STATE_OPEN) { pthread_mutex_unlock(&s->lock); return -PINGUIN_EBADFD; }
         s->state = STATE_PREPARED;
         s->hw = s->appl = 0;
@@ -932,4 +951,32 @@ int pinguin_sound_open(int device, int flags, struct pinguin_file **out) {
     }
     *out = f;
     return 0;
+}
+
+void pinguin_sound_report(void) {
+    static const char *const state_names[] = {"open", "set up", "prepared", "running", "dry", "draining", "paused"};
+    pthread_mutex_lock(&streams_lock);
+    for (int i = 0; i < MAX_STREAMS; i++) {
+        struct stream *s = streams[i];
+        if (!s) continue;
+        pthread_mutex_lock(&s->lock);
+        if (s->r_writes || s->r_prepares || s->r_played || s->r_xruns)
+            pinguin_log(NULL, "sound: pid %d, %u Hz stream (period %llu, buffer %llu frames), 10 s: %llu writes of %llu "
+                              "frames in all, %.1f s played, %llu times dry, %llu writes refused for it, %llu prepares, "
+                              "%llu starts; now %s with %llu frames queued", s->pid, s->rate,
+                        (unsigned long long)s->period_size, (unsigned long long)s->buffer_size,
+                        (unsigned long long)s->r_writes, (unsigned long long)s->r_written,
+                        s->rate ? (double)s->r_played / s->rate : 0.0, (unsigned long long)s->r_xruns,
+                        (unsigned long long)s->r_epipe, (unsigned long long)s->r_prepares,
+                        (unsigned long long)s->r_starts,
+                        s->state >= 0 && s->state <= STATE_PAUSED ? state_names[s->state] : "?",
+                        (unsigned long long)queued(s));
+        s->r_writes = s->r_written = s->r_played = s->r_xruns = s->r_prepares = s->r_starts = s->r_epipe = 0;
+        pthread_mutex_unlock(&s->lock);
+    }
+    pthread_mutex_unlock(&streams_lock);
+    uint64_t unplayed = atomic_exchange(&closed_unplayed, 0), set = atomic_exchange(&closed_unplayed_set, 0);
+    if (unplayed)
+        pinguin_log(NULL, "sound: 10 s: %llu streams closed without playing, %llu of them after being set up",
+                    (unsigned long long)unplayed, (unsigned long long)set);
 }

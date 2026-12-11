@@ -8,3 +8,5 @@ int pinguin_sound_open(int device, int flags, struct pinguin_file **out);
 // Their ioctls; -ENOTTY for what they do not know.
 long pinguin_sound_pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned long request, void *arg);
 long pinguin_sound_ctl_ioctl(struct pinguin_file *f, unsigned long request, void *arg);
+// The 10 s report's lines: each stream used since the last one, what its program did with it and what came of it.
+void pinguin_sound_report(void);
