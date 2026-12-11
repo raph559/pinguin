@@ -740,19 +740,26 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     int wanted = copy ? PROT_READ | PROT_WRITE : hprot, file = anon || copy ? -1 : host_fd;
     off_t from = anon || copy ? 0 : (off_t)(offset - head);
     size_t length = size + (simulated && !fixed ? page : 0);
-    // A runtime can ask for space near its code. Keep the existing limit for guest hints.
-    bool preferred = !fixed && !simulated && addr && size < (256u << 20) && addr <= pinguin_host_va_top() - size;
+    // A runtime can ask for space near its code. Keep the existing limit for guest hints. With simulated large pages
+    // too, as iOS honours a free hint: the hint is page-aligned, so the mapping needs no slack to align it there.
+    bool preferred = !fixed && addr && size < (256u << 20) && addr <= pinguin_host_va_top() - size;
     void *at = MAP_FAILED;
     if (fixed) pinguin_filemem_forget(start, length);
+    bool at_hint = false;  // simulated pages: placed exactly at the hint, already aligned
     if (fixed || preferred) {
         void *hint = (void *)(uintptr_t)(fixed ? start : down(addr));
-        at = mmap(hint, length, wanted, hflags, file, from);
+        size_t hint_length = preferred && simulated ? size : length;
+        at = mmap(hint, hint_length, wanted, hflags, file, from);
+        if (preferred && simulated && at != MAP_FAILED && !(at_hint = at == hint)) {
+            munmap(at, hint_length);
+            at = MAP_FAILED;
+        }
     }
     if (at == MAP_FAILED && !fixed)
         at = pinguin_host_map_anywhere(length, align, residue, wanted, hflags, file, from);
     if (at == MAP_FAILED) { int e = HOSTERR(); pthread_mutex_unlock(&p->lock); return e; }
-    pinguin_prot_note(at, length, wanted, 0, "mmap");
-    if (simulated && !fixed) {
+    pinguin_prot_note(at, at_hint ? size : length, wanted, 0, "mmap");
+    if (simulated && !fixed && !at_hint) {
         // Real hosts with large pages align every mapping to them.
         uint64_t raw = (uint64_t)(uintptr_t)at, aligned = (raw + page - 1) & ~(page - 1);
         if (aligned > raw) munmap(at, aligned - raw);
