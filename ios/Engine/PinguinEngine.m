@@ -1413,9 +1413,10 @@ static void release_metal_heap_texture(void *mtl_texture) {
         [NSFileManager.defaultManager createDirectoryAtPath:[root.path stringByAppendingPathComponent:@"tmp/.X11-unix"]
                                 withIntermediateDirectories:YES attributes:nil error:NULL];
         [self emit:@"starting the X server"];
-        // A Steam session with steamClientDirectory names the X server in ~/.steam/steam.pid while it runs: Steamworks
-        // reads the file to find a running client.
-        NSString *steamPid = self->_steamClientless && self->_steamSession == session && self.steamClientDirectory.length
+        // A Steam session with steamClientDirectory or steamClientDirectory32 names the X server in ~/.steam/steam.pid
+        // while it runs: Steamworks reads the file to find a running client.
+        BOOL hasSteamStandIn = self.steamClientDirectory.length || self.steamClientDirectory32.length;
+        NSString *steamPid = self->_steamClientless && self->_steamSession == session && hasSteamStandIn
                              ? [root.path stringByAppendingPathComponent:@"home/deck/.steam/steam.pid"] : nil;
         NSMutableData *serverPid = [NSMutableData dataWithLength:sizeof(int)];
         // The server's GLX configs come from Mesa's dril shim. The bundled Mesa's has multisampled ones
@@ -1448,8 +1449,13 @@ static void release_metal_heap_texture(void *mtl_texture) {
         if (steamPid && pid > 0 && self->_generation == session) {
             [[NSString stringWithFormat:@"%d\n", pid] writeToFile:steamPid atomically:YES encoding:NSUTF8StringEncoding
                                                              error:NULL];
-            [self emit:[NSString stringWithFormat:@"Steam client stand-in: guest pid %d, sdk64 at %@", pid,
-                                                  self.steamClientDirectory]];
+            NSMutableArray<NSString *> *sdks = [NSMutableArray array];
+            if (self.steamClientDirectory.length)
+                [sdks addObject:[@"sdk64 at " stringByAppendingString:self.steamClientDirectory]];
+            if (self.steamClientDirectory32.length)
+                [sdks addObject:[@"sdk32 at " stringByAppendingString:self.steamClientDirectory32]];
+            [self emit:[NSString stringWithFormat:@"Steam client stand-in: guest pid %d, %@", pid,
+                                                  [sdks componentsJoinedByString:@", "]]];
         }
         int x11 = -1;
         for (int attempt = 0; attempt < 600 && x11 < 0; attempt++) {
@@ -1956,22 +1962,25 @@ static void guest_unix_accept(int fd, void *block) {
 
 // Steam's launch script links ~/.steam/sdk* to the matching folders; this session starts the client directly, so
 // game launches found no ~/.steam/sdkarm64/steam-launch-wrapper and exited with "command not found".
-// A session without the client and with steamClientDirectory points sdk64 there instead; any other session puts back
-// Steam's own folder in place of such a link (one that leads outside /home/deck).
+// A session without the client and with steamClientDirectory / steamClientDirectory32 points sdk64 / sdk32 there
+// instead; any other session puts back Steam's own folder in place of such a link (one that leads outside /home/deck).
 - (void)linkSteamSDKs:(NSString *)root {
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *dot = [root stringByAppendingPathComponent:@"home/deck/.steam"];
     [files createDirectoryAtPath:dot withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *client = _steamClientless && self.steamClientDirectory.length ? self.steamClientDirectory : nil;
+    NSString *client64 = _steamClientless && self.steamClientDirectory.length ? self.steamClientDirectory : nil;
+    NSString *client32 = _steamClientless && self.steamClientDirectory32.length ? self.steamClientDirectory32 : nil;
     NSDictionary *links = @{@"sdkarm64" : @"linuxarm64", @"sdk64" : @"linux64", @"sdk32" : @"linux32"};
     for (NSString *name in links) {
         NSString *folder = links[name];
         NSString *link = [dot stringByAppendingPathComponent:name];
         NSString *current = [files destinationOfSymbolicLinkAtPath:link error:nil];
-        if (client && [name isEqualToString:@"sdk64"]) {
-            if ([current isEqualToString:client]) continue;
+        NSString *override = [name isEqualToString:@"sdk64"] ? client64 :
+                             [name isEqualToString:@"sdk32"] ? client32 : nil;
+        if (override) {
+            if ([current isEqualToString:override]) continue;
             [files removeItemAtPath:link error:nil];
-            [files createSymbolicLinkAtPath:link withDestinationPath:client error:nil];
+            [files createSymbolicLinkAtPath:link withDestinationPath:override error:nil];
             continue;
         }
         BOOL isDirectory = NO;

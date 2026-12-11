@@ -165,6 +165,10 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 // ~/.steam/steam.pid, where Steamworks looks for a running client; the file is removed when the session ends. nil:
 // sdk64 stays as it is, and the session has no steam.pid (one left by an earlier session is removed).
 @property(nonatomic, copy) NSString *steamClientDirectory;
+// The 32-bit counterpart of steamClientDirectory: a guest folder holding a 32-bit steamclient.so. When set in a
+// session without the Steam client, ~/.steam/sdk32 points at it instead of Steam's linux32 (and enables
+// ~/.steam/steam.pid as steamClientDirectory does). nil leaves sdk32 as it is.
+@property(nonatomic, copy) NSString *steamClientDirectory32;
 // Serves AF_UNIX stream connections at a guest path (absolute, no symlinks): each guest connect() there gets a
 // connected socket, and accept receives the host end (blocking; the caller closes it). accept runs on the connecting
 // guest's thread before its connect() returns, so it should hand the fd off. No file appears at the path, and
