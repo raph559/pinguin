@@ -518,7 +518,8 @@ bool pinguin_vfs_is_special(const char *abs) {
     return is_virtual_dir(abs) || !strncmp(abs, "/dev/", 5);
 }
 
-static char *format_maps(struct pinguin_proc *p, size_t *len) {
+// below_4g: only what lies below 4 GiB, for a 32-bit x86 program whichever process it reads.
+static char *format_maps(struct pinguin_proc *p, bool below_4g, size_t *len) {
     size_t cap = 4096 + p->nmaps * 80, n = 0;
     char *out = malloc(cap);
     if (!out) return NULL;
@@ -532,7 +533,7 @@ static char *format_maps(struct pinguin_proc *p, size_t *len) {
         for (size_t i = 0; i < p->nmaps && n + 100 < cap; i++) {
             const struct pinguin_mapping *m = &p->maps[i];
             bool low = base ? m->start >= base && m->end <= top : m->end <= (1ull << 32);
-            if (low != (pass == 0) || (pass == 1 && p->x86_32)) continue;
+            if (low != (pass == 0) || (pass == 1 && below_4g)) continue;
             uint64_t shift = low ? base : 0;
             n += (size_t)snprintf(out + n, cap - n, "%012llx-%012llx %c%c%cp 00000000 00:00 0\n",
                                   (unsigned long long)(m->start - shift), (unsigned long long)(m->end - shift),
@@ -556,7 +557,15 @@ static char *synthesize(struct pinguin_proc *p, const char *abs, size_t *len) {
         struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) = proc_of(p, pid);
         if (!q) return NULL;
         const char *comm = strrchr(q->exe, '/') ? strrchr(q->exe, '/') + 1 : q->exe;
-        if (!strcmp(rest, "/maps")) return format_maps(q, len);
+        if (!strcmp(rest, "/maps")) {
+            // A 32-bit x86 program reading another process's maps (its launch script's, a crash reporter's) sees what
+            // it would under a 32-bit kernel too. The first few such reads are logged, with whose maps they were.
+            static _Atomic int told;
+            if (p->x86_32 && atomic_fetch_add(&told, 1) < 8)
+                pinguin_log(p, "pid %d (32-bit x86) reads the maps of pid %d%s", p->pid, q->pid,
+                            q->x86_32 ? "" : ", a 64-bit process: shown below 4 GiB only");
+            return format_maps(q, q->x86_32 || p->x86_32, len);
+        }
         if (!strcmp(rest, "/comm")) {
             snprintf(buf, sizeof(buf), "%.15s\n", comm);
         } else if (!strcmp(rest, "/stat")) {

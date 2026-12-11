@@ -16,6 +16,8 @@ CORE_S := $(wildcard core/*_linux.S)
 LIB_OBJ := $(CORE_C:%.c=$(BUILD)/%.o) $(CORE_S:%.S=$(BUILD)/%.o) $(patsubst %.c,$(BUILD)/%.o,$(wildcard host/host_linux.c))
 UNIT_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(wildcard tests/unit/*.c))
 GUESTS := $(patsubst tests/guest/%.c,$(BUILD)/guest/%,$(wildcard tests/guest/*.c))
+# x86 programs for FEX (tests/x86): freestanding, raw system calls, no x86 libc needed to build them.
+X86_GUESTS := $(patsubst tests/x86/%.c,$(BUILD)/x86/%,$(wildcard tests/x86/*.c))
 GL_LIBS := $(BUILD)/gl/libGLESv2.so.2 $(BUILD)/gl/libEGL.so.1
 VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth $(BUILD)/vk/sdlgpu
 STEAM_TOOLS := $(BUILD)/steam/renice
@@ -105,13 +107,19 @@ $(BUILD)/guest/%: tests/guest/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $(GUEST_CFLAGS) -o $@ $<
 
+# i386 (names ending in 32) or x86-64, static, entered at _start.
+$(BUILD)/x86/%: tests/x86/%.c
+	@mkdir -p $(dir $@)
+	clang --target=$(if $(filter %32,$*),i386,x86_64)-linux-gnu -O1 -ffreestanding -fno-stack-protector -fno-pic \
+		-nostdlib -static --ld-path=$(PINGUIN_LD) -Wl,-e,_start -Wall -Wextra -Werror -Wno-pointer-to-int-cast -o $@ $<
+
 $(BUILD)/steam/renice: steam/renice.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIE -pie -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -o $@ $<
 
 steam: $(STEAM_TOOLS)
 
-guests: $(GUESTS)
+guests: $(GUESTS) $(X86_GUESTS)
 
 check: $(BUILD)/unit
 	$(PINGUIN_QEMU) -L $(PINGUIN_SYSROOT)/usr/aarch64-linux-gnu $(BUILD)/unit $(T)
