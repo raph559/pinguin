@@ -550,8 +550,9 @@ int pinguin_native_x11_motion(int dx, int dy) {
     return fake(6, 1, (int16_t)dx, (int16_t)dy);
 }
 
-// Sends a request and waits (up to 300 ms) for its reply: 0 with head (and *extra, to free, when asked for), or -1.
-static int request_reply(const void *req, size_t n, uint8_t head[32], uint8_t **extra, size_t *extra_len) {
+// Sends a request and waits for its reply: 0 with head (and *extra, to free, when asked for), or -1.
+static int request_reply_ms(const void *req, size_t n, uint8_t head[32], uint8_t **extra, size_t *extra_len,
+                            unsigned timeout_ms) {
     pthread_mutex_lock(&lock);
     while (waiting_for >= 0 && conn >= 0) pthread_cond_wait(&answered, &lock);  // one question at a time
     if (send_locked(req, n)) { pthread_mutex_unlock(&lock); return -1; }
@@ -559,7 +560,8 @@ static int request_reply(const void *req, size_t n, uint8_t head[32], uint8_t **
     have_answer = false;
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_nsec += 300000000;
+    until.tv_sec += timeout_ms / 1000;
+    until.tv_nsec += (long)(timeout_ms % 1000) * 1000000;
     if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
     while (!have_answer && conn >= 0)
         if (pthread_cond_timedwait(&answered, &lock, &until)) break;
@@ -572,6 +574,10 @@ static int request_reply(const void *req, size_t n, uint8_t head[32], uint8_t **
     pthread_cond_broadcast(&answered);
     pthread_mutex_unlock(&lock);
     return r;
+}
+
+static int request_reply(const void *req, size_t n, uint8_t head[32], uint8_t **extra, size_t *extra_len) {
+    return request_reply_ms(req, n, head, extra, extra_len, 300);
 }
 
 // A program that captures the pointer (a game's mouse look) grabs it, so a grab of our own is refused with
@@ -784,7 +790,9 @@ int pinguin_native_x11_resize(int width, int height) {
     put_u32(disable + 8, timestamp);
     put_u32(disable + 12, config_ts);
     put_u16(disable + 24, 1);  // RR_Rotate_0
-    if (request_reply(disable, sizeof(disable), head, NULL, NULL) || head[1] != 0) return -1;
+    // Xtigervnc may rebuild the framebuffer before replying to RRSetCrtcConfig. On the first resize its
+    // reply alone took 297 ms under translation. Keep input queries on their shorter deadline.
+    if (request_reply_ms(disable, sizeof(disable), head, NULL, NULL, 1000) || head[1] != 0) return -1;
     timestamp = x11_word(head + 8);
 
     // 5. Resize the X screen itself (96 DPI nominal).
@@ -813,7 +821,7 @@ int pinguin_native_x11_resize(int width, int height) {
     put_u32(enable + 20, mode_id);
     put_u16(enable + 24, 1);  // RR_Rotate_0
     put_u32(enable + 28, output);
-    if (request_reply(enable, sizeof(enable), head, NULL, NULL) || head[1] != 0) return -1;
+    if (request_reply_ms(enable, sizeof(enable), head, NULL, NULL, 1000) || head[1] != 0) return -1;
     atomic_fetch_add_explicit(&resize_gen, 1, memory_order_release);
     return 0;
 }
