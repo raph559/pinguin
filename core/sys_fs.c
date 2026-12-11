@@ -1135,7 +1135,9 @@ SYS(ppoll) {
         }
         if (ready || past(deadline) || (a2 && !((struct pinguin_linux_timespec *)G(a2))->tv_sec && !((struct pinguin_linux_timespec *)G(a2))->tv_nsec))
             return ready;
-        int r = a2 || !guest_only ? pinguin_signal_interrupt_check() : pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
+        // A fork child still in its frozen parent's memory: whatever it waits for, the parent cannot run until it ends.
+        int r = a2 || !(guest_only || p->frozen_parent) ? pinguin_signal_interrupt_check()
+                : pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
         if (r) return r;
         pinguin_poll_pause(host, nhost, &woke);
     }
@@ -1186,7 +1188,8 @@ SYS(pselect6) {
             if (ex) memset(ex, 0, bytes);
             return ready;
         }
-        int r = t || !guest_only ? pinguin_signal_interrupt_check() : pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
+        int r = t || !(guest_only || p->frozen_parent) ? pinguin_signal_interrupt_check()
+                : pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
         if (r) return r;
         pinguin_poll_pause(host, nhost, &woke);
     }

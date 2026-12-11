@@ -126,6 +126,33 @@ class BashTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), b"42 True", result.stderr)
         self.assertIn(b"PINGUIN fork deadlock", result.stderr)
 
+    def test_fork_child_polling_a_host_socket_is_told_of_the_deadlock(self):
+        # A fork child that waits, without a timeout, on a descriptor of the host's (here a listening TCP socket) while
+        # its parent is frozen: Garry's Mod's child sat in ppoll for good and the game with it. The wait fails with
+        # EDEADLK after 2 s, as a wait on a pipe does, and the parent goes on once the child has gone.
+        code = (
+            "import errno, os, select, socket, time\n"
+            "s = socket.socket()\n"
+            "s.bind(('127.0.0.1', 0))\n"
+            "s.listen()\n"
+            "t0 = time.monotonic()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    watch = select.poll()\n"
+            "    watch.register(s, select.POLLIN)\n"
+            "    try:\n"
+            "        watch.poll()\n"
+            "        os._exit(99)\n"
+            "    except OSError as exc:\n"
+            "        os._exit(42 if exc.errno == errno.EDEADLK else 100 + exc.errno)\n"
+            "_, st = os.waitpid(pid, 0)\n"
+            "print(os.waitstatus_to_exitcode(st), time.monotonic() - t0 < 20)\n"
+        )
+        result = bash(f"python3 -c \"{code}\"", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"42 True", result.stderr)
+        self.assertIn(b"PINGUIN fork deadlock", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

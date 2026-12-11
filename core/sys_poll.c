@@ -342,7 +342,9 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
         clock_gettime(CLOCK_MONOTONIC, &now);
         int64_t waited = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
         if (timeout_ms >= 0 && waited >= timeout_ms) { result = 0; break; }
-        int r = timeout_ms < 0 && guest_only && pinguin_wait_interrupted ? pinguin_wait_interrupted() : pinguin_signal_interrupt_check();
+        // As in ppoll: a fork child in its frozen parent's memory waits for it whatever the descriptors.
+        int r = timeout_ms < 0 && (guest_only || p->frozen_parent) && pinguin_wait_interrupted ? pinguin_wait_interrupted()
+                                                                                               : pinguin_signal_interrupt_check();
         if (r) { result = r; break; }
         pinguin_poll_pause(host, nhost, &woke);
     }
