@@ -59,7 +59,14 @@
 # slow-path STATE loads/stores) are marked HOST_SXTX/HOST_UXTW so GenerateMemOperand skips LowBase translation, raw
 # < 4 GiB pointers in 32-bit clone/fork/set_thread_area/fcntl/socketcall/iovec32/sockopt are translated through
 # LowToHostPtr (with getsockopt SO_RCVTIMEO_OLD/SO_SNDTIMEO_OLD passing &len), and 32-bit host thunks translate
-# GuestStackBumpAllocator and enable gl_low4g (92434fa49).
+# GuestStackBumpAllocator and enable gl_low4g (92434fa49). Remaining LowBase paths are fixed across FEXCore
+# (OpDispatchBuilder::ThunkOp reading Op->PC+2, Dispatcher::CallbackPtr pushing ThunkCallbackRet to guest RSP,
+# CONFIG_SMC_FULL and MonoBackpatcherWrite), LinuxEmulation (SignalDelegator 32-bit sigreturn OldSP, stack_t32/sigval32
+# raw 32-bit preservation, 32-bit LoadLib/IsLibLoaded layouts, host-to-guest trampoline ARM64 icache flush, x32 sys_ipc
+# and SeccompEmulator), and 32-bit libGL thunks (lock-free proc-token and recyclable opaque-handle tables for
+# glXGetProcAddress/GLXContext/GLXFBConfig/GLsync, guest-cached returned C strings, GuestMalloc/GuestFree shadow-buffer
+# bridge for glMapBuffer*/glFlushMappedBufferRange*/glUnmapBuffer*/glGet*BufferPointerv*, and expanded gl_low4g void*
+# coverage across ARB/EXT/DSA/legacy GL calls) (0670fc1a3).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -67,7 +74,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=92434fa49a65211ba969c0b877be06e68ea492ad
+COMMIT=0670fc1a3d4d49c72c83ba864d0b27e4727b0261
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
