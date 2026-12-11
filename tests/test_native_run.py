@@ -186,6 +186,80 @@ class RunTests(unittest.TestCase):
                 res2 = run_guest(["/usr/bin/env", *guest_env, target_bin, "arg1"], host_env=host_env)
                 self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
                 self.assertIn(f"ARGS=[{target_bin}][arg1]\n", res2.stdout.decode())
+
+            # 3) Legacy glibc hwcap subdirectories (<rpath>/i686 for EM_386, <rpath>/x86_64 for EM_X86_64,
+            #    DT_RPATH before caller LD_LIBRARY_PATH and DT_RUNPATH after caller LD_LIBRARY_PATH).
+            import struct
+
+            def make_x86_elf(is_32, tag, rpath_str):
+                strtab = b"\x00" + rpath_str.encode() + b"\x00"
+                if is_32:
+                    vaddr = 0x08048000
+                    phoff = 52
+                    phnum = 2
+                    dynoff = 256
+                    stroff = 384
+                    filesz = stroff + len(strtab)
+                    eh = struct.pack("<16sHHIIIIIHHHHHH",
+                                     b"\x7fELF\x01\x01\x01" + b"\x00" * 9,
+                                     2, 3, 1, vaddr, phoff, 0, 0, 52, 32, phnum, 0, 0, 0)
+                    ph_load = struct.pack("<IIIIIIII", 1, 0, vaddr, vaddr, filesz, filesz, 5, 0x1000)
+                    dyn = struct.pack("<iI", 5, vaddr + stroff) + struct.pack("<iI", 10, len(strtab)) + \
+                          struct.pack("<iI", tag, 1) + struct.pack("<iI", 0, 0)
+                    ph_dyn = struct.pack("<IIIIIIII", 2, dynoff, vaddr + dynoff, vaddr + dynoff, len(dyn), len(dyn), 6, 4)
+                    blob = bytearray(filesz)
+                    blob[0:len(eh)] = eh
+                    blob[phoff:phoff + 64] = ph_load + ph_dyn
+                    blob[dynoff:dynoff + len(dyn)] = dyn
+                    blob[stroff:stroff + len(strtab)] = strtab
+                    return bytes(blob)
+                else:
+                    vaddr = 0x400000
+                    phoff = 64
+                    phnum = 2
+                    dynoff = 256
+                    stroff = 384
+                    filesz = stroff + len(strtab)
+                    eh = struct.pack("<16sHHIQQQIHHHHHH",
+                                     b"\x7fELF\x02\x01\x01" + b"\x00" * 9,
+                                     2, 62, 1, vaddr, phoff, 0, 0, 64, 56, phnum, 0, 0, 0)
+                    ph_load = struct.pack("<IIQQQQQQ", 1, 5, 0, vaddr, vaddr, filesz, filesz, 0x1000)
+                    dyn = struct.pack("<qQ", 5, vaddr + stroff) + struct.pack("<qQ", 10, len(strtab)) + \
+                          struct.pack("<qQ", tag, 1) + struct.pack("<qQ", 0, 0)
+                    ph_dyn = struct.pack("<IIQQQQQQ", 2, 6, dynoff, vaddr + dynoff, vaddr + dynoff, len(dyn), len(dyn), 8)
+                    blob = bytearray(filesz)
+                    blob[0:len(eh)] = eh
+                    blob[phoff:phoff + 112] = ph_load + ph_dyn
+                    blob[dynoff:dynoff + len(dyn)] = dyn
+                    blob[stroff:stroff + len(strtab)] = strtab
+                    return bytes(blob)
+
+            (base / "Legacy32/bin").mkdir(parents=True)
+            (base / "Legacy32/lib/i686").mkdir(parents=True)
+            (base / "Legacy32/lib/i686/sse2").mkdir(parents=True)
+            leg32 = base / "Legacy32/bin/app32"
+            leg32.write_bytes(make_x86_elf(True, 15, "$ORIGIN/../lib"))  # DT_RPATH
+            leg32.chmod(0o755)
+            res3 = run_guest(["/usr/bin/env", *guest_env, "/tmp/pinguin-exec-test/Legacy32/bin/app32"], host_env=host_env)
+            self.assertEqual(res3.returncode, 0, res3.stdout + res3.stderr)
+            self.assertIn(
+                "LIBS=/tmp/pinguin-exec-test/fex/usr/lib:/opt/pinguin/vk:"
+                "/tmp/pinguin-exec-test/Legacy32/lib/i686/sse2:/tmp/pinguin-exec-test/Legacy32/lib/i686:/my/game/lib\n",
+                res3.stdout.decode(),
+            )
+
+            (base / "Legacy64/bin").mkdir(parents=True)
+            (base / "Legacy64/lib/x86_64").mkdir(parents=True)
+            leg64 = base / "Legacy64/bin/app64"
+            leg64.write_bytes(make_x86_elf(False, 29, "${ORIGIN}/../lib"))  # DT_RUNPATH -> after caller LD_LIBRARY_PATH
+            leg64.chmod(0o755)
+            res4 = run_guest(["/usr/bin/env", *guest_env, "/tmp/pinguin-exec-test/Legacy64/bin/app64"], host_env=host_env)
+            self.assertEqual(res4.returncode, 0, res4.stdout + res4.stderr)
+            self.assertIn(
+                "LIBS=/tmp/pinguin-exec-test/fex/usr/lib:/opt/pinguin/vk:"
+                "/my/game/lib:/tmp/pinguin-exec-test/Legacy64/lib/x86_64\n",
+                res4.stdout.decode(),
+            )
         finally:
             shutil.rmtree(base, ignore_errors=True)
 

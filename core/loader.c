@@ -13,11 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define HOSTERR() (-pinguin_host_errno_to_linux(errno))
 
-enum { MAX_EXEC_REDIRECTS = 16, ELFCLASS32_L = 1, EM_386_L = 3, EM_X86_64_L = 62 };
+enum { MAX_EXEC_REDIRECTS = 16 };
 
 static pthread_mutex_t exec_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static char x86_interp_path[PINGUIN_PATH_MAX];
@@ -287,6 +288,362 @@ static int build_stack(struct pinguin_proc *p, const image *exe, const image *in
     return 0;
 }
 
+static void read_dyn_str(int fd, uint64_t strtab_off, uint64_t strtab_max, uint64_t idx, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!cap || idx >= strtab_max) return;
+    size_t want = (size_t)(strtab_max - idx);
+    if (want > cap - 1) want = cap - 1;
+    ssize_t n = pread(fd, out, want, (off_t)(strtab_off + idx));
+    if (n <= 0) { out[0] = '\0'; return; }
+    out[n] = '\0';
+}
+
+// Reads DT_RPATH (when DT_RUNPATH is absent) or DT_RUNPATH from a little-endian x86-32 or x86-64 ELF.
+static void read_x86_rpath(int fd, bool is_elf32, char *rpath, size_t rpath_cap, char *runpath, size_t runpath_cap) {
+    rpath[0] = '\0';
+    runpath[0] = '\0';
+    uint64_t dyn_off = 0, dyn_sz = 0, strtab_vaddr = 0, strsz = 0, rpath_idx = 0, runpath_idx = 0;
+    bool has_dyn = false, has_strtab = false, has_rpath = false, has_runpath = false;
+    struct { uint64_t off, vaddr, filesz; } loads[64];
+    unsigned nloads = 0;
+
+    if (is_elf32) {
+        Elf32_Ehdr eh;
+        if (pread(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh) || eh.e_ident[EI_DATA] != ELFDATA2LSB ||
+            eh.e_phnum > 64 || eh.e_phentsize != sizeof(Elf32_Phdr))
+            return;
+        Elf32_Phdr ph[64];
+        size_t len = (size_t)eh.e_phnum * sizeof(Elf32_Phdr);
+        if (pread(fd, ph, len, (off_t)eh.e_phoff) != (ssize_t)len) return;
+        for (int i = 0; i < eh.e_phnum; i++) {
+            if (ph[i].p_type == PT_LOAD && nloads < 64)
+                loads[nloads++] = (typeof(loads[0])){ph[i].p_offset, ph[i].p_vaddr, ph[i].p_filesz};
+            else if (ph[i].p_type == PT_DYNAMIC && !has_dyn) {
+                dyn_off = ph[i].p_offset;
+                dyn_sz = ph[i].p_filesz;
+                has_dyn = true;
+            }
+        }
+        if (!has_dyn || dyn_sz < sizeof(Elf32_Dyn)) return;
+        if (dyn_sz > 65536) dyn_sz = 65536;
+        Elf32_Dyn *dyn = malloc((size_t)dyn_sz);
+        if (!dyn) return;
+        ssize_t got = pread(fd, dyn, (size_t)dyn_sz, (off_t)dyn_off);
+        size_t count_dyn = got > 0 ? (size_t)got / sizeof(Elf32_Dyn) : 0;
+        for (size_t i = 0; i < count_dyn && dyn[i].d_tag != DT_NULL; i++) {
+            if (dyn[i].d_tag == DT_STRTAB) { strtab_vaddr = dyn[i].d_val; has_strtab = true; }
+            else if (dyn[i].d_tag == DT_STRSZ) strsz = dyn[i].d_val;
+            else if (dyn[i].d_tag == DT_RPATH) { rpath_idx = dyn[i].d_val; has_rpath = true; }
+            else if (dyn[i].d_tag == DT_RUNPATH) { runpath_idx = dyn[i].d_val; has_runpath = true; }
+        }
+        free(dyn);
+    } else {
+        Elf64_Ehdr eh;
+        if (pread(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh) || eh.e_ident[EI_DATA] != ELFDATA2LSB ||
+            eh.e_phnum > 64 || eh.e_phentsize != sizeof(Elf64_Phdr))
+            return;
+        Elf64_Phdr ph[64];
+        size_t len = (size_t)eh.e_phnum * sizeof(Elf64_Phdr);
+        if (pread(fd, ph, len, (off_t)eh.e_phoff) != (ssize_t)len) return;
+        for (int i = 0; i < eh.e_phnum; i++) {
+            if (ph[i].p_type == PT_LOAD && nloads < 64)
+                loads[nloads++] = (typeof(loads[0])){ph[i].p_offset, ph[i].p_vaddr, ph[i].p_filesz};
+            else if (ph[i].p_type == PT_DYNAMIC && !has_dyn) {
+                dyn_off = ph[i].p_offset;
+                dyn_sz = ph[i].p_filesz;
+                has_dyn = true;
+            }
+        }
+        if (!has_dyn || dyn_sz < sizeof(Elf64_Dyn)) return;
+        if (dyn_sz > 65536) dyn_sz = 65536;
+        Elf64_Dyn *dyn = malloc((size_t)dyn_sz);
+        if (!dyn) return;
+        ssize_t got = pread(fd, dyn, (size_t)dyn_sz, (off_t)dyn_off);
+        size_t count_dyn = got > 0 ? (size_t)got / sizeof(Elf64_Dyn) : 0;
+        for (size_t i = 0; i < count_dyn && dyn[i].d_tag != DT_NULL; i++) {
+            if (dyn[i].d_tag == DT_STRTAB) { strtab_vaddr = dyn[i].d_val; has_strtab = true; }
+            else if (dyn[i].d_tag == DT_STRSZ) strsz = dyn[i].d_val;
+            else if (dyn[i].d_tag == DT_RPATH) { rpath_idx = dyn[i].d_val; has_rpath = true; }
+            else if (dyn[i].d_tag == DT_RUNPATH) { runpath_idx = dyn[i].d_val; has_runpath = true; }
+        }
+        free(dyn);
+    }
+    if (!has_strtab || (!has_rpath && !has_runpath)) return;
+    uint64_t strtab_off = 0, strtab_max = 0;
+    bool mapped = false;
+    for (unsigned i = 0; i < nloads; i++) {
+        if (strtab_vaddr >= loads[i].vaddr && strtab_vaddr < loads[i].vaddr + loads[i].filesz) {
+            uint64_t delta = strtab_vaddr - loads[i].vaddr;
+            strtab_off = loads[i].off + delta;
+            strtab_max = loads[i].filesz - delta;
+            if (strsz && strsz < strtab_max) strtab_max = strsz;
+            mapped = true;
+            break;
+        }
+    }
+    if (!mapped) return;
+    if (has_runpath) read_dyn_str(fd, strtab_off, strtab_max, runpath_idx, runpath, runpath_cap);
+    else if (has_rpath) read_dyn_str(fd, strtab_off, strtab_max, rpath_idx, rpath, rpath_cap);
+}
+
+static bool is_ident_char(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+static void expand_rpath_entry(const char *in, size_t in_len, const char *origin, const char *lib_tok,
+                               char *out, size_t cap) {
+    size_t j = 0;
+    for (size_t i = 0; i < in_len && j + 1 < cap;) {
+        if (in[i] == '$') {
+            const char *rep = NULL;
+            size_t skip = 0;
+            if (i + 7 <= in_len && !memcmp(in + i, "$ORIGIN", 7) && (i + 7 == in_len || !is_ident_char(in[i + 7]))) {
+                rep = origin; skip = 7;
+            } else if (i + 9 <= in_len && !memcmp(in + i, "${ORIGIN}", 9)) {
+                rep = origin; skip = 9;
+            } else if (i + 4 <= in_len && !memcmp(in + i, "$LIB", 4) && (i + 4 == in_len || !is_ident_char(in[i + 4]))) {
+                rep = lib_tok; skip = 4;
+            } else if (i + 6 <= in_len && !memcmp(in + i, "${LIB}", 6)) {
+                rep = lib_tok; skip = 6;
+            }
+            if (rep) {
+                size_t rlen = strlen(rep);
+                if (j + rlen >= cap) rlen = cap - 1 - j;
+                memcpy(out + j, rep, rlen);
+                j += rlen;
+                i += skip;
+                continue;
+            }
+        }
+        out[j++] = in[i++];
+    }
+    out[j] = '\0';
+}
+
+static bool skip_hwcap_dir(const char *dir) {
+    return !dir[0] || !strcmp(dir, "/") || !strcmp(dir, "/lib") || !strcmp(dir, "/lib64") ||
+           !strcmp(dir, "/usr/lib") || !strcmp(dir, "/usr/lib64") || !strcmp(dir, "/usr/lib/i386-linux-gnu") ||
+           !strcmp(dir, "/usr/lib/x86_64-linux-gnu") || !strncmp(dir, "/opt/pinguin/", 13) ||
+           strstr(dir, "/steamrtarm64") != NULL;
+}
+
+static bool is_guest_dir(struct pinguin_proc *p, const char *guest_abs) {
+    struct stat st;
+    return fstatat(p->root_fd, pinguin_vfs_host_rel(guest_abs), &st, 0) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool path_list_contains(const char *list, const char *item) {
+    if (!list || !list[0]) return false;
+    size_t len = strlen(item);
+    for (const char *cur = list; *cur;) {
+        const char *colon = strchr(cur, ':');
+        size_t n = colon ? (size_t)(colon - cur) : strlen(cur);
+        if (n == len && !memcmp(cur, item, len)) return true;
+        cur = colon ? colon + 1 : cur + n;
+    }
+    return false;
+}
+
+typedef struct {
+    char *buf;
+    size_t len, cap;
+} path_buf;
+
+static void path_buf_add(path_buf *b, const char *item, const char *existing_ld) {
+    if (!item || !item[0]) return;
+    if (path_list_contains(b->buf, item) || path_list_contains(existing_ld, item)) return;
+    size_t ilen = strlen(item);
+    size_t need = b->len + (b->len ? 1 : 0) + ilen + 1;
+    if (need > b->cap) {
+        size_t ncap = b->cap ? b->cap * 2 : 1024;
+        while (ncap < need) ncap *= 2;
+        char *nb = realloc(b->buf, ncap);
+        if (!nb) return;
+        b->buf = nb;
+        b->cap = ncap;
+    }
+    if (b->len) b->buf[b->len++] = ':';
+    memcpy(b->buf + b->len, item, ilen);
+    b->len += ilen;
+    b->buf[b->len] = '\0';
+}
+
+static void probe_hwcap_sub(struct pinguin_proc *p, const char *dir, const char *sub, path_buf *out,
+                            const char *existing_ld) {
+    char cand[PINGUIN_PATH_MAX];
+    int n = snprintf(cand, sizeof(cand), "%s/%s", dir, sub);
+    if (n > 0 && n < (int)sizeof(cand) && is_guest_dir(p, cand)) path_buf_add(out, cand, existing_ld);
+}
+
+// glibc 2.37+ removed legacy hwcap subdirectories (i686/, x86_64/, tls/, sse2/, cmov/) from ld.so's RPATH and
+// LD_LIBRARY_PATH search. Many older Linux games (e.g. Feral Interactive ports) keep their bundled libraries in
+// <rpath>/i686 or <rpath>/x86_64 with DT_RPATH=$ORIGIN/../lib. Probe only existing legacy subdirectories.
+static void probe_legacy_hwcaps(struct pinguin_proc *p, const char *dir, bool is_elf32, path_buf *out,
+                                const char *existing_ld) {
+    if (skip_hwcap_dir(dir)) return;
+    char cand[PINGUIN_PATH_MAX];
+    if (is_elf32) {
+        if (snprintf(cand, sizeof(cand), "%s/tls", dir) < (int)sizeof(cand) && is_guest_dir(p, cand)) {
+            if (snprintf(cand, sizeof(cand), "%s/tls/i686", dir) < (int)sizeof(cand) && is_guest_dir(p, cand)) {
+                probe_hwcap_sub(p, dir, "tls/i686/sse2/cmov", out, existing_ld);
+                probe_hwcap_sub(p, dir, "tls/i686/sse2", out, existing_ld);
+                probe_hwcap_sub(p, dir, "tls/i686/cmov", out, existing_ld);
+                path_buf_add(out, cand, existing_ld);
+            }
+            if (snprintf(cand, sizeof(cand), "%s/tls/sse2", dir) < (int)sizeof(cand) && is_guest_dir(p, cand)) {
+                probe_hwcap_sub(p, dir, "tls/sse2/cmov", out, existing_ld);
+                path_buf_add(out, cand, existing_ld);
+            }
+            probe_hwcap_sub(p, dir, "tls/cmov", out, existing_ld);
+            probe_hwcap_sub(p, dir, "tls", out, existing_ld);
+        }
+        if (snprintf(cand, sizeof(cand), "%s/i686", dir) < (int)sizeof(cand) && is_guest_dir(p, cand)) {
+            probe_hwcap_sub(p, dir, "i686/sse2/cmov", out, existing_ld);
+            probe_hwcap_sub(p, dir, "i686/sse2", out, existing_ld);
+            probe_hwcap_sub(p, dir, "i686/cmov", out, existing_ld);
+            path_buf_add(out, cand, existing_ld);
+        }
+        if (snprintf(cand, sizeof(cand), "%s/sse2", dir) < (int)sizeof(cand) && is_guest_dir(p, cand)) {
+            probe_hwcap_sub(p, dir, "sse2/cmov", out, existing_ld);
+            path_buf_add(out, cand, existing_ld);
+        }
+        probe_hwcap_sub(p, dir, "cmov", out, existing_ld);
+    } else {
+        if (snprintf(cand, sizeof(cand), "%s/tls", dir) < (int)sizeof(cand) && is_guest_dir(p, cand)) {
+            probe_hwcap_sub(p, dir, "tls/x86_64", out, existing_ld);
+            path_buf_add(out, cand, existing_ld);
+        }
+        probe_hwcap_sub(p, dir, "x86_64", out, existing_ld);
+    }
+}
+
+static void probe_rpath_list(struct pinguin_proc *p, const char *raw, const char *origin, bool is_elf32,
+                             path_buf *out, const char *existing_ld) {
+    if (!raw || !raw[0]) return;
+    const char *lib_tok = is_elf32 ? "lib" : "lib64";
+    for (const char *cur = raw; *cur;) {
+        const char *colon = strchr(cur, ':');
+        size_t n = colon ? (size_t)(colon - cur) : strlen(cur);
+        if (n > 0) {
+            char expanded[PINGUIN_PATH_MAX], resolved[PINGUIN_PATH_MAX];
+            expand_rpath_entry(cur, n, origin, lib_tok, expanded, sizeof(expanded));
+            if (expanded[0] && !pinguin_vfs_resolve(p, PINGUIN_AT_FDCWD, expanded, PINGUIN_FOLLOW_LAST, resolved))
+                probe_legacy_hwcaps(p, resolved, is_elf32, out, existing_ld);
+        }
+        cur = colon ? colon + 1 : cur + n;
+    }
+}
+
+// Returns a newly allocated envp with any existing legacy hwcap subdirectories added to LD_LIBRARY_PATH (preserving
+// DT_RPATH > LD_LIBRARY_PATH > DT_RUNPATH precedence), or NULL if nothing needed adding. Caller frees both *ld_out
+// and the returned array.
+static const char **build_x86_hwcap_env(struct pinguin_proc *p, int fd, const char *abs, bool is_elf32,
+                                        const char *const *envp, char **ld_out) {
+    *ld_out = NULL;
+    char rpath[4096], runpath[4096];
+    read_x86_rpath(fd, is_elf32, rpath, sizeof(rpath), runpath, sizeof(runpath));
+
+    const char *orig_ld = NULL;
+    size_t envc = count(envp), ld_idx = SIZE_MAX;
+    for (size_t i = 0; i < envc; i++) {
+        if (!strncmp(envp[i], "LD_LIBRARY_PATH=", 16)) {
+            orig_ld = envp[i] + 16;
+            ld_idx = i;
+            break;
+        }
+    }
+    if (!rpath[0] && !runpath[0] && (!orig_ld || !orig_ld[0])) return NULL;
+
+    char origin[PINGUIN_PATH_MAX];
+    const char *slash = strrchr(abs, '/');
+    if (slash && slash > abs) {
+        size_t dlen = (size_t)(slash - abs);
+        if (dlen >= sizeof(origin)) dlen = sizeof(origin) - 1;
+        memcpy(origin, abs, dlen);
+        origin[dlen] = '\0';
+    } else {
+        snprintf(origin, sizeof(origin), "/");
+    }
+
+    path_buf pre = {0}, mid = {0}, post = {0};
+    probe_rpath_list(p, rpath, origin, is_elf32, &pre, orig_ld);
+    if (orig_ld && orig_ld[0]) {
+        for (const char *cur = orig_ld; *cur;) {
+            const char *colon = strchr(cur, ':');
+            size_t n = colon ? (size_t)(colon - cur) : strlen(cur);
+            if (n > 0 && n < PINGUIN_PATH_MAX) {
+                char ent[PINGUIN_PATH_MAX], resolved[PINGUIN_PATH_MAX];
+                memcpy(ent, cur, n);
+                ent[n] = '\0';
+                if (!pinguin_vfs_resolve(p, PINGUIN_AT_FDCWD, ent, PINGUIN_FOLLOW_LAST, resolved))
+                    probe_legacy_hwcaps(p, resolved, is_elf32, &mid, orig_ld);
+            }
+            cur = colon ? colon + 1 : cur + n;
+        }
+    }
+    probe_rpath_list(p, runpath, origin, is_elf32, &post, orig_ld);
+
+    if (!pre.len && !mid.len && !post.len) {
+        free(pre.buf);
+        free(mid.buf);
+        free(post.buf);
+        return NULL;
+    }
+
+    size_t orig_len = orig_ld ? strlen(orig_ld) : 0;
+    size_t total = 16 + pre.len + mid.len + orig_len + post.len + 4;
+    char *ld_env = malloc(total);
+    const char **nenv = calloc(envc + 2, sizeof(char *));
+    if (!ld_env || !nenv) {
+        free(ld_env);
+        free(nenv);
+        free(pre.buf);
+        free(mid.buf);
+        free(post.buf);
+        return NULL;
+    }
+    size_t pos = 0;
+    memcpy(ld_env, "LD_LIBRARY_PATH=", 16);
+    pos = 16;
+    const char *parts[4] = {pre.buf, mid.buf, orig_ld, post.buf};
+    bool first = true;
+    for (int k = 0; k < 4; k++) {
+        if (!parts[k] || !parts[k][0]) continue;
+        for (const char *cur = parts[k]; *cur;) {
+            const char *colon = strchr(cur, ':');
+            size_t plen = colon ? (size_t)(colon - cur) : strlen(cur);
+            if (plen > 0) {
+                // Skip entries already emitted by an earlier section (e.g. RPATH and LD_LIBRARY_PATH sharing a dir).
+                ld_env[pos] = '\0';
+                bool dup = false;
+                for (const char *prev = ld_env + 16; *prev;) {
+                    const char *pc = strchr(prev, ':');
+                    size_t n = pc ? (size_t)(pc - prev) : strlen(prev);
+                    if (n == plen && !memcmp(prev, cur, plen)) { dup = true; break; }
+                    prev = pc ? pc + 1 : prev + n;
+                }
+                if (!dup) {
+                    if (!first) ld_env[pos++] = ':';
+                    memcpy(ld_env + pos, cur, plen);
+                    pos += plen;
+                    first = false;
+                }
+            }
+            cur = colon ? colon + 1 : cur + plen;
+        }
+    }
+    ld_env[pos] = '\0';
+    free(pre.buf);
+    free(mid.buf);
+    free(post.buf);
+
+    for (size_t i = 0; i < envc; i++) nenv[i] = envp[i];
+    if (ld_idx != SIZE_MAX) nenv[ld_idx] = ld_env;
+    else { nenv[envc] = ld_env; nenv[envc + 1] = NULL; }
+    *ld_out = ld_env;
+    return nenv;
+}
+
 static int load_wrapped(struct pinguin_proc *p, const char *wrapper, const char *orig_abs, const char *const *argv,
                         const char *const *envp, uint64_t *entry, uint64_t *sp, int depth) {
     size_t argc = count(argv);
@@ -324,14 +681,37 @@ static int load(struct pinguin_proc *p, const char *path, const char *const *arg
     uint8_t eh[20];
     if (pread(fd, eh, sizeof(eh), 0) == (ssize_t)sizeof(eh) && memcmp(eh, ELFMAG, SELFMAG) == 0) {
         uint16_t machine = (uint16_t)eh[18] | ((uint16_t)eh[19] << 8);
-        bool is_x86 = (eh[EI_CLASS] == ELFCLASS64 && machine == EM_X86_64_L) ||
-                      (eh[EI_CLASS] == ELFCLASS32_L && machine == EM_386_L);
-        if (is_x86 && depth < 4) {
+        bool is_elf32 = eh[EI_CLASS] == ELFCLASS32 && machine == EM_386;
+        bool is_elf64 = eh[EI_CLASS] == ELFCLASS64 && machine == EM_X86_64;
+        if ((is_elf32 || is_elf64) && depth < 4) {
             char x86_interp[PINGUIN_PATH_MAX];
             if (get_x86_interp(x86_interp) && strcmp(abs, x86_interp) != 0) {
+                char *ld_env = NULL;
+                const char **nenv = build_x86_hwcap_env(p, fd, abs, is_elf32, envp, &ld_env);
                 close(fd);
-                return load_wrapped(p, x86_interp, abs, argv, envp, entry, sp, depth + 1);
+                int r = load_wrapped(p, x86_interp, abs, argv, nenv ? nenv : envp, entry, sp, depth + 1);
+                free(nenv);
+                free(ld_env);
+                return r;
             }
+        }
+    }
+    // FEX self-re-execing via /proc/self/exe for a child x86 binary passed as argv[1]: apply legacy hwcap probe to
+    // that child as well (no-op if its directories are already in LD_LIBRARY_PATH).
+    char *fex_ld_env = NULL;
+    const char **fex_nenv = NULL;
+    if (suffix_matches(abs, "/FEX", 4) && argv && argv[0] && argv[1] && argv[1][0] && argv[1][0] != '-') {
+        char child_abs[PINGUIN_PATH_MAX];
+        int cfd = open_guest(p, argv[1], child_abs);
+        if (cfd >= 0) {
+            uint8_t ceh[20];
+            if (pread(cfd, ceh, sizeof(ceh), 0) == (ssize_t)sizeof(ceh) && memcmp(ceh, ELFMAG, SELFMAG) == 0) {
+                uint16_t cmach = (uint16_t)ceh[18] | ((uint16_t)ceh[19] << 8);
+                bool c32 = ceh[EI_CLASS] == ELFCLASS32 && cmach == EM_386;
+                bool c64 = ceh[EI_CLASS] == ELFCLASS64 && cmach == EM_X86_64;
+                if (c32 || c64) fex_nenv = build_x86_hwcap_env(p, cfd, child_abs, c32, envp, &fex_ld_env);
+            }
+            close(cfd);
         }
     }
     image *exe = calloc(1, sizeof(*exe)), *interp = calloc(1, sizeof(*interp));
@@ -353,9 +733,11 @@ static int load(struct pinguin_proc *p, const char *path, const char *const *arg
         snprintf(p->exe, sizeof(p->exe), "%s", abs);
         // The kernel starts brk on a page boundary; glibc's malloc asserts it.
         p->brk_start = p->brk_cur = p->brk_end = (exe->load_end + pinguin_mm_page() - 1) & ~(pinguin_mm_page() - 1);
-        r = build_stack(p, exe, has_interp ? interp : NULL, path, argv, envp, sp);
+        r = build_stack(p, exe, has_interp ? interp : NULL, path, argv, fex_nenv ? fex_nenv : envp, sp);
         *entry = has_interp ? interp->base + interp->eh.e_entry : exe->base + exe->eh.e_entry;
     }
+    free(fex_nenv);
+    free(fex_ld_env);
     free(exe);
     free(interp);
     return r;
