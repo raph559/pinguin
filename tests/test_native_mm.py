@@ -614,6 +614,19 @@ class MemoryTests(unittest.TestCase):
         # address space (core/sys_mm.c, pinguin_mm_keep_spare_low).
         self.assertIn(b"the one kept since the engine started", result.stderr)
 
+    def test_library_access_to_a_low_guest_pointer_goes_through_the_aperture(self):
+        # Low guest memory lives in the aperture (simulated here as on iOS): code mapped from a file, as a library's,
+        # given the low address itself faults on it, and the layer does its access again through the aperture
+        # (core/signal.c, retry_through_aperture), as for a host library given an x86 program's pointer by a FEX thunk.
+        target = ROOT / "opt/pinguin/lowlib"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "guest/lowlib").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(["/opt/pinguin/lowlib"], timeout=120,
+                           host_env={"PINGUIN_NATIVE_EMULATE_LOW4G": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384"})
+        self.assertEqual(result.stdout.strip(), b"PASS lowlib", result.stderr[-3000:])
+        self.assertIn(b"done again in the low 4 GiB aperture", result.stderr)
+
     def test_mempolicy_returns_enosys_silently(self):
         # ARM64 mbind (235), get_mempolicy (236), set_mempolicy (237) answer -ENOSYS like a non-NUMA kernel.
         code = (

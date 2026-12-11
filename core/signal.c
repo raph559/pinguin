@@ -207,6 +207,40 @@ long pinguin_signal_return(pinguin_ctx *ctx) {
     return (long)ctx->x[0];
 }
 
+// A guest pointer below 4 GiB that host code was given as it is: where the low 4 GiB are emulated (iOS), the guest's
+// memory there lives in the aperture at p->low_base, and the host's own low 4 GiB hold nothing. FEX adds the base in
+// its own code and in the thunk arguments it knows to be pointers, but not in a pointer behind a void * or inside an
+// array or a structure, which host libraries then read (Rocket League's OpenGL start, through zink: a read of 0x4105d80,
+// its binary's data, from Mesa). A load or store of such a library whose base register holds a low address that the
+// guest has mapped is done again through the aperture, as FEX does for its own code. Not in FEX itself, which recovers
+// from these faults on its own, nor in code no file holds (FEX's translations, whose registers are the guest's).
+static bool retry_through_aperture(pinguin_ctx *ctx) {
+    struct pinguin_thread *t = ctx->thread;
+    struct pinguin_proc *p = t->proc;
+    uint64_t base = __atomic_load_n(&p->low_base, __ATOMIC_ACQUIRE), addr = t->fault_addr;
+    if (!base || addr < (64u << 10) || addr >> 32 || !pinguin_mm_readable(p, ctx->pc, 4)) return false;
+    uint32_t word = *(const uint32_t *)(uintptr_t)ctx->pc;
+    // Loads and stores (op0 x1x0), not the PC-relative literal loads, whose bits 5-9 are not a register.
+    if ((word & 0x0a000000u) != 0x08000000u || (word & 0x3b000000u) == 0x18000000u) return false;
+    unsigned rn = (word >> 5) & 31;
+    if (rn == 31) return false;  // sp
+    uint64_t value = ctx->x[rn];
+    if (value < (64u << 10) || value >> 32 || !pinguin_mm_readable(p, base + addr, 1)) return false;
+    char where[256];
+    if (!pinguin_mm_describe_pc(ctx->pc, where, sizeof(where))) return false;
+    size_t exe = strlen(p->exe);
+    if (!strncmp(where, p->exe, exe) && where[exe] == '+') return false;
+    ctx->x[rn] = value + base;
+    // The first ones, then at powers of two: a pointer the library keeps (a client-side array) faults at every use.
+    static atomic_ullong done;
+    unsigned long long n = atomic_fetch_add_explicit(&done, 1, memory_order_relaxed) + 1;
+    if (n <= 16 || !(n & (n - 1)))
+        pinguin_log(p, "pid %d tid %d: %s read or wrote the guest's 0x%llx through x%u (0x%llx): done again in the low "
+                       "4 GiB aperture (%llu so far)", p->pid, t->tid, where, (unsigned long long)addr, rn,
+                    (unsigned long long)value, n);
+    return true;
+}
+
 bool pinguin_signal_deliver_pending(pinguin_ctx *ctx) {
     struct pinguin_thread *t = ctx->thread;
     struct pinguin_proc *p = t->proc;
@@ -222,6 +256,11 @@ bool pinguin_signal_deliver_pending(pinguin_ctx *ctx) {
         if (faults) sig = __builtin_ctzll(faults) + 1;
         if (t->pending & PINGUIN_SIG_BIT(sig)) __atomic_and_fetch(&t->pending, ~PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);
         else __atomic_and_fetch(&p->pending, ~PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        if (sig == PINGUIN_SIGSEGV && t->fault_pending == sig && retry_through_aperture(ctx)) {
+            t->fault_pending = 0;
+            t->fault_at_ns = 0;
+            continue;
+        }
         pthread_mutex_lock(&p->lock);
         struct pinguin_linux_sigaction act = p->actions[sig];
         if (act.handler > 1 && (act.flags & PINGUIN_SA_RESETHAND)) p->actions[sig].handler = 0;
