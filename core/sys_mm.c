@@ -1248,6 +1248,29 @@ SYS(mremap) {
     struct pinguin_proc *p = PROC(ctx);
     uint64_t guest_old = a0, old = pinguin_mm_low_to_host(p, a0), old_len = up(a1), new_len = up(a2);
     if (old & 4095) return -PINGUIN_EINVAL;
+    // MREMAP_FIXED (2): to new_address (a4), replacing what is there; MREMAP_DONTUNMAP (4) keeps the old range. FEX's
+    // 32-bit allocator moves a mapping so: it reserves room below 4 GiB, then asks for the move there. Ignoring the
+    // destination gave it a host address above 4 GiB, which it marks in a bitset of the pages of 4 GiB: Tomb Raider
+    // aborted on "bitset::set: __position (which is 1302444)".
+    if (a3 & 2) {
+        uint64_t dest = a4;
+        if (!(a3 & 1) || (dest & 4095) || !new_len) return -PINGUIN_EINVAL;
+        if (dest < guest_old + old_len && guest_old < dest + new_len) return -PINGUIN_EINVAL;  // ranges overlap
+        int prot = PINGUIN_PROT_READ | PINGUIN_PROT_WRITE;
+        pthread_mutex_lock(&p->lock);
+        bool pool = overlaps_pool(p, old, old + old_len);
+        for (size_t i = 0; i < p->nmaps; i++)
+            if (p->maps[i].start <= old && p->maps[i].end > old) prot = p->maps[i].prot;
+        pthread_mutex_unlock(&p->lock);
+        if (pool) return -PINGUIN_EINVAL;
+        int64_t moved = pinguin_mm_map(p, dest, new_len, prot | PINGUIN_PROT_WRITE,
+                                       PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS | PINGUIN_MAP_FIXED, -1, 0);
+        if (moved < 0) return moved;
+        move_contents(p, pinguin_mm_low_to_host(p, (uint64_t)moved), old, a1 < a2 ? a1 : a2);
+        if (!(prot & PINGUIN_PROT_WRITE)) pinguin_mm_protect(p, (uint64_t)moved, new_len, prot);
+        if (!(a3 & 4)) pinguin_mm_unmap(p, guest_old, old_len);
+        return moved;
+    }
     if (new_len <= old_len) {
         if (new_len < old_len) pinguin_mm_unmap(p, guest_old + new_len, old_len - new_len);
         return (long)guest_old;
@@ -1262,9 +1285,12 @@ SYS(mremap) {
     for (size_t i = 0; i < p->nmaps; i++)
         if (p->maps[i].start <= old && p->maps[i].end > old) prot = p->maps[i].prot;
     pthread_mutex_unlock(&p->lock);
-    int64_t fresh = pinguin_mm_map(p, 0, new_len, prot | PINGUIN_PROT_WRITE, PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS, -1, 0);
+    // A mapping below 4 GiB (the aperture) moves within it: the program may count on its address fitting 32 bits.
+    int low = old != guest_old ? PINGUIN_MAP_32BIT : 0;
+    int64_t fresh = pinguin_mm_map(p, 0, new_len, prot | PINGUIN_PROT_WRITE, PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS | low,
+                                   -1, 0);
     if (fresh < 0) return fresh;
-    move_contents(p, (uint64_t)fresh, old, a1);
+    move_contents(p, pinguin_mm_low_to_host(p, (uint64_t)fresh), old, a1);
     if (!(prot & PINGUIN_PROT_WRITE)) pinguin_mm_protect(p, (uint64_t)fresh, new_len, prot);
     pinguin_mm_unmap(p, guest_old, old_len);
     return fresh;

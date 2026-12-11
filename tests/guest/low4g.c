@@ -1,5 +1,5 @@
 // Static PIE guest: checks the virtual < 4 GiB aperture (0x4d46(5), MAP_FIXED < 4 GiB, MAP_FIXED_NOREPLACE,
-// MAP_32BIT, syscall pointer translation, mprotect, munmap, and fork preservation).
+// MAP_32BIT, syscall pointer translation, mprotect, munmap, mremap within it, and fork preservation).
 #include <stdint.h>
 
 static long sys6(long nr, long a, long b, long c, long d, long e, long f) {
@@ -134,6 +134,24 @@ __attribute__((used, noreturn)) static void start(long *stack) {
     }
     sys6(260, child, 0, 0, 0, 0, 0);
     if (host_p[0] != 'l') fail("fork-restore");
+
+    // mremap as FEX's 32-bit allocator moves a mapping: room reserved below 4 GiB, then MREMAP_MAYMOVE|MREMAP_FIXED
+    // there. The result must be that address, holding the old contents (it once came back above 4 GiB).
+    if (sys6(222, 0x500000, 16384, 3, 0x22 | 0x10, -1, 0) != 0x500000) fail("mremap-src");
+    volatile char *src = (volatile char *)(uintptr_t)(low + 0x500000);
+    for (int i = 0; i < 8; i++) src[i] = tag[i];
+    if (sys6(222, 0x600000, 32768, 0, 0x22 | 0x10, -1, 0) != 0x600000) fail("mremap-room");
+    if (sys6(216, 0x500000, 16384, 32768, 3, 0x600000, 0) != 0x600000) fail("mremap-fixed");
+    volatile char *dst = (volatile char *)(uintptr_t)(low + 0x600000);
+    for (int i = 0; i < 8; i++)
+        if (dst[i] != tag[i]) fail("mremap-fixed-data");
+    // Moved without a destination, a mapping below 4 GiB stays below 4 GiB.
+    long grown = sys6(216, 0x600000, 32768, 65536, 1, 0, 0);
+    if (grown <= 0 || (unsigned long)grown >= (1ul << 32)) fail("mremap-stays-low");
+    volatile char *g = (volatile char *)(uintptr_t)(low + (uint64_t)grown);
+    for (int i = 0; i < 8; i++)
+        if (g[i] != tag[i]) fail("mremap-move-data");
+    if (sys6(215, grown, 65536, 0, 0, 0, 0) != 0) fail("mremap-unmap");
 
     if (sys6(215, 0x400000, 16384, 0, 0, 0, 0) != 0) fail("munmap");
     put("PASS low4g\n");
