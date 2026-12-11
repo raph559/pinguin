@@ -208,7 +208,11 @@ class VulkanTests(unittest.TestCase):
             width, height = struct.unpack(">II", data[16:24])
             idat = data.index(b"IDAT")
             size = struct.unpack(">I", data[idat - 4:idat])[0]
-            self.assertEqual(len(zlib.decompress(data[idat + 4:idat + 4 + size])), (width * 4 + 1) * height)
+            raw = zlib.decompress(data[idat + 4:idat + 4 + size])
+            row = width * 4 + 1
+            self.assertEqual(len(raw), row * height)
+            # Opaque: a viewer lays a picture with the game's alpha over white, which washed the last pass out.
+            self.assertTrue(all(raw[y * row + 1:(y + 1) * row][3::4] == b"\xff" * width for y in range(height)))
 
     def test_the_last_frame_shown_from_the_gpu_is_in_the_x_window_too(self):
         # The app shows the X screen again when no frame came for a while; the window behind other windows must not be

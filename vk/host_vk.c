@@ -1558,28 +1558,29 @@ static void dump_convert(const struct dump_copy *d, uint8_t *out) {
     }
     for (size_t i = 0; i < n; i++) {
         uint8_t *o = out + i * 4;
-        o[3] = 255;
         switch (d->format) {
         case 37: case 43: memcpy(o, in + i * 4, 4); break;
-        case 44: case 50: o[0] = in[i * 4 + 2], o[1] = in[i * 4 + 1], o[2] = in[i * 4], o[3] = in[i * 4 + 3]; break;
+        case 44: case 50: o[0] = in[i * 4 + 2], o[1] = in[i * 4 + 1], o[2] = in[i * 4]; break;
         case 9: o[0] = o[1] = o[2] = in[i]; break;
         case 16: o[0] = in[i * 2], o[1] = in[i * 2 + 1], o[2] = 0; break;
         case 64: { uint32_t u; memcpy(&u, in + i * 4, 4);
                    o[0] = unit((u & 1023) / 1023.0f), o[1] = unit(((u >> 10) & 1023) / 1023.0f);
-                   o[2] = unit(((u >> 20) & 1023) / 1023.0f), o[3] = unit((u >> 30) / 3.0f); break; }
+                   o[2] = unit(((u >> 20) & 1023) / 1023.0f); break; }
         case 122: { uint32_t u; memcpy(&u, in + i * 4, 4);
                     o[0] = tone(small_float(u & 0x7ff, 6)), o[1] = tone(small_float((u >> 11) & 0x7ff, 6));
                     o[2] = tone(small_float(u >> 22, 5)); break; }
         case 76: { uint16_t u; memcpy(&u, in + i * 2, 2); o[0] = o[1] = o[2] = tone(half_to_float(u)); break; }
         case 83: { uint16_t u[2]; memcpy(u, in + i * 4, 4); o[0] = tone(half_to_float(u[0])), o[1] = tone(half_to_float(u[1])), o[2] = 0; break; }
         case 100: { float v; memcpy(&v, in + i * 4, 4); o[0] = o[1] = o[2] = tone(v); break; }
-        case 91: { uint16_t u[4]; memcpy(u, in + i * 8, 8); for (int c = 0; c < 4; c++) o[c] = (uint8_t)(u[c] >> 8); break; }
+        case 91: { uint16_t u[4]; memcpy(u, in + i * 8, 8); for (int c = 0; c < 3; c++) o[c] = (uint8_t)(u[c] >> 8); break; }
         case 97: { uint16_t u[4]; memcpy(u, in + i * 8, 8);
                    for (int c = 0; c < 3; c++) o[c] = tone(half_to_float(u[c]));
-                   o[3] = unit(half_to_float(u[3])); break; }
-        case 109: { float v[4]; memcpy(v, in + i * 16, 16); for (int c = 0; c < 3; c++) o[c] = tone(v[c]); o[3] = unit(v[3]); break; }
+                   break; }
+        case 109: { float v[4]; memcpy(v, in + i * 16, 16); for (int c = 0; c < 3; c++) o[c] = tone(v[c]);
+                    break; }
         default: o[0] = o[1] = o[2] = 0;
         }
+        o[3] = 255;  // alpha is often not coverage (here a blend factor); viewers would lay the picture over white
     }
 }
 
