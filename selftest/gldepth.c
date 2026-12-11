@@ -146,6 +146,7 @@ static int rest(void *x11, void *display, XID window, unsigned width, unsigned h
 }
 
 #define GL_SAMPLES_PASSED 0x8914
+#define GL_QUERY_RESULT 0x8866
 #define GL_QUERY_RESULT_AVAILABLE 0x8867
 
 static int queries(void *display, XID window, unsigned width, unsigned height) {
@@ -160,7 +161,7 @@ static int queries(void *display, XID window, unsigned width, unsigned height) {
     LOAD(gl, void, glEndQuery, unsigned);
     LOAD(gl, void, glGetQueryObjectuiv, unsigned, unsigned, unsigned *);
     LOAD(gl, void, glXSwapBuffers, void *, XID);
-    unsigned ids[120], available = 0;
+    unsigned ids[120], available = 0, read_back = 0;
     glGenQueries(120, ids);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
@@ -176,13 +177,18 @@ static int queries(void *display, XID window, unsigned width, unsigned height) {
         unsigned ready = 0;
         glGetQueryObjectuiv(ids[frame], GL_QUERY_RESULT_AVAILABLE, &ready);
         available += ready != 0;
+        if (frame >= 2) {
+            unsigned samples = 0;
+            glGetQueryObjectuiv(ids[frame - 2], GL_QUERY_RESULT, &samples);
+            if (samples > 0) read_back++;
+        }
         square(-0.6f, 1, 1);
         glXSwapBuffers(display, window);
         usleep(16000);
     }
     sleep(3);  // a report of the host's comes in between
-    printf("gldepth: 120 frames with a query each, %u results there at once\n", available);
-    return 0;
+    printf("gldepth: 120 frames with a query each, %u results there at once, %u read back\n", available, read_back);
+    return read_back == 118 ? 0 : 1;
 }
 
 int main(int argc, char **argv) {

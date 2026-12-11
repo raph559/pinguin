@@ -1,6 +1,7 @@
 import ctypes as C
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -218,12 +219,14 @@ class VulkanTests(unittest.TestCase):
         # pinguin_vk_call_report (PINGUIN_TEST_VK_CALLS): a pass that starts again on what the pass before stored is
         # counted under what came between; gldepth "queries" reads a query's result in the middle of each frame.
         # With Pinguin's Mesa in the root (tools/mesa/build-mesa.sh --release, as the app ships it), a poll of a query
-        # whose batch is still being recorded does not flush (patch 0018): no pass starts again in a new command buffer.
+        # whose batch is still being recorded does not flush (patch 0018) and single-span queries are read directly
+        # from the pool without vkCmdCopyQueryPoolResults (patch 0019): no pass starts again and no query copies run.
         bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
         mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
                 "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"] if bundled else []
         said = self.gldepth(["PINGUIN_VK_STATS=1", *mesa], ["queries"], b"gldepth: 120 frames",
                             {"PINGUIN_TEST_VK_CALLS": "1"})
+        self.assertIn("118 read back", said)
         drawing = [line for line in said.splitlines() if "dynamic passes" in line]
         self.assertTrue(drawing, said[-3000:])
         print("\n".join(drawing[-2:]))
@@ -231,6 +234,13 @@ class VulkanTests(unittest.TestCase):
                  "after a new command buffer 0," not in line]
         if bundled:
             self.assertFalse(again, "\n".join(drawing))  # the line says nothing when no pass started again
+            self.assertTrue(any("draws 0," not in line for line in drawing), "\n".join(drawing))
+            for line in drawing:
+                m = re.search(r"copies (\d+)(?: \(buffer (\d+), buffer to image (\d+), image (\d+), image to buffer (\d+)\))?", line)
+                self.assertIsNotNone(m, line)
+                total = int(m.group(1))
+                other = sum(int(m.group(i)) for i in range(2, 6)) if m.group(2) is not None else 0
+                self.assertEqual(total, other, line)  # no vkCmdCopyQueryPoolResults
         else:
             self.assertTrue(again, "\n".join(drawing))  # upstream zink flushes at each poll
 

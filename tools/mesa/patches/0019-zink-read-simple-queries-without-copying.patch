@@ -1,0 +1,119 @@
+zink: read single-span queries directly from the query pool
+
+Every occlusion or timestamp query used to copy its 64-bit result into a QBO
+buffer with vkCmdCopyQueryPoolResults at end of frame (suspend_query /
+zink_query_sync) or before reading. On KosmicKrisp each vkCmdCopyQueryPoolResults
+opens a compute pass with three pipeline barriers just to copy one uint64_t that
+vkGetQueryPoolResults can already read directly from CPU-mapped pool memory
+(Rocket League recorded ~26 query copies per frame).
+
+Skip update_qbo on suspend/sync for completed single-span, single-result queries
+that have not already accumulated into a QBO, and read them directly with
+vkGetQueryPoolResults in zink_get_query_result (preserving bool conversion and
+thread-safe waiting for flushed threaded-context queries). Queries that span
+passes/batches, conditional rendering, and query-buffer reads still populate
+their QBOs on demand via needs_update.
+
+--- a/src/gallium/drivers/zink/zink_query.c
++++ b/src/gallium/drivers/zink/zink_query.c
+@@ -366,6 +366,18 @@
+ }
+ 
+ static bool
++can_read_pool_directly(struct zink_query *q)
++{
++   return !q->active && !q->suspended &&
++          q->buffer_count == 1 && q->curr_qbo && q->curr_qbo->num_results == 0 &&
++          get_num_starts(q) == 1 && get_num_queries(q) == 1 &&
++          get_num_results(q) == 1 &&
++          q->type != PIPE_QUERY_TIME_ELAPSED &&
++          !(q->type == PIPE_QUERY_PIPELINE_STATISTICS_SINGLE &&
++            q->index == PIPE_STAT_QUERY_IA_VERTICES);
++}
++
++static bool
+ qbo_append(struct pipe_screen *screen, struct zink_query *query)
+ {
+    if (query->curr_qbo && query->curr_qbo->list.next)
+@@ -977,6 +989,7 @@
+ 
+    /* drop all past results */
+    reset_qbo(query);
++   query->needs_update = false;
+    query->unflushed_polls = 0;
+ 
+    if (query->type < PIPE_QUERY_DRIVER_SPECIFIC && query->vkqtype == VK_QUERY_TYPE_OCCLUSION)
+@@ -1155,6 +1168,55 @@
+        query->unflushed_polls++ < NOWAIT_UNFLUSHED_POLLS)
+       return false;
+ 
++   /* Single-span queries can be read straight from the VkQueryPool without
++    * emitting vkCmdCopyQueryPoolResults into a QBO (which ends the render pass
++    * and adds compute copies and barriers on KosmicKrisp).
++    */
++   if (can_read_pool_directly(query)) {
++      if (zink_batch_usage_is_unflushed(query->batch_uses)) {
++         if (!threaded_query(q)->flushed)
++            pctx->flush(pctx, NULL, 0);
++         if (!wait)
++            return false;
++      }
++      if (wait) {
++         struct zink_batch_usage *u = p_atomic_read(&query->batch_uses);
++         if (zink_batch_usage_exists(u)) {
++            if (!threaded_query(q)->flushed) {
++               zink_batch_usage_wait(ctx, u, u->submit_count);
++            } else {
++               uint32_t submit_count = p_atomic_read(&u->submit_count);
++               if (p_atomic_read(&u->unflushed)) {
++                  mtx_lock(&u->mtx);
++                  while (u->unflushed && (uint32_t)(u->submit_count - submit_count) <= 1)
++                     cnd_wait(&u->flush, &u->mtx);
++                  mtx_unlock(&u->mtx);
++               }
++               uint32_t batch_id = p_atomic_read(&u->usage);
++               if (batch_id && (uint32_t)(p_atomic_read(&u->submit_count) - submit_count) <= 1)
++                  zink_screen_timeline_wait(screen, batch_id, OS_TIMEOUT_INFINITE);
++            }
++         }
++      }
++      struct zink_query_start *start = util_dynarray_top_ptr(&query->starts, struct zink_query_start);
++      uint64_t val = 0;
++      VkQueryResultFlags flags = VK_QUERY_RESULT_64_BIT | (wait ? VK_QUERY_RESULT_WAIT_BIT : 0);
++      VkResult ret = VKCTX(GetQueryPoolResults)(screen->dev, start->vkq[0]->pool->query_pool,
++                                                start->vkq[0]->query_id, 1, sizeof(val), &val,
++                                                sizeof(val), flags);
++      if (ret != VK_SUCCESS)
++         return false;
++      util_query_clear_result(result, query->type);
++      if (is_bool_query(query))
++         result->b = val != 0;
++      else {
++         if (is_time_query(query))
++            timestamp_to_nanoseconds(screen, &val);
++         result->u64 = val;
++      }
++      return true;
++   }
++
+    if (query->needs_update) {
+       assert(!ctx->tc || !threaded_query(q)->flushed);
+       update_qbo(ctx, query);
+@@ -1195,7 +1257,7 @@
+    /* if a query isn't active here then we don't need to reactivate it on the next batch */
+    if (query->active && !is_time_query(query))
+       end_query(ctx, query);
+-   if (query->needs_update && !ctx->in_rp)
++   if (query->needs_update && !ctx->in_rp && !can_read_pool_directly(query))
+       update_qbo(ctx, query);
+ }
+ 
+@@ -1323,7 +1385,7 @@
+ void
+ zink_query_sync(struct zink_context *ctx, struct zink_query *query)
+ {
+-   if (query->needs_update)
++   if (query->needs_update && !can_read_pool_directly(query))
+       update_qbo(ctx, query);
+ }
+ 
