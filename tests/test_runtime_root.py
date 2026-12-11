@@ -107,6 +107,97 @@ class RuntimeRootTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("bin/gone", result.stderr)
 
+    def test_adds_missing_i386_and_x86_64_libraries(self):
+        manifest = MANIFEST + "./lib/i386-linux-gnu type=dir\n"
+        extra = Path(self.dir.name) / "extra"
+        for arch, lib, body in (("x86_64-linux-gnu", "libGLU.so.1.3.1", "glu64"),
+                                ("i386-linux-gnu", "libopenal.so.1.24.0", "al32")):
+            d = extra / "usr/lib" / arch
+            d.mkdir(parents=True)
+            (d / lib).write_text(body)
+            os.symlink(lib, d / lib.rsplit(".", 2)[0])
+            # Core runtime and thunked graphics libraries are never overlaid.
+            (d / "libGL.so.1").write_text("badgl")
+            (d / "libvulkan.so.1").write_text("badvk")
+            (d / "libc.so.6").write_text("badc")
+        result = self.assemble(manifest, extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("added 4:", result.stdout)
+        self.assertEqual((self.root / "usr/lib/x86_64-linux-gnu/libGLU.so.1").read_text(), "glu64")
+        self.assertEqual((self.root / "usr/lib/i386-linux-gnu/libopenal.so.1").read_text(), "al32")
+        for bad in ("libGL.so.1", "libvulkan.so.1", "libc.so.6"):
+            self.assertFalse((self.root / "usr/lib/i386-linux-gnu" / bad).exists())
+
+    def test_adds_scout_legacy_libraries_without_overwriting_runtime(self):
+        manifest = (MANIFEST +
+                    "./lib/i386-linux-gnu type=dir\n"
+                    "./lib/i386-linux-gnu/libdemo.so.1.9 type=file mode=644 size=4\n"
+                    "./lib/i386-linux-gnu/libdemo.so.1 type=link link=libdemo.so.1.9\n")
+        (self.platform / "files/lib/i386-linux-gnu").mkdir(parents=True, exist_ok=True)
+        (self.platform / "files/lib/i386-linux-gnu/libdemo.so.1.9").write_text("rt4!")
+
+        extra = Path(self.dir.name) / "extra"
+        (extra / "usr/lib/x86_64-linux-gnu").mkdir(parents=True)
+        (extra / "usr/lib/x86_64-linux-gnu/libGLU.so.1.3.1").write_text("glu-extra64")
+        os.symlink("libGLU.so.1.3.1", extra / "usr/lib/x86_64-linux-gnu/libGLU.so.1")
+
+        scout = Path(self.dir.name) / "SteamLinuxRuntime"
+        scout_files = {
+            "steam-runtime/lib/i386-linux-gnu/libssl.so.1.0.0": "ssl32",
+            "steam-runtime/usr/lib/i386-linux-gnu/libSDL2_image-2.0.so.0.800.12": "sdlimg32",
+            "steam-runtime/usr/lib/i386-linux-gnu/libGLU.so.1.3.08004": "glu-scout32",
+            "steam-runtime/usr/lib/i386-linux-gnu/libdemo.so.1.0": "old-demo32",
+            "steam-runtime/usr/lib/i386-linux-gnu/libstdc++.so.6.0.21": "old-cpp32",
+            "steam-runtime/usr/lib/i386-linux-gnu/libvulkan.so.1.3.239": "old-vk32",
+            "steam-runtime/usr/lib/i386-linux-gnu/libnss_files.so.2": "old-nss32",
+            "steam-runtime/usr/lib/x86_64-linux-gnu/libGLU.so.1.3.08004": "glu-scout64",
+            "steam-runtime/usr/lib/x86_64-linux-gnu/libSDL2_image-2.0.so.0.800.12": "sdlimg64",
+        }
+        for rel, body in scout_files.items():
+            p = scout / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body)
+        scout_mtree = """#mtree
+. type=dir
+./steam-runtime/lib/i386-linux-gnu/libssl.so.1.0.0 type=file mode=644 size=5
+./steam-runtime/usr/lib/i386-linux-gnu/libSDL2_image-2.0.so.0 type=link link=libSDL2_image-2.0.so.0.800.12
+./steam-runtime/usr/lib/i386-linux-gnu/libSDL2_image-2.0.so.0.800.12 type=file mode=644 size=8
+./steam-runtime/usr/lib/i386-linux-gnu/libGLU.so.1 type=link link=libGLU.so.1.3.08004
+./steam-runtime/usr/lib/i386-linux-gnu/libGLU.so.1.3.08004 type=file mode=644 size=11
+./steam-runtime/usr/lib/i386-linux-gnu/libdemo.so.1 type=link link=libdemo.so.1.0
+./steam-runtime/usr/lib/i386-linux-gnu/libdemo.so.1.0 type=file mode=644 size=10
+./steam-runtime/usr/lib/i386-linux-gnu/libstdc++.so.6 type=link link=libstdc++.so.6.0.21
+./steam-runtime/usr/lib/i386-linux-gnu/libstdc++.so.6.0.21 type=file mode=644 size=9
+./steam-runtime/usr/lib/i386-linux-gnu/libvulkan.so.1 type=link link=libvulkan.so.1.3.239
+./steam-runtime/usr/lib/i386-linux-gnu/libvulkan.so.1.3.239 type=file mode=644 size=8
+./steam-runtime/usr/lib/i386-linux-gnu/libnss_files.so.2 type=file mode=644 size=9
+./steam-runtime/usr/lib/x86_64-linux-gnu/libGLU.so.1 type=link link=libGLU.so.1.3.08004
+./steam-runtime/usr/lib/x86_64-linux-gnu/libGLU.so.1.3.08004 type=file mode=644 size=11
+./steam-runtime/usr/lib/x86_64-linux-gnu/libSDL2_image-2.0.so.0 type=link link=libSDL2_image-2.0.so.0.800.12
+./steam-runtime/usr/lib/x86_64-linux-gnu/libSDL2_image-2.0.so.0.800.12 type=file mode=644 size=8
+"""
+        with gzip.open(scout / "mtree.txt.gz", "wt") as out:
+            out.write(scout_mtree)
+
+        result = self.assemble(manifest, extra, scout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("added 2:", result.stdout)
+        # Scout adds: i386 libssl + libSDL2_image (2) + libGLU (2), x86_64 libSDL2_image (2) = 7 entries.
+        self.assertIn("scout 7:", result.stdout)
+        i386 = self.root / "usr/lib/i386-linux-gnu"
+        x64 = self.root / "usr/lib/x86_64-linux-gnu"
+        self.assertEqual((i386 / "libssl.so.1.0.0").read_text(), "ssl32")
+        self.assertEqual((i386 / "libSDL2_image-2.0.so.0").read_text(), "sdlimg32")
+        self.assertEqual((i386 / "libGLU.so.1").read_text(), "glu-scout32")
+        self.assertEqual((i386 / "libdemo.so.1").read_text(), "rt4!")
+        self.assertFalse((i386 / "libdemo.so.1.0").exists())
+        for blocked in ("libstdc++.so.6", "libvulkan.so.1", "libnss_files.so.2"):
+            self.assertFalse((i386 / blocked).exists())
+        # x86_64 libGLU came from extra (Debian trixie) and was not overwritten by scout.
+        self.assertEqual((x64 / "libGLU.so.1").read_text(), "glu-extra64")
+        self.assertFalse((x64 / "libGLU.so.1.3.08004").exists())
+        self.assertEqual((x64 / "libSDL2_image-2.0.so.0").read_text(), "sdlimg64")
+
 
 if __name__ == "__main__":
     unittest.main()

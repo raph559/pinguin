@@ -48,6 +48,9 @@ static NSString *const X86ToolsPath = @"/opt/pinguin/x86root/opt/tests";
 static NSString *const SteamRuntimePath = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4";
 // Steam's record of that runtime's install (app 4183110), with its state.
 static NSString *const SteamRuntimeManifest = @"/home/deck/.local/share/Steam/steamapps/appmanifest_4183110.acf";
+// Steam Linux Runtime 1.0 (scout, app 1070560): legacy i386/x86_64 fallback layer behind runtime 4.
+static NSString *const SteamScoutPath = @"/home/deck/.local/share/Steam/steamapps/common/SteamLinuxRuntime";
+static NSString *const SteamScoutManifest = @"/home/deck/.local/share/Steam/steamapps/appmanifest_1070560.acf";
 // The crash reporter preloaded into x86 programs (selftest/x86crash.c).
 static NSString *const X86CrashPreload = @"FEX_ENV=LD_PRELOAD=/opt/pinguin/x86/crash.so";
 static NSString *const SteamPath = @"/home/deck/.local/share/Steam";
@@ -775,15 +778,24 @@ static void forward_host_stderr(PinguinEngine *engine) {
     if (jit[0]) [self emit:@(jit)];
 }
 
-// The StateFlags of Steam's Linux runtime 4 in its app manifest, or -1 without one.
-static long steam_runtime_state(NSURL *root) {
-    NSString *acf = [NSString stringWithContentsOfFile:[root.path stringByAppendingString:SteamRuntimeManifest]
+// The StateFlags of a Steam app in its app manifest, or -1 without one.
+static long steam_app_state(NSURL *root, NSString *manifest) {
+    NSString *acf = [NSString stringWithContentsOfFile:[root.path stringByAppendingString:manifest]
                                               encoding:NSUTF8StringEncoding error:NULL];
     if (!acf) return -1;
     NSRegularExpression *flags = [NSRegularExpression regularExpressionWithPattern:@"\"StateFlags\"\\s+\"([0-9]+)\""
                                                                            options:0 error:NULL];
     NSTextCheckingResult *match = [flags firstMatchInString:acf options:0 range:NSMakeRange(0, acf.length)];
     return match ? [acf substringWithRange:[match rangeAtIndex:1]].integerValue : -1;
+}
+
+static long steam_runtime_state(NSURL *root) { return steam_app_state(root, SteamRuntimeManifest); }
+
+static uint64_t fnv1a_file(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (NSUInteger i = 0; i < data.length; i++) hash = (hash ^ ((const uint8_t *)data.bytes)[i]) * 0x100000001b3ull;
+    return hash;
 }
 
 // Whether every file of the runtime is in place: fully installed (4), with nothing being written, checked or found
@@ -818,12 +830,17 @@ static BOOL steam_runtime_complete(long flags) {
     [self emit:[NSString stringWithFormat:@"x86 libraries from %@", platform]];
     NSString *dir = [root.path stringByAppendingString:rootfs];
     NSString *stamp = [dir stringByAppendingPathComponent:@".assembled"];
-    // What it was made from: the platform, and the libraries of Pinguin's x86 root (its loader cache lists them).
+    // What it was made from: the platform, Pinguin's x86 root, and Steam Linux Runtime 1.0 (scout, 1070560) if ready.
     NSString *extra = [root.path stringByAppendingString:X86RootPath];
-    NSData *cache = [NSData dataWithContentsOfFile:[extra stringByAppendingString:@"/etc/ld.so.cache"]];
-    uint64_t hash = 0xcbf29ce484222325ull;  // FNV-1a
-    for (NSUInteger i = 0; i < cache.length; i++) hash = (hash ^ ((const uint8_t *)cache.bytes)[i]) * 0x100000001b3ull;
-    NSString *made = [NSString stringWithFormat:@"%@ x86root %016llx", platform, (unsigned long long)hash];
+    uint64_t hash = fnv1a_file([extra stringByAppendingString:@"/etc/ld.so.cache"]);
+    NSString *scoutDir = [root.path stringByAppendingString:SteamScoutPath];
+    NSString *scoutMtree = [scoutDir stringByAppendingPathComponent:@"mtree.txt.gz"];
+    BOOL hasScout = steam_runtime_complete(steam_app_state(root, SteamScoutManifest)) &&
+                    [files fileExistsAtPath:scoutMtree];
+    NSString *made = hasScout
+        ? [NSString stringWithFormat:@"%@ x86root %016llx scout %016llx", platform, (unsigned long long)hash,
+                                     (unsigned long long)fnv1a_file(scoutMtree)]
+        : [NSString stringWithFormat:@"%@ x86root %016llx", platform, (unsigned long long)hash];
     if ([[NSString stringWithContentsOfFile:stamp encoding:NSUTF8StringEncoding error:NULL] isEqualToString:made]) {
         [self emit:@"x86 root: already assembled"];
         return YES;
@@ -841,7 +858,8 @@ static BOOL steam_runtime_complete(long flags) {
         [self emit:[NSString stringWithFormat:@"FAIL x86 root: %s", error]];
         return NO;
     }
-    // Games made for Steam's older runtime link a few libraries runtime 4 left out; Pinguin's x86 root has some.
+    // Games made for Steam's older runtime link libraries runtime 4 left out: first Pinguin's x86 root (Debian trixie),
+    // then Steam Linux Runtime 1.0 (scout, app 1070560) in both x86_64 and i386 when installed.
     char added[2048];
     int count = runtime_root_add_missing(extra.fileSystemRepresentation, fresh.fileSystemRepresentation, added,
                                          sizeof(added), error, sizeof(error));
@@ -850,6 +868,18 @@ static BOOL steam_runtime_complete(long flags) {
         return NO;
     }
     if (count) [self emit:[NSString stringWithFormat:@"x86 root: %d libraries from Pinguin's x86 root: %s", count, added]];
+    if (hasScout) {
+        int scoutCount = runtime_root_add_scout_missing(scoutDir.fileSystemRepresentation,
+                                                        fresh.fileSystemRepresentation, added, sizeof(added), error,
+                                                        sizeof(error));
+        if (scoutCount < 0) {
+            [self emit:[NSString stringWithFormat:@"WARN x86 root: scout fallback skipped (%s)", error]];
+            made = [NSString stringWithFormat:@"%@ x86root %016llx", platform, (unsigned long long)hash];
+        } else if (scoutCount) {
+            [self emit:[NSString stringWithFormat:@"x86 root: %d legacy libraries from SteamLinuxRuntime (scout): %s",
+                                                  scoutCount, added]];
+        }
+    }
     NSError *problem = nil;
     if (![made writeToFile:[fresh stringByAppendingPathComponent:@".assembled"] atomically:NO
                       encoding:NSUTF8StringEncoding error:&problem] ||
