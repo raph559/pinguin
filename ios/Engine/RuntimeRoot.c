@@ -290,6 +290,18 @@ static void free_scout_items(scout_item *items, size_t n) {
     free(items);
 }
 
+// Scout's libnss3 opens these modules at runtime. Keep the matching integrity files beside them.
+// No other subtrees (in particular old glibc modules and graphics drivers) belong in this fallback.
+static bool scout_nss_module(const char *name) {
+    static const char *const files[] = {
+        "libsoftokn3.so", "libsoftokn3.chk", "libfreebl3.so", "libfreebl3.chk", "libfreeblpriv3.so",
+        "libfreeblpriv3.chk", "libnssdbm3.so", "libnssdbm3.chk", "libnssckbi.so",
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        if (!strcmp(name, files[i])) return true;
+    return false;
+}
+
 int runtime_root_add_scout_missing(const char *scout, const char *dest, char *added, size_t added_cap, char *error,
                                    size_t cap) {
     if (added_cap) added[0] = 0;
@@ -299,10 +311,14 @@ int runtime_root_add_scout_missing(const char *scout, const char *dest, char *ad
     if (!in) return fail(error, cap, "cannot open %s", manifest);
 
     bool has_dest[2] = {false, false};
+    bool needs_nss[2] = {false, false};
     for (unsigned a = 0; a < 2; a++) {
         struct stat st;
         snprintf(to, sizeof(to), "%s/%s", dest, MULTIARCH_DIRS[a]);
-        has_dest[a] = !stat(to, &st) && S_ISDIR(st.st_mode);
+        has_dest[a] = !lstat(to, &st) && S_ISDIR(st.st_mode);
+        // A runtime that supplies NSS already has its own modules, sometimes directly in the library directory.
+        snprintf(to, sizeof(to), "%s/%s/libnss3.so", dest, MULTIARCH_DIRS[a]);
+        needs_nss[a] = lstat(to, &st) && errno == ENOENT;
     }
 
     static const struct { const char *prefix; unsigned arch; } prefixes[] = {
@@ -340,14 +356,18 @@ int runtime_root_add_scout_missing(const char *scout, const char *dest, char *ad
                 break;
             }
         }
-        if (arch >= 2 || !has_dest[arch] || !name || strchr(name, '/')) continue;
+        if (arch >= 2 || !has_dest[arch] || !name) continue;
+        bool module = needs_nss[arch] && !strncmp(name, "nss/", 4) && scout_nss_module(name + 4);
         const char *so = strstr(name, ".so");
-        if (strncmp(name, "lib", 3) || !so || is_core_runtime_lib(name)) continue;
+        if (module) {
+            if (strcmp(type, "file")) continue;
+        } else if (strchr(name, '/') || strncmp(name, "lib", 3) || !so || is_core_runtime_lib(name)) continue;
 
         // Pass 1: decide against DEST before writing anything so symlinks and their versioned target files match.
-        size_t key = major_key_len(name, so);
         struct stat st;
-        snprintf(to, sizeof(to), "%s/%s/%.*s", dest, MULTIARCH_DIRS[arch], (int)key, name);
+        const char *base = module ? name + 4 : name;
+        size_t key = module ? strlen(base) : major_key_len(name, so);
+        snprintf(to, sizeof(to), "%s/%s/%.*s", dest, MULTIARCH_DIRS[arch], (int)key, base);
         if (!lstat(to, &st)) continue;
         snprintf(to, sizeof(to), "%s/%s/%s", dest, MULTIARCH_DIRS[arch], name);
         if (!lstat(to, &st)) continue;
@@ -405,7 +425,17 @@ int runtime_root_add_scout_missing(const char *scout, const char *dest, char *ad
     for (size_t i = 0; i < nitems; i++) {
         const scout_item *it = &items[i];
         struct stat st;
-        snprintf(to, sizeof(to), "%s/%s/%s", dest, MULTIARCH_DIRS[it->arch], it->name);
+        bool module = !strncmp(it->name, "nss/", 4);
+        if (module) {
+            int n = snprintf(to, sizeof(to), "%s/%s/nss", dest, MULTIARCH_DIRS[it->arch]);
+            if (n < 0 || n >= (int)sizeof(to) || (mkdir(to, 0755) && errno != EEXIST) ||
+                lstat(to, &st) || !S_ISDIR(st.st_mode)) {
+                count = fail(error, cap, "cannot create NSS directory %s", to);
+                break;
+            }
+        }
+        int n = snprintf(to, sizeof(to), "%s/%s/%s", dest, MULTIARCH_DIRS[it->arch], it->name);
+        if (n < 0 || n >= (int)sizeof(to)) { count = fail(error, cap, "library path too long"); break; }
         if (!lstat(to, &st)) continue;
         if (it->is_link) {
             if (symlink(it->src, to)) {
@@ -415,6 +445,15 @@ int runtime_root_add_scout_missing(const char *scout, const char *dest, char *ad
         } else {
             if (place_file(it->src, to, &unused) || chmod(to, it->mode)) {
                 count = fail(error, cap, "file %s from %s: %s", it->name, it->src, strerror(errno));
+                break;
+            }
+        }
+        if (module) {
+            // A bare dlopen("libsoftokn3.so") searches the multiarch directory. The runtime 4 loader cache
+            // has no entries for Scout's nss/ directory. A relative link also works inside FEX's guest root.
+            snprintf(to, sizeof(to), "%s/%s/%s", dest, MULTIARCH_DIRS[it->arch], it->name + 4);
+            if (symlink(it->name, to) && errno != EEXIST) {
+                count = fail(error, cap, "link %s: %s", it->name, strerror(errno));
                 break;
             }
         }

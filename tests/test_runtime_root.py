@@ -128,6 +128,54 @@ class RuntimeRootTests(unittest.TestCase):
         for bad in ("libGL.so.1", "libvulkan.so.1", "libc.so.6"):
             self.assertFalse((self.root / "usr/lib/i386-linux-gnu" / bad).exists())
 
+    def test_scout_nss_modules_follow_the_library_that_loads_them(self):
+        manifest = (MANIFEST + "./lib/i386-linux-gnu type=dir\n"
+                    "./lib/x86_64-linux-gnu/libnss3.so type=file contents=./0b/def-1.bin\n"
+                    "./lib/x86_64-linux-gnu/libsoftokn3.so type=file contents=./0b/def-1.bin\n")
+        scout = Path(self.dir.name) / "scout"
+        scout.mkdir()
+        modules = ["libsoftokn3.so", "libfreebl3.so", "libfreeblpriv3.so", "libnssdbm3.so", "libnssckbi.so",
+                   "libsoftokn3.chk", "libfreebl3.chk", "libfreeblpriv3.chk", "libnssdbm3.chk"]
+        with gzip.open(scout / "mtree.txt.gz", "wt") as out:
+            for arch in ("i386", "x86_64"):
+                base = f"steam-runtime/usr/lib/{arch}-linux-gnu"
+                for name in (["libnss3.so"] + ["nss/" + lib for lib in modules] +
+                             ["nss/libc.so.6", "nss/libnss_files.so.2", "nss/extra/libbad.so", "dri/libdriver.so"]):
+                    source = scout / base / name
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_text(arch + name)
+                    print(f"./{base}/{name} type=file", file=out)
+
+        result = self.assemble(manifest, "-", scout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        i386 = self.root / "usr/lib/i386-linux-gnu"
+        self.assertEqual((i386 / "libnss3.so").read_text(), "i386libnss3.so")
+        for name in modules:
+            self.assertEqual((i386 / "nss" / name).read_text(), "i386nss/" + name)
+            self.assertTrue((i386 / name).samefile(i386 / "nss" / name))
+        self.assertEqual(sorted(p.name for p in (i386 / "nss").iterdir()), sorted(modules))
+        self.assertFalse((i386 / "dri").exists())
+        x64 = self.root / "usr/lib/x86_64-linux-gnu"
+        self.assertEqual((x64 / "libsoftokn3.so").read_text(), "abc")
+        self.assertFalse((x64 / "libsoftokn3.chk").exists())
+        self.assertFalse((x64 / "nss").exists())
+
+    def test_scout_never_writes_through_an_nss_directory_link(self):
+        elsewhere = Path(self.dir.name) / "elsewhere"
+        elsewhere.mkdir()
+        manifest = MANIFEST + f"./lib/x86_64-linux-gnu/nss type=link link={elsewhere}\n"
+        scout = Path(self.dir.name) / "scout"
+        base = "steam-runtime/usr/lib/x86_64-linux-gnu"
+        (scout / base / "nss").mkdir(parents=True)
+        with gzip.open(scout / "mtree.txt.gz", "wt") as out:
+            for name in ("libnss3.so", "nss/libsoftokn3.so"):
+                (scout / base / name).write_text("module")
+                print(f"./{base}/{name} type=file", file=out)
+        result = self.assemble(manifest, "-", scout)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot create NSS directory", result.stderr)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
     def test_adds_scout_legacy_libraries_without_overwriting_runtime(self):
         manifest = (MANIFEST +
                     "./lib/i386-linux-gnu type=dir\n"

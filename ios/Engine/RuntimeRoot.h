@@ -21,7 +21,8 @@ int runtime_root_add_missing(const char *extra, const char *dest, char *added, s
 
 // Adds to DEST/usr/lib/{x86_64,i386}-linux-gnu the legacy libraries from Steam Linux Runtime 1.0 (scout, AppID
 // 1070560) listed in SCOUT/mtree.txt.gz under names DEST lacks: files cloned from SCOUT/steam-runtime/..., links as
-// listed, never replacing core glibc/C++/graphics libraries or any SONAME already in DEST. Returns how many, or -1
-// with a message in `error`.
+// listed, never replacing core glibc/C++/graphics libraries or any SONAME already in DEST. When supplying NSS,
+// include its modules and integrity files in nss/ and link them into the loader's search path.
+// Returns how many entries were added from the manifest, or -1 with a message in `error`.
 int runtime_root_add_scout_missing(const char *scout, const char *dest, char *added, size_t added_cap, char *error,
                                    size_t cap);

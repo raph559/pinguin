@@ -865,8 +865,9 @@ static BOOL steam_runtime_complete(long flags) {
     NSString *scoutMtree = [scoutDir stringByAppendingPathComponent:@"mtree.txt.gz"];
     BOOL hasScout = steam_runtime_complete(steam_app_state(root, SteamScoutManifest)) &&
                     [files fileExistsAtPath:scoutMtree];
+    // Rebuild roots assembled before the Scout fallback included NSS modules, even with unchanged manifests.
     NSString *made = hasScout
-        ? [NSString stringWithFormat:@"%@ x86root %016llx scout %016llx", platform, (unsigned long long)hash,
+        ? [NSString stringWithFormat:@"%@ x86root %016llx scout-v2 %016llx", platform, (unsigned long long)hash,
                                      (unsigned long long)fnv1a_file(scoutMtree)]
         : [NSString stringWithFormat:@"%@ x86root %016llx", platform, (unsigned long long)hash];
     if ([[NSString stringWithContentsOfFile:stamp encoding:NSUTF8StringEncoding error:NULL] isEqualToString:made]) {

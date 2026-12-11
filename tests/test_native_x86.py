@@ -1,28 +1,35 @@
 """x86 programs under FEX, in the phone's conditions: 16 KiB pages and the low 4 GiB aperture (the host keeps that
-range empty, as iOS does). The programs are tests/x86 (freestanding, built by the Makefile); FEX and FEXServer come
-from tools/fex/build-fex.sh's cache and are copied into the guest root. FEXServer runs as the app runs it, a process
-of its own in the session."""
+range empty, as iOS does). The Makefile builds the freestanding tests/x86 probes. The NSS probe links to the
+cached runtime's libc. FEX and FEXServer come from tools/fex/build-fex.sh's cache and are copied into the guest
+root. FEXServer runs as the app runs it, a process of its own in the session."""
+import gzip
 import os
 import shutil
+import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 
-from native_helpers import BUILD, ROOT, build
+from native_helpers import BUILD, NATIVE, ROOT, SYSROOT, build
 from test_native_x11 import pinguin_linux
 
 FEX = Path(os.environ.get("PINGUIN_FEX", Path.home() / ".cache/pinguin/fex-pinguin-192"))
 PHONE = {"PINGUIN_NATIVE_PAGE_SIZE": "16384", "PINGUIN_NATIVE_EMULATE_LOW4G": "1"}
+CACHE = Path.home() / ".cache/pinguin"
+STEAMRT = CACHE / "downloads/slr4/assembled/usr/lib/i386-linux-gnu"
+SCOUT = CACHE / "steamroot/home/deck/.local/share/Steam/ubuntu12_32/steam-runtime.tar.xz"
 
 
-def under_fex(command, until, timeout=240):
+def under_fex(command, until, timeout=240, env=()):
     """Runs `command` (a shell command line) beside FEXServer; returns the output once a line holds `until` (or one of
     them, given a tuple)."""
     until = until if isinstance(until, tuple) else (until,)
     session = pinguin_linux([["/tmp/pinguin-fex/FEXServer", "-f", "-p", "20"],
                              ["/bin/sh", "-c", "sleep 3; export LD_LIBRARY_PATH=/tmp/pinguin-fex/usr/lib; " + command]],
-                            host_env={**os.environ, **PHONE})
+                            env=env, host_env={**os.environ, **PHONE})
     output = []
     reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
     reader.start()
@@ -34,6 +41,7 @@ def under_fex(command, until, timeout=240):
         session.terminate()
         session.wait(timeout=30)
         reader.join(timeout=5)
+        session.stdout.close()
     return b"".join(output).decode(errors="replace")
 
 
@@ -64,6 +72,49 @@ class X86Tests(unittest.TestCase):
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/filemap32 '/tmp/pinguin-fex/Tomb Raider/bin/icudtl.dat';"
                          " true", (b"filemap32: ok", b"filemap32: done", b"filemap32: no"))
         self.assertIn("filemap32: ok", said, said[-3000:])
+
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and SCOUT.is_file(), "no cached Steam runtimes")
+    def test_a_32_bit_program_can_load_nss(self):
+        # A small root with the real i386 loader and libc from runtime 4, and NSS from Steam's scout archive.
+        # The program loads the module by name, without an extra search path or a prebuilt loader cache.
+        target = ROOT / "tmp/pinguin-fex"
+        with tempfile.TemporaryDirectory() as work:
+            tool = Path(work) / "runtime-root"
+            subprocess.run(["cc", "-DRUNTIME_ROOT_TOOL", "-o", tool, NATIVE / "ios/Engine/RuntimeRoot.c", "-lz"],
+                           check=True)
+            platform = Path(work) / "platform"
+            libs = platform / "files/lib/i386-linux-gnu"
+            libs.mkdir(parents=True)
+            with gzip.open(platform / "usr-mtree.txt.gz", "wt") as out:
+                for name in ("ld-linux.so.2", "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0",
+                             "librt.so.1", "libsqlite3.so.0", "libz.so.1", "libgcc_s.so.1"):
+                    shutil.copy(STEAMRT / name, libs / name)
+                    print(f"./lib/i386-linux-gnu/{name} type=file mode=755", file=out)
+            prefix = "steam-runtime/usr/lib/i386-linux-gnu/"
+            with tarfile.open(SCOUT, "r|xz") as archive, gzip.open(Path(work) / "mtree.txt.gz", "wt") as out:
+                for member in archive:
+                    if not member.isfile() or not member.name.startswith(prefix):
+                        continue
+                    name = member.name[len(prefix):]
+                    if name not in ("libnss3.so", "libnssutil3.so", "libnspr4.so", "libplc4.so", "libplds4.so") and \
+                            not (name.startswith("nss/") and name.count("/") == 1):
+                        continue
+                    dest = Path(work) / member.name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(archive.extractfile(member).read())
+                    print(f"./{member.name} type=file", file=out)
+            subprocess.run([tool, platform, target / "root", "-", work], check=True)
+            linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
+            subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-no-pie",
+                            "-Wl,--dynamic-linker=/lib/i386-linux-gnu/ld-linux.so.2", "-o", target / "nss32",
+                            NATIVE / "tests/fixtures/nss32.c", libs / "libc.so.6"], check=True)
+        database = target / "nssdb"
+        database.mkdir()
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/nss32; echo nss32-finished",
+                         (b"nss32: ", b"nss32-finished"), env=["FEX_ROOTFS=/tmp/pinguin-fex/root"])
+        self.assertIn("nss32: ok", said, said[-3000:])
+        for name in ("cert9.db", "key4.db"):
+            self.assertGreater((database / name).stat().st_size, 0)
 
 
 if __name__ == "__main__":
