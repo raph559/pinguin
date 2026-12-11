@@ -339,6 +339,8 @@ int main(int argc, char **argv) {
     // PINGUIN_TEST_SLOW_HOSTCALLS=1: every call leaves translated code, as before the fast ones.
     if (vk && !getenv("PINGUIN_TEST_SLOW_HOSTCALLS")) pinguin_native_set_fast_hostcalls(pinguin_vk_fast_hostcalls(), gpu_count);
     if (getenv("PINGUIN_TEST_PRESENTER")) pinguin_native_set_presenter(count_frame, NULL);
+    // PINGUIN_TEST_DUMP_FRAME=<directory>: dumps the second frame shown from the GPU there (pinguin_native_dump_frame).
+    if (getenv("PINGUIN_TEST_DUMP_FRAME")) pinguin_native_dump_frame(getenv("PINGUIN_TEST_DUMP_FRAME"));
     if (getenv("PINGUIN_TEST_GPU_PAUSE")) {
         pinguin_native_set_gpu_paused(1);
         pthread_t resumer;

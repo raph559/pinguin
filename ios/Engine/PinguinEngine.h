@@ -258,6 +258,10 @@ typedef NS_OPTIONS(NSUInteger, PinguinBenchSettings) {
 - (NSString *)takeAutorun;
 // Logs every guest process and thread with the syscall it is in (to the open log).
 - (void)dumpState;
+// Dumps the next frame a Vulkan or OpenGL game shows (pinguin_native_dump_frame): each render pass's attachments as PNG
+// files, and frame.txt with the passes in order, in Application Support/Pinguin/FrameDumps/<date and time>. The folder's
+// path, or nil when a dump is already under way; the log says when it is written ("frame dump: ...").
+- (NSString *)dumpNextFrame;
 // Writes a line from the app shell to the open log.
 - (void)record:(NSString *)line;
 @end

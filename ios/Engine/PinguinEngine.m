@@ -338,8 +338,59 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
     NSMutableDictionary<NSString *, void (^)(int)> *_guestUnixServers;  // listenGuestUnixPath's accept blocks
 }
 
+// The engine's own messages from the host side (host_vk.c's GPU features, host_darwin.c's code memory,
+// pinguin_log(NULL, ...), Mesa's and KosmicKrisp's warnings) are written to the app's stderr, which no log reads on
+// iOS. stderr goes through a pipe once a process: every line still reaches the original stderr (Xcode's console), and
+// those that start with "PINGUIN ", "vulkan:" or "MESA" also reach the session log, 50 a second at most. Others,
+// NSLog's included, are not forwarded: a line the app's log handler printed again could otherwise come back forever.
+static void forward_host_stderr(PinguinEngine *engine) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        int fds[2];
+        if (pipe(fds)) return;
+        int original = dup(STDERR_FILENO);
+        if (original < 0 || dup2(fds[1], STDERR_FILENO) < 0) {
+            close(fds[0]);
+            close(fds[1]);
+            if (original >= 0) close(original);
+            return;
+        }
+        close(fds[1]);
+        int reading = fds[0];  // a block cannot capture the array
+        setvbuf(stderr, NULL, _IOLBF, 0);
+        __weak PinguinEngine *weak = engine;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            FILE *in = fdopen(reading, "r");
+            char buffer[2048];
+            uint64_t second = 0, sent = 0, dropped = 0;
+            while (in && fgets(buffer, sizeof(buffer), in)) {
+                size_t n = strlen(buffer);
+                ssize_t ignored = write(original, buffer, n);
+                (void)ignored;
+                bool ours = !strncmp(buffer, "PINGUIN ", 8) || !strncmp(buffer, "vulkan:", 7) || !strncmp(buffer, "MESA", 4);
+                if (!ours) continue;
+                uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000000u;
+                if (now != second) {
+                    PinguinEngine *e = dropped ? weak : nil;
+                    if (e) [e emit:[NSString stringWithFormat:@"host messages: %llu more not logged in a second",
+                                                              (unsigned long long)dropped]];
+                    second = now;
+                    sent = dropped = 0;
+                }
+                if (++sent > 50) { dropped++; continue; }
+                while (n && (buffer[n - 1] == '\n' || buffer[n - 1] == '\r')) buffer[--n] = 0;
+                NSString *line = [[NSString alloc] initWithUTF8String:buffer[0] == 'P' ? buffer + 8 : buffer];
+                PinguinEngine *e = weak;
+                if (e && line) [e emit:line];
+            }
+            if (in) fclose(in);
+        });
+    });
+}
+
 - (instancetype)init {
     if ((self = [super init])) _queue = dispatch_queue_create("pinguin.engine", DISPATCH_QUEUE_SERIAL);
+    forward_host_stderr(self);
     // FEX's code runs as it is instead of translated (core/jitpool.c): its code memory is the end of the region the
     // debugger authorises at start.
     setenv("PINGUIN_NATIVE_FEX_JIT", "native", 0);
@@ -425,6 +476,19 @@ static NSArray<NSString *> *with_input_lag_now(NSArray<NSString *> *env) {
                                           [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                                           [bundle objectForInfoDictionaryKey:@"CFBundleVersion"],
                                           commit.length ? commit : @"(commit unknown)"]];
+}
+
+- (NSString *)dumpNextFrame {
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.dateFormat = @"yyyyMMdd-HHmmss";
+    format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSURL *dir = [[[self supportDirectory] URLByAppendingPathComponent:@"FrameDumps" isDirectory:YES]
+        URLByAppendingPathComponent:[format stringFromDate:NSDate.date] isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:NULL])
+        return nil;
+    if (pinguin_native_dump_frame(dir.fileSystemRepresentation)) return nil;
+    [self emit:[@"frame dump asked for, into " stringByAppendingString:dir.path]];
+    return dir.path;
 }
 
 - (void)dumpState {

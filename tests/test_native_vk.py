@@ -3,11 +3,13 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+import zlib
 from pathlib import Path
 
 from native_helpers import BUILD, NATIVE, ROOT, build
@@ -190,6 +192,23 @@ class VulkanTests(unittest.TestCase):
                     self.assertRegex(said, rf"X11 readback ready for {WIDTH}x{HEIGHT} swapchain image \([1-9]\d* bytes, eager\)")
                 else:
                     self.assertNotIn("X11 readback ready", said)
+
+    def test_a_frame_dump_writes_each_pass(self):
+        # pinguin_native_dump_frame (PINGUIN_TEST_DUMP_FRAME): zink's passes of one gldepth frame, each attachment a PNG
+        # whose stored data holds the picture's every row, and frame.txt naming them in order.
+        with tempfile.TemporaryDirectory(prefix="pinguin-dump-") as dump:
+            said = self.gldepth(["PINGUIN_VK_STATS=1"], ["rest"], b"gldepth: after its last frame",
+                                {"PINGUIN_TEST_PRESENTER": "1", "PINGUIN_TEST_DUMP_FRAME": dump})
+            self.assertRegex(said, r"frame dump: \d+ passes, [1-9]\d* of [1-9]\d* attachments written", said[-3000:])
+            lines = (Path(dump) / "frame.txt").read_text().splitlines()
+            self.assertGreater(len(lines), 1)
+            name = lines[1].split()[-1]
+            data = (Path(dump) / name).read_bytes()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+            width, height = struct.unpack(">II", data[16:24])
+            idat = data.index(b"IDAT")
+            size = struct.unpack(">I", data[idat - 4:idat])[0]
+            self.assertEqual(len(zlib.decompress(data[idat + 4:idat + 4 + size])), (width * 4 + 1) * height)
 
     def test_the_last_frame_shown_from_the_gpu_is_in_the_x_window_too(self):
         # The app shows the X screen again when no frame came for a while; the window behind other windows must not be

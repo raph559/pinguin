@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 
 #define TABLE_SIZE (PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + PINGUIN_VK_COUNT)
@@ -594,7 +595,10 @@ static void *image_heap_texture(uint64_t image, uint32_t width, uint32_t height)
 // (PINGUIN_DISPLAY_HZ) when none is set: a new game then starts at its own rate, not at one asked of an earlier game.
 // Bits 8-23: how much later the guest's schedule is to go (pinguin_native_delay_pace), in tenths of a millisecond.
 // Bit 31 (0x80000000) notifies guest_wsi that pinguin_native_x11_resize ran, so it checks window geometry right away.
+static void dump_boundary(void);
+
 static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
+    dump_boundary();
     pinguin_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
     if (!present) return 0;
     if (__atomic_load_n(&paused, __ATOMIC_ACQUIRE)) return 1;  // no graphics work in the background
@@ -721,7 +725,7 @@ struct image_state {
     void *device;
     uint64_t memory, memory_offset;
     void *mtl_texture;  // retained id<MTLTexture> aliased onto KosmicKrisp's exported MTLHeap
-    uint32_t flags, usage, format, width, height;
+    uint32_t flags, usage, format, width, height, samples;
     uint8_t pending;  // 0, or 1 + COLOUR/DEPTH: stored by a pass and not used since
     uint8_t dropped;  // that store was made DONT_CARE by the prediction
     int16_t key;      // the prediction slot of the pass that stored it, or -1
@@ -854,6 +858,8 @@ static struct image_state *attach(const struct rendering_info *info, const struc
 // A load or store op in two bits: LOAD/STORE 0, CLEAR/DONT_CARE 1, DONT_CARE 2, NONE 3.
 static uint32_t op(uint32_t value) { return value > 2 ? 3 : value; }
 
+static void dump_note_pass(void *cb, const struct rendering_info *info);
+
 static const struct rendering_info *track_rendering(void *command_buffer, const struct rendering_info *info,
                                                     struct rendering_info *copy, struct rendering_attachment *depth,
                                                     struct rendering_attachment *stencil) {
@@ -898,6 +904,7 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
         }
     }
     trace_add(T_PASS, (uint64_t)command_buffer, colour0, depth_image, ops, info->width, info->height | info->colors << 16);
+    dump_note_pass(command_buffer, info);
     pthread_mutex_unlock(&pass_lock);
     return out;
 }
@@ -1202,7 +1209,8 @@ static int host_create_image(void *device, const void *info, const void *allocat
     if (image) {
         release_cached_texture(image);
         *image = (struct image_state){.image = *out, .device = device, .flags = c->flags, .usage = c->usage,
-                                      .format = c->format, .width = c->width, .height = c->height, .key = -1};
+                                      .format = c->format, .width = c->width, .height = c->height,
+                                      .samples = c->samples, .key = -1};
     }
     pthread_mutex_unlock(&pass_lock);
     return result;
@@ -1293,14 +1301,358 @@ static int host_end_command_buffer(void *cb) {
     return end_command_buffer(cb);
 }
 
+static void *last_instance;
+
+// ---- A dump of one frame's passes (pinguin_native_dump_frame) ----
+// Asked for, the frame after the next present records, after each pass, a copy of every attachment it drew into (level
+// 0, layer 0) to memory the host reads; at the present that ends that frame, once the GPU is idle, each copy is written
+// as a PNG with frame.txt giving the passes in the order they were recorded, their attachments, formats, sizes and
+// load and store operations. Rendering wrong where no Mac can capture it (Rocket League's car paint on KosmicKrisp) shows
+// which pass draws it wrong. Floating-point formats are shown through x / (1 + x); depth stretched from its least to its
+// greatest value.
+enum { DUMP_IDLE, DUMP_ARMED, DUMP_RECORDING, DUMP_FULL, DUMP_WRITING };
+enum { DUMP_MAX = 64, DUMP_PASSES = 128 };
+static int dump_state;
+static char dump_dir[512];
+static void *dump_physical, *dump_device;
+static struct dump_copy {
+    void *device;
+    uint64_t image, buffer, memory, bytes;
+    void *mapped;
+    uint32_t format, width, height, pass, slot, depth, load, store;
+} dumps[DUMP_MAX];
+static uint32_t dump_count, dump_passes;
+static uint64_t dump_bytes;
+// The pass each command buffer is in, as its BeginRendering named it.
+static struct { void *cb; uint64_t views[8], depth_view; uint32_t colours, loads[9], stores[9]; } dump_open[32];
+
+int pinguin_native_dump_frame(const char *directory) {
+    if (!directory || strlen(directory) >= sizeof(dump_dir)) return -1;
+    pthread_mutex_lock(&pass_lock);
+    int r = -1;
+    if (dump_state == DUMP_IDLE) {
+        snprintf(dump_dir, sizeof(dump_dir), "%s", directory);
+        dump_state = DUMP_ARMED;
+        r = 0;
+    }
+    pthread_mutex_unlock(&pass_lock);
+    return r;
+}
+
+// Caller holds pass_lock.
+static void dump_note_pass(void *cb, const struct rendering_info *info) {
+    if (dump_state != DUMP_RECORDING || !info) return;
+    int slot = -1;
+    for (int i = 0; i < 32 && slot < 0; i++) if (dump_open[i].cb == cb) slot = i;
+    for (int i = 0; i < 32 && slot < 0; i++) if (!dump_open[i].cb) slot = i;
+    if (slot < 0) return;
+    memset(&dump_open[slot], 0, sizeof(dump_open[slot]));
+    dump_open[slot].cb = cb;
+    for (uint32_t i = 0; info->color && i < info->colors && i < 8; i++) {
+        dump_open[slot].views[i] = info->color[i].view;
+        dump_open[slot].loads[i] = info->color[i].load;
+        dump_open[slot].stores[i] = info->color[i].store;
+    }
+    dump_open[slot].colours = info->colors < 8 ? info->colors : 8;
+    if (info->depth && info->depth->view) {
+        dump_open[slot].depth_view = info->depth->view;
+        dump_open[slot].loads[8] = info->depth->load;
+        dump_open[slot].stores[8] = info->depth->store;
+    }
+}
+
+static uint32_t dump_texel_bytes(uint32_t format, int depth) {
+    if (depth) return format == 124 ? 2 : 4;  // D16, else D32, D32S8 or D24 read as 32 bits
+    switch (format) {
+    case 9: return 1;                                            // R8_UNORM
+    case 16: case 76: return 2;                                  // R8G8, R16_SFLOAT
+    case 37: case 43: case 44: case 50: case 64: case 83: case 100: case 122: return 4;
+    case 91: case 97: return 8;                                  // RGBA16 UNORM, SFLOAT
+    case 109: return 16;                                         // RGBA32_SFLOAT
+    default: return 0;
+    }
+}
+
+struct vk_memory_requirements { uint64_t size, alignment; uint32_t types; };
+struct vk_memory_properties { uint32_t type_count; struct { uint32_t flags, heap; } types[32]; uint32_t heap_count;
+                              struct { uint64_t size; uint32_t flags, pad; } heaps[16]; };
+
+// After a pass ends in cb, while a frame records: copies its attachments. Caller holds pass_lock.
+static void dump_after_pass(void *cb) {
+    if (dump_state != DUMP_RECORDING || !device_proc) return;
+    int slot = -1;
+    for (int i = 0; i < 32 && slot < 0; i++) if (dump_open[i].cb == cb) slot = i;
+    if (slot < 0) return;
+    uint32_t pass = dump_passes++;
+    for (uint32_t k = 0; k <= 8; k++) {
+        uint64_t view = k < 8 ? (k < dump_open[slot].colours ? dump_open[slot].views[k] : 0) : dump_open[slot].depth_view;
+        if (!view || dump_count >= DUMP_MAX) continue;
+        struct image_state *image = image_entry(image_of_view(view), 0);
+        // Neither a multisampled image (no copy to a buffer) nor a transient one (memoryless on Metal: nothing to copy).
+        if (!image || !image->device || !image->width || !image->height || image->samples > 1 || (image->usage & 0x40))
+            continue;
+        int depth = k == 8;
+        uint32_t texel = dump_texel_bytes(image->format, depth);
+        uint64_t bytes = (uint64_t)image->width * image->height * texel;
+        if (!texel || image->width > 8192 || image->height > 8192 || dump_bytes + bytes > (512ull << 20)) {
+            if (!texel) fprintf(stderr, "vulkan: frame dump: pass %u attachment %u in format %u not copied\n", pass, k,
+                                image->format);
+            continue;
+        }
+        void *device = image->device;
+        int (*create_buffer)(void *, const void *, const void *, uint64_t *) = device_proc(device, "vkCreateBuffer");
+        void (*requirements)(void *, uint64_t, struct vk_memory_requirements *) =
+            device_proc(device, "vkGetBufferMemoryRequirements");
+        int (*allocate)(void *, const void *, const void *, uint64_t *) = device_proc(device, "vkAllocateMemory");
+        int (*bind)(void *, uint64_t, uint64_t, uint64_t) = device_proc(device, "vkBindBufferMemory");
+        int (*map)(void *, uint64_t, uint64_t, uint64_t, uint32_t, void **) = device_proc(device, "vkMapMemory");
+        void (*barrier)(void *, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint32_t, const void *, uint32_t,
+                        const void *) = device_proc(device, "vkCmdPipelineBarrier");
+        void (*copy)(void *, uint64_t, uint32_t, uint64_t, uint32_t, const void *) =
+            device_proc(device, "vkCmdCopyImageToBuffer");
+        void (*memory_properties)(void *, struct vk_memory_properties *) =
+            last_instance && instance_proc ? instance_proc(last_instance, "vkGetPhysicalDeviceMemoryProperties") : NULL;
+        if (!create_buffer || !requirements || !allocate || !bind || !map || !barrier || !copy || !memory_properties ||
+            !dump_physical)
+            continue;
+        struct { uint32_t sType; const void *next; uint32_t flags; uint64_t size; uint32_t usage, sharing, families;
+                 const uint32_t *family; } bci = {12, NULL, 0, bytes, 0x2 /* TRANSFER_DST */, 0, 0, NULL};
+        uint64_t buffer = 0, memory = 0;
+        if (create_buffer(device, &bci, NULL, &buffer) || !buffer) continue;
+        struct vk_memory_requirements req;
+        requirements(device, buffer, &req);
+        struct vk_memory_properties props;
+        memset(&props, 0, sizeof(props));
+        memory_properties(dump_physical, &props);
+        uint32_t type = 32;
+        for (uint32_t t = 0; t < props.type_count && t < 32 && type == 32; t++)
+            if ((req.types & (1u << t)) && (props.types[t].flags & 0x6u) == 0x6u) type = t;  // host visible, coherent
+        struct { uint32_t sType; const void *next; uint64_t size; uint32_t type; } mai = {5, NULL, req.size, type};
+        void *mapped = NULL;
+        if (type == 32 || allocate(device, &mai, NULL, &memory) || bind(device, buffer, memory, 0) ||
+            map(device, memory, 0, ~0ull, 0, &mapped) || !mapped) {
+            void (*destroy_buffer)(void *, uint64_t, const void *) = device_proc(device, "vkDestroyBuffer");
+            void (*free_memory)(void *, uint64_t, const void *) = device_proc(device, "vkFreeMemory");
+            if (destroy_buffer) destroy_buffer(device, buffer, NULL);
+            if (memory && free_memory) free_memory(device, memory, NULL);
+            continue;
+        }
+        // The pass's writes before the copy, the copy before the host reads (layouts: KosmicKrisp keeps none).
+        struct { uint32_t sType; const void *next; uint32_t src, dst; } before = {46, NULL, 0x10000, 0x800},
+                                                                       after = {46, NULL, 0x1000, 0x2000};
+        barrier(cb, 0x10000 /* ALL_COMMANDS */, 0x1000 /* TRANSFER */, 0, 1, &before, 0, NULL, 0, NULL);
+        struct { uint64_t offset; uint32_t row, height; uint32_t aspect, level, layer, layers; int32_t x, y, z;
+                 uint32_t w, h, d; } region = {0, 0, 0, depth ? 0x2u : 0x1u, 0, 0, 1, 0, 0, 0, image->width,
+                                               image->height, 1};
+        copy(cb, image->image, 1 /* GENERAL */, buffer, 1, &region);
+        barrier(cb, 0x1000, 0x4000 /* HOST */, 0, 1, &after, 0, NULL, 0, NULL);
+        dumps[dump_count++] = (struct dump_copy){device, image->image, buffer, memory, bytes, mapped, image->format,
+                                                 image->width, image->height, pass, k, (uint32_t)depth,
+                                                 dump_open[slot].loads[k], dump_open[slot].stores[k]};
+        dump_bytes += bytes;
+        dump_device = device;
+    }
+    dump_open[slot].cb = NULL;
+    if (dump_passes >= DUMP_PASSES) dump_state = DUMP_FULL;  // enough: stop copying, write at the present
+}
+
+static uint32_t png_crc(const uint8_t *p, size_t n, uint32_t crc) {
+    static uint32_t table[256];
+    if (!table[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+    crc = ~crc;
+    for (size_t i = 0; i < n; i++) crc = table[(crc ^ p[i]) & 0xff] ^ (crc >> 8);
+    return ~crc;
+}
+
+static void png_chunk(FILE *f, const char *type, const uint8_t *data, uint32_t n) {
+    uint8_t head[8] = {n >> 24, n >> 16, n >> 8, n, (uint8_t)type[0], (uint8_t)type[1], (uint8_t)type[2], (uint8_t)type[3]};
+    fwrite(head, 1, 8, f);
+    if (n) fwrite(data, 1, n, f);
+    uint32_t crc = png_crc(head + 4, 4, 0);
+    crc = png_crc(data, n, crc);
+    uint8_t tail[4] = {crc >> 24, crc >> 16, crc >> 8, crc};
+    fwrite(tail, 1, 4, f);
+}
+
+// An RGBA8 picture as a PNG whose data is stored, not compressed: no library needed.
+static int png_write(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    static const uint8_t magic[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    fwrite(magic, 1, 8, f);
+    uint8_t ihdr[13] = {w >> 24, w >> 16, w >> 8, w, h >> 24, h >> 16, h >> 8, h, 8, 6, 0, 0, 0};
+    png_chunk(f, "IHDR", ihdr, 13);
+    size_t row = (size_t)w * 4 + 1, raw = row * h, blocks = (raw + 65534) / 65535;
+    size_t size = 2 + raw + blocks * 5 + 4;
+    uint8_t *z = malloc(size);
+    if (!z) { fclose(f); return -1; }
+    size_t at = 0;
+    z[at++] = 0x78, z[at++] = 0x01;
+    uint32_t a = 1, b = 0;
+    size_t done = 0, block_left = 0;
+    for (uint32_t y = 0; y < h; y++) {
+        for (size_t x = 0; x < row; x++) {
+            if (!block_left) {
+                block_left = raw - done < 65535 ? raw - done : 65535;
+                z[at++] = done + block_left == raw ? 1 : 0;
+                z[at++] = (uint8_t)block_left, z[at++] = (uint8_t)(block_left >> 8);
+                z[at++] = (uint8_t)~block_left, z[at++] = (uint8_t)(~block_left >> 8);
+            }
+            uint8_t v = x == 0 ? 0 : rgba[(size_t)y * w * 4 + x - 1];
+            z[at++] = v;
+            a = (a + v) % 65521, b = (b + a) % 65521;
+            done++, block_left--;
+        }
+    }
+    uint32_t adler = b << 16 | a;
+    z[at++] = adler >> 24, z[at++] = adler >> 16, z[at++] = adler >> 8, z[at++] = adler;
+    png_chunk(f, "IDAT", z, (uint32_t)at);
+    png_chunk(f, "IEND", NULL, 0);
+    free(z);
+    return fclose(f);
+}
+
+static float half_to_float(uint16_t h) {
+    int exp = (h >> 10) & 0x1f, man = h & 0x3ff;
+    float v = exp == 0 ? ldexpf((float)man, -24) : exp == 31 ? 65504.0f : ldexpf((float)(man | 0x400), exp - 25);
+    return h & 0x8000 ? -v : v;
+}
+
+static float small_float(uint32_t bits, int mantissa) {  // B10G11R11's 10 and 11 bit floats, no sign
+    uint32_t exp = bits >> mantissa, man = bits & ((1u << mantissa) - 1);
+    if (!exp) return (float)man / (float)(1u << mantissa) / 16384.0f;
+    if (exp == 31) return 65504.0f;
+    return ldexpf(1.0f + (float)man / (float)(1u << mantissa), (int)exp - 15);
+}
+
+static uint8_t tone(float v) { v = v > 0 ? v / (1 + v) : 0; return (uint8_t)(v * 255.0f + 0.5f); }
+static uint8_t unit(float v) { v = v < 0 ? 0 : v > 1 ? 1 : v; return (uint8_t)(v * 255.0f + 0.5f); }
+
+static void dump_convert(const struct dump_copy *d, uint8_t *out) {
+    size_t n = (size_t)d->width * d->height;
+    const uint8_t *in = d->mapped;
+    if (d->depth) {
+        float lo = 1e30f, hi = -1e30f;
+        for (size_t i = 0; i < n; i++) {
+            float v;
+            if (d->format == 124) { uint16_t u; memcpy(&u, in + i * 2, 2); v = u / 65535.0f; }
+            else if (d->format == 129 || d->format == 125) { uint32_t u; memcpy(&u, in + i * 4, 4); v = (u & 0xffffff) / 16777215.0f; }
+            else memcpy(&v, in + i * 4, 4);
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+        }
+        for (size_t i = 0; i < n; i++) {
+            float v;
+            if (d->format == 124) { uint16_t u; memcpy(&u, in + i * 2, 2); v = u / 65535.0f; }
+            else if (d->format == 129 || d->format == 125) { uint32_t u; memcpy(&u, in + i * 4, 4); v = (u & 0xffffff) / 16777215.0f; }
+            else memcpy(&v, in + i * 4, 4);
+            uint8_t g = unit(hi > lo ? (v - lo) / (hi - lo) : 0);
+            out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = g, out[i * 4 + 3] = 255;
+        }
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *o = out + i * 4;
+        o[3] = 255;
+        switch (d->format) {
+        case 37: case 43: memcpy(o, in + i * 4, 4); break;
+        case 44: case 50: o[0] = in[i * 4 + 2], o[1] = in[i * 4 + 1], o[2] = in[i * 4], o[3] = in[i * 4 + 3]; break;
+        case 9: o[0] = o[1] = o[2] = in[i]; break;
+        case 16: o[0] = in[i * 2], o[1] = in[i * 2 + 1], o[2] = 0; break;
+        case 64: { uint32_t u; memcpy(&u, in + i * 4, 4);
+                   o[0] = unit((u & 1023) / 1023.0f), o[1] = unit(((u >> 10) & 1023) / 1023.0f);
+                   o[2] = unit(((u >> 20) & 1023) / 1023.0f), o[3] = unit((u >> 30) / 3.0f); break; }
+        case 122: { uint32_t u; memcpy(&u, in + i * 4, 4);
+                    o[0] = tone(small_float(u & 0x7ff, 6)), o[1] = tone(small_float((u >> 11) & 0x7ff, 6));
+                    o[2] = tone(small_float(u >> 22, 5)); break; }
+        case 76: { uint16_t u; memcpy(&u, in + i * 2, 2); o[0] = o[1] = o[2] = tone(half_to_float(u)); break; }
+        case 83: { uint16_t u[2]; memcpy(u, in + i * 4, 4); o[0] = tone(half_to_float(u[0])), o[1] = tone(half_to_float(u[1])), o[2] = 0; break; }
+        case 100: { float v; memcpy(&v, in + i * 4, 4); o[0] = o[1] = o[2] = tone(v); break; }
+        case 91: { uint16_t u[4]; memcpy(u, in + i * 8, 8); for (int c = 0; c < 4; c++) o[c] = (uint8_t)(u[c] >> 8); break; }
+        case 97: { uint16_t u[4]; memcpy(u, in + i * 8, 8);
+                   for (int c = 0; c < 3; c++) o[c] = tone(half_to_float(u[c]));
+                   o[3] = unit(half_to_float(u[3])); break; }
+        case 109: { float v[4]; memcpy(v, in + i * 16, 16); for (int c = 0; c < 3; c++) o[c] = tone(v[c]); o[3] = unit(v[3]); break; }
+        default: o[0] = o[1] = o[2] = 0;
+        }
+    }
+}
+
+// At a present: arms the recording of the frame that follows, or writes the frame that ends here.
+static void dump_boundary(void) {
+    if (!__atomic_load_n(&dump_state, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&pass_lock);
+    if (dump_state == DUMP_ARMED) {
+        dump_state = DUMP_RECORDING;
+        dump_count = dump_passes = 0;
+        dump_bytes = 0;
+        memset(dump_open, 0, sizeof(dump_open));
+        pthread_mutex_unlock(&pass_lock);
+        return;
+    }
+    if (dump_state != DUMP_RECORDING && dump_state != DUMP_FULL) { pthread_mutex_unlock(&pass_lock); return; }
+    dump_state = DUMP_WRITING;  // no new copies
+    uint32_t count = dump_count, passes_seen = dump_passes;
+    pthread_mutex_unlock(&pass_lock);
+    if (dump_device && device_proc) {
+        int (*wait_idle)(void *) = device_proc(dump_device, "vkDeviceWaitIdle");
+        if (wait_idle) wait_idle(dump_device);
+    }
+    char path[700];
+    snprintf(path, sizeof(path), "%s/frame.txt", dump_dir);
+    FILE *index = fopen(path, "w");
+    if (index) fprintf(index, "pass slot image format width height load store file\n");
+    uint32_t written = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        struct dump_copy *d = &dumps[i];
+        uint8_t *rgba = malloc((size_t)d->width * d->height * 4);
+        char name[64];
+        snprintf(name, sizeof(name), "pass%03u-%s%u.png", d->pass, d->depth ? "depth" : "colour", d->depth ? 0 : d->slot);
+        snprintf(path, sizeof(path), "%s/%s", dump_dir, name);
+        if (rgba) {
+            dump_convert(d, rgba);
+            if (!png_write(path, rgba, d->width, d->height)) written++;
+            free(rgba);
+        }
+        if (index)
+            fprintf(index, "%u %s%u 0x%llx %u %u %u %u %u %s\n", d->pass, d->depth ? "depth" : "colour", d->depth ? 0 : d->slot,
+                    (unsigned long long)d->image, d->format, d->width, d->height, d->load, d->store, name);
+        void (*destroy_buffer)(void *, uint64_t, const void *) = device_proc(d->device, "vkDestroyBuffer");
+        void (*free_memory)(void *, uint64_t, const void *) = device_proc(d->device, "vkFreeMemory");
+        if (destroy_buffer) destroy_buffer(d->device, d->buffer, NULL);
+        if (free_memory) free_memory(d->device, d->memory, NULL);
+    }
+    if (index) fclose(index);
+    fprintf(stderr, "vulkan: frame dump: %u passes, %u of %u attachments written to %s\n", passes_seen, written, count,
+            dump_dir);
+    pthread_mutex_lock(&pass_lock);
+    dump_state = DUMP_IDLE;
+    pthread_mutex_unlock(&pass_lock);
+}
+
 static void host_end_rendering(void *cb) {
     trace_only(T_END_PASS, cb);
     end_rendering(cb);
+    if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) == DUMP_RECORDING) {
+        pthread_mutex_lock(&pass_lock);
+        dump_after_pass(cb);
+        pthread_mutex_unlock(&pass_lock);
+    }
 }
 
 static void host_end_rendering_khr(void *cb) {
     trace_only(T_END_PASS, cb);
     end_rendering_khr(cb);
+    if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) == DUMP_RECORDING) {
+        pthread_mutex_lock(&pass_lock);
+        dump_after_pass(cb);
+        pthread_mutex_unlock(&pass_lock);
+    }
 }
 
 // VkSubmitInfo and VkSubmitInfo2 with VkCommandBufferSubmitInfo, as far as needed: the trace's submits.
@@ -1570,8 +1922,6 @@ static bool physical_has_ext(void *physical, const char *want) {
     return found;
 }
 
-static void *last_instance;
-
 // Once a process: which compressed texture formats the GPU takes, and its largest device-local heap. Without BC (the
 // DXT formats of PC games) Mesa keeps a copy of each such texture in the program's memory and gives the GPU it unpacked.
 static void tell_texture_formats(void *physical) {
@@ -1621,6 +1971,7 @@ static int host_create_device(void *physical, const void *info, const void *allo
         }
     }
     int result = create_device(physical, use_info, allocator, device);
+    if (!result) dump_physical = physical;
     free(exts);
     if (!result) tell_texture_formats(physical);
     if (!result && device && *device && device_proc) {
