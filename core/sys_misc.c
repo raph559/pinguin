@@ -112,7 +112,13 @@ SYS(personality) {
 }
 
 SYS(getuid) { UNUSED_ARGS; return PINGUIN_GUEST_UID; }
-SYS(getresuid) { UNUSED_ARGS; uint32_t *r = G(a0), *e = G(a1), *s = G(a2); *r = *e = *s = 1000; return 0; }
+SYS(getresuid) {
+    UNUSED_ARGS;
+    if (!a0 || !a1 || !a2) return -PINGUIN_EFAULT;
+    uint32_t *r = G(a0), *e = G(a1), *s = G(a2);
+    *r = *e = *s = 1000;
+    return 0;
+}
 SYS(setid) { UNUSED_ARGS; return 0; }
 
 // A guest runs as one unprivileged user: real, effective and saved user and group ids are all PINGUIN_GUEST_UID.

@@ -363,14 +363,15 @@ SYS(pwrite64) {
 }
 
 static long preadv_common(pinguin_ctx *ctx, int fd, uint64_t iov_addr, uint64_t iovcnt, int64_t pos, bool write_op) {
+    struct pinguin_proc *p = PROC(ctx);
+    iov_addr = pinguin_mm_low_to_host(p, iov_addr);
     if (pos == -1) return write_op ? sys_writev(ctx, (uint64_t)fd, iov_addr, iovcnt, 0, 0, 0)
                                    : sys_readv(ctx, (uint64_t)fd, iov_addr, iovcnt, 0, 0, 0);
     if (pos < 0) return -PINGUIN_EINVAL;
-    struct pinguin_proc *p = PROC(ctx);
     struct pinguin_file *f = pinguin_fd_get(p, fd);
     if (!f) return -PINGUIN_EBADF;
     if (f->kind != PINGUIN_FILE_HOST) { pinguin_file_unref(f); return -PINGUIN_ESPIPE; }
-    const struct linux_iovec *iov = G(pinguin_mm_low_to_host(p, iov_addr));
+    const struct linux_iovec *iov = G(iov_addr);
     ssize_t total = 0;
     for (uint64_t i = 0; i < iovcnt; i++) {
         if (!iov[i].len) continue;

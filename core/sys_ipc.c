@@ -120,7 +120,8 @@ SYS(semctl) {
     case IPC_SET:
         break;
     case IPC_STAT: {
-        struct linux_semid64_ds *ds = G(a3);
+        if (!a3) { r = -PINGUIN_EFAULT; break; }
+        struct linux_semid64_ds *ds = G(pinguin_mm_low_to_host(PROC(ctx), a3));
         memset(ds, 0, sizeof(*ds));
         fill_perm(&ds->perm, s->key, s->mode);
         ds->otime = s->otime;
@@ -131,7 +132,10 @@ SYS(semctl) {
     case GETVAL: r = s->values[num]; break;
     case GETPID: r = s->pids[num]; break;
     case GETNCNT: case GETZCNT: r = 0; break;
-    case GETALL: memcpy(G(a3), s->values, (size_t)s->nsems * sizeof(uint16_t)); break;
+    case GETALL:
+        if (!a3) { r = -PINGUIN_EFAULT; break; }
+        memcpy(G(pinguin_mm_low_to_host(PROC(ctx), a3)), s->values, (size_t)s->nsems * sizeof(uint16_t));
+        break;
     case SETVAL:
         if ((int)a3 < 0 || (int)a3 > 32767) { r = -PINGUIN_ERANGE; break; }
         s->values[num] = (uint16_t)a3;
@@ -139,7 +143,8 @@ SYS(semctl) {
         pthread_cond_broadcast(&changed);
         break;
     case SETALL:
-        memcpy(s->values, G(a3), (size_t)s->nsems * sizeof(uint16_t));
+        if (!a3) { r = -PINGUIN_EFAULT; break; }
+        memcpy(s->values, G(pinguin_mm_low_to_host(PROC(ctx), a3)), (size_t)s->nsems * sizeof(uint16_t));
         s->ctime = now();
         pthread_cond_broadcast(&changed);
         break;

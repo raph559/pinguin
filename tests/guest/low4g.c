@@ -58,6 +58,67 @@ __attribute__((used, noreturn)) static void start(long *stack) {
     for (int i = 0; i < 8; i++)
         if (host_rx[i] != tag[i]) fail("pipe-data");
 
+    // getresuid / getresgid with < 4 GiB output pointers, plus EFAULT on NULL
+    if (sys6(148, 0, 0x402004, 0x402008, 0, 0, 0) != -14) fail("getresuid-null");
+    if (sys6(148, 0x402000, 0x402004, 0x402008, 0, 0, 0) != 0) fail("getresuid");
+    volatile uint32_t *ids = (volatile uint32_t *)(uintptr_t)(low + 0x402000);
+    if (ids[0] != 1000 || ids[1] != 1000 || ids[2] != 1000) fail("getresuid-val");
+    ids[0] = ids[1] = ids[2] = 0;
+    if (sys6(150, 0x402000, 0x402004, 0x402008, 0, 0, 0) != 0) fail("getresgid");
+    if (ids[0] != 1000 || ids[1] != 1000 || ids[2] != 1000) fail("getresgid-val");
+
+    // semctl: SETVAL integer stays raw, while IPC_STAT / SETALL / GETALL translate < 4 GiB pointers
+    long semid = sys6(190, 0 /* IPC_PRIVATE */, 2, 01000 | 0600, 0, 0, 0);
+    if (semid < 0) fail("semget");
+    if (sys6(191, semid, 0, 16 /* SETVAL */, 7, 0, 0) != 0) fail("semctl-setval");
+    if (sys6(191, semid, 0, 12 /* GETVAL */, 0, 0, 0) != 7) fail("semctl-getval");
+    if (sys6(191, semid, 0, 2 /* IPC_STAT */, 0x402100, 0, 0) != 0) fail("semctl-stat");
+    volatile uint64_t *sem_ds = (volatile uint64_t *)(uintptr_t)(low + 0x402100);
+    // linux_semid64_ds: perm(48) + otime(8) + ctime(8) + nsems(8) => offset 64 (qword 8)
+    if (sem_ds[8] != 2) fail("semctl-nsems");
+    volatile uint16_t *sem_in = (volatile uint16_t *)(uintptr_t)(low + 0x402200);
+    volatile uint16_t *sem_out = (volatile uint16_t *)(uintptr_t)(low + 0x402210);
+    sem_in[0] = 3;
+    sem_in[1] = 9;
+    if (sys6(191, semid, 0, 17 /* SETALL */, 0x402200, 0, 0) != 0) fail("semctl-setall");
+    if (sys6(191, semid, 0, 13 /* GETALL */, 0x402210, 0, 0) != 0) fail("semctl-getall");
+    if (sem_out[0] != 3 || sem_out[1] != 9) fail("semctl-all-val");
+    sys6(191, semid, 0, 0 /* IPC_RMID */, 0, 0, 0);
+
+    // preadv2 / pwritev2 with pos == -1 and both iovec array and iov_base < 4 GiB
+    if (sys6(59, (long)fds, 0, 0, 0, 0, 0) != 0) fail("pipe2-iov");
+    volatile uint64_t *iov_w = (volatile uint64_t *)(uintptr_t)(low + 0x402300);
+    volatile uint64_t *iov_r = (volatile uint64_t *)(uintptr_t)(low + 0x402310);
+    iov_w[0] = 0x400000;
+    iov_w[1] = 8;
+    iov_r[0] = 0x402400;
+    iov_r[1] = 8;
+    if (sys6(287, fds[1], 0x402300, 1, -1, 0, 0) != 8) fail("pwritev2");
+    if (sys6(286, fds[0], 0x402310, 1, -1, 0, 0) != 8) fail("preadv2");
+    sys6(57, fds[0], 0, 0, 0, 0, 0);
+    sys6(57, fds[1], 0, 0, 0, 0, 0);
+    volatile char *host_iov_rx = (volatile char *)(uintptr_t)(low + 0x402400);
+    for (int i = 0; i < 8; i++)
+        if (host_iov_rx[i] != tag[i]) fail("preadv2-data");
+
+    // preadv / pwritev with pos >= 0 on a memfd and both iovec array and iov_base < 4 GiB
+    volatile char *mname = (volatile char *)(uintptr_t)(low + 0x402480);
+    mname[0] = 't'; mname[1] = 0;
+    long mfd = sys6(279, 0x402480, 0, 0, 0, 0, 0);
+    if (mfd < 0) fail("memfd");
+    for (int i = 0; i < 8; i++) host_iov_rx[i] = 0;
+    if (sys6(70, mfd, 0x402300, 1, 0, 0, 0) != 8) fail("pwritev");
+    if (sys6(69, mfd, 0x402310, 1, 0, 0, 0) != 8) fail("preadv");
+    sys6(57, mfd, 0, 0, 0, 0, 0);
+    for (int i = 0; i < 8; i++)
+        if (host_iov_rx[i] != tag[i]) fail("preadv-data");
+
+    // set_robust_list / get_robust_list round-trip preserves the raw < 4 GiB guest head pointer
+    if (sys6(99, 0x402500, 24, 0, 0, 0, 0) != 0) fail("set-robust");
+    if (sys6(100, 0, 0x402520, 0x402528, 0, 0, 0) != 0) fail("get-robust");
+    volatile uint64_t *rob_out = (volatile uint64_t *)(uintptr_t)(low + 0x402520);
+    if (rob_out[0] != 0x402500 || rob_out[1] != 24) fail("robust-val");
+
     // Non-fixed MAP_32BIT lands below 2 GiB
     long p32 = sys6(222, 0, 65536, 3, 0x22 | 0x40, -1, 0);
     if (p32 < 0x10000 || (uint64_t)p32 >= (1ull << 31)) fail("map32");
