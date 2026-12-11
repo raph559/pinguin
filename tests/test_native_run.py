@@ -322,6 +322,36 @@ class RunTests(unittest.TestCase):
         res = run_guest(["/usr/bin/python3", "-c", script])
         self.assertEqual(res.stdout, b"1 1 1 1\nok ok ok ok\nTrue\n", res.stderr)
 
+    def test_a_32_bit_x86_program_sees_only_maps_below_4_gib(self):
+        # FEX started on an i386 program (core/loader.c): its /proc/self/maps holds only what lies below 4 GiB, as under
+        # a 32-bit kernel; FEX's own mappings above once reached Tomb Raider, which kept them in a 4 GiB page bitset.
+        # awk named FEX stands in for it: the loader knows FEX by its name and its first argument, here a file named
+        # "1" (or "2") holding an ELF header, which awk reads as a program that prints every line.
+        import shutil
+        from native_helpers import ROOT
+        base = ROOT / "tmp/pinguin-maps-test"
+        shutil.rmtree(base, ignore_errors=True)
+        try:
+            base.mkdir(parents=True)
+            shutil.copy(ROOT / "usr/bin/mawk", base / "FEX")
+            for name, cls, machine in (("1", 1, 3), ("2", 2, 62)):
+                elf = bytearray(64)
+                elf[0:4] = b"\x7fELF"
+                elf[4], elf[5], elf[18] = cls, 1, machine
+                (base / name).write_bytes(bytes(elf))
+
+            def maps(game):
+                res = run_guest(["/tmp/pinguin-maps-test/FEX", game, "/proc/self/maps"], cwd="/tmp/pinguin-maps-test")
+                self.assertEqual(res.returncode, 0, res.stderr)
+                return [line for line in res.stdout.split(b"\n") if line[:12].strip(b"0123456789abcdef") == b""
+                        and b"-" in line]
+
+            above = lambda lines: [l for l in lines if int(l.split(b"-")[0], 16) >= 1 << 32]
+            self.assertTrue(above(maps("2")))
+            self.assertEqual(above(maps("1")), [])
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+
     def test_controller_readers_are_logged(self):
         # A program holding /dev/input/event0 turns the app's keyboard and mouse mapping off: the log names it, and
         # its close counts at once, not at the controller's next event.

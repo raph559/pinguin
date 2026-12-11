@@ -60,6 +60,9 @@ struct pinguin_proc {
     // [0, 4 GiB) unmapped (iOS, or Linux with PINGUIN_NATIVE_EMULATE_LOW4G=1). 0 until first needed.
     uint64_t low_base;
     bool low_inherited;  // borrowed from a frozen fork parent: never munmap(low_base, 4 GiB) in the child
+    // FEX running a 32-bit x86 program: /proc/<pid>/maps lists only what lies below 4 GiB, as a 32-bit kernel would.
+    // FEX's own mappings above it once reached such a program (Tomb Raider read one into a 4 GiB page bitset).
+    bool x86_32;
     struct pinguin_linux_sigaction actions[PINGUIN_NSIG + 1];
     uint64_t pending;           // process-directed signals
     int siginfo_code[PINGUIN_NSIG + 1], siginfo_pid[PINGUIN_NSIG + 1];

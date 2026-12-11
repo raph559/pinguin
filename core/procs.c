@@ -610,6 +610,7 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     c->brk_end = p->brk_end;
     c->low_base = p->low_base;
     c->low_inherited = p->low_base != 0;
+    c->x86_32 = p->x86_32;
     pthread_mutex_unlock(&p->lock);
     struct pinguin_thread *t = pinguin_thread_new(c, c->pid);
     if (!t) goto failed;

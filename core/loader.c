@@ -700,6 +700,7 @@ static int load(struct pinguin_proc *p, const char *path, const char *const *arg
     // that child as well (no-op if its directories are already in LD_LIBRARY_PATH).
     char *fex_ld_env = NULL;
     const char **fex_nenv = NULL;
+    bool fex_x86_32 = false;
     if (suffix_matches(abs, "/FEX", 4) && argv && argv[0] && argv[1] && argv[1][0] && argv[1][0] != '-') {
         char child_abs[PINGUIN_PATH_MAX];
         int cfd = open_guest(p, argv[1], child_abs);
@@ -710,6 +711,7 @@ static int load(struct pinguin_proc *p, const char *path, const char *const *arg
                 bool c32 = ceh[EI_CLASS] == ELFCLASS32 && cmach == EM_386;
                 bool c64 = ceh[EI_CLASS] == ELFCLASS64 && cmach == EM_X86_64;
                 if (c32 || c64) fex_nenv = build_x86_hwcap_env(p, cfd, child_abs, c32, envp, &fex_ld_env);
+                fex_x86_32 = c32;
             }
             close(cfd);
         }
@@ -731,6 +733,7 @@ static int load(struct pinguin_proc *p, const char *path, const char *const *arg
     }
     if (!r) {
         snprintf(p->exe, sizeof(p->exe), "%s", abs);
+        p->x86_32 = fex_x86_32;
         // The kernel starts brk on a page boundary; glibc's malloc asserts it.
         p->brk_start = p->brk_cur = p->brk_end = (exe->load_end + pinguin_mm_page() - 1) & ~(pinguin_mm_page() - 1);
         r = build_stack(p, exe, has_interp ? interp : NULL, path, argv, fex_nenv ? fex_nenv : envp, sp);

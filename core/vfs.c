@@ -523,11 +523,21 @@ static char *format_maps(struct pinguin_proc *p, size_t *len) {
     char *out = malloc(cap);
     if (!out) return NULL;
     pthread_mutex_lock(&p->lock);
-    for (size_t i = 0; i < p->nmaps && n + 100 < cap; i++) {
-        const struct pinguin_mapping *m = &p->maps[i];
-        n += (size_t)snprintf(out + n, cap - n, "%012llx-%012llx %c%c%cp 00000000 00:00 0\n",
-                              (unsigned long long)m->start, (unsigned long long)m->end, m->prot & 1 ? 'r' : '-',
-                              m->prot & 2 ? 'w' : '-', m->prot & 4 ? 'x' : '-');
+    // Mappings in the low 4 GiB aperture are recorded at their host address and listed at the one the program uses,
+    // first: the host keeps its own low 4 GiB empty, so everything else lies above them and the list stays in order
+    // (without an aperture, the mappings below 4 GiB come first anyway). A 32-bit x86 program sees only those, as
+    // under a 32-bit kernel.
+    uint64_t base = p->low_base, top = base + (1ull << 32);
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < p->nmaps && n + 100 < cap; i++) {
+            const struct pinguin_mapping *m = &p->maps[i];
+            bool low = base ? m->start >= base && m->end <= top : m->end <= (1ull << 32);
+            if (low != (pass == 0) || (pass == 1 && p->x86_32)) continue;
+            uint64_t shift = low ? base : 0;
+            n += (size_t)snprintf(out + n, cap - n, "%012llx-%012llx %c%c%cp 00000000 00:00 0\n",
+                                  (unsigned long long)(m->start - shift), (unsigned long long)(m->end - shift),
+                                  m->prot & 1 ? 'r' : '-', m->prot & 2 ? 'w' : '-', m->prot & 4 ? 'x' : '-');
+        }
     }
     pthread_mutex_unlock(&p->lock);
     *len = n;
