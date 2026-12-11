@@ -755,8 +755,10 @@ static bool host_option(int level, int name, int *hl, int *hn) {
         case 9: *hn = SO_KEEPALIVE; return true;
         case 13: *hn = SO_LINGER; return true;
         case 15: *hn = SO_REUSEPORT; return true;
-        case 20: *hn = SO_RCVTIMEO; return true;
-        case 21: *hn = SO_SNDTIMEO; return true;
+        case 20:
+        case 66: *hn = SO_RCVTIMEO; return true;  // SO_RCVTIMEO_OLD / SO_RCVTIMEO_NEW
+        case 21:
+        case 67: *hn = SO_SNDTIMEO; return true;  // SO_SNDTIMEO_OLD / SO_SNDTIMEO_NEW
         default: return false;
         }
     }
