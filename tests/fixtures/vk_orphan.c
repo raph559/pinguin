@@ -53,6 +53,20 @@ int main(int argc, char **argv) {
     vkGetDeviceQueue(device, family, 0, &queue);
 
     if (!strcmp(mode, "oom")) {
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 4096,
+            .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VkBuffer staging;
+        CHECK(vkCreateBuffer(device, &bi, NULL, &staging));
+        VkBufferMemoryRequirementsInfo2 query = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
+            .buffer = staging};
+        VkMemoryRequirements2 buffer_req = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+        vkGetBufferMemoryRequirements2(device, &query, &buffer_req);
+        if (!buffer_req.memoryRequirements.memoryTypeBits) return 1;
+        VkMemoryAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .memoryTypeIndex = __builtin_ctz(buffer_req.memoryRequirements.memoryTypeBits), .allocationSize = 1u << 20};
+        VkDeviceMemory backing;
+        CHECK(vkAllocateMemory(device, &allocation, NULL, &backing));
+        CHECK(vkBindBufferMemory(device, staging, backing, 0));
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
             .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {64, 64, 1}, .mipLevels = 1, .arrayLayers = 1,
             .samples = VK_SAMPLE_COUNT_1_BIT, .usage = VK_IMAGE_USAGE_SAMPLED_BIT};
@@ -77,6 +91,10 @@ int main(int argc, char **argv) {
             vkDestroyImage(device, image, NULL);
             vkDestroyImage(device, image, NULL);
             vkDestroyImage(device, VK_NULL_HANDLE, NULL);
+            if (!i) {
+                vkDestroyBuffer(device, staging, NULL);
+                vkFreeMemory(device, backing, NULL);
+            }
         }
         // Continue through normal allocation, submit and readback on this same device.
     }

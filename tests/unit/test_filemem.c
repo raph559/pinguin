@@ -4,6 +4,17 @@
 #define MIB (1ull << 20)
 #define SECOND 1000000000ull
 
+PINGUIN_TEST(large_mappings_can_use_the_file_before_the_growth_sample) {
+    uint64_t floor = 2048 * MIB;
+    PINGUIN_EXPECT(pinguin_filemem_bulk(128 * MIB, 3658 * MIB, floor));
+    PINGUIN_EXPECT(!pinguin_filemem_bulk(128 * MIB, 5000 * MIB, floor));
+    PINGUIN_EXPECT(!pinguin_filemem_bulk(32 * MIB, 3658 * MIB, floor));
+    PINGUIN_EXPECT(pinguin_filemem_bulk(32 * MIB, 2560 * MIB, floor));
+    PINGUIN_EXPECT(!pinguin_filemem_bulk(8 * MIB, 2100 * MIB, floor));
+    PINGUIN_EXPECT(!pinguin_filemem_bulk(1024 * MIB, 2100 * MIB, floor));
+    PINGUIN_EXPECT(!pinguin_filemem_bulk(128 * MIB, 2100 * MIB, 0));
+}
+
 PINGUIN_TEST(memory_pressure_anticipates_the_floor_during_uploads) {
     struct pinguin_memory_trend t = {0};
     uint64_t rate;

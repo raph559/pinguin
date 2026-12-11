@@ -76,6 +76,11 @@ class VulkanTests(unittest.TestCase):
                                          limit_memory=True)
         self.assertEqual(output.count("vk-orphan: VK_ERROR_OUT_OF_DEVICE_MEMORY"), 3, output)
         self.assertEqual(output.count("ignored stale vkDestroyImage"), 3, output)
+        self.assertIn("device OOM requesting 16384 KiB, tracked 1024 KiB across 1 ", output)
+        self.assertIn("device OOM requesting 65536 KiB, tracked 0 KiB across 0 ", output)
+        self.assertEqual(output.count("image requirements 16 KiB (1 total, RGBA/BGRA8 16, BC 0)"), 3, output)
+        self.assertIn("buffers 4 KiB (1 total), 0 unknown", output)
+        self.assertEqual(output.count("buffers 0 KiB (0 total), 0 unknown"), 2, output)
         self.assertIn("oom finished", output)
         self.assertIn("reclaimed 7/7 objects, 1/1 devices, 1/1 instances", output)
         self.assertIn("clean finished", output)
@@ -300,11 +305,14 @@ class VulkanTests(unittest.TestCase):
     def test_the_last_frame_shown_from_the_gpu_is_in_the_x_window_too(self):
         # The app shows the X screen again when no frame came for a while; the window behind other windows must not be
         # empty then (a black screen while Steam's interface sat still).
-        said = self.gldepth(["PINGUIN_VK_STATS=1"], ["rest"], b"gldepth: after its last frame",
+        said = self.gldepth(["PINGUIN_VK_STATS=1"], ["rest", "twice"], b"gldepth: after its last frame",
                             {"PINGUIN_TEST_PRESENTER": "1"})
         self.assertIn("shown by the app from the GPU", said)
         self.assertIn("the last one shown is in the X window too", said)
+        self.assertIn("the X window shows 00ffff", said)
         self.assertIn("the X window shows ff00ff", said)
+        self.assertGreaterEqual(said.count("released idle X11 readback"), 2, said)
+        self.assertEqual(said.count("X11 readback ready"), said.count("released idle X11 readback"), said)
 
     def direct_presentation(self, eager):
         settings = ["PINGUIN_VK_EAGER_READBACK=1"] if eager else []
@@ -361,6 +369,7 @@ class VulkanTests(unittest.TestCase):
                 session.terminate()
                 session.wait(timeout=30)
                 reader.join(timeout=5)
+                session.stdout.close()
         return b"".join(line for line in output if b"gldepth:" in line or b"vulkan:" in line).decode()
 
     def draw(self, command):

@@ -92,6 +92,7 @@ static const struct object_lifetime {
 enum life_action {
     IGNORE, CREATE_INSTANCE, DESTROY_INSTANCE, CREATE_DEVICE, DESTROY_DEVICE, CREATE_CHILD, DESTROY_CHILD,
     GET_QUEUE, GET_QUEUE2, SUBMIT, QUEUE_IDLE, DEVICE_IDLE, UNTRACKED_DEVICE, UNTRACKED_OWNER,
+    REQUIREMENTS, REQUIREMENTS2,
 };
 
 static struct life_call {
@@ -108,6 +109,8 @@ struct owned_child {
     void *handle;
     destroy_child destroy;
     unsigned type;
+    uint32_t format;
+    uint64_t bytes;
 };
 
 struct owned_queue {
@@ -123,7 +126,7 @@ struct owned_device {
     destroy_root destroy;
     wait_device idle;
     bool incomplete, unknown_queue_pending;
-    unsigned stale_logged;
+    unsigned stale_logged, oom_logged;
     struct owned_queue *queues;
     destroy_child destroyers[LIFE_TYPES];
     struct owned_child *objects[CHILD_BUCKETS];
@@ -309,11 +312,58 @@ static bool uses_guest_pointer(uint64_t info) {
     return false;
 }
 
+// Walk the existing lifetime table only on allocation failure. Requirements include unbound
+// images, and bindings may alias. Their sum is not a footprint or a measure of fragmentation.
+// Never query the driver for a handle another thread may be about to destroy.
+static void report_device_oom(struct owned_device *device, uint64_t requested) {
+    if (device->oom_logged >= 3) return;
+    device->oom_logged++;
+    uint64_t allocated = 0, images = 0, buffers = 0, rgba = 0, bc = 0;
+    unsigned heaps = 0, small = 0, large = 0, nimages = 0, nbuffers = 0, unknown = 0;
+    for (unsigned i = 0; i < CHILD_BUCKETS; i++) {
+        for (const struct owned_child *o = device->objects[i]; o; o = o->next) {
+            const char *name = lifetimes[o->type].destroy;
+            if (!strcmp(name, "vkFreeMemory")) {
+                allocated += o->bytes;
+                heaps++;
+                if (o->bytes == (16u << 20)) small++;
+                if (o->bytes == (64u << 20)) large++;
+            } else if (!strcmp(name, "vkDestroyImage")) {
+                nimages++;
+                images += o->bytes;
+                if (!o->bytes) unknown++;
+                if (o->format >= 37 && o->format <= 50) rgba += o->bytes;  // RGBA8 and BGRA8
+                if (o->format >= 131 && o->format <= 146) bc += o->bytes;  // BC1 through BC7
+            } else if (!strcmp(name, "vkDestroyBuffer")) {
+                nbuffers++;
+                buffers += o->bytes;
+                if (!o->bytes) unknown++;
+            }
+        }
+    }
+    fprintf(stderr, "vulkan: device OOM requesting %llu KiB, tracked %llu KiB across %u blocks (16 MiB %u, 64 MiB %u), "
+            "image requirements %llu KiB (%u total, RGBA/BGRA8 %llu, BC %llu), buffers %llu KiB (%u total), %u unknown%s\n",
+            (unsigned long long)(requested >> 10), (unsigned long long)(allocated >> 10), heaps, small, large,
+            (unsigned long long)(images >> 10), nimages, (unsigned long long)(rgba >> 10), (unsigned long long)(bc >> 10),
+            (unsigned long long)(buffers >> 10), nbuffers, unknown, device->incomplete ? ", incomplete tracking" : "");
+}
+
+// Both VkMemoryAllocateInfo::allocationSize and the payload of the *Requirements2
+// input/output structures follow a 16-byte sType/pNext header on the hostcall ABI.
+static uint64_t after_header(uint64_t info) {
+    uint64_t value = 0;
+    if (info) memcpy(&value, (const char *)(uintptr_t)info + 16, sizeof(value));
+    return value;
+}
+
 static void note_children(struct owned_device *device, struct life_call call, const uint64_t args[8], int32_t result) {
     unsigned type = call.type;
     const struct object_lifetime *life = &lifetimes[type];
     const struct creation_call *create = call.create;
-    if (create->count < 0 && result != 0) return;
+    if (create->count < 0 && result != 0) {
+        if (result == -2 && !strcmp(life->destroy, "vkFreeMemory")) report_device_oom(device, after_header(args[1]));
+        return;
+    }
     // A deferred command may fill results later. Its device cannot be reaped by the normal queue drain.
     if (result == 1000268002 || (!strcmp(life->destroy, "vkFreeMemory") && uses_guest_pointer(args[1]))) {
         device->incomplete = true;
@@ -335,6 +385,9 @@ static void note_children(struct owned_device *device, struct life_call call, co
         struct owned_child *object = destroy ? malloc(sizeof(*object)) : NULL;
         if (!object) { device->incomplete = true; continue; }
         *object = (struct owned_child){.handle = handle, .destroy = destroy, .type = type};
+        if (!strcmp(life->destroy, "vkFreeMemory")) object->bytes = after_header(args[1]);
+        if (!strcmp(life->destroy, "vkDestroyImage") && args[1])
+            memcpy(&object->format, (const char *)(uintptr_t)args[1] + 24, sizeof(object->format));
         *link = object;
     }
 }
@@ -368,7 +421,14 @@ static void observe_complete(const void *key, size_t index, const uint64_t args[
         struct owned_device *device = *device_link(owner, parent);
         if (!device) goto done;
         if (call.action == CREATE_CHILD) note_children(device, call, args, status);
-        else if (call.action == GET_QUEUE || call.action == GET_QUEUE2)
+        else if (call.action == REQUIREMENTS || call.action == REQUIREMENTS2) {
+            uint64_t handle = call.action == REQUIREMENTS2 ? after_header(args[1]) : args[1];
+            struct owned_child *o = *child_link(device, call.type, (void *)(uintptr_t)handle);
+            if (o && args[2]) {
+                if (call.action == REQUIREMENTS2) o->bytes = after_header(args[2]);
+                else memcpy(&o->bytes, (const void *)(uintptr_t)args[2], sizeof(o->bytes));
+            }
+        } else if (call.action == GET_QUEUE || call.action == GET_QUEUE2)
             note_queue(device, read_handle(args[call.action == GET_QUEUE ? 3 : 2], 0));
         else if (call.action == UNTRACKED_DEVICE) device->incomplete = true;
         else if (call.action == DEVICE_IDLE && idle) {
@@ -495,6 +555,15 @@ static void init_lifetimes(void) {
         track_call(roots[i].name, (struct life_call){.action = roots[i].action});
     for (unsigned type = 0; type < LIFE_TYPES; type++) {
         const struct object_lifetime *life = &lifetimes[type];
+        if (!strcmp(life->destroy, "vkDestroyImage") || !strcmp(life->destroy, "vkDestroyBuffer")) {
+            const char *object = life->destroy + strlen("vkDestroy");
+            const char *suffix[] = {"", "2", "2KHR"};
+            for (unsigned i = 0; i < 3; i++) {
+                char query[64];
+                snprintf(query, sizeof(query), "vkGet%sMemoryRequirements%s", object, suffix[i]);
+                track_call(query, (struct life_call){.action = i ? REQUIREMENTS2 : REQUIREMENTS, .type = type});
+            }
+        }
         for (unsigned i = 0; i < sizeof(life->create) / sizeof(*life->create) && life->create[i].name; i++)
             track_call(life->create[i].name, (struct life_call){CREATE_CHILD, type, &life->create[i]});
         struct life_call destroy = {.action = DESTROY_CHILD, .type = type};

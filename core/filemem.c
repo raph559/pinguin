@@ -81,7 +81,7 @@ static uint64_t below = (uint64_t)BELOW_MB << 20;
 // Sample available memory as mappings come. The budget belongs to the whole process, across all guests.
 static pthread_mutex_t growth_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pinguin_memory_trend growth;
-static unsigned changes_logged;
+static unsigned changes_logged, bulk_logged;
 static _Atomic bool disk_short;
 static struct backing *active, *backings;
 static uint64_t nfiles, unchecked;
@@ -571,6 +571,15 @@ bool pinguin_filemem_pressure(struct pinguin_memory_trend *t, uint64_t now, uint
     return t->using_file;
 }
 
+// A heap reserved before an upload burst can be dirtied long after the pressure switch.
+// Within one floor's worth of headroom, put a mapping that could consume 1/16 of that
+// margin in the file immediately. Ignore small requests and multi-file address reservations.
+// This changes only the new mapping. Its virtual size is not evidence of rising memory use.
+bool pinguin_filemem_bulk(uint64_t size, uint64_t left, uint64_t floor) {
+    return size >= (16ull << 20) && size <= FILE_CAP && left >= floor &&
+           left - floor < floor && size * 16 >= left - floor;
+}
+
 bool pinguin_filemem_wanted(uint64_t size) {
     if (size < MIN_SIZE || size > MAX_SIZE || disk_short) return false;
     pthread_once(&settings_once, read_settings);
@@ -585,6 +594,9 @@ bool pinguin_filemem_wanted(uint64_t size) {
     uint64_t rate;
     bool was_using_file = growth.using_file;
     bool wanted = pinguin_filemem_pressure(&growth, now_ns(), left, below, &rate);
+    bool bulk = !wanted && pinguin_filemem_bulk(size, left, below);
+    bool say_bulk = bulk && bulk_logged < 8;
+    if (say_bulk) bulk_logged++;
     bool say = wanted != was_using_file && changes_logged < 16;
     if (say) changes_logged++;
     pthread_mutex_unlock(&growth_lock);
@@ -596,7 +608,11 @@ bool pinguin_filemem_wanted(uint64_t size) {
         pinguin_log(NULL, "guest memory: %llu MB left, growing %llu MB/s: new large anonymous mappings %s",
                     (unsigned long long)(left >> 20), (unsigned long long)(rate >> 20),
                     wanted ? "go to a file" : "stay in RAM again");
-    return wanted;
+    if (say_bulk)
+        pinguin_log(NULL, "guest memory: backing %llu KiB early, %llu MB left, %llu MB above the floor",
+                    (unsigned long long)(size >> 10), (unsigned long long)(left >> 20),
+                    (unsigned long long)((left - below) >> 20));
+    return wanted || bulk;
 }
 
 static struct backing *pick_backing_locked(uint64_t slice) {

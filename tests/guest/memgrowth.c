@@ -26,12 +26,18 @@ __asm__(".global _start\n_start: ldr x0, [sp]\n b start\n");
 __attribute__((used, noreturn)) static void start(long argc) {
     const long size = 128 << 20;
     long delay[] = {1, 100000000};
+    long initial = available();
     long a = allocate(size);
     if (a < 0 || call(101, (long)delay, 0, 0, 0, 0, 0)) goto fail;  // nanosleep
     if (argc > 1)
         for (long i = 0; i < size; i += 4096) ((volatile char *)a)[i] = 1;
     // Touch every page of the next mapping. Only anonymous pages should count against the simulated limit.
     long before = available();
+    if (argc > 2) {
+        // A bulk mapping can go straight to the file without triggering a switch for the small one.
+        if (initial < 0 || before < 0 || initial - before > (4 << 20)) goto fail;
+        argc = 1;
+    }
     long b = allocate(16 << 20);
     if (b < 0) goto fail;
     for (long i = 0; i < (16 << 20); i += 4096) ((volatile char *)b)[i] = 42;

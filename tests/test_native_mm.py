@@ -330,6 +330,17 @@ class MemoryTests(unittest.TestCase):
                             b"MB/s: new large anonymous mappings stay in RAM again"):
                 self.assertEqual(message in result.stderr, expected, (args, result.stderr[-2000:]))
 
+    def test_large_heap_before_a_burst_does_not_charge_the_whole_limit(self):
+        target = ROOT / "opt/pinguin/memgrowth"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "guest/memgrowth").read_bytes())
+        target.chmod(0o755)
+        env = {"PINGUIN_NATIVE_FILE_MEMORY": "", "PINGUIN_NATIVE_MEMORY_LIMIT_MB": "3658",
+               "PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB": "2048"}
+        result = run_guest(["/opt/pinguin/memgrowth", "touch", "bulk"], host_env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"backing 131072 KiB early", result.stderr)
+
     def test_large_anonymous_memory_lives_in_a_file(self):
         # Large private anonymous mappings are mapped from a file iOS does not count (core/filemem.c). They must still
         # behave as private memory: released pages read as zero, mremap keeps the contents, a fork child's writes do

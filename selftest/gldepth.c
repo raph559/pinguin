@@ -122,7 +122,7 @@ static int ask_too_much(void *display, int screen) {
     return context ? 1 : 0;
 }
 
-static int rest(void *x11, void *display, XID window, unsigned width, unsigned height) {
+static int rest(void *x11, void *display, XID window, unsigned width, unsigned height, int first) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glClearColor, float, float, float, float);
     LOAD(gl, void, glClear, unsigned);
@@ -132,7 +132,7 @@ static int rest(void *x11, void *display, XID window, unsigned width, unsigned h
     LOAD(x11, unsigned long, XGetPixel, void *, int, int);
     for (int frame = 0; frame < 3; frame++) {
         glViewport(0, 0, (int)width, (int)height);
-        glClearColor(1, 0, 1, 1);
+        glClearColor(!first, first, 1, 1);
         glClear(GL_COLOR_AND_DEPTH_BITS);
         glXSwapBuffers(display, window);
     }
@@ -141,8 +141,8 @@ static int rest(void *x11, void *display, XID window, unsigned width, unsigned h
     void *image = XGetImage(display, window, (int)width / 2, (int)height / 2, 1, 1, ~0ul, 2 /* ZPixmap */);
     if (!image) return puts("gldepth: no image of the window"), 2;
     unsigned long pixel = XGetPixel(image, 0, 0) & 0xffffff;
-    printf("gldepth: after its last frame the X window shows %06lx\n", pixel);
-    return pixel != 0xff00ff;
+    printf("gldepth: after its %s frame the X window shows %06lx\n", first ? "first idle" : "last", pixel);
+    return pixel != (first ? 0x00ffff : 0xff00ff);
 }
 
 #define GL_SAMPLES_PASSED 0x8914
@@ -228,7 +228,8 @@ int main(int argc, char **argv) {
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
-    if (resting) return rest(x11, display, window, width, height);
+    if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
+    if (resting) return rest(x11, display, window, width, height, 0);
     int works = check("window");
 
     LOAD(gl, void, glGenFramebuffers, int, unsigned *);

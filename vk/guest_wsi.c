@@ -298,6 +298,7 @@ struct image {
     VkBuffer copy;
     const uint8_t *pixels;
     VkCommandBuffer commands;  // copies the image to `copy`, for queue family `family`
+    VkCommandPool copy_pool;
     uint32_t family;
     int acquired;
     VkFence rendered;  // signalled once the queue is past a present's semaphores (frames shown from the GPU)
@@ -717,6 +718,7 @@ static VkResult record(struct swapchain *s, struct image *image, uint32_t family
         return r;
     }
     image->commands = commands;
+    image->copy_pool = pool;
     image->family = family;
     return VK_SUCCESS;
 }
@@ -864,13 +866,25 @@ static void keep_in_window(struct swapchain *s, struct image *image) {
     struct device d = find_device(s->device);
     if (!d.queue || X.has_error(s->surface->connection)) return;
     if (image->commands && image->family != d.family) return;  // recorded for a queue of another family
-    if (record(s, image, d.family)) return;
+    if (record(s, image, d.family)) goto release;
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1,
                            .pCommandBuffers = &image->commands};
-    if (vkQueueSubmit(d.queue, 1, &submit, image->rendered) || wait_present_fence(s, image->rendered)) return;
+    if (vkQueueSubmit(d.queue, 1, &submit, image->rendered)) goto release;
+    if (wait_present_fence(s, image->rendered)) return;  // the copy could still be pending
     put(s, image->pixels);
     if (stats_on()) fprintf(stderr, "vulkan: no new frame for %u ms, the last one shown is in the X window too\n",
                             KEEP_AFTER_NS / 1000000u);
+release:
+    // XCB has taken its own copy. A direct presenter can go the rest of the session without ever
+    // needing these pixels again. Keep the hot X-only path and the eager comparison mode unchanged.
+    if (!s->eager_readback && image->copy) {
+        if (image->commands) {
+            vkFreeCommandBuffers(s->device, image->copy_pool, 1, &image->commands);
+            image->commands = VK_NULL_HANDLE;
+        }
+        destroy_readback(s->device, image);
+        if (stats_on()) fprintf(stderr, "vulkan: released idle X11 readback for %ux%u\n", s->width, s->height);
+    }
 }
 
 // The swapchain's shower: each queued frame, once rendered, goes to the app from the GPU. Its image is free once the

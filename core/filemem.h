@@ -11,6 +11,7 @@
 // once; partial frees discard resident pages in RAM (on Darwin) and punch only blocks that reached the disk.
 // New mappings go to the file when the app has less than PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB (2048) left,
 // or sooner if growth would use the rest within 15 s. Return to RAM above the floor with at least 20 s left.
+// A single large allocation may use the file early without changing the trend for the next one.
 // PINGUIN_NATIVE_FILE_MEMORY=always forces the file, =0 turns it off. PINGUIN_NATIVE_FILE_MEMORY_DIR names
 // the folder (default $TMPDIR, /tmp).
 
@@ -22,6 +23,7 @@ struct pinguin_memory_trend {
 };
 bool pinguin_filemem_pressure(struct pinguin_memory_trend *trend, uint64_t ns, uint64_t left, uint64_t floor,
                               uint64_t *bytes_per_second);
+bool pinguin_filemem_bulk(uint64_t size, uint64_t left, uint64_t floor);
 
 // Whether a new private anonymous mapping of `size` bytes should be kept in the file.
 bool pinguin_filemem_wanted(uint64_t size);

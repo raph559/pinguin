@@ -4,6 +4,9 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 ## Unreleased
 
+- Before a burst of uploads, a large private allocation can use the temporary file immediately if it would spend at least one sixteenth of the remaining margin above the memory floor. This applies within one floor's worth of headroom to mappings of 16–256 MiB. On Linux, touching 122 MiB of an early 128 MiB mapping added 0.8 MiB of anonymous memory instead of 122.7 MiB, with about the same resident size.
+- Direct presentation releases the temporary X11 copy after the GPU fence and the transfer to XCB. Two pauses at 2360 × 1640 left 29.5 MiB less allocated in a lavapipe test. Continuous X presentation still reuses its buffers.
+- On the first three Vulkan device allocation failures, the log reports live allocations and the size requirements queried for images and buffers. Images can be unbound or share storage, so these sums do not measure physical usage.
 - Before `exec`, a launcher can discard private writable pages during a reply and relay a packet through a third process. A cancelled pipe read now notices the pending signal before reporting a deadlock. Unsaved private pages still wait for the child.
 - Unix datagram and sequenced-packet socket pairs report the sending guest's PID with `SO_PASSCRED`. Passing a socket via `SCM_RIGHTS` preserves its connection to a live peer and its nonblocking mode. An i386 probe under FEX checks the PID, the reply and the child's view of discarded memory.
 - Under memory pressure, the temporary file also backs large private copies of misaligned file mappings and the interiors of fixed mappings sharing their edge pages with live data. The engine starts using the file when recent growth would reach the free-memory floor within five seconds. It keeps both the existing fifteen-second forecast to exhaustion and the disk-space check.
