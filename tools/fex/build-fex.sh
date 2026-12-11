@@ -55,6 +55,11 @@
 # Register allocation no longer merges a prior register move or constant across OP_GUESTOPCODE into a faulting
 # instruction (4d237e649): doing so deleted the prior write before a fault boundary, so a speculative < 4 GiB fault
 # in SDL3's SDL_SetAtomicPointer_REAL resumed at xchg with stale %rax == _this and crashed Terraria on startup.
+# Host-pointer LoadMem/StoreMem ops (segment_arrays[] for mov gs, eax in 32-bit ld-linux.so.2 TLS init, and x87
+# slow-path STATE loads/stores) are marked HOST_SXTX/HOST_UXTW so GenerateMemOperand skips LowBase translation, raw
+# < 4 GiB pointers in 32-bit clone/fork/set_thread_area/fcntl/socketcall/iovec32/sockopt are translated through
+# LowToHostPtr (with getsockopt SO_RCVTIMEO_OLD/SO_SNDTIMEO_OLD passing &len), and 32-bit host thunks translate
+# GuestStackBumpAllocator and enable gl_low4g (92434fa49).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -62,7 +67,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=4d237e649662f1c5449a8487dcb0d65f1ed20634
+COMMIT=92434fa49a65211ba969c0b877be06e68ea492ad
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
