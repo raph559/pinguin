@@ -680,13 +680,34 @@ static void forward_host_stderr(PinguinEngine *engine) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         FILE *stream = fdopen(readFd, "r");
         char buffer[4096];
+        // Into the log (or sink): FEX's debug level ("D Thunks: Adding guest trampoline", hundreds at each start)
+        // stays out, and a line among the last four is counted instead of repeated: a program retrying in a loop
+        // (ALSA's "underrun occurred" with our card's answer, a hundred times a second) says it once, then how often.
+        NSMutableArray<NSString *> *recent = [NSMutableArray array];
+        NSUInteger held = 0;
+        NSString *heldLine = nil;
+        void (^say)(NSString *) = ^(NSString *line) {
+            if (sink) sink(line);
+            else [self emit:line];
+        };
         while (stream && fgets(buffer, sizeof(buffer), stream)) {
             NSString *text = [[NSString alloc] initWithUTF8String:buffer] ?: @"(binary output)";
             NSString *trimmed = [text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
             if ([trimmed hasPrefix:@"PINGUIN "]) trimmed = [trimmed substringFromIndex:8];
-            if (sink) sink(trimmed);
-            else [self emit:trimmed];
+            if ([trimmed hasPrefix:@"D "]) continue;
+            if (trimmed.length && [recent containsObject:trimmed]) {
+                if (!held++) heldLine = trimmed;
+                continue;
+            }
+            if (held) say([NSString stringWithFormat:@"(%lu more of the lines just before, such as \"%@\")",
+                                                     (unsigned long)held, heldLine]);
+            held = 0;
+            [recent addObject:trimmed];
+            if (recent.count > 4) [recent removeObjectAtIndex:0];
+            say(trimmed);
         }
+        if (held) say([NSString stringWithFormat:@"(%lu more of the lines just before, such as \"%@\")",
+                                                 (unsigned long)held, heldLine]);
         if (stream) fclose(stream);
         dispatch_semaphore_signal(drained);
     });
