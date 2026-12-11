@@ -72,27 +72,38 @@ static bool is_virtual_dir(const char *abs) {
 
 static char *sys_cpu(const char *abs, bool listing, size_t *len);
 
-// `base` and `path` joined, without "." and empty components. -1 for a "..", which depends on what came before it,
-// or for a result too long.
-static int join_lexically(const char *base, const char *path, char out[PINGUIN_PATH_MAX]) {
-    size_t len = 0;
+// `base` and `path` joined, without "." and empty components. A ".." in `path` takes away the component before it when
+// that one is base's and pop_base says so: base is a resolved directory (the cwd, a directory's descriptor), with no
+// link in it, so its parent is the one Linux finds. -1 for any other "..", whose result depends on whether the
+// component before it is a link, or for a result too long. Unreal Engine 3 games open thousands of files as
+// "../../Game/Cooked/x.upk" from their binary's directory, and each walked one name at a time (Rocket League: 11
+// host lookups and 0.5-1.4 ms a path, with no cache, ~25 s of its start).
+static int join_lexically(const char *base, const char *path, bool pop_base, char out[PINGUIN_PATH_MAX]) {
+    size_t len = 0, starts[512];
+    int n = 0, from_base = 0;
     const char *sources[2] = {base, path};
-    for (int s = 0; s < 2; s++)
+    for (int s = 0; s < 2; s++) {
         for (const char *c = sources[s]; *c;) {
             while (*c == '/') c++;
             const char *end = c;
             while (*end && *end != '/') end++;
             size_t k = (size_t)(end - c);
             if (!k) break;
-            if (k == 2 && c[0] == '.' && c[1] == '.') return -1;
-            if (k != 1 || c[0] != '.') {
-                if (len + k + 2 >= PINGUIN_PATH_MAX) return -1;
+            if (k == 2 && c[0] == '.' && c[1] == '.') {
+                if (s == 0 || !pop_base || n > from_base) return -1;
+                if (n) len = starts[--n];  // ".." at the root stays there
+                from_base = n;
+            } else if (k != 1 || c[0] != '.') {
+                if (len + k + 2 >= PINGUIN_PATH_MAX || n == 512) return -1;
+                starts[n++] = len;
                 out[len++] = '/';
                 memcpy(out + len, c, k);
                 len += k;
             }
             c = end;
         }
+        if (s == 0) from_base = n;
+    }
     out[len] = '\0';
     if (!len) strcpy(out, "/");
     return 0;
@@ -267,7 +278,10 @@ static int resolve(struct pinguin_proc *p, int dirfd, const char *path, int flag
     // Most paths have no symbolic link in them. When the host finds the joined path without meeting one, or finds a
     // component missing before meeting one, that path is the walk's result, for one host lookup instead of one per
     // component (iOS checks its sandbox at every lookup). /proc and /dev have entries the root lacks.
-    if (!join_lexically(base, path, out) && !is_virtual_dir(out) && !under(out, "/dev")) {
+    // A ".." may take away base's components, except under in_root (which ".." does not leave) and in /proc and /dev,
+    // whose entries the walk makes up.
+    bool pop_base = !in_root && !is_virtual_dir(base) && !under(base, "/dev");
+    if (!join_lexically(base, path, pop_base, out) && !is_virtual_dir(out) && !under(out, "/dev")) {
         size_t len = strlen(out);
         uint32_t h = lookup_hash(out, len);
         uint64_t now = resolve_now_ns(), changes;

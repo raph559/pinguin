@@ -364,7 +364,15 @@ int pinguin_native_run(const pinguin_native_config *cfg) {
         pinguin_proc_unref(p);
         return 127 << 8;
     }
-    if (cfg->cwd) snprintf(p->cwd, sizeof(p->cwd), "%s", cfg->cwd);
+    if (cfg->cwd) {
+        // Resolved, as chdir leaves it: a ".." in a relative path takes away the cwd's components as they are
+        // (core/vfs.c join_lexically), which is right only when none of them is a link.
+        char resolved[PINGUIN_PATH_MAX];
+        if (!pinguin_vfs_resolve(p, PINGUIN_AT_FDCWD, cfg->cwd, PINGUIN_FOLLOW_LAST, resolved))
+            snprintf(p->cwd, sizeof(p->cwd), "%s", resolved);
+        else
+            snprintf(p->cwd, sizeof(p->cwd), "%s", cfg->cwd);
+    }
     for (int i = 0; i < 3; i++) {
         int fd = dup(cfg->stdio[i]);
         if (fd < 0) continue;

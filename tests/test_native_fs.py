@@ -189,6 +189,26 @@ print('exec rolled back')
         result = run_guest(["/usr/bin/ls", "aarch64-linux-gnu/libc.so.6"], cwd="/usr/lib")
         self.assertEqual(result.stdout, b"aarch64-linux-gnu/libc.so.6\n", result.stderr)
 
+    def test_dot_dot_from_a_cwd_reached_through_a_link(self):
+        # ".." leading a relative path leaves the cwd's resolved directory, as Linux does, also when the cwd was given
+        # through a link (core/vfs.c join_lexically; core/native.c resolves the starting cwd). A ".." after a link in
+        # the path itself still leaves the link's target.
+        top = ROOT / "tmp/dotdot"
+        shutil.rmtree(top, ignore_errors=True)
+        (top / "real/sub").mkdir(parents=True)
+        (top / "other/inner").mkdir(parents=True)
+        (top / "real/marker").write_text("real\n")
+        (top / "other/marker").write_text("other\n")
+        (top / "link").symlink_to("real/sub")
+        (top / "real/sub/jump").symlink_to("../../other/inner")
+        try:
+            script = ("cat ../marker; cat ../../../dotdot/real/marker; cat jump/../marker; "
+                      "test -e ../../nowhere/x || echo missing; /usr/bin/pwd -P")
+            result = run_guest(["/usr/bin/bash", "-c", script], cwd="/tmp/dotdot/link")
+            self.assertEqual(result.stdout, b"real\nreal\nother\nmissing\n/tmp/dotdot/real/sub\n", result.stderr)
+        finally:
+            shutil.rmtree(top, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
