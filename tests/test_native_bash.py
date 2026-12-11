@@ -180,7 +180,8 @@ class BashTests(unittest.TestCase):
             "_, st = os.waitpid(pid, 0)\n"
             "print(os.waitstatus_to_exitcode(st))\n"
         )
-        result = bash(f"python3 -c \"{code}\"", timeout=60)
+        # 20 s: the child's recv does not yet fail with EDEADLK either (the class audit of waits on a frozen parent).
+        result = bash(f"python3 -c \"{code}\"", timeout=20)
         self.assertEqual(result.stdout.strip(), b"ready\n0", result.stderr)
 
 
