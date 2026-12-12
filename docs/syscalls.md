@@ -189,8 +189,13 @@ Pinguin implements 209 Linux AArch64 syscalls, numbered as in the generic `asm-g
 | 193 | `semop` | |
 | 194 | `shmget` | In-process SysV shared memory (including `IPC_RMID` deferred removal) |
 | 195 | `shmctl` | |
-| 196 | `shmat` | |
-| 197 | `shmdt` | |
+| 196 | `shmat` | Each attachment maps the same unlinked file, with its own address and access mode. Fixed addresses must be free and host-page aligned. |
+| 197 | `shmdt` | Removes the caller's remaining views at that attachment address, preserving replacement mappings. |
+
+For an i386 attachment without an explicit address, FEX probes free space below 4 GiB. If the host rejects a placement,
+the allocator advances by one guest page in the search direction and wraps at most once. This lets a client with 4 KiB
+guest pages share an image with a 64-bit X server on a host with 16 KiB pages. The backing file stays open across
+`fork` and `IPC_RMID` until the last mapping disappears.
 
 ## POSIX Timers, Interval Timers, and Timerfd (`core/sys_timer.c`, `core/sys_timerfd.c`)
 

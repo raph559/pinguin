@@ -1043,7 +1043,10 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     pthread_mutex_lock(&p->lock);
     memcpy(c->maps, p->maps, p->nmaps * sizeof(*p->maps));
     c->nmaps = p->nmaps;
-    for (size_t i = 0; i < c->nmaps; i++) c->maps[i].inherited = true;
+    for (size_t i = 0; i < c->nmaps; i++) {
+        c->maps[i].inherited = true;
+        if (c->maps[i].sysv) pinguin_shm_ref(c->maps[i].sysv);
+    }
     memcpy(c->actions, p->actions, sizeof(c->actions));
     c->brk_start = p->brk_start;
     c->brk_cur = p->brk_cur;
@@ -1097,6 +1100,8 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     goto done;
 
 failed:
+    for (size_t i = 0; c && i < c->nmaps; i++)
+        if (c->maps[i].sysv) pinguin_shm_unref(c->maps[i].sysv, c->pid);
     pinguin_proc_unref(c);
     if (!shared_vm) restore_parent(p, false);
     if (frozen) thaw_others(p);

@@ -20,6 +20,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -195,6 +196,8 @@ def mesa_digest(archive):
 
 
 def guest_root(app, mesa_archive=None):
+    fex = Path(os.environ.get("PINGUIN_FEX", NATIVE_CACHE / "fex-pinguin-192"))
+    subprocess.run([sys.executable, REPO / "tools/fex/verify-build.py", fex], check=True)
     env = NATIVE_CACHE / "env.sh"
     if not env.exists():
         raise RuntimeError("Run tools/host-toolchain.sh first: it prepares the guest root and the cross toolchain.")
@@ -253,7 +256,6 @@ def guest_root(app, mesa_archive=None):
     guests, gl, vk, steam_tools = (REPO / "build/linux" / name for name in ("guest", "gl", "vk", "steam"))
     mesa = NATIVE_CACHE / "x11-debs/mesa-utils-bin/usr/bin"
     mesa_x86 = NATIVE_CACHE / "mesa-utils-x86/usr/bin"
-    fex = NATIVE_CACHE / "fex-pinguin-192"
     if not (fex / "usr/share/fex-emu/ThunksDB.json").exists():
         raise RuntimeError("Run tools/fex/build-fex.sh first: it builds the app's FEX and its thunks.")
     x86root = NATIVE_CACHE / "x86root.tar"

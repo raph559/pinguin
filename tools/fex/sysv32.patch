@@ -1,0 +1,97 @@
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/LinuxAllocator.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/LinuxAllocator.cpp
+@@ -417,5 +417,5 @@
+       if (shmctl(shmid, IPC_STAT, &buf) == 0) {
+         // Map the new pages
+-        size_t NewPagesLength = buf.shm_segsz >> FEXCore::Utils::FEX_PAGE_SHIFT;
++        size_t NewPagesLength = FEXCore::AlignUp(buf.shm_segsz, FEXCore::Utils::FEX_PAGE_SIZE) >> FEXCore::Utils::FEX_PAGE_SHIFT;
+         SetUsedPages(NewPageAddr, NewPagesLength);
+       }
+@@ -438,55 +438,37 @@
+     }
+
+-    bool Wrapped = false;
+-    uint64_t BottomPage = LastScanLocation;
+-restart: {
+-  // Linear range scan
+-  uint64_t LowerPage = (this->*FindPageRangePtr)(BottomPage, PagesLength);
+-  if (LowerPage == 0) {
+-    // Try again but this time from the start
+-    BottomPage = LastKeyLocation;
+-    LowerPage = (this->*FindPageRangePtr)(BottomPage, PagesLength);
+-  }
+-
+-  uint64_t UpperPage = LowerPage + PagesLength;
+-  if (LowerPage == 0) {
++    if (!PagesLength || PagesLength > TOP_KEY - BASE_KEY) {
++      return -ENOMEM;
++    }
++
++    // The host can reject a free guest range when a larger host page
++    // straddles its edge. Move one guest page past each failed candidate
++    // in the direction of the scan, and wrap at most once.
++    for (unsigned Pass = 0; Pass < 2; ++Pass) {
++      uint64_t Cursor = Pass ? LastKeyLocation : LastScanLocation;
++      for (;;) {
++        const uint64_t LowerPage = (this->*FindPageRangePtr)(Cursor, PagesLength);
++        const uint64_t UpperPage = LowerPage + PagesLength;
++        if (LowerPage < BASE_KEY || (Pass && (SearchDown ? UpperPage <= LastScanLocation : LowerPage >= LastScanLocation))) {
++          break;
++        }
++
++        void* MappedPtr = ::shmat(shmid, reinterpret_cast<const void*>(LowerPage << FEXCore::Utils::FEX_PAGE_SHIFT), shmflg);
++        if (MappedPtr == MAP_FAILED) {
++          if (errno != EINVAL && errno != EEXIST) {
++            return -errno;
++          }
++          Cursor = SearchDown ? UpperPage - 1 : LowerPage + 1;
++          continue;
++        }
++
++        LastScanLocation = SearchDown ? LowerPage : UpperPage;
++        SetUsedPages(LowerPage, PagesLength);
++        *ResultAddress = reinterpret_cast<uint64_t>(MappedPtr);
++        PageToShm[LowerPage] = shmid;
++        return 0;
++      }
++    }
+     return -ENOMEM;
+-  }
+-  {
+-    // Try and map the range
+-    void* MappedPtr = ::shmat(shmid, reinterpret_cast<const void*>(LowerPage << FEXCore::Utils::FEX_PAGE_SHIFT), shmflg);
+-
+-    if (MappedPtr == MAP_FAILED) {
+-      if (UpperPage == TOP_KEY) {
+-        BottomPage = LastKeyLocation;
+-        Wrapped = true;
+-        goto restart;
+-      } else if (Wrapped && LowerPage >= LastScanLocation) {
+-        // We linear scanned the entire memory range. Give up
+-        return -errno;
+-      } else {
+-        // Try again
+-        BottomPage += PagesLength;
+-        goto restart;
+-      }
+-    } else {
+-      if (SearchDown) {
+-        LastScanLocation = LowerPage;
+-      } else {
+-        LastScanLocation = UpperPage;
+-      }
+-      // Set the range as mapped
+-      SetUsedPages(LowerPage, PagesLength);
+-
+-      *ResultAddress = reinterpret_cast<uint64_t>(MappedPtr);
+-
+-      // Add to the map
+-      PageToShm[LowerPage] = shmid;
+-
+-      // Zero on working result
+-      return 0;
+-    }
+-  }
+-}
+   }
+ }

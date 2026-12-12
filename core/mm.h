@@ -32,9 +32,9 @@ void pinguin_mm_reprotect(struct pinguin_proc *p, uint64_t page);
 int pinguin_mm_protect(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot);
 // Records a range mapped by other means (the loader's stack, the guest image).
 void pinguin_mm_record(struct pinguin_proc *p, uint64_t start, uint64_t end, int prot, int flags);
-// Records memory the process uses but does not own (a SysV shared memory segment): fork snapshots skip it when
-// flags has PINGUIN_MAP_SHARED, and unmapping it only forgets it.
-void pinguin_mm_record_borrowed(struct pinguin_proc *p, uint64_t start, uint64_t end, int prot, int flags);
+// Each mapped part of a SysV segment keeps the backing file alive, including in a fork child.
+void pinguin_shm_ref(uint16_t slot);
+void pinguin_shm_unref(uint16_t slot, int pid);
 // Records, or forgets, a range of FEX's code memory from the layer (core/jitpool.c): the program cannot unmap,
 // re-protect or replace it, and it is never unmapped with the process's memory.
 void pinguin_mm_record_pool(struct pinguin_proc *p, uint64_t start, uint64_t end, int prot);

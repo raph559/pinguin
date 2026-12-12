@@ -230,7 +230,7 @@ static void remove_range(struct pinguin_proc *p, uint64_t start, uint64_t end) {
             if (m.shm_ino) m.shm_off += end - m.start;
             m.start = end;
             p->maps[out++] = m;
-        }
+        } else if (m.sysv) pinguin_shm_unref(m.sysv, p->pid);
     }
     p->nmaps = out;
     if (have_split && p->nmaps >= PINGUIN_MAX_MAPS) map_table_full(p);
@@ -238,6 +238,7 @@ static void remove_range(struct pinguin_proc *p, uint64_t start, uint64_t end) {
         size_t k = p->nmaps;
         while (k > 0 && p->maps[k - 1].start > split.start) { p->maps[k] = p->maps[k - 1]; k--; }
         p->maps[k] = split;
+        if (split.sysv) pinguin_shm_ref(split.sysv);
         p->nmaps++;
     }
 }
@@ -253,6 +254,7 @@ static bool split_at(struct pinguin_proc *p, uint64_t addr) {
     if (p->nmaps >= PINGUIN_MAX_MAPS) { map_table_full(p); return false; }
     memmove(&p->maps[lo + 1], &p->maps[lo], (p->nmaps - lo) * sizeof(*p->maps));
     p->maps[lo] = p->maps[lo - 1];
+    if (p->maps[lo].sysv) pinguin_shm_ref(p->maps[lo].sysv);
     if (p->maps[lo].shm_ino) p->maps[lo].shm_off += addr - p->maps[lo].start;
     p->maps[lo].start = addr;
     p->maps[lo - 1].end = addr;
@@ -273,9 +275,10 @@ static void coalesce(struct pinguin_proc *p, uint64_t start, uint64_t end) {
                         (a->shm_ino && a->shm_ino == b->shm_ino && a->shm_dev == b->shm_dev &&
                          a->shm_off + (a->end - a->start) == b->shm_off);
         if (a->end == b->start && a->prot == b->prot && a->flags == b->flags && a->inherited == b->inherited &&
-            a->code_translated == b->code_translated && a->wx == b->wx && a->pool == b->pool && shm_same)
+            a->code_translated == b->code_translated && a->wx == b->wx && a->pool == b->pool && a->sysv == b->sysv && shm_same) {
             a->end = b->end;
-        else
+            if (b->sysv) pinguin_shm_unref(b->sysv, p->pid);
+        } else
             p->maps[++out] = *b;
     }
     // Entries past the range are left as they are: moved down once over the merged ones.
@@ -317,17 +320,6 @@ void pinguin_mm_forget_pool(struct pinguin_proc *p, uint64_t start, uint64_t end
     pthread_mutex_unlock(&p->lock);
 }
 
-void pinguin_mm_record_borrowed(struct pinguin_proc *p, uint64_t start, uint64_t end, int prot, int flags) {
-    pthread_mutex_lock(&p->lock);
-    insert_range(p, down(start), up(end), prot, flags);
-    for (size_t i = 0; i < p->nmaps; i++)
-        if (p->maps[i].start == down(start)) {
-            p->maps[i].inherited = true;
-            account(-(int64_t)(up(end) - down(start)));
-        }
-    pthread_mutex_unlock(&p->lock);
-}
-
 static void release_range(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     unmap_host_range(p, down(start), up(end) - down(start));
     forget_code(start, end);
@@ -337,6 +329,7 @@ static void release_range(struct pinguin_proc *p, uint64_t start, uint64_t end) 
 void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count) {
     for (size_t i = 0; i < count; i++) {
         const struct pinguin_mapping *map = &maps[i];
+        if (map->sysv) pinguin_shm_unref(map->sysv, p->pid);
         if (map->inherited) continue;
         account(-(int64_t)(map->end - map->start));
         if (!map->pool) release_range(p, map->start, map->end);

@@ -1,6 +1,6 @@
-// SysV semaphores and shared memory. Every guest process shares this host process's address space, so a shared
-// memory segment is one host region that each attaching process records as borrowed memory: fork snapshots skip it
-// and detaching never unmaps it.
+// SysV semaphores and shared memory. Each attachment maps the same backing
+// file at its own address. An i386 client needs a low address even when
+// the server reading its pixels lives above 4 GiB.
 #define _GNU_SOURCE
 #include "host.h"
 #include "linux_abi.h"
@@ -9,10 +9,11 @@
 #include "pipe.h"
 #include "syscall.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -42,7 +43,7 @@ struct shm_seg {
     int32_t key;
     uint32_t mode;
     uint64_t size, mapped;
-    void *addr;
+    int fd;
     uint64_t nattch;
     int32_t cpid, lpid;
     int64_t ctime, atime, dtime;
@@ -216,8 +217,43 @@ static struct shm_seg *shm_get(uint64_t id) {
 }
 
 static void shm_free_locked(struct shm_seg *s) {
-    munmap(s->addr, s->mapped);
+    close(s->fd);
     memset(s, 0, sizeof(*s));
+}
+
+// An unlinked file keeps the views coherent, including after IPC_RMID.
+static int shm_file(uint64_t size) {
+    const char *dir = getenv("TMPDIR");
+    char path[1024];
+#ifdef __APPLE__
+    char tmp[1024];
+    if ((!dir || !*dir) && confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof(tmp)) > 0) dir = tmp;
+#endif
+    if (snprintf(path, sizeof(path), "%s/pinguin-shm-XXXXXX", dir && *dir ? dir : "/tmp") >= (int)sizeof(path))
+        return -PINGUIN_ENAMETOOLONG;
+    int fd = mkstemp(path);
+    if (fd < 0) return -pinguin_host_errno_to_linux(errno);
+    if (unlink(path) || fcntl(fd, F_SETFD, FD_CLOEXEC) || ftruncate(fd, (off_t)size)) {
+        int error = -pinguin_host_errno_to_linux(errno);
+        close(fd);
+        return error;
+    }
+    return fd;
+}
+
+void pinguin_shm_ref(uint16_t slot) {
+    pthread_mutex_lock(&lock);
+    shms[slot - 1].nattch++;
+    pthread_mutex_unlock(&lock);
+}
+
+void pinguin_shm_unref(uint16_t slot, int pid) {
+    pthread_mutex_lock(&lock);
+    struct shm_seg *s = &shms[slot - 1];
+    s->lpid = pid;
+    s->dtime = now();
+    if (!--s->nattch && s->removed) shm_free_locked(s);
+    pthread_mutex_unlock(&lock);
 }
 
 SYS(shmget) {
@@ -239,9 +275,9 @@ SYS(shmget) {
     for (int i = 0; i < MAX_SETS; i++) {
         if (shms[i].used) continue;
         uint64_t page = pinguin_mm_page(), mapped = (size + page - 1) & ~(page - 1);
-        void *addr = pinguin_host_map_anywhere(mapped, 0, 0, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-        if (addr == MAP_FAILED) { r = -PINGUIN_ENOMEM; goto out; }
-        shms[i] = (struct shm_seg){true, false, key, (uint32_t)flags, size, mapped, addr, 0, PROC(ctx)->pid, 0,
+        int fd = shm_file(mapped);
+        if (fd < 0) { r = fd; goto out; }
+        shms[i] = (struct shm_seg){true, false, key, (uint32_t)flags, size, mapped, fd, 0, PROC(ctx)->pid, 0,
                                    now(), 0, 0};
         r = i;
         goto out;
@@ -253,39 +289,61 @@ out:
 
 SYS(shmat) {
     UNUSED_ARGS;
+    struct pinguin_proc *p = PROC(ctx);
+    // Never replace another view or copy the edge of a shared host page.
+    // FEX probes a guest address, just as it does for an i386 shared mmap.
+    if (a1 & (pinguin_mm_page() - 1)) return -PINGUIN_EINVAL;
+    int flags = PINGUIN_MAP_SHARED | (a1 ? PINGUIN_MAP_FIXED_NOREPLACE : 0);
+    int prot = PINGUIN_PROT_READ | ((a2 & 010000) ? 0 : PINGUIN_PROT_WRITE);  // SHM_RDONLY
+    pthread_mutex_lock(&p->lock);
     pthread_mutex_lock(&lock);
     // Linux attaches a segment marked for removal while it still exists; SDL's MIT-SHM setup relies on it.
     struct shm_seg *s = shm_get(a0);
-    if (!s) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
-    // One address space: a segment can only appear at the address it was created at.
-    if (a1 && a1 != (uint64_t)(uintptr_t)s->addr) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
-    s->nattch++;
-    s->lpid = PROC(ctx)->pid;
-    s->atime = now();
-    uint64_t start = (uint64_t)(uintptr_t)s->addr, end = start + s->mapped;
+    if (!s || a1 > UINT64_MAX - s->mapped) {
+        pthread_mutex_unlock(&lock);
+        pthread_mutex_unlock(&p->lock);
+        return -PINGUIN_EINVAL;
+    }
+    s->nattch++;  // pin the segment while the mapping is installed
     pthread_mutex_unlock(&lock);
-    int prot = PINGUIN_PROT_READ | ((a2 & 010000) ? 0 : PINGUIN_PROT_WRITE);  // SHM_RDONLY
-    pinguin_mm_record_borrowed(PROC(ctx), start, end, prot, PINGUIN_MAP_SHARED);
-    return (long)start;
+    long r = p->nmaps >= PINGUIN_MAX_MAPS ? -PINGUIN_ENOMEM : pinguin_mm_map(p, a1, s->mapped, prot, flags, s->fd, 0);
+    pthread_mutex_lock(&lock);
+    if (r < 0) {
+        if (!--s->nattch && s->removed) shm_free_locked(s);
+        if (r == -PINGUIN_EEXIST) r = -PINGUIN_EINVAL;
+    } else {
+        uint64_t start = pinguin_mm_low_to_host(p, r);
+        for (size_t i = 0; i < p->nmaps; i++)
+            if (p->maps[i].start == start) { p->maps[i].sysv = a0 + 1; break; }
+        s->lpid = p->pid;
+        s->atime = now();
+    }
+    pthread_mutex_unlock(&lock);
+    pthread_mutex_unlock(&p->lock);
+    return r;
 }
 
 SYS(shmdt) {
     UNUSED_ARGS;
-    pthread_mutex_lock(&lock);
-    for (int i = 0; i < MAX_SETS; i++) {
-        struct shm_seg *s = &shms[i];
-        if (!s->used || (uint64_t)(uintptr_t)s->addr != a0) continue;
-        uint64_t mapped = s->mapped;
-        if (s->nattch) s->nattch--;
-        s->lpid = PROC(ctx)->pid;
-        s->dtime = now();
-        if (s->removed && !s->nattch) shm_free_locked(s);
-        pthread_mutex_unlock(&lock);
-        pinguin_mm_unmap(PROC(ctx), a0, mapped);
-        return 0;
+    struct pinguin_proc *p = PROC(ctx);
+    long r = -PINGUIN_EINVAL;
+    // mprotect or munmap can split an attachment. Only detach the parts
+    // that still belong to it, leaving any replacement mappings alone.
+    pthread_mutex_lock(&p->lock);
+    uint16_t slot = 0;
+    for (size_t i = 0; i < p->nmaps;) {
+        struct pinguin_mapping *m = &p->maps[i];
+        if (!m->sysv || (slot && slot != m->sysv) || m->start - m->shm_off != a0) {
+            i++;
+            continue;
+        }
+        slot = m->sysv;
+        r = pinguin_mm_unmap(p, m->start, m->end - m->start);
+        if (r) break;
+        // Removing the whole entry moves its successor into position i.
     }
-    pthread_mutex_unlock(&lock);
-    return -PINGUIN_EINVAL;
+    pthread_mutex_unlock(&p->lock);
+    return r;
 }
 
 SYS(shmctl) {

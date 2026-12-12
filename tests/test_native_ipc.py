@@ -43,10 +43,15 @@ os.waitpid(pid, 0)
 print('shm', ctypes.string_at(p, 5).decode())
 libc.shmctl(shm, IPC_RMID, None)
 print('still attached', ctypes.string_at(p, 5).decode())
-# Linux lets a segment marked for removal be attached while it exists (SDL relies on it with the X server).
-print('attach removed', libc.shmat(shm, None, 0) == p)
-libc.shmdt(ctypes.c_void_p(p))
-print('detach', libc.shmdt(ctypes.c_void_p(p)))
+# Linux gives each attachment a distinct view, even after IPC_RMID.
+q = libc.shmat(shm, None, 0o10000)
+assert q != p and q != ctypes.c_void_p(-1).value
+ctypes.memmove(p, b'world', 5)
+assert libc.shmdt(ctypes.c_void_p(p)) == 0
+print('attach removed', ctypes.string_at(q, 5) == b'world')
+assert libc.shmdt(ctypes.c_void_p(p)) == -1 and ctypes.get_errno() == 22
+print('detach', libc.shmdt(ctypes.c_void_p(q)))
+assert libc.shmctl(shm, IPC_RMID, None) == -1 and ctypes.get_errno() == 22
 libc.semctl(sid, 0, IPC_RMID)
 """
 
@@ -61,6 +66,31 @@ class IpcTests(unittest.TestCase):
         self.assertEqual(result.stdout.decode().split("\n"),
                          ["value 0", "nowait -1 True", "posted by child", "same key True True", "removed True",
                           "shm HELLO", "still attached HELLO", "attach removed True", "detach 0", ""], result.stderr)
+
+    def test_sysv_detach_preserves_replaced_pages(self):
+        code = """
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+ptr = ctypes.c_void_p
+libc.shmat.restype = libc.mmap.restype = ptr
+size = 65536
+shm = libc.shmget(0, size, 0o1600)
+base = libc.shmat(shm, None, 0)
+assert base != ptr(-1).value
+assert libc.shmctl(shm, 0, None) == 0
+middle = ptr(base + 16384)
+assert libc.shmat(shm, middle, 0) == ptr(-1).value and ctypes.get_errno() == 22
+assert libc.mprotect(middle, 16384, 1) == 0
+assert libc.mprotect(middle, 16384, 3) == 0
+assert libc.mmap(middle, 16384, 3, 0x32, -1, 0) == middle.value
+ctypes.memmove(middle, b'keep', 4)
+assert libc.shmdt(ptr(base)) == 0
+assert ctypes.string_at(middle, 4) == b'keep'
+assert libc.shmctl(shm, 0, None) == -1 and ctypes.get_errno() == 22
+assert libc.munmap(middle, 16384) == 0
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_passed_file_keeps_its_name(self):
         # FEX passes a program's file to its server, which names code maps after /proc/self/fd/N.

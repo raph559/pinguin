@@ -39,6 +39,10 @@ export PATH="$HOME/.local/share/swiftly/bin:$PATH"
 python3 ios/tools/package.py --check    # compiles ios/Engine and the engine for iOS
 ```
 
+The FEX build and the guest packager both check the upstream revision and the local patch digests embedded in the binaries.
+To check a cached build separately, run `python3 tools/fex/verify-build.py "$HOME/.cache/pinguin/fex-pinguin-192"`.
+Set `PINGUIN_FEX` to an alternate build directory for the x86 tests and the guest packager.
+
 ## Using it in an app
 
 Everything goes through one header, [`include/pinguin.h`](include/pinguin.h):

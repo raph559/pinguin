@@ -93,11 +93,18 @@ git -C "$SRC" checkout -q "$COMMIT"
 git -C "$SRC" submodule update -q --init --recursive
 
 backend=FEXCore/Source/Interface/Core/CPUBackend.cpp
-patched=$(mktemp)
-trap 'rm -f "$patched"' EXIT
-patch --silent --fuzz=0 -o "$patched" "$SRC/$backend" "$HERE/code-cache-192.patch"
+allocator=Source/Tools/LinuxEmulation/LinuxSyscalls/LinuxAllocator.cpp
+patched=$(mktemp -d)
+trap 'rm -f "$patched/backend.cpp" "$patched/allocator.cpp"; rmdir "$patched"' EXIT
+# Keep the checkout clean. Embed the revision and patch digest in each
+# translation unit so an older binary with the same COMMIT is detectable.
+patch --silent --fuzz=0 -o "$patched/backend.cpp" "$SRC/$backend" "$HERE/code-cache-192.patch"
+python3 "$HERE/verify-build.py" --emit code-cache-192.patch >> "$patched/backend.cpp"
+patch --silent --fuzz=0 -o "$patched/allocator.cpp" "$SRC/$allocator" "$HERE/sysv32.patch"
+python3 "$HERE/verify-build.py" --emit sysv32.patch >> "$patched/allocator.cpp"
 docker build -q -t pinguin-fexbuild "$HERE" > /dev/null
-docker run --rm --user "$(id -u):$(id -g)" -v "$SRC:/src" -v "$patched:/src/$backend:ro" -v "$HERE:/tc:ro" -w /src pinguin-fexbuild bash -c '
+docker run --rm --user "$(id -u):$(id -g)" -v "$SRC:/src" -v "$patched/backend.cpp:/src/$backend:ro" \
+    -v "$patched/allocator.cpp:/src/$allocator:ro" -v "$HERE:/tc:ro" -w /src pinguin-fexbuild bash -c '
 set -e
 if [ ! -f build-thunkgen/build.ninja ]; then
     cmake -S /tc/thunkgen -B build-thunkgen -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 \
@@ -139,4 +146,5 @@ cp "$SRC"/build-guest64/lib{GL,vulkan,VDSO}-guest.so "$OUT/usr/share/fex-emu/Gue
 cp "$SRC"/build-guest32/lib{GL,VDSO}-guest.so "$OUT/usr/share/fex-emu/GuestThunks_32/"
 cp "$SRC/Data/ThunksDB.json" "$OUT/usr/share/fex-emu/"
 echo "$COMMIT" > "$OUT/COMMIT"
+python3 "$HERE/verify-build.py" "$OUT"
 file "$OUT/FEX" "$OUT/FEXServer" "$OUT"/usr/*/*/fex-emu/*/*.so "$OUT"/usr/share/fex-emu/*/*.so

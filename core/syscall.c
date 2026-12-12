@@ -103,7 +103,7 @@ static void init_trace(void) {
 
 // Bitmask of guest pointer arguments (bit k -> argument k) for syscalls whose pointer arguments may live in the
 // virtual < 4 GiB aperture (core/sys_mm.c). Conditional/nested pointers (readv/writev, preadv/pwritev, sendmsg/recvmsg,
-// execve, futex, ioctl, fcntl, prctl, semctl) are translated in their handlers; mmap/munmap/mprotect/mremap/madvise
+// execve, futex, ioctl, fcntl, prctl, semctl) are translated in their handlers; mmap/munmap/mprotect/mremap/madvise/shmat
 // handle < 4 GiB directly.
 static const uint8_t low_ptr_args[MAX_SYSCALL] = {
     [5] = 0x07, [6] = 0x07, [7] = 0x06, [8] = 0x07, [9] = 0x07, [10] = 0x06, [11] = 0x03, [12] = 0x03, [13] = 0x02,
@@ -116,7 +116,7 @@ static const uint8_t low_ptr_args[MAX_SYSCALL] = {
     [110] = 0x0c, [113] = 0x02, [114] = 0x02, [115] = 0x0c, [119] = 0x04, [121] = 0x02, [122] = 0x04, [123] = 0x04,
     [132] = 0x03, [133] = 0x01, [134] = 0x06, [135] = 0x06, [136] = 0x01, [137] = 0x07, [148] = 0x07, [150] = 0x07,
     [153] = 0x01, [158] = 0x02, [159] = 0x02, [160] = 0x01, [163] = 0x02, [164] = 0x02, [165] = 0x02, [168] = 0x07,
-    [169] = 0x03, [179] = 0x01, [192] = 0x0a, [193] = 0x02, [195] = 0x04, [196] = 0x02, [197] = 0x01, [199] = 0x08,
+    [169] = 0x03, [179] = 0x01, [192] = 0x0a, [193] = 0x02, [195] = 0x04, [197] = 0x01, [199] = 0x08,
     [200] = 0x02, [202] = 0x06, [203] = 0x02, [204] = 0x06, [205] = 0x06, [206] = 0x12, [207] = 0x32, [208] = 0x08,
     [209] = 0x18, [211] = 0x02, [212] = 0x02, [221] = 0x07, [242] = 0x06, [243] = 0x12, [260] = 0x0a, [261] = 0x0c,
     [264] = 0x0e, [269] = 0x02, [275] = 0x02, [276] = 0x0a, [278] = 0x01, [279] = 0x01, [281] = 0x0e, [285] = 0x0a,
