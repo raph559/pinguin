@@ -83,7 +83,7 @@ static size_t jit_pool;  // FEX's code memory, after the cache in the same regio
 static size_t slab_size, hot_cap, cold_cap, hot_reserve, cold_reserve;
 static size_t slab_base, hot_used, cold_used;
 static uint64_t generation;
-static struct pinguin_lookup_entry *block_map;  // open addressing, guest pc -> entry
+static _Atomic uint32_t *block_map;  // zero, TOMBSTONE or a one-based index in block_order
 static size_t block_count, tombstones;
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -135,7 +135,7 @@ enum { REGION_SHIFT = 21, REGIONS = 1 << 18 };
 static uint64_t code_regions[REGIONS / 64];
 static inline size_t region_of(uint64_t addr) { return (addr >> REGION_SHIFT) & (REGIONS - 1); }
 static inline bool region_has_code(uint64_t addr) { return code_regions[region_of(addr) / 64] >> (region_of(addr) % 64) & 1; }
-#define TOMBSTONE 1ull
+#define TOMBSTONE UINT32_MAX
 
 // The body of the latest retired block of each guest pc (a hash of the pc picks the slot; a collision only loses one).
 // Direct jumps chained into a retired block stay as they are, and its body leaves for the dispatcher: a hot loop whose
@@ -266,6 +266,7 @@ int pinguin_cache_init(size_t jit_bytes) {
     if (!forwards) return -PINGUIN_ENOMEM;
     // Hot blocks are ~40 bytes; untouched pages of the array cost nothing.
     block_order_cap = jit.size / 64 + 64;
+    if (block_order_cap >= TOMBSTONE) return -PINGUIN_ENOMEM;
     block_order = calloc(block_order_cap, sizeof(*block_order));
     if (!block_order) return -PINGUIN_ENOMEM;
     pinguin_lookup_miss_rec[0] = (uint64_t)(uintptr_t)pinguin_common_exit;
@@ -387,19 +388,16 @@ static inline size_t map_home(uint64_t pc) {
     return (size_t)(((pc >> 2) * 0x9e3779b97f4a7c15ull) >> (64 - MAP_BITS));
 }
 
-// Safe without the lock: a slot goes from empty to one block's pc (its entry written first), to TOMBSTONE when the
-// block is retired, and may then be taken by another block (map_insert). The pc is read again after the entry, so an
-// entry written for another pc meanwhile is never returned for this one.
+// The block record is immutable until a full reset. Readers hold the cache
+// lock or participate in the reset barrier. Publishing one index saves
+// 24 MiB over repeating the guest pc and entry in every hash slot.
 static uint64_t map_find(uint64_t pc) {
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
     for (size_t i = map_home(pc);; i = (i + 1) & mask) {
-        uint64_t at = __atomic_load_n(&block_map[i].guest_pc, __ATOMIC_ACQUIRE);
-        if (at == pc) {
-            uint64_t entry = __atomic_load_n(&block_map[i].entry, __ATOMIC_ACQUIRE);
-            if (__atomic_load_n(&block_map[i].guest_pc, __ATOMIC_ACQUIRE) == pc) return entry;
-            return 0;  // retired and taken meanwhile: the caller translates (under the lock)
-        }
+        uint32_t at = atomic_load_explicit(&block_map[i], memory_order_acquire);
         if (!at) return 0;
+        if (at != TOMBSTONE && block_order[at - 1].guest_pc == pc)
+            return block_order[at - 1].rx;
     }
 }
 
@@ -449,28 +447,22 @@ void *pinguin_cache_lookup(uint64_t guest_pc) {
 
 // Takes the first retired slot on pc's way, or the empty slot that ends it. FEX's ic ivau retires thousands of blocks a
 // second; with retired slots kept until a reset, lookups walked ever longer runs of them (half of a busy thread's time).
-static void map_insert(uint64_t pc, uint64_t entry) {
+static void map_insert(uint32_t index) {
+    uint64_t pc = block_order[index - 1].guest_pc;
     size_t mask = ((size_t)1 << MAP_BITS) - 1, i = map_home(pc), reuse = SIZE_MAX;
     for (;; i = (i + 1) & mask) {
-        uint64_t at = block_map[i].guest_pc;
-        if (at == pc) break;
-        if (at == TOMBSTONE) {
-            if (reuse == SIZE_MAX) reuse = i;
-            continue;
-        }
+        uint32_t at = atomic_load_explicit(&block_map[i], memory_order_relaxed);
         if (!at) {
-            if (reuse != SIZE_MAX) i = reuse;
+            if (reuse != SIZE_MAX) { i = reuse; tombstones--; }
+            block_count++;
             break;
         }
+        if (at == TOMBSTONE) {
+            if (reuse == SIZE_MAX) reuse = i;
+        } else if (block_order[at - 1].guest_pc == pc) break;
     }
-    uint64_t was = block_map[i].guest_pc;
-    if (was == TOMBSTONE) tombstones--;
-    if (was != pc) block_count++;
-    // A reader that finds pc here reads the entry after it, and the pc again (map_find).
-    __atomic_store_n(&block_map[i].guest_pc, TOMBSTONE, __ATOMIC_RELEASE);
-    __atomic_store_n(&block_map[i].entry, entry, __ATOMIC_RELEASE);
-    __atomic_store_n(&block_map[i].guest_pc, pc, __ATOMIC_RELEASE);
-    fill_block_slot(pc, entry);
+    atomic_store_explicit(&block_map[i], index, memory_order_release);
+    fill_block_slot(pc, block_order[index - 1].rx);
 }
 
 // ---- emitter ----
@@ -1275,17 +1267,16 @@ static uint64_t translate_locked(uint64_t guest_pc) {
     pinguin_host_jit_flush((void *)(uintptr_t)e->hot_rx, (size_t)e->hot_words * 4);
     if (e->n) pinguin_host_jit_flush((void *)(uintptr_t)e->cold_rx, (size_t)e->n * 4);
     size_t len = atomic_load_explicit(&block_order_len, memory_order_relaxed);
-    if (len < block_order_cap) {
-        block_order[len] = (struct block_record){entry, guest_pc, self_stub, e->checked_entry, table, insns, e->hot_words, words};
-        atomic_store_explicit(&block_order_len, len + 1, memory_order_release);
-    }
+    // Both callers check needs_reset_locked before emitting a block.
+    block_order[len] = (struct block_record){entry, guest_pc, self_stub, e->checked_entry, table, insns, e->hot_words, words};
+    atomic_store_explicit(&block_order_len, len + 1, memory_order_release);
     if (e->landing_pc) {
         uint64_t landing = e->hot_rx + (uint64_t)e->landing_at * 4;
         landing_put(e->landing_pc, landing);
         uint64_t target_entry = map_find(e->landing_pc);
         if (!target_entry || !checks(target_entry)) fill_ret_slot(e->landing_pc, landing);
     }
-    map_insert(guest_pc, entry);
+    map_insert((uint32_t)len + 1);
     pinguin_stats.blocks_translated++;
     // A retired block of the same pc jumps here from now on (unless this block checks its code).
     struct forward *f = forward_of(guest_pc);
@@ -1324,7 +1315,7 @@ void *pinguin_translate(uint64_t guest_pc) {
     uint64_t started = now_ns();
     pthread_mutex_lock(&cache_lock);
     atomic_fetch_add(&pinguin_stats.lock_wait_ns, now_ns() - started);
-    if (needs_reset_locked()) {
+    while (needs_reset_locked()) {
         if (!has_slab_room_locked()) pinguin_stats.resets_space++;
         else pinguin_stats.resets_map++;
         pthread_mutex_unlock(&cache_lock);
@@ -1348,10 +1339,16 @@ static uint64_t checked_entry_for(uint64_t entry) {
 
 bool pinguin_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     bool native_target = pinguin_jit_native(guest_target);
-    // Checked before cache_lock so lock order stays process VM lock -> cache_lock.
-    if (!native_target && ((guest_target & 3) != 0 ||
-                           (!map_find(guest_target) && pinguin_code_readable && !pinguin_code_readable(guest_target))))
-        return false;
+    // The dispatcher left translated code before chaining. Protect the
+    // record lookup against reset, then check readability outside both
+    // the barrier and cache lock (process VM lock precedes cache_lock).
+    if (!native_target) {
+        if (guest_target & 3) return false;
+        atomic_fetch_add(&pinguin_in_guest, 1);
+        bool found = !atomic_load(&pinguin_barrier) && map_find(guest_target);
+        atomic_fetch_sub(&pinguin_in_guest, 1);
+        if (!found && pinguin_code_readable && !pinguin_code_readable(guest_target)) return false;
+    }
     uint64_t started = now_ns();
     pthread_mutex_lock(&cache_lock);
     atomic_fetch_add(&pinguin_stats.lock_wait_ns, now_ns() - started);
@@ -1420,9 +1417,11 @@ static void retire_locked(uint64_t guest_pc, uint64_t entry, uint64_t self_stub,
     pinguin_host_jit_flush((void *)(uintptr_t)body, 4);
     *forward_of(guest_pc) = (struct forward){guest_pc, body};
     size_t mask = ((size_t)1 << MAP_BITS) - 1;
-    for (size_t i = map_home(guest_pc); block_map[i].guest_pc; i = (i + 1) & mask) {
-        if (block_map[i].guest_pc == guest_pc && block_map[i].entry == entry) {
-            __atomic_store_n(&block_map[i].guest_pc, TOMBSTONE, __ATOMIC_RELEASE);
+    for (size_t i = map_home(guest_pc);; i = (i + 1) & mask) {
+        uint32_t at = atomic_load_explicit(&block_map[i], memory_order_relaxed);
+        if (!at) break;
+        if (at != TOMBSTONE && block_order[at - 1].rx == entry) {
+            atomic_store_explicit(&block_map[i], TOMBSTONE, memory_order_release);
             block_count--;
             tombstones++;
             break;

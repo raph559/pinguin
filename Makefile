@@ -42,6 +42,9 @@ $(BUILD)/runner-lifetime: $(BUILD)/tests/runner_lifetime.o $(LIB_OBJ)
 $(BUILD)/runner-session: $(BUILD)/tests/runner_session.o $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
 
+$(BUILD)/translation-index: $(BUILD)/selftest/translation_index.o $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -ldl
+
 $(BUILD)/gl/host_gl.o: gl/host_gl.c gl/host_gl.h gl/generated/gl_functions.h include/pinguin.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Igl -c $< -o $@

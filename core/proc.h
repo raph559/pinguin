@@ -119,6 +119,12 @@ struct pinguin_proc {
 // Whether the process keeps its instruction cache coherent itself (ic ivau), so its code pages need no watch (native.c).
 bool pinguin_proc_trusts_ic(const struct pinguin_proc *p);
 
+struct pinguin_ppoll_trace {
+    uint64_t began, total;
+    unsigned count;
+    struct { int fd; unsigned events; uint64_t serial; } watches[8];
+};
+
 struct pinguin_thread {
     pinguin_ctx ctx;
     struct pinguin_proc *proc;
@@ -153,6 +159,7 @@ struct pinguin_thread {
     uint32_t recent_calls_at;
     // When the system call it is in began, and the start of the last long wait the thread report named (core/syscall.c).
     uint64_t syscall_began_ns, long_wait_told;
+    struct pinguin_ppoll_trace ppoll_trace;  // host copy while fork switches the guest's pages
     uint64_t born_ns;       // when pinguin_thread_new made it, for the line its end writes
     // A nice value of its own (setpriority on this thread: who 0, or its tid), which its process's does not change, as
     // on Linux, where nice is a thread's; inherited by the threads it starts. has_own_nice false: the process's.

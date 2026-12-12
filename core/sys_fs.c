@@ -1209,10 +1209,34 @@ static struct pinguin_fork_reader *poll_readers(struct pinguin_proc *p, void *ar
     return list;
 }
 
+// A frozen parent's pollfd array can now contain the child's data. Snapshot
+// the interests before handoff, without keeping any guest pointer or file.
+static void trace_ppoll(struct pinguin_thread *t, const struct linux_pollfd *fds, uint64_t n) {
+    struct pinguin_ppoll_trace sample = {.began = t->syscall_began_ns, .total = n};
+    struct pinguin_fdtable *table = t->proc->fds;
+    for (uint64_t i = 0; i < n && i < 128 && sample.count < 8; i++) {
+        int fd = fds[i].fd;
+        if (fd < 0 || fd >= PINGUIN_MAX_FDS) continue;
+        unsigned events = (uint16_t)fds[i].events;
+        if (pthread_mutex_trylock(&table->lock)) return;
+        struct pinguin_file *f = table->files[fd];
+        if (f && f->unix_peer) {
+            sample.watches[sample.count].fd = fd;
+            sample.watches[sample.count].events = events;
+            sample.watches[sample.count++].serial = f->serial;
+        }
+        pthread_mutex_unlock(&table->lock);
+    }
+    if (!sample.count || pthread_mutex_trylock(&t->proc->lock)) return;
+    t->ppoll_trace = sample;
+    pthread_mutex_unlock(&t->proc->lock);
+}
+
 SYS(ppoll) {
     UNUSED_ARGS;
     struct pinguin_proc *p = PROC(ctx);
     struct linux_pollfd *fds = G(a0);
+    bool capture = pinguin_ipc_trace;
     int64_t deadline = deadline_ns(G(a2));
     bool guest_only = true;
     for (uint64_t i = 0; i < a1; i++) if (fds[i].fd >= 0 && !pinguin_fd_guest_only(p, fds[i].fd)) guest_only = false;
@@ -1232,6 +1256,10 @@ SYS(ppoll) {
         }
         if (ready || past(deadline) || (a2 && !((struct pinguin_linux_timespec *)G(a2))->tv_sec && !((struct pinguin_linux_timespec *)G(a2))->tv_nsec))
             return ready;
+        if (capture) {
+            trace_ppoll(ctx->thread, fds, a1);
+            capture = false;
+        }
         int r = pinguin_poll_check(ctx, a2 != 0, guest_only, &tried, poll_readers, &(struct poll_set){fds, a1});
         if (r > 0) continue;
         if (r) return r;

@@ -1,15 +1,26 @@
 // SDL_GPU upload-only loading phase with a claimed window, followed by readback.
 // Build with SDL 3 headers. Resolve the original library by path or through RPATH.
 // gcc -O2 -I/path/to/SDL/include selftest/sdl_upload.c -ldl -Wl,--disable-new-dtags,-rpath,'$ORIGIN/lib64' -o upload.x86_64
-// With SDL 3.4.12 in lib64, compare SDL3_DYNAMIC_API= against the packaged
-// sdl-upload.so. Set PINGUIN_TEST_VK_MEMORY=1 on the Linux host for counts.
+// Set SDL3_DYNAMIC_API to sdl-upload.so from 4074800e and then the new
+// adapter. Set PINGUIN_TEST_VK_MEMORY=1 on the Linux host for counts.
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define LOAD(f) __typeof__(&f) f = dlsym(lib, #f); if (!f) return fprintf(stderr, "%s\n", dlerror()), 2
 #define CHECK(expr) do { if (!(expr)) return fprintf(stderr, "sdl upload failed at %d: %s\n", __LINE__, SDL_GetError()), 1; } while (0)
+
+// Vary all channels and both axes. Repeat one scanline with a
+// different marker at the beginning of each row.
+static void pattern(Uint32 *pixels, Uint32 side, Uint32 seed) {
+    for (Uint32 x = 0; x < side; x++) pixels[x] = (seed + 1) * 0x9e3779b9u + x * 0x01030507u;
+    for (Uint32 y = 1; y < side; y++) {
+        memcpy(pixels + y * side, pixels, side * 4);
+        pixels[y * side] ^= y;
+    }
+}
 
 int main(int argc, char **argv) {
     void *lib = dlopen(argc > 1 ? argv[1] : "libSDL3.so.0", RTLD_NOW | RTLD_LOCAL);
@@ -66,16 +77,18 @@ int main(int argc, char **argv) {
         }
         // A final 16 MiB upload uses a temporary buffer released while still in flight.
         if (i == N) tex.width = tex.height = 2048;
+        tex.format = i & 1 ? SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
         SDL_GPUTransferBuffer *src = i == N ? SDL_CreateGPUTransferBuffer(dev, &info) : upload;
         images[i] = SDL_CreateGPUTexture(dev, &tex);
         CHECK(src && images[i]);
         void *bytes = SDL_MapGPUTransferBuffer(dev, src, i != N);
         CHECK(bytes);
-        memset(bytes, i + 1, tex.width * tex.height * 4);
+        pattern(bytes, tex.width, i);
         SDL_UnmapGPUTransferBuffer(dev, src);
         SDL_GPUTextureTransferInfo from = {.transfer_buffer = src};
         SDL_GPUTextureRegion to = {.texture = images[i], .w = tex.width, .h = tex.height, .d = 1};
-        SDL_UploadToGPUTexture(pass, &from, &to, false);
+        // FNA3D requests cycling even for the first complete level.
+        SDL_UploadToGPUTexture(pass, &from, &to, true);
         if (i == N) SDL_ReleaseGPUTransferBuffer(dev, src);
         if ((i + 1) % BATCH == 0 || i == N) {
             SDL_EndGPUCopyPass(pass);
@@ -85,30 +98,26 @@ int main(int argc, char **argv) {
     }
     CHECK(SDL_WaitForGPUIdle(dev));
     info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-    info.size = (N + 1) * 512;
+    Uint32 *expected = malloc(info.size);
     SDL_GPUTransferBuffer *download = SDL_CreateGPUTransferBuffer(dev, &info);
-    CHECK(download);
-    cmd = SDL_AcquireGPUCommandBuffer(dev);
-    CHECK(cmd);
-    pass = SDL_BeginGPUCopyPass(cmd);
-    CHECK(pass);
+    CHECK(download && expected);
     for (int i = 0; i <= N; i++) {
-        for (int j = 0; j < 2; j++) {
-            Uint32 pos = j ? (i == N ? 2048 : SIDE) - 1 : 0;
-            SDL_GPUTextureRegion from = {.texture = images[i], .x = pos, .y = pos, .w = 1, .h = 1, .d = 1};
-            SDL_GPUTextureTransferInfo to = {.transfer_buffer = download, .offset = (i * 2 + j) * 256};
-            SDL_DownloadFromGPUTexture(pass, &from, &to);
-        }
+        Uint32 side = i == N ? 2048 : SIDE;
+        cmd = SDL_AcquireGPUCommandBuffer(dev);
+        CHECK(cmd);
+        pass = SDL_BeginGPUCopyPass(cmd);
+        CHECK(pass);
+        SDL_GPUTextureRegion from = {.texture = images[i], .w = side, .h = side, .d = 1};
+        SDL_GPUTextureTransferInfo to = {.transfer_buffer = download};
+        SDL_DownloadFromGPUTexture(pass, &from, &to);
+        SDL_EndGPUCopyPass(pass);
+        CHECK(SDL_SubmitGPUCommandBuffer(cmd) && SDL_WaitForGPUIdle(dev));
+        const void *pixels = SDL_MapGPUTransferBuffer(dev, download, false);
+        pattern(expected, side, i);
+        CHECK(pixels && !memcmp(pixels, expected, side * side * 4));
+        SDL_UnmapGPUTransferBuffer(dev, download);
     }
-    SDL_EndGPUCopyPass(pass);
-    CHECK(SDL_SubmitGPUCommandBuffer(cmd) && SDL_WaitForGPUIdle(dev));
-    const Uint8 *pixels = SDL_MapGPUTransferBuffer(dev, download, false);
-    CHECK(pixels);
-    for (int i = 0; i <= N; i++)
-        for (int j = 0; j < 2; j++)
-            for (int k = 0; k < 4; k++)
-                CHECK(pixels[(i * 2 + j) * 256 + k] == i + 1);
-    SDL_UnmapGPUTransferBuffer(dev, download);
+    free(expected);
     SDL_ReleaseGPUTransferBuffer(dev, download);
     SDL_ReleaseGPUTransferBuffer(dev, upload);
     for (int i = 0; i <= N; i++) SDL_ReleaseGPUTexture(dev, images[i]);

@@ -405,29 +405,43 @@ void pinguin_sys_init_poll(void) {
     REG(436, close_range);
 }
 
+static size_t trace_watch(struct pinguin_fdtable *table, int fd, uint64_t serial, unsigned mask,
+                          char *out, size_t cap) {
+    if (fd < 0 || fd >= PINGUIN_MAX_FDS) return 0;
+    struct pinguin_file *target = table->files[fd];
+    char info[180];
+    if (!target || serial != target->serial || !pinguin_ipc_describe(target, info, sizeof(info))) return 0;
+    return (size_t)snprintf(out, cap, " watch %d mask %x %s;", fd, mask, info);
+}
+
 // Sample under the process reporter's locks. Never wait for an epoll or
 // descriptor lock, take a file reference, consume data or rearm an edge.
 bool pinguin_ipc_wait(struct pinguin_thread *t) {
     int nr = t->in_syscall - 1, fd = (int)t->orig_x0;
     bool epoll = nr == 22 || nr == 441;
-    if (!epoll && nr != 212 && nr != 207 && nr != 63 && nr != 65) return false;
+    bool direct = nr == 73;
+    if (!direct && !epoll && nr != 212 && nr != 207 && nr != 63 && nr != 65) return false;
     struct pinguin_proc *p = t->proc;
     struct pinguin_fdtable *table = p->fds;
-    if (fd < 0 || fd >= PINGUIN_MAX_FDS || !table || pthread_mutex_trylock(&table->lock)) return false;
-    struct pinguin_file *f = table->files[fd];
+    if ((!direct && (fd < 0 || fd >= PINGUIN_MAX_FDS)) || !table || pthread_mutex_trylock(&table->lock)) return false;
+    struct pinguin_file *f = direct ? NULL : table->files[fd];
     char details[780] = {0};
-    if (f && epoll && f->object_free == epoll_free) {
+    if (direct) {
+        const struct pinguin_ppoll_trace *s = &t->ppoll_trace;
+        if (s->began && s->began == t->syscall_began_ns) {
+            fd = (int)s->total;
+            size_t used = 0;
+            for (unsigned i = 0; i < s->count && used + 220 < sizeof(details); i++)
+                used += trace_watch(table, s->watches[i].fd, s->watches[i].serial, s->watches[i].events,
+                                    details + used, sizeof(details) - used);
+        }
+    } else if (f && epoll && f->object_free == epoll_free) {
         struct pinguin_epoll *e = f->object;
         if (!pthread_mutex_trylock(&e->lock)) {
             size_t used = 0, i = 0;
             for (; i < e->n && i < 128 && used + 220 < sizeof(details); i++) {
                 struct epoll_interest *it = &e->items[i];
-                if (it->fd < 0 || it->fd >= PINGUIN_MAX_FDS) continue;
-                struct pinguin_file *target = table->files[it->fd];
-                char info[180];
-                if (target && it->serial == target->serial && pinguin_ipc_describe(target, info, sizeof(info)))
-                    used += (size_t)snprintf(details + used, sizeof(details) - used, " watch %d mask %x %s;",
-                                             it->fd, it->events, info);
+                used += trace_watch(table, it->fd, it->serial, it->events, details + used, sizeof(details) - used);
             }
             if (i < e->n) snprintf(details + used, sizeof(details) - used, " %zu more interests", e->n - i);
             pthread_mutex_unlock(&e->lock);
@@ -435,7 +449,8 @@ bool pinguin_ipc_wait(struct pinguin_thread *t) {
     } else if (f && !epoll) pinguin_ipc_describe(f, details, sizeof(details));
     pthread_mutex_unlock(&table->lock);
     if (!details[0]) return false;
-    pinguin_log(p, "ipc wait: pid %d tid %d %s syscall %d fd %d %s", p->pid, t->tid,
-                p->state == PINGUIN_PROC_FROZEN ? "frozen" : "running", nr, fd, details + (details[0] == ' '));
+    pinguin_log(p, "ipc wait: pid %d tid %d %s syscall %d %s %d %s", p->pid, t->tid,
+                p->state == PINGUIN_PROC_FROZEN ? "frozen" : "running", nr, direct ? "nfds" : "fd", fd,
+                details + (details[0] == ' '));
     return true;
 }

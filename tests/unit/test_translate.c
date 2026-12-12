@@ -486,6 +486,38 @@ PINGUIN_TEST(ic_ivau_exits) {
     PINGUIN_EXPECT_EQ(calls, 1);  // went on after it to the exit call
 }
 
+PINGUIN_TEST(colliding_blocks_survive_retirement_and_slot_reuse) {
+    setup();
+    pinguin_cache_invalidate_all();
+    // This stride shifts the multiplicative hash by less than half a
+    // bucket. One of the two neighbours must share the middle bucket.
+    const size_t stride = 2178309;
+    uint32_t *code = calloc(2 * stride + 128, sizeof(*code));
+    PINGUIN_EXPECT(code != NULL);
+    if (!code) return;
+    uint64_t pc[3];
+    void *entry[3];
+    for (int i = 0; i < 3; i++) {
+        code[i * stride] = 0xd65f03c0;  // ret
+        pc[i] = (uint64_t)(uintptr_t)&code[i * stride];
+    }
+    entry[1] = pinguin_translate(pc[1]);
+    entry[0] = pinguin_translate(pc[0]);
+    entry[2] = pinguin_translate(pc[2]);
+    for (int n = 0; n < 8; n++) {
+        PINGUIN_EXPECT_EQ(pinguin_cache_invalidate_range(pc[1], pc[1] + 4), 1);
+        PINGUIN_EXPECT(pinguin_cache_lookup(pc[1]) == NULL);
+        PINGUIN_EXPECT(pinguin_cache_lookup(pc[0]) == entry[0]);
+        PINGUIN_EXPECT(pinguin_cache_lookup(pc[2]) == entry[2]);
+        void *next = pinguin_translate(pc[1]);
+        PINGUIN_EXPECT(next && next != entry[1] && pinguin_cache_lookup(pc[1]) == next);
+        entry[1] = next;
+    }
+    pinguin_cache_invalidate_all();
+    for (int i = 0; i < 3; i++) PINGUIN_EXPECT(pinguin_cache_lookup(pc[i]) == NULL);
+    free(code);
+}
+
 // A range retires the blocks whose guest code overlaps it, and no others.
 PINGUIN_TEST(invalidate_range_retires_overlapping_blocks) {
     setup();
