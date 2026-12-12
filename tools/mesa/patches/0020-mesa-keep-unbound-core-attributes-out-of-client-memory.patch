@@ -1,0 +1,65 @@
+mesa: keep unbound core attributes out of client memory
+
+Deleting a bound VBO leaves its attributes enabled and their Ptr fields
+holding byte offsets. Core GL has no client arrays. Passing these offsets
+to u_vbuf as user pointers can fault in memcpy on the next draw.
+
+Use the current attribute value for each missing binding in an application
+core VAO. Keep the VAO intact and rebuild the vertex elements when a
+buffer disappears or returns, even if its stride stays the same.
+
+--- a/src/mesa/main/varray.c
++++ b/src/mesa/main/varray.c
+@@ -285,4 +285,5 @@
+        binding->Stride != stride) {
+       bool stride_changed = binding->Stride != stride;
++      bool bound_changed = (binding->BufferObj != NULL) != (vbo != NULL);
+
+       if (take_vbo_ownership) {
+@@ -306,7 +307,9 @@
+          ST_SET_STATE(ctx->NewDriverState, ST_NEW_VERTEX_ARRAYS);
+          /* The slow path merges vertex buffers, which affects vertex elements.
+-          * Stride changes also require new vertex elements.
++          * Core draws use a zero-stride current value for an unbound
++          * attribute, so changing to or from a VBO changes the layout.
+           */
+-         if (!ctx->Const.UseVAOFastPath || stride_changed)
++         if (!ctx->Const.UseVAOFastPath || stride_changed ||
++             (bound_changed && ctx->API == API_OPENGL_CORE))
+             ctx->Array.NewVertexElements = true;
+       }
+--- a/src/mesa/state_tracker/st_atom_array.cpp
++++ b/src/mesa/state_tracker/st_atom_array.cpp
+@@ -42,4 +42,5 @@
+
+ #include "cso_cache/cso_context.h"
++#include "util/log.h"
+ #include "util/u_cpu_detect.h"
+ #include "util/u_math.h"
+@@ -599,5 +600,5 @@
+    struct gl_context *ctx = st->ctx;
+    struct gl_vertex_array_object *vao = ctx->Array._DrawVAO;
+-   const GLbitfield enabled_arrays = _mesa_get_enabled_vertex_arrays(ctx);
++   GLbitfield enabled_arrays = _mesa_get_enabled_vertex_arrays(ctx);
+    GLbitfield enabled_user_arrays;
+    GLbitfield nonzero_divisor_arrays;
+@@ -611,4 +612,19 @@
+    _mesa_get_derived_vao_masks(ctx, enabled_arrays, &enabled_user_arrays,
+                                &nonzero_divisor_arrays);
++
++   /* A core VAO cannot supply client arrays. After glDeleteBuffers or
++    * glBindVertexBuffer(..., 0, ...), Ptr may still be a VBO byte offset.
++    * Route only those attributes through st_setup_current. Internal draw
++    * VAOs and compatibility contexts can still supply real user pointers.
++    */
++   if (unlikely(enabled_user_arrays) && ctx->API == API_OPENGL_CORE &&
++       vao == ctx->Array.VAO) {
++      GLbitfield missing = enabled_user_arrays & st->vp_variant->vert_attrib_mask;
++      if (missing)
++         mesa_logw_once("Pinguin: using current attributes for unbound core "
++                        "vertex inputs (VAO %u, mask 0x%x)", vao->Name, missing);
++      enabled_arrays &= ~enabled_user_arrays;
++      enabled_user_arrays = 0;
++   }
+
+    /* Execute the slow path without using multiple C++ template variants. */

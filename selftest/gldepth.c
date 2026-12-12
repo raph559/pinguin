@@ -122,6 +122,98 @@ static int ask_too_much(void *display, int screen) {
     return context ? 1 : 0;
 }
 
+// A core VAO keeps the byte offset of an enabled attribute after its VBO is deleted.
+// The driver used to try to upload 252 bytes of client memory from address 0x24.
+static int unbound(void *display, XVisualInfo *visual, XID window) {
+    LOAD(gl, void **, glXGetFBConfigs, void *, int, int *);
+    LOAD(gl, int, glXGetFBConfigAttrib, void *, void *, int, int *);
+    LOAD(gl, void *, glXGetProcAddressARB, const char *);
+    LOAD(gl, int, glXMakeCurrent, void *, XID, void *);
+    void *(*create)(void *, void *, void *, int, const int *) = (void *(*)(void *, void *, void *, int, const int *))
+        glXGetProcAddressARB("glXCreateContextAttribsARB");
+    int count = 0;
+    void **configs = glXGetFBConfigs(display, visual->screen, &count);
+    void *context = NULL;
+    const int core[] = {0x2091, 4, 0x2092, 3, 0x9126 /* GLX_CONTEXT_PROFILE_MASK_ARB */, 1, 0};
+    for (int i = 0; create && configs && i < count; i++) {
+        int id = 0;
+        if (!glXGetFBConfigAttrib(display, configs[i], 0x800B /* GLX_VISUAL_ID */, &id) &&
+            (XID)id == visual->visualid) {
+            context = create(display, configs[i], NULL, 1, core);
+            break;
+        }
+    }
+    if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no core context"), 2;
+
+    LOAD(gl, unsigned, glCreateProgram, void);
+    LOAD(gl, unsigned, glCreateShader, unsigned);
+    LOAD(gl, void, glShaderSource, unsigned, int, const char *const *, const int *);
+    LOAD(gl, void, glCompileShader, unsigned);
+    LOAD(gl, void, glAttachShader, unsigned, unsigned);
+    LOAD(gl, void, glLinkProgram, unsigned);
+    LOAD(gl, void, glUseProgram, unsigned);
+    LOAD(gl, void, glGenVertexArrays, int, unsigned *);
+    LOAD(gl, void, glBindVertexArray, unsigned);
+    LOAD(gl, void, glGenBuffers, int, unsigned *);
+    LOAD(gl, void, glBindBuffer, unsigned, unsigned);
+    LOAD(gl, void, glBufferData, unsigned, long, const void *, unsigned);
+    LOAD(gl, void, glVertexAttribPointer, unsigned, int, unsigned, unsigned char, int, const void *);
+    LOAD(gl, void, glEnableVertexAttribArray, unsigned);
+    LOAD(gl, void, glDeleteBuffers, int, const unsigned *);
+    LOAD(gl, void, glBindVertexBuffer, unsigned, unsigned, long, int);
+    LOAD(gl, void, glVertexAttrib3f, unsigned, float, float, float);
+    LOAD(gl, void, glDrawArrays, unsigned, int, int);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
+    LOAD(gl, unsigned, glGetError, void);
+    const char *source[] = {
+        "#version 430\nlayout(location=0) in vec2 position; layout(location=1) in vec3 color; out vec3 c;"
+        "void main(){ gl_Position=vec4(position,0,1); c=color; }",
+        "#version 430\nin vec3 c; out vec4 result; void main(){result=vec4(c,1);}"
+    };
+    unsigned program = glCreateProgram();
+    for (int i = 0; i < 2; i++) {
+        unsigned shader = glCreateShader(i ? 0x8B30 : 0x8B31);
+        glShaderSource(shader, 1, &source[i], NULL);
+        glCompileShader(shader);
+        glAttachShader(program, shader);
+    }
+    glLinkProgram(program);
+    glUseProgram(program);
+    unsigned vao, buffers[3];
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(3, buffers);
+    // Positions must still come from their own VBO while the color binding changes.
+    const float positions[] = {-1, -1, 3, -1, -1, 3, -1, -1, 3, -1, -1, 3};
+    glBindBuffer(0x8892 /* GL_ARRAY_BUFFER */, buffers[2]);
+    glBufferData(0x8892, sizeof(positions), positions, 0x88E4 /* GL_STATIC_DRAW */);
+    glVertexAttribPointer(0, 2, 0x1406 /* GL_FLOAT */, 0, 0, NULL);
+    glEnableVertexAttribArray(0);
+    float vertices[6][12] = {0};
+    for (int i = 0; i < 6; i++) vertices[i][9] = 1;
+    for (int i = 0; i < 2; i++) {
+        glBindBuffer(0x8892, buffers[i]);
+        glBufferData(0x8892, sizeof(vertices), vertices, 0x88E4);
+    }
+    glVertexAttribPointer(1, 3, 0x1406, 0, 48, (void *)36);
+    glEnableVertexAttribArray(1);
+    for (int i = 0; i < 5; i++) {
+        if (i == 1) glDeleteBuffers(1, &buffers[1]);
+        if (i == 2 || i == 4) glBindVertexBuffer(1, buffers[0], 36, 48);
+        if (i == 3) glBindVertexBuffer(1, 0, 36, 48);
+        glVertexAttrib3f(1, 0, 1, 0);
+        glClear(GL_COLOR_AND_DEPTH_BITS);
+        glDrawArrays(4 /* GL_TRIANGLES */, 0, 6);
+        unsigned char pixel[4] = {0};
+        glReadPixels(SIZE / 2, SIZE / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        unsigned error = glGetError();
+        if (error || pixel[0] != (i % 2 ? 0 : 255) || pixel[1] != (i % 2 ? 255 : 0))
+            return printf("gldepth: unbound draw %d read %u %u, error 0x%x\n", i, pixel[0], pixel[1], error), 1;
+    }
+    return puts("gldepth: unbound and rebound, five draws correct"), 0;
+}
+
 static int rest(void *x11, void *display, XID window, unsigned width, unsigned height, int first) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glClearColor, float, float, float, float);
@@ -224,6 +316,7 @@ int main(int argc, char **argv) {
                                (1L << 3) | (1L << 13), &attributes);
     XMapWindow(display, window);
     XSync(display, 0);
+    if (argc > 1 && !strcmp(argv[1], "unbound")) return unbound(display, visual, window);
     void *context = glXCreateContext(display, visual, NULL, 1);
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);

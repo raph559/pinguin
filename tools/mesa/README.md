@@ -24,3 +24,13 @@ When the app's `Info.plist` sets `PinguinIncludesMesa`, the engine's GLX session
 To compare synchronous and async present with the same library build, run the guest with `ZINK_PINGUIN_ASYNC_PRESENT=0` and then `ZINK_PINGUIN_ASYNC_PRESENT=1`.
 
 With async present, Kopper keeps one binary semaphore per swapchain image and passes its wait to Pinguin, instead of waiting for a separate fence on the submit thread. Pinguin releases an image for acquisition once its present fence has completed and the presenter is done with it. Destroying the swapchain drains the queue before its semaphores go. The option only works with Pinguin's Vulkan WSI.
+
+## Testing core vertex bindings
+
+With the release archive unpacked under `$PINGUIN_ROOT/opt/pinguin/mesa`, run the regression on Linux from the repository root.
+
+```sh
+(cd tests && python3 -m unittest test_native_vk.VulkanTests.test_core_vertex_offsets_are_not_client_pointers)
+```
+
+The test draws with separate position and color buffers. It deletes the color buffer, binds another with the same stride, then detaches and rebinds it. Each draw must produce the expected pixel. Patch 0020 supplies the current color for the two draws with no color buffer. The color attribute stays enabled in the VAO, and compatibility contexts can still use client arrays. The first draw that reads a missing binding logs `Pinguin: using current attributes for unbound core vertex inputs` with the VAO name and Mesa's input mask.

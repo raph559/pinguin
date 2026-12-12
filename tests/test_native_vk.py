@@ -233,6 +233,13 @@ class VulkanTests(unittest.TestCase):
             # Opaque: a viewer lays a picture with the game's alpha over white, which washed the last pass out.
             self.assertTrue(all(raw[y * row + 1:(y + 1) * row][3::4] == b"\xff" * width for y in range(height)))
 
+    @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
+    def test_core_vertex_offsets_are_not_client_pointers(self):
+        said = self.gldepth(["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
+                             "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"],
+                            ["unbound"], b"gldepth: unbound")
+        self.assertIn("unbound and rebound, five draws correct", said)
+
     def test_the_report_says_what_split_a_pass(self):
         # pinguin_vk_call_report (PINGUIN_TEST_VK_CALLS): a pass that starts again on what the pass before stored is
         # counted under what came between; gldepth "queries" reads a query's result in the middle of each frame.
