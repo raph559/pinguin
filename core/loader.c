@@ -107,7 +107,7 @@ static int open_guest(struct pinguin_proc *p, const char *path, char abs[PINGUIN
         char target[PINGUIN_PATH_MAX];
         bool handled;
         int n = pinguin_vfs_readlink_special(p, abs, target, sizeof(target) - 1, &handled);
-        if (handled) {
+        if (handled && n != -PINGUIN_EINVAL) {  // EINVAL: an entry, not a link
             if (n < 0) return n;
             target[n] = 0;
             r = pinguin_vfs_resolve(p, PINGUIN_AT_FDCWD, target, PINGUIN_FOLLOW_LAST, abs);

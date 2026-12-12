@@ -55,6 +55,37 @@ class FilesystemTests(unittest.TestCase):
         result = run_guest(["/usr/bin/readlink", "/proc/self/exe"])
         self.assertEqual(result.stdout, expected.encode() + b"\n", result.stderr)
 
+    def test_realpath_walks_proc_links(self):
+        # glibc's realpath reads every component as a link: /proc/self must name the process, and a /proc directory
+        # that is not a link must fail with EINVAL, not ENOENT (a Unity player resolves /proc/self/exe so).
+        script = """
+import ctypes, errno, os, stat
+libc = ctypes.CDLL(None, use_errno=True)
+libc.realpath.restype = ctypes.c_char_p
+libc.realpath.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+def real(path):
+    r = libc.realpath(path.encode(), ctypes.create_string_buffer(4096))
+    return r.decode() if r else -ctypes.get_errno()
+def link(path):
+    try:
+        return os.readlink(path)
+    except OSError as error:
+        return -error.errno
+pid = os.getpid()
+exe = os.path.realpath(os.readlink('/proc/self/exe'))
+fd = os.open('/etc/passwd', os.O_RDONLY)
+got = [link('/proc/self'), link('/proc/thread-self'), link('/proc'), link(f'/proc/{pid}'), link(f'/proc/{pid}/fd'),
+       link('/proc/cpuinfo'), link('/proc/999999'), link('/proc/self/nothing'),
+       real('/proc/self/exe'), real(f'/proc/{pid}/exe'), real('/proc/thread-self/exe'), real(f'/proc/self/fd/{fd}'),
+       real('/proc/self/nothing'), stat.S_ISLNK(os.lstat('/proc/self').st_mode), stat.S_ISDIR(os.stat('/proc/self').st_mode)]
+EINVAL, ENOENT = -errno.EINVAL, -errno.ENOENT
+want = [str(pid), str(pid), EINVAL, EINVAL, EINVAL, EINVAL, ENOENT, ENOENT, exe, exe, exe, '/etc/passwd', ENOENT, True, True]
+assert got == want, (got, want)
+print('ok')
+"""
+        result = run_guest(["/usr/bin/python3", "-c", script])
+        self.assertEqual(result.stdout, b"ok\n", result.stderr)
+
     def test_proc_directories_list(self):
         script = ("import os, threading, time\n"
                   "ev = threading.Event()\n"

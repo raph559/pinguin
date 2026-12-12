@@ -408,8 +408,9 @@ walk:
 // ---- /proc and /dev ----
 
 static long self_pid(const char *abs, const char **rest, struct pinguin_proc *p) {
+    if (strncmp(abs, "/proc/", 6)) return -1;  // "/proc" itself, or /sys
     if (!strncmp(abs, "/proc/self", 10) && (abs[10] == '/' || !abs[10])) { *rest = abs + 10; return p->pid; }
-    if (!strncmp(abs, "/proc/thread-self", 17)) { *rest = abs + 17; return p->pid; }
+    if (!strncmp(abs, "/proc/thread-self", 17) && (abs[17] == '/' || !abs[17])) { *rest = abs + 17; return p->pid; }
     char *end;
     long pid = strtol(abs + 6, &end, 10);
     if (end != abs + 6 && (*end == '/' || !*end)) { *rest = end; return pid; }
@@ -771,34 +772,42 @@ static char *list_dir(struct pinguin_proc *p, const char *abs, size_t *len) {
     return l.buf;
 }
 
-int pinguin_vfs_readlink_special(struct pinguin_proc *p, const char *abs, char *out, size_t len, bool *handled) {
-    *handled = false;
-    if (!is_virtual_dir(abs)) return 0;
+// readlink copies at most len bytes and no terminator.
+static int copy_link(char *out, size_t len, const char *target) {
+    size_t n = strlen(target);
+    if (n > len) n = len;
+    memcpy(out, target, n);
+    return (int)n;
+}
+
+// A /proc link's target, cut to len bytes as readlink does. *is_link is false for any other /proc entry.
+static int proc_link(struct pinguin_proc *p, const char *abs, char *out, size_t len, bool *is_link) {
+    *is_link = false;
     const char *rest = "";
     long pid = self_pid(abs, &rest, p);
-    if (pid < 0) {
-        if (!strcmp(abs, "/proc/self") || !strcmp(abs, "/proc/thread-self")) {
-            *handled = true;
-            return snprintf(out, len, "%d", p->pid);
-        }
-        return 0;
+    if (pid < 0) return 0;
+    const char *target = NULL;
+    char tmp[PINGUIN_PATH_MAX];
+    // Linux links thread-self to <pid>/task/<tid>; the layer has no task entries to stat, so it names the process.
+    if (!strcmp(abs, "/proc/self") || !strcmp(abs, "/proc/thread-self")) {
+        snprintf(tmp, sizeof(tmp), "%d", p->pid);
+        *is_link = true;
+        return copy_link(out, len, tmp);
     }
     struct pinguin_proc *q __attribute__((cleanup(pinguin_proc_drop))) = proc_of(p, pid);
     if (!q) {
         if (!strcmp(rest, "/exe") || !strcmp(rest, "/cwd") || !strcmp(rest, "/root") || !strncmp(rest, "/fd/", 4)) {
-            *handled = true;
+            *is_link = true;
             return -PINGUIN_ENOENT;
         }
         return 0;
     }
-    const char *target = NULL;
-    char tmp[PINGUIN_PATH_MAX];
     if (!strcmp(rest, "/exe")) target = q->exe;
     else if (!strcmp(rest, "/cwd")) target = q->cwd;
     else if (!strcmp(rest, "/root")) target = "/";
     else if (!strncmp(rest, "/fd/", 4)) {
         struct pinguin_file *f = pinguin_fd_get(q, atoi(rest + 4));
-        *handled = true;
+        *is_link = true;
         if (!f) return -PINGUIN_ENOENT;
         // As Linux names them: lsof finds a socket's process by matching socket:[inode] with /proc/net/tcp.
         if (f->guest_path) snprintf(tmp, sizeof(tmp), "%s", f->guest_path);
@@ -809,11 +818,23 @@ int pinguin_vfs_readlink_special(struct pinguin_proc *p, const char *abs, char *
         target = tmp;
     }
     if (!target) return 0;
+    *is_link = true;
+    return copy_link(out, len, target);
+}
+
+int pinguin_vfs_readlink_special(struct pinguin_proc *p, const char *abs, char *out, size_t len, bool *handled) {
+    *handled = false;
+    if (!is_virtual_dir(abs)) return 0;
     *handled = true;
-    size_t n = strlen(target);
-    if (n > len) n = len;
-    memcpy(out, target, n);
-    return (int)n;
+    bool is_link;
+    int r = proc_link(p, abs, out, len, &is_link);
+    if (is_link) return r;
+    // Like Linux: EINVAL for an entry that is not a link, ENOENT for a missing one. glibc's realpath reads each
+    // component of /proc/self/exe as a link and fails on any other error.
+    struct pinguin_linux_stat st;
+    bool stat_handled;
+    r = pinguin_vfs_stat_special(p, abs, &st, false, &stat_handled);
+    return r ? r : -PINGUIN_EINVAL;
 }
 
 int pinguin_vfs_open_special(struct pinguin_proc *p, const char *abs, int flags, struct pinguin_file **out) {
@@ -935,7 +956,9 @@ int pinguin_vfs_stat_special(struct pinguin_proc *p, const char *abs, struct pin
     }
     char link[PINGUIN_PATH_MAX];
     bool is_link;
-    if (pinguin_vfs_readlink_special(p, abs, link, sizeof(link), &is_link) >= 0 && is_link) {
+    // stat follows /proc/self to the process's directory; lstat sees the link.
+    bool self_dir = !*rest && (!strcmp(abs, "/proc/self") || !strcmp(abs, "/proc/thread-self"));
+    if (proc_link(p, abs, link, sizeof(link), &is_link) >= 0 && is_link && !(follow && self_dir)) {
         st->st_mode = S_IFLNK | 0777;
         return 0;
     }
