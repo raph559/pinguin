@@ -127,6 +127,9 @@ struct owned_device {
     wait_device idle;
     bool incomplete, unknown_queue_pending;
     unsigned stale_logged, oom_logged;
+#ifdef __linux__
+    uint64_t test_live_bytes;
+#endif
     struct owned_queue *queues;
     destroy_child destroyers[LIFE_TYPES];
     struct owned_child *objects[CHILD_BUCKETS];
@@ -260,8 +263,14 @@ static void observe_before(const void *key, size_t index, uint64_t args[8]) {
         } else {
             struct owned_child **child = child_link(device, call.type, (void *)(uintptr_t)args[1]);
             struct owned_child *object = *child;
-            if (object) { *child = object->next; free(object); }
-            else if (args[1] && !device->incomplete && device->destroyers[call.type]) {
+            if (object) {
+#ifdef __linux__
+                if (!strcmp(lifetimes[object->type].destroy, "vkFreeMemory"))
+                    device->test_live_bytes -= object->bytes;
+#endif
+                *child = object->next;
+                free(object);
+            } else if (args[1] && !device->incomplete && device->destroyers[call.type]) {
                 // A failed bind can send the same resource through both local and outer cleanup.
                 // For these individually owned objects the live set is authoritative. Translate a
                 // stale handle to Vulkan's no-op, leaving the guest's allocation result untouched.
@@ -385,7 +394,16 @@ static void note_children(struct owned_device *device, struct life_call call, co
         struct owned_child *object = destroy ? malloc(sizeof(*object)) : NULL;
         if (!object) { device->incomplete = true; continue; }
         *object = (struct owned_child){.handle = handle, .destroy = destroy, .type = type};
-        if (!strcmp(life->destroy, "vkFreeMemory")) object->bytes = after_header(args[1]);
+        if (!strcmp(life->destroy, "vkFreeMemory")) {
+            object->bytes = after_header(args[1]);
+#ifdef __linux__
+            // Count successful allocations, including staging storage still held by submitted batches.
+            device->test_live_bytes += object->bytes;
+            if (getenv("PINGUIN_TEST_VK_MEMORY"))
+                fprintf(stderr, "vulkan: live device memory %llu KiB\n",
+                        (unsigned long long)(device->test_live_bytes >> 10));
+#endif
+        }
         if (!strcmp(life->destroy, "vkDestroyImage") && args[1])
             memcpy(&object->format, (const char *)(uintptr_t)args[1] + 24, sizeof(object->format));
         *link = object;

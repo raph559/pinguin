@@ -1,0 +1,40 @@
+zink: bound the staging memory held by bursts of texture uploads
+
+Zink otherwise leaves the state tracker's upload budget at zero. Large
+texture loads can then retain the source buffers alongside their images
+until a draw or swap, even on a shared heap. Use Mesa's fence ring to
+submit chunks and wait for old uploads before admitting more.
+
+Compressed uploads bypass the regular TexSubImage paths. Account for the
+destination blocks on the CPU upload path, including any expansion to
+an uncompressed format when the GPU does not support the source format.
+
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -1040,6 +1040,8 @@
+    caps->vendor_id = screen->info.props.vendorID;
+    caps->device_id = screen->info.props.deviceID;
+
++   /* Submit staged uploads during loading, even without draws or swaps. */
++   caps->max_texture_upload_memory_budget = 64 * 1024 * 1024;
+    caps->video_memory = get_video_mem(screen) >> 20;
+    caps->uma = screen->info.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -2591,6 +2591,15 @@
+       return;
+
+ fallback:
++   if (dst && st->throttle.max_mem_usage && (data || ctx->Unpack.BufferObj)) {
++      /* Staging follows the backing format, which can be larger than the
++       * compressed input. Count whole blocks even for the last mip levels.
++       */
++      uint64_t bytes = util_format_get_nblocks(dst->format, w, h) *
++                       util_format_get_nblocksz(dst->format, d) *
++                       util_format_get_blocksize(dst->format);
++      util_throttle_memory_usage(st->pipe, &st->throttle, bytes);
++   }
+    _mesa_store_compressed_texsubimage(ctx, dims, texImage,
+                                       x, y, z, w, h, d,
+                                       format, imageSize, data);

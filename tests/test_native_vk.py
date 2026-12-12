@@ -240,6 +240,26 @@ class VulkanTests(unittest.TestCase):
                             ["unbound"], b"gldepth: unbound")
         self.assertIn("unbound and rebound, five draws correct", said)
 
+    @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
+    def test_texture_uploads_recycle_staging_before_the_first_draw(self):
+        # 64 images of 4 MiB each stay alive. Allow another two upload budgets for
+        # staging, allocation granularity and other device objects on lavapipe.
+        for mode in ("rgba", "compressed"):
+            with self.subTest(mode=mode):
+                said = self.gldepth(["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
+                                     "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk",
+                                     "ZINK_DEBUG=rp", "LIBGL_KOPPER_DRI2=1"],
+                                    ["uploads", mode], b"gldepth: upload readback",
+                                    {"PINGUIN_TEST_VK_MEMORY": "1", "LP_NUM_THREADS": "2"})
+                self.assertIn("gldepth: upload readback passed", said)
+                before, queued, _ = said.partition("gldepth: uploads queued")
+                self.assertTrue(queued)
+                samples = re.findall(r"live device memory (\d+) KiB", before)
+                self.assertTrue(samples)
+                peak = max(map(int, samples))
+                self.assertGreaterEqual(peak, 256 * 1024)
+                self.assertLess(peak, (256 + 2 * 64) * 1024)
+
     def test_the_report_says_what_split_a_pass(self):
         # pinguin_vk_call_report (PINGUIN_TEST_VK_CALLS): a pass that starts again on what the pass before stored is
         # counted under what came between; gldepth "queries" reads a query's result in the middle of each frame.

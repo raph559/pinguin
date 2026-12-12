@@ -214,6 +214,45 @@ static int unbound(void *display, XVisualInfo *visual, XID window) {
     return puts("gldepth: unbound and rebound, five draws correct"), 0;
 }
 
+// Keep all images alive. No draw, readback or swap may drain the upload queue during the burst.
+static int uploads(int compressed) {
+    LOAD(gl, void, glGenTextures, int, unsigned *);
+    LOAD(gl, void, glBindTexture, unsigned, unsigned);
+    LOAD(gl, void, glTexImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    LOAD(gl, void, glCompressedTexImage2D, unsigned, int, unsigned, int, int, int, int, const void *);
+    LOAD(gl, void, glGetTexImage, unsigned, int, unsigned, unsigned, void *);
+    LOAD(gl, void, glGetCompressedTexImage, unsigned, int, void *);
+    LOAD(gl, unsigned, glGetError, void);
+    enum { texture = 0x0DE1, dxt5 = 0x83F3, count = 64, bytes = 4 << 20 };
+    unsigned names[count];
+    unsigned char *data = malloc(bytes);
+    if (!data) return 2;
+    glGenTextures(count, names);
+    for (int i = 0; i < count; i++) {
+        memset(data, i + 1, bytes);
+        glBindTexture(texture, names[i]);
+        if (compressed)
+            glCompressedTexImage2D(texture, 0, dxt5, 2048, 2048, 0, bytes, data);
+        else
+            glTexImage2D(texture, 0, GL_RGBA8, 1024, 1024, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    }
+    if (glGetError()) return puts("gldepth: upload readback aborted after upload error"), 1;
+    puts("gldepth: uploads queued");
+    fflush(stdout);
+    for (int i = 0; i < count; i++) {
+        glBindTexture(texture, names[i]);
+        data[0] = data[bytes - 1] = 0;
+        if (compressed)
+            glGetCompressedTexImage(texture, 0, data);
+        else
+            glGetTexImage(texture, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        if (glGetError() || data[0] != i + 1 || data[bytes - 1] != i + 1)
+            return printf("gldepth: upload readback failed at %d\n", i), 1;
+    }
+    free(data);
+    return puts("gldepth: upload readback passed"), 0;
+}
+
 static int rest(void *x11, void *display, XID window, unsigned width, unsigned height, int first) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glClearColor, float, float, float, float);
@@ -319,6 +358,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "unbound")) return unbound(display, visual, window);
     void *context = glXCreateContext(display, visual, NULL, 1);
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
+    if (argc > 1 && !strcmp(argv[1], "uploads")) return uploads(argc > 2 && !strcmp(argv[2], "compressed"));
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
