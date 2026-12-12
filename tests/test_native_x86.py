@@ -68,6 +68,14 @@ class X86Tests(unittest.TestCase):
         self.assertIn("forkreply32: ok", said, said[-3000:])
         self.assertIn("forkreply32-exit=0", said, said[-3000:])
 
+    def test_renderer_epoll_thread_releases_its_parent(self):
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/reply32; echo reply32-exit=$?",
+                         b"reply32-exit=", timeout=60, env=["FEX_MAXINST=100", "FEX_DISABLEL2CACHE=1"],
+                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+        self.assertIn("reply turn, parked threads 1", said, said[-3000:])
+        self.assertIn("reply32: ok", said, said[-3000:])
+        self.assertIn("reply32-exit=0", said, said[-3000:])
+
     def test_sibling_fork_with_native_fex_code_pages(self):
         # A misaligned end of the code pool made the simulated 16 KiB snapshot
         # read past the mapping, even at the very first fork.

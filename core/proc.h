@@ -100,7 +100,7 @@ struct pinguin_proc {
     struct pinguin_proc *frozen_parent;          // set while this fork child runs in its parent's memory
     bool released;                          // a frozen parent may resume
     bool fork_turn, allow_turn;              // under lock, a blocked child can let the forking thread run
-    bool gave_turn;
+    bool gave_turn, reported_threaded_turn;
     const struct pinguin_fork_reader *fork_readers;  // owned by the child's blocked syscall
     bool shares_memory;                     // this fork child's writes are meant for its parent (CLONE_VM)
     struct pinguin_opened *opened;               // host pages opened for a fork child, as they were before

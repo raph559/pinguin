@@ -209,12 +209,9 @@ void pinguin_native_path_report(char *out, size_t cap) {
 }
 
 // A parent may answer the child using the saved address space. A syscall that can replace it or start another
-// user of it must first wait for exec or exit. A blocking wait for the child cannot produce another reply either.
+// user of it must first wait for exec or exit. pinguin_proc_wait handles waits after matching the child.
 static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
     switch (nr) {
-    case 95: case 260:  // waitid, wait4
-        if (!(ctx->x[nr == 95 ? 3 : 2] & 1)) pinguin_fork_return(ctx, true);
-        return;
     case 101: case 115: case 133: case 137:  // nanosleep, clock_nanosleep, rt_sigsuspend, rt_sigtimedwait
         pinguin_fork_return(ctx, false);
         return;

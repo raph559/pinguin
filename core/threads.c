@@ -54,6 +54,7 @@ void pinguin_thread_finished(struct pinguin_thread *t) {
     free(t->profile);
     t->profile = NULL;
     bool last = --p->nthreads == 0;
+    if (p->freezing) pthread_cond_broadcast(&p->ended_cv);
     if (last && !p->exiting) p->exit_status = (t->exit_code & 0xff) << 8;
     // A thread of a process that goes on: whether one a program waits for ended, and how (the process's own end is
     // logged on its own).

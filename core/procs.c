@@ -171,7 +171,7 @@ void pinguin_thread_running(int delta) { atomic_fetch_add(&running_threads, delt
 void pinguin_proc_park(pinguin_ctx *ctx) {
     struct pinguin_thread *t = ctx->thread;
     struct pinguin_proc *p = t->proc;
-    if (__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE) && p->freezer != t) {
+    if (__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&p->lock);
         if (p->freezing && p->freezer != t) {
             t->parked = true;
@@ -190,9 +190,13 @@ void pinguin_proc_park(pinguin_ctx *ctx) {
 
 // The child of a fork runs in the parent's memory, which is restored afterwards: every other thread of the parent
 // must be stopped first, or its writes during the child's run would be lost or mixed with the child's.
-static void freeze_others(pinguin_ctx *ctx) {
+static bool freeze_others(pinguin_ctx *ctx) {
     struct pinguin_proc *p = ctx->thread->proc;
     pthread_mutex_lock(&p->lock);
+    if (p->freezing || p->exiting) {
+        pthread_mutex_unlock(&p->lock);
+        return false;
+    }
     p->freezer = ctx->thread;
     __atomic_store_n(&p->freezing, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&p->lock);
@@ -201,14 +205,18 @@ static void freeze_others(pinguin_ctx *ctx) {
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec += 2;
     pthread_mutex_lock(&p->lock);
-    while (p->parked < p->nthreads - 1) {
-        // Threads blocked in a host call that has no wait slices cannot park; go on without them.
-        if (pthread_cond_timedwait(&p->ended_cv, &p->lock, &until)) {
-            pinguin_log(p, "fork: %d of %d other threads stopped", p->parked, p->nthreads - 1);
-            break;
-        }
+    // A thread in an unsliced host call might never reach a safe point.
+    while (p->parked < p->nthreads - 1 && !p->exiting)
+        if (pthread_cond_timedwait(&p->ended_cv, &p->lock, &until)) break;
+    bool stopped = p->parked == p->nthreads - 1 && !p->exiting;
+    if (!stopped) {
+        pinguin_log(p, "fork: %d of %d other threads stopped", p->parked, p->nthreads - 1);
+        __atomic_store_n(&p->freezing, 0, __ATOMIC_RELEASE);
+        p->freezer = NULL;
+        pthread_cond_broadcast(&p->ended_cv);
     }
     pthread_mutex_unlock(&p->lock);
+    return stopped;
 }
 
 static void thaw_others(struct pinguin_proc *p) {
@@ -224,7 +232,7 @@ static void thaw_others(struct pinguin_proc *p) {
 // saves it (pinguin_snapshot_fault), so a fork costs what the child touches, not the parent's size. Host system calls
 // that write into a read-only page fail with EFAULT instead of faulting, which is why the stack is copied eagerly.
 
-struct pinguin_snapshot { uint64_t start; size_t len; void *copy; };
+struct pinguin_snapshot { uint64_t start; size_t len; void *copy; bool borrowed; };
 // A host page opened for a fork child: what it held (NULL: nothing, it reads as zero).
 struct pinguin_opened { uint64_t page; void *copy; };
 // A range whose empty pages were left out: a page there holding something afterwards but not saved is zeroed again.
@@ -238,7 +246,7 @@ static pthread_mutex_t lazy_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct lazy_region lazy[MAX_LAZY];
 static size_t nlazy;
 
-static bool add_saved_locked(struct pinguin_proc *p, uint64_t start, size_t len) {
+static bool append_snapshot(struct pinguin_proc *p, uint64_t start, size_t len, void *borrowed) {
     if (p->saved.nsnapshot == p->saved.snapshot_cap) {
         size_t cap = p->saved.snapshot_cap ? p->saved.snapshot_cap * 2 : 64;
         struct pinguin_snapshot *grown = realloc(p->saved.snapshot, cap * sizeof(*grown));
@@ -246,11 +254,22 @@ static bool add_saved_locked(struct pinguin_proc *p, uint64_t start, size_t len)
         p->saved.snapshot = grown;
         p->saved.snapshot_cap = cap;
     }
-    void *copy = malloc(len);
-    if (!copy) return false;
-    memcpy(copy, (void *)(uintptr_t)start, len);
-    p->saved.snapshot[p->saved.nsnapshot++] = (struct pinguin_snapshot){start, len, copy};
+    p->saved.snapshot[p->saved.nsnapshot++] = (struct pinguin_snapshot){start, len, borrowed, borrowed != NULL};
     return true;
+}
+
+static bool copy_snapshot(struct pinguin_snapshot *s) {
+    s->copy = malloc(s->len);
+    if (!s->copy) return false;
+    memcpy(s->copy, (const void *)(uintptr_t)s->start, s->len);
+    return true;
+}
+
+static bool add_saved_locked(struct pinguin_proc *p, uint64_t start, size_t len) {
+    if (!append_snapshot(p, start, len, NULL)) return false;
+    if (copy_snapshot(&p->saved.snapshot[p->saved.nsnapshot - 1])) return true;
+    p->saved.nsnapshot--;
+    return false;
 }
 
 bool pinguin_fork_keep_page(struct pinguin_proc *parent, uint64_t page, bool plain) {
@@ -383,12 +402,45 @@ static bool present_runs(uint64_t start, uint64_t end, bool (*each)(void *, uint
     return present_runs_both(start, end, NULL, each, context);
 }
 
-static bool add_size(void *total, uint64_t start, uint64_t end) {
-    *(uint64_t *)total += end - start;
+// During a reply the first child's saved bytes stay put until the sibling has
+// execed or exited. Its snapshot is only ever read for restoration (allow_turn
+// is false). Reuse identical ranges there, never a pointer into live guest memory.
+struct snapshot_plan {
+    struct pinguin_proc *p;
+    const struct pinguin_fork_image *outer;
+    size_t next;
+    uint64_t need, reused;
+};
+
+static bool plan_run(void *data, uint64_t start, uint64_t end) {
+    struct snapshot_plan *plan = data;
+    const struct pinguin_fork_image *outer = plan->outer;
+    while (start < end) {
+        size_t len = end - start;
+        void *copy = NULL;
+        // Eager snapshots follow the address order of the non-overlapping maps.
+        while (outer && plan->next < outer->nsnapshot) {
+            const struct pinguin_snapshot *s = &outer->snapshot[plan->next];
+            if (s->start + s->len <= start) { plan->next++; continue; }
+            if (s->start > start) {
+                if (s->start < end) len = s->start - start;
+                break;
+            }
+            size_t offset = start - s->start;
+            if (len > s->len - offset) len = s->len - offset;
+            // Keep a changed word in a large heap from forcing a copy of the entire run.
+            if (len > 64 * 1024) len = 64 * 1024;
+            char *saved = (char *)s->copy + offset;
+            if (!memcmp(saved, (const void *)(uintptr_t)start, len)) copy = saved;
+            break;
+        }
+        if (!append_snapshot(plan->p, start, len, copy)) return false;
+        if (copy) plan->reused += len;
+        else plan->need += len;
+        start += len;
+    }
     return true;
 }
-
-static bool save_run(void *p, uint64_t start, uint64_t end) { return add_saved_locked(p, start, end - start); }
 
 static bool add_untouched(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     if (p->saved.nuntouched == p->saved.untouched_cap) {
@@ -405,41 +457,51 @@ static bool add_untouched(struct pinguin_proc *p, uint64_t start, uint64_t end) 
 // Whether only the pages holding something need saving: anonymous memory, whose other pages read as zero.
 static bool sparse(const struct pinguin_mapping *m) { return (m->flags & PINGUIN_MAP_ANONYMOUS) && (m->prot & PINGUIN_PROT_READ); }
 
-static bool snapshot_parent(struct pinguin_proc *p, uint64_t sp) {
+static bool snapshot_parent(struct pinguin_proc *p, uint64_t sp, const struct pinguin_fork_image *outer) {
     int64_t began = now_ms();
     pthread_mutex_lock(&p->lock);
     pthread_mutex_lock(&lazy_lock);
     p->saved.nsnapshot = p->saved.nuntouched = 0;
-    // What is copied costs its size in memory. Over the app's limit iOS kills it, all of it: refuse the fork instead.
-    uint64_t need = 0, available = pinguin_host_memory_available();
-    for (size_t i = 0; i < p->nmaps; i++) {
-        const struct pinguin_mapping *m = &p->maps[i];
-        if (!private_writable(m) || !copied_at_once(m, sp)) continue;
-        uint64_t present = 0;
-        if (sparse(m) && present_runs(m->start, m->end, add_size, &present)) need += present;
-        else need += m->end - m->start;
-    }
-    bool ok = available == UINT64_MAX || need + FORK_MARGIN <= available;
-    if (!ok)
-        pinguin_log(p, "pid %d: fork refused: it would copy %llu MiB with %llu MiB of memory left", p->pid,
-               (unsigned long long)(need >> 20), (unsigned long long)(available >> 20));
-    else if (need >= (256u << 20) && available != UINT64_MAX)
-        pinguin_log(p, "pid %d: fork copies %llu MiB with %llu MiB of memory left", p->pid, (unsigned long long)(need >> 20),
-               (unsigned long long)(available >> 20));
+    struct snapshot_plan plan = {.p = p, .outer = outer};
+    bool ok = true;
     for (size_t i = 0; ok && i < p->nmaps; i++) {
         const struct pinguin_mapping *m = &p->maps[i];
         if (!private_writable(m)) continue;
-        size_t len = m->end - m->start;
-        if (copied_at_once(m, sp) || nlazy == MAX_LAZY) {
-            uint64_t present = 0;
-            if (sparse(m) && present_runs(m->start, m->end, add_size, &present))
-                ok = add_untouched(p, m->start, m->end) && present_runs(m->start, m->end, save_run, p);
-            else
-                ok = add_saved_locked(p, m->start, len);
+        if (!copied_at_once(m, sp) && nlazy < MAX_LAZY) {
+            lazy[nlazy++] = (struct lazy_region){m->start, m->end, m->prot, p};
+            pinguin_mprotect((void *)(uintptr_t)m->start, m->end - m->start, host_prot(m->prot & ~PINGUIN_PROT_WRITE));
             continue;
         }
-        lazy[nlazy++] = (struct lazy_region){m->start, m->end, m->prot, p};
-        pinguin_mprotect((void *)(uintptr_t)m->start, len, host_prot(m->prot & ~PINGUIN_PROT_WRITE));
+        if (sparse(m)) {
+            struct snapshot_plan before = plan;
+            size_t count = p->saved.nsnapshot;
+            if (present_runs(m->start, m->end, plan_run, &plan)) {
+                ok = add_untouched(p, m->start, m->end);
+                continue;
+            }
+            // If presence became unavailable halfway through, plan the entire map instead.
+            plan = before;
+            p->saved.nsnapshot = count;
+        }
+        ok = plan_run(&plan, m->start, m->end);
+    }
+
+    // Only new storage competes with the app for headroom. Check before allocating any copies.
+    uint64_t available = pinguin_host_memory_available();
+    if (ok && plan.need + FORK_MARGIN > available) {
+        pinguin_log(p, "pid %d: fork refused: it would copy %llu MiB with %llu MiB of memory left", p->pid,
+                    (unsigned long long)(plan.need >> 20), (unsigned long long)(available >> 20));
+        ok = false;
+    } else if (ok && plan.reused >= (1u << 20)) {
+        pinguin_log(p, "pid %d: sibling fork reuses %llu MiB and copies %llu MiB", p->pid,
+                    (unsigned long long)(plan.reused >> 20), (unsigned long long)(plan.need >> 20));
+    } else if (ok && plan.need >= (256u << 20) && available != UINT64_MAX) {
+        pinguin_log(p, "pid %d: fork copies %llu MiB with %llu MiB of memory left", p->pid,
+                    (unsigned long long)(plan.need >> 20), (unsigned long long)(available >> 20));
+    }
+    for (size_t i = 0; ok && i < p->saved.nsnapshot; i++) {
+        struct pinguin_snapshot *s = &p->saved.snapshot[i];
+        if (!s->borrowed) ok = copy_snapshot(s);
     }
     pthread_mutex_unlock(&lazy_lock);
     pthread_mutex_unlock(&p->lock);
@@ -549,7 +611,7 @@ static void restore_parent(struct pinguin_proc *p, bool restore_data) {
             saved += p->saved.snapshot[i].len;
             written += copy_back(p, &p->saved.snapshot[i], false);
         }
-        free(p->saved.snapshot[i].copy);
+        if (!p->saved.snapshot[i].borrowed) free(p->saved.snapshot[i].copy);
     }
     size_t out = 0, nmine = 0;
     struct lazy_region *mine = malloc(nlazy * sizeof(*mine) + 1);
@@ -644,16 +706,12 @@ bool pinguin_fork_can_relay(struct pinguin_proc *child, const struct pinguin_fil
     return inherited;
 }
 
-static bool handoff(pinguin_ctx *ctx, const struct pinguin_fork_reader *readers) {
-    struct pinguin_proc *c = ctx->thread->proc, *p = c->frozen_parent;
-    if (!p || c->shares_memory || lazy_enabled()) return false;
-    pthread_mutex_lock(&c->lock);
-    bool alone = c->nthreads == 1;
-    pthread_mutex_unlock(&c->lock);
-    if (!alone) return false;
+static bool exchange_for_reply(struct pinguin_proc *c, const struct pinguin_fork_reader *readers) {
+    struct pinguin_proc *p = c->frozen_parent;
+    if (!p) return false;
     pthread_mutex_lock(&p->lock);
     bool ok = p->allow_turn && !p->nopened && p->parked == p->nthreads - 1 && !p->exiting;
-    if (!ok && !c->gave_turn)
+    if (!ok && (!c->gave_turn || (c->parked && !c->reported_threaded_turn)))
         pinguin_log(p, "fork: pid %d cannot resume pid %d (allowed %d, opened %zu, parked %d of %d)",
                     c->pid, p->pid, p->allow_turn, p->nopened, p->parked, p->nthreads - 1);
     pthread_mutex_unlock(&p->lock);
@@ -678,6 +736,26 @@ static bool handoff(pinguin_ctx *ctx, const struct pinguin_fork_reader *readers)
     pinguin_thread_running(1);
     exchange_images(p);
     return true;
+}
+
+static bool handoff(pinguin_ctx *ctx, const struct pinguin_fork_reader *readers) {
+    struct pinguin_proc *c = ctx->thread->proc;
+    if (!c->frozen_parent || c->shares_memory || lazy_enabled()) return false;
+    pthread_mutex_lock(&c->lock);
+    bool multiple = c->nthreads > 1;
+    bool allowed = !c->exiting && !c->freezing && (!multiple || c->gave_turn);
+    pthread_mutex_unlock(&c->lock);
+    // A renderer may start a socket thread after its startup exchange. Keep every other
+    // thread parked until both exchanges finish, including on repeated requests.
+    if (!allowed || (multiple && !freeze_others(ctx))) return false;
+    bool switched = exchange_for_reply(c, readers);
+    if (multiple) {
+        if (switched && !c->reported_threaded_turn)
+            pinguin_log(c, "fork: pid %d resumed after a reply turn, parked threads %d", c->pid, c->parked);
+        c->reported_threaded_turn = true;
+        thaw_others(c);
+    }
+    return switched;
 }
 
 bool pinguin_fork_read(pinguin_ctx *ctx, struct pinguin_file *reader) {
@@ -802,8 +880,8 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     }
     struct pinguin_proc *c = NULL;
     long result = -PINGUIN_ENOMEM;
-    if (frozen) freeze_others(ctx);
-    if (!shared_vm && !snapshot_parent(p, ctx->sp)) {
+    if (frozen && !freeze_others(ctx)) return -PINGUIN_EAGAIN;
+    if (!shared_vm && !snapshot_parent(p, ctx->sp, sibling ? &outer : NULL)) {
         pinguin_log(p, "fork: the parent's memory was not saved");
         goto failed;
     }
@@ -1055,12 +1133,13 @@ long pinguin_proc_wait(pinguin_ctx *ctx, int pid, int *status, int options) {
     pthread_mutex_lock(&table_lock);
     long result;
     for (;;) {
-        bool any = false;
+        bool any = false, waits_for_borrower = false;
         struct pinguin_proc **at = &self->children, *found = NULL;
         for (; *at; at = &(*at)->next_child) {
             if (!matches(self, *at, pid)) continue;
             any = true;
             if ((*at)->state == PINGUIN_PROC_ZOMBIE) { found = *at; break; }
+            if (ctx->thread->in_fork_turn && (*at)->frozen_parent == self) waits_for_borrower = true;
         }
         if (found) {
             if (status) *status = found->exit_status;
@@ -1075,6 +1154,13 @@ long pinguin_proc_wait(pinguin_ctx *ctx, int pid, int *status, int options) {
         if (!any) { result = -PINGUIN_ECHILD; break; }
         if (options & nohang) { result = 0; break; }
         pthread_mutex_unlock(&table_lock);
+        // A launcher can reap a sibling before answering the suspended child.
+        // End the reply turn only when the wait needs that child to run.
+        if (waits_for_borrower) {
+            pinguin_fork_return(ctx, true);
+            pthread_mutex_lock(&table_lock);
+            continue;
+        }
         int r = pinguin_wait_check();
         pthread_mutex_lock(&table_lock);
         if (r) { result = r; break; }

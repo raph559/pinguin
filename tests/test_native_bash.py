@@ -399,6 +399,92 @@ print('ok')
 """
         self.check(f'python3 -c "{code}"', b"ok\n", timeout=60)
 
+    def test_epoll_reply_with_a_second_child_thread(self):
+        # The child starts a renderer thread after the startup pipe. Both threads
+        # must see the child's memory when the parent answers on the socket.
+        code = """
+import mmap, os, select, socket, threading
+data = mmap.mmap(-1, 1 << 20, flags=mmap.MAP_PRIVATE)
+data[0] = 17
+reader, writer = socket.socketpair()
+r, w = os.pipe()
+pid = os.fork()
+if not pid:
+    os.close(w)
+    writer.close()
+    data[0] = 18
+    assert os.read(r, 1) == b'x'
+    def receive():
+        with select.epoll() as ep:
+            ep.register(reader, select.EPOLLIN)
+            for i in range(3):
+                assert ep.poll()
+                assert reader.recv(1) == bytes([i])
+                assert data[0] == 18 and data[65536] == i
+                data[65536] += 1
+                reader.send(b'y')
+    thread = threading.Thread(target=receive)
+    thread.start()
+    thread.join()
+    os._exit(0 if data[0] == 18 and data[65536] == 3 else 3)
+os.close(r)
+reader.close()
+os.write(w, b'x')
+for i in range(3):
+    assert data[0] == 17 + 10*i and data[65536] == 0
+    data[0] += 10
+    if i == 1:
+        # Reaping this sibling must leave the renderer's pending reply intact.
+        sibling = os.fork()
+        if not sibling:
+            data[0] = 128
+            os._exit(0)
+        assert os.waitpid(sibling, 0) == (sibling, 0) and data[0] == 37
+    writer.send(bytes([i]))
+    assert writer.recv(1) == b'y'
+assert os.waitpid(pid, 0)[1] == 0
+assert data[0] == 47 and data[65536] == 0
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"reply turn, parked threads 1", result.stderr)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+
+    def test_sibling_fork_reuses_unchanged_private_pages(self):
+        # The first snapshot fits. A second full copy would exceed the margin.
+        code = """
+import mmap, os
+heap = mmap.mmap(-1, 64 << 20, flags=mmap.MAP_PRIVATE)
+for i in range(0, 32 << 20, 4096):
+    heap[i] = 17
+r, w = os.pipe()
+first = os.fork()
+if not first:
+    os.close(w)
+    heap[0] = 18
+    assert os.read(r, 1) == b'y'
+    assert heap[0] == 18 and heap[65536] == heap[1 << 20] == 17 and heap[-4096] == 0
+    os._exit(0)
+os.close(r)
+heap[65536] = 19
+for i in range(32 << 20, len(heap), 4096):
+    heap[i] = 17
+second = os.fork()
+if not second:
+    assert heap[0] == 17 and heap[65536] == 19 and heap[-4096] == 17
+    heap[0] = heap[65536] = heap[-4096] = 20
+    heap[1 << 20] = 21  # unchanged in the first two images, borrowed for this restore
+    os._exit(0)
+assert heap[0] == heap[1 << 20] == 17 and heap[65536] == 19 and heap[-4096] == 17
+os.write(w, b'y')
+assert os.waitpid(first, 0)[1] == os.waitpid(second, 0)[1] == 0
+assert heap[0] == heap[1 << 20] == 17 and heap[65536] == 19 and heap[-4096] == 17
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=60,
+                           host_env={"PINGUIN_NATIVE_MEMORY_MB": "176", "PINGUIN_NATIVE_FILE_MEMORY": "0"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"reuses", result.stderr)
+
     def test_refused_sibling_fork_preserves_the_pending_reply(self):
         # The first snapshot is sparse. Dirtying the rest puts the second one over budget.
         code = """
