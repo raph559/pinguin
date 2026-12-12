@@ -4,7 +4,7 @@
 #include "protlog.h"
 #include "codewatch.h"
 #include "filemem.h"
-#include "fdtable.h"
+#include "ipc_trace.h"
 #include "host.h"
 #include "hostcall.h"
 #include "jitpool.h"
@@ -1102,6 +1102,18 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
         if (new_room) munmap((void *)(uintptr_t)new_brk, pinguin_brk_room());
         pinguin_mm_release_mappings(p, new_maps, loaded);
     } else {
+        // A helper can exec the same program as its launcher. Only log
+        // recognized roles, never the command line or arbitrary arguments.
+        if (pinguin_ipc_trace) {
+            static const char *roles[] = {"--type=gpu-process", "--type=zygote", "--type=renderer", "--type=utility"};
+            for (int i = 1; args[0] && i < 64 && args[i]; i++) {
+                if (strncmp(args[i], "--type=", 7)) continue;
+                for (unsigned j = 0; j < sizeof(roles) / sizeof(*roles); j++)
+                    if (!strcmp(args[i], roles[j]))
+                        pinguin_log(p, "ipc exec: pid %d parent %d role %s", p->pid, p->ppid, roles[j] + 7);
+                break;
+            }
+        }
         // The old image goes, except the parent's memory a fork child was only borrowing.
         pthread_mutex_lock(&p->lock);
         bool sole_thread = p->nthreads == 1;

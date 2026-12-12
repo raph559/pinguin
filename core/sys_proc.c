@@ -1,3 +1,4 @@
+#include "ipc_trace.h"
 #include "linux_abi.h"
 #include "pinguin_signal.h"
 #include "procs.h"
@@ -110,8 +111,12 @@ SYS(kill) {
     if (sig && getenv("PINGUIN_NATIVE_LOG_EXITS")) pinguin_log(self, "pid %d sends signal %d to %d", self->pid, sig, pid);
     if (pid > 0) {
         struct pinguin_proc *p __attribute__((cleanup(pinguin_proc_drop))) = pid == self->pid ? pinguin_proc_ref(self) : pinguin_procs_find(pid);
-        if (!p || p->state == PINGUIN_PROC_ZOMBIE) return p ? 0 : -PINGUIN_ESRCH;
-        return pinguin_signal_send(p, sig, 0, self->pid);
+        bool gone = !p || p->state == PINGUIN_PROC_ZOMBIE;
+        long result = gone ? (p ? 0 : -PINGUIN_ESRCH) : pinguin_signal_send(p, sig, 0, self->pid);
+        if (pinguin_ipc_trace && sig == 9 && __atomic_fetch_add(&self->ipc_kills, 1, __ATOMIC_RELAXED) < 8)
+            pinguin_log(self, "ipc kill: pid %d target %d %s result %ld", self->pid, pid,
+                        !p ? "absent" : gone ? "zombie" : "submitted", result);
+        return result;
     }
     struct kill_args k = {pid == 0 ? self->pgid : pid == -1 ? 0 : -pid, sig, self->pid, 0};
     if (pid == 0 && !k.pgid) k.pgid = self->pgid;

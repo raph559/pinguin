@@ -185,6 +185,7 @@ int pinguin_native_x11_window_titles(int fd, char *out, size_t cap) {
     unsigned n = close_property(&c, root, client_list, X_WINDOW, 32, windows, sizeof(windows));
     size_t used = 0;
     int count = 0;
+    uint32_t listed[64];
     for (unsigned i = 0; i < n; i++) {
         uint8_t name[256];
         unsigned length = window_title(&c, windows[i], net_wm_name, utf8_string, name, sizeof(name));
@@ -193,7 +194,24 @@ int pinguin_native_x11_window_titles(int fd, char *out, size_t cap) {
         for (unsigned j = 0; j < length; j++) out[used++] = name[j] == '\n' || !name[j] ? ' ' : (char)name[j];
         out[used++] = '\n';
         out[used] = 0;
-        count++;
+        listed[count++] = windows[i];
+    }
+    // Same order as the titles returned to the caller. No extra X requests.
+    const char *trace = getenv("PINGUIN_NATIVE_IPC_TRACE");
+    if (trace && !strcmp(trace, "1")) {
+        static _Thread_local uint32_t last[64];
+        static _Thread_local int previous, reports;
+        size_t bytes = (size_t)count * sizeof(*listed);
+        if (reports < 16 && (previous != count || memcmp(last, listed, bytes))) {
+            memcpy(last, listed, bytes);
+            previous = count;
+            reports++;
+            char line[768] = {0};
+            size_t used = 0;
+            for (int i = 0; i < count; i++)
+                used += (size_t)snprintf(line + used, sizeof(line) - used, " 0x%x", listed[i]);
+            fprintf(stderr, "PINGUIN x11 listed: %d windows in title order%s\n", count, line);
+        }
     }
     return count;
 }

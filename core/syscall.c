@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "ipc_trace.h"
 #include "mm.h"
 #include "translate.h"
 #include "dispatch.h"
@@ -673,8 +674,10 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
     struct cpu_use top[8] = {{0}};
     char calls[8][200] = {{0}};
     uint64_t all = 0, wall = now_ns();
+    unsigned sampled = 0;
     pthread_mutex_lock(&p->lock);
     for (struct pinguin_thread *t = p->threads; t; t = t->next) {
+        if (pinguin_ipc_trace && p->ipc_reports < 4 && sampled < 4 && pinguin_ipc_wait(t)) sampled++;
         // A thread in one system call for 10 s or more, named once a wait: what a hang waits on (a futex's word and
         // owner, a descriptor), whether or not frames still come (a loading screen keeps drawing while its loader
         // waits). The stall report only covers a frame that is late.
@@ -708,6 +711,7 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
         memset(t->sys_calls, 0, sizeof(t->sys_calls));
         memset(t->sys_ns, 0, sizeof(t->sys_ns));
     }
+    if (sampled) p->ipc_reports++;
     pthread_mutex_unlock(&p->lock);
     if (elapsed) pinguin_sleep_report(p);
     if (!elapsed || all * 100 / elapsed < 5) return;  // first call, or idle

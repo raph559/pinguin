@@ -4,7 +4,7 @@
 #include "dispatch.h"
 #include "loader.h"
 #include "mm.h"
-#include "fdtable.h"
+#include "ipc_trace.h"
 #include "host.h"
 #include "jitpool.h"
 #include "linux_abi.h"
@@ -356,6 +356,10 @@ int pinguin_native_run(const pinguin_native_config *cfg) {
     }
     struct pinguin_proc *p = pinguin_proc_new(cfg->log_fd);
     if (!p) return 127 << 8;
+    if (pinguin_ipc_trace) {
+        static atomic_bool announced;
+        if (!atomic_exchange(&announced, true)) pinguin_log(p, "ipc trace: enabled");
+    }
     p->ppid = 1;
     p->root_fd = open(cfg->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (!realpath(cfg->root, p->root_path)) snprintf(p->root_path, sizeof(p->root_path), "%s", cfg->root);

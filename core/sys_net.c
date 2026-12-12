@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
-#include "fdtable.h"
+#include "ipc_trace.h"
+#include "x11_trace.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -48,7 +50,18 @@ struct unix_cmsg_batch {
     } rights[];
 };
 
+bool pinguin_ipc_trace;
+struct ipc_stats {
+    struct {
+        atomic_uint_fast64_t received, sent;
+        atomic_int reader, writer;
+        atomic_bool fault, closed, shutdown;
+    } side[2];
+    struct x11_trace x11;
+};
+
 struct pinguin_unix_peer {
+    struct ipc_stats *stats;
     int refs;
     uint64_t id;
     struct pinguin_unix_peer *next;
@@ -67,6 +80,7 @@ static uint64_t next_peer;
 static struct pinguin_unix_peer *unix_peer_new(void) {
     struct pinguin_unix_peer *peer = calloc(1, sizeof(*peer));
     if (!peer) return NULL;
+    if (pinguin_ipc_trace) peer->stats = calloc(1, sizeof(*peer->stats));
     peer->refs = 2;
     pthread_mutex_init(&peer->lock, NULL);
     pthread_mutex_lock(&peers_lock);
@@ -108,6 +122,7 @@ void pinguin_net_peer_release(struct pinguin_unix_peer *peer) {
         }
     }
     pthread_mutex_destroy(&peer->lock);
+    free(peer->stats);
     free(peer);
 }
 
@@ -262,6 +277,19 @@ static long queue_connection_locked(struct pinguin_unix_name *n, int *out, struc
         setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
     }
     struct pinguin_unix_peer *peer = peer_out ? unix_peer_new() : NULL;
+    // Publish the trace identity before the listener can accept the socket.
+    if (peer && peer->stats) {
+        size_t off = n->key[0] == 0;
+        const char path[] = "/tmp/.X11-unix/X0";
+        if (n->key_len == off + sizeof(path) - 1 && !memcmp(n->key + off, path, sizeof(path) - 1)) {
+            pinguin_ctx *ctx = pinguin_current_ctx();
+            // The guest name table serializes connects. Host observers never enter this path.
+            if (ctx && PROC(ctx)->x11_connections < 8) {
+                PROC(ctx)->x11_connections++;
+                peer->stats->x11 = (struct x11_trace){.client = PROC(ctx)->pid, .need = 12};
+            }
+        }
+    }
     // The notifier is non-blocking: a full backlog refuses the connection.
     if (write(n->notify, "c", 1) != 1) {
         close(pair[0]);
@@ -739,6 +767,9 @@ SYS(connect) {
         r = to_host(PROC(ctx), G(a1), (uint32_t)a2, &addr, &len);
         if (!r && connect(f->host_fd, (struct sockaddr *)&addr, len)) r = HOSTERR();
     }
+    if (!r && f->unix_peer && f->unix_peer->stats && f->unix_peer->stats->x11.client)
+        pinguin_log(PROC(ctx), "x11 connect: pid %d fd %d socket %llu", PROC(ctx)->pid, (int)a0,
+                    (unsigned long long)f->unix_peer->id);
     if (r == 0 || r == -PINGUIN_EINPROGRESS || r == -PINGUIN_EALREADY)
         atomic_fetch_add_explicit(&f->write_gen, 1, memory_order_release);
     pinguin_file_unref(f);
@@ -973,6 +1004,7 @@ SYS(sendto) {
     }
     if (r == -PINGUIN_EAGAIN || (r >= 0 && (size_t)r < (size_t)a2))
         atomic_fetch_add_explicit(&f->write_gen, 1, memory_order_release);
+    if (pinguin_ipc_trace && f->unix_peer) pinguin_ipc_io(ctx, f, true, r, NULL);
     pinguin_file_unref(f);
     return r;
 }
@@ -997,6 +1029,8 @@ SYS(recvfrom) {
             else *(uint32_t *)G(a5) = 0;
         }
     }
+    if (pinguin_ipc_trace && f->unix_peer && !(a3 & 2) && a2)
+        pinguin_ipc_io(ctx, f, false, r, G(a1));
     pinguin_file_unref(f);
     return r;
 }
@@ -1139,6 +1173,7 @@ SYS(sendmsg) {
     if (r == -PINGUIN_EAGAIN || (r >= 0 && (size_t)r < total_len))
         atomic_fetch_add_explicit(&f->write_gen, 1, memory_order_release);
     for (int i = 0; i < npassed; i++) pinguin_file_unref(passed[i]);
+    if (pinguin_ipc_trace && f->unix_peer) pinguin_ipc_io(ctx, f, true, r, NULL);
     pinguin_file_unref(f);
     return r;
 }
@@ -1169,6 +1204,15 @@ SYS(recvmsg) {
     struct unix_cmsg_batch *batch = NULL;
     if (f->unix_packet) r = packet_message(f, &hm, host_msg_flags(a2), false, &batch);
     else if ((r = recvmsg(f->host_fd, &hm, host_msg_flags(a2))) < 0) r = HOSTERR();
+    if (pinguin_ipc_trace && f->unix_peer && !(a2 & 2)) {
+        if (r <= 0 && n && iov[0].iov_len) pinguin_ipc_io(ctx, f, false, r, NULL);
+        long left = r;
+        for (size_t i = 0; i < n && left > 0; i++) {
+            size_t bytes = iov[i].iov_len < (size_t)left ? iov[i].iov_len : (size_t)left;
+            if (bytes) pinguin_ipc_io(ctx, f, false, (long)bytes, iov[i].iov_base);
+            left -= (long)bytes;
+        }
+    }
     if (r < 0) { pinguin_file_unref(f); return r; }
     if (mname && m->namelen) {
         uint32_t cap = m->namelen;
@@ -1269,12 +1313,74 @@ SYS(shutdown) {
     struct pinguin_file *f = sock(ctx, a0, &r);
     if (!f) return r;
     r = shutdown(f->host_fd, (int)a1) ? HOSTERR() : 0;
+    if (pinguin_ipc_trace && f->unix_peer && f->unix_peer->stats && f->unix_peer->stats->x11.client &&
+        !atomic_exchange(&f->unix_peer->stats->side[f->unix_side].shutdown, true))
+        pinguin_log(PROC(ctx), "x11 shutdown: pid %d socket %llu side %d how %d result %ld", PROC(ctx)->pid,
+                    (unsigned long long)f->unix_peer->id, f->unix_side, (int)a1, r);
     pinguin_file_unref(f);
     return r;
 }
 
 void pinguin_sys_init_net(void) {
+    const char *trace = getenv("PINGUIN_NATIVE_IPC_TRACE");
+    pinguin_ipc_trace = trace && !strcmp(trace, "1");
     REG(198, socket); REG(199, socketpair); REG(200, bind); REG(201, listen); REG(202, accept); REG(242, accept4);
     REG(203, connect); REG(204, getsockname); REG(205, getpeername); REG(206, sendto); REG(207, recvfrom);
     REG(208, setsockopt); REG(209, getsockopt); REG(210, shutdown); REG(211, sendmsg); REG(212, recvmsg); REG(269, sendmmsg); REG(243, recvmmsg);
+}
+
+// Counts belong to the socket, including across dup, fork and SCM_RIGHTS.
+// Only the guest X server's reads of a display connection inspect any headers.
+void pinguin_ipc_io(pinguin_ctx *ctx, struct pinguin_file *f, bool send, long n, const void *buf) {
+    struct pinguin_unix_peer *peer = f->unix_peer;
+    struct ipc_stats *s = peer->stats;
+    if (!s) return;
+    int side = f->unix_side;
+    if (n > 0) {
+        if (send) {
+            atomic_fetch_add_explicit(&s->side[side].sent, n, memory_order_relaxed);
+            atomic_store_explicit(&s->side[side].writer, PROC(ctx)->pid, memory_order_relaxed);
+        } else {
+            atomic_fetch_add_explicit(&s->side[side].received, n, memory_order_relaxed);
+            atomic_store_explicit(&s->side[side].reader, PROC(ctx)->pid, memory_order_relaxed);
+            if (side && s->x11.client && buf) {
+                pthread_mutex_lock(&peer->lock);
+                pinguin_x11_requests(&s->x11, PROC(ctx), peer->id, buf, (size_t)n);
+                pthread_mutex_unlock(&peer->lock);
+            }
+        }
+    } else if (s->x11.client && n != -PINGUIN_EAGAIN && n != -PINGUIN_EINTR && (!send || n < 0) &&
+               !atomic_exchange(&s->side[side].fault, true)) {
+        pinguin_log(PROC(ctx), "x11 io: pid %d tid %d socket %llu %s %s result %ld", PROC(ctx)->pid,
+                    ctx->thread->tid, (unsigned long long)peer->id, side ? "server" : "client", send ? "tx" : "rx", n);
+    }
+}
+
+void pinguin_ipc_close(struct pinguin_file *f) {
+    struct pinguin_unix_peer *peer = f->unix_peer;
+    struct ipc_stats *s = peer->stats;
+    int side = f->unix_side;
+    if (s && s->x11.client && !atomic_exchange(&s->side[side].closed, true))
+        pinguin_log(NULL, "x11 release: socket %llu end %s, client pid %d rx %llu tx %llu",
+                    (unsigned long long)peer->id, side ? "server" : "client", s->x11.client,
+                    (unsigned long long)atomic_load(&s->side[side].received),
+                    (unsigned long long)atomic_load(&s->side[side].sent));
+}
+
+bool pinguin_ipc_describe(struct pinguin_file *f, char *out, size_t cap) {
+    struct pinguin_unix_peer *peer = f->unix_peer;
+    if (!peer || !peer->stats) return false;
+    struct ipc_stats *s = peer->stats;
+    int side = f->unix_side;
+    struct pollfd fd = {f->host_fd, POLLIN, 0};
+    int ready = poll(&fd, 1, 0) < 0 ? -1 : fd.revents;
+    int queued = 0;
+    if (ioctl(f->host_fd, FIONREAD, &queued)) queued = -1;
+    snprintf(out, cap, "socket %llu/%d %s ready %d queued %d rx %llu tx %llu peer rx %llu@%d tx %llu@%d",
+             (unsigned long long)peer->id, side, f->unix_packet ? "packet" : "stream", ready, queued,
+             (unsigned long long)atomic_load(&s->side[side].received),
+             (unsigned long long)atomic_load(&s->side[side].sent),
+             (unsigned long long)atomic_load(&s->side[1 - side].received), atomic_load(&s->side[1 - side].reader),
+             (unsigned long long)atomic_load(&s->side[1 - side].sent), atomic_load(&s->side[1 - side].writer));
+    return true;
 }

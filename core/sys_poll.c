@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "fdtable.h"
+#include "ipc_trace.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "pinguin_signal.h"
@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -402,4 +403,39 @@ void pinguin_sys_init_poll(void) {
     REG(26, inotify_init1); REG(27, inotify_add_watch); REG(28, inotify_rm_watch);
     REG(19, eventfd2); REG(20, epoll_create1); REG(21, epoll_ctl); REG(22, epoll_pwait); REG(441, epoll_pwait2);
     REG(436, close_range);
+}
+
+// Sample under the process reporter's locks. Never wait for an epoll or
+// descriptor lock, take a file reference, consume data or rearm an edge.
+bool pinguin_ipc_wait(struct pinguin_thread *t) {
+    int nr = t->in_syscall - 1, fd = (int)t->orig_x0;
+    bool epoll = nr == 22 || nr == 441;
+    if (!epoll && nr != 212 && nr != 207 && nr != 63 && nr != 65) return false;
+    struct pinguin_proc *p = t->proc;
+    struct pinguin_fdtable *table = p->fds;
+    if (fd < 0 || fd >= PINGUIN_MAX_FDS || !table || pthread_mutex_trylock(&table->lock)) return false;
+    struct pinguin_file *f = table->files[fd];
+    char details[780] = {0};
+    if (f && epoll && f->object_free == epoll_free) {
+        struct pinguin_epoll *e = f->object;
+        if (!pthread_mutex_trylock(&e->lock)) {
+            size_t used = 0, i = 0;
+            for (; i < e->n && i < 128 && used + 220 < sizeof(details); i++) {
+                struct epoll_interest *it = &e->items[i];
+                if (it->fd < 0 || it->fd >= PINGUIN_MAX_FDS) continue;
+                struct pinguin_file *target = table->files[it->fd];
+                char info[180];
+                if (target && it->serial == target->serial && pinguin_ipc_describe(target, info, sizeof(info)))
+                    used += (size_t)snprintf(details + used, sizeof(details) - used, " watch %d mask %x %s;",
+                                             it->fd, it->events, info);
+            }
+            if (i < e->n) snprintf(details + used, sizeof(details) - used, " %zu more interests", e->n - i);
+            pthread_mutex_unlock(&e->lock);
+        }
+    } else if (f && !epoll) pinguin_ipc_describe(f, details, sizeof(details));
+    pthread_mutex_unlock(&table->lock);
+    if (!details[0]) return false;
+    pinguin_log(p, "ipc wait: pid %d tid %d %s syscall %d fd %d %s", p->pid, t->tid,
+                p->state == PINGUIN_PROC_FROZEN ? "frozen" : "running", nr, fd, details + (details[0] == ' '));
+    return true;
 }

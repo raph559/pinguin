@@ -1,4 +1,4 @@
-#include "fdtable.h"
+#include "ipc_trace.h"
 #include "linux_abi.h"
 #include "pipe.h"
 #include <stdlib.h>
@@ -70,6 +70,7 @@ void pinguin_file_ref(struct pinguin_file *f) {
 
 void pinguin_file_unref(struct pinguin_file *f) {
     if (atomic_fetch_sub(&f->refs, 1) != 1) return;
+    if (pinguin_ipc_trace && f->unix_peer) pinguin_ipc_close(f);
     if (f->kind == PINGUIN_FILE_HOST && f->host_fd >= 0) close(f->host_fd);
     if (f->kind == PINGUIN_FILE_PIPE_READ || f->kind == PINGUIN_FILE_PIPE_WRITE) pinguin_pipe_close_end(f->pipe, f->kind == PINGUIN_FILE_PIPE_WRITE);
     if (f->dir) closedir(f->dir);

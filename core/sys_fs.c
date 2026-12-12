@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "fdtable.h"
+#include "ipc_trace.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
@@ -280,7 +280,7 @@ static void count_read(pinguin_ctx *ctx, const struct pinguin_file *f, ssize_t n
     if (n > 0 && f->guest_path) __atomic_fetch_add(&PROC(ctx)->file_bytes_read, (uint64_t)n, __ATOMIC_RELAXED);
 }
 
-static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, size_t len) {
+static ssize_t file_read_impl(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, size_t len) {
     atomic_fetch_add_explicit(&f->read_gen, 1, memory_order_release);
     switch (f->kind) {
     case PINGUIN_FILE_HOST: {
@@ -325,6 +325,12 @@ static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, si
     }
 }
 
+static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, size_t len) {
+    ssize_t n = file_read_impl(ctx, f, buf, len);
+    if (pinguin_ipc_trace && f->unix_peer && len) pinguin_ipc_io(ctx, f, false, n, buf);
+    return n;
+}
+
 static ssize_t file_write(pinguin_ctx *ctx, struct pinguin_file *f, const void *buf, size_t len) {
     ssize_t res = -PINGUIN_EBADF;
     switch (f->kind) {
@@ -359,6 +365,7 @@ static ssize_t file_write(pinguin_ctx *ctx, struct pinguin_file *f, const void *
     }
     if (res == -PINGUIN_EAGAIN || (res >= 0 && (size_t)res < len))
         atomic_fetch_add_explicit(&f->write_gen, 1, memory_order_release);
+    if (pinguin_ipc_trace && f->unix_peer) pinguin_ipc_io(ctx, f, true, res, NULL);
     return res;
 }
 

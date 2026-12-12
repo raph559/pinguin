@@ -90,6 +90,8 @@ struct pinguin_proc {
         uint64_t by_asked[6], relative, absolute, realtime, monotonic, asked_ns, slept_ns, over_ns, longest_over_ns;
         uint64_t clocks_at[3];  // CLOCK_REALTIME, CLOCK_MONOTONIC and gettimeofday at the last report, in ns
     } sleeps;
+    unsigned ipc_reports;  // sample at most four thread reports with socket waits
+    unsigned x11_connections, ipc_kills;  // bound optional connection and signal diagnostics
     int undefined_reports;      // undefined instructions reported (native.c)
     int large_refusals;         // refused large mappings reported (sys_mm.c)
     int exiting;                // set by exit_group: every thread stops at its next exit
