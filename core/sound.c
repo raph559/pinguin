@@ -368,8 +368,15 @@ static pthread_mutex_t streams_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct stream *streams[MAX_STREAMS];
 static _Atomic int open_streams;
 static int shared_sink_fd = -1;  // the app's audio input, or -1 (the PC tests: played to nowhere)
+static void (*pcm_sink)(const int16_t *, size_t);
 static pthread_t clock_thread;
 static bool clock_started;
+
+void pinguin_native_set_pcm_sink(void (*sink)(const int16_t *, size_t)) {
+    pthread_mutex_lock(&streams_lock);
+    pcm_sink = sink;
+    pthread_mutex_unlock(&streams_lock);
+}
 
 static uint64_t now_ns(void) {
     struct timespec t;
@@ -486,7 +493,9 @@ static void *clock_main(void *unused) {
             pthread_mutex_lock(&s->lock);
             if (s->state == STATE_RUNNING || s->state == STATE_DRAINING) {
                 active = true;
-                uint64_t due = (now - s->started_ns) * s->rate / 1000000000u + s->consumed_at_start;
+                // A stream can start after this tick was sampled, while we wait for its lock.
+                uint64_t elapsed = now > s->started_ns ? now - s->started_ns : 0;
+                uint64_t due = elapsed * s->rate / 1000000000u + s->consumed_at_start;
                 uint64_t want = due > s->hw ? due - s->hw : 0, have = queued(s), n = want < have ? want : have;
                 if (n) {
                     size_t produced = 0;
@@ -513,13 +522,14 @@ static void *clock_main(void *unused) {
             pthread_mutex_unlock(&s->lock);
         }
         int sink = shared_sink_fd;
-        if (max_produced && sink >= 0) {
+        if (max_produced && (pcm_sink || sink >= 0)) {
             for (size_t j = 0; j < max_produced * 2; j++) {
                 float v = mix[j];
                 v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
                 out[j] = (int16_t)(v * 32767.0f + (v < 0 ? -0.5f : 0.5f));
             }
-            sink_send(sink, out, max_produced * 4);
+            if (pcm_sink) pcm_sink(out, max_produced);
+            else sink_send(sink, out, max_produced * 4);
         }
         pthread_mutex_unlock(&streams_lock);
     }
@@ -571,6 +581,7 @@ static void stream_free(void *object) {
         else if (streams[i]) remaining++;
     }
     atomic_store(&open_streams, remaining);
+    if (!remaining && pcm_sink) pcm_sink(NULL, 0);
     if (!remaining && shared_sink_fd >= 0) {
         close(shared_sink_fd);
         shared_sink_fd = -1;
@@ -966,7 +977,7 @@ int pinguin_sound_open(int device, int flags, struct pinguin_file **out) {
         if (slot >= 0) {
             streams[slot] = s;
             atomic_fetch_add(&open_streams, 1);
-            if (shared_sink_fd < 0) shared_sink_fd = pinguin_device_audio_stream();
+            if (!pcm_sink && shared_sink_fd < 0) shared_sink_fd = pinguin_device_audio_stream();
             if (!clock_started && !pthread_create(&clock_thread, NULL, clock_main, NULL)) {
                 pthread_detach(clock_thread);
                 clock_started = true;

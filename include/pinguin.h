@@ -205,6 +205,10 @@ int pinguin_native_x11_resize(int width, int height);
 // wait while nothing reads, so reading at playback speed paces the program. Without a sink the device does not open.
 void pinguin_native_set_audio_sink(void (*sink)(int fd, void *context), void *context);
 
+// Optional direct output for the ALSA mixer. Register before opening streams. The sink runs on the card's clock
+// thread and must copy the 48 kHz stereo frames without blocking. NULL data ends the last stream.
+void pinguin_native_set_pcm_sink(void (*sink)(const int16_t *samples, size_t frames));
+
 // Transparent binfmt_misc-style interpreter for x86-64 and i386 ELFs executed from ARM64 (e.g. Steam launching a
 // "native" Linux x86-64 game). Pass a guest path such as "/opt/pinguin/steam-bin/x86-exec", or NULL to disable.
 void pinguin_native_set_x86_interp(const char *guest_path);

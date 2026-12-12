@@ -1952,6 +1952,9 @@ static void *dump_guest_threads(void *unused) {
         // Which guest threads used the processor, by the name the program gave them.
         report_at("thread and sound report");
         pinguin_native_thread_report();
+        char audio[512];
+        pinguin_audio_report(audio, sizeof(audio));
+        if (audio[0]) [self emit:@(audio)];
         report_at(NULL);
         last_faults = faults;
         last_fault_ns = fault_ns;

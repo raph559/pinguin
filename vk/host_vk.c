@@ -972,6 +972,8 @@ enum between_kind { BETWEEN_NEW_CB, BETWEEN_QUERY_COPY, BETWEEN_QUERY_RESET, BET
 static struct { uint64_t colour0, depth; uint32_t width, height, between; int ended; } last_pass;
 static _Atomic uint64_t restarts[BETWEEN_KINDS + 1];
 static _Atomic uint64_t blits_same_size, blits_scaled;
+// R8_UNORM is often sampled as alpha. These count recorded commands, not completed GPU work.
+static _Atomic uint64_t r8_full, r8_partial, r8_alpha_views, r8_read_barriers;
 
 static void note_between_locked(enum between_kind kind) {
     if (last_pass.ended) last_pass.between |= 1u << kind;
@@ -1128,6 +1130,7 @@ static void barrier_use(void *command_buffer, uint64_t image, uint32_t old_layou
                         uint64_t dst_access) {
     pthread_mutex_lock(&pass_lock);
     struct image_state *entry = image_entry(image, 0);
+    if (entry && entry->format == 9 && (dst_access & (0x20ull | (1ull << 32)))) r8_read_barriers++;
     if (entry && entry->pending) {
         if (old_layout == 0) settle(entry, USE_OVERWRITE);  // from VK_IMAGE_LAYOUT_UNDEFINED: contents discarded
         else if (dst_access & READ_ACCESS) settle(entry, USE_READ);
@@ -1216,7 +1219,20 @@ static void host_copy_image_to_buffer(void *cb, uint64_t src, uint32_t sl, uint6
 
 static void host_copy_buffer_to_image(void *cb, uint64_t src, uint64_t dst, uint32_t dl, uint32_t n, const void *r) {
     pthread_mutex_lock(&pass_lock);
-    if (image_entry(dst, 0)) trace_add(T_COPY, (uint64_t)cb, src, dst, 2, 0, 0);
+    struct image_state *image = image_entry(dst, 0);
+    if (image) trace_add(T_COPY, (uint64_t)cb, src, dst, 2, 0, 0);
+    if (image && image->format == 9 && r) {
+        // VkBufferImageCopy. Count base-level updates, excluding the smaller mip levels.
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t level, extent[2];
+            const char *region = (const char *)r + (size_t)i * 56;
+            memcpy(&level, region + 20, sizeof(level));
+            if (level) continue;
+            memcpy(extent, region + 44, sizeof(extent));
+            if (extent[0] == image->width && extent[1] == image->height) r8_full++;
+            else r8_partial++;
+        }
+    }
     note_between_locked(BETWEEN_COPY);
     pthread_mutex_unlock(&pass_lock);
     copy_buffer_to_image(cb, src, dst, dl, n, r);
@@ -1407,6 +1423,7 @@ struct view_create {
     const void *next;
     uint32_t flags;
     uint64_t image;
+    uint32_t type, format, red, green, blue, alpha;
 };
 _Static_assert(sizeof(struct image_create) == 88, "VkImageCreateInfo");
 _Static_assert(sizeof(struct bind_image_memory_info) == 40, "VkBindImageMemoryInfo");
@@ -1503,6 +1520,7 @@ static int host_create_image_view(void *device, const void *info, const void *al
     int result = create_image_view(device, info, allocator, out);
     const struct view_create *c = info;
     if (result || !c || !out) return result;
+    if (c->format == 9 && c->alpha == 3 /* VK_COMPONENT_SWIZZLE_R */) r8_alpha_views++;
     pthread_mutex_lock(&pass_lock);
     remember_view(*out, c->image);
     pthread_mutex_unlock(&pass_lock);
@@ -2096,6 +2114,13 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
                               (double)by[0] / seconds, (double)by[1] / seconds, (double)by[2] / seconds,
                               (double)by[3] / seconds);
     }
+    uint64_t full = atomic_exchange(&r8_full, 0), partial = atomic_exchange(&r8_partial, 0);
+    uint64_t alpha = atomic_exchange(&r8_alpha_views, 0), reads = atomic_exchange(&r8_read_barriers, 0);
+    if ((full || partial || alpha || reads) && n + 160 < cap)
+        n += (size_t)snprintf(out + n, cap - n, " R8 totals: %llu full, %llu partial, %llu red-to-alpha views, "
+                                                "%llu shader read barriers,",
+                              (unsigned long long)full, (unsigned long long)partial, (unsigned long long)alpha,
+                              (unsigned long long)reads);
     uint64_t again[BETWEEN_KINDS + 1], again_all = 0;
     for (int k = 0; k <= BETWEEN_KINDS; k++) again_all += again[k] = atomic_exchange(&restarts[k], 0);
     uint64_t same_size = atomic_exchange(&blits_same_size, 0), scaled = atomic_exchange(&blits_scaled, 0);

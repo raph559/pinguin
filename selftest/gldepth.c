@@ -122,9 +122,92 @@ static int ask_too_much(void *display, int screen) {
     return context ? 1 : 0;
 }
 
+static void use_program(const char **source) {
+    LOAD(gl, unsigned, glCreateProgram, void);
+    LOAD(gl, unsigned, glCreateShader, unsigned);
+    LOAD(gl, void, glShaderSource, unsigned, int, const char *const *, const int *);
+    LOAD(gl, void, glCompileShader, unsigned);
+    LOAD(gl, void, glAttachShader, unsigned, unsigned);
+    LOAD(gl, void, glLinkProgram, unsigned);
+    LOAD(gl, void, glUseProgram, unsigned);
+    LOAD(gl, void, glGenVertexArrays, int, unsigned *);
+    LOAD(gl, void, glBindVertexArray, unsigned);
+    unsigned program = glCreateProgram();
+    for (int i = 0; i < 2; i++) {
+        unsigned shader = glCreateShader(i ? 0x8B30 : 0x8B31);
+        glShaderSource(shader, 1, &source[i], NULL);
+        glCompileShader(shader);
+        glAttachShader(program, shader);
+    }
+    glLinkProgram(program);
+    glUseProgram(program);
+    unsigned vao;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+}
+
+// Each tile records the atlas as sampled at that draw. Read only once, after overwriting
+// the same glyph many times, so a misplaced transfer can also corrupt earlier draws.
+static int atlas(void) {
+    LOAD(gl, void, glGenTextures, int, unsigned *);
+    LOAD(gl, void, glBindTexture, unsigned, unsigned);
+    LOAD(gl, void, glTexParameteri, unsigned, unsigned, int);
+    LOAD(gl, void, glTexImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    LOAD(gl, void, glTexSubImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glDrawArrays, unsigned, int, int);
+    LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
+    LOAD(gl, unsigned, glGetError, void);
+    const char *source[] = {
+        "#version 430\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2-1,0,1);}",
+        "#version 430\nuniform sampler2D atlas; out vec4 result;"
+        "void main(){vec2 p=mod(gl_FragCoord.xy,8)+vec2(11.5,13); vec4 t=texture(atlas,p/512);"
+        "result=vec4(t.r,t.a,0,1);}"
+    };
+    use_program(source);
+    enum { texture = 0x0DE1, red = 0x1903, r8 = 0x8229, linear = 0x2601 };
+    unsigned name;
+    glGenTextures(1, &name);
+    glBindTexture(texture, name);
+    glTexParameteri(texture, 0x2801 /* MIN_FILTER */, linear);
+    glTexParameteri(texture, 0x2800 /* MAG_FILTER */, linear);
+    glTexParameteri(texture, 0x8E45 /* SWIZZLE_A */, red);
+    glTexParameteri(texture, 0x813D /* MAX_LEVEL */, 0);
+    static unsigned char initial[512][512];
+    unsigned char glyph[6][8], expected[64][64], pixels[64][64][4];
+    initial[16][17] = 173;  // next glyph, just past the right edge of the update
+    glTexImage2D(texture, 0, r8, 512, 512, 0, red, GL_UNSIGNED_BYTE, initial);
+    for (int tile = 0; tile < 64; tile++) {
+        int x = tile % 8 * 8, y = tile / 8 * 8;
+        if (tile) {
+            memset(glyph, 255, sizeof(glyph));  // three padding bytes per row at default alignment
+            for (int j = 0; j < 6; j++)
+                for (int i = 0; i < 5; i++)
+                    glyph[j][i] = initial[14 + j][12 + i] = (tile + i + j) % 3 ? 0 : 64 + tile * 3;
+            glTexSubImage2D(texture, 0, 12, 14, 5, 6, red, GL_UNSIGNED_BYTE, glyph);
+        }
+        glViewport(x, y, 8, 8);
+        glDrawArrays(4 /* GL_TRIANGLES */, 0, 3);
+        // Halfway between texel centers, including the boundary of the neighboring glyph.
+        for (int j = 0; j < 8; j++)
+            for (int i = 0; i < 8; i++)
+                expected[y + j][x + i] = (initial[13 + j][11 + i] + initial[13 + j][12 + i]) / 2;
+    }
+    glReadPixels(0, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    unsigned error = glGetError();
+    if (error) return printf("gldepth: atlas error 0x%x\n", error), 1;
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++)
+            if (abs(pixels[y][x][0] - expected[y][x]) > 1 || abs(pixels[y][x][1] - expected[y][x]) > 1)
+                return printf("gldepth: atlas at %d,%d expected %u, red %u alpha %u\n", x, y, expected[y][x],
+                              pixels[y][x][0], pixels[y][x][1]), 1;
+    if (getenv("PINGUIN_VK_STATS")) sleep(3);  // let the host report the recorded transfers
+    return puts("gldepth: atlas red and alpha correct in 64 draws"), 0;
+}
+
 // A core VAO keeps the byte offset of an enabled attribute after its VBO is deleted.
 // The driver used to try to upload 252 bytes of client memory from address 0x24.
-static int unbound(void *display, XVisualInfo *visual, XID window) {
+static int core_context(void *display, XVisualInfo *visual, XID window, int glyphs) {
     LOAD(gl, void **, glXGetFBConfigs, void *, int, int *);
     LOAD(gl, int, glXGetFBConfigAttrib, void *, void *, int, int *);
     LOAD(gl, void *, glXGetProcAddressARB, const char *);
@@ -145,15 +228,8 @@ static int unbound(void *display, XVisualInfo *visual, XID window) {
     }
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no core context"), 2;
 
-    LOAD(gl, unsigned, glCreateProgram, void);
-    LOAD(gl, unsigned, glCreateShader, unsigned);
-    LOAD(gl, void, glShaderSource, unsigned, int, const char *const *, const int *);
-    LOAD(gl, void, glCompileShader, unsigned);
-    LOAD(gl, void, glAttachShader, unsigned, unsigned);
-    LOAD(gl, void, glLinkProgram, unsigned);
-    LOAD(gl, void, glUseProgram, unsigned);
-    LOAD(gl, void, glGenVertexArrays, int, unsigned *);
-    LOAD(gl, void, glBindVertexArray, unsigned);
+    if (glyphs) return atlas();
+
     LOAD(gl, void, glGenBuffers, int, unsigned *);
     LOAD(gl, void, glBindBuffer, unsigned, unsigned);
     LOAD(gl, void, glBufferData, unsigned, long, const void *, unsigned);
@@ -171,18 +247,8 @@ static int unbound(void *display, XVisualInfo *visual, XID window) {
         "void main(){ gl_Position=vec4(position,0,1); c=color; }",
         "#version 430\nin vec3 c; out vec4 result; void main(){result=vec4(c,1);}"
     };
-    unsigned program = glCreateProgram();
-    for (int i = 0; i < 2; i++) {
-        unsigned shader = glCreateShader(i ? 0x8B30 : 0x8B31);
-        glShaderSource(shader, 1, &source[i], NULL);
-        glCompileShader(shader);
-        glAttachShader(program, shader);
-    }
-    glLinkProgram(program);
-    glUseProgram(program);
-    unsigned vao, buffers[3];
-    glGenVertexArrays(1, &vao);
-    glBindVertexArray(vao);
+    use_program(source);
+    unsigned buffers[3];
     glGenBuffers(3, buffers);
     // Positions must still come from their own VBO while the color binding changes.
     const float positions[] = {-1, -1, 3, -1, -1, 3, -1, -1, 3, -1, -1, 3};
@@ -355,7 +421,8 @@ int main(int argc, char **argv) {
                                (1L << 3) | (1L << 13), &attributes);
     XMapWindow(display, window);
     XSync(display, 0);
-    if (argc > 1 && !strcmp(argv[1], "unbound")) return unbound(display, visual, window);
+    if (argc > 1 && (!strcmp(argv[1], "unbound") || !strcmp(argv[1], "atlas")))
+        return core_context(display, visual, window, !strcmp(argv[1], "atlas"));
     void *context = glXCreateContext(display, visual, NULL, 1);
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
     if (argc > 1 && !strcmp(argv[1], "uploads")) return uploads(argc > 2 && !strcmp(argv[2], "compressed"));

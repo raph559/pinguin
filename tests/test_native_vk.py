@@ -241,6 +241,20 @@ class VulkanTests(unittest.TestCase):
         self.assertIn("unbound and rebound, five draws correct", said)
 
     @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
+    def test_sample_glyphs_between_partial_atlas_updates(self):
+        said = self.gldepth(["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
+                             "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk",
+                             "ZINK_DEBUG=rp", "LIBGL_KOPPER_DRI2=1", "PINGUIN_VK_STATS=1"],
+                            ["atlas"], b"gldepth: atlas", {"PINGUIN_TEST_VK_CALLS": "1"})
+        self.assertIn("atlas red and alpha correct in 64 draws", said)
+        totals = re.findall(r"R8 totals: (\d+) full, (\d+) partial, (\d+) red-to-alpha views", said)
+        self.assertTrue(totals, said)
+        full, partial, alpha = (sum(map(int, column)) for column in zip(*totals))
+        self.assertGreaterEqual(full, 1)
+        self.assertGreaterEqual(partial, 63)
+        self.assertGreaterEqual(alpha, 1)
+
+    @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
     def test_texture_uploads_recycle_staging_before_the_first_draw(self):
         # 64 images of 4 MiB each stay alive. Allow another two upload budgets for
         # staging, allocation granularity and other device objects on lavapipe.
