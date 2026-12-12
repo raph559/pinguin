@@ -106,7 +106,7 @@ gl: $(GL_LIBS)
 
 vk: $(VK_FILES)
 
-$(BUILD)/tests/unit/test_audio.o: ios/Engine/AudioRing.h
+$(BUILD)/tests/unit/test_audio.o: ios/Engine/AudioRing.h ios/Engine/AudioRaw.h
 
 $(BUILD)/unit: $(UNIT_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread

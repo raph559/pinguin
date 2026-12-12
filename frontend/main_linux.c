@@ -43,8 +43,24 @@ static void *record_audio(void *argument) {
 
 static void *resume_gpu(void *argument) {
     sleep((unsigned)(intptr_t)argument);
+    if (getenv("PINGUIN_TEST_GLOBAL_GATE")) {
+        for (int i = 0; i < 3000 && !pinguin_gpu_waiters(); i++) usleep(10000);
+        pinguin_native_set_paused(1);
+        pinguin_native_set_paused(1);
+        pinguin_native_set_gpu_paused(0);
+        pinguin_session_activity activity;
+        pinguin_native_session_activity(1, &activity);
+        pinguin_native_set_pace(60);
+        usleep(50000);
+        fprintf(stderr, "pinguin-linux: global pause, %d waiting submissions\n", pinguin_gpu_waiters());
+        if (getenv("PINGUIN_TEST_PAUSE_KILL")) {
+            pinguin_native_kill_all();
+            return NULL;
+        }
+    }
     fprintf(stderr, "pinguin-linux: graphics work resumes\n");
-    pinguin_native_set_gpu_paused(0);
+    if (getenv("PINGUIN_TEST_GLOBAL_GATE")) pinguin_native_set_paused(0);
+    else pinguin_native_set_gpu_paused(0);
     return NULL;
 }
 

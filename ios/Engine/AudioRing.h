@@ -95,3 +95,43 @@ static inline unsigned audio_render(struct audio_ring *r, float *left, float *ri
     atomic_store_explicit(&r->played, from + n + adjust, memory_order_release);
     return n;
 }
+
+// Both producers are stopped when publishing a transition. Only the render
+// thread advances played, even if iOS suspended callbacks throughout the pause.
+struct audio_gate {
+    _Atomic uint64_t epoch, card_end, raw_end;
+    uint64_t seen;
+};
+
+static inline void audio_pause(struct audio_gate *g, struct audio_ring *card, struct audio_ring *raw, bool paused) {
+    uint64_t epoch = atomic_load(&g->epoch);
+    if ((epoch & 1) == paused) return;
+    atomic_store(&g->card_end, atomic_load(&card->written));
+    atomic_store(&g->raw_end, atomic_load(&raw->written));
+    atomic_store(&g->epoch, epoch + 1);
+}
+
+static inline void audio_discard(struct audio_ring *ring, uint64_t through) {
+    if (through > atomic_load(&ring->played)) atomic_store(&ring->played, through);
+    ring->running = ring->recovering = false;
+    ring->pressure = 0;
+}
+
+static inline unsigned audio_render_pair(struct audio_gate *g, struct audio_ring *card, struct audio_ring *raw,
+                                         float *left, float *right, unsigned count, unsigned *extra) {
+    uint64_t epoch = atomic_load(&g->epoch);
+    if (g->seen != epoch) {
+        audio_discard(card, atomic_load(&g->card_end));
+        audio_discard(raw, atomic_load(&g->raw_end));
+        g->seen = epoch;
+    }
+    if (!(epoch & 1)) {
+        unsigned n = audio_render(card, left, right, count, false);
+        *extra = audio_render(raw, left, right, count, true);
+        if (epoch == atomic_load(&g->epoch)) return n;
+    }
+    memset(left, 0, count * sizeof(*left));
+    memset(right, 0, count * sizeof(*right));
+    *extra = 0;
+    return 0;
+}

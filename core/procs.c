@@ -13,6 +13,7 @@
 #include "pinguin_signal.h"
 #include "mm.h"
 #include "pipe.h"
+#include "sound.h"
 #include "threads.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -52,7 +53,7 @@ void pinguin_procs_for_each(void (*fn)(struct pinguin_proc *p, void *arg), void 
 
 // ---- global guest pause (backgrounding) ----
 
-void (*pinguin_on_pause)(int paused);
+static int gpu_only, gpu_waiters;
 static pthread_mutex_t pause_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pause_cv = PTHREAD_COND_INITIALIZER;
 static int guest_paused;
@@ -65,17 +66,48 @@ void pinguin_pause_wake(void) {
     pthread_mutex_unlock(&pause_lock);
 }
 
-void pinguin_pause_park(pinguin_ctx *ctx) {
-    if (!__atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE) || !ctx || !ctx->thread) return;
-    struct pinguin_proc *p = ctx->thread->proc;
-    if (!p || __atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE) || ctx->terminate) return;
+void pinguin_native_set_gpu_paused(int paused) {
     pthread_mutex_lock(&pause_lock);
-    while (__atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE) &&
-           !__atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE) &&
-           !(__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & PINGUIN_SIG_BIT(PINGUIN_SIGKILL)) &&
-           !ctx->terminate) {
-        pthread_cond_wait(&pause_cv, &pause_lock);
-    }
+    __atomic_store_n(&gpu_only, !!paused, __ATOMIC_RELEASE);
+    if (!paused) pthread_cond_broadcast(&pause_cv);
+    pthread_mutex_unlock(&pause_lock);
+}
+
+int pinguin_gpu_paused(void) {
+    return pinguin_native_is_paused() || __atomic_load_n(&gpu_only, __ATOMIC_ACQUIRE);
+}
+
+int pinguin_gpu_waiters(void) {
+    pthread_mutex_lock(&pause_lock);
+    int n = gpu_waiters;
+    pthread_mutex_unlock(&pause_lock);
+    return n;
+}
+
+static bool stopping(pinguin_ctx *ctx) {
+    if (!ctx || !ctx->thread) return false;
+    struct pinguin_proc *p = ctx->thread->proc;
+    return ctx->terminate || !p || __atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE) ||
+           (__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & PINGUIN_SIG_BIT(PINGUIN_SIGKILL));
+}
+
+// A stop can wake a blocked submission without letting GPU work run in the background.
+int pinguin_gpu_wait(void) {
+    if (!pinguin_gpu_paused()) return 1;
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    pthread_mutex_lock(&pause_lock);
+    gpu_waiters++;
+    while (pinguin_gpu_paused() && !stopping(ctx)) pthread_cond_wait(&pause_cv, &pause_lock);
+    gpu_waiters--;
+    int submit = !stopping(ctx);
+    pthread_mutex_unlock(&pause_lock);
+    return submit;
+}
+
+void pinguin_pause_park(pinguin_ctx *ctx) {
+    if (!pinguin_native_is_paused() || !ctx || !ctx->thread) return;
+    pthread_mutex_lock(&pause_lock);
+    while (pinguin_native_is_paused() && !stopping(ctx)) pthread_cond_wait(&pause_cv, &pause_lock);
     pthread_mutex_unlock(&pause_lock);
 }
 
@@ -85,9 +117,11 @@ static void request_exit_for_pause(struct pinguin_proc *p, void *arg) {
 }
 
 void pinguin_native_set_paused(int paused) {
+    static pthread_mutex_t transition = PTHREAD_MUTEX_INITIALIZER;
     int want = paused ? 1 : 0;
+    pthread_mutex_lock(&transition);
+    pinguin_sound_pause(want);
     if (want) {
-        if (pinguin_on_pause) pinguin_on_pause(1);
         pthread_mutex_lock(&pause_lock);
         __atomic_store_n(&guest_paused, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&pause_lock);
@@ -98,8 +132,8 @@ void pinguin_native_set_paused(int paused) {
         __atomic_store_n(&guest_paused, 0, __ATOMIC_RELEASE);
         pthread_cond_broadcast(&pause_cv);
         pthread_mutex_unlock(&pause_lock);
-        if (pinguin_on_pause) pinguin_on_pause(0);
     }
+    pthread_mutex_unlock(&transition);
 }
 
 // ---- deadlock accounting ----

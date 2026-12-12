@@ -67,8 +67,9 @@ uint32_t pinguin_enter(pinguin_ctx *ctx, void *rx_entry);
 uint32_t pinguin_native_resume(pinguin_ctx *ctx, void *trampoline_rx);
 void pinguin_native_resume_trap(void);
 
-// Optional host hook (vk/host_vk.c) called by pinguin_native_set_paused to pause/resume GPU work alongside guest CPU.
-extern void (*pinguin_on_pause)(int paused);
+int pinguin_gpu_paused(void);
+int pinguin_gpu_wait(void);
+int pinguin_gpu_waiters(void);
 int pinguin_native_is_paused(void);
 void pinguin_pause_park(pinguin_ctx *ctx);
 void pinguin_pause_wake(void);

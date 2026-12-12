@@ -637,25 +637,9 @@ static uint32_t host_device_has(void *device, uint32_t position) {
     return position < PINGUIN_VK_COUNT && device_proc && device_proc(device, pinguin_vk_functions[position].name) != NULL;
 }
 
-// Queue submissions wait here while the host app is paused (pinguin.h).
-static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t opened = PTHREAD_COND_INITIALIZER;
-static int paused;
-extern void (*pinguin_on_pause)(int paused);
-extern int pinguin_native_is_paused(void);
-
-void pinguin_native_set_gpu_paused(int pause) {
-    pthread_mutex_lock(&gate);
-    paused = pause;
-    if (!pause) pthread_cond_broadcast(&opened);
-    pthread_mutex_unlock(&gate);
-}
-
-static void pass_gate(void) {
-    pthread_mutex_lock(&gate);
-    while (paused) pthread_cond_wait(&opened, &gate);
-    pthread_mutex_unlock(&gate);
-}
+// Submissions park on the same condition as the CPU so a guest stop wakes both.
+extern int pinguin_gpu_paused(void);
+extern int pinguin_gpu_wait(void);
 
 // Frames shown without the X server (pinguin_native_set_presenter): MoltenVK gives the Metal texture behind an image.
 static pinguin_native_present_fn presenter;
@@ -734,7 +718,7 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     dump_boundary();
     pinguin_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
     if (!present) return 0;
-    if (__atomic_load_n(&paused, __ATOMIC_ACQUIRE)) return 1;  // no graphics work in the background
+    if (pinguin_gpu_paused()) return 1;  // no graphics work in the background
 #ifdef __APPLE__
     if (!image_texture && !export_metal_objects && !(get_memory_metal_handle && metal_heap_texture))
         return 0;  // a presenter there takes Metal textures only
@@ -777,19 +761,19 @@ typedef int (*submit_function)(void *queue, uint32_t count, const void *infos, u
 static submit_function submit, submit2, submit2_khr;
 
 static int host_submit(void *queue, uint32_t count, const void *infos, uint64_t fence) {
-    pass_gate();
+    if (!pinguin_gpu_wait()) return -4;  // VK_ERROR_DEVICE_LOST on exit
     trace_submit(queue, count, infos, 0);
     return submit(queue, count, infos, fence);
 }
 
 static int host_submit2(void *queue, uint32_t count, const void *infos, uint64_t fence) {
-    pass_gate();
+    if (!pinguin_gpu_wait()) return -4;  // VK_ERROR_DEVICE_LOST on exit
     trace_submit(queue, count, infos, 1);
     return submit2(queue, count, infos, fence);
 }
 
 static int host_submit2_khr(void *queue, uint32_t count, const void *infos, uint64_t fence) {
-    pass_gate();
+    if (!pinguin_gpu_wait()) return -4;  // VK_ERROR_DEVICE_LOST on exit
     trace_submit(queue, count, infos, 1);
     return submit2_khr(queue, count, infos, fence);
 }
@@ -2386,8 +2370,6 @@ const pinguin_native_hostcall *pinguin_vk_host_table(void *vulkan, const pinguin
         fast[PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + i] = !strncmp(name, "vkCmd", 5) || !strncmp(name, "vkUpdateDescriptorSet", 21);
     }
     *count = TABLE_SIZE;
-    pinguin_on_pause = pinguin_native_set_gpu_paused;
-    if (pinguin_native_is_paused()) pinguin_native_set_gpu_paused(1);
     track_lifetimes();
     return table;
 }

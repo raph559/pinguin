@@ -348,6 +348,7 @@ struct stream {
     uint8_t *ring;             // buffer_size frames
     uint64_t hw, appl;         // frames played and written since prepare (not wrapped)
     uint64_t started_ns, consumed_at_start;
+    unsigned pause_generation;
     struct linux_timespec trigger;
     // Conversion to the app's 48 kHz stereo.
     double phase, step;
@@ -369,6 +370,15 @@ static struct stream *streams[MAX_STREAMS];
 static _Atomic int open_streams;
 static int shared_sink_fd = -1;  // the app's audio input, or -1 (the PC tests: played to nowhere)
 static void (*pcm_sink)(const int16_t *, size_t);
+static void (*pause_sink)(int);
+static bool sound_paused;
+
+void pinguin_native_set_audio_pause_sink(void (*sink)(int)) {
+    pthread_mutex_lock(&streams_lock);
+    pause_sink = sink;
+    if (sink) sink(sound_paused);
+    pthread_mutex_unlock(&streams_lock);
+}
 static pthread_t clock_thread;
 static bool clock_started;
 
@@ -410,6 +420,31 @@ static void set_ready(struct stream *s) {
         while (send(s->poll_fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {}
     }
     s->ready_now = ready;
+}
+
+void pinguin_sound_pause(int paused) {
+    pthread_mutex_lock(&streams_lock);
+    if (sound_paused != !!paused) {
+        sound_paused = !!paused;
+        if (paused && pause_sink) pause_sink(1);
+        // Flush on both edges. A guest write can finish after the pause request.
+        for (int i = 0; i < MAX_STREAMS; i++) {
+            struct stream *s = streams[i];
+            if (!s) continue;
+            pthread_mutex_lock(&s->lock);
+            s->pause_generation++;
+            s->hw = s->appl;
+            s->phase = 1.0;
+            s->prev[0] = s->prev[1] = 0;
+            if (s->state == STATE_DRAINING) s->state = STATE_SETUP;
+            if (s->state == STATE_RUNNING) s->started_ns = 0;
+            set_ready(s);
+            pthread_cond_broadcast(&s->changed);
+            pthread_mutex_unlock(&s->lock);
+        }
+        if (!paused && pause_sink) pause_sink(0);
+    }
+    pthread_mutex_unlock(&streams_lock);
 }
 
 static float sample_at(const struct stream *s, const uint8_t *frame, unsigned channel) {
@@ -487,11 +522,11 @@ static void *clock_main(void *unused) {
         memset(mix, 0, sizeof(mix));
         pthread_mutex_lock(&streams_lock);
         uint64_t now = now_ns();
-        for (int i = 0; i < MAX_STREAMS; i++) {
+        for (int i = 0; !sound_paused && i < MAX_STREAMS; i++) {
             struct stream *s = streams[i];
             if (!s) continue;
             pthread_mutex_lock(&s->lock);
-            if (s->state == STATE_RUNNING || s->state == STATE_DRAINING) {
+            if ((s->state == STATE_RUNNING && s->started_ns) || s->state == STATE_DRAINING) {
                 active = true;
                 // A stream can start after this tick was sampled, while we wait for its lock.
                 uint64_t elapsed = now > s->started_ns ? now - s->started_ns : 0;
@@ -615,7 +650,13 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
     pthread_mutex_lock(&s->lock);
     s->r_writes++;
     s->writes++;
+    unsigned generation = s->pause_generation;
     while (done < frames) {
+        if (generation != s->pause_generation) {
+            // The rest of a blocking write belongs to the discarded audio too.
+            done = frames;
+            break;
+        }
         if (s->state == STATE_XRUN) {
             if (!done) s->r_epipe++, s->epipe++;
             pthread_mutex_unlock(&s->lock);
@@ -646,6 +687,11 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
                    s->frame_bytes);
         s->appl += n;
         done += n;
+        if (s->state == STATE_RUNNING && !s->started_ns) {
+            // Restart the hardware clock on fresh data, without a synthetic underrun.
+            s->started_ns = now_ns();
+            s->consumed_at_start = s->hw;
+        }
         if (s->state == STATE_PREPARED && queued(s) >= (s->start_threshold ? s->start_threshold : 1)) start_locked(s);
     }
     set_ready(s);
@@ -656,7 +702,7 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
 static long drain(struct stream *s) {
     pthread_mutex_lock(&s->lock);
     if (s->state == STATE_PREPARED && queued(s)) start_locked(s);
-    if (s->state == STATE_RUNNING) s->state = STATE_DRAINING;
+    if (s->state == STATE_RUNNING) s->state = queued(s) ? STATE_DRAINING : STATE_SETUP;
     while (s->state == STATE_DRAINING) {
         pthread_mutex_unlock(&s->lock);
         int r = pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;

@@ -77,7 +77,7 @@ int pinguin_native_session_activity(int sid, pinguin_session_activity *out);
 // front: iOS refuses graphics work from the background, which loses the program its Vulkan device for good.
 void pinguin_native_set_gpu_paused(int paused);
 // Pauses or resumes the whole guest: GPU submissions and guest CPU threads stop cleanly at their next safe point
-// without holding host locks, so backgrounding uses near-zero CPU and iOS does not kill the app.
+// without holding host locks. Guest playback is silenced and queued audio is discarded.
 void pinguin_native_set_paused(int paused);
 
 // Shows guest Vulkan frames without copying them through the CPU: a program whose window fills the X screen has
@@ -208,6 +208,9 @@ void pinguin_native_set_audio_sink(void (*sink)(int fd, void *context), void *co
 // Optional direct output for the ALSA mixer. Register before opening streams. The sink runs on the card's clock
 // thread and must copy the 48 kHz stereo frames without blocking. NULL data ends the last stream.
 void pinguin_native_set_pcm_sink(void (*sink)(const int16_t *samples, size_t frames));
+// Host output hook, called at registration and on transitions, serialized with the PCM sink.
+// Silence guest sources and discard their queued samples. Do not call back into the engine.
+void pinguin_native_set_audio_pause_sink(void (*sink)(int paused));
 
 // Transparent binfmt_misc-style interpreter for x86-64 and i386 ELFs executed from ARM64 (e.g. Steam launching a
 // "native" Linux x86-64 game). Pass a guest path such as "/opt/pinguin/steam-bin/x86-exec", or NULL to disable.

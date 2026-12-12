@@ -2,7 +2,10 @@
 // socket keeps its own ring so a blocked reader cannot stall the card.
 #import <AVFoundation/AVFoundation.h>
 #import "AudioOut.h"
-#include "AudioRing.h"
+#include "AudioRaw.h"
+#include <poll.h>
+#include <fcntl.h>
+#include <stdlib.h>
 #include "pinguin.h"
 #include <errno.h>
 #include <mach/mach_time.h>
@@ -11,10 +14,13 @@
 #include <unistd.h>
 
 static struct audio_ring card, raw;
+static struct audio_gate gate;
+static pthread_mutex_t raw_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct audio_reader *readers;
 static AVAudioEngine *engine;
 static pthread_mutex_t reader_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t mixed, quiet, callbacks, requested, rendered, max_mix_gap, max_render_gap, max_count, jumps;
-static uint64_t last_mix, last_render;  // each touched only by its own thread
+static uint64_t last_mix, last_render;  // mixer lock and render thread respectively
 
 static void maximum(_Atomic uint64_t *peak, uint64_t value) {
     // One writer, one observer that can only reset to zero.
@@ -36,29 +42,41 @@ static void mixed_frames(const int16_t *samples, size_t frames) {
     audio_write(&card, samples, frames);
 }
 
+static void pause_audio(int paused) {
+    pthread_mutex_lock(&raw_lock);
+    last_mix = 0;
+    if (!paused && (atomic_load(&gate.epoch) & 1))
+        for (struct audio_reader *r = readers; r; r = r->next) audio_raw_flush(r);
+    audio_pause(&gate, &card, &raw, paused);
+    pthread_mutex_unlock(&raw_lock);
+}
+
 static void *read_stream(void *argument) {
-    int fd = (int)(intptr_t)argument;
+    struct audio_reader *r = argument;
+    struct pollfd p = {.fd = r->fd, .events = POLLIN};
     pthread_mutex_lock(&reader_lock);
-    uint8_t chunk[4096];
-    size_t have = 0;
     for (;;) {
-        size_t space = audio_space(&raw);
-        if (space < 256) {
+        if (audio_space(&raw) < 256) {
             usleep(2000);
             continue;
         }
-        size_t want = MIN(sizeof(chunk), space * 4) - have;
-        ssize_t n = read(fd, chunk + have, want);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        have += (size_t)n;
-        size_t frames = have / 4;
-        audio_write(&raw, chunk, frames);
-        memmove(chunk, chunk + frames * 4, have - frames * 4);
-        have -= frames * 4;
+        if (poll(&p, 1, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        pthread_mutex_lock(&raw_lock);
+        bool more = audio_raw_read(r, &raw);
+        pthread_mutex_unlock(&raw_lock);
+        if (!more) break;
     }
+    pthread_mutex_lock(&raw_lock);
+    struct audio_reader **link = &readers;
+    while (*link != r) link = &(*link)->next;
+    *link = r->next;
     audio_write(&raw, NULL, 0);
-    close(fd);
+    pthread_mutex_unlock(&raw_lock);
+    close(r->fd);
+    free(r);
     pthread_mutex_unlock(&reader_lock);
     return NULL;
 }
@@ -85,15 +103,28 @@ void pinguin_audio_report(char *out, size_t capacity) {
 }
 
 static void stream_opened(int fd, void *context) {
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, read_stream, (void *)(intptr_t)fd)) {
+    struct audio_reader *r = calloc(1, sizeof(*r));
+    if (!r || fcntl(fd, F_SETFL, O_NONBLOCK) < 0) {
+        free(r);
         close(fd);
         return;
     }
-    pthread_detach(thread);
+    r->fd = fd;
+    pthread_t thread;
+    pthread_mutex_lock(&raw_lock);
+    if (pthread_create(&thread, NULL, read_stream, r)) {
+        free(r);
+        close(fd);
+    } else {
+        r->next = readers;
+        readers = r;
+        pthread_detach(thread);
+    }
+    pthread_mutex_unlock(&raw_lock);
 }
 
 void pinguin_audio_start(void) {
+    pinguin_native_set_audio_pause_sink(pause_audio);
     pinguin_native_set_pcm_sink(mixed_frames);
     pinguin_native_set_audio_sink(stream_opened, NULL);
     if (engine) {
@@ -110,11 +141,16 @@ void pinguin_audio_start(void) {
         initWithFormat:format
            renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *timestamp, AVAudioFrameCount count,
                                  AudioBufferList *output) {
+               static double expected;
+               static bool valid;
+               uint64_t epoch = atomic_load(&gate.epoch);
+               if (epoch != gate.seen || (epoch & 1)) {
+                   valid = false;
+                   last_render = 0;
+               }
                uint64_t now = mach_absolute_time();
                if (last_render) maximum(&max_render_gap, now - last_render);
                last_render = now;
-               static double expected;
-               static bool valid;
                bool timed = timestamp && (timestamp->mFlags & kAudioTimeStampSampleTimeValid);
                if (timed) {
                    if (valid && timestamp->mSampleTime != expected) atomic_fetch_add(&jumps, 1);
@@ -126,8 +162,8 @@ void pinguin_audio_start(void) {
                atomic_fetch_add(&requested, count);
                // The source format is non-interleaved stereo Float32.
                float *left = output->mBuffers[0].mData, *right = output->mBuffers[1].mData;
-               unsigned n = audio_render(&card, left, right, count, false);
-               unsigned extra = audio_render(&raw, left, right, count, true);
+               unsigned extra;
+               unsigned n = audio_render_pair(&gate, &card, &raw, left, right, count, &extra);
                atomic_fetch_add(&rendered, n);
                *silence = !n && !extra;
                return noErr;

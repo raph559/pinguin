@@ -170,6 +170,27 @@ class VulkanTests(unittest.TestCase):
         # The submission that fills the buffer only went through once the pause ended.
         self.assertLess(output.index("graphics work resumes"), output.index("filled 16384"), output[-3000:])
 
+    def test_global_pause_during_submission(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+                env = {**host_vulkan(tmp), "PINGUIN_TEST_GPU_PAUSE": "0", "PINGUIN_TEST_GLOBAL_GATE": "1"}
+                if stop:
+                    env["PINGUIN_TEST_PAUSE_KILL"] = "1"
+                session = pinguin_linux(
+                    [["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "/opt/pinguin/vk/vkprobe"]],
+                    env=[], options=[], host_libs=ROOT, host_env=env)
+                try:
+                    output = session.communicate(timeout=90)[0].decode(errors="replace")
+                finally:
+                    session.kill()
+                self.assertIn("global pause, 1 waiting submissions", output, output[-3000:])
+                if stop:
+                    self.assertNotIn("filled 16384", output)
+                    self.assertNotEqual(session.returncode, 0)
+                else:
+                    self.assertIn("vkprobe: passed", output, output[-3000:])
+                    self.assertLess(output.index("graphics work resumes"), output.index("filled 16384"))
+
     def test_vkcube_draws_in_a_window(self):
         said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("PINGUIN_VK_WSI", "xcb"), "--width", "300",
                           "--height", "300"])

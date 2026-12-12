@@ -2,7 +2,8 @@
 #include "devices.h"
 #include "pinguin.h"
 #include "sound.h"
-#include "../../ios/Engine/AudioRing.h"
+#include "../../ios/Engine/AudioRaw.h"
+#include <unistd.h>
 
 // Simulate the mix clock running for 50 ms without a socket reader. At the old
 // 8192-byte socket limit some of these writes failed even with room in AudioOut.
@@ -94,6 +95,64 @@ PINGUIN_TEST(audio_mix_legacy_socket) {
     PINGUIN_EXPECT(right[0] == -0.5f && right[1] == 0.5f && right[2] == 0 && right[3] == 0);
 }
 
+PINGUIN_TEST(audio_pause_both_sources) {
+    struct audio_ring card = {0}, raw = {0};
+    struct audio_gate gate = {0};
+    int16_t block[1600][2];
+    float left[128], right[128];
+    unsigned extra;
+    for (int i = 0; i < 1600; i++) block[i][0] = block[i][1] = 8192;
+    for (int callbacks = 0; callbacks < 2; callbacks++) {
+        audio_write(&card, block, 1600);
+        audio_write(&raw, block, 1600);
+        PINGUIN_EXPECT_EQ(audio_render_pair(&gate, &card, &raw, left, right, 128, &extra), 128);
+        PINGUIN_EXPECT_EQ(extra, 128);
+        PINGUIN_EXPECT(left[0] == 0.5f && right[127] == 0.5f);
+        audio_pause(&gate, &card, &raw, true);
+        if (callbacks) {
+            PINGUIN_EXPECT_EQ(audio_render_pair(&gate, &card, &raw, left, right, 128, &extra), 0);
+            PINGUIN_EXPECT_EQ(extra, 0);
+            for (int i = 0; i < 128; i++) PINGUIN_EXPECT(!left[i] && !right[i]);
+        }
+        audio_write(&raw, block, 1600);
+        audio_pause(&gate, &card, &raw, false);
+        int16_t fresh[2] = {-8192, -16384};
+        audio_write(&raw, fresh, 1);
+        audio_write(&raw, NULL, 0);
+        PINGUIN_EXPECT_EQ(audio_render_pair(&gate, &card, &raw, left, right, 128, &extra), 0);
+        PINGUIN_EXPECT_EQ(extra, 1);
+        PINGUIN_EXPECT(left[0] == -0.25f && right[0] == -0.5f && !right[1]);
+    }
+    PINGUIN_EXPECT_EQ(card.underruns + raw.underruns + card.dropped + raw.dropped, 0);
+}
+
+PINGUIN_TEST(audio_raw_pause_partial_frame) {
+    int fd[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) { PINGUIN_EXPECT(false); return; }
+    struct audio_reader r = {.fd = fd[0]};
+    struct audio_ring raw = {0};
+    unsigned char data[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    PINGUIN_EXPECT_EQ(write(fd[1], data, 2), 2);
+    PINGUIN_EXPECT(audio_raw_read(&r, &raw));
+    PINGUIN_EXPECT_EQ(write(fd[1], data + 2, 3), 3);
+    audio_raw_flush(&r);
+    PINGUIN_EXPECT_EQ(write(fd[1], data + 5, 1), 1);
+    PINGUIN_EXPECT(audio_raw_read(&r, &raw));
+    audio_raw_flush(&r);
+    PINGUIN_EXPECT_EQ(write(fd[1], data + 6, 6), 6);
+    PINGUIN_EXPECT(audio_raw_read(&r, &raw));
+    PINGUIN_EXPECT_EQ(raw.written, 1);
+    PINGUIN_EXPECT_EQ(memcmp(raw.pcm, data + 8, 4), 0);
+    close(fd[0]);
+    close(fd[1]);
+}
+
+static int muted, transitions;
+static void pause_mix(int paused) {
+    muted = paused;
+    transitions++;
+}
+
 static struct audio_ring mixed;
 
 static void receive_mix(const int16_t *pcm, size_t frames) {
@@ -125,6 +184,19 @@ PINGUIN_TEST(audio_card_to_render) {
     struct { long result; uintptr_t address; size_t frames; } write = {0, (uintptr_t)data, 2400};
     PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0xc2604111u, hw), 0);
     PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4140, NULL), 0);
+    pinguin_native_set_paused(1);
+    pinguin_native_set_audio_pause_sink(pause_mix);
+    pinguin_native_set_paused(1);
+    PINGUIN_EXPECT(muted && transitions == 1);
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x40184150u, &write), 0);
+    usleep(70000);
+    PINGUIN_EXPECT_EQ(mixed.written, 0);
+    pinguin_native_set_paused(0);
+    pinguin_native_set_paused(0);
+    PINGUIN_EXPECT(!muted && transitions == 2);
+    pinguin_native_set_audio_pause_sink(NULL);
+    usleep(70000);
+    PINGUIN_EXPECT_EQ(mixed.written, 0);
     PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x40184150u, &write), 0);
     PINGUIN_EXPECT_EQ(write.result, 2400);
     PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4144, NULL), 0);
