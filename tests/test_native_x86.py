@@ -86,6 +86,19 @@ class X86Tests(unittest.TestCase):
         self.assertIn("forkreply32: ok", said, said[-3000:])
         self.assertIn("native-exit=0", said, said[-3000:])
 
+    def test_i386_unaligned_atomics_are_repaired(self):
+        # Locked operations across a 16-byte boundary, a cache line and a page, which arm64 atomics refuse with an
+        # alignment fault: FEX must repair each one, on the main thread, a second thread and a fork child that runs
+        # after its parent's reply, with its code run natively as on the phone and translated by the layer.
+        for jit in ("native", "translated"):
+            host_env = {"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"} if jit == "native" else {}
+            said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/unaligned32; echo unaligned-exit=$?",
+                             b"unaligned-exit=", timeout=90, host_env=host_env)
+            with self.subTest(jit=jit):
+                self.assertIn("unaligned32: fork ok", said, said[-3000:])
+                self.assertIn("unaligned-exit=0", said, said[-3000:])
+                self.assertNotIn("not repaired", said, said[-3000:])
+
     def test_signal_frames_stay_on_the_alternate_stack(self):
         # A crash handler faulting on every delivery: FEX must stop at the bottom of the alternate stack and end the
         # process with SIGSEGV, as Linux x86 does, not write on below it (Human Fall Flat's Mono handler overwrote the

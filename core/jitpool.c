@@ -186,6 +186,19 @@ bool pinguin_jit_pool_page(uint64_t addr) {
     return addr - rx < region.size || addr - rw < region.size;
 }
 
+bool pinguin_jit_describe(uint64_t addr, char *out, size_t cap) {
+    if (!pinguin_jit_pool_page(addr)) return false;
+    pthread_mutex_lock(&lock);
+    size_t i = 0;
+    while (i < nallocs && addr - allocs[i].rx >= allocs[i].size) i++;
+    if (i < nallocs)
+        snprintf(out, cap, "FEX code of pid %d, +0x%llx of a %llu KiB allocation", allocs[i].p ? allocs[i].p->pid : 0,
+                 (unsigned long long)(addr - allocs[i].rx), (unsigned long long)(allocs[i].size >> 10));
+    else snprintf(out, cap, "FEX code memory, in no allocation");
+    pthread_mutex_unlock(&lock);
+    return true;
+}
+
 // Under the lock: the region exists, or the mode is off for good.
 static bool ready(struct pinguin_proc *p) {
     static bool told;

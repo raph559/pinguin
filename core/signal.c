@@ -6,6 +6,7 @@
 #include "translate.h"
 #include "dispatch.h"
 #include "codewatch.h"
+#include "jitpool.h"
 #include "protlog.h"
 #include <stdatomic.h>
 #include <pthread.h>
@@ -111,6 +112,41 @@ static void terminate(pinguin_ctx *ctx, int sig) {
     ctx->terminate = 1;
 }
 
+// What an arm64 instruction that raised an alignment fault does, from its encoding: FEX repairs the atomic ones.
+static const char *access_kind(uint32_t w) {
+    if ((w & 0x3f200c00u) == 0x19000000u) return (w >> 22 & 3) ? "acquire load (LDAPUR)" : "release store (STLUR)";
+    if ((w & 0x3f200c00u) == 0x38200000u) return "atomic read-modify-write (LDADD, SWP, LDAPR...)";
+    if ((w & 0x3f000000u) == 0x08000000u) {
+        bool o2 = w >> 23 & 1, load = w >> 22 & 1, o1 = w >> 21 & 1;
+        if (o2 && o1) return "compare and swap (CAS)";
+        if (o2) return load ? "acquire load (LDAR)" : "release store (STLR)";
+        if (o1) return "exclusive pair or CASP";
+        return load ? "exclusive load (LDXR)" : "exclusive store (STXR)";
+    }
+    return w ? "another access" : "unreadable";
+}
+
+static void describe_code(struct pinguin_proc *p, uint64_t pc, char *out, size_t cap) {
+    if (!pinguin_jit_describe(pc, out, cap) && !pinguin_mm_describe_pc(pc, out, cap)) snprintf(out, cap, "%s", p->exe);
+}
+
+// FEX repairs an unaligned atomic in its handler and resumes next to it. Resuming anywhere else means it passed the
+// fault on to the program, whose crash handler then ends it: say which access that was, a few times per process.
+static void check_unaligned_return(struct pinguin_thread *t, uint64_t frame, uint64_t resumed) {
+    if (t->unaligned.frame != frame) return;
+    t->unaligned.frame = 0;
+    if (resumed - t->unaligned.pc + 256 <= 512) return;
+    struct pinguin_proc *p = t->proc;
+    if (__atomic_fetch_add(&p->unrepaired_reports, 1, __ATOMIC_RELAXED) >= 8) return;
+    char where[256], to[256];
+    describe_code(p, t->unaligned.pc, where, sizeof(where));
+    describe_code(p, resumed, to, sizeof(to));
+    pinguin_log(p, "pid %d tid %d: unaligned access not repaired: pc 0x%llx (%s), address 0x%llx, instruction 0x%08x, %s; "
+                   "the handler resumed at 0x%llx (%s)", p->pid, t->tid, (unsigned long long)t->unaligned.pc, where,
+                (unsigned long long)t->unaligned.addr, t->unaligned.word, access_kind(t->unaligned.word),
+                (unsigned long long)resumed, to);
+}
+
 static bool default_ignores(int sig) {
     return sig == PINGUIN_SIGCHLD || sig == PINGUIN_SIGCONT || sig == PINGUIN_SIGURG || sig == PINGUIN_SIGWINCH || sig == PINGUIN_SIGSTOP ||
            sig == PINGUIN_SIGTSTP || sig == PINGUIN_SIGTTIN || sig == PINGUIN_SIGTTOU;
@@ -205,6 +241,7 @@ long pinguin_signal_return(pinguin_ctx *ctx) {
     }
     uint8_t *frame = (uint8_t *)(uintptr_t)ctx->sp;
     uint8_t *uc = frame + FRAME_UC, *mc = uc + UC_MCONTEXT, *fp = mc + MC_RESERVED;
+    if (t->unaligned.frame) check_unaligned_return(t, ctx->sp, *(uint64_t *)(mc + MC_PC));
     t->sigmask = *(uint64_t *)(uc + UC_SIGMASK) & ~(PINGUIN_SIG_BIT(PINGUIN_SIGKILL) | PINGUIN_SIG_BIT(PINGUIN_SIGSTOP));
     memcpy(ctx->x, mc + MC_REGS, sizeof(ctx->x));
     ctx->sp = *(uint64_t *)(mc + MC_SP);
@@ -356,9 +393,17 @@ bool pinguin_signal_deliver_pending(pinguin_ctx *ctx) {
             t->syscall_interrupted = false;
             if (act.flags & PINGUIN_SA_RESTART || t->restart_always) { ctx->pc -= 4; ctx->x[0] = t->orig_x0; }
         }
+        uint64_t at = ctx->pc;
+        bool unaligned = alignment && fault && t->fault_pending == sig;
         if (!push_frame(ctx, sig, &act)) {
             terminate(ctx, PINGUIN_SIGSEGV);
             return false;
+        }
+        if (unaligned) {
+            t->unaligned.frame = ctx->sp;
+            t->unaligned.pc = at;
+            t->unaligned.addr = t->fault_addr;
+            t->unaligned.word = pinguin_mm_readable(p, at, 4) ? *(const uint32_t *)(uintptr_t)at : 0;
         }
         return true;
     }

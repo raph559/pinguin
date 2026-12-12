@@ -83,6 +83,7 @@ struct pinguin_proc {
     int log_fd;
     int fault_reports;          // faults reported in the log so far (signal.c)
     int alignment_reports;      // the same for unaligned accesses
+    int unrepaired_reports;     // unaligned accesses the handler did not repair (signal.c)
     int thread_end_reports;     // threads whose end the log named (threads.c): the first 64, then one in 64
     // Sleeps since the last 10 s report (sys_misc.c, pinguin_sleep_report): how many by the time asked (under 1, 5, 20,
     // 50 and 100 ms, and more), relative or to a deadline, on which clock, the time asked and slept in all, and the
@@ -152,6 +153,8 @@ struct pinguin_thread {
     // Of that time, the system calls the handler made: futex waits, and the others with their count.
     uint64_t fault_futex_ns, fault_syscall_ns, fault_syscalls;
     uint64_t fault_host_code, fault_host_pc;
+    // An unaligned access whose handler runs on the frame at frame (signal.c): pc, address, instruction.
+    struct { uint64_t frame, pc, addr; uint32_t word; } unaligned;
     uint64_t orig_x[3];  // a syscall's first arguments as it entered (PINGUIN_NATIVE_TRACE_ERRORS)  // the host's exception code and faulting host pc, for crash logs
     bool suspend_mask_active;  // rt_sigsuspend: the frame must save the caller's mask, not the suspend mask
     uint64_t suspend_saved_mask;

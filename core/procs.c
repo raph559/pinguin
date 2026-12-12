@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -1376,7 +1377,25 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
 
 // ---- exit and wait ----
 
+// An abnormal end shows otherwise only as threads ending (a renderer whose crash handler gave up): name the process,
+// its parent and the real status. A few dozen per run; normal exits stay silent.
+static void report_abnormal_end(struct pinguin_proc *p, bool borrowed) {
+    static atomic_int reported;
+    int status = p->exit_status, n = atomic_fetch_add(&reported, 1);
+    if (n > 48) return;
+    if (n == 48) {
+        pinguin_log(p, "further abnormal process ends are not reported");
+        return;
+    }
+    char how[48];
+    if (status & 0x7f) snprintf(how, sizeof(how), "signal %d%s", status & 0x7f, status & 0x80 ? " (core)" : "");
+    else snprintf(how, sizeof(how), "exit code %d", (status >> 8) & 0xff);
+    pinguin_log(p, "pid %d (%s%s) ended with %s; parent %d%s", p->pid, p->exe, p->x86_32 ? ", 32-bit x86" : "", how,
+                p->ppid, borrowed ? ", forked without exec" : "");
+}
+
 void pinguin_proc_on_ended(struct pinguin_proc *p) {
+    if (p->exit_status) report_abnormal_end(p, p->frozen_parent != NULL);
     pinguin_timers_release(p, false);
     pinguin_hostcall_release_owner(p);
     release_parent(p);

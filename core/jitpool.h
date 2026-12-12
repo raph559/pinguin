@@ -47,6 +47,8 @@ void pinguin_jit_written(uint64_t addr, size_t len);
 // Whether addr is in FEX's code memory, either view: always writable where it is written, so a fork's restore must not
 // re-protect it (on Linux the one view is also where it runs).
 bool pinguin_jit_pool_page(uint64_t addr);
+// "FEX code of pid N, +offset of a S KiB allocation" for an address in FEX's code memory; false elsewhere.
+bool pinguin_jit_describe(uint64_t addr, char *out, size_t cap);
 // Whether pc in FEX's code run as it is follows a call (bl, blr): a return lands there, after which x16/x17 hold
 // nothing, so pinguin_lookup's table may enter it. Any other place is entered with every register exact: FEX's code
 // (translated, in memory of its own once the layer's is full) jumps and returns to its dispatcher with x86

@@ -10,7 +10,7 @@ class SignalTests(unittest.TestCase):
         build()
         target = ROOT / "opt/pinguin"
         target.mkdir(parents=True, exist_ok=True)
-        for name in ("segv", "alignfault", "nullcall", "faultstack"):
+        for name in ("segv", "alignfault", "nullcall", "faultstack", "unrepaired"):
             (target / name).write_bytes((BUILD / "guest" / name).read_bytes())
             (target / name).chmod(0o755)
 
@@ -55,6 +55,17 @@ class SignalTests(unittest.TestCase):
         result = run_guest(["/opt/pinguin/alignfault"])
         self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
         self.assertEqual(result.stdout.decode().count(": ok\n"), 3, result.stdout)
+        self.assertNotIn(b"not repaired", result.stderr)
+
+    def test_an_unaligned_access_the_handler_leaves_is_named(self):
+        # FEX passes the misaligned accesses it cannot repair on to the program, whose crash handler then ends it:
+        # the layer names the access and the end, with the parent and the real status.
+        result = run_guest(["/opt/pinguin/unrepaired"])
+        self.assertEqual(result.returncode, 3, result.stderr)
+        said = result.stderr.decode()
+        self.assertRegex(said, r"unaligned access not repaired: pc 0x[0-9a-f]+ \(.*unrepaired.*\), address 0x[0-9a-f]*9, "
+                               r"instruction 0x[0-9a-f]{8}, exclusive load \(LDXR\); the handler resumed at", said)
+        self.assertRegex(said, r"pid \d+ \(/opt/pinguin/unrepaired\) ended with exit code 3; parent \d+", said)
 
     def test_sigpipe(self):
         result = bash("yes | head -n 1", timeout=120)
