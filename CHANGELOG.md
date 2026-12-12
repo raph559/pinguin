@@ -4,6 +4,7 @@ The build-by-build notes up to 1.0.0 are in [`CHANGELOG.md` at the `v1.0.0` tag]
 
 ## Unreleased
 
+- A parent can now finish a round trip to a Unix server between replies to a forked worker. An `XSync` between two replies could leave the parent frozen with the server's answer already queued. The worker then got `EDEADLK` and the parent wrote to a closed socket. Rebuild only the host engine.
 - Shared file mappings in the low 4 GiB now stay live when FEX places them a guest page at a time. On 16 KiB hosts a reader could see a frozen copy while a writer got `EINVAL`. An i386 test passes two surface descriptors to a fork child and checks the updates through the original mappings. Rebuild only the host engine.
 - The SDL Vulkan adapter reuses a new sampler texture for its first full upload. On lavapipe with SDL 3.4.11 and 3.4.12, peak Vulkan allocations fell from 920,714 to 527,498 KiB with the same upload fences. All 41 RGBA and BGRA textures matched byte for byte on readback. Rebuild `NativeExtras.tar`.
 - The host translator now stores a 32-bit block index in each hash slot. This cuts the table from 32 to 8 MiB while keeping the same number of slots. Rebuild the engine.

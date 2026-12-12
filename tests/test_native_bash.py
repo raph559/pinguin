@@ -276,6 +276,87 @@ class BashTests(unittest.TestCase):
         )
         self.check(f"python3 -c \"{code}\"", b"ok\n", timeout=30)
 
+    def test_parent_polls_an_independent_stream_between_fork_replies(self):
+        # A window client synchronizes with a server after answering its
+        # worker once. The second request is already in the worker socket.
+        code = """
+import mmap, os, select, socket
+client, server = socket.socketpair()
+server.set_inheritable(True)
+service = os.fork()
+if not service:
+    fd = server.fileno()
+    script = (f'read -r -n1 <&{fd} && sleep 3 && printf s >&{fd}'
+              f' && read -r -n1 <&{fd} && sleep 0.2')
+    os.execv('/usr/bin/bash', ['bash', '-c', script])
+server.close()
+poll = select.poll()
+poll.register(client, select.POLLIN)
+page = mmap.mmap(-1, 65536, flags=mmap.MAP_PRIVATE)
+page[0] = 11
+parent, child = socket.socketpair()
+worker = os.fork()
+if not worker:
+    parent.close()
+    client.close()
+    page[0] = 22
+    for request in (b'a', b'b'):
+        child.sendall(request)
+        assert child.recv(1) == request and page[0] == 22
+    os._exit(0)
+child.close()
+assert parent.recv(1) == b'a' and page[0] == 11
+page[0] = 33
+parent.sendall(b'a')
+client.sendall(b'?')
+assert poll.poll() and client.recv(1) == b's'
+client.sendall(b'q')
+assert poll.poll() and client.recv(1) == b''
+assert parent.recv(1) == b'b' and page[0] == 33
+parent.sendall(b'b')
+assert os.waitpid(worker, 0) == (worker, 0) and page[0] == 33
+assert parent.recv(1) == b''
+assert os.waitpid(service, 0) == (service, 0)
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"run for a reply", result.stderr)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+
+    def test_signal_releases_a_worker_while_its_parent_polls_a_server(self):
+        # The server cannot answer until the worker has handled SIGTERM
+        # and closed the last writer. Neither side should need a timeout.
+        code = """
+import os, select, signal, socket
+client, server = socket.socketpair()
+r, w = os.pipe()
+for fd in (server.fileno(), r):
+    os.set_inheritable(fd, True)
+service = os.fork()
+if not service:
+    fd = server.fileno()
+    script = (f'read -r pid <&{fd} && sleep 0.2 && kill -TERM $pid || exit 1; '
+              f'read -r -n1 <&{r} || printf z >&{fd}')
+    os.execv('/usr/bin/bash', ['bash', '-c', script])
+server.close()
+os.close(r)
+parent, child = socket.socketpair()
+worker = os.fork()
+if not worker:
+    parent.close()
+    child.recv(1)
+    os._exit(2)
+child.close()
+os.close(w)
+client.sendall(str(worker).encode() + bytes([10]))
+assert select.select([client], [], [])[0] and client.recv(1) == b'z'
+assert os.waitstatus_to_exitcode(os.waitpid(worker, 0)[1]) == -signal.SIGTERM
+assert os.waitpid(service, 0) == (service, 0)
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+
     def test_fork_parent_waits_for_a_delayed_packet_before_pipe_reply(self):
         # A browser's reply can take longer than the two-second deadlock check.
         code = """

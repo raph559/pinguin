@@ -15,10 +15,11 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
 struct pinguin_fork_reader {
     struct pinguin_file *file;
     struct pinguin_fork_reader *next;
-    struct pinguin_thread *pipe_waiter;  // direct blocking read, never a timed poll
+    struct pinguin_thread *waiter;  // direct blocking read, never a timed poll
 };
 bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader);
 bool pinguin_fork_can_relay(struct pinguin_proc *child, const struct pinguin_file *reader);
+bool pinguin_fork_wait_interrupted(struct pinguin_thread *waiter);
 bool pinguin_fork_read(pinguin_ctx *ctx, struct pinguin_file *reader);
 void pinguin_fork_watch(struct pinguin_proc *p, int fd, bool parent_only, struct pinguin_fork_reader **list);
 typedef struct pinguin_fork_reader *(*pinguin_poll_readers)(struct pinguin_proc *, void *, bool parent_only);

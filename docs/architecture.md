@@ -81,7 +81,11 @@ On `fork`, Pinguin saves the parent's writable private mappings and freezes its 
 
 A child waiting for a reply before `exec` can run the forking thread long enough to answer. A blocking read, `recvmsg`, `poll`, `select` or `epoll` checks for the other end of a pipe or Unix socket in the parent's file table. The child retains the readers and exchanges private pages with the saved image, including pages first written since the fork. The exchange retires stale translations and flushes FEX's changed instructions. The parent runs alone until a reader becomes ready, it blocks, or it needs to change the address space. The child then switches the pages back. Shared mappings remain in place throughout.
 
-The first turn requires an eager snapshot, a single child thread, all other parent threads parked and no extra inherited pages opened by the child. Subsequent turns can park the child's other threads too. A parent changing mappings, starting threads, entering the host through the syscall dispatcher or exiting must wait for the child to release the address space. After a reply, an untimed poll can keep waiting while a running process holds an opposite endpoint. That process might never send anything. A packet arriving at the frozen parent's own socket does not by itself schedule another turn.
+The first turn requires an eager snapshot, a single child thread, all other parent threads parked and no extra inherited pages opened by the child. Subsequent turns can park the child's other threads too. A parent changing mappings, starting threads, entering the host through the syscall dispatcher or exiting must wait for the child to release the address space.
+
+A child blocked in a direct read gives the parent one turn per request. Before replying, the parent may need a server round trip, such as `XSync`. If the parent still holds the child's writer and polls a single tracked reader on a different Unix connection, it can keep its turn while a third running process holds the opposite end. The parent checks the child's readiness and pending signals on each wait slice and rechecks the writer at the usual two-second deadline. A server closing its connection also wakes the poll. A child waiting in a poll of its own keeps its previous scheduling and timeout rules.
+
+After a reply, an untimed child poll can keep waiting while a running process holds an opposite endpoint. That process might never send anything. A packet arriving at the frozen parent's own socket does not by itself schedule another turn.
 
 ### Tracing Unix socket waits and X11 requests
 

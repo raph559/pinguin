@@ -139,7 +139,7 @@ void pinguin_native_set_paused(int paused) {
 // ---- deadlock accounting ----
 
 static atomic_int running_threads, waiting_threads, frozen_procs;
-
+enum { FORK_WAIT_MS = 2000 };
 
 static int64_t now_ms(void) {
     struct timespec t;
@@ -169,7 +169,7 @@ static int deadlock_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *
     // An armed timer will raise a signal that ends the wait.
     if (!in_frozen_parent && pinguin_timer_armed(t->proc)) { t->blocked_since = 0; return 0; }
     if (!t->blocked_since) { t->blocked_since = now_ms(); return 0; }
-    if (now_ms() - t->blocked_since < (in_frozen_parent ? 2000 : 1000)) return 0;
+    if (now_ms() - t->blocked_since < (in_frozen_parent ? FORK_WAIT_MS : 1000)) return 0;
     // After startup a renderer can receive work from the browser even while
     // its launcher sleeps. Recheck the current interests at each deadline.
     if (in_frozen_parent && t->proc->gave_turn && readers && live_poll_peer(ctx, readers(t->proc, arg, false))) {
@@ -804,9 +804,17 @@ static bool handoff(pinguin_ctx *ctx, const struct pinguin_fork_reader *readers)
 }
 
 bool pinguin_fork_read(pinguin_ctx *ctx, struct pinguin_file *reader) {
-    struct pinguin_fork_reader single = {reader, NULL};
-    if (reader->kind == PINGUIN_FILE_PIPE_READ) single.pipe_waiter = ctx->thread;
+    struct pinguin_fork_reader single = {.file = reader, .waiter = ctx->thread};
     return handoff(ctx, &single);
+}
+
+// The child's blocking read owns the waiter for the whole turn. Give it
+// its memory back promptly if it needs to deliver a signal.
+bool pinguin_fork_wait_interrupted(struct pinguin_thread *t) {
+    if (__atomic_load_n(&t->proc->exiting, __ATOMIC_ACQUIRE)) return true;
+    uint64_t pending = __atomic_load_n(&t->pending, __ATOMIC_ACQUIRE) |
+                       __atomic_load_n(&t->proc->pending, __ATOMIC_ACQUIRE);
+    return (pending & ~t->sigmask) != 0;
 }
 
 void pinguin_fork_watch(struct pinguin_proc *p, int fd, bool parent_only, struct pinguin_fork_reader **list) {
@@ -853,26 +861,62 @@ static void find_poll_peer(struct pinguin_proc *q, void *arg) {
         if (pinguin_fork_has_writer(q, r->file)) { probe->pid = q->pid; break; }
 }
 
+static int independent_writer(struct pinguin_proc *child, struct pinguin_fork_reader *list) {
+    struct poll_peer probe = {child, list, 0};
+    pinguin_procs_for_each(find_poll_peer, &probe);
+    return probe.pid;
+}
+
 static bool live_poll_peer(pinguin_ctx *ctx, struct pinguin_fork_reader *list) {
     if (!list) return false;
     struct pinguin_thread *t = ctx->thread;
-    struct poll_peer probe = {t->proc, list, 0};
-    pinguin_procs_for_each(find_poll_peer, &probe);
-    if (probe.pid && !t->reported_poll_peer) {
+    int pid = independent_writer(t->proc, list);
+    if (pid && !t->reported_poll_peer) {
         pinguin_log(t->proc, "fork: pid %d tid %d can receive from pid %d while parent %d is frozen",
-                    t->proc->pid, t->tid, probe.pid, t->proc->frozen_parent->pid);
+                    t->proc->pid, t->tid, pid, t->proc->frozen_parent->pid);
         t->reported_poll_peer = true;
     }
     // A peer can write or close its end just before the scan.
-    bool ready = probe.pid != 0;
+    bool ready = pid != 0;
     for (struct pinguin_fork_reader *r = list; r && !ready; r = r->next) ready = reader_ready(r->file);
     free_readers(list);
     return ready;
 }
 
+// A worker blocked in read gives the parent one turn per request. The
+// parent may first need a round trip to a server (e.g. XSync). Yielding
+// at the first empty poll would strand the reply on the parent's socket.
+static bool waiting_for_server(struct pinguin_thread *t, const struct pinguin_fork_reader *r,
+                               pinguin_poll_readers readers, void *arg) {
+    // Recheck the independent writer at the usual deadlock deadline. Poll
+    // itself still checks readiness, timeouts and signals on every slice.
+    int64_t now = now_ms();
+    if (t->blocked_since && now - t->blocked_since < FORK_WAIT_MS) return true;
+    if (!pinguin_fork_has_writer(t->proc, r->file)) return false;
+    struct pinguin_fork_reader *list = readers(t->proc, arg, false);
+    bool live = list && !list->next && list->file->unix_peer && list->file->unix_peer != r->file->unix_peer &&
+                independent_writer(r->waiter->proc, list);
+    free_readers(list);
+    if (live) t->blocked_since = now;
+    return live;
+}
+
 int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *tried, pinguin_poll_readers readers, void *arg) {
     struct pinguin_proc *p = ctx->thread->proc;
-    if (ctx->thread->in_fork_turn) { pinguin_fork_return(ctx, false); return 1; }
+    if (ctx->thread->in_fork_turn) {
+        const struct pinguin_fork_reader *r = p->fork_readers;
+        if (!*tried && r && r->waiter && !pinguin_fork_wait_interrupted(r->waiter) && !reader_ready(r->file)) {
+            if (waiting_for_server(ctx->thread, r, readers, arg)) return pinguin_signal_interrupt_check();
+            // A server can send its last bytes or close during the writer
+            // scan. Let the original poll check once more, including EPOLLET.
+            *tried = true;
+            return 1;
+        }
+        *tried = false;
+        ctx->thread->blocked_since = 0;
+        pinguin_fork_return(ctx, false);
+        return 1;
+    }
     if (!*tried && p->frozen_parent) {
         *tried = true;
         struct pinguin_fork_reader *list = readers(p, arg, true);

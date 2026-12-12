@@ -198,16 +198,6 @@ static void check_relay_writer(struct pinguin_proc *p, void *arg) {
         probe->found = pinguin_fork_has_writer(p, probe->reader);
 }
 
-// A child in a blocking pipe read cannot progress until the launcher receives
-// a packet from the browser. The child's syscall owns this pointer for the
-// whole turn. Return its memory promptly if it needs to deliver a signal.
-static bool pipe_wait_interrupted(struct pinguin_thread *t) {
-    if (__atomic_load_n(&t->proc->exiting, __ATOMIC_ACQUIRE)) return true;
-    uint64_t pending = __atomic_load_n(&t->pending, __ATOMIC_ACQUIRE) |
-                       __atomic_load_n(&t->proc->pending, __ATOMIC_ACQUIRE);
-    return (pending & ~t->sigmask) != 0;
-}
-
 // FIFOs, sockets and terminals can block forever: wait for them in slices that notice signals, exit_group
 // and (for guest-only FIFOs) deadlocks.
 static long wait_host_fd(struct pinguin_file *f, short events) {
@@ -236,13 +226,13 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
             // For a blocking startup pipe, recheck the independent writer at each
             // deadline. Other waits must let the child run after the first interval.
             const struct pinguin_fork_reader *readers = PROC(ctx)->fork_readers;
-            struct pinguin_thread *waiter = readers ? readers->pipe_waiter : NULL;
+            struct pinguin_thread *waiter = readers && readers->file->kind == PINGUIN_FILE_PIPE_READ ? readers->waiter : NULL;
             if (events == POLLIN && f->unix_packet && (!relay_slices || (relay_slices == 1 && waiter))) {
                 struct relay_probe probe = {PROC(ctx), f, false};
                 pinguin_procs_for_each(check_relay_writer, &probe);
                 if (probe.found) relay_slices = 40;
             }
-            if (relay_slices > 1 && !(waiter && pipe_wait_interrupted(waiter))) {
+            if (relay_slices > 1 && !(waiter && pinguin_fork_wait_interrupted(waiter))) {
                 relay_slices--;
                 int r = pinguin_signal_interrupt_check();
                 if (r) return r;
