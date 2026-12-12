@@ -12,10 +12,27 @@ bool pinguin_fork_keep_page(struct pinguin_proc *parent, uint64_t page, bool pla
 long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uint64_t stack, uint64_t tls);
 // Only one side runs with its private memory installed. Collect poll interests before switching away from the
 // child's copy of the poll array. No file or process lock may be held across the switch.
+// One blocking wait of a fork child (a poll, select, epoll or read), on its host stack for the wait's length. While
+// the child has the turn back, the parent may still wait for a server another process can answer: the streams it
+// waits on are noted here, so the child can lend it another turn once one is readable.
+struct pinguin_fork_wait {
+    struct pinguin_thread *thread;
+    struct pinguin_file *reader;  // a direct read's file; a poll rescans its own set instead
+    struct pinguin_fork_wait *outer;
+    int count, rescans;
+    struct { int fd; uint64_t serial; } streams[4];  // the parent's, by open file identity
+};
+void pinguin_fork_wait_begin(struct pinguin_fork_wait *w, pinguin_ctx *ctx, struct pinguin_file *reader);
+void pinguin_fork_wait_end(struct pinguin_fork_wait *w);
+#define PINGUIN_FORK_WAIT(name, ctx, reader)                                       \
+    struct pinguin_fork_wait name __attribute__((cleanup(pinguin_fork_wait_end))); \
+    pinguin_fork_wait_begin(&name, ctx, reader)
 struct pinguin_fork_reader {
     struct pinguin_file *file;
     struct pinguin_fork_reader *next;
     struct pinguin_thread *waiter;  // direct blocking read, never a timed poll
+    struct pinguin_fork_wait *wait;  // the child's wait, for the parent's server streams
+    int fd;
 };
 bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader);
 bool pinguin_fork_can_relay(struct pinguin_proc *child, const struct pinguin_file *reader);
@@ -25,6 +42,10 @@ void pinguin_fork_watch(struct pinguin_proc *p, int fd, bool parent_only, struct
 typedef struct pinguin_fork_reader *(*pinguin_poll_readers)(struct pinguin_proc *, void *, bool parent_only);
 // Positive to rescan after an exchange, zero to sleep, negative for a syscall error.
 int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *tried, pinguin_poll_readers readers, void *arg);
+// The parent's blocking read on f is about to give the turn back. False when f is readable already: read it instead.
+bool pinguin_fork_yield_read(pinguin_ctx *ctx, struct pinguin_file *f);
+// A child blocked in a read: lend the parent a turn when its server has answered. True after a turn.
+bool pinguin_fork_lend_turn(pinguin_ctx *ctx);
 void pinguin_fork_reply(pinguin_ctx *ctx);
 void pinguin_fork_return(pinguin_ctx *ctx, bool final);
 long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[], char *const envp[]);

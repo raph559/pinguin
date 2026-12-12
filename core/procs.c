@@ -148,6 +148,7 @@ static int64_t now_ms(void) {
 }
 
 static bool live_poll_peer(pinguin_ctx *ctx, struct pinguin_fork_reader *list);
+static bool parent_stream_live(struct pinguin_thread *t);
 
 static int deadlock_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *arg) {
     struct pinguin_thread *t = ctx->thread;
@@ -176,6 +177,11 @@ static int deadlock_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *
         t->blocked_since = now_ms();
         return 0;
     }
+    // The parent yielded in a wait for its own server, which can still answer it.
+    if (in_frozen_parent && t->proc->gave_turn && parent_stream_live(t)) {
+        t->blocked_since = now_ms();
+        return 0;
+    }
     struct pinguin_proc *p = t->proc, *frozen = p->parent;
     while (frozen && frozen->state != PINGUIN_PROC_FROZEN) frozen = frozen->parent;
     if (frozen) {
@@ -196,7 +202,13 @@ static int wait_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *arg)
     struct pinguin_thread *t = ctx->thread;
     if (!t->waiting) { t->waiting = true; atomic_fetch_add(&waiting_threads, 1); }
     int r = pinguin_signal_interrupt_check();
-    return r ? r : deadlock_check(ctx, readers, arg);
+    if (r) return r;
+    // A blocked read (a pipe, say) gives the parent its turn back once its server has answered.
+    if (pinguin_fork_lend_turn(ctx)) {
+        t->blocked_since = 0;
+        return 0;
+    }
+    return deadlock_check(ctx, readers, arg);
 }
 
 int pinguin_wait_check(void) {
@@ -783,9 +795,11 @@ static bool exchange_for_reply(struct pinguin_proc *c, const struct pinguin_fork
     return true;
 }
 
-static bool handoff(pinguin_ctx *ctx, const struct pinguin_fork_reader *readers) {
+static bool handoff(pinguin_ctx *ctx, struct pinguin_fork_reader *readers) {
     struct pinguin_proc *c = ctx->thread->proc;
     if (!c->frozen_parent || c->shares_memory || lazy_enabled()) return false;
+    readers->wait = ctx->thread->fork_wait;
+    if (readers->wait) readers->wait->count = readers->wait->rescans = 0;
     pthread_mutex_lock(&c->lock);
     bool multiple = c->nthreads > 1;
     bool allowed = !c->exiting && !c->freezing && (!multiple || c->gave_turn);
@@ -824,7 +838,7 @@ void pinguin_fork_watch(struct pinguin_proc *p, int fd, bool parent_only, struct
         (!parent_only || pinguin_fork_has_writer(p->frozen_parent, f) || pinguin_fork_can_relay(p, f))) {
         struct pinguin_fork_reader *r = malloc(sizeof(*r));
         if (r) {
-            *r = (struct pinguin_fork_reader){f, *list};
+            *r = (struct pinguin_fork_reader){.file = f, .next = *list, .fd = fd};
             *list = r;
             return;
         }
@@ -901,6 +915,124 @@ static bool waiting_for_server(struct pinguin_thread *t, const struct pinguin_fo
     return live;
 }
 
+void pinguin_fork_wait_begin(struct pinguin_fork_wait *w, pinguin_ctx *ctx, struct pinguin_file *reader) {
+    *w = (struct pinguin_fork_wait){.thread = ctx ? ctx->thread : NULL, .reader = reader};
+    if (!w->thread) return;
+    w->outer = w->thread->fork_wait;
+    w->thread->fork_wait = w;
+}
+
+void pinguin_fork_wait_end(struct pinguin_fork_wait *w) {
+    if (w->thread) w->thread->fork_wait = w->outer;
+}
+
+// Same pipe, or the same socket connection, as one of the child's own readers.
+static bool shares_channel(const struct pinguin_fork_reader *list, const struct pinguin_file *f) {
+    for (; list; list = list->next) {
+        const struct pinguin_file *c = list->file;
+        if (c == f) return true;
+        if (f->kind == PINGUIN_FILE_PIPE_READ ? c->kind == PINGUIN_FILE_PIPE_READ && c->pipe == f->pipe
+                                              : f->unix_peer && c->unix_peer == f->unix_peer)
+            return true;
+    }
+    return false;
+}
+
+// The parent gives the turn back while it waits on fds of its own (a launcher opening an X11 connection, say).
+// Note those another process can still answer, in the child's wait, so the child lends the parent a turn once
+// one is readable; the child itself keeps running and serves its own fds and signals meanwhile. True when one of
+// them became readable during the scan: the parent's wait should look again (twice at most) instead. Only streams
+// found empty are noted, so a wait that does not see data the host reports (EPOLLET) cannot bounce the turn back
+// and forth.
+static bool note_parent_waits(struct pinguin_proc *p, struct pinguin_fork_reader *mine) {
+    const struct pinguin_fork_reader *r = p->fork_readers;
+    struct pinguin_fork_wait *w = r ? r->wait : NULL;
+    if (!w) return false;
+    w->count = 0;
+    bool ready = false;
+    for (struct pinguin_fork_reader *m = mine; m; m = m->next) {
+        if (m->fd < 0 || shares_channel(r, m->file)) continue;
+        if (reader_ready(m->file)) {
+            ready = w->rescans < 2;
+            continue;
+        }
+        struct pinguin_fork_reader one = {.file = m->file};
+        if (w->count < (int)(sizeof(w->streams) / sizeof(w->streams[0])) && independent_writer(w->thread->proc, &one)) {
+            w->streams[w->count].fd = m->fd;
+            w->streams[w->count++].serial = m->file->serial;
+        }
+    }
+    if (ready) {
+        w->rescans++;
+        w->count = 0;
+    }
+    return ready;
+}
+
+bool pinguin_fork_yield_read(pinguin_ctx *ctx, struct pinguin_file *f) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    struct pinguin_fork_reader mine = {.file = f, .fd = -1};
+    pthread_mutex_lock(&p->fds->lock);
+    for (int i = 0; i < PINGUIN_MAX_FDS && mine.fd < 0; i++)
+        if (p->fds->files[i] == f) mine.fd = i;
+    pthread_mutex_unlock(&p->fds->lock);
+    if (note_parent_waits(p, &mine)) return false;
+    pinguin_fork_return(ctx, false);
+    return true;
+}
+
+// The stream the parent noted, if it is still the same open file in the parent's table.
+static struct pinguin_file *parent_stream(struct pinguin_proc *parent, const struct pinguin_fork_wait *w, int i) {
+    struct pinguin_file *f = pinguin_fd_get(parent, w->streams[i].fd);
+    if (f && f->serial != w->streams[i].serial) {
+        pinguin_file_unref(f);
+        f = NULL;
+    }
+    return f;
+}
+
+static bool parent_answered(struct pinguin_proc *parent, const struct pinguin_fork_wait *w) {
+    bool ready = false;
+    for (int i = 0; i < w->count && !ready; i++) {
+        struct pinguin_file *f = parent_stream(parent, w, i);
+        ready = f && reader_ready(f);
+        if (f) pinguin_file_unref(f);
+    }
+    return ready;
+}
+
+// Checked again at each deadline: another process must still hold the other end of a stream the parent waits on,
+// or have answered already.
+static bool parent_stream_live(struct pinguin_thread *t) {
+    struct pinguin_proc *child = t->proc, *parent = child->frozen_parent;
+    const struct pinguin_fork_wait *w = t->fork_wait;
+    if (!parent || !w) return false;
+    bool live = false;
+    int pid = 0;
+    for (int i = 0; i < w->count && !live; i++) {
+        struct pinguin_file *f = parent_stream(parent, w, i);
+        if (!f) continue;
+        struct pinguin_fork_reader one = {.file = f};
+        live = reader_ready(f) || (pid = independent_writer(child, &one));
+        pinguin_file_unref(f);
+    }
+    if (live && pid && !t->reported_parent_stream) {
+        pinguin_log(child, "fork: pid %d tid %d waits while parent %d expects a reply from pid %d",
+                    child->pid, t->tid, parent->pid, pid);
+        t->reported_parent_stream = true;
+    }
+    return live;
+}
+
+bool pinguin_fork_lend_turn(pinguin_ctx *ctx) {
+    struct pinguin_thread *t = ctx->thread;
+    struct pinguin_fork_wait *w = t->fork_wait;
+    struct pinguin_proc *p = t->proc;
+    if (!w || !w->reader || !w->count || !p->frozen_parent || !parent_answered(p->frozen_parent, w)) return false;
+    w->count = 0;
+    return !pinguin_fork_wait_interrupted(t) && pinguin_fork_read(ctx, w->reader);
+}
+
 int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *tried, pinguin_poll_readers readers, void *arg) {
     struct pinguin_proc *p = ctx->thread->proc;
     if (ctx->thread->in_fork_turn) {
@@ -912,17 +1044,25 @@ int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *trie
             *tried = true;
             return 1;
         }
+        struct pinguin_fork_reader *mine = readers(p, arg, false);
+        bool answered = note_parent_waits(p, mine);
+        free_readers(mine);
+        if (answered) return 1;
         *tried = false;
         ctx->thread->blocked_since = 0;
         pinguin_fork_return(ctx, false);
         return 1;
     }
-    if (!*tried && p->frozen_parent) {
+    struct pinguin_fork_wait *w = ctx->thread->fork_wait;
+    bool lend = w && w->count && p->frozen_parent && parent_answered(p->frozen_parent, w);
+    if ((!*tried || lend) && p->frozen_parent) {
         *tried = true;
-        struct pinguin_fork_reader *list = readers(p, arg, true);
-        bool switched = list && handoff(ctx, list);
+        // The first exchange only for an fd the parent can write; a lent turn while the child still has readers.
+        struct pinguin_fork_reader *list = readers(p, arg, !lend);
+        bool switched = list && !pinguin_fork_wait_interrupted(ctx->thread) && handoff(ctx, list);
         free_readers(list);
         if (switched) return 1;
+        if (lend) w->count = 0;
     }
     if (timed || !(guest_only || p->frozen_parent) || !pinguin_wait_interrupted) return pinguin_signal_interrupt_check();
     return wait_check(ctx, readers, arg);

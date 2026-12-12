@@ -357,6 +357,152 @@ assert os.waitpid(service, 0) == (service, 0)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(b"fork deadlock", result.stderr)
 
+    # A worker waits on its launcher's socket while the launcher opens a server connection: a 12-byte request, then a
+    # long reply after three seconds (an X11 client's setup). With SIB, a sibling the launcher starts meanwhile wakes
+    # the worker once the launcher has its reply; without, the launcher answers the worker itself. CHILD is how the
+    # worker waits (poll, epoll, select), PARENT how the launcher waits for its server (poll on the stream alone or
+    # with another fd, or a blocking recv). Pages at 16 KiB offsets and one inside a 16 KiB page must stay private to
+    # each of the three images.
+    SERVER_CHAIN = """
+import mmap, os, select, socket
+client, server = socket.socketpair()
+server.set_inheritable(True)
+service = os.fork()
+if not service:
+    fd = server.fileno()
+    reply = '' if CLOSE else f' && printf %05476d 1 >&{fd} && read -r -N1 <&{fd} && printf ok >&{fd}'
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -N12 <&{fd} && sleep 3' + reply])
+server.close()
+page = mmap.mmap(-1, 1 << 20, flags=mmap.MAP_PRIVATE)
+page[0] = 10
+page[40960] = 5
+worker, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+other = os.eventfd(0)
+sender.set_inheritable(True)
+first = os.fork()
+if not first:
+    if SIB:
+        sender.close()
+    client.close()
+    page[0] = page[49152] = page[40960] = 11
+    if CHILD == 'select':
+        assert select.select([worker, other], [], [])[0]
+    else:
+        poll = select.epoll() if CHILD == 'epoll' else select.poll()
+        poll.register(worker, select.POLLIN)
+        poll.register(other, select.POLLIN)
+        if not SIB:
+            assert poll.poll(1.5 if CHILD == 'epoll' else 1500) == []
+        assert poll.poll()
+    assert worker.recvmsg(1)[0] == b'y'
+    assert page[0] == page[49152] == page[40960] == 11 and page[131072] == page[262144] == 0
+    os._exit(0)
+worker.close()
+os.close(other)
+assert page[0] == 10 and page[49152] == 0 and page[40960] == 5
+page[0] = page[131072] = 12
+if SIB:
+    control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    child.set_inheritable(True)
+    second = os.fork()
+    if not second:
+        assert page[0] == page[131072] == 12 and page[49152] == 0
+        page[0] = page[49152] = page[131072] = 13
+        fd = child.fileno()
+        script = f'read -r -N1 <&{fd} && printf wait >&{fd} && read -r -N1 <&{fd} && printf y >&{sender.fileno()}'
+        os.execv('/usr/bin/bash', ['bash', '-c', script])
+    child.close()
+    sender.close()
+    control.send(b'activate')
+assert page[0] == page[131072] == 12 and page[49152] == 0 and page[40960] == 5
+page[0] = 14
+poll = select.poll()
+if PARENT == 'poll2':
+    poll.register(os.eventfd(0), select.POLLIN)
+poll.register(client, select.POLLIN)
+client.sendall(b'x' * 12)
+assert PARENT == 'recv' or poll.poll()
+if CLOSE:
+    assert client.recv(5476) == b''
+else:
+    assert client.recv(5476, socket.MSG_WAITALL) == b'0' * 5475 + b'1'
+    page[262144] = 15
+    client.sendall(b'q')
+    assert (PARENT == 'recv' or poll.poll()) and client.recv(2, socket.MSG_WAITALL) == b'ok'
+if SIB:
+    assert control.recvmsg(4)[0] == b'wait'
+    control.send(b'g')
+else:
+    sender.send(b'y')
+assert os.waitpid(first, 0) == (first, 0)
+if SIB:
+    assert os.waitpid(second, 0) == (second, 0)
+assert os.waitpid(service, 0) == (service, 0)
+assert page[0] == 14 and page[49152] == 0 and page[131072] == 12 and page[40960] == 5
+assert page[262144] == (0 if CLOSE else 15)
+print('chain ok')
+"""
+
+    def server_chain(self, sib, close, child="poll", parent="poll"):
+        code = f"SIB, CLOSE, CHILD, PARENT = {sib}, {close}, {child!r}, {parent!r}\n" + self.SERVER_CHAIN
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"chain ok\n", result.stderr)
+        self.assertIn(b"run for a reply", result.stderr)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+        return result
+
+    def test_polling_worker_waits_while_its_launcher_opens_a_server_connection(self):
+        result = self.server_chain(sib=True, close=False)
+        self.assertIn(b"can receive from pid", result.stderr)
+
+    def test_polling_worker_waits_for_its_launchers_slow_server(self):
+        # Only the launcher can wake the worker, after a round trip longer than the two-second deadlock check.
+        result = self.server_chain(sib=False, close=False)
+        self.assertIn(b"expects a reply from pid", result.stderr)
+
+    def test_polling_worker_waits_while_the_launchers_server_closes(self):
+        self.server_chain(sib=True, close=True)
+
+    def test_epoll_worker_waits_while_its_launcher_reads_a_server_reply(self):
+        self.server_chain(sib=True, close=False, child="epoll", parent="recv")
+
+    def test_select_worker_waits_while_its_launcher_polls_a_server_and_another_fd(self):
+        self.server_chain(sib=True, close=False, child="select", parent="poll2")
+
+    def test_signal_ends_a_polling_worker_while_its_launcher_waits_for_a_server(self):
+        code = """
+import os, select, signal, socket
+client, server = socket.socketpair()
+server.set_inheritable(True)
+service = os.fork()
+if not service:
+    fd = server.fileno()
+    script = f'read -r pid <&{fd} && sleep 0.5 && kill -TERM $pid && sleep 0.5 && printf z >&{fd}'
+    os.execv('/usr/bin/bash', ['bash', '-c', script])
+server.close()
+worker, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+first = os.fork()
+if not first:
+    client.close()
+    poll = select.poll()
+    poll.register(worker, select.POLLIN)
+    poll.poll()
+    os._exit(2)
+worker.close()
+client.sendall(str(first).encode() + bytes([10]))
+poll = select.poll()
+poll.register(client, select.POLLIN)
+assert poll.poll() and client.recv(1) == b'z'
+assert os.waitstatus_to_exitcode(os.waitpid(first, 0)[1]) == -signal.SIGTERM
+assert os.waitpid(service, 0) == (service, 0)
+print('ok')
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"ok\n", result.stderr)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+
     def test_fork_parent_waits_for_a_delayed_packet_before_pipe_reply(self):
         # A browser's reply can take longer than the two-second deadlock check.
         code = """

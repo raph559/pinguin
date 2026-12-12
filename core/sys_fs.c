@@ -208,6 +208,7 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
     if (f->host_mode != S_IFIFO && f->host_mode != S_IFSOCK && f->host_mode != S_IFCHR) return 0;
     if (f->status_flags & PINGUIN_O_NONBLOCK) return 0;
     pinguin_ctx *ctx = pinguin_current_ctx();
+    PINGUIN_FORK_WAIT(fork_wait, ctx, events == POLLIN ? f : NULL);
     bool try_parent = ctx && events == POLLIN && f->unix_peer && PROC(ctx)->frozen_parent;
     bool waiting_on_parent = false;
     unsigned relay_slices = 0;
@@ -239,7 +240,8 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
                 pinguin_fork_reply(ctx);
                 continue;
             }
-            pinguin_fork_return(ctx, false);
+            if (events == POLLIN) pinguin_fork_yield_read(ctx, f);
+            else pinguin_fork_return(ctx, false);
             continue;
         }
         if (try_parent) {
@@ -250,6 +252,7 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
                                    PROC(ctx)->pid, PROC(ctx)->frozen_parent->pid);
             if ((waiting_on_parent || relay) && pinguin_fork_read(ctx, f)) continue;
         }
+        if (ctx && pinguin_fork_lend_turn(ctx)) continue;
         int r = (f->fifo_end || waiting_on_parent) && pinguin_wait_interrupted ?
                 pinguin_wait_interrupted() : pinguin_signal_interrupt_check();
         if (r) return r;
@@ -287,9 +290,10 @@ static ssize_t file_read_impl(pinguin_ctx *ctx, struct pinguin_file *f, void *bu
     }
     case PINGUIN_FILE_PIPE_READ: {
         bool nonblock = (f->status_flags & PINGUIN_O_NONBLOCK) != 0;
+        PINGUIN_FORK_WAIT(fork_wait, nonblock ? NULL : ctx, f);
         if (!nonblock && len > 0 && (ctx->thread->in_fork_turn || PROC(ctx)->frozen_parent) &&
             !pinguin_pipe_poll(f->pipe, false)) {
-            if (ctx->thread->in_fork_turn) pinguin_fork_return(ctx, false);
+            if (ctx->thread->in_fork_turn) pinguin_fork_yield_read(ctx, f);
             else if (pinguin_fork_has_writer(PROC(ctx)->frozen_parent, f) && pinguin_fork_read(ctx, f)) {
                 // The parent can cancel the child instead of writing a reply.
                 int interrupted = pinguin_signal_interrupt_check();
@@ -1236,6 +1240,7 @@ SYS(ppoll) {
         int h = fds[i].fd >= 0 ? pinguin_fd_host_pollable(p, fds[i].fd) : -1;
         if (h >= 0) host[nhost++] = (struct pollfd){h, (short)(fds[i].events & (POLLIN | POLLOUT | POLLPRI)), 0};
     }
+    PINGUIN_FORK_WAIT(fork_wait, ctx, NULL);
     bool woke = false, tried = false;
     for (;;) {
         int ready = 0;
@@ -1276,6 +1281,7 @@ SYS(pselect6) {
         if (out && (out[i / 64] >> (i % 64) & 1)) want_out[i / 64] |= 1ull << (i % 64);
     }
     int64_t deadline = deadline_ns(G(a4));
+    PINGUIN_FORK_WAIT(fork_wait, ctx, NULL);
     bool guest_only = true;
     for (int i = 0; i < n && i < 1024; i++)
         if (((want_in[i / 64] | want_out[i / 64]) >> (i % 64) & 1) && !pinguin_fd_guest_only(p, i)) guest_only = false;

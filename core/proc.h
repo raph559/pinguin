@@ -139,7 +139,8 @@ struct pinguin_thread {
     struct pinguin_thread *next;
     pthread_t host;
     int exit_code;
-    bool reported_poll_peer;
+    bool reported_poll_peer, reported_parent_stream;
+    struct pinguin_fork_wait *fork_wait;  // procs.h, set for the length of a blocking wait
     int64_t blocked_since;  // ms, for deadlock detection
     uint64_t orig_x0;       // x0 at syscall entry, to restart an interrupted syscall
     bool syscall_interrupted;
