@@ -115,6 +115,17 @@ export ALSA_CONFIG_PATH="${ALSA_CONFIG_PATH:-/opt/pinguin/x86/asound.conf}"
 export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
 export SDL_JOYSTICK_DEVICE="${SDL_JOYSTICK_DEVICE:-/dev/input/event0}"
 export SDL_JOYSTICK_DISABLE_UDEV="${SDL_JOYSTICK_DISABLE_UDEV:-1}"
+# Keep the game's SDL, including private RPATH and direct loads. Only opt in
+# bundled x86-64 FNA3D clients. Respect a caller's own dynamic API selection.
+adapter=/opt/pinguin/x86/sdl-upload.so
+if [[ ${SDL3_DYNAMIC_API:-} == "$adapter" ]]; then unset SDL3_DYNAMIC_API; fi
+if [[ ! -v SDL3_DYNAMIC_API && ${1:-} == *.x86_64 && -r $adapter ]]; then
+  game_dir=${1%/*}
+  if [[ $game_dir == "$1" ]]; then game_dir=.; fi
+  if [[ -f $game_dir/lib64/libFNA3D.so.0 && -f $game_dir/lib64/libSDL3.so.0 ]]; then
+    export SDL3_DYNAMIC_API="$adapter"
+  fi
+fi
 unset WAYLAND_DISPLAY
 unset PULSE_SERVER
 

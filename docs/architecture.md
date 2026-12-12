@@ -59,6 +59,12 @@ iOS reserves the low 4 GiB of every app's address space (`__PAGEZERO`). Position
 
 `pinguin_native_set_x86_interp()` catches `execve` of `EM_X86_64` and `EM_386` binaries, as `binfmt_misc` does on Linux, and runs them through `steam/x86-exec`. Pinguin has no user or mount namespaces, so `pinguin_native_add_exec_redirect()` sends Steam's container wrappers (`FEX-Emu/fex-compat-tool`, `SteamLinuxRuntime_*/_v2-entry-point`, `scout-on-soldier-entry-point-v2`, `pressure-vessel-wrap`) through `steam/compat-exec` instead.
 
+For a `*.x86_64` executable with both `lib64/libFNA3D.so.0` and `lib64/libSDL3.so.0` beside it, the launcher sets `SDL3_DYNAMIC_API` to the bundled `sdl-upload.so` if the variable is unset. An explicit empty value disables the adapter. The game still loads its own SDL. The adapter asks that library to initialize its own table and checks the table size, required exports and SDL version (3.4.11 or 3.4.12) before changing any entries.
+
+With a window claimed, the SDL Vulkan backend can keep references to submitted transfer buffers until presentation or a fence wait. FNA3D cycles a 16 MiB buffer several times per copy pass. During long loads without presentation those cycles keep allocating storage. For each texture upload starting at offset zero the adapter counts the capacity of an upload buffer of at least 16 MiB. This estimates staging space, not texture size. At 64 MiB or more in one ordinary submission, it requests a fence and waits for that batch. The caller retains control of submissions that already request a fence. The wait can add loading time. It cannot reclaim textures still in use or split a large upload before the caller submits it.
+
+To reproduce, build `selftest/sdl_upload.c` with public SDL 3.4 headers and run with a Vulkan-capable X server. Pass the library path as the first argument to test direct loading, or omit it to use the executable's RPATH. Compare an empty `SDL3_DYNAMIC_API` with the adapter path. On the Linux host, `PINGUIN_TEST_VK_MEMORY=1` logs live allocations and buffer requirements at device idle. The Vulkan report counts buffers with only source, only destination or both transfer flags separately from other uses. Both flags together reveal no direction of transfer.
+
 ## Processes, threads and signals
 
 iOS doesn't let an app start child processes with `fork()` and `execve()`, so every Linux process lives inside the one host process (`core/procs.c`, `core/threads.c`, `core/signal.c`, `core/futex.c`).

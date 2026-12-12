@@ -109,7 +109,7 @@ struct owned_child {
     void *handle;
     destroy_child destroy;
     unsigned type;
-    uint32_t format;
+    union { uint32_t format, buffer_usage; };
     uint64_t bytes;
 };
 
@@ -313,21 +313,38 @@ static void note_device(struct vk_owner *owner, void *handle) {
     owner->devices = device;
 }
 
+struct vk_header { uint32_t type; const struct vk_header *next; };
+
 static bool uses_guest_pointer(uint64_t info) {
     // VkImportMemoryHostPointerInfoEXT may point to a mapping that disappears when the guest exits.
-    struct vk_header { uint32_t type; const struct vk_header *next; };
     const struct vk_header *entry = (const struct vk_header *)(uintptr_t)info;
     for (; entry; entry = entry->next) if (entry->type == 1000178000) return true;
     return false;
 }
 
-// Walk the existing lifetime table only on allocation failure. Requirements include unbound
+static uint32_t buffer_usage(const struct vk_header *info) {
+    // VkBufferUsageFlags2CreateInfo replaces VkBufferCreateInfo::usage.
+    for (const struct vk_header *p = info->next; p; p = p->next) {
+        if (p->type == 1000470006) {
+            uint64_t flags;
+            memcpy(&flags, p + 1, sizeof(flags));
+            return flags > UINT32_MAX ? UINT32_MAX : (uint32_t)flags;
+        }
+    }
+    uint32_t flags;
+    memcpy(&flags, (const char *)info + 32, sizeof(flags));
+    return flags;
+}
+
+// Walk the lifetime table on allocation failure or an explicit Linux test snapshot. Requirements include unbound
 // images, and bindings may alias. Their sum is not a footprint or a measure of fragmentation.
 // Never query the driver for a handle another thread may be about to destroy.
-static void report_device_oom(struct owned_device *device, uint64_t requested) {
-    if (device->oom_logged >= 3) return;
-    device->oom_logged++;
+static void report_device_memory(struct owned_device *device, uint64_t requested) {
+    if (requested && device->oom_logged >= 3) return;
+    if (requested) device->oom_logged++;
     uint64_t allocated = 0, images = 0, buffers = 0, rgba = 0, bc = 0;
+    uint64_t bytes[4] = {0};
+    unsigned counts[4] = {0}, transfer16 = 0;
     unsigned heaps = 0, small = 0, large = 0, nimages = 0, nbuffers = 0, unknown = 0;
     for (unsigned i = 0; i < CHILD_BUCKETS; i++) {
         for (const struct owned_child *o = device->objects[i]; o; o = o->next) {
@@ -346,15 +363,25 @@ static void report_device_oom(struct owned_device *device, uint64_t requested) {
             } else if (!strcmp(name, "vkDestroyBuffer")) {
                 nbuffers++;
                 buffers += o->bytes;
+                // SDL requests both transfer bits even for one-way staging buffers.
+                unsigned group = o->buffer_usage <= 3 ? o->buffer_usage : 0;
+                counts[group]++;
+                bytes[group] += o->bytes;
+                if (group && o->bytes == (16u << 20)) transfer16++;
                 if (!o->bytes) unknown++;
             }
         }
     }
-    fprintf(stderr, "vulkan: device OOM requesting %llu KiB, tracked %llu KiB across %u blocks (16 MiB %u, 64 MiB %u), "
+    fprintf(stderr, "vulkan: %s %llu KiB, tracked %llu KiB across %u blocks (16 MiB %u, 64 MiB %u), "
             "image requirements %llu KiB (%u total, RGBA/BGRA8 %llu, BC %llu), buffers %llu KiB (%u total), %u unknown%s\n",
+            requested ? "device OOM requesting" : "test idle request",
             (unsigned long long)(requested >> 10), (unsigned long long)(allocated >> 10), heaps, small, large,
             (unsigned long long)(images >> 10), nimages, (unsigned long long)(rgba >> 10), (unsigned long long)(bc >> 10),
             (unsigned long long)(buffers >> 10), nbuffers, unknown, device->incomplete ? ", incomplete tracking" : "");
+    fprintf(stderr, "vulkan: buffer requirements (count/KiB) transfer-only src %u/%llu dst %u/%llu both %u/%llu "
+            "(16 MiB %u), other %u/%llu\n", counts[1], (unsigned long long)(bytes[1] >> 10),
+            counts[2], (unsigned long long)(bytes[2] >> 10), counts[3], (unsigned long long)(bytes[3] >> 10),
+            transfer16, counts[0], (unsigned long long)(bytes[0] >> 10));
 }
 
 // Both VkMemoryAllocateInfo::allocationSize and the payload of the *Requirements2
@@ -370,7 +397,7 @@ static void note_children(struct owned_device *device, struct life_call call, co
     const struct object_lifetime *life = &lifetimes[type];
     const struct creation_call *create = call.create;
     if (create->count < 0 && result != 0) {
-        if (result == -2 && !strcmp(life->destroy, "vkFreeMemory")) report_device_oom(device, after_header(args[1]));
+        if (result == -2 && !strcmp(life->destroy, "vkFreeMemory")) report_device_memory(device, after_header(args[1]));
         return;
     }
     // A deferred command may fill results later. Its device cannot be reaped by the normal queue drain.
@@ -406,6 +433,8 @@ static void note_children(struct owned_device *device, struct life_call call, co
         }
         if (!strcmp(life->destroy, "vkDestroyImage") && args[1])
             memcpy(&object->format, (const char *)(uintptr_t)args[1] + 24, sizeof(object->format));
+        if (!strcmp(life->destroy, "vkDestroyBuffer") && args[1])
+            object->buffer_usage = buffer_usage((const struct vk_header *)(uintptr_t)args[1]);
         *link = object;
     }
 }
@@ -450,6 +479,9 @@ static void observe_complete(const void *key, size_t index, const uint64_t args[
             note_queue(device, read_handle(args[call.action == GET_QUEUE ? 3 : 2], 0));
         else if (call.action == UNTRACKED_DEVICE) device->incomplete = true;
         else if (call.action == DEVICE_IDLE && idle) {
+#ifdef __linux__
+            if (getenv("PINGUIN_TEST_VK_MEMORY")) report_device_memory(device, 0);
+#endif
             device->unknown_queue_pending = false;
             for (struct owned_queue *queue = device->queues; queue; queue = queue->next) queue->pending = false;
         }

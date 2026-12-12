@@ -241,6 +241,9 @@ def guest_root(app, mesa_archive=None):
     no_map32 = BUILD / "no_map32.so"
     subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-O2", "-o", no_map32, REPO / "selftest/no_map32.c"],
                    check=True)
+    sdl_upload = BUILD / "sdl-upload.so"
+    subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-O2", "-o", sdl_upload,
+                    REPO / "steam/sdl_upload.c", "-ldl", "-pthread"], check=True)
     # Preloaded into x86 programs, so a crash says where (selftest/x86crash.c), and a program that crashes on purpose.
     x86crash, x86nullcall = BUILD / "x86crash.so", BUILD / "x86nullcall"
     subprocess.run(["x86_64-linux-gnu-gcc", "-shared", "-fPIC", "-O2", "-o", x86crash, REPO / "selftest/x86crash.c",
@@ -288,6 +291,8 @@ def guest_root(app, mesa_archive=None):
               "/opt/pinguin/x86map32": x86map32, "/opt/pinguin/x86nonpie": x86nonpie,
               "/opt/pinguin/x86vkprobe": x86vkprobe, "/opt/pinguin/unity-launcher": launcher,
               "/opt/pinguin/x86/no_map32.so": no_map32, "/opt/pinguin/x86/crash.so": x86crash,
+              "/opt/pinguin/x86/sdl-upload.so": sdl_upload,
+              "/opt/pinguin/x86/SDL3-LICENSE.txt": REPO / "steam/SDL3-LICENSE.txt",
               "/opt/pinguin/x86/java-launcher": java_launcher,
               "/opt/pinguin/x86nullcall": x86nullcall,
               # Turns on FEX's Vulkan thunk (FEX_THUNKCONFIG).
