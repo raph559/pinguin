@@ -269,6 +269,17 @@ SYS(epoll_ctl) {
     return r;
 }
 
+static struct pinguin_fork_reader *epoll_readers(struct pinguin_proc *p, void *arg, bool parent_only) {
+    struct pinguin_epoll *e = arg;
+    struct pinguin_fork_reader *list = NULL;
+    pthread_mutex_lock(&e->lock);
+    drop_closed(p, e);
+    for (size_t i = 0; i < e->n; i++)
+        if (e->items[i].events & POLLIN) pinguin_fork_watch(p, e->items[i].fd, parent_only, &list);
+    pthread_mutex_unlock(&e->lock);
+    return list;
+}
+
 static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_event *out, int max, int64_t timeout_ms) {
     struct pinguin_proc *p = PROC(ctx);
     struct pinguin_file *f = pinguin_fd_get(p, epfd);
@@ -344,18 +355,8 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
         clock_gettime(CLOCK_MONOTONIC, &now);
         int64_t waited = (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
         if (timeout_ms >= 0 && waited >= timeout_ms) { result = 0; break; }
-        if (ctx->thread->in_fork_turn) { pinguin_fork_return(ctx, false); continue; }
-        if (!tried && p->frozen_parent) {
-            tried = true;
-            struct pinguin_fork_reader *list = NULL;
-            pthread_mutex_lock(&e->lock);
-            for (size_t i = 0; i < e->n; i++)
-                if (e->items[i].events & POLLIN) pinguin_fork_watch(p, e->items[i].fd, &list);
-            pthread_mutex_unlock(&e->lock);
-            if (pinguin_fork_poll(ctx, list)) continue;
-        }
-        int r = timeout_ms < 0 && (guest_only || p->frozen_parent) && pinguin_wait_interrupted ? pinguin_wait_interrupted()
-                                                                                               : pinguin_signal_interrupt_check();
+        int r = pinguin_poll_check(ctx, timeout_ms >= 0, guest_only, &tried, epoll_readers, e);
+        if (r > 0) continue;
         if (r) { result = r; break; }
         pinguin_poll_pause(host, nhost, &woke);
     }

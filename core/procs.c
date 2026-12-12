@@ -113,7 +113,9 @@ static int64_t now_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-int pinguin_proc_deadlock_check(pinguin_ctx *ctx) {
+static bool live_poll_peer(pinguin_ctx *ctx, struct pinguin_fork_reader *list);
+
+static int deadlock_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *arg) {
     struct pinguin_thread *t = ctx->thread;
     if (__atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE)) {
         t->blocked_since = 0;
@@ -134,6 +136,12 @@ int pinguin_proc_deadlock_check(pinguin_ctx *ctx) {
     if (!in_frozen_parent && pinguin_timer_armed(t->proc)) { t->blocked_since = 0; return 0; }
     if (!t->blocked_since) { t->blocked_since = now_ms(); return 0; }
     if (now_ms() - t->blocked_since < (in_frozen_parent ? 2000 : 1000)) return 0;
+    // After startup a renderer can receive work from the browser even while
+    // its launcher sleeps. Recheck the current interests at each deadline.
+    if (in_frozen_parent && t->proc->gave_turn && readers && live_poll_peer(ctx, readers(t->proc, arg, false))) {
+        t->blocked_since = now_ms();
+        return 0;
+    }
     struct pinguin_proc *p = t->proc, *frozen = p->parent;
     while (frozen && frozen->state != PINGUIN_PROC_FROZEN) frozen = frozen->parent;
     if (frozen) {
@@ -149,13 +157,16 @@ int pinguin_proc_deadlock_check(pinguin_ctx *ctx) {
     return -PINGUIN_EDEADLK;
 }
 
-int pinguin_wait_check(void) {
-    pinguin_ctx *ctx = pinguin_current_ctx();
+static int wait_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *arg) {
     if (!ctx) return 0;
     struct pinguin_thread *t = ctx->thread;
     if (!t->waiting) { t->waiting = true; atomic_fetch_add(&waiting_threads, 1); }
     int r = pinguin_signal_interrupt_check();
-    return r ? r : pinguin_proc_deadlock_check(ctx);
+    return r ? r : deadlock_check(ctx, readers, arg);
+}
+
+int pinguin_wait_check(void) {
+    return wait_check(pinguin_current_ctx(), NULL, NULL);
 }
 
 void pinguin_wait_done(pinguin_ctx *ctx) {
@@ -760,14 +771,15 @@ static bool handoff(pinguin_ctx *ctx, const struct pinguin_fork_reader *readers)
 
 bool pinguin_fork_read(pinguin_ctx *ctx, struct pinguin_file *reader) {
     struct pinguin_fork_reader single = {reader, NULL};
+    if (reader->kind == PINGUIN_FILE_PIPE_READ) single.pipe_waiter = ctx->thread;
     return handoff(ctx, &single);
 }
 
-void pinguin_fork_watch(struct pinguin_proc *p, int fd, struct pinguin_fork_reader **list) {
+void pinguin_fork_watch(struct pinguin_proc *p, int fd, bool parent_only, struct pinguin_fork_reader **list) {
     struct pinguin_file *f = pinguin_fd_get(p, fd);
     if (!f) return;
     if ((f->kind == PINGUIN_FILE_PIPE_READ || f->unix_peer) &&
-        (pinguin_fork_has_writer(p->frozen_parent, f) || pinguin_fork_can_relay(p, f))) {
+        (!parent_only || pinguin_fork_has_writer(p->frozen_parent, f) || pinguin_fork_can_relay(p, f))) {
         struct pinguin_fork_reader *r = malloc(sizeof(*r));
         if (r) {
             *r = (struct pinguin_fork_reader){f, *list};
@@ -778,22 +790,69 @@ void pinguin_fork_watch(struct pinguin_proc *p, int fd, struct pinguin_fork_read
     pinguin_file_unref(f);
 }
 
-bool pinguin_fork_poll(pinguin_ctx *ctx, struct pinguin_fork_reader *list) {
-    bool switched = list && handoff(ctx, list);
+static void free_readers(struct pinguin_fork_reader *list) {
     while (list) {
         struct pinguin_fork_reader *next = list->next;
         pinguin_file_unref(list->file);
         free(list);
         list = next;
     }
-    return switched;
+}
+
+static bool reader_ready(struct pinguin_file *f) {
+    if (f->kind == PINGUIN_FILE_PIPE_READ) return pinguin_pipe_poll(f->pipe, false);
+    struct pollfd fd = {f->host_fd, POLLIN, 0};
+    return poll(&fd, 1, 0) > 0;
+}
+
+struct poll_peer {
+    struct pinguin_proc *child;
+    struct pinguin_fork_reader *list;
+    int pid;
+};
+
+static void find_poll_peer(struct pinguin_proc *q, void *arg) {
+    struct poll_peer *probe = arg;
+    if (probe->pid || q == probe->child || q == probe->child->frozen_parent ||
+        q->state != PINGUIN_PROC_RUNNING || !q->fds) return;
+    for (struct pinguin_fork_reader *r = probe->list; r; r = r->next)
+        if (pinguin_fork_has_writer(q, r->file)) { probe->pid = q->pid; break; }
+}
+
+static bool live_poll_peer(pinguin_ctx *ctx, struct pinguin_fork_reader *list) {
+    if (!list) return false;
+    struct pinguin_thread *t = ctx->thread;
+    struct poll_peer probe = {t->proc, list, 0};
+    pinguin_procs_for_each(find_poll_peer, &probe);
+    if (probe.pid && !t->reported_poll_peer) {
+        pinguin_log(t->proc, "fork: pid %d tid %d can receive from pid %d while parent %d is frozen",
+                    t->proc->pid, t->tid, probe.pid, t->proc->frozen_parent->pid);
+        t->reported_poll_peer = true;
+    }
+    // A peer can write or close its end just before the scan.
+    bool ready = probe.pid != 0;
+    for (struct pinguin_fork_reader *r = list; r && !ready; r = r->next) ready = reader_ready(r->file);
+    free_readers(list);
+    return ready;
+}
+
+int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *tried, pinguin_poll_readers readers, void *arg) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    if (ctx->thread->in_fork_turn) { pinguin_fork_return(ctx, false); return 1; }
+    if (!*tried && p->frozen_parent) {
+        *tried = true;
+        struct pinguin_fork_reader *list = readers(p, arg, true);
+        bool switched = list && handoff(ctx, list);
+        free_readers(list);
+        if (switched) return 1;
+    }
+    if (timed || !(guest_only || p->frozen_parent) || !pinguin_wait_interrupted) return pinguin_signal_interrupt_check();
+    return wait_check(ctx, readers, arg);
 }
 
 void pinguin_fork_reply(pinguin_ctx *ctx) {
     for (const struct pinguin_fork_reader *r = ctx->thread->proc->fork_readers; r; r = r->next) {
-        struct pinguin_file *f = r->file;
-        struct pollfd fd = {f->host_fd, POLLIN, 0};
-        if (f->kind == PINGUIN_FILE_PIPE_READ ? pinguin_pipe_poll(f->pipe, false) : poll(&fd, 1, 0) > 0) {
+        if (reader_ready(r->file)) {
             pinguin_fork_return(ctx, false);
             return;  // the child has freed the list
         }

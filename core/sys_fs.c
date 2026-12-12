@@ -193,8 +193,19 @@ struct relay_probe {
 
 static void check_relay_writer(struct pinguin_proc *p, void *arg) {
     struct relay_probe *probe = arg;
-    if (!probe->found && p != probe->parent && p->frozen_parent != probe->parent && p->fds)
+    if (!probe->found && p != probe->parent && p->frozen_parent != probe->parent &&
+        p->state == PINGUIN_PROC_RUNNING && p->fds)
         probe->found = pinguin_fork_has_writer(p, probe->reader);
+}
+
+// A child in a blocking pipe read cannot progress until the launcher receives
+// a packet from the browser. The child's syscall owns this pointer for the
+// whole turn. Return its memory promptly if it needs to deliver a signal.
+static bool pipe_wait_interrupted(struct pinguin_thread *t) {
+    if (__atomic_load_n(&t->proc->exiting, __ATOMIC_ACQUIRE)) return true;
+    uint64_t pending = __atomic_load_n(&t->pending, __ATOMIC_ACQUIRE) |
+                       __atomic_load_n(&t->proc->pending, __ATOMIC_ACQUIRE);
+    return (pending & ~t->sigmask) != 0;
 }
 
 // FIFOs, sockets and terminals can block forever: wait for them in slices that notice signals, exit_group
@@ -222,14 +233,16 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
         }
         if (ctx && ctx->thread->in_fork_turn) {
             // A launcher may need a PID from a separate process before it can answer its child.
-            // Give that peer the usual two-second fork grace period. A child waiting on its own
-            // parent is suspended here and cannot be the one making progress.
-            if (events == POLLIN && f->unix_packet && !relay_slices) {
+            // For a blocking startup pipe, recheck the independent writer at each
+            // deadline. Other waits must let the child run after the first interval.
+            const struct pinguin_fork_reader *readers = PROC(ctx)->fork_readers;
+            struct pinguin_thread *waiter = readers ? readers->pipe_waiter : NULL;
+            if (events == POLLIN && f->unix_packet && (!relay_slices || (relay_slices == 1 && waiter))) {
                 struct relay_probe probe = {PROC(ctx), f, false};
                 pinguin_procs_for_each(check_relay_writer, &probe);
                 if (probe.found) relay_slices = 40;
             }
-            if (relay_slices > 1) {
+            if (relay_slices > 1 && !(waiter && pipe_wait_interrupted(waiter))) {
                 relay_slices--;
                 int r = pinguin_signal_interrupt_check();
                 if (r) return r;
@@ -1179,6 +1192,16 @@ static bool past(int64_t deadline) {
     return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec >= deadline;
 }
 
+struct poll_set { struct linux_pollfd *fds; uint64_t count; };
+
+static struct pinguin_fork_reader *poll_readers(struct pinguin_proc *p, void *arg, bool parent_only) {
+    struct poll_set *set = arg;
+    struct pinguin_fork_reader *list = NULL;
+    for (uint64_t i = 0; i < set->count; i++)
+        if (set->fds[i].fd >= 0 && (set->fds[i].events & POLLIN)) pinguin_fork_watch(p, set->fds[i].fd, parent_only, &list);
+    return list;
+}
+
 SYS(ppoll) {
     UNUSED_ARGS;
     struct pinguin_proc *p = PROC(ctx);
@@ -1202,19 +1225,19 @@ SYS(ppoll) {
         }
         if (ready || past(deadline) || (a2 && !((struct pinguin_linux_timespec *)G(a2))->tv_sec && !((struct pinguin_linux_timespec *)G(a2))->tv_nsec))
             return ready;
-        if (ctx->thread->in_fork_turn) { pinguin_fork_return(ctx, false); continue; }
-        if (!tried && p->frozen_parent) {
-            tried = true;
-            struct pinguin_fork_reader *list = NULL;
-            for (uint64_t i = 0; i < a1; i++)
-                if (fds[i].fd >= 0 && (fds[i].events & POLLIN)) pinguin_fork_watch(p, fds[i].fd, &list);
-            if (pinguin_fork_poll(ctx, list)) continue;
-        }
-        int r = a2 || !(guest_only || p->frozen_parent) ? pinguin_signal_interrupt_check()
-                : pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
+        int r = pinguin_poll_check(ctx, a2 != 0, guest_only, &tried, poll_readers, &(struct poll_set){fds, a1});
+        if (r > 0) continue;
         if (r) return r;
         pinguin_poll_pause(host, nhost, &woke);
     }
+}
+
+static struct pinguin_fork_reader *select_readers(struct pinguin_proc *p, void *arg, bool parent_only) {
+    const uint64_t *want_in = arg;
+    struct pinguin_fork_reader *list = NULL;
+    for (int i = 0; i < 1024; i++)
+        if ((want_in[i / 64] >> (i % 64)) & 1) pinguin_fork_watch(p, i, parent_only, &list);
+    return list;
 }
 
 SYS(pselect6) {
@@ -1262,16 +1285,8 @@ SYS(pselect6) {
             if (ex) memset(ex, 0, bytes);
             return ready;
         }
-        if (ctx->thread->in_fork_turn) { pinguin_fork_return(ctx, false); continue; }
-        if (!tried && p->frozen_parent) {
-            tried = true;
-            struct pinguin_fork_reader *list = NULL;
-            for (int i = 0; i < n && i < 1024; i++)
-                if ((want_in[i / 64] >> (i % 64)) & 1) pinguin_fork_watch(p, i, &list);
-            if (pinguin_fork_poll(ctx, list)) continue;
-        }
-        int r = t || !(guest_only || p->frozen_parent) ? pinguin_signal_interrupt_check()
-                : pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
+        int r = pinguin_poll_check(ctx, a4 != 0, guest_only, &tried, select_readers, want_in);
+        if (r > 0) continue;
         if (r) return r;
         pinguin_poll_pause(host, nhost, &woke);
     }

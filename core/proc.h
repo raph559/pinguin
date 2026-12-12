@@ -129,6 +129,7 @@ struct pinguin_thread {
     struct pinguin_thread *next;
     pthread_t host;
     int exit_code;
+    bool reported_poll_peer;
     int64_t blocked_since;  // ms, for deadlock detection
     uint64_t orig_x0;       // x0 at syscall entry, to restart an interrupted syscall
     bool syscall_interrupted;

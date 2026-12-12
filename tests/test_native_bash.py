@@ -277,14 +277,14 @@ class BashTests(unittest.TestCase):
         self.check(f"python3 -c \"{code}\"", b"ok\n", timeout=30)
 
     def test_fork_parent_waits_for_a_delayed_packet_before_pipe_reply(self):
-        # A browser's reply can take more than one poll slice. The blocked child needs that reply too.
+        # A browser's reply can take longer than the two-second deadlock check.
         code = """
 import os, socket
 left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
 right.set_inheritable(True)
 server = os.fork()
 if not server:
-    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -n1 <&{right.fileno()} && sleep 0.3 && printf z >&{right.fileno()}'])
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -n1 <&{right.fileno()} && sleep 3 && printf z >&{right.fileno()}'])
 right.close()
 r,w = os.pipe()
 pid = os.fork()
@@ -449,6 +449,102 @@ assert data[0] == 47 and data[65536] == 0
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"reply turn, parked threads 1", result.stderr)
         self.assertNotIn(b"fork deadlock", result.stderr)
+
+    def test_renderer_waits_for_a_live_browser_after_the_launcher_reply(self):
+        # A separate browser keeps the opposite endpoint. The launcher waits
+        # in recvmsg while the renderer starts its compositor and workers.
+        code = """
+import mmap, os, select, socket, threading
+renderer, browser = socket.socketpair()
+control, ack = socket.socketpair()
+for f in (browser, ack):
+    f.set_inheritable(True)
+server = os.fork()
+if not server:
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -n1 <&{browser.fileno()} && sleep 3 && printf z >&{browser.fileno()} && printf q >&{ack.fileno()}'])
+browser.close()
+ack.close()
+data = mmap.mmap(-1, 1 << 20, flags=mmap.MAP_PRIVATE)
+data[0] = 17
+reader, writer = socket.socketpair()
+r, w = os.pipe()
+pid = os.fork()
+if not pid:
+    writer.close()
+    control.close()
+    os.close(w)
+    data[0] = 18
+    assert os.read(r, 1) == b'x'
+    def receive():
+        with select.epoll() as ep:
+            ep.register(reader, select.EPOLLIN)
+            assert ep.poll() and reader.recv(1) == b'y'
+            stop = threading.Event()
+            workers = [threading.Thread(target=stop.wait) for i in range(5)]
+            for worker in workers: worker.start()
+            try:
+                ep.register(renderer, select.EPOLLIN)
+                renderer.sendall(b'r')
+                assert ep.poll() and renderer.recv(1) == b'z'
+                assert data[0] == 18
+                data[65536] = 42
+            finally:
+                stop.set()
+                for worker in workers: worker.join()
+    thread = threading.Thread(target=receive)
+    thread.start()
+    thread.join()
+    os._exit(0 if data[65536] == 42 else 3)
+reader.close()
+os.close(r)
+os.write(w, b'x')
+data[0] = 19
+writer.sendall(b'y')
+assert control.recvmsg(1)[0] == b'q'
+assert os.waitpid(pid, 0) == (pid, 0)
+assert os.waitpid(server, 0) == (server, 0)
+assert data[0] == 19 and data[65536] == 0
+assert writer.recv(1) == b''
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"reply turn, parked threads 1", result.stderr)
+        self.assertIn(b"can receive from pid", result.stderr)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+
+    def test_only_the_frozen_parent_can_answer_after_startup(self):
+        # A live process on the same end of the socket cannot send us a reply.
+        code = """
+import errno, os, select, socket
+reader, writer = socket.socketpair()
+reader.set_inheritable(True)
+other = os.fork()
+if not other:
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -n1 <&{reader.fileno()}'])
+r, w = os.pipe()
+pid = os.fork()
+if not pid:
+    writer.close()
+    os.close(w)
+    assert os.read(r, 1) == b'x'
+    with select.epoll() as ep:
+        ep.register(reader, select.EPOLLIN)
+        try:
+            ep.poll()
+        except OSError as exc:
+            os._exit(0 if exc.errno == errno.EDEADLK else 2)
+        os._exit(3)
+reader.close()
+os.close(r)
+os.write(w, b'x')
+assert os.waitpid(pid, 0) == (pid, 0)
+writer.sendall(b'y')
+assert os.waitpid(other, 0) == (other, 0)
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"fork deadlock", result.stderr)
+        self.assertNotIn(b"can receive from pid", result.stderr)
 
     def test_sibling_fork_reuses_unchanged_private_pages(self):
         # The first snapshot fits. A second full copy would exceed the margin.
