@@ -128,13 +128,23 @@ bool pinguin_signal_owns_pc(uint64_t pc) {
     return pc >= base && pc < base + sizeof(sigreturn_code);
 }
 
-static void push_frame(pinguin_ctx *ctx, int sig, const struct pinguin_linux_sigaction *act) {
+// False, with nothing written, when the frame does not fit in memory the guest may write: Linux then kills the
+// process with SIGSEGV (force_sigsegv). The frame is written with host stores, and guest and host memory share one
+// address space: a handler that faulted again and again (Mono's crash handler in Human Fall Flat, hundreds of times)
+// walked its frames down past its stack, through a guard page a larger host page left open, into whatever lay below.
+static bool push_frame(pinguin_ctx *ctx, int sig, const struct pinguin_linux_sigaction *act) {
     struct pinguin_thread *t = ctx->thread;
     struct pinguin_proc *p = t->proc;
     uint64_t sp = ctx->sp;
     bool on_alt = t->altstack_size && sp > t->altstack_sp && sp <= t->altstack_sp + t->altstack_size;
     if ((act->flags & PINGUIN_SA_ONSTACK) && t->altstack_size && !on_alt) sp = t->altstack_sp + t->altstack_size;
     sp = (sp - FRAME_SIZE - 16) & ~15ull;
+    if (!pinguin_mm_writable(p, sp, FRAME_SIZE)) {
+        pinguin_log(p, "pid %d tid %d: the frame for signal %d does not fit in writable memory at 0x%llx (stack pointer "
+                    "0x%llx%s): killed by SIGSEGV, as on Linux", p->pid, t->tid, sig, (unsigned long long)sp,
+                    (unsigned long long)ctx->sp, on_alt ? ", on the alternate stack" : "");
+        return false;
+    }
     uint8_t *frame = (uint8_t *)(uintptr_t)sp;
     memset(frame, 0, FRAME_SIZE);
     int32_t *info = (int32_t *)(frame + FRAME_INFO);
@@ -173,6 +183,7 @@ static void push_frame(pinguin_ctx *ctx, int sig, const struct pinguin_linux_sig
     ctx->pc = act->handler;
     t->sigmask |= act->mask | ((act->flags & PINGUIN_SA_NODEFER) ? 0 : PINGUIN_SIG_BIT(sig));
     t->sigmask &= ~(PINGUIN_SIG_BIT(PINGUIN_SIGKILL) | PINGUIN_SIG_BIT(PINGUIN_SIGSTOP));
+    return true;
 }
 
 long pinguin_signal_return(pinguin_ctx *ctx) {
@@ -345,7 +356,10 @@ bool pinguin_signal_deliver_pending(pinguin_ctx *ctx) {
             t->syscall_interrupted = false;
             if (act.flags & PINGUIN_SA_RESTART || t->restart_always) { ctx->pc -= 4; ctx->x[0] = t->orig_x0; }
         }
-        push_frame(ctx, sig, &act);
+        if (!push_frame(ctx, sig, &act)) {
+            terminate(ctx, PINGUIN_SIGSEGV);
+            return false;
+        }
         return true;
     }
 }

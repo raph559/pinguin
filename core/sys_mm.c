@@ -398,12 +398,18 @@ bool pinguin_mm_readable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     return ok;
 }
 
+// Writable as the guest sees it, across adjacent mappings: a guard page the guest took write access from is not, even
+// where a larger host page around it still is (its host protection is the union of what the page holds).
 bool pinguin_mm_writable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
+    if (addr + len < addr) return false;
     pthread_mutex_lock(&p->lock);
-    size_t i = first_after(p, addr);
-    bool ok = i < p->nmaps && p->maps[i].start <= addr && len <= p->maps[i].end - addr && (p->maps[i].prot & PINGUIN_PROT_WRITE);
+    uint64_t at = addr, end = addr + len;
+    for (size_t i = first_after(p, addr); i < p->nmaps && at < end; i++) {
+        if (p->maps[i].start > at || !(p->maps[i].prot & PINGUIN_PROT_WRITE)) break;
+        at = p->maps[i].end;
+    }
     pthread_mutex_unlock(&p->lock);
-    return ok;
+    return at >= end;
 }
 
 struct pinguin_futex_key pinguin_mm_futex_key(struct pinguin_proc *p, uint64_t host_addr, bool shared) {

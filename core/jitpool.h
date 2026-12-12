@@ -5,6 +5,9 @@
 //   0x4d46(2, addr, size) gives it back; -EINVAL for memory the layer did not give
 //   0x4d46(3, function)   where code FEX emitted calls one of FEX's functions
 //   0x4d46(4, stats)      registers FEX's compiler counters (pinguin_jit_compiler_report)
+//   0x4d46(5, &base)      the host base of the emulated low 4 GiB aperture (or ENOSYS)
+//   0x4d46(6, addr, size) grows memory it gave in place, or -errno
+//   0x4d46(7, addr, name) writes the file and offset of a host address into name (256 bytes), or -ENOENT
 // PINGUIN_NATIVE_FEX_JIT chooses the mode; without it the call fails with ENOSYS and FEX allocates as anywhere.
 //   dual:   the memory is mapped twice, written through one view and read through the other, which is read-only; the
 //           layer still translates the code. On the PC this tests what iOS needs before FEX code runs natively.

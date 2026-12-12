@@ -78,6 +78,17 @@ class X86Tests(unittest.TestCase):
         self.assertIn("forkreply32: ok", said, said[-3000:])
         self.assertIn("native-exit=0", said, said[-3000:])
 
+    def test_signal_frames_stay_on_the_alternate_stack(self):
+        # A crash handler faulting on every delivery: FEX must stop at the bottom of the alternate stack and end the
+        # process with SIGSEGV, as Linux x86 does, not write on below it (Human Fall Flat's Mono handler overwrote the
+        # app's memory so). Native FEX code as on the phone, where the frames reached the host's memory.
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/altstack64; echo altstack-exit=$?",
+                         b"altstack-exit=", timeout=60,
+                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+        self.assertIn("altstack64: ok", said, said[-3000:])
+        self.assertIn("does not fit on the guest's alternate signal stack", said, said[-3000:])
+        self.assertIn("altstack-exit=0", said, said[-3000:])
+
     def test_x87_and_sse_arithmetic_and_extended_precision(self):
         # Compare answers, never use wall-clock time as a pass criterion.
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87math32; echo math-exit=$?",

@@ -543,6 +543,18 @@ long pinguin_jit_syscall(pinguin_ctx *ctx) {
         return 0;
     }
     case 6: return grow(ctx, ctx->x[1], ctx->x[2]);
+    case 7: {
+        // The file and offset of a host address outside FEX's code, for FEX's fault lines: it only knows its own
+        // code, and a fault in a host library it called (Mesa through a thunk) showed as a bare address.
+        enum { NAME_SIZE = 256 };
+        struct pinguin_proc *p = ctx->thread->proc;
+        if (!pinguin_mm_writable(p, ctx->x[2], NAME_SIZE)) return -PINGUIN_EFAULT;
+        char name[NAME_SIZE];
+        if (!pinguin_mm_describe_pc(ctx->x[1], name, sizeof(name))) return -PINGUIN_ENOENT;
+        const char *slash = strrchr(name, '/');
+        snprintf((char *)(uintptr_t)ctx->x[2], NAME_SIZE, "%s", slash ? slash + 1 : name);
+        return 0;
+    }
     default: return -PINGUIN_EINVAL;
     }
 }

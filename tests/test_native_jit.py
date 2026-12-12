@@ -12,8 +12,9 @@ class NativeJitTests(unittest.TestCase):
         build()
         target = ROOT / "opt/pinguin"
         target.mkdir(parents=True, exist_ok=True)
-        (target / "nativejit").write_bytes((BUILD / "guest" / "nativejit").read_bytes())
-        (target / "nativejit").chmod(0o755)
+        for name in ("nativejit", "describeaddr"):
+            (target / name).write_bytes((BUILD / "guest" / name).read_bytes())
+            (target / name).chmod(0o755)
 
     def check(self, result):
         output = result.stdout.decode() + result.stderr.decode()
@@ -34,6 +35,12 @@ class NativeJitTests(unittest.TestCase):
         result = run_guest(["/opt/pinguin/nativejit", "exit"], host_env={"PINGUIN_NATIVE_FEX_JIT": "native"}, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
         self.assertLess(time.monotonic() - started, 30)
+
+    def test_the_layer_names_a_host_address(self):
+        # FEX's fault lines name the host library of a fault outside its own code through 0x4d46(7), in every mode.
+        result = run_guest(["/opt/pinguin/describeaddr"])
+        self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
+        self.assertRegex(result.stdout.decode(), r"^describeaddr\+0x[0-9a-f]+\ndescribe: refusals ok\n$")
 
     def test_without_the_mode_the_call_is_refused(self):
         # FEX then allocates its own memory, as it would anywhere.

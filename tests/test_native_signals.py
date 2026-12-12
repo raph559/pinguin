@@ -10,7 +10,7 @@ class SignalTests(unittest.TestCase):
         build()
         target = ROOT / "opt/pinguin"
         target.mkdir(parents=True, exist_ok=True)
-        for name in ("segv", "alignfault", "nullcall"):
+        for name in ("segv", "alignfault", "nullcall", "faultstack"):
             (target / name).write_bytes((BUILD / "guest" / name).read_bytes())
             (target / name).chmod(0o755)
 
@@ -27,6 +27,17 @@ class SignalTests(unittest.TestCase):
     def test_segfault_status(self):
         result = bash("/opt/pinguin/segv; echo $?")
         self.assertEqual(result.stdout, b"139\n", result.stderr)
+
+    def test_a_signal_frame_never_goes_past_writable_memory(self):
+        # A handler faulting on every delivery fills its alternate stack with frames; the one that would reach the
+        # guard page below it kills the process with SIGSEGV, as on Linux, and nothing is written there or below.
+        # On 16 KiB host pages the 4 KiB guard shares a host page that stays writable, so only the guest's own view
+        # of its memory can stop the frame (Human Fall Flat's Mono handler overwrote the app's memory so).
+        for size in ("4096", "16384"):
+            result = bash("/opt/pinguin/faultstack; echo status=$?; echo alive", host_env={"PINGUIN_NATIVE_PAGE_SIZE": size},
+                          timeout=60)
+            self.assertEqual(result.stdout, b"status=139\nalive\n", (size, result.stderr[-2000:]))
+            self.assertIn(b"does not fit in writable memory", result.stderr, (size, result.stderr[-2000:]))
 
     def test_call_through_null_pointer(self):
         # An empty fast-lookup slot holds pc 0: a jump to guest address 0 must not take it for a translation.

@@ -71,7 +71,10 @@
 # non-host CodeBuffer tail guard) are aligned and sized to 16 KiB (HOST_GUARD_PAGE_SIZE) with Dispatcher's deferred-signal
 # exit store switched from strb to 64-bit str, so mprotect(PROT_NONE) on 16 KiB hosts (iOS / Apple Silicon) never shares
 # a host page with BaseFrameState or writable neighbours and deferred async signals such as Mono GC's SIGPWR always trap
-# and deliver (67d0a7341).
+# and deliver (67d0a7341). A guest signal frame that would leave the alternate signal stack is not written and the
+# process gets SIGSEGV, as Linux x86 does: a crash handler faulting on every delivery wrote its frames on below the
+# alternate stack, into the iOS app's own memory (76f14ea0d). Its fault lines name the host library of a fault outside
+# its own code, from the host (b6f6aef25).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -79,7 +82,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=67d0a73419942bc384538da73ca4b6c381aef09a
+COMMIT=b6f6aef25c8677f6545a3348239fb5fbc09af478
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
