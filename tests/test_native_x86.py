@@ -105,6 +105,18 @@ class X86Tests(unittest.TestCase):
         self.assertIn("x87math32: ok", said, said[-3000:])
         self.assertIn("math-exit=0", said, said[-3000:])
 
+    def test_shared_surfaces_stay_live_across_a_renderer_reply(self):
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/surface32; echo surface32-exit=$?",
+                         b"surface32-exit=", timeout=90, env=["FEX_MAXINST=100", "FEX_DISABLEL2CACHE=1"],
+                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272",
+                                   "PINGUIN_NATIVE_IPC_TRACE": "1"})
+        self.assertIn("run for a reply", said, said[-3000:])
+        self.assertIn("surface32: ok", said, said[-3000:])
+        self.assertIn("surface32-exit=0", said, said[-3000:])
+        for size in (930 * 640 * 4, 2360 * 1640 * 4):
+            for prot in (1, 3):
+                self.assertIn(f"bytes {size} prot {prot} mapped result 0", said, said[-3000:])
+
     def test_a_32_bit_program_maps_a_large_file_shared(self):
         # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared
         # mmap of all of it. Tomb Raider's CEF could not, in "Tomb Raider/bin", and aborted. Each word holds its offset.

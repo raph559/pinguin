@@ -633,7 +633,7 @@ class MemoryTests(unittest.TestCase):
         target.write_bytes((BUILD / "guest/low4g").read_bytes())
         target.chmod(0o755)
         result = run_guest(
-            ["/opt/pinguin/low4g"],
+            ["/opt/pinguin/low4g", "shared-16k"],
             timeout=120,
             host_env={"PINGUIN_NATIVE_EMULATE_LOW4G": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384"},
         )

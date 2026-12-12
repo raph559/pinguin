@@ -30,8 +30,27 @@ static void fail(const char *msg) {
     for (;;) {}
 }
 
+static void shared_placement(uint64_t low, long mfd) {
+    // On a 16 KiB host a shared file needs matching address and offset
+    // residues. A neighbour must not occupy the file page's unused bytes.
+    if (sys6(46, mfd, 16384, 0, 0, 0, 0)) fail("shared-size");
+    const int probe = 0x100000;
+    if (sys6(222, 0x601000, 4096, 1, probe | 1, mfd, 0) != -17) fail("shared-reader-retry");
+    if (sys6(222, 0x601000, 4096, 3, probe | 1, mfd, 0) != -17) fail("shared-writer-retry");
+    if (sys6(222, 0x601000, 4096, 3, 0x11, mfd, 0) != -22) fail("shared-fixed");
+    if (sys6(222, 0x601000, 4096, 3, probe | 1, mfd, 4096) != 0x601000) fail("shared-offset");
+    if (sys6(222, 0x600000, 4096, 3, probe | 0x22, -1, 0) != -17) fail("shared-head");
+    if (sys6(222, 0x602000, 4096, 3, probe | 0x22, -1, 0) != -17) fail("shared-tail");
+    if (sys6(222, 0x611000, 4096, 1, probe | 1, mfd, 4096) != 0x611000) fail("shared-alias");
+    *(volatile char *)(low + 0x601000) = 37;
+    if (*(volatile char *)(low + 0x611000) != 37) fail("shared-update");
+    if (sys6(215, 0x601000, 4096, 0, 0, 0, 0)) fail("shared-unmap");
+    if (sys6(222, 0x602000, 4096, 3, probe | 0x22, -1, 0) != 0x602000) fail("shared-reuse");
+    if (sys6(222, 0x600000, 4096, 1, probe | 1, mfd, 0) != -17) fail("shared-neighbour");
+    if (sys6(215, 0x602000, 4096, 0, 0, 0, 0) || sys6(215, 0x611000, 4096, 0, 0, 0, 0)) fail("shared-cleanup");
+}
+
 __attribute__((used, noreturn)) static void start(long *stack) {
-    (void)stack;
     uint64_t low = 0;
     if (sys6(0x4d46, 5, (long)&low, 0, 0, 0, 0) != 0) fail("query");
     if (!low || (low & 0xffffffffull) || (low >> 48)) fail("base");
@@ -109,6 +128,7 @@ __attribute__((used, noreturn)) static void start(long *stack) {
     for (int i = 0; i < 8; i++) host_iov_rx[i] = 0;
     if (sys6(70, mfd, 0x402300, 1, 0, 0, 0) != 8) fail("pwritev");
     if (sys6(69, mfd, 0x402310, 1, 0, 0, 0) != 8) fail("preadv");
+    if (stack[0] > 1) shared_placement(low, mfd);
     sys6(57, mfd, 0, 0, 0, 0, 0);
     for (int i = 0; i < 8; i++)
         if (host_iov_rx[i] != tag[i]) fail("preadv-data");

@@ -5,6 +5,7 @@
 #include "protlog.h"
 #include "fdtable.h"
 #include "host.h"
+#include "ipc_trace.h"
 #include "procs.h"
 #include "linux_abi.h"
 #include "mm.h"
@@ -628,6 +629,11 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     uint64_t size = up(len + head + lead);
     uint64_t lo = addr, hi = up4(addr + len);
     bool copy = !anon && (((offset - head) & (page - 1)) || (simulated && !shared));
+    // FEX places i386 mappings with MAP_FIXED_NOREPLACE probes, moving one
+    // guest page on EEXIST. A file shared at the wrong offset cannot live
+    // here. Even a reader needs the real file to see later frame updates.
+    bool low_probe = in_low && (flags & PINGUIN_MAP_FIXED_NOREPLACE) && page > 4096;
+    if (low_probe && shared && copy) return -PINGUIN_EEXIST;
     // A shared mapping that only reads can be a copy as well (later changes to the file do not show): Java maps the
     // directory of a .jar so, at a 4 KiB offset. Writing, executing, or reserving PROT_NONE to mprotect later cannot,
     // since a private copy would detach from the shared file.
@@ -665,6 +671,18 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     if ((flags & PINGUIN_MAP_FIXED_NOREPLACE) && any_overlap(p, lo, hi)) {
         pthread_mutex_unlock(&p->lock);
         return -PINGUIN_EEXIST;
+    }
+    // The guest range is free, but its edge may share a host page with
+    // another mapping. Never copy a shared file into that neighbour or
+    // put private data into the unused part of a live shared file page.
+    if (low_probe && (lo != start || hi != start + size)) {
+        size_t i = first_after(p, start);
+        for (; i < p->nmaps && p->maps[i].start < start + size; i++) {
+            if ((shared && !anon) || p->maps[i].shm_ino) {
+                pthread_mutex_unlock(&p->lock);
+                return -PINGUIN_EEXIST;
+            }
+        }
     }
     if (fixed && (overlaps_inherited(p, start, start + size) || overlaps_pool(p, start, start + size))) {
         // The range is the frozen parent's memory: replacing it would destroy the parent's data.
@@ -1119,6 +1137,12 @@ SYS(mmap) {
     }
     if (a5 & 4095) { if (f) pinguin_file_unref(f); return -PINGUIN_EINVAL; }
     int64_t r = pinguin_mm_map(p, a0, a1, (int)a2, flags, host_fd, a5);
+    if (pinguin_ipc_trace && f && r != -PINGUIN_EEXIST && a0 < LOW_APERTURE_SIZE && a1 >= (128u << 10) &&
+        (flags & PINGUIN_MAP_FIXED_NOREPLACE) && (flags & PINGUIN_MAP_SHARED) &&
+        __atomic_fetch_add(&p->ipc_shared, 1, __ATOMIC_RELAXED) < 16)
+        pinguin_log(p, "ipc shared: pid %d tid %d bytes %llu prot %d %s result %lld",
+                    p->pid, ctx->thread->tid, (unsigned long long)a1, (int)a2,
+                    r < 0 ? "failed" : "mapped", (long long)(r < 0 ? r : 0));
     if (f && r >= 0 && (a2 & PINGUIN_PROT_EXEC)) pinguin_mm_note_code((uint64_t)r, a1, a5, f->guest_path);
     // Large requests that fail are worth a line: every guest process shares the host's address space (Chromium
     // reserves gigabytes of it), and the failure otherwise only shows as the program's own out-of-memory error.

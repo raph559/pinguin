@@ -92,6 +92,7 @@ struct pinguin_proc {
     } sleeps;
     unsigned ipc_reports;  // sample at most four thread reports with socket waits
     unsigned x11_connections, ipc_kills;  // bound optional connection and signal diagnostics
+    unsigned ipc_shared;  // large low-address shared file placements reported
     int undefined_reports;      // undefined instructions reported (native.c)
     int large_refusals;         // refused large mappings reported (sys_mm.c)
     int exiting;                // set by exit_group: every thread stops at its next exit
