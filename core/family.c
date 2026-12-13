@@ -1534,23 +1534,48 @@ static bool probe_fail(struct probe *pr, const char *test, const char *fmt, ...)
     return false;
 }
 
+// Whether the probe may touch the host page at `at` with `need` (PROT_READ, PROT_WRITE), as the host protects it. On
+// Darwin a protection the host cannot tell fails the probe, which then touches nothing there; on Linux, where it reads
+// /proc/self/maps (qemu's records on the PC), an unknown one is taken as allowed.
+static bool probe_may(uint64_t at, int need) {
+    int prot = pinguin_host_page_protection(at);
+#ifdef __linux__
+    if (prot < 0) return true;
+#endif
+    return prot >= 0 && (prot & need) == need;
+}
+
+static bool probe_denied(struct probe *pr, const char *test, uint64_t at, const char *what) {
+    return probe_fail(pr, test, "cannot %s 0x%llx (host protection %d): not touched", what, (unsigned long long)at,
+                      pinguin_host_page_protection(at));
+}
+
 // Marks pages [from, to) of an area with tag: three words a page (start, middle, end) naming the page and the tag.
-static void probe_fill(struct probe *pr, uint64_t at, int from, int to, uint32_t tag) {
+// false, writing nothing more, at the first page the host does not let it write.
+static bool probe_fill(struct probe *pr, const char *test, uint64_t at, int from, int to, uint32_t tag) {
     for (int i = from; i < to; i++) {
-        uint64_t *w = (uint64_t *)(uintptr_t)(at + (uint64_t)i * pr->page), v = (uint64_t)tag << 32 | (uint32_t)i;
+        uint64_t pg = at + (uint64_t)i * pr->page, v = (uint64_t)tag << 32 | (uint32_t)i;
+        if (!probe_may(pg, PROT_WRITE)) return probe_denied(pr, test, pg, "write");
+        uint64_t *w = (uint64_t *)(uintptr_t)pg;
         w[0] = v;
         w[pr->page / 16] = v;
         w[pr->page / 8 - 1] = v;
     }
+    return true;
 }
 
-// The first page of [from, to) not holding tag, -1 if all do. Reads only where the host says it may.
-static int probe_check(struct probe *pr, uint64_t at, int from, int to, uint32_t tag) {
-    int prot = pinguin_host_page_protection(at);
-    if (prot >= 0 && !(prot & PROT_READ)) return from;
+enum { PROBE_DENIED = -2 };
+
+// The first page of [from, to) not holding tag, -1 if all do; PROBE_DENIED (the failure said) at the first page the
+// host does not let it read.
+static int probe_check(struct probe *pr, const char *test, uint64_t at, int from, int to, uint32_t tag) {
     for (int i = from; i < to; i++) {
-        const uint64_t *w = (const uint64_t *)(uintptr_t)(at + (uint64_t)i * pr->page);
-        uint64_t v = (uint64_t)tag << 32 | (uint32_t)i;
+        uint64_t pg = at + (uint64_t)i * pr->page, v = (uint64_t)tag << 32 | (uint32_t)i;
+        if (!probe_may(pg, PROT_READ)) {
+            probe_denied(pr, test, pg, "read");
+            return PROBE_DENIED;
+        }
+        const uint64_t *w = (const uint64_t *)(uintptr_t)pg;
         if (w[0] != v || w[pr->page / 16] != v || w[pr->page / 8 - 1] != v) return i;
     }
     return -1;
@@ -1610,21 +1635,23 @@ enum { PROBE_PAGES = 32 };
 // Fails the test unless pages [from, to) of the area at `at` hold tag.
 static bool probe_holds(struct probe *pr, const char *test, uint64_t at, int from, int to, uint32_t tag,
                         const char *what) {
-    int bad = probe_check(pr, at, from, to, tag);
-    return bad < 0 || probe_fail(pr, test, "%s (page %d)", what, bad);
+    int bad = probe_check(pr, test, at, from, to, tag);
+    return bad == -1 || (bad != PROBE_DENIED && probe_fail(pr, test, "%s (page %d)", what, bad));
 }
 
 static bool probe_apart(struct probe *pr, const char *test, uint64_t a, uint64_t b, uint32_t base) {
     if (!probe_holds(pr, test, b, 0, PROBE_PAGES, base, "the copy differs")) return false;
-    probe_fill(pr, b, 0, 8, base + 1);   // the copy writes
-    probe_fill(pr, a, 8, 16, base + 2);  // the original writes
+    if (!probe_fill(pr, test, b, 0, 8, base + 1) ||   // the copy writes
+        !probe_fill(pr, test, a, 8, 16, base + 2))    // the original writes
+        return false;
     if (!probe_holds(pr, test, a, 0, 8, base, "the copy's write reached the original") ||
         !probe_holds(pr, test, b, 8, 16, base, "the original's write reached the copy") ||
         !probe_holds(pr, test, a, 8, 16, base + 2, "the original lost its write") ||
         !probe_holds(pr, test, b, 0, 8, base + 1, "the copy lost its write"))
         return false;
-    probe_fill(pr, a, 0, 8, base + 3);    // over pages the copy wrote
-    probe_fill(pr, b, 16, 24, base + 4);  // pages nobody wrote yet
+    if (!probe_fill(pr, test, a, 0, 8, base + 3) ||   // over pages the copy wrote
+        !probe_fill(pr, test, b, 16, 24, base + 4))   // pages nobody wrote yet
+        return false;
     return probe_holds(pr, test, b, 0, 8, base + 1, "a later write reached the copy") &&
            probe_holds(pr, test, a, 16, 24, base, "a later write reached the original") &&
            probe_holds(pr, test, a, 24, PROBE_PAGES, base, "pages nobody wrote changed in the original") &&
@@ -1636,10 +1663,8 @@ static void probe_copies(struct probe *pr) {
     int file = -1, fd = -1;
     // Anonymous memory.
     uint64_t a = probe_map(len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1), b = 0;
-    if (a) {
-        probe_fill(pr, a, 0, PROBE_PAGES, 10);
+    if (a && probe_fill(pr, "anonymous copies", a, 0, PROBE_PAGES, 10))
         b = probe_copy(pr, a, len, PROT_READ | PROT_WRITE, &file);
-    }
     if (!a || !b) probe_fail(pr, "anonymous copies", "no copy (%d)", errno);
     else if (probe_apart(pr, "anonymous copies", a, b, 10))
         probe_say(pr, "anonymous copies: ok, writes stay apart both ways (%d pages)", PROBE_PAGES);
@@ -1650,10 +1675,8 @@ static void probe_copies(struct probe *pr) {
     fd = probe_file(len);
     a = fd >= 0 ? probe_map(len, PROT_READ | PROT_WRITE, MAP_SHARED, fd) : 0;
     b = 0;
-    if (a) {
-        probe_fill(pr, a, 0, PROBE_PAGES, 20);
+    if (a && probe_fill(pr, "copies of shared file memory", a, 0, PROBE_PAGES, 20))
         b = probe_copy(pr, a, len, PROT_READ | PROT_WRITE, &file);
-    }
     if (!a || !b) {
         probe_fail(pr, "copies of shared file memory", "no copy (%d)", errno);
     } else if (probe_apart(pr, "copies of shared file memory", a, b, 20)) {
@@ -1680,16 +1703,16 @@ static void probe_copies(struct probe *pr) {
     if (fd >= 0) {
         uint64_t buf = probe_map(len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1);
         if (buf) {
-            probe_fill(pr, buf, 0, PROBE_PAGES, 30);
             uint64_t copied = 0;
-            if (write_all(fd, 0, buf, buf + len, &copied)) a = probe_map(len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd);
+            if (probe_fill(pr, "copies of private file memory", buf, 0, PROBE_PAGES, 30) &&
+                write_all(fd, 0, buf, buf + len, &copied))
+                a = probe_map(len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd);
             munmap((void *)(uintptr_t)buf, len);
         }
     }
-    if (a) {
-        probe_fill(pr, a, PROBE_PAGES - 4, PROBE_PAGES, 30);  // written before the copy: the same bytes, now private
+    // Written before the copy: the same bytes, now private.
+    if (a && probe_fill(pr, "copies of private file memory", a, PROBE_PAGES - 4, PROBE_PAGES, 30))
         b = probe_copy(pr, a, len, PROT_READ | PROT_WRITE, &file);
-    }
     if (!a || !b) probe_fail(pr, "copies of private file memory", "no copy (%d)", errno);
     else if (probe_apart(pr, "copies of private file memory", a, b, 30))
         probe_say(pr, "copies of private file memory: ok, writes stay apart both ways");
@@ -1700,12 +1723,20 @@ static void probe_copies(struct probe *pr) {
 }
 
 // None of what a member wrote stays where its view was moved from: the source is reserved (Darwin), or shows what was
-// there before (Linux: nothing, or the file a private view maps).
-static bool probe_vacated(struct probe *pr, uint64_t at, const uint32_t *tags) {
-    int prot = pinguin_host_page_protection(at);
-    if (prot >= 0 && !(prot & PROT_READ)) return true;
-    for (int i = 0; i < PROBE_PAGES; i++)
-        if (tags[i] >= 50 && probe_check(pr, at, i, i + 1, tags[i]) < 0) return false;
+// there before (Linux: nothing, or the file a private view maps). Only pages the host says are readable are read; on
+// Darwin a page whose protection it cannot tell fails the probe unread.
+static bool probe_vacated(struct probe *pr, const char *test, uint64_t at, const uint32_t *tags) {
+    for (int i = 0; i < PROBE_PAGES; i++) {
+        uint64_t pg = at + (uint64_t)i * pr->page;
+        int prot = pinguin_host_page_protection(pg);
+#ifndef __linux__
+        if (prot < 0) return probe_fail(pr, test, "the host cannot tell the protection of a moved-from page: not read");
+#endif
+        if ((prot >= 0 && !(prot & PROT_READ)) || tags[i] < 50) continue;
+        const uint64_t *w = (const uint64_t *)(uintptr_t)pg;
+        if (w[0] == ((uint64_t)tags[i] << 32 | (uint32_t)i))
+            return probe_fail(pr, test, "a member's writes stayed where its view was (page %d)", i);
+    }
     return true;
 }
 
@@ -1716,15 +1747,13 @@ static void probe_moves(struct probe *pr) {
     uint64_t len = PROBE_PAGES * pr->page;
     int file = -1;
     uint64_t place = probe_map(len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1), other = 0, aside = 0;
-    if (place) {
-        probe_fill(pr, place, 0, PROBE_PAGES, 40);
+    if (place && probe_fill(pr, test, place, 0, PROBE_PAGES, 40)) {
         other = probe_copy(pr, place, len, PROT_READ | PROT_WRITE, &file);  // the second member's view, aside
         aside = probe_map(len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1);  // where the first's goes when out
     }
     if (!place || !other || !aside) {
         probe_fail(pr, test, "no views (%d)", errno);
-    } else {
-        probe_fill(pr, other, 0, PROBE_PAGES, 41);
+    } else if (probe_fill(pr, test, other, 0, PROBE_PAGES, 41)) {
         uint32_t tag[2][PROBE_PAGES];  // what each member's view holds, page by page
         for (int i = 0; i < PROBE_PAGES; i++) tag[0][i] = 40, tag[1][i] = 41;
         int live = 0;
@@ -1741,19 +1770,23 @@ static void probe_moves(struct probe *pr) {
                 break;
             }
             live = !live;
-            if (!probe_vacated(pr, in, tag[live]))
-                ok = probe_fail(pr, test, "switch %d: a member's writes stayed where its view was", k);
+            ok = probe_vacated(pr, test, in, tag[live]);
             for (int i = 0; ok && i < PROBE_PAGES; i++) {
-                if (probe_check(pr, place, i, i + 1, tag[live][i]) >= 0)
+                int here = probe_check(pr, test, place, i, i + 1, tag[live][i]);
+                int there = here == -1 ? probe_check(pr, test, out, i, i + 1, tag[!live][i]) : -1;
+                if (here == PROBE_DENIED || there == PROBE_DENIED)
+                    ok = false;
+                else if (here >= 0)
                     ok = probe_fail(pr, test, "switch %d: page %d of the member in place is not its own", k, i);
-                else if (probe_check(pr, out, i, i + 1, tag[!live][i]) >= 0)
+                else if (there >= 0)
                     ok = probe_fail(pr, test, "switch %d: page %d of the member aside is not its own", k, i);
             }
-            int w = k % PROBE_PAGES;  // the member in place writes; the other's view aside writes too
-            probe_fill(pr, place, w, w + 1, 50 + (uint32_t)k);
+            // The member in place writes, and the other's view aside.
+            int w = k % PROBE_PAGES, v = (w + 5) % PROBE_PAGES;
+            ok = ok && probe_fill(pr, test, place, w, w + 1, 50 + (uint32_t)k) &&
+                 probe_fill(pr, test, out, v, v + 1, 80 + (uint32_t)k);
             tag[live][w] = 50 + (uint32_t)k;
-            probe_fill(pr, out, (w + 5) % PROBE_PAGES, (w + 5) % PROBE_PAGES + 1, 80 + (uint32_t)k);
-            tag[!live][(w + 5) % PROBE_PAGES] = 80 + (uint32_t)k;
+            tag[!live][v] = 80 + (uint32_t)k;
         }
         if (ok)
             probe_say(pr, "moves: ok, %d switches of two members' views, each kept its own writes; a moved-from range "
@@ -1778,6 +1811,8 @@ static void probe_release(struct probe *pr) {
     }
     if (!a || !b) {
         probe_fail(pr, test, "no copy (%d)", errno);
+    } else if (!probe_may(b, PROT_WRITE) || !probe_may(b + half - pr->page, PROT_WRITE)) {
+        probe_denied(pr, test, b, "write");
     } else {
         memset((void *)(uintptr_t)b, 0xa5, half);  // the copy writes half of it
         uint64_t used = pinguin_host_footprint();
@@ -1847,7 +1882,9 @@ static void probe_cost(struct probe *pr) {
         sum += t;
         if (t > longest) longest = t;
     }
-    if (ok && *(const unsigned char *)(uintptr_t)place[NREG - 1] != NREG)
+    if (ok && !probe_may(place[NREG - 1], PROT_READ))
+        ok = probe_denied(pr, test, place[NREG - 1], "read");
+    else if (ok && *(const unsigned char *)(uintptr_t)place[NREG - 1] != NREG)
         ok = probe_fail(pr, test, "a region lost its bytes after the switches");
     if (ok)
         probe_say(pr, "cost: %d regions, %llu MiB (%llu MiB written): copies in %.1f ms; a switch (%d moves, %d "
