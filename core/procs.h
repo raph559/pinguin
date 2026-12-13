@@ -19,9 +19,6 @@ struct pinguin_fork_wait {
     struct pinguin_thread *thread;
     struct pinguin_file *reader;  // a direct read's file; a poll rescans its own set instead
     struct pinguin_fork_wait *outer;
-    int count, rescans;
-    struct { int fd; uint64_t serial; } streams[4];  // the parent's, by open file identity
-    uint64_t wake_ns;  // when the parent's sleep ends (CLOCK_MONOTONIC), 0 if it does not sleep
     // A poll's interests, as pinguin_poll_check reads them: a turn thread parked in its wait is answered through these.
     struct pinguin_fork_reader *(*readers)(struct pinguin_proc *, void *, bool parent_only);
     void *readers_arg;
@@ -35,7 +32,6 @@ struct pinguin_fork_reader {
     struct pinguin_file *file;
     struct pinguin_fork_reader *next;
     struct pinguin_thread *waiter;  // direct blocking read, never a timed poll
-    struct pinguin_fork_wait *wait;  // the child's wait, for the parent's server streams
     int fd;
 };
 // The one fork child that borrows p's memory, when p's thread running its reply turn may change p's mappings while
@@ -46,6 +42,8 @@ uint64_t pinguin_fork_saved_from(struct pinguin_proc *p, uint64_t start, uint64_
 // Ends the caller's reply turn for good, before a change to memory its child still uses. A thread started in the turn
 // leaves it instead and waits until the child no longer borrows the memory.
 void pinguin_fork_turn_end(pinguin_ctx *ctx, const char *what);
+// Whether t's current call waits for something another thread or process does, rather than working.
+bool pinguin_thread_in_wait(const struct pinguin_thread *t);
 // Whether t runs on memory its fork child borrows: the forking thread in a turn, or a thread started in one.
 bool pinguin_fork_on_turn(const struct pinguin_thread *t);
 // Marks t, about to start, as a thread of the caller's turn.

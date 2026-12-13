@@ -342,6 +342,7 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         }
         uint64_t began = now_ns();
         ctx->thread->syscall_began_ns = began;
+        if (began - ctx->thread->wait_ended_ns > 1000000u) ctx->thread->wait_since_ns = began;
         ctx->thread->in_syscall = (int)nr + 1;
         long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
         uint64_t took = now_ns() - began;
@@ -369,6 +370,7 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         // The handler has read the path unless it answered EFAULT.
         if (path_call(nr) && args[1] && r != -PINGUIN_EFAULT && *(const char *)(uintptr_t)args[1])
             pinguin_syscall_note_path((const char *)(uintptr_t)args[1], r);
+        ctx->thread->wait_ended_ns = pinguin_thread_in_wait(ctx->thread) ? now_ns() : 0;
         ctx->thread->in_syscall = 0;
         ctx->thread->turn_wake_ns = 0;
         ctx->thread->syscall_interrupted = r == -PINGUIN_EINTR && nr != 139 && nr != 133;

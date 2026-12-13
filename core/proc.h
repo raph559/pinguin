@@ -121,6 +121,14 @@ struct pinguin_proc {
     bool turn_reply_ready;  // a turn thread made a reply readable for the child: the turn may end
     uint64_t turn_seq;      // counts the turns given back, so a turn thread's note belongs to the turn it saw
     bool turn_paused;       // a sibling forked in the turn runs: the turn's threads stay parked meanwhile
+    // What the parent waits for while its fork child borrows its memory, noted as each reply turn ends: streams another
+    // process can answer, by open file identity, and when a sleep or timed wait of its ends (CLOCK_MONOTONIC). Any wait
+    // of the child lends the parent a turn once one is due (procs.c).
+    struct {
+        int count, rescans;
+        struct { int fd; uint64_t serial; } streams[8];
+        uint64_t wake_ns;
+    } turn_note;
     // Host ranges this process unmapped during a reply turn while its fork child still ran on them (sys_mm.c): they
     // go once the child stops borrowing. Under lock.
     struct pinguin_range *turn_dropped;
@@ -186,6 +194,9 @@ struct pinguin_thread {
     uint32_t recent_calls_at;
     // When the system call it is in began, and the start of the last long wait the thread report named (core/syscall.c).
     uint64_t syscall_began_ns, long_wait_told;
+    // When the thread's current run of waits began and when its last wait ended (CLOCK_MONOTONIC ns): one wait going
+    // straight into another, as Python waiting for its GIL in 5 ms steps, counts from the first (procs.c).
+    uint64_t wait_since_ns, wait_ended_ns;
     struct pinguin_ppoll_trace ppoll_trace;  // host copy while fork switches the guest's pages
     uint64_t born_ns;       // when pinguin_thread_new made it, for the line its end writes
     // A nice value of its own (setpriority on this thread: who 0, or its tid), which its process's does not change, as

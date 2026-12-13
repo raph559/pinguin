@@ -254,7 +254,9 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
             bool relay = !waiting_on_parent && pinguin_fork_can_relay(PROC(ctx), f);
             if (relay) pinguin_log(PROC(ctx), "fork: pid %d waits on a socket shared with parent %d",
                                    PROC(ctx)->pid, PROC(ctx)->frozen_parent->pid);
-            if ((waiting_on_parent || relay) && pinguin_fork_read(ctx, f)) continue;
+            // The first turn is the parent's fork() returning: offered at the child's first blocking wait, whatever it
+            // waits for.
+            if ((waiting_on_parent || relay || !PROC(ctx)->gave_turn) && pinguin_fork_read(ctx, f)) continue;
         }
         if (ctx && pinguin_fork_lend_turn(ctx)) continue;
         int r = (f->fifo_end || waiting_on_parent) && pinguin_wait_interrupted ?
@@ -298,7 +300,8 @@ static ssize_t file_read_impl(pinguin_ctx *ctx, struct pinguin_file *f, void *bu
         if (!nonblock && len > 0 && (ctx->thread->in_fork_turn || PROC(ctx)->frozen_parent) &&
             !pinguin_pipe_poll(f->pipe, false)) {
             if (ctx->thread->in_fork_turn) pinguin_fork_yield_read(ctx, f);
-            else if (pinguin_fork_has_writer(PROC(ctx)->frozen_parent, f) && pinguin_fork_read(ctx, f)) {
+            else if ((pinguin_fork_has_writer(PROC(ctx)->frozen_parent, f) || !PROC(ctx)->gave_turn) &&
+                     pinguin_fork_read(ctx, f)) {
                 // The parent can cancel the child instead of writing a reply.
                 int interrupted = pinguin_signal_interrupt_check();
                 if (interrupted) return interrupted;
