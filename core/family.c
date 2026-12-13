@@ -603,26 +603,34 @@ static void pool_switch(struct pinguin_family *F, struct region *g, int s) {
 static void reprotect(const struct pinguin_proc *m, uint64_t start, uint64_t end) {
     uint64_t page = pinguin_mm_page(), pending = UINT64_MAX;  // a host page more maps may still share, and its access
     int pending_prot = 0;
+    bool pending_kept = false;  // it holds code FEX protects: unwritable whatever its neighbours (as page_holds)
+#define FLUSH() mprotect((void *)(uintptr_t)pending, page, pending_kept ? pending_prot & ~PROT_WRITE : pending_prot)
     for (size_t i = 0; i < m->nmaps; i++) {
         const struct pinguin_mapping *map = &m->maps[i];
         uint64_t a = map->start > start ? map->start : start, b = map->end < end ? map->end : end;
         if (a >= b) continue;
         int prot = host_prot(map->prot);
+        bool kept = pinguin_mm_keeps_unwritable(m, map);
         uint64_t first = a & ~(page - 1), last = (b - 1) & ~(page - 1);
         if (first == pending) {
             pending_prot |= prot;
+            pending_kept |= kept;
         } else {
-            if (pending != UINT64_MAX) mprotect((void *)(uintptr_t)pending, page, pending_prot);
+            if (pending != UINT64_MAX) FLUSH();
             pending = first;
             pending_prot = prot;
+            pending_kept = kept;
         }
         if (last == first) continue;
-        mprotect((void *)(uintptr_t)pending, page, pending_prot);  // no later map reaches back into it
-        if (first + page < last) mprotect((void *)(uintptr_t)(first + page), last - first - page, prot);
+        FLUSH();  // no later map reaches back into it
+        if (first + page < last)
+            mprotect((void *)(uintptr_t)(first + page), last - first - page, kept ? prot & ~PROT_WRITE : prot);
         pending = last;
         pending_prot = prot;
+        pending_kept = kept;
     }
-    if (pending != UINT64_MAX) mprotect((void *)(uintptr_t)pending, page, pending_prot);
+    if (pending != UINT64_MAX) FLUSH();
+#undef FLUSH
 }
 
 // Puts member s's views in place (caller holds F->lock; no thread holds the memory).

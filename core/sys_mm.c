@@ -633,6 +633,10 @@ static bool reports_neighbours(const struct pinguin_proc *p) {
 
 static bool tracked(const struct pinguin_mapping *m) { return m->wx && m->prot == PINGUIN_PROT_READ; }
 
+bool pinguin_mm_keeps_unwritable(const struct pinguin_proc *p, const struct pinguin_mapping *m) {
+    return tracked(m) && reports_neighbours(p);
+}
+
 uint64_t pinguin_mm_write_fault_address(struct pinguin_proc *p, uint64_t addr) {
     // Called while a fault is handled: never wait for the lock. Left alone, the address is the real one, FEX
     // unprotects its page, and the write faults again.

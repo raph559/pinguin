@@ -48,6 +48,10 @@ uint64_t pinguin_mm_write_fault_address(struct pinguin_proc *p, uint64_t addr);
 bool pinguin_mm_neighbour_write(struct pinguin_proc *p, uint64_t addr, uint64_t len, const void *data, bool release);
 // Releases an old map table after it has been detached from p, leaving inherited mappings alone.
 void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count);
+// Whether a host page holding m stays unwritable for p whatever else it holds: code FEX protects to see it written,
+// beside writable data whose writes are then made for it (core/sys_mm.c, page_holds).
+struct pinguin_mapping;
+bool pinguin_mm_keeps_unwritable(const struct pinguin_proc *p, const struct pinguin_mapping *m);
 // Gives back host pages [start, start + len) of p's that nothing else uses: inside its low 4 GiB aperture or its
 // break's room they become inaccessible and stay reserved, elsewhere they are unmapped.
 void pinguin_mm_release_host(struct pinguin_proc *p, uint64_t start, uint64_t len);
