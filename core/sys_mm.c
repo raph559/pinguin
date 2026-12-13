@@ -1616,7 +1616,6 @@ SYS(madvise) {
     uint64_t start = pinguin_mm_low_to_host(p, a0), end = up4(start + a1), lo = 0, hi = 0;
     atomic_fetch_add_explicit(&pinguin_stats.madvise_asked, end - start, memory_order_relaxed);
     pthread_mutex_lock(&p->lock);
-    forget_dormant(p, start, end);  // fresh pages replace the view there
     // Discard changes bytes, not the guest layout. During a reply the child's writable bytes are
     // saved, including sparse holes. A non-writable range has no such copy: wait before touching it.
     if (pinguin_fork_on_turn(ctx->thread)) {
@@ -1643,6 +1642,7 @@ SYS(madvise) {
             if (!in_file && mmap((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot),
                                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
                 int err = HOSTERR();
+                forget_dormant(p, start, end);  // part of it may be fresh pages already
                 pthread_mutex_unlock(&p->lock);
                 return err;
             }
@@ -1659,6 +1659,9 @@ SYS(madvise) {
         if (!hi || s < lo) lo = s;
         if (e > hi) hi = e;
     }
+    // Fresh pages replaced a view kept from p's last family there: after, so that a family ending meanwhile (on
+    // another thread) cannot keep the old view.
+    if (hi) forget_dormant(p, lo, hi);
     pthread_mutex_unlock(&p->lock);
     // The contents changed: translations of them are stale, and their write protection is gone.
     if (hi) pinguin_watch_range_changed(lo, hi, true, 0);

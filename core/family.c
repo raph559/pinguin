@@ -80,6 +80,7 @@ struct pinguin_family {
     struct { uint64_t start, end; int slot; } *holes;
     size_t nholes, holes_cap;
     int files[MAX_FILES];
+    bool adopted[MAX_FILES];  // kept from the family before, holding what other views no longer use: never grown
     int nfiles;
     uint64_t switches, switch_ns, moves, pool_bytes, copied, reused, forks, longest_wait_ns;
 };
@@ -140,7 +141,14 @@ static int add_file(struct pinguin_family *F) {
     int fd = memfd();
     if (fd < 0) return -1;
     F->files[F->nfiles] = fd;
+    F->adopted[F->nfiles] = false;
     return F->nfiles++;
+}
+
+// The file new memory goes at the end of: the last one made, never one kept from the family before (its dead parts
+// would live as long as its live ones).
+static int growing_file(struct pinguin_family *F) {
+    return F->nfiles && !F->adopted[F->nfiles - 1] ? F->nfiles - 1 : add_file(F);
 }
 
 static bool write_all(int fd, uint64_t off, uint64_t from, uint64_t to, uint64_t *copied) {
@@ -279,6 +287,8 @@ struct pinguin_dormant {
     struct { uint64_t start, len, off; int file; } *v;  // len 0: the range changed since
     int fds[MAX_FILES];                                  // -1: not kept, or given to the new family
     int taken[MAX_FILES];                                // the file's index in the new family, -1 if not given yet
+    uint64_t reused[MAX_FILES];                          // what the coming fork would reuse of each file
+    bool refused[MAX_FILES];                             // mostly what nothing uses any more: copied afresh instead
 };
 
 static void drop_dormant(struct pinguin_proc *p) {
@@ -302,9 +312,23 @@ void pinguin_family_forget_dormant(struct pinguin_proc *p, uint64_t start, uint6
 static ssize_t find_dormant(const struct pinguin_proc *p, uint64_t start, uint64_t end) {
     const struct pinguin_dormant *d = p->family_dormant;
     for (size_t i = 0; d && i < d->n; i++)
-        if (d->v[i].len && d->v[i].start == start && d->v[i].len == end - start) return (ssize_t)i;
+        if (d->v[i].len && d->v[i].start == start && d->v[i].len == end - start && !d->refused[d->v[i].file])
+            return (ssize_t)i;
     return -1;
 }
+
+static bool tally_dormant(struct pinguin_family *F, uint64_t start, uint64_t end, void *arg) {
+    (void)F;
+    struct pinguin_proc *p = arg;
+    ssize_t i = find_dormant(p, start, end);
+    if (i >= 0) p->family_dormant->reused[p->family_dormant->v[i].file] += end - start;
+    return true;
+}
+
+// A file of the family before is taken only if at least half of it would be used again: what nothing uses any more
+// stays in it as long as it lives.
+static void choose_dormant(struct pinguin_family *F, struct pinguin_proc *p, const struct pinguin_mapping *maps,
+                           size_t nmaps);
 
 // The dormant view of exactly [start, end), its file given to F: the file's index in F, -1 if none.
 static int take_dormant(struct pinguin_family *F, struct pinguin_proc *p, uint64_t start, uint64_t end, uint64_t *off) {
@@ -315,6 +339,7 @@ static int take_dormant(struct pinguin_family *F, struct pinguin_proc *p, uint64
     if (d->taken[k] < 0) {
         if (F->nfiles == MAX_FILES || d->fds[k] < 0) return -1;
         F->files[F->nfiles] = d->fds[k];
+        F->adopted[F->nfiles] = true;
         d->fds[k] = -1;
         d->taken[k] = F->nfiles++;
     }
@@ -387,7 +412,7 @@ static bool new_region(struct pinguin_family *F, const struct pinguin_mapping *m
         F->reused += len;
         return true;
     }
-    int file = F->nfiles ? F->nfiles - 1 : add_file(F);
+    int file = growing_file(F);
     if (file < 0) { F->nr--; return false; }
     uint64_t off = file_end(F, file);
     if (off > (1ull << 40)) {  // a file per terabyte of address space
@@ -631,6 +656,19 @@ static bool cut_common(struct pinguin_family *F, uint64_t start, uint64_t end) {
 
 static void dissolve(struct pinguin_family *F);
 
+static void choose_dormant(struct pinguin_family *F, struct pinguin_proc *p, const struct pinguin_mapping *maps,
+                           size_t nmaps) {
+    struct pinguin_dormant *d = p->family_dormant;
+    if (!d) return;
+    for (size_t i = 0; i < nmaps; i++)
+        if (shareable(&maps[i]) && !maps[i].pool) uncovered(F, maps[i].start, maps[i].end, tally_dormant, p);
+    for (int k = 0; k < MAX_FILES; k++) {
+        if (d->fds[k] < 0) continue;
+        off_t size = lseek(d->fds[k], 0, SEEK_END);
+        d->refused[k] = size > 0 && d->reused[k] * 2 < (uint64_t)size;
+    }
+}
+
 bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
     // p's mappings as they are (its other threads are stopped): the family's lock is never taken before p's.
     pthread_mutex_lock(&p->lock);
@@ -664,6 +702,7 @@ bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
     for (int s = 0; s < MAX_MEMBERS && cs < 0; s++)
         if (!F->member[s]) cs = s;
     bool ok = cs >= 0 && F->live == ps;
+    if (ok) choose_dormant(F, p, maps, nmaps);
     // Only new storage competes with the app for headroom: check before copying anything.
     uint64_t need = 0;
     for (size_t i = 0; ok && i < F->nr; i++) {
@@ -1076,7 +1115,7 @@ void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, b
         // One host mapping for all until now: every member that has it gets a view of what it holds. Its pages may
         // be inaccessible (a heap's reservation): readable for the copy, which no other member can watch (p holds the
         // memory).
-        int hp = host_prot(old_prot), file = F->nfiles ? F->nfiles - 1 : add_file(F);
+        int hp = host_prot(old_prot), file = growing_file(F);
         uint64_t off = file >= 0 ? file_end(F, file) : 0, copied = 0;
         struct region *g = file >= 0 ? add_region(F) : NULL;
         mprotect((void *)(uintptr_t)a, b - a, PROT_READ);
