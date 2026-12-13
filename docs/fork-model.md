@@ -192,7 +192,27 @@ and moved:
 Views kept for the next fork (cc727f4) and their files (4dd2900) are Linux's answer to the cost of the copy into the
 file; with copy-on-write duplicates the next fork costs the remap only, and nothing needs keeping.
 
-To prove on a device before turning it on (pinguin_family_enabled stays off on Darwin until then):
+The probe (core/family.c) checks these on pages of its own before anything relies on them: copy-on-write copies of
+anonymous memory, of shared file memory (the layer's memory files) and of private file memory, written on both sides
+before and after the other; twenty switches of two members' views, each writing between moves, and that a moved-from
+range keeps none of what was written there; what a copy costs the process and that unmapping gives it back; copies and
+switches over 120 regions laid out like window32's family. It writes "PINGUIN family probe: ..." lines to the session
+log and does not claim anything about compressed or swapped pages, which it cannot make happen. On the PC it passes
+in 0.3-0.4 s at 4 and 16 KiB; a switch of the 120 regions takes about 1 ms there, against 30-40 ms for the real
+family's switches, whose time goes elsewhere than in moves.
+
+One build serves both steps on a device:
+
+| Environment | What happens |
+|---|---|
+| neither variable | nothing changes |
+| PINGUIN_NATIVE_FAMILY_PROBE=1 | the probe runs at the start of the first program and only reports |
+| PINGUIN_NATIVE_FAMILY=1 | on Darwin the probe runs first; a family forms only if it passed, else the failure is logged and forks keep the reply turns |
+| PINGUIN_NATIVE_FAMILY_PROBE=require (or fail, which forces the failure) | the same rule on any host, to check the way back on the PC |
+
+pinguin_native_family_probe(log_fd) runs it from the host app; pinguin-linux --family-probe on the PC.
+
+To prove on a device before turning it on by default:
 - copy=TRUE duplicates of ranges backed by the layer's memory files (core/filemem.c) and of anonymous memory keep
   copy-on-write semantics both ways, including pages compressed or swapped;
 - a copy=FALSE remap followed by a reservation over the source leaves exactly one owner of the pages, and the

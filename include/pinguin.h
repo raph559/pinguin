@@ -24,6 +24,11 @@ int pinguin_native_run(const pinguin_native_config *cfg);
 // calls return the first's result.
 int pinguin_native_prepare(size_t jit_bytes);
 
+// Checks the host primitives that processes forked without exec need side by side (core/family.c), on pages of its
+// own, and writes each result to log_fd as "PINGUIN family probe: ..." lines. Returns 0 if all passed, 1 if not. Once
+// per engine: later calls return the first result. Changes nothing else.
+int pinguin_native_family_probe(int log_fd);
+
 // Connects to the guest AF_UNIX stream socket bound at guest_path (absolute, no symlinks).
 // Returns a host socket fd, or -1 with errno set while nothing listens there.
 int pinguin_native_connect_unix(const char *guest_path);

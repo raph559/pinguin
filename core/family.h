@@ -55,5 +55,13 @@ void pinguin_family_unplaced(struct pinguin_proc *p, uint64_t start, uint64_t en
 void pinguin_family_forget_dormant(struct pinguin_proc *p, uint64_t start, uint64_t end);
 // p execs or ends: the views kept from its last family go.
 void pinguin_family_drop_dormant(struct pinguin_proc *p);
+// Checks, on pages of its own, the host primitives a family relies on: copy-on-write copies of anonymous, shared-file
+// and private-file memory written both ways, successive moves of two members' views and who owns what after them,
+// release, and the cost of copies and switches over a topology like a 32-bit game's. Logs each result through p
+// (stderr without one) and returns whether all passed. Runs once per engine; later calls return the first result.
+bool pinguin_family_probe(struct pinguin_proc *p);
+// At the start of the engine's first program: the probe when PINGUIN_NATIVE_FAMILY_PROBE=1 asks for it, and on Darwin
+// when PINGUIN_NATIVE_FAMILY=1 asks for a family (which it then allows only if the probe passed).
+void pinguin_family_startup(struct pinguin_proc *p);
 // Where c's byte at addr is now: in its view aside while another member's is in place (a fork writing the child's tid).
 uint64_t pinguin_family_address_in(struct pinguin_proc *c, uint64_t addr);

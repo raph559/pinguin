@@ -87,6 +87,9 @@ bool pinguin_host_move_pages(uint64_t from, uint64_t to, uint64_t len);
 // A copy-on-write duplicate of [from, from + len), whole host pages, at a new address: the kernel's fork semantics for
 // one range. 0 where the host has none (Linux) or refused. Darwin: mach_vm_remap with copy.
 uint64_t pinguin_host_copy_pages(uint64_t from, uint64_t len);
+// The memory the system counts against the process now, in bytes (Darwin: its footprint, compressed pages included;
+// Linux: its resident set). 0 where the host cannot tell.
+uint64_t pinguin_host_footprint(void);
 // The protection (PROT_* bits) the host has on the page at addr, or -1 where it cannot tell. For crash logs.
 int pinguin_host_page_protection(uint64_t addr);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.

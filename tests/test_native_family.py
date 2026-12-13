@@ -1,8 +1,9 @@
 """Processes forked without exec running side by side (core/family.c, PINGUIN_NATIVE_FAMILY=1)."""
 import os
+import subprocess
 import unittest
 
-from native_helpers import BUILD, ROOT, build, run_guest
+from native_helpers import BUILD, QEMU, ROOT, SYSROOT, build, run_guest
 
 FAMILY = {"PINGUIN_NATIVE_FAMILY": "1"}
 
@@ -94,6 +95,40 @@ class FamilyTests(unittest.TestCase):
                 self.assertIn(b"waits and no guest thread can run", result.stderr)
                 self.assertNotIn(b"threads holding the memory", result.stderr)
                 self.assertNotIn(b"without holding its memory", result.stderr)
+
+    def test_the_probe_checks_copies_moves_release_and_cost(self):
+        # pinguin-linux --family-probe: the host primitives a family needs, on pages of the probe's own.
+        for page in page_sizes():
+            with self.subTest(page=page):
+                engine = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux")]
+                result = subprocess.run([*engine, "--family-probe"], capture_output=True, timeout=300,
+                                        env={**os.environ, "PINGUIN_NATIVE_PAGE_SIZE": page})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for line in (b"anonymous copies: ok", b"copies of shared file memory: ok",
+                             b"copies of private file memory: ok", b"moves: ok", b"release: ok", b"cost: 120 regions",
+                             b"compressed or swapped pages: not observed", b"family probe: passed"):
+                    self.assertIn(line, result.stderr)
+
+    def test_the_probe_runs_only_when_asked_and_its_failure_keeps_reply_turns(self):
+        # Nothing unless asked; asked, it reports at the start of the first program. Required (as Darwin always does)
+        # and failed, no family forms: the forks run in reply turns as before, and the program still works.
+        install("famreuse")
+        page = page_sizes()[-1]
+        quiet = run_guest(["/opt/pinguin/famreuse"], timeout=300, host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
+        self.assertEqual(quiet.returncode, 0, quiet.stderr)
+        self.assertNotIn(b"family probe", quiet.stderr)
+        required = run_guest(["/opt/pinguin/famreuse"], timeout=300,
+                             host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page,
+                                       "PINGUIN_NATIVE_FAMILY_PROBE": "require"})
+        self.assertEqual(required.returncode, 0, required.stderr)
+        self.assertIn(b"family probe: passed", required.stderr)
+        self.assertIn(b"alone again after", required.stderr)
+        failed = run_guest(["/opt/pinguin/famreuse"], timeout=300,
+                           host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page, "PINGUIN_NATIVE_FAMILY_PROBE": "fail"})
+        self.assertEqual(failed.returncode, 0, failed.stderr)
+        self.assertIn(b"famreuse ok", failed.stdout)
+        self.assertIn(b"family probe: failed (PINGUIN_NATIVE_FAMILY_PROBE=fail)", failed.stderr)
+        self.assertNotIn(b"alone again after", failed.stderr)
 
     def test_a_zygote_keeps_two_renderers_answering(self):
         # Garry's Mod's browser chain: the first renderer still answers once the second runs, and both end cleanly.

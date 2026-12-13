@@ -901,6 +901,13 @@ static kern_return_t region_info(mach_vm_address_t *at, mach_vm_size_t *size, vm
     return result;
 }
 
+uint64_t pinguin_host_footprint(void) {
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) != KERN_SUCCESS) return 0;
+    return vm.phys_footprint;
+}
+
 bool pinguin_host_move_pages(uint64_t from, uint64_t to, uint64_t len) {
     mach_vm_address_t at = to;
     vm_prot_t cur, max;

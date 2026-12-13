@@ -364,6 +364,11 @@ static int initialize(size_t jit_bytes) {
 
 int pinguin_native_prepare(size_t jit_bytes) { return initialize(jit_bytes); }
 
+int pinguin_native_family_probe(int log_fd) {
+    struct pinguin_proc logger = {.log_fd = log_fd};
+    return pinguin_family_probe(log_fd >= 0 ? &logger : NULL) ? 0 : 1;
+}
+
 int pinguin_native_run(const pinguin_native_config *cfg) {
     if (initialize(cfg->jit_bytes)) return 127 << 8;
     pinguin_mm_keep_spare_low();
@@ -377,6 +382,7 @@ int pinguin_native_run(const pinguin_native_config *cfg) {
         static atomic_bool announced;
         if (!atomic_exchange(&announced, true)) pinguin_log(p, "ipc trace: enabled");
     }
+    pinguin_family_startup(p);  // nothing unless PINGUIN_NATIVE_FAMILY_PROBE or a family on Darwin asks for it
     p->ppid = 1;
     p->root_fd = open(cfg->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (!realpath(cfg->root, p->root_path)) snprintf(p->root_path, sizeof(p->root_path), "%s", cfg->root);

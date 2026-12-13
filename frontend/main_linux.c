@@ -292,6 +292,7 @@ int main(int argc, char **argv) {
             *host++ = '\0';
             if (pinguin_native_serve_unix(spec, serve, host)) { perror("pinguin-linux: --serve-unix"); return 2; }
         }
+        else if (!strcmp(argv[i], "--family-probe")) return pinguin_native_family_probe(2);
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else break;
     }
