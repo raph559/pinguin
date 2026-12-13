@@ -79,6 +79,9 @@
 # it touched could reach 12 KiB past its end, and PROT_NONE there took the first pages of the next mapping away.
 # fst and fstp to m32 and m64 round a zero or a normal value in the dispatcher's stub instead of calling softfloat,
 # with the bits softfloat gives under every rounding mode (e1553140d): an x87 audio mixer spent most of its time there.
+# So do fadd, fsub and fmul for zeros and normal values, under every precision and rounding control (fda04d6d5), and
+# each inline x87 path in the dispatcher first writes to the CPU state the guest registers a softfloat call would have
+# written there, so a signal taken in it finds them (85f30b9ec).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -86,7 +89,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=e1553140d4183ea018d15e0039c7463813bfd83b
+COMMIT=85f30b9ec41de06fa57f718dfd78bc865a54a9df
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
