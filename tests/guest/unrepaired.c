@@ -1,6 +1,6 @@
-// Static guest without libc: a SIGBUS handler that does not repair an unaligned exclusive load but resumes somewhere
-// else, as FEX does when it passes such a fault on to the program. The layer must name that access; the code resumed
-// at exits with 3.
+// Static guest without libc: a SIGBUS handler that does not repair an unaligned exclusive load, as FEX does when it
+// passes such a fault on to the program. It resumes somewhere else, whose code exits with 3, or, given an argument,
+// restores SIGBUS's default action and raises it from inside the handler. The layer must name that access either way.
 static long sys6(long nr, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = nr;
     register long x0 __asm__("x0") = a;
@@ -16,14 +16,27 @@ static long sys6(long nr, long a, long b, long c, long d, long e, long f) {
 static unsigned long words[4] __attribute__((aligned(16)));
 static volatile unsigned long away;
 
+static volatile int raise_default;
+
 static void handler(int sig, const int *info, char *ucontext) {
-    (void)sig;
     (void)info;
+    if (raise_default) {
+        volatile struct { unsigned long handler, flags, restorer, mask; } dfl = {0, 0, 0, 0};
+        unsigned long unblock = 1ul << (sig - 1);
+        sys6(134, sig, (long)&dfl, 0, 8, 0, 0);            // rt_sigaction(SIG_DFL)
+        sys6(135, 1, (long)&unblock, 0, 8, 0, 0);          // rt_sigprocmask(SIG_UNBLOCK)
+        sys6(131, sys6(172, 0, 0, 0, 0, 0, 0), sys6(178, 0, 0, 0, 0, 0, 0), sig, 0, 0, 0);  // tgkill(getpid, gettid)
+        sys6(94, 4, 0, 0, 0, 0, 0);                        // not reached
+    }
     unsigned long *context = (unsigned long *)(ucontext + 176);  // fault address, x0..x30, sp, pc
     context[33] = away;
 }
 
-void _start(void) {
+// Entered with sp at argc: an argument chooses the default action.
+__asm__(".globl _start\n_start:\n    mov x0, sp\n    b start\n");
+
+void start(const long *stack) {
+    raise_default = stack[0] > 1;
     // A page of its own, far from the fault: exit(3).
     unsigned *code = (unsigned *)sys6(222, 0, 4096, 7, 0x22, -1, 0);  // mmap rwx, private anonymous
     code[0] = 0xd2800060;  // mov x0, #3

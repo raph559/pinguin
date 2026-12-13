@@ -240,6 +240,18 @@ static long query(pinguin_ctx *ctx, uint64_t out) {
     return mode;
 }
 
+// Each allocation, growth and return of FEX's code memory, with its owner: a fault outside FEX's known code can then
+// be placed in a buffer given back, grown or another process's. Rare events (a few per process); capped all the same.
+static void note(struct pinguin_proc *p, const char *what, uint64_t rx, uint64_t size) {
+    static atomic_int noted;
+    int n = atomic_fetch_add(&noted, 1);
+    if (n < 256)
+        pinguin_log(p, "FEX code memory: pid %d %s 0x%llx, %llu KiB", p ? p->pid : 0, what, (unsigned long long)rx,
+                    (unsigned long long)(size >> 10));
+    else if (n == 256)
+        pinguin_log(p, "FEX code memory: further allocations are not reported");
+}
+
 static void record(struct pinguin_proc *p, uint64_t rx, uint64_t size) {
     if (!delta()) {
         pinguin_mm_record_pool(p, rx, rx + size, PINGUIN_PROT_READ | PINGUIN_PROT_WRITE | PINGUIN_PROT_EXEC);
@@ -295,6 +307,7 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
     else pinguin_host_jit_flush((void *)(uintptr_t)rx, size);
     record(p, rx, size);
     atomic_fetch_add(&given, 1);
+    note(p, "takes", rx, size);
     return (long)rx;
 }
 
@@ -318,6 +331,7 @@ static long release(pinguin_ctx *ctx, uint64_t rx) {
     forget(p, a.rx, a.size);
     if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
     atomic_fetch_add(&returned, 1);
+    note(p, "gives back", a.rx, a.size);
     return 0;
 }
 
@@ -332,9 +346,12 @@ static long grow(pinguin_ctx *ctx, uint64_t rx, uint64_t new_len) {
     size_t start = (size_t)((allocs[i].rx - rx_base()) / CHUNK);
     size_t cur = (size_t)(allocs[i].size / CHUNK);
     if (want <= cur) { pthread_mutex_unlock(&lock); return 0; }
-    if (start + want > nchunks) { pthread_mutex_unlock(&lock); return -PINGUIN_ENOMEM; }
-    for (size_t c = start + cur; c < start + want; c++) {
-        if (used[c]) { pthread_mutex_unlock(&lock); return -PINGUIN_ENOMEM; }
+    bool room = start + want <= nchunks;
+    for (size_t c = start + cur; room && c < start + want; c++) room = !used[c];
+    if (!room) {
+        pthread_mutex_unlock(&lock);
+        note(p, "could not grow (taken after it)", rx, (uint64_t)want * CHUNK);
+        return -PINGUIN_ENOMEM;
     }
     size_t add_chunks = want - cur;
     uint64_t tail_rx = rx + allocs[i].size;
@@ -347,6 +364,7 @@ static long grow(pinguin_ctx *ctx, uint64_t rx, uint64_t new_len) {
     if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(tail_rx, tail_rx + add_size);
     else pinguin_host_jit_flush((void *)(uintptr_t)tail_rx, add_size);
     record(p, tail_rx, add_size);
+    note(p, "grows", rx, (uint64_t)want * CHUNK);
     return 0;
 }
 
@@ -487,6 +505,7 @@ void pinguin_jit_release_proc(struct pinguin_proc *p) {
         pthread_mutex_unlock(&lock);
         if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
         atomic_fetch_add(&returned, 1);
+        note(p, "ends, giving back", a.rx, a.size);
         pthread_mutex_lock(&lock);
         i = 0;
     }

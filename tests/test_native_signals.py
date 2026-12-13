@@ -67,6 +67,17 @@ class SignalTests(unittest.TestCase):
                                r"instruction 0x[0-9a-f]{8}, exclusive load \(LDXR\); the handler resumed at", said)
         self.assertRegex(said, r"pid \d+ \(/opt/pinguin/unrepaired\) ended with exit code 3; parent \d+", said)
 
+    def test_an_unaligned_access_ending_the_process_from_its_handler_is_named(self):
+        # FEX can also restore the default action and raise the signal from its handler: the process then ends before
+        # the handler returns, as a CEF renderer did on the iPad.
+        result = run_guest(["/opt/pinguin/unrepaired", "raise"])
+        self.assertEqual(result.returncode, 128 + 7, result.stderr)  # killed by SIGBUS, as the shell reports it
+        said = result.stderr.decode()
+        self.assertRegex(said, r"unaligned access not repaired: pc 0x[0-9a-f]+ \(.*unrepaired.*\), address 0x[0-9a-f]*9, "
+                               r"instruction 0x[0-9a-f]{8}, exclusive load \(LDXR\); the process ended by signal 7 before "
+                               r"its handler returned", said)
+        self.assertRegex(said, r"pid \d+ \(/opt/pinguin/unrepaired\) ended with signal 7 \(core\); parent \d+", said)
+
     def test_sigpipe(self):
         result = bash("yes | head -n 1", timeout=120)
         self.assertEqual(result.stdout, b"y\n", result.stderr)

@@ -98,8 +98,11 @@ enum {
 
 enum { MAX_FAULT_REPORTS = 20, MAX_ALIGNMENT_REPORTS = 3 };
 
+static void report_ended_in_unaligned_handler(struct pinguin_proc *p, int sig);
+
 static void terminate(pinguin_ctx *ctx, int sig) {
     struct pinguin_proc *p = ctx->thread->proc;
+    if (!p->exiting) report_ended_in_unaligned_handler(p, sig);
     bool core = sig == PINGUIN_SIGQUIT || sig == PINGUIN_SIGILL || sig == PINGUIN_SIGTRAP || sig == PINGUIN_SIGABRT ||
                 sig == PINGUIN_SIGBUS || sig == PINGUIN_SIGFPE || sig == PINGUIN_SIGSEGV || sig == 31;
     pthread_mutex_lock(&p->lock);
@@ -130,21 +133,44 @@ static void describe_code(struct pinguin_proc *p, uint64_t pc, char *out, size_t
     if (!pinguin_jit_describe(pc, out, cap) && !pinguin_mm_describe_pc(pc, out, cap)) snprintf(out, cap, "%s", p->exe);
 }
 
+// An unaligned access whose handler did not repair it, with what happened instead, a few times per process.
+static void report_unrepaired(struct pinguin_thread *t, const char *then) {
+    struct pinguin_proc *p = t->proc;
+    if (__atomic_fetch_add(&p->unrepaired_reports, 1, __ATOMIC_RELAXED) >= 8) return;
+    char where[256];
+    describe_code(p, t->unaligned.pc, where, sizeof(where));
+    pinguin_log(p, "pid %d tid %d: unaligned access not repaired: pc 0x%llx (%s), address 0x%llx, instruction 0x%08x, %s; %s",
+                p->pid, t->tid, (unsigned long long)t->unaligned.pc, where, (unsigned long long)t->unaligned.addr,
+                t->unaligned.word, access_kind(t->unaligned.word), then);
+}
+
 // FEX repairs an unaligned atomic in its handler and resumes next to it. Resuming anywhere else means it passed the
-// fault on to the program, whose crash handler then ends it: say which access that was, a few times per process.
+// fault on to the program, whose crash handler then ends it.
 static void check_unaligned_return(struct pinguin_thread *t, uint64_t frame, uint64_t resumed) {
     if (t->unaligned.frame != frame) return;
     t->unaligned.frame = 0;
     if (resumed - t->unaligned.pc + 256 <= 512) return;
-    struct pinguin_proc *p = t->proc;
-    if (__atomic_fetch_add(&p->unrepaired_reports, 1, __ATOMIC_RELAXED) >= 8) return;
-    char where[256], to[256];
-    describe_code(p, t->unaligned.pc, where, sizeof(where));
-    describe_code(p, resumed, to, sizeof(to));
-    pinguin_log(p, "pid %d tid %d: unaligned access not repaired: pc 0x%llx (%s), address 0x%llx, instruction 0x%08x, %s; "
-                   "the handler resumed at 0x%llx (%s)", p->pid, t->tid, (unsigned long long)t->unaligned.pc, where,
-                (unsigned long long)t->unaligned.addr, t->unaligned.word, access_kind(t->unaligned.word),
-                (unsigned long long)resumed, to);
+    char then[320], to[256];
+    describe_code(t->proc, resumed, to, sizeof(to));
+    snprintf(then, sizeof(then), "the handler resumed at 0x%llx (%s)", (unsigned long long)resumed, to);
+    report_unrepaired(t, then);
+}
+
+// A process ended by a signal while a thread's handler for an unaligned access had not returned: FEX gave up on the
+// access and let the program's default action end it.
+static void report_ended_in_unaligned_handler(struct pinguin_proc *p, int sig) {
+    struct pinguin_thread *pending[4];
+    int n = 0;
+    pthread_mutex_lock(&p->lock);
+    for (struct pinguin_thread *t = p->threads; t && n < 4; t = t->next)
+        if (t->unaligned.frame) pending[n++] = t;
+    pthread_mutex_unlock(&p->lock);
+    char then[96];
+    snprintf(then, sizeof(then), "the process ended by signal %d before its handler returned", sig);
+    for (int i = 0; i < n; i++) {
+        report_unrepaired(pending[i], then);
+        pending[i]->unaligned.frame = 0;
+    }
 }
 
 static bool default_ignores(int sig) {
@@ -329,7 +355,7 @@ bool pinguin_signal_deliver_pending(pinguin_ctx *ctx) {
             pinguin_log(p, "pid %d: further handled %s are not reported", p->pid, alignment ? "unaligned accesses" : "faults");
         if (fault && t->fault_pending == sig && report < limit) {
             char where[256] = "";
-            if (!pinguin_mm_describe_pc(ctx->pc, where, sizeof(where))) snprintf(where, sizeof(where), "%s", p->exe);
+            describe_code(p, ctx->pc, where, sizeof(where));  // FEX's code memory by allocation and owner
             char around[192];
             pinguin_mm_describe_addr(p, t->fault_addr, around, sizeof(around));
             uint32_t word = pinguin_mm_readable(p, ctx->pc, 4) ? *(const uint32_t *)(uintptr_t)ctx->pc : 0;
