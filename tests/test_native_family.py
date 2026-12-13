@@ -30,7 +30,8 @@ class FamilyTests(unittest.TestCase):
 
     def test_opening_a_reservation_keeps_its_neighbours_protection(self):
         # A host page of 16 KiB holding a read-only range, a reservation and writable data: the parent opens the
-        # reservation after a fork; the read-only range stays readable for both, the reservation closed in the child.
+        # reservation after a fork and writes there; the read-only range stays readable for both, and the child never
+        # sees the parent's bytes.
         result = run_guest([install("famprot")], timeout=120, host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": "16384"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(b"famprot ok", result.stdout)

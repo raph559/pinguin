@@ -1,7 +1,7 @@
-// Family mode (core/family.c), 16 KiB host pages: one host page holds a read-only range and a PROT_NONE reservation
-// that the family shares as one mapping each, and a writable range (a view each). After a fork the parent gives the
-// reservation write access: its host page becomes a view per member, and each range keeps its own protection for each
-// member (the read-only range stays readable, the reservation stays closed in the child).
+// Family mode (core/family.c), 16 KiB pages: one host page holds a read-only range, a PROT_NONE reservation and a
+// writable range. After a fork the parent gives the reservation write access and writes there. The read-only range
+// stays readable for both, and the child never sees what the parent wrote: where the host cannot keep the reservation
+// closed for the child (a host page has one protection, the union of what it holds), it reads its own bytes.
 #define _GNU_SOURCE
 #include <setjmp.h>
 #include <signal.h>
@@ -41,7 +41,8 @@ int main(void) {
         char byte;
         if (read(go[0], &byte, 1) != 1) _exit(10);
         // The parent opened the reservation for itself only.
-        int bad = read_faults(page) || page[0] != 'r' || page[8192] != 'w' || !read_faults(page + 4096);
+        int bad = read_faults(page) || page[0] != 'r' || page[8192] != 'w' ||
+                  (!read_faults(page + 4096) && page[4096] == 'o');
         if (write(done[1], "x", 1) != 1) _exit(11);
         _exit(bad ? 12 : 0);
     }

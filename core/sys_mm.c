@@ -753,6 +753,15 @@ static uint64_t linux_va_top(void) {
     return size;
 }
 
+// A family member's mappings in [start, end), whole host pages, that the family now holds as views of its own (core/
+// family.c): no longer one mapping it shares with the others, so p protects and gives back its host pages itself.
+// The others' host pages around a mapping p shares with them stay as they are. Caller holds p->lock.
+static void family_owned(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++)
+        if (p->maps[i].inherited && pinguin_family_has_view(p, p->maps[i].start, p->maps[i].end))
+            p->maps[i].inherited = false;
+}
+
 int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
     if (!len) return -PINGUIN_EINVAL;
     struct pinguin_proc *c = turn_child(p);
@@ -910,11 +919,12 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     if (fixed && p->family) {
         // Memory the family shares as one mapping, or another member placed there: each member keeps its own.
         for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++)
-            if (!(p->maps[i].flags & PINGUIN_MAP_SHARED))
-                pinguin_family_open(p, p->maps[i].start > start ? p->maps[i].start : start,
-                                    p->maps[i].end < end ? p->maps[i].end : end,
+            if (!(p->maps[i].flags & PINGUIN_MAP_SHARED))  // whole host pages, as the family holds memory
+                pinguin_family_open(p, down(p->maps[i].start > start ? p->maps[i].start : start),
+                                    up(p->maps[i].end < end ? p->maps[i].end : end),
                                     (p->maps[i].flags & PINGUIN_MAP_ANONYMOUS) != 0, p->maps[i].prot);
         pinguin_family_claim(p, start, end);
+        family_owned(p, start, end);
     }
     bool keep_first = fixed && lo != start && page_keeps_other(p, start, start + page, lo, hi);
     bool keep_last = fixed && hi != end && page_keeps_other(p, end - page, end, lo, hi);
@@ -1210,10 +1220,7 @@ int pinguin_mm_protect(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     }
     pthread_mutex_lock(&p->lock);
     if (!owned(p, lo, hi)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
-    if (p->family)  // a view of its own is p's to protect
-        for (size_t i = first_after(p, lo); i < p->nmaps && p->maps[i].start < hi; i++)
-            if (p->maps[i].inherited && pinguin_family_has_view(p, p->maps[i].start, p->maps[i].end))
-                p->maps[i].inherited = false;
+    if (p->family) family_owned(p, start, end);
     if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }
     bool inherited = overlaps_inherited(p, start, end);
     // Every entry of the range takes the new protection, keeping its flags and whose memory it is.

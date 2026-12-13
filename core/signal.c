@@ -372,7 +372,8 @@ bool pinguin_signal_deliver_pending(pinguin_ctx *ctx) {
                 pinguin_mm_describe_page(p, t->fault_addr, holds, sizeof(holds))) {
                 pinguin_watch_describe(t->fault_addr, watch, sizeof(watch));
                 pinguin_log(p, "pid %d tid %d: refused in writable memory: host protection %d, %s; its host page holds%s",
-                       p->pid, t->tid, pinguin_host_page_protection(t->fault_addr), watch, holds);
+                       p->pid, t->tid, pinguin_host_page_protection(pinguin_mm_low_to_host(p, t->fault_addr)), watch,
+                       holds);
                 pinguin_prot_describe(t->fault_addr, holds, sizeof(holds));
                 pinguin_log(p, "pid %d tid %d: access taken away there:%s", p->pid, t->tid, holds);
             }

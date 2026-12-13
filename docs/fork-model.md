@@ -126,26 +126,36 @@ What stays shared, by kind of page:
 
 | Pages | After a fork |
 |---|---|
-| Private and writable (heap, stacks, data, anonymous memory kept in a file) | a view per member, copied on write |
-| Private and not writable at fork (code, read-only data, PROT_NONE reservations) | one host mapping for the family until a member gives part of it write access; that part then becomes a view per member, the others keeping the old protection |
+| Private and writable (heap, stacks, data, anonymous memory kept in a file), and whatever shares a host page with it | a view per member, copied on write |
+| Private and not writable at fork (code, read-only data, PROT_NONE reservations), in host pages of their own | one host mapping for the family until a member gives part of it write access; those host pages then become a view per member, the others keeping the old protection |
 | Shared (MAP_SHARED files and anonymous memory, SysV segments) | one host mapping, as on Linux |
 | FEX's code memory (core/jitpool.c) | the member in place's bytes; the others' are copies, swapped at each switch |
 
 No member unmaps a shared host mapping while another member still uses it. A protection change without write access on
 a private range still shared as one host mapping (making code PROT_NONE, say) applies to every member that shares it.
 
-Memory goes back by host pages, and a 16 KiB host page can hold several kinds: a 32-bit program's read-only GOT (one
-mapping for the family), its data and its .bss (a view each) can share one. A member giving memory back (munmap, exec,
-exit) touches only what is its alone there: its view in place gives way to a placeholder of the view's exact range,
-its own memory goes as whole host pages, and what the others still use stays as it is.
+Views are whole host pages. A region is moved, mapped and protected as a whole, and a host with 16 KiB pages does that
+only with whole host pages, while a 32-bit program packs its read-only GOT, its data and its .bss 4 KiB apart. A fork
+therefore sorts p's memory by host page: a host page holding private writable memory and no shared memory is part of a
+view, with whatever else it holds; the other host pages p maps are one mapping for the family. Each member's protection
+of a host page in a view is the union of what it maps there, as the layer does outside a family: a 4 KiB PROT_NONE
+range beside writable data stays readable for the host. A member giving memory back (munmap, exec, exit) touches only
+what is its alone: its view in place gives way to a placeholder of the view's range, its own memory goes as whole
+host pages, and what the others still use stays as it is. The PC's 16 KiB layer runs on a 4 KiB kernel, which would
+take smaller ranges: the family counts regions not on whole host pages in its summary (none in the tests below).
 
 Rules every wait must follow: no guest memory between giving the memory up and taking it back. ppoll and epoll work
 on copies of the guest's arrays for that reason; a pipe read goes through a copy when its wait gave the memory up.
 
-Limits of the prototype: Linux only (mremap, memfd); FEX's code memory is copied byte by byte at each switch; a member
-that maps with MAP_FIXED over a range another member holds (the i386 aperture placement) is not handled; the break
-room and the low aperture of a member that ends before the others stay reserved until the family ends; a protection
-change without write access on a range still shared as one mapping reaches every member that shares it.
+When a family ends, the remaining member keeps its views in place for its next fork, with one descriptor per file of
+the family: a range found again is given to the child as a view of the same file plus the pages written since. A file
+is taken again only if at least half of it is used again, and new memory never goes into such a file, so dead space
+stays below live space. A range is dropped as a whole as soon as its mappings change (unmap, a new mapping, madvise).
+
+Limits of the prototype: run on Linux only (Darwin's primitives are sketched below); FEX's code memory is copied byte
+by byte at each switch; the break room and the low aperture of a member that ends before the others stay reserved
+until the family ends; a protection change without write access on a range still shared as one mapping reaches every
+member that shares it; a switch moves every region of the member (about 250 moves and 35 ms for window32's family).
 
 ### Measured (qemu 10, 16 KiB pages, same tests on native Linux, the published engine d1941972 and the prototype)
 
@@ -166,6 +176,30 @@ left check the reply-turn model itself: its log lines, and EDEADLK where a child
 it, which Linux leaves hanging and the family now does too (a pipe deadlock inside the layer is still reported). A
 fork from a member copies its whole memory into the family's file each time a family forms (fork then exec: 270 MiB per
 fork here); keeping the file from one fork to the next would leave only what was written since.
+
+### Darwin (sketch, not run on a device)
+
+The family already holds whole host pages (above), which is what Mach VM can move. What changes is how a view is made
+and moved:
+
+| Linux | Darwin |
+|---|---|
+| memfd, written once at fork; each member's view a private mapping of it | not needed: mach_vm_remap with copy=TRUE gives the child a copy-on-write duplicate of the range, the kernel's own fork semantics, in time proportional to its map entries |
+| pagemap: the pages a member wrote since the file was written | not needed with copy=TRUE |
+| mremap(MREMAP_FIXED, MREMAP_DONTUNMAP): move a view in or out | mach_vm_remap(copy=FALSE, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE) to the destination, then a fresh PROT_NONE reservation over the source |
+| mprotect per host page | the same |
+
+Views kept for the next fork (cc727f4) and their files (4dd2900) are Linux's answer to the cost of the copy into the
+file; with copy-on-write duplicates the next fork costs the remap only, and nothing needs keeping.
+
+To prove on a device before turning it on (pinguin_family_enabled stays off on Darwin until then):
+- copy=TRUE duplicates of ranges backed by the layer's memory files (core/filemem.c) and of anonymous memory keep
+  copy-on-write semantics both ways, including pages compressed or swapped;
+- a copy=FALSE remap followed by a reservation over the source leaves exactly one owner of the pages, and the
+  destination's overwrite is atomic for threads of other members (they are stopped or waiting, as on Linux);
+- FEX's code memory is not moved but exchanged by bytes (core/jitpool.c), so its executable alias stays as StikDebug
+  made it: to confirm with the exchange's cost;
+- the cost of a switch with the window32 family's 120 regions (on the PC 35 ms, 250 moves).
 
 ## Only the device can settle
 
