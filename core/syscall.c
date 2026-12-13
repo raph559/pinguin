@@ -209,12 +209,34 @@ void pinguin_native_path_report(char *out, size_t cap) {
                               (unsigned long long)top[k].calls, (unsigned long long)top[k].failed);
 }
 
+// When a sleep asked for ends, on CLOCK_MONOTONIC; 0 when the time cannot be read.
+static uint64_t sleep_end(pinguin_ctx *ctx, unsigned nr) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    uint64_t at = pinguin_mm_low_to_host(p, nr == 101 ? ctx->x[0] : ctx->x[2]);
+    if (!at || !pinguin_mm_readable(p, at, 16)) return 0;
+    const int64_t *ts = (const int64_t *)(uintptr_t)at;  // tv_sec, tv_nsec
+    if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000) return 0;
+    uint64_t want = (uint64_t)ts[0] * 1000000000u + (uint64_t)ts[1];
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    uint64_t mono = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+    if (nr == 101 || !(ctx->x[1] & 1)) return mono + want;  // relative
+    struct timespec clock_now;  // TIMER_ABSTIME on CLOCK_REALTIME (0) or a monotonic clock
+    clock_gettime(ctx->x[0] == 0 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &clock_now);
+    uint64_t c = (uint64_t)clock_now.tv_sec * 1000000000u + (uint64_t)clock_now.tv_nsec;
+    return want > c ? mono + (want - c) : mono;
+}
+
 // A parent may answer the child using the saved address space. A syscall that can replace it or start another
 // user of it must first wait for exec or exit. pinguin_proc_wait handles waits after matching the child.
 static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
     switch (nr) {
-    case 101: case 115: case 133: case 137:  // nanosleep, clock_nanosleep, rt_sigsuspend, rt_sigtimedwait
-        pinguin_fork_return(ctx, false);
+    case 101: case 115:  // nanosleep, clock_nanosleep: the child gets the turn while the parent sleeps, and lends it
+        // back when the sleep ends, as a launcher retrying after a pause needs
+        if (pinguin_fork_turn_may_yield(ctx)) pinguin_fork_yield_until(ctx, sleep_end(ctx, nr));
+        return;
+    case 133: case 137:  // rt_sigsuspend, rt_sigtimedwait
+        if (pinguin_fork_turn_may_yield(ctx)) pinguin_fork_return(ctx, false);
         return;
     case 214:  // brk(0) just asks for the current break
         if (!ctx->x[0]) return;
@@ -241,9 +263,60 @@ static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
     pinguin_fork_return(ctx, true);
 }
 
+// When a timed wait ends by itself (CLOCK_MONOTONIC ns), 0 for no end: sleeps, and polls with a timeout.
+static uint64_t wait_end(pinguin_ctx *ctx, unsigned nr) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    uint64_t ts;
+    switch (nr) {
+    case 101: case 115: return sleep_end(ctx, nr);
+    case 22: return (int)ctx->x[3] >= 0 ? now_ns() + (uint64_t)(int)ctx->x[3] * 1000000u : 0;  // epoll_pwait, ms
+    case 72: ts = ctx->x[4]; break;  // pselect6
+    case 73: ts = ctx->x[2]; break;  // ppoll
+    case 441: ts = ctx->x[3]; break;  // epoll_pwait2
+    default: return 0;
+    }
+    uint64_t at = ts ? pinguin_mm_low_to_host(p, ts) : 0;
+    if (!at || !pinguin_mm_readable(p, at, 16)) return 0;
+    const int64_t *t = (const int64_t *)(uintptr_t)at;  // tv_sec, tv_nsec, relative
+    if (t[0] < 0 || t[1] < 0 || t[1] >= 1000000000) return 0;
+    return now_ns() + (uint64_t)t[0] * 1000000000u + (uint64_t)t[1];
+}
+
+// A thread started in a reply turn runs on the memory the child borrows, as the forking thread does, and keeps to the
+// same rules. Where the forking thread would wait for the child, it leaves the turn instead and waits until release.
+// The end of its timed wait is noted: parked in it, the thread gets the turn back then (note_turn_thread_waits).
+static void turn_thread_call(pinguin_ctx *ctx, unsigned nr) {
+    if (!pinguin_fork_on_turn(ctx->thread)) return;
+    struct pinguin_proc *p = ctx->thread->proc;
+    ctx->thread->turn_wake_ns = wait_end(ctx, nr);
+    switch (nr) {
+    case 214:
+        if (!ctx->x[0]) return;
+        /* fallthrough */
+    case 215: case 216: case 222: case 226:  // the memory layer keeps to the turn's rules
+        if (pinguin_fork_turn_child(p)) return;
+        break;
+    case PINGUIN_SYS_JIT:
+        if (ctx->x[0] == 0 || ctx->x[0] == 3 || ctx->x[0] == 4 || ctx->x[0] == 5 || ctx->x[0] == 7) return;
+        if ((ctx->x[0] == 1 || ctx->x[0] == 6) && pinguin_fork_turn_child(p)) return;
+        break;
+    case 94:  // exit_group
+    case 196: case 197:  // shmat, shmdt
+    case 221: case 281:  // execve, execveat (clone checks its flags in sys_clone)
+    case PINGUIN_SYS_HOSTCALL:
+        break;
+    default:
+        return;
+    }
+    char what[32];
+    snprintf(what, sizeof(what), "syscall %u", nr);
+    pinguin_fork_turn_end(ctx, what);
+}
+
 long pinguin_syscall(pinguin_ctx *ctx) {
     unsigned nr = (unsigned)ctx->x[8];
     if (__builtin_expect(ctx->thread->in_fork_turn, 0)) fork_parent_call(ctx, nr);
+    else if (__builtin_expect(ctx->thread->turn_thread, 0)) turn_thread_call(ctx, nr);
     if (nr == PINGUIN_SYS_HOSTCALL) return pinguin_hostcall(ctx);
     if (nr == PINGUIN_SYS_JIT) return pinguin_jit_syscall(ctx);
     if (nr == PINGUIN_SYS_STALL) {
@@ -297,10 +370,13 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         if (path_call(nr) && args[1] && r != -PINGUIN_EFAULT && *(const char *)(uintptr_t)args[1])
             pinguin_syscall_note_path((const char *)(uintptr_t)args[1], r);
         ctx->thread->in_syscall = 0;
+        ctx->thread->turn_wake_ns = 0;
         ctx->thread->syscall_interrupted = r == -PINGUIN_EINTR && nr != 139 && nr != 133;
         pinguin_wait_done(ctx);
         if (__builtin_expect(ctx->thread->in_fork_turn, 0) && r >= 0)
             pinguin_fork_reply(ctx);
+        else if (__builtin_expect(ctx->thread->turn_thread, 0) && r >= 0)
+            pinguin_fork_turn_note_reply(ctx);
         if (trace_errors && !traced && r < 0 && r >= -4095 && !routine_failure(nr, r)) trace_error(ctx, nr, r);
         if (traced)
             pinguin_log(ctx->thread->proc, "pid %d %s(0x%llx, 0x%llx, 0x%llx) = %ld", ctx->thread->proc->pid, names[nr],

@@ -4,6 +4,7 @@
 #include "mm.h"
 #include "procs.h"
 #include "syscall.h"
+#include <stdio.h>
 #include <string.h>
 #include "threads.h"
 #include <time.h>
@@ -117,13 +118,17 @@ SYS(clone) {
     struct pinguin_proc *p = PROC(ctx);
     a2 = pinguin_mm_low_to_host(p, a2);
     a4 = pinguin_mm_low_to_host(p, a4);
-    // A second process can run on a separate snapshot. Starting a thread or
-    // sharing writable memory still requires the first child to finish.
-    if (ctx->thread->in_fork_turn && (a0 & (0x10000 | 0x100))) {
-        pinguin_log(p, "fork: pid %d waits for child before shared clone (flags 0x%llx)", p->pid, (unsigned long long)a0);
-        pinguin_fork_return(ctx, true);
+    // During a reply turn a new thread runs with the turn and parks between turns (procs.c). Sharing the memory with
+    // another process, or a fork from a thread of the turn, still waits for the child to exec or exit; the forking
+    // thread itself may start a second child on a separate snapshot.
+    bool on_turn = pinguin_fork_on_turn(ctx->thread);
+    bool turn_thread = on_turn && (a0 & 0x10000) && pinguin_fork_turn_child(p);
+    if (on_turn && !turn_thread && ((a0 & (0x10000 | 0x100)) || !ctx->thread->in_fork_turn)) {
+        char what[64];
+        snprintf(what, sizeof(what), "clone (flags 0x%llx)", (unsigned long long)a0);
+        pinguin_fork_turn_end(ctx, what);
     }
-    if (a0 & 0x10000) return pinguin_clone_thread(ctx, a0, a1, a2, a3, a4);  // CLONE_THREAD
+    if (a0 & 0x10000) return pinguin_clone_thread(ctx, a0, a1, a2, a3, a4, turn_thread);  // CLONE_THREAD
     return pinguin_clone_process ? pinguin_clone_process(ctx, a0, a1, a2, a3, a4) : -PINGUIN_ENOSYS;
 }
 

@@ -107,7 +107,9 @@ struct pinguin_proc {
     struct pinguin_proc *frozen_parent;          // set while this fork child runs in its parent's memory
     bool released;                          // a frozen parent may resume
     bool fork_turn, allow_turn;              // under lock, a blocked child can let the forking thread run
-    bool gave_turn, reported_threaded_turn;
+    bool gave_turn, reported_threaded_turn, reported_busy_turn;
+    // The syscall in which the forking thread last gave its turn back, for the deadlock report; -1 before any.
+    int turn_yield_nr;
     const struct pinguin_fork_reader *fork_readers;  // owned by the child's blocked syscall
     bool shares_memory;                     // this fork child's writes are meant for its parent (CLONE_VM)
     struct pinguin_opened *opened;               // host pages opened for a fork child, as they were before
@@ -116,6 +118,9 @@ struct pinguin_proc {
     struct pinguin_thread *freezer;              // the forking thread, which keeps running
     int parked;                             // threads stopped for freezing
     struct pinguin_fork_image saved;
+    bool turn_reply_ready;  // a turn thread made a reply readable for the child: the turn may end
+    uint64_t turn_seq;      // counts the turns given back, so a turn thread's note belongs to the turn it saw
+    bool turn_paused;       // a sibling forked in the turn runs: the turn's threads stay parked meanwhile
     // Host ranges this process unmapped during a reply turn while its fork child still ran on them (sys_mm.c): they
     // go once the child stops borrowing. Under lock.
     struct pinguin_range *turn_dropped;
@@ -141,7 +146,13 @@ struct pinguin_ppoll_trace {
 struct pinguin_thread {
     pinguin_ctx ctx;
     struct pinguin_proc *proc;
-    bool in_fork_turn;
+    bool in_fork_turn;      // the forking thread, while it runs a reply turn for its child: owns the handshake
+    // Started during its process's reply turn: runs only while a turn lasts and parks between turns (procs.c).
+    bool turn_thread;
+    uint64_t turn_hold_since;  // the forking thread: since when its waits keep the turn for its turn threads (ns)
+    // A turn thread: when it last woke for a turn; when the timed wait it is in ends by itself (0: none); both
+    // CLOCK_MONOTONIC ns.
+    uint64_t turn_woke_ns, turn_wake_ns;
     int tid;
     uint64_t clear_child_tid;
     uint64_t sigmask;

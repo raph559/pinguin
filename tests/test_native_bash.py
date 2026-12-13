@@ -570,6 +570,247 @@ print('ok')
         self.assertEqual(result.stdout, b"ok\n", result.stderr)
         self.assertIn(b"waits for child before mapping over memory it uses", result.stderr)
 
+    # A launcher starts a thread during its worker's reply turn (OP), with or without a thread it already had at fork
+    # (PRE), then activates the sibling that wakes the worker; or it sleeps first.
+    THREAD_TURN = """
+import os, select, socket, threading, time
+# OP: the launcher starts a thread during its worker's reply turn. 'reply': the thread activates the sibling that wakes
+# the worker, and the launcher joins it. 'background': the thread only sleeps; the launcher replies itself.
+# 'sleep': no thread, the launcher sleeps first. 'relay': the thread asks the sibling, waits for its answer and wakes
+# the worker itself. 'nap': the thread sleeps, then wakes the worker. 'wait': as 'reply', but the launcher waits for
+# the worker at once. 'io': as 'reply', after a long read of its own. PRE: the launcher already has a thread at fork,
+# parked meanwhile.
+page = bytearray(bytes([10]) * 65536)
+held = threading.Event()
+if PRE:
+    pre = threading.Thread(target=held.wait); pre.start()
+worker, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+other = os.eventfd(0)
+sender.set_inheritable(True)
+first = os.fork()
+if not first:
+    sender.close()
+    page[0] = 11
+    p = select.poll(); p.register(worker, select.POLLIN); p.register(other, select.POLLIN)
+    assert p.poll() and worker.recvmsg(1)[0] == b'y'
+    os._exit(0 if page[0] == 11 else 3)
+worker.close()
+os.close(other)
+control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+child.set_inheritable(True)
+second = os.fork()
+if not second:
+    fd = child.fileno()
+    command = {'relay': f'read -r -N1 <&{fd} && sleep 0.3 && printf y >&{fd}', 'nap': f'read -r -N1 <&{fd}'}
+    os.execv('/usr/bin/bash', ['bash', '-c', command.get(OP, f'read -r -N1 <&{fd} && printf y >&{sender.fileno()}')])
+child.close()
+if OP not in ('relay', 'nap'):
+    sender.close()
+assert page[0] == 10
+done = []
+def reply():
+    page[1] = 22
+    control.send(b'g')
+    done.append(1)
+def io():
+    started = time.monotonic()
+    fd = os.open('/dev/urandom', os.O_RDONLY)
+    assert len(os.read(fd, 128 << 20)) > 0
+    os.close(fd)
+    done.append(time.monotonic() - started)
+    page[1] = 22
+    control.send(b'g')
+def background():
+    time.sleep(0.3)
+    page[2] = 33
+    done.append(2)
+def relay():
+    control.send(b'g')
+    assert control.recv(1) == b'y'
+    page[3] = 44
+    sender.send(b'y')
+    done.append(4)
+def nap():
+    time.sleep(0.3)
+    page[3] = 55
+    sender.send(b'y')
+    control.send(b'g')
+    done.append(5)
+t = threading.Thread(target={'reply': reply, 'wait': reply, 'io': io, 'relay': relay, 'nap': nap}.get(OP, background))
+if OP == 'sleep':
+    time.sleep(0.3)
+    control.send(b'g')
+    done.append(3)
+else:
+    t.start()
+if OP in ('reply', 'io', 'relay', 'nap'):
+    t.join()
+elif OP == 'background':
+    control.send(b'g')
+assert os.waitpid(first, 0) == (first, 0) and os.waitpid(second, 0) == (second, 0)
+if OP != 'sleep':
+    t.join()
+held.set()
+assert page[0] == 10 and done and (page[2] == 33 if OP == 'background' else True)
+assert page[1] == (22 if OP in ('reply', 'wait', 'io') else 10) and page[3] == {'relay': 44, 'nap': 55}.get(OP, 10)
+assert OP != 'io' or done[0] > 0.02, done  # the read took long enough to count
+print('thread turn ok')
+"""
+
+    # A worker asks its launcher five times, each wait a turn; the thread the launcher starts in the first turn (OP)
+    # runs only in the launcher's turns and never touches the worker's copy of memory.
+    THREAD_TURNS = """
+import ctypes, mmap, os, socket, threading, time
+# A worker asks its launcher five times; each wait gives the launcher a turn. In the first turn the launcher starts a
+# thread (OP), which must run only in the launcher's turns and never touch the worker's copy of memory.
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+ROUNDS = 5
+page = mmap.mmap(-1, 1 << 20, flags=mmap.MAP_PRIVATE)
+region = libc.mmap(None, 1 << 20, 3, 0x22, -1, 0)
+def peek(off=0): return ctypes.c_ubyte.from_address(region + off).value
+def poke(v, off=0): ctypes.c_ubyte.from_address(region + off).value = v
+page[0] = page[65536] = 10
+page[3] = 30
+poke(10)
+held = threading.Event()
+if PRE:
+    pre = threading.Thread(target=held.wait); pre.start()
+parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+pid = os.fork()
+if not pid:
+    parent.close()
+    page[0] = page[65536] = 11
+    page[3] = 31
+    poke(11)
+    for i in range(ROUNDS):
+        child.send(b'r')
+        assert child.recv(1) == b'a'
+        assert page[0] == page[65536] == 11 and page[3] == 31 and peek() == 11, (i, page[0], page[65536], page[3], peek())
+    os._exit(0)
+child.close()
+stop, seen = [], []
+def loop():  # a private page written in a tight loop, on every turn the thread gets
+    n = 0
+    while not stop:
+        page[0] = page[65536] = 20 + n % 100
+        n += 1
+def mm():  # a region the worker still uses goes, a new one comes
+    assert libc.munmap(region, 1 << 20) == 0
+    fresh = libc.mmap(None, 1 << 20, 3, 0x22, -1, 0)
+    ctypes.c_ubyte.from_address(fresh).value = 55
+    seen.append(fresh)
+def forker():  # a process started from a thread of the turn waits for the worker; ctypes leaves the GIL free meanwhile
+    spawned = ctypes.c_int()
+    argv = (ctypes.c_char_p * 2)(b'true', None)
+    assert libc.posix_spawn(ctypes.byref(spawned), b'/usr/bin/true', None, None, argv, None) == 0
+    seen.append(os.waitpid(spawned.value, 0)[1])
+def outlive():  # runs across turns and after the worker is gone, always on the launcher's bytes
+    while page[4] != 50:
+        if page[3] != 30:
+            seen.append(page[3])
+        time.sleep(0.01)
+    seen.append('released')
+t = None
+for i in range(ROUNDS):
+    assert parent.recv(1) == b'r'
+    if i == 0 and OP != 'none':
+        t = threading.Thread(target={'loop': loop, 'mm': mm, 'fork': forker, 'exit': lambda: page.__setitem__(1, 44),
+                                     'outlive': outlive, 'sibling': loop}[OP])
+        t.start()
+        if OP == 'sibling':  # a second child on its own snapshot: the launcher's bytes; the thread stops while it runs
+            s = os.fork()
+            if not s:
+                ok = page[3] == 30
+                page[0] = page[65536] = 5
+                page[3] = 77
+                time.sleep(0.2)
+                os._exit(0 if ok and page[0] == page[65536] == 5 and page[3] == 77 else 9)
+            assert os.waitpid(s, 0) == (s, 0)
+        if OP in ('mm', 'exit'):
+            t.join()
+    parent.send(b'a')
+assert os.waitpid(pid, 0) == (pid, 0)
+page[4] = 50
+stop.append(1)
+if t:
+    t.join()
+held.set()
+if OP in ('loop', 'sibling'):
+    assert 20 <= page[0] < 120 and page[0] == page[65536]
+if OP == 'mm':
+    assert ctypes.c_ubyte.from_address(seen[0]).value == 55
+if OP == 'fork':
+    assert seen == [0], seen
+if OP == 'exit':
+    assert page[1] == 44
+if OP == 'outlive':
+    assert seen == ['released'], seen
+assert page[3] == 30
+print('thread turn ok')
+"""
+
+    def thread_turn(self, script, op, pre=False):
+        code = f"OP, PRE = {op!r}, {pre}\n" + script
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
+        self.assertEqual(result.stdout, b"thread turn ok\n", result.stderr)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+        return result
+
+    def test_a_thread_started_in_a_reply_turn_answers(self):
+        # Garry's Mod's launcher has threads at fork and starts its IO thread in the turn; that thread answers.
+        result = self.thread_turn(self.THREAD_TURN, "reply", pre=True)
+        self.assertNotIn(b"waits for child before", result.stderr)
+
+    def test_a_thread_started_in_a_reply_turn_runs_beside_the_answer(self):
+        self.thread_turn(self.THREAD_TURN, "background")
+
+    def test_a_launcher_sleeps_before_its_reply(self):
+        # The child gets the turn while the launcher sleeps and lends it back when the sleep ends.
+        self.thread_turn(self.THREAD_TURN, "sleep")
+
+    def test_a_turn_thread_waits_before_it_answers(self):
+        # A launcher's IO thread asks another program, or pauses, and only then answers the worker. It is parked
+        # meanwhile; the worker gives the turn back when the program replies or the pause ends.
+        for op, pre in (("relay", False), ("relay", True), ("nap", False)):
+            with self.subTest(op=op, pre=pre):
+                self.thread_turn(self.THREAD_TURN, op, pre)
+
+    def test_a_launcher_waits_for_its_worker_while_its_thread_answers(self):
+        # The launcher starts the thread that answers, then waits for the worker at once (waitpid), as a launcher
+        # reaping its helper does: the turn lasts while that thread can run.
+        for pre in (False, True):
+            with self.subTest(pre=pre):
+                self.thread_turn(self.THREAD_TURN, "wait", pre)
+
+    def test_a_turn_thread_works_before_it_answers(self):
+        # A long call doing work of its own (a big read) is not a wait: the turn lasts through it.
+        for pre in (False, True):
+            with self.subTest(pre=pre):
+                self.thread_turn(self.THREAD_TURN, "io", pre)
+
+    def test_a_turn_thread_stops_while_a_second_child_runs(self):
+        # The launcher forks another helper while a thread of the turn writes its memory: the helper runs on the
+        # launcher's bytes, the thread stops meanwhile, and neither sees the other's writes.
+        for pre in (False, True):
+            with self.subTest(pre=pre):
+                self.thread_turn(self.THREAD_TURNS, "sibling", pre)
+
+    def test_a_turn_thread_never_writes_the_childs_memory(self):
+        self.thread_turn(self.THREAD_TURNS, "loop", pre=True)
+
+    def test_a_turn_thread_changes_memory_and_ends(self):
+        for op in ("mm", "exit"):
+            with self.subTest(op=op):
+                self.thread_turn(self.THREAD_TURNS, op)
+
+    def test_a_turn_thread_starts_a_process_and_outlives_the_child(self):
+        # A process started from a thread of the turn waits for the worker to finish; a turn thread goes on after it.
+        self.thread_turn(self.THREAD_TURNS, "fork")
+        self.thread_turn(self.THREAD_TURNS, "outlive")
+
     def test_signal_ends_a_polling_worker_while_its_launcher_waits_for_a_server(self):
         code = """
 import os, select, signal, socket

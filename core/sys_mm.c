@@ -435,7 +435,7 @@ static bool any_overlap(struct pinguin_proc *p, uint64_t start, uint64_t end) {
 // The child borrowing p's memory while p's calling thread runs a turn for it; NULL outside one.
 static struct pinguin_proc *turn_child(struct pinguin_proc *p) {
     pinguin_ctx *ctx = pinguin_current_ctx();
-    return ctx && ctx->thread->proc == p && ctx->thread->in_fork_turn ? pinguin_fork_turn_child(p) : NULL;
+    return ctx && ctx->thread->proc == p && pinguin_fork_on_turn(ctx->thread) ? pinguin_fork_turn_child(p) : NULL;
 }
 
 static bool add_turn_range(struct pinguin_range **list, size_t *n, size_t *cap, uint64_t start, uint64_t end) {
@@ -1553,11 +1553,11 @@ SYS(madvise) {
     pthread_mutex_lock(&p->lock);
     // Discard changes bytes, not the guest layout. During a reply the child's writable bytes are
     // saved, including sparse holes. A non-writable range has no such copy: wait before touching it.
-    if (ctx->thread->in_fork_turn) {
+    if (pinguin_fork_on_turn(ctx->thread)) {
         for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++) {
             if (!discardable(&p->maps[i]) || (p->maps[i].prot & PINGUIN_PROT_WRITE)) continue;
             pthread_mutex_unlock(&p->lock);
-            pinguin_fork_return(ctx, true);
+            pinguin_fork_turn_end(ctx, "giving back memory it has no copy of");
             pthread_mutex_lock(&p->lock);
             break;
         }

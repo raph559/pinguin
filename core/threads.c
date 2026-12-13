@@ -97,7 +97,7 @@ enum { CLONE_VM = 0x100, CLONE_FS = 0x200, CLONE_FILES = 0x400, CLONE_SIGHAND = 
        CLONE_CHILD_CLEARTID = 0x200000, CLONE_CHILD_SETTID = 0x1000000 };
 
 long pinguin_clone_thread(pinguin_ctx *ctx, uint64_t flags, uint64_t stack, uint64_t parent_tid, uint64_t tls,
-                     uint64_t child_tid) {
+                     uint64_t child_tid, bool turn) {
     struct pinguin_proc *p = ctx->thread->proc;
     int tid = pinguin_next_pid();
     struct pinguin_thread *t = pinguin_thread_new(p, tid);
@@ -114,6 +114,7 @@ long pinguin_clone_thread(pinguin_ctx *ctx, uint64_t flags, uint64_t stack, uint
     if (flags & CLONE_PARENT_SETTID) *(int32_t *)(uintptr_t)parent_tid = tid;
     if (flags & CLONE_CHILD_SETTID) *(int32_t *)(uintptr_t)child_tid = tid;
     if (flags & CLONE_CHILD_CLEARTID) t->clear_child_tid = child_tid;
+    if (turn) pinguin_fork_turn_thread_begins(ctx, t);
     int r = pinguin_thread_start(t);
     if (r) {
         pthread_mutex_lock(&p->lock);

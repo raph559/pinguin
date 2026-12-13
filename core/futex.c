@@ -87,7 +87,7 @@ int pinguin_futex_wait(uint64_t addr, struct pinguin_futex_key key, uint32_t exp
             // waits stay out of deadlock detection, as glibc aborts on any error it does not expect.
             pthread_mutex_unlock(&b->lock);
             pinguin_ctx *ctx = pinguin_current_ctx();
-            if (ctx && ctx->thread->in_fork_turn) pinguin_fork_return(ctx, false);
+            if (ctx && ctx->thread->in_fork_turn && pinguin_fork_turn_may_yield(ctx)) pinguin_fork_return(ctx, false);
             int r = pinguin_signal_interrupt_check();
             pthread_mutex_lock(&b->lock);
             if (r && !w.woken) { result = r; break; }
@@ -162,7 +162,7 @@ int pinguin_futex_waitv(const struct pinguin_futex_waitv_item *items, uint32_t c
         if (g.woken_index < 0) {
             pthread_mutex_unlock(&g.lock);
             pinguin_ctx *ctx = pinguin_current_ctx();
-            if (ctx && ctx->thread->in_fork_turn) pinguin_fork_return(ctx, false);
+            if (ctx && ctx->thread->in_fork_turn && pinguin_fork_turn_may_yield(ctx)) pinguin_fork_return(ctx, false);
             int r = pinguin_signal_interrupt_check();
             pthread_mutex_lock(&g.lock);
             if (r && g.woken_index < 0) { result = r; break; }

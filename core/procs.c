@@ -191,8 +191,13 @@ static int deadlock_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *
             threads = p->nthreads;
             pthread_mutex_unlock(&p->lock);
         }
+        char yielded[64] = "";
+        if (frozen->turn_yield_nr >= 0)
+            snprintf(yielded, sizeof(yielded), "; pid %d gave its turn back in syscall %d", frozen->pid,
+                     frozen->turn_yield_nr);
         pinguin_log(p, "fork deadlock: pid %d waits while pid %d is frozen (tid %d, syscall %d, "
-                    "%d threads, exchanged %d)", p->pid, frozen->pid, t->tid, t->in_syscall - 1, threads, p->gave_turn);
+                    "%d threads, exchanged %d)%s", p->pid, frozen->pid, t->tid, t->in_syscall - 1, threads,
+                    p->gave_turn, yielded);
     } else pinguin_log(p, "deadlock: pid %d waits and no guest thread can run", p->pid);
     t->blocked_since = 0;
     return -PINGUIN_EDEADLK;
@@ -204,6 +209,11 @@ static int wait_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *arg)
     if (!t->waiting) { t->waiting = true; atomic_fetch_add(&waiting_threads, 1); }
     int r = pinguin_signal_interrupt_check();
     if (r) return r;
+    if (t->in_fork_turn && pinguin_fork_turn_may_yield(ctx)) {
+        pinguin_fork_return(ctx, false);
+        t->blocked_since = 0;
+        return 0;
+    }
     // A blocked read (a pipe, say) gives the parent its turn back once its server has answered.
     if (pinguin_fork_lend_turn(ctx)) {
         t->blocked_since = 0;
@@ -226,17 +236,24 @@ void pinguin_thread_running(int delta) { atomic_fetch_add(&running_threads, delt
 
 // ---- fork ----
 
+static uint64_t now_ns(void);
+
 void pinguin_proc_park(pinguin_ctx *ctx) {
     struct pinguin_thread *t = ctx->thread;
     struct pinguin_proc *p = t->proc;
     if (__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&p->lock);
-        if (p->freezing && p->freezer != t) {
+        // A thread started in a reply turn runs while the turn lasts, and parks between turns and while a sibling
+        // forked in the turn runs on the same pages.
+#define TURN_RUNS (t->turn_thread && p->fork_turn && !p->turn_paused)
+        if (p->freezing && p->freezer != t && !TURN_RUNS) {
             t->parked = true;
             p->parked++;
             pinguin_thread_running(-1);
             pthread_cond_broadcast(&p->ended_cv);
-            while (p->freezing) pthread_cond_wait(&p->ended_cv, &p->lock);
+            while (p->freezing && !TURN_RUNS) pthread_cond_wait(&p->ended_cv, &p->lock);
+            if (TURN_RUNS) t->turn_woke_ns = now_ns();
+#undef TURN_RUNS
             pinguin_thread_running(1);
             p->parked--;
             t->parked = false;
@@ -442,10 +459,167 @@ uint64_t pinguin_fork_saved_from(struct pinguin_proc *p, uint64_t start, uint64_
     return from;
 }
 
+static bool reader_ready(struct pinguin_file *f);
+
 void pinguin_fork_turn_end(pinguin_ctx *ctx, const char *what) {
-    if (!ctx || !ctx->thread->in_fork_turn) return;
-    pinguin_log(ctx->thread->proc, "fork: pid %d waits for child before %s", ctx->thread->proc->pid, what);
-    pinguin_fork_return(ctx, true);
+    if (!ctx) return;
+    struct pinguin_thread *t = ctx->thread;
+    struct pinguin_proc *p = t->proc;
+    if (t->in_fork_turn) {
+        pinguin_log(p, "fork: pid %d waits for child before %s", p->pid, what);
+        pinguin_fork_return(ctx, true);
+        return;
+    }
+    if (!t->turn_thread) return;
+    // A thread of the turn cannot end it: it leaves the turn and parks until the child execs or exits.
+    pinguin_log(p, "fork: pid %d tid %d leaves the reply turn and waits for child before %s", p->pid, t->tid, what);
+    pthread_mutex_lock(&p->lock);
+    t->turn_thread = false;
+    pthread_cond_broadcast(&p->ended_cv);
+    pthread_mutex_unlock(&p->lock);
+    pinguin_proc_park(ctx);
+}
+
+bool pinguin_fork_on_turn(const struct pinguin_thread *t) {
+    return t->in_fork_turn || (t->turn_thread && __atomic_load_n(&t->proc->fork_turn, __ATOMIC_ACQUIRE));
+}
+
+void pinguin_fork_turn_thread_begins(pinguin_ctx *ctx, struct pinguin_thread *t) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    pthread_mutex_lock(&p->lock);
+    t->turn_thread = true;
+    // A launcher alone at fork had no threads to stop: this one parks between turns all the same.
+    if (!p->freezing && ctx->thread->in_fork_turn) {
+        p->freezer = ctx->thread;
+        __atomic_store_n(&p->freezing, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+// Whether a thread's call is a wait, for something another thread or process does: fd waits (read, poll, select,
+// epoll, accept), waits for children, futexes, sleeps, signals, SysV and POSIX message queues and semaphores. A long
+// call doing work of its own (a big read of a file, fsync) is not one.
+static bool in_wait(const struct pinguin_thread *t) {
+    if (t->fork_wait || t->waiting) return true;
+    switch (__atomic_load_n(&t->in_syscall, __ATOMIC_RELAXED) - 1) {
+    case 98: case 449:                       // futex, futex_waitv
+    case 101: case 115:                      // nanosleep, clock_nanosleep
+    case 95: case 260:                       // waitid, wait4
+    case 133: case 137:                      // rt_sigsuspend, rt_sigtimedwait
+    case 182: case 183:                      // mq_timedsend, mq_timedreceive
+    case 188: case 189: case 192: case 193:  // msgrcv, msgsnd, semtimedop, semop
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The forking thread's blocking wait gives the turn back, unless a thread it started in the turn can still run: that
+// one may be what answers the child (a launcher's IO thread, which the launcher waits for). One in a wait for 20 ms
+// since the wait began or it woke for this turn is taken as blocked; one still parked is waking for the turn. When
+// busy threads have kept the turn five seconds, the child gets it for a slice and lends it back 50 ms later, so
+// neither side starves.
+bool pinguin_fork_turn_may_yield(pinguin_ctx *ctx) {
+    struct pinguin_thread *f = ctx->thread;
+    struct pinguin_proc *p = f->proc;
+    if (!f->in_fork_turn) return true;
+    uint64_t now = now_ns();
+    bool busy = false;
+    pthread_mutex_lock(&p->lock);
+    if (!p->turn_reply_ready)
+        for (struct pinguin_thread *t = p->threads; t && !busy; t = t->next) {
+            if (t == f || !t->turn_thread) continue;
+            uint64_t since = t->syscall_began_ns > t->turn_woke_ns ? t->syscall_began_ns : t->turn_woke_ns;
+            busy = t->parked || !in_wait(t) || since >= now || now - since < 20000000u;
+        }
+    pthread_mutex_unlock(&p->lock);
+    if (!busy) {
+        f->turn_hold_since = 0;
+        return true;
+    }
+    if (!f->turn_hold_since) f->turn_hold_since = now;
+    if (now - f->turn_hold_since < 5000000000u) return false;
+    if (!p->reported_busy_turn) {
+        pinguin_log(p, "fork: pid %d lends its child a turn while a thread it started still runs", p->pid);
+        p->reported_busy_turn = true;
+    }
+    f->turn_hold_since = 0;
+    const struct pinguin_fork_reader *r = p->fork_readers;
+    uint64_t back = now + 50000000u;
+    if (r && r->wait && (!r->wait->wake_ns || back < r->wait->wake_ns)) r->wait->wake_ns = back;
+    return true;
+}
+
+void pinguin_fork_turn_note_reply(pinguin_ctx *ctx) {
+    struct pinguin_proc *p = ctx->thread->proc;
+    if (!__atomic_load_n(&p->fork_turn, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&p->lock);
+    bool look = p->fork_turn && !p->turn_reply_ready;
+    uint64_t seq = p->turn_seq;
+    pthread_mutex_unlock(&p->lock);
+    if (!look) return;
+    bool ready = false;
+    for (const struct pinguin_fork_reader *r = p->fork_readers; r && !ready; r = r->next) ready = reader_ready(r->file);
+    if (!ready) return;
+    // Only in the turn it looked in: the forking thread may have answered and given that turn back meanwhile, and a
+    // note left over would end the next turn before its reply.
+    pthread_mutex_lock(&p->lock);
+    if (p->fork_turn && p->turn_seq == seq) p->turn_reply_ready = true;
+    pthread_mutex_unlock(&p->lock);
+}
+
+void pinguin_fork_yield_until(pinguin_ctx *ctx, uint64_t wake_ns) {
+    const struct pinguin_fork_reader *r = ctx->thread->proc->fork_readers;
+    if (r && r->wait && wake_ns && (!r->wait->wake_ns || wake_ns < r->wait->wake_ns)) r->wait->wake_ns = wake_ns;
+    pinguin_fork_return(ctx, false);
+}
+
+// Whether p still has threads started in its turn.
+static bool has_turn_threads(struct pinguin_proc *p) {
+    bool any = false;
+    pthread_mutex_lock(&p->lock);
+    for (struct pinguin_thread *t = p->threads; t && !any; t = t->next) any = t->turn_thread;
+    pthread_mutex_unlock(&p->lock);
+    return any;
+}
+
+// A sibling forked during a turn runs on the parent's pages as the first child does: the threads of the turn stop
+// for its run, or they would write into its image, and go on once it execs or exits.
+static void pause_turn_threads(struct pinguin_proc *p) {
+    if (!has_turn_threads(p)) return;
+    pthread_mutex_lock(&p->lock);
+    p->turn_paused = true;
+    pthread_mutex_unlock(&p->lock);
+    pinguin_request_exits(p);
+    pthread_mutex_lock(&p->lock);
+    int64_t since = now_ms();
+    while (p->parked < p->nthreads - 1 && !p->exiting) {
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 1;
+        pthread_cond_timedwait(&p->ended_cv, &p->lock, &until);
+        if (now_ms() - since > 2000 && !p->reported_threaded_turn) {
+            pinguin_log(p, "fork: pid %d waits for %d of its threads to stop before its second child runs", p->pid,
+                        p->nthreads - 1 - p->parked);
+            p->reported_threaded_turn = true;
+        }
+    }
+    pthread_mutex_unlock(&p->lock);
+}
+
+static void resume_turn_threads(struct pinguin_proc *p) {
+    pthread_mutex_lock(&p->lock);
+    if (p->turn_paused) {
+        p->turn_paused = false;
+        pthread_cond_broadcast(&p->ended_cv);
+    }
+    pthread_mutex_unlock(&p->lock);
 }
 
 // Whether fork copies this mapping at once, and so needs that much memory for it.
@@ -799,6 +973,8 @@ bool pinguin_fork_can_relay(struct pinguin_proc *child, const struct pinguin_fil
     return inherited;
 }
 
+static void note_turn_thread_waits(struct pinguin_proc *p);
+
 static bool exchange_for_reply(struct pinguin_proc *c, const struct pinguin_fork_reader *readers) {
     struct pinguin_proc *p = c->frozen_parent;
     if (!p) return false;
@@ -823,7 +999,24 @@ static bool exchange_for_reply(struct pinguin_proc *c, const struct pinguin_fork
     p->fork_readers = readers;
     p->fork_turn = true;
     pthread_cond_broadcast(&p->ended_cv);
-    while (p->fork_turn) pthread_cond_wait(&p->ended_cv, &p->lock);
+    // The turn is over once the threads the parent started in it are parked as well: they would write into the
+    // child's image after the swap.
+    int64_t ended = 0;
+    while (p->fork_turn || p->parked < p->nthreads - 1) {
+        if (!p->fork_turn && !ended) ended = now_ms();
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 1;
+        pthread_cond_timedwait(&p->ended_cv, &p->lock, &until);
+        if (ended && now_ms() - ended > 2000 && !p->reported_threaded_turn) {
+            pinguin_log(p, "fork: pid %d waits for %d of its threads to stop after a reply turn", p->pid,
+                        p->nthreads - 1 - p->parked);
+            p->reported_threaded_turn = true;
+        }
+    }
+    pthread_mutex_unlock(&p->lock);
+    note_turn_thread_waits(p);
+    pthread_mutex_lock(&p->lock);
     p->fork_readers = NULL;
     pthread_mutex_unlock(&p->lock);
     pinguin_thread_running(1);
@@ -835,7 +1028,10 @@ static bool handoff(pinguin_ctx *ctx, struct pinguin_fork_reader *readers) {
     struct pinguin_proc *c = ctx->thread->proc;
     if (!c->frozen_parent || c->shares_memory || lazy_enabled()) return false;
     readers->wait = ctx->thread->fork_wait;
-    if (readers->wait) readers->wait->count = readers->wait->rescans = 0;
+    if (readers->wait) {
+        readers->wait->count = readers->wait->rescans = 0;
+        readers->wait->wake_ns = 0;
+    }
     pthread_mutex_lock(&c->lock);
     bool multiple = c->nthreads > 1;
     bool allowed = !c->exiting && !c->freezing && (!multiple || c->gave_turn);
@@ -962,6 +1158,14 @@ void pinguin_fork_wait_end(struct pinguin_fork_wait *w) {
     if (w->thread) w->thread->fork_wait = w->outer;
 }
 
+// Whether the borrowing child holds a writer of one of these: only the child, run again, can answer them.
+static bool fed_by_child(struct pinguin_proc *p, const struct pinguin_fork_reader *list) {
+    struct pinguin_proc *child = pinguin_fork_turn_child(p);
+    for (; child && list; list = list->next)
+        if (pinguin_fork_has_writer(child, list->file)) return true;
+    return false;
+}
+
 // Same pipe, or the same socket connection, as one of the child's own readers.
 static bool shares_channel(const struct pinguin_fork_reader *list, const struct pinguin_file *f) {
     for (; list; list = list->next) {
@@ -1005,9 +1209,53 @@ static bool note_parent_waits(struct pinguin_proc *p, struct pinguin_fork_reader
     return ready;
 }
 
+// After a turn, the threads started in it may be parked in waits of their own: for a server (a launcher's IO thread
+// waiting for the program it talks to), or until a time. Their streams are noted with the forking thread's and the
+// earliest end of their timed waits with its sleep, so the child lends the turn back once one is readable or that time
+// comes. Read before the images swap: a poll's interests are in the parent's memory.
+static void note_turn_thread_waits(struct pinguin_proc *p) {
+    const struct pinguin_fork_reader *r = p->fork_readers;
+    struct pinguin_fork_wait *w = r ? r->wait : NULL;
+    if (!w) return;
+    struct pinguin_fork_wait *waits[16];
+    int n = 0;
+    pthread_mutex_lock(&p->lock);
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
+        if (!t->turn_thread || !t->parked || !t->in_syscall) continue;
+        if (t->turn_wake_ns && (!w->wake_ns || t->turn_wake_ns < w->wake_ns)) w->wake_ns = t->turn_wake_ns;
+        if (t->fork_wait && n < 16) waits[n++] = t->fork_wait;
+    }
+    pthread_mutex_unlock(&p->lock);
+    for (int i = 0; i < n; i++) {
+        struct pinguin_fork_reader *mine = NULL;
+        if (waits[i]->readers) mine = waits[i]->readers(p, waits[i]->readers_arg, false);
+        else if (waits[i]->reader) {
+            int fd = -1;
+            pthread_mutex_lock(&p->fds->lock);
+            for (int k = 0; k < PINGUIN_MAX_FDS && fd < 0; k++)
+                if (p->fds->files[k] == waits[i]->reader) fd = k;
+            pthread_mutex_unlock(&p->fds->lock);
+            if (fd >= 0) pinguin_fork_watch(p, fd, false, &mine);
+        }
+        for (struct pinguin_fork_reader *m = mine; m && w->count < (int)(sizeof(w->streams) / sizeof(w->streams[0]));
+             m = m->next) {
+            if (m->fd < 0 || shares_channel(r, m->file)) continue;
+            struct pinguin_fork_reader one = {.file = m->file};
+            if (!reader_ready(m->file) && !independent_writer(w->thread->proc, &one)) continue;
+            bool known = false;
+            for (int k = 0; k < w->count && !known; k++) known = w->streams[k].serial == m->file->serial;
+            if (known) continue;
+            w->streams[w->count].fd = m->fd;
+            w->streams[w->count++].serial = m->file->serial;
+        }
+        free_readers(mine);
+    }
+}
+
 bool pinguin_fork_yield_read(pinguin_ctx *ctx, struct pinguin_file *f) {
     struct pinguin_proc *p = ctx->thread->proc;
     struct pinguin_fork_reader mine = {.file = f, .fd = -1};
+    if (!fed_by_child(p, &mine) && !pinguin_fork_turn_may_yield(ctx)) return true;  // a turn thread may answer
     pthread_mutex_lock(&p->fds->lock);
     for (int i = 0; i < PINGUIN_MAX_FDS && mine.fd < 0; i++)
         if (p->fds->files[i] == f) mine.fd = i;
@@ -1027,6 +1275,8 @@ static struct pinguin_file *parent_stream(struct pinguin_proc *parent, const str
     return f;
 }
 
+static bool parent_woke(const struct pinguin_fork_wait *w);
+
 static bool parent_answered(struct pinguin_proc *parent, const struct pinguin_fork_wait *w) {
     bool ready = false;
     for (int i = 0; i < w->count && !ready; i++) {
@@ -1043,6 +1293,7 @@ static bool parent_stream_live(struct pinguin_thread *t) {
     struct pinguin_proc *child = t->proc, *parent = child->frozen_parent;
     const struct pinguin_fork_wait *w = t->fork_wait;
     if (!parent || !w) return false;
+    if (w->wake_ns) return true;  // the parent sleeps: it carries on at the end of its sleep
     bool live = false;
     int pid = 0;
     for (int i = 0; i < w->count && !live; i++) {
@@ -1060,12 +1311,16 @@ static bool parent_stream_live(struct pinguin_thread *t) {
     return live;
 }
 
+static bool parent_woke(const struct pinguin_fork_wait *w) { return w->wake_ns && now_ns() >= w->wake_ns; }
+
 bool pinguin_fork_lend_turn(pinguin_ctx *ctx) {
     struct pinguin_thread *t = ctx->thread;
     struct pinguin_fork_wait *w = t->fork_wait;
     struct pinguin_proc *p = t->proc;
-    if (!w || !w->reader || !w->count || !p->frozen_parent || !parent_answered(p->frozen_parent, w)) return false;
+    if (!w || !w->reader || !p->frozen_parent) return false;
+    if (!(w->count && parent_answered(p->frozen_parent, w)) && !parent_woke(w)) return false;
     w->count = 0;
+    w->wake_ns = 0;
     return !pinguin_fork_wait_interrupted(t) && pinguin_fork_read(ctx, w->reader);
 }
 
@@ -1081,6 +1336,11 @@ int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *trie
             return 1;
         }
         struct pinguin_fork_reader *mine = readers(p, arg, false);
+        // Waiting for the child itself, the turn goes back at once: no thread of the turn can feed that.
+        if (!fed_by_child(p, mine) && !pinguin_fork_turn_may_yield(ctx)) {
+            free_readers(mine);
+            return pinguin_signal_interrupt_check();
+        }
         bool answered = note_parent_waits(p, mine);
         free_readers(mine);
         if (answered) return 1;
@@ -1090,7 +1350,7 @@ int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *trie
         return 1;
     }
     struct pinguin_fork_wait *w = ctx->thread->fork_wait;
-    bool lend = w && w->count && p->frozen_parent && parent_answered(p->frozen_parent, w);
+    bool lend = w && p->frozen_parent && ((w->count && parent_answered(p->frozen_parent, w)) || parent_woke(w));
     if ((!*tried || lend) && p->frozen_parent) {
         *tried = true;
         // The first exchange only for an fd the parent can write; a lent turn while the child still has readers.
@@ -1098,7 +1358,10 @@ int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *trie
         bool switched = list && !pinguin_fork_wait_interrupted(ctx->thread) && handoff(ctx, list);
         free_readers(list);
         if (switched) return 1;
-        if (lend) w->count = 0;
+        if (lend) {
+            w->count = 0;
+            w->wake_ns = 0;
+        }
     }
     if (timed || !(guest_only || p->frozen_parent) || !pinguin_wait_interrupted) return pinguin_signal_interrupt_check();
     return wait_check(ctx, readers, arg);
@@ -1117,20 +1380,36 @@ void pinguin_fork_reply(pinguin_ctx *ctx) {
 static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final, bool sibling) {
     struct pinguin_proc *p = ctx->thread->proc;
     pthread_mutex_lock(&p->lock);
+    bool kick = false;
     if (!sibling && ctx->thread->in_fork_turn) {
         atomic_fetch_add(&frozen_procs, 1);
         pinguin_thread_running(-1);
         p->state = PINGUIN_PROC_FROZEN;
         p->allow_turn = !final;
         p->fork_turn = false;
+        p->turn_reply_ready = false;
+        p->turn_seq++;
+        ctx->thread->turn_hold_since = 0;
+        for (struct pinguin_thread *t = p->threads; t && !kick; t = t->next) kick = t->turn_thread && !t->parked;
         pthread_cond_broadcast(&p->ended_cv);
+    }
+    if (kick) {  // out of the guest's code, to park before the child swaps the images back
+        pthread_mutex_unlock(&p->lock);
+        pinguin_request_exits(p);
+        pthread_mutex_lock(&p->lock);
     }
     while (!p->released && (sibling || !p->fork_turn)) pthread_cond_wait(&p->ended_cv, &p->lock);
     if (!sibling) ctx->thread->in_fork_turn = p->fork_turn;
     pthread_mutex_unlock(&p->lock);
     if (sibling || !ctx->thread->in_fork_turn) {
         if (!shared_vm) restore_parent(p, true);
-        if (!sibling) pinguin_mm_release_dropped(p);
+        if (!sibling) {
+            pinguin_mm_release_dropped(p);
+            pthread_mutex_lock(&p->lock);
+            for (struct pinguin_thread *t = p->threads; t; t = t->next) t->turn_thread = false;  // ordinary threads now
+            p->turn_reply_ready = false;
+            pthread_mutex_unlock(&p->lock);
+        }
         if (!sibling && p->freezing) thaw_others(p);
     }
     p->state = PINGUIN_PROC_RUNNING;
@@ -1139,7 +1418,11 @@ static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final, bool si
 }
 
 void pinguin_fork_return(pinguin_ctx *ctx, bool final) {
-    if (ctx->thread->in_fork_turn) wait_for_child(ctx, false, final, false);
+    if (!ctx->thread->in_fork_turn) return;
+    struct pinguin_proc *p = ctx->thread->proc;
+    // In a call, or right after one that made the reply readable (pinguin_fork_reply)
+    p->turn_yield_nr = ctx->thread->in_syscall ? ctx->thread->in_syscall - 1 : (int)ctx->x[8];
+    wait_for_child(ctx, false, final, false);
 }
 
 static void release_parent(struct pinguin_proc *child) {
@@ -1191,6 +1474,9 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     if (sibling) {
         outer = p->saved;
         p->saved = (struct pinguin_fork_image){0};
+        pause_turn_threads(p);
+    } else {
+        p->turn_yield_nr = -1;
     }
     struct pinguin_proc *c = NULL;
     long result = -PINGUIN_ENOMEM;
@@ -1288,6 +1574,7 @@ done:
         p->saved = outer;
         p->released = false;
         p->allow_turn = true;
+        resume_turn_threads(p);
     }
     return result;
 }
@@ -1505,10 +1792,23 @@ long pinguin_proc_wait(pinguin_ctx *ctx, int pid, int *status, int options) {
         if (options & nohang) { result = 0; break; }
         pthread_mutex_unlock(&table_lock);
         // A launcher can reap a sibling before answering the suspended child.
-        // End the reply turn only when the wait needs that child to run.
-        if (waits_for_borrower) {
-            pinguin_fork_return(ctx, true);
+        // End the reply turn only when the wait needs that child to run. A thread started in the turn may be what
+        // the child waits for (the launcher's IO thread writing to a helper that wakes the child): the turn lasts
+        // while one can run, and the child lends it back while one is left.
+        if (waits_for_borrower && pinguin_fork_turn_may_yield(ctx)) {
+            pinguin_fork_return(ctx, !has_turn_threads(self));
             pthread_mutex_lock(&table_lock);
+            continue;
+        }
+        if (waits_for_borrower) {
+            int r = pinguin_signal_interrupt_check();
+            pthread_mutex_lock(&table_lock);
+            if (r) { result = r; break; }
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_nsec += 5 * 1000 * 1000;
+            if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+            pthread_cond_timedwait(&table_changed, &table_lock, &until);
             continue;
         }
         int r = pinguin_wait_check();

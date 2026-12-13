@@ -241,7 +241,11 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
                 continue;
             }
             if (events == POLLIN) pinguin_fork_yield_read(ctx, f);
-            else pinguin_fork_return(ctx, false);
+            else if (pinguin_fork_turn_may_yield(ctx)) pinguin_fork_return(ctx, false);
+            else {
+                int r = pinguin_signal_interrupt_check();
+                if (r) return r;
+            }
             continue;
         }
         if (try_parent) {
@@ -1241,6 +1245,9 @@ SYS(ppoll) {
         if (h >= 0) host[nhost++] = (struct pollfd){h, (short)(fds[i].events & (POLLIN | POLLOUT | POLLPRI)), 0};
     }
     PINGUIN_FORK_WAIT(fork_wait, ctx, NULL);
+    struct poll_set set = {fds, a1};
+    fork_wait.readers = poll_readers;
+    fork_wait.readers_arg = &set;
     bool woke = false, tried = false;
     for (;;) {
         int ready = 0;
@@ -1255,7 +1262,7 @@ SYS(ppoll) {
             trace_ppoll(ctx->thread, fds, a1);
             capture = false;
         }
-        int r = pinguin_poll_check(ctx, a2 != 0, guest_only, &tried, poll_readers, &(struct poll_set){fds, a1});
+        int r = pinguin_poll_check(ctx, a2 != 0, guest_only, &tried, poll_readers, &set);
         if (r > 0) continue;
         if (r) return r;
         pinguin_poll_pause(host, nhost, &woke);
@@ -1282,6 +1289,8 @@ SYS(pselect6) {
     }
     int64_t deadline = deadline_ns(G(a4));
     PINGUIN_FORK_WAIT(fork_wait, ctx, NULL);
+    fork_wait.readers = select_readers;
+    fork_wait.readers_arg = want_in;
     bool guest_only = true;
     for (int i = 0; i < n && i < 1024; i++)
         if (((want_in[i / 64] | want_out[i / 64]) >> (i % 64) & 1) && !pinguin_fd_guest_only(p, i)) guest_only = false;

@@ -21,6 +21,10 @@ struct pinguin_fork_wait {
     struct pinguin_fork_wait *outer;
     int count, rescans;
     struct { int fd; uint64_t serial; } streams[4];  // the parent's, by open file identity
+    uint64_t wake_ns;  // when the parent's sleep ends (CLOCK_MONOTONIC), 0 if it does not sleep
+    // A poll's interests, as pinguin_poll_check reads them: a turn thread parked in its wait is answered through these.
+    struct pinguin_fork_reader *(*readers)(struct pinguin_proc *, void *, bool parent_only);
+    void *readers_arg;
 };
 void pinguin_fork_wait_begin(struct pinguin_fork_wait *w, pinguin_ctx *ctx, struct pinguin_file *reader);
 void pinguin_fork_wait_end(struct pinguin_fork_wait *w);
@@ -39,8 +43,19 @@ struct pinguin_fork_reader {
 struct pinguin_proc *pinguin_fork_turn_child(struct pinguin_proc *p);
 // The lowest start of what p's fork snapshot keeps in [start, end) for the exchanges and the final restore; 0 if none.
 uint64_t pinguin_fork_saved_from(struct pinguin_proc *p, uint64_t start, uint64_t end);
-// Ends the caller's reply turn for good, before a change to memory its child still uses.
+// Ends the caller's reply turn for good, before a change to memory its child still uses. A thread started in the turn
+// leaves it instead and waits until the child no longer borrows the memory.
 void pinguin_fork_turn_end(pinguin_ctx *ctx, const char *what);
+// Whether t runs on memory its fork child borrows: the forking thread in a turn, or a thread started in one.
+bool pinguin_fork_on_turn(const struct pinguin_thread *t);
+// Marks t, about to start, as a thread of the caller's turn.
+void pinguin_fork_turn_thread_begins(pinguin_ctx *ctx, struct pinguin_thread *t);
+// Whether the forking thread, blocked, may give the turn back: no thread it started in the turn can still run.
+bool pinguin_fork_turn_may_yield(pinguin_ctx *ctx);
+// A turn thread's call returned: notes a reply that became readable for the child.
+void pinguin_fork_turn_note_reply(pinguin_ctx *ctx);
+// Gives the turn back for a sleep: the child lends it again once the sleep is over.
+void pinguin_fork_yield_until(pinguin_ctx *ctx, uint64_t wake_ns);
 bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader);
 bool pinguin_fork_can_relay(struct pinguin_proc *child, const struct pinguin_file *reader);
 bool pinguin_fork_wait_interrupted(struct pinguin_thread *waiter);

@@ -291,6 +291,8 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
     clock_gettime(CLOCK_MONOTONIC, &start);
     long result;
     PINGUIN_FORK_WAIT(fork_wait, ctx, NULL);
+    fork_wait.readers = epoll_readers;
+    fork_wait.readers_arg = e;
     bool woke = false, tried = false;
     for (;;) {
         int n = 0;
