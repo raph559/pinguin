@@ -1901,6 +1901,7 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
         ctx->thread->altstack_sp = ctx->thread->altstack_size = 0;
         release_parent(p);
         pinguin_family_leave(p);
+        p->mm_id = p->pid;  // a vfork child had its parent's memory: its own from now on
     }
     free(guest_path);
     free_vector(args);

@@ -1,4 +1,5 @@
 #include "futex.h"
+#include <stdlib.h>
 #include "family.h"
 #include "linux_abi.h"
 #include "pinguin_signal.h"
@@ -94,7 +95,10 @@ int pinguin_futex_wait(uint64_t addr, struct pinguin_futex_key key, uint32_t exp
             int r = pinguin_signal_interrupt_check();
             pthread_mutex_lock(&b->lock);
             if (r && !w.woken) { result = r; break; }
-            if (!w.woken && (!self || pinguin_family_held(self->thread)) &&
+            // A wake can be missed (FEX clears a 32-bit thread's tid around its wake): the word is read again each
+            // slice. A thread that gave its process's memory up reads it only while that memory is in place; a word
+            // seen changed is a hint, as a spurious wake is to the caller.
+            if (!w.woken && (!self || pinguin_family_in_place(self->thread)) &&
                 __atomic_load_n((uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST) != expected)
                 break;
         }

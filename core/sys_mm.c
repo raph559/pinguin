@@ -897,6 +897,15 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         }
     }
     uint64_t end = start + size;
+    if (fixed && p->family) {
+        // Memory the family shares as one mapping, or another member placed there: each member keeps its own.
+        for (size_t i = first_after(p, start); i < p->nmaps && p->maps[i].start < end; i++)
+            if (!(p->maps[i].flags & PINGUIN_MAP_SHARED))
+                pinguin_family_open(p, p->maps[i].start > start ? p->maps[i].start : start,
+                                    p->maps[i].end < end ? p->maps[i].end : end,
+                                    (p->maps[i].flags & PINGUIN_MAP_ANONYMOUS) != 0, p->maps[i].prot);
+        pinguin_family_claim(p, start, end);
+    }
     bool keep_first = fixed && lo != start && page_keeps_other(p, start, start + page, lo, hi);
     bool keep_last = fixed && hi != end && page_keeps_other(p, end - page, end, lo, hi);
     if (keep_first || keep_last) {
@@ -946,6 +955,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         }
         insert_range(p, lo, hi, prot, flags);
         if (c) lend_to_child(p, c, lo, hi, prot, flags);
+        if (p->family) pinguin_family_placed(p, start, end);
         if (in_s < in_e) pinguin_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot));
         if (keep_first) apply_page_prot(p, start);
         if (keep_last) apply_page_prot(p, end - page);
@@ -1036,6 +1046,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     if (!fixed) { lo = base + head + lead; hi = lo + up4(len); }
     insert_range(p, lo, hi, prot, flags);
     if (c) lend_to_child(p, c, lo, hi, prot, flags);
+    if (fixed && p->family) pinguin_family_placed(p, down(lo), up(hi));
     if (shared && !anon && !copy && host_fd >= 0) {
         struct stat st;
         if (!fstat(host_fd, &st) && st.st_ino) {
@@ -1096,6 +1107,7 @@ int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     bool hold_first = edge_first && c && child_holds(p, c, start, start + page);
     bool hold_last = edge_last && c && child_holds(p, c, end - page, end);
     remove_range(p, lo, hi);
+    if (p->family) pinguin_family_unplaced(p, start, end);
     // Edge host pages stay while another range uses them.
     if (edge_first && (hold_first ? !any_overlap(p, start, start + page) : !apply_page_prot(p, start)) && first_owned)
         give_up(p, c, start, start + page);

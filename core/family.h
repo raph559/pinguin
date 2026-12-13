@@ -22,6 +22,8 @@ void pinguin_family_leave(struct pinguin_proc *p);
 void pinguin_family_hold(struct pinguin_thread *t);
 // t waits for something and touches no guest memory until its next pinguin_family_hold.
 void pinguin_family_release(struct pinguin_thread *t);
+// Whether t's process's memory is in place now, held by t or not (a hint: it may move away right after).
+bool pinguin_family_in_place(const struct pinguin_thread *t);
 // Whether t may touch guest memory: it holds its process's memory, or the process has no family.
 bool pinguin_family_held(const struct pinguin_thread *t);
 // At a safe point in t's run: gives the memory up if another member has waited for it longer than a slice.
@@ -42,5 +44,12 @@ bool pinguin_family_has_view(struct pinguin_proc *p, uint64_t start, uint64_t en
 // p is about to give [start, end), now of protection old_prot, write access: what of it all members shared as one
 // mapping becomes a view per member first (glibc grows a heap by giving its reservation write access, in any process).
 void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, bool anonymous, int old_prot);
+// p is about to map [start, end) at a fixed address: what another member placed there since it joined, or a region p
+// has no view of, becomes memory each keeps its own first (FEX places a 32-bit program's memory itself, at the same
+// free addresses in every member).
+void pinguin_family_claim(struct pinguin_proc *p, uint64_t start, uint64_t end);
+// p mapped [start, end) at a fixed address, or unmapped it.
+void pinguin_family_placed(struct pinguin_proc *p, uint64_t start, uint64_t end);
+void pinguin_family_unplaced(struct pinguin_proc *p, uint64_t start, uint64_t end);
 // Where c's byte at addr is now: in its view aside while another member's is in place (a fork writing the child's tid).
 uint64_t pinguin_family_address_in(struct pinguin_proc *c, uint64_t addr);

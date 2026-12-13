@@ -341,6 +341,12 @@ long pinguin_syscall(pinguin_ctx *ctx) {
             for (int k = 0; k < 6; k++)
                 if (mask & (1u << k)) args[k] = pinguin_mm_low_to_host(p, args[k]);
         }
+        if (__builtin_expect(p->family != NULL, 0) && !pinguin_family_held(ctx->thread)) {
+            static int told;
+            if (told++ < 20)
+                pinguin_log(p, "family: pid %d tid %d entered syscall %u without holding its memory", p->pid,
+                            ctx->thread->tid, nr);
+        }
         uint64_t began = now_ns();
         ctx->thread->syscall_began_ns = began;
         if (began - ctx->thread->wait_ended_ns > 1000000u) ctx->thread->wait_since_ns = began;
