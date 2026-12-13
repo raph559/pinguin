@@ -5,7 +5,9 @@
 // GPU, then stops and reads the X window: the last frame must be there too (vk/guest_wsi.c, keep_in_window). With
 // "queries" it draws frames as games with occlusion queries do: a square, a square counted by a query, whether that
 // query's result is there yet asked in the middle of the frame, then a last square; what zink does with the passes
-// shows in the host's Vulkan report (pinguin_vk_call_report). With "turn" it forks a child that waits for a byte and
+// shows in the host's Vulkan report (pinguin_vk_call_report). With "exposure" it counts pixels with queries as Source's
+// HDR exposure does (reused queries, polled without waiting, counts that change every frame) and checks every count.
+// With "turn" it forks a child that waits for a byte and
 // draws three frames before it sends it, as a launcher renders before it answers its helper: the context and a first
 // frame come before the fork, so zink's own threads predate it. "turn thread" draws them from a thread started then.
 // Built without OpenGL or X headers, which the build does not have; the libraries are opened at run time.
@@ -394,6 +396,78 @@ static int queries(void *display, XID window, unsigned width, unsigned height) {
     return read_back == 118 ? 0 : 1;
 }
 
+#define GL_ANY_SAMPLES_PASSED 0x8C2F
+#define GL_SCISSOR_TEST 0x0C11
+
+// Source's HDR exposure, the way it counts: each frame a query per brightness bucket counts the pixels drawn in that
+// bucket; later frames ask, without waiting, whether each result is there, read it when it is, and only then count
+// with that query again. The counts change every frame (some are 0, two buckets only ask whether anything was drawn),
+// so a result that is stale, zero, or another query's shows as wrong. Garry's Mod's exposure jumped from frame to frame.
+static int exposure(void *display, XID window, unsigned width, unsigned height) {
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glClearColor, float, float, float, float);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glEnable, unsigned);
+    LOAD(gl, void, glDisable, unsigned);
+    LOAD(gl, void, glScissor, int, int, int, int);
+    LOAD(gl, void, glGenQueries, int, unsigned *);
+    LOAD(gl, void, glBeginQuery, unsigned, unsigned);
+    LOAD(gl, void, glEndQuery, unsigned);
+    LOAD(gl, void, glGetQueryObjectuiv, unsigned, unsigned, unsigned *);
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    LOAD(gl, void, glFinish, void);
+    enum { BUCKETS = 16, FRAMES = 120 };
+    unsigned ids[BUCKETS], expected[BUCKETS], previous[BUCKETS], begun[BUCKETS];
+    int pending[BUCKETS] = {0};
+    unsigned results = 0, wrong = 0, zero = 0, stale = 0, told = 0;
+    glGenQueries(BUCKETS, ids);
+    glDisable(GL_DEPTH_TEST);
+    for (int b = 0; b < BUCKETS; b++) previous[b] = ~0u;
+    for (int frame = 0; frame <= FRAMES; frame++) {
+        glViewport(0, 0, (int)width, (int)height);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_AND_DEPTH_BITS);
+        glEnable(GL_SCISSOR_TEST);
+        for (int b = 0; b < BUCKETS; b++) {
+            if (pending[b]) {
+                unsigned ready = 0, samples = ~0u;
+                // At the end, every result still out is waited for.
+                if (frame < FRAMES) glGetQueryObjectuiv(ids[b], GL_QUERY_RESULT_AVAILABLE, &ready);
+                if (frame < FRAMES && !ready) continue;
+                glGetQueryObjectuiv(ids[b], GL_QUERY_RESULT, &samples);
+                results++;
+                if (samples != expected[b]) {
+                    wrong++;
+                    zero += samples == 0;
+                    stale += samples == previous[b];
+                    if (told++ < 6)
+                        printf("gldepth: exposure: bucket %d of frame %u counted %u, not %u\n", b, begun[b], samples,
+                               expected[b]);
+                }
+                previous[b] = expected[b];
+                pending[b] = 0;
+            }
+            if (frame == FRAMES) continue;
+            int any = b >= BUCKETS - 2;
+            unsigned w = 4 + 3 * (unsigned)b, h = (unsigned)(frame % 5) * (unsigned)(b % 3 + 1);  // 0 every 5th frame
+            expected[b] = any ? w * h != 0 : w * h;
+            begun[b] = (unsigned)frame;
+            glScissor(16 * b, 8, (int)w, (int)h);
+            glBeginQuery(any ? GL_ANY_SAMPLES_PASSED : GL_SAMPLES_PASSED, ids[b]);
+            square(0, 1, 1);
+            glEndQuery(any ? GL_ANY_SAMPLES_PASSED : GL_SAMPLES_PASSED);
+            pending[b] = 1;
+        }
+        glDisable(GL_SCISSOR_TEST);
+        if (frame < FRAMES) glXSwapBuffers(display, window);
+        usleep(8000);
+    }
+    glFinish();
+    printf("gldepth: exposure: %u results, %u wrong (%u of them 0, %u the count before)\n", results, wrong, zero, stale);
+    return results >= FRAMES && !wrong ? 0 : 1;
+}
+
 struct turn {
     void *display, *context;
     XID window;
@@ -474,7 +548,7 @@ int main(int argc, char **argv) {
     if (!visual) return puts("gldepth: no visual with a depth buffer"), 2;
     XID root = XRootWindow(display, screen);
     XSetWindowAttributes attributes = {.colormap = XCreateColormap(display, root, visual->visual, 0)};
-    int resting = argc > 1 && (!strcmp(argv[1], "rest") || !strcmp(argv[1], "queries"));
+    int resting = argc > 1 && (!strcmp(argv[1], "rest") || !strcmp(argv[1], "queries") || !strcmp(argv[1], "exposure"));
     unsigned width = resting ? (unsigned)XDisplayWidth(display, screen) : SIZE;
     unsigned height = resting ? (unsigned)XDisplayHeight(display, screen) : SIZE;
     XID window = XCreateWindow(display, root, 0, 0, width, height, 0, visual->depth, 1, visual->visual,
@@ -488,6 +562,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "uploads")) return uploads(argc > 2 && !strcmp(argv[2], "compressed"));
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
+    if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);

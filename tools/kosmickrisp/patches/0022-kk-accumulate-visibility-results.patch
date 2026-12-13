@@ -1,0 +1,20 @@
+diff --git a/src/kosmickrisp/bridge/mtl_render_state.m b/src/kosmickrisp/bridge/mtl_render_state.m
+index a304298..4065ece 100644
+--- a/src/kosmickrisp/bridge/mtl_render_state.m
++++ b/src/kosmickrisp/bridge/mtl_render_state.m
+@@ -222,6 +222,15 @@ mtl_render_pass_descriptor_set_visibility_buffer(mtl_render_pass_descriptor *des
+    MTL4RenderPassDescriptor *desc = (MTL4RenderPassDescriptor *)descriptor;
+    id<MTLBuffer> buffer = (id<MTLBuffer>)visibility_buffer;
+    desc.visibilityResultBuffer = buffer;
++   /* Occlusion queries keep their counts in this one buffer for the whole
++    * device. By default Metal resets visibility results whenever a render
++    * encoder is created, and KosmicKrisp creates several for one Vulkan render
++    * pass (a barrier that needs a split): a query lost what was counted before
++    * the split, and results not yet read could be reset by the next encoder.
++    * Source's HDR exposure, counted with queries, jumped from frame to frame.
++    * Accumulated, a slot only goes back to zero when the query is reset
++    * (vkCmdResetQueryPool, vkResetQueryPool), as Vulkan has it. */
++   desc.visibilityResultType = MTLVisibilityResultTypeAccumulate;
+ }
+ 
+ /* Stencil descriptor */
