@@ -1634,7 +1634,7 @@ static uint32_t dump_texel_bytes(uint32_t format, int depth) {
     switch (format) {
     case 9: return 1;                                            // R8_UNORM
     case 16: case 76: return 2;                                  // R8G8, R16_SFLOAT
-    case 37: case 43: case 44: case 50: case 64: case 83: case 100: case 122: return 4;
+    case 37: case 43: case 44: case 50: case 51: case 57: case 58: case 64: case 83: case 100: case 122: return 4;
     case 91: case 97: return 8;                                  // RGBA16 UNORM, SFLOAT
     case 109: return 16;                                         // RGBA32_SFLOAT
     default: return 0;
@@ -1801,7 +1801,8 @@ static float small_float(uint32_t bits, int mantissa) {  // B10G11R11's 10 and 1
 static uint8_t tone(float v) { v = v > 0 ? v / (1 + v) : 0; return (uint8_t)(v * 255.0f + 0.5f); }
 static uint8_t unit(float v) { v = v < 0 ? 0 : v > 1 ? 1 : v; return (uint8_t)(v * 255.0f + 0.5f); }
 
-static void dump_convert(const struct dump_copy *d, uint8_t *out) {
+// A depth attachment is shown stretched from its lowest value to its highest, which go in *low and *high.
+static void dump_convert(const struct dump_copy *d, uint8_t *out, float *low, float *high) {
     size_t n = (size_t)d->width * d->height;
     const uint8_t *in = d->mapped;
     if (d->depth) {
@@ -1822,18 +1823,23 @@ static void dump_convert(const struct dump_copy *d, uint8_t *out) {
             uint8_t g = unit(hi > lo ? (v - lo) / (hi - lo) : 0);
             out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = g, out[i * 4 + 3] = 255;
         }
+        *low = lo, *high = hi;
         return;
     }
     for (size_t i = 0; i < n; i++) {
         uint8_t *o = out + i * 4;
         switch (d->format) {
-        case 37: case 43: memcpy(o, in + i * 4, 4); break;
+        // R8G8B8A8 and A8B8G8R8 (packed: the same bytes in memory), UNORM or SRGB (shown as stored, sRGB as a PNG is).
+        case 37: case 43: case 51: case 57: memcpy(o, in + i * 4, 4); break;
         case 44: case 50: o[0] = in[i * 4 + 2], o[1] = in[i * 4 + 1], o[2] = in[i * 4]; break;
         case 9: o[0] = o[1] = o[2] = in[i]; break;
         case 16: o[0] = in[i * 2], o[1] = in[i * 2 + 1], o[2] = 0; break;
         case 64: { uint32_t u; memcpy(&u, in + i * 4, 4);
                    o[0] = unit((u & 1023) / 1023.0f), o[1] = unit(((u >> 10) & 1023) / 1023.0f);
                    o[2] = unit(((u >> 20) & 1023) / 1023.0f); break; }
+        case 58: { uint32_t u; memcpy(&u, in + i * 4, 4);  // A2R10G10B10: red in the high bits
+                   o[0] = unit(((u >> 20) & 1023) / 1023.0f), o[1] = unit(((u >> 10) & 1023) / 1023.0f);
+                   o[2] = unit((u & 1023) / 1023.0f); break; }
         case 122: { uint32_t u; memcpy(&u, in + i * 4, 4);
                     o[0] = tone(small_float(u & 0x7ff, 6)), o[1] = tone(small_float((u >> 11) & 0x7ff, 6));
                     o[2] = tone(small_float(u >> 22, 5)); break; }
@@ -1875,22 +1881,27 @@ static void dump_boundary(void) {
     char path[700];
     snprintf(path, sizeof(path), "%s/frame.txt", dump_dir);
     FILE *index = fopen(path, "w");
-    if (index) fprintf(index, "pass slot image format width height load store file\n");
+    // For depth, its lowest and highest values as they are (the PNG is stretched between them): what a pass cleared
+    // to and what it wrote, such as a sky drawn at the far plane.
+    if (index) fprintf(index, "pass slot image format width height load store file depth-min depth-max\n");
     uint32_t written = 0;
     for (uint32_t i = 0; i < count; i++) {
         struct dump_copy *d = &dumps[i];
         uint8_t *rgba = malloc((size_t)d->width * d->height * 4);
+        float low = 0, high = 0;
+        bool converted = rgba != NULL;
         char name[64];
         snprintf(name, sizeof(name), "pass%03u-%s%u.png", d->pass, d->depth ? "depth" : "colour", d->depth ? 0 : d->slot);
         snprintf(path, sizeof(path), "%s/%s", dump_dir, name);
         if (rgba) {
-            dump_convert(d, rgba);
+            dump_convert(d, rgba, &low, &high);
             if (!png_write(path, rgba, d->width, d->height)) written++;
             free(rgba);
         }
         if (index)
-            fprintf(index, "%u %s%u 0x%llx %u %u %u %u %u %s\n", d->pass, d->depth ? "depth" : "colour", d->depth ? 0 : d->slot,
-                    (unsigned long long)d->image, d->format, d->width, d->height, d->load, d->store, name);
+            fprintf(index, "%u %s%u 0x%llx %u %u %u %u %u %s %.9g %.9g\n", d->pass, d->depth ? "depth" : "colour",
+                    d->depth ? 0 : d->slot, (unsigned long long)d->image, d->format, d->width, d->height, d->load,
+                    d->store, name, d->depth && converted ? low : 0.0, d->depth && converted ? high : 0.0);
         void (*destroy_buffer)(void *, uint64_t, const void *) = device_proc(d->device, "vkDestroyBuffer");
         void (*free_memory)(void *, uint64_t, const void *) = device_proc(d->device, "vkFreeMemory");
         if (destroy_buffer) destroy_buffer(d->device, d->buffer, NULL);
