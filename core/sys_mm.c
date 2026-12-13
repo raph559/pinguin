@@ -857,8 +857,19 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
             }
         }
     }
-    if (fixed && (overlaps_inherited(p, start, start + size) || overlaps_pool(p, start, start + size))) {
+    // The range asked for, not its host pages: a host page at its edge that also holds an inherited mapping keeps its
+    // memory (keep_first and keep_last below). Testing the whole host pages refused FEX's stack for a 32-bit thread of
+    // a fork child at 16 KiB, whose last 4 KiB page shared a host page with the parent's read-only data.
+    if (fixed && (overlaps_inherited(p, lo, hi) || overlaps_pool(p, lo, hi))) {
         // The range is the frozen parent's memory: replacing it would destroy the parent's data.
+        if (p->large_refusals++ < 8)
+            for (size_t i = first_after(p, lo); i < p->nmaps && p->maps[i].start < hi; i++)
+                if (p->maps[i].inherited || p->maps[i].pool)
+                    pinguin_log(p, "pid %d: fixed mapping 0x%llx-0x%llx refused over %s 0x%llx-0x%llx (prot %d, flags 0x%x)",
+                                p->pid, (unsigned long long)start, (unsigned long long)(start + size),
+                                p->maps[i].pool ? "FEX code memory" : "an inherited mapping",
+                                (unsigned long long)p->maps[i].start, (unsigned long long)p->maps[i].end, p->maps[i].prot,
+                                p->maps[i].flags);
         pthread_mutex_unlock(&p->lock);
         return -PINGUIN_ENOMEM;
     }
