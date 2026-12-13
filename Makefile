@@ -77,7 +77,7 @@ $(BUILD)/selftest/subpage: selftest/subpage.c
 # Says whether OpenGL's depth test works, by reading back what it drew.
 $(BUILD)/vk/gldepth: selftest/gldepth.c
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $< -ldl
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -pthread -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $< -ldl
 
 # Presents frames with SDL3's GPU API on Vulkan (FNA3D's path), SDL3 opened at run time.
 $(BUILD)/vk/sdlgpu: selftest/sdlgpu.c
@@ -89,6 +89,9 @@ $(BUILD)/vk/vkprobe: selftest/vkprobe.c $(BUILD)/vk/libvulkan.so.1
 
 $(BUILD)/vk/vk-orphan: tests/fixtures/vk_orphan.c $(BUILD)/vk/libvulkan.so.1
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(PINGUIN_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
+
+$(BUILD)/vk/vk-turn: tests/fixtures/vk_turn.c $(BUILD)/vk/libvulkan.so.1
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -pthread -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(PINGUIN_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1
 
 $(BUILD)/vk/vk-limit.so: tests/fixtures/vk_limit.c $(BUILD)/vk/libvulkan.so.1
 	$(CC) $(LDFLAGS) -fPIC -shared -Wall -Wextra -Werror -Wno-fuse-ld-path -I$(PINGUIN_KHR) -o $@ $< $(BUILD)/vk/libvulkan.so.1

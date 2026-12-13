@@ -243,8 +243,8 @@ void pinguin_proc_park(pinguin_ctx *ctx) {
     struct pinguin_proc *p = t->proc;
     if (__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&p->lock);
-        // A thread started in a reply turn runs while the turn lasts, and parks between turns and while a sibling
-        // forked in the turn runs on the same pages.
+        // A thread of a process in a fork reply turn runs while the turn lasts, and parks between turns and while a
+        // sibling forked in the turn runs on the same pages.
 #define TURN_RUNS (t->turn_thread && p->fork_turn && !p->turn_paused)
         if (p->freezing && p->freezer != t && !TURN_RUNS) {
             t->parked = true;
@@ -520,11 +520,11 @@ static bool in_wait(const struct pinguin_thread *t) {
     }
 }
 
-// The forking thread's blocking wait gives the turn back, unless a thread it started in the turn can still run: that
-// one may be what answers the child (a launcher's IO thread, which the launcher waits for). One in a wait for 20 ms
-// since the wait began or it woke for this turn is taken as blocked; one still parked is waking for the turn. When
-// busy threads have kept the turn five seconds, the child gets it for a slice and lends it back 50 ms later, so
-// neither side starves.
+// The forking thread's blocking wait gives the turn back, unless another of its threads can still run: that one may be
+// what the forking thread waits for (a GL driver's thread, a launcher's IO thread). One in a wait for 20 ms since the
+// wait began or it woke for this turn is taken as blocked; one still parked is waking for the turn. Busy threads keep
+// the turn 100 ms at a time: the child then gets it and lends it back as soon as it waits for the parent again, so a
+// thread busy for good (a game's render loop) neither stalls the child nor is starved by it.
 bool pinguin_fork_turn_may_yield(pinguin_ctx *ctx) {
     struct pinguin_thread *f = ctx->thread;
     struct pinguin_proc *p = f->proc;
@@ -544,15 +544,14 @@ bool pinguin_fork_turn_may_yield(pinguin_ctx *ctx) {
         return true;
     }
     if (!f->turn_hold_since) f->turn_hold_since = now;
-    if (now - f->turn_hold_since < 5000000000u) return false;
+    if (now - f->turn_hold_since < 100000000u) return false;
     if (!p->reported_busy_turn) {
-        pinguin_log(p, "fork: pid %d lends its child a turn while a thread it started still runs", p->pid);
+        pinguin_log(p, "fork: pid %d lends its child a turn while its other threads still run", p->pid);
         p->reported_busy_turn = true;
     }
     f->turn_hold_since = 0;
     const struct pinguin_fork_reader *r = p->fork_readers;
-    uint64_t back = now + 50000000u;
-    if (r && r->wait && (!r->wait->wake_ns || back < r->wait->wake_ns)) r->wait->wake_ns = back;
+    if (r && r->wait) r->wait->wake_ns = now;  // back at the child's next wait
     return true;
 }
 
@@ -1376,7 +1375,8 @@ void pinguin_fork_reply(pinguin_ctx *ctx) {
     }
 }
 
-// Only the thread that called fork can run during a turn. Its siblings stay parked until exec or exit.
+// The forking thread gives its turn back here. Its other threads run while the turn lasts and park before the child
+// switches the images back; all go on as usual once the child execs or exits.
 static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final, bool sibling) {
     struct pinguin_proc *p = ctx->thread->proc;
     pthread_mutex_lock(&p->lock);
@@ -1481,6 +1481,13 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     struct pinguin_proc *c = NULL;
     long result = -PINGUIN_ENOMEM;
     if (frozen && !freeze_others(ctx)) return -PINGUIN_EAGAIN;
+    // The parent's other threads run in its reply turns as well, on its image, and park between them: a reply can
+    // need them (a GL driver's own threads, a launcher's IO thread).
+    if (frozen) {
+        pthread_mutex_lock(&p->lock);
+        for (struct pinguin_thread *t = p->threads; t; t = t->next) t->turn_thread = t != ctx->thread;
+        pthread_mutex_unlock(&p->lock);
+    }
     if (!shared_vm && !snapshot_parent(p, ctx->sp, sibling ? &outer : NULL)) {
         pinguin_log(p, "fork: the parent's memory was not saved");
         goto failed;
@@ -1568,7 +1575,12 @@ failed:
         if (c->maps[i].sysv) pinguin_shm_unref(c->maps[i].sysv, c->pid);
     pinguin_proc_unref(c);
     if (!shared_vm) restore_parent(p, false);
-    if (frozen) thaw_others(p);
+    if (frozen) {
+        pthread_mutex_lock(&p->lock);
+        for (struct pinguin_thread *t = p->threads; t; t = t->next) t->turn_thread = false;
+        pthread_mutex_unlock(&p->lock);
+        thaw_others(p);
+    }
 done:
     if (sibling) {
         p->saved = outer;

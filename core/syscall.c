@@ -228,7 +228,9 @@ static uint64_t sleep_end(pinguin_ctx *ctx, unsigned nr) {
 }
 
 // A parent may answer the child using the saved address space. A syscall that can replace it or start another
-// user of it must first wait for exec or exit. pinguin_proc_wait handles waits after matching the child.
+// user of it must first wait for exec or exit. pinguin_proc_wait handles waits after matching the child. Host calls
+// (graphics, sound) run in the turn: they read and write the parent's image as its code does, and host memory they
+// allocate is not part of the image.
 static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
     switch (nr) {
     case 101: case 115:  // nanosleep, clock_nanosleep: the child gets the turn while the parent sleeps, and lends it
@@ -254,7 +256,6 @@ static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
     case 93: case 94:  // exit, exit_group
     case 196: case 197:  // shmat, shmdt
     case 221: case 281:  // execve, execveat (clone and clone3 check the flags in sys_clone)
-    case PINGUIN_SYS_HOSTCALL:
         break;
     default:
         return;
@@ -303,7 +304,6 @@ static void turn_thread_call(pinguin_ctx *ctx, unsigned nr) {
     case 94:  // exit_group
     case 196: case 197:  // shmat, shmdt
     case 221: case 281:  // execve, execveat (clone checks its flags in sys_clone)
-    case PINGUIN_SYS_HOSTCALL:
         break;
     default:
         return;

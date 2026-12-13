@@ -5,12 +5,18 @@
 // GPU, then stops and reads the X window: the last frame must be there too (vk/guest_wsi.c, keep_in_window). With
 // "queries" it draws frames as games with occlusion queries do: a square, a square counted by a query, whether that
 // query's result is there yet asked in the middle of the frame, then a last square; what zink does with the passes
-// shows in the host's Vulkan report (pinguin_vk_call_report). Built without OpenGL or X headers, which the build does not have; the libraries are opened at
-// run time.
+// shows in the host's Vulkan report (pinguin_vk_call_report). With "turn" it forks a child that waits for a byte and
+// draws three frames before it sends it, as a launcher renders before it answers its helper: the context and a first
+// frame come before the fork, so zink's own threads predate it. "turn thread" draws them from a thread started then.
+// Built without OpenGL or X headers, which the build does not have; the libraries are opened at run time.
 #include <dlfcn.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 typedef unsigned long XID;
@@ -388,6 +394,60 @@ static int queries(void *display, XID window, unsigned width, unsigned height) {
     return read_back == 118 ? 0 : 1;
 }
 
+struct turn {
+    void *display, *context;
+    XID window;
+    int answer;
+};
+
+// Three frames, each read back, then the answer.
+static void *turn_frames(void *argument) {
+    struct turn *t = argument;
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    LOAD(gl, int, glXMakeCurrent, void *, XID, void *);
+    intptr_t works = glXMakeCurrent(t->display, t->window, t->context);
+    for (int i = 0; i < 3 && works; i++) {
+        works = check("in a reply turn");
+        glXSwapBuffers(t->display, t->window);
+    }
+    glXMakeCurrent(t->display, 0, NULL);
+    if (works && write(t->answer, "y", 1) != 1) works = 0;
+    return (void *)works;
+}
+
+static int turn(void *display, XID window, void *context, int threaded) {
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    LOAD(gl, int, glXMakeCurrent, void *, XID, void *);
+    if (!check("before the fork")) return 1;
+    glXSwapBuffers(display, window);
+    int channel[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel)) return 2;
+    pid_t child = fork();
+    if (child < 0) return 2;
+    if (!child) {
+        close(channel[0]);
+        char byte;
+        _exit(read(channel[1], &byte, 1) == 1 && byte == 'y' ? 0 : 3);
+    }
+    close(channel[1]);
+    struct turn t = {display, context, window, channel[0]};
+    void *works = NULL;
+    glXMakeCurrent(display, 0, NULL);
+    if (threaded) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, turn_frames, &t) || pthread_join(thread, &works)) return 2;
+    } else {
+        works = turn_frames(&t);
+    }
+    int status;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        printf("gldepth: the child ended with status 0x%x\n", status);
+        return 1;
+    }
+    if (!glXMakeCurrent(display, window, context) || !works) return 1;
+    return !check("after the child");
+}
+
 int main(int argc, char **argv) {
     void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_GLOBAL);
     gl = dlopen("libGL.so.1", RTLD_NOW | RTLD_GLOBAL);
@@ -428,6 +488,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "uploads")) return uploads(argc > 2 && !strcmp(argv[2], "compressed"));
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
+    if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);
     int works = check("window");

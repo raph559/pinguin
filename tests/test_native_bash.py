@@ -778,6 +778,40 @@ print('thread turn ok')
             with self.subTest(op=op, pre=pre):
                 self.thread_turn(self.THREAD_TURN, op, pre)
 
+    def test_a_thread_from_before_the_fork_works_for_the_turn(self):
+        # A thread the launcher had before the fork does work it needs before it can answer, as a GL driver's submit
+        # thread does: the parent's threads run in its turns.
+        code = """
+import os, queue, socket, threading
+jobs, results = queue.Queue(), queue.Queue()
+def work():
+    while True:
+        j = jobs.get()
+        if j is None:
+            return
+        results.put(j * 2)
+w = threading.Thread(target=work)
+w.start()
+jobs.put(1)
+assert results.get() == 2
+child_end, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+first = os.fork()
+if not first:
+    sender.close()
+    os._exit(0 if child_end.recv(1) == b'y' else 3)
+child_end.close()
+jobs.put(21)
+v = results.get(timeout=20)
+sender.send(b'y')
+assert os.waitpid(first, 0) == (first, 0)
+jobs.put(None)
+w.join()
+print('pre worker ok', v)
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
+        self.assertEqual(result.stdout, b"pre worker ok 42\n", result.stderr)
+        self.assertNotIn(b"fork deadlock", result.stderr)
+
     def test_a_launcher_waits_for_its_worker_while_its_thread_answers(self):
         # The launcher starts the thread that answers, then waits for the worker at once (waitpid), as a launcher
         # reaping its helper does: the turn lasts while that thread can run.

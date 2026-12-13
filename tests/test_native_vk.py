@@ -138,6 +138,25 @@ class VulkanTests(unittest.TestCase):
         self.assertIn("filled 16384 of 16384 words", output)
         self.assertEqual(session.returncode, 0, output[-3000:])
 
+    def test_a_fork_parent_draws_before_it_answers(self):
+        # A launcher renders before it answers its child (Garry's Mod, build 305): from the forking thread, from a
+        # thread started in the reply turn, and through a submit thread from before the fork, as a GL driver's are.
+        fixture = BUILD / "vk/vk-turn"
+        subprocess.run(["make", "-s", "-C", str(NATIVE), str(fixture.relative_to(NATIVE))], check=True)
+        shutil.copy2(fixture, ROOT / "opt/pinguin/vk/vk-turn")
+        for mode in ("main", "thread", "worker"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+                session = pinguin_linux(
+                    [["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "/opt/pinguin/vk/vk-turn", mode]],
+                    env=[], options=[], host_libs=ROOT, host_env={**host_vulkan(tmp), "LP_NUM_THREADS": "2"})
+                try:
+                    output = session.communicate(timeout=120)[0].decode(errors="replace")
+                finally:
+                    session.kill()
+                self.assertIn(f"vk-turn {mode}: ok", output, output[-3000:])
+                self.assertNotIn("waits for child before", output)
+                self.assertNotIn("fork deadlock", output)
+
     def test_names_the_gpu_and_its_driver_on_one_line(self):
         # vkprobe --device: what an app's diagnostics show (PinguinEngine vulkanDeviceWithDone:).
         with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
@@ -213,6 +232,16 @@ class VulkanTests(unittest.TestCase):
     def test_opengl_depth_test_works(self):
         said = self.gldepth([], [], b"gldepth: offscreen")
         self.assertEqual(said.count("depth test works"), 2, said)
+
+    def test_opengl_draws_in_a_fork_reply_turn(self):
+        # zink's threads come with the context, before the fork: the frames drawn before the answer need them.
+        for arguments in (["turn"], ["turn", "thread"]):
+            with self.subTest(arguments=arguments):
+                said = self.gldepth([], arguments, b"gldepth: after the child")
+                frames = [line for line in said.splitlines() if "in a reply turn" in line]
+                self.assertEqual(len(frames), 3, said)
+                self.assertTrue(all("depth test works" in line for line in frames), said)
+                self.assertRegex(said, r"after the child: \d+ depth bits, depth test works")
 
     def test_a_refused_opengl_version_does_not_end_the_program(self):
         # As behind FEX's OpenGL bridge, where no handler of the program's hears the refusal (vk/guest_vulkan.c).
