@@ -872,6 +872,20 @@ static void choose_dormant(struct pinguin_family *F, struct pinguin_proc *p, con
     }
 }
 
+// Whether the host makes copy-on-write copies of a range (pinguin_host_copy_pages): tried once on a page of its own.
+static bool host_copies(void) {
+    static int known = -1;
+    if (known < 0) {
+        uint64_t page = pinguin_mm_page();
+        void *one = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        uint64_t dup = one != MAP_FAILED ? pinguin_host_copy_pages((uint64_t)(uintptr_t)one, page) : 0;
+        if (dup) munmap((void *)(uintptr_t)dup, page);
+        if (one != MAP_FAILED) munmap(one, page);
+        known = dup != 0;
+    }
+    return known;
+}
+
 bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
     // p's mappings as they are (its other threads are stopped): the family's lock is never taken before p's.
     pthread_mutex_lock(&p->lock);
@@ -911,18 +925,21 @@ bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
     size_t nviews = 0, ncommons = 0;
     ok = ok && host_spans(p, maps, nmaps, &views, &nviews, &commons, &ncommons);
     if (ok) choose_dormant(F, p, views, nviews);
-    // Only new storage competes with the app for headroom: check before copying anything.
+    // Only new storage competes with the app for headroom: check before copying anything. Where the host makes
+    // copy-on-write copies (Darwin), only FEX's code memory is copied: the views cost nothing until written. Counting
+    // them as copies refused Tomb Raider's forks on an iPad ("would copy 2883 MiB with 2553 MiB of memory left").
     uint64_t need = 0;
+    bool copies = host_copies();
     for (size_t i = 0; ok && i < F->nr; i++) {
         const struct region *g = &F->r[i];
-        if (g->pool ? g->has[ps] : has(g, ps) && (g->mixed[ps] || g->v[ps].file < 0)) need += g->len;
-        else if (!g->pool && has(g, ps)) need += written(g);
+        if (g->pool ? g->has[ps] : !copies && has(g, ps) && (g->mixed[ps] || g->v[ps].file < 0)) need += g->len;
+        else if (!g->pool && !copies && has(g, ps)) need += written(g);
     }
     for (size_t i = 0; ok && i < nmaps; i++) {
         struct need_arg a = {&maps[i], maps, nmaps, 0, p};
         if (exchanged_code(&maps[i]) && uncovered(F, maps[i].start, maps[i].end, count_part, &a)) need += a.need;
     }
-    for (size_t i = 0; ok && i < nviews; i++) {
+    for (size_t i = 0; ok && !copies && i < nviews; i++) {
         struct need_arg a = {NULL, maps, nmaps, 0, p};
         if (uncovered(F, views[i].start, views[i].end, count_part, &a)) need += a.need;
     }
