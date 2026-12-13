@@ -500,6 +500,16 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
                (unsigned long long)t->ctx.x[1], (unsigned long long)t->ctx.x[2], (unsigned long long)t->ctx.pc, where,
                t->waiting ? " (untimed wait)" : "", (unsigned long long)t->faults_delivered,
                (unsigned long long)t->fault_addr);
+        if (nr == 98 && p->family) {
+            // A futex wait in a family: the word as the process has it, wherever its memory is now, against the value
+            // the wait expects (a wake lost, or a store that went to another member's memory).
+            uint64_t host = pinguin_mm_low_to_host(p, t->ctx.x[0]);
+            uint64_t at = pinguin_family_address_in(p, host);
+            if (at && pinguin_host_page_protection(at & ~4095ull) > 0)
+                pinguin_log(p, "dump   tid %d: its futex word holds 0x%x in its own memory (at 0x%llx), the wait expects "
+                            "0x%llx", t->tid, *(const uint32_t *)(uintptr_t)at, (unsigned long long)at,
+                            (unsigned long long)t->ctx.x[2]);
+        }
         if (nr < 0) {
             // Asked to step out of guest code, so that the next dump shows where it now runs, with its code. FEX's code
             // run as it is never looks at the request: the kick below moves a thread found there.

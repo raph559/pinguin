@@ -6,6 +6,7 @@
 #include "jitpool.h"
 #include "mm.h"
 #include "proc.h"
+#include "procs.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -575,7 +576,7 @@ static uint64_t pool_sync(char *to, const char *from, uint64_t len, bool jit) {
                 if (z == k / 8) continue;
                 memset(to + off, 0, k);
             }
-            if (jit) pinguin_jit_written((uint64_t)(uintptr_t)(to + off), k);
+            if (jit) pinguin_jit_exchanged((uint64_t)(uintptr_t)(to + off), k);
             written += k;
         }
     }
@@ -1115,6 +1116,14 @@ void pinguin_family_hold(struct pinguin_thread *t) {
         }
         int s = p->family_slot;
         if (F->live == s && !(F->yield_asked && others_waiting(F, s))) break;
+        // Its process freezing for a fork (core/procs.c, freeze_others): the forking thread holds the memory and waits
+        // for this one to stop, which it does here. Waiting on, it never would, and the fork gave up after 2 s.
+        if (__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE) && p->freezer != t) {
+            pthread_mutex_unlock(&F->lock);
+            pinguin_proc_park(&t->ctx);
+            pthread_mutex_lock(&F->lock);
+            continue;
+        }
         if (F->live != s && F->active == 0) {
             switch_to(F, s);
             break;
@@ -1504,6 +1513,31 @@ uint64_t pinguin_family_address_in(struct pinguin_proc *c, uint64_t addr) {
     }
     pthread_mutex_unlock(&F->lock);
     return at;
+}
+
+bool pinguin_family_load_u32(struct pinguin_proc *p, uint64_t addr, uint32_t *value) {
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F) {
+        *value = __atomic_load_n((const uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST);
+        return true;
+    }
+    pthread_mutex_lock(&F->lock);  // no switch moves the word meanwhile
+    int s = p->family_slot;
+    uint64_t at = addr;
+    bool ok = !F->dead;
+    for (size_t i = 0; ok && i < F->nholes; i++)  // what p unmapped holds no word of its
+        if (F->holes[i].slot == s && F->holes[i].start <= addr && addr < F->holes[i].end) ok = false;
+    for (size_t i = 0; ok && i < F->nr; i++) {
+        const struct region *g = &F->r[i];
+        if (addr - g->start >= g->len || g->in_place == s) continue;
+        if (g->pool) ok = false;  // not a futex's
+        else if (has(g, s)) at = g->v[s].at + (addr - g->start);
+        else ok = false;
+        break;
+    }
+    if (ok) *value = __atomic_load_n((const uint32_t *)(uintptr_t)at, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&F->lock);
+    return ok;
 }
 
 // ---- the probe ----
@@ -1939,7 +1973,7 @@ static void probe_code(struct probe *pr) {
         if (ok && memcmp((const void *)(uintptr_t)rx[k], mine, len))
             ok = probe_fail(pr, test, "chunk %d: the switch back", k);
         memset((void *)(uintptr_t)rw[k], 0, len);
-        pinguin_jit_written(rw[k], len);
+        pinguin_jit_exchanged(rw[k], len);
     }
     if (mine) munmap(mine, len);
     if (theirs) munmap(theirs, len);

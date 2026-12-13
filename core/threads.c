@@ -45,7 +45,10 @@ void pinguin_thread_finished(struct pinguin_thread *t) {
     if (t->clear_child_tid) {
         pinguin_family_hold(t);
         __atomic_store_n((uint32_t *)(uintptr_t)t->clear_child_tid, 0, __ATOMIC_SEQ_CST);
-        pinguin_futex_wake(pinguin_mm_futex_key(p, t->clear_child_tid, true), 1, ~0u);
+        int woke = pinguin_futex_wake(pinguin_mm_futex_key(p, t->clear_child_tid, true), 1, ~0u);
+        if (p->family && getenv("PINGUIN_NATIVE_FAMILY_DEBUG"))
+            pinguin_log(p, "family: pid %d tid %d clears its tid at 0x%llx, memory in place %d, woke %d", p->pid, t->tid,
+                        (unsigned long long)t->clear_child_tid, pinguin_family_in_place(t), woke);
     }
     pinguin_family_release(t);
     pthread_mutex_lock(&p->lock);

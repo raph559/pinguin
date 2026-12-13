@@ -96,11 +96,13 @@ int pinguin_futex_wait(uint64_t addr, struct pinguin_futex_key key, uint32_t exp
             pthread_mutex_lock(&b->lock);
             if (r && !w.woken) { result = r; break; }
             // A wake can be missed (FEX clears a 32-bit thread's tid around its wake): the word is read again each
-            // slice. A thread that gave its process's memory up reads it only while that memory is in place; a word
-            // seen changed is a hint, as a spurious wake is to the caller.
-            if (!w.woken && (!self || pinguin_family_in_place(self->thread)) &&
-                __atomic_load_n((uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST) != expected)
-                break;
+            // slice, a change being a hint, as a spurious wake is to the caller. A thread that gave its process's
+            // memory up reads the word where that memory is now: once the thread it joins has ended, no other may
+            // bring the process back in place (a renderer under FEX waited for good in pthread_join).
+            uint32_t now = expected;
+            bool read = self ? pinguin_family_load_u32(self->thread->proc, addr, &now)
+                             : (now = __atomic_load_n((uint32_t *)(uintptr_t)addr, __ATOMIC_SEQ_CST), true);
+            if (!w.woken && read && now != expected) break;
         }
     }
     if (!w.woken) unlink_waiter(b, &w);

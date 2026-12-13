@@ -63,5 +63,8 @@ bool pinguin_family_probe(struct pinguin_proc *p);
 // At the start of the engine's first program: the probe when PINGUIN_NATIVE_FAMILY_PROBE=1 asks for it, and on Darwin
 // when PINGUIN_NATIVE_FAMILY=1 asks for a family (which it then allows only if the probe passed).
 void pinguin_family_startup(struct pinguin_proc *p);
+// The 32-bit word p has at addr, wherever p's memory is now: in place, or in its view aside while another member's is
+// in place (a futex waiter whose process no thread brings back in place). false where p has nothing to read there.
+bool pinguin_family_load_u32(struct pinguin_proc *p, uint64_t addr, uint32_t *value);
 // Where c's byte at addr is now: in its view aside while another member's is in place (a fork writing the child's tid).
 uint64_t pinguin_family_address_in(struct pinguin_proc *c, uint64_t addr);

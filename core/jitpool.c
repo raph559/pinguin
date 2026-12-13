@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 enum { MODE_OFF = 0, MODE_ALLOCATES = 1, MODE_NATIVE = 3 };  // the bits FEX reads: 1 allocates, 2 runs natively
 // The thunks take the region's first chunks: one for each of FEX's functions and of the host libraries' functions its
@@ -172,6 +174,25 @@ void pinguin_jit_written(uint64_t addr, size_t len) {
     uint64_t rw = (uint64_t)((int64_t)pinguin_native_lo + delta()), size = hi - pinguin_native_lo;
     if (addr - rw < size) pinguin_host_jit_flush((void *)(uintptr_t)(addr - rw + pinguin_native_lo), len);
     else if (addr - pinguin_native_lo < size) pinguin_host_jit_flush((void *)(uintptr_t)addr, len);
+}
+
+void pinguin_jit_exchanged(uint64_t addr, size_t len) {
+    pinguin_jit_written(addr, len);
+#ifdef __linux__
+    // qemu-user, which runs the PC's tests, keeps its translations of code it ran until the pages it ran it from change
+    // protection. It sees no write through the other view of a pool laid out as iOS's (PINGUIN_NATIVE_JIT_DUAL) and
+    // ignores the instruction cache flush, so a member would run code the member before it left at the same
+    // addresses. Taking execution away from those pages for a moment makes it translate them again. No thread of the
+    // family runs during a switch.
+    uint64_t hi = __atomic_load_n(&pinguin_native_hi, __ATOMIC_ACQUIRE);
+    if (!hi || !delta() || !len) return;
+    uint64_t rw = (uint64_t)((int64_t)pinguin_native_lo + delta()), size = hi - pinguin_native_lo;
+    if (addr - rw >= size) return;
+    uint64_t page = (uint64_t)getpagesize(), at = addr - rw + pinguin_native_lo;
+    uint64_t from = at & ~(page - 1), to = (at + len + page - 1) & ~(page - 1);
+    mprotect((void *)(uintptr_t)from, to - from, PROT_READ);
+    mprotect((void *)(uintptr_t)from, to - from, PROT_READ | PROT_EXEC);
+#endif
 }
 
 bool pinguin_jit_probe_take(uint64_t rx[2], uint64_t rw[2], uint64_t *len) {

@@ -44,6 +44,9 @@ void pinguin_jit_adopt(const pinguin_jit_region *r);
 // Bytes of FEX's code memory the layer itself wrote (a fork's parent put back as it was): the processor must not run
 // what its instruction cache still holds from before. Any address may be given.
 void pinguin_jit_written(uint64_t addr, size_t len);
+// A family switch exchanged [addr, addr + len) of FEX's code memory where it is written (core/family.c): what runs
+// there runs the new bytes.
+void pinguin_jit_exchanged(uint64_t addr, size_t len);
 // Two chunks of the pool for the family probe (core/family.c): the first free one and the last, kept from FEX until
 // pinguin_jit_probe_give_back; where each runs (rx) and where it is written (rw), and their size. false where no pool
 // was set aside or no chunk is free.
