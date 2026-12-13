@@ -297,6 +297,25 @@ class X86Tests(unittest.TestCase):
                 self.assertIn("relayfork32: ok", said, said[-3000:])
                 self.assertIn("relayfork32-exit=0", said, said[-3000:])
 
+    def test_a_fork_child_compiles_into_a_code_buffer_of_its_own(self):
+        # A 32-bit program compiles thousands of functions, forks, and it and its child compile and run thousands more
+        # while they take turns with the memory, FEX's code memory coming from the layer (forkbuffer.patch). The child
+        # gives back the buffer it took over and compiles into its own: sharing it, the two wrote different code at the
+        # same addresses, which every switch exchanged (114 MiB here; 14 to 37 MiB a switch in Garry's Mod).
+        layouts = {"one view": {}, "two views, as on iOS": {"PINGUIN_NATIVE_JIT_DUAL": "1"}}
+        for layout, extra in layouts.items():
+            with self.subTest(layout=layout):
+                said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/codefork32 1 3000 3; echo codefork32-exit=$?",
+                                 (b"codefork32-exit=",), timeout=900,
+                                 host_env={"PINGUIN_NATIVE_FAMILY": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384",
+                                           "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", **extra})
+                self.assertIn("codefork32: ok", said, said[-3000:])
+                self.assertIn("codefork32-exit=0", said, said[-3000:])
+                self.assertIn("gives back its copy of", said, said[-3000:])
+                copied = re.search(r"([0-9]+) KiB of FEX code copied", said)
+                self.assertIsNotNone(copied, said[-3000:])
+                self.assertLess(int(copied.group(1)), 8192, said[-3000:])
+
     def test_family_members_keep_their_bytes_in_host_pages_they_share(self):
         # A parent and two fork children map, fill, check, protect and unmap memory and move their break while they
         # take turns, at 16 KiB host pages where FEX packs their mappings 4 KiB apart. Members lost bytes there: a host

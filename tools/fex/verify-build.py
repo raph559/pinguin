@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = ("code-cache-192.patch", "sysv32.patch", "guard4k.patch")
+PATCHES = ("code-cache-192.patch", "sysv32.patch", "guard4k.patch", "forkbuffer.patch")
 COMMIT = re.search(r"^COMMIT=([0-9a-f]{40})$", (HERE / "build-fex.sh").read_text(), re.M)[1]
 
 
