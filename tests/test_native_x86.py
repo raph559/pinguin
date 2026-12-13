@@ -195,6 +195,22 @@ class X86Tests(unittest.TestCase):
                 self.assertIn("relayfork32: ok", said, said[-3000:])
                 self.assertIn("relayfork32-exit=0", said, said[-3000:])
 
+    def test_family_children_run_the_code_they_rewrite_beside_their_data(self):
+        # Two fork children rewrite x86 code in a page and run it while they take turns with the memory, a data page
+        # beside it in the same 16 KiB host page. A switch made that host page writable again, so FEX saw no
+        # rewrite and ran old code (Garry's Mod's Awesomium renderers on an iPad), in both layouts of FEX's code memory.
+        layouts = {"FEX's own code memory": {}, "the layer's, as on iOS": {
+            "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_JIT_DUAL": "1"}}
+        for layout, extra in layouts.items():
+            with self.subTest(layout=layout):
+                said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/smcfamily32; echo smcfamily32-exit=$?",
+                                 (b"smcfamily32-exit=",), timeout=300,
+                                 host_env={"PINGUIN_NATIVE_FAMILY": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384", **extra})
+                self.assertIn("child 0 ran what it wrote every time", said, said[-3000:])
+                self.assertIn("child 1 ran what it wrote every time", said, said[-3000:])
+                self.assertIn("smcfamily32: ok", said, said[-3000:])
+                self.assertIn("smcfamily32-exit=0", said, said[-3000:])
+
     @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and SCOUT.is_file(), "no cached Steam runtimes")
     def test_a_32_bit_program_can_load_nss(self):
         # A small root with the real i386 loader and libc from runtime 4, and NSS from Steam's scout archive.
