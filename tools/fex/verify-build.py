@@ -1,11 +1,11 @@
-"""Verify the FEX source revision and both locally patched translation units."""
+"""Verify the FEX source revision and the locally patched translation units."""
 import argparse
 import hashlib
 import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = ("code-cache-192.patch", "sysv32.patch")
+PATCHES = ("code-cache-192.patch", "sysv32.patch", "guard4k.patch")
 COMMIT = re.search(r"^COMMIT=([0-9a-f]{40})$", (HERE / "build-fex.sh").read_text(), re.M)[1]
 
 
@@ -19,7 +19,7 @@ def verify(folder):
     if not revision.is_file() or revision.read_text().strip() != COMMIT:
         raise SystemExit(f"Expected FEX source {COMMIT} in {folder}")
     # FEXServer links the backend but never runs the i386 allocator.
-    for binary, patches in (("FEX", PATCHES), ("FEXServer", ("code-cache-192.patch",))):
+    for binary, patches in (("FEX", PATCHES), ("FEXServer", ("code-cache-192.patch", "guard4k.patch"))):
         exe = folder / binary
         if not exe.is_file():
             raise SystemExit(f"Missing {exe}")
@@ -37,6 +37,8 @@ if __name__ == "__main__":
     mode.add_argument("--emit", choices=PATCHES, help="emit a marker for the patched C++ file")
     args = parser.parse_args()
     if args.emit:
-        print(f'\n[[gnu::used, gnu::retain]] static const char PinguinPatch[] = "{marker(args.emit)}";')
+        # One marker per patch, so a translation unit can hold several.
+        name = re.sub(r"\W", "_", args.emit.removesuffix(".patch"))
+        print(f'\n[[gnu::used, gnu::retain]] static const char PinguinPatch_{name}[] = "{marker(args.emit)}";')
     else:
         verify(args.folder)
