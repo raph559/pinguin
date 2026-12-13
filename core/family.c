@@ -662,8 +662,13 @@ static void dissolve(struct pinguin_family *F) {
             if (!g->pool && has(g, r)) munmap((void *)(uintptr_t)g->v[r].at, g->len);
             if (g->bytes[r]) munmap(g->bytes[r], g->len);
         }
-        for (size_t i = 0; i < F->nholes; i++)  // what it unmapped while it shared
-            if (F->holes[i].slot == r) munmap((void *)(uintptr_t)F->holes[i].start, F->holes[i].end - F->holes[i].start);
+        // What it unmapped while it shared: whole host pages of it go as outside a family (inside the low 4 GiB
+        // aperture they stay reserved).
+        uint64_t page = pinguin_mm_page();
+        for (size_t i = 0; i < F->nholes; i++) {
+            uint64_t a = (F->holes[i].start + page - 1) & ~(page - 1), b = F->holes[i].end & ~(page - 1);
+            if (F->holes[i].slot == r && a < b) pinguin_mm_release_host(p, a, b - a);
+        }
         __atomic_store_n(&p->family, NULL, __ATOMIC_RELEASE);  // what its threads held goes with it
         F->member[r] = NULL;
     }
@@ -829,39 +834,91 @@ bool pinguin_family_covers(struct pinguin_proc *p, uint64_t start, uint64_t end)
     return found;
 }
 
+struct span { uint64_t start, end; };
+
+static int by_start(const void *a, const void *b) {
+    const struct span *x = a, *y = b;
+    return x->start < y->start ? -1 : x->start > y->start;
+}
+
+static bool add_span(struct span **v, size_t *n, size_t *cap, uint64_t start, uint64_t end, uint64_t lo, uint64_t hi) {
+    if (start < lo) start = lo;
+    if (end > hi) end = hi;
+    if (start >= end) return true;
+    if (*n == *cap) {
+        size_t grown_cap = *cap ? *cap * 2 : 64;
+        struct span *grown = realloc(*v, grown_cap * sizeof(**v));
+        if (!grown) return false;
+        *v = grown;
+        *cap = grown_cap;
+    }
+    (*v)[(*n)++] = (struct span){start, end};
+    return true;
+}
+
+// The range may run past what p unmaps to whole host pages (16 KiB pages hold 4 KiB guest ranges, and a process's
+// last host page around its program holds a library's read-only data next to its own writable data): only what is p's
+// goes. Other members' memory stays as it is: one mapping others still use, a region p has no view of or another's view
+// is in place in, what another placed since it joined. p's view in place gives way to a placeholder of its exact range;
+// the rest, p's own, goes as whole host pages, as outside a family.
 int pinguin_family_unmap(struct pinguin_proc *p, uint64_t start, uint64_t len) {
     struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
-    if (!F) return 0;
-    uint64_t end = start + len;
-    bool shared = false, in_place = false;
+    if (!F) return -1;
+    uint64_t end = start + len, page = pinguin_mm_page();
+    struct span *kept = NULL;  // what is not p's alone, and p's views (placeholders, not freed)
+    size_t nkept = 0, cap = 0;
+    bool theirs = false, ok = true;
     pthread_mutex_lock(&F->lock);
     int s = p->family_slot;
-    bool others = false, common = false;
-    for (size_t i = 0; i < F->ncommon; i++)
-        if (F->common[i].start < end && start < F->common[i].end && (F->common[i].members >> s & 1)) {
-            common = true;
-            others |= (F->common[i].members & ~(1u << s)) != 0;
-            F->common[i].members &= ~(1u << s);  // p no longer uses it
+    for (size_t i = 0; i < F->ncommon && ok; i++) {
+        uint64_t a = F->common[i].start, b = F->common[i].end;
+        uint32_t members = F->common[i].members;
+        if (b <= start || end <= a || !members) continue;
+        if (members & ~(1u << s)) {
+            theirs = true;
+            ok = add_span(&kept, &nkept, &cap, a, b, start, end);
         }
-    if (common) {  // others may still use it: it goes when the last one unmaps it, or with the family
-        pthread_mutex_unlock(&F->lock);
-        return others ? 2 : 0;
+        if (start <= a && b <= end) F->common[i].members &= ~(1u << s);  // p no longer uses it
     }
-    for (size_t i = 0; i < F->nr; i++) {
+    for (size_t i = 0; i < F->nplaces && ok; i++)
+        if (F->places[i].slot != s && F->places[i].start < end && start < F->places[i].end) {
+            theirs = true;
+            ok = add_span(&kept, &nkept, &cap, F->places[i].start, F->places[i].end, start, end);
+        }
+    for (size_t i = 0; i < F->nr && ok; i++) {
         struct region *g = &F->r[i];
-        if (g->start >= end || start >= g->start + g->len || !(g->pool ? g->has[s] : has(g, s))) continue;
-        shared = true;
+        uint64_t a = g->start, b = g->start + g->len;
+        if (b <= start || end <= a) continue;
+        ok = add_span(&kept, &nkept, &cap, a, b, start, end);
+        bool mine = g->pool ? g->has[s] : has(g, s);
+        if (!mine || g->in_place != s) {  // not p's, or p's view is aside and goes when p leaves
+            theirs = true;
+            if (mine) g->mixed[s] = true;
+            continue;
+        }
         g->mixed[s] = true;
-        if (g->in_place == s) in_place = true;
+        if (g->pool) continue;  // FEX's code memory goes through PINGUIN_SYS_JIT alone
+        uint64_t from = a > start ? a : start, to = b < end ? b : end;
+        mmap((void *)(uintptr_t)from, to - from, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1,
+             0);
+        add_hole(F, from, to, s);
     }
-    // Its own view in place: a placeholder keeps the range mapped. Another member's: p's view is aside and goes when p
-    // leaves; the range is not p's to touch.
-    if (shared && in_place) {
-        mmap((void *)(uintptr_t)start, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
-        add_hole(F, start, end, s);
+    if (ok) {
+        // What is left is p's own: whole host pages of it go.
+        qsort(kept, nkept, sizeof(*kept), by_start);
+        uint64_t at = start;
+        for (size_t i = 0; i <= nkept; i++) {
+            uint64_t next = i < nkept ? kept[i].start : end;
+            uint64_t from = (at + page - 1) & ~(page - 1), to = next & ~(page - 1);
+            if (from < to) pinguin_mm_release_host(p, from, to - from);
+            if (i < nkept && kept[i].end > at) at = kept[i].end;
+        }
+    } else {
+        theirs = true;  // out of memory for the list: nothing more is touched
     }
     pthread_mutex_unlock(&F->lock);
-    return !shared ? 0 : in_place ? 1 : 2;
+    free(kept);
+    return theirs ? 0 : 1;
 }
 
 bool pinguin_family_place(struct pinguin_proc *p, uint64_t start, uint64_t end) {
@@ -918,7 +975,7 @@ void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, b
         struct region *g = file >= 0 ? add_region(F) : NULL;
         mprotect((void *)(uintptr_t)a, b - a, PROT_READ);
         bool ok = g && put_range(F->files[file], off, a, b, anonymous, &copied);
-        mprotect((void *)(uintptr_t)a, b - a, hp);
+        reprotect(p, a, b);
         if (!ok) {
             if (g) F->nr--;
             pinguin_log(p, "family: pid %d cannot give 0x%llx-0x%llx a view per process (%d)", p->pid,
@@ -938,6 +995,9 @@ void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, b
         }
         pinguin_watch_forget_range(a, b);
         if (!map_view(F, file, off, b - a, hp, a)) fatal(F, "putting a view in place", a);
+        // [start, end) runs to whole host pages: the entry may be another mapping than the one p opens, in the same
+        // host page (a program's read-only GOT beside a reservation p makes writable). Each keeps its protection.
+        reprotect(p, a, b);
         F->copied += copied;
         if (!cut_common(F, a, b)) fatal(F, "splitting what members share", a);
         i = (size_t)-1;  // the entries moved: from the start again

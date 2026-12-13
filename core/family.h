@@ -33,9 +33,9 @@ bool pinguin_family_covers(struct pinguin_proc *p, uint64_t start, uint64_t end)
 // Whether fork gives each member a view of its own of m; the rest is one host mapping for the whole family.
 struct pinguin_mapping;
 bool pinguin_family_viewed(const struct pinguin_mapping *m);
-// Unmaps [start, start + len) of p's memory if it is shared with its family. 1: a placeholder took the place of p's
-// view, in place. 2: another member's memory is there (another's view in place, or a mapping others still use): nothing
-// happened, and nothing there is p's to touch. 0: the range is not shared; the caller unmaps it.
+// Gives back the host pages [start, start + len) of p, a family member: what is p's alone goes (its view in place gives
+// way to a placeholder), other members' memory there stays. 1: all of it was p's. 0: some of it is another member's,
+// whose code watches stay. -1: p is in no family; the caller gives it back.
 int pinguin_family_unmap(struct pinguin_proc *p, uint64_t start, uint64_t len);
 // Whether [start, end) lies in p's own views, in place: p may map over it (mmap with MAP_FIXED).
 bool pinguin_family_place(struct pinguin_proc *p, uint64_t start, uint64_t end);

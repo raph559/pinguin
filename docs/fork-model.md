@@ -134,6 +134,11 @@ What stays shared, by kind of page:
 No member unmaps a shared host mapping while another member still uses it. A protection change without write access on
 a private range still shared as one host mapping (making code PROT_NONE, say) applies to every member that shares it.
 
+Memory goes back by host pages, and a 16 KiB host page can hold several kinds: a 32-bit program's read-only GOT (one
+mapping for the family), its data and its .bss (a view each) can share one. A member giving memory back (munmap, exec,
+exit) touches only what is its alone there: its view in place gives way to a placeholder of the view's exact range,
+its own memory goes as whole host pages, and what the others still use stays as it is.
+
 Rules every wait must follow: no guest memory between giving the memory up and taking it back. ppoll and epoll work
 on copies of the guest's arrays for that reason; a pipe read goes through a copy when its wait gave the memory up.
 

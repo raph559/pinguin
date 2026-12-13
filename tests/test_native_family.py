@@ -28,6 +28,13 @@ class FamilyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(b"famtest ok", result.stdout)
 
+    def test_opening_a_reservation_keeps_its_neighbours_protection(self):
+        # A host page of 16 KiB holding a read-only range, a reservation and writable data: the parent opens the
+        # reservation after a fork; the read-only range stays readable for both, the reservation closed in the child.
+        result = run_guest([install("famprot")], timeout=120, host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": "16384"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"famprot ok", result.stdout)
+
     def test_a_zygote_keeps_two_renderers_answering(self):
         # Garry's Mod's browser chain: the first renderer still answers once the second runs, and both end cleanly.
         code = (BUILD.parent.parent / "tests/fixtures/chain.py").read_text()

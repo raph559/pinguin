@@ -151,10 +151,7 @@ void pinguin_mm_release_low(uint64_t low_base, bool inherited) {
 // sneak into the reserved 4 GiB aperture.
 // False when the range holds another family member's memory now (core/family.c): then nothing of it is p's to touch,
 // its code watch included.
-static bool unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t len) {
-    if (!len) return true;
-    int family = pinguin_family_unmap(p, start, len);
-    if (family) return family == 1;
+void pinguin_mm_release_host(struct pinguin_proc *p, uint64_t start, uint64_t len) {
     pinguin_filemem_forget(start, len);
     // The room after the program image is held the same way, for the break and the guest's own mappings there.
     bool in_room = p->brk_room && start >= p->brk_start && start - p->brk_start < pinguin_brk_room() &&
@@ -168,6 +165,13 @@ static bool unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t le
     } else {
         munmap((void *)(uintptr_t)start, len);
     }
+}
+
+static bool unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t len) {
+    if (!len) return true;
+    int family = pinguin_family_unmap(p, start, len);
+    if (family >= 0) return family == 1;
+    pinguin_mm_release_host(p, start, len);
     return true;
 }
 

@@ -48,6 +48,9 @@ uint64_t pinguin_mm_write_fault_address(struct pinguin_proc *p, uint64_t addr);
 bool pinguin_mm_neighbour_write(struct pinguin_proc *p, uint64_t addr, uint64_t len, const void *data, bool release);
 // Releases an old map table after it has been detached from p, leaving inherited mappings alone.
 void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count);
+// Gives back host pages [start, start + len) of p's that nothing else uses: inside its low 4 GiB aperture or its
+// break's room they become inaccessible and stay reserved, elsewhere they are unmapped.
+void pinguin_mm_release_host(struct pinguin_proc *p, uint64_t start, uint64_t len);
 // Unmaps everything the process owns (not memory borrowed from a frozen parent) and empties its map.
 void pinguin_mm_release_own(struct pinguin_proc *p);
 // Frees the host ranges p dropped during reply turns, once its fork child no longer borrows them.

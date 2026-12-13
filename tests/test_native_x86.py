@@ -159,6 +159,36 @@ class X86Tests(unittest.TestCase):
                          " true", (b"filemap32: ok", b"filemap32: done", b"filemap32: no"))
         self.assertIn("filemap32: ok", said, said[-3000:])
 
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
+    def test_a_family_member_exec_leaves_what_the_others_share(self):
+        # Family mode (core/family.c): a launcher whose GOT, data and .bss share one 16 KiB host page forks a worker
+        # that stays and a helper that execs. The helper gives back its own memory there; the GOT, one mapping for the
+        # whole family, must stay readable for the launcher (the app's relay-gl launch check faulted reading
+        # glGetError's entry).
+        target = ROOT / "tmp/pinguin-fex"
+        libs = target / "root32/lib/i386-linux-gnu"
+        libs.mkdir(parents=True, exist_ok=True)
+        for name in ("ld-linux.so.2", "libc.so.6"):
+            shutil.copy(STEAMRT / name, libs / name)
+        program = target / "relayfork32"
+        linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
+        subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-O2", "-nostdlib", "-no-pie",
+                        "-Wl,-z,relro,-z,now", "-Wl,--dynamic-linker=/lib/i386-linux-gnu/ld-linux.so.2", "-o", program,
+                        NATIVE / "tests/fixtures/relayfork32.c", libs / "libc.so.6"], check=True)
+        sections = {}
+        for line in subprocess.check_output(["readelf", "-SW", program], text=True).splitlines():
+            fields = line.replace("[ ", "[").split()
+            if len(fields) > 4 and fields[1] in (".got.plt", ".data", ".bss"):
+                sections[fields[1]] = (int(fields[3], 16), int(fields[5], 16))
+        got, data, bss = sections[".got.plt"][0], sections[".data"][0], sections[".bss"]
+        self.assertTrue(got >> 14 == data >> 14 and data & 0x3fff and (bss[0] + bss[1]) >> 12 > data >> 12,
+                        f"layout moved: {sections}")
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/relayfork32; echo relayfork32-exit=$?",
+                         (b"relayfork32-exit=",), env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"],
+                         host_env={"PINGUIN_NATIVE_FAMILY": "1"})
+        self.assertIn("relayfork32: ok", said, said[-3000:])
+        self.assertIn("relayfork32-exit=0", said, said[-3000:])
+
     @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and SCOUT.is_file(), "no cached Steam runtimes")
     def test_a_32_bit_program_can_load_nss(self):
         # A small root with the real i386 loader and libc from runtime 4, and NSS from Steam's scout archive.
