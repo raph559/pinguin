@@ -120,16 +120,27 @@ Two stages, both opt-in on the same binary so the published path stays the refer
   wait of the layer goes through, and before their first block) and take it back before touching guest memory: at the
   end of each wait helper (host fd waits, pipes, poll, select, epoll, sleeps, signal waits, wait4) and after every
   system call. A member that has had the memory 20 ms while another waits gives it up at its next safe point.
-  Private futex keys name the process's memory. Mappings no member writes on its own (code, read-only data, shared
-  memory) stay one host mapping, which no member unmaps while others live.
+  Private futex keys name the process's memory.
+
+What stays shared, by kind of page:
+
+| Pages | After a fork |
+|---|---|
+| Private and writable (heap, stacks, data, anonymous memory kept in a file) | a view per member, copied on write |
+| Private and not writable at fork (code, read-only data, PROT_NONE reservations) | one host mapping for the family until a member gives part of it write access; that part then becomes a view per member, the others keeping the old protection |
+| Shared (MAP_SHARED files and anonymous memory, SysV segments) | one host mapping, as on Linux |
+| FEX's code memory (core/jitpool.c) | the member in place's bytes; the others' are copies, swapped at each switch |
+
+No member unmaps a shared host mapping while another member still uses it. A protection change without write access on
+a private range still shared as one host mapping (making code PROT_NONE, say) applies to every member that shares it.
 
 Rules every wait must follow: no guest memory between giving the memory up and taking it back. ppoll and epoll work
 on copies of the guest's arrays for that reason; a pipe read goes through a copy when its wait gave the memory up.
 
 Limits of the prototype: Linux only (mremap, memfd); FEX's code memory is copied byte by byte at each switch; a member
 that maps with MAP_FIXED over a range another member holds (the i386 aperture placement) is not handled; the break
-room and the low aperture of a member that ends before the others stay reserved until the family ends; a member that
-gives a common mapping write access changes it for all.
+room and the low aperture of a member that ends before the others stay reserved until the family ends; a protection
+change without write access on a range still shared as one mapping reaches every member that shares it.
 
 ### Measured (qemu 10, 16 KiB pages, same tests on native Linux, the published engine d1941972 and the prototype)
 
