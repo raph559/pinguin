@@ -413,6 +413,41 @@ static bool lazy_enabled(void) {
     return enabled;
 }
 
+struct pinguin_proc *pinguin_fork_turn_child(struct pinguin_proc *p) {
+    if (lazy_enabled()) return NULL;  // write-protected parent pages: their faults are p's to answer
+    struct pinguin_proc *found = NULL;
+    int borrowers = 0;
+    pthread_mutex_lock(&table_lock);
+    for (struct pinguin_proc *c = p->children; c; c = c->next_child)
+        if (c->frozen_parent == p) {
+            found = c;
+            borrowers++;
+        }
+    pthread_mutex_unlock(&table_lock);
+    return borrowers == 1 && !found->shares_memory ? found : NULL;
+}
+
+uint64_t pinguin_fork_saved_from(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    uint64_t from = 0, page = pinguin_mm_page();
+#define SAVED_FROM(s, e) do { if ((s) < end && start < (e) && (!from || (s) < from)) from = (s); } while (0)
+    pthread_mutex_lock(&lazy_lock);
+    for (size_t i = 0; i < p->saved.nsnapshot; i++)
+        SAVED_FROM(p->saved.snapshot[i].start, p->saved.snapshot[i].start + p->saved.snapshot[i].len);
+    for (size_t i = 0; i < p->saved.nuntouched; i++) SAVED_FROM(p->saved.untouched[i].start, p->saved.untouched[i].end);
+    for (size_t i = 0; i < p->nopened; i++) SAVED_FROM(p->opened[i].page, p->opened[i].page + page);
+    for (size_t i = 0; i < nlazy; i++)
+        if (lazy[i].owner == p) SAVED_FROM(lazy[i].start, lazy[i].end);
+    pthread_mutex_unlock(&lazy_lock);
+#undef SAVED_FROM
+    return from;
+}
+
+void pinguin_fork_turn_end(pinguin_ctx *ctx, const char *what) {
+    if (!ctx || !ctx->thread->in_fork_turn) return;
+    pinguin_log(ctx->thread->proc, "fork: pid %d waits for child before %s", ctx->thread->proc->pid, what);
+    pinguin_fork_return(ctx, true);
+}
+
 // Whether fork copies this mapping at once, and so needs that much memory for it.
 static bool copied_at_once(const struct pinguin_mapping *m, uint64_t sp) {
     bool stack = m->start <= sp && sp < m->end;
@@ -1095,6 +1130,7 @@ static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final, bool si
     pthread_mutex_unlock(&p->lock);
     if (sibling || !ctx->thread->in_fork_turn) {
         if (!shared_vm) restore_parent(p, true);
+        if (!sibling) pinguin_mm_release_dropped(p);
         if (!sibling && p->freezing) thaw_others(p);
     }
     p->state = PINGUIN_PROC_RUNNING;
@@ -1196,6 +1232,7 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     c->low_inherited = p->low_base != 0;
     c->x86_32 = p->x86_32;
     pthread_mutex_unlock(&p->lock);
+    if (sibling) pinguin_mm_lend_dropped(p, c);
     struct pinguin_thread *t = pinguin_thread_new(c, c->pid);
     if (!t) goto failed;
     c->main_thread = t;

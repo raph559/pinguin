@@ -7,6 +7,7 @@
 #include "host.h"
 #include "ipc_trace.h"
 #include "procs.h"
+#include "pinguin_signal.h"
 #include "linux_abi.h"
 #include "mm.h"
 #include "dispatch.h"
@@ -425,6 +426,153 @@ static bool any_overlap(struct pinguin_proc *p, uint64_t start, uint64_t end) {
     return start < end && i < p->nmaps && p->maps[i].start < end;
 }
 
+// ---- a parent's own mappings during its fork child's reply turn ----
+// The child runs on its parent's host pages until it execs, and the parent can run turns for it before then. A turn's
+// mmap, munmap, mremap and brk keep away from what the child still uses: memory it maps or borrows, what the fork saved
+// for the exchanges, and what the parent unmapped earlier in a turn. Unmapping such memory drops it from the parent's
+// table and frees it once the child stops borrowing; replacing it, or changing its protection, waits for that.
+
+// The child borrowing p's memory while p's calling thread runs a turn for it; NULL outside one.
+static struct pinguin_proc *turn_child(struct pinguin_proc *p) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    return ctx && ctx->thread->proc == p && ctx->thread->in_fork_turn ? pinguin_fork_turn_child(p) : NULL;
+}
+
+static bool add_turn_range(struct pinguin_range **list, size_t *n, size_t *cap, uint64_t start, uint64_t end) {
+    if (*n == *cap) {
+        size_t grown_cap = *cap ? *cap * 2 : 16;
+        struct pinguin_range *grown = realloc(*list, grown_cap * sizeof(**list));
+        if (!grown) return false;
+        *list = grown;
+        *cap = grown_cap;
+    }
+    (*list)[(*n)++] = (struct pinguin_range){start, end};
+    return true;
+}
+
+// Whether [start, end) lies wholly in the ranges of list.
+static bool covered(const struct pinguin_range *list, size_t n, uint64_t start, uint64_t end) {
+    for (bool moved = true; start < end && moved;) {
+        moved = false;
+        for (size_t i = 0; i < n; i++)
+            if (list[i].start <= start && start < list[i].end) {
+                start = list[i].end;
+                moved = true;
+            }
+    }
+    return start >= end;
+}
+
+static uint64_t lowest_in(const struct pinguin_range *list, size_t n, uint64_t start, uint64_t end) {
+    uint64_t from = 0;
+    for (size_t i = 0; i < n; i++)
+        if (list[i].start < end && start < list[i].end && (!from || list[i].start < from)) from = list[i].start;
+    return from;
+}
+
+// The lowest start of what the turn's child c holds in the host pages of [start, end), 0 if nothing: for placement,
+// which moves below it (caller holds p->lock). lent: count the parent's own turn mappings as held too.
+static uint64_t child_held_from(struct pinguin_proc *p, struct pinguin_proc *c, uint64_t start, uint64_t end, bool lent) {
+    start = down(start);
+    end = up(end);
+    const struct pinguin_range *gave = p->turn_lent;
+    uint64_t from = 0;
+    pthread_mutex_lock(&c->lock);
+    for (size_t i = first_after(c, start); i < c->nmaps && c->maps[i].start < end; i++) {
+        uint64_t s = c->maps[i].start > start ? c->maps[i].start : start, e = c->maps[i].end < end ? c->maps[i].end : end;
+        if (!lent && covered(gave, p->nturn_lent, s, e)) continue;
+        from = c->maps[i].start;
+        break;
+    }
+    pthread_mutex_unlock(&c->lock);
+    uint64_t dropped = lowest_in(p->turn_dropped, p->nturn_dropped, start, end);
+    uint64_t saved = pinguin_fork_saved_from(p, start, end);
+    if (dropped && (!from || dropped < from)) from = dropped;
+    if (saved && (!from || saved < from)) from = saved;
+    return from;
+}
+
+// Whether the host pages of [start, end) hold anything the turn's child may use (caller holds p->lock).
+static bool child_holds(struct pinguin_proc *p, struct pinguin_proc *c, uint64_t start, uint64_t end) {
+    return child_held_from(p, c, start, end, false) != 0;
+}
+
+// A mapping the parent made in a turn: taken in the child, which then places nothing of its own there.
+static void lend_to_child(struct pinguin_proc *p, struct pinguin_proc *c, uint64_t lo, uint64_t hi, int prot, int flags) {
+    if (!add_turn_range(&p->turn_lent, &p->nturn_lent, &p->turn_lent_cap, lo, hi)) return;
+    pthread_mutex_lock(&c->lock);
+    if (!any_overlap(c, lo, hi) && c->nmaps < PINGUIN_MAX_MAPS) {
+        size_t k = c->nmaps;
+        while (k > 0 && c->maps[k - 1].start > lo) { c->maps[k] = c->maps[k - 1]; k--; }
+        c->maps[k] = (struct pinguin_mapping){lo, hi, prot, flags, false, true, false};
+        c->nmaps++;
+    }
+    pthread_mutex_unlock(&c->lock);
+}
+
+// Host pages of the parent's that the child may still use: freed once it stops borrowing (caller holds p->lock).
+static void drop_for_child(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    if (start < end && !add_turn_range(&p->turn_dropped, &p->nturn_dropped, &p->turn_dropped_cap, start, end))
+        pinguin_log(p, "pid %d: lost track of 0x%llx-0x%llx unmapped during a reply turn", p->pid, (unsigned long long)start,
+                    (unsigned long long)end);
+}
+
+// A turn mapping the parent frees again: the child never used it, so it goes at once, and the child's mark with it.
+static void take_back_lent(struct pinguin_proc *p, struct pinguin_proc *c, uint64_t start, uint64_t end) {
+    struct pinguin_range *gave = p->turn_lent;
+    size_t out = 0;
+    for (size_t i = 0; i < p->nturn_lent; i++)
+        if (!(gave[i].start >= start && gave[i].end <= end)) gave[out++] = gave[i];
+    p->nturn_lent = out;
+    pthread_mutex_lock(&c->lock);
+    for (size_t i = first_after(c, start); i < c->nmaps && c->maps[i].start < end;) {
+        if (c->maps[i].inherited && c->maps[i].start >= start && c->maps[i].end <= end) {
+            memmove(&c->maps[i], &c->maps[i + 1], (c->nmaps - i - 1) * sizeof(*c->maps));
+            c->nmaps--;
+        } else i++;
+    }
+    pthread_mutex_unlock(&c->lock);
+}
+
+void pinguin_mm_release_dropped(struct pinguin_proc *p) {
+    pthread_mutex_lock(&p->lock);
+    uint64_t page = pinguin_mm_page();
+    const struct pinguin_range *dropped = p->turn_dropped;
+    for (size_t i = 0; i < p->nturn_dropped; i++) {
+        uint64_t run = 0;  // start of the pages nothing uses now, given back together
+        for (uint64_t pg = dropped[i].start; pg <= dropped[i].end; pg += page) {
+            bool free_page = pg < dropped[i].end && !any_overlap(p, pg, pg + page);
+            if (free_page && !run) run = pg;
+            if (!free_page && run) {
+                unmap_host_range(p, run, pg - run);
+                run = 0;
+            }
+        }
+    }
+    free(p->turn_dropped);
+    free(p->turn_lent);
+    p->turn_dropped = NULL;
+    p->turn_lent = NULL;
+    p->nturn_dropped = p->turn_dropped_cap = p->nturn_lent = p->turn_lent_cap = 0;
+    pthread_mutex_unlock(&p->lock);
+}
+
+void pinguin_mm_lend_dropped(struct pinguin_proc *p, struct pinguin_proc *c) {
+    pthread_mutex_lock(&p->lock);
+    const struct pinguin_range *dropped = p->turn_dropped;
+    pthread_mutex_lock(&c->lock);
+    for (size_t i = 0; i < p->nturn_dropped && c->nmaps < PINGUIN_MAX_MAPS; i++) {
+        if (any_overlap(c, dropped[i].start, dropped[i].end)) continue;
+        size_t k = c->nmaps;
+        while (k > 0 && c->maps[k - 1].start > dropped[i].start) { c->maps[k] = c->maps[k - 1]; k--; }
+        c->maps[k] = (struct pinguin_mapping){dropped[i].start, dropped[i].end, 0,
+                                              PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS, false, true, false};
+        c->nmaps++;
+    }
+    pthread_mutex_unlock(&c->lock);
+    pthread_mutex_unlock(&p->lock);
+}
+
 // ---- operations ----
 // The guest map has Linux's 4 KiB granularity while host pages can be larger (16 KiB on iOS). A host page can
 // then hold several guest ranges, as ELF images whose segments share a page do: its memory is never replaced while
@@ -580,6 +728,7 @@ static uint64_t linux_va_top(void) {
 
 int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset) {
     if (!len) return -PINGUIN_EINVAL;
+    struct pinguin_proc *c = turn_child(p);
     uint64_t page = pinguin_mm_page();
     bool fixed = flags & (PINGUIN_MAP_FIXED | PINGUIN_MAP_FIXED_NOREPLACE);
     if (fixed && (addr & 4095)) return -PINGUIN_EINVAL;
@@ -631,6 +780,16 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     // directory of a .jar so, at a 4 KiB offset. Writing, executing, or reserving PROT_NONE to mprotect later cannot,
     // since a private copy would detach from the shared file.
     if (copy && shared && prot != PINGUIN_PROT_READ) return -PINGUIN_EINVAL;
+    // Replacing memory the turn's child may use would change it under the child: the turn ends first.
+    if (c && fixed && !(flags & PINGUIN_MAP_FIXED_NOREPLACE)) {
+        pthread_mutex_lock(&p->lock);
+        bool held = child_holds(p, c, start, start + size);
+        pthread_mutex_unlock(&p->lock);
+        if (held) {
+            pinguin_fork_turn_end(pinguin_current_ctx(), "mapping over memory it uses");
+            c = NULL;
+        }
+    }
     pthread_mutex_lock(&p->lock);
     if (want_low_hint && p->low_base) {
         uint64_t hint_lo = p->low_base + addr, hint_hi = up4(hint_lo + len);
@@ -639,7 +798,8 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         bool hint_copy = !anon && (((offset - hint_head) & (page - 1)) || (simulated && !shared));
         if (!(hint_copy && shared && prot != PINGUIN_PROT_READ) && !any_overlap(p, hint_lo, hint_hi) &&
             !overlaps_inherited(p, hint_start, hint_start + hint_size) &&
-            !overlaps_pool(p, hint_start, hint_start + hint_size)) {
+            !overlaps_pool(p, hint_start, hint_start + hint_size) &&
+            !(c && child_held_from(p, c, hint_start, hint_start + hint_size, true))) {
             fixed = true;
             in_low = true;
             addr = hint_lo;
@@ -654,6 +814,9 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     }
     if (want_low32) {
         uint64_t slot = find_low_slot(p, size, 1ull << 31);
+        // During a turn, below what the child holds there.
+        for (uint64_t from; slot && c && (from = child_held_from(p, c, slot, slot + size, true));)
+            slot = down(from) > p->low_base ? find_low_slot(p, size, down(from) - p->low_base) : 0;
         if (!slot) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
         fixed = true;
         in_low = true;
@@ -661,7 +824,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         addr = lo = slot + head;
         hi = up4(lo + len);
     }
-    if ((flags & PINGUIN_MAP_FIXED_NOREPLACE) && any_overlap(p, lo, hi)) {
+    if ((flags & PINGUIN_MAP_FIXED_NOREPLACE) && (any_overlap(p, lo, hi) || (c && child_held_from(p, c, lo, hi, true)))) {
         pthread_mutex_unlock(&p->lock);
         return -PINGUIN_EEXIST;
     }
@@ -753,6 +916,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
             done += (uint64_t)n;
         }
         insert_range(p, lo, hi, prot, flags);
+        if (c) lend_to_child(p, c, lo, hi, prot, flags);
         if (in_s < in_e) pinguin_mprotect((void *)(uintptr_t)in_s, in_e - in_s, host_prot(prot));
         if (keep_first) apply_page_prot(p, start);
         if (keep_last) apply_page_prot(p, end - page);
@@ -842,6 +1006,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     uint64_t base = (uint64_t)(uintptr_t)at;
     if (!fixed) { lo = base + head + lead; hi = lo + up4(len); }
     insert_range(p, lo, hi, prot, flags);
+    if (c) lend_to_child(p, c, lo, hi, prot, flags);
     if (shared && !anon && !copy && host_fd >= 0) {
         struct stat st;
         if (!fstat(host_fd, &st) && st.st_ino) {
@@ -867,8 +1032,19 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     return (int64_t)(in_low ? ret - p->low_base : ret);
 }
 
+// Gives up host pages of p's: at once, or when the turn's child c no longer uses them (caller holds p->lock).
+static void give_up(struct pinguin_proc *p, struct pinguin_proc *c, uint64_t start, uint64_t end) {
+    if (c && child_holds(p, c, start, end)) {
+        drop_for_child(p, start, end);
+        return;
+    }
+    if (c) take_back_lent(p, c, start, end);
+    unmap_host_range(p, start, end - start);
+}
+
 int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     if (addr & 4095) return -PINGUIN_EINVAL;
+    struct pinguin_proc *c = turn_child(p);
     addr = pinguin_mm_low_to_host(p, addr);
     uint64_t page = pinguin_mm_page();
     uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
@@ -882,15 +1058,20 @@ int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
         const struct pinguin_mapping *m = &p->maps[i];
         if (m->inherited) continue;
         uint64_t s = down(m->start > in_s ? m->start : in_s), e = up(m->end < in_e ? m->end : in_e);
-        if (!overlaps_inherited(p, s, e)) unmap_host_range(p, s, e - s);
+        if (!overlaps_inherited(p, s, e)) give_up(p, c, s, e);
     }
     bool edge_first = lo != start, edge_last = hi != end && !(edge_first && end - page == start);
     bool first_owned = edge_first && !overlaps_inherited(p, start, start + page);
     bool last_owned = edge_last && !overlaps_inherited(p, end - page, end);
+    // During a turn, an edge host page the child may use keeps its access as it is.
+    bool hold_first = edge_first && c && child_holds(p, c, start, start + page);
+    bool hold_last = edge_last && c && child_holds(p, c, end - page, end);
     remove_range(p, lo, hi);
     // Edge host pages stay while another range uses them.
-    if (edge_first && !apply_page_prot(p, start) && first_owned) unmap_host_range(p, start, page);
-    if (edge_last && !apply_page_prot(p, end - page) && last_owned) unmap_host_range(p, end - page, page);
+    if (edge_first && (hold_first ? !any_overlap(p, start, start + page) : !apply_page_prot(p, start)) && first_owned)
+        give_up(p, c, start, start + page);
+    if (edge_last && (hold_last ? !any_overlap(p, end - page, end) : !apply_page_prot(p, end - page)) && last_owned)
+        give_up(p, c, end - page, end);
     pthread_mutex_unlock(&p->lock);
     forget_code(lo, hi);
     pinguin_watch_range_changed(lo, hi, true, 0);
@@ -955,9 +1136,17 @@ static void open_inherited(struct pinguin_proc *p, uint64_t start, uint64_t end)
 
 int pinguin_mm_protect(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot) {
     if (addr & 4095) return -PINGUIN_EINVAL;
+    struct pinguin_proc *c = turn_child(p);
     addr = pinguin_mm_low_to_host(p, addr);
     uint64_t page = pinguin_mm_page();
     uint64_t lo = addr, hi = up4(addr + len), start = down(lo), end = up(hi);
+    // The host protection is the child's too: a page it may use keeps it until the child no longer does.
+    if (c) {
+        pthread_mutex_lock(&p->lock);
+        bool held = child_holds(p, c, start, end);
+        pthread_mutex_unlock(&p->lock);
+        if (held) pinguin_fork_turn_end(pinguin_current_ctx(), "changing the protection of memory it uses");
+    }
     pthread_mutex_lock(&p->lock);
     if (!owned(p, lo, hi)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
     if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }

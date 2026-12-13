@@ -34,6 +34,13 @@ struct pinguin_fork_reader {
     struct pinguin_fork_wait *wait;  // the child's wait, for the parent's server streams
     int fd;
 };
+// The one fork child that borrows p's memory, when p's thread running its reply turn may change p's mappings while
+// keeping them apart from what the child uses (sys_mm.c); NULL otherwise.
+struct pinguin_proc *pinguin_fork_turn_child(struct pinguin_proc *p);
+// The lowest start of what p's fork snapshot keeps in [start, end) for the exchanges and the final restore; 0 if none.
+uint64_t pinguin_fork_saved_from(struct pinguin_proc *p, uint64_t start, uint64_t end);
+// Ends the caller's reply turn for good, before a change to memory its child still uses.
+void pinguin_fork_turn_end(pinguin_ctx *ctx, const char *what);
 bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader);
 bool pinguin_fork_can_relay(struct pinguin_proc *child, const struct pinguin_file *reader);
 bool pinguin_fork_wait_interrupted(struct pinguin_thread *waiter);

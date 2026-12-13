@@ -86,6 +86,16 @@ class X86Tests(unittest.TestCase):
         self.assertIn("forkreply32: ok", said, said[-3000:])
         self.assertIn("native-exit=0", said, said[-3000:])
 
+    def test_i386_launcher_maps_and_unmaps_during_a_reply_turn(self):
+        # FEX places the new 32-bit mapping below 4 GiB with MAP_FIXED_NOREPLACE probes: none may land on the region
+        # the child still holds there, which is free again once the child is gone. Native FEX code, as on the phone.
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/turnmm32; echo turnmm-exit=$?",
+                         b"turnmm-exit=", timeout=60,
+                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+        self.assertIn("turnmm32: ok", said, said[-3000:])
+        self.assertIn("turnmm-exit=0", said, said[-3000:])
+        self.assertNotIn("waits for child before", said, said[-3000:])
+
     def test_i386_unaligned_atomics_are_repaired(self):
         # Locked operations across a 16-byte boundary, a cache line and a page, which arm64 atomics refuse with an
         # alignment fault: FEX must repair each one, on the main thread, a second thread and a fork child that runs

@@ -218,13 +218,19 @@ static void fork_parent_call(pinguin_ctx *ctx, unsigned nr) {
         return;
     case 214:  // brk(0) just asks for the current break
         if (!ctx->x[0]) return;
+        /* fallthrough */
+    case 215: case 216: case 222: case 226:  // munmap, mremap, mmap, mprotect
+        // The memory layer keeps the parent's changes away from what its child uses, or ends the turn (sys_mm.c).
+        if (pinguin_fork_turn_child(ctx->thread->proc)) return;
         break;
     case PINGUIN_SYS_JIT:
-        if (ctx->x[0] == 0 || ctx->x[0] == 4) return;  // query and counters
+        // Query, a thunk (shared by all), counters, the low base, a name.
+        if (ctx->x[0] == 0 || ctx->x[0] == 3 || ctx->x[0] == 4 || ctx->x[0] == 5 || ctx->x[0] == 7) return;
+        // New code memory, or the parent's own buffer grown in place: nothing the child's FEX knows or reaches.
+        if ((ctx->x[0] == 1 || ctx->x[0] == 6) && pinguin_fork_turn_child(ctx->thread->proc)) return;
         break;
     case 93: case 94:  // exit, exit_group
     case 196: case 197:  // shmat, shmdt
-    case 215: case 216: case 222: case 226:  // munmap, mremap, mmap, mprotect
     case 221: case 281:  // execve, execveat (clone and clone3 check the flags in sys_clone)
     case PINGUIN_SYS_HOSTCALL:
         break;

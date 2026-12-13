@@ -50,6 +50,10 @@ bool pinguin_mm_neighbour_write(struct pinguin_proc *p, uint64_t addr, uint64_t 
 void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count);
 // Unmaps everything the process owns (not memory borrowed from a frozen parent) and empties its map.
 void pinguin_mm_release_own(struct pinguin_proc *p);
+// Frees the host ranges p dropped during reply turns, once its fork child no longer borrows them.
+void pinguin_mm_release_dropped(struct pinguin_proc *p);
+// Marks those ranges taken in c, a child forked during the turn, so that it places nothing of its own there.
+void pinguin_mm_lend_dropped(struct pinguin_proc *p, struct pinguin_proc *c);
 void pinguin_mm_stats(int64_t *mapped, int64_t *peak);
 // Names the executable file mapping that holds pc ("path+offset"), for crash logs.
 bool pinguin_mm_describe_pc(uint64_t pc, char *out, size_t cap);

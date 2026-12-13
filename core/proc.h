@@ -33,6 +33,8 @@ struct pinguin_mapping {
     uint64_t shm_dev, shm_ino, shm_off;  // non-zero shm_ino for file-backed MAP_SHARED (cross-process futex key)
 };
 
+struct pinguin_range { uint64_t start, end; };
+
 struct pinguin_linux_sigaction {
     uint64_t handler;
     uint64_t flags;
@@ -114,6 +116,14 @@ struct pinguin_proc {
     struct pinguin_thread *freezer;              // the forking thread, which keeps running
     int parked;                             // threads stopped for freezing
     struct pinguin_fork_image saved;
+    // Host ranges this process unmapped during a reply turn while its fork child still ran on them (sys_mm.c): they
+    // go once the child stops borrowing. Under lock.
+    struct pinguin_range *turn_dropped;
+    size_t nturn_dropped, turn_dropped_cap;
+    // Mappings this process made during a reply turn, marked taken in its child (sys_mm.c): the child never uses them,
+    // so the parent may replace or free them. Under lock.
+    struct pinguin_range *turn_lent;
+    size_t nturn_lent, turn_lent_cap;
     bool runner_owned;  // pinguin_native_run reads the process after it ends and frees it itself
     struct pinguin_timer *real_timer;  // setitimer(ITIMER_REAL)
     struct pinguin_serial *serial;     // PINGUIN_NATIVE_SERIAL: which of its threads runs translated code (native.c)

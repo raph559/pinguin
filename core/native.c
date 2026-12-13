@@ -197,6 +197,8 @@ void pinguin_proc_unref(struct pinguin_proc *p) {
     pthread_cond_destroy(&p->ended_cv);
     free(p->main_thread);
     free(p->maps);
+    free(p->turn_dropped);
+    free(p->turn_lent);
     free(p);
 }
 

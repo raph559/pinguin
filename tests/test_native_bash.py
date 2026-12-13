@@ -470,6 +470,106 @@ print('chain ok')
     def test_select_worker_waits_while_its_launcher_polls_a_server_and_another_fd(self):
         self.server_chain(sib=True, close=False, child="select", parent="poll2")
 
+    # A launcher changes its memory during its worker's reply turn, then activates the sibling that wakes the worker.
+    # The worker keeps every byte and page it had; the launcher keeps what it changed; what it unmapped is free once
+    # the worker is gone.
+    MEMORY_TURN = """
+import ctypes, os, select, socket
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+libc.mremap.restype = ctypes.c_void_p
+libc.mremap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int]
+MB = 1 << 20
+def anon(size, at=None, flags=0):
+    a = libc.mmap(at, size, 3, 0x22 | flags, -1, 0)
+    assert a and a != ctypes.c_void_p(-1).value
+    return a
+def peek(a, off=0): return ctypes.c_ubyte.from_address(a + off).value
+def poke(a, v, off=0): ctypes.c_ubyte.from_address(a + off).value = v
+heap, moving = anon(4 * MB), anon(4 * MB)
+for a in (heap, moving):
+    for off in (0, MB, MB + 4096, 3 * MB): poke(a, 10, off)
+worker, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+other = os.eventfd(0)
+sender.set_inheritable(True)
+first = os.fork()
+if not first:
+    sender.close()
+    for a in (heap, moving):
+        for off in (0, MB, MB + 4096, 3 * MB): poke(a, 11, off)
+    p = select.poll(); p.register(worker, select.POLLIN); p.register(other, select.POLLIN)
+    assert p.poll() and worker.recvmsg(1)[0] == b'y'
+    assert all(peek(a, off) == 11 for a in (heap, moving) for off in (0, MB, MB + 4096, 3 * MB))
+    os._exit(0)
+worker.close()
+os.close(other)
+control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+child.set_inheritable(True)
+second = os.fork()
+if not second:
+    fd = child.fileno()
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -N1 <&{fd} && printf y >&{sender.fileno()}'])
+child.close()
+sender.close()
+assert libc.munmap(heap + 2 * MB, MB) == 0 and libc.munmap(heap + MB + 4096, 4096) == 0
+fresh = anon(2 * MB)
+poke(fresh, 33, MB)
+moved = libc.mremap(moving, 4 * MB, 8 * MB, 1)
+assert moved and moved != ctypes.c_void_p(-1).value and peek(moved, 3 * MB) == 10
+poke(moved, 44, 7 * MB)
+control.send(b'g')
+assert os.waitpid(first, 0) == (first, 0) and os.waitpid(second, 0) == (second, 0)
+assert peek(heap) == peek(heap, MB) == peek(heap, 3 * MB) == 10 and peek(fresh, MB) == 33
+assert peek(moved) == peek(moved, MB) == 10 and peek(moved, 7 * MB) == 44
+again = anon(MB, heap + 2 * MB, 0x100000)
+assert again == heap + 2 * MB and peek(again) == 0
+print('turn ok')
+"""
+
+    def test_launcher_changes_its_memory_during_a_reply_turn(self):
+        result = run_guest(["/usr/bin/python3", "-c", self.MEMORY_TURN], timeout=60)
+        self.assertEqual(result.stdout, b"turn ok\n", result.stderr)
+        self.assertNotIn(b"waits for child before", result.stderr)
+
+    def test_launcher_waits_before_replacing_or_protecting_borrowed_memory(self):
+        # The worker still uses those pages: the turn ends for good, the worker finishes alone, and each side keeps
+        # its own bytes and access.
+        code = """
+import ctypes, os, select, socket
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+MB = 1 << 20
+a, b = libc.mmap(None, 2 * MB, 3, 0x22, -1, 0), libc.mmap(None, 2 * MB, 3, 0x22, -1, 0)
+def peek(at, off=0): return ctypes.c_ubyte.from_address(at + off).value
+def poke(at, v, off=0): ctypes.c_ubyte.from_address(at + off).value = v
+for at in (a, b): poke(at, 10); poke(at, 10, MB)
+parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+pid = os.fork()
+if not pid:
+    parent.close()
+    for at in (a, b): poke(at, 11); poke(at, 11, MB)
+    p = select.poll(); p.register(child, select.POLLIN)
+    p.poll(1500)
+    os._exit(0 if all(peek(at, off) == 11 for at in (a, b) for off in (0, MB)) else 3)
+child.close()
+assert libc.munmap(a, 2 * MB) == 0
+assert libc.mmap(a, 2 * MB, 3, 0x32, -1, 0) == a and peek(a) == 0
+poke(a, 77)
+assert libc.mprotect(b, MB, 1) == 0 and peek(b) == 10
+assert os.waitpid(pid, 0) == (pid, 0)
+assert peek(a) == 77 and peek(b) == 10 and peek(b, MB) == 10
+print('ok')
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
+        self.assertEqual(result.stdout, b"ok\n", result.stderr)
+        self.assertIn(b"waits for child before mapping over memory it uses", result.stderr)
+
     def test_signal_ends_a_polling_worker_while_its_launcher_waits_for_a_server(self):
         code = """
 import os, select, signal, socket
@@ -924,8 +1024,9 @@ print('ok')
             "page.close()\n"
             "print(os.waitpid(pid, 0)[1], page.closed)\n"
         )
+        # The unmap no longer ends the turn: the pages stay the child's until it is gone.
         result = self.check(f"python3 -c \"{code}\"", b"0 True\n", timeout=30)
-        self.assertIn(b"waits for child before syscall 215", result.stderr)
+        self.assertNotIn(b"waits for child before syscall 215", result.stderr)
 
 
 if __name__ == "__main__":
