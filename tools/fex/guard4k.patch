@@ -1,0 +1,58 @@
+--- a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
++++ b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+@@ -15,6 +15,10 @@
+ #include <optional>
+ #include <type_traits>
+ 
++#ifndef _WIN32
++#include <unistd.h>
++#endif
++
+ namespace FEXCore::Utils {
+ /**
+  * @brief An intrusive thread pool allocator
+@@ -400,6 +404,24 @@
+ };
+ 
+ /**
++ * @brief Where the guard page at the end of the mapping [Ptr, Ptr + Size) starts.
++ *
++ * Host pages of at least HOST_GUARD_PAGE_SIZE align the mapping to that size: the guard is the last
++ * HOST_GUARD_PAGE_SIZE-aligned page the mapping touches. Smaller host pages align it only to themselves, and that page
++ * can reach past the end of the mapping into the next one: the guard is then the mapping's last HOST_GUARD_PAGE_SIZE
++ * bytes, where JITGuardPage expects it.
++ */
++inline uintptr_t GuardPageAtEnd(uintptr_t Ptr, size_t Size) {
++#ifndef _WIN32
++  static const size_t HostPageSize = sysconf(_SC_PAGESIZE);
++  if (HostPageSize < HOST_GUARD_PAGE_SIZE) {
++    return AlignUp(Ptr + Size, HostPageSize) - HOST_GUARD_PAGE_SIZE;
++  }
++#endif
++  return AlignDown(Ptr + Size - 1, HOST_GUARD_PAGE_SIZE);
++}
++
++/**
+  * @brief Thread pool allocator that allocates and frees objects that uses mmap, with a guard page.
+  *
+  * The last page of the size provided has the guard.
+@@ -417,7 +439,7 @@
+ private:
+   void* Alloc(size_t Size) override {
+     auto Ptr = FEXCore::Allocator::VirtualAlloc(Size);
+-    uintptr_t LastPageAddr = AlignDown(reinterpret_cast<uintptr_t>(Ptr) + Size - 1, FEXCore::Utils::HOST_GUARD_PAGE_SIZE);
++    uintptr_t LastPageAddr = GuardPageAtEnd(reinterpret_cast<uintptr_t>(Ptr), Size);
+     if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::HOST_GUARD_PAGE_SIZE,
+                                             FEXCore::Allocator::ProtectOptions::None)) {
+       LogMan::Msg::EFmt("Failed to mprotect last page of code buffer.");
+--- a/FEXCore/Source/Interface/Core/CPUBackend.cpp
++++ b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+@@ -376,7 +376,7 @@
+     // The host's code memory is its own to protect: no guard page, name or huge pages there.
+     if (!HostAllocated) {
+       // Protect the last host page of the allocated buffer to trigger SIGSEGV on write access
+-      uintptr_t LastPageAddr = AlignDown(reinterpret_cast<uintptr_t>(Ptr) + Size - 1, FEXCore::Utils::HOST_GUARD_PAGE_SIZE);
++      uintptr_t LastPageAddr = FEXCore::Utils::GuardPageAtEnd(reinterpret_cast<uintptr_t>(Ptr), Size);
+       if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::HOST_GUARD_PAGE_SIZE,
+                                               FEXCore::Allocator::ProtectOptions::None)) {
+         LogMan::Msg::EFmt("Failed to mprotect last page of code buffer.");

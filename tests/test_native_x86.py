@@ -155,6 +155,33 @@ class X86Tests(unittest.TestCase):
         self.assertIn("sysv32: ok", said, said[-3000:])
         self.assertIn("sysv32-exit=0", said, said[-3000:])
 
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
+    def test_i386_threads_survive_fex_jit_guard_pages(self):
+        # Each thread FEX starts gets a JIT buffer ending in a 16 KiB guard. On 4 KiB host pages such a buffer is only
+        # 4 KiB-aligned, and the guard covered up to 12 KiB of the next mapping: about one session in two crashed on a
+        # --- region (tools/fex/guard4k.patch). The layout is the session's, so each run has a session of its own. The
+        # matrix's pc mode runs this at 4 KiB, its phone mode at 16 KiB.
+        target = ROOT / "tmp/pinguin-fex"
+        libs = target / "root32/lib/i386-linux-gnu"
+        libs.mkdir(parents=True, exist_ok=True)
+        for name in ("ld-linux.so.2", "libc.so.6"):
+            shutil.copy(STEAMRT / name, libs / name)
+        (libs.parent / "ld-linux.so.2").symlink_to("i386-linux-gnu/ld-linux.so.2")
+        linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
+        subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-no-pie", "-fno-pic", "-O1",
+                        "-Wall", "-Wextra", "-Werror", "-Wl,--dynamic-linker=/lib/ld-linux.so.2", "-o",
+                        target / "x86threadrounds32", NATIVE / "selftest/x86threadrounds32.c", STEAMRT / "libc.so.6"],
+                       check=True)
+        host_env = {"PINGUIN_NATIVE_PAGE_SIZE": os.environ.get("PINGUIN_NATIVE_PAGE_SIZE", "4096"),
+                    "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}
+        for mode in ("nofork", "wait"):
+            for run in range(4):
+                said = under_fex(f"/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x86threadrounds32 {mode}; echo rounds-exit=$?",
+                                 b"rounds-exit=", timeout=90, env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"], host_env=host_env)
+                with self.subTest(mode=mode, run=run):
+                    self.assertIn("x86threadrounds32: ok", said, said[-3000:])
+                    self.assertIn("rounds-exit=0", said, said[-3000:])
+
     def test_a_32_bit_program_maps_a_large_file_shared(self):
         # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared
         # mmap of all of it. Tomb Raider's CEF could not, in "Tomb Raider/bin", and aborted. Each word holds its offset.

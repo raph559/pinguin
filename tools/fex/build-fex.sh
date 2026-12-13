@@ -74,7 +74,9 @@
 # and deliver (67d0a7341). A guest signal frame that would leave the alternate signal stack is not written and the
 # process gets SIGSEGV, as Linux x86 does: a crash handler faulting on every delivery wrote its frames on below the
 # alternate stack, into the iOS app's own memory (76f14ea0d). Its fault lines name the host library of a fault outside
-# its own code, from the host (b6f6aef25).
+# its own code, from the host (b6f6aef25). On host pages smaller than 16 KiB, the guard at the end of a JIT buffer is
+# the buffer's last 16 KiB (guard4k.patch): mmap aligns a buffer to the host page only, so the last 16 KiB-aligned page
+# it touched could reach 12 KiB past its end, and PROT_NONE there took the first pages of the next mapping away.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -94,17 +96,25 @@ git -C "$SRC" submodule update -q --init --recursive
 
 backend=FEXCore/Source/Interface/Core/CPUBackend.cpp
 allocator=Source/Tools/LinuxEmulation/LinuxSyscalls/LinuxAllocator.cpp
+pools=FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
 patched=$(mktemp -d)
-trap 'rm -f "$patched/backend.cpp" "$patched/allocator.cpp"; rmdir "$patched"' EXIT
-# Keep the checkout clean. Embed the revision and patch digest in each
-# translation unit so an older binary with the same COMMIT is detectable.
-patch --silent --fuzz=0 -o "$patched/backend.cpp" "$SRC/$backend" "$HERE/code-cache-192.patch"
-python3 "$HERE/verify-build.py" --emit code-cache-192.patch >> "$patched/backend.cpp"
-patch --silent --fuzz=0 -o "$patched/allocator.cpp" "$SRC/$allocator" "$HERE/sysv32.patch"
-python3 "$HERE/verify-build.py" --emit sysv32.patch >> "$patched/allocator.cpp"
+trap 'rm -rf "$patched"' EXIT
+# Keep the checkout clean: patch copies of the files, mounted over them. Embed the revision and patch digest in each
+# patched translation unit so an older binary with the same COMMIT is detectable.
+for file in "$backend" "$allocator" "$pools"; do
+    mkdir -p "$patched/$(dirname "$file")"
+    cp "$SRC/$file" "$patched/$file"
+done
+for name in code-cache-192.patch sysv32.patch guard4k.patch; do
+    patch --silent --fuzz=0 -d "$patched" -p1 -i "$HERE/$name"
+done
+python3 "$HERE/verify-build.py" --emit code-cache-192.patch >> "$patched/$backend"
+python3 "$HERE/verify-build.py" --emit sysv32.patch >> "$patched/$allocator"
+python3 "$HERE/verify-build.py" --emit guard4k.patch >> "$patched/$backend"
 docker build -q -t pinguin-fexbuild "$HERE" > /dev/null
-docker run --rm --user "$(id -u):$(id -g)" -v "$SRC:/src" -v "$patched/backend.cpp:/src/$backend:ro" \
-    -v "$patched/allocator.cpp:/src/$allocator:ro" -v "$HERE:/tc:ro" -w /src pinguin-fexbuild bash -c '
+docker run --rm --user "$(id -u):$(id -g)" -e JOBS -v "$SRC:/src" -v "$patched/$backend:/src/$backend:ro" \
+    -v "$patched/$allocator:/src/$allocator:ro" -v "$patched/$pools:/src/$pools:ro" -v "$HERE:/tc:ro" -w /src \
+    pinguin-fexbuild bash -c '
 set -e
 if [ ! -f build-thunkgen/build.ninja ]; then
     cmake -S /tc/thunkgen -B build-thunkgen -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 \
