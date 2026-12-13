@@ -108,6 +108,49 @@ Copy-on-write views moved into place, under a family scheduler:
 - Hybrid: a child that execs before the parent needs to run costs one switch; nothing changes for processes that do
   not fork.
 
+## Prototype
+
+Two stages, both opt-in on the same binary so the published path stays the reference:
+
+- `PINGUIN_NATIVE_FORK_VIEWS=1` (core/procs.c): the views replace the byte exchange inside today's reply turns. One
+  parent, one borrower at a time, as before.
+- `PINGUIN_NATIVE_FAMILY=1` (core/family.c): the family scheduler. A fork no longer freezes the parent: the parent's
+  memory goes into a file once, every member maps it privately, and the views of the member whose thread needs the
+  memory are moved into place. Threads release the memory in their waits (`pinguin_signal_interrupt_check`, which every
+  wait of the layer goes through, and before their first block) and take it back before touching guest memory: at the
+  end of each wait helper (host fd waits, pipes, poll, select, epoll, sleeps, signal waits, wait4) and after every
+  system call. A member that has had the memory 20 ms while another waits gives it up at its next safe point.
+  Private futex keys name the process's memory. Mappings no member writes on its own (code, read-only data, shared
+  memory) stay one host mapping, which no member unmaps while others live.
+
+Rules every wait must follow: no guest memory between giving the memory up and taking it back. ppoll and epoll work
+on copies of the guest's arrays for that reason; a pipe read goes through a copy when its wait gave the memory up.
+
+Limits of the prototype: Linux only (mremap, memfd); FEX's code memory is copied byte by byte at each switch; a member
+that maps with MAP_FIXED over a range another member holds (the i386 aperture placement) is not handled; the break
+room and the low aperture of a member that ends before the others stay reserved until the family ends; a member that
+gives a common mapping write access changes it for all.
+
+### Measured (qemu 10, 16 KiB pages, same tests on native Linux, the published engine d1941972 and the prototype)
+
+| Test | Linux | d1941972 | Prototype (family) |
+|---|---|---|---|
+| Zygote chain, 1 and 2 renderers, window relay, zygote pipe, SIGTERM and reap, 16 and 4 KiB | 32/32 | one-renderer cases fail, two renderers block | 32/32 |
+| famtest: 3 children and a grandchild alive, 160 answers | 0.059 ms a round trip | blocks (cut at 285 s) | 1.25 ms (12.1 ms at worst), 331 switches in 57 ms |
+| Socket round trip, 256 MiB parent heap | 0.065 ms | 724 ms | 1.11 ms |
+| The same after the child wrote 128 MiB of it | | 420 ms | 1.97 ms |
+| CPU for those 20 round trips (whole run) | | 17.1 + 1.0 s | 3.0 + 0.9 s |
+| Peak memory of that run (engine process) | | 737 MB | 474 MB |
+| fork then exec, 256 MiB heap | 6.2 ms | 424 ms | 275-281 ms (family off: 472 ms) |
+| vfork then exec (subprocess) | 0.5 ms | 95.5 ms | 103.3 ms (family off: 98.7 ms) |
+| Parent and child waiting forever on host sockets: CPU over 10 s | 0 | ends it with EDEADLK | 10 ms |
+
+Fork tests (bash, mm, threads, signals, robustness): 48/48 with the family off; 36/48 with it on at 4 and 16 KiB. The 12
+left check the reply-turn model itself: its log lines, and EDEADLK where a child waits for a parent that only waits for
+it, which Linux leaves hanging and the family now does too (a pipe deadlock inside the layer is still reported). A
+fork from a member copies its whole memory into the family's file each time a family forms (fork then exec: 270 MiB per
+fork here); keeping the file from one fork to the next would leave only what was written since.
+
 ## Only the device can settle
 
 Cost of mach_vm_remap moves and copy-on-write faults with 16 KiB pages; whether file-backed guest memory stays outside
