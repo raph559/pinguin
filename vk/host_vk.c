@@ -991,13 +991,16 @@ static _Atomic uint64_t blits_same_size, blits_scaled;
 // R8_UNORM is often sampled as alpha. These count recorded commands, not completed GPU work.
 static _Atomic uint64_t r8_full, r8_partial, r8_alpha_views, r8_read_barriers;
 
-static void note_between_locked(enum between_kind kind) {
+static void dump_note_between(void *cb, enum between_kind kind);
+
+static void note_between_locked(void *cb, enum between_kind kind) {
     if (last_pass.ended) last_pass.between |= 1u << kind;
+    dump_note_between(cb, kind);
 }
 
-static void note_between(enum between_kind kind) {
+static void note_between(void *cb, enum between_kind kind) {
     pthread_mutex_lock(&pass_lock);
-    note_between_locked(kind);
+    note_between_locked(cb, kind);
     pthread_mutex_unlock(&pass_lock);
 }
 
@@ -1108,7 +1111,7 @@ static void image_use(void *command_buffer, uint64_t image, enum use_kind use, e
     pthread_mutex_lock(&pass_lock);
     settle(image_entry(image, 0), use);
     trace_add(kind, (uint64_t)command_buffer, image, other, detail, 0, 0);
-    note_between_locked(kind == T_CLEAR ? BETWEEN_CLEAR : detail == 3 ? BETWEEN_BLIT : BETWEEN_COPY);
+    note_between_locked(command_buffer, kind == T_CLEAR ? BETWEEN_CLEAR : detail == 3 ? BETWEEN_BLIT : BETWEEN_COPY);
     pthread_mutex_unlock(&pass_lock);
 }
 
@@ -1164,14 +1167,14 @@ static barrier2_function pipeline_barrier2, pipeline_barrier2_khr;
 static void host_pipeline_barrier(void *cb, uint32_t src, uint32_t dst, uint32_t flags, uint32_t memory_count,
                                   const void *memory, uint32_t buffer_count, const void *buffers, uint32_t image_count,
                                   const struct image_barrier *barriers) {
-    note_between(BETWEEN_BARRIER);
+    note_between(cb, BETWEEN_BARRIER);
     for (uint32_t i = 0; barriers && i < image_count; i++)
         barrier_use(cb, barriers[i].image, barriers[i].old_layout, barriers[i].new_layout, barriers[i].dst_access);
     pipeline_barrier(cb, src, dst, flags, memory_count, memory, buffer_count, buffers, image_count, barriers);
 }
 
 static void barriers2(void *cb, const struct dependency_info *info) {
-    note_between(BETWEEN_BARRIER);
+    note_between(cb, BETWEEN_BARRIER);
     for (uint32_t i = 0; info && info->images && i < info->image_count; i++)
         barrier_use(cb, info->images[i].image, info->images[i].old_layout, info->images[i].new_layout,
                     info->images[i].dst_access);
@@ -1249,7 +1252,7 @@ static void host_copy_buffer_to_image(void *cb, uint64_t src, uint64_t dst, uint
             else r8_partial++;
         }
     }
-    note_between_locked(BETWEEN_COPY);
+    note_between_locked(cb, BETWEEN_COPY);
     pthread_mutex_unlock(&pass_lock);
     copy_buffer_to_image(cb, src, dst, dl, n, r);
 }
@@ -1310,42 +1313,42 @@ static fill_buffer_function fill_buffer;
 
 static void host_copy_query_results(void *cb, uint64_t pool, uint32_t first, uint32_t count, uint64_t dst,
                                     uint64_t offset, uint64_t stride, uint32_t flags) {
-    note_between(BETWEEN_QUERY_COPY);
+    note_between(cb, BETWEEN_QUERY_COPY);
     copy_query_results(cb, pool, first, count, dst, offset, stride, flags);
 }
 
 static void host_reset_query_pool(void *cb, uint64_t pool, uint32_t first, uint32_t count) {
-    note_between(BETWEEN_QUERY_RESET);
+    note_between(cb, BETWEEN_QUERY_RESET);
     reset_query_pool(cb, pool, first, count);
 }
 
 static void host_dispatch(void *cb, uint32_t x, uint32_t y, uint32_t z) {
-    note_between(BETWEEN_COMPUTE);
+    note_between(cb, BETWEEN_COMPUTE);
     dispatch(cb, x, y, z);
 }
 
 static void host_dispatch_indirect(void *cb, uint64_t buffer, uint64_t offset) {
-    note_between(BETWEEN_COMPUTE);
+    note_between(cb, BETWEEN_COMPUTE);
     dispatch_indirect(cb, buffer, offset);
 }
 
 static void host_copy_buffer(void *cb, uint64_t src, uint64_t dst, uint32_t n, const void *regions) {
-    note_between(BETWEEN_COPY);
+    note_between(cb, BETWEEN_COPY);
     copy_buffer(cb, src, dst, n, regions);
 }
 
 static void host_copy_buffer2(void *cb, const void *info) {
-    note_between(BETWEEN_COPY);
+    note_between(cb, BETWEEN_COPY);
     copy_buffer2(cb, info);
 }
 
 static void host_update_buffer(void *cb, uint64_t dst, uint64_t offset, uint64_t size, const void *data) {
-    note_between(BETWEEN_COPY);
+    note_between(cb, BETWEEN_COPY);
     update_buffer(cb, dst, offset, size, data);
 }
 
 static void host_fill_buffer(void *cb, uint64_t dst, uint64_t offset, uint64_t size, uint32_t data) {
-    note_between(BETWEEN_COPY);
+    note_between(cb, BETWEEN_COPY);
     fill_buffer(cb, dst, offset, size, data);
 }
 
@@ -1560,7 +1563,7 @@ static void trace_only(enum trace_kind kind, void *cb) {
 
 static int host_begin_command_buffer(void *cb, const void *info) {
     trace_only(T_BEGIN_CB, cb);
-    note_between(BETWEEN_NEW_CB);
+    note_between(cb, BETWEEN_NEW_CB);
     return begin_command_buffer(cb, info);
 }
 
@@ -1571,15 +1574,18 @@ static int host_end_command_buffer(void *cb) {
 
 static void *last_instance;
 
-// ---- A dump of one frame's passes (pinguin_native_dump_frame) ----
-// Asked for, the frame after the next present records, after each pass, a copy of every attachment it drew into (level
-// 0, layer 0) to memory the host reads; at the present that ends that frame, once the GPU is idle, each copy is written
-// as a PNG with frame.txt giving the passes in the order they were recorded, their attachments, formats, sizes and
-// load and store operations. Rendering wrong where no Mac can capture it (Rocket League's car paint on KosmicKrisp) shows
-// which pass draws it wrong. Floating-point formats are shown through x / (1 + x); depth stretched from its least to its
-// greatest value.
+// ---- A dump of consecutive frames' passes (pinguin_native_dump_frames) ----
+// Asked for, the frames after the next present record, after each pass, a sample of every attachment it drew into
+// (level 0, layer 0): DUMP_POINTS texels on a grid, and while the budget lasts, the whole attachment, copied to memory
+// the host reads. At the present that ends the last of them, once the GPU is idle, frame.txt gives every pass of every
+// frame in the order recorded (its attachments, formats, sizes, load and store operations, what its command buffer did
+// since its last pass, and what the samples show), samples.txt the samples, and each whole copy a PNG. Rendering wrong
+// where no Mac can capture it (Rocket League's car paint on KosmicKrisp) shows which pass draws it wrong; something
+// that comes and goes from frame to frame (Garry's Mod's sky) shows in which frames and from which pass. Floating-point
+// formats are shown through x / (1 + x); depth stretched from its least to its greatest value.
 enum { DUMP_IDLE, DUMP_ARMED, DUMP_RECORDING, DUMP_FULL, DUMP_WRITING };
-enum { DUMP_MAX = 64, DUMP_PASSES = 128 };
+enum { DUMP_MAX = 192, DUMP_PASSES = 1024, DUMP_FRAMES_MAX = 16, DUMP_SAMPLES = 8192, DUMP_COLUMNS = 12, DUMP_ROWS = 8,
+       DUMP_POINTS = DUMP_COLUMNS * DUMP_ROWS };
 static int dump_state;
 static char dump_dir[512];
 static void *dump_physical, *dump_device;
@@ -1587,24 +1593,50 @@ static struct dump_copy {
     void *device;
     uint64_t image, buffer, memory, bytes;
     void *mapped;
-    uint32_t format, width, height, pass, slot, depth, load, store;
+    uint32_t format, width, height, frame, pass, slot, depth, load, store;
 } dumps[DUMP_MAX];
-static uint32_t dump_count, dump_passes;
+// One sampled attachment of one pass; `copy` indexes dumps[] when it was copied whole too, else -1.
+static struct dump_sample {
+    void *cb;
+    uint64_t image, offset;
+    uint32_t format, width, height, frame, pass, slot, depth, load, store, before;
+    int32_t copy;
+} dump_rows[DUMP_SAMPLES];
+static uint32_t dump_count, dump_passes, dump_sample_count, dump_frame, dump_frames, dump_total;
 static uint64_t dump_bytes;
-// The pass each command buffer is in, as its BeginRendering named it.
-static struct { void *cb; uint64_t views[8], depth_view; uint32_t colours, loads[9], stores[9]; } dump_open[32];
+// Where the samples go: one buffer on the first device a pass is sampled on.
+static struct { void *device; uint64_t buffer, memory, used, size; uint8_t *mapped; } dump_points;
+// The pass each command buffer is in, as its BeginRendering named it, with what that buffer did since its last pass.
+static struct { void *cb; uint64_t views[8], depth_view; uint32_t colours, loads[9], stores[9], before; } dump_open[32];
+static struct { void *cb; uint32_t kinds; } dump_between[32];
 
-int pinguin_native_dump_frame(const char *directory) {
-    if (!directory || strlen(directory) >= sizeof(dump_dir)) return -1;
+int pinguin_native_dump_frames(const char *directory, unsigned frames) {
+    if (!directory || strlen(directory) >= sizeof(dump_dir) || !frames) return -1;
     pthread_mutex_lock(&pass_lock);
     int r = -1;
     if (dump_state == DUMP_IDLE) {
         snprintf(dump_dir, sizeof(dump_dir), "%s", directory);
+        dump_frames = frames < DUMP_FRAMES_MAX ? frames : DUMP_FRAMES_MAX;
         dump_state = DUMP_ARMED;
         r = 0;
     }
     pthread_mutex_unlock(&pass_lock);
     return r;
+}
+
+int pinguin_native_dump_frame(const char *directory) {
+    return pinguin_native_dump_frames(directory, 4);
+}
+
+// What command buffer cb did outside a pass, while frames record. Caller holds pass_lock.
+static void dump_note_between(void *cb, enum between_kind kind) {
+    if (dump_state != DUMP_RECORDING || !cb) return;
+    int slot = -1;
+    for (int i = 0; i < 32 && slot < 0; i++) if (dump_between[i].cb == cb) slot = i;
+    for (int i = 0; i < 32 && slot < 0; i++) if (!dump_between[i].cb) slot = i;
+    if (slot < 0) return;
+    dump_between[slot].cb = cb;
+    dump_between[slot].kinds |= 1u << kind;
 }
 
 // Caller holds pass_lock.
@@ -1616,6 +1648,11 @@ static void dump_note_pass(void *cb, const struct rendering_info *info) {
     if (slot < 0) return;
     memset(&dump_open[slot], 0, sizeof(dump_open[slot]));
     dump_open[slot].cb = cb;
+    for (int i = 0; i < 32; i++)
+        if (dump_between[i].cb == cb) {
+            dump_open[slot].before = dump_between[i].kinds;
+            dump_between[i].cb = NULL, dump_between[i].kinds = 0;
+        }
     for (uint32_t i = 0; info->color && i < info->colors && i < 8; i++) {
         dump_open[slot].views[i] = info->color[i].view;
         dump_open[slot].loads[i] = info->color[i].load;
@@ -1645,83 +1682,133 @@ struct vk_memory_requirements { uint64_t size, alignment; uint32_t types; };
 struct vk_memory_properties { uint32_t type_count; struct { uint32_t flags, heap; } types[32]; uint32_t heap_count;
                               struct { uint64_t size; uint32_t flags, pad; } heaps[16]; };
 
-// After a pass ends in cb, while a frame records: copies its attachments. Caller holds pass_lock.
+// A buffer of `bytes` on device, bound to host-visible coherent memory and mapped; 0 when one is made.
+static int dump_host_buffer(void *device, uint64_t bytes, uint64_t *buffer, uint64_t *memory, void **mapped) {
+    int (*create_buffer)(void *, const void *, const void *, uint64_t *) = device_proc(device, "vkCreateBuffer");
+    void (*requirements)(void *, uint64_t, struct vk_memory_requirements *) =
+        device_proc(device, "vkGetBufferMemoryRequirements");
+    int (*allocate)(void *, const void *, const void *, uint64_t *) = device_proc(device, "vkAllocateMemory");
+    int (*bind)(void *, uint64_t, uint64_t, uint64_t) = device_proc(device, "vkBindBufferMemory");
+    int (*map)(void *, uint64_t, uint64_t, uint64_t, uint32_t, void **) = device_proc(device, "vkMapMemory");
+    void (*memory_properties)(void *, struct vk_memory_properties *) =
+        last_instance && instance_proc ? instance_proc(last_instance, "vkGetPhysicalDeviceMemoryProperties") : NULL;
+    if (!create_buffer || !requirements || !allocate || !bind || !map || !memory_properties || !dump_physical) return -1;
+    struct { uint32_t sType; const void *next; uint32_t flags; uint64_t size; uint32_t usage, sharing, families;
+             const uint32_t *family; } bci = {12, NULL, 0, bytes, 0x2 /* TRANSFER_DST */, 0, 0, NULL};
+    *buffer = *memory = 0;
+    *mapped = NULL;
+    if (create_buffer(device, &bci, NULL, buffer) || !*buffer) return -1;
+    struct vk_memory_requirements req;
+    requirements(device, *buffer, &req);
+    struct vk_memory_properties props;
+    memset(&props, 0, sizeof(props));
+    memory_properties(dump_physical, &props);
+    uint32_t type = 32;
+    for (uint32_t t = 0; t < props.type_count && t < 32 && type == 32; t++)
+        if ((req.types & (1u << t)) && (props.types[t].flags & 0x6u) == 0x6u) type = t;  // host visible, coherent
+    struct { uint32_t sType; const void *next; uint64_t size; uint32_t type; } mai = {5, NULL, req.size, type};
+    if (type == 32 || allocate(device, &mai, NULL, memory) || bind(device, *buffer, *memory, 0) ||
+        map(device, *memory, 0, ~0ull, 0, mapped) || !*mapped) {
+        void (*destroy_buffer)(void *, uint64_t, const void *) = device_proc(device, "vkDestroyBuffer");
+        void (*free_memory)(void *, uint64_t, const void *) = device_proc(device, "vkFreeMemory");
+        if (destroy_buffer) destroy_buffer(device, *buffer, NULL);
+        if (*memory && free_memory) free_memory(device, *memory, NULL);
+        *buffer = *memory = 0;
+        *mapped = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+static void dump_free_buffer(void *device, uint64_t buffer, uint64_t memory) {
+    void (*destroy_buffer)(void *, uint64_t, const void *) = device_proc(device, "vkDestroyBuffer");
+    void (*free_memory)(void *, uint64_t, const void *) = device_proc(device, "vkFreeMemory");
+    if (destroy_buffer && buffer) destroy_buffer(device, buffer, NULL);
+    if (free_memory && memory) free_memory(device, memory, NULL);
+}
+
+// VkBufferImageCopy.
+struct dump_region { uint64_t offset; uint32_t row, height; uint32_t aspect, level, layer, layers; int32_t x, y, z;
+                     uint32_t w, h, d; };
+
+// After a pass ends in cb, while frames record: samples its attachments, and copies them whole while the budget
+// lasts. Caller holds pass_lock.
 static void dump_after_pass(void *cb) {
     if (dump_state != DUMP_RECORDING || !device_proc) return;
     int slot = -1;
     for (int i = 0; i < 32 && slot < 0; i++) if (dump_open[i].cb == cb) slot = i;
     if (slot < 0) return;
     uint32_t pass = dump_passes++;
+    int barriered = 0;
+    void (*barrier)(void *, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint32_t, const void *, uint32_t,
+                    const void *) = NULL;
     for (uint32_t k = 0; k <= 8; k++) {
         uint64_t view = k < 8 ? (k < dump_open[slot].colours ? dump_open[slot].views[k] : 0) : dump_open[slot].depth_view;
-        if (!view || dump_count >= DUMP_MAX) continue;
+        if (!view || dump_sample_count >= DUMP_SAMPLES) continue;
         struct image_state *image = image_entry(image_of_view(view), 0);
         // Neither a multisampled image (no copy to a buffer) nor a transient one (memoryless on Metal: nothing to copy).
         if (!image || !image->device || !image->width || !image->height || image->samples > 1 || (image->usage & 0x40))
             continue;
         int depth = k == 8;
         uint32_t texel = dump_texel_bytes(image->format, depth);
-        uint64_t bytes = (uint64_t)image->width * image->height * texel;
-        if (!texel || image->width > 8192 || image->height > 8192 || dump_bytes + bytes > (512ull << 20)) {
+        if (!texel || image->width > 8192 || image->height > 8192) {
             if (!texel) fprintf(stderr, "vulkan: frame dump: pass %u attachment %u in format %u not copied\n", pass, k,
                                 image->format);
             continue;
         }
         void *device = image->device;
-        int (*create_buffer)(void *, const void *, const void *, uint64_t *) = device_proc(device, "vkCreateBuffer");
-        void (*requirements)(void *, uint64_t, struct vk_memory_requirements *) =
-            device_proc(device, "vkGetBufferMemoryRequirements");
-        int (*allocate)(void *, const void *, const void *, uint64_t *) = device_proc(device, "vkAllocateMemory");
-        int (*bind)(void *, uint64_t, uint64_t, uint64_t) = device_proc(device, "vkBindBufferMemory");
-        int (*map)(void *, uint64_t, uint64_t, uint64_t, uint32_t, void **) = device_proc(device, "vkMapMemory");
-        void (*barrier)(void *, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint32_t, const void *, uint32_t,
-                        const void *) = device_proc(device, "vkCmdPipelineBarrier");
+        barrier = device_proc(device, "vkCmdPipelineBarrier");
         void (*copy)(void *, uint64_t, uint32_t, uint64_t, uint32_t, const void *) =
             device_proc(device, "vkCmdCopyImageToBuffer");
-        void (*memory_properties)(void *, struct vk_memory_properties *) =
-            last_instance && instance_proc ? instance_proc(last_instance, "vkGetPhysicalDeviceMemoryProperties") : NULL;
-        if (!create_buffer || !requirements || !allocate || !bind || !map || !barrier || !copy || !memory_properties ||
-            !dump_physical)
-            continue;
-        struct { uint32_t sType; const void *next; uint32_t flags; uint64_t size; uint32_t usage, sharing, families;
-                 const uint32_t *family; } bci = {12, NULL, 0, bytes, 0x2 /* TRANSFER_DST */, 0, 0, NULL};
-        uint64_t buffer = 0, memory = 0;
-        if (create_buffer(device, &bci, NULL, &buffer) || !buffer) continue;
-        struct vk_memory_requirements req;
-        requirements(device, buffer, &req);
-        struct vk_memory_properties props;
-        memset(&props, 0, sizeof(props));
-        memory_properties(dump_physical, &props);
-        uint32_t type = 32;
-        for (uint32_t t = 0; t < props.type_count && t < 32 && type == 32; t++)
-            if ((req.types & (1u << t)) && (props.types[t].flags & 0x6u) == 0x6u) type = t;  // host visible, coherent
-        struct { uint32_t sType; const void *next; uint64_t size; uint32_t type; } mai = {5, NULL, req.size, type};
-        void *mapped = NULL;
-        if (type == 32 || allocate(device, &mai, NULL, &memory) || bind(device, buffer, memory, 0) ||
-            map(device, memory, 0, ~0ull, 0, &mapped) || !mapped) {
-            void (*destroy_buffer)(void *, uint64_t, const void *) = device_proc(device, "vkDestroyBuffer");
-            void (*free_memory)(void *, uint64_t, const void *) = device_proc(device, "vkFreeMemory");
-            if (destroy_buffer) destroy_buffer(device, buffer, NULL);
-            if (memory && free_memory) free_memory(device, memory, NULL);
-            continue;
+        if (!barrier || !copy) continue;
+        if (!dump_points.device) {
+            uint64_t size = (uint64_t)DUMP_SAMPLES * DUMP_POINTS * 16;
+            void *mapped = NULL;
+            if (dump_host_buffer(device, size, &dump_points.buffer, &dump_points.memory, &mapped)) continue;
+            dump_points.device = device, dump_points.mapped = mapped, dump_points.size = size, dump_points.used = 0;
         }
-        // The pass's writes before the copy, the copy before the host reads (layouts: KosmicKrisp keeps none).
-        struct { uint32_t sType; const void *next; uint32_t src, dst; } before = {46, NULL, 0x10000, 0x800},
-                                                                       after = {46, NULL, 0x1000, 0x2000};
-        barrier(cb, 0x10000 /* ALL_COMMANDS */, 0x1000 /* TRANSFER */, 0, 1, &before, 0, NULL, 0, NULL);
-        struct { uint64_t offset; uint32_t row, height; uint32_t aspect, level, layer, layers; int32_t x, y, z;
-                 uint32_t w, h, d; } region = {0, 0, 0, depth ? 0x2u : 0x1u, 0, 0, 1, 0, 0, 0, image->width,
-                                               image->height, 1};
-        copy(cb, image->image, 1 /* GENERAL */, buffer, 1, &region);
-        barrier(cb, 0x1000, 0x4000 /* HOST */, 0, 1, &after, 0, NULL, 0, NULL);
+        if (device != dump_points.device || dump_points.used + DUMP_POINTS * texel > dump_points.size) continue;
+        if (!barriered) {
+            // The pass's writes before the copies (layouts: KosmicKrisp keeps none).
+            struct { uint32_t sType; const void *next; uint32_t src, dst; } before = {46, NULL, 0x10000, 0x800};
+            barrier(cb, 0x10000 /* ALL_COMMANDS */, 0x1000 /* TRANSFER */, 0, 1, &before, 0, NULL, 0, NULL);
+            barriered = 1;
+        }
+        struct dump_region points[DUMP_POINTS];
+        for (uint32_t p = 0; p < DUMP_POINTS; p++) {
+            uint32_t column = p % DUMP_COLUMNS, row = p / DUMP_COLUMNS;
+            points[p] = (struct dump_region){dump_points.used + (uint64_t)p * texel, 0, 0, depth ? 0x2u : 0x1u, 0, 0, 1,
+                                             (int32_t)((2 * column + 1) * image->width / (2 * DUMP_COLUMNS)),
+                                             (int32_t)((2 * row + 1) * image->height / (2 * DUMP_ROWS)), 0, 1, 1, 1};
+        }
+        copy(cb, image->image, 1 /* GENERAL */, dump_points.buffer, DUMP_POINTS, points);
+        struct dump_sample *s = &dump_rows[dump_sample_count++];
+        *s = (struct dump_sample){cb, image->image, dump_points.used, image->format, image->width, image->height,
+                                  dump_frame, pass, k, (uint32_t)depth, dump_open[slot].loads[k],
+                                  dump_open[slot].stores[k], dump_open[slot].before, -1};
+        dump_points.used += DUMP_POINTS * texel;
+        dump_device = device;
+        // The whole attachment, while the budget lasts.
+        uint64_t bytes = (uint64_t)image->width * image->height * texel;
+        if (dump_count >= DUMP_MAX || dump_bytes + bytes > (512ull << 20)) continue;
+        uint64_t buffer = 0, memory = 0;
+        void *mapped = NULL;
+        if (dump_host_buffer(device, bytes, &buffer, &memory, &mapped)) continue;
+        struct dump_region whole = {0, 0, 0, depth ? 0x2u : 0x1u, 0, 0, 1, 0, 0, 0, image->width, image->height, 1};
+        copy(cb, image->image, 1 /* GENERAL */, buffer, 1, &whole);
+        s->copy = (int32_t)dump_count;
         dumps[dump_count++] = (struct dump_copy){device, image->image, buffer, memory, bytes, mapped, image->format,
-                                                 image->width, image->height, pass, k, (uint32_t)depth,
+                                                 image->width, image->height, dump_frame, pass, k, (uint32_t)depth,
                                                  dump_open[slot].loads[k], dump_open[slot].stores[k]};
         dump_bytes += bytes;
-        dump_device = device;
+    }
+    if (barriered) {
+        // The copies before the host reads.
+        struct { uint32_t sType; const void *next; uint32_t src, dst; } after = {46, NULL, 0x1000, 0x2000};
+        barrier(cb, 0x1000, 0x4000 /* HOST */, 0, 1, &after, 0, NULL, 0, NULL);
     }
     dump_open[slot].cb = NULL;
-    if (dump_passes >= DUMP_PASSES) dump_state = DUMP_FULL;  // enough: stop copying, write at the present
+    if (dump_passes >= DUMP_PASSES) dump_state = DUMP_FULL;  // enough for this frame: copy no more until its present
 }
 
 static uint32_t png_crc(const uint8_t *p, size_t n, uint32_t crc) {
@@ -1801,115 +1888,189 @@ static float small_float(uint32_t bits, int mantissa) {  // B10G11R11's 10 and 1
 static uint8_t tone(float v) { v = v > 0 ? v / (1 + v) : 0; return (uint8_t)(v * 255.0f + 0.5f); }
 static uint8_t unit(float v) { v = v < 0 ? 0 : v > 1 ? 1 : v; return (uint8_t)(v * 255.0f + 0.5f); }
 
-// A depth attachment is shown stretched from its lowest value to its highest, which go in *low and *high.
+// One texel as RGBA8: colour as shown, depth (format 124, 125, 129 or a float) as its value in *value.
+static void dump_texel(uint32_t format, int depth, const uint8_t *in, uint8_t *o, float *value) {
+    if (depth) {
+        float v;
+        if (format == 124) { uint16_t u; memcpy(&u, in, 2); v = u / 65535.0f; }
+        else if (format == 129 || format == 125) { uint32_t u; memcpy(&u, in, 4); v = (u & 0xffffff) / 16777215.0f; }
+        else memcpy(&v, in, 4);
+        *value = v;
+        return;
+    }
+    switch (format) {
+    // R8G8B8A8 and A8B8G8R8 (packed: the same bytes in memory), UNORM or SRGB (shown as stored, sRGB as a PNG is).
+    case 37: case 43: case 51: case 57: memcpy(o, in, 4); break;
+    case 44: case 50: o[0] = in[2], o[1] = in[1], o[2] = in[0]; break;
+    case 9: o[0] = o[1] = o[2] = in[0]; break;
+    case 16: o[0] = in[0], o[1] = in[1], o[2] = 0; break;
+    case 64: { uint32_t u; memcpy(&u, in, 4);
+               o[0] = unit((u & 1023) / 1023.0f), o[1] = unit(((u >> 10) & 1023) / 1023.0f);
+               o[2] = unit(((u >> 20) & 1023) / 1023.0f); break; }
+    case 58: { uint32_t u; memcpy(&u, in, 4);  // A2R10G10B10: red in the high bits
+               o[0] = unit(((u >> 20) & 1023) / 1023.0f), o[1] = unit(((u >> 10) & 1023) / 1023.0f);
+               o[2] = unit((u & 1023) / 1023.0f); break; }
+    case 122: { uint32_t u; memcpy(&u, in, 4);
+                o[0] = tone(small_float(u & 0x7ff, 6)), o[1] = tone(small_float((u >> 11) & 0x7ff, 6));
+                o[2] = tone(small_float(u >> 22, 5)); break; }
+    case 76: { uint16_t u; memcpy(&u, in, 2); o[0] = o[1] = o[2] = tone(half_to_float(u)); break; }
+    case 83: { uint16_t u[2]; memcpy(u, in, 4); o[0] = tone(half_to_float(u[0])), o[1] = tone(half_to_float(u[1])), o[2] = 0; break; }
+    case 100: { float v; memcpy(&v, in, 4); o[0] = o[1] = o[2] = tone(v); break; }
+    case 91: { uint16_t u[4]; memcpy(u, in, 8); for (int c = 0; c < 3; c++) o[c] = (uint8_t)(u[c] >> 8); break; }
+    case 97: { uint16_t u[4]; memcpy(u, in, 8); for (int c = 0; c < 3; c++) o[c] = tone(half_to_float(u[c])); break; }
+    case 109: { float v[4]; memcpy(v, in, 16); for (int c = 0; c < 3; c++) o[c] = tone(v[c]); break; }
+    default: o[0] = o[1] = o[2] = 0;
+    }
+    o[3] = 255;  // alpha is often not coverage (here a blend factor); viewers would lay the picture over white
+}
+
+// A whole copy as RGBA8. A depth attachment is shown stretched from its lowest value to its highest, which go in *low
+// and *high.
 static void dump_convert(const struct dump_copy *d, uint8_t *out, float *low, float *high) {
     size_t n = (size_t)d->width * d->height;
+    uint32_t texel = dump_texel_bytes(d->format, (int)d->depth);
     const uint8_t *in = d->mapped;
     if (d->depth) {
-        float lo = 1e30f, hi = -1e30f;
+        float lo = 1e30f, hi = -1e30f, v;
         for (size_t i = 0; i < n; i++) {
-            float v;
-            if (d->format == 124) { uint16_t u; memcpy(&u, in + i * 2, 2); v = u / 65535.0f; }
-            else if (d->format == 129 || d->format == 125) { uint32_t u; memcpy(&u, in + i * 4, 4); v = (u & 0xffffff) / 16777215.0f; }
-            else memcpy(&v, in + i * 4, 4);
+            dump_texel(d->format, 1, in + i * texel, NULL, &v);
             if (v < lo) lo = v;
             if (v > hi) hi = v;
         }
         for (size_t i = 0; i < n; i++) {
-            float v;
-            if (d->format == 124) { uint16_t u; memcpy(&u, in + i * 2, 2); v = u / 65535.0f; }
-            else if (d->format == 129 || d->format == 125) { uint32_t u; memcpy(&u, in + i * 4, 4); v = (u & 0xffffff) / 16777215.0f; }
-            else memcpy(&v, in + i * 4, 4);
+            dump_texel(d->format, 1, in + i * texel, NULL, &v);
             uint8_t g = unit(hi > lo ? (v - lo) / (hi - lo) : 0);
             out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = g, out[i * 4 + 3] = 255;
         }
         *low = lo, *high = hi;
         return;
     }
-    for (size_t i = 0; i < n; i++) {
-        uint8_t *o = out + i * 4;
-        switch (d->format) {
-        // R8G8B8A8 and A8B8G8R8 (packed: the same bytes in memory), UNORM or SRGB (shown as stored, sRGB as a PNG is).
-        case 37: case 43: case 51: case 57: memcpy(o, in + i * 4, 4); break;
-        case 44: case 50: o[0] = in[i * 4 + 2], o[1] = in[i * 4 + 1], o[2] = in[i * 4]; break;
-        case 9: o[0] = o[1] = o[2] = in[i]; break;
-        case 16: o[0] = in[i * 2], o[1] = in[i * 2 + 1], o[2] = 0; break;
-        case 64: { uint32_t u; memcpy(&u, in + i * 4, 4);
-                   o[0] = unit((u & 1023) / 1023.0f), o[1] = unit(((u >> 10) & 1023) / 1023.0f);
-                   o[2] = unit(((u >> 20) & 1023) / 1023.0f); break; }
-        case 58: { uint32_t u; memcpy(&u, in + i * 4, 4);  // A2R10G10B10: red in the high bits
-                   o[0] = unit(((u >> 20) & 1023) / 1023.0f), o[1] = unit(((u >> 10) & 1023) / 1023.0f);
-                   o[2] = unit((u & 1023) / 1023.0f); break; }
-        case 122: { uint32_t u; memcpy(&u, in + i * 4, 4);
-                    o[0] = tone(small_float(u & 0x7ff, 6)), o[1] = tone(small_float((u >> 11) & 0x7ff, 6));
-                    o[2] = tone(small_float(u >> 22, 5)); break; }
-        case 76: { uint16_t u; memcpy(&u, in + i * 2, 2); o[0] = o[1] = o[2] = tone(half_to_float(u)); break; }
-        case 83: { uint16_t u[2]; memcpy(u, in + i * 4, 4); o[0] = tone(half_to_float(u[0])), o[1] = tone(half_to_float(u[1])), o[2] = 0; break; }
-        case 100: { float v; memcpy(&v, in + i * 4, 4); o[0] = o[1] = o[2] = tone(v); break; }
-        case 91: { uint16_t u[4]; memcpy(u, in + i * 8, 8); for (int c = 0; c < 3; c++) o[c] = (uint8_t)(u[c] >> 8); break; }
-        case 97: { uint16_t u[4]; memcpy(u, in + i * 8, 8);
-                   for (int c = 0; c < 3; c++) o[c] = tone(half_to_float(u[c]));
-                   break; }
-        case 109: { float v[4]; memcpy(v, in + i * 16, 16); for (int c = 0; c < 3; c++) o[c] = tone(v[c]);
-                    break; }
-        default: o[0] = o[1] = o[2] = 0;
-        }
-        o[3] = 255;  // alpha is often not coverage (here a blend factor); viewers would lay the picture over white
-    }
+    for (size_t i = 0; i < n; i++) dump_texel(d->format, 0, in + i * texel, out + i * 4, NULL);
 }
 
-// At a present: arms the recording of the frame that follows, or writes the frame that ends here.
+// The letters of what a command buffer did before a pass: n(ew command buffer), q(uery results copied), r(eset of
+// queries), b(lit), c(opy or buffer update), l (clear), d(ispatch), m(emory barrier); "-" for nothing.
+static void dump_before(uint32_t kinds, char out[BETWEEN_KINDS + 1]) {
+    static const char letters[BETWEEN_KINDS] = {'n', 'q', 'r', 'b', 'c', 'l', 'd', 'm'};
+    int n = 0;
+    for (int k = 0; k < BETWEEN_KINDS; k++) if (kinds >> k & 1) out[n++] = letters[k];
+    if (!n) out[n++] = '-';
+    out[n] = 0;
+}
+
+// At a present: arms the recording of the frames that follow, moves to the next one, or writes them all.
 static void dump_boundary(void) {
     if (!__atomic_load_n(&dump_state, __ATOMIC_RELAXED)) return;
     pthread_mutex_lock(&pass_lock);
     if (dump_state == DUMP_ARMED) {
         dump_state = DUMP_RECORDING;
-        dump_count = dump_passes = 0;
+        dump_count = dump_passes = dump_sample_count = dump_frame = dump_total = 0;
         dump_bytes = 0;
         memset(dump_open, 0, sizeof(dump_open));
+        memset(dump_between, 0, sizeof(dump_between));
+        memset(&dump_points, 0, sizeof(dump_points));
+        dump_device = NULL;
         pthread_mutex_unlock(&pass_lock);
         return;
     }
     if (dump_state != DUMP_RECORDING && dump_state != DUMP_FULL) { pthread_mutex_unlock(&pass_lock); return; }
+    dump_total += dump_passes;
+    if (dump_frame + 1 < dump_frames) {
+        dump_frame++;
+        dump_passes = 0;
+        dump_state = DUMP_RECORDING;
+        pthread_mutex_unlock(&pass_lock);
+        return;
+    }
     dump_state = DUMP_WRITING;  // no new copies
-    uint32_t count = dump_count, passes_seen = dump_passes;
+    uint32_t count = dump_count, sampled = dump_sample_count, frames = dump_frames, passes_seen = dump_total;
     pthread_mutex_unlock(&pass_lock);
     if (dump_device && device_proc) {
         int (*wait_idle)(void *) = device_proc(dump_device, "vkDeviceWaitIdle");
         if (wait_idle) wait_idle(dump_device);
     }
     char path[700];
-    snprintf(path, sizeof(path), "%s/frame.txt", dump_dir);
-    FILE *index = fopen(path, "w");
-    // For depth, its lowest and highest values as they are (the PNG is stretched between them): what a pass cleared
-    // to and what it wrote, such as a sky drawn at the far plane.
-    if (index) fprintf(index, "pass slot image format width height load store file depth-min depth-max\n");
     uint32_t written = 0;
+    static float lows[DUMP_MAX], highs[DUMP_MAX];
+    static char names[DUMP_MAX][64];
     for (uint32_t i = 0; i < count; i++) {
         struct dump_copy *d = &dumps[i];
         uint8_t *rgba = malloc((size_t)d->width * d->height * 4);
-        float low = 0, high = 0;
-        bool converted = rgba != NULL;
-        char name[64];
-        snprintf(name, sizeof(name), "pass%03u-%s%u.png", d->pass, d->depth ? "depth" : "colour", d->depth ? 0 : d->slot);
-        snprintf(path, sizeof(path), "%s/%s", dump_dir, name);
+        lows[i] = highs[i] = 0;
+        snprintf(names[i], sizeof(names[i]), "f%u-pass%03u-%s%u.png", d->frame, d->pass, d->depth ? "depth" : "colour",
+                 d->depth ? 0 : d->slot);
+        snprintf(path, sizeof(path), "%s/%s", dump_dir, names[i]);
         if (rgba) {
-            dump_convert(d, rgba, &low, &high);
+            dump_convert(d, rgba, &lows[i], &highs[i]);
             if (!png_write(path, rgba, d->width, d->height)) written++;
             free(rgba);
         }
-        if (index)
-            fprintf(index, "%u %s%u 0x%llx %u %u %u %u %u %s %.9g %.9g\n", d->pass, d->depth ? "depth" : "colour",
-                    d->depth ? 0 : d->slot, (unsigned long long)d->image, d->format, d->width, d->height, d->load,
-                    d->store, name, d->depth && converted ? low : 0.0, d->depth && converted ? high : 0.0);
-        void (*destroy_buffer)(void *, uint64_t, const void *) = device_proc(d->device, "vkDestroyBuffer");
-        void (*free_memory)(void *, uint64_t, const void *) = device_proc(d->device, "vkFreeMemory");
-        if (destroy_buffer) destroy_buffer(d->device, d->buffer, NULL);
-        if (free_memory) free_memory(d->device, d->memory, NULL);
+        dump_free_buffer(d->device, d->buffer, d->memory);
+    }
+    snprintf(path, sizeof(path), "%s/frame.txt", dump_dir);
+    FILE *index = fopen(path, "w");
+    snprintf(path, sizeof(path), "%s/samples.txt", dump_dir);
+    FILE *points = fopen(path, "w");
+    // For depth, its lowest and highest values as they are (the PNG is stretched between them; without a whole copy,
+    // the samples'): what a pass cleared to and what it wrote, such as a sky drawn at the far plane. top and bottom:
+    // the samples' mean in the upper and lower half (colour as RRGGBB, depth as a value); top-black: how many of the
+    // upper half's colour samples are black.
+    if (index)
+        fprintf(index, "frame pass slot image format width height load store before cb file depth-min depth-max top "
+                       "bottom top-black\n");
+    if (points) fprintf(points, "frame pass slot then %u samples, %u rows of %u from the top left: RRGGBB or depth\n",
+                        DUMP_POINTS, DUMP_ROWS, DUMP_COLUMNS);
+    for (uint32_t i = 0; i < sampled; i++) {
+        const struct dump_sample *s = &dump_rows[i];
+        uint32_t texel = dump_texel_bytes(s->format, (int)s->depth);
+        const uint8_t *in = dump_points.mapped + s->offset;
+        double sum[2][3] = {{0}}, depth_sum[2] = {0};
+        float low = 1e30f, high = -1e30f;
+        uint32_t black = 0;
+        if (points) fprintf(points, "%u %u %s%u", s->frame, s->pass, s->depth ? "depth" : "colour", s->depth ? 0 : s->slot);
+        for (uint32_t p = 0; p < DUMP_POINTS; p++) {
+            uint8_t o[4] = {0, 0, 0, 255};
+            float v = 0;
+            int lower = p / DUMP_COLUMNS >= DUMP_ROWS / 2;
+            dump_texel(s->format, (int)s->depth, in + (size_t)p * texel, o, &v);
+            if (s->depth) {
+                depth_sum[lower] += v;
+                if (v < low) low = v;
+                if (v > high) high = v;
+                if (points) fprintf(points, " %.5f", v);
+            } else {
+                for (int c = 0; c < 3; c++) sum[lower][c] += o[c];
+                if (!lower && o[0] < 16 && o[1] < 16 && o[2] < 16) black++;
+                if (points) fprintf(points, " %02x%02x%02x", o[0], o[1], o[2]);
+            }
+        }
+        if (points) fputc('\n', points);
+        if (!index) continue;
+        const double half = DUMP_POINTS / 2;
+        char before[BETWEEN_KINDS + 1], top[16], bottom[16], dark[16];
+        dump_before(s->before, before);
+        if (s->depth) {
+            snprintf(top, sizeof(top), "%.4f", depth_sum[0] / half);
+            snprintf(bottom, sizeof(bottom), "%.4f", depth_sum[1] / half);
+            snprintf(dark, sizeof(dark), "-");
+        } else {
+            snprintf(top, sizeof(top), "%02x%02x%02x", (unsigned)(sum[0][0] / half + 0.5), (unsigned)(sum[0][1] / half + 0.5),
+                     (unsigned)(sum[0][2] / half + 0.5));
+            snprintf(bottom, sizeof(bottom), "%02x%02x%02x", (unsigned)(sum[1][0] / half + 0.5),
+                     (unsigned)(sum[1][1] / half + 0.5), (unsigned)(sum[1][2] / half + 0.5));
+            snprintf(dark, sizeof(dark), "%u", black);
+        }
+        if (s->copy >= 0 && s->depth) low = lows[s->copy], high = highs[s->copy];
+        fprintf(index, "%u %u %s%u 0x%llx %u %u %u %u %u %s %p %s %.9g %.9g %s %s %s\n", s->frame, s->pass,
+                s->depth ? "depth" : "colour", s->depth ? 0 : s->slot, (unsigned long long)s->image, s->format, s->width,
+                s->height, s->load, s->store, before, s->cb, s->copy >= 0 ? names[s->copy] : "-",
+                s->depth ? low : 0.0, s->depth ? high : 0.0, top, bottom, dark);
     }
     if (index) fclose(index);
-    fprintf(stderr, "vulkan: frame dump: %u passes, %u of %u attachments written to %s\n", passes_seen, written, count,
-            dump_dir);
+    if (points) fclose(points);
+    if (dump_points.device) dump_free_buffer(dump_points.device, dump_points.buffer, dump_points.memory);
+    fprintf(stderr, "vulkan: frame dump: %u passes in %u frames, %u of %u attachments written, %u sampled, to %s\n",
+            passes_seen, frames, written, count, sampled, dump_dir);
     pthread_mutex_lock(&pass_lock);
     dump_state = DUMP_IDLE;
     pthread_mutex_unlock(&pass_lock);

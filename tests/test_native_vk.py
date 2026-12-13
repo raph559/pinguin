@@ -263,22 +263,50 @@ class VulkanTests(unittest.TestCase):
                     self.assertNotIn("X11 readback ready", said)
 
     def test_a_frame_dump_writes_each_pass(self):
-        # pinguin_native_dump_frame (PINGUIN_TEST_DUMP_FRAME): zink's passes of one gldepth frame, each attachment a PNG
-        # whose stored data holds the picture's every row, and frame.txt naming them in order.
+        # pinguin_native_dump_frames (PINGUIN_TEST_DUMP_FRAME, PINGUIN_TEST_DUMP_FRAMES): zink's passes of two gldepth
+        # frames, each attachment sampled and copied whole as a PNG whose stored data holds the picture's every row,
+        # frame.txt naming the passes of both frames in order, samples.txt the samples.
         with tempfile.TemporaryDirectory(prefix="pinguin-dump-") as dump:
             said = self.gldepth(["PINGUIN_VK_STATS=1"], ["rest"], b"gldepth: after its last frame",
-                                {"PINGUIN_TEST_PRESENTER": "1", "PINGUIN_TEST_DUMP_FRAME": dump})
-            self.assertRegex(said, r"frame dump: \d+ passes, [1-9]\d* of [1-9]\d* attachments written", said[-3000:])
+                                {"PINGUIN_TEST_PRESENTER": "1", "PINGUIN_TEST_DUMP_FRAME": dump,
+                                 "PINGUIN_TEST_DUMP_FRAMES": "2"})
+            self.assertRegex(said, r"frame dump: \d+ passes in 2 frames, [1-9]\d* of [1-9]\d* attachments written, "
+                                   r"[1-9]\d* sampled", said[-3000:])
             lines = (Path(dump) / "frame.txt").read_text().splitlines()
             self.assertGreater(len(lines), 1)
             columns = lines[0].split()
-            name = lines[1].split()[columns.index("file")]
-            # A depth attachment also gives its values as they are, between 0 and 1.
-            for line in lines[1:]:
-                row = dict(zip(columns, line.split()))
+            rows = [dict(zip(columns, line.split())) for line in lines[1:]]
+            self.assertEqual({row["frame"] for row in rows}, {"0", "1"})
+            name = next(row["file"] for row in rows if row["file"] != "-")
+            # A depth attachment also gives its values as they are, between 0 and 1; a colour one, how its samples look.
+            for line, row in zip(lines[1:], rows):
+                self.assertEqual(len(row), len(columns), line)
                 if row["slot"].startswith("depth"):
                     low, high = float(row["depth-min"]), float(row["depth-max"])
                     self.assertTrue(0 <= low <= high <= 1, line)
+                else:
+                    self.assertRegex(row["top"] + row["bottom"], r"^[0-9a-f]{12}$", line)
+                    self.assertTrue(0 <= int(row["top-black"]) <= 48, line)
+            # One line of samples for each row of frame.txt: frame, pass, slot and 96 values; where the colour attachment
+            # was copied whole too, they are its pixels at the grid's points, 12 by 8 cell centres.
+            points = (Path(dump) / "samples.txt").read_text().splitlines()[1:]
+            self.assertEqual(len(points), len(rows))
+            self.assertTrue(all(len(line.split()) == 3 + 96 for line in points))
+            compared = 0
+            for row, line in zip(rows, points):
+                if row["file"] == "-" or not row["slot"].startswith("colour"):
+                    continue
+                png = (Path(dump) / row["file"]).read_bytes()
+                w, h = struct.unpack(">II", png[16:24])
+                at = png.index(b"IDAT")
+                pixels = zlib.decompress(png[at + 4:at + 4 + struct.unpack(">I", png[at - 4:at])[0]])
+                values = line.split()[3:]
+                for p, value in enumerate(values):
+                    x, y = (2 * (p % 12) + 1) * w // 24, (2 * (p // 12) + 1) * h // 16
+                    start = y * (w * 4 + 1) + 1 + x * 4
+                    self.assertEqual(pixels[start:start + 3].hex(), value, (row["file"], p))
+                compared += 1
+            self.assertGreater(compared, 0)
             data = (Path(dump) / name).read_bytes()
             self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
             width, height = struct.unpack(">II", data[16:24])

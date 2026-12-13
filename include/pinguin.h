@@ -95,10 +95,15 @@ void pinguin_native_set_presenter(pinguin_native_present_fn present, void *conte
 // they were started with (PINGUIN_DISPLAY_HZ): the rate shown changed, or frame generation changing how many frames it
 // makes between two of theirs. 0 brings every program back to its own rate from its next shown frame.
 void pinguin_native_set_pace(unsigned hz);
-// Dumps the next frame a Vulkan program shows from the GPU: after each of its render passes, every attachment it drew
-// into is copied, and once the frame is shown the copies are written to `directory` (which must exist) as PNG files
-// with frame.txt listing the passes in order, their attachments, formats, sizes and load and store operations. The log
-// says how many were written ("vulkan: frame dump: ..."). 0 when armed, -1 when a dump is already under way.
+// Dumps the next `frames` frames a Vulkan program shows from the GPU (16 at most): after each of their render passes,
+// every attachment it drew into is sampled on a 12 by 8 grid, and copied whole while 512 MiB last. Once the last frame
+// is shown they are written to `directory` (which must exist): frame.txt lists every pass of every frame in order, with
+// its attachments, formats, sizes, load and store operations, what its command buffer did since its pass before and
+// what the samples show; samples.txt the samples; each whole copy a PNG. The log says how many were written
+// ("vulkan: frame dump: ..."). 0 when armed, -1 when a dump is already under way.
+int pinguin_native_dump_frames(const char *directory, unsigned frames);
+// pinguin_native_dump_frames over four frames: enough to hold a frame drawn right and one drawn wrong when the fault
+// comes and goes.
 int pinguin_native_dump_frame(const char *directory);
 // Moves the schedule those programs keep later by `microseconds`, once, from their next shown frame: frames that wait
 // in front of the screen are shown meanwhile, and the next ones wait less.
