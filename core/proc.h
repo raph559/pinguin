@@ -63,6 +63,9 @@ struct pinguin_proc {
     // the page, the stores since `since` (CLOCK_MONOTONIC ns). Under the lock.
     struct { uint64_t page, stores, since; } in_place_bursts[4];
     pthread_mutex_t lock;
+    // Who called munmap ([0]) and mmap ([1]), one call in 16 of each thread, for the 10 s report: each caller by its
+    // return address and the two frames above it. Under the lock.
+    struct { uint64_t pcs[3]; uint32_t calls; uint64_t bytes; } map_callers[2][8];
     uint64_t brk_start, brk_cur, brk_end;
     // [brk_start, brk_start + pinguin_brk_room()) is held free after the program image (see map_image), and is this
     // process's to release (a fork child only borrows its parent's).
@@ -156,6 +159,7 @@ struct pinguin_thread {
     // sched_yield: when this thread's current millisecond of yields began (CLOCK_MONOTONIC ns), and how many it has had.
     uint64_t yield_since;
     uint32_t yields;
+    uint32_t map_calls_seen[2];  // munmap and mmap calls, to sample one in 16 of each (pinguin_note_map_call)
     int tid;
     uint64_t clear_child_tid;
     uint64_t sigmask;

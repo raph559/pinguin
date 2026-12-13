@@ -37,6 +37,8 @@ void pinguin_sys_init_timerfd(void);
                                         uint64_t a4, uint64_t a5)
 #define REG(nr, name) pinguin_sys_register(nr, #name, sys_##name)
 #define PROC(ctx) ((ctx)->thread->proc)
+// Samples the caller of an mmap (is_mmap) or munmap of len bytes for the 10 s report.
+void pinguin_note_map_call(pinguin_ctx *ctx, int is_mmap, uint64_t len);
 #define UNUSED_ARGS (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5
 // The 10 s report's line on a process's sleeps and how far its clocks moved (core/sys_misc.c).
 struct pinguin_proc;
