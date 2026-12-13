@@ -320,8 +320,9 @@ static void forget(struct pinguin_proc *p, uint64_t rx, uint64_t size) {
 
 // A process forked without exec (a renderer, a helper) keeps its code buffers to this size while the programs that
 // exec'd need the room: Garry's Mod's Awesomium renderer grew to 128 MiB and the game, unable to double its own buffer,
-// recompiled at 1.5 frames a second. FEX's buffers start at 16 MiB and double up to 128 MiB.
-enum { CAPPED_CHUNKS = (32u << 20) / CHUNK, FEX_MAX_CHUNKS = (128u << 20) / CHUNK };
+// recompiled at 1.5 frames a second. FEX's buffers start at 16 MiB and double up to 192 MiB
+// (code-cache-192.patch).
+enum { CAPPED_CHUNKS = (32u << 20) / CHUNK, FEX_MAX_CHUNKS = (192u << 20) / CHUNK };
 
 // Under the lock: what the programs that exec'd may still ask to double their largest buffer in place, each up to
 // FEX's largest.
@@ -360,6 +361,87 @@ static void kept_small(struct pinguin_proc *p, uint64_t len) {
                     (unsigned long long)(len >> 10), n + 1);
 }
 
+// Under the lock: the room the program that exec'd with the largest buffer may need to grow it in place, from that
+// buffer's end up to FEX's largest from its start: [*from, *to), and what doubling it needs there. False: no such one.
+static bool main_room(size_t *start, size_t *from, size_t *to, size_t *need) {
+    size_t at = SIZE_MAX, size = 0;
+    for (size_t i = 0; i < nallocs; i++) {
+        const struct pinguin_proc *q = allocs[i].p;
+        if (q && !q->forked_no_exec && allocs[i].size / CHUNK > size) {
+            size = allocs[i].size / CHUNK;
+            at = (allocs[i].rx - rx_base()) / CHUNK;
+        }
+    }
+    if (at == SIZE_MAX) return false;
+    *start = at;
+    *from = at + size;
+    *to = at + FEX_MAX_CHUNKS < nchunks ? at + FEX_MAX_CHUNKS : nchunks;
+    *need = *to > *from ? (size < *to - *from ? size : *to - *from) : 0;
+    return true;
+}
+
+// Under the lock: where a code buffer of `want` chunks goes for p, leaving room for buffers to grow in place (FEX
+// doubles them; growing elsewhere holds the old buffer and the new one at once). Most of all, the room of the program
+// that exec'd with the largest buffer (main_room): a process forked without exec takes the highest place outside it
+// that leaves it room to double, or else the highest one, or one inside that still lets that program double (or the
+// highest inside, where it could not double anyway); another program that exec'd, the lowest place outside it. The
+// rest goes into the largest free run, at its start, or its middle where it follows a buffer, which keeps half of it.
+// On an iPhone, Garry's Mod's game could not grow past 84 MiB, a buffer having been put right after its own.
+static bool place(const struct pinguin_proc *p, size_t want, size_t *at) {
+    size_t main_at = 0, from = 0, to = 0, need = 0;
+    bool room = main_room(&main_at, &from, &to, &need), mine = false;
+    for (size_t i = 0; room && i < nallocs && !mine; i++)
+        mine = allocs[i].p == p && (allocs[i].rx - rx_base()) / CHUNK == main_at;
+    // The free run right after that program's buffer: shorter than what doubling needs, it cannot double anyway.
+    size_t avail = 0;
+    while (room && from + avail < nchunks && !used[from + avail]) avail++;
+    size_t largest = 0, largest_at = 0, high = 0, low = SIZE_MAX, inside = 0, roomy = 0;
+    bool high_ok = false, low_ok = false, inside_ok = false, roomy_ok = false;
+    for (size_t i = 0; i < nchunks;) {
+        if (used[i]) { i++; continue; }
+        size_t j = i;
+        while (j < nchunks && !used[j]) j++;
+        if (j - i > largest) { largest = j - i; largest_at = i; }
+        // Its parts outside the room [from, to), and inside it.
+        size_t parts[2][2] = {{i, j}, {0, 0}};
+        if (room) {
+            parts[0][1] = j < from ? j : from;  // [i, min(j, from)): empty when the run starts in the room
+            parts[1][0] = i > to ? i : to;      // [max(i, to), j): empty when it ends before the room does
+            parts[1][1] = j;
+        }
+        for (int k = 0; k < 2; k++) {
+            size_t a = parts[k][0], b = parts[k][1];
+            if (b <= a || b - a < want) continue;
+            if (!high_ok || b - want > high) { high = b - want; high_ok = true; }
+            if (!low_ok || a < low) { low = a; low_ok = true; }
+            // With room above it to double in place, as a buffer at the very top could not.
+            if (b - a >= 2 * want && (!roomy_ok || b - 2 * want > roomy)) { roomy = b - 2 * want; roomy_ok = true; }
+        }
+        size_t a = room ? (i > from ? i : from) : 0, b = room ? (j < to ? j : to) : 0;
+        if (room && b > a && b - a >= want && (b - want - from >= need || avail < need) &&
+            (!inside_ok || b - want > inside)) {
+            inside = b - want;
+            inside_ok = true;
+        }
+        i = j;
+    }
+    if (p->forked_no_exec) {
+        if (roomy_ok) *at = roomy;
+        else if (high_ok) *at = high;
+        else if (inside_ok) *at = inside;
+        return roomy_ok || high_ok || inside_ok;
+    }
+    if (room && !mine && low_ok) {
+        *at = low;
+        return true;
+    }
+    if (largest < want) return false;
+    bool follows = false;  // a code buffer ends where the run starts
+    for (size_t i = 0; i < nallocs && !follows; i++) follows = (allocs[i].rx - rx_base() + allocs[i].size) / CHUNK == largest_at;
+    *at = follows ? largest_at + (largest - want) / 2 : largest_at;
+    return true;
+}
+
 static long allocate(pinguin_ctx *ctx, uint64_t len) {
     struct pinguin_proc *p = ctx->thread->proc;
     if (!len || len > (1ull << 40)) return -PINGUIN_EINVAL;
@@ -378,27 +460,8 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
         pthread_mutex_unlock(&lock);
         kept_small(p, len);
         return -PINGUIN_ENOMEM;
-    } else {
-        // A code buffer goes into the largest free run, leaving room for the buffers to grow in place (FEX doubles
-        // them; growing elsewhere holds the old and the new one at once). A program that exec'd takes its start, or
-        // its middle where the run follows another buffer, which keeps half of it; a process forked without exec
-        // takes its end. First fit put Garry's Mod's zygote right after the game's buffer, which then could not grow.
-        size_t best = 0, best_len = 0;
-        for (size_t i = 0; i < nchunks;) {
-            if (used[i]) { i++; continue; }
-            size_t j = i;
-            while (j < nchunks && !used[j]) j++;
-            if (j - i > best_len) { best = i; best_len = j - i; }
-            i = j;
-        }
-        bool follows = false;  // a code buffer ends where the run starts
-        for (size_t i = 0; i < nallocs && !follows; i++)
-            follows = (allocs[i].rx - rx_base() + allocs[i].size) / CHUNK == best;
-        if (best_len >= want) {
-            run = want;
-            if (p->forked_no_exec) at = best + best_len - want;
-            else at = follows ? best + (best_len - want) / 2 : best;
-        }
+    } else if (place(p, want, &at)) {
+        run = want;
     }
     if (run < want) {
         refused++;
