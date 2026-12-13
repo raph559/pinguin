@@ -787,7 +787,9 @@ static uint64_t copy_back(struct pinguin_proc *owner, const struct pinguin_snaps
         n = host + page - at;
         if (n > s->start + s->len - at) n = s->start + s->len - at;
         char *saved = (char *)s->copy + (at - s->start);
+        if (exchange) owner->swap_compared += n;
         if (!memcmp((const void *)(uintptr_t)at, saved, n)) continue;
+        if (exchange) owner->swap_moved += n;
         // The child performs both exchanges. Invalidation from its context would skip borrowed pages, even
         // though the bytes behind their translations are about to change.
         pinguin_watch_range_changed_in(owner, host, host + page, true, 0);
@@ -936,8 +938,11 @@ static bool prepare_turn(struct pinguin_proc *p) {
 }
 
 static void exchange_images(struct pinguin_proc *p) {
+    uint64_t began = now_ns();
     zero_what_was_empty(p, true);
     for (size_t i = 0; i < p->saved.nsnapshot; i++) copy_back(p, &p->saved.snapshot[i], true);
+    p->swap_count++;
+    p->swap_ns += now_ns() - began;
 }
 
 bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader) {
@@ -1415,6 +1420,11 @@ static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final, bool si
     if (!sibling) ctx->thread->in_fork_turn = p->fork_turn;
     pthread_mutex_unlock(&p->lock);
     if (sibling || !ctx->thread->in_fork_turn) {
+        if (!sibling && p->swap_count)
+            pinguin_log(p, "fork: pid %d exchanged images %llu times: %llu MiB compared, %llu MiB moved, %llu ms", p->pid,
+                        (unsigned long long)p->swap_count, (unsigned long long)(p->swap_compared >> 20),
+                        (unsigned long long)(p->swap_moved >> 20), (unsigned long long)(p->swap_ns / 1000000));
+        if (!sibling) p->swap_count = p->swap_compared = p->swap_moved = p->swap_ns = 0;
         if (!shared_vm) restore_parent(p, true);
         if (!sibling) {
             pinguin_mm_release_dropped(p);

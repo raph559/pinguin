@@ -120,6 +120,8 @@ struct pinguin_proc {
     struct pinguin_fork_image saved;
     bool turn_reply_ready;  // a turn thread made a reply readable for the child: the turn may end
     uint64_t turn_seq;      // counts the turns given back, so a turn thread's note belongs to the turn it saw
+    // What the image exchanges of this fork cost: exchanges, bytes compared and moved, time (ns) (procs.c).
+    uint64_t swap_count, swap_compared, swap_moved, swap_ns;
     bool turn_paused;       // a sibling forked in the turn runs: the turn's threads stay parked meanwhile
     // What the parent waits for while its fork child borrows its memory, noted as each reply turn ends: streams another
     // process can answer, by open file identity, and when a sleep or timed wait of its ends (CLOCK_MONOTONIC). Any wait
