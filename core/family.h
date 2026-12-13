@@ -1,0 +1,46 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+// Processes forked without exec keep running side by side, each on its own copy-on-write views of the memory they
+// share by address: a family (core/family.c, PINGUIN_NATIVE_FAMILY=1). One member's views are in place at a time. A
+// thread holds its process's memory while it runs guest code or touches guest memory, and releases it while it waits;
+// the memory goes to a member with a thread that needs it once no thread of the member in place holds it, or once that
+// member has had it a slice while another waited.
+
+struct pinguin_proc;
+struct pinguin_thread;
+
+bool pinguin_family_enabled(void);
+// The forking thread of p made child c: both belong to p's family from now on, c on views of p's memory as it is now.
+// p's other threads must be stopped. False if the memory could not be viewed.
+bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c);
+// p stops sharing memory with its family (exec, end): its views go. No thread of p holds the memory any more.
+void pinguin_family_leave(struct pinguin_proc *p);
+// The calling thread t needs its process's memory in place; at once when it holds it or its process has no family.
+// Never called with a lock held that a thread holding the memory may wait for.
+void pinguin_family_hold(struct pinguin_thread *t);
+// t waits for something and touches no guest memory until its next pinguin_family_hold.
+void pinguin_family_release(struct pinguin_thread *t);
+// Whether t may touch guest memory: it holds its process's memory, or the process has no family.
+bool pinguin_family_held(const struct pinguin_thread *t);
+// At a safe point in t's run: gives the memory up if another member has waited for it longer than a slice.
+void pinguin_family_yield_point(struct pinguin_thread *t);
+// Whether [start, end) holds memory p shares with its family: freed only as a placeholder, never unmapped.
+bool pinguin_family_covers(struct pinguin_proc *p, uint64_t start, uint64_t end);
+// Whether fork gives each member a view of its own of m; the rest is one host mapping for the whole family.
+struct pinguin_mapping;
+bool pinguin_family_viewed(const struct pinguin_mapping *m);
+// Unmaps [start, start + len) of p's memory if it is shared with its family. 1: a placeholder took the place of p's
+// view, in place. 2: another member's memory is there (another's view in place, or a mapping others still use): nothing
+// happened, and nothing there is p's to touch. 0: the range is not shared; the caller unmaps it.
+int pinguin_family_unmap(struct pinguin_proc *p, uint64_t start, uint64_t len);
+// Whether [start, end) lies in p's own views, in place: p may map over it (mmap with MAP_FIXED).
+bool pinguin_family_place(struct pinguin_proc *p, uint64_t start, uint64_t end);
+// Whether p has a view of something in [start, end).
+bool pinguin_family_has_view(struct pinguin_proc *p, uint64_t start, uint64_t end);
+// p is about to give [start, end), now of protection old_prot, write access: what of it all members shared as one
+// mapping becomes a view per member first (glibc grows a heap by giving its reservation write access, in any process).
+void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, bool anonymous, int old_prot);
+// Where c's byte at addr is now: in its view aside while another member's is in place (a fork writing the child's tid).
+uint64_t pinguin_family_address_in(struct pinguin_proc *c, uint64_t addr);

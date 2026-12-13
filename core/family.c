@@ -1,0 +1,889 @@
+#define _GNU_SOURCE
+#include "family.h"
+#include "codewatch.h"
+#include "filemem.h"
+#include "host.h"
+#include "jitpool.h"
+#include "mm.h"
+#include "proc.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#ifndef MREMAP_DONTUNMAP
+#define MREMAP_DONTUNMAP 4
+#endif
+#endif
+
+// Memory: each range a member shares with others by address is a region. Every member that has the range holds a
+// view of it: a private mapping of a file (memfd) that held the range when the region was made, to which its own
+// writes are copied on first write. The view of the member in place sits at the region's start; the others' wait at
+// addresses of their own. A switch moves the outgoing view to its waiting address and the incoming one into place,
+// page tables and all, leaving the range it comes from mapped (MREMAP_DONTUNMAP), so no address of a region is ever
+// free. FEX's code memory (core/jitpool.c) cannot be remapped on iOS: its bytes are copied instead. A fork from a
+// member gives the child a view of the same file plus a copy of the pages the member wrote, which pagemap tells from
+// the file's; a range the member replaced in part is copied whole into a new file.
+//
+// Scheduling: a thread holds its process's memory while it runs guest code or touches guest memory, and releases it in
+// its waits (pinguin_signal_interrupt_check, which every wait of the layer goes through). The member in place keeps
+// the memory while any of its threads holds it; another member's thread that needs it waits, and takes it once no
+// thread holds it. A member that has had it for a slice while another waited is asked to give it up: its running
+// threads release it at their next safe point and wait their turn. No thread waits for the memory while it waits for
+// anything else, so a member whose threads all wait costs nothing and a switch happens only for a thread with work.
+
+enum { MAX_MEMBERS = 16, MAX_FILES = 512 };
+static const uint64_t SLICE_NS = 20000000;
+
+struct view { uint64_t at; int file; uint64_t off; };  // file < 0: the member has no view of the region
+struct region {
+    uint64_t start, len;
+    int prot;      // host protection
+    bool pool;     // FEX's code memory: bytes, not views
+    int in_place;  // whose view or bytes are at start; -1: those of a member gone
+    struct view v[MAX_MEMBERS];
+    bool mixed[MAX_MEMBERS];  // the member replaced part of its view: a fork copies the range whole
+    char *bytes[MAX_MEMBERS];  // pool: a member's bytes while another's are in place
+    bool has[MAX_MEMBERS];     // pool: the member has bytes here
+};
+
+struct pinguin_family {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    struct pinguin_proc *member[MAX_MEMBERS];
+    int members, live, active;
+    int waiting[MAX_MEMBERS];  // threads of each member waiting for the memory
+    uint64_t live_since;
+    bool yield_asked, dead;
+    struct region *r;
+    size_t nr, cap;
+    // Mappings no member writes on its own (code, read-only data, shared memory): one host mapping for all, which no
+    // member unmaps while others may use it.
+    struct { uint64_t start, end; uint32_t members; } *common;
+    size_t ncommon, common_cap;
+    // Parts of a member's views it unmapped, each held by a placeholder: unmapped for good when the family ends.
+    struct { uint64_t start, end; int slot; } *holes;
+    size_t nholes, holes_cap;
+    int files[MAX_FILES];
+    int nfiles;
+    uint64_t switches, switch_ns, moves, pool_bytes, copied, forks, longest_wait_ns;
+};
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+bool pinguin_family_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *v = getenv("PINGUIN_NATIVE_FAMILY");
+        enabled = v && !strcmp(v, "1");
+#ifndef __linux__
+        enabled = 0;  // the moves are Linux's mremap; Mach VM's are not written yet
+#endif
+    }
+    return enabled;
+}
+
+#ifdef __linux__
+static int memfd(void) { return (int)syscall(SYS_memfd_create, "pinguin-family", 1u /* MFD_CLOEXEC */); }
+static bool move_range(uint64_t from, uint64_t to, uint64_t len) {
+    return mremap((void *)(uintptr_t)from, len, len, MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP,
+                  (void *)(uintptr_t)to) != MAP_FAILED;
+}
+#else
+static int memfd(void) { return -1; }
+static bool move_range(uint64_t from, uint64_t to, uint64_t len) { (void)from; (void)to; (void)len; return false; }
+#endif
+
+static int host_prot(int prot) {
+    return (prot & PINGUIN_PROT_READ ? PROT_READ : 0) | (prot & PINGUIN_PROT_WRITE ? PROT_WRITE : 0) |
+           (prot & PINGUIN_PROT_EXEC ? PROT_EXEC : 0);
+}
+
+static void fatal(struct pinguin_family *F, const char *what, uint64_t at) {
+    pinguin_log(F->member[F->live >= 0 ? F->live : 0], "family: %s at 0x%llx failed (%d)", what,
+                (unsigned long long)at, errno);
+    abort();
+}
+
+// ---- memory ----
+
+static int add_file(struct pinguin_family *F) {
+    if (F->nfiles == MAX_FILES) return -1;
+    int fd = memfd();
+    if (fd < 0) return -1;
+    F->files[F->nfiles] = fd;
+    return F->nfiles++;
+}
+
+static bool write_all(int fd, uint64_t off, uint64_t from, uint64_t to, uint64_t *copied) {
+    for (uint64_t at = from; at < to;) {
+        ssize_t n = pwrite(fd, (const void *)(uintptr_t)at, to - at, (off_t)(off + (at - from)));
+        if (n <= 0) return false;
+        at += (uint64_t)n;
+        *copied += (uint64_t)n;
+    }
+    return true;
+}
+
+// Writes [start, end) into the file at off: for anonymous memory only the host pages holding something.
+static bool put_range(int fd, uint64_t off, uint64_t start, uint64_t end, bool sparse, uint64_t *copied) {
+    if (ftruncate(fd, (off_t)(off + (end - start)))) return false;
+    if (!sparse) return write_all(fd, off, start, end, copied);
+    uint64_t hp = pinguin_mm_page();  // pinguin_mm_presence answers per page of the layer's size
+    enum { CHUNK = 4096 };
+    unsigned char present[CHUNK];
+    for (uint64_t at = start; at < end; at += CHUNK * hp) {
+        uint64_t n = (end - at) / hp < CHUNK ? (end - at + hp - 1) / hp : CHUNK;
+        if (pinguin_mm_presence((const void *)(uintptr_t)at, n * hp, present)) memset(present, 1, n);
+        for (uint64_t i = 0, j; i < n; i = j) {
+            for (j = i; j < n && present[j] == present[i]; j++) {}
+            uint64_t from = at + i * hp, to = at + j * hp < end ? at + j * hp : end;
+            if (present[i] && !write_all(fd, off + (from - start), from, to, copied)) return false;
+        }
+    }
+    return true;
+}
+
+static void *map_view(struct pinguin_family *F, int file, uint64_t off, uint64_t len, int prot, uint64_t at) {
+    void *v = mmap((void *)(uintptr_t)at, len, prot, MAP_PRIVATE | (at ? MAP_FIXED : 0), F->files[file], (off_t)off);
+    return v == MAP_FAILED ? NULL : v;
+}
+
+static uint64_t file_end(struct pinguin_family *F, int file) {
+    off_t end = lseek(F->files[file], 0, SEEK_END);
+    return end < 0 ? 0 : ((uint64_t)end + pinguin_mm_page() - 1) & ~(pinguin_mm_page() - 1);
+}
+
+// Gives the member in slot `to` a view of g holding what the member in place (slot `from`, which is running) holds:
+// the same file and the pages `from` wrote, or a copy of the whole range.
+static bool copy_view(struct pinguin_family *F, struct region *g, int from, int to) {
+    const struct view *src = &g->v[from];
+    uint64_t hp = (uint64_t)getpagesize();
+    if (g->mixed[from]) {
+        int file = add_file(F);
+        uint64_t copied = 0;
+        if (file < 0 || !put_range(F->files[file], 0, g->start, g->start + g->len, false, &copied)) return false;
+        void *at = map_view(F, file, 0, g->len, g->prot, 0);
+        if (!at) return false;
+        g->v[to] = (struct view){(uint64_t)(uintptr_t)at, file, 0};
+        F->copied += copied;
+        return true;
+    }
+    char *at = map_view(F, src->file, src->off, g->len, g->prot, 0);
+    if (!at) return false;
+    uint64_t n = g->len / hp, chunk = 8192;
+    uint64_t *map = malloc(chunk * sizeof(*map));
+    int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    bool whole = pm < 0 || !map;
+    for (uint64_t i = 0; i < n && !whole; i += chunk) {
+        uint64_t k = n - i < chunk ? n - i : chunk;
+        if (pread(pm, map, k * sizeof(*map), (off_t)((g->start / hp + i) * sizeof(*map))) != (ssize_t)(k * sizeof(*map))) {
+            whole = true;
+            break;
+        }
+        // Written by the member: an anonymous page in memory or swapped out. A page of the file has no entry once the
+        // system took it back, and the child maps the same file.
+        for (uint64_t j = 0; j < k; j++)
+            if (((map[j] >> 63 & 1) && !(map[j] >> 61 & 1)) || (map[j] >> 62 & 1)) {
+                memcpy(at + (i + j) * hp, (const void *)(uintptr_t)(g->start + (i + j) * hp), hp);
+                F->copied += hp;
+            }
+    }
+    if (whole) {
+        memcpy(at, (const void *)(uintptr_t)g->start, g->len);
+        F->copied += g->len;
+    }
+    if (pm >= 0) close(pm);
+    free(map);
+    g->v[to] = (struct view){(uint64_t)(uintptr_t)at, src->file, src->off};
+    return true;
+}
+
+// What the member in place wrote into its view of g: what a fork from it copies (pagemap, as copy_view reads it).
+static uint64_t written(const struct region *g) {
+    uint64_t hp = (uint64_t)getpagesize(), n = g->len / hp, chunk = 8192, bytes = 0;
+    uint64_t *map = malloc(chunk * sizeof(*map));
+    int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    for (uint64_t i = 0; i < n && pm >= 0 && map; i += chunk) {
+        uint64_t k = n - i < chunk ? n - i : chunk;
+        if (pread(pm, map, k * sizeof(*map), (off_t)((g->start / hp + i) * sizeof(*map))) != (ssize_t)(k * sizeof(*map))) {
+            bytes = g->len;
+            break;
+        }
+        for (uint64_t j = 0; j < k; j++)
+            if (((map[j] >> 63 & 1) && !(map[j] >> 61 & 1)) || (map[j] >> 62 & 1)) bytes += hp;
+    }
+    if (pm < 0 || !map) bytes = g->len;
+    if (pm >= 0) close(pm);
+    free(map);
+    return bytes;
+}
+
+static struct region *add_region(struct pinguin_family *F) {
+    if (F->nr == F->cap) {
+        size_t cap = F->cap ? F->cap * 2 : 64;
+        struct region *grown = realloc(F->r, cap * sizeof(*grown));
+        if (!grown) return NULL;
+        F->r = grown;
+        F->cap = cap;
+    }
+    struct region *g = &F->r[F->nr++];
+    memset(g, 0, sizeof(*g));
+    for (int s = 0; s < MAX_MEMBERS; s++) g->v[s].file = -1;
+    return g;
+}
+
+// A range of the forking member p (slot ps) no region holds yet: into a file, p's view in place, c's (slot cs) aside.
+static bool new_region(struct pinguin_family *F, const struct pinguin_mapping *m, uint64_t start, uint64_t end, int ps,
+                       int cs) {
+    uint64_t len = end - start;
+    int prot = host_prot(m->prot);
+    struct region *g = add_region(F);
+    if (!g) return false;
+    g->start = start;
+    g->len = len;
+    g->prot = prot;
+    g->in_place = ps;
+    if (m->pool) {
+        g->pool = true;
+        g->bytes[cs] = malloc(len);
+        if (!g->bytes[cs]) { F->nr--; return false; }
+        memcpy(g->bytes[cs], (const void *)(uintptr_t)start, len);
+        g->has[ps] = g->has[cs] = true;
+        F->copied += len;
+        return true;
+    }
+    int file = F->nfiles ? F->nfiles - 1 : add_file(F);
+    if (file < 0) { F->nr--; return false; }
+    uint64_t off = file_end(F, file);
+    if (off > (1ull << 40)) {  // a file per terabyte of address space
+        file = add_file(F);
+        off = 0;
+        if (file < 0) { F->nr--; return false; }
+    }
+    uint64_t copied = 0;
+    bool sparse = (m->flags & PINGUIN_MAP_ANONYMOUS) && !m->viewed;
+    if (!put_range(F->files[file], off, start, end, sparse, &copied)) { F->nr--; return false; }
+    void *child = map_view(F, file, off, len, prot, 0);
+    void *hold = child ? mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
+    if (hold == MAP_FAILED) {
+        if (child) munmap(child, len);
+        F->nr--;
+        return false;
+    }
+    pinguin_watch_forget_range(start, end);
+    bool in_file = pinguin_filemem_backs(start, len);
+    if (!map_view(F, file, off, len, prot, start)) fatal(F, "putting a view in place", start);
+    if (in_file) pinguin_filemem_forget(start, len);  // copied into the view: the old file pages go
+    g->v[ps] = (struct view){(uint64_t)(uintptr_t)hold, file, off};
+    g->v[cs] = (struct view){(uint64_t)(uintptr_t)child, file, off};
+    F->copied += copied;
+    return true;
+}
+
+static void add_hole(struct pinguin_family *F, uint64_t start, uint64_t end, int s) {
+    if (F->nholes == F->holes_cap) {
+        size_t cap = F->holes_cap ? F->holes_cap * 2 : 32;
+        void *grown = realloc(F->holes, cap * sizeof(*F->holes));
+        if (!grown) return;  // the placeholder then stays until the process ends
+        F->holes = grown;
+        F->holes_cap = cap;
+    }
+    F->holes[F->nholes].start = start;
+    F->holes[F->nholes].end = end;
+    F->holes[F->nholes++].slot = s;
+}
+
+// Member s maps over [start, end), or leaves: no hole of its there any more (caller holds F->lock).
+static void fill_holes(struct pinguin_family *F, uint64_t start, uint64_t end, int s) {
+    for (size_t i = 0; i < F->nholes; i++) {
+        if (F->holes[i].slot != s || F->holes[i].end <= start || end <= F->holes[i].start) continue;
+        uint64_t a = F->holes[i].start, b = F->holes[i].end;
+        F->holes[i--] = F->holes[--F->nholes];
+        if (a < start) add_hole(F, a, start, s);
+        if (end < b) add_hole(F, end, b, s);
+    }
+}
+
+static void pool_switch(struct pinguin_family *F, struct region *g, int s) {
+    if (g->in_place == s || !g->has[s]) return;
+    uint64_t page = pinguin_mm_page();
+    char *live = (char *)(uintptr_t)g->start;
+    if (g->in_place >= 0 && F->member[g->in_place]) {
+        char *out = g->bytes[g->in_place];
+        if (!out && !(out = g->bytes[g->in_place] = malloc(g->len))) fatal(F, "saving FEX's code memory", g->start);
+        memcpy(out, live, g->len);
+    }
+    for (uint64_t at = 0; at < g->len; at += page) {
+        uint64_t n = g->len - at < page ? g->len - at : page;
+        if (!memcmp(live + at, g->bytes[s] + at, n)) continue;
+        memcpy(live + at, g->bytes[s] + at, n);
+        pinguin_jit_written(g->start + at, n);
+        F->pool_bytes += n;
+    }
+    free(g->bytes[s]);
+    g->bytes[s] = NULL;
+    g->in_place = s;
+}
+
+// Gives what member m maps in [start, end) its protection again after a move. The host moved each mapping with its own
+// protection already; qemu-user, which runs the PC's tests, gives a moved range the protection of its first page in
+// its own records and forgets which pages it write-protected for its translations. m's threads hold no memory now, so
+// none changes its mappings meanwhile.
+static void reprotect(const struct pinguin_proc *m, uint64_t start, uint64_t end) {
+    for (size_t i = 0; i < m->nmaps; i++) {
+        const struct pinguin_mapping *map = &m->maps[i];
+        uint64_t a = map->start > start ? map->start : start, b = map->end < end ? map->end : end;
+        if (a < b) mprotect((void *)(uintptr_t)a, b - a, host_prot(map->prot));
+    }
+}
+
+// Puts member s's views in place (caller holds F->lock; no thread holds the memory).
+static void switch_to(struct pinguin_family *F, int s) {
+    uint64_t began = now_ns();
+    for (size_t i = 0; i < F->nr; i++) {
+        struct region *g = &F->r[i];
+        if (g->pool) {
+            pool_switch(F, g, s);
+            continue;
+        }
+        if (g->v[s].file < 0 || g->in_place == s) continue;
+        pinguin_watch_forget_range(g->start, g->start + g->len);
+        if (g->in_place >= 0 && !move_range(g->start, g->v[g->in_place].at, g->len)) fatal(F, "moving a view out", g->start);
+        if (!move_range(g->v[s].at, g->start, g->len)) fatal(F, "moving a view in", g->start);
+        reprotect(F->member[s], g->start, g->start + g->len);
+        F->moves += g->in_place >= 0 ? 2 : 1;
+        g->in_place = s;
+    }
+    uint64_t now = now_ns();
+    if (F->live != s) F->switches++;
+    F->switch_ns += now - began;
+    F->live = s;
+    F->live_since = now;
+    F->yield_asked = false;
+    pthread_cond_broadcast(&F->changed);
+}
+
+// Calls `each` for every part of [start, end) that no region holds.
+static bool uncovered(struct pinguin_family *F, uint64_t start, uint64_t end,
+                      bool (*each)(struct pinguin_family *, uint64_t, uint64_t, void *), void *arg) {
+    uint64_t at = start;
+    while (at < end) {
+        uint64_t next = end;
+        bool inside = false;
+        for (size_t i = 0; i < F->nr && !inside; i++) {
+            const struct region *g = &F->r[i];
+            if (g->start <= at && at < g->start + g->len) {
+                at = g->start + g->len;
+                inside = true;
+            } else if (g->start > at && g->start < next) {
+                next = g->start;
+            }
+        }
+        if (inside) continue;
+        if (!each(F, at, next, arg)) return false;
+        at = next;
+    }
+    return true;
+}
+
+struct fork_arg { const struct pinguin_mapping *m; int ps, cs; };
+
+// What new_region would write for a part of m: the pages holding something of anonymous memory, all of the rest.
+struct need_arg { const struct pinguin_mapping *m; uint64_t need; };
+static bool count_part(struct pinguin_family *F, uint64_t start, uint64_t end, void *arg) {
+    struct need_arg *a = arg;
+    (void)F;
+    if (a->m->pool || !(a->m->flags & PINGUIN_MAP_ANONYMOUS) || a->m->viewed) {
+        a->need += end - start;
+        return true;
+    }
+    uint64_t page = pinguin_mm_page();
+    enum { CHUNK = 4096 };
+    unsigned char present[CHUNK];
+    for (uint64_t at = start; at < end; at += CHUNK * page) {
+        uint64_t n = (end - at + page - 1) / page < CHUNK ? (end - at + page - 1) / page : CHUNK;
+        if (pinguin_mm_presence((const void *)(uintptr_t)at, n * page, present)) {
+            a->need += n * page;
+            continue;
+        }
+        for (uint64_t i = 0; i < n; i++) a->need += present[i] ? page : 0;
+    }
+    return true;
+}
+static bool fork_part(struct pinguin_family *F, uint64_t start, uint64_t end, void *arg) {
+    struct fork_arg *a = arg;
+    return new_region(F, a->m, start, end, a->ps, a->cs);
+}
+
+// Private memory each member writes on its own, anonymous memory kept in a file (core/filemem.c) included: its view
+// is a private mapping of the family's file like any other's.
+static bool shareable(const struct pinguin_mapping *m) {
+    return (m->prot & PINGUIN_PROT_WRITE) && (m->prot & PINGUIN_PROT_READ) && !(m->flags & PINGUIN_MAP_SHARED) && !m->sysv;
+}
+
+bool pinguin_family_viewed(const struct pinguin_mapping *m) { return shareable(m); }
+
+static bool push_common(struct pinguin_family *F, uint64_t start, uint64_t end, uint32_t members) {
+    if (F->ncommon == F->common_cap) {
+        size_t cap = F->common_cap ? F->common_cap * 2 : 64;
+        void *grown = realloc(F->common, cap * sizeof(*F->common));
+        if (!grown) return false;
+        F->common = grown;
+        F->common_cap = cap;
+    }
+    F->common[F->ncommon].start = start;
+    F->common[F->ncommon].end = end;
+    F->common[F->ncommon++].members = members;
+    return true;
+}
+
+static bool add_common(struct pinguin_family *F, uint64_t start, uint64_t end, int ps, int cs) {
+    for (size_t i = 0; i < F->ncommon; i++)
+        if (F->common[i].start <= start && end <= F->common[i].end && (F->common[i].members >> ps & 1)) {
+            F->common[i].members |= 1u << cs;
+            return true;
+        }
+    return push_common(F, start, end, 1u << ps | 1u << cs);
+}
+
+// Takes [start, end) out of the common entries (caller holds F->lock).
+static bool cut_common(struct pinguin_family *F, uint64_t start, uint64_t end) {
+    for (size_t i = 0; i < F->ncommon; i++) {
+        uint64_t a = F->common[i].start, b = F->common[i].end;
+        if (b <= start || end <= a) continue;
+        uint32_t members = F->common[i].members;
+        F->common[i] = F->common[--F->ncommon];
+        i--;
+        if (a < start && !push_common(F, a, start, members)) return false;
+        if (end < b && !push_common(F, end, b, members)) return false;
+    }
+    return true;
+}
+
+static void dissolve(struct pinguin_family *F);
+
+bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
+    // p's mappings as they are (its other threads are stopped): the family's lock is never taken before p's.
+    pthread_mutex_lock(&p->lock);
+    size_t nmaps = p->nmaps;
+    struct pinguin_mapping *maps = malloc((nmaps + 1) * sizeof(*maps));
+    if (maps) memcpy(maps, p->maps, nmaps * sizeof(*maps));
+    pthread_mutex_unlock(&p->lock);
+    if (!maps) return false;
+    struct pinguin_family *F = p->family;
+    if (!F) {
+        F = calloc(1, sizeof(*F));
+        if (!F) { free(maps); return false; }
+        pthread_mutex_init(&F->lock, NULL);
+        pthread_cond_init(&F->changed, NULL);
+        F->member[0] = p;
+        F->members = 1;
+        F->live = 0;
+        F->live_since = now_ns();
+        // Every thread of p counts as holding the memory: those in a wait release it at their next check.
+        pthread_mutex_lock(&p->lock);
+        for (struct pinguin_thread *t = p->threads; t; t = t->next) {
+            t->family_held = F;
+            F->active++;
+        }
+        p->family_slot = 0;
+        __atomic_store_n(&p->family, F, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&p->lock);
+    }
+    pthread_mutex_lock(&F->lock);
+    int cs = -1, ps = p->family_slot;
+    for (int s = 0; s < MAX_MEMBERS && cs < 0; s++)
+        if (!F->member[s]) cs = s;
+    bool ok = cs >= 0 && F->live == ps;
+    // Only new storage competes with the app for headroom: check before copying anything.
+    uint64_t need = 0;
+    for (size_t i = 0; ok && i < F->nr; i++) {
+        const struct region *g = &F->r[i];
+        if (g->pool ? g->has[ps] : g->v[ps].file >= 0 && g->mixed[ps]) need += g->len;
+        else if (!g->pool && g->v[ps].file >= 0) need += written(g);
+    }
+    for (size_t i = 0; ok && i < nmaps; i++) {
+        struct need_arg a = {&maps[i], 0};
+        if (shareable(&maps[i]) && uncovered(F, maps[i].start, maps[i].end, count_part, &a)) need += a.need;
+    }
+    uint64_t available = pinguin_host_memory_available();
+    if (ok && available != UINT64_MAX && need + (128ull << 20) > available) {
+        pinguin_log(p, "pid %d: fork refused: it would copy %llu MiB with %llu MiB of memory left", p->pid,
+                    (unsigned long long)(need >> 20), (unsigned long long)(available >> 20));
+        errno = ENOMEM;
+        ok = false;
+    }
+    // What p shares with others already: c gets p's content, which is in place (p's forking thread holds it).
+    size_t before = F->nr;
+    for (size_t i = 0; ok && i < before; i++) {
+        struct region *g = &F->r[i];
+        if (g->pool) {
+            if (!g->has[ps]) continue;
+            ok = (g->bytes[cs] = malloc(g->len)) != NULL;
+            if (ok) {
+                memcpy(g->bytes[cs], (const void *)(uintptr_t)g->start, g->len);
+                g->has[cs] = true;
+                F->copied += g->len;
+            }
+        } else if (g->v[ps].file >= 0) {
+            ok = copy_view(F, g, ps, cs);
+        }
+    }
+    // What nobody shared yet.
+    for (size_t i = 0; ok && i < nmaps; i++) {
+        if (!shareable(&maps[i])) {
+            ok = add_common(F, maps[i].start, maps[i].end, ps, cs);
+            continue;
+        }
+        struct fork_arg a = {&maps[i], ps, cs};
+        ok = uncovered(F, maps[i].start, maps[i].end, fork_part, &a);
+    }
+    if (ok) {
+        F->member[cs] = c;
+        F->members++;
+        F->forks++;
+        c->family_slot = cs;
+        __atomic_store_n(&c->family, F, __ATOMIC_RELEASE);
+    } else {
+        pinguin_log(p, "family: pid %d cannot share its memory with pid %d (%d)", p->pid, c->pid, errno);
+        for (size_t i = 0; i < F->nr; i++) {  // drop what c got
+            struct region *g = &F->r[i];
+            if (g->pool) {
+                free(g->bytes[cs]);
+                g->bytes[cs] = NULL;
+                g->has[cs] = false;
+            } else if (cs >= 0 && g->v[cs].file >= 0) {
+                munmap((void *)(uintptr_t)g->v[cs].at, g->len);
+                g->v[cs].file = -1;
+            }
+        }
+        if (F->members <= 1) dissolve(F);  // a family made for this fork
+    }
+    pthread_mutex_unlock(&F->lock);
+    free(maps);
+    if (ok) {  // held as views from now on: a later copy reads all of it
+        pthread_mutex_lock(&p->lock);
+        for (size_t i = 0; i < p->nmaps; i++)
+            if (shareable(&p->maps[i]) && !p->maps[i].pool) p->maps[i].viewed = true;
+        pthread_mutex_unlock(&p->lock);
+    }
+    return ok;
+}
+
+// The last member keeps its views in place for good: the family goes (caller holds F->lock).
+static void dissolve(struct pinguin_family *F) {
+    int r = -1;
+    for (int s = 0; s < MAX_MEMBERS; s++)
+        if (F->member[s]) r = s;
+    if (r >= 0) {
+        if (F->live != r) switch_to(F, r);
+        struct pinguin_proc *p = F->member[r];
+        pinguin_log(p, "family: pid %d alone again after %llu forks: %llu switches in %llu ms, %llu moves, "
+                    "%llu MiB copied, %llu KiB of FEX code copied, longest wait for the memory %llu ms",
+                    p->pid, (unsigned long long)F->forks, (unsigned long long)F->switches,
+                    (unsigned long long)(F->switch_ns / 1000000), (unsigned long long)F->moves,
+                    (unsigned long long)(F->copied >> 20), (unsigned long long)(F->pool_bytes >> 10),
+                    (unsigned long long)(F->longest_wait_ns / 1000000));
+        for (size_t i = 0; i < F->nr; i++) {
+            struct region *g = &F->r[i];
+            if (!g->pool && g->v[r].file >= 0) munmap((void *)(uintptr_t)g->v[r].at, g->len);
+            free(g->bytes[r]);
+        }
+        for (size_t i = 0; i < F->nholes; i++)  // what it unmapped while it shared
+            if (F->holes[i].slot == r) munmap((void *)(uintptr_t)F->holes[i].start, F->holes[i].end - F->holes[i].start);
+        __atomic_store_n(&p->family, NULL, __ATOMIC_RELEASE);  // what its threads held goes with it
+        F->member[r] = NULL;
+    }
+    for (int i = 0; i < F->nfiles; i++) close(F->files[i]);
+    free(F->common);
+    F->common = NULL;
+    F->ncommon = F->common_cap = 0;
+    free(F->holes);
+    F->holes = NULL;
+    F->nholes = F->holes_cap = 0;
+    free(F->r);
+    F->r = NULL;
+    F->nr = F->cap = 0;
+    F->nfiles = 0;
+    F->members = 0;
+    F->live = -1;
+    F->active = 0;
+    F->dead = true;  // kept: a thread may still be waking in pinguin_family_hold
+    pthread_cond_broadcast(&F->changed);
+}
+
+void pinguin_family_leave(struct pinguin_proc *p) {
+    struct pinguin_family *F = p->family;
+    if (!F) return;
+    int holding = 0;
+    pthread_mutex_lock(&p->lock);
+    for (struct pinguin_thread *t = p->threads; t; t = t->next)
+        if (t->family_held == F) {
+            t->family_held = NULL;
+            holding++;
+        }
+    pthread_mutex_unlock(&p->lock);
+    pthread_mutex_lock(&F->lock);
+    int s = p->family_slot;
+    for (size_t i = 0; i < F->nr; i++) {
+        struct region *g = &F->r[i];
+        if (g->pool) {
+            free(g->bytes[s]);
+            g->bytes[s] = NULL;
+            g->has[s] = false;
+        } else if (g->v[s].file >= 0) {
+            munmap((void *)(uintptr_t)g->v[s].at, g->len);  // its view, or what holds its place while it is in place
+            g->v[s].file = -1;
+            g->mixed[s] = false;
+        }
+        if (g->in_place == s) g->in_place = -1;  // stays until another view replaces it
+    }
+    for (size_t i = 0; i < F->ncommon; i++) F->common[i].members &= ~(1u << s);
+    fill_holes(F, 0, UINT64_MAX, s);
+    if (F->live == s) {
+        F->active -= holding;
+        if (F->active != 0) pinguin_log(p, "family: pid %d leaves with %d threads holding the memory", p->pid, F->active);
+        F->live = -1;
+        F->active = 0;
+    }
+    F->member[s] = NULL;
+    F->members--;
+    __atomic_store_n(&p->family, NULL, __ATOMIC_RELEASE);
+    if (F->members <= 1) dissolve(F);
+    pthread_cond_broadcast(&F->changed);
+    pthread_mutex_unlock(&F->lock);
+}
+
+// ---- scheduling ----
+
+static bool others_waiting(const struct pinguin_family *F, int s) {
+    for (int k = 0; k < MAX_MEMBERS; k++)
+        if (k != s && F->waiting[k]) return true;
+    return false;
+}
+
+void pinguin_family_hold(struct pinguin_thread *t) {
+    struct pinguin_proc *p = t->proc;
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F || t->family_held == F) return;
+    pthread_mutex_lock(&F->lock);
+    uint64_t began = 0;
+    struct pinguin_proc *ask = NULL;
+    for (;;) {
+        if (F->dead || p->family != F) {
+            pthread_mutex_unlock(&F->lock);
+            return;
+        }
+        int s = p->family_slot;
+        if (F->live == s && !(F->yield_asked && others_waiting(F, s))) break;
+        if (F->live != s && F->active == 0) {
+            switch_to(F, s);
+            break;
+        }
+        uint64_t now = now_ns();
+        if (!began) began = now;
+        if (F->live >= 0 && F->live != s && !F->yield_asked && now - F->live_since > SLICE_NS) {
+            F->yield_asked = true;
+            ask = F->member[F->live];
+        }
+        F->waiting[s]++;
+        if (ask) {  // out of its translated code, to its next safe point
+            pthread_mutex_unlock(&F->lock);
+            pinguin_request_exits(ask);
+            ask = NULL;
+            pthread_mutex_lock(&F->lock);
+        } else {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_nsec += 5000000;
+            if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+            pthread_cond_timedwait(&F->changed, &F->lock, &until);
+        }
+        if (p->family == F) F->waiting[p->family_slot]--;
+    }
+    if (began && now_ns() - began > F->longest_wait_ns) F->longest_wait_ns = now_ns() - began;
+    F->active++;
+    t->family_held = F;
+    pthread_mutex_unlock(&F->lock);
+}
+
+void pinguin_family_release(struct pinguin_thread *t) {
+    struct pinguin_family *F = __atomic_load_n(&t->proc->family, __ATOMIC_ACQUIRE);
+    if (!F || t->family_held != F) return;
+    pthread_mutex_lock(&F->lock);
+    if (t->family_held == F && t->proc->family == F) {
+        t->family_held = NULL;
+        if (--F->active == 0) pthread_cond_broadcast(&F->changed);
+    }
+    pthread_mutex_unlock(&F->lock);
+}
+
+bool pinguin_family_held(const struct pinguin_thread *t) {
+    struct pinguin_family *F = __atomic_load_n(&t->proc->family, __ATOMIC_ACQUIRE);
+    return !F || t->family_held == F;
+}
+
+void pinguin_family_yield_point(struct pinguin_thread *t) {
+    struct pinguin_family *F = __atomic_load_n(&t->proc->family, __ATOMIC_ACQUIRE);
+    if (!F || t->family_held != F || !__atomic_load_n(&F->yield_asked, __ATOMIC_ACQUIRE)) return;
+    pinguin_family_release(t);
+    pinguin_family_hold(t);
+}
+
+bool pinguin_family_covers(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F) return false;
+    bool found = false;
+    pthread_mutex_lock(&F->lock);
+    int s = p->family_slot;
+    for (size_t i = 0; i < F->nr && !found; i++) {
+        struct region *g = &F->r[i];
+        if (g->start < end && start < g->start + g->len && (g->pool ? g->has[s] : g->v[s].file >= 0)) {
+            found = true;
+            g->mixed[s] = true;  // what follows replaces part of p's view
+        }
+    }
+    pthread_mutex_unlock(&F->lock);
+    return found;
+}
+
+int pinguin_family_unmap(struct pinguin_proc *p, uint64_t start, uint64_t len) {
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F) return 0;
+    uint64_t end = start + len;
+    bool shared = false, in_place = false;
+    pthread_mutex_lock(&F->lock);
+    int s = p->family_slot;
+    bool others = false, common = false;
+    for (size_t i = 0; i < F->ncommon; i++)
+        if (F->common[i].start < end && start < F->common[i].end && (F->common[i].members >> s & 1)) {
+            common = true;
+            others |= (F->common[i].members & ~(1u << s)) != 0;
+            F->common[i].members &= ~(1u << s);  // p no longer uses it
+        }
+    if (common) {  // others may still use it: it goes when the last one unmaps it, or with the family
+        pthread_mutex_unlock(&F->lock);
+        return others ? 2 : 0;
+    }
+    for (size_t i = 0; i < F->nr; i++) {
+        struct region *g = &F->r[i];
+        if (g->start >= end || start >= g->start + g->len || !(g->pool ? g->has[s] : g->v[s].file >= 0)) continue;
+        shared = true;
+        g->mixed[s] = true;
+        if (g->in_place == s) in_place = true;
+    }
+    // Its own view in place: a placeholder keeps the range mapped. Another member's: p's view is aside and goes when p
+    // leaves; the range is not p's to touch.
+    if (shared && in_place) {
+        mmap((void *)(uintptr_t)start, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+        add_hole(F, start, end, s);
+    }
+    pthread_mutex_unlock(&F->lock);
+    return !shared ? 0 : in_place ? 1 : 2;
+}
+
+bool pinguin_family_place(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F) return false;
+    pthread_mutex_lock(&F->lock);
+    int s = p->family_slot;
+    uint64_t at = start;
+    for (bool found = true; at < end && found;) {
+        found = false;
+        for (size_t i = 0; i < F->nr && !found; i++) {
+            struct region *g = &F->r[i];
+            if (g->pool || g->v[s].file < 0 || g->in_place != s || at < g->start || at >= g->start + g->len) continue;
+            g->mixed[s] = true;
+            at = g->start + g->len;
+            found = true;
+        }
+    }
+    if (at >= end) fill_holes(F, start, end, s);  // p maps there now
+    pthread_mutex_unlock(&F->lock);
+    return at >= end;
+}
+
+bool pinguin_family_has_view(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F) return false;
+    bool found = false;
+    pthread_mutex_lock(&F->lock);
+    int s = p->family_slot;
+    for (size_t i = 0; i < F->nr && !found; i++)
+        found = !F->r[i].pool && F->r[i].v[s].file >= 0 && F->r[i].start < end && start < F->r[i].start + F->r[i].len;
+    pthread_mutex_unlock(&F->lock);
+    return found;
+}
+
+void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, bool anonymous, int old_prot) {
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F) return;
+    pthread_mutex_lock(&F->lock);
+    int s = p->family_slot;
+    for (size_t i = 0; i < F->ncommon; i++) {
+        uint64_t a = F->common[i].start > start ? F->common[i].start : start;
+        uint64_t b = F->common[i].end < end ? F->common[i].end : end;
+        uint32_t members = F->common[i].members;
+        if (a >= b || !(members >> s & 1)) continue;
+        // One host mapping for all until now: every member that has it gets a view of what it holds. Its pages may
+        // be inaccessible (a heap's reservation): readable for the copy, which no other member can watch (p holds the
+        // memory).
+        int hp = host_prot(old_prot), file = F->nfiles ? F->nfiles - 1 : add_file(F);
+        uint64_t off = file >= 0 ? file_end(F, file) : 0, copied = 0;
+        struct region *g = file >= 0 ? add_region(F) : NULL;
+        mprotect((void *)(uintptr_t)a, b - a, PROT_READ);
+        bool ok = g && put_range(F->files[file], off, a, b, anonymous, &copied);
+        mprotect((void *)(uintptr_t)a, b - a, hp);
+        if (!ok) {
+            if (g) F->nr--;
+            pinguin_log(p, "family: pid %d cannot give 0x%llx-0x%llx a view per process (%d)", p->pid,
+                        (unsigned long long)a, (unsigned long long)b, errno);
+            continue;
+        }
+        g->start = a;
+        g->len = b - a;
+        g->prot = hp;
+        g->in_place = s;
+        for (int k = 0; k < MAX_MEMBERS && ok; k++) {
+            if (!(members >> k & 1) || !F->member[k]) continue;
+            void *at = k == s ? mmap(NULL, b - a, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
+                              : map_view(F, file, off, b - a, hp, 0);
+            if (!at || at == MAP_FAILED) fatal(F, "giving a member a view", a);
+            g->v[k] = (struct view){(uint64_t)(uintptr_t)at, file, off};
+        }
+        pinguin_watch_forget_range(a, b);
+        if (!map_view(F, file, off, b - a, hp, a)) fatal(F, "putting a view in place", a);
+        F->copied += copied;
+        if (!cut_common(F, a, b)) fatal(F, "splitting what members share", a);
+        i = (size_t)-1;  // the entries moved: from the start again
+    }
+    pthread_mutex_unlock(&F->lock);
+}
+
+uint64_t pinguin_family_address_in(struct pinguin_proc *c, uint64_t addr) {
+    struct pinguin_family *F = __atomic_load_n(&c->family, __ATOMIC_ACQUIRE);
+    if (!F) return addr;
+    uint64_t at = addr;
+    pthread_mutex_lock(&F->lock);
+    int s = c->family_slot;
+    for (size_t i = 0; i < F->nr; i++) {
+        const struct region *g = &F->r[i];
+        if (addr - g->start >= g->len || g->in_place == s) continue;
+        if (g->pool) at = g->bytes[s] ? (uint64_t)(uintptr_t)g->bytes[s] + (addr - g->start) : addr;
+        else if (g->v[s].file >= 0) at = g->v[s].at + (addr - g->start);
+        break;
+    }
+    pthread_mutex_unlock(&F->lock);
+    return at;
+}

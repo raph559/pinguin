@@ -1,4 +1,5 @@
 #include "linux_abi.h"
+#include "family.h"
 #include "pinguin_signal.h"
 #include "mm.h"
 #include "procs.h"
@@ -100,6 +101,7 @@ SYS(rt_sigtimedwait) {
     for (;;) {
         uint64_t mine = t->pending & set, shared = p->pending & set;
         if (mine | shared) {
+            pinguin_family_hold(t);
             int sig = __builtin_ctzll(mine ? mine : shared) + 1;
             if (mine) __atomic_and_fetch(&t->pending, ~PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);
             else __atomic_and_fetch(&p->pending, ~PINGUIN_SIG_BIT(sig), __ATOMIC_SEQ_CST);

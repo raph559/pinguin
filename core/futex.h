@@ -13,6 +13,12 @@ static inline struct pinguin_futex_key pinguin_futex_key_addr(uint64_t addr) {
     return (struct pinguin_futex_key){0, 0, addr};
 }
 
+// A futex word in memory private to one process: processes forked without exec hold different words at the same
+// address (core/family.c), so the key names the memory as well, as Linux's names the mm.
+static inline struct pinguin_futex_key pinguin_futex_key_private(int mm_id, uint64_t addr) {
+    return (struct pinguin_futex_key){~0ull, (uint64_t)(unsigned)mm_id, addr};
+}
+
 enum { PINGUIN_FUTEX_WAITV_MAX = 128 };
 
 struct pinguin_futex_waitv_item {

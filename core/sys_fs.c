@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "ipc_trace.h"
+#include "family.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
@@ -200,7 +201,17 @@ static void check_relay_writer(struct pinguin_proc *p, void *arg) {
 
 // FIFOs, sockets and terminals can block forever: wait for them in slices that notice signals, exit_group
 // and (for guest-only FIFOs) deadlocks.
+static long wait_host_fd_released(struct pinguin_file *f, short events);
+
+// Its callers read into or write from guest memory next.
 static long wait_host_fd(struct pinguin_file *f, short events) {
+    long r = wait_host_fd_released(f, events);
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    if (ctx) pinguin_family_hold(ctx->thread);
+    return r;
+}
+
+static long wait_host_fd_released(struct pinguin_file *f, short events) {
     if (!f->host_mode) {
         struct stat st;
         f->host_mode = fstat(f->host_fd, &st) ? S_IFREG : (st.st_mode & S_IFMT);
@@ -208,6 +219,7 @@ static long wait_host_fd(struct pinguin_file *f, short events) {
     if (f->host_mode != S_IFIFO && f->host_mode != S_IFSOCK && f->host_mode != S_IFCHR) return 0;
     if (f->status_flags & PINGUIN_O_NONBLOCK) return 0;
     pinguin_ctx *ctx = pinguin_current_ctx();
+    if (ctx) pinguin_family_release(ctx->thread);  // before the first poll: it may block
     PINGUIN_FORK_WAIT(fork_wait, ctx, events == POLLIN ? f : NULL);
     bool try_parent = ctx && events == POLLIN && f->unix_peer && PROC(ctx)->frozen_parent;
     bool waiting_on_parent = false;
@@ -1247,11 +1259,19 @@ SYS(ppoll) {
         int h = fds[i].fd >= 0 ? pinguin_fd_host_pollable(p, fds[i].fd) : -1;
         if (h >= 0) host[nhost++] = (struct pollfd){h, (short)(fds[i].events & (POLLIN | POLLOUT | POLLPRI)), 0};
     }
+    // The wait works on a copy of the guest's array: its threads give the guest's memory up while they wait.
+    struct linux_pollfd few[16], *mine = a1 <= 16 ? few : malloc(a1 * sizeof(*mine));
+    if (!mine) return -PINGUIN_ENOMEM;
+    memcpy(mine, fds, a1 * sizeof(*mine));
+    bool no_wait = a2 && !((struct pinguin_linux_timespec *)G(a2))->tv_sec && !((struct pinguin_linux_timespec *)G(a2))->tv_nsec;
+    struct linux_pollfd *guest_fds = fds;
+    fds = mine;
     PINGUIN_FORK_WAIT(fork_wait, ctx, NULL);
     struct poll_set set = {fds, a1};
     fork_wait.readers = poll_readers;
     fork_wait.readers_arg = &set;
     bool woke = false, tried = false;
+    long result;
     for (;;) {
         int ready = 0;
         for (uint64_t i = 0; i < a1; i++) {
@@ -1259,17 +1279,27 @@ SYS(ppoll) {
             fds[i].revents = fds[i].fd < 0 ? 0 : (int16_t)pinguin_poll_file(p, fds[i].fd, fds[i].events, &bad);
             if (fds[i].revents) ready++;
         }
-        if (ready || past(deadline) || (a2 && !((struct pinguin_linux_timespec *)G(a2))->tv_sec && !((struct pinguin_linux_timespec *)G(a2))->tv_nsec))
-            return ready;
+        if (ready || past(deadline) || no_wait) {
+            result = ready;
+            break;
+        }
         if (capture) {
             trace_ppoll(ctx->thread, fds, a1);
             capture = false;
         }
         int r = pinguin_poll_check(ctx, a2 != 0, guest_only, &tried, poll_readers, &set);
         if (r > 0) continue;
-        if (r) return r;
+        if (r) {
+            result = r;
+            break;
+        }
         pinguin_poll_pause(host, nhost, &woke);
     }
+    pinguin_family_hold(ctx->thread);
+    if (result >= 0)
+        for (uint64_t i = 0; i < a1; i++) guest_fds[i].revents = mine[i].revents;
+    if (mine != few) free(mine);
+    return result;
 }
 
 static struct pinguin_fork_reader *select_readers(struct pinguin_proc *p, void *arg, bool parent_only) {
@@ -1308,7 +1338,8 @@ SYS(pselect6) {
         int h = wi || wo ? pinguin_fd_host_pollable(p, i) : -1;
         if (h >= 0) host[nhost++] = (struct pollfd){h, (short)((wi ? POLLIN : 0) | (wo ? POLLOUT : 0)), 0};
     }
-    bool woke = false, tried = false;
+    const struct pinguin_linux_timespec *t = G(a4);
+    bool woke = false, tried = false, no_wait = t && !t->tv_sec && !t->tv_nsec;
     for (;;) {
         int ready = 0;
         uint64_t got_in[16] = {0}, got_out[16] = {0};
@@ -1321,8 +1352,8 @@ SYS(pselect6) {
             if (wi && in && (ev & (1 | 0x10))) { got_in[i / 64] |= 1ull << (i % 64); ready++; }
             if (wo && out && (ev & 4)) { got_out[i / 64] |= 1ull << (i % 64); ready++; }
         }
-        const struct pinguin_linux_timespec *t = G(a4);
-        if (ready || past(deadline) || (t && !t->tv_sec && !t->tv_nsec)) {
+        if (ready || past(deadline) || no_wait) {
+            pinguin_family_hold(ctx->thread);
             if (in) memcpy(in, got_in, bytes);
             if (out) memcpy(out, got_out, bytes);
             if (ex) memset(ex, 0, bytes);

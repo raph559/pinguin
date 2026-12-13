@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "pinguin.h"
+#include "family.h"
 #include "codewatch.h"
 #include "dispatch.h"
 #include "loader.h"
@@ -144,6 +145,7 @@ static void after_exit(pinguin_ctx *ctx) {
         ctx->thread->applied_nice = nice;
     }
     pinguin_proc_park(ctx);
+    pinguin_family_yield_point(ctx->thread);
     if (__atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE)) { ctx->terminate = 1; return; }
     if (ctx->thread->pending || p->pending) pinguin_signal_deliver_pending(ctx);
 }
@@ -217,6 +219,7 @@ struct pinguin_proc *pinguin_proc_new(int log_fd) {
     pthread_mutexattr_destroy(&attr);
     pthread_cond_init(&p->ended_cv, NULL);
     p->pid = p->pgid = p->sid = pinguin_next_pid();
+    p->mm_id = p->pid;
     p->umask = 022;
     p->log_fd = log_fd < 0 ? -1 : fcntl(log_fd, F_DUPFD_CLOEXEC, 0);
     if (log_fd >= 0 && p->log_fd < 0) { pinguin_proc_unref(p); return NULL; }
@@ -300,6 +303,16 @@ static void *serial_preempter(void *arg) {
     return NULL;
 }
 
+// Before a wait of the layer that knows nothing of threads (core/pipe.c) touches guest memory again.
+static void hold_current(void) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    if (ctx) pinguin_family_hold(ctx->thread);
+}
+static bool held_current(void) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    return !ctx || pinguin_family_held(ctx->thread);
+}
+
 static size_t init_jit_bytes;
 static int init_status;
 
@@ -315,6 +328,8 @@ static void initialize_once(void) {
     if (init_status) return;
     pinguin_fault_handler = fault;
     pinguin_wait_interrupted = pinguin_wait_check;
+    pinguin_memory_hold = hold_current;
+    pinguin_memory_held = held_current;
     pinguin_after_exit = after_exit;
     pinguin_watch_init();
     pinguin_on_translated_page = pinguin_watch_page;

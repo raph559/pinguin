@@ -13,6 +13,7 @@ enum { PINGUIN_PROC_RUNNING = 0, PINGUIN_PROC_FROZEN = 1, PINGUIN_PROC_ZOMBIE = 
 
 struct pinguin_snapshot;
 struct pinguin_timer;
+struct pinguin_family;
 
 // A range of a frozen parent's memory held as two copy-on-write views of one file, the parent's and its fork child's:
 // whichever runs has its view at start, the other's waits at its own address (procs.c, PINGUIN_NATIVE_FORK_VIEWS).
@@ -155,6 +156,11 @@ struct pinguin_proc {
     struct pinguin_range *turn_lent;
     size_t nturn_lent, turn_lent_cap;
     bool runner_owned;  // pinguin_native_run reads the process after it ends and frees it itself
+    // The processes it shares memory with after fork without exec, and its place among them (core/family.c).
+    struct pinguin_family *family;
+    int family_slot;
+    // Its memory, for private futex keys: its pid, or for a child sharing its parent's memory (vfork) the parent's.
+    int mm_id;
     struct pinguin_timer *real_timer;  // setitimer(ITIMER_REAL)
     struct pinguin_serial *serial;     // PINGUIN_NATIVE_SERIAL: which of its threads runs translated code (native.c)
 };
@@ -232,6 +238,8 @@ struct pinguin_thread {
     struct pinguin_profile *profile;
     int resume_slot;        // per-thread JIT trampoline slot in core/jitpool.c (-1 when unassigned)
     int applied_nice;       // last pinguin_proc.nice applied via pinguin_host_set_thread_nice on this host thread
+    // The family whose memory this thread holds in place (core/family.c); held while it equals proc->family.
+    struct pinguin_family *family_held;
 };
 
 static inline struct pinguin_thread *pinguin_current(pinguin_ctx *ctx) { return ctx->thread; }

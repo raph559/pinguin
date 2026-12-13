@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "codewatch.h"
+#include "family.h"
 #include "filemem.h"
 #include "futex.h"
 #include "protlog.h"
@@ -148,8 +149,12 @@ void pinguin_mm_release_low(uint64_t low_base, bool inherited) {
 
 // Inside p->low_base, releasing pages replaces them with PROT_NONE instead of munmap so host allocations never
 // sneak into the reserved 4 GiB aperture.
-static void unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t len) {
-    if (!len) return;
+// False when the range holds another family member's memory now (core/family.c): then nothing of it is p's to touch,
+// its code watch included.
+static bool unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t len) {
+    if (!len) return true;
+    int family = pinguin_family_unmap(p, start, len);
+    if (family) return family == 1;
     pinguin_filemem_forget(start, len);
     // The room after the program image is held the same way, for the break and the guest's own mappings there.
     bool in_room = p->brk_room && start >= p->brk_start && start - p->brk_start < pinguin_brk_room() &&
@@ -163,6 +168,7 @@ static void unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t le
     } else {
         munmap((void *)(uintptr_t)start, len);
     }
+    return true;
 }
 
 // Finds a free host-page-aligned slot of `size` bytes below limit_hi inside p->low_base (caller holds p->lock).
@@ -322,7 +328,7 @@ void pinguin_mm_forget_pool(struct pinguin_proc *p, uint64_t start, uint64_t end
 }
 
 static void release_range(struct pinguin_proc *p, uint64_t start, uint64_t end) {
-    unmap_host_range(p, down(start), up(end) - down(start));
+    if (!unmap_host_range(p, down(start), up(end) - down(start))) return;
     forget_code(start, end);
     pinguin_watch_range_changed_in(p, start, end, true, 0);
 }
@@ -348,6 +354,11 @@ void pinguin_mm_release_own(struct pinguin_proc *p) {
     p->nmaps = 0;
     pthread_mutex_unlock(&p->lock);
     pinguin_mm_release_mappings(p, maps, n);
+    // Ranges there may hold other members' memory: they go with the family.
+    if (p->family) {
+        p->brk_room = false;
+        low_inherited = true;
+    }
     if (p->brk_room) {
         pinguin_filemem_forget(p->brk_start, pinguin_brk_room());
         munmap((void *)(uintptr_t)p->brk_start, pinguin_brk_room());
@@ -408,14 +419,20 @@ bool pinguin_mm_writable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
 }
 
 struct pinguin_futex_key pinguin_mm_futex_key(struct pinguin_proc *p, uint64_t host_addr, bool shared) {
-    if (!shared || !p) return pinguin_futex_key_addr(host_addr);
-    struct pinguin_futex_key k = pinguin_futex_key_addr(host_addr);
+    if (!p) return pinguin_futex_key_addr(host_addr);
+    if (!shared) return pinguin_futex_key_private(p->mm_id, host_addr);
+    // A futex in a private mapping is private whatever the call says, as on Linux; in a shared one it is the file's
+    // or, for shared anonymous memory, the address's.
+    struct pinguin_futex_key k = pinguin_futex_key_private(p->mm_id, host_addr);
     pthread_mutex_lock(&p->lock);
     size_t i = first_after(p, host_addr);
-    if (i < p->nmaps && p->maps[i].start <= host_addr && p->maps[i].shm_ino) {
-        k.dev = p->maps[i].shm_dev;
-        k.ino = p->maps[i].shm_ino;
-        k.off = p->maps[i].shm_off + (host_addr - p->maps[i].start);
+    if (i < p->nmaps && p->maps[i].start <= host_addr && (p->maps[i].flags & PINGUIN_MAP_SHARED)) {
+        k = pinguin_futex_key_addr(host_addr);
+        if (p->maps[i].shm_ino) {
+            k.dev = p->maps[i].shm_dev;
+            k.ino = p->maps[i].shm_ino;
+            k.off = p->maps[i].shm_off + (host_addr - p->maps[i].start);
+        }
     }
     pthread_mutex_unlock(&p->lock);
     return k;
@@ -849,12 +866,13 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     if (fixed && !in_low && !in_brk_room && !owned(p, lo, hi)) {
         // Fixed mappings may only land in address space the guest already owns or that is free.
         bool ok = true;
-        if (!any_overlap(p, start, start + size)) ok = page_free(start, size);
+        // A range of p's own views is p's: it holds a placeholder where p unmapped part of one (core/family.c).
+        if (!any_overlap(p, start, start + size)) ok = page_free(start, size) || pinguin_family_place(p, start, start + size);
         else
             for (uint64_t pg = start; ok && pg < start + size; pg += page) {
                 bool used = false;
                 for (size_t i = 0; i < p->nmaps && !used; i++) used = overlaps(&p->maps[i], pg, pg + page);
-                if (!used) ok = page_free(pg, page);
+                if (!used) ok = page_free(pg, page) || pinguin_family_place(p, pg, pg + page);
             }
         if (!ok) {
             pthread_mutex_unlock(&p->lock);
@@ -1147,8 +1165,22 @@ int pinguin_mm_protect(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         pthread_mutex_unlock(&p->lock);
         if (held) pinguin_fork_turn_end(pinguin_current_ctx(), "changing the protection of memory it uses");
     }
+    // Memory the family shares as one mapping and that p now may write: a view per member first.
+    if (p->family && (prot & PINGUIN_PROT_WRITE)) {
+        pthread_mutex_lock(&p->lock);
+        size_t i = first_after(p, lo);
+        bool private = i < p->nmaps && p->maps[i].start < hi && !(p->maps[i].flags & PINGUIN_MAP_SHARED);
+        int old = private ? p->maps[i].prot : 0;
+        bool anon = private && (p->maps[i].flags & PINGUIN_MAP_ANONYMOUS);
+        pthread_mutex_unlock(&p->lock);
+        if (private) pinguin_family_open(p, start, end, anon, old);
+    }
     pthread_mutex_lock(&p->lock);
     if (!owned(p, lo, hi)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
+    if (p->family)  // a view of its own is p's to protect
+        for (size_t i = first_after(p, lo); i < p->nmaps && p->maps[i].start < hi; i++)
+            if (p->maps[i].inherited && pinguin_family_has_view(p, p->maps[i].start, p->maps[i].end))
+                p->maps[i].inherited = false;
     if (overlaps_pool(p, start, end)) { pthread_mutex_unlock(&p->lock); return -PINGUIN_EINVAL; }
     bool inherited = overlaps_inherited(p, start, end);
     // Every entry of the range takes the new protection, keeping its flags and whose memory it is.
@@ -1567,6 +1599,7 @@ SYS(madvise) {
         if (!discardable(m)) continue;
         uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
         uint64_t whole = up(s), whole_end = down(e);
+        if (whole < whole_end) pinguin_family_covers(p, whole, whole_end);  // a fork now copies those views whole
         if (whole < whole_end) {
             // Memory kept in the file gets fresh file pages, which read as zero; the old ones are punched out. Anonymous
             // memory given back moves to the file as well once the file takes new mappings.

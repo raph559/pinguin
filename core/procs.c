@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "procs.h"
+#include "family.h"
 #include "pinguin.h"
 #include "protlog.h"
 #include "codewatch.h"
@@ -206,6 +207,7 @@ static int deadlock_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *
 static int wait_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *arg) {
     if (!ctx) return 0;
     struct pinguin_thread *t = ctx->thread;
+    pinguin_family_release(t);  // the caller blocks next
     if (!t->waiting) { t->waiting = true; atomic_fetch_add(&waiting_threads, 1); }
     int r = pinguin_signal_interrupt_check();
     if (r) return r;
@@ -1487,6 +1489,7 @@ bool pinguin_fork_lend_turn(pinguin_ctx *ctx) {
 }
 
 int pinguin_poll_check(pinguin_ctx *ctx, bool timed, bool guest_only, bool *tried, pinguin_poll_readers readers, void *arg) {
+    if (ctx) pinguin_family_release(ctx->thread);  // the caller blocks next
     struct pinguin_proc *p = ctx->thread->proc;
     if (ctx->thread->in_fork_turn) {
         const struct pinguin_fork_reader *r = p->fork_readers;
@@ -1637,7 +1640,9 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     struct pinguin_proc *p = ctx->thread->proc;
     // vfork (CLONE_VM): the child shares memory and its writes are meant for the parent, so nothing is restored.
     bool shared_vm = flags & 0x100;
-    const bool sibling = ctx->thread->in_fork_turn;
+    // A family: the child runs on views of its own and the parent goes on (core/family.c).
+    const bool family = pinguin_family_enabled() && !shared_vm;
+    const bool sibling = !family && ctx->thread->in_fork_turn;
     bool frozen = !sibling && !shared_vm && p->nthreads > 1;
     // A launcher can fork a second process before replying to the first. The first
     // stays asleep on fork_turn throughout, including spurious wakes when its sibling
@@ -1656,12 +1661,12 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     if (frozen && !freeze_others(ctx)) return -PINGUIN_EAGAIN;
     // The parent's other threads run in its reply turns as well, on its image, and park between them: a reply can
     // need them (a GL driver's own threads, a launcher's IO thread).
-    if (frozen) {
+    if (frozen && !family) {
         pthread_mutex_lock(&p->lock);
         for (struct pinguin_thread *t = p->threads; t; t = t->next) t->turn_thread = t != ctx->thread;
         pthread_mutex_unlock(&p->lock);
     }
-    if (!shared_vm && !snapshot_parent(p, ctx->sp, sibling ? &outer : NULL)) {
+    if (!shared_vm && !family && !snapshot_parent(p, ctx->sp, sibling ? &outer : NULL)) {
         pinguin_log(p, "fork: the parent's memory was not saved");
         goto failed;
     }
@@ -1697,6 +1702,9 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     c->low_base = p->low_base;
     c->low_inherited = p->low_base != 0;
     c->x86_32 = p->x86_32;
+    c->mm_id = shared_vm ? p->mm_id : c->pid;
+    if (family)  // the child's views are its own memory; the rest is the family's, which it never unmaps
+        for (size_t i = 0; i < c->nmaps; i++) c->maps[i].inherited = !pinguin_family_viewed(&c->maps[i]);
     pthread_mutex_unlock(&p->lock);
     if (sibling) pinguin_mm_lend_dropped(p, c);
     struct pinguin_thread *t = pinguin_thread_new(c, c->pid);
@@ -1717,10 +1725,24 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     t->altstack_sp = ctx->thread->altstack_sp;
     t->altstack_size = ctx->thread->altstack_size;
     if (flags & 0x00200000) t->clear_child_tid = child_tid;               // CLONE_CHILD_CLEARTID
-    c->frozen_parent = p;
+    if (family && !pinguin_family_fork(p, c)) goto failed;
+    c->frozen_parent = family ? NULL : p;
     c->shares_memory = shared_vm;
     int pid = c->pid;
     if (!publish_child(p, c)) { result = -PINGUIN_EAGAIN; goto failed; }
+    if (family) {
+        // The child's tid goes into its own view, aside while the parent's is in place.
+        if (flags & 0x01000000) *(int32_t *)(uintptr_t)pinguin_family_address_in(c, child_tid) = pid;
+        if (frozen) thaw_others(p);
+        if (pinguin_thread_start(t)) {
+            withdraw_child(p, c);
+            pinguin_family_leave(c);
+            frozen = false;
+            result = -PINGUIN_EAGAIN;
+            goto failed;
+        }
+        return pid;
+    }
     int32_t *tid_word = flags & 0x01000000 ? (int32_t *)(uintptr_t)child_tid : NULL;  // CLONE_CHILD_SETTID
     int32_t saved_tid = tid_word ? *tid_word : 0;
     if (tid_word) *tid_word = pid;
@@ -1746,6 +1768,7 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
 failed:
     for (size_t i = 0; c && i < c->nmaps; i++)
         if (c->maps[i].sysv) pinguin_shm_unref(c->maps[i].sysv, c->pid);
+    if (c) pinguin_family_leave(c);
     pinguin_proc_unref(c);
     if (!shared_vm) restore_parent(p, false);
     if (frozen) {
@@ -1877,6 +1900,7 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
         ctx->sp = sp;
         ctx->thread->altstack_sp = ctx->thread->altstack_size = 0;
         release_parent(p);
+        pinguin_family_leave(p);
     }
     free(guest_path);
     free_vector(args);
@@ -1910,6 +1934,7 @@ void pinguin_proc_on_ended(struct pinguin_proc *p) {
     release_parent(p);
     pinguin_fdtable_close_all(p->fds);
     pinguin_mm_release_own(p);
+    pinguin_family_leave(p);  // after: what p shared was unmapped as the family's, not as p's
     pinguin_jit_release_proc(p);
     pthread_mutex_lock(&table_lock);
     struct pinguin_proc *parent = p->parent;
@@ -2007,6 +2032,7 @@ long pinguin_proc_wait(pinguin_ctx *ctx, int pid, int *status, int options) {
     }
     pthread_mutex_unlock(&table_lock);
     pinguin_proc_unref(reaped);
+    pinguin_family_hold(ctx->thread);  // the caller writes the status into guest memory next
     return result;
 }
 

@@ -8,6 +8,8 @@
 #include <time.h>
 
 int (*pinguin_wait_interrupted)(void);
+void (*pinguin_memory_hold)(void);
+bool (*pinguin_memory_held)(void);
 
 enum { PIPE_CAPACITY = 64 * 1024, PIPE_ATOMIC = 4096 };
 static _Atomic int64_t peak_bytes;
@@ -56,13 +58,24 @@ ssize_t pinguin_pipe_read(struct pinguin_pipe *p, void *buf, size_t len, bool no
         timed_wait(p);
     }
     size_t n = len < p->len ? len : p->len;
-    memcpy(buf, p->data + p->start, n);
+    // A wait gave the guest's memory up: the bytes go through a copy of the layer's until it is back.
+    char *bounce = NULL;
+    if (n && pinguin_memory_held && !pinguin_memory_held()) {
+        bounce = malloc(n);
+        if (!bounce) { pthread_mutex_unlock(&p->lock); return -PINGUIN_ENOMEM; }
+    }
+    memcpy(bounce ? bounce : buf, p->data + p->start, n);
     p->start += n;
     p->len -= n;
     if (!p->len) p->start = 0;
     if (n) atomic_fetch_add_explicit(&p->read_seq, 1, memory_order_release);
     pthread_cond_broadcast(&p->changed);
     pthread_mutex_unlock(&p->lock);
+    if (bounce) {
+        pinguin_memory_hold();
+        memcpy(buf, bounce, n);
+        free(bounce);
+    }
     return (ssize_t)n;
 }
 
@@ -95,6 +108,12 @@ ssize_t pinguin_pipe_write(struct pinguin_pipe *p, const void *buf, size_t len, 
         size_t want = len - done;
         // Writes up to PIPE_BUF are atomic: they wait for room for all of it.
         bool fits = want <= PIPE_ATOMIC ? room >= want : room > 0;
+        if (fits && pinguin_memory_held && !pinguin_memory_held()) {  // the bytes are in guest memory
+            pthread_mutex_unlock(&p->lock);
+            pinguin_memory_hold();
+            pthread_mutex_lock(&p->lock);
+            continue;
+        }
         if (fits) {
             size_t n = want < room ? want : room;
             if (!append_locked(p, at + done, n)) { pthread_mutex_unlock(&p->lock); return done ? (ssize_t)done : -PINGUIN_ENOMEM; }

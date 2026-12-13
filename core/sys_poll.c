@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "ipc_trace.h"
+#include "family.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "pinguin_signal.h"
@@ -294,6 +295,12 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
     fork_wait.readers = epoll_readers;
     fork_wait.readers_arg = e;
     bool woke = false, tried = false;
+    // Events gather in a copy of the layer's: the thread gives the guest's memory up while it waits.
+    struct linux_epoll_event few[16], *guest_out = out;
+    if (max > 0 && !(out = max <= 16 ? few : malloc((size_t)max * sizeof(*out)))) {
+        pinguin_file_unref(f);
+        return -PINGUIN_ENOMEM;
+    }
     for (;;) {
         int n = 0;
         bool guest_only = true;
@@ -365,6 +372,9 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
         pinguin_poll_pause(host, nhost, &woke);
     }
     pinguin_file_unref(f);
+    pinguin_family_hold(ctx->thread);
+    if (result > 0) memcpy(guest_out, out, (size_t)result * sizeof(*out));
+    if (out != few && out != guest_out) free(out);
     return result;
 }
 

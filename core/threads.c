@@ -1,4 +1,5 @@
 #include "futex.h"
+#include "family.h"
 #include "host.h"
 #include "jitpool.h"
 #include "linux_abi.h"
@@ -20,6 +21,7 @@ static void *thread_main(void *arg) {
     if (nice) pinguin_host_set_thread_nice(nice);
     t->applied_nice = nice;
     pinguin_thread_running(1);
+    pinguin_family_hold(t);
     pinguin_run_thread(&t->ctx, pinguin_syscall);
     pinguin_host_thread_exit();
     pinguin_thread_finished(t);
@@ -41,9 +43,11 @@ void pinguin_thread_finished(struct pinguin_thread *t) {
     struct pinguin_proc *p = t->proc;
     pinguin_thread_running(-1);
     if (t->clear_child_tid) {
+        pinguin_family_hold(t);
         __atomic_store_n((uint32_t *)(uintptr_t)t->clear_child_tid, 0, __ATOMIC_SEQ_CST);
         pinguin_futex_wake(pinguin_mm_futex_key(p, t->clear_child_tid, true), 1, ~0u);
     }
+    pinguin_family_release(t);
     pthread_mutex_lock(&p->lock);
     for (struct pinguin_thread **at = &p->threads; *at; at = &(*at)->next) {
         if (*at == t) { *at = t->next; break; }

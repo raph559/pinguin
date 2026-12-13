@@ -1,5 +1,9 @@
 #pragma once
 #include <stdbool.h>
+// Set by the layer: before a pipe read or write touches guest memory after a wait (core/family.c).
+extern void (*pinguin_memory_hold)(void);
+extern bool (*pinguin_memory_held)(void);
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>

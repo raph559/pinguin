@@ -680,6 +680,12 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
             if (!room(s)) pthread_cond_timedwait(&s->changed, &s->lock, &until);
             continue;
         }
+        if (pinguin_memory_held && !pinguin_memory_held()) {  // a wait gave up the guest memory the frames are in
+            pthread_mutex_unlock(&s->lock);
+            pinguin_memory_hold();
+            pthread_mutex_lock(&s->lock);
+            continue;
+        }
         uint64_t n = frames - done < space ? frames - done : space;
         s->r_written += n;
         for (uint64_t k = 0; k < n; k++)

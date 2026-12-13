@@ -3,6 +3,7 @@
 // the server reading its pixels lives above 4 GiB.
 #define _GNU_SOURCE
 #include "host.h"
+#include "family.h"
 #include "linux_abi.h"
 #include "pinguin_signal.h"
 #include "mm.h"
@@ -191,6 +192,8 @@ static long semop_until(pinguin_ctx *ctx, uint64_t id, const struct linux_sembuf
         clock_gettime(CLOCK_REALTIME, &until);
         until.tv_nsec += 50 * 1000 * 1000;
         if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+        pinguin_ctx *self = pinguin_current_ctx();
+        if (self) pinguin_family_release(self->thread);
         pthread_cond_timedwait(&changed, &lock, &until);
         pthread_mutex_unlock(&lock);
         int r = timeout_ns < 0 && pinguin_wait_interrupted ? pinguin_wait_interrupted() : pinguin_signal_interrupt_check();

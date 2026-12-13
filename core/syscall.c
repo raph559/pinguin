@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "family.h"
 #include "ipc_trace.h"
 #include "mm.h"
 #include "translate.h"
@@ -345,6 +346,7 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         if (began - ctx->thread->wait_ended_ns > 1000000u) ctx->thread->wait_since_ns = began;
         ctx->thread->in_syscall = (int)nr + 1;
         long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
+        pinguin_family_hold(ctx->thread);  // a wait released the memory: back before guest code runs
         uint64_t took = now_ns() - began;
         atomic_fetch_add_explicit(&timing[nr].calls, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&timing[nr].ns, took, memory_order_relaxed);
