@@ -24,6 +24,7 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -772,13 +773,178 @@ static void fill_info(struct snd_pcm_info *info, bool for_ctl_query) {
 
 static long pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned long request, void *arg);
 
+// ---- the same requests from a 32-bit x86 program ----
+// FEX passes ALSA's ioctls on as they are, so an i386 program's alsa-lib asks with its own layouts, whose sizes are in
+// the request numbers: those of the kernel's sound/core/pcm_compat.c and control_compat.c (32-bit pointers, frame
+// counts and time). Each is converted to the layout above, answered as from a 64-bit program, and converted back.
+// Without them every 32-bit program had no sound: SDL's ALSA output gave the device up on SYNC_PTR (Garry's Mod).
+
+enum { HW_PARAMS_FIFO = offsetof(struct snd_pcm_hw_params, fifo_size), HW_PARAMS32_SIZE = HW_PARAMS_FIFO + 4 + 64 };
+_Static_assert(HW_PARAMS_FIFO == 536 && HW_PARAMS32_SIZE == 604, "hw params, 32-bit");
+
+struct snd_pcm_sw_params32 {
+    int32_t tstamp_mode;
+    uint32_t period_step, sleep_min, avail_min, xfer_align, start_threshold, stop_threshold, silence_threshold,
+        silence_size, boundary, proto, tstamp_type;
+    unsigned char reserved[56];
+};
+_Static_assert(sizeof(struct snd_pcm_sw_params32) == 104, "sw params, 32-bit");
+
+struct snd_pcm_status32 {
+    int32_t state, trigger_sec, trigger_nsec, tstamp_sec, tstamp_nsec;
+    uint32_t appl_ptr, hw_ptr;
+    int32_t delay;
+    uint32_t avail, avail_max, overrange;
+    int32_t suspended_state;
+    uint32_t audio_tstamp_data;
+    int32_t audio_tstamp_sec, audio_tstamp_nsec, driver_tstamp_sec, driver_tstamp_nsec;
+    uint32_t audio_tstamp_accuracy;
+    unsigned char reserved[36];
+} __attribute__((packed));
+_Static_assert(sizeof(struct snd_pcm_status32) == 108, "status, 32-bit");
+
+struct snd_pcm_sync_ptr32 {
+    uint32_t flags;
+    union {
+        struct {
+            int32_t state, pad1;
+            uint32_t hw_ptr;
+            int32_t tstamp_sec, tstamp_nsec, suspended_state, audio_tstamp_sec, audio_tstamp_nsec;
+        } __attribute__((packed)) status;
+        unsigned char reserved[64];
+    } s;
+    union { struct { uint32_t appl_ptr, avail_min; } control; unsigned char reserved[64]; } c;
+} __attribute__((packed));
+_Static_assert(sizeof(struct snd_pcm_sync_ptr32) == 132, "sync ptr, 32-bit");
+
+struct snd_xferi32 { int32_t result; uint32_t buf, frames; };
+struct snd_pcm_channel_info32 { uint32_t channel, offset, first, step; };
+struct snd_ctl_elem_list32 { uint32_t offset, space, used, count, pids; unsigned char reserved[50]; };
+_Static_assert(sizeof(struct snd_ctl_elem_list32) == 72, "elem list, 32-bit");
+
+// Positions a 32-bit program can hold: wrapped at a boundary below 2^31, as the kernel's recalculate_boundary does
+// when the program's own (set through SW_PARAMS) is larger or not set yet.
+static uint64_t wrap32(const struct stream *s, uint64_t position) {
+    uint64_t boundary = s->boundary;
+    if (!boundary || boundary > 0x7fffffffu) {
+        boundary = s->buffer_size ? s->buffer_size : 1;
+        while (boundary * 2 <= 0x7fffffffu - s->buffer_size) boundary *= 2;
+    }
+    return position % boundary;
+}
+
+// True when `request` is one of the 32-bit layouts, with its answer in *r.
+static bool pcm_ioctl32(struct pinguin_proc *p, struct pinguin_file *f, unsigned long request, void *arg, long *r) {
+    struct stream *s = f->object;
+    uint8_t *raw = arg;
+    switch ((unsigned)request) {
+    case PCM_IOCTL(IOC_RW, 0x10, HW_PARAMS32_SIZE):
+    case PCM_IOCTL(IOC_RW, 0x11, HW_PARAMS32_SIZE): {
+        struct snd_pcm_hw_params n;
+        memcpy(&n, raw, HW_PARAMS_FIFO);
+        uint32_t fifo;
+        memcpy(&fifo, raw + HW_PARAMS_FIFO, 4);
+        n.fifo_size = fifo;
+        memcpy(n.reserved, raw + HW_PARAMS_FIFO + 4, sizeof(n.reserved));
+        *r = pcm_ioctl(p, f, PCM_IOCTL(IOC_RW, request & 0xff, sizeof(n)), &n);
+        memcpy(raw, &n, HW_PARAMS_FIFO);
+        fifo = (uint32_t)n.fifo_size;
+        memcpy(raw + HW_PARAMS_FIFO, &fifo, 4);
+        return true;
+    }
+    case PCM_IOCTL(IOC_RW, 0x13, sizeof(struct snd_pcm_sw_params32)): {
+        struct snd_pcm_sw_params32 *sw = arg;
+        struct snd_pcm_sw_params n = {
+            .tstamp_mode = sw->tstamp_mode, .period_step = sw->period_step, .sleep_min = sw->sleep_min,
+            .avail_min = sw->avail_min, .xfer_align = sw->xfer_align, .start_threshold = sw->start_threshold,
+            .stop_threshold = sw->stop_threshold, .silence_threshold = sw->silence_threshold,
+            .silence_size = sw->silence_size, .boundary = sw->boundary, .proto = sw->proto,
+            .tstamp_type = sw->tstamp_type};
+        *r = pcm_ioctl(p, f, PCM_IOCTL(IOC_RW, 0x13, sizeof(n)), &n);
+        return true;
+    }
+    case PCM_IOCTL(IOC_R, 0x20, sizeof(struct snd_pcm_status32)):
+    case PCM_IOCTL(IOC_RW, 0x24, sizeof(struct snd_pcm_status32)): {
+        struct snd_pcm_status32 *st = arg;
+        struct snd_pcm_status n = {.audio_tstamp_data = st->audio_tstamp_data};
+        *r = pcm_ioctl(p, f, PCM_IOCTL((request >> 30) & 3, request & 0xff, sizeof(n)), &n);
+        if (*r < 0) return true;
+        pthread_mutex_lock(&s->lock);
+        *st = (struct snd_pcm_status32){
+            .state = n.state, .trigger_sec = (int32_t)n.trigger_tstamp.sec, .trigger_nsec = (int32_t)n.trigger_tstamp.nsec,
+            .tstamp_sec = (int32_t)n.tstamp.sec, .tstamp_nsec = (int32_t)n.tstamp.nsec,
+            .appl_ptr = (uint32_t)wrap32(s, n.appl_ptr), .hw_ptr = (uint32_t)wrap32(s, n.hw_ptr),
+            .delay = (int32_t)n.delay, .avail = (uint32_t)n.avail, .avail_max = (uint32_t)n.avail_max,
+            .overrange = (uint32_t)n.overrange, .suspended_state = n.suspended_state,
+            .audio_tstamp_data = n.audio_tstamp_data, .audio_tstamp_sec = (int32_t)n.audio_tstamp.sec,
+            .audio_tstamp_nsec = (int32_t)n.audio_tstamp.nsec, .driver_tstamp_sec = (int32_t)n.driver_tstamp.sec,
+            .driver_tstamp_nsec = (int32_t)n.driver_tstamp.nsec, .audio_tstamp_accuracy = n.audio_tstamp_accuracy};
+        pthread_mutex_unlock(&s->lock);
+        return true;
+    }
+    case PCM_IOCTL(IOC_R, 0x21, 4): {  // delay, a 32-bit long
+        int64_t delay = 0;
+        *r = pcm_ioctl(p, f, PCM_IOCTL(IOC_R, 0x21, 8), &delay);
+        int32_t value = (int32_t)delay;
+        memcpy(raw, &value, 4);
+        return true;
+    }
+    case PCM_IOCTL(IOC_RW, 0x23, sizeof(struct snd_pcm_sync_ptr32)): {
+        struct snd_pcm_sync_ptr32 *sp = arg;
+        struct snd_pcm_sync_ptr n = {.flags = sp->flags};
+        n.c.control.appl_ptr = sp->c.control.appl_ptr;
+        n.c.control.avail_min = sp->c.control.avail_min;
+        *r = pcm_ioctl(p, f, PCM_IOCTL(IOC_RW, 0x23, sizeof(n)), &n);
+        if (*r < 0) return true;
+        pthread_mutex_lock(&s->lock);
+        memset(&sp->s, 0, sizeof(sp->s));
+        sp->s.status.state = n.s.status.state;
+        sp->s.status.hw_ptr = (uint32_t)wrap32(s, n.s.status.hw_ptr);
+        sp->s.status.tstamp_sec = (int32_t)n.s.status.tstamp.sec;
+        sp->s.status.tstamp_nsec = (int32_t)n.s.status.tstamp.nsec;
+        sp->s.status.suspended_state = n.s.status.suspended_state;
+        sp->s.status.audio_tstamp_sec = (int32_t)n.s.status.audio_tstamp.sec;
+        sp->s.status.audio_tstamp_nsec = (int32_t)n.s.status.audio_tstamp.nsec;
+        sp->c.control.appl_ptr = (uint32_t)wrap32(s, n.c.control.appl_ptr);
+        sp->c.control.avail_min = (uint32_t)n.c.control.avail_min;
+        pthread_mutex_unlock(&s->lock);
+        return true;
+    }
+    case PCM_IOCTL(IOC_W, 0x46, 4): case PCM_IOCTL(IOC_W, 0x49, 4): {  // rewind, forward: 32-bit frame counts
+        uint64_t frames = 0;
+        *r = pcm_ioctl(p, f, PCM_IOCTL(IOC_W, request & 0xff, 8), &frames);
+        uint32_t value = (uint32_t)frames;
+        memcpy(raw, &value, 4);
+        return true;
+    }
+    case PCM_IOCTL(IOC_W, 0x50, sizeof(struct snd_xferi32)): {
+        struct snd_xferi32 *x = arg;
+        struct snd_xferi n = {.buf = x->buf, .frames = x->frames};
+        *r = pcm_ioctl(p, f, PCM_IOCTL(IOC_W, 0x50, sizeof(n)), &n);
+        x->result = (int32_t)n.result;
+        return true;
+    }
+    case PCM_IOCTL(IOC_R, 0x32, sizeof(struct snd_pcm_channel_info32)): {
+        struct snd_pcm_channel_info32 *c = arg;
+        struct snd_pcm_channel_info n = {.channel = c->channel};
+        *r = pcm_ioctl(p, f, PCM_IOCTL(IOC_R, 0x32, sizeof(n)), &n);
+        if (*r < 0) return true;
+        *c = (struct snd_pcm_channel_info32){c->channel, (uint32_t)n.offset, n.first, n.step};
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 // Every request the card answers with an error is logged (the first 64), ENOTTY for one it does not know among them:
 // what makes a program give the device up and open it again.
 long pinguin_sound_pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned long request, void *arg) {
     struct stream *s = f->object;
     if (s && s->log_fd < 0 && p && p->log_fd >= 0) s->log_fd = dup(p->log_fd);
     if (s && p) s->pid = p->pid;
-    long r = pcm_ioctl(p, f, request, arg);
+    long r;
+    if (!pcm_ioctl32(p, f, request, arg, &r)) r = pcm_ioctl(p, f, request, arg);
     static _Atomic int told;
     if (s && r < 0 && r != -PINGUIN_EAGAIN && atomic_fetch_add(&told, 1) < 64)
         slog(s, "sound: pid %d ioctl 0x%08lx (nr 0x%02lx) on a stream in state %d answered %ld", s->pid, request,
@@ -958,6 +1124,11 @@ long pinguin_sound_ctl_ioctl(struct pinguin_file *f, unsigned long request, void
     }
     case CTL_IOCTL(IOC_RW, 0x10, sizeof(struct snd_ctl_elem_list)): {
         struct snd_ctl_elem_list *l = arg;
+        l->used = l->count = 0;
+        return 0;
+    }
+    case CTL_IOCTL(IOC_RW, 0x10, sizeof(struct snd_ctl_elem_list32)): {  // the same, from a 32-bit program
+        struct snd_ctl_elem_list32 *l = arg;
         l->used = l->count = 0;
         return 0;
     }

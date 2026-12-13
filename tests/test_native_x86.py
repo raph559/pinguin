@@ -120,6 +120,13 @@ class X86Tests(unittest.TestCase):
         self.assertIn("does not fit on the guest's alternate signal stack", said, said[-3000:])
         self.assertIn("altstack-exit=0", said, said[-3000:])
 
+    def test_a_32_bit_program_plays_through_alsa(self):
+        # A 32-bit alsa-lib asks the card with its own layouts (the kernel's pcm_compat.c), which FEX passes on as they
+        # are: Garry's Mod had no sound once SYNC_PTR in its i386 size was refused.
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/alsa32; echo alsa32-exit=$?", b"alsa32-exit=", timeout=60)
+        self.assertIn("alsa32: ok", said, said[-3000:])
+        self.assertIn("alsa32-exit=0", said, said[-3000:])
+
     def test_x87_and_sse_arithmetic_and_extended_precision(self):
         # Compare answers, never use wall-clock time as a pass criterion.
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87math32; echo math-exit=$?",
