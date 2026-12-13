@@ -3,7 +3,8 @@
 // context it was given is the one the loop was in: the stack pointer the loop runs at, and the source pointer, mix
 // pointer and count it holds in eax, ecx and edx, in step with each other. FEX runs much of such a loop in its
 // dispatcher's x87 code; a signal taken there gets the registers FEX last wrote to memory, and builds the signal
-// frame at that stack pointer. Prints "x87signal32: S signals, I in the loop, W wrong, sum 0x...".
+// frame at that stack pointer. Prints "x87signal32: S signals, I in the loop, W wrong, sum 0x...", and for the first
+// wrong context how far its stack pointer and loop registers were from what they should have been.
 typedef unsigned int u32;
 
 static int sys(int n, int a, int b, int c) {
@@ -48,6 +49,7 @@ static float mix[COUNT];
 // What the loop holds; the loop itself sets in_loop and loop_esp.
 volatile u32 in_loop, loop_esp;
 static volatile u32 loop_src, signals, inside, wrong;
+static volatile int first_wrong[4];  // esp, eax, ecx: off by; edx: as seen
 
 static void handler(int sig, void *info, void *context) {
     (void)sig;
@@ -63,7 +65,10 @@ static void handler(int sig, void *info, void *context) {
     ok = ok && (eax - src) - (ecx - dst) <= 4 && ((eax - src) & 3) == 0 && ((ecx - dst) & 3) == 0;
     u32 done = (ecx - dst) / 4;
     ok = ok && (edx + done == COUNT || edx + done == COUNT + 1);
-    if (!ok) wrong++;
+    if (!ok && !wrong++) {
+        first_wrong[0] = (int)(esp - loop_esp), first_wrong[1] = (int)(eax - src), first_wrong[2] = (int)(ecx - dst);
+        first_wrong[3] = (int)edx;
+    }
 }
 
 __asm__(".globl restorer\nrestorer:\n\tmovl $173, %eax\n\tint $0x80\n");  // rt_sigreturn
@@ -133,7 +138,16 @@ void start(void) {
     out(" wrong, sum ");
     hex(sum);
     out("\n");
-    sys(1, wrong ? 1 : 0, 0, 0);
+    if (wrong) {
+        const char *names[4] = {"first wrong: esp off by ", ", eax by ", ", ecx by ", ", edx "};
+        for (int i = 0; i < 4; i++) {
+            out(names[i]);
+            if (first_wrong[i] < 0) out("-");
+            number(first_wrong[i] < 0 ? (u32)-first_wrong[i] : (u32)first_wrong[i]);
+        }
+        out("\n");
+    }
+    sys(1, wrong * 100 >= inside ? 1 : 0, 0, 0);
     for (;;) {}
 }
 

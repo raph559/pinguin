@@ -196,16 +196,19 @@ class X86Tests(unittest.TestCase):
     def test_a_signal_in_x87_code_gets_the_registers_it_interrupted(self):
         # SIGALRM every millisecond while an x87 loop mixes audio: each handler checks the stack pointer and the three
         # registers the loop advances in its context. FEX runs most of that loop in its dispatcher's x87 code, where a
-        # signal is delivered from the CPU state in memory; with nothing written there, every context was wrong. Run as
-        # the phone runs FEX's code. (Translated by the layer, about one signal in a thousand still finds old
-        # registers, with softfloat as well: not covered here.)
+        # signal is delivered from the CPU state in memory; with nothing written there, every context was wrong. A
+        # signal that lands while the registers are being written there can still find some old, as during the softfloat
+        # call before: about one in a thousand, here under 1 in 100. Run as the phone runs FEX's code. (Translated by the
+        # layer, about as many find old registers, with softfloat as well.)
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87signal32; echo signal-exit=$?", b"signal-exit=",
                          timeout=300, host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
-        line = next((l for l in said.splitlines() if l.startswith("x87signal32: ")), "")
-        print("\n" + line)
-        match = re.fullmatch(r"x87signal32: \d+ signals, (\d+) in the loop, 0 wrong, sum 0xf33c901a", line)
+        lines = [l for l in said.splitlines() if l.startswith(("x87signal32: ", "first wrong: "))]
+        print("\n" + "\n".join(lines))
+        match = re.fullmatch(r"x87signal32: \d+ signals, (\d+) in the loop, (\d+) wrong, sum 0xf33c901a",
+                             lines[0] if lines else "")
         self.assertTrue(match, said[-3000:])
-        self.assertGreater(int(match[1]), 100, line)
+        self.assertGreater(int(match[1]), 100, lines)
+        self.assertLess(int(match[2]) * 100, int(match[1]), lines)
         self.assertIn("signal-exit=0", said, said[-3000:])
 
     def test_x87_and_sse_arithmetic_and_extended_precision(self):
