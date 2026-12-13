@@ -368,8 +368,11 @@ int main(int argc, char **argv) {
     // PINGUIN_TEST_SLOW_HOSTCALLS=1: every call leaves translated code, as before the fast ones.
     if (vk && !getenv("PINGUIN_TEST_SLOW_HOSTCALLS")) pinguin_native_set_fast_hostcalls(pinguin_vk_fast_hostcalls(), gpu_count);
     if (getenv("PINGUIN_TEST_PRESENTER")) pinguin_native_set_presenter(count_frame, NULL);
-    // PINGUIN_TEST_DUMP_FRAME=<directory>: dumps the second frame shown from the GPU there (pinguin_native_dump_frame).
-    if (getenv("PINGUIN_TEST_DUMP_FRAME")) pinguin_native_dump_frame(getenv("PINGUIN_TEST_DUMP_FRAME"));
+    // PINGUIN_TEST_DUMP_FRAME=<directory>: dumps frames shown from the GPU there from the second, as many as
+    // PINGUIN_TEST_DUMP_FRAMES says (1 without it; pinguin_native_dump_frames).
+    if (getenv("PINGUIN_TEST_DUMP_FRAME"))
+        pinguin_native_dump_frames(getenv("PINGUIN_TEST_DUMP_FRAME"),
+                                   getenv("PINGUIN_TEST_DUMP_FRAMES") ? (unsigned)atoi(getenv("PINGUIN_TEST_DUMP_FRAMES")) : 1);
     if (getenv("PINGUIN_TEST_VK_CALLS")) {
         pthread_t reporter;
         if (!pthread_create(&reporter, NULL, report_vk_calls, NULL)) pthread_detach(reporter);
