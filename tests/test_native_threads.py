@@ -1,3 +1,4 @@
+import re
 import unittest
 
 import shutil
@@ -136,6 +137,26 @@ print(sorted(got.items()))
         finally:
             path.unlink()
         self.assertEqual(result.stdout.decode().strip(), "[('named', True), ('other', False)]", result.stderr)
+
+
+class YieldTests(unittest.TestCase):
+    def test_a_thread_spinning_on_sched_yield_gives_its_core_back(self):
+        # A thread that waits for another by yielding again and again (tests/guest/yieldspin.c): Tomb Raider's main
+        # thread yielded 400 000 times a second and took a whole core, 274 ms of 300 here before. It still yields often
+        # enough to see at once what it waits for, on under half a core.
+        build()
+        target = ROOT / "opt/pinguin/yieldspin"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "guest/yieldspin").read_bytes())
+        target.chmod(0o755)
+        result = run_guest(["/opt/pinguin/yieldspin"], timeout=120)
+        out = result.stdout.decode()
+        print("\n" + out.strip())
+        match = re.search(r"yieldspin: (\d+) yields in (\d+) ms, (\d+) ms of a core", out)
+        self.assertTrue(match, out + result.stderr.decode())
+        yields, wall, cpu = map(int, match.groups())
+        self.assertGreater(yields, 10 * wall, out)
+        self.assertLess(cpu * 2, wall, out)
 
 
 class PriorityInheritanceTests(unittest.TestCase):

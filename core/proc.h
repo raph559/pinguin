@@ -190,6 +190,9 @@ struct pinguin_thread {
     // A turn thread: when it last woke for a turn; when the timed wait it is in ends by itself (0: none); both
     // CLOCK_MONOTONIC ns.
     uint64_t turn_woke_ns, turn_wake_ns;
+    // sched_yield: when this thread's current millisecond of yields began (CLOCK_MONOTONIC ns), and how many it has had.
+    uint64_t yield_since;
+    uint32_t yields;
     int tid;
     uint64_t clear_child_tid;
     uint64_t sigmask;
