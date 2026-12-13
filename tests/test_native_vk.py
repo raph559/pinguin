@@ -271,7 +271,14 @@ class VulkanTests(unittest.TestCase):
             self.assertRegex(said, r"frame dump: \d+ passes, [1-9]\d* of [1-9]\d* attachments written", said[-3000:])
             lines = (Path(dump) / "frame.txt").read_text().splitlines()
             self.assertGreater(len(lines), 1)
-            name = lines[1].split()[-1]
+            columns = lines[0].split()
+            name = lines[1].split()[columns.index("file")]
+            # A depth attachment also gives its values as they are, between 0 and 1.
+            for line in lines[1:]:
+                row = dict(zip(columns, line.split()))
+                if row["slot"].startswith("depth"):
+                    low, high = float(row["depth-min"]), float(row["depth-max"])
+                    self.assertTrue(0 <= low <= high <= 1, line)
             data = (Path(dump) / name).read_bytes()
             self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
             width, height = struct.unpack(">II", data[16:24])
