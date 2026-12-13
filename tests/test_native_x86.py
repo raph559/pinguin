@@ -183,11 +183,17 @@ class X86Tests(unittest.TestCase):
         got, data, bss = sections[".got.plt"][0], sections[".data"][0], sections[".bss"]
         self.assertTrue(got >> 14 == data >> 14 and data & 0x3fff and (bss[0] + bss[1]) >> 12 > data >> 12,
                         f"layout moved: {sections}")
-        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/relayfork32; echo relayfork32-exit=$?",
-                         (b"relayfork32-exit=",), env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"],
-                         host_env={"PINGUIN_NATIVE_FAMILY": "1"})
-        self.assertIn("relayfork32: ok", said, said[-3000:])
-        self.assertIn("relayfork32-exit=0", said, said[-3000:])
+        # Also with FEX's code memory from the layer laid out as on iOS: run from a view never writable, written
+        # through another. A switch exchanges it where it is written (an iPad faulted writing where it runs).
+        layouts = {"FEX's own code memory": {}, "the layer's, as on iOS": {
+            "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_JIT_DUAL": "1"}}
+        for layout, extra in layouts.items():
+            with self.subTest(layout=layout):
+                said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/relayfork32; echo relayfork32-exit=$?",
+                                 (b"relayfork32-exit=",), env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"],
+                                 host_env={"PINGUIN_NATIVE_FAMILY": "1", **extra})
+                self.assertIn("relayfork32: ok", said, said[-3000:])
+                self.assertIn("relayfork32-exit=0", said, said[-3000:])
 
     @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and SCOUT.is_file(), "no cached Steam runtimes")
     def test_a_32_bit_program_can_load_nss(self):

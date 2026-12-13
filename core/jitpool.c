@@ -174,6 +174,33 @@ void pinguin_jit_written(uint64_t addr, size_t len) {
     else if (addr - pinguin_native_lo < size) pinguin_host_jit_flush((void *)(uintptr_t)addr, len);
 }
 
+bool pinguin_jit_probe_take(uint64_t rx[2], uint64_t rw[2], uint64_t *len) {
+    pthread_mutex_lock(&lock);
+    if (mode < 0) mode = read_mode();
+    size_t first = nchunks, last = nchunks;
+    for (size_t i = 0; mode == MODE_NATIVE && region.size && used && i < nchunks && first == nchunks; i++)
+        if (!used[i]) first = i;
+    for (size_t i = nchunks; mode == MODE_NATIVE && region.size && used && i-- > first + 1 && last == nchunks;)
+        if (!used[i]) last = i;
+    bool ok = first < nchunks && last < nchunks;
+    if (ok) {
+        used[first] = used[last] = 1;
+        rx[0] = rx_base() + (uint64_t)first * CHUNK;
+        rx[1] = rx_base() + (uint64_t)last * CHUNK;
+        rw[0] = (uint64_t)((int64_t)rx[0] + delta());
+        rw[1] = (uint64_t)((int64_t)rx[1] + delta());
+        *len = CHUNK;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+void pinguin_jit_probe_give_back(const uint64_t rx[2]) {
+    pthread_mutex_lock(&lock);
+    for (int k = 0; k < 2; k++) used[(rx[k] - rx_base()) / CHUNK] = 0;
+    pthread_mutex_unlock(&lock);
+}
+
 bool pinguin_jit_return_site(uint64_t pc) {
     if (!pinguin_jit_native(pc) || pc - 4 < pinguin_native_lo) return false;
     uint32_t w = *(const uint32_t *)(uintptr_t)(pc - 4);

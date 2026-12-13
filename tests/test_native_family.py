@@ -109,6 +109,21 @@ class FamilyTests(unittest.TestCase):
                              b"compressed or swapped pages: not observed", b"family probe: passed"):
                     self.assertIn(line, result.stderr)
 
+    def test_the_probe_exchanges_fex_code_memory_where_it_is_written(self):
+        # At the start of a program, with FEX's code memory set aside by the layer, as one view (the PC) and as two
+        # (iOS: run from a view never writable, written through another).
+        for name, dual in (("one view", {}), ("two views", {"PINGUIN_NATIVE_JIT_DUAL": "1"})):
+            with self.subTest(layout=name):
+                pool = {"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", **dual}
+                result = run_guest(["/usr/bin/true"], timeout=300,
+                                   host_env={"PINGUIN_NATIVE_PAGE_SIZE": page_sizes()[-1],
+                                             "PINGUIN_NATIVE_FAMILY_PROBE": "1", **pool})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b"FEX code memory: ok", result.stderr)
+                self.assertIn(b"family probe: passed", result.stderr)
+                if dual:
+                    self.assertNotIn(b"(+0 bytes from where it runs)", result.stderr)
+
     def test_the_probe_runs_only_when_asked_and_its_failure_keeps_reply_turns(self):
         # Nothing unless asked; asked, it reports at the start of the first program. Required (as Darwin always does)
         # and failed, no family forms: the forks run in reply turns as before, and the program still works.

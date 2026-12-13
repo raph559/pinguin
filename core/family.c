@@ -743,6 +743,11 @@ static bool shareable(const struct pinguin_mapping *m) {
 
 bool pinguin_family_viewed(const struct pinguin_mapping *m) { return shareable(m); }
 
+// FEX's code memory is exchanged by bytes where it is written. A host that maps it twice (iOS: code runs from an alias
+// the process may not write, and is written through another, core/jitpool.c) records both; the alias it runs from is
+// the same memory and stays as it is. Writing there faulted on an iPad (KERN_PROTECTION_FAILURE in pool_sync).
+static bool exchanged_code(const struct pinguin_mapping *m) { return m->pool && (m->prot & PINGUIN_PROT_WRITE); }
+
 static bool push_common(struct pinguin_family *F, uint64_t start, uint64_t end, uint32_t members) {
     if (F->ncommon == F->common_cap) {
         size_t cap = F->common_cap ? F->common_cap * 2 : 64;
@@ -906,7 +911,7 @@ bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
     }
     for (size_t i = 0; ok && i < nmaps; i++) {
         struct need_arg a = {&maps[i], maps, nmaps, 0, p};
-        if (maps[i].pool && uncovered(F, maps[i].start, maps[i].end, count_part, &a)) need += a.need;
+        if (exchanged_code(&maps[i]) && uncovered(F, maps[i].start, maps[i].end, count_part, &a)) need += a.need;
     }
     for (size_t i = 0; ok && i < nviews; i++) {
         struct need_arg a = {NULL, maps, nmaps, 0, p};
@@ -944,7 +949,7 @@ bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
     // What nobody shared yet: FEX's code memory as it is allocated, then the views' host pages, then the rest.
     for (size_t i = 0; ok && i < nmaps; i++) {
         struct fork_arg a = {&maps[i], maps, nmaps, ps, cs};
-        if (maps[i].pool) ok = uncovered(F, maps[i].start, maps[i].end, fork_part, &a);
+        if (exchanged_code(&maps[i])) ok = uncovered(F, maps[i].start, maps[i].end, fork_part, &a);
     }
     for (size_t i = 0; ok && i < nviews; i++) {
         struct fork_arg a = {NULL, maps, nmaps, ps, cs};
@@ -1899,6 +1904,53 @@ static void probe_cost(struct probe *pr) {
     }
 }
 
+// FEX's code memory exchanged as a switch does it (pool_sync), in two chunks of the pool taken from FEX for the while
+// (its first free one and its last, far into memory nothing touched yet): written where code is written, read back
+// where it runs. Untested where no pool is set aside (pinguin-linux --family-probe; FEX allocating its own).
+static void probe_code(struct probe *pr) {
+    const char *test = "FEX code memory";
+    uint64_t rx[2], rw[2], len = 0;
+    if (!pinguin_jit_probe_take(rx, rw, &len)) {
+        probe_say(pr, "FEX code memory: none set aside in this engine, not tested");
+        return;
+    }
+    bool ok = true;
+    char *mine = pool_copy(len), *theirs = pool_copy(len), *saved = pool_copy(len);
+    if (!mine || !theirs || !saved) ok = probe_fail(pr, test, "no room for copies (%d)", errno);
+    for (int k = 0; k < 2 && ok; k++) {
+        if (!probe_may(rw[k], PROT_WRITE) || !probe_may(rw[k] + len - pr->page, PROT_WRITE)) {
+            ok = probe_denied(pr, test, rw[k], "write where code is written");
+            break;
+        }
+        if (!probe_may(rx[k], PROT_READ) || !probe_may(rx[k] + len - pr->page, PROT_READ)) {
+            ok = probe_denied(pr, test, rx[k], "read where code runs");
+            break;
+        }
+        for (uint64_t i = 0; i < len; i++) mine[i] = (char)(i * 7 + k), theirs[i] = (char)(i * 13 + 1 + k);
+        // One member's bytes in place, then a switch to the other's and back, each read where the code runs.
+        pool_sync((char *)(uintptr_t)rw[k], mine, len, true);
+        if (memcmp((const void *)(uintptr_t)rx[k], mine, len))
+            ok = probe_fail(pr, test, "chunk %d: what was written does not run", k);
+        pool_sync(saved, (const char *)(uintptr_t)rw[k], len, false);
+        pool_sync((char *)(uintptr_t)rw[k], theirs, len, true);
+        if (ok && (memcmp(saved, mine, len) || memcmp((const void *)(uintptr_t)rx[k], theirs, len)))
+            ok = probe_fail(pr, test, "chunk %d: the switch to the other member's bytes", k);
+        pool_sync((char *)(uintptr_t)rw[k], saved, len, true);
+        if (ok && memcmp((const void *)(uintptr_t)rx[k], mine, len))
+            ok = probe_fail(pr, test, "chunk %d: the switch back", k);
+        memset((void *)(uintptr_t)rw[k], 0, len);
+        pinguin_jit_written(rw[k], len);
+    }
+    if (mine) munmap(mine, len);
+    if (theirs) munmap(theirs, len);
+    if (saved) munmap(saved, len);
+    pinguin_jit_probe_give_back(rx);
+    if (ok)
+        probe_say(pr, "FEX code memory: ok, switches exchange it where it is written (%+lld bytes from where it runs) "
+                  "and it runs as written, in a chunk at the start of the pool and one at its end",
+                  (long long)(rw[0] - rx[0]));
+}
+
 static pthread_once_t probe_once = PTHREAD_ONCE_INIT;
 static struct pinguin_proc *probe_logger;
 static bool probe_passed;
@@ -1918,6 +1970,7 @@ static void probe_run(void) {
     probe_moves(&pr);
     probe_release(&pr);
     probe_cost(&pr);
+    probe_code(&pr);
     probe_say(&pr, "compressed or swapped pages: not observed by this probe");
     const char *asked = getenv("PINGUIN_NATIVE_FAMILY_PROBE");
     if (pr.ok && asked && !strcmp(asked, "fail")) {  // to check the way back on any host

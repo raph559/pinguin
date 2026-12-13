@@ -44,6 +44,11 @@ void pinguin_jit_adopt(const pinguin_jit_region *r);
 // Bytes of FEX's code memory the layer itself wrote (a fork's parent put back as it was): the processor must not run
 // what its instruction cache still holds from before. Any address may be given.
 void pinguin_jit_written(uint64_t addr, size_t len);
+// Two chunks of the pool for the family probe (core/family.c): the first free one and the last, kept from FEX until
+// pinguin_jit_probe_give_back; where each runs (rx) and where it is written (rw), and their size. false where no pool
+// was set aside or no chunk is free.
+bool pinguin_jit_probe_take(uint64_t rx[2], uint64_t rw[2], uint64_t *len);
+void pinguin_jit_probe_give_back(const uint64_t rx[2]);
 // Whether addr is in FEX's code memory, either view: always writable where it is written, so a fork's restore must not
 // re-protect it (on Linux the one view is also where it runs).
 bool pinguin_jit_pool_page(uint64_t addr);
