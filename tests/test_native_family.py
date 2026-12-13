@@ -148,6 +148,20 @@ class FamilyTests(unittest.TestCase):
                     self.assertIn(b"which pid", result.stderr)  # the child kept it
                     self.assertIn(b"ran its own code every time", result.stdout)
 
+    def test_a_forked_child_gives_way_in_a_short_pool_of_code_memory(self):
+        # A program and a child it forked without exec share FEX's code memory, as Garry's Mod and its Awesomium
+        # renderers do (a pool of 128 MiB here). The child's buffer leaves the program's room to grow in place; the child
+        # gets a buffer past 32 MiB while the program can still double, not once it cannot, and one up to 32 MiB then.
+        # On an iPhone the renderer took 128 MiB and the game, unable to double its buffer, ran at 1.5 frames a second.
+        pool = {"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "128"}
+        for page in page_sizes():
+            with self.subTest(page=page):
+                result = run_guest([install("fampool")], timeout=300,
+                                   host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page, **pool})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(b"fampool ok", result.stdout)
+                self.assertIn(b"forked without exec, kept under 32 MiB", result.stderr)
+
     def test_the_probe_runs_only_when_asked_and_its_failure_keeps_reply_turns(self):
         # Nothing unless asked; asked, it reports at the start of the first program. Required (as Darwin always does)
         # and failed, no family forms: the forks run in reply turns as before, and the program still works.

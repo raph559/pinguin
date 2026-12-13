@@ -316,6 +316,50 @@ static void forget(struct pinguin_proc *p, uint64_t rx, uint64_t size) {
     if (delta()) pinguin_mm_forget_pool(p, (uint64_t)((int64_t)rx + delta()), (uint64_t)((int64_t)rx + delta()) + size);
 }
 
+// ---- who gives way when the pool is short ----
+
+// A process forked without exec (a renderer, a helper) keeps its code buffers to this size while the programs that
+// exec'd need the room: Garry's Mod's Awesomium renderer grew to 128 MiB and the game, unable to double its own buffer,
+// recompiled at 1.5 frames a second. FEX's buffers start at 16 MiB and double up to 128 MiB.
+enum { CAPPED_CHUNKS = (32u << 20) / CHUNK, FEX_MAX_CHUNKS = (128u << 20) / CHUNK };
+
+// Under the lock: what the programs that exec'd may still ask to double their largest buffer in place, each up to
+// FEX's largest.
+static size_t roots_growth(void) {
+    struct pinguin_proc *seen[MAX_ALLOCS];
+    size_t largest[MAX_ALLOCS], n = 0, sum = 0;
+    for (size_t i = 0; i < nallocs; i++) {
+        struct pinguin_proc *q = allocs[i].p;
+        if (!q || q->forked_no_exec) continue;
+        size_t k = 0, size = allocs[i].size / CHUNK;
+        while (k < n && seen[k] != q) k++;
+        if (k == n) { seen[n] = q; largest[n++] = 0; }
+        if (size > largest[k]) largest[k] = size;
+    }
+    for (size_t k = 0; k < n; k++)
+        if (largest[k] < FEX_MAX_CHUNKS)
+            sum += largest[k] < FEX_MAX_CHUNKS - largest[k] ? largest[k] : FEX_MAX_CHUNKS - largest[k];
+    return sum;
+}
+
+// Under the lock: whether p, forked without exec, may not have a buffer of `size` chunks, `extra` of them new. It may
+// past the cap while what stays free lets every program that exec'd double its largest buffer in place.
+static bool capped(const struct pinguin_proc *p, size_t size, size_t extra) {
+    if (!p->forked_no_exec || size <= CAPPED_CHUNKS) return false;
+    size_t free_chunks = nchunks - in_use / CHUNK;
+    return extra > free_chunks || free_chunks - extra < roots_growth();
+}
+
+static atomic_ullong kept_to_cap;
+
+static void kept_small(struct pinguin_proc *p, uint64_t len) {
+    unsigned long long n = atomic_fetch_add(&kept_to_cap, 1);
+    if (n < 16 || (n & (n - 1)) == 0)
+        pinguin_log(p, "FEX code memory: pid %d, forked without exec, kept under %u MiB (asked %llu KiB): the programs "
+                    "that exec'd need the room to grow (%llu refusals so far)", p->pid, (unsigned)(CAPPED_CHUNKS * CHUNK >> 20),
+                    (unsigned long long)(len >> 10), n + 1);
+}
+
 static long allocate(pinguin_ctx *ctx, uint64_t len) {
     struct pinguin_proc *p = ctx->thread->proc;
     if (!len || len > (1ull << 40)) return -PINGUIN_EINVAL;
@@ -330,10 +374,30 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
             if (used[i]) run = 0;
             else { run++; at = i; }
         }
+    } else if (capped(p, want, want)) {
+        pthread_mutex_unlock(&lock);
+        kept_small(p, len);
+        return -PINGUIN_ENOMEM;
     } else {
-        for (size_t i = 0; i < nchunks && run < want; i++) {
-            if (used[i]) run = 0;
-            else if (!run++) at = i;
+        // A code buffer goes into the largest free run, leaving room for the buffers to grow in place (FEX doubles
+        // them; growing elsewhere holds the old and the new one at once). A program that exec'd takes its start, or
+        // its middle where the run follows another buffer, which keeps half of it; a process forked without exec
+        // takes its end. First fit put Garry's Mod's zygote right after the game's buffer, which then could not grow.
+        size_t best = 0, best_len = 0;
+        for (size_t i = 0; i < nchunks;) {
+            if (used[i]) { i++; continue; }
+            size_t j = i;
+            while (j < nchunks && !used[j]) j++;
+            if (j - i > best_len) { best = i; best_len = j - i; }
+            i = j;
+        }
+        bool follows = false;  // a code buffer ends where the run starts
+        for (size_t i = 0; i < nallocs && !follows; i++)
+            follows = (allocs[i].rx - rx_base() + allocs[i].size) / CHUNK == best;
+        if (best_len >= want) {
+            run = want;
+            if (p->forked_no_exec) at = best + best_len - want;
+            else at = follows ? best + (best_len - want) / 2 : best;
         }
     }
     if (run < want) {
@@ -424,6 +488,11 @@ static long grow(pinguin_ctx *ctx, uint64_t rx, uint64_t new_len) {
     size_t start = (size_t)((allocs[i].rx - rx_base()) / CHUNK);
     size_t cur = (size_t)(allocs[i].size / CHUNK);
     if (want <= cur) { pthread_mutex_unlock(&lock); return 0; }
+    if (capped(p, want, want - cur)) {
+        pthread_mutex_unlock(&lock);
+        kept_small(p, new_len);
+        return -PINGUIN_ENOMEM;
+    }
     bool room = start + want <= nchunks;
     for (size_t c = start + cur; room && c < start + want; c++) room = !used[c];
     if (!room) {

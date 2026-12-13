@@ -157,6 +157,9 @@ struct pinguin_proc {
     struct pinguin_range *turn_lent;
     size_t nturn_lent, turn_lent_cap;
     bool runner_owned;  // pinguin_native_run reads the process after it ends and frees it itself
+    // Forked and not exec'd since: a renderer or helper of the program that started it, whose share of FEX's code
+    // memory gives way to that program's (core/jitpool.c).
+    bool forked_no_exec;
     // The processes it shares memory with after fork without exec, and its place among them (core/family.c).
     struct pinguin_family *family;
     int family_slot;

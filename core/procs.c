@@ -1673,6 +1673,7 @@ long pinguin_proc_fork(pinguin_ctx *ctx, uint64_t flags, uint64_t child_tid, uin
     c = pinguin_proc_new(p->log_fd);
     if (!c) goto failed;
     c->ppid = p->pid;
+    c->forked_no_exec = true;
     c->pgid = p->pgid;
     c->sid = p->sid;
     c->nice = __atomic_load_n(&p->nice, __ATOMIC_RELAXED);
@@ -1885,6 +1886,7 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
         p->low_inherited = false;
         pinguin_mm_release_low(old_low, old_low_inherited);
         pinguin_jit_release_proc(p);
+        p->forked_no_exec = false;
         ctx->thread->clear_child_tid = 0;  // Linux drops it at exec: the address belonged to the old image
         pinguin_fdtable_close_on_exec(p->fds);
         for (int sig = 1; sig <= PINGUIN_NSIG; sig++) {
