@@ -1912,12 +1912,21 @@ static void probe_moves(struct probe *pr) {
     if (file >= 0) close(file);
 }
 
-// What a copy costs the process, and that unmapping gives it back.
-static void probe_release(struct probe *pr) {
+// What a copy costs the process, and that unmapping gives it back. The host counts the whole process, whose other
+// threads allocate meanwhile (the app starting, its UI): a copy kept after unmapping would leave at least the 4 MiB the
+// copy wrote, so up to half of that is taken for their allocations, and a try over it is made once more before the
+// check fails. A leftover of 1056 KiB once failed it on an iPhone, which kept the family off for the whole run.
+// PINGUIN_NATIVE_FAMILY_PROBE_NOISE=<KiB> writes that much memory of the process's own during the first try, as such a
+// thread would (tests/test_native_family.py).
+enum { RELEASE_SETUP_FAILED = -1, RELEASE_UNKNOWN = 0, RELEASE_MEASURED = 1 };
+
+static int release_try(struct probe *pr, uint64_t len, bool noisy, long long *grew, long long *left) {
     const char *test = "release";
-    uint64_t len = 8u << 20, half = len / 2;
+    uint64_t half = len / 2;
+    const char *noise_env = noisy ? getenv("PINGUIN_NATIVE_FAMILY_PROBE_NOISE") : NULL;
+    uint64_t noise_len = noise_env ? strtoull(noise_env, NULL, 10) << 10 : 0, noise = 0;
     uint64_t before = pinguin_host_footprint();
-    int file = -1;
+    int file = -1, result = RELEASE_SETUP_FAILED;
     uint64_t a = probe_map(len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1), b = 0;
     if (a) {
         memset((void *)(uintptr_t)a, 0x5a, len);
@@ -1929,6 +1938,8 @@ static void probe_release(struct probe *pr) {
         probe_denied(pr, test, b, "write");
     } else {
         memset((void *)(uintptr_t)b, 0xa5, half);  // the copy writes half of it
+        if (noise_len && (noise = probe_map(noise_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1)))
+            memset((void *)(uintptr_t)noise, 0x33, noise_len);
         uint64_t used = pinguin_host_footprint();
         munmap((void *)(uintptr_t)b, len);
         munmap((void *)(uintptr_t)a, len);
@@ -1936,21 +1947,41 @@ static void probe_release(struct probe *pr) {
         a = b = 0;
         file = -1;
         uint64_t after = pinguin_host_footprint();
-        if (!before || !used || !after) {
-            probe_say(pr, "release: the host does not tell the process's memory");
-        } else {
-            long long grew = (long long)used - (long long)before, left = (long long)after - (long long)before;
-            if (left > (long long)(len / 8))
-                probe_fail(pr, test, "%lld KiB still counted after unmapping (%lld KiB while in use)", left >> 10,
-                           grew >> 10);
-            else
-                probe_say(pr, "release: ok, %lld KiB counted for 8 MiB written and 4 MiB written in its copy, %lld KiB "
-                          "after unmapping both", grew >> 10, left >> 10);
-        }
+        result = before && used && after ? RELEASE_MEASURED : RELEASE_UNKNOWN;
+        *grew = (long long)used - (long long)before;
+        *left = (long long)after - (long long)before;
     }
+    if (noise) munmap((void *)(uintptr_t)noise, noise_len);
     if (b) munmap((void *)(uintptr_t)b, len);
     if (a) munmap((void *)(uintptr_t)a, len);
     if (file >= 0) close(file);
+    return result;
+}
+
+static void probe_release(struct probe *pr) {
+    uint64_t len = 8u << 20;
+    long long allowed = (long long)(len / 4);  // half of what the copy writes
+    long long grew[2] = {0, 0}, left[2] = {0, 0};
+    for (int k = 0; k < 2; k++) {
+        int r = release_try(pr, len, k == 0, &grew[k], &left[k]);
+        if (r == RELEASE_SETUP_FAILED) return;
+        if (r == RELEASE_UNKNOWN) {
+            probe_say(pr, "release: the host does not tell the process's memory");
+            return;
+        }
+        if (left[k] > allowed) continue;
+        if (k)
+            probe_say(pr, "release: ok, %lld KiB counted for 8 MiB written and 4 MiB written in its copy, %lld KiB after "
+                      "unmapping both (second try: the first left %lld KiB, more than the %lld KiB allowed for the "
+                      "process's other memory)", grew[k] >> 10, left[k] >> 10, left[0] >> 10, allowed >> 10);
+        else
+            probe_say(pr, "release: ok, %lld KiB counted for 8 MiB written and 4 MiB written in its copy, %lld KiB after "
+                      "unmapping both", grew[k] >> 10, left[k] >> 10);
+        return;
+    }
+    probe_fail(pr, "release", "%lld and %lld KiB still counted after unmapping, in two tries (%lld and %lld KiB while in "
+               "use; %lld KiB allowed for the process's other memory)", left[0] >> 10, left[1] >> 10, grew[0] >> 10,
+               grew[1] >> 10, allowed >> 10);
 }
 
 // Copies and switches over regions laid out like a 32-bit game's family (window32 under FEX: about 120 regions, most of

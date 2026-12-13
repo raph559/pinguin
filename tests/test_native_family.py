@@ -108,6 +108,15 @@ class FamilyTests(unittest.TestCase):
                              b"copies of private file memory: ok", b"moves: ok", b"release: ok", b"cost: 120 regions",
                              b"compressed or swapped pages: not observed", b"family probe: passed"):
                     self.assertIn(line, result.stderr)
+        # The release check counts the whole process: memory another thread writes meanwhile (the app starting)
+        # must not fail it. An iPhone's probe once failed on 1056 KiB so left over, which kept the family off.
+        noisy = subprocess.run([*engine, "--family-probe"], capture_output=True, timeout=300,
+                               env={**os.environ, "PINGUIN_NATIVE_PAGE_SIZE": page_sizes()[-1],
+                                    "PINGUIN_NATIVE_FAMILY_PROBE_NOISE": "3072"})
+        self.assertEqual(noisy.returncode, 0, noisy.stderr)
+        self.assertIn(b"release: ok", noisy.stderr)
+        self.assertIn(b"(second try: the first left", noisy.stderr)
+        self.assertIn(b"family probe: passed", noisy.stderr)
 
     def test_the_probe_exchanges_fex_code_memory_where_it_is_written(self):
         # At the start of a program, with FEX's code memory set aside by the layer, as one view (the PC) and as two
