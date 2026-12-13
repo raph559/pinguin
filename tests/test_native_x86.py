@@ -202,6 +202,23 @@ class X86Tests(unittest.TestCase):
                 self.assertIn("relayfork32: ok", said, said[-3000:])
                 self.assertIn("relayfork32-exit=0", said, said[-3000:])
 
+    def test_family_members_keep_their_bytes_in_host_pages_they_share(self):
+        # A parent and two fork children map, fill, check, protect and unmap memory and move their break while they
+        # take turns, at 16 KiB host pages where FEX packs their mappings 4 KiB apart. Members lost bytes there: a host
+        # page unplaced whole by an unmap of part of it, a region giving one member everyone's bytes, a hole given back
+        # under a new mapping at the family's end. Garry's Mod's Awesomium zygote then crashed in FEX's own records.
+        layouts = {"FEX's own code memory": {}, "the layer's, as on iOS": {
+            "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_JIT_DUAL": "1"}}
+        for layout, extra in layouts.items():
+            with self.subTest(layout=layout):
+                said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/mmapfamily32; echo mmapfamily32-exit=$?",
+                                 (b"mmapfamily32-exit=",), timeout=900,
+                                 host_env={"PINGUIN_NATIVE_FAMILY": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384", **extra})
+                for k in range(3):
+                    self.assertIn(f"process {k} kept all its memory", said, said[-3000:])
+                self.assertIn("mmapfamily32: ok", said, said[-3000:])
+                self.assertIn("mmapfamily32-exit=0", said, said[-3000:])
+
     def test_family_children_run_the_code_they_rewrite_beside_their_data(self):
         # Two fork children rewrite x86 code in a page and run it while they take turns with the memory, a data page
         # beside it in the same 16 KiB host page. A switch made that host page writable again, so FEX saw no

@@ -1131,7 +1131,13 @@ int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     bool hold_first = edge_first && c && child_holds(p, c, start, start + page);
     bool hold_last = edge_last && c && child_holds(p, c, end - page, end);
     remove_range(p, lo, hi);
-    if (p->family) pinguin_family_unplaced(p, start, end);
+    // A host page at the range's edge that p still maps there stays placed: another member mapping beside it must
+    // keep p's bytes apart. Unplacing it whole let one member's mapping overwrite another's first 4 KiB.
+    if (p->family) {
+        uint64_t from = edge_first && any_overlap(p, start, start + page) ? start + page : start;
+        uint64_t to = edge_last && any_overlap(p, end - page, end) ? end - page : end;
+        if (from < to) pinguin_family_unplaced(p, from, to);
+    }
     // Edge host pages stay while another range uses them.
     if (edge_first && (hold_first ? !any_overlap(p, start, start + page) : !apply_page_prot(p, start)) && first_owned)
         give_up(p, c, start, start + page);

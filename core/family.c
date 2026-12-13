@@ -98,6 +98,7 @@ static bool probe_required(void);
 static void reprotect(const struct pinguin_proc *m, uint64_t start, uint64_t end);
 struct pinguin_family;
 static void cut_places(struct pinguin_family *F, uint64_t start, uint64_t end, int s);
+static bool views_for_placed(struct pinguin_family *F, struct region *g);
 
 static uint64_t now_ns(void) {
     struct timespec ts;
@@ -1012,6 +1013,9 @@ bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
         struct fork_arg a = {NULL, maps, nmaps, ps, cs};
         ok = uncovered(F, commons[i].start, commons[i].end, common_part, &a);
     }
+    // Host pages of p's made regions here may hold what other members placed beside p's memory: theirs too.
+    for (size_t i = before; ok && i < F->nr; i++)
+        if (!F->r[i].pool && views_for_placed(F, &F->r[i])) reprotect(p, F->r[i].start, F->r[i].start + F->r[i].len);
     free(views);
     free(commons);
     if (ok) {
@@ -1398,6 +1402,7 @@ static bool open_by_duplicates(struct pinguin_family *F, struct pinguin_proc *p,
         g->mixed[k] = true;
     }
     if (!used) munmap((void *)(uintptr_t)first, b - a);
+    views_for_placed(F, g);
     reprotect(p, a, b);
     return true;
 }
@@ -1450,6 +1455,7 @@ void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, b
         }
         pinguin_watch_forget_range(a, b);
         if (!map_view(F, file, off, b - a, hp, a)) fatal(F, "putting a view in place", a);
+        views_for_placed(F, g);
         // [start, end) runs to whole host pages: the entry may be another mapping than the one p opens, in the same
         // host page (a program's read-only GOT beside a reservation p makes writable). Each keeps its protection.
         reprotect(p, a, b);
@@ -1485,31 +1491,80 @@ static void cut_places(struct pinguin_family *F, uint64_t start, uint64_t end, i
     }
 }
 
-// [a, b) becomes a region whose views are memory of each member's own: member s's (in place, about to be mapped over)
-// and member q's (moved aside with what it holds). Caller holds F->lock; s's threads hold the memory.
-static void own_region(struct pinguin_family *F, uint64_t a, uint64_t b, int s, int q) {
+// Whether member k placed memory in [a, b) since it joined (outside its views).
+static bool has_place(const struct pinguin_family *F, int k, uint64_t a, uint64_t b) {
+    for (size_t i = 0; i < F->nplaces; i++)
+        if (F->places[i].slot == k && F->places[i].start < b && a < F->places[i].end) return true;
+    return false;
+}
+
+// What [a, a + len), whole host pages in place, holds now, as memory of its own aside: the host's copy-on-write
+// duplicate where it makes one (Darwin), else anonymous memory given the pages that hold something. The range may be
+// unreadable in parts (a reservation): it is left readable, and the caller gives the member in place its protection
+// back (reprotect), as pinguin_family_open does.
+static uint64_t own_copy(uint64_t a, uint64_t len) {
+    uint64_t dup = pinguin_host_copy_pages(a, len);
+    if (dup) return dup;
+    char *at = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (at == MAP_FAILED) return 0;
+    mprotect((void *)(uintptr_t)a, len, PROT_READ);
+    uint64_t page = pinguin_mm_page();
+    enum { CHUNK = 256 };
+    unsigned char present[CHUNK];
+    for (uint64_t off = 0; off < len; off += CHUNK * page) {
+        uint64_t n = (len - off) / page < CHUNK ? (len - off) / page : CHUNK;
+        if (pinguin_mm_presence((const void *)(uintptr_t)(a + off), n * page, present)) memset(present, 1, n);
+        for (uint64_t k = 0; k < n; k++)
+            if (present[k]) memcpy(at + off + k * page, (const void *)(uintptr_t)(a + off + k * page), page);
+    }
+    return (uint64_t)(uintptr_t)at;
+}
+
+// Members without a view of g that placed memory in its range get a copy of what is in place, which holds their bytes
+// too: FEX packs a 32-bit program's mappings 4 KiB apart, so the members' fixed mappings share 16 KiB host pages, and a
+// region made there for two of them took a third's bytes into one of their views. Caller holds F->lock; where this
+// returns true, it gives the member in place its protection back (reprotect).
+static bool views_for_placed(struct pinguin_family *F, struct region *g) {
+    bool copied = false;
+    for (int k = 0; k < MAX_MEMBERS; k++) {
+        if (!F->member[k] || has(g, k) || !has_place(F, k, g->start, g->start + g->len)) continue;
+        uint64_t dup = own_copy(g->start, g->len);
+        if (!dup) fatal(F, "giving a member a copy of the host pages it shares", g->start);
+        g->v[k] = (struct view){dup, OWN_VIEW, 0};
+        g->mixed[k] = true;
+        cut_places(F, g->start, g->start + g->len, k);
+        copied = true;
+    }
+    return copied;
+}
+
+// [a, b) becomes a region whose views are memory of each member's own. Member s, about to map over part of it, keeps
+// what is there in place; member q, and any other member that placed memory there, gets a copy. These host pages may
+// hold bytes of s's own beside q's (FEX packs 32-bit mappings 4 KiB apart): moving all of them into q's view lost
+// those of s and of a third member. Caller holds F->lock; s's threads hold the memory.
+static void own_region(struct pinguin_family *F, struct pinguin_proc *p, uint64_t a, uint64_t b, int s, int q) {
     uint64_t len = b - a;
     struct region *g = add_region(F);
-    void *aside = g ? mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
-    void *hold = aside != MAP_FAILED ? mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
-                                     : MAP_FAILED;
-    if (hold == MAP_FAILED) fatal(F, "giving two members their own memory", a);
+    void *hold = g ? mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
+    uint64_t theirs = hold != MAP_FAILED ? own_copy(a, len) : 0;
+    if (!theirs) fatal(F, "giving two members their own memory", a);
     g->start = a;
     g->len = len;
     check_bounds(F, g, "memory a member keeps its own");
     g->prot = PROT_READ | PROT_WRITE;
-    pinguin_watch_forget_range(a, b);
-    if (!move_range(a, (uint64_t)(uintptr_t)aside, len)) fatal(F, "moving a member's memory aside", a);
-    g->v[q] = (struct view){(uint64_t)(uintptr_t)aside, OWN_VIEW, 0};
+    g->v[q] = (struct view){theirs, OWN_VIEW, 0};
     g->v[s] = (struct view){(uint64_t)(uintptr_t)hold, OWN_VIEW, 0};
     g->mixed[q] = g->mixed[s] = true;
     g->in_place = s;
+    views_for_placed(F, g);
+    cut_places(F, a, b, s);  // in its view now
+    reprotect(p, a, b);
 }
 
-struct own_arg { int s, q; };
+struct own_arg { struct pinguin_proc *p; int s, q; };
 static bool own_part(struct pinguin_family *F, uint64_t start, uint64_t end, void *arg) {
     const struct own_arg *o = arg;
-    own_region(F, start, end, o->s, o->q);
+    own_region(F, o->p, start, end, o->s, o->q);
     return true;
 }
 
@@ -1518,6 +1573,9 @@ void pinguin_family_claim(struct pinguin_proc *p, uint64_t start, uint64_t end) 
     if (!F) return;
     pthread_mutex_lock(&F->lock);
     int s = p->family_slot;
+    // p maps there now: what it unmapped there before is no longer a hole. Left as one, the family's end gave the host
+    // pages back under p's new mapping (dissolve), and a 32-bit program's memory there read as zeros.
+    fill_holes(F, start, end, s);
     // What another member placed there since it joined: each keeps its own.
     for (size_t i = 0; i < F->nplaces; i++) {
         int q = F->places[i].slot;
@@ -1527,7 +1585,7 @@ void pinguin_family_claim(struct pinguin_proc *p, uint64_t start, uint64_t end) 
         if (debug_log())
             pinguin_log(p, "family: pid %d maps over 0x%llx-0x%llx that pid %d placed", p->pid, (unsigned long long)a,
                         (unsigned long long)b, F->member[q]->pid);
-        struct own_arg o = {s, q};
+        struct own_arg o = {p, s, q};
         uncovered(F, a, b, own_part, &o);  // a region's pages are moved as the region's
         cut_places(F, a, b, q);
         i = (size_t)-1;  // the entries moved: from the start again
@@ -1541,8 +1599,16 @@ void pinguin_family_claim(struct pinguin_proc *p, uint64_t start, uint64_t end) 
                         (unsigned long long)g->start, (unsigned long long)(g->start + g->len));
         void *hold = mmap(NULL, g->len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (hold == MAP_FAILED) fatal(F, "giving a member its own view", g->start);
+        // What p placed there before the region was made is in place as well: p keeps a copy of it.
+        uint64_t mine = has_place(F, s, g->start, g->start + g->len) ? own_copy(g->start, g->len) : 0;
         pinguin_watch_forget_range(g->start, g->start + g->len);
         if (g->in_place >= 0 && !move_range(g->start, g->v[g->in_place].at, g->len)) fatal(F, "moving a view out", g->start);
+        if (mine) {
+            if (!move_range(mine, g->start, g->len)) fatal(F, "putting a member's memory in place", g->start);
+            munmap((void *)(uintptr_t)mine, g->len);
+            cut_places(F, g->start, g->start + g->len, s);
+            reprotect(p, g->start, g->start + g->len);
+        }
         g->v[s] = (struct view){(uint64_t)(uintptr_t)hold, OWN_VIEW, 0};
         g->mixed[s] = true;
         g->in_place = s;
