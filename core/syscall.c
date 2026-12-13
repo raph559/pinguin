@@ -440,6 +440,57 @@ void pinguin_thread_recent_calls(struct pinguin_thread *t, uint64_t since, char 
     }
 }
 
+// Guest return addresses: the caller's (x30), then the frame records' (x29 chain), up to n, without the pointer
+// authentication code in the top bits. Caller holds p->lock.
+static int caller_pcs(struct pinguin_proc *p, uint64_t lr, uint64_t fp, uint64_t *pcs, int n) {
+    int got = 0;
+    pcs[got++] = lr & 0xffffffffffffull;
+    for (; got < n && (fp & 7) == 0 && readable(p, fp, 16); got++) {
+        const uint64_t *rec = (const uint64_t *)(uintptr_t)fp;
+        if (!rec[1] || rec[0] <= fp) break;
+        pcs[got] = rec[1] & 0xffffffffffffull;
+        fp = rec[0];
+    }
+    return got;
+}
+
+void pinguin_note_map_call(pinguin_ctx *ctx, int is_mmap, uint64_t len) {
+    struct pinguin_thread *t = ctx->thread;
+    if (!t || (t->map_calls_seen[is_mmap]++ & 15)) return;
+    struct pinguin_proc *p = t->proc;
+    uint64_t pcs[3] = {0, 0, 0};
+    pthread_mutex_lock(&p->lock);
+    caller_pcs(p, ctx->x[30], ctx->x[29], pcs, 3);
+    // The same caller again, else a free slot, else the one seen least.
+    int slot = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!memcmp(p->map_callers[is_mmap][i].pcs, pcs, sizeof(pcs))) { slot = i; break; }
+        if (p->map_callers[is_mmap][i].calls < p->map_callers[is_mmap][slot].calls) slot = i;
+    }
+    if (memcmp(p->map_callers[is_mmap][slot].pcs, pcs, sizeof(pcs))) {
+        memcpy(p->map_callers[is_mmap][slot].pcs, pcs, sizeof(pcs));
+        p->map_callers[is_mmap][slot].calls = 0, p->map_callers[is_mmap][slot].bytes = 0;
+    }
+    p->map_callers[is_mmap][slot].calls++;
+    p->map_callers[is_mmap][slot].bytes += len;
+    pthread_mutex_unlock(&p->lock);
+}
+
+// "A < B < C" for return addresses, as module+offset where one is known.
+static void name_pcs(const uint64_t *pcs, int n, char *out, size_t cap) {
+    size_t at = 0;
+    out[0] = 0;
+    for (int i = 0; i < n && pcs[i] && at + 48 < cap; i++) {
+        char where[160];
+        if (pinguin_mm_describe_pc(pcs[i], where, sizeof(where))) {
+            const char *slash = strrchr(where, '/');
+            at += (size_t)snprintf(out + at, cap - at, "%s%s", i ? " < " : "", slash ? slash + 1 : where);
+        } else {
+            at += (size_t)snprintf(out + at, cap - at, "%s0x%llx", i ? " < " : "", (unsigned long long)pcs[i]);
+        }
+    }
+}
+
 void pinguin_thread_wait_where(struct pinguin_proc *p, struct pinguin_thread *t, char *out, size_t cap) {
     out[0] = 0;
     int nr = t->in_syscall - 1;
@@ -814,7 +865,34 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
         memset(t->sys_ns, 0, sizeof(t->sys_ns));
     }
     if (sampled) p->ipc_reports++;
+    // Who mapped and unmapped the most since the last report, then counted from zero.
+    typeof(p->map_callers) callers;
+    memcpy(callers, p->map_callers, sizeof(callers));
+    memset(p->map_callers, 0, sizeof(p->map_callers));
     pthread_mutex_unlock(&p->lock);
+    for (int kind = 0; kind < 2; kind++) {
+        int best[3] = {-1, -1, -1};
+        for (int i = 0; i < 8; i++) {
+            if (callers[kind][i].calls < 64) continue;  // a thousand calls in 10 s or more
+            for (int k = 0; k < 3; k++) {
+                if (best[k] >= 0 && callers[kind][i].calls <= callers[kind][best[k]].calls) continue;
+                memmove(&best[k + 1], &best[k], (2 - (size_t)k) * sizeof(best[0]));
+                best[k] = i;
+                break;
+            }
+        }
+        if (best[0] < 0) continue;
+        char line[900];
+        int n = snprintf(line, sizeof(line), "threads pid %d: %s most from", p->pid, kind ? "mmap" : "munmap");
+        for (int k = 0; k < 3 && best[k] >= 0 && n < (int)sizeof(line) - 200; k++) {
+            char where[300];
+            name_pcs(callers[kind][best[k]].pcs, 3, where, sizeof(where));
+            n += snprintf(line + n, sizeof(line) - (size_t)n, "%s %s (%u x, %llu MB, sampled 1 in 16)", k ? ";" : "",
+                          where, callers[kind][best[k]].calls * 16,
+                          (unsigned long long)(callers[kind][best[k]].bytes * 16 >> 20));
+        }
+        pinguin_log(p, "%s", line);
+    }
     if (elapsed) pinguin_sleep_report(p);
     if (!elapsed || all * 100 / elapsed < 5) return;  // first call, or idle
     char line[512];

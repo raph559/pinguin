@@ -1388,6 +1388,7 @@ static void mm_report(char *out, size_t cap) {
 
 SYS(mmap) {
     UNUSED_ARGS;
+    pinguin_note_map_call(ctx, 1, a1);
     struct pinguin_proc *p = PROC(ctx);
     int flags = (int)a3;
     int host_fd = -1;
@@ -1449,7 +1450,11 @@ SYS(mmap) {
     return r;
 }
 
-SYS(munmap) { UNUSED_ARGS; return pinguin_mm_unmap(PROC(ctx), a0, a1); }
+SYS(munmap) {
+    UNUSED_ARGS;
+    pinguin_note_map_call(ctx, 0, a1);
+    return pinguin_mm_unmap(PROC(ctx), a0, a1);
+}
 SYS(mprotect) { UNUSED_ARGS; return pinguin_mm_protect(PROC(ctx), a0, a1, (int)a2); }
 
 // 1/1024 of the host's address space, between 64 KiB and 512 MiB: 512 MiB with the 512 GiB iOS gives an app that may
