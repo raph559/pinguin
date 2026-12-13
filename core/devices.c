@@ -33,6 +33,10 @@ static const uint8_t axes[] = {ABS_X_L, ABS_Y_L, ABS_Z_L, ABS_RX_L, ABS_RY_L, AB
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
 struct linux_input_event { int64_t seconds, microseconds; uint16_t type, code; int32_t value; };
+// What an i386 program reads and writes (FEX passes its reads, writes and ioctls on as they are): the same with a 32-bit
+// timeval, 16 bytes, as the kernel's compat layer gives it.
+struct linux_input_event32 { int32_t seconds, microseconds; uint16_t type, code; int32_t value; };
+_Static_assert(sizeof(struct linux_input_event32) == 16, "i386 struct input_event");
 struct linux_absinfo { int32_t value, minimum, maximum, fuzz, flat, resolution; };
 // struct ff_effect (48 bytes on arm64 and x86-64: the union holds a pointer, so it starts at 16).
 struct linux_ff_effect {
@@ -46,6 +50,8 @@ struct linux_ff_effect {
     } u;
 };
 _Static_assert(sizeof(struct linux_ff_effect) == 48, "struct ff_effect");
+// On i386 the union's pointer is 4 bytes: the union still starts at 16, and the whole is 44 bytes.
+enum { FF_EFFECT32_SIZE = 44 };
 
 enum { MAX_OPEN = 16 };
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -53,7 +59,8 @@ static pinguin_native_gamepad pad;
 static int readers[MAX_OPEN];  // our end of each open of the controller, plus one; 0 is free
 // Who opened each, for the log: a program that keeps the controller open turns the app's keyboard and mouse
 // mapping off (ios/Engine/Gamepad.m).
-static struct { int pid; unsigned serial; bool used_ff; char name[48]; } reader_owner[MAX_OPEN];
+// x86_32: it was opened by a 32-bit x86 program, which reads 16-byte events.
+static struct { int pid; unsigned serial; bool used_ff, x86_32; char name[48]; } reader_owner[MAX_OPEN];
 static unsigned reader_serial;
 
 // Uploaded effects, 16 as ff-memless keeps, each owned by the open that uploaded it (its serial; 0 is free) and gone
@@ -130,9 +137,13 @@ static void send_event(uint16_t type, uint16_t code, int32_t value) {
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     struct linux_input_event event = {now.tv_sec, now.tv_nsec / 1000, type, code, value};
+    struct linux_input_event32 event32 = {(int32_t)now.tv_sec, (int32_t)(now.tv_nsec / 1000), type, code, value};
     for (int i = 0; i < MAX_OPEN; i++) {
         if (!readers[i]) continue;
-        if (send(readers[i] - 1, &event, sizeof(event), MSG_DONTWAIT) >= 0) continue;
+        bool narrow = reader_owner[i].x86_32;
+        if (send(readers[i] - 1, narrow ? (const void *)&event32 : &event, narrow ? sizeof(event32) : sizeof(event),
+                 MSG_DONTWAIT) >= 0)
+            continue;
         if (errno == EAGAIN || errno == ENOBUFS) continue;  // a reader far behind misses events
         drop_reader(i, "no longer reads");
     }
@@ -234,6 +245,7 @@ int pinguin_device_open(int device, const char *abs, int flags, struct pinguin_f
             reader_owner[slot].pid = p ? p->pid : 0;
             reader_owner[slot].serial = ++reader_serial;
             reader_owner[slot].used_ff = false;
+            reader_owner[slot].x86_32 = p && p->x86_32;
             snprintf(reader_owner[slot].name, sizeof(reader_owner[slot].name), "%s%s%s", base ? base + 1 : "?",
                      named ? ", thread " : "", named ? ctx->thread->name : "");
             pinguin_log(p, "gamepad: pid %d (%s) opened /dev/input/event0; %d reader(s)", reader_owner[slot].pid,
@@ -476,12 +488,20 @@ static long remove_effect(const struct pinguin_file *f, long id) {
 long pinguin_gamepad_write(struct pinguin_file *f, const void *buffer, size_t length) {
     (void)f;
     struct linux_input_event event;
-    if (length && length < sizeof(event)) return -PINGUIN_EINVAL;
+    struct pinguin_proc *p = current_proc();
+    size_t size = p && p->x86_32 ? sizeof(struct linux_input_event32) : sizeof(event);
+    if (length && length < size) return -PINGUIN_EINVAL;
     size_t done = 0;
     bool changed = false;
     pthread_mutex_lock(&lock);
-    for (; done + sizeof(event) <= length; done += sizeof(event)) {
-        memcpy(&event, (const uint8_t *)buffer + done, sizeof(event));
+    for (; done + size <= length; done += size) {
+        if (size == sizeof(event)) {
+            memcpy(&event, (const uint8_t *)buffer + done, sizeof(event));
+        } else {
+            struct linux_input_event32 narrow;
+            memcpy(&narrow, (const uint8_t *)buffer + done, sizeof(narrow));
+            event = (struct linux_input_event){narrow.seconds, narrow.microseconds, narrow.type, narrow.code, narrow.value};
+        }
         if (event.type != EV_FF_L) continue;  // xpad takes no other events from programs (its lights are LEDs)
         if (event.code == FF_GAIN_L) {
             if ((uint32_t)event.value <= 0xffff) gain = (uint32_t)event.value;
@@ -560,12 +580,13 @@ long pinguin_gamepad_ioctl(struct pinguin_file *f, unsigned long request, void *
         memcpy(argument, &info, size < sizeof(info) ? size : sizeof(info));
         return 0;
     }
-    if (nr == 0x80) {  // EVIOCSFF: the effect's new id is written back
-        if (size != sizeof(struct linux_ff_effect)) return -PINGUIN_EINVAL;
+    if (nr == 0x80) {  // EVIOCSFF: the effect's new id is written back; 44 bytes from an i386 program
+        if (size != sizeof(struct linux_ff_effect) && size != FF_EFFECT32_SIZE) return -PINGUIN_EINVAL;
         struct linux_ff_effect effect;
-        memcpy(&effect, argument, sizeof(effect));
+        memset(&effect, 0, sizeof(effect));
+        memcpy(&effect, argument, size);
         long r = upload_effect(f, &effect);
-        if (!r) memcpy(argument, &effect, sizeof(effect));
+        if (!r) memcpy(argument, &effect, size);
         return r;
     }
     if (nr == 0x81) return remove_effect(f, (long)(int32_t)value);  // EVIOCRMFF: the id is the argument itself

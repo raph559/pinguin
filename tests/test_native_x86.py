@@ -138,6 +138,19 @@ class X86Tests(unittest.TestCase):
         self.assertRegex(said, r"alsa32: played \d+ frames in \d+ ms \(\d+ in real time\), 0 times dry", said[-3000:])
         self.assertIn("alsa32-exit=0", said, said[-3000:])
 
+    def test_a_32_bit_program_uses_the_controller(self):
+        # A 32-bit SDL reads 16-byte input events (a 32-bit timeval) and uploads 44-byte force feedback effects, and FEX
+        # passes its reads, writes and ioctls on as they are: Tomb Raider and Garry's Mod read the 24-byte events as
+        # garbage and had no control at all. The host presses A and moves the left stick (PINGUIN_TEST_DEVICES).
+        with tempfile.TemporaryDirectory(prefix="pinguin-evdev-") as tmp:
+            said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/evdev32; echo evdev-exit=$?", b"evdev-exit=",
+                             timeout=120, host_env={"PINGUIN_TEST_DEVICES": str(Path(tmp) / "audio.raw")})
+        self.assertNotIn("FAIL", said, said[-3000:])
+        self.assertIn("evdev32: ok", said, said[-3000:])
+        self.assertIn("evdev-exit=0", said, said[-3000:])
+        self.assertRegex(said, r"\(\S+\) uploads force feedback: type 0x50, strong 40000 weak 20000, 200 ms", said[-3000:])
+        self.assertIn("rumble strong 40000 weak 20000", said, said[-3000:])
+
     def test_an_x87_mixer_keeps_its_exact_result(self):
         # An audio mixer as FMOD Ex runs on 32-bit x86 (fld, fmul, fadd, fstp per sample, 80-bit precision): Tomb
         # Raider's mixer thread took a whole core. The checksum of its mix must not change whatever FEX does to compute
