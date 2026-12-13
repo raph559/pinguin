@@ -3,6 +3,8 @@
 // SW_PARAMS, PREPARE, WRITEI_FRAMES, SYNC_PTR, STATUS, DELAY, CHANNEL_INFO, REWIND, and the control's ELEM_LIST.
 // Garry's Mod had no sound: SYNC_PTR in its 32-bit size was refused (ENOTTY), and SDL gave the device up.
 // Prints "alsa32: ok" when every request is answered as on Linux, else "alsa32: <step> <value>" for each that is not.
+// "alsa32 play" instead writes for 10 s as an ALSA program driven by poll() does (a period of 1024 frames whenever the
+// card has room for one, a buffer of 4096), and says how much was played against the clock and how often it ran dry.
 typedef unsigned int u32;
 typedef unsigned short u16;
 
@@ -102,7 +104,62 @@ static int ioctl(int fd, u32 request, void *arg, const char *step) {
     return r;
 }
 
-void start(void) {
+static u32 now_ms(void) {
+    int ts[2] = {0, 0};
+    sys(265, 1, (int)ts, 0);  // clock_gettime(CLOCK_MONOTONIC), 32-bit timespec
+    return (u32)ts[0] * 1000u + (u32)ts[1] / 1000000u;
+}
+
+// Ten seconds of periods, each written once poll() says the card has room for one.
+static void play(int fd) {
+    struct xferi32 x;
+    int xruns = 0;
+    u32 written = 0;
+    for (int i = 0; i < 4; i++) {  // the buffer filled first
+        x = (struct xferi32){0, (u32)silence, 1024};
+        if (ioctl(fd, IOC(1, 'A', 0x50, sizeof(x)), &x, "WRITEI_FRAMES") == 0) written += x.result;
+    }
+    u32 began = now_ms();
+    while (now_ms() - began < 10000) {
+        struct { int fd; short events, revents; } ready = {fd, 4, 0};  // POLLOUT
+        int r = sys(168, (int)&ready, 1, 1000);
+        if (r <= 0) {
+            report("poll", (u32)-r);
+            break;
+        }
+        x = (struct xferi32){0, (u32)silence, 1024};
+        r = sys(54, fd, (int)IOC(1, 'A', 0x50, sizeof(x)), (int)&x);
+        if (r == -32) {  // EPIPE: ran dry
+            xruns++;
+            ioctl(fd, IOC(0, 'A', 0x40, 0), 0, "PREPARE");
+            continue;
+        }
+        if (r < 0) {
+            report("WRITEI_FRAMES", (u32)-r);
+            break;
+        }
+        written += x.result;
+    }
+    u32 elapsed = now_ms() - began;
+    int delay = 0;
+    ioctl(fd, IOC(2, 'A', 0x21, 4), &delay, "DELAY");
+    u32 played = written - (u32)delay, expected = elapsed * 48;  // 48 frames a millisecond
+    out("alsa32: played ");
+    number(played);
+    out(" frames in ");
+    number(elapsed);
+    out(" ms (");
+    number(expected);
+    out(" in real time), ");
+    number((u32)xruns);
+    out(" times dry\n");
+    if (xruns) report("ran dry", (u32)xruns);
+    if (played + 2048 < expected || played > expected + 2048) report("played, not in real time", played);
+}
+
+void start(int *stack) {
+    const char *mode = stack[0] > 1 ? (const char *)stack[2] : "";
+    int playing = mode[0] == 'p';
     if (sizeof(struct hw_params32) != 604 || sizeof(struct sw_params32) != 104 || sizeof(struct status32) != 108 ||
         sizeof(struct sync_ptr32) != 132 || sizeof(struct xferi32) != 12 || sizeof(struct channel_info32) != 16)
         report("layout", 0);
@@ -133,6 +190,11 @@ void start(void) {
     sw.boundary = 4096u << 18;
     ioctl(fd, IOC(3, 'A', 0x13, sizeof(sw)), &sw, "SW_PARAMS");
     ioctl(fd, IOC(0, 'A', 0x40, 0), 0, "PREPARE");
+    if (playing) {
+        play(fd);
+        out(bad ? "alsa32: done\n" : "alsa32: ok\n");
+        sys(1, bad ? 1 : 0, 0, 0);
+    }
     struct xferi32 x = {0, (u32)silence, 1024};
     if (ioctl(fd, IOC(1, 'A', 0x50, sizeof(x)), &x, "WRITEI_FRAMES") == 0 && x.result != 1024)
         report("WRITEI_FRAMES result", (u32)x.result);
@@ -176,4 +238,6 @@ void start(void) {
     for (;;) {}
 }
 
-__asm__(".globl _start\n_start:\n\txor %ebp, %ebp\n\tand $-16, %esp\n\tcall start\n");
+// start gets the stack the kernel entered with: argc, then argv.
+__asm__(".globl _start\n_start:\n\txor %ebp, %ebp\n\tmov %esp, %eax\n\tand $-16, %esp\n\tsub $12, %esp\n\tpush %eax\n"
+        "\tcall start\n");

@@ -127,6 +127,16 @@ class X86Tests(unittest.TestCase):
         self.assertIn("alsa32: ok", said, said[-3000:])
         self.assertIn("alsa32-exit=0", said, said[-3000:])
 
+    def test_a_32_bit_alsa_writer_driven_by_poll_keeps_up(self):
+        # As Tomb Raider's streams are set (48 kHz, period 1024, buffer 4096): a period written each time poll() says
+        # the card has room for one, for 10 s. The card plays in real time and never runs dry: what the writer needs
+        # from the card (POLLOUT when a period is free, the 32-bit positions) is there. The card's clock is what is
+        # measured, against the monotonic clock, not the speed of the machine running the test.
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/alsa32 play; echo alsa32-exit=$?", b"alsa32-exit=",
+                         timeout=90)
+        self.assertRegex(said, r"alsa32: played \d+ frames in \d+ ms \(\d+ in real time\), 0 times dry", said[-3000:])
+        self.assertIn("alsa32-exit=0", said, said[-3000:])
+
     def test_x87_and_sse_arithmetic_and_extended_precision(self):
         # Compare answers, never use wall-clock time as a pass criterion.
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87math32; echo math-exit=$?",
