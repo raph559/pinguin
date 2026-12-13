@@ -1,0 +1,47 @@
+"""Processes forked without exec running side by side (core/family.c, PINGUIN_NATIVE_FAMILY=1)."""
+import unittest
+
+from native_helpers import BUILD, ROOT, build, run_guest
+
+FAMILY = {"PINGUIN_NATIVE_FAMILY": "1"}
+
+
+def install(name):
+    target = ROOT / "opt/pinguin" / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes((BUILD / "selftest" / name).read_bytes())
+    target.chmod(0o755)
+    return "/opt/pinguin/" + name
+
+
+class FamilyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build()
+
+    def test_three_children_and_a_grandchild_answer_in_turn(self):
+        # Each keeps its private memory, all see a shared page, timed waits end, a signal reaches a waiting child and
+        # every end is reaped with its status.
+        for page in ("4096", "16384"):
+            with self.subTest(page=page):
+                result = run_guest([install("famtest")], timeout=300, host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(b"famtest ok", result.stdout)
+
+    def test_a_zygote_keeps_two_renderers_answering(self):
+        # Garry's Mod's browser chain: the first renderer still answers once the second runs, and both end cleanly.
+        code = (BUILD.parent.parent / "tests/fixtures/chain.py").read_text()
+        install("chain-zygote")
+        for page in ("4096", "16384"):
+            for stop in ("0", "1"):
+                with self.subTest(page=page, stop=stop):
+                    result = run_guest(["/usr/bin/python3", "-c", code], timeout=300,
+                                       env=["CHAIN_RENDERERS=2", "CHAIN_WINDOW=1", "CHAIN_STOP=" + stop,
+                                            "CHAIN_ZYGOTE=/opt/pinguin/chain-zygote"],
+                                       host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(b"chain ok", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

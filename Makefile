@@ -23,7 +23,8 @@ VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth $
 STEAM_TOOLS := $(BUILD)/steam/renice
 
 .PHONY: all check guests gl vk steam clean
-all: $(BUILD)/pinguin-linux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork
+all: $(BUILD)/pinguin-linux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork \
+     $(BUILD)/selftest/famtest $(BUILD)/selftest/chain-zygote
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -65,6 +66,15 @@ $(BUILD)/vk/libvulkan.so.1: vk/guest_vulkan.c vk/guest_wsi.c vk/guest_wsi.h vk/g
 $(BUILD)/selftest/jitfork: selftest/jitfork.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -pthread -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -o $@ $<
+
+# Processes forked without exec, all alive at once, and Garry's Mod's zygote (tests/test_native_family.py).
+$(BUILD)/selftest/famtest: selftest/famtest.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $<
+
+$(BUILD)/selftest/chain-zygote: selftest/chain_zygote.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -pthread -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $<
 
 $(BUILD)/selftest/borrowed: selftest/borrowed.c
 	@mkdir -p $(dir $@)
