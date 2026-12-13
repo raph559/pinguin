@@ -51,5 +51,9 @@ void pinguin_family_claim(struct pinguin_proc *p, uint64_t start, uint64_t end);
 // p mapped [start, end) at a fixed address, or unmapped it.
 void pinguin_family_placed(struct pinguin_proc *p, uint64_t start, uint64_t end);
 void pinguin_family_unplaced(struct pinguin_proc *p, uint64_t start, uint64_t end);
+// p's mappings of [start, end) changed outside a family: a view kept from its last family no longer holds there.
+void pinguin_family_forget_dormant(struct pinguin_proc *p, uint64_t start, uint64_t end);
+// p execs or ends: the views kept from its last family go.
+void pinguin_family_drop_dormant(struct pinguin_proc *p);
 // Where c's byte at addr is now: in its view aside while another member's is in place (a fork writing the child's tid).
 uint64_t pinguin_family_address_in(struct pinguin_proc *c, uint64_t addr);

@@ -216,7 +216,13 @@ static void map_table_full(struct pinguin_proc *p) {
         pinguin_log(p, "pid %d: the memory region table is full (%zu entries)", p->pid, p->nmaps);
 }
 
+// What p kept in place from its last family no longer holds where its mappings change (core/family.c).
+static void forget_dormant(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    if (__atomic_load_n(&p->family_dormant, __ATOMIC_ACQUIRE)) pinguin_family_forget_dormant(p, start, end);
+}
+
 static void remove_range(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    forget_dormant(p, start, end);  // unmapped, or replaced by a new mapping (insert_range)
     size_t out = 0;
     struct pinguin_mapping split = {0};
     bool have_split = false;
@@ -1610,6 +1616,7 @@ SYS(madvise) {
     uint64_t start = pinguin_mm_low_to_host(p, a0), end = up4(start + a1), lo = 0, hi = 0;
     atomic_fetch_add_explicit(&pinguin_stats.madvise_asked, end - start, memory_order_relaxed);
     pthread_mutex_lock(&p->lock);
+    forget_dormant(p, start, end);  // fresh pages replace the view there
     // Discard changes bytes, not the guest layout. During a reply the child's writable bytes are
     // saved, including sparse holes. A non-writable range has no such copy: wait before touching it.
     if (pinguin_fork_on_turn(ctx->thread)) {

@@ -81,7 +81,7 @@ struct pinguin_family {
     size_t nholes, holes_cap;
     int files[MAX_FILES];
     int nfiles;
-    uint64_t switches, switch_ns, moves, pool_bytes, copied, forks, longest_wait_ns;
+    uint64_t switches, switch_ns, moves, pool_bytes, copied, reused, forks, longest_wait_ns;
 };
 
 static char *pool_copy(uint64_t len);
@@ -236,24 +236,26 @@ static bool copy_view(struct pinguin_family *F, struct region *g, int from, int 
 }
 
 // What the member in place wrote into its view of g: what a fork from it copies (pagemap, as copy_view reads it).
-static uint64_t written(const struct region *g) {
-    uint64_t hp = (uint64_t)getpagesize(), n = g->len / hp, chunk = 8192, bytes = 0;
+static uint64_t written_range(uint64_t start, uint64_t len) {
+    uint64_t hp = (uint64_t)getpagesize(), n = len / hp, chunk = 8192, bytes = 0;
     uint64_t *map = malloc(chunk * sizeof(*map));
     int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
     for (uint64_t i = 0; i < n && pm >= 0 && map; i += chunk) {
         uint64_t k = n - i < chunk ? n - i : chunk;
-        if (pread(pm, map, k * sizeof(*map), (off_t)((g->start / hp + i) * sizeof(*map))) != (ssize_t)(k * sizeof(*map))) {
-            bytes = g->len;
+        if (pread(pm, map, k * sizeof(*map), (off_t)((start / hp + i) * sizeof(*map))) != (ssize_t)(k * sizeof(*map))) {
+            bytes = len;
             break;
         }
         for (uint64_t j = 0; j < k; j++)
             if (((map[j] >> 63 & 1) && !(map[j] >> 61 & 1)) || (map[j] >> 62 & 1)) bytes += hp;
     }
-    if (pm < 0 || !map) bytes = g->len;
+    if (pm < 0 || !map) bytes = len;
     if (pm >= 0) close(pm);
     free(map);
     return bytes;
 }
+
+static uint64_t written(const struct region *g) { return written_range(g->start, g->len); }
 
 static struct region *add_region(struct pinguin_family *F) {
     if (F->nr == F->cap) {
@@ -268,6 +270,86 @@ static struct region *add_region(struct pinguin_family *F) {
     for (int s = 0; s < MAX_MEMBERS; s++) g->v[s].file = NO_VIEW;
     return g;
 }
+
+// The views a process kept when its family ended: private mappings of the family's files in place, which its next fork
+// gives the child a view of (the same file and the pages written since) instead of copying those ranges again. One
+// descriptor per file of the old family, shared by its entries.
+struct pinguin_dormant {
+    size_t n;
+    struct { uint64_t start, len, off; int file; } *v;  // len 0: the range changed since
+    int fds[MAX_FILES];                                  // -1: not kept, or given to the new family
+    int taken[MAX_FILES];                                // the file's index in the new family, -1 if not given yet
+};
+
+static void drop_dormant(struct pinguin_proc *p) {
+    struct pinguin_dormant *d = p->family_dormant;
+    if (!d) return;
+    for (int i = 0; i < MAX_FILES; i++)
+        if (d->fds[i] >= 0) close(d->fds[i]);
+    free(d->v);
+    free(d);
+    p->family_dormant = NULL;
+}
+
+void pinguin_family_drop_dormant(struct pinguin_proc *p) { drop_dormant(p); }
+
+void pinguin_family_forget_dormant(struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    struct pinguin_dormant *d = p->family_dormant;
+    for (size_t i = 0; d && i < d->n; i++)  // the range changed: the file and what pagemap shows no longer make it
+        if (d->v[i].len && d->v[i].start < end && start < d->v[i].start + d->v[i].len) d->v[i].len = 0;
+}
+
+static ssize_t find_dormant(const struct pinguin_proc *p, uint64_t start, uint64_t end) {
+    const struct pinguin_dormant *d = p->family_dormant;
+    for (size_t i = 0; d && i < d->n; i++)
+        if (d->v[i].len && d->v[i].start == start && d->v[i].len == end - start) return (ssize_t)i;
+    return -1;
+}
+
+// The dormant view of exactly [start, end), its file given to F: the file's index in F, -1 if none.
+static int take_dormant(struct pinguin_family *F, struct pinguin_proc *p, uint64_t start, uint64_t end, uint64_t *off) {
+    ssize_t i = find_dormant(p, start, end);
+    if (i < 0) return -1;
+    struct pinguin_dormant *d = p->family_dormant;
+    int k = d->v[i].file;
+    if (d->taken[k] < 0) {
+        if (F->nfiles == MAX_FILES || d->fds[k] < 0) return -1;
+        F->files[F->nfiles] = d->fds[k];
+        d->fds[k] = -1;
+        d->taken[k] = F->nfiles++;
+    }
+    *off = d->v[i].off;
+    d->v[i].len = 0;
+    return d->taken[k];
+}
+
+// Keeps member r's views in place as p's dormant views when its family ends (caller holds F->lock, r in place).
+static void keep_dormant(struct pinguin_family *F, int r, struct pinguin_proc *p) {
+    drop_dormant(p);
+    size_t kept = 0;
+    for (size_t i = 0; i < F->nr; i++)
+        kept += !F->r[i].pool && has(&F->r[i], r) && F->r[i].v[r].file >= 0 && !F->r[i].mixed[r];
+    if (!kept) return;
+    struct pinguin_dormant *d = calloc(1, sizeof(*d));
+    if (!d || !(d->v = calloc(kept, sizeof(*d->v)))) {
+        free(d);
+        return;
+    }
+    for (int k = 0; k < MAX_FILES; k++) d->fds[k] = d->taken[k] = -1;
+    for (size_t i = 0; i < F->nr; i++) {
+        const struct region *g = &F->r[i];
+        if (g->pool || !has(g, r) || g->v[r].file < 0 || g->mixed[r]) continue;
+        int k = g->v[r].file;
+        if (d->fds[k] < 0 && (d->fds[k] = fcntl(F->files[k], F_DUPFD_CLOEXEC, 0)) < 0) continue;
+        d->v[d->n].start = g->start;
+        d->v[d->n].len = g->len;
+        d->v[d->n].off = g->v[r].off;
+        d->v[d->n++].file = k;
+    }
+    __atomic_store_n(&p->family_dormant, d, __ATOMIC_RELEASE);  // its threads may be running
+}
+
+static bool copy_view(struct pinguin_family *F, struct region *g, int from, int to);
 
 // A range of the forking member p (slot ps) no region holds yet: into a file, p's view in place, c's (slot cs) aside.
 static bool new_region(struct pinguin_family *F, const struct pinguin_mapping *m, uint64_t start, uint64_t end, int ps,
@@ -287,6 +369,22 @@ static bool new_region(struct pinguin_family *F, const struct pinguin_mapping *m
         pool_sync(g->bytes[cs], (const char *)(uintptr_t)start, len, false);
         g->has[ps] = g->has[cs] = true;
         F->copied += len;
+        return true;
+    }
+    // Held as a view when p's last family ended and unchanged since: the child gets a view of the same file and what
+    // p wrote since; nothing is copied for the rest.
+    uint64_t reused_off = 0;
+    int reused = take_dormant(F, F->member[ps], start, end, &reused_off);
+    if (reused >= 0) {
+        void *hold = mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (hold == MAP_FAILED) { F->nr--; return false; }
+        g->v[ps] = (struct view){(uint64_t)(uintptr_t)hold, reused, reused_off};
+        if (!copy_view(F, g, ps, cs)) {
+            munmap(hold, len);
+            F->nr--;
+            return false;
+        }
+        F->reused += len;
         return true;
     }
     int file = F->nfiles ? F->nfiles - 1 : add_file(F);
@@ -453,10 +551,14 @@ static bool uncovered(struct pinguin_family *F, uint64_t start, uint64_t end,
 struct fork_arg { const struct pinguin_mapping *m; int ps, cs; };
 
 // What new_region would write for a part of m: the pages holding something of anonymous memory, all of the rest.
-struct need_arg { const struct pinguin_mapping *m; uint64_t need; };
+struct need_arg { const struct pinguin_mapping *m; uint64_t need; struct pinguin_proc *p; };
 static bool count_part(struct pinguin_family *F, uint64_t start, uint64_t end, void *arg) {
     struct need_arg *a = arg;
     (void)F;
+    if (find_dormant(a->p, start, end) >= 0) {  // a view of p's from its last family: what p wrote since
+        a->need += written_range(start, end - start);
+        return true;
+    }
     if (a->m->pool || !(a->m->flags & PINGUIN_MAP_ANONYMOUS) || a->m->viewed) {
         a->need += end - start;
         return true;
@@ -570,7 +672,7 @@ bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
         else if (!g->pool && has(g, ps)) need += written(g);
     }
     for (size_t i = 0; ok && i < nmaps; i++) {
-        struct need_arg a = {&maps[i], 0};
+        struct need_arg a = {&maps[i], 0, p};
         if (shareable(&maps[i]) && uncovered(F, maps[i].start, maps[i].end, count_part, &a)) need += a.need;
     }
     uint64_t available = pinguin_host_memory_available();
@@ -634,6 +736,7 @@ bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c) {
     }
     pthread_mutex_unlock(&F->lock);
     free(maps);
+    drop_dormant(p);  // what was not taken belongs to no view any more
     if (ok) {  // held as views from now on: a later copy reads all of it
         pthread_mutex_lock(&p->lock);
         for (size_t i = 0; i < p->nmaps; i++)
@@ -652,11 +755,14 @@ static void dissolve(struct pinguin_family *F) {
         if (F->live != r) switch_to(F, r);
         struct pinguin_proc *p = F->member[r];
         pinguin_log(p, "family: pid %d alone again after %llu forks: %llu switches in %llu ms, %llu moves, "
-                    "%llu MiB copied, %llu KiB of FEX code copied, longest wait for the memory %llu ms",
+                    "%llu MiB copied, %llu MiB of earlier views reused, %llu KiB of FEX code copied, longest wait for "
+                    "the memory %llu ms",
                     p->pid, (unsigned long long)F->forks, (unsigned long long)F->switches,
                     (unsigned long long)(F->switch_ns / 1000000), (unsigned long long)F->moves,
-                    (unsigned long long)(F->copied >> 20), (unsigned long long)(F->pool_bytes >> 10),
+                    (unsigned long long)(F->copied >> 20), (unsigned long long)(F->reused >> 20),
+                    (unsigned long long)(F->pool_bytes >> 10),
                     (unsigned long long)(F->longest_wait_ns / 1000000));
+        keep_dormant(F, r, p);
         for (size_t i = 0; i < F->nr; i++) {
             struct region *g = &F->r[i];
             if (!g->pool && has(g, r)) munmap((void *)(uintptr_t)g->v[r].at, g->len);

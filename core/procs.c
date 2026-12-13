@@ -1901,6 +1901,7 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
         ctx->thread->altstack_sp = ctx->thread->altstack_size = 0;
         release_parent(p);
         pinguin_family_leave(p);
+        pinguin_family_drop_dormant(p);  // the old image's
         p->mm_id = p->pid;  // a vfork child had its parent's memory: its own from now on
     }
     free(guest_path);
@@ -1936,6 +1937,7 @@ void pinguin_proc_on_ended(struct pinguin_proc *p) {
     pinguin_fdtable_close_all(p->fds);
     pinguin_mm_release_own(p);
     pinguin_family_leave(p);  // after: what p shared was unmapped as the family's, not as p's
+    pinguin_family_drop_dormant(p);
     pinguin_jit_release_proc(p);
     pthread_mutex_lock(&table_lock);
     struct pinguin_proc *parent = p->parent;

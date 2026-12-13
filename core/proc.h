@@ -14,6 +14,7 @@ enum { PINGUIN_PROC_RUNNING = 0, PINGUIN_PROC_FROZEN = 1, PINGUIN_PROC_ZOMBIE = 
 struct pinguin_snapshot;
 struct pinguin_timer;
 struct pinguin_family;
+struct pinguin_dormant;
 
 // A range of a frozen parent's memory held as two copy-on-write views of one file, the parent's and its fork child's:
 // whichever runs has its view at start, the other's waits at its own address (procs.c, PINGUIN_NATIVE_FORK_VIEWS).
@@ -159,6 +160,8 @@ struct pinguin_proc {
     // The processes it shares memory with after fork without exec, and its place among them (core/family.c).
     struct pinguin_family *family;
     int family_slot;
+    // The views it kept when its last family ended, with the files behind them, for its next fork (core/family.c).
+    struct pinguin_dormant *family_dormant;
     // Its memory, for private futex keys: its pid, or for a child sharing its parent's memory (vfork) the parent's.
     int mm_id;
     struct pinguin_timer *real_timer;  // setitimer(ITIMER_REAL)

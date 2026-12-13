@@ -35,6 +35,17 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(b"famprot ok", result.stdout)
 
+    def test_later_forks_see_the_parents_memory_of_the_moment(self):
+        # Each fork after the first reuses the views the last family left: writes, memory given back and memory mapped
+        # again since must all reach the next child, and a child's writes stay its own.
+        for page in ("4096", "16384"):
+            with self.subTest(page=page):
+                result = run_guest([install("famreuse")], timeout=300,
+                                   host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(b"famreuse ok", result.stdout)
+                self.assertRegex(result.stderr, rb" [1-9][0-9]* MiB of earlier views reused")
+
     def test_a_zygote_keeps_two_renderers_answering(self):
         # Garry's Mod's browser chain: the first renderer still answers once the second runs, and both end cleanly.
         code = (BUILD.parent.parent / "tests/fixtures/chain.py").read_text()
