@@ -77,6 +77,8 @@
 # its own code, from the host (b6f6aef25). On host pages smaller than 16 KiB, the guard at the end of a JIT buffer is
 # the buffer's last 16 KiB (guard4k.patch): mmap aligns a buffer to the host page only, so the last 16 KiB-aligned page
 # it touched could reach 12 KiB past its end, and PROT_NONE there took the first pages of the next mapping away.
+# fst and fstp to m32 and m64 round a zero or a normal value in the dispatcher's stub instead of calling softfloat,
+# with the bits softfloat gives under every rounding mode (e1553140d): an x87 audio mixer spent most of its time there.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -84,7 +86,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=b6f6aef25c8677f6545a3348239fb5fbc09af478
+COMMIT=e1553140d4183ea018d15e0039c7463813bfd83b
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

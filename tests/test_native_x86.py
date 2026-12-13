@@ -137,6 +137,33 @@ class X86Tests(unittest.TestCase):
         self.assertRegex(said, r"alsa32: played \d+ frames in \d+ ms \(\d+ in real time\), 0 times dry", said[-3000:])
         self.assertIn("alsa32-exit=0", said, said[-3000:])
 
+    def test_an_x87_mixer_keeps_its_exact_result(self):
+        # An audio mixer as FMOD Ex runs on 32-bit x86 (fld, fmul, fadd, fstp per sample, 80-bit precision): Tomb
+        # Raider's mixer thread took a whole core. The checksum of its mix must not change whatever FEX does to compute
+        # x87 faster; the share of a core it took is printed for comparison, not checked (this machine's speed).
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87mix32; echo mix-exit=$?", b"mix-exit=", timeout=300,
+                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+        line = next((l for l in said.splitlines() if l.startswith("x87mix32: ")), "")
+        print("\n" + line)
+        self.assertRegex(line, r"x87mix32: 32 voices, \d+ ms of audio in \d+ ms \(\d+% of a core\), sum 0x6a2ec056$",
+                         said[-3000:])
+        self.assertIn("mix-exit=0", said, said[-3000:])
+
+    def test_x87_stores_round_as_softfloat_does(self):
+        # fst and fstp to m32 and m64 of 250560 80-bit values in each rounding mode: both signs, zeros, denormals,
+        # pseudo-denormals, unnormals, infinities, NaNs, the range edges and every mantissa pattern the rounding reads.
+        # FEX rounds the common ones in its dispatcher. The stored bits must hash as SoftFloat-3e stores them (computed
+        # on the host from FEX's copy), the status words as the softfloat-only build left them, and the flags set
+        # before each store must survive it. Both with FEX's code run as it is and translated by the layer.
+        for host_env in ({"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}, {}):
+            said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87store32; echo store-exit=$?", b"store-exit=",
+                             timeout=300, host_env=host_env)
+            line = next((l for l in said.splitlines() if l.startswith("x87store32: ")), "")
+            print("\n" + line)
+            self.assertRegex(line, r"x87store32: 250560 values in \d+ ms, stored 0x0409e95f, status 0xca191c95, "
+                                   r"flags kept 1002240 of 1002240$", said[-3000:])
+            self.assertIn("store-exit=0", said, said[-3000:])
+
     def test_x87_and_sse_arithmetic_and_extended_precision(self):
         # Compare answers, never use wall-clock time as a pass criterion.
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87math32; echo math-exit=$?",
