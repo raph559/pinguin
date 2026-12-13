@@ -1,9 +1,15 @@
 """Processes forked without exec running side by side (core/family.c, PINGUIN_NATIVE_FAMILY=1)."""
+import os
 import unittest
 
 from native_helpers import BUILD, ROOT, build, run_guest
 
 FAMILY = {"PINGUIN_NATIVE_FAMILY": "1"}
+
+
+def page_sizes():
+    """Both page sizes when run on its own; in tests/matrix.py, which runs the suite once per mode, the mode's."""
+    return {"pc": ("4096",), "phone": ("16384",)}.get(os.environ.get("PINGUIN_MATRIX_MODE"), ("4096", "16384"))
 
 
 def install(name):
@@ -22,7 +28,7 @@ class FamilyTests(unittest.TestCase):
     def test_three_children_and_a_grandchild_answer_in_turn(self):
         # Each keeps its private memory, all see a shared page, timed waits end, a signal reaches a waiting child and
         # every end is reaped with its status.
-        for page in ("4096", "16384"):
+        for page in page_sizes():
             with self.subTest(page=page):
                 result = run_guest([install("famtest")], timeout=300, host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -32,14 +38,17 @@ class FamilyTests(unittest.TestCase):
         # A host page of 16 KiB holding a read-only range, a reservation and writable data: the parent opens the
         # reservation after a fork and writes there; the read-only range stays readable for both, and the child never
         # sees the parent's bytes.
-        result = run_guest([install("famprot")], timeout=120, host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": "16384"})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(b"famprot ok", result.stdout)
+        for page in page_sizes():
+            with self.subTest(page=page):
+                result = run_guest([install("famprot")], timeout=120,
+                                   host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(b"famprot ok", result.stdout)
 
     def test_later_forks_see_the_parents_memory_of_the_moment(self):
         # Each fork after the first reuses the views the last family left: writes, memory given back and memory mapped
         # again since must all reach the next child, and a child's writes stay its own.
-        for page in ("4096", "16384"):
+        for page in page_sizes():
             with self.subTest(page=page):
                 result = run_guest([install("famreuse")], timeout=300,
                                    host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
@@ -74,7 +83,7 @@ class FamilyTests(unittest.TestCase):
             "    _, st = os.waitpid(pid, 0)\n"
             "print(side, os.waitstatus_to_exitcode(st), time.monotonic() - t0 < 10)\n"
         )
-        for page in ("4096", "16384"):
+        for page in page_sizes():
             with self.subTest(page=page):
                 result = run_guest(["/usr/bin/python3", "-c", code], timeout=60,
                                    host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
@@ -90,7 +99,7 @@ class FamilyTests(unittest.TestCase):
         # Garry's Mod's browser chain: the first renderer still answers once the second runs, and both end cleanly.
         code = (BUILD.parent.parent / "tests/fixtures/chain.py").read_text()
         install("chain-zygote")
-        for page in ("4096", "16384"):
+        for page in page_sizes():
             for stop in ("0", "1"):
                 with self.subTest(page=page, stop=stop):
                     result = run_guest(["/usr/bin/python3", "-c", code], timeout=300,

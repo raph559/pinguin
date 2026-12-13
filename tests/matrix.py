@@ -33,6 +33,7 @@ SUITES = [
     "mm",          # mmap, brk, the aperture, file-backed memory: .NET, Mono, Java heaps
     "fs",          # paths, links, fd behaviour: every game's loads
     "bash",        # fork, pipes, the frozen-parent deadlock: launch scripts, crash handlers, dbus
+    "family",      # processes forked without exec side by side (PINGUIN_NATIVE_FAMILY): zygotes, renderers
     "signals",     # faults, altstacks, sigreturn: Mono/Unity GC stop-the-world, .NET
     "threads",     # clone, futex, per-thread nice
     "ipc",         # SysV and POSIX IPC: Source, Unity
@@ -48,7 +49,7 @@ SUITES = [
 
 
 def run(mode, suite):
-    env = {**os.environ, **MODES[mode]}
+    env = {**os.environ, **MODES[mode], "PINGUIN_MATRIX_MODE": mode}
     LOGS.mkdir(parents=True, exist_ok=True)
     log = LOGS / f"{mode}-{suite}.log"
     started = time.monotonic()
