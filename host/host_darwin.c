@@ -901,6 +901,25 @@ static kern_return_t region_info(mach_vm_address_t *at, mach_vm_size_t *size, vm
     return result;
 }
 
+bool pinguin_host_move_pages(uint64_t from, uint64_t to, uint64_t len) {
+    mach_vm_address_t at = to;
+    vm_prot_t cur, max;
+    if (mach_vm_remap(mach_task_self(), &at, len, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), from, false,
+                      &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS)
+        return false;
+    // Both ranges map the same pages now: a reservation over the source leaves the destination their only owner.
+    return mmap((void *)(uintptr_t)from, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED;
+}
+
+uint64_t pinguin_host_copy_pages(uint64_t from, uint64_t len) {
+    mach_vm_address_t at = 0;
+    vm_prot_t cur, max;
+    if (mach_vm_remap(mach_task_self(), &at, len, 0, VM_FLAGS_ANYWHERE, mach_task_self(), from, true, &cur, &max,
+                      VM_INHERIT_NONE) != KERN_SUCCESS)
+        return 0;
+    return at;
+}
+
 int pinguin_host_page_presence(const void *addr, size_t len, unsigned char *present) {
     if (mincore(addr, len, (char *)present)) return -1;
     for (size_t i = 0, n = len / (size_t)getpagesize(); i < n; i++)

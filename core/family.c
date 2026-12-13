@@ -107,7 +107,7 @@ bool pinguin_family_enabled(void) {
         const char *v = getenv("PINGUIN_NATIVE_FAMILY");
         enabled = v && !strcmp(v, "1");
 #ifndef __linux__
-        enabled = 0;  // the moves are Linux's mremap; Mach VM's are not written yet
+        enabled = 0;  // Darwin's moves and duplicates (host_darwin.c) are not yet proven on a device
 #endif
     }
     return enabled;
@@ -115,14 +115,10 @@ bool pinguin_family_enabled(void) {
 
 #ifdef __linux__
 static int memfd(void) { return (int)syscall(SYS_memfd_create, "pinguin-family", 1u /* MFD_CLOEXEC */); }
-static bool move_range(uint64_t from, uint64_t to, uint64_t len) {
-    return mremap((void *)(uintptr_t)from, len, len, MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP,
-                  (void *)(uintptr_t)to) != MAP_FAILED;
-}
 #else
-static int memfd(void) { return -1; }
-static bool move_range(uint64_t from, uint64_t to, uint64_t len) { (void)from; (void)to; (void)len; return false; }
+static int memfd(void) { return -1; }  // copy-on-write duplicates instead (pinguin_host_copy_pages)
 #endif
+static bool move_range(uint64_t from, uint64_t to, uint64_t len) { return pinguin_host_move_pages(from, to, len); }
 
 static int host_prot(int prot) {
     return (prot & PINGUIN_PROT_READ ? PROT_READ : 0) | (prot & PINGUIN_PROT_WRITE ? PROT_WRITE : 0) |
@@ -198,6 +194,13 @@ static uint64_t file_end(struct pinguin_family *F, int file) {
 static bool copy_view(struct pinguin_family *F, struct region *g, int from, int to) {
     const struct view *src = &g->v[from];
     uint64_t hp = (uint64_t)getpagesize();
+    // A copy-on-write duplicate of what is in place (Darwin): no file, no copy.
+    uint64_t dup = pinguin_host_copy_pages(g->start, g->len);
+    if (dup) {
+        g->v[to] = (struct view){dup, OWN_VIEW, 0};
+        g->mixed[to] = true;
+        return true;
+    }
     if (g->mixed[from] || src->file < 0) {
         // Its pages may be inaccessible to the member: readable for the copy (the member is forking, its other threads
         // stopped), then its own protections again.
@@ -456,6 +459,20 @@ static bool new_region(struct pinguin_family *F, const struct pinguin_mapping *m
         pool_sync(g->bytes[cs], (const char *)(uintptr_t)start, len, false);
         g->has[ps] = g->has[cs] = true;
         F->copied += len;
+        return true;
+    }
+    // A copy-on-write duplicate for the child (Darwin): p's memory stays in place as it is.
+    uint64_t dup = pinguin_host_copy_pages(start, len);
+    if (dup) {
+        void *hold = mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (hold == MAP_FAILED) {
+            munmap((void *)(uintptr_t)dup, len);
+            F->nr--;
+            return false;
+        }
+        g->v[ps] = (struct view){(uint64_t)(uintptr_t)hold, OWN_VIEW, 0};
+        g->v[cs] = (struct view){dup, OWN_VIEW, 0};
+        g->mixed[ps] = g->mixed[cs] = true;
         return true;
     }
     // Held as a view when p's last family ended and unchanged since: the child gets a view of the same file and what
@@ -790,7 +807,8 @@ static bool host_spans(struct pinguin_proc *p, const struct pinguin_mapping *map
     struct span *all = NULL;
     size_t nall = 0, ca = 0;
     for (size_t i = 0, j = 0; ok && (i < nother || j < nwant);) {
-        const struct span *next = j >= nwant || (i < nother && other[i].start < want[j].start) ? &other[i++] : &want[j++];
+        bool from_other = j >= nwant || (i < nother && other[i].start < want[j].start);
+        const struct span *next = from_other ? &other[i++] : &want[j++];
         ok = push_span(&all, &nall, &ca, next->start, next->end);
     }
     ok = ok && cut_spans(all, nall, *views, *nviews, common, ncommon);
@@ -1252,6 +1270,35 @@ bool pinguin_family_has_view(struct pinguin_proc *p, uint64_t start, uint64_t en
     return found;
 }
 
+// [a, b), one mapping for the members in `members` until now, becomes a region: p (slot s) keeps the mapping in place,
+// every other member gets a copy-on-write duplicate of it. false, changing nothing, where the host makes none (Linux).
+static bool open_by_duplicates(struct pinguin_family *F, struct pinguin_proc *p, int s, uint64_t a, uint64_t b,
+                               uint32_t members, int hp) {
+    uint64_t first = pinguin_host_copy_pages(a, b - a);
+    if (!first) return false;
+    struct region *g = add_region(F);
+    void *hold = g ? mmap(NULL, b - a, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
+    if (hold == MAP_FAILED) fatal(F, "giving a member a view", a);
+    g->start = a;
+    g->len = b - a;
+    g->prot = hp;
+    g->in_place = s;
+    check_bounds(F, g, "a view of shared memory made writable");
+    bool used = false;
+    for (int k = 0; k < MAX_MEMBERS; k++) {
+        if (!(members >> k & 1) || !F->member[k]) continue;
+        uint64_t at = (uint64_t)(uintptr_t)hold;
+        if (k != s) at = used ? pinguin_host_copy_pages(a, b - a) : first;
+        if (!at) fatal(F, "giving a member a view", a);
+        used |= k != s;
+        g->v[k] = (struct view){at, OWN_VIEW, 0};
+        g->mixed[k] = true;
+    }
+    if (!used) munmap((void *)(uintptr_t)first, b - a);
+    reprotect(p, a, b);
+    return true;
+}
+
 void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, bool anonymous, int old_prot) {
     struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
     if (!F) return;
@@ -1265,6 +1312,12 @@ void pinguin_family_open(struct pinguin_proc *p, uint64_t start, uint64_t end, b
         if (debug_log())
             pinguin_log(p, "family: pid %d makes shared 0x%llx-0x%llx writable: a view per member", p->pid,
                         (unsigned long long)a, (unsigned long long)b);
+        // Copy-on-write duplicates for the others where the host makes them (Darwin): p keeps the mapping in place.
+        if (open_by_duplicates(F, p, s, a, b, members, host_prot(old_prot))) {
+            if (!cut_common(F, a, b)) fatal(F, "splitting what members share", a);
+            i = (size_t)-1;
+            continue;
+        }
         // One host mapping for all until now: every member that has it gets a view of what it holds. Its pages may
         // be inaccessible (a heap's reservation): readable for the copy, which no other member can watch (p holds the
         // memory).

@@ -80,6 +80,13 @@ void pinguin_host_memory_info(uint64_t *total, uint64_t *available);
 // written holds nothing. addr and len are multiples of pinguin_host_page_size(): the answer has len / that many bytes.
 // Returns 0, or -1 where the host cannot tell.
 int pinguin_host_page_presence(const void *addr, size_t len, unsigned char *present);
+// Moves the pages of [from, from + len) to [to, to + len), replacing what was there; [from, from + len) stays mapped,
+// holding nothing. Whole host pages. false if the host refused. Linux: mremap with MREMAP_DONTUNMAP. Darwin:
+// mach_vm_remap over the destination, then a reservation over the source (core/family.c; not yet run on a device).
+bool pinguin_host_move_pages(uint64_t from, uint64_t to, uint64_t len);
+// A copy-on-write duplicate of [from, from + len), whole host pages, at a new address: the kernel's fork semantics for
+// one range. 0 where the host has none (Linux) or refused. Darwin: mach_vm_remap with copy.
+uint64_t pinguin_host_copy_pages(uint64_t from, uint64_t len);
 // The protection (PROT_* bits) the host has on the page at addr, or -1 where it cannot tell. For crash logs.
 int pinguin_host_page_protection(uint64_t addr);
 // Per-thread setup (signal stack, exception port) for host threads that run guest code.
