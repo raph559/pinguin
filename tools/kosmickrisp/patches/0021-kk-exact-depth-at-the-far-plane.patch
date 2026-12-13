@@ -1,0 +1,24 @@
+diff --git a/src/compiler/nir/nir_lower_clip_halfz.c b/src/compiler/nir/nir_lower_clip_halfz.c
+index 75420f6..5c0c980 100644
+--- a/src/compiler/nir/nir_lower_clip_halfz.c
++++ b/src/compiler/nir/nir_lower_clip_halfz.c
+@@ -84,8 +84,17 @@ lower_pos_write_dynamic(nir_builder *b, nir_intrinsic_instr *intr,
+    nir_def *w = nir_channel(b, pos, 3);
+    nir_def *c = nir_load_clip_z_coeff(b);
+ 
+-   /* Lerp. If c = 0, reduces to z. If c = 1/2, reduces to (z + w)/2 */
+-   nir_def *new_z = nir_ffma_weak(b, nir_fneg(b, z), c, nir_ffma_weak(b, w, c, z));
++   /* z + c * (w - z): c = 0 gives z, c = 1/2 gives (z + w) / 2, and both
++    * planes stay exact: z = w gives w, z = -w gives 0. The lerp
++    * -z * c + (w * c + z) rounded w * c + z, and about a third of the vertices
++    * drawn exactly at the far plane (a sky at z = w) came out just beyond it
++    * and were clipped: black triangles where the sky should be. Exact math,
++    * so that fast math does not reassociate it back.
++    */
++   const uint32_t fp_math_ctrl = b->fp_math_ctrl;
++   b->fp_math_ctrl |= nir_fp_exact;
++   nir_def *new_z = nir_fadd(b, z, nir_fmul(b, c, nir_fsub(b, w, z)));
++   b->fp_math_ctrl = fp_math_ctrl;
+    nir_src_rewrite(&intr->src[0], nir_vector_insert_imm(b, pos, new_z, 2));
+    return true;
+ }
