@@ -46,6 +46,45 @@ class FamilyTests(unittest.TestCase):
                 self.assertIn(b"famreuse ok", result.stdout)
                 self.assertRegex(result.stderr, rb" [1-9][0-9]* MiB of earlier views reused")
 
+    def test_a_circular_wait_on_a_pipe_ends_and_is_reaped(self):
+        # A real circular wait, side by side: the child reads a pipe only its parent writes, the parent waits for the
+        # child. Linux would wait for good; the engine's check for waits no thread can end breaks one of them with
+        # EDEADLK, whichever it finds first. Either way both end: the child reaped by the parent, no thread left behind.
+        code = (
+            "import errno, os, time\n"
+            "r, w = os.pipe()\n"
+            "t0 = time.monotonic()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    os.close(w)\n"
+            "    try:\n"
+            "        os._exit(99 if os.read(r, 1) == b'' else 98)\n"
+            "    except OSError as exc:\n"
+            "        os._exit(42 if exc.errno == errno.EDEADLK else 100 + exc.errno)\n"
+            "os.close(r)\n"
+            "try:\n"
+            "    _, st = os.waitpid(pid, 0)\n"
+            "    side = 'child'\n"
+            "except OSError as exc:\n"
+            "    if exc.errno != errno.EDEADLK:\n"
+            "        raise\n"
+            "    side = 'parent'\n"
+            "    os.close(w)\n"
+            "    _, st = os.waitpid(pid, 0)\n"
+            "print(side, os.waitstatus_to_exitcode(st), time.monotonic() - t0 < 10)\n"
+        )
+        for page in ("4096", "16384"):
+            with self.subTest(page=page):
+                result = run_guest(["/usr/bin/python3", "-c", code], timeout=60,
+                                   host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # The child broken: it ends with 42. The parent broken: it closes its end, the child reads the end of
+                # the pipe.
+                self.assertIn(result.stdout.strip(), (b"child 42 True", b"parent 99 True"), result.stderr)
+                self.assertIn(b"waits and no guest thread can run", result.stderr)
+                self.assertNotIn(b"threads holding the memory", result.stderr)
+                self.assertNotIn(b"without holding its memory", result.stderr)
+
     def test_a_zygote_keeps_two_renderers_answering(self):
         # Garry's Mod's browser chain: the first renderer still answers once the second runs, and both end cleanly.
         code = (BUILD.parent.parent / "tests/fixtures/chain.py").read_text()
