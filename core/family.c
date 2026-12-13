@@ -85,6 +85,7 @@ struct pinguin_family {
     int nfiles;
     uint64_t switches, switch_ns, moves, pool_bytes, copied, reused, forks, longest_wait_ns;
     uint64_t unaligned;  // regions not on whole host pages of the layer's size: a 16 KiB host cannot move those
+    uint64_t watch_ns, move_ns, prot_ns, pool_ns;  // where switches spend their time
 };
 
 static char *pool_copy(uint64_t len);
@@ -593,12 +594,11 @@ static void pool_switch(struct pinguin_family *F, struct region *g, int s) {
     g->in_place = s;
 }
 
-// Gives what member m maps in [start, end) its protection again after a move. The host moved each mapping with its own
-// protection already; qemu-user, which runs the PC's tests, gives a moved range the protection of its first page in
-// its own records and forgets which pages it write-protected for its translations. m's threads hold no memory now, so
-// none changes its mappings meanwhile.
-// Gives [start, end), whole host pages, member m's protections: each host page the union of what m maps in it, as the
-// layer does outside a family (a host with 16 KiB pages protects only whole ones). m's maps are sorted.
+// Gives [start, end), whole host pages, member m's protections again after a move: each host page the union of what m
+// maps in it, as the layer does outside a family (a host with 16 KiB pages protects only whole ones). The host moved
+// each mapping with its own protection already; qemu-user, which runs the PC's tests, gives a moved range the
+// protection of its first page in its own records. m's maps are sorted, and its threads hold no memory now, so none
+// changes them meanwhile.
 static void reprotect(const struct pinguin_proc *m, uint64_t start, uint64_t end) {
     uint64_t page = pinguin_mm_page(), pending = UINT64_MAX;  // a host page more maps may still share, and its access
     int pending_prot = 0;
@@ -630,14 +630,23 @@ static void switch_to(struct pinguin_family *F, int s) {
     for (size_t i = 0; i < F->nr; i++) {
         struct region *g = &F->r[i];
         if (g->pool) {
+            uint64_t t = now_ns();
             pool_switch(F, g, s);
+            F->pool_ns += now_ns() - t;
             continue;
         }
         if (!has(g, s) || g->in_place == s) continue;
+        uint64_t t0 = now_ns();
         pinguin_watch_forget_range(g->start, g->start + g->len);
+        uint64_t t1 = now_ns();
         if (g->in_place >= 0 && !move_range(g->start, g->v[g->in_place].at, g->len)) fatal(F, "moving a view out", g->start);
         if (!move_range(g->v[s].at, g->start, g->len)) fatal(F, "moving a view in", g->start);
+        uint64_t t2 = now_ns();
         reprotect(F->member[s], g->start, g->start + g->len);
+        uint64_t t3 = now_ns();
+        F->watch_ns += t1 - t0;
+        F->move_ns += t2 - t1;
+        F->prot_ns += t3 - t2;
         F->moves += g->in_place >= 0 ? 2 : 1;
         g->in_place = s;
     }
@@ -990,12 +999,15 @@ static void dissolve(struct pinguin_family *F) {
         struct pinguin_proc *p = F->member[r];
         pinguin_log(p, "family: pid %d alone again after %llu forks: %llu switches in %llu ms, %llu moves, "
                     "%llu MiB copied, %llu MiB of earlier views reused, %llu KiB of FEX code copied, longest wait for "
-                    "the memory %llu ms, %llu regions not on whole host pages",
+                    "the memory %llu ms, %llu regions not on whole host pages; switches spent %llu ms forgetting code "
+                    "watches, %llu ms moving, %llu ms protecting, %llu ms on FEX's code memory",
                     p->pid, (unsigned long long)F->forks, (unsigned long long)F->switches,
                     (unsigned long long)(F->switch_ns / 1000000), (unsigned long long)F->moves,
                     (unsigned long long)(F->copied >> 20), (unsigned long long)(F->reused >> 20),
                     (unsigned long long)(F->pool_bytes >> 10),
-                    (unsigned long long)(F->longest_wait_ns / 1000000), (unsigned long long)F->unaligned);
+                    (unsigned long long)(F->longest_wait_ns / 1000000), (unsigned long long)F->unaligned,
+                    (unsigned long long)(F->watch_ns / 1000000), (unsigned long long)(F->move_ns / 1000000),
+                    (unsigned long long)(F->prot_ns / 1000000), (unsigned long long)(F->pool_ns / 1000000));
         keep_dormant(F, r, p);
         for (size_t i = 0; i < F->nr; i++) {
             struct region *g = &F->r[i];
