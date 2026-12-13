@@ -17,6 +17,10 @@ bool pinguin_family_enabled(void);
 bool pinguin_family_fork(struct pinguin_proc *p, struct pinguin_proc *c);
 // p stops sharing memory with its family (exec, end): its views go. No thread of p holds the memory any more.
 void pinguin_family_leave(struct pinguin_proc *p);
+// FEX's code memory p gives back (core/jitpool.c; [start, end) where it is written, as the family exchanges it): p
+// keeps no bytes of it any longer. Returns whether p had some; *heir is a member that still has bytes there, which
+// then owns that code memory, or NULL.
+bool pinguin_family_pool_drop(struct pinguin_proc *p, uint64_t start, uint64_t end, struct pinguin_proc **heir);
 // The calling thread t needs its process's memory in place; at once when it holds it or its process has no family.
 // Never called with a lock held that a thread holding the memory may wait for.
 void pinguin_family_hold(struct pinguin_thread *t);

@@ -583,6 +583,33 @@ static uint64_t pool_sync(char *to, const char *from, uint64_t len, bool jit) {
     return written;
 }
 
+// Member s keeps no bytes of FEX's code memory g any longer; what is in place stays until another member's replace it.
+static void drop_pool_bytes(struct region *g, int s) {
+    if (g->bytes[s]) munmap(g->bytes[s], g->len);
+    g->bytes[s] = NULL;
+    g->has[s] = false;
+    if (g->in_place == s) g->in_place = -1;
+}
+
+// A member other than s that still has bytes of g, or -1.
+static int pool_heir(const struct pinguin_family *F, const struct region *g, int s) {
+    for (int k = 0; k < MAX_MEMBERS; k++)
+        if (k != s && g->has[k] && F->member[k]) return k;
+    return -1;
+}
+
+// Regions of FEX's code memory no member has bytes of: they go, their memory goes back to the layer, and code
+// memory given there later is the taker's own until a fork shares it.
+static void forget_empty_pools(struct pinguin_family *F) {
+    size_t n = 0;
+    for (size_t i = 0; i < F->nr; i++) {
+        bool kept = !F->r[i].pool;
+        for (int k = 0; k < MAX_MEMBERS && !kept; k++) kept = F->r[i].has[k];
+        if (kept) F->r[n++] = F->r[i];
+    }
+    F->nr = n;
+}
+
 static void pool_switch(struct pinguin_family *F, struct region *g, int s) {
     if (g->in_place == s || !g->has[s]) return;
     char *live = (char *)(uintptr_t)g->start;
@@ -1092,9 +1119,11 @@ void pinguin_family_leave(struct pinguin_proc *p) {
     for (size_t i = 0; i < F->nr; i++) {
         struct region *g = &F->r[i];
         if (g->pool) {
-            if (g->bytes[s]) munmap(g->bytes[s], g->len);
-            g->bytes[s] = NULL;
-            g->has[s] = false;
+            // Code memory p was given that another member still runs from its own copy stays the latter's: the
+            // layer would give it to another process, whose code the family's switches would then overwrite.
+            int k = g->has[s] ? pool_heir(F, g, s) : -1;
+            if (k >= 0) pinguin_jit_hand_over(p, g->start, g->start + g->len, F->member[k]);
+            drop_pool_bytes(g, s);
         } else if (has(g, s)) {
             munmap((void *)(uintptr_t)g->v[s].at, g->len);  // its view, or what holds its place while it is in place
             g->v[s].file = NO_VIEW;
@@ -1102,6 +1131,7 @@ void pinguin_family_leave(struct pinguin_proc *p) {
         }
         if (g->in_place == s) g->in_place = -1;  // stays until another view replaces it
     }
+    forget_empty_pools(F);
     for (size_t i = 0; i < F->ncommon; i++) F->common[i].members &= ~(1u << s);
     fill_holes(F, 0, UINT64_MAX, s);
     cut_places(F, 0, UINT64_MAX, s);
@@ -1288,6 +1318,26 @@ int pinguin_family_unmap(struct pinguin_proc *p, uint64_t start, uint64_t len) {
     pthread_mutex_unlock(&F->lock);
     free(kept);
     return theirs ? 0 : 1;
+}
+
+bool pinguin_family_pool_drop(struct pinguin_proc *p, uint64_t start, uint64_t end, struct pinguin_proc **heir) {
+    *heir = NULL;
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F) return false;
+    bool had = false;
+    pthread_mutex_lock(&F->lock);
+    int s = p->family_slot;
+    for (size_t i = 0; i < F->nr; i++) {
+        struct region *g = &F->r[i];
+        if (!g->pool || !g->has[s] || g->start >= end || start >= g->start + g->len) continue;
+        had = true;
+        drop_pool_bytes(g, s);
+        int k = pool_heir(F, g, s);
+        if (k >= 0 && !*heir) *heir = F->member[k];
+    }
+    forget_empty_pools(F);
+    pthread_mutex_unlock(&F->lock);
+    return had;
 }
 
 bool pinguin_family_place(struct pinguin_proc *p, uint64_t start, uint64_t end) {

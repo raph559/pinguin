@@ -1,5 +1,6 @@
 // FEX's code memory, given by the layer (jitpool.h).
 #include "jitpool.h"
+#include "family.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
@@ -368,15 +369,44 @@ static struct alloc take(size_t i) {
     return a;
 }
 
+static uint64_t written_at(uint64_t rx) { return (uint64_t)((int64_t)rx + delta()); }
+
+// Code memory p no longer holds that heir, a member of p's family, still runs from its own copy: heir keeps it.
+static void kept(struct pinguin_proc *p, const char *how, uint64_t rx, uint64_t size, struct pinguin_proc *heir) {
+    pinguin_log(p, "FEX code memory: pid %d %s 0x%llx, %llu KiB, which pid %d of its family still runs and keeps",
+                p->pid, how, (unsigned long long)rx, (unsigned long long)(size >> 10), heir->pid);
+}
+
 static long release(pinguin_ctx *ctx, uint64_t rx) {
     struct pinguin_proc *p = ctx->thread->proc;
     pthread_mutex_lock(&lock);
     size_t i = 0;
-    while (i < nallocs && !(allocs[i].p == p && allocs[i].rx == rx)) i++;
-    if (i == nallocs) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
+    while (i < nallocs && allocs[i].rx != rx) i++;
+    uint64_t size = i < nallocs ? allocs[i].size : 0;
+    bool mine = i < nallocs && allocs[i].p == p;
+    pthread_mutex_unlock(&lock);
+    if (!size) return -PINGUIN_EINVAL;
+    // In a family, p gives back its own bytes there: code memory another member still runs from its copy stays
+    // that member's, and a fork child's copy of its parent's code memory is given back like the parent's own.
+    struct pinguin_proc *heir = NULL;
+    bool had = pinguin_family_pool_drop(p, written_at(rx), written_at(rx) + size, &heir);
+    if (!mine && !had) return -PINGUIN_EINVAL;
+    forget(p, rx, size);
+    if (!mine) {
+        note(p, "gives back its copy of", rx, size);
+        return 0;
+    }
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < nallocs && !(allocs[i].p == p && allocs[i].rx == rx); i++) {}
+    if (i == nallocs) { pthread_mutex_unlock(&lock); return 0; }
+    if (heir) {
+        allocs[i].p = heir;
+        pthread_mutex_unlock(&lock);
+        kept(p, "gives back", rx, size, heir);
+        return 0;
+    }
     struct alloc a = take(i);
     pthread_mutex_unlock(&lock);
-    forget(p, a.rx, a.size);
     if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
     atomic_fetch_add(&returned, 1);
     note(p, "gives back", a.rx, a.size);
@@ -549,15 +579,44 @@ void pinguin_jit_release_proc(struct pinguin_proc *p) {
     }
     for (size_t i = 0; i < nallocs;) {
         if (allocs[i].p != p) { i++; continue; }
-        struct alloc a = take(i);
+        uint64_t rx = allocs[i].rx, size = allocs[i].size;
         pthread_mutex_unlock(&lock);
-        if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
-        atomic_fetch_add(&returned, 1);
-        note(p, "ends, giving back", a.rx, a.size);
+        // An exec: p is still in its family, whose other members may still run code from their copies of this.
+        struct pinguin_proc *heir = NULL;
+        pinguin_family_pool_drop(p, written_at(rx), written_at(rx) + size, &heir);
         pthread_mutex_lock(&lock);
+        for (i = 0; i < nallocs && !(allocs[i].p == p && allocs[i].rx == rx); i++) {}
+        if (i < nallocs && heir) {
+            allocs[i].p = heir;
+            pthread_mutex_unlock(&lock);
+            kept(p, "ends; it was given", rx, size, heir);
+            pthread_mutex_lock(&lock);
+        } else if (i < nallocs) {
+            struct alloc a = take(i);
+            pthread_mutex_unlock(&lock);
+            if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
+            atomic_fetch_add(&returned, 1);
+            note(p, "ends, giving back", a.rx, a.size);
+            pthread_mutex_lock(&lock);
+        }
         i = 0;
     }
     pthread_mutex_unlock(&lock);
+}
+
+void pinguin_jit_hand_over(struct pinguin_proc *from, uint64_t start, uint64_t end, struct pinguin_proc *to) {
+    enum { TOLD = 8 };
+    struct alloc moved[TOLD];
+    size_t n = 0;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < nallocs; i++) {
+        uint64_t rw = written_at(allocs[i].rx);
+        if (allocs[i].p != from || rw >= end || start >= rw + allocs[i].size) continue;
+        allocs[i].p = to;
+        if (n < TOLD) moved[n++] = allocs[i];
+    }
+    pthread_mutex_unlock(&lock);
+    for (size_t i = 0; i < n; i++) kept(from, "leaves its family with", moved[i].rx, moved[i].size, to);
 }
 
 // ---- thunks: FEX's code calling FEX's functions ----

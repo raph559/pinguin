@@ -124,6 +124,21 @@ class FamilyTests(unittest.TestCase):
                 if dual:
                     self.assertNotIn(b"(+0 bytes from where it runs)", result.stderr)
 
+    def test_code_memory_a_child_still_runs_is_given_to_no_other_process(self):
+        # The parent gives back FEX code memory its fork child still runs from its own copy, then starts a program
+        # (fork and exec) that takes code memory and runs its own code there while the parent and the child take
+        # turns. Given the child's memory, it ran the family's code (Garry's Mod's renderers on an iPad).
+        for name, dual in (("one view", {}), ("two views", {"PINGUIN_NATIVE_JIT_DUAL": "1"})):
+            for page in page_sizes():
+                with self.subTest(layout=name, page=page):
+                    pool = {"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", **dual}
+                    result = run_guest([install("famcode")], timeout=300,
+                                       host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page, **pool})
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(b"famcode ok", result.stdout)
+                    self.assertIn(b"which pid", result.stderr)  # the child kept it
+                    self.assertIn(b"ran its own code every time", result.stdout)
+
     def test_the_probe_runs_only_when_asked_and_its_failure_keeps_reply_turns(self):
         # Nothing unless asked; asked, it reports at the start of the first program. Required (as Darwin always does)
         # and failed, no family forms: the forks run in reply turns as before, and the program still works.

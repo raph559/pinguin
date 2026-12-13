@@ -24,7 +24,8 @@ STEAM_TOOLS := $(BUILD)/steam/renice
 
 .PHONY: all check guests gl vk steam clean
 all: $(BUILD)/pinguin-linux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork \
-     $(BUILD)/selftest/famtest $(BUILD)/selftest/chain-zygote $(BUILD)/selftest/famprot $(BUILD)/selftest/famreuse
+     $(BUILD)/selftest/famtest $(BUILD)/selftest/chain-zygote $(BUILD)/selftest/famprot $(BUILD)/selftest/famreuse \
+     $(BUILD)/selftest/famcode
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -77,6 +78,10 @@ $(BUILD)/selftest/famprot: selftest/famprot.c
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $<
 
 $(BUILD)/selftest/famreuse: selftest/famreuse.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $<
+
+$(BUILD)/selftest/famcode: selftest/famcode.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $<
 

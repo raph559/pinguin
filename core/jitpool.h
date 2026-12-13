@@ -50,6 +50,9 @@ void pinguin_jit_exchanged(uint64_t addr, size_t len);
 // Two chunks of the pool for the family probe (core/family.c): the first free one and the last, kept from FEX until
 // pinguin_jit_probe_give_back; where each runs (rx) and where it is written (rw), and their size. false where no pool
 // was set aside or no chunk is free.
+// Code memory pid `from` was given ([start, end) where it is written) now belongs to `to`, a member of its family
+// that still runs code from its own copy of it (core/family.c, a member leaving): no other process gets it meanwhile.
+void pinguin_jit_hand_over(struct pinguin_proc *from, uint64_t start, uint64_t end, struct pinguin_proc *to);
 bool pinguin_jit_probe_take(uint64_t rx[2], uint64_t rw[2], uint64_t *len);
 void pinguin_jit_probe_give_back(const uint64_t rx[2]);
 // Whether addr is in FEX's code memory, either view: always writable where it is written, so a fork's restore must not
