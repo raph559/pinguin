@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef MREMAP_DONTUNMAP
@@ -33,7 +34,7 @@ static long private_kib(void) {
     char line[256];
     long total = 0, v;
     while (f && fgets(line, sizeof(line), f))
-        if (sscanf(line, "Private_Dirty: %ld kB", &v) == 1 || sscanf(line, "Private_Clean: %ld kB", &v) == 1) total += v;
+        if (sscanf(line, "Anonymous: %ld kB", &v) == 1) total += v;  // copies made on write; the file's pages are not
     if (f) fclose(f);
     return total;
 }
@@ -53,6 +54,8 @@ int main(int argc, char **argv) {
     size_t written = argc > 3 ? strtoul(argv[3], NULL, 10) : 100;
     int members = argc > 4 ? atoi(argv[4]) : 3, rounds = 30;
     keep_source = argc > 5 && atoi(argv[5]) ? MREMAP_DONTUNMAP : 0;
+    // fresh: each round a process writes pages it never wrote, which measures first writes and the memory they take.
+    int fresh = argc > 6 && atoi(argv[6]);
     if (members < 2 || members > MAX_MEMBERS) return 2;
     page = (size_t)sysconf(_SC_PAGESIZE);
     size_t size = mib << 20, npages = size / page;
@@ -87,18 +90,28 @@ int main(int argc, char **argv) {
 
     // Each process writes its own mark into `written` pages, the same pages for all, between switches.
     srand(1);
-    size_t *targets = calloc(written, sizeof(*targets));
+    size_t *targets = calloc(written, sizeof(*targets)), total = regions * per_region;
+    if (fresh && (size_t)rounds * members * written > total) return 9;
     for (size_t k = 0; k < written; k++) {
-        size_t p = (size_t)rand() % (regions * per_region);
+        size_t p = (size_t)rand() % total;
         targets[k] = (p / per_region) * stride + (p % per_region) * page;
     }
+    long peak = 0;
     int running = 0, errors = 0;
     unsigned char mark[MAX_MEMBERS] = {0};
     double switch_time = 0, write_time = 0;
     long switches = 0;
     for (int r = 0; r < rounds * members; r++) {
+        // Fresh pages: what the process before wrote must not show here (it reads as the file did).
+        for (size_t k = 0; k < written && fresh && r; k++)
+            if (live[targets[k] + 8] != live[targets[k]]) errors++;
+        if (fresh)  // pages no process wrote before: round r's block of the image, spread over every region
+            for (size_t k = 0; k < written; k++) {
+                size_t p = ((size_t)r * written + k) * (total / ((size_t)rounds * members * written));
+                targets[k] = (p / per_region) * stride + (p % per_region) * page;
+            }
         // The running process finds its last marks, then writes new ones (copy on write the first time).
-        for (size_t k = 0; k < written; k++)
+        for (size_t k = 0; k < written && !fresh; k++)
             if ((unsigned char)live[targets[k] + 8] != (mark[running] ? (unsigned char)(0x80 | running << 4 | mark[running]) : (unsigned char)live[targets[k]]))
                 errors++;
         double a = now();
@@ -110,6 +123,8 @@ int main(int argc, char **argv) {
         if (move_image(live, stash[running]) || move_image(stash[next], live)) { perror("mremap"); return 6; }
         switch_time += now() - a;
         switches++;
+        long now_private = private_kib();
+        if (now_private > peak) peak = now_private;
         running = next;
     }
 
@@ -128,7 +143,9 @@ int main(int argc, char **argv) {
     if (pm < 0 || !map || pread(pm, map, entries * sizeof(*map), (off_t)((uintptr_t)from / page * 8)) != (ssize_t)(entries * sizeof(*map)))
         return 8;
     for (size_t i = 0; i < entries; i++)
-        if ((map[i] >> 63 & 1) && !(map[i] >> 61 & 1)) {  // present and not the file's page: written by `from`
+        // Written by `from`: an anonymous page in memory (present, not the file's) or swapped out. A page of the file
+        // has no entry once the system took it back, and the child maps the same file.
+        if (((map[i] >> 63 & 1) && !(map[i] >> 61 & 1)) || (map[i] >> 62 & 1)) {
             memcpy(child + i * page, from + i * page, page);
             copied++;
         }
@@ -138,13 +155,17 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < entries; i += entries / 97 + 1)
         if ((map[i] >> 63 & 1) && memcmp(child + i * page, from + i * page, page)) fork_errors++;
     long end = private_kib();
+    struct stat st;
+    long file_kib = fstat(fd, &st) ? -1 : (long)(st.st_blocks / 2);
     printf("image %zu MiB in %zu regions, %zu KiB pages, %d processes, %zu pages written by each between switches:\n",
            mib, regions, page >> 10, members, written);
     printf("  switch %.3f ms (%zu mremap calls), writes %.2f us a page on average (copy on write the first time), %s\n",
            switch_time / switches * 1e3, 2 * regions, write_time / switches / written * 1e6,
            errors ? "ISOLATION BROKEN" : "each process kept its own writes");
-    printf("  private memory: %ld MiB before, %ld MiB after fork, %ld MiB at the end (file %zu MiB, shared)\n",
-           before >> 10, after_fork >> 10, end >> 10, mib);
+    printf("  anonymous memory (copies on write): %ld MiB before, %ld MiB after fork, %ld MiB peak during the switches, %ld MiB at the end "
+           "with the extra child; the file holds %ld MiB shared by all\n",
+           before >> 10, after_fork >> 10, peak >> 10, end >> 10, file_kib >> 10);
+    if (fresh) printf("  fresh pages each round: every write above is a first write (copy on write)\n");
     printf("  fork from a process that wrote: %.3f ms, %zu pages copied (%zu KiB), %s\n", fork_time * 1e3, copied,
            copied * page >> 10, fork_errors ? "CHILD DIFFERS" : "child sees what its parent wrote");
     printf("  moves %s\n", keep_source ? "keep the range they leave mapped (MREMAP_DONTUNMAP)" : "leave the range unmapped");

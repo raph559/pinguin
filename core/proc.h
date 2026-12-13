@@ -14,7 +14,21 @@ enum { PINGUIN_PROC_RUNNING = 0, PINGUIN_PROC_FROZEN = 1, PINGUIN_PROC_ZOMBIE = 
 struct pinguin_snapshot;
 struct pinguin_timer;
 
+// A range of a frozen parent's memory held as two copy-on-write views of one file, the parent's and its fork child's:
+// whichever runs has its view at start, the other's waits at its own address (procs.c, PINGUIN_NATIVE_FORK_VIEWS).
+struct pinguin_fork_view { uint64_t start, len, parent_at, child_at; };
+struct pinguin_fork_views {
+    struct pinguin_fork_view *v;
+    size_t n, cap;
+    int fd;           // the file holding the parent's memory as it was at fork, when open
+    bool open;
+    bool child_live;  // the child's views are in place
+    uint64_t size;    // of the file
+    uint64_t copied;  // bytes written into it at fork
+};
+
 struct pinguin_fork_image {
+    struct pinguin_fork_views views;
     struct pinguin_snapshot *snapshot;           // the parent's writable memory while it is frozen
     size_t nsnapshot, snapshot_cap;
     struct pinguin_untouched *untouched;         // anonymous ranges of which only the pages holding something were saved
@@ -31,6 +45,7 @@ struct pinguin_mapping {
     bool pool;       // FEX's code memory from the layer (core/jitpool.c): never unmapped, re-protected or replaced
     uint16_t sysv;   // shmid + 1 for a SysV attachment, zero for ordinary mappings
     uint64_t shm_dev, shm_ino, shm_off;  // non-zero shm_ino for file-backed MAP_SHARED (cross-process futex key)
+    bool viewed;     // held as a fork view once (procs.c): a private mapping of a file, whose absent pages are not zero
 };
 
 struct pinguin_range { uint64_t start, end; };
@@ -121,7 +136,7 @@ struct pinguin_proc {
     bool turn_reply_ready;  // a turn thread made a reply readable for the child: the turn may end
     uint64_t turn_seq;      // counts the turns given back, so a turn thread's note belongs to the turn it saw
     // What the image exchanges of this fork cost: exchanges, bytes compared and moved, time (ns) (procs.c).
-    uint64_t swap_count, swap_compared, swap_moved, swap_ns;
+    uint64_t swap_count, swap_compared, swap_moved, swap_ns, swap_view_moves, swap_retired;
     bool turn_paused;       // a sibling forked in the turn runs: the turn's threads stay parked meanwhile
     // What the parent waits for while its fork child borrows its memory, noted as each reply turn ends: streams another
     // process can answer, by open file identity, and when a sleep or timed wait of its ends (CLOCK_MONOTONIC). Any wait

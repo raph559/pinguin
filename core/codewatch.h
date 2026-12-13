@@ -17,3 +17,7 @@ void pinguin_watch_range_changed(uint64_t start, uint64_t end, bool removed, int
 // The same for process p's memory, whichever thread calls it (one ending, whose context is gone).
 struct pinguin_proc;
 void pinguin_watch_range_changed_in(struct pinguin_proc *p, uint64_t start, uint64_t end, bool removed, int new_prot);
+// The memory at [start, end) is about to be moved away and another process's put in its place (fork views,
+// core/procs.c): what was translated from it is retired, and its watched pages are forgotten and writable again.
+// Returns the translations retired.
+uint64_t pinguin_watch_forget_range(uint64_t start, uint64_t end);

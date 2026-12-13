@@ -430,6 +430,41 @@ static bool lazy_enabled(void) {
     return enabled;
 }
 
+// Fork views (PINGUIN_NATIVE_FORK_VIEWS=1): at fork the parent's writable memory goes once into a file, and the parent and
+// the child each map it privately, so each one's writes are copied on first write and stay its own. A switch for a
+// reply turn moves one view out of the way and the other into place, page tables and all, without copying a byte; the
+// range left behind stays mapped (MREMAP_DONTUNMAP), so no address range is ever free while the views move. FEX's code
+// memory and anything that cannot be viewed keep the byte exchange.
+#ifdef __linux__
+#include <sys/syscall.h>
+#ifndef MREMAP_DONTUNMAP
+#define MREMAP_DONTUNMAP 4
+#endif
+static int view_file(void) { return (int)syscall(SYS_memfd_create, "pinguin-fork", 1u /* MFD_CLOEXEC */); }
+static bool view_move(uint64_t from, uint64_t to, uint64_t len, bool keep_source) {
+    return mremap((void *)(uintptr_t)from, len, len, MREMAP_MAYMOVE | MREMAP_FIXED | (keep_source ? MREMAP_DONTUNMAP : 0),
+                  (void *)(uintptr_t)to) != MAP_FAILED;
+}
+#else
+static int view_file(void) { return -1; }
+static bool view_move(uint64_t from, uint64_t to, uint64_t len, bool keep_source) {
+    (void)from; (void)to; (void)len; (void)keep_source;
+    return false;
+}
+#endif
+
+static bool views_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *v = getenv("PINGUIN_NATIVE_FORK_VIEWS");
+        enabled = v && !strcmp(v, "1") && !lazy_enabled();
+#ifndef __linux__
+        enabled = 0;
+#endif
+    }
+    return enabled;
+}
+
 struct pinguin_proc *pinguin_fork_turn_child(struct pinguin_proc *p) {
     if (lazy_enabled()) return NULL;  // write-protected parent pages: their faults are p's to answer
     struct pinguin_proc *found = NULL;
@@ -451,6 +486,7 @@ uint64_t pinguin_fork_saved_from(struct pinguin_proc *p, uint64_t start, uint64_
     for (size_t i = 0; i < p->saved.nsnapshot; i++)
         SAVED_FROM(p->saved.snapshot[i].start, p->saved.snapshot[i].start + p->saved.snapshot[i].len);
     for (size_t i = 0; i < p->saved.nuntouched; i++) SAVED_FROM(p->saved.untouched[i].start, p->saved.untouched[i].end);
+    for (size_t i = 0; i < p->saved.views.n; i++) SAVED_FROM(p->saved.views.v[i].start, p->saved.views.v[i].start + p->saved.views.v[i].len);
     for (size_t i = 0; i < p->nopened; i++) SAVED_FROM(p->opened[i].page, p->opened[i].page + page);
     for (size_t i = 0; i < nlazy; i++)
         if (lazy[i].owner == p) SAVED_FROM(lazy[i].start, lazy[i].end);
@@ -722,16 +758,123 @@ static bool add_untouched(struct pinguin_proc *p, uint64_t start, uint64_t end) 
 // Whether only the pages holding something need saving: anonymous memory, whose other pages read as zero.
 static bool sparse(const struct pinguin_mapping *m) { return (m->flags & PINGUIN_MAP_ANONYMOUS) && (m->prot & PINGUIN_PROT_READ); }
 
+static bool view_fits(const struct pinguin_mapping *m) {
+    return private_writable(m) && (m->prot & PINGUIN_PROT_READ) && !m->pool && !m->sysv &&
+           !pinguin_filemem_backs(m->start, m->end - m->start);
+}
+
+struct view_copy { int fd; uint64_t start, off, copied; };
+
+static bool put_run(void *context, uint64_t start, uint64_t end) {
+    struct view_copy *c = context;
+    for (uint64_t at = start; at < end;) {
+        ssize_t n = pwrite(c->fd, (const void *)(uintptr_t)at, end - at, (off_t)(c->off + (at - c->start)));
+        if (n <= 0) return false;
+        at += (uint64_t)n;
+        c->copied += (uint64_t)n;
+    }
+    return true;
+}
+
+// Puts m in the file and gives the parent and the child a view of it each, the child's in place (caller holds p->lock).
+static bool add_view(struct pinguin_proc *p, struct pinguin_mapping *m) {
+    struct pinguin_fork_views *v = &p->saved.views;
+    uint64_t len = m->end - m->start;
+    int prot = host_prot(m->prot);
+    if (!v->open) {
+        v->fd = view_file();
+        if (v->fd < 0) return false;
+        v->open = true;
+    }
+    if (v->n == v->cap) {
+        size_t cap = v->cap ? v->cap * 2 : 64;
+        struct pinguin_fork_view *grown = realloc(v->v, cap * sizeof(*grown));
+        if (!grown) return false;
+        v->v = grown;
+        v->cap = cap;
+    }
+    struct view_copy c = {v->fd, m->start, v->size, 0};
+    if (ftruncate(v->fd, (off_t)(v->size + len))) return false;
+    // Anonymous memory: only the pages holding something (a reservation of gigabytes costs nothing). A range held as
+    // a view before is a private mapping of a file, whose absent pages may hold data: all of it.
+    bool ok = sparse(m) && !m->viewed && present_runs(m->start, m->end, put_run, &c);
+    if (!ok) {
+        c.copied = 0;
+        ok = put_run(&c, m->start, m->end);
+    }
+    void *parent_at = ok ? mmap(NULL, len, prot, MAP_PRIVATE, v->fd, (off_t)v->size) : MAP_FAILED;
+    void *child_at = parent_at != MAP_FAILED ? mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
+                                             : MAP_FAILED;
+    if (child_at == MAP_FAILED) {
+        if (parent_at != MAP_FAILED) munmap(parent_at, len);
+        return false;
+    }
+    pinguin_watch_forget_range(m->start, m->end);
+    if (mmap((void *)(uintptr_t)m->start, len, prot, MAP_PRIVATE | MAP_FIXED, v->fd, (off_t)v->size) == MAP_FAILED) {
+        // MAP_FIXED may have taken the old mapping already: what it held is in the parent's view.
+        pinguin_log(p, "fork: pid %d cannot map a view at 0x%llx (%d)", p->pid, (unsigned long long)m->start, errno);
+        if (!view_move((uint64_t)(uintptr_t)parent_at, m->start, len, false)) abort();
+        munmap(child_at, len);
+        return false;
+    }
+    v->v[v->n++] = (struct pinguin_fork_view){m->start, len, (uint64_t)(uintptr_t)parent_at, (uint64_t)(uintptr_t)child_at};
+    v->size += len;
+    v->copied += c.copied;
+    v->child_live = true;
+    m->viewed = true;
+    return true;
+}
+
+// Moves the child's views out and the parent's in, or the other way. A move that fails halfway would leave a process
+// on memory that is not its own: the layer stops there.
+static void switch_views(struct pinguin_proc *p) {
+    struct pinguin_fork_views *v = &p->saved.views;
+    bool to_parent = v->child_live;
+    for (size_t i = 0; i < v->n; i++) {
+        const struct pinguin_fork_view *w = &v->v[i];
+        p->swap_retired += pinguin_watch_forget_range(w->start, w->start + w->len);
+        uint64_t out = to_parent ? w->child_at : w->parent_at, in = to_parent ? w->parent_at : w->child_at;
+        if (!view_move(w->start, out, w->len, true) || !view_move(in, w->start, w->len, true)) {
+            pinguin_log(p, "fork: pid %d: moving the views of 0x%llx-0x%llx failed (%d)", p->pid,
+                        (unsigned long long)w->start, (unsigned long long)(w->start + w->len), errno);
+            abort();
+        }
+    }
+    v->child_live = !to_parent;
+    p->swap_view_moves += 2 * v->n;
+}
+
+// The child no longer runs on the parent's memory: the parent's views go back in place for good, the rest goes.
+static void end_views(struct pinguin_proc *p) {
+    struct pinguin_fork_views *v = &p->saved.views;
+    for (size_t i = 0; i < v->n; i++) {
+        const struct pinguin_fork_view *w = &v->v[i];
+        if (v->child_live) {
+            pinguin_watch_forget_range(w->start, w->start + w->len);
+            if (!view_move(w->parent_at, w->start, w->len, false)) {
+                pinguin_log(p, "fork: pid %d: putting back 0x%llx-0x%llx failed (%d)", p->pid,
+                            (unsigned long long)w->start, (unsigned long long)(w->start + w->len), errno);
+                abort();
+            }
+        } else munmap((void *)(uintptr_t)w->parent_at, w->len);
+        munmap((void *)(uintptr_t)w->child_at, w->len);
+    }
+    if (v->open) close(v->fd);
+    free(v->v);
+    memset(v, 0, sizeof(*v));
+}
+
 static bool snapshot_parent(struct pinguin_proc *p, uint64_t sp, const struct pinguin_fork_image *outer) {
     int64_t began = now_ms();
     pthread_mutex_lock(&p->lock);
     pthread_mutex_lock(&lazy_lock);
     p->saved.nsnapshot = p->saved.nuntouched = 0;
     struct snapshot_plan plan = {.p = p, .outer = outer};
-    bool ok = true;
+    bool ok = true, views = views_enabled() && !outer;
     for (size_t i = 0; ok && i < p->nmaps; i++) {
         const struct pinguin_mapping *m = &p->maps[i];
         if (!private_writable(m)) continue;
+        if (views && view_fits(m) && add_view(p, &p->maps[i])) continue;
         if (!copied_at_once(m, sp) && nlazy < MAX_LAZY) {
             lazy[nlazy++] = (struct lazy_region){m->start, m->end, m->prot, p};
             pinguin_mprotect((void *)(uintptr_t)m->start, m->end - m->start, host_prot(m->prot & ~PINGUIN_PROT_WRITE));
@@ -771,6 +914,9 @@ static bool snapshot_parent(struct pinguin_proc *p, uint64_t sp, const struct pi
     pthread_mutex_unlock(&lazy_lock);
     pthread_mutex_unlock(&p->lock);
     p->saved.snapshot_ms = now_ms() - began;
+    if (p->saved.views.n)
+        pinguin_log(p, "fork: pid %d holds %zu ranges as views, %llu MiB written into their file, in %lld ms", p->pid,
+                    p->saved.views.n, (unsigned long long)(p->saved.views.copied >> 20), (long long)p->saved.snapshot_ms);
     return ok;
 }
 
@@ -864,6 +1010,7 @@ static void zero_what_was_empty(struct pinguin_proc *p, bool exchange) {
 static void restore_parent(struct pinguin_proc *p, bool restore_data) {
     uint64_t saved = 0, written = 0;
     int64_t began = now_ms();
+    if (p->saved.views.n || p->saved.views.open) end_views(p);
     pthread_mutex_lock(&lazy_lock);
     // Writable again first, so the saved pages can be copied back.
     for (size_t i = 0; i < nlazy; i++)
@@ -939,6 +1086,7 @@ static bool prepare_turn(struct pinguin_proc *p) {
 
 static void exchange_images(struct pinguin_proc *p) {
     uint64_t began = now_ns();
+    if (p->saved.views.n) switch_views(p);
     zero_what_was_empty(p, true);
     for (size_t i = 0; i < p->saved.nsnapshot; i++) copy_back(p, &p->saved.snapshot[i], true);
     p->swap_count++;
@@ -1421,10 +1569,12 @@ static void wait_for_child(pinguin_ctx *ctx, bool shared_vm, bool final, bool si
     pthread_mutex_unlock(&p->lock);
     if (sibling || !ctx->thread->in_fork_turn) {
         if (!sibling && p->swap_count)
-            pinguin_log(p, "fork: pid %d exchanged images %llu times: %llu MiB compared, %llu MiB moved, %llu ms", p->pid,
-                        (unsigned long long)p->swap_count, (unsigned long long)(p->swap_compared >> 20),
-                        (unsigned long long)(p->swap_moved >> 20), (unsigned long long)(p->swap_ns / 1000000));
-        if (!sibling) p->swap_count = p->swap_compared = p->swap_moved = p->swap_ns = 0;
+            pinguin_log(p, "fork: pid %d exchanged images %llu times: %llu MiB compared, %llu MiB moved, %llu view moves, "
+                        "%llu ms; %llu translations retired", p->pid, (unsigned long long)p->swap_count,
+                        (unsigned long long)(p->swap_compared >> 20), (unsigned long long)(p->swap_moved >> 20),
+                        (unsigned long long)p->swap_view_moves, (unsigned long long)(p->swap_ns / 1000000),
+                        (unsigned long long)p->swap_retired);
+        if (!sibling) p->swap_count = p->swap_compared = p->swap_moved = p->swap_ns = p->swap_view_moves = p->swap_retired = 0;
         if (!shared_vm) restore_parent(p, true);
         if (!sibling) {
             pinguin_mm_release_dropped(p);
