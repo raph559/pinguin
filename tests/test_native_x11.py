@@ -254,6 +254,84 @@ class ShownAreaTests(unittest.TestCase):
             session.wait(timeout=30)
             (ROOT / "tmp/pinguin-area-second").unlink(missing_ok=True)
 
+    def test_launcher_windows_under_matchbox(self):
+        # The window manager the app runs (matchbox-window-manager -use_titlebar no) stretches every application
+        # window to the screen, fixed-size launchers included (Tomb Raider's Feral launcher). A program that keeps
+        # drawing at its own size is shown at that size; one that draws over all it is given fills the screen. An
+        # override-redirect window stays where it is, a dialog is centred in a frame: both are shown at their size.
+        build()
+        work = Path(tempfile.mkdtemp(prefix="pinguin-launcher-"))
+        (work / "stub.c").write_text("int pinguin_native_connect_unix(const char *path) { (void)path; return -1; }\n")
+        library = work / "libxinput-host.so"
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", "-I", str(NATIVE / "include"),
+                        "-I", str(NATIVE / "core"), "-I", str(NATIVE / "host"), str(NATIVE / "core/xinput.c"),
+                        str(work / "stub.c"), "-o", str(library)], check=True)
+        xinput = C.CDLL(str(library))
+        xinput.pinguin_native_x11_shown_area.argtypes = [C.c_int] + [C.POINTER(C.c_int)] * 4
+        modes = ("own", "follow", "override", "dialog")
+        flags = [ROOT / f"tmp/pinguin-launcher-{m}" for m in modes]
+        for stale in ["tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"] + [str(f.relative_to(ROOT)) for f in flags]:
+            (ROOT / stale).unlink(missing_ok=True)
+        (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
+        (ROOT / "opt/pinguin").mkdir(parents=True, exist_ok=True)
+        (ROOT / "opt/pinguin/x11_fixed_window.py").write_bytes((NATIVE / "tests/x11_fixed_window.py").read_bytes())
+        exported = work / "X0"
+        # Each window in turn: the next once the test has seen the box of this one (its flag file).
+        script = ("while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 1; done; "
+                  "/usr/bin/matchbox-window-manager -use_titlebar no & sleep 2; " +
+                  "".join(f"/usr/bin/python3 /opt/pinguin/x11_fixed_window.py 400 300 {m} & window=$!; "
+                          f"while [ ! -e /tmp/pinguin-launcher-{m} ]; do sleep 1; done; kill $window; wait $window; "
+                          for m in modes) + "sleep 600")
+        session = pinguin_linux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+             ["/bin/sh", "-c", script]],
+            env=["DISPLAY=:0"],
+            options=["--export-unix", f"/tmp/.X11-unix/X0={exported}"])
+        output = []
+        threading.Thread(target=lambda: output.extend(session.stdout), daemon=True).start()
+
+        def area():
+            if not exported.is_socket():
+                return None
+            box = [C.c_int() for _ in range(4)]
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(str(exported))
+                found = xinput.pinguin_native_x11_shown_area(s.fileno(), *[C.byref(v) for v in box])
+            return found, tuple(v.value for v in box)
+
+        def wait_for(mode, predicate, what):
+            deadline, seen = time.monotonic() + 300, None
+            while time.monotonic() < deadline:
+                if session.poll() is not None:
+                    self.fail("the X session exited: " + b"".join(output).decode(errors="replace"))
+                said = b"".join(output)
+                if f"{mode} mapped".encode() in said:
+                    time.sleep(3)  # matchbox places it, the program draws
+                    seen = area()
+                    if seen and predicate(seen):
+                        return seen
+                time.sleep(1)
+            self.fail(f"{mode}: {what}: last {seen}; " + b"".join(output).decode(errors="replace")[-3000:])
+
+        def centred(a):
+            found, (x, y, w, h) = a
+            return found == 1 and x > 0 and y > 0 and 400 <= w <= 420 and 300 <= h <= 330
+
+        expected = {"own": (lambda a: a == (1, (0, 0, 400, 300)), "its own size, from the top-left corner"),
+                    "follow": (lambda a: a[0] == 0, "the whole screen"),
+                    "override": (lambda a: a == (1, (0, 0, 400, 300)), "where and as big as it is"),
+                    "dialog": (centred, "its frame, centred")}
+        try:
+            for mode, flag in zip(modes, flags):
+                wait_for(mode, *expected[mode])
+                flag.touch()
+        finally:
+            session.terminate()
+            session.wait(timeout=30)
+            for flag in flags:
+                flag.unlink(missing_ok=True)
+
 
 class ResizeTests(unittest.TestCase):
     """pinguin_native_x11_resize (core/xinput.c), which an app calls to change the X screen's shape, keeps the refresh

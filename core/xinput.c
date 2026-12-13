@@ -216,6 +216,78 @@ int pinguin_native_x11_window_titles(int fd, char *out, size_t cap) {
     return count;
 }
 
+// Whether a strip of a window holds one colour throughout: what is left where a program does not draw. False when the
+// strip cannot be read (not on the screen, a depth other than 24 or 32).
+static bool strip_uniform(struct close_connection *c, uint32_t window, int x, int y, int w, int h) {
+    uint32_t pixels[2048];
+    if (w <= 0 || h <= 0 || (size_t)w * (size_t)h > sizeof(pixels) / 4) return false;
+    uint32_t request[5] = {73 | (2u << 8) | (5u << 16), window, (uint32_t)(uint16_t)x | (uint32_t)(uint16_t)y << 16,
+                           (uint32_t)w | (uint32_t)h << 16, 0xffffffffu};  // GetImage, ZPixmap, all planes
+    uint8_t reply[32];
+    if (!close_query(c, request, sizeof(request), reply, pixels, sizeof(pixels))) return false;
+    if ((reply[1] != 24 && reply[1] != 32) || x11_word(reply + 4) < (uint32_t)(w * h)) return false;
+    for (int i = 1; i < w * h; i++)
+        if ((pixels[i] ^ pixels[0]) & 0xffffff) return false;
+    return true;
+}
+
+// A program's window that its window manager made larger than the program allows (WM_NORMAL_HINTS maximum: matchbox
+// stretches every application window to the screen, fixed-size launchers included) is shown at the program's size,
+// from its top-left corner, when the program left the rest undrawn (one colour just past its size). 1 with *w and *h
+// set to that size, 0 when it does not apply, -1 when the window has no size hints.
+static int drawn_at_own_size(struct close_connection *c, uint32_t window, int *w, int *h) {
+    uint32_t hints[18];
+    unsigned n = close_property(c, window, 40, 41, 32, hints, sizeof(hints));  // WM_NORMAL_HINTS, WM_SIZE_HINTS
+    if (!n) return -1;
+    if (n < 9 || !(hints[0] & 32)) return 0;  // PMaxSize
+    int max_w = (int)hints[7], max_h = (int)hints[8];
+    if (max_w <= 0 || max_h <= 0 || (max_w >= *w && max_h >= *h)) return 0;
+    int own_w = max_w < *w ? max_w : *w, own_h = max_h < *h ? max_h : *h;
+    if (own_w < *w && !strip_uniform(c, window, own_w, 0, 1, own_h)) return 0;
+    if (own_h < *h && !strip_uniform(c, window, 0, own_h, own_w, 1)) return 0;
+    *w = own_w, *h = own_h;
+    return 1;
+}
+
+static int16_t geometry_i16(const uint8_t *bytes) { return (int16_t)(bytes[0] | bytes[1] << 8); }
+static int geometry_u16(const uint8_t *bytes) { return bytes[0] | bytes[1] << 8; }
+
+// The part of a top-level window its program shows, from its GetGeometry reply: the window itself, or the program's
+// own size within it (drawn_at_own_size), for the window or for the program's window a window manager's frame holds.
+static void shown_part(struct close_connection *c, uint32_t window, const uint8_t *geometry, int *x, int *y, int *w,
+                       int *h) {
+    int border = geometry_u16(geometry + 20);
+    *x = geometry_i16(geometry + 12), *y = geometry_i16(geometry + 14);
+    *w = geometry_u16(geometry + 16) + 2 * border, *h = geometry_u16(geometry + 18) + 2 * border;
+    int own_w = geometry_u16(geometry + 16), own_h = geometry_u16(geometry + 18);
+    int found = drawn_at_own_size(c, window, &own_w, &own_h);
+    if (found > 0) {
+        *x += border, *y += border, *w = own_w, *h = own_h;
+        return;
+    }
+    if (found == 0) return;
+    // A frame: the program's window is a child that carries the hints.
+    uint32_t tree[2] = {15 | (2u << 16), window};  // QueryTree
+    uint8_t reply[32];
+    uint32_t children[64];
+    if (!close_query(c, tree, sizeof(tree), reply, children, sizeof(children))) return;
+    unsigned count = (unsigned)geometry_u16(reply + 16);
+    for (unsigned i = 0; i < count && i < 64; i++) {
+        uint32_t request[2] = {14 | (2u << 16), children[i]};  // GetGeometry
+        if (!close_query(c, request, sizeof(request), reply, NULL, 0)) continue;
+        int child_border = geometry_u16(reply + 20);
+        int child_x = geometry_i16(reply + 12), child_y = geometry_i16(reply + 14);
+        own_w = geometry_u16(reply + 16), own_h = geometry_u16(reply + 18);
+        found = drawn_at_own_size(c, children[i], &own_w, &own_h);
+        if (found < 0) continue;
+        if (found > 0) {
+            *x += border + child_x + child_border, *y += border + child_y + child_border;
+            *w = own_w, *h = own_h;
+        }
+        return;
+    }
+}
+
 int pinguin_native_x11_shown_area(int fd, int *x, int *y, int *width, int *height) {
     if (fd < 0 || !x || !y || !width || !height) return -1;
 #ifdef SO_NOSIGPIPE
@@ -249,9 +321,8 @@ int pinguin_native_x11_shown_area(int fd, int *x, int *y, int *width, int *heigh
             if (reply[0] == 0) continue;
             return -1;
         }
-        int16_t wx = (int16_t)(reply[12] | reply[13] << 8), wy = (int16_t)(reply[14] | reply[15] << 8);
-        int border = reply[20] | reply[21] << 8;
-        int ww = (reply[16] | reply[17] << 8) + 2 * border, wh = (reply[18] | reply[19] << 8) + 2 * border;
+        int wx, wy, ww, wh;
+        shown_part(&c, children[i], reply, &wx, &wy, &ww, &wh);
         // On the screen only; a window manager's 1x1 helpers and the like do not count.
         int l = wx > 0 ? wx : 0, t = wy > 0 ? wy : 0;
         int r = wx + ww < (int)screen_w ? wx + ww : (int)screen_w, b = wy + wh < (int)screen_h ? wy + wh : (int)screen_h;
