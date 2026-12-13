@@ -331,6 +331,17 @@ class VulkanTests(unittest.TestCase):
                 self.assertGreaterEqual(peak, 256 * 1024)
                 self.assertLess(peak, (256 + 2 * 64) * 1024)
 
+    def test_occlusion_queries_count_exactly_as_source_reads_them(self):
+        # Source's HDR exposure: a query per brightness bucket each frame, reused once its result is read, polled
+        # without waiting; counts that change every frame (some 0, two buckets only asking whether anything passed).
+        # A stale, zero or wrong count is what made Garry's Mod's exposure jump. With Pinguin's Mesa in the root, its
+        # query patches (0018 polls without flushing, 0019 reads single-span queries from the pool) are on this path.
+        bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
+        mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
+                "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"] if bundled else []
+        said = self.gldepth(mesa, ["exposure"], b"gldepth: exposure: ")
+        self.assertRegex(said, r"gldepth: exposure: \d+ results, 0 wrong", said[-3000:])
+
     def test_the_report_says_what_split_a_pass(self):
         # pinguin_vk_call_report (PINGUIN_TEST_VK_CALLS): a pass that starts again on what the pass before stored is
         # counted under what came between; gldepth "queries" reads a query's result in the middle of each frame.
