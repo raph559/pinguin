@@ -4,6 +4,15 @@
 // presses A and moves the left stick to 1000 (PINGUIN_TEST_DEVICES). Prints "ok ..." or "FAIL ..." for each check.
 typedef unsigned int u32;
 
+// clang fills the zeroed arrays and structures below with memset, which nothing provides without libc. The stores
+// go through a volatile pointer, which clang does not turn back into a memset call.
+void *memset(void *s, int c, unsigned n);
+void *memset(void *s, int c, unsigned n) {
+    volatile unsigned char *p = s;
+    while (n--) *p++ = (unsigned char)c;
+    return s;
+}
+
 static int sys(int n, int a, int b, int c) {
     int r;
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "b"(a), "c"(b), "d"(c) : "memory");
