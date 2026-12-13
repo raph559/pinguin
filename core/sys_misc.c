@@ -299,7 +299,26 @@ void pinguin_sleep_report(struct pinguin_proc *p) {
     p->sleeps.asked_ns = p->sleeps.slept_ns = p->sleeps.over_ns = p->sleeps.longest_over_ns = 0;
 }
 
-SYS(sched_yield) { UNUSED_ARGS; sched_yield(); return 0; }
+// A thread that yields again and again waits for another without blocking: Tomb Raider's main thread yielded 400 000
+// times a second. The host's yield returns at once when no thread of its priority waits for the core (Darwin's
+// swtch_pri), so such a thread kept a whole core, one the threads it waited for could have used. Past 32 yields within
+// a millisecond, each one sleeps 50 us instead: the core goes to whoever needs it, the thread still looks about 20
+// times a millisecond, and what it waits for is seen at most that much later.
+SYS(sched_yield) {
+    UNUSED_ARGS;
+    struct pinguin_thread *t = ctx->thread;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    uint64_t ns = (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+    if (t && ns - t->yield_since > 1000000) t->yield_since = ns, t->yields = 0;
+    if (!t || ++t->yields <= 32) {
+        sched_yield();
+    } else {
+        struct timespec nap = {0, 50000};
+        nanosleep(&nap, NULL);
+    }
+    return 0;
+}
 
 SYS(sched_getaffinity) {
     UNUSED_ARGS;
