@@ -4,6 +4,7 @@ cached runtime's libc. FEX and FEXServer come from tools/fex/build-fex.sh's cach
 root. FEXServer runs as the app runs it, a process of its own in the session."""
 import gzip
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -163,6 +164,36 @@ class X86Tests(unittest.TestCase):
             self.assertRegex(line, r"x87store32: 250560 values in \d+ ms, stored 0x0409e95f, status 0xca191c95, "
                                    r"flags kept 1002240 of 1002240$", said[-3000:])
             self.assertIn("store-exit=0", said, said[-3000:])
+
+    def test_x87_arithmetic_rounds_as_softfloat_does(self):
+        # fadd, fsub, fsubr, fmul and faddp of 42932 pairs under the twelve precision and rounding controls: every
+        # exponent difference to 70 with the halfway and sticky cases of each, cancellations, carries, zeros, denormals,
+        # unnormals, infinities, NaNs and both ends of the range. FEX computes the common ones in its dispatcher. The
+        # 80-bit results must hash as SoftFloat-3e gives them (computed on the host from FEX's copy), the status words
+        # as the softfloat-only build left them, and the flags must survive. FEX's code run as it is and translated.
+        for host_env in ({"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}, {}):
+            said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87arith32; echo arith-exit=$?", b"arith-exit=",
+                             timeout=300, host_env=host_env)
+            line = next((l for l in said.splitlines() if l.startswith("x87arith32: ")), "")
+            print("\n" + line)
+            self.assertRegex(line, r"x87arith32: 42932 pairs in \d+ ms, results 0x134d9535, status 0xd3444245, "
+                                   r"flags kept 515184 of 515184$", said[-3000:])
+            self.assertIn("arith-exit=0", said, said[-3000:])
+
+    def test_a_signal_in_x87_code_gets_the_registers_it_interrupted(self):
+        # SIGALRM every millisecond while an x87 loop mixes audio: each handler checks the stack pointer and the three
+        # registers the loop advances in its context. FEX runs most of that loop in its dispatcher's x87 code, where a
+        # signal is delivered from the CPU state in memory; with nothing written there, every context was wrong. Run as
+        # the phone runs FEX's code. (Translated by the layer, about one signal in a thousand still finds old
+        # registers, with softfloat as well: not covered here.)
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87signal32; echo signal-exit=$?", b"signal-exit=",
+                         timeout=300, host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+        line = next((l for l in said.splitlines() if l.startswith("x87signal32: ")), "")
+        print("\n" + line)
+        match = re.fullmatch(r"x87signal32: \d+ signals, (\d+) in the loop, 0 wrong, sum 0xf33c901a", line)
+        self.assertTrue(match, said[-3000:])
+        self.assertGreater(int(match[1]), 100, line)
+        self.assertIn("signal-exit=0", said, said[-3000:])
 
     def test_x87_and_sse_arithmetic_and_extended_precision(self):
         # Compare answers, never use wall-clock time as a pass criterion.
