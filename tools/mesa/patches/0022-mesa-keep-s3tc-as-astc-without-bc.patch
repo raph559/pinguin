@@ -1,0 +1,1067 @@
+mesa: keep S3TC textures as ASTC 4x4 on GPUs without BC
+
+Without S3TC in the driver, st/mesa unpacks every DXT texture to RGBA8:
+8 times the size of DXT1 and 4 times that of DXT3 and DXT5. Apple's A16
+GPU samples ASTC but not BC, so a game's textures took 2.2 GB there.
+
+When the driver takes ASTC 4x4 but not S3TC, keep DXT textures as ASTC
+4x4 instead, rewriting each block on upload
+(main/texcompress_astc_from_s3tc.c). DXT1 blocks keep their colours
+within 2 of 255 (an opaque 3-colour block using black is approximated;
+transparent texels keep the block's colour instead of black). DXT3 and
+DXT5 blocks with one alpha or one colour keep both, within 4. A block
+where both vary keeps its colours and 4 levels of its alpha, and is
+counted. MESA_PINGUIN_DXT_AS_ASTC=0 unpacks as before, =dxt1 keeps only
+DXT1 as ASTC.
+
+Every 10 s while uploads go on, Mesa logs what was kept and unpacked
+(RGTC and BPTC too), the blocks that lost precision, the time it took
+and the compressed copies kept in memory. The first three uploads of
+each format from 16x16 on are decoded back from the texture (a 256x256
+corner at most) and compared with the DXT blocks.
+
+diff --git a/src/mesa/main/texcompress_astc_from_s3tc.c b/src/mesa/main/texcompress_astc_from_s3tc.c
+new file mode 100644
+index 0000000..5203f6c
+--- /dev/null
++++ b/src/mesa/main/texcompress_astc_from_s3tc.c
+@@ -0,0 +1,644 @@
++/*
++ * S3TC (DXT1, DXT3, DXT5) blocks rewritten as ASTC 4x4 blocks, for GPUs that sample ASTC but not BC. A DXT texture
++ * is then 8 bits a texel on the GPU instead of 32 unpacked.
++ *
++ * The colours of a DXT block lie on the line between its two RGB565 colours, 0, 1/3, 2/3 and 1 of the way: an ASTC
++ * block with the two as 8-bit endpoints and 2-bit weights (0, 21, 43 and 64 of 64) gives them within 2 of 255. A
++ * DXT1 block whose first colour is not the greater picks 0, 1/2 and 1 of the way (3-level weights), and black: in a
++ * texture with alpha the black is transparent, which a second plane of weights for alpha gives (endpoints at 7
++ * bits); without alpha it is drawn black, off the line, and the block is approximated. Encoders rarely use it.
++ *
++ * DXT3 and DXT5 add alpha. A block with one alpha keeps its colours as above, with that alpha. A block with one
++ * colour keeps the alpha of a DXT5 block exactly (3-bit weights for its 8 levels, or the 6 between its endpoints).
++ * A block where both vary gets two planes of 2-bit weights: its colours as before (endpoints to 3 of 255), its alpha
++ * on 4 levels between its lowest and highest. Such blocks are counted as approximated.
++ */
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++#include "texcompress_astc_from_s3tc.h"
++
++/* T for trits t0 + 3 t1 + 9 t2 + 27 t3 + 81 t4 (ASTC integer sequence encoding). */
++static const uint8_t trit_pack[243] = {
++   0, 1, 2, 4, 5, 6, 8, 9, 10, 16, 17, 18, 20, 21, 22, 24, 25, 26, 3, 7, 11, 19, 23, 27, 12, 13, 14, 32, 33, 34,
++   36, 37, 38, 40, 41, 42, 48, 49, 50, 52, 53, 54, 56, 57, 58, 35, 39, 43, 51, 55, 59, 44, 45, 46, 64, 65, 66,
++   68, 69, 70, 72, 73, 74, 80, 81, 82, 84, 85, 86, 88, 89, 90, 67, 71, 75, 83, 87, 91, 76, 77, 78, 128, 129, 130,
++   132, 133, 134, 136, 137, 138, 144, 145, 146, 148, 149, 150, 152, 153, 154, 131, 135, 139, 147, 151, 155, 140,
++   141, 142, 160, 161, 162, 164, 165, 166, 168, 169, 170, 176, 177, 178, 180, 181, 182, 184, 185, 186, 163, 167,
++   171, 179, 183, 187, 172, 173, 174, 192, 193, 194, 196, 197, 198, 200, 201, 202, 208, 209, 210, 212, 213, 214,
++   216, 217, 218, 195, 199, 203, 211, 215, 219, 204, 205, 206, 96, 97, 98, 100, 101, 102, 104, 105, 106, 112,
++   113, 114, 116, 117, 118, 120, 121, 122, 99, 103, 107, 115, 119, 123, 108, 109, 110, 224, 225, 226, 228, 229,
++   230, 232, 233, 234, 240, 241, 242, 244, 245, 246, 248, 249, 250, 227, 231, 235, 243, 247, 251, 236, 237, 238,
++   28, 29, 30, 60, 61, 62, 92, 93, 94, 156, 157, 158, 188, 189, 190, 220, 221, 222, 31, 63, 95, 159, 191, 223,
++   124, 125, 126,
++};
++
++/* Endpoint values of the ranges of 48 (a trit and 4 bits) and 192 (a trit and 6 bits) levels: what the decoder
++ * makes of each, and the nearest for each 8-bit value. */
++static const uint8_t unquant48[48] = {
++   0, 255, 16, 239, 32, 223, 48, 207, 65, 190, 81, 174, 97, 158, 113, 142, 5, 250, 21, 234, 38, 217, 54, 201, 70,
++   185, 86, 169, 103, 152, 119, 136, 11, 244, 27, 228, 43, 212, 59, 196, 76, 179, 92, 163, 108, 147, 124, 131,
++};
++static const uint8_t quant48[256] = {
++   0, 0, 0, 16, 16, 16, 16, 16, 16, 32, 32, 32, 32, 32, 2, 2, 2, 2, 2, 18, 18, 18, 18, 18, 18, 34, 34, 34, 34, 34,
++   4, 4, 4, 4, 4, 4, 20, 20, 20, 20, 20, 36, 36, 36, 36, 36, 6, 6, 6, 6, 6, 6, 22, 22, 22, 22, 22, 38, 38, 38, 38,
++   38, 8, 8, 8, 8, 8, 8, 24, 24, 24, 24, 24, 24, 40, 40, 40, 40, 40, 10, 10, 10, 10, 10, 26, 26, 26, 26, 26, 26,
++   42, 42, 42, 42, 42, 12, 12, 12, 12, 12, 12, 28, 28, 28, 28, 28, 44, 44, 44, 44, 44, 14, 14, 14, 14, 14, 14, 30,
++   30, 30, 30, 30, 46, 46, 46, 46, 46, 46, 47, 47, 47, 47, 47, 47, 31, 31, 31, 31, 31, 15, 15, 15, 15, 15, 15, 45,
++   45, 45, 45, 45, 29, 29, 29, 29, 29, 13, 13, 13, 13, 13, 13, 43, 43, 43, 43, 43, 27, 27, 27, 27, 27, 27, 11, 11,
++   11, 11, 11, 41, 41, 41, 41, 41, 25, 25, 25, 25, 25, 25, 9, 9, 9, 9, 9, 9, 39, 39, 39, 39, 39, 23, 23, 23, 23,
++   23, 7, 7, 7, 7, 7, 7, 37, 37, 37, 37, 37, 21, 21, 21, 21, 21, 5, 5, 5, 5, 5, 5, 35, 35, 35, 35, 35, 19, 19, 19,
++   19, 19, 19, 3, 3, 3, 3, 3, 33, 33, 33, 33, 33, 17, 17, 17, 17, 17, 17, 1, 1, 1,
++};
++static const uint8_t unquant192[192] = {
++   0, 255, 4, 251, 8, 247, 12, 243, 16, 239, 20, 235, 24, 231, 28, 227, 32, 223, 36, 219, 40, 215, 44, 211, 48,
++   207, 52, 203, 56, 199, 60, 195, 64, 191, 68, 187, 72, 183, 76, 179, 80, 175, 84, 171, 88, 167, 92, 163, 96, 159,
++   100, 155, 104, 151, 108, 147, 112, 143, 116, 139, 120, 135, 124, 131, 1, 254, 5, 250, 9, 246, 13, 242, 17, 238,
++   21, 234, 25, 230, 29, 226, 33, 222, 37, 218, 41, 214, 45, 210, 49, 206, 53, 202, 57, 198, 61, 194, 65, 190, 69,
++   186, 73, 182, 77, 178, 81, 174, 85, 170, 89, 166, 93, 162, 97, 158, 101, 154, 105, 150, 109, 146, 113, 142, 117,
++   138, 121, 134, 125, 130, 2, 253, 6, 249, 10, 245, 14, 241, 18, 237, 22, 233, 26, 229, 30, 225, 34, 221, 38, 217,
++   42, 213, 46, 209, 50, 205, 54, 201, 58, 197, 62, 193, 66, 189, 70, 185, 74, 181, 78, 177, 82, 173, 86, 169, 90,
++   165, 94, 161, 98, 157, 102, 153, 106, 149, 110, 145, 114, 141, 118, 137, 122, 133, 126, 129,
++};
++static const uint8_t quant192[256] = {
++   0, 64, 128, 2, 2, 66, 130, 4, 4, 68, 132, 6, 6, 70, 134, 8, 8, 72, 136, 10, 10, 74, 138, 12, 12, 76, 140, 14,
++   14, 78, 142, 16, 16, 80, 144, 18, 18, 82, 146, 20, 20, 84, 148, 22, 22, 86, 150, 24, 24, 88, 152, 26, 26, 90,
++   154, 28, 28, 92, 156, 30, 30, 94, 158, 32, 32, 96, 160, 34, 34, 98, 162, 36, 36, 100, 164, 38, 38, 102, 166, 40,
++   40, 104, 168, 42, 42, 106, 170, 44, 44, 108, 172, 46, 46, 110, 174, 48, 48, 112, 176, 50, 50, 114, 178, 52, 52,
++   116, 180, 54, 54, 118, 182, 56, 56, 120, 184, 58, 58, 122, 186, 60, 60, 124, 188, 62, 62, 126, 190, 190, 191,
++   191, 127, 63, 63, 189, 125, 61, 61, 187, 123, 59, 59, 185, 121, 57, 57, 183, 119, 55, 55, 181, 117, 53, 53, 179,
++   115, 51, 51, 177, 113, 49, 49, 175, 111, 47, 47, 173, 109, 45, 45, 171, 107, 43, 43, 169, 105, 41, 41, 167, 103,
++   39, 39, 165, 101, 37, 37, 163, 99, 35, 35, 161, 97, 33, 33, 159, 95, 31, 31, 157, 93, 29, 29, 155, 91, 27, 27,
++   153, 89, 25, 25, 151, 87, 23, 23, 149, 85, 21, 21, 147, 83, 19, 19, 145, 81, 17, 17, 143, 79, 15, 15, 141, 77,
++   13, 13, 139, 75, 11, 11, 137, 73, 9, 9, 135, 71, 7, 7, 133, 69, 5, 5, 131, 67, 3, 3, 129, 65, 1,
++};
++
++/* The trits of 5 indices of a 3-colour block (10 bits; 0, 1, 2 are 0, 1, 1/2 of the way: trits 0, 2, 1), packed
++ * as one group, then the same with the endpoints the other way round. */
++static const uint8_t three_colour_trits[2][1024] = {
++   {
++      0, 2, 1, 0, 8, 10, 9, 8, 4, 6, 5, 4, 0, 2, 1, 0, 3, 11, 7, 3, 12, 14, 13, 12, 19, 27, 23, 19, 3, 11, 7, 3, 16,
++      18, 17, 16, 24, 26, 25, 24, 20, 22, 21, 20, 16, 18, 17, 16, 0, 2, 1, 0, 8, 10, 9, 8, 4, 6, 5, 4, 0, 2, 1, 0, 64,
++      66, 65, 64, 72, 74, 73, 72, 68, 70, 69, 68, 64, 66, 65, 64, 67, 75, 71, 67, 76, 78, 77, 76, 83, 91, 87, 83, 67,
++      75, 71, 67, 80, 82, 81, 80, 88, 90, 89, 88, 84, 86, 85, 84, 80, 82, 81, 80, 64, 66, 65, 64, 72, 74, 73, 72, 68,
++      70, 69, 68, 64, 66, 65, 64, 32, 34, 33, 32, 40, 42, 41, 40, 36, 38, 37, 36, 32, 34, 33, 32, 35, 43, 39, 35, 44,
++      46, 45, 44, 51, 59, 55, 51, 35, 43, 39, 35, 48, 50, 49, 48, 56, 58, 57, 56, 52, 54, 53, 52, 48, 50, 49, 48, 32,
++      34, 33, 32, 40, 42, 41, 40, 36, 38, 37, 36, 32, 34, 33, 32, 0, 2, 1, 0, 8, 10, 9, 8, 4, 6, 5, 4, 0, 2, 1, 0, 3,
++      11, 7, 3, 12, 14, 13, 12, 19, 27, 23, 19, 3, 11, 7, 3, 16, 18, 17, 16, 24, 26, 25, 24, 20, 22, 21, 20, 16, 18,
++      17, 16, 0, 2, 1, 0, 8, 10, 9, 8, 4, 6, 5, 4, 0, 2, 1, 0, 96, 98, 97, 96, 104, 106, 105, 104, 100, 102, 101, 100,
++      96, 98, 97, 96, 99, 107, 103, 99, 108, 110, 109, 108, 115, 123, 119, 115, 99, 107, 103, 99, 112, 114, 113, 112,
++      120, 122, 121, 120, 116, 118, 117, 116, 112, 114, 113, 112, 96, 98, 97, 96, 104, 106, 105, 104, 100, 102, 101,
++      100, 96, 98, 97, 96, 28, 30, 29, 28, 92, 94, 93, 92, 60, 62, 61, 60, 28, 30, 29, 28, 31, 95, 63, 31, 124, 126,
++      125, 124, 159, 223, 191, 159, 31, 95, 63, 31, 156, 158, 157, 156, 220, 222, 221, 220, 188, 190, 189, 188, 156,
++      158, 157, 156, 28, 30, 29, 28, 92, 94, 93, 92, 60, 62, 61, 60, 28, 30, 29, 28, 224, 226, 225, 224, 232, 234,
++      233, 232, 228, 230, 229, 228, 224, 226, 225, 224, 227, 235, 231, 227, 236, 238, 237, 236, 243, 251, 247, 243,
++      227, 235, 231, 227, 240, 242, 241, 240, 248, 250, 249, 248, 244, 246, 245, 244, 240, 242, 241, 240, 224, 226,
++      225, 224, 232, 234, 233, 232, 228, 230, 229, 228, 224, 226, 225, 224, 96, 98, 97, 96, 104, 106, 105, 104, 100,
++      102, 101, 100, 96, 98, 97, 96, 99, 107, 103, 99, 108, 110, 109, 108, 115, 123, 119, 115, 99, 107, 103, 99, 112,
++      114, 113, 112, 120, 122, 121, 120, 116, 118, 117, 116, 112, 114, 113, 112, 96, 98, 97, 96, 104, 106, 105, 104,
++      100, 102, 101, 100, 96, 98, 97, 96, 128, 130, 129, 128, 136, 138, 137, 136, 132, 134, 133, 132, 128, 130, 129,
++      128, 131, 139, 135, 131, 140, 142, 141, 140, 147, 155, 151, 147, 131, 139, 135, 131, 144, 146, 145, 144, 152,
++      154, 153, 152, 148, 150, 149, 148, 144, 146, 145, 144, 128, 130, 129, 128, 136, 138, 137, 136, 132, 134, 133,
++      132, 128, 130, 129, 128, 192, 194, 193, 192, 200, 202, 201, 200, 196, 198, 197, 196, 192, 194, 193, 192, 195,
++      203, 199, 195, 204, 206, 205, 204, 211, 219, 215, 211, 195, 203, 199, 195, 208, 210, 209, 208, 216, 218, 217,
++      216, 212, 214, 213, 212, 208, 210, 209, 208, 192, 194, 193, 192, 200, 202, 201, 200, 196, 198, 197, 196, 192,
++      194, 193, 192, 160, 162, 161, 160, 168, 170, 169, 168, 164, 166, 165, 164, 160, 162, 161, 160, 163, 171, 167,
++      163, 172, 174, 173, 172, 179, 187, 183, 179, 163, 171, 167, 163, 176, 178, 177, 176, 184, 186, 185, 184, 180,
++      182, 181, 180, 176, 178, 177, 176, 160, 162, 161, 160, 168, 170, 169, 168, 164, 166, 165, 164, 160, 162, 161,
++      160, 128, 130, 129, 128, 136, 138, 137, 136, 132, 134, 133, 132, 128, 130, 129, 128, 131, 139, 135, 131, 140,
++      142, 141, 140, 147, 155, 151, 147, 131, 139, 135, 131, 144, 146, 145, 144, 152, 154, 153, 152, 148, 150, 149,
++      148, 144, 146, 145, 144, 128, 130, 129, 128, 136, 138, 137, 136, 132, 134, 133, 132, 128, 130, 129, 128, 0, 2,
++      1, 0, 8, 10, 9, 8, 4, 6, 5, 4, 0, 2, 1, 0, 3, 11, 7, 3, 12, 14, 13, 12, 19, 27, 23, 19, 3, 11, 7, 3, 16, 18, 17,
++      16, 24, 26, 25, 24, 20, 22, 21, 20, 16, 18, 17, 16, 0, 2, 1, 0, 8, 10, 9, 8, 4, 6, 5, 4, 0, 2, 1, 0, 64, 66, 65,
++      64, 72, 74, 73, 72, 68, 70, 69, 68, 64, 66, 65, 64, 67, 75, 71, 67, 76, 78, 77, 76, 83, 91, 87, 83, 67, 75, 71,
++      67, 80, 82, 81, 80, 88, 90, 89, 88, 84, 86, 85, 84, 80, 82, 81, 80, 64, 66, 65, 64, 72, 74, 73, 72, 68, 70, 69,
++      68, 64, 66, 65, 64, 32, 34, 33, 32, 40, 42, 41, 40, 36, 38, 37, 36, 32, 34, 33, 32, 35, 43, 39, 35, 44, 46, 45,
++      44, 51, 59, 55, 51, 35, 43, 39, 35, 48, 50, 49, 48, 56, 58, 57, 56, 52, 54, 53, 52, 48, 50, 49, 48, 32, 34, 33,
++      32, 40, 42, 41, 40, 36, 38, 37, 36, 32, 34, 33, 32, 0, 2, 1, 0, 8, 10, 9, 8, 4, 6, 5, 4, 0, 2, 1, 0, 3, 11, 7,
++      3, 12, 14, 13, 12, 19, 27, 23, 19, 3, 11, 7, 3, 16, 18, 17, 16, 24, 26, 25, 24, 20, 22, 21, 20, 16, 18, 17, 16,
++      0, 2, 1, 0, 8, 10, 9, 8, 4, 6, 5, 4, 0, 2, 1, 0
++   },
++   {
++      126, 124, 125, 126, 95, 31, 63, 95, 223, 159, 191, 223, 126, 124, 125, 126, 94, 92, 93, 94, 30, 28, 29, 30, 62,
++      60, 61, 62, 94, 92, 93, 94, 222, 220, 221, 222, 158, 156, 157, 158, 190, 188, 189, 190, 222, 220, 221, 222, 126,
++      124, 125, 126, 95, 31, 63, 95, 223, 159, 191, 223, 126, 124, 125, 126, 110, 108, 109, 110, 107, 99, 103, 107,
++      123, 115, 119, 123, 110, 108, 109, 110, 106, 104, 105, 106, 98, 96, 97, 98, 102, 100, 101, 102, 106, 104, 105,
++      106, 122, 120, 121, 122, 114, 112, 113, 114, 118, 116, 117, 118, 122, 120, 121, 122, 110, 108, 109, 110, 107,
++      99, 103, 107, 123, 115, 119, 123, 110, 108, 109, 110, 238, 236, 237, 238, 235, 227, 231, 235, 251, 243, 247,
++      251, 238, 236, 237, 238, 234, 232, 233, 234, 226, 224, 225, 226, 230, 228, 229, 230, 234, 232, 233, 234, 250,
++      248, 249, 250, 242, 240, 241, 242, 246, 244, 245, 246, 250, 248, 249, 250, 238, 236, 237, 238, 235, 227, 231,
++      235, 251, 243, 247, 251, 238, 236, 237, 238, 126, 124, 125, 126, 95, 31, 63, 95, 223, 159, 191, 223, 126, 124,
++      125, 126, 94, 92, 93, 94, 30, 28, 29, 30, 62, 60, 61, 62, 94, 92, 93, 94, 222, 220, 221, 222, 158, 156, 157,
++      158, 190, 188, 189, 190, 222, 220, 221, 222, 126, 124, 125, 126, 95, 31, 63, 95, 223, 159, 191, 223, 126, 124,
++      125, 126, 78, 76, 77, 78, 75, 67, 71, 75, 91, 83, 87, 91, 78, 76, 77, 78, 74, 72, 73, 74, 66, 64, 65, 66, 70,
++      68, 69, 70, 74, 72, 73, 74, 90, 88, 89, 90, 82, 80, 81, 82, 86, 84, 85, 86, 90, 88, 89, 90, 78, 76, 77, 78, 75,
++      67, 71, 75, 91, 83, 87, 91, 78, 76, 77, 78, 14, 12, 13, 14, 11, 3, 7, 11, 27, 19, 23, 27, 14, 12, 13, 14, 10, 8,
++      9, 10, 2, 0, 1, 2, 6, 4, 5, 6, 10, 8, 9, 10, 26, 24, 25, 26, 18, 16, 17, 18, 22, 20, 21, 22, 26, 24, 25, 26, 14,
++      12, 13, 14, 11, 3, 7, 11, 27, 19, 23, 27, 14, 12, 13, 14, 46, 44, 45, 46, 43, 35, 39, 43, 59, 51, 55, 59, 46,
++      44, 45, 46, 42, 40, 41, 42, 34, 32, 33, 34, 38, 36, 37, 38, 42, 40, 41, 42, 58, 56, 57, 58, 50, 48, 49, 50, 54,
++      52, 53, 54, 58, 56, 57, 58, 46, 44, 45, 46, 43, 35, 39, 43, 59, 51, 55, 59, 46, 44, 45, 46, 78, 76, 77, 78, 75,
++      67, 71, 75, 91, 83, 87, 91, 78, 76, 77, 78, 74, 72, 73, 74, 66, 64, 65, 66, 70, 68, 69, 70, 74, 72, 73, 74, 90,
++      88, 89, 90, 82, 80, 81, 82, 86, 84, 85, 86, 90, 88, 89, 90, 78, 76, 77, 78, 75, 67, 71, 75, 91, 83, 87, 91, 78,
++      76, 77, 78, 206, 204, 205, 206, 203, 195, 199, 203, 219, 211, 215, 219, 206, 204, 205, 206, 202, 200, 201, 202,
++      194, 192, 193, 194, 198, 196, 197, 198, 202, 200, 201, 202, 218, 216, 217, 218, 210, 208, 209, 210, 214, 212,
++      213, 214, 218, 216, 217, 218, 206, 204, 205, 206, 203, 195, 199, 203, 219, 211, 215, 219, 206, 204, 205, 206,
++      142, 140, 141, 142, 139, 131, 135, 139, 155, 147, 151, 155, 142, 140, 141, 142, 138, 136, 137, 138, 130, 128,
++      129, 130, 134, 132, 133, 134, 138, 136, 137, 138, 154, 152, 153, 154, 146, 144, 145, 146, 150, 148, 149, 150,
++      154, 152, 153, 154, 142, 140, 141, 142, 139, 131, 135, 139, 155, 147, 151, 155, 142, 140, 141, 142, 174, 172,
++      173, 174, 171, 163, 167, 171, 187, 179, 183, 187, 174, 172, 173, 174, 170, 168, 169, 170, 162, 160, 161, 162,
++      166, 164, 165, 166, 170, 168, 169, 170, 186, 184, 185, 186, 178, 176, 177, 178, 182, 180, 181, 182, 186, 184,
++      185, 186, 174, 172, 173, 174, 171, 163, 167, 171, 187, 179, 183, 187, 174, 172, 173, 174, 206, 204, 205, 206,
++      203, 195, 199, 203, 219, 211, 215, 219, 206, 204, 205, 206, 202, 200, 201, 202, 194, 192, 193, 194, 198, 196,
++      197, 198, 202, 200, 201, 202, 218, 216, 217, 218, 210, 208, 209, 210, 214, 212, 213, 214, 218, 216, 217, 218,
++      206, 204, 205, 206, 203, 195, 199, 203, 219, 211, 215, 219, 206, 204, 205, 206, 126, 124, 125, 126, 95, 31, 63,
++      95, 223, 159, 191, 223, 126, 124, 125, 126, 94, 92, 93, 94, 30, 28, 29, 30, 62, 60, 61, 62, 94, 92, 93, 94, 222,
++      220, 221, 222, 158, 156, 157, 158, 190, 188, 189, 190, 222, 220, 221, 222, 126, 124, 125, 126, 95, 31, 63, 95,
++      223, 159, 191, 223, 126, 124, 125, 126, 110, 108, 109, 110, 107, 99, 103, 107, 123, 115, 119, 123, 110, 108,
++      109, 110, 106, 104, 105, 106, 98, 96, 97, 98, 102, 100, 101, 102, 106, 104, 105, 106, 122, 120, 121, 122, 114,
++      112, 113, 114, 118, 116, 117, 118, 122, 120, 121, 122, 110, 108, 109, 110, 107, 99, 103, 107, 123, 115, 119,
++      123, 110, 108, 109, 110, 238, 236, 237, 238, 235, 227, 231, 235, 251, 243, 247, 251, 238, 236, 237, 238, 234,
++      232, 233, 234, 226, 224, 225, 226, 230, 228, 229, 230, 234, 232, 233, 234, 250, 248, 249, 250, 242, 240, 241,
++      242, 246, 244, 245, 246, 250, 248, 249, 250, 238, 236, 237, 238, 235, 227, 231, 235, 251, 243, 247, 251, 238,
++      236, 237, 238, 126, 124, 125, 126, 95, 31, 63, 95, 223, 159, 191, 223, 126, 124, 125, 126, 94, 92, 93, 94, 30,
++      28, 29, 30, 62, 60, 61, 62, 94, 92, 93, 94, 222, 220, 221, 222, 158, 156, 157, 158, 190, 188, 189, 190, 222,
++      220, 221, 222, 126, 124, 125, 126, 95, 31, 63, 95, 223, 159, 191, 223, 126, 124, 125, 126
++   },
++};
++
++/* Block modes for a 4x4 weight grid (bits 6:5 = 2, 8:7 = 0, 3:2 = 0) and a weight range R (bits 4, 1, 0). */
++#define MODE_4X4(r) (2u << 5 | ((r) & 1u) << 4 | ((r) >> 2 & 1u) << 1 | ((r) >> 1 & 1u) | ((r) >> 3 & 1u) << 9)
++#define RANGE_3 3u   /* 0, 32, 64 */
++#define RANGE_4 4u   /* 0, 21, 43, 64 */
++#define RANGE_6 6u   /* 0, 64, 12, 52, 25, 39 by value */
++#define RANGE_8 7u   /* 0, 9, 18, 27, 37, 46, 55, 64 */
++#define RANGE_16 (4u | 8u) /* high precision, R = 4: 0, 4, 8, 12, 17, 21, 25, 29, 35, 39, 43, 47, 52, 56, 60, 64 */
++#define DUAL_PLANE (1u << 10)
++#define CEM_RGB 8u
++#define CEM_RGBA 12u
++#define HEADER(mode, cem) ((uint64_t)(mode) | (uint64_t)(cem) << 13)
++
++struct block {
++   uint64_t lo, hi;
++};
++
++/* A bit stream of at most 64 bits, least significant first. */
++struct stream {
++   uint64_t bits;
++   unsigned count;
++};
++
++static inline void
++add(struct stream *s, unsigned count, uint64_t value)
++{
++   if (count)
++      s->bits |= value << s->count;
++   s->count += count;
++}
++
++/* count values of a range of 3 << m levels: trits t, m low bits each in b. */
++static void
++add_trits(struct stream *s, const uint8_t *t, const uint8_t *b, unsigned count, unsigned m)
++{
++   static const uint8_t shift[5] = {0, 2, 4, 5, 7}, width[5] = {2, 2, 1, 2, 1};
++   for (unsigned i = 0; i < count; i += 5) {
++      unsigned n = count - i < 5 ? count - i : 5, index = 0, scale = 1;
++      for (unsigned k = 0; k < n; k++, scale *= 3)
++         index += t[i + k] * scale;
++      unsigned packed = trit_pack[index];
++      for (unsigned k = 0; k < n; k++) {
++         add(s, m, b[i + k]);
++         add(s, width[k], packed >> shift[k] & ((1u << width[k]) - 1));
++      }
++   }
++}
++
++/* Endpoints from bit 17. */
++static inline void
++put_endpoints(struct block *blk, const struct stream *s)
++{
++   blk->lo |= s->bits << 17;
++   if (s->count > 47)
++      blk->hi |= s->bits >> 47;
++}
++
++static inline uint64_t
++reverse64(uint64_t v)
++{
++   v = (v >> 1 & 0x5555555555555555ull) | (v & 0x5555555555555555ull) << 1;
++   v = (v >> 2 & 0x3333333333333333ull) | (v & 0x3333333333333333ull) << 2;
++   v = (v >> 4 & 0x0f0f0f0f0f0f0f0full) | (v & 0x0f0f0f0f0f0f0f0full) << 4;
++   return __builtin_bswap64(v);
++}
++
++/* Weights are stored from the block's last bit down. */
++static inline void
++put_weights(struct block *blk, const struct stream *s)
++{
++   blk->hi |= reverse64(s->bits);
++}
++
++static inline void
++store(uint8_t *out, const struct block *blk)
++{
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++   memcpy(out, &blk->lo, 8);
++   memcpy(out + 8, &blk->hi, 8);
++#else
++   for (unsigned i = 0; i < 8; i++) {
++      out[i] = (uint8_t)(blk->lo >> (8 * i));
++      out[8 + i] = (uint8_t)(blk->hi >> (8 * i));
++   }
++#endif
++}
++
++static inline void
++expand565(unsigned c, unsigned rgb[3])
++{
++   unsigned r = c >> 11, g = c >> 5 & 63, b = c & 31;
++   rgb[0] = r << 3 | r >> 2;
++   rgb[1] = g << 2 | g >> 4;
++   rgb[2] = b << 3 | b >> 2;
++}
++
++static inline unsigned
++sum3(const unsigned c[3])
++{
++   return c[0] + c[1] + c[2];
++}
++
++/* The 2-bit weights of 4-colour indices: 0, 1, 2, 3 are 0, 1, 1/3 and 2/3 of the way, weights 0, 3, 1, 2. */
++static inline uint32_t
++four_colour_weights(uint32_t indices)
++{
++   uint32_t low = indices & 0x55555555u, high = indices >> 1 & 0x55555555u;
++   return low << 1 | (high ^ low);
++}
++
++/* RGB endpoints at 8 bits, and alpha ones when alpha is not 0: (r0, r1, g0, g1, b0, b1[, a0, a1]). */
++static inline uint64_t
++endpoints8(const unsigned e0[3], const unsigned e1[3])
++{
++   return (uint64_t)e0[0] | (uint64_t)e1[0] << 8 | (uint64_t)e0[1] << 16 | (uint64_t)e1[1] << 24 |
++          (uint64_t)e0[2] << 32 | (uint64_t)e1[2] << 40;
++}
++
++/* Colours of a 4-colour block, alpha `alpha` (255 for a texture without), 2-bit weights. */
++static void
++four_colours(uint8_t *out, const unsigned a[3], const unsigned b[3], uint32_t indices, bool rgba, unsigned alpha)
++{
++   bool swap = sum3(b) < sum3(a); /* else the decoder swaps them itself, and changes them */
++   uint32_t w = four_colour_weights(indices);
++   struct block blk = {HEADER(MODE_4X4(RANGE_4), rgba ? CEM_RGBA : CEM_RGB), 0};
++   struct stream e = {swap ? endpoints8(b, a) : endpoints8(a, b), 48};
++   if (rgba)
++      add(&e, 16, alpha | alpha << 8);
++   struct stream ws = {swap ? ~w : w, 32};
++   ws.bits &= 0xffffffffu;
++   put_endpoints(&blk, &e);
++   put_weights(&blk, &ws);
++   store(out, &blk);
++}
++
++/* What the decoder makes of a 7-bit endpoint value, and the nearest for an 8-bit one. */
++static inline unsigned
++from7(unsigned v)
++{
++   return v << 1 | v >> 6;
++}
++
++static inline unsigned
++to7(unsigned v)
++{
++   unsigned q = v >> 1;
++   return (int)from7(q) - (int)v > 1 ? q - 1 : (int)v - (int)from7(q) > 1 && q < 127 ? q + 1 : q;
++}
++
++/* A block without alpha whose texels black is one of, off the line of the others: endpoints at the corners of the
++ * box around the colours it uses (the diagonal turned where red or blue falls as green rises), 8 weight levels. */
++static void
++approximate(uint8_t *out, const unsigned palette[4][3], uint32_t indices)
++{
++   unsigned lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0}, used[16][3];
++   long sum[3] = {0}, rg = 0, bg = 0;
++   for (unsigned i = 0; i < 16; i++) {
++      const unsigned *c = palette[indices >> (2 * i) & 3];
++      for (unsigned k = 0; k < 3; k++) {
++         used[i][k] = c[k];
++         lo[k] = c[k] < lo[k] ? c[k] : lo[k];
++         hi[k] = c[k] > hi[k] ? c[k] : hi[k];
++         sum[k] += c[k];
++      }
++   }
++   for (unsigned i = 0; i < 16; i++) {
++      rg += ((long)used[i][0] * 16 - sum[0]) * ((long)used[i][1] * 16 - sum[1]);
++      bg += ((long)used[i][2] * 16 - sum[2]) * ((long)used[i][1] * 16 - sum[1]);
++   }
++   unsigned e0[3] = {lo[0], lo[1], lo[2]}, e1[3] = {hi[0], hi[1], hi[2]};
++   if (rg < 0) { e0[0] = hi[0]; e1[0] = lo[0]; }
++   if (bg < 0) { e0[2] = hi[2]; e1[2] = lo[2]; }
++   if (sum3(e1) < sum3(e0))
++      for (unsigned k = 0; k < 3; k++) { unsigned t = e0[k]; e0[k] = e1[k]; e1[k] = t; }
++   int axis[3] = {(int)e1[0] - (int)e0[0], (int)e1[1] - (int)e0[1], (int)e1[2] - (int)e0[2]};
++   long length = (long)axis[0] * axis[0] + (long)axis[1] * axis[1] + (long)axis[2] * axis[2];
++   struct block blk = {HEADER(MODE_4X4(RANGE_8), CEM_RGB), 0};
++   struct stream e = {endpoints8(e0, e1), 48}, ws = {0, 0};
++   for (unsigned i = 0; i < 16; i++) {
++      long dot = 0;
++      for (unsigned k = 0; k < 3; k++)
++         dot += (long)((int)used[i][k] - (int)e0[k]) * axis[k];
++      long w = length ? (dot * 7 + length / 2) / length : 0;
++      add(&ws, 3, (uint64_t)(w < 0 ? 0 : w > 7 ? 7 : w));
++   }
++   put_endpoints(&blk, &e);
++   put_weights(&blk, &ws);
++   store(out, &blk);
++}
++
++static bool
++dxt1(const uint8_t *in, uint8_t *out, bool with_alpha)
++{
++   unsigned c0 = in[0] | in[1] << 8, c1 = in[2] | in[3] << 8, a[3], b[3];
++   uint32_t indices = in[4] | in[5] << 8 | in[6] << 16 | (uint32_t)in[7] << 24;
++   expand565(c0, a);
++   expand565(c1, b);
++   if (c0 > c1) {
++      four_colours(out, a, b, indices, false, 255);
++      return false;
++   }
++
++   /* Indices 0, 1, 2: 0, 1, 1/2 of the way from c0 to c1; 3: black. */
++   uint32_t threes = indices & indices >> 1 & 0x55555555u;
++   uint32_t twos = indices >> 1 & ~indices & 0x55555555u;
++   /* Only the two colours, or one colour throughout: what 2-bit weights give as well. */
++   if (!threes && (!twos || c0 == c1)) {
++      four_colours(out, a, b, indices, false, 255);
++      return false;
++   }
++   bool swap = sum3(b) < sum3(a);
++   if (!threes) {
++      /* 16 trits: 3 groups of 5 in a byte each, and 2 bits for the last. */
++      const uint8_t *pack = three_colour_trits[swap];
++      struct block blk = {HEADER(MODE_4X4(RANGE_3), CEM_RGB), 0};
++      struct stream e = {swap ? endpoints8(b, a) : endpoints8(a, b), 48};
++      struct stream ws = {(uint64_t)pack[indices & 1023] | (uint64_t)pack[indices >> 10 & 1023] << 8 |
++                          (uint64_t)pack[indices >> 20 & 1023] << 16 | (uint64_t)(pack[indices >> 30] & 3) << 24, 26};
++      put_endpoints(&blk, &e);
++      put_weights(&blk, &ws);
++      store(out, &blk);
++      return false;
++   }
++
++   if (!with_alpha) {
++      unsigned palette[4][3];
++      for (unsigned k = 0; k < 3; k++) {
++         palette[0][k] = a[k];
++         palette[1][k] = b[k];
++         palette[2][k] = (a[k] + b[k]) / 2;
++         palette[3][k] = 0;
++      }
++      approximate(out, palette, indices);
++      return true;
++   }
++
++   /* Transparent texels: a second plane of weights for alpha, from 255 to 0. Endpoints at 7 bits, what is left; the
++    * sums that decide their order are the decoder's, of the 7-bit values. */
++   unsigned q0[3], q1[3];
++   for (unsigned k = 0; k < 3; k++) {
++      q0[k] = to7(a[k]);
++      q1[k] = to7(b[k]);
++   }
++   swap = from7(q1[0]) + from7(q1[1]) + from7(q1[2]) < from7(q0[0]) + from7(q0[1]) + from7(q0[2]);
++   const unsigned *p0 = swap ? q1 : q0, *p1 = swap ? q0 : q1;
++   static const uint8_t weight[4] = {0, 2, 1, 0};
++   uint8_t t[32], none[32] = {0};
++   for (unsigned i = 0; i < 16; i++) {
++      unsigned index = indices >> (2 * i) & 3;
++      t[2 * i] = swap ? 2 - weight[index] : weight[index];
++      t[2 * i + 1] = index == 3 ? 2 : 0;
++   }
++   struct block blk = {HEADER(MODE_4X4(RANGE_3) | DUAL_PLANE, CEM_RGBA), 0};
++   struct stream e = {0, 0}, ws = {0, 0};
++   for (unsigned k = 0; k < 3; k++) {
++      add(&e, 7, p0[k]);
++      add(&e, 7, p1[k]);
++   }
++   add(&e, 7, 127); /* alpha 255 at weight 0 */
++   add(&e, 7, 0);   /* and 0 at 64 */
++   add_trits(&ws, t, none, 32, 0);
++   put_endpoints(&blk, &e);
++   put_weights(&blk, &ws);
++   blk.hi |= 3ull << (128 - 52 - 2 - 64); /* the second plane is alpha: the 2 bits under the weights */
++   store(out, &blk);
++   return false;
++}
++
++/* The colours of a DXT3 or DXT5 block (always 4 of them) and the 16 alphas of its texels. */
++static bool
++with_alpha(const uint8_t *colour, const uint8_t alpha[16], const uint8_t *levels, unsigned nlevels,
++           const uint8_t *alpha_index, uint8_t *out)
++{
++   unsigned c0 = colour[0] | colour[1] << 8, c1 = colour[2] | colour[3] << 8, a[3], b[3];
++   uint32_t indices = colour[4] | colour[5] << 8 | colour[6] << 16 | (uint32_t)colour[7] << 24;
++   expand565(c0, a);
++   expand565(c1, b);
++
++   unsigned lowest = 255, highest = 0;
++   for (unsigned i = 0; i < 16; i++) {
++      lowest = alpha[i] < lowest ? alpha[i] : lowest;
++      highest = alpha[i] > highest ? alpha[i] : highest;
++   }
++   if (lowest == highest) {
++      four_colours(out, a, b, indices, true, lowest);
++      return false;
++   }
++
++   /* One colour: alpha on the weights, the colour on both endpoints. */
++   unsigned first = indices & 3;
++   bool one_colour = c0 == c1 || indices == (first * 0x55555555u);
++   if (one_colour && !levels) {
++      /* DXT3: 16 alpha levels on 4-bit weights between 0 and 255 (within 4), the colour at 48 levels (within 3). */
++      unsigned colour_value[3];
++      for (unsigned k = 0; k < 3; k++)
++         colour_value[k] = first == 0 ? a[k] : first == 1 ? b[k] :
++                           first == 2 ? (2 * a[k] + b[k]) / 3 : (a[k] + 2 * b[k]) / 3;
++      unsigned values[8] = {colour_value[0], colour_value[0], colour_value[1], colour_value[1],
++                            colour_value[2], colour_value[2], 0, 255};
++      uint8_t et[8], eb[8];
++      for (unsigned k = 0; k < 8; k++) {
++         unsigned q = quant48[values[k]];
++         et[k] = (uint8_t)(q >> 4);
++         eb[k] = (uint8_t)(q & 15);
++      }
++      struct block blk = {HEADER(MODE_4X4(RANGE_16), CEM_RGBA), 0};
++      struct stream e = {0, 0}, ws = {0, 0};
++      add_trits(&e, et, eb, 8, 4);
++      for (unsigned i = 0; i < 16; i++)
++         add(&ws, 4, alpha[i] / 17);
++      put_endpoints(&blk, &e);
++      put_weights(&blk, &ws);
++      store(out, &blk);
++      return false;
++   }
++   if (one_colour && levels) {
++      unsigned colour_value[3];
++      for (unsigned k = 0; k < 3; k++)
++         colour_value[k] = first == 0 ? a[k] : first == 1 ? b[k] :
++                           first == 2 ? (2 * a[k] + b[k]) / 3 : (a[k] + 2 * b[k]) / 3;
++      bool eight = nlevels == 8;
++      bool extremes = false;
++      for (unsigned i = 0; i < 16 && !eight; i++)
++         extremes |= alpha_index[i] >= 6;
++      if (!extremes) {
++         /* 8 levels: index 0, 1, k = 0, 1, (k - 1) / 7 of the way; 6: 0, 1, (k - 1) / 5. */
++         static const uint8_t weight8[8] = {0, 7, 1, 2, 3, 4, 5, 6};
++         static const uint8_t value6[6] = {0, 1, 2, 4, 5, 3}; /* weights 0, 64, 12, 25, 39, 52 */
++         struct block blk = {HEADER(MODE_4X4(eight ? RANGE_8 : RANGE_6), CEM_RGBA), 0};
++         unsigned values[8] = {colour_value[0], colour_value[0], colour_value[1], colour_value[1],
++                               colour_value[2], colour_value[2], levels[0], levels[1]};
++         struct stream e = {0, 0}, ws = {0, 0};
++         if (eight) {
++            /* 3-bit weights leave 63 bits for the endpoints: 192 levels (a trit and 6 bits). */
++            uint8_t et[8], eb[8];
++            for (unsigned k = 0; k < 8; k++) {
++               unsigned q = quant192[values[k]];
++               et[k] = (uint8_t)(q >> 6);
++               eb[k] = (uint8_t)(q & 63);
++            }
++            add_trits(&e, et, eb, 8, 6);
++         } else {
++            /* 6-level weights leave 69: 8 bits. */
++            for (unsigned k = 0; k < 8; k++)
++               add(&e, 8, values[k]);
++         }
++         if (eight) {
++            for (unsigned i = 0; i < 16; i++)
++               add(&ws, 3, weight8[alpha_index[i]]);
++         } else {
++            uint8_t t[16], bits[16];
++            for (unsigned i = 0; i < 16; i++) {
++               unsigned v = value6[alpha_index[i]];
++               t[i] = (uint8_t)(v >> 1);
++               bits[i] = (uint8_t)(v & 1);
++            }
++            add_trits(&ws, t, bits, 16, 1);
++         }
++         put_endpoints(&blk, &e);
++         put_weights(&blk, &ws);
++         store(out, &blk);
++         return false;
++      }
++   }
++
++   /* Both vary: two planes of 2-bit weights, endpoints at 48 levels. */
++   unsigned qa[3], qb[3];
++   for (unsigned k = 0; k < 3; k++) {
++      qa[k] = quant48[a[k]];
++      qb[k] = quant48[b[k]];
++   }
++   bool swap = unquant48[qb[0]] + unquant48[qb[1]] + unquant48[qb[2]] <
++               unquant48[qa[0]] + unquant48[qa[1]] + unquant48[qa[2]];
++   const unsigned *p0 = swap ? qb : qa, *p1 = swap ? qa : qb;
++   unsigned alo = quant48[lowest], ahi = quant48[highest];
++   unsigned vlo = unquant48[alo] * 257, vhi = unquant48[ahi] * 257;
++   uint8_t et[8], eb[8];
++   unsigned values[8] = {p0[0], p1[0], p0[1], p1[1], p0[2], p1[2], alo, ahi};
++   for (unsigned k = 0; k < 8; k++) {
++      et[k] = (uint8_t)(values[k] >> 4);
++      eb[k] = (uint8_t)(values[k] & 15);
++   }
++   uint32_t cw = four_colour_weights(indices);
++   if (swap)
++      cw = ~cw;
++   uint64_t aw = 0;
++   static const unsigned w4[4] = {0, 21, 43, 64};
++   for (unsigned i = 0; i < 16; i++) {
++      unsigned target = alpha[i] * 257, best = 0, best_error = ~0u;
++      for (unsigned w = 0; w < 4; w++) {
++         unsigned v = ((vlo * (64 - w4[w]) + vhi * w4[w] + 32) >> 6);
++         unsigned error = v > target ? v - target : target - v;
++         if (error < best_error) {
++            best_error = error;
++            best = w;
++         }
++      }
++      aw |= (uint64_t)best << (2 * i);
++   }
++   /* Weights of a texel's two planes side by side, 2 bits each. */
++   uint64_t c = cw & 0xffffffffu, x = aw;
++   c = (c | c << 16) & 0x0000ffff0000ffffull;
++   c = (c | c << 8) & 0x00ff00ff00ff00ffull;
++   c = (c | c << 4) & 0x0f0f0f0f0f0f0f0full;
++   c = (c | c << 2) & 0x3333333333333333ull;
++   x = (x | x << 16) & 0x0000ffff0000ffffull;
++   x = (x | x << 8) & 0x00ff00ff00ff00ffull;
++   x = (x | x << 4) & 0x0f0f0f0f0f0f0f0full;
++   x = (x | x << 2) & 0x3333333333333333ull;
++   struct block blk = {HEADER(MODE_4X4(RANGE_4) | DUAL_PLANE, CEM_RGBA), 0};
++   struct stream e = {0, 0}, ws = {c | x << 2, 64};
++   add_trits(&e, et, eb, 8, 4);
++   put_endpoints(&blk, &e);
++   put_weights(&blk, &ws);
++   blk.lo |= 3ull << 62; /* the second plane is alpha: the 2 bits under the weights */
++   store(out, &blk);
++   return true;
++}
++
++static bool
++dxt5(const uint8_t *in, uint8_t *out)
++{
++   unsigned a0 = in[0], a1 = in[1];
++   uint64_t bits = 0;
++   for (unsigned i = 0; i < 6; i++)
++      bits |= (uint64_t)in[2 + i] << (8 * i);
++   /* One alpha: every index the same, or the endpoints equal and neither 0 nor 255 picked (6-level mode). */
++   const uint64_t lowest_bits = 0x249249249249ull; /* bit 0 of each 3-bit index */
++   unsigned first = bits & 7;
++   bool extremes = a0 <= a1 && (bits >> 2 & bits >> 1 & lowest_bits);
++   if (bits == first * lowest_bits || (a0 == a1 && !extremes)) {
++      /* With equal endpoints, every level but 6 (0) and 7 (255) is a0. */
++      unsigned value = first == 0 ? a0 : first == 1 ? a1 :
++                       a0 > a1 ? ((8 - first) * a0 + (first - 1) * a1) / 7 :
++                       first < 6 ? ((6 - first) * a0 + (first - 1) * a1) / 5 : first == 6 ? 0 : 255;
++      unsigned c0 = in[8] | in[9] << 8, c1 = in[10] | in[11] << 8, ca[3], cb[3];
++      uint32_t indices = in[12] | in[13] << 8 | in[14] << 16 | (uint32_t)in[15] << 24;
++      expand565(c0, ca);
++      expand565(c1, cb);
++      four_colours(out, ca, cb, indices, true, value);
++      return false;
++   }
++   uint8_t levels[8] = {(uint8_t)a0, (uint8_t)a1}, alpha[16], index[16];
++   unsigned n = a0 > a1 ? 8 : 6;
++   for (unsigned k = 2; k < 8; k++)
++      levels[k] = n == 8 ? (uint8_t)(((8 - k) * a0 + (k - 1) * a1) / 7) :
++                  k < 6 ? (uint8_t)(((6 - k) * a0 + (k - 1) * a1) / 5) : k == 6 ? 0 : 255;
++   for (unsigned i = 0; i < 16; i++) {
++      index[i] = (uint8_t)(bits >> (3 * i) & 7);
++      alpha[i] = levels[index[i]];
++   }
++   return with_alpha(in + 8, alpha, levels, n, index, out);
++}
++
++static bool
++dxt3(const uint8_t *in, uint8_t *out)
++{
++   uint8_t alpha[16];
++   for (unsigned i = 0; i < 16; i++)
++      alpha[i] = (uint8_t)((in[i / 2] >> (4 * (i & 1)) & 15) * 17);
++   return with_alpha(in + 8, alpha, NULL, 0, NULL, out);
++}
++
++bool
++astc_from_s3tc_block(enum astc_from_s3tc_kind kind, const uint8_t *in, uint8_t *out)
++{
++   switch (kind) {
++   case ASTC_FROM_DXT1_RGB:
++      return dxt1(in, out, false);
++   case ASTC_FROM_DXT1_RGBA:
++      return dxt1(in, out, true);
++   case ASTC_FROM_DXT3:
++      return dxt3(in, out);
++   default:
++      return dxt5(in, out);
++   }
++}
+diff --git a/src/mesa/main/texcompress_astc_from_s3tc.h b/src/mesa/main/texcompress_astc_from_s3tc.h
+new file mode 100644
+index 0000000..90bbadb
+--- /dev/null
++++ b/src/mesa/main/texcompress_astc_from_s3tc.h
+@@ -0,0 +1,28 @@
++/* S3TC blocks rewritten as ASTC 4x4 blocks (texcompress_astc_from_s3tc.c). */
++#ifndef TEXCOMPRESS_ASTC_FROM_S3TC_H
++#define TEXCOMPRESS_ASTC_FROM_S3TC_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++enum astc_from_s3tc_kind {
++   ASTC_FROM_DXT1_RGB,  /* index 3 of a 3-colour block is black */
++   ASTC_FROM_DXT1_RGBA, /* and transparent */
++   ASTC_FROM_DXT3,
++   ASTC_FROM_DXT5,
++};
++
++/* One DXT block (8 bytes for DXT1, 16 for DXT3 and DXT5) as one ASTC 4x4 block (16 bytes). Returns whether the
++ * block lost precision beyond rounding (an opaque DXT1 block using black, or a block whose colour and alpha both
++ * vary, whose alpha keeps 4 levels). */
++bool astc_from_s3tc_block(enum astc_from_s3tc_kind kind, const uint8_t *in, uint8_t *out);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/mesa/meson.build b/src/mesa/meson.build
+index 2b80108..2959668 100644
+--- a/src/mesa/meson.build
++++ b/src/mesa/meson.build
+@@ -211,6 +211,8 @@ files_libmesa = files(
+   'main/texcompress_rgtc.c',
+   'main/texcompress_rgtc.h',
+   'main/texcompress_s3tc.c',
++  'main/texcompress_astc_from_s3tc.c',
++  'main/texcompress_astc_from_s3tc.h',
+   'main/texcompress_s3tc.h',
+   'main/texenv.c',
+   'main/texenvprogram.h',
+diff --git a/src/mesa/state_tracker/st_cb_texture.c b/src/mesa/state_tracker/st_cb_texture.c
+index 2b4a71b..4aadca2 100644
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -50,6 +50,7 @@
+ #include "main/texcompress_etc.h"
+ #include "main/texcompress_rgtc.h"
+ #include "main/texcompress_s3tc.h"
++#include "main/texcompress_astc_from_s3tc.h"
+ #include "main/texgetimage.h"
+ #include "main/teximage.h"
+ #include "main/texobj.h"
+@@ -83,6 +84,10 @@
+ #include "util/u_math.h"
+ #include "util/box.h"
+ #include "util/u_memory.h"
++#include "util/os_time.h"
++#include "util/simple_mtx.h"
++
++static void s3tc_copies_freed(int64_t bytes);
+ #include "cso_cache/cso_context.h"
+ 
+ #define DBG if (0) printf
+@@ -481,6 +486,7 @@ st_FreeTextureImageBuffer(struct gl_context *ctx,
+ 
+    if (stImage->compressed_data &&
+        pipe_reference(&stImage->compressed_data->reference, NULL)) {
++      s3tc_copies_freed(stImage->compressed_data->size);
+       free(stImage->compressed_data->ptr);
+       FREE(stImage->compressed_data);
+       stImage->compressed_data = NULL;
+@@ -532,6 +538,151 @@ st_compressed_format_fallback(struct st_context *st, mesa_format format)
+ }
+ 
+ 
++
++/* DXT textures on a driver without S3TC: what was kept as ASTC 4x4 or unpacked, and the time it took, reported every
++ * 10 s while uploads go on. */
++static struct {
++   simple_mtx_t lock;
++   uint64_t in[3];          /* DXT1, DXT3, DXT5 bytes rewritten as ASTC */
++   uint64_t blocks[3], lost[3];
++   uint64_t astc, astc_unpacked; /* ASTC bytes, and what unpacked would have taken */
++   uint64_t unpacked_in, unpacked; /* DXT bytes unpacked, and the RGBA8 bytes */
++   uint64_t other_in, other_unpacked; /* RGTC, LATC and BPTC, which are unpacked too */
++   uint64_t uploads, ns, longest_ns;
++   int64_t copies;          /* compressed copies kept in memory (fallback formats) */
++   int64_t told_ns;
++} s3tc_stats = {.lock = SIMPLE_MTX_INITIALIZER};
++
++static void
++s3tc_copies_freed(int64_t bytes)
++{
++   p_atomic_add(&s3tc_stats.copies, -bytes);
++}
++
++static void
++s3tc_report_locked(int64_t now)
++{
++   if (now - s3tc_stats.told_ns < 10000000000ll && s3tc_stats.told_ns)
++      return;
++   s3tc_stats.told_ns = now;
++   const double mib = 1.0 / (1 << 20);
++   double seconds = s3tc_stats.ns / 1e9;
++   mesa_logi("Pinguin: DXT textures without S3TC: %.1f MiB of DXT1, %.1f of DXT3, %.1f of DXT5 kept as %.1f MiB of "
++             "ASTC 4x4 (%.1f unpacked); blocks that lost precision: DXT1 %.2f%%, DXT3 %.2f%%, DXT5 %.2f%%; "
++             "%.1f MiB of DXT unpacked to %.1f MiB, %.1f MiB of RGTC and BPTC to %.1f; %" PRIu64 " uploads, %.0f ms, "
++             "%.0f MiB/s, longest %.1f ms; %.1f MiB of compressed copies in memory",
++             s3tc_stats.in[0] * mib, s3tc_stats.in[1] * mib, s3tc_stats.in[2] * mib, s3tc_stats.astc * mib,
++             s3tc_stats.astc_unpacked * mib,
++             s3tc_stats.blocks[0] ? 100.0 * s3tc_stats.lost[0] / s3tc_stats.blocks[0] : 0.0,
++             s3tc_stats.blocks[1] ? 100.0 * s3tc_stats.lost[1] / s3tc_stats.blocks[1] : 0.0,
++             s3tc_stats.blocks[2] ? 100.0 * s3tc_stats.lost[2] / s3tc_stats.blocks[2] : 0.0,
++             s3tc_stats.unpacked_in * mib, s3tc_stats.unpacked * mib, s3tc_stats.other_in * mib,
++             s3tc_stats.other_unpacked * mib, s3tc_stats.uploads, seconds * 1e3,
++             seconds > 0 ? (s3tc_stats.in[0] + s3tc_stats.in[1] + s3tc_stats.in[2] + s3tc_stats.unpacked_in +
++                            s3tc_stats.other_in) * mib / seconds : 0.0,
++             s3tc_stats.longest_ns / 1e6, p_atomic_read(&s3tc_stats.copies) * mib);
++}
++
++static void
++s3tc_count(int kind, uint64_t in, uint64_t blocks, uint64_t lost, uint64_t astc, uint64_t unpacked, int64_t ns)
++{
++   simple_mtx_lock(&s3tc_stats.lock);
++   if (kind >= 0) {
++      s3tc_stats.in[kind] += in;
++      s3tc_stats.blocks[kind] += blocks;
++      s3tc_stats.lost[kind] += lost;
++      s3tc_stats.astc += astc;
++      s3tc_stats.astc_unpacked += unpacked;
++   } else if (kind == -1) {
++      s3tc_stats.unpacked_in += in;
++      s3tc_stats.unpacked += unpacked;
++   } else {
++      s3tc_stats.other_in += in;
++      s3tc_stats.other_unpacked += unpacked;
++   }
++   s3tc_stats.uploads++;
++   s3tc_stats.ns += ns;
++   if ((uint64_t)ns > s3tc_stats.longest_ns)
++      s3tc_stats.longest_ns = ns;
++   s3tc_report_locked(os_time_get_nano());
++   simple_mtx_unlock(&s3tc_stats.lock);
++}
++
++/* DXT blocks of a mapped box rewritten as ASTC 4x4 blocks (main/texcompress_astc_from_s3tc.c). */
++static void
++transcode_s3tc_to_astc(uint8_t *dst, unsigned dst_stride, const uint8_t *src, unsigned src_stride, unsigned width,
++                       unsigned height, mesa_format format)
++{
++   enum astc_from_s3tc_kind kind;
++   int which;
++   switch (format) {
++   case MESA_FORMAT_RGB_DXT1:
++   case MESA_FORMAT_SRGB_DXT1:
++      kind = ASTC_FROM_DXT1_RGB, which = 0;
++      break;
++   case MESA_FORMAT_RGBA_DXT1:
++   case MESA_FORMAT_SRGBA_DXT1:
++      kind = ASTC_FROM_DXT1_RGBA, which = 0;
++      break;
++   case MESA_FORMAT_RGBA_DXT3:
++   case MESA_FORMAT_SRGBA_DXT3:
++      kind = ASTC_FROM_DXT3, which = 1;
++      break;
++   default:
++      kind = ASTC_FROM_DXT5, which = 2;
++      break;
++   }
++   const unsigned in_size = which ? 16 : 8;
++   const unsigned columns = DIV_ROUND_UP(width, 4), rows = DIV_ROUND_UP(height, 4);
++   /* The first uploads of each format from 16x16 on are decoded back from where they went (their top-left corner,
++    * 256x256 at most), block flags kept. */
++   static int checks[8];
++   uint8_t *flags = NULL;
++   if (width >= 16 && height >= 16 && p_atomic_inc_return(&checks[kind * 2 + _mesa_is_format_srgb(format)]) <= 3)
++      flags = calloc((size_t)columns * rows, 1);
++   const int64_t start = os_time_get_nano();
++   uint64_t lost = 0;
++   for (unsigned y = 0; y < rows; y++) {
++      const uint8_t *in = src + (size_t)y * src_stride;
++      uint8_t *out = dst + (size_t)y * dst_stride;
++      for (unsigned x = 0; x < columns; x++) {
++         bool block_lost = astc_from_s3tc_block(kind, in + x * in_size, out + x * 16);
++         lost += block_lost;
++         if (flags)
++            flags[y * columns + x] = block_lost;
++      }
++   }
++   const uint64_t blocks = (uint64_t)columns * rows;
++   s3tc_count(which, blocks * in_size, blocks, lost, blocks * 16, blocks * 64, os_time_get_nano() - start);
++   if (!flags)
++      return;
++   const unsigned cw = MIN2(width, 256), ch = MIN2(height, 256);
++   uint8_t *want = malloc((size_t)cw * ch * 4), *got = malloc((size_t)cw * ch * 4);
++   if (want && got) {
++      mesa_format astc = _mesa_is_format_srgb(format) ? MESA_FORMAT_SRGB8_ALPHA8_ASTC_4x4 : MESA_FORMAT_RGBA_ASTC_4x4;
++      _mesa_unpack_s3tc(want, cw * 4, src, src_stride, cw, ch, format);
++      _mesa_unpack_astc_2d_ldr(got, cw * 4, dst, dst_stride, cw, ch, astc);
++      int worst[2][2] = {{0, 0}, {0, 0}};
++      for (unsigned y = 0; y < ch; y++)
++         for (unsigned x = 0; x < cw; x++) {
++            const uint8_t *w = want + ((size_t)y * cw + x) * 4, *g = got + ((size_t)y * cw + x) * 4;
++            int *at = worst[flags[y / 4 * columns + x / 4]];
++            int alpha = abs(w[3] - g[3]);
++            at[1] = MAX2(at[1], alpha);
++            if (w[3]) /* a transparent texel's colour does not matter */
++               for (unsigned k = 0; k < 3; k++)
++                  at[0] = MAX2(at[0], abs(w[k] - g[k]));
++         }
++      mesa_logi("Pinguin: DXT textures without S3TC: an upload of %ux%u %s decoded back from the texture (%ux%u): "
++                "within %d in colour and %d in alpha, %d and %d in the %" PRIu64 " blocks that lost precision",
++                width, height, _mesa_get_format_name(format), cw, ch, worst[0][0], worst[0][1], worst[1][0],
++                worst[1][1], lost);
++   }
++   free(want);
++   free(got);
++   free(flags);
++}
++
+ static void
+ compressed_tex_fallback_allocate(struct st_context *st,
+                                  struct gl_texture_image *texImage)
+@@ -541,6 +692,7 @@ compressed_tex_fallback_allocate(struct st_context *st,
+ 
+    if (texImage->compressed_data &&
+        pipe_reference(&texImage->compressed_data->reference, NULL)) {
++      s3tc_copies_freed(texImage->compressed_data->size);
+       free(texImage->compressed_data->ptr);
+       FREE(texImage->compressed_data);
+    }
+@@ -551,8 +703,9 @@ compressed_tex_fallback_allocate(struct st_context *st,
+                                                 texImage->Depth2);
+ 
+    texImage->compressed_data = CALLOC_STRUCT(st_compressed_data);
+-   texImage->compressed_data->ptr =
+-      malloc(data_size * _mesa_num_tex_faces(texImage->TexObject->Target));
++   texImage->compressed_data->size = data_size * _mesa_num_tex_faces(texImage->TexObject->Target);
++   texImage->compressed_data->ptr = malloc(texImage->compressed_data->size);
++   s3tc_copies_freed(-(int64_t)texImage->compressed_data->size);
+    pipe_reference_init(&texImage->compressed_data->reference, 1);
+ }
+ 
+@@ -758,7 +911,11 @@ st_UnmapTextureImage(struct gl_context *ctx,
+ 
+          assert(z == transfer->box.z);
+ 
+-         if (_mesa_is_format_astc_2d(texImage->pt->format)) {
++         if (_mesa_is_format_s3tc(texImage->TexFormat) &&
++             _mesa_is_format_astc_2d(texImage->pt->format)) {
++            transcode_s3tc_to_astc(map, transfer->stride, itransfer->temp_data, itransfer->temp_stride,
++                                   transfer->box.width, transfer->box.height, texImage->TexFormat);
++         } else if (_mesa_is_format_astc_2d(texImage->pt->format)) {
+             assert(st->astc_void_extents_need_denorm_flush);
+             upload_astc_slice_with_flushed_void_extents(map, transfer->stride,
+                                                         itransfer->temp_data,
+@@ -836,24 +993,38 @@ st_UnmapTextureImage(struct gl_context *ctx,
+                                         transfer->box.width, transfer->box.height,
+                                         texImage->TexFormat);
+             } else if (_mesa_is_format_s3tc(texImage->TexFormat)) {
++               const int64_t start = os_time_get_nano();
+                _mesa_unpack_s3tc(map, transfer->stride,
+                                  itransfer->temp_data,
+                                  itransfer->temp_stride,
+                                  transfer->box.width, transfer->box.height,
+                                  texImage->TexFormat);
++               const uint64_t blocks = (uint64_t)DIV_ROUND_UP(transfer->box.width, 4) *
++                                       DIV_ROUND_UP(transfer->box.height, 4);
++               s3tc_count(-1, blocks * _mesa_get_format_bytes(texImage->TexFormat), blocks, 0, 0, blocks * 64,
++                          os_time_get_nano() - start);
+             } else if (_mesa_is_format_rgtc(texImage->TexFormat) ||
+-                       _mesa_is_format_latc(texImage->TexFormat)) {
+-               _mesa_unpack_rgtc(map, transfer->stride,
+-                                 itransfer->temp_data,
+-                                 itransfer->temp_stride,
+-                                 transfer->box.width, transfer->box.height,
+-                                 texImage->TexFormat);
+-            } else if (_mesa_is_format_bptc(texImage->TexFormat)) {
+-               _mesa_unpack_bptc(map, transfer->stride,
+-                                 itransfer->temp_data,
+-                                 itransfer->temp_stride,
+-                                 transfer->box.width, transfer->box.height,
+-                                 texImage->TexFormat);
++                       _mesa_is_format_latc(texImage->TexFormat) ||
++                       _mesa_is_format_bptc(texImage->TexFormat)) {
++               const int64_t start = os_time_get_nano();
++               if (_mesa_is_format_bptc(texImage->TexFormat))
++                  _mesa_unpack_bptc(map, transfer->stride,
++                                    itransfer->temp_data,
++                                    itransfer->temp_stride,
++                                    transfer->box.width, transfer->box.height,
++                                    texImage->TexFormat);
++               else
++                  _mesa_unpack_rgtc(map, transfer->stride,
++                                    itransfer->temp_data,
++                                    itransfer->temp_stride,
++                                    transfer->box.width, transfer->box.height,
++                                    texImage->TexFormat);
++               const uint64_t blocks = (uint64_t)DIV_ROUND_UP(transfer->box.width, 4) *
++                                       DIV_ROUND_UP(transfer->box.height, 4);
++               s3tc_count(-2, blocks * _mesa_get_format_bytes(texImage->TexFormat), blocks, 0, 0,
++                          (uint64_t)transfer->box.width * transfer->box.height *
++                             util_format_get_blocksize(texImage->pt->format),
++                          os_time_get_nano() - start);
+             } else {
+                UNREACHABLE("unexpected format for a compressed format fallback");
+             }
+diff --git a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_context.c
+index 2fbe24a..906b601 100644
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -65,6 +65,8 @@
+ #include "util/u_upload_mgr.h"
+ #include "util/u_vbuf.h"
+ #include "util/u_memory.h"
++#include "util/log.h"
++#include "util/os_misc.h"
+ #include "util/hash_table.h"
+ #include "util/thread_sched.h"
+ #include "util/u_threaded_context.h"
+@@ -563,6 +565,26 @@ st_create_context_priv(struct gl_context *ctx, struct pipe_context *pipe,
+    st->has_s3tc = screen->is_format_supported(screen, PIPE_FORMAT_DXT5_RGBA,
+                                               PIPE_TEXTURE_2D, 0, 0,
+                                               PIPE_BIND_SAMPLER_VIEW);
++   st->s3tc_as_astc = 0;
++   if (!st->has_s3tc &&
++       screen->is_format_supported(screen, PIPE_FORMAT_ASTC_4x4, PIPE_TEXTURE_2D, 0, 0,
++                                   PIPE_BIND_SAMPLER_VIEW) &&
++       screen->is_format_supported(screen, PIPE_FORMAT_ASTC_4x4_SRGB, PIPE_TEXTURE_2D, 0, 0,
++                                   PIPE_BIND_SAMPLER_VIEW)) {
++      /* Unpacked, a DXT texture takes 4 (DXT3, DXT5) or 8 (DXT1) times its size; as ASTC 4x4, 1 or 2. */
++      const char *setting = os_get_option("MESA_PINGUIN_DXT_AS_ASTC");
++      st->s3tc_as_astc = !setting ? 3 : !strcmp(setting, "0") ? 0 : !strcmp(setting, "dxt1") ? 1 : 3;
++   }
++   if (!st->has_s3tc) {
++      static bool told;
++      if (!told) {
++         told = true;
++         mesa_logi("Pinguin: the GPU takes no S3TC: DXT textures are kept %s",
++                   st->s3tc_as_astc == 3 ? "as ASTC 4x4 (MESA_PINGUIN_DXT_AS_ASTC=0 unpacks them)" :
++                   st->s3tc_as_astc == 1 ? "as ASTC 4x4 for DXT1, unpacked for DXT3 and DXT5" :
++                   "unpacked to RGBA8");
++      }
++   }
+    st->has_rgtc = screen->is_format_supported(screen, PIPE_FORMAT_RGTC2_UNORM,
+                                               PIPE_TEXTURE_2D, 0, 0,
+                                               PIPE_BIND_SAMPLER_VIEW);
+diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
+index c9d57a3..715d550 100644
+--- a/src/mesa/state_tracker/st_context.h
++++ b/src/mesa/state_tracker/st_context.h
+@@ -154,6 +154,8 @@ struct st_context
+    bool has_astc_5x5_ldr;
+    bool astc_void_extents_need_denorm_flush;
+    bool has_s3tc;
++   /* S3TC kept as ASTC 4x4 on a driver without S3TC but with ASTC: bit 0 for DXT1, bit 1 for DXT3 and DXT5. */
++   unsigned s3tc_as_astc;
+    bool has_rgtc;
+    bool has_latc;
+    bool has_bptc;
+diff --git a/src/mesa/state_tracker/st_format.c b/src/mesa/state_tracker/st_format.c
+index c9d0f22..b15ecf0 100644
+--- a/src/mesa/state_tracker/st_format.c
++++ b/src/mesa/state_tracker/st_format.c
+@@ -129,6 +129,11 @@ st_mesa_format_to_pipe_format(const struct st_context *st,
+    }
+ 
+    if (_mesa_is_format_s3tc(mesaFormat) && !st->has_s3tc) {
++      /* Rewritten block by block on upload (st_UnmapTextureImage). */
++      bool dxt1 = mesaFormat == MESA_FORMAT_RGB_DXT1 || mesaFormat == MESA_FORMAT_RGBA_DXT1 ||
++                  mesaFormat == MESA_FORMAT_SRGB_DXT1 || mesaFormat == MESA_FORMAT_SRGBA_DXT1;
++      if (st->s3tc_as_astc & (dxt1 ? 1 : 2))
++         return _mesa_is_format_srgb(mesaFormat) ? PIPE_FORMAT_ASTC_4x4_SRGB : PIPE_FORMAT_ASTC_4x4;
+       return _mesa_is_format_srgb(mesaFormat) ? PIPE_FORMAT_R8G8B8A8_SRGB :
+                                                 PIPE_FORMAT_R8G8B8A8_UNORM;
+    }
+diff --git a/src/mesa/state_tracker/st_texture.h b/src/mesa/state_tracker/st_texture.h
+index e92596d..22b69e3 100644
+--- a/src/mesa/state_tracker/st_texture.h
++++ b/src/mesa/state_tracker/st_texture.h
+@@ -80,6 +80,7 @@ struct st_compressed_data
+ {
+    struct pipe_reference reference;
+    GLubyte *ptr;
++   size_t size;
+ };
+ 
+ static inline const struct gl_texture_image *
