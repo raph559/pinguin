@@ -217,9 +217,9 @@ int pinguin_native_x11_window_titles(int fd, char *out, size_t cap) {
     return count;
 }
 
-// Whether a strip of a window holds one colour throughout: what is left where a program does not draw. False when the
-// strip cannot be read (not on the screen, a depth other than 24 or 32).
-static bool strip_uniform(struct close_connection *c, uint32_t window, int x, int y, int w, int h) {
+// Whether a strip of a window holds one colour throughout (in *colour when not NULL): what is left where a program
+// does not draw. False when the strip cannot be read (not on the screen, a depth other than 24 or 32).
+static bool strip_uniform(struct close_connection *c, uint32_t window, int x, int y, int w, int h, uint32_t *colour) {
     uint32_t pixels[2048];
     if (w <= 0 || h <= 0 || (size_t)w * (size_t)h > sizeof(pixels) / 4) return false;
     uint32_t request[5] = {73 | (2u << 8) | (5u << 16), window, (uint32_t)(uint16_t)x | (uint32_t)(uint16_t)y << 16,
@@ -229,6 +229,23 @@ static bool strip_uniform(struct close_connection *c, uint32_t window, int x, in
     if ((reply[1] != 24 && reply[1] != 32) || x11_word(reply + 4) < (uint32_t)(w * h)) return false;
     for (int i = 1; i < w * h; i++)
         if ((pixels[i] ^ pixels[0]) & 0xffffff) return false;
+    if (colour) *colour = pixels[0];
+    return true;
+}
+
+// Whether a line of a window (1 pixel high or wide, any length) holds one colour throughout, that colour in *colour:
+// strip_uniform a piece at a time.
+static bool line_uniform(struct close_connection *c, uint32_t window, int x, int y, int w, int h, uint32_t *colour) {
+    bool across = h == 1;
+    int length = across ? w : h;
+    for (int at = 0; at < length; at += 2048) {
+        int n = length - at < 2048 ? length - at : 2048;
+        uint32_t pixel;
+        if (!strip_uniform(c, window, across ? x + at : x, across ? y : y + at, across ? n : 1, across ? 1 : n, &pixel))
+            return false;
+        if (at && ((pixel ^ *colour) & 0xffffff)) return false;
+        *colour = pixel;
+    }
     return true;
 }
 
@@ -252,6 +269,11 @@ static void why_add(struct why *why, const char *fmt, ...) {
 // stretches every application window to the screen, fixed-size launchers included) is shown at the program's size,
 // from its top-left corner, when the program left the rest undrawn (one colour just past its size). 1 with *w and *h
 // set to that size, 0 when it does not apply, -1 when the window has no size hints.
+//
+// A program can also give its maximum as the size it was stretched to (Tomb Raider's launcher, a CEF page of 930x640,
+// pins its hints to whatever size it is given). Its own size then shows in where it asked to be put (PPosition):
+// centred on the screen, at (x, y) in a window of w by h, it is w - 2x by h - 2y. It is shown at that size when the
+// whole column and the whole row just past it hold one colour, the same (its page's background, past the page).
 static int drawn_at_own_size(struct close_connection *c, uint32_t window, int *w, int *h, struct why *why) {
     uint32_t hints[18];
     unsigned n = close_property(c, window, 40, 41, 32, hints, sizeof(hints));  // WM_NORMAL_HINTS, WM_SIZE_HINTS
@@ -260,19 +282,34 @@ static int drawn_at_own_size(struct close_connection *c, uint32_t window, int *w
         return -1;
     }
     if (n >= 7 && (hints[0] & 16)) why_add(why, " min %ux%u", hints[5], hints[6]);  // PMinSize
+    int max_w = 0, max_h = 0;
     if (n < 9 || !(hints[0] & 32)) {
         why_add(why, " no max");
+    } else {
+        max_w = (int)hints[7], max_h = (int)hints[8];
+        why_add(why, " max %dx%d", max_w, max_h);
+    }
+    if (max_w > 0 && max_h > 0 && (max_w < *w || max_h < *h)) {
+        int own_w = max_w < *w ? max_w : *w, own_h = max_h < *h ? max_h : *h;
+        if ((own_w < *w && !strip_uniform(c, window, own_w, 0, 1, own_h, NULL)) ||
+            (own_h < *h && !strip_uniform(c, window, 0, own_h, own_w, 1, NULL))) {
+            why_add(why, ", drawn past it");
+            return 0;
+        }
+        *w = own_w, *h = own_h;
+        return 1;
+    }
+    if (n < 3 || !(hints[0] & 4)) return 0;  // PPosition
+    int x = (int)hints[1], y = (int)hints[2], own_w = *w - 2 * x, own_h = *h - 2 * y;
+    why_add(why, ", placed at %d,%d", x, y);
+    if (x <= 0 || y <= 0 || own_w < *w / 4 || own_h < *h / 4) return 0;
+    uint32_t column, row;
+    if (!line_uniform(c, window, own_w, 0, 1, *h, &column) || !line_uniform(c, window, 0, own_h, *w, 1, &row) ||
+        ((column ^ row) & 0xffffff)) {
+        why_add(why, ", drawn past %dx%d", own_w, own_h);
         return 0;
     }
-    int max_w = (int)hints[7], max_h = (int)hints[8];
-    why_add(why, " max %dx%d", max_w, max_h);
-    if (max_w <= 0 || max_h <= 0 || (max_w >= *w && max_h >= *h)) return 0;
-    int own_w = max_w < *w ? max_w : *w, own_h = max_h < *h ? max_h : *h;
-    if ((own_w < *w && !strip_uniform(c, window, own_w, 0, 1, own_h)) ||
-        (own_h < *h && !strip_uniform(c, window, 0, own_h, own_w, 1))) {
-        why_add(why, ", drawn past it");
-        return 0;
-    }
+    why_add(why, ": centred %dx%d", own_w, own_h);
     *w = own_w, *h = own_h;
     return 1;
 }

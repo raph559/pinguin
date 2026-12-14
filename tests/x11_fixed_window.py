@@ -6,7 +6,10 @@ MODE:
     own       draws its own size only (no background), as a program that ignores the size a window manager gives it
     follow    draws a checkerboard over any size it is given, as a program that follows it
     override  override-redirect, which no window manager places
-    dialog    a dialog (_NET_WM_WINDOW_TYPE_DIALOG)"""
+    dialog    a dialog (_NET_WM_WINDOW_TYPE_DIALOG)
+    pins      as Tomb Raider's launcher (CEF, a page of a fixed size): asks to be centred on the screen (PPosition)
+              with no maximum, sets its minimum and maximum to whatever size it is given, and draws its own size
+              in its top-left corner over a white background"""
 import os
 import socket
 import struct
@@ -39,6 +42,7 @@ vendor_len = struct.unpack("<H", setup[16:18])[0]
 formats = setup[21]
 screen = 32 + (vendor_len + 3) // 4 * 4 + 8 * formats
 root = struct.unpack("<I", setup[screen:screen + 4])[0]
+screen_width, screen_height = struct.unpack("<HH", setup[screen + 20:screen + 24])
 window, light, dark = id_base | 1, id_base | 2, id_base | 3
 
 
@@ -60,8 +64,10 @@ def atom(name):
 
 # CreateWindow (InputOutput); values in mask order: CWBackPixel 0x2, CWOverrideRedirect 0x200, CWEventMask 0x800
 # (Exposure 0x8000).
-mask, values = 0x800, [0x8000]
-if mode not in ("own", "follow"):
+mask, values = 0x800, [0x8000 | (0x20000 if mode == "pins" else 0)]  # pins: StructureNotify too
+if mode == "pins":
+    mask, values = mask | 0x2, [0xFFFFFF] + values
+elif mode not in ("own", "follow"):
     mask, values = mask | 0x2, [0x3366CC] + values
 if mode == "override":
     mask, values = mask | 0x200, values[:-1] + [1, values[-1]]
@@ -74,9 +80,19 @@ if mode == "dialog":
             struct.pack("<I", atom("_NET_WM_WINDOW_TYPE_DIALOG")))  # ATOM
 title = b"Launcher Options"
 request(18, 0, struct.pack("<IIIBxxxI", window, 39, 31, 8, len(title)) + title)  # WM_NAME, STRING
-# WM_NORMAL_HINTS (40), WM_SIZE_HINTS (41): PSize | PMinSize | PMaxSize, minimum = maximum = the size.
+# WM_NORMAL_HINTS (40), WM_SIZE_HINTS (41): PSize | PMinSize | PMaxSize, minimum = maximum = the size; pins: only
+# PPosition, centred.
+place = ((screen_width - width) // 2, (screen_height - height) // 2)
 hints = [8 | 16 | 32, 0, 0, width, height, width, height, width, height] + [0] * 9
-request(18, 0, struct.pack("<IIIBxxxI", window, 40, 41, 32, len(hints)) + struct.pack("<18I", *hints))
+if mode == "pins":
+    hints = [4, place[0], place[1]] + [0] * 15
+
+
+def set_hints():
+    request(18, 0, struct.pack("<IIIBxxxI", window, 40, 41, 32, len(hints)) + struct.pack("<18I", *hints))
+
+
+set_hints()
 request(8, 0, struct.pack("<I", window))  # MapWindow
 print(f"fixed window 0x{window:x} {width}x{height}{' ' + mode if mode else ''} mapped", flush=True)
 
@@ -90,6 +106,10 @@ def fill(gc, rectangles):
 def draw():
     if mode == "own":
         fill(light, [(0, 0, width, height)])
+    elif mode == "pins":
+        cells = [(x, y, 50, 50) for y in range(0, height, 50) for x in range(0, width, 50)]
+        fill(light, [c for c in cells if (c[0] // 50 + c[1] // 50) % 2 == 0])
+        fill(dark, [c for c in cells if (c[0] // 50 + c[1] // 50) % 2 == 1])
     elif mode == "follow":
         cells = [(x, y, 64, 64) for y in range(0, 4096, 64) for x in range(0, 4096, 64)]
         fill(light, [c for c in cells if (c[0] // 64 + c[1] // 64) % 2 == 0])
@@ -100,3 +120,8 @@ while True:
     event = read(32)
     if event[0] & 0x7F == 12:  # Expose: drawn again, as programs do
         draw()
+    elif event[0] & 0x7F == 22 and mode == "pins":  # ConfigureNotify: the size it is given becomes its only size
+        given = struct.unpack("<HH", event[20:24])
+        if hints[5:9] != [given[0], given[1], given[0], given[1]]:
+            hints = [4 | 16 | 32, place[0], place[1], 0, 0, given[0], given[1], given[0], given[1]] + [0] * 9
+            set_hints()

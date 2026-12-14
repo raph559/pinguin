@@ -605,21 +605,16 @@ class X86Tests(unittest.TestCase):
         for name in ("cert9.db", "key4.db"):
             self.assertGreater((database / name).stat().st_size, 0)
 
-    @unittest.skipUnless((TOMBRAIDER / "bin/TombRaider").is_file() and (STEAMRT / "libc.so.6").is_file() and
-                         SCOUT.is_file() and (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(),
-                         "no PINGUIN_TOMBRAIDER install, Steam runtimes or bundled Mesa")
-    def test_tomb_raiders_launcher_starts_its_renderer_under_the_x87_rule(self):
+    def tomb_raider_launcher(self, geometry, options=()):
+        """Tomb Raider's launcher as on the phone: the game's files with Steam's modes, FEX portable with OpenGL through
+        its thunk to zink (lavapipe on the PC), Steam Linux Runtime 4 as FEX's root with the old runtime's i386
+        libraries behind it, and the app's session environment. A stand-in libsteam_api.so (tests/fixtures/fakesteam.py)
+        answers for the Steam client. Returns the session and the list its output lines go to."""
         # The zygote's renderer is a fork that never execs and starts threads at once: the engine runs it beside its
         # parent as the app does (PINGUIN_NATIVE_FAMILY, core/family.c). An engine without that cannot start its I/O
         # thread ("Check failed: io_thread_.StartWithOptions").
         if b"PINGUIN_NATIVE_FAMILY" not in (BUILD / "pinguin-linux").read_bytes():
             self.skipTest("this engine runs a fork without exec in reply turns, where CEF's renderer starts no thread")
-        # Build 321 put some 110 libraries of the system and Steam's runtimes in double (X87ReducedPrecisionLibraries:
-        # they are not executable files, as Steam leaves the libraries a game bundles too) and Tomb Raider's launcher
-        # never started: its zygote killed its renderer right after the fork. The launcher runs here as on the phone:
-        # the game's files with Steam's modes, FEX portable with OpenGL through its thunk to zink (lavapipe on the PC),
-        # Steam Linux Runtime 4 as FEX's root with the old runtime's i386 libraries behind it, and the app's session
-        # environment. A stand-in libsteam_api.so (tests/fixtures/fakesteam.py) answers for the Steam client.
         from test_native_vk import host_vulkan, install
         import importlib.util
         install()
@@ -675,35 +670,47 @@ class X86Tests(unittest.TestCase):
                "FEX_THUNKGUESTLIBS=/tmp/pinguin-fex/usr/share/fex-emu/GuestThunks",
                "MESA_LOADER_DRIVER_OVERRIDE=zink", "GALLIUM_DRIVER=zink", "LIBGL_KOPPER_DRI2=1",
                "LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LIBGL_ALWAYS_SOFTWARE=1"]
+        tmp = tempfile.mkdtemp(prefix="pinguin-vk-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        session = pinguin_linux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", geometry, "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+             ["/tmp/pinguin-fex/usr/bin/FEXServer", "-f", "-p", "20"],
+             ["/bin/sh", "-c", script]],
+            env=env, host_libs=ROOT, options=list(options),
+            host_env={**host_vulkan(tmp), **PHONE, "LP_NUM_THREADS": "2", "PINGUIN_NATIVE_FEX_JIT": "native",
+                      "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_FAMILY": "1"})
         output = []
-        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
-            session = pinguin_linux(
-                [["/opt/pinguin/Xtigervnc", ":0", "-geometry", "1280x720", "-depth", "24", "-fp", "built-ins",
-                  "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
-                 ["/tmp/pinguin-fex/usr/bin/FEXServer", "-f", "-p", "20"],
-                 ["/bin/sh", "-c", script]],
-                env=env, host_libs=ROOT,
-                host_env={**host_vulkan(tmp), **PHONE, "LP_NUM_THREADS": "2", "PINGUIN_NATIVE_FEX_JIT": "native",
-                          "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_FAMILY": "1"})
-            reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
-            reader.start()
-            deadline, renderer_at = time.monotonic() + 900, None
-            try:
-                while session.poll() is None and time.monotonic() < deadline:
-                    text = b"".join(output)
-                    if b"tr-exit=" in text:
-                        break
-                    if renderer_at is None and b"Running without renderer sandbox" in text:
-                        renderer_at = time.monotonic()
-                    # On 321 the zygote killed the renderer within 0.1 s; on 320 it went on drawing.
-                    if renderer_at is not None and time.monotonic() - renderer_at > 120:
-                        break
-                    time.sleep(2)
-            finally:
-                session.terminate()
-                session.wait(timeout=30)
-                reader.join(timeout=5)
-                session.stdout.close()
+        reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
+        reader.start()
+
+        def stop():
+            session.terminate()
+            session.wait(timeout=30)
+            reader.join(timeout=5)
+            session.stdout.close()
+        self.addCleanup(stop)
+        return session, output
+
+    @unittest.skipUnless((TOMBRAIDER / "bin/TombRaider").is_file() and (STEAMRT / "libc.so.6").is_file() and
+                         SCOUT.is_file() and (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(),
+                         "no PINGUIN_TOMBRAIDER install, Steam runtimes or bundled Mesa")
+    def test_tomb_raiders_launcher_starts_its_renderer_under_the_x87_rule(self):
+        # Build 321 put some 110 libraries of the system and Steam's runtimes in double (X87ReducedPrecisionLibraries:
+        # they are not executable files, as Steam leaves the libraries a game bundles too) and Tomb Raider's launcher
+        # never started: its zygote killed its renderer right after the fork.
+        session, output = self.tomb_raider_launcher("1280x720")
+        deadline, renderer_at = time.monotonic() + 900, None
+        while session.poll() is None and time.monotonic() < deadline:
+            text = b"".join(output)
+            if b"tr-exit=" in text:
+                break
+            if renderer_at is None and b"Running without renderer sandbox" in text:
+                renderer_at = time.monotonic()
+            # On 321 the zygote killed the renderer within 0.1 s; on 320 it went on drawing.
+            if renderer_at is not None and time.monotonic() - renderer_at > 120:
+                break
+            time.sleep(2)
         said = b"".join(output).decode(errors="replace")
         print("\n" + "\n".join(l for l in said.splitlines() if "x87: " in l or "renderer" in l or "Check failed" in l))
         self.assertIn("Running without renderer sandbox", said, said[-3000:])
@@ -719,6 +726,49 @@ class X86Tests(unittest.TestCase):
         self.assertNotRegex(said, r"x87: lib(c|m|glib|gobject|gio|dbus|systemd|X11|nss3)[-.][^ ]* computes in double",
                             said[-3000:])
 
+    @unittest.skipUnless((TOMBRAIDER / "bin/TombRaider").is_file() and (STEAMRT / "libc.so.6").is_file() and
+                         SCOUT.is_file() and (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(),
+                         "no PINGUIN_TOMBRAIDER install, Steam runtimes or bundled Mesa")
+    def test_tomb_raiders_launcher_is_shown_at_its_page_size(self):
+        # Feral's launcher page is 930x640 (share/FeralUI). It asks to be centred on the screen, matchbox stretches it
+        # to the screen, and it then sets its minimum and maximum size to the size it was given: the app showed the
+        # whole X screen with the page in its top-left corner and white past it. At the iPhone's 2248x1206, the box
+        # (core/xinput.c) must be the page, from where the launcher asked to be centred, once the page is drawn; while
+        # its splash fills the window, the whole window.
+        import ctypes as C
+        import socket
+        work = Path(tempfile.mkdtemp(prefix="pinguin-tr-box-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        (work / "stub.c").write_text("int pinguin_native_connect_unix(const char *path) { (void)path; return -1; }\n")
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", "-I", str(NATIVE / "include"),
+                        "-I", str(NATIVE / "core"), "-I", str(NATIVE / "host"), str(NATIVE / "core/xinput.c"),
+                        str(work / "stub.c"), "-o", str(work / "libxinput-host.so")], check=True)
+        xinput = C.CDLL(str(work / "libxinput-host.so"))
+        xinput.pinguin_native_x11_shown_area_why.argtypes = [C.c_int] + [C.POINTER(C.c_int)] * 4 + [C.c_char_p,
+                                                                                                  C.c_size_t]
+        exported = work / "X0"
+        session, output = self.tomb_raider_launcher("2248x1206", ["--export-unix", f"/tmp/.X11-unix/X0={exported}"])
+        seen, last = [], None
+        deadline = time.monotonic() + 1500  # under qemu the page shows some 8 minutes after the renderer starts
+        while session.poll() is None and time.monotonic() < deadline and b"tr-exit=" not in b"".join(output):
+            time.sleep(10)
+            if not exported.is_socket():
+                continue
+            box, why = [C.c_int() for _ in range(4)], C.create_string_buffer(4096)
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(str(exported))
+                found = xinput.pinguin_native_x11_shown_area_why(s.fileno(), *[C.byref(v) for v in box], why, 4096)
+            last = (found, tuple(v.value for v in box), why.value.decode(errors="replace"))
+            seen.append(last[:2])
+            if b"Running without renderer sandbox" in b"".join(output) and last[:2] == (1, (0, 0, 930, 640)) and \
+                    "centred 930x640" in last[2] and (0, (0, 0, 0, 0)) in seen:
+                break
+        print(f"\nlast box: {last}")
+        self.assertEqual(last[:2] if last else None, (1, (0, 0, 930, 640)),
+                         b"".join(output).decode(errors="replace")[-3000:])
+        self.assertIn("placed at 659,283: centred 930x640", last[2])
+        # The splash, centred on the whole window, was shown whole.
+        self.assertIn((0, (0, 0, 0, 0)), seen)
 
 if __name__ == "__main__":
     unittest.main()

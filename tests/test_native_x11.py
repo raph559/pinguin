@@ -268,7 +268,7 @@ class ShownAreaTests(unittest.TestCase):
         xinput.pinguin_native_x11_shown_area.argtypes = [C.c_int] + [C.POINTER(C.c_int)] * 4
         xinput.pinguin_native_x11_shown_area_why.argtypes = [C.c_int] + [C.POINTER(C.c_int)] * 4 + [C.c_char_p,
                                                                                                   C.c_size_t]
-        modes = ("own", "follow", "override", "dialog")
+        modes = ("own", "follow", "override", "dialog", "pins")
         flags = [ROOT / f"tmp/pinguin-launcher-{m}" for m in modes]
         for stale in ["tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"] + [str(f.relative_to(ROOT)) for f in flags]:
             (ROOT / stale).unlink(missing_ok=True)
@@ -323,7 +323,10 @@ class ShownAreaTests(unittest.TestCase):
         expected = {"own": (lambda a: a == (1, (0, 0, 400, 300)), "its own size, from the top-left corner"),
                     "follow": (lambda a: a[0] == 0, "the whole screen"),
                     "override": (lambda a: a == (1, (0, 0, 400, 300)), "where and as big as it is"),
-                    "dialog": (centred, "its frame, centred")}
+                    "dialog": (centred, "its frame, centred"),
+                    # Tomb Raider's launcher: asked to be centred, was stretched, then pinned its size hints to the
+                    # stretched size; its page stays 930x640 in the top-left corner over a white background.
+                    "pins": (lambda a: a == (1, (0, 0, 400, 300)), "its own size, from where it asked to be centred")}
         reasons = {}
         try:
             for mode, flag in zip(modes, flags):
@@ -337,6 +340,7 @@ class ShownAreaTests(unittest.TestCase):
                 flag.unlink(missing_ok=True)
         self.assertRegex(reasons["own"], r"max 400x300: 400x300\+0\+0", reasons)
         self.assertRegex(reasons["follow"], r"no (max|hints)", reasons)
+        self.assertRegex(reasons["pins"], r"placed at \d+,\d+: centred 400x300: 400x300\+0\+0", reasons)
 
 
 class ResizeTests(unittest.TestCase):
