@@ -1,5 +1,6 @@
 """Processes forked without exec running side by side (core/family.c, PINGUIN_NATIVE_FAMILY=1)."""
 import os
+import re
 import subprocess
 import unittest
 
@@ -151,6 +152,27 @@ class FamilyTests(unittest.TestCase):
                 self.assertIn(b"family probe: passed", result.stderr)
                 if dual:
                     self.assertNotIn(b"(+0 bytes from where it runs)", result.stderr)
+
+    def test_the_host_reads_a_members_counters_wherever_its_memory_is(self):
+        # The host reads FEX's compiler counters of every process of a session (pinguin_native_session_activity, the
+        # compiler report), from threads of its own. A family member's counters may be in its view aside while
+        # another member's memory is in place: read there, they gave the other's bytes, or faulted where the other has
+        # nothing (an iPhone, build 330: Tomb Raider's zygote forked a renderer that ended at once). famstats' child
+        # holds 4242 in counters its parent holds 1111 at and its own children 9999 at.
+        for page in page_sizes():
+            with self.subTest(page=page):
+                result = run_guest([install("famstats")], timeout=300,
+                                   host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page,
+                                             "PINGUIN_TEST_SESSION_ACTIVITY": "1"})
+                said = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, said[-3000:])
+                self.assertIn(b"famstats ok", result.stdout, said[-3000:])
+                line = re.search(rb"session activity read (\d+) times; FEX blocks((?: \d+ x \d+)*)", result.stderr)
+                self.assertTrue(line, said[-3000:])
+                values = {int(v): int(n) for v, n in re.findall(rb"(\d+) x (\d+)", line[2])}
+                self.assertGreater(int(line[1]), 100, line[0])
+                self.assertIn(4242, values, line[0])
+                self.assertLessEqual(set(values), {0, 4242}, line[0])
 
     def test_code_memory_a_child_still_runs_is_given_to_no_other_process(self):
         # The parent gives back FEX code memory its fork child still runs from its own copy, then starts a program

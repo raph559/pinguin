@@ -1681,6 +1681,48 @@ bool pinguin_family_load_u32(struct pinguin_proc *p, uint64_t addr, uint32_t *va
     return ok;
 }
 
+int pinguin_family_copy(struct pinguin_proc *p, uint64_t addr, void *buf, uint64_t len, unsigned flags) {
+    struct pinguin_family *F = __atomic_load_n(&p->family, __ATOMIC_ACQUIRE);
+    if (!F) return -2;
+    if (flags & PINGUIN_FAMILY_WAIT) pthread_mutex_lock(&F->lock);  // no switch moves the memory meanwhile
+    else if (pthread_mutex_trylock(&F->lock)) return -1;
+    bool write = flags & PINGUIN_FAMILY_WRITE, ok = !F->dead && __atomic_load_n(&p->family, __ATOMIC_ACQUIRE) == F;
+    int s = p->family_slot;
+    uint64_t end = addr + len, page = pinguin_host_page_size();
+    for (uint64_t a = addr; ok && a < end;) {
+        // [a, to): within one region, or between regions; p has it at from.
+        uint64_t to = end, from = a;
+        const struct region *g = NULL;
+        for (size_t i = 0; i < F->nr && !g; i++) {
+            const struct region *r = &F->r[i];
+            if (a - r->start < r->len) g = r;
+            else if (r->start > a && r->start < to) to = r->start;
+        }
+        if (g && g->start + g->len < to) to = g->start + g->len;
+        if (g && g->in_place != s) {
+            if (g->pool) {
+                ok = !write && g->has[s] && g->bytes[s];
+                from = (uint64_t)(uintptr_t)g->bytes[s] + (a - g->start);
+            } else if (has(g, s)) {
+                from = g->v[s].at + (a - g->start);
+            } else {
+                ok = false;
+            }
+        }
+        for (size_t i = 0; ok && i < F->nholes; i++)  // what p unmapped holds nothing of its
+            if (F->holes[i].slot == s && F->holes[i].start < to && a < F->holes[i].end) ok = false;
+        for (uint64_t pg = from & ~(page - 1); ok && (flags & PINGUIN_FAMILY_CHECK) && pg < from + (to - a); pg += page) {
+            int prot = pinguin_host_page_protection(pg);
+            ok = prot >= 0 && (prot & (write ? PROT_WRITE : PROT_READ));
+        }
+        if (ok && write) memcpy((void *)(uintptr_t)from, (const char *)buf + (a - addr), (size_t)(to - a));
+        else if (ok) memcpy((char *)buf + (a - addr), (const void *)(uintptr_t)from, (size_t)(to - a));
+        a = to;
+    }
+    pthread_mutex_unlock(&F->lock);
+    return ok ? 1 : 0;
+}
+
 // ---- the probe ----
 
 struct probe {

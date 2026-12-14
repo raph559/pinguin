@@ -72,3 +72,13 @@ void pinguin_family_startup(struct pinguin_proc *p);
 bool pinguin_family_load_u32(struct pinguin_proc *p, uint64_t addr, uint32_t *value);
 // Where c's byte at addr is now: in its view aside while another member's is in place (a fork writing the child's tid).
 uint64_t pinguin_family_address_in(struct pinguin_proc *c, uint64_t addr);
+// For the host's own threads, which read or write a process's memory while another member's may be in place (FEX's
+// counters, a dump, process_vm_readv): copies len bytes between buf and p's memory at addr (into p's with
+// PINGUIN_FAMILY_WRITE), wherever p's memory is now, in place or in its views aside (FEX's code memory: the bytes it
+// keeps aside). PINGUIN_FAMILY_WAIT waits for the family's lock, which a caller holding a lock the family takes under
+// its own (core/jitpool.c's) must not do: without it, -1 while another thread holds it. PINGUIN_FAMILY_CHECK also has
+// the host say that each page may be read (or written) where it is now. 1: copied. 0: some of it is not p's to touch
+// there (what it unmapped, a region it has no view of) or the host refuses a page; part may have been copied. -2: p is
+// in no family, and the caller touches its memory itself.
+enum { PINGUIN_FAMILY_WRITE = 1, PINGUIN_FAMILY_WAIT = 2, PINGUIN_FAMILY_CHECK = 4 };
+int pinguin_family_copy(struct pinguin_proc *p, uint64_t addr, void *buf, uint64_t len, unsigned flags);

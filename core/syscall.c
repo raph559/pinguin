@@ -524,6 +524,15 @@ void pinguin_thread_wait_where(struct pinguin_proc *p, struct pinguin_thread *t,
     }
 }
 
+// [addr, addr + len) of p's memory into out, wherever it is now (core/family.c): the threads a dump looks at may have
+// left their memory to another member of their family by the time it reads it.
+static bool dump_copy(struct pinguin_proc *p, uint64_t addr, void *out, uint64_t len) {
+    if (!pinguin_mm_readable(p, addr, len)) return false;
+    int r = pinguin_family_copy(p, addr, out, len, PINGUIN_FAMILY_WAIT | PINGUIN_FAMILY_CHECK);
+    if (r == -2) memcpy(out, (const void *)(uintptr_t)addr, (size_t)len);
+    return r != 0;
+}
+
 static void dump_proc(struct pinguin_proc *p, void *arg) {
     (void)arg;
     // A stuck thread must not stop the dump: that thread is what it should show.
@@ -555,10 +564,10 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
             // A futex wait in a family: the word as the process has it, wherever its memory is now, against the value
             // the wait expects (a wake lost, or a store that went to another member's memory).
             uint64_t host = pinguin_mm_low_to_host(p, t->ctx.x[0]);
-            uint64_t at = pinguin_family_address_in(p, host);
-            if (at && pinguin_host_page_protection(at & ~4095ull) > 0)
+            uint32_t word;
+            if (host && pinguin_family_copy(p, host, &word, 4, PINGUIN_FAMILY_WAIT | PINGUIN_FAMILY_CHECK) == 1)
                 pinguin_log(p, "dump   tid %d: its futex word holds 0x%x in its own memory (at 0x%llx), the wait expects "
-                            "0x%llx", t->tid, *(const uint32_t *)(uintptr_t)at, (unsigned long long)at,
+                            "0x%llx", t->tid, word, (unsigned long long)pinguin_family_address_in(p, host),
                             (unsigned long long)t->ctx.x[2]);
         }
         if (nr < 0) {
@@ -579,8 +588,8 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
     pthread_mutex_unlock(&p->lock);
     if (nrunning) pinguin_jit_kick_request();
     for (unsigned i = 0; i < nrunning; i++) {
-        if (!pinguin_mm_readable(p, running[i].pc, 64)) continue;
-        const uint32_t *w = (const uint32_t *)(uintptr_t)running[i].pc;
+        uint32_t w[16];
+        if (!dump_copy(p, running[i].pc, w, sizeof(w))) continue;
         pinguin_log(p, "dump   tid %d code %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
                running[i].tid, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13],
                w[14], w[15]);
@@ -591,8 +600,11 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
             uint64_t start = (running[i].pc & ~(try - 1)) - (try > 0x1000 ? try / 2 : 0);
             if (pinguin_mm_readable(p, start, try * 2 > 0x2000 ? try * 2 : try)) lo = start, span = try * 2 > 0x2000 ? try * 2 : try;
         }
-        if (!span) continue;
-        const uint32_t *area = (const uint32_t *)(uintptr_t)lo;
+        uint32_t *area = span ? malloc(span) : NULL;
+        if (!area || !dump_copy(p, lo, area, span)) {
+            free(area);
+            continue;
+        }
         unsigned shown = 0, total = 0;
         for (size_t k = 0; k + 2 < span / 4; k++) {
             if (((uint64_t)area[k + 1] | (uint64_t)area[k + 2] << 32) != follow) continue;
@@ -603,6 +615,7 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
         }
         pinguin_log(p, "dump   tid %d: %u stubs alike in 0x%llx+0x%llx", running[i].tid, total, (unsigned long long)lo,
                (unsigned long long)span);
+        free(area);
     }
 }
 

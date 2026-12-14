@@ -1753,8 +1753,12 @@ static long process_vm_rw(pinguin_ctx *ctx, int pid, uint64_t liov_addr, uint64_
         bool lok = write_remote ? pinguin_mm_readable(self, laddr, chunk) : pinguin_mm_writable(self, laddr, chunk);
         bool rok = write_remote ? pinguin_mm_writable(target, raddr, chunk) : pinguin_mm_readable(target, raddr, chunk);
         if (!lok || !rok) { err = -PINGUIN_EFAULT; break; }
-        if (write_remote) memcpy((void *)(uintptr_t)raddr, (const void *)(uintptr_t)laddr, (size_t)chunk);
-        else memcpy((void *)(uintptr_t)laddr, (const void *)(uintptr_t)raddr, (size_t)chunk);
+        // The target's memory may be in its views aside while another member of its family is in place.
+        int r = pinguin_family_copy(target, raddr, (void *)(uintptr_t)laddr, chunk,
+                                    PINGUIN_FAMILY_WAIT | (write_remote ? PINGUIN_FAMILY_WRITE : 0));
+        if (!r) { err = -PINGUIN_EFAULT; break; }
+        if (r == -2 && write_remote) memcpy((void *)(uintptr_t)raddr, (const void *)(uintptr_t)laddr, (size_t)chunk);
+        else if (r == -2) memcpy((void *)(uintptr_t)laddr, (const void *)(uintptr_t)raddr, (size_t)chunk);
         total += (int64_t)chunk;
         loff += chunk;
         roff += chunk;

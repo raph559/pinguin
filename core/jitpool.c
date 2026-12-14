@@ -735,10 +735,23 @@ static struct counted {
     struct pinguin_proc *p;
     uint64_t addr, words, last[STAT_WORDS];
     uint64_t sample_before_ns, sample_clears;
+    uint64_t compiled;  // STAT_COMPILED as last read: what the session counts while the counters cannot be read
 } counted[MAX_COUNTED];
 static size_t ncounted;
 static uint64_t last_report_ns;
 static atomic_bool trace_compiler;
+
+// Under p->lock: the counters FEX keeps at addr, words of them, as p has them wherever its memory is now (a family
+// member's may be in its view aside while another member's is in place, core/family.c). With PINGUIN_FAMILY_WAIT it
+// waits for the family's lock, which a caller holding this file's lock must not do (the family hands code memory over
+// under its own lock and then takes this one): without, false while the family switches.
+static bool read_counters(struct pinguin_proc *p, uint64_t addr, uint64_t words, uint64_t *v, unsigned flags) {
+    if (!pinguin_mm_readable_locked(p, addr, words * 8)) return false;
+    int r = pinguin_family_copy(p, addr, v, words * 8, flags | PINGUIN_FAMILY_CHECK);
+    if (r != -2) return r == 1;
+    for (uint64_t k = 0; k < words; k++) v[k] = __atomic_load_n(&((const uint64_t *)(uintptr_t)addr)[k], __ATOMIC_RELAXED);
+    return true;
+}
 
 static uint64_t monotonic_ns(void) {
     struct timespec t;
@@ -763,11 +776,11 @@ void pinguin_jit_sample_compiler(void) {
     for (size_t i = 0; i < ncounted && atomic_load_explicit(&trace_compiler, memory_order_relaxed); i++) {
         struct counted *c = &counted[i];
         if (pthread_mutex_trylock(&c->p->lock)) continue;
-        if (pinguin_mm_readable_locked(c->p, c->addr, c->words * 8)) {
-            const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
-            if (__atomic_load_n(&v[STAT_VERSION], __ATOMIC_RELAXED) >= 1) {
+        uint64_t v[STAT_WORDS];
+        if (read_counters(c->p, c->addr, c->words, v, 0)) {
+            if (v[STAT_VERSION] >= 1) {
                 uint64_t before = monotonic_ns();
-                uint64_t cur = __atomic_load_n(&v[STAT_CLEARS], __ATOMIC_RELAXED);
+                uint64_t cur = v[STAT_CLEARS];
                 bool baseline = !c->sample_before_ns || cur < c->sample_clears;
                 if (baseline || cur != c->sample_clears) {
                     // The preceding observation could occur anywhere after its clock read; this one completes by hi.
@@ -804,26 +817,61 @@ static long count_stats(pinguin_ctx *ctx, uint64_t addr) {
     return i < MAX_COUNTED ? 0 : -PINGUIN_ENOMEM;
 }
 
+// Counters read outside this file's lock, waiting for a family member's memory to stand still (read_counters).
+struct reading { struct pinguin_proc *p; uint64_t addr, words, v[STAT_WORDS]; bool ok; };
+
+// Under lock: the counters to read, every process's or a session's (sid > 0), each holding a reference to its process.
+static size_t to_read(struct reading *r, int sid) {
+    size_t n = 0;
+    for (size_t i = 0; i < ncounted; i++)
+        if (sid <= 0 || counted[i].p->sid == sid)
+            r[n++] = (struct reading){.p = pinguin_proc_ref(counted[i].p), .addr = counted[i].addr, .words = counted[i].words};
+    return n;
+}
+
+static void read_them(struct reading *r, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        pthread_mutex_lock(&r[i].p->lock);
+        r[i].ok = read_counters(r[i].p, r[i].addr, r[i].words, r[i].v, PINGUIN_FAMILY_WAIT);
+        pthread_mutex_unlock(&r[i].p->lock);
+    }
+}
+
+// Under lock: the entry a reading was made for, while it is still counted.
+static struct counted *counted_for(const struct reading *r) {
+    for (size_t i = 0; i < ncounted; i++)
+        if (counted[i].p == r->p && counted[i].addr == r->addr) return &counted[i];
+    return NULL;
+}
+
+static void done_reading(struct reading *r, size_t n) {
+    for (size_t i = 0; i < n; i++) pinguin_proc_unref(r[i].p);
+}
+
 void pinguin_jit_compiler_report(char *out, size_t cap) {
     out[0] = 0;
+    struct reading r[MAX_COUNTED];
+    pthread_mutex_lock(&lock);
+    size_t n = to_read(r, 0);
+    pthread_mutex_unlock(&lock);
+    read_them(r, n);
     uint64_t now = monotonic_ns(), sum[STAT_WORDS] = {0};
     pthread_mutex_lock(&lock);
-    for (size_t i = 0; i < ncounted; i++) {
-        struct counted *c = &counted[i];
-        pthread_mutex_lock(&c->p->lock);
-        if (!pinguin_mm_readable_locked(c->p, c->addr, c->words * 8)) { pthread_mutex_unlock(&c->p->lock); continue; }
-        const uint64_t *v = (const uint64_t *)(uintptr_t)c->addr;
+    for (size_t i = 0; i < n; i++) {
+        struct counted *c = counted_for(&r[i]);
+        if (!c || !r[i].ok) continue;  // counted at its next report
         for (uint64_t k = 1; k < c->words; k++) {
-            uint64_t cur = __atomic_load_n(&v[k], __ATOMIC_RELAXED);
-            sum[k] += cur - c->last[k];
-            c->last[k] = cur;
+            if (r[i].v[k] < c->last[k]) continue;  // a report made meanwhile counted past it
+            sum[k] += r[i].v[k] - c->last[k];
+            c->last[k] = r[i].v[k];
         }
-        pthread_mutex_unlock(&c->p->lock);
+        c->compiled = r[i].v[STAT_COMPILED];
     }
     uint64_t since = last_report_ns ? now - last_report_ns : 0;
     last_report_ns = now;
     bool any = ncounted != 0;
     pthread_mutex_unlock(&lock);
+    done_reading(r, n);
     if (!any || !since) return;
     double seconds = (double)since / 1e9;
     snprintf(out, cap,
@@ -838,17 +886,21 @@ void pinguin_jit_compiler_report(char *out, size_t cap) {
 }
 
 uint64_t pinguin_jit_compiled_in_session(int sid) {
+    if (sid <= 0) return 0;
+    struct reading r[MAX_COUNTED];
+    pthread_mutex_lock(&lock);
+    size_t n = to_read(r, sid);
+    pthread_mutex_unlock(&lock);
+    read_them(r, n);
     uint64_t sum = 0;
     pthread_mutex_lock(&lock);
-    for (size_t i = 0; i < ncounted; i++) {
-        struct counted *c = &counted[i];
-        if (c->p->sid != sid) continue;
-        pthread_mutex_lock(&c->p->lock);
-        if (pinguin_mm_readable_locked(c->p, c->addr, c->words * 8))
-            sum += __atomic_load_n(&((const uint64_t *)(uintptr_t)c->addr)[STAT_COMPILED], __ATOMIC_RELAXED);
-        pthread_mutex_unlock(&c->p->lock);
+    for (size_t i = 0; i < n; i++) {
+        struct counted *c = counted_for(&r[i]);
+        if (c && r[i].ok) c->compiled = r[i].v[STAT_COMPILED];
+        if (c) sum += c->compiled;
     }
     pthread_mutex_unlock(&lock);
+    done_reading(r, n);
     return sum;
 }
 
