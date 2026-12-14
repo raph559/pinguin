@@ -414,6 +414,34 @@ class X86Tests(unittest.TestCase):
                                r"5% the rule is for", said[-3000:])
 
     @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
+    def test_a_long_pause_spin_waits_and_a_short_one_stays_fast(self):
+        # A PAUSE was a yield, which Apple cores treat as nothing: Tomb Raider's main thread spent 95-99% of a core in
+        # Feral's GL ring (pause; mov %edx,%eax; xchg %al,(%esi)) while its GL thread waited for the GPU. FEX's
+        # SpinPause waits on the byte the loop reads next once a spin has gone on for 20 us. Results must not change:
+        # the ring hands each job's value over, a handoff between two threads stays as fast, and a spin whose memory
+        # never changes, ended by the clock, still ends (the event stream bounds each wait). Under qemu WFE returns at
+        # once, so the CPU time the wait saves shows on the phone only.
+        root32(())
+        target = ROOT / "tmp/pinguin-fex"
+        build32("spin32.c", target / "spin32")
+        runs = {}
+        for wait in ("1", "0"):
+            said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/spin32; echo spin-exit=$?", b"spin-exit=", timeout=300,
+                             env=["FEX_ROOTFS=/tmp/pinguin-fex/root32", "FEX_SPINPAUSEWAIT=" + wait],
+                             host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+            print("\n" + ("waits: " if wait == "1" else "spins: ") +
+                  " | ".join(l for l in said.splitlines() if l.startswith("spin32")))
+            self.assertIn("spin32: ok", said, said[-3000:])
+            self.assertIn("spin-exit=0", said, said[-3000:])
+            self.assertRegex(said, r"spin32 ring: 40 waits of 2000 us: .*, 40 handed right", said[-3000:])
+            runs[wait] = said
+        handoff = {w: int(re.search(r"round trips in \d+ us, (\d+) ns each", s)[1]) for w, s in runs.items()}
+        # The handoff is a young spin, a yield as before: no slower (with room for the PC's timing noise).
+        self.assertLessEqual(handoff["1"], handoff["0"] * 1.5 + 2000, handoff)
+        timed = int(re.search(r"a 5 ms spin on the clock took (\d+) us", runs["1"])[1])
+        self.assertLess(timed, 1000000, runs["1"][-3000:])
+
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
     def test_a_forked_child_reads_its_descriptors_while_fex_reads_its_libraries(self):
         # Chromium's zygote hands a new renderer its channel over a socket right after the fork. On build 321 Tomb
         # Raider's zygote killed the renderer at once ("FileDescriptorSet destroyed with unconsumed descriptors: 0/1")
