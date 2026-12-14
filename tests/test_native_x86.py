@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from native_helpers import BUILD, NATIVE, ROOT, SYSROOT, build
+from native_helpers import BUILD, NATIVE, RELEASE, ROOT, SYSROOT, build
 from test_native_x11 import pinguin_linux
 
 FEX = Path(os.environ.get("PINGUIN_FEX", Path.home() / ".cache/pinguin/fex-pinguin-192"))
@@ -244,7 +244,8 @@ class X86Tests(unittest.TestCase):
         # Each thread FEX starts gets a JIT buffer ending in a 16 KiB guard. On 4 KiB host pages such a buffer is only
         # 4 KiB-aligned, and the guard covered up to 12 KiB of the next mapping: about one session in two crashed on a
         # --- region (tools/fex/guard4k.patch). The layout is the session's, so each run has a session of its own. The
-        # matrix's pc mode runs this at 4 KiB, its phone mode at 16 KiB.
+        # matrix's pc mode runs this at 4 KiB, its phone mode at 16 KiB, where the bug cannot happen: four sessions of
+        # each kind before a release, one otherwise.
         target = ROOT / "tmp/pinguin-fex"
         libs = target / "root32/lib/i386-linux-gnu"
         libs.mkdir(parents=True, exist_ok=True)
@@ -259,7 +260,7 @@ class X86Tests(unittest.TestCase):
         host_env = {"PINGUIN_NATIVE_PAGE_SIZE": os.environ.get("PINGUIN_NATIVE_PAGE_SIZE", "4096"),
                     "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}
         for mode in ("nofork", "wait"):
-            for run in range(4):
+            for run in range(4 if RELEASE else 1):
                 said = under_fex(f"/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x86threadrounds32 {mode}; echo rounds-exit=$?",
                                  b"rounds-exit=", timeout=90, env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"], host_env=host_env)
                 with self.subTest(mode=mode, run=run):

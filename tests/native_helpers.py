@@ -6,7 +6,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import unittest
 
 NATIVE = Path(__file__).resolve().parents[1]
 BUILD = NATIVE / "build/linux"
@@ -19,9 +18,8 @@ def build():
     subprocess.run(["make", "-s", "-C", str(NATIVE), "all"], check=True)
 
 
-# Long tests that guard no bug of their own the others miss (more rounds of what a shorter test checks): run before a
-# release (tests/matrix.py --release), skipped otherwise.
-release_only = unittest.skipUnless(os.environ.get("PINGUIN_TESTS_RELEASE"), "kept for releases: tests/matrix.py --release")
+# Before a release (tests/matrix.py --release): the long repeats of tests whose bug the phone cannot have run in full.
+RELEASE = bool(os.environ.get("PINGUIN_TESTS_RELEASE"))
 
 
 @functools.cache

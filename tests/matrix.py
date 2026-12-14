@@ -10,7 +10,7 @@ guests' pinguin-linux inherits.
     python3 tests/matrix.py phone           # one mode
     python3 tests/matrix.py phone mm fs     # some suites of it
     python3 tests/matrix.py -j 1            # one run at a time, in PINGUIN_ROOT itself
-    python3 tests/matrix.py --release       # with the tests kept for releases (PINGUIN_TESTS_RELEASE=1)
+    python3 tests/matrix.py --release       # with the long repeats kept for releases (PINGUIN_TESTS_RELEASE=1)
 
 Before a push, run the suites of what changed in phone mode; the whole matrix runs after it, and before every release
 with --release.
