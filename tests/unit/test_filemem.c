@@ -67,3 +67,23 @@ PINGUIN_TEST(memory_pressure_ignores_noise_and_stale_samples) {
     PINGUIN_EXPECT(pinguin_filemem_pressure(&t, 20 * SECOND, 3000 * MIB, 2048 * MIB, &rate));
     PINGUIN_EXPECT_EQ(rate, 300 * MIB);
 }
+
+PINGUIN_TEST(memory_given_back_comes_back_in_ram_while_the_margin_holds) {
+    uint64_t floor = 2048 * MIB;
+    // The iPad's level after the burst: 1736 MB left under a 4096 MB limit, steady.
+    PINGUIN_EXPECT(pinguin_filemem_reuse(64 * MIB, 128 * MIB, 1736 * MIB, floor, 0));
+    // Only as much as was given back.
+    PINGUIN_EXPECT(!pinguin_filemem_reuse(64 * MIB, 32 * MIB, 1736 * MIB, floor, 0));
+    PINGUIN_EXPECT(!pinguin_filemem_reuse(64 * MIB, 0, 1736 * MIB, floor, 0));
+    // Never below a quarter of the floor.
+    PINGUIN_EXPECT(pinguin_filemem_reuse(64 * MIB, 64 * MIB, 576 * MIB, floor, 0));
+    PINGUIN_EXPECT(!pinguin_filemem_reuse(64 * MIB, 64 * MIB, 575 * MIB, floor, 0));
+    PINGUIN_EXPECT(!pinguin_filemem_reuse(64 * MIB, 64 * MIB, 100 * MIB, floor, 0));
+    // The trough of the GPU burst, 805 MB left: allowed while the fall would not reach that quarter within 5 s.
+    PINGUIN_EXPECT(pinguin_filemem_reuse(64 * MIB, 64 * MIB, 805 * MIB, floor, 45 * MIB));
+    PINGUIN_EXPECT(!pinguin_filemem_reuse(64 * MIB, 64 * MIB, 805 * MIB, floor, 46 * MIB));
+    // GPU mappings grew 1.4 GB in 10 s before that trough: at 140 MB/s, refused there, allowed with 2000 MB left.
+    PINGUIN_EXPECT(!pinguin_filemem_reuse(64 * MIB, 64 * MIB, 805 * MIB, floor, 140 * MIB));
+    PINGUIN_EXPECT(pinguin_filemem_reuse(64 * MIB, 64 * MIB, 2000 * MIB, floor, 140 * MIB));
+    PINGUIN_EXPECT(!pinguin_filemem_reuse(64 * MIB, UINT64_MAX, 2000 * MIB, floor, UINT64_MAX));
+}

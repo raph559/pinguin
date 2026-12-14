@@ -51,6 +51,9 @@
 #define FLOOR_AHEAD_S 5
 #define FLOOR_RECOVERY_S 10
 #define SECOND_NS 1000000000ull
+// Anonymous memory given back counts for new mappings this long: a program's allocator frees and maps its buffers
+// again within frames. Taking it back never leaves less than a quarter of the floor (pinguin_filemem_reuse).
+#define RECYCLE_S 10
 // The most punched out at once: the file system holds the file while it punches, and a fault on it waits that long.
 #define PUNCH_CHUNK (1ull << 20)
 // While total disk use of the backing files is below PUNCH_DEFER_ON_DISK and at least PUNCH_DEFER_FREE_DISK is free,
@@ -81,7 +84,11 @@ static uint64_t below = (uint64_t)BELOW_MB << 20;
 // Sample available memory as mappings come. The budget belongs to the whole process, across all guests.
 static pthread_mutex_t growth_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pinguin_memory_trend growth;
-static unsigned changes_logged, bulk_logged;
+static unsigned changes_logged, bulk_logged, reuse_logged;
+// Under growth_lock: anonymous memory the guest gave back while new mappings went to the file, and when it last did.
+static uint64_t given_back, given_back_ns;
+static _Atomic bool to_file;  // the last decision of pinguin_filemem_wanted, read without the lock
+static _Atomic uint64_t reused;  // bytes of new mappings kept in RAM for memory given back
 static _Atomic bool disk_short;
 static struct backing *active, *backings;
 static uint64_t nfiles, unchecked;
@@ -580,7 +587,19 @@ bool pinguin_filemem_bulk(uint64_t size, uint64_t left, uint64_t floor) {
            left - floor < floor && size * 16 >= left - floor;
 }
 
-bool pinguin_filemem_wanted(uint64_t size) {
+bool pinguin_filemem_reuse(uint64_t size, uint64_t given, uint64_t left, uint64_t floor, uint64_t rate) {
+    uint64_t margin = floor / 4;
+    if (size > given || left < margin || left - margin < size) return false;
+    return (__uint128_t)rate * FLOOR_AHEAD_S <= left - margin - size;
+}
+
+// The memory given back that still counts, at `now` (caller holds growth_lock).
+static uint64_t given_back_now(uint64_t now) {
+    if (given_back && now - given_back_ns > (uint64_t)RECYCLE_S * SECOND_NS) given_back = 0;
+    return given_back;
+}
+
+static bool decide(uint64_t size, bool in_place) {
     if (size < MIN_SIZE || size > MAX_SIZE || disk_short) return false;
     pthread_once(&settings_once, read_settings);
     if (state < 0) return false;
@@ -591,15 +610,28 @@ bool pinguin_filemem_wanted(uint64_t size) {
         pthread_mutex_unlock(&growth_lock);
         return false;
     }
-    uint64_t rate;
+    uint64_t rate, now = now_ns();
     bool was_using_file = growth.using_file;
-    bool wanted = pinguin_filemem_pressure(&growth, now_ns(), left, below, &rate);
-    bool bulk = !wanted && pinguin_filemem_bulk(size, left, below);
+    bool wanted = pinguin_filemem_pressure(&growth, now, left, below, &rate);
+    atomic_store_explicit(&to_file, wanted, memory_order_relaxed);
+    bool bulk = !wanted && !in_place && pinguin_filemem_bulk(size, left, below);
     bool say_bulk = bulk && bulk_logged < 8;
     if (say_bulk) bulk_logged++;
     bool say = wanted != was_using_file && changes_logged < 16;
     if (say) changes_logged++;
+    // Memory given back in place is already the guest's: only the margin decides. A new mapping must match what was
+    // given back.
+    uint64_t given = in_place ? size : given_back_now(now);
+    bool reuse = wanted && pinguin_filemem_reuse(size, given, left, below, rate);
+    if (reuse && !in_place) given_back -= size;
+    bool say_reuse = reuse && reuse_logged < 8;
+    if (say_reuse) reuse_logged++;
     pthread_mutex_unlock(&growth_lock);
+    if (reuse) atomic_fetch_add_explicit(&reused, size, memory_order_relaxed);
+    if (say_reuse)
+        pinguin_log(NULL, "guest memory: %llu KiB %s stays in RAM: it takes back memory the guest gave back, %llu MB left",
+                    (unsigned long long)(size >> 10), in_place ? "given back in place" : "of a new mapping",
+                    (unsigned long long)(left >> 20));
     if (say && left < below)
         pinguin_log(NULL, "guest memory: %llu MB left under the app's limit (below %llu MB): new large anonymous "
                     "mappings go to a file while that lasts", (unsigned long long)(left >> 20),
@@ -612,7 +644,25 @@ bool pinguin_filemem_wanted(uint64_t size) {
         pinguin_log(NULL, "guest memory: backing %llu KiB early, %llu MB left, %llu MB above the floor",
                     (unsigned long long)(size >> 10), (unsigned long long)(left >> 20),
                     (unsigned long long)((left - below) >> 20));
-    return wanted || bulk;
+    return (wanted && !reuse) || bulk;
+}
+
+bool pinguin_filemem_wanted(uint64_t size) { return decide(size, false); }
+
+bool pinguin_filemem_wanted_in_place(uint64_t size) { return decide(size, true); }
+
+bool pinguin_filemem_recycling(void) {
+    return state > 0 && !always && atomic_load_explicit(&to_file, memory_order_relaxed);
+}
+
+void pinguin_filemem_recycled(uint64_t bytes) {
+    if (!bytes || !pinguin_filemem_recycling()) return;
+    pthread_mutex_lock(&growth_lock);
+    uint64_t now = now_ns();
+    given_back = given_back_now(now) + bytes;
+    if (given_back > below) given_back = below;
+    given_back_ns = now;
+    pthread_mutex_unlock(&growth_lock);
 }
 
 static struct backing *pick_backing_locked(uint64_t slice) {
@@ -759,5 +809,6 @@ void pinguin_filemem_stats(struct pinguin_filemem_stats *s) {
     s->page_ins = page_ins_now();
     s->found_on_disk = atomic_load(&found_on_disk);
     s->refused = atomic_load(&refused);
+    s->reused = atomic_load(&reused);
     s->where = where[0] ? where : "unused";
 }

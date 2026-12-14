@@ -1042,6 +1042,23 @@ static void give_up(struct pinguin_proc *p, struct pinguin_proc *c, uint64_t sta
     unmap_host_range(p, start, end - start);
 }
 
+// While new mappings go to the file (core/filemem.c), the bytes written in private anonymous memory the guest gives
+// back: a new mapping may take that much again in RAM instead of passing through the file. Caller holds p->lock.
+static void count_given_back(const struct pinguin_mapping *m, uint64_t s, uint64_t e) {
+    if (e - s < (128u << 10) || m->inherited || m->pool || (m->flags & PINGUIN_MAP_SHARED) ||
+        !(m->flags & PINGUIN_MAP_ANONYMOUS) || !pinguin_filemem_recycling() || pinguin_filemem_backs(s, e - s))
+        return;
+    uint64_t page = pinguin_host_page_size(), written = 0;
+    unsigned char present[1024];
+    for (uint64_t at = s; at + page <= e;) {
+        uint64_t n = (e - at) / page < sizeof(present) ? (e - at) / page : sizeof(present);
+        if (pinguin_host_page_presence((const void *)(uintptr_t)at, n * page, present)) return;
+        for (uint64_t k = 0; k < n; k++) written += present[k] ? page : 0;
+        at += n * page;
+    }
+    pinguin_filemem_recycled(written);
+}
+
 int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     if (addr & 4095) return -PINGUIN_EINVAL;
     struct pinguin_proc *c = turn_child(p);
@@ -1058,7 +1075,9 @@ int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
         const struct pinguin_mapping *m = &p->maps[i];
         if (m->inherited) continue;
         uint64_t s = down(m->start > in_s ? m->start : in_s), e = up(m->end < in_e ? m->end : in_e);
-        if (!overlaps_inherited(p, s, e)) give_up(p, c, s, e);
+        if (overlaps_inherited(p, s, e)) continue;
+        if (!c) count_given_back(m, s, e);
+        give_up(p, c, s, e);
     }
     bool edge_first = lo != start, edge_last = hi != end && !(edge_first && end - page == start);
     bool first_owned = edge_first && !overlaps_inherited(p, start, start + page);
@@ -1574,9 +1593,11 @@ SYS(madvise) {
         uint64_t whole = up(s), whole_end = down(e);
         if (whole < whole_end) {
             // Memory kept in the file gets fresh file pages, which read as zero; the old ones are punched out. Anonymous
-            // memory given back moves to the file as well once the file takes new mappings.
+            // memory given back stays anonymous: the guest uses it again in place, often within frames, and in the
+            // file each first touch of a page would be a read through the file system. It moves to the file only
+            // when keeping it would leave too little under the limit (core/filemem.c).
             bool in_file = (pinguin_filemem_backs(whole, whole_end - whole) ||
-                            pinguin_filemem_wanted(whole_end - whole)) &&
+                            pinguin_filemem_wanted_in_place(whole_end - whole)) &&
                            pinguin_filemem_map(whole, whole_end - whole, host_prot(m->prot));
             if (!in_file && mmap((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot),
                                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {

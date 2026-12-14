@@ -341,6 +341,26 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"backing 131072 KiB early", result.stderr)
 
+    def test_memory_a_program_recycles_stays_in_ram_below_the_floor(self):
+        # Below the floor every new large mapping used to go to the file, a buffer freed and mapped again each frame
+        # too (the iPad's 4096 MB limit): each first touch of a file page is then a read through the file system.
+        # What the guest gives back of its anonymous memory may come back as anonymous memory; only growth goes to
+        # the file (core/filemem.c). Phone mode, in a root of its own.
+        temp = TempRoot()
+        try:
+            target = temp.path / "memrecycle"
+            target.write_bytes((BUILD / "guest/memrecycle").read_bytes())
+            target.chmod(0o755)
+            env = {"PINGUIN_NATIVE_FILE_MEMORY": "", "PINGUIN_NATIVE_MEMORY_LIMIT_MB": "768",
+                   "PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB": "256", "PINGUIN_NATIVE_PAGE_SIZE": "16384",
+                   "PINGUIN_NATIVE_EMULATE_LOW4G": "1"}
+            result = run_guest(["/memrecycle", "256"], root=temp.path, host_env=env, timeout=300)
+        finally:
+            temp.cleanup()
+        self.assertEqual(result.stdout, b"memrecycle: ok\n", result.stdout + result.stderr[-3000:])
+        self.assertIn(b"go to a file while that lasts", result.stderr)
+        self.assertIn(b"takes back memory the guest gave back", result.stderr)
+
     def test_large_anonymous_memory_lives_in_a_file(self):
         # Large private anonymous mappings are mapped from a file iOS does not count (core/filemem.c). They must still
         # behave as private memory: released pages read as zero, mremap keeps the contents, a fork child's writes do
