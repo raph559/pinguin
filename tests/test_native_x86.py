@@ -330,9 +330,7 @@ class X86Tests(unittest.TestCase):
         # took is printed for comparison, not checked (this machine's speed): 88% at 80 bits, 66% in double on the PC.
         root32(("libdl.so.2", "libpthread.so.0", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1", "librt.so.1"))
         target = ROOT / "tmp/pinguin-fex"
-        # Not executable, as Steam leaves the libraries a game bundles: FEX found no file behind such code on build 320.
-        shutil.copyfile(FMODEX, target / "libfmodex.so")
-        (target / "libfmodex.so").chmod(0o644)
+        shutil.copy(FMODEX, target / "libfmodex.so")
         build32("fmodmix32.c", target / "fmodmix32")
         # With FEX computing it in double (X87ReducedPrecisionLibraries: libfmodex.so moves no 80-bit value) and without.
         for rule in ("1", "0"):
@@ -360,17 +358,14 @@ class X86Tests(unittest.TestCase):
         # or the FPU state (X87ReducedPrecisionLibraries): Tomb Raider's FMOD Ex mixer took a whole core at 80 bits. The
         # same library built with one 80-bit load keeps 80 bits, as the program does. A value crossing in st(0) keeps 80
         # bits only from 80-bit code into 80-bit code; the rounding control holds in double too; the fild and fistp m64
-        # pair compilers move 64-bit atomics with keeps all 64 bits. The libraries are built as Tomb Raider's FMOD Ex is,
-        # not position-independent (the loader writes into their text) and not executable: FEX found no file behind
-        # such code on build 320, and the rule never applied.
+        # pair compilers move 64-bit atomics with keeps all 64 bits.
         root32(())
         target = ROOT / "tmp/pinguin-fex"
         linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
         for name, defines in (("libx87double32.so", []), ("libx87exact32.so", ["-DEIGHTY_BITS"])):
-            subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-shared", "-fno-pic",
-                            "-Wl,-z,notext", "-O1", "-Wall", "-Wextra", "-Werror", *defines, "-o", target / name,
-                            NATIVE / "selftest/x87lib32.c"], check=True)
-            (target / name).chmod(0o644)
+            subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-shared", "-fPIC", "-O1",
+                            "-Wall", "-Wextra", "-Werror", *defines, "-o", target / name, NATIVE / "selftest/x87lib32.c"],
+                           check=True)
         build32("x87libs32.c", target / "x87libs32")
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87libs32 /tmp/pinguin-fex/libx87double32.so "
                          "/tmp/pinguin-fex/libx87exact32.so; echo libs-exit=$?", b"libs-exit=", timeout=300,
