@@ -1026,7 +1026,45 @@ static void dump_note_pass(void *cb, const struct rendering_info *info);
 // the 10 s report; its last slot, nothing at all. All under pass_lock; the counts are read without it.
 enum between_kind { BETWEEN_NEW_CB, BETWEEN_QUERY_COPY, BETWEEN_QUERY_RESET, BETWEEN_BLIT, BETWEEN_COPY, BETWEEN_CLEAR,
                     BETWEEN_COMPUTE, BETWEEN_BARRIER, BETWEEN_KINDS };
-static struct { uint64_t colour0, depth; uint32_t width, height, between; int ended; } last_pass;
+
+// ---- What a pass that started again after barriers only was ended for (pinguin_vk_split_report) ----
+// zink ends the pass of a command buffer just before a barrier it must record in that command buffer, so the first
+// barrier recorded there after the pass ended is the one it ended the pass for; any after it came along. Of a barrier
+// command, its first image, buffer or memory barrier, in that order, is kept (zink records one per command). zink on a
+// device with VK_KHR_unified_image_layouts (KosmicKrisp and lavapipe have it) keeps its images in GENERAL and syncs
+// them with memory barriers as well: their stages and accesses say what was synced. When there is none there, the
+// first barrier recorded on another command buffer after the pass ended is kept instead, as "elsewhere".
+enum barrier_kind { BARRIER_MEMORY, BARRIER_BUFFER, BARRIER_IMAGE, BARRIER_OWN_IMAGE, BARRIER_EXECUTION };
+struct barrier_sig {
+    uint64_t src_stage, src_access, dst_stage, dst_access;
+    uint32_t old_layout, new_layout, kind, elsewhere;
+};
+// Those starts again by their first barrier, the first that applies: none on the pass's command buffer, a layout
+// change, a barrier on an attachment of the pass itself, then by what it syncs for: shaders, attachments, vertex input
+// (and indirect arguments), a transfer, anything else. Apart, how many of them come after a write.
+enum split_kind { SPLIT_ELSEWHERE, SPLIT_LAYOUT, SPLIT_OWN, SPLIT_SHADERS, SPLIT_ATTACHMENTS, SPLIT_VERTEX,
+                  SPLIT_TRANSFER, SPLIT_OTHER, SPLIT_KINDS };
+static _Atomic uint64_t splits[SPLIT_KINDS], splits_after_write;
+// Their first barriers seen most since the last report, counted the Space-Saving way (a new one takes the place of the
+// least seen with its count plus one): the most seen are counted right, the others may be counted high.
+static struct { struct barrier_sig sig; uint64_t count; } split_barriers[16];
+// Writes in VkAccessFlags2: shader, colour and depth attachment, transfer, host, memory, command preprocess,
+// acceleration structure, transform feedback and its counter, shader storage.
+#define WRITE_ACCESS (0x40ull | 0x100 | 0x400 | 0x1000 | 0x4000 | 0x10000 | 0x40000 | 0x400000 | 0x2000000 | \
+                      0x8000000 | 1ull << 34)
+// Uniform, input attachment, shader read and write, shader sampled, storage read and write.
+#define SHADER_ACCESS (0x8ull | 0x10 | 0x20 | 0x40 | 1ull << 32 | 1ull << 33 | 1ull << 34)
+// Colour and depth attachment reads and writes, and non-coherent colour attachment reads.
+#define ATTACHMENT_ACCESS (0x80ull | 0x100 | 0x200 | 0x400 | 0x80000)
+
+static struct {
+    uint64_t colour0, depth, attachments[9];
+    uint32_t width, height, between, count;
+    int ended, barrier_seen, elsewhere_seen;
+    void *cb;
+    struct barrier_sig barrier;    // the first after the pass ended, on its command buffer
+    struct barrier_sig elsewhere;  // the first after the pass ended, on another command buffer
+} last_pass;
 static _Atomic uint64_t restarts[BETWEEN_KINDS + 1];
 static _Atomic uint64_t blits_same_size, blits_scaled;
 // R8_UNORM is often sampled as alpha. These count recorded commands, not completed GPU work.
@@ -1045,23 +1083,72 @@ static void note_between(void *cb, enum between_kind kind) {
     pthread_mutex_unlock(&pass_lock);
 }
 
-// After the attachments of a starting pass are known: whether it starts again on what the last pass stored.
-static void note_pass_start_locked(const struct rendering_info *info, uint64_t colour0, uint64_t depth, int loads) {
+// A barrier command on cb: of its barriers, the one described here.
+static void note_barrier_locked(void *cb, enum barrier_kind kind, uint64_t image, uint64_t src_stage,
+                                uint64_t src_access, uint64_t dst_stage, uint64_t dst_access, uint32_t old_layout,
+                                uint32_t new_layout) {
+    note_between_locked(cb, BETWEEN_BARRIER);
+    int here = cb == last_pass.cb;
+    if (!last_pass.ended || (here ? last_pass.barrier_seen : last_pass.elsewhere_seen)) return;
+    for (uint32_t i = 0; kind == BARRIER_IMAGE && i < last_pass.count; i++)
+        if (last_pass.attachments[i] == image) kind = BARRIER_OWN_IMAGE;
+    struct barrier_sig *b = here ? &last_pass.barrier : &last_pass.elsewhere;
+    memset(b, 0, sizeof(*b));
+    b->src_stage = src_stage, b->src_access = src_access, b->dst_stage = dst_stage, b->dst_access = dst_access;
+    b->old_layout = old_layout, b->new_layout = new_layout, b->kind = kind, b->elsewhere = !here;
+    *(here ? &last_pass.barrier_seen : &last_pass.elsewhere_seen) = 1;
+}
+
+// A pass started again after barriers only: counted by the first barrier after the last one ended.
+static void note_split_locked(void) {
+    const struct barrier_sig *b = &last_pass.barrier;
+    enum split_kind kind = !last_pass.barrier_seen                  ? SPLIT_ELSEWHERE
+                           : b->old_layout != b->new_layout         ? SPLIT_LAYOUT
+                           : b->kind == BARRIER_OWN_IMAGE           ? SPLIT_OWN
+                           : b->dst_access & SHADER_ACCESS          ? SPLIT_SHADERS
+                           : b->dst_access & ATTACHMENT_ACCESS      ? SPLIT_ATTACHMENTS
+                           : b->dst_access & 0x7                    ? SPLIT_VERTEX
+                           : b->dst_access & 0x1800                 ? SPLIT_TRANSFER
+                                                                    : SPLIT_OTHER;
+    atomic_fetch_add(&splits[kind], 1);
+    if (last_pass.barrier_seen && b->src_access & WRITE_ACCESS) atomic_fetch_add(&splits_after_write, 1);
+    if (!last_pass.barrier_seen) b = &last_pass.elsewhere;
+    if (!last_pass.barrier_seen && !last_pass.elsewhere_seen) return;
+    int slot = 0;
+    for (int i = 0; i < 16; i++) {
+        if (split_barriers[i].count && !memcmp(&split_barriers[i].sig, b, sizeof(*b))) {
+            split_barriers[i].count++;
+            return;
+        }
+        if (split_barriers[i].count < split_barriers[slot].count) slot = i;
+    }
+    memcpy(&split_barriers[slot].sig, b, sizeof(*b));
+    split_barriers[slot].count++;
+}
+
+// After the attachments of a starting pass on cb are known (`images`, its colour ones and depth): whether it starts
+// again on what the last pass stored.
+static void note_pass_start_locked(void *cb, const struct rendering_info *info, uint64_t colour0, uint64_t depth,
+                                   const uint64_t *images, uint32_t count, int loads) {
     if (last_pass.ended && loads && (colour0 || depth) && colour0 == last_pass.colour0 && depth == last_pass.depth &&
         info->width == last_pass.width && info->height == last_pass.height) {
         int kind = 0;
         while (kind < BETWEEN_KINDS && !(last_pass.between >> kind & 1)) kind++;
         atomic_fetch_add(&restarts[kind], 1);
+        if (kind == BETWEEN_BARRIER) note_split_locked();
     }
     last_pass.colour0 = colour0, last_pass.depth = depth;
     last_pass.width = info->width, last_pass.height = info->height;
-    last_pass.between = 0, last_pass.ended = 0;
+    last_pass.between = 0, last_pass.ended = 0, last_pass.barrier_seen = last_pass.elsewhere_seen = 0;
+    last_pass.cb = cb;
+    last_pass.count = count < 9 ? count : 9;
+    memcpy(last_pass.attachments, images, last_pass.count * sizeof(*images));
 }
 
 static void note_pass_end(void) {
     pthread_mutex_lock(&pass_lock);
     last_pass.ended = 1;
-    last_pass.between = 0;
+    last_pass.between = 0, last_pass.barrier_seen = last_pass.elsewhere_seen = 0;
     pthread_mutex_unlock(&pass_lock);
 }
 
@@ -1235,12 +1322,13 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
     count_rendering(info);
     if (!info) return info;
     pthread_mutex_lock(&pass_lock);
-    uint64_t colour0 = 0, depth_image = 0;
-    uint32_t ops = 0;
+    uint64_t colour0 = 0, depth_image = 0, images[9];
+    uint32_t ops = 0, count = 0;
     int loads = 0;
     for (uint32_t i = 0; info->color && i < info->colors; i++) {
         if (!info->color[i].view) continue;
         struct image_state *image = attach(info, &info->color[i], COLOUR);
+        if (image && count < 8) images[count++] = image->image;
         if (!colour0) {
             colour0 = image ? image->image : 0;
             ops = op(info->color[i].load) | op(info->color[i].store) << 2;
@@ -1254,6 +1342,7 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
         loads |= info->depth->load == LOAD_OP_LOAD;
         if (image) {
             depth_image = image->image;
+            images[count++] = image->image;
             int key = key_of(image->image, colour0, info->depth->load);
             image->key = (int16_t)key;
             int shared_stencil = !info->stencil || !info->stencil->view || info->stencil->view == info->depth->view;
@@ -1277,7 +1366,7 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
     }
     trace_add(T_PASS, (uint64_t)command_buffer, colour0, depth_image, ops, info->width, info->height | info->colors << 16);
     drawing_starts(command_buffer, info);
-    note_pass_start_locked(info, colour0, depth_image, loads);
+    note_pass_start_locked(command_buffer, info, colour0, depth_image, images, count, loads);
     dump_note_pass(command_buffer, info);
     pthread_mutex_unlock(&pass_lock);
     return out;
@@ -1354,17 +1443,47 @@ typedef void (*barrier2_function)(void *, const struct dependency_info *);
 static barrier_function pipeline_barrier;
 static barrier2_function pipeline_barrier2, pipeline_barrier2_khr;
 
+static uint64_t field_at(const void *base, size_t offset, size_t size) {
+    uint64_t value = 0;
+    memcpy(&value, (const uint8_t *)base + offset, size);
+    return value;
+}
+
 static void host_pipeline_barrier(void *cb, uint32_t src, uint32_t dst, uint32_t flags, uint32_t memory_count,
                                   const void *memory, uint32_t buffer_count, const void *buffers, uint32_t image_count,
                                   const struct image_barrier *barriers) {
-    note_between(cb, BETWEEN_BARRIER);
+    pthread_mutex_lock(&pass_lock);
+    // VkBufferMemoryBarrier and VkMemoryBarrier: source and destination access at 16 and 20.
+    if (barriers && image_count)
+        note_barrier_locked(cb, BARRIER_IMAGE, barriers->image, src, barriers->src_access, dst, barriers->dst_access,
+                            barriers->old_layout, barriers->new_layout);
+    else if (buffers && buffer_count)
+        note_barrier_locked(cb, BARRIER_BUFFER, 0, src, field_at(buffers, 16, 4), dst, field_at(buffers, 20, 4), 0, 0);
+    else if (memory && memory_count)
+        note_barrier_locked(cb, BARRIER_MEMORY, 0, src, field_at(memory, 16, 4), dst, field_at(memory, 20, 4), 0, 0);
+    else
+        note_barrier_locked(cb, BARRIER_EXECUTION, 0, src, 0, dst, 0, 0, 0);
+    pthread_mutex_unlock(&pass_lock);
     for (uint32_t i = 0; barriers && i < image_count; i++)
         barrier_use(cb, barriers[i].image, barriers[i].old_layout, barriers[i].new_layout, barriers[i].dst_access);
     pipeline_barrier(cb, src, dst, flags, memory_count, memory, buffer_count, buffers, image_count, barriers);
 }
 
 static void barriers2(void *cb, const struct dependency_info *info) {
-    note_between(cb, BETWEEN_BARRIER);
+    pthread_mutex_lock(&pass_lock);
+    // VkBufferMemoryBarrier2 and VkMemoryBarrier2: source stage and access at 16 and 24, destination at 32 and 40.
+    const struct image_barrier2 *image = info && info->images && info->image_count ? info->images : NULL;
+    const void *other = !info ? NULL : info->buffers && info->buffer_count ? info->buffers :
+                                       info->memory && info->memory_count ? info->memory : NULL;
+    if (image)
+        note_barrier_locked(cb, BARRIER_IMAGE, image->image, image->src_stage, image->src_access, image->dst_stage,
+                            image->dst_access, image->old_layout, image->new_layout);
+    else if (other)
+        note_barrier_locked(cb, other == info->buffers ? BARRIER_BUFFER : BARRIER_MEMORY, 0, field_at(other, 16, 8),
+                            field_at(other, 24, 8), field_at(other, 32, 8), field_at(other, 40, 8), 0, 0);
+    else
+        note_barrier_locked(cb, BARRIER_EXECUTION, 0, 0, 0, 0, 0, 0, 0);
+    pthread_mutex_unlock(&pass_lock);
     for (uint32_t i = 0; info && info->images && i < info->image_count; i++)
         barrier_use(cb, info->images[i].image, info->images[i].old_layout, info->images[i].new_layout,
                     info->images[i].dst_access);
@@ -2749,6 +2868,49 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
                                   (unsigned long long)c[19], (unsigned long long)c[29]);
     }
     if (out[n - 1] == ',') out[n - 1] = 0;
+}
+
+void pinguin_vk_split_report(char *out, size_t cap, double seconds) {
+    static const char *const kinds[] = {"memory", "buffer", "image", "own image", "execution"};
+    uint64_t by[SPLIT_KINDS], all = 0, counts[4], after_write = atomic_exchange(&splits_after_write, 0);
+    struct barrier_sig top[4];
+    int found = 0;
+    for (int k = 0; k < SPLIT_KINDS; k++) all += by[k] = atomic_exchange(&splits[k], 0);
+    pthread_mutex_lock(&pass_lock);
+    for (; found < 4; found++) {
+        int best = -1;
+        for (int i = 0; i < 16; i++)
+            if (split_barriers[i].count && (best < 0 || split_barriers[i].count > split_barriers[best].count)) best = i;
+        if (best < 0) break;
+        memcpy(&top[found], &split_barriers[best].sig, sizeof(top[found]));
+        counts[found] = split_barriers[best].count;
+        split_barriers[best].count = 0;
+    }
+    memset(split_barriers, 0, sizeof(split_barriers));
+    pthread_mutex_unlock(&pass_lock);
+    out[0] = 0;
+    if (!all || seconds <= 0 || !cap) return;
+    double s = seconds;
+    size_t n = (size_t)snprintf(out, cap, "vulkan passes started again after barriers only, per second: %.0f; by the "
+                                          "first barrier on the pass's command buffer after it ended: none %.0f, a "
+                                          "layout change %.0f, on an attachment of the pass %.0f, for shaders %.0f, "
+                                          "for attachments %.0f, for vertex input %.0f, for a transfer %.0f, other "
+                                          "%.0f; of them after a write %.0f",
+                                all / s, by[SPLIT_ELSEWHERE] / s, by[SPLIT_LAYOUT] / s, by[SPLIT_OWN] / s,
+                                by[SPLIT_SHADERS] / s, by[SPLIT_ATTACHMENTS] / s, by[SPLIT_VERTEX] / s,
+                                by[SPLIT_TRANSFER] / s, by[SPLIT_OTHER] / s, after_write / s);
+    for (int i = 0; i < found && n + 200 < cap; i++) {  // an entry takes at most 180
+        const struct barrier_sig *b = &top[i];
+        n += (size_t)snprintf(out + n, cap - n, "%s %s%s 0x%llx/0x%llx>0x%llx/0x%llx",
+                              i ? "," : "; most often (stage/access before>after):", b->elsewhere ? "elsewhere " : "",
+                              kinds[b->kind],
+                              (unsigned long long)b->src_stage,
+                              (unsigned long long)b->src_access, (unsigned long long)b->dst_stage,
+                              (unsigned long long)b->dst_access);
+        if (b->kind == BARRIER_IMAGE || b->kind == BARRIER_OWN_IMAGE)
+            n += (size_t)snprintf(out + n, cap - n, " layout %u>%u", b->old_layout, b->new_layout);
+        n += (size_t)snprintf(out + n, cap - n, " %.0f", counts[i] / s);
+    }
 }
 
 struct device_create {
