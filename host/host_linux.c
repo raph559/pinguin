@@ -30,9 +30,10 @@ int pinguin_host_write_through(uint64_t addr, const void *data, size_t len) {
     return 0;
 }
 
-uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28) {
+uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28, uint64_t callers[3]) {
     (void)thread;
     if (x28) *x28 = 0;
+    if (callers) callers[0] = callers[1] = callers[2] = 0;
     // Not on the PC: under qemu a signal only lands between its translation blocks, so samples piled up at block starts
     // (and the signals themselves upset Java runs). The profiler is for the phone, which stops the thread where it is.
     return 0;

@@ -186,6 +186,17 @@ bool pinguin_jit_pool_page(uint64_t addr) {
     return addr - rx < region.size || addr - rw < region.size;
 }
 
+bool pinguin_jit_offset(uint64_t addr, uint64_t *offset, uint64_t *size) {
+    // Asked with a process's lock held, and this lock comes first elsewhere (pinguin_jit_compiler_report): never wait.
+    if (!pinguin_jit_pool_page(addr) || pthread_mutex_trylock(&lock)) return false;
+    size_t i = 0;
+    while (i < nallocs && addr - allocs[i].rx >= allocs[i].size) i++;
+    bool found = i < nallocs;
+    if (found) *offset = addr - allocs[i].rx, *size = allocs[i].size;
+    pthread_mutex_unlock(&lock);
+    return found;
+}
+
 bool pinguin_jit_describe(uint64_t addr, char *out, size_t cap) {
     if (!pinguin_jit_pool_page(addr)) return false;
     pthread_mutex_lock(&lock);

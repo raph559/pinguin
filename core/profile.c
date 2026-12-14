@@ -21,7 +21,7 @@ enum { SLOTS = 512, TOP = 8, RECENT = 1024, X86_CHUNKS = 64, X86_FILES = 12, X86
 enum { KIND_GUEST = 1, KIND_HOST = 2 };  // in a key's low bits: a guest pc (translated code) or a host pc
 
 struct pinguin_profile {
-    struct { uint64_t at_ns, key; } recent[RECENT];  // the last samples, for stalls (pinguin_profile_stall); kept by reports
+    struct { uint64_t at_ns, key, callers[3]; } recent[RECENT];  // the last samples, for stalls (pinguin_profile_stall); kept by reports
     uint32_t recent_at;
     uint32_t samples, dropped;
     uint32_t fex_output;      // samples in translated code with no file behind it: FEX's output
@@ -176,8 +176,8 @@ static void sample_proc(struct pinguin_proc *p, void *arg) {
     pthread_mutex_lock(&p->lock);
     for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         if (!t->profile_hot || !t->host) continue;
-        uint64_t x28;
-        uint64_t pc = pinguin_host_sample_pc(t->host, &x28);
+        uint64_t x28, callers[3];
+        uint64_t pc = pinguin_host_sample_pc(t->host, &x28, callers);
         if (!pc) continue;
         bool translated = pinguin_cache_contains(pc);
         uint64_t key = translated ? (pinguin_cache_guest_pc(pc) & ~63ull) | KIND_GUEST : (pc & ~63ull) | KIND_HOST;
@@ -200,6 +200,7 @@ static void sample_proc(struct pinguin_proc *p, void *arg) {
         }
         t->profile->recent[t->profile->recent_at % RECENT].at_ns = now_ns();
         t->profile->recent[t->profile->recent_at % RECENT].key = key;
+        memcpy(t->profile->recent[t->profile->recent_at % RECENT].callers, callers, sizeof(callers));
         t->profile->recent_at++;
         char where[8];
         if (translated && !(key & ~63ull)) continue;  // no guest PC, e.g. the return trampoline
@@ -274,7 +275,13 @@ static int classify(uint64_t key, char *where, size_t cap) {
         return !strncmp(where, "FEX+", 4) ? FEX : LIBS;
     }
     if (pinguin_jit_native(pc)) {
-        snprintf(where, cap, "FEX output 0x%llx", (unsigned long long)pc);  // FEX's code run as it is
+        // FEX's code run as it is; with its offset into the allocation that holds it (FEX's dispatcher is one of 16 KiB).
+        uint64_t offset, size;
+        if (pinguin_jit_offset(pc, &offset, &size))
+            snprintf(where, cap, "FEX output 0x%llx (+0x%llx of %llu KiB)", (unsigned long long)pc,
+                     (unsigned long long)offset, (unsigned long long)(size >> 10));
+        else
+            snprintf(where, cap, "FEX output 0x%llx", (unsigned long long)pc);
         return X86;
     }
     if (!pinguin_host_describe_host_pc(pc, where, cap)) {
@@ -519,6 +526,41 @@ void pinguin_profile_stall(struct pinguin_proc *p, struct pinguin_thread *caller
     char calls[640];
     pinguin_thread_recent_calls(caller, since, calls, sizeof(calls));
     pinguin_log(p, "stall: tid %d over those %llu ms: %s", caller->tid, (unsigned long long)(waited / 1000000), calls);
+    // A sampled thread that was mostly in a kernel wait outside any system call of the guest's: who called it there
+    // (a lock of the layer's, the GPU driver, the system's), by the callers seen most with its commonest wait.
+    for (struct pinguin_thread *t = p->threads; t; t = t->next) {
+        struct pinguin_profile *prof = t->profile;
+        if (!prof) continue;
+        uint32_t count = prof->recent_at < RECENT ? prof->recent_at : RECENT, kernel = 0, total = 0;
+        struct { uint64_t callers[3]; uint32_t n; } seen[8];
+        memset(seen, 0, sizeof(seen));
+        for (uint32_t i = 0; i < count; i++) {
+            if (prof->recent[i].at_ns < since) continue;
+            total++;
+            char where[160];
+            if (classify(prof->recent[i].key, where, sizeof(where)) != KERNEL || !prof->recent[i].callers[0]) continue;
+            kernel++;
+            for (int k = 0; k < 8; k++) {
+                if (seen[k].n && memcmp(seen[k].callers, prof->recent[i].callers, sizeof(seen[k].callers))) continue;
+                memcpy(seen[k].callers, prof->recent[i].callers, sizeof(seen[k].callers));
+                seen[k].n++;
+                break;
+            }
+        }
+        if (total < 5 || kernel * 2 < total) continue;
+        int best = 0;
+        for (int k = 1; k < 8; k++) if (seen[k].n > seen[best].n) best = k;
+        char line[600];
+        int n = snprintf(line, sizeof(line), "stall:   tid %d (%s) in the kernel %u%% of the time, %u%% of that from",
+                         t->tid, t->name[0] ? t->name : "?", kernel * 100 / total, seen[best].n * 100 / kernel);
+        for (int i = 0; i < 3 && seen[best].callers[i] && n < (int)sizeof(line) - 170; i++) {
+            char where[160];
+            if (!pinguin_host_describe_host_pc(seen[best].callers[i], where, sizeof(where)))
+                snprintf(where, sizeof(where), "host 0x%llx", (unsigned long long)seen[best].callers[i]);
+            n += snprintf(line + n, sizeof(line) - (size_t)n, "%s %s", i ? " <" : "", where);
+        }
+        pinguin_log(p, "%s", line);
+    }
     // What every thread that is blocked now waits in, and who called: the thread a stalled one waits on shows here.
     for (struct pinguin_thread *t = p->threads; t; t = t->next) {
         char wait[400];
