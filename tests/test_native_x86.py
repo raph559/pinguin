@@ -22,6 +22,27 @@ PHONE = {"PINGUIN_NATIVE_PAGE_SIZE": "16384", "PINGUIN_NATIVE_EMULATE_LOW4G": "1
 CACHE = Path.home() / ".cache/pinguin"
 STEAMRT = CACHE / "downloads/slr4/assembled/usr/lib/i386-linux-gnu"
 SCOUT = CACHE / "steamroot/home/deck/.local/share/Steam/ubuntu12_32/steam-runtime.tar.xz"
+# Tomb Raider's FMOD Ex (libfmodex.so, i386), which the repository cannot hold: the FMOD test runs when this names it.
+FMODEX = Path(os.environ.get("PINGUIN_FMODEX", "/nonexistent"))
+
+
+def root32(names):
+    """FEX's i386 root in the test root (FEX_ROOTFS=/tmp/pinguin-fex/root32) with these libraries of the Steam runtime."""
+    libs = ROOT / "tmp/pinguin-fex/root32/lib/i386-linux-gnu"
+    libs.mkdir(parents=True, exist_ok=True)
+    for name in ("ld-linux.so.2", "libc.so.6", *names):
+        shutil.copy(STEAMRT / name, libs / name)
+    loader = libs.parent / "ld-linux.so.2"
+    if not loader.is_symlink():
+        loader.symlink_to("i386-linux-gnu/ld-linux.so.2")
+
+
+def build32(source, output, libraries=("libc.so.6",)):
+    """Builds an i386 program of selftest/ against the Steam runtime's libraries, without i386 headers."""
+    linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
+    subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-no-pie", "-fno-pic", "-O1",
+                    "-Wall", "-Wextra", "-Werror", "-Wl,--dynamic-linker=/lib/ld-linux.so.2", "-o", output,
+                    NATIVE / "selftest" / source, *(STEAMRT / name for name in libraries)], check=True)
 
 
 def under_fex(command, until, timeout=240, env=(), host_env=None):
@@ -246,17 +267,8 @@ class X86Tests(unittest.TestCase):
         # --- region (tools/fex/guard4k.patch). The layout is the session's, so each run has a session of its own. The
         # matrix's pc mode runs this at 4 KiB, its phone mode at 16 KiB, where the bug cannot happen: four sessions of
         # each kind before a release, one otherwise.
-        target = ROOT / "tmp/pinguin-fex"
-        libs = target / "root32/lib/i386-linux-gnu"
-        libs.mkdir(parents=True, exist_ok=True)
-        for name in ("ld-linux.so.2", "libc.so.6"):
-            shutil.copy(STEAMRT / name, libs / name)
-        (libs.parent / "ld-linux.so.2").symlink_to("i386-linux-gnu/ld-linux.so.2")
-        linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
-        subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-no-pie", "-fno-pic", "-O1",
-                        "-Wall", "-Wextra", "-Werror", "-Wl,--dynamic-linker=/lib/ld-linux.so.2", "-o",
-                        target / "x86threadrounds32", NATIVE / "selftest/x86threadrounds32.c", STEAMRT / "libc.so.6"],
-                       check=True)
+        root32(())
+        build32("x86threadrounds32.c", ROOT / "tmp/pinguin-fex/x86threadrounds32")
         host_env = {"PINGUIN_NATIVE_PAGE_SIZE": os.environ.get("PINGUIN_NATIVE_PAGE_SIZE", "4096"),
                     "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}
         for mode in ("nofork", "wait"):
@@ -279,6 +291,28 @@ class X86Tests(unittest.TestCase):
         times = re.search(r"(\d+) times as long", line)
         self.assertTrue(times, said[-3000:])
         self.assertLess(int(times[1]), 16, line)
+
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and FMODEX.is_file(), "no Steam runtime or no PINGUIN_FMODEX")
+    def test_fmod_ex_mixes_as_in_tomb_raider(self):
+        # Tomb Raider's FMOD Ex mixer (x87 code only) took a whole core on the phone, all of it in FEX's x87 helpers.
+        # fmodmix32 mixes 48 voices, 32 of them in 3D, through reverb, low-pass and echo into a WAV file, with no sound
+        # device. The mix's checksum must not change whatever FEX does to compute x87 faster; the share of a core it
+        # took is printed for comparison, not checked (this machine's speed).
+        root32(("libdl.so.2", "libpthread.so.0", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1", "librt.so.1"))
+        target = ROOT / "tmp/pinguin-fex"
+        shutil.copy(FMODEX, target / "libfmodex.so")
+        build32("fmodmix32.c", target / "fmodmix32")
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/fmodmix32 /tmp/pinguin-fex/libfmodex.so "
+                         "/tmp/fmodmix32.wav 4; echo fmod-exit=$?", b"fmod-exit=", timeout=900,
+                         env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"],
+                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+        line = next((l for l in said.splitlines() if " ms of audio in " in l), "")
+        print("\n" + "\n".join(l for l in said.splitlines() if l.startswith(("fmodmix32", "f80 fallbacks"))))
+        self.assertRegex(line, r"fmodmix32: 48 voices, 3989 ms of audio in \d+ ms \(\d+% of a core\), 962628 bytes "
+                               r"written, sum 0x6fdce804$", said[-3000:])
+        self.assertIn("fmod-exit=0", said, said[-3000:])
+        for effect in ("SFX Reverb", "Lowpass", "Echo"):
+            self.assertRegex(said, r"fmodmix32: master effect \d: (FMOD )?" + effect, said[-3000:])
 
     def test_a_32_bit_program_maps_a_large_file_shared(self):
         # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared
