@@ -104,7 +104,7 @@ static void *move_controller(void *unused) {
         pinguin_native_gamepad state = {0};
         pinguin_native_set_gamepad(&state);
         usleep(20 * 1000);
-        state.buttons = PINGUIN_PAD_A;
+        state.buttons = PINGUIN_PAD_A | PINGUIN_PAD_BACK | PINGUIN_PAD_START | PINGUIN_PAD_GUIDE;
         state.lx = 1000;
         pinguin_native_set_gamepad(&state);
         usleep(20 * 1000);

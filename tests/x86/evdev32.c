@@ -1,7 +1,8 @@
 // An i386 program (freestanding: raw int 0x80 system calls, no libc) that uses the controller as a 32-bit SDL does:
 // how /dev/input/event0 describes itself, the events it reads (struct input_event is 16 bytes there, with a 32-bit
 // timeval), and force feedback (struct ff_effect is 44 bytes there: the union's pointer is 4 bytes). The host test
-// presses A and moves the left stick to 1000 (PINGUIN_TEST_DEVICES). Prints "ok ..." or "FAIL ..." for each check.
+// presses A, Back, Start and Guide and moves the left stick to 1000 (PINGUIN_TEST_DEVICES). Prints "ok ..." or
+// "FAIL ..." for each check.
 typedef unsigned int u32;
 
 // clang fills the zeroed arrays and structures below with memset, which nothing provides without libc. The stores
@@ -70,9 +71,9 @@ void start(void) {
     check("its stick range", axis[1] == -32768 && axis[2] == 32767);
 
     // Each read gives whole 16-byte events with the time in seconds and microseconds.
-    int a = 0, x = 0, whole = 1, timed = 1;
+    int a = 0, x = 0, back = 0, start = 0, guide = 0, whole = 1, timed = 1;
     struct input_event32 events[4];
-    for (int i = 0; i < 10000 && !(a && x); i++) {
+    for (int i = 0; i < 10000 && !(a && x && back && start && guide); i++) {
         int n = sys(3, pad, (int)events, sizeof(events));
         if (n <= 0) break;
         whole &= n % 16 == 0;
@@ -80,11 +81,15 @@ void start(void) {
             timed &= events[k].seconds > 1000000000 && events[k].microseconds >= 0 && events[k].microseconds < 1000000;
             a |= events[k].type == 1 && events[k].code == 0x130 && events[k].value == 1;
             x |= events[k].type == 3 && events[k].code == 0 && events[k].value == 1000;
+            back |= events[k].type == 1 && events[k].code == 0x13a && events[k].value == 1;  // BTN_SELECT
+            start |= events[k].type == 1 && events[k].code == 0x13b && events[k].value == 1;  // BTN_START
+            guide |= events[k].type == 1 && events[k].code == 0x13c && events[k].value == 1;  // BTN_MODE
         }
     }
     check("events come whole, 16 bytes each", whole);
     check("their time is seconds and microseconds", timed);
     check("A pressed and the stick moved", a && x);
+    check("Back, Start and Guide pressed", back && start && guide);
 
     // Force feedback as SDL drives xpad: upload a rumble effect, play it, and let it end by its length.
     struct ff_effect32 effect = {0};
