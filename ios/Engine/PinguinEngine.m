@@ -376,7 +376,8 @@ static void forward_host_stderr(PinguinEngine *engine) {
                 size_t n = strlen(buffer);
                 ssize_t ignored = write(original, buffer, n);
                 (void)ignored;
-                bool ours = !strncmp(buffer, "PINGUIN ", 8) || !strncmp(buffer, "vulkan:", 7) || !strncmp(buffer, "MESA", 4);
+                bool ours = !strncmp(buffer, "PINGUIN ", 8) || !strncmp(buffer, "vulkan:", 7) || !strncmp(buffer, "MESA", 4) ||
+                            !strncmp(buffer, "kosmickrisp:", 12);
                 if (!ours) continue;
                 uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000000u;
                 if (now != second) {
