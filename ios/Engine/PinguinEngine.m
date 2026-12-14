@@ -1897,6 +1897,8 @@ static void *dump_guest_threads(void *unused) {
         if (drawCounters && calls[0]) {
             pinguin_vk_call_report(vk, sizeof(vk), 10);
             if (vk[0]) [self emit:@(vk)];
+            pinguin_vk_split_report(vk, sizeof(vk), 10);
+            if (vk[0]) [self emit:@(vk)];
             pinguin_vk_memory_report(vk, sizeof(vk));
             if (vk[0]) [self emit:@(vk)];
             pinguin_vk_store_report(vk, sizeof(vk), 10);

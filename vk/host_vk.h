@@ -14,6 +14,10 @@ const uint8_t *pinguin_vk_fast_hostcalls(void);
 // "vulkan per second: submits N, render passes N, ..." over the last host call report's window of `seconds`, with what
 // dynamic render passes loaded and stored, into out (empty for no window). Call after pinguin_native_hostcall_report.
 void pinguin_vk_call_report(char *out, size_t cap, double seconds);
+// "vulkan passes started again after barriers only, per second: N; by the first barrier ...; most often ...": of the
+// passes that started again on what the one before stored with only barriers between, what the first barrier recorded
+// after the end did, over the last `seconds` (empty when none did). Its own counts, read and reset at each call.
+void pinguin_vk_split_report(char *out, size_t cap, double seconds);
 // "vulkan memory: N MiB allocated in N blocks; images N MiB (RGBA/BGRA8 N, ASTC N, BC N, other N; N images), buffers
 // N MiB (N); N of unknown size": what every process's devices hold now, by the memory requirements of each image and
 // buffer (bindings may alias). Empty without a device.

@@ -143,6 +143,8 @@ static void *report_vk_calls(void *unused) {
         pinguin_native_hostcall_report(hc, sizeof(hc), pinguin_vk_host_call_name);
         pinguin_vk_call_report(line, sizeof(line), 2);
         if (line[0]) fprintf(stderr, "PINGUIN vulkan: %s\n", line);
+        pinguin_vk_split_report(line, sizeof(line), 2);
+        if (line[0]) fprintf(stderr, "PINGUIN vulkan: %s\n", line);
         pinguin_vk_memory_report(line, sizeof(line));
         if (line[0] && getenv("PINGUIN_VK_STATS")) fprintf(stderr, "PINGUIN %s\n", line);
     }

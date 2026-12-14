@@ -5,8 +5,10 @@
 // GPU, then stops and reads the X window: the last frame must be there too (vk/guest_wsi.c, keep_in_window). With
 // "queries" it draws frames as games with occlusion queries do: a square, a square counted by a query, whether that
 // query's result is there yet asked in the middle of the frame, then a last square; what zink does with the passes
-// shows in the host's Vulkan report (pinguin_vk_call_report). With "exposure" it counts pixels with queries as Source's
-// HDR exposure does (reused queries, polled without waiting, counts that change every frame) and checks every count.
+// shows in the host's Vulkan report (pinguin_vk_call_report). With "splits" it samples the depth of the framebuffer it
+// draws into, as soft particles do, in the pass that wrote it. With "exposure" it counts pixels with queries
+// as Source's HDR exposure does (reused queries, polled without waiting, counts that change every frame) and checks
+// every count.
 // With "turn" it forks a child that waits for a byte and
 // draws three frames before it sends it, as a launcher renders before it answers its helper: the context and a first
 // frame come before the fork, so zink's own threads predate it. "turn thread" draws them from a thread started then.
@@ -140,7 +142,7 @@ static int ask_too_much(void *display, int screen) {
     return context ? 1 : 0;
 }
 
-static void use_program(const char **source) {
+static unsigned use_program(const char **source) {
     LOAD(gl, unsigned, glCreateProgram, void);
     LOAD(gl, unsigned, glCreateShader, unsigned);
     LOAD(gl, void, glShaderSource, unsigned, int, const char *const *, const int *);
@@ -162,6 +164,7 @@ static void use_program(const char **source) {
     unsigned vao;
     glGenVertexArrays(1, &vao);
     glBindVertexArray(vao);
+    return program;
 }
 
 // Each tile records the atlas as sampled at that draw. Read only once, after overwriting
@@ -404,6 +407,82 @@ static int queries(void *display, XID window, unsigned width, unsigned height) {
     sleep(3);  // a report of the host's comes in between
     printf("gldepth: 120 frames with a query each, %u results there at once, %u read back\n", available, read_back);
     return read_back == 118 ? 0 : 1;
+}
+
+// Draws frames as deferred renderers draw soft particles and decals: into a framebuffer whose depth is a texture,
+// first a square that writes depth, then, with depth writes off and the depth still attached, one that samples that
+// depth in its fragment shader. zink must make the depth written in the pass visible to the shader that reads it, with
+// a barrier on the pass's command buffer: it ends the pass for it and starts it again (vk/host_vk.c,
+// pinguin_vk_split_report). It reads what the second square drew.
+static int splits(void *display, XID window) {
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glClearColor, float, float, float, float);
+    LOAD(gl, void, glClearDepth, double);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glEnable, unsigned);
+    LOAD(gl, void, glDepthFunc, unsigned);
+    LOAD(gl, void, glDepthMask, unsigned char);
+    LOAD(gl, void, glGenTextures, int, unsigned *);
+    LOAD(gl, void, glBindTexture, unsigned, unsigned);
+    LOAD(gl, void, glTexParameteri, unsigned, unsigned, int);
+    LOAD(gl, void, glTexImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    LOAD(gl, void, glGenFramebuffers, int, unsigned *);
+    LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
+    LOAD(gl, void, glFramebufferTexture2D, unsigned, unsigned, unsigned, unsigned, int);
+    LOAD(gl, unsigned, glCheckFramebufferStatus, unsigned);
+    LOAD(gl, void, glUseProgram, unsigned);
+    LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
+    LOAD(gl, unsigned, glGetError, void);
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    const char *reads_depth[] = {
+        "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_Vertex.xy * 0.5 + 0.5; gl_Position = gl_Vertex; }",
+        "#version 120\nuniform sampler2D d;\nvarying vec2 uv;\n"
+        "void main() { gl_FragColor = vec4(texture2D(d, uv).r, 1.0, 0.0, 1.0); }"};
+    unsigned program = use_program(reads_depth);
+    enum { texture_2d = 0x0DE1, nearest = 0x2600, depth_component = 0x1902, unsigned_int = 0x1405 };
+    unsigned textures[2], framebuffer;
+    glGenTextures(2, textures);
+    for (int i = 0; i < 2; i++) {
+        glBindTexture(texture_2d, textures[i]);
+        glTexParameteri(texture_2d, 0x2801 /* MIN_FILTER */, nearest);
+        glTexParameteri(texture_2d, 0x2800 /* MAG_FILTER */, nearest);
+        if (i)
+            glTexImage2D(texture_2d, 0, GL_DEPTH_COMPONENT24, 256, 256, 0, depth_component, unsigned_int, NULL);
+        else
+            glTexImage2D(texture_2d, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    glBindTexture(texture_2d, 0);
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_2d, textures[0], 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, texture_2d, textures[1], 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        return puts("gldepth: splits: framebuffer incomplete"), 2;
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    unsigned char pixel[4] = {0};
+    for (int frame = 0; frame < 120; frame++) {
+        glViewport(0, 0, 256, 256);
+        glClearColor(0, 0, 1, 1);
+        glClearDepth(1);
+        glClear(GL_COLOR_AND_DEPTH_BITS);
+        glUseProgram(0);
+        square(0, 1, 0);  // depth 0.5
+        glDepthMask(0);
+        glBindTexture(texture_2d, textures[1]);
+        glUseProgram(program);
+        square(-0.5f, 0, 0);  // in front: draws the depth it reads, 0.5, in red
+        glBindTexture(texture_2d, 0);
+        glDepthMask(1);
+        if (frame == 119) glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        glXSwapBuffers(display, window);
+        usleep(16000);
+    }
+    unsigned error = glGetError();
+    sleep(3);  // a report of the host's comes in between
+    printf("gldepth: splits: 120 frames, the depth read back as %u %u %u, error 0x%x\n", pixel[0], pixel[1], pixel[2],
+           error);
+    return pixel[0] >= 120 && pixel[0] <= 136 && pixel[1] > 250 && pixel[2] < 5 && !error ? 0 : 1;
 }
 
 #define GL_ANY_SAMPLES_PASSED 0x8C2F
@@ -808,6 +887,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "dxt")) return dxt(argc > 2 && !strcmp(argv[2], "memory"));
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
+    if (argc > 1 && !strcmp(argv[1], "splits")) return splits(display, window);
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
     if (argc > 1 && !strcmp(argv[1], "keeps"))

@@ -520,6 +520,49 @@ class VulkanTests(unittest.TestCase):
         else:
             self.assertTrue(again, "\n".join(drawing))  # upstream zink flushes at each poll
 
+    def test_the_report_says_which_barrier_split_a_pass(self):
+        # pinguin_vk_split_report (PINGUIN_TEST_VK_CALLS): gldepth "splits" draws soft particles, a square that samples
+        # the depth of the framebuffer it draws into, written in the same pass. zink makes that depth visible to the
+        # fragment shader with a barrier on the pass's command buffer, so it ends the pass and starts it again: once a
+        # frame, filed under "for shaders" and "after a write", the depth tests' writes before the fragment shader's
+        # reads. With the extensions the phone gives zink (PINGUIN_VK_DRIVER=kosmickrisp: no attachment feedback loop
+        # layout), and images kept in GENERAL (VK_KHR_unified_image_layouts), that barrier is a memory barrier.
+        bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
+        mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
+                "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"] if bundled else []
+        said = self.gldepth(["PINGUIN_VK_STATS=1", "PINGUIN_VK_DRIVER=kosmickrisp", *mesa], ["splits"],
+                            b"gldepth: splits:", {"PINGUIN_TEST_VK_CALLS": "1"})
+        self.assertRegex(said, r"gldepth: splits: 120 frames, the depth read back as 1(2\d|3[0-6]) 255 0, error 0x0")
+        lines = [line for line in said.splitlines() if "vulkan" in line]
+        splits = [line for line in lines if "passes started again after barriers only" in line]
+        self.assertTrue(splits, "\n".join(lines[-6:]))
+        print("\n".join(splits))
+        restarted = 0
+        for i, line in enumerate(lines):
+            m = re.search(r"barriers only (\d+)", line)
+            if not m or "vulkan per second" not in line:
+                continue
+            # Each 2 s, the split line counts the starts again of the line before it, within one a second: the two
+            # are read a moment apart while frames go on, and so are the split line's own counts.
+            after = lines[i + 1] if i + 1 < len(lines) and "after barriers only" in lines[i + 1] else ""
+            if not after:
+                self.assertLessEqual(int(m.group(1)), 1, line)
+                continue
+            total = re.search(r"per second: (\d+); .*for shaders (\d+), .*; of them after a write (\d+)", after)
+            self.assertIsNotNone(total, after)
+            all_, shaders, after_write = (int(total.group(k)) for k in (1, 2, 3))
+            self.assertLessEqual(abs(all_ - int(m.group(1))), 1, line + "\n" + after)
+            self.assertLessEqual(abs(shaders - all_), 1, after)
+            self.assertLessEqual(abs(after_write - all_), 1, after)
+            restarted += all_ * 2
+            top = re.search(r"most often \(stage/access before>after\): (memory|own image) 0x([0-9a-f]+)/0x([0-9a-f]+)"
+                            r">0x([0-9a-f]+)/0x([0-9a-f]+)", after)
+            self.assertIsNotNone(top, after)
+            src_access, dst_stage, dst_access = (int(top.group(k), 16) for k in (3, 4, 5))
+            self.assertTrue(src_access & 0x400, after)  # VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+            self.assertTrue(dst_stage & 0x80 and dst_access & 0x20, after)  # fragment shader, shader read
+        self.assertGreaterEqual(restarted, 100)
+
     def test_sdl_gpu_frames_go_to_the_app(self):
         # SDL3's GPU API on Vulkan, as FNA3D draws (Terraria): a window as large as the screen has its frames shown by
         # the app from the GPU. The session's bus address (the app's base environment) keeps libdbus from launching a
