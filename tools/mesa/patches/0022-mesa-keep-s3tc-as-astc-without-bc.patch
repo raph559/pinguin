@@ -7,8 +7,10 @@ GPU samples ASTC but not BC, so a game's textures took 2.2 GB there.
 When the driver takes ASTC 4x4 but not S3TC, keep DXT textures as ASTC
 4x4 instead, rewriting each block on upload
 (main/texcompress_astc_from_s3tc.c). DXT1 blocks keep their colours
-within 2 of 255 (an opaque 3-colour block using black is approximated;
-transparent texels keep the block's colour instead of black). DXT3 and
+within 2 of 255; transparent texels keep the block's colour instead of
+black. An opaque 3-colour block that uses black goes on 2 partitions
+when one of ASTC's patterns holds its black texels, alone or with texels
+of one other colour; otherwise it is approximated on a line. DXT3 and
 DXT5 blocks with one alpha or one colour keep both, within 4. A block
 where both vary keeps its colours and 4 levels of its alpha, and is
 counted. MESA_PINGUIN_DXT_AS_ASTC=0 unpacks as before, =dxt1 keeps only
@@ -22,10 +24,10 @@ corner at most) and compared with the DXT blocks.
 
 diff --git a/src/mesa/main/texcompress_astc_from_s3tc.c b/src/mesa/main/texcompress_astc_from_s3tc.c
 new file mode 100644
-index 0000000..5203f6c
+index 0000000..17f1aa5
 --- /dev/null
 +++ b/src/mesa/main/texcompress_astc_from_s3tc.c
-@@ -0,0 +1,644 @@
+@@ -0,0 +1,843 @@
 +/*
 + * S3TC (DXT1, DXT3, DXT5) blocks rewritten as ASTC 4x4 blocks, for GPUs that sample ASTC but not BC. A DXT texture
 + * is then 8 bits a texel on the GPU instead of 32 unpacked.
@@ -43,6 +45,7 @@ index 0000000..5203f6c
 + */
 +#include <stdbool.h>
 +#include <stdint.h>
++#include <stdlib.h>
 +#include <string.h>
 +
 +#include "texcompress_astc_from_s3tc.h"
@@ -194,6 +197,110 @@ index 0000000..5203f6c
 +   },
 +};
 +
++/* The 2-partition patterns of a 4x4 block (ASTC's partition hash for small blocks), sorted: the texels of partition 1
++ * (bit i for texel i) above the seed; with 0x8000 in the seed, the mask is the texels of partition 0. */
++/* 874 masks */
++static const uint32_t partition_masks[874] = {
++   0x00010037, 0x00020041, 0x000301b9, 0x000700ab, 0x00080033, 0x000901ff, 0x000c82f4, 0x000e80e8, 0x000f804e,
++   0x0011802f, 0x001300cc, 0x00140046, 0x001701f0, 0x001c00fe, 0x001e83f1, 0x001f01db, 0x00228377, 0x0024000b,
++   0x003780e2, 0x003882ae, 0x003c8347, 0x003e82dc, 0x003f0144, 0x00400342, 0x0044837f, 0x004682b8, 0x00488298,
++   0x006083d7, 0x006c03fe, 0x00700146, 0x007f8252, 0x00880158, 0x008c009c, 0x008e80fc, 0x008f0259, 0x00b70102,
++   0x00c000aa, 0x00c18364, 0x00ce0251, 0x00d7033a, 0x00e00092, 0x00ec004c, 0x00ee0133, 0x00ef03e1, 0x00f00024,
++   0x00f700cf, 0x00fc8021, 0x00fd03c3, 0x00fe81f8, 0x00ff0011, 0x010200b1, 0x011000d8, 0x01118211, 0x011200e3,
++   0x01138009, 0x0120004a, 0x013081aa, 0x0133003d, 0x0136002d, 0x0137006b, 0x013c8064, 0x016c02c1, 0x017e0062,
++   0x017f8032, 0x01b402fa, 0x01e8003f, 0x01fc810e, 0x02000199, 0x0222014f, 0x022a83cb, 0x02400090, 0x026c8256,
++   0x02810082, 0x030782f2, 0x037081e8, 0x037c036d, 0x037f0045, 0x03c103e6, 0x03e08386, 0x03e802bf, 0x03f08108,
++   0x03f60317, 0x03f780dc, 0x03fe81a7, 0x03ff8185, 0x04008381, 0x04010267, 0x044600bf, 0x04490277, 0x048881b0,
++   0x04c88080, 0x0602830a, 0x070f001a, 0x071f83e2, 0x07808206, 0x078101ea, 0x07ec8201, 0x07f800d6, 0x07fc831c,
++   0x0810003b, 0x0811018f, 0x0812822e, 0x08880237, 0x088a009e, 0x088c0111, 0x08ce002b, 0x08e00222, 0x08e18160,
++   0x0bb98263, 0x0bef01ae, 0x0cf0013a, 0x0cff00c6, 0x0d1181e7, 0x0d360162, 0x0ec001a2, 0x0ecf003a, 0x0f0080a1,
++   0x0f0103f6, 0x0f030012, 0x0f0f02b6, 0x0f1f805e, 0x0f738271, 0x0f80000f, 0x0f8f0212, 0x0fc003ee, 0x0fc803c4,
++   0x0fcf0172, 0x0fd58057, 0x0fe881da, 0x0fee03ba, 0x0ff080f6, 0x0ff18225, 0x0ff3002a, 0x0ff78229, 0x0ffc8264,
++   0x0ffd83e3, 0x0ffe8175, 0x0fff0027, 0x10000071, 0x100380fd, 0x100700a5, 0x100f0059, 0x10228253, 0x103f8371,
++   0x107f8301, 0x10dd8101, 0x10ff83f8, 0x110080f9, 0x11110010, 0x11178258, 0x1119819c, 0x111c8194, 0x111d815f,
++   0x111f8035, 0x112480a8, 0x113182b2, 0x11330002, 0x11368297, 0x11370005, 0x115582db, 0x119902b7, 0x11b4007a,
++   0x11d18322, 0x11fd00e7, 0x11ff032c, 0x126c815c, 0x127e83c6, 0x12c0004b, 0x130780ac, 0x130c018b, 0x1322016a,
++   0x1333031f, 0x133681d7, 0x1337801d, 0x134800ae, 0x136c03dc, 0x13708302, 0x13768335, 0x137882d0, 0x137e0289,
++   0x137f0048, 0x13fc838a, 0x14028036, 0x14808324, 0x170081c5, 0x178e01f4, 0x17978382, 0x17e0831e, 0x17ec8031,
++   0x17f00135, 0x17fe011c, 0x17ff0072, 0x188482fe, 0x19238315, 0x199b039b, 0x19bb83b3, 0x1b6f0376, 0x1d1183a6,
++   0x1eee0321, 0x1f3200fa, 0x1fe900f7, 0x1fee8351, 0x1ff0807c, 0x1ff883b6, 0x1fff01bb, 0x203f02a0, 0x20dd0183,
++   0x20fe020f, 0x220d024b, 0x2220828f, 0x222200b7, 0x224402cc, 0x22ff0327, 0x24008157, 0x240100e6, 0x24080213,
++   0x240981a3, 0x244882c9, 0x2480806c, 0x264c015b, 0x26770025, 0x27740116, 0x277f006f, 0x280081e9, 0x2aab038f,
++   0x2c00039c, 0x2c8781b6, 0x2fc881f2, 0x300301ef, 0x3006825a, 0x300f821e, 0x30e08296, 0x30ff0176, 0x310080d2,
++   0x310883bf, 0x310f0242, 0x311082ac, 0x32048149, 0x322403fb, 0x326c809f, 0x3311800a, 0x33318119, 0x3333801c,
++   0x33370044, 0x333981de, 0x333a806e, 0x33660117, 0x33670086, 0x33760001, 0x33770008, 0x337f8089, 0x33a6026b,
++   0x33b28279, 0x34008306, 0x3408026e, 0x347f02a2, 0x354400ec, 0x364882a1, 0x36c9020c, 0x36cc800e, 0x36ed0123,
++   0x37648344, 0x376e00ff, 0x377682a9, 0x377700ef, 0x377c8205, 0x377f005b, 0x3784017c, 0x37c803d0, 0x37ec808e,
++   0x37f0005a, 0x37f400cb, 0x37fc8104, 0x37fd80d5, 0x37fe8077, 0x37ff8095, 0x3a2000d3, 0x3a82008b, 0x3b0682d4,
++   0x3b338295, 0x3bb4820b, 0x3bbb0163, 0x3bf280a9, 0x3c00032a, 0x3c03012e, 0x3c0e83aa, 0x3e8301a6, 0x3eec81eb,
++   0x3fd98354, 0x3fe2808a, 0x3fec0341, 0x3fef0131, 0x3ff8807d, 0x3ffc02da, 0x3ffe80b5, 0x3fff8118, 0x40000368,
++   0x403c8182, 0x40fe821b, 0x43b902e6, 0x44440030, 0x44660245, 0x44890153, 0x449880c7, 0x44c802ef, 0x44cc80f8,
++   0x46660063, 0x4777802c, 0x477e024a, 0x480083a9, 0x48010178, 0x481380a7, 0x48808369, 0x4892032b, 0x4c888081,
++   0x4c898151, 0x4cc001fe, 0x4cc88247, 0x4ccc80b8, 0x4eec8170, 0x4ffe82bc, 0x4fff027a, 0x51918047, 0x5198013f,
++   0x540f0087, 0x55408287, 0x555500c3, 0x555d001b, 0x55db80d7, 0x55dd0177, 0x577e80eb, 0x57c803c7, 0x5c8880f5,
++   0x5dba8223, 0x62038397, 0x63118073, 0x644481bf, 0x645d812b, 0x648880de, 0x648902d7, 0x64cd02cf, 0x662d005f,
++   0x6643024f, 0x66448383, 0x6645810f, 0x66660167, 0x666783e7, 0x667c8007, 0x66cc8393, 0x66cd0003, 0x66ec827f,
++   0x66ed01cf, 0x66ee0053, 0x6757825f, 0x676c819b, 0x6777008f, 0x678083b4, 0x67f480af, 0x6c000004, 0x6c88818a,
++   0x6cc8029a, 0x6ccc83ef, 0x6cdd02ab, 0x6e7103db, 0x6ec9030c, 0x6ece0147, 0x6eee0378, 0x6fff025d, 0x70010348,
++   0x700300ce, 0x700f8096, 0x701380c2, 0x708e0125, 0x70fe027e, 0x7100833c, 0x71078292, 0x710f02e0, 0x722d034f,
++   0x72fe02fc, 0x73100074, 0x73118049, 0x733101dc, 0x73338216, 0x73e603f7, 0x74770079, 0x74848065, 0x74ee0106,
++   0x75190283, 0x75558273, 0x76480097, 0x766481c7, 0x767083a2, 0x767d03b7, 0x76c801e4, 0x770001df, 0x77330018,
++   0x77480132, 0x776600c4, 0x776783b1, 0x776c806d, 0x7770003e, 0x77730042, 0x77748019, 0x77768083, 0x77778014,
++   0x777881bd, 0x777e8015, 0x77888130, 0x77dd8333, 0x77ee8155, 0x77f78115, 0x77ff001e, 0x78ce0305, 0x7b36833f,
++   0x7b7f0093, 0x7c028266, 0x7c9383be, 0x7cfe820e, 0x7dbe83af, 0x7e8082d6, 0x7ec10017, 0x7ec8814a, 0x7ec90184,
++   0x7ecb0392, 0x7eee02c3, 0x7f03037a, 0x7f0c834a, 0x7f3f80da, 0x7fdd83ff, 0x7fe103f5, 0x7fe88332, 0x7fec80d0,
++   0x7fee02b5, 0x7fef0387, 0x7ffc8038, 0x7ffe8145, 0x7fff000d, 0x8000800d, 0x80010145, 0x80030038, 0x80108387,
++   0x801182b5, 0x801300d0, 0x80170332, 0x801e83f5, 0x802203ff, 0x80c000da, 0x80f3034a, 0x80fc837a, 0x811182c3,
++   0x81348392, 0x81368184, 0x8137014a, 0x813e8017, 0x817f02d6, 0x824103af, 0x8301020e, 0x836c03be, 0x83fd0266,
++   0x84808093, 0x84c9033f, 0x87318305, 0x8800801e, 0x88080115, 0x88110155, 0x88220333, 0x88770130, 0x88810015,
++   0x888701bd, 0x88880014, 0x88890083, 0x888b0019, 0x888c8042, 0x888f803e, 0x8893006d, 0x889803b1, 0x889980c4,
++   0x88b78132, 0x88cc8018, 0x88ff81df, 0x893781e4, 0x898283b7, 0x898f03a2, 0x899b01c7, 0x89b78097, 0x8aaa0273,
++   0x8ae68283, 0x8b118106, 0x8b7b0065, 0x8b888079, 0x8c1983f7, 0x8ccc0216, 0x8cce81dc, 0x8cee0049, 0x8cef8074,
++   0x8d0182fc, 0x8dd2834f, 0x8ef082e0, 0x8ef80292, 0x8eff033c, 0x8f01827e, 0x8f718125, 0x8fec00c2, 0x8ff00096,
++   0x8ffc80ce, 0x8ffe8348, 0x9000825d, 0x91118378, 0x91318147, 0x9136830c, 0x918e83db, 0x932282ab, 0x933303ef,
++   0x9337829a, 0x9377018a, 0x93ff8004, 0x980b00af, 0x987f03b4, 0x9888808f, 0x9893019b, 0x98a8025f, 0x99118053,
++   0x991281cf, 0x9913027f, 0x99328003, 0x99330393, 0x99830007, 0x999803e7, 0x99998167, 0x99ba010f, 0x99bb0383,
++   0x99bc824f, 0x99d2805f, 0x9b3282cf, 0x9b7682d7, 0x9b7700de, 0x9ba2012b, 0x9bbb01bf, 0x9cee0073, 0x9dfc0397,
++   0xa2450223, 0xa37700f5, 0xa83783c7, 0xa88100eb, 0xaa228177, 0xaa2400d7, 0xaaa2801b, 0xaaaa80c3, 0xaabf0287,
++   0xabf08087, 0xae67813f, 0xae6e0047, 0xb000827a, 0xb00102bc, 0xb1130170, 0xb33300b8, 0xb3370247, 0xb33f81fe,
++   0xb3760151, 0xb3770081, 0xb76d832b, 0xb77f0369, 0xb7ec00a7, 0xb7fe8178, 0xb7ff03a9, 0xb881824a, 0xb888002c,
++   0xb9998063, 0xbb3300f8, 0xbb3782ef, 0xbb6700c7, 0xbb768153, 0xbb998245, 0xbbbb8030, 0xbc4682e6, 0xbf01021b,
++   0xbfc30182, 0xbfff8368, 0xc0000118, 0xc00100b5, 0xc00382da, 0xc007007d, 0xc0108131, 0xc0138341, 0xc01d008a,
++   0xc0260354, 0xc11301eb, 0xc17c81a6, 0xc3f103aa, 0xc3fc812e, 0xc3ff832a, 0xc40d00a9, 0xc4448163, 0xc44b020b,
++   0xc4cc0295, 0xc4f902d4, 0xc57d808b, 0xc5df80d3, 0xc8000095, 0xc8010077, 0xc80200d5, 0xc8030104, 0xc80b80cb,
++   0xc80f805a, 0xc813008e, 0xc83783d0, 0xc87b817c, 0xc880805b, 0xc8830205, 0xc88880ef, 0xc88902a9, 0xc89180ff,
++   0xc89b0344, 0xc9128123, 0xc933000e, 0xc936820c, 0xc9b702a1, 0xcabb80ec, 0xcb8082a2, 0xcbf7826e, 0xcbff0306,
++   0xcc4d0279, 0xcc59826b, 0xcc800089, 0xcc888008, 0xcc898001, 0xcc988086, 0xcc998117, 0xccc5006e, 0xccc601de,
++   0xccc88044, 0xcccc001c, 0xccce0119, 0xccee000a, 0xcd93009f, 0xcddb83fb, 0xcdfb0149, 0xceef02ac, 0xcef08242,
++   0xcef703bf, 0xceff00d2, 0xcf008176, 0xcf1f0296, 0xcff0021e, 0xcff9025a, 0xcffc81ef, 0xd03701f2, 0xd37801b6,
++   0xd3ff839c, 0xd554838f, 0xd7ff01e9, 0xd880806f, 0xd88b8116, 0xd9888025, 0xd9b3815b, 0xdb7f006c, 0xdbb702c9,
++   0xdbf601a3, 0xdbf78213, 0xdbfe80e6, 0xdbff0157, 0xdd008327, 0xddbb82cc, 0xdddd80b7, 0xdddf028f, 0xddf2824b,
++   0xdf01820f, 0xdf228183, 0xdfc082a0, 0xe00081bb, 0xe00703b6, 0xe00f007c, 0xe0110351, 0xe01680f7, 0xe0cd80fa,
++   0xe1118321, 0xe2ee03a6, 0xe4908376, 0xe64403b3, 0xe664839b, 0xe6dc0315, 0xe77b02fe, 0xe8008072, 0xe801811c,
++   0xe80f8135, 0xe8130031, 0xe81f031e, 0xe8680382, 0xe87181f4, 0xe8ff01c5, 0xeb7f0324, 0xebfd0036, 0xec03038a,
++   0xec808048, 0xec818289, 0xec8702d0, 0xec890335, 0xec8f0302, 0xec9383dc, 0xecb780ae, 0xecc8001d, 0xecc901d7,
++   0xeccc831f, 0xecdd816a, 0xecf3818b, 0xecf800ac, 0xed3f804b, 0xed8103c6, 0xed93015c, 0xee00832c, 0xee0280e7,
++   0xee2e0322, 0xee4b807a, 0xee6682b7, 0xeeaa02db, 0xeec88005, 0xeec90297, 0xeecc8002, 0xeece02b2, 0xeedb00a8,
++   0xeee00035, 0xeee2015f, 0xeee30194, 0xeee6019c, 0xeee80258, 0xeeee8010, 0xeeff00f9, 0xef0003f8, 0xef220101,
++   0xef800301, 0xefc00371, 0xefdd0253, 0xeff08059, 0xeff880a5, 0xeffc00fd, 0xefff8071, 0xf0008027, 0xf0010175,
++   0xf00203e3, 0xf0030264, 0xf0080229, 0xf00c802a, 0xf00e0225, 0xf00f00f6, 0xf01183ba, 0xf01701da, 0xf02a0057,
++   0xf0308172, 0xf03783c4, 0xf03f83ee, 0xf0708212, 0xf07f800f, 0xf08c0271, 0xf0e0005e, 0xf0f082b6, 0xf0fc8012,
++   0xf0fe83f6, 0xf0ff00a1, 0xf130803a, 0xf13f81a2, 0xf2c98162, 0xf2ee01e7, 0xf30080c6, 0xf30f813a, 0xf41081ae,
++   0xf4460263, 0xf71e0160, 0xf71f8222, 0xf731802b, 0xf7738111, 0xf775809e, 0xf7778237, 0xf7ed022e, 0xf7ee818f,
++   0xf7ef803b, 0xf803031c, 0xf80780d6, 0xf8130201, 0xf87e81ea, 0xf87f0206, 0xf8e003e2, 0xf8f0801a, 0xf9fd030a,
++   0xfb370080, 0xfb7701b0, 0xfbb68277, 0xfbb980bf, 0xfbfe8267, 0xfbff0381, 0xfc000185, 0xfc0101a7, 0xfc0800dc,
++   0xfc098317, 0xfc0f0108, 0xfc1782bf, 0xfc1f0386, 0xfc3e83e6, 0xfc808045, 0xfc83836d, 0xfc8f01e8, 0xfcf802f2,
++   0xfd7e8082, 0xfd930256, 0xfdbf8090, 0xfdd503cb, 0xfddd814f, 0xfdff8199, 0xfe03010e, 0xfe17803f, 0xfe4b82fa,
++   0xfe800032, 0xfe818062, 0xfe9382c1, 0xfec30064, 0xfec8806b, 0xfec9802d, 0xfecc803d, 0xfecf01aa, 0xfedf804a,
++   0xfeec0009, 0xfeed80e3, 0xfeee0211, 0xfeef80d8, 0xfefd80b1, 0xff008011, 0xff0101f8, 0xff0283c3, 0xff030021,
++   0xff0880cf, 0xff0f8024, 0xff1083e1, 0xff118133, 0xff13804c, 0xff1f8092, 0xff28833a, 0xff318251, 0xff3e0364,
++   0xff3f80aa, 0xff488102, 0xff708259, 0xff7100fc, 0xff73809c, 0xff778158, 0xff800252, 0xff8f8146, 0xff9383fe,
++   0xff9f03d7, 0xffb70298, 0xffb902b8, 0xffbb037f, 0xffbf8342, 0xffc08144, 0xffc102dc, 0xffc30347, 0xffc702ae,
++   0xffc800e2, 0xffdb800b, 0xffdd0377, 0xffe081db, 0xffe103f1, 0xffe380fe, 0xffe881f0, 0xffeb8046, 0xffec80cc,
++   0xffee002f, 0xfff0004e, 0xfff100e8, 0xfff302f4, 0xfff681ff, 0xfff78033, 0xfff880ab, 0xfffc81b9, 0xfffd8041,
++   0xfffe8037
++};
++
 +/* Block modes for a 4x4 weight grid (bits 6:5 = 2, 8:7 = 0, 3:2 = 0) and a weight range R (bits 4, 1, 0). */
 +#define MODE_4X4(r) (2u << 5 | ((r) & 1u) << 4 | ((r) >> 2 & 1u) << 1 | ((r) >> 1 & 1u) | ((r) >> 3 & 1u) << 9)
 +#define RANGE_3 3u   /* 0, 32, 64 */
@@ -342,45 +449,138 @@ index 0000000..5203f6c
 +   return (int)from7(q) - (int)v > 1 ? q - 1 : (int)v - (int)from7(q) > 1 && q < 127 ? q + 1 : q;
 +}
 +
-+/* A block without alpha whose texels black is one of, off the line of the others: endpoints at the corners of the
-+ * box around the colours it uses (the diagonal turned where red or blue falls as green rises), 8 weight levels. */
-+static void
++/* The 6-bit endpoint value (what the decoder makes of it, v << 2 | v >> 4) nearest to an 8-bit one. */
++static inline unsigned
++to6(unsigned v)
++{
++   unsigned q = v >> 2, best = q, error = 256;
++   for (unsigned c = q ? q - 1 : 0; c <= q + 1 && c < 64; c++) {
++      unsigned d = (c << 2 | c >> 4), e = d > v ? d - v : v - d;
++      if (e < error)
++         error = e, best = c;
++   }
++   return best;
++}
++
++static inline unsigned
++from6(unsigned v)
++{
++   return v << 2 | v >> 4;
++}
++
++/* A block without alpha that uses black, on 2 partitions when a pattern fits: one partition holds the black texels,
++ * alone or with texels of one of the block's other colours (a line from black to that colour), the other partition
++ * the rest (the line from c0 to c1). 3-level weights, endpoints at 6 bits. Returns false when no pattern fits. */
++static bool
++two_partitions(uint8_t *out, const unsigned a[3], const unsigned b[3], uint32_t indices)
++{
++   const unsigned count = sizeof(partition_masks) / sizeof(partition_masks[0]);
++   unsigned has[4] = {0};
++   for (unsigned i = 0; i < 16; i++)
++      has[indices >> (2 * i) & 3] |= 1u << i;
++   const unsigned black = has[3];
++   /* The black texels alone (sorted masks: a binary search), else with one other colour (all patterns). */
++   unsigned lo = 0, hi = count, colour = 3;
++   while (lo < hi) {
++      unsigned mid = (lo + hi) / 2;
++      if (partition_masks[mid] >> 16 < black)
++         lo = mid + 1;
++      else
++         hi = mid;
++   }
++   if (lo == count || partition_masks[lo] >> 16 != black) {
++      for (lo = 0; lo < count && colour == 3; lo++) {
++         unsigned mask = partition_masks[lo] >> 16;
++         if ((mask & black) != black)
++            continue;
++         for (unsigned c = 0; c < 3 && colour == 3; c++)
++            if (!(mask & ~black & ~has[c]))
++               colour = c;
++      }
++      if (colour == 3)
++         return false;
++      lo--;
++   }
++   unsigned seed = partition_masks[lo] & 0x3ff, black_partition = partition_masks[lo] & 0x8000 ? 0 : 1;
++   unsigned qa[3], qb[3], qc[3] = {0, 0, 0};
++   for (unsigned k = 0; k < 3; k++) {
++      qa[k] = to6(a[k]), qb[k] = to6(b[k]);
++      if (colour < 3)
++         qc[k] = to6(colour == 0 ? a[k] : colour == 1 ? b[k] : (a[k] + b[k]) / 2);
++   }
++   bool swap = from6(qb[0]) + from6(qb[1]) + from6(qb[2]) < from6(qa[0]) + from6(qa[1]) + from6(qa[2]);
++   const unsigned *p0 = swap ? qb : qa, *p1 = swap ? qa : qb, zero[3] = {0, 0, 0};
++   /* 12 values of 6 bits from bit 29: partition 0's (r0, r1, g0, g1, b0, b1), then partition 1's. The black
++    * partition goes from black to its colour (black alone: to black), which sums no less. */
++   const unsigned *e[2][2] = {{p0, p1}, {p0, p1}};
++   e[black_partition][0] = zero, e[black_partition][1] = qc;
++   unsigned values[12];
++   for (unsigned part = 0; part < 2; part++)
++      for (unsigned k = 0; k < 3; k++)
++         values[6 * part + 2 * k] = e[part][0][k], values[6 * part + 2 * k + 1] = e[part][1][k];
++   struct stream first = {0, 0}, rest = {0, 0};
++   for (unsigned k = 0; k < 10; k++)
++      add(&first, 6, values[k]);
++   add(&rest, 6, values[10]);
++   add(&rest, 6, values[11]);
++   static const uint8_t weight[4] = {0, 2, 1, 0};
++   const unsigned mask = partition_masks[lo] >> 16;
++   uint8_t t[16], none[16] = {0};
++   for (unsigned i = 0; i < 16; i++) {
++      unsigned w = weight[indices >> (2 * i) & 3];
++      t[i] = mask >> i & 1 ? (black >> i & 1 ? 0 : 2) : swap ? 2 - w : w;
++   }
++   struct block blk = {(uint64_t)MODE_4X4(RANGE_3) | 1ull << 11 | (uint64_t)seed << 13 | (uint64_t)(CEM_RGB << 2) << 23, 0};
++   blk.lo |= first.bits << 29;
++   blk.hi |= first.bits >> 35 | rest.bits << 25;
++   struct stream ws = {0, 0};
++   add_trits(&ws, t, none, 16, 0);
++   put_weights(&blk, &ws);
++   store(out, &blk);
++   return true;
++}
++
++/* A block without alpha whose black texels no pattern holds alone: one line through its colours with 8 weight levels,
++ * the line of the candidates (c0 to c1, black to c0, to c1, to their middle) whose largest error is the smallest.
++ * Returns that error. */
++static int
 +approximate(uint8_t *out, const unsigned palette[4][3], uint32_t indices)
 +{
-+   unsigned lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0}, used[16][3];
-+   long sum[3] = {0}, rg = 0, bg = 0;
-+   for (unsigned i = 0; i < 16; i++) {
-+      const unsigned *c = palette[indices >> (2 * i) & 3];
-+      for (unsigned k = 0; k < 3; k++) {
-+         used[i][k] = c[k];
-+         lo[k] = c[k] < lo[k] ? c[k] : lo[k];
-+         hi[k] = c[k] > hi[k] ? c[k] : hi[k];
-+         sum[k] += c[k];
++   static const int w8[8] = {0, 9, 18, 27, 37, 46, 55, 64};
++   const unsigned zero[3] = {0, 0, 0};
++   const unsigned *ends[4][2] = {{palette[0], palette[1]}, {zero, palette[0]}, {zero, palette[1]}, {zero, palette[2]}};
++   int best = -1, best_error = 1 << 30;
++   uint8_t best_w[16];
++   for (int c = 0; c < 4; c++) {
++      int worst = 0;
++      uint8_t w[16];
++      for (unsigned i = 0; i < 16; i++) {
++         const unsigned *texel = palette[indices >> (2 * i) & 3];
++         int texel_error = 1 << 30;
++         for (int j = 0; j < 8; j++) {
++            int e = 0;
++            for (unsigned k = 0; k < 3; k++) {
++               int v = (((int)ends[c][0][k] * 257 * (64 - w8[j]) + (int)ends[c][1][k] * 257 * w8[j] + 32) >> 6) >> 8;
++               e = abs(v - (int)texel[k]) > e ? abs(v - (int)texel[k]) : e;
++            }
++            if (e < texel_error)
++               texel_error = e, w[i] = (uint8_t)j;
++         }
++         worst = texel_error > worst ? texel_error : worst;
 +      }
++      if (worst < best_error)
++         best_error = worst, best = c, memcpy(best_w, w, sizeof(w));
 +   }
-+   for (unsigned i = 0; i < 16; i++) {
-+      rg += ((long)used[i][0] * 16 - sum[0]) * ((long)used[i][1] * 16 - sum[1]);
-+      bg += ((long)used[i][2] * 16 - sum[2]) * ((long)used[i][1] * 16 - sum[1]);
-+   }
-+   unsigned e0[3] = {lo[0], lo[1], lo[2]}, e1[3] = {hi[0], hi[1], hi[2]};
-+   if (rg < 0) { e0[0] = hi[0]; e1[0] = lo[0]; }
-+   if (bg < 0) { e0[2] = hi[2]; e1[2] = lo[2]; }
-+   if (sum3(e1) < sum3(e0))
-+      for (unsigned k = 0; k < 3; k++) { unsigned t = e0[k]; e0[k] = e1[k]; e1[k] = t; }
-+   int axis[3] = {(int)e1[0] - (int)e0[0], (int)e1[1] - (int)e0[1], (int)e1[2] - (int)e0[2]};
-+   long length = (long)axis[0] * axis[0] + (long)axis[1] * axis[1] + (long)axis[2] * axis[2];
++   const unsigned *e0 = ends[best][0], *e1 = ends[best][1];
++   bool swap = sum3(e1) < sum3(e0);
 +   struct block blk = {HEADER(MODE_4X4(RANGE_8), CEM_RGB), 0};
-+   struct stream e = {endpoints8(e0, e1), 48}, ws = {0, 0};
-+   for (unsigned i = 0; i < 16; i++) {
-+      long dot = 0;
-+      for (unsigned k = 0; k < 3; k++)
-+         dot += (long)((int)used[i][k] - (int)e0[k]) * axis[k];
-+      long w = length ? (dot * 7 + length / 2) / length : 0;
-+      add(&ws, 3, (uint64_t)(w < 0 ? 0 : w > 7 ? 7 : w));
-+   }
++   struct stream e = {swap ? endpoints8(e1, e0) : endpoints8(e0, e1), 48}, ws = {0, 0};
++   for (unsigned i = 0; i < 16; i++)
++      add(&ws, 3, swap ? 7u - best_w[i] : best_w[i]);
 +   put_endpoints(&blk, &e);
 +   put_weights(&blk, &ws);
 +   store(out, &blk);
++   return best_error;
 +}
 +
 +static bool
@@ -418,6 +618,8 @@ index 0000000..5203f6c
 +   }
 +
 +   if (!with_alpha) {
++      if (two_partitions(out, a, b, indices))
++         return false;
 +      unsigned palette[4][3];
 +      for (unsigned k = 0; k < 3; k++) {
 +         palette[0][k] = a[k];
@@ -425,8 +627,7 @@ index 0000000..5203f6c
 +         palette[2][k] = (a[k] + b[k]) / 2;
 +         palette[3][k] = 0;
 +      }
-+      approximate(out, palette, indices);
-+      return true;
++      return approximate(out, palette, indices) > 3;
 +   }
 +
 +   /* Transparent texels: a second plane of weights for alpha, from 255 to 0. Endpoints at 7 bits, what is left; the
