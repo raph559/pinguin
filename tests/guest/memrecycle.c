@@ -1,7 +1,9 @@
 // A game's frame loop under a simulated memory limit (core/filemem.c). Buffers made before the floor, a cold heap that
 // takes the app under it, then frames: a buffer freed and mapped again, another given back in place (madvise) and
 // written again. Both must stay anonymous memory (they cost what sysinfo reports free), while a mapping that adds to
-// the total still goes to the file. argv[1]: the floor in MB.
+// the total still goes to the file, and so does one that takes back what the file gave back: the cold heap made the
+// app fall by more than is left. argv[1]: the floor in MB. With argv[2] "back", the app is under the floor from the
+// start and falls by nothing: memory the file gave back, mapped again or in place, comes back in RAM.
 static long call(long nr, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = nr;
     register long x0 __asm__("x0") = a;
@@ -71,12 +73,38 @@ static void check(long at, long bytes, char value, const char *what) {
 
 __asm__(".global _start\n_start: mov x0, sp\n b start\n");
 
+static long cost_of_filling(long at, long bytes, char value) {
+    long before = available();
+    fill(at, bytes, value);
+    return before - available();
+}
+
+static __attribute__((noreturn)) void back_from_the_file(void) {
+    const long frame = 16 * MB, given = 8 * MB;
+    long buffer = allocate(frame), reused = allocate(given);
+    if (cost_of_filling(buffer, frame, 1) > frame / 4) fail("the first buffer stayed in RAM", 0, 0);
+    if (cost_of_filling(reused, given, 1) > given / 4) fail("the second buffer stayed in RAM", 0, 0);
+    if (call(215, buffer, frame, 0, 0, 0, 0)) fail("munmap", 0, 0);
+    buffer = allocate(frame);
+    long cost = cost_of_filling(buffer, frame, 2);
+    if (cost < frame * 3 / 4) fail("memory the file gave back stayed in the file", 0, cost);
+    if (call(233, reused, given, 4, 0, 0, 0)) fail("madvise", 0, 0);
+    check(reused, given, 0, "given back");
+    cost = cost_of_filling(reused, given, 2);
+    if (cost < given * 3 / 4) fail("memory the file gave back in place stayed in the file", 0, cost);
+    check(buffer, frame, 2, "buffer");
+    say("memrecycle: ok\n");
+    call(94, 0, 0, 0, 0, 0, 0);
+    for (;;) {}
+}
+
 __attribute__((used, noreturn)) static void start(long *sp) {
     const long frame = 16 * MB, given = 8 * MB;
     long floor = 0;
     for (const char *c = sp[0] > 1 ? (const char *)sp[2] : "0"; *c >= '0' && *c <= '9'; c++) floor = floor * 10 + *c - '0';
     floor *= MB;
     if (!floor) fail("no floor given", 0, 0);
+    if (sp[0] > 2) back_from_the_file();
     // Made while far from the limit: anonymous memory.
     long buffer = allocate(frame), reused = allocate(given);
     fill(buffer, frame, 1);
@@ -117,6 +145,11 @@ __attribute__((used, noreturn)) static void start(long *sp) {
     fill(more, frame, 3);
     long cost = before - available();
     if (cost > frame / 4) fail("new memory stayed in RAM below the floor", cost, before);
+    // The file gave it back, but the cold heap fell by more than is left: it stays in the file.
+    if (call(215, more, frame, 0, 0, 0, 0)) fail("munmap", 0, 0);
+    more = allocate(frame);
+    cost = cost_of_filling(more, frame, 4);
+    if (cost > frame / 4) fail("memory the file gave back came to RAM after a larger fall", cost, available());
     check(heap, cold, 7, "cold heap");
     if (available() <= 0) fail("over the limit", available(), 0);
     say("memrecycle: ok\n");

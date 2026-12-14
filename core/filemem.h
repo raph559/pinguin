@@ -13,9 +13,10 @@
 // or sooner if growth would use the rest within 15 s. Return to RAM above the floor with at least 20 s left.
 // A single large allocation may use the file early without changing the trend for the next one.
 // Below the floor, a mapping that only takes back the anonymous memory the guest gave back in the last 10 s stays in
-// RAM, and memory given back in place (madvise) stays where it is: a buffer freed and allocated again each frame
-// would otherwise move to the file, where every first touch of a page is a read through the file system and its
-// writes go to flash.
+// RAM, and anonymous memory given back in place (madvise) stays where it is: a buffer freed and allocated again each
+// frame would otherwise move to the file, where every first touch of a page is a read through the file system and its
+// writes go to flash. Memory the file gave back may come back in RAM the same way while more is left than the
+// largest fall of available memory seen within 10 s.
 // PINGUIN_NATIVE_FILE_MEMORY=always forces the file, =0 turns it off. PINGUIN_NATIVE_FILE_MEMORY_DIR names
 // the folder (default $TMPDIR, /tmp).
 
@@ -33,16 +34,27 @@ bool pinguin_filemem_bulk(uint64_t size, uint64_t left, uint64_t floor);
 // returns to where it was. Not when that would leave less than a quarter of the floor, or if the trend (`rate` bytes
 // a second) would take the app there within 5 s.
 bool pinguin_filemem_reuse(uint64_t size, uint64_t given_back, uint64_t left, uint64_t floor, uint64_t rate);
+// The same with the margin given: what must stay left after taking `size`.
+bool pinguin_filemem_reuse_above(uint64_t size, uint64_t given_back, uint64_t left, uint64_t margin, uint64_t rate);
+// The largest fall of available memory within 10 s seen so far, `left` sampled at `ns`: a burst the app has made, of
+// memory that cannot go to the file (the GPU's) included. Memory the file gave back comes back in RAM only above it.
+struct pinguin_memory_falls {
+    struct { uint64_t second, most; } recent[10];  // the most available in each of the last ten seconds
+    uint64_t largest;
+};
+uint64_t pinguin_filemem_fall(struct pinguin_memory_falls *falls, uint64_t ns, uint64_t left);
 
 // Whether a new private anonymous mapping of `size` bytes should be kept in the file.
 bool pinguin_filemem_wanted(uint64_t size);
-// Whether anonymous memory the guest gives back in place (madvise) should move to the file: only when keeping it
-// would leave too little under the limit (pinguin_filemem_reuse).
-bool pinguin_filemem_wanted_in_place(uint64_t size);
+// Whether memory the guest gives back in place (madvise) should be fresh file pages rather than fresh anonymous memory.
+// Anonymous memory stays anonymous unless that would leave too little under the limit (pinguin_filemem_reuse); memory
+// kept in the file (`from_file`) comes back in RAM too while more than the largest fall seen stays left.
+bool pinguin_filemem_wanted_in_place(uint64_t size, bool from_file);
 // Whether new mappings go to the file now: then what the guest gives back of its anonymous memory is worth counting.
 bool pinguin_filemem_recycling(void);
-// The guest gave back anonymous memory that held `bytes` written: new mappings may take that much again in RAM.
-void pinguin_filemem_recycled(uint64_t bytes);
+// The guest gave back `bytes` of anonymous memory it had written, or of memory kept in the file (`from_file`): new
+// mappings may take that much again in RAM, under the margins above.
+void pinguin_filemem_recycled(uint64_t bytes, bool from_file);
 // Maps fresh memory that reads as zero over [at, at + size), host-page aligned, from the file, with host protection
 // `prot`; what was at those addresses is forgotten first. False if the file cannot back it: the range then holds fresh
 // anonymous memory instead.
