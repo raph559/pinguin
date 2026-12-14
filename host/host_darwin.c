@@ -255,9 +255,13 @@ int pinguin_host_write_through(uint64_t addr, const void *data, size_t len) {
     return r;
 }
 
-uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28) {
+uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28, uint64_t callers[3]) {
     if (x28) *x28 = 0;
+    if (callers) callers[0] = callers[1] = callers[2] = 0;
     if (!thread || pthread_equal(thread, pthread_self())) return 0;
+    // The stack's bounds before the thread stops: these may take the thread list's lock, which it could hold.
+    uintptr_t top = callers ? (uintptr_t)pthread_get_stackaddr_np(thread) : 0;
+    uintptr_t bottom = callers ? top - pthread_get_stacksize_np(thread) : 0;
     mach_port_t port = pthread_mach_thread_np(thread);
     if (thread_suspend(port) != KERN_SUCCESS) return 0;
     arm_thread_state64_t state;
@@ -265,6 +269,17 @@ uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28) {
     bool read = thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&state, &n) == KERN_SUCCESS;
     uint64_t pc = read ? (uint64_t)__darwin_arm_thread_state64_get_pc(state) : 0;
     if (read && x28) *x28 = state.__x[28];
+    if (read && callers) {
+        // Frame records only where they lie on this thread's host stack: in guest code x29 is the guest's.
+        uint64_t fp = (uint64_t)__darwin_arm_thread_state64_get_fp(state);
+        callers[0] = (uint64_t)__darwin_arm_thread_state64_get_lr(state) & 0xffffffffffffull;
+        for (int i = 1; i < 3 && !(fp & 7) && fp >= bottom && fp + 16 <= top; i++) {
+            const uint64_t *record = (const uint64_t *)(uintptr_t)fp;
+            callers[i] = record[1] & 0xffffffffffffull;
+            if (record[0] <= fp) break;
+            fp = record[0];
+        }
+    }
     thread_resume(port);
     return pc;
 }

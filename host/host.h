@@ -99,8 +99,10 @@ void pinguin_host_set_thread_nice(int nice);
 // Processor time a host thread has used, in ns (0 when the host cannot tell).
 uint64_t pinguin_host_thread_cpu_ns(pthread_t thread);
 // Where another host thread is running, for the profiler: its pc, read while it is stopped for a moment (0 when the
-// host cannot tell), and its x28 into *x28 when x28 is not NULL (FEX's code keeps its x86 state there).
-uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28);
+// host cannot tell), and its x28 into *x28 when x28 is not NULL (FEX's code keeps its x86 state there). callers, when
+// not NULL, gets its return address and those of the two frame records above, read where they lie on the thread's own
+// host stack (else 0): who called a wait in the kernel.
+uint64_t pinguin_host_sample_pc(pthread_t thread, uint64_t *x28, uint64_t callers[3]);
 // Names the host code at pc as "image+0xoffset" (the image's base name); false when it is in no loaded image.
 bool pinguin_host_describe_host_pc(uint64_t pc, char *out, size_t cap);
 // Releases per-thread state from pinguin_host_thread_init when a guest thread ends.
