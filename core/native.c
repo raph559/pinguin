@@ -349,6 +349,40 @@ static int initialize(size_t jit_bytes) {
 
 int pinguin_native_prepare(size_t jit_bytes) { return initialize(jit_bytes); }
 
+// PINGUIN_NATIVE_FEX_ENV="KEY=VALUE;KEY=VALUE": entries for the first program's environment, which replace the same keys
+// there and which its children inherit. The app passes the host's PINGUIN_NATIVE_ variables only, so this is how a
+// device changes an option FEX reads from its environment (FEX_SPINPAUSEWAIT=0) without a build. NULL when unset; the
+// caller frees the array and *text.
+static const char **guest_environment(const char *const *envp, char **text) {
+    const char *extra = getenv("PINGUIN_NATIVE_FEX_ENV");
+    if (!extra || !*extra || !(*text = strdup(extra))) return NULL;
+    size_t n = 0, items = 1;
+    while (envp && envp[n]) n++;
+    for (const char *s = extra; *s; s++) items += *s == ';';
+    const char **out = calloc(n + items + 1, sizeof(*out));
+    char **added = calloc(items, sizeof(*added));
+    if (!out || !added) {
+        free(out);
+        free(added);
+        free(*text);
+        *text = NULL;
+        return NULL;
+    }
+    size_t count = 0, k = 0;
+    char *save = NULL;
+    for (char *item = strtok_r(*text, ";", &save); item; item = strtok_r(NULL, ";", &save))
+        if (strchr(item, '=') && item[0] != '=') added[count++] = item;
+    for (size_t i = 0; i < n; i++) {
+        size_t key = strcspn(envp[i], "=");
+        bool replaced = false;
+        for (size_t j = 0; j < count && !replaced; j++) replaced = !strncmp(added[j], envp[i], key) && added[j][key] == '=';
+        if (!replaced) out[k++] = envp[i];
+    }
+    for (size_t j = 0; j < count; j++) out[k++] = added[j];
+    free(added);
+    return out;
+}
+
 int pinguin_native_run(const pinguin_native_config *cfg) {
     if (initialize(cfg->jit_bytes)) return 127 << 8;
     pinguin_mm_keep_spare_low();
@@ -392,7 +426,11 @@ int pinguin_native_run(const pinguin_native_config *cfg) {
     p->main_thread = t;
     p->runner_owned = true;
     uint64_t entry = 0, sp = 0;
-    int r = pinguin_elf_load(p, cfg->argv[0], cfg->argv, cfg->envp, &entry, &sp);
+    char *extra_text = NULL;
+    const char **envp = guest_environment(cfg->envp, &extra_text);
+    int r = pinguin_elf_load(p, cfg->argv[0], cfg->argv, envp ? envp : cfg->envp, &entry, &sp);
+    free(envp);
+    free(extra_text);
     if (r) {
         pinguin_log(p, "cannot run %s: error %d", cfg->argv[0], -r);
         pinguin_mm_release_own(p);

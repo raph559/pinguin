@@ -19,6 +19,15 @@ class BashTests(unittest.TestCase):
         self.assertEqual(result.returncode, returncode, result.stderr)
         return result
 
+    def test_the_host_adds_to_the_guest_environment(self):
+        # The app passes only the host's PINGUIN_NATIVE_ variables to the engine, so FEX's options (FEX_SPINPAUSEWAIT=0)
+        # could not be changed on a device without a build. PINGUIN_NATIVE_FEX_ENV="KEY=VALUE;..." adds them to the
+        # first program's environment, replacing the same keys, and children inherit them.
+        result = run_guest(["/bin/sh", "-c", "echo \"$FEX_SPINPAUSEWAIT $HOME $KEEP\"; sh -c 'echo child $FEX_SPINPAUSEWAIT'"],
+                           env=["HOME=/home/old", "KEEP=kept"],
+                           host_env={"PINGUIN_NATIVE_FEX_ENV": "FEX_SPINPAUSEWAIT=0;HOME=/home/new;;not-a-pair"})
+        self.assertEqual(result.stdout, b"0 /home/new kept\nchild 0\n", result.stderr)
+
     def test_echo_arith(self):
         self.check("echo $((6*7))", b"42\n")
 
