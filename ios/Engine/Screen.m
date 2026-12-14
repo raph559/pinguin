@@ -424,8 +424,16 @@ typedef NS_ENUM(int, TouchGesture) {
             if (screen && screen.rfb) {
                 int fd = pinguin_native_connect_unix("/tmp/.X11-unix/X0");
                 int x = 0, y = 0, w = 0, h = 0;
-                int found = fd >= 0 ? pinguin_native_x11_shown_area(fd, &x, &y, &w, &h) : -1;
+                static char why[1024], logged[1024];
+                int found = fd >= 0 ? pinguin_native_x11_shown_area_why(fd, &x, &y, &w, &h, why, sizeof(why)) : -1;
                 if (fd >= 0) close(fd);
+                // Each change of what the box is made of, with each window's geometry, size hints and part shown.
+                if (found >= 0 && strcmp(why, logged)) {
+                    memcpy(logged, why, sizeof(logged));
+                    [screen note:[NSString stringWithFormat:@"PINGUIN screen: shown %@ of the X screen; windows: %s",
+                                                            found > 0 ? [NSString stringWithFormat:@"%dx%d%+d%+d", w, h, x, y]
+                                                                      : @"all", why[0] ? why : "none"]];
+                }
                 uint64_t area = found > 0 ? (uint64_t)x << 48 | (uint64_t)y << 32 | (uint64_t)w << 16 | (uint64_t)h : 0;
                 id<MTLTexture> last = screen->_texture;
                 if (found >= 0 && atomic_exchange(&screen->_wantedArea, area) != area && last)

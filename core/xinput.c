@@ -11,6 +11,7 @@
 #include "pinguin.h"
 #include <errno.h>
 #include <poll.h>
+#include <stdarg.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -231,20 +232,47 @@ static bool strip_uniform(struct close_connection *c, uint32_t window, int x, in
     return true;
 }
 
+// What the box saw, for pinguin_native_x11_shown_area_why: appended to while it runs. NULL when not asked.
+struct why {
+    char *out;
+    size_t cap, used;
+};
+
+static void why_add(struct why *why, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void why_add(struct why *why, const char *fmt, ...) {
+    if (!why || !why->out || why->used + 1 >= why->cap) return;
+    va_list args;
+    va_start(args, fmt);
+    int n = vsnprintf(why->out + why->used, why->cap - why->used, fmt, args);
+    va_end(args);
+    if (n > 0) why->used = why->used + (size_t)n < why->cap ? why->used + (size_t)n : why->cap - 1;
+}
+
 // A program's window that its window manager made larger than the program allows (WM_NORMAL_HINTS maximum: matchbox
 // stretches every application window to the screen, fixed-size launchers included) is shown at the program's size,
 // from its top-left corner, when the program left the rest undrawn (one colour just past its size). 1 with *w and *h
 // set to that size, 0 when it does not apply, -1 when the window has no size hints.
-static int drawn_at_own_size(struct close_connection *c, uint32_t window, int *w, int *h) {
+static int drawn_at_own_size(struct close_connection *c, uint32_t window, int *w, int *h, struct why *why) {
     uint32_t hints[18];
     unsigned n = close_property(c, window, 40, 41, 32, hints, sizeof(hints));  // WM_NORMAL_HINTS, WM_SIZE_HINTS
-    if (!n) return -1;
-    if (n < 9 || !(hints[0] & 32)) return 0;  // PMaxSize
+    if (!n) {
+        why_add(why, " no hints");
+        return -1;
+    }
+    if (n >= 7 && (hints[0] & 16)) why_add(why, " min %ux%u", hints[5], hints[6]);  // PMinSize
+    if (n < 9 || !(hints[0] & 32)) {
+        why_add(why, " no max");
+        return 0;
+    }
     int max_w = (int)hints[7], max_h = (int)hints[8];
+    why_add(why, " max %dx%d", max_w, max_h);
     if (max_w <= 0 || max_h <= 0 || (max_w >= *w && max_h >= *h)) return 0;
     int own_w = max_w < *w ? max_w : *w, own_h = max_h < *h ? max_h : *h;
-    if (own_w < *w && !strip_uniform(c, window, own_w, 0, 1, own_h)) return 0;
-    if (own_h < *h && !strip_uniform(c, window, 0, own_h, own_w, 1)) return 0;
+    if ((own_w < *w && !strip_uniform(c, window, own_w, 0, 1, own_h)) ||
+        (own_h < *h && !strip_uniform(c, window, 0, own_h, own_w, 1))) {
+        why_add(why, ", drawn past it");
+        return 0;
+    }
     *w = own_w, *h = own_h;
     return 1;
 }
@@ -255,12 +283,13 @@ static int geometry_u16(const uint8_t *bytes) { return bytes[0] | bytes[1] << 8;
 // The part of a top-level window its program shows, from its GetGeometry reply: the window itself, or the program's
 // own size within it (drawn_at_own_size), for the window or for the program's window a window manager's frame holds.
 static void shown_part(struct close_connection *c, uint32_t window, const uint8_t *geometry, int *x, int *y, int *w,
-                       int *h) {
+                       int *h, struct why *why) {
     int border = geometry_u16(geometry + 20);
     *x = geometry_i16(geometry + 12), *y = geometry_i16(geometry + 14);
     *w = geometry_u16(geometry + 16) + 2 * border, *h = geometry_u16(geometry + 18) + 2 * border;
     int own_w = geometry_u16(geometry + 16), own_h = geometry_u16(geometry + 18);
-    int found = drawn_at_own_size(c, window, &own_w, &own_h);
+    why_add(why, "%s0x%x %dx%d%+d%+d", why && why->used ? "; " : "", window, *w, *h, *x, *y);
+    int found = drawn_at_own_size(c, window, &own_w, &own_h, why);
     if (found > 0) {
         *x += border, *y += border, *w = own_w, *h = own_h;
         return;
@@ -278,7 +307,8 @@ static void shown_part(struct close_connection *c, uint32_t window, const uint8_
         int child_border = geometry_u16(reply + 20);
         int child_x = geometry_i16(reply + 12), child_y = geometry_i16(reply + 14);
         own_w = geometry_u16(reply + 16), own_h = geometry_u16(reply + 18);
-        found = drawn_at_own_size(c, children[i], &own_w, &own_h);
+        why_add(why, ", holds 0x%x %dx%d%+d%+d", children[i], own_w, own_h, child_x, child_y);
+        found = drawn_at_own_size(c, children[i], &own_w, &own_h, why);
         if (found < 0) continue;
         if (found > 0) {
             *x += border + child_x + child_border, *y += border + child_y + child_border;
@@ -289,7 +319,13 @@ static void shown_part(struct close_connection *c, uint32_t window, const uint8_
 }
 
 int pinguin_native_x11_shown_area(int fd, int *x, int *y, int *width, int *height) {
+    return pinguin_native_x11_shown_area_why(fd, x, y, width, height, NULL, 0);
+}
+
+int pinguin_native_x11_shown_area_why(int fd, int *x, int *y, int *width, int *height, char *out, size_t cap) {
     if (fd < 0 || !x || !y || !width || !height) return -1;
+    struct why why_buffer = {out, cap, 0}, *why = out && cap ? &why_buffer : NULL;
+    if (why) out[0] = 0;
 #ifdef SO_NOSIGPIPE
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
@@ -322,7 +358,8 @@ int pinguin_native_x11_shown_area(int fd, int *x, int *y, int *width, int *heigh
             return -1;
         }
         int wx, wy, ww, wh;
-        shown_part(&c, children[i], reply, &wx, &wy, &ww, &wh);
+        shown_part(&c, children[i], reply, &wx, &wy, &ww, &wh, why);
+        why_add(why, ": %dx%d%+d%+d", ww, wh, wx, wy);
         // On the screen only; a window manager's 1x1 helpers and the like do not count.
         int l = wx > 0 ? wx : 0, t = wy > 0 ? wy : 0;
         int r = wx + ww < (int)screen_w ? wx + ww : (int)screen_w, b = wy + wh < (int)screen_h ? wy + wh : (int)screen_h;
