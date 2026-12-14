@@ -203,6 +203,8 @@ void pinguin_jit_exchanged(uint64_t addr, size_t len) {
 #endif
 }
 
+static void take_chunks(size_t at, size_t n);
+
 bool pinguin_jit_probe_take(uint64_t rx[2], uint64_t rw[2], uint64_t *len) {
     pthread_mutex_lock(&lock);
     if (mode < 0) mode = read_mode();
@@ -213,7 +215,9 @@ bool pinguin_jit_probe_take(uint64_t rx[2], uint64_t rw[2], uint64_t *len) {
         if (!used[i]) last = i;
     bool ok = first < nchunks && last < nchunks;
     if (ok) {
-        used[first] = used[last] = 1;
+        // Through take_chunks: a chunk given back to the system is made ready to be written again first.
+        take_chunks(first, 1);
+        take_chunks(last, 1);
         rx[0] = rx_base() + (uint64_t)first * CHUNK;
         rx[1] = rx_base() + (uint64_t)last * CHUNK;
         rw[0] = (uint64_t)((int64_t)rx[0] + delta());
