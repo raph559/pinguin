@@ -864,6 +864,73 @@ static int code_runs(void *rw, void *rx) {
     return result;
 }
 
+// ---- code memory given back (core/jitpool.c) ----
+// MADV_FREE_REUSABLE takes pages out of the app's footprint at once, as malloc does with memory it frees; the region
+// keeps both its mappings, and with them what the debugger authorised. The kernel skips pages it considers shared, and
+// a page the system reclaims comes back as a new one, which must run code once the debugger has left: compressed code
+// pages already come back that way, but both are tried once on a free page before anything is given back.
+
+// Modified or compressed pages.
+uint64_t pinguin_host_written_bytes(const void *addr, size_t len) {
+    uintptr_t page = (uintptr_t)getpagesize(), at = (uintptr_t)addr & ~(page - 1);
+    uintptr_t end = ((uintptr_t)addr + len + page - 1) & ~(page - 1);
+    char each[4096];
+    uint64_t bytes = 0;
+    for (size_t n; at < end; at += n * page) {
+        n = (end - at) / page < sizeof(each) ? (end - at) / page : sizeof(each);
+        if (mincore((void *)at, n * page, each)) break;
+        for (size_t i = 0; i < n; i++) bytes += (each[i] & (MINCORE_MODIFIED | MINCORE_PAGED_OUT)) ? page : 0;
+    }
+    return bytes;
+}
+
+int pinguin_host_jit_discard(void *rw, void *rx, size_t len) {
+    (void)rx;
+    return madvise(rw, len, MADV_FREE_REUSABLE) ? -1 : 0;
+}
+
+void pinguin_host_jit_reuse(void *rw, void *rx, size_t len) {
+    (void)rx;
+    madvise(rw, len, MADV_FREE_REUSE);
+}
+
+int pinguin_host_jit_can_discard(void *rw, void *rx, size_t len, char *why, size_t cap) {
+    size_t page = (size_t)getpagesize();
+    if (len < page) {
+        snprintf(why, cap, "no free page to try on");
+        return 0;
+    }
+    // While the debugger is there, a page it did not authorise may run all the same.
+    if (debugger_attached()) {
+        snprintf(why, cap, "the debugger is still attached");
+        return 0;
+    }
+    volatile uint8_t *first = rw;
+    uint8_t byte = first[0];
+    first[0] = byte;  // written, whatever the debugger left there
+    uint64_t before = pinguin_host_written_bytes(rx, page);
+    if (pinguin_host_jit_discard(rw, rx, page)) {
+        snprintf(why, cap, "madvise refused it (%d)", errno);
+        return -1;
+    }
+    uint64_t after = pinguin_host_written_bytes(rx, page);
+    pinguin_host_jit_reuse(rw, rx, page);
+    if (!before || after) {
+        snprintf(why, cap, "a page given back at 0x%llx stayed written (%llu bytes, then %llu)",
+                 (unsigned long long)(uintptr_t)rx, (unsigned long long)before, (unsigned long long)after);
+        return -1;
+    }
+    int runs = code_runs(rw, rx);
+    if (runs != 1) {
+        snprintf(why, cap, "code written at 0x%llx after it was given back did not run (%d)",
+                 (unsigned long long)(uintptr_t)rx, runs);
+        return -1;
+    }
+    snprintf(why, cap, "tried at 0x%llx: the page left the footprint, and code written there afterwards ran",
+             (unsigned long long)(uintptr_t)rx);
+    return 1;
+}
+
 static void report(const char *what, kern_return_t kr) {
     if (kr == KERN_SUCCESS) return;
     char line[128];

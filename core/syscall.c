@@ -645,12 +645,7 @@ static void count_region(uint64_t start, uint64_t size, uint64_t dirty, unsigned
     if (start < r->cache_rw + region && start + size > r->cache_rw) return;
     r->total += dirty;
     if (start < r->cache_rx + region && start + size > r->cache_rx) {
-        uint64_t pool_start = r->cache_rx + r->cache_size, end = start + size;
-        uint64_t in_pool = end <= pool_start ? 0 : start >= pool_start ? size : end - pool_start;
-        // The walk gives a region's written pages, not where they are: split them in proportion.
-        uint64_t pool = (uint64_t)((__uint128_t)dirty * in_pool / size);
-        r->pool += pool;
-        r->cache += dirty - pool;
+        r->cache += dirty;  // the walk gives a region's written pages, not where they are: FEX's are taken out after it
         return;
     }
     size_t lo = 0, hi = r->n;
@@ -698,6 +693,13 @@ void pinguin_native_memory_report(void) {
     pinguin_procs_for_each(collect_ranges, r);
     if (r->n > 1) qsort(r->ranges, r->n, sizeof(*r->ranges), by_start);
     pinguin_host_regions(count_region, r);
+    // FEX's code memory, counted page by page: split in proportion, a pool of free chunks the debugger wrote looked
+    // the same as one full of FEX's code.
+    if (r->pool_size && r->cache) {
+        uint64_t pool = pinguin_host_written_bytes((const void *)(uintptr_t)(r->cache_rx + r->cache_size), r->pool_size);
+        r->pool = pool < r->cache ? pool : r->cache;
+        r->cache -= r->pool;
+    }
     if (r->total) {
         char line[1600];
         size_t len = (size_t)snprintf(line, sizeof(line),

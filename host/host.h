@@ -17,6 +17,18 @@ int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out);
 // the PC as iOS lays it out: core/jitpool.c). On iOS, pinguin_host_jit_reserve.
 int pinguin_host_jit_alias(size_t size, pinguin_jit_region *out);
 void pinguin_host_jit_flush(void *rx, size_t len);
+// Code memory left free gives its pages back to the system (core/jitpool.c). rw and rx are the two views of one range
+// of a region from the calls above (the same address when there is one view), len a multiple of the host's page.
+// pinguin_host_jit_can_discard says whether discards work there: 1 yes, 0 not yet (ask again later), -1 never; it may
+// try them on [rw, rw + len), which must be free, and writes what it found into why.
+int pinguin_host_jit_can_discard(void *rw, void *rx, size_t len, char *why, size_t cap);
+// The pages stop counting as the app's memory; what is written there next starts from zeros (on iOS, from zeros or
+// from what was there). 0 when done.
+int pinguin_host_jit_discard(void *rw, void *rx, size_t len);
+// Before writing again where pinguin_host_jit_discard gave the pages back.
+void pinguin_host_jit_reuse(void *rw, void *rx, size_t len);
+// Bytes of [addr, addr + len) held in written pages: resident ones on Linux, modified or compressed ones on iOS.
+uint64_t pinguin_host_written_bytes(const void *addr, size_t len);
 size_t pinguin_host_page_size(void);
 
 int pinguin_host_errno_to_linux(int host_errno);

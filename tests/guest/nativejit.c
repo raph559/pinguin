@@ -271,6 +271,25 @@ static void action(int sig, void *handler) {
     sys6(134, sig, (long)&act, 0, 8, 0, 0);
 }
 
+// "nativejit giveback": code memory written and given back, as FEX's code buffers are when it clears its cache, must
+// not stay written: taken again, it reads as zeros. 16 MiB is taken from the bottom of the pool, the same place twice.
+static int give_back(long delta) {
+    unsigned long size = 16ul << 20;
+    long first = sys6(0x4d46, 1, (long)size, 0, 0, 0, 0);
+    if (!check("16 MiB of code memory given", first > 0, (unsigned long)first)) return 0;
+    for (unsigned long at = 0; at < size; at += 4096) *(volatile unsigned long *)(first + delta + at) = 0xd4200000d4200000ul;
+    long r = sys6(0x4d46, 2, first, (long)size, 0, 0, 0);
+    int ok = check("written code memory given back", r == 0, (unsigned long)r);
+    long again = sys6(0x4d46, 1, (long)size, 0, 0, 0, 0);
+    ok &= check("the same code memory taken again", again == first, (unsigned long)again);
+    if (again <= 0) return 0;
+    unsigned long written = 0;
+    for (unsigned long at = 0; at < size; at += 4096) written += *(volatile unsigned long *)(again + at) != 0;
+    ok &= check("code memory given back reads as zeros when taken again", !written, written);
+    r = sys6(0x4d46, 2, again, (long)size, 0, 0, 0);
+    return ok & check("given back again", r == 0, (unsigned long)r);
+}
+
 HIDDEN void nativejit_main(long *sp) {
     long argc = sp[0];
     char **argv = (char **)(sp + 1);
@@ -278,6 +297,7 @@ HIDDEN void nativejit_main(long *sp) {
     long delta = 0;
     long mode = sys6(0x4d46, 0, (long)&delta, 0, 0, 0, 0);
     if (!check("the layer runs FEX's code as it is (mode 3)", mode == 3, (unsigned long)mode)) sys6(94, 1, 0, 0, 0, 0, 0);
+    if (argc > 1 && argv[1][0] == 'g') sys6(94, give_back(delta) ? 0 : 1, 0, 0, 0, 0, 0);
     unsigned long size = 65536, len = (unsigned long)(nj_end - nj_begin);
     long pool = sys6(0x4d46, 1, (long)size, 0, 0, 0, 0);
     if (!check("code memory given", pool > 0, (unsigned long)pool)) sys6(94, 1, 0, 0, 0, 0, 0);

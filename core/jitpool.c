@@ -37,6 +37,12 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int mode = -1;
 static pinguin_jit_region region;  // rx: where code runs (and the guest reads it); rw: where it is written
 static uint8_t *used;         // one byte per CHUNK of the region
+// One byte per CHUNK: free, with its pages given back to the system since it was last used. On iOS the debugger writes
+// every page of the region to authorise it, so a chunk FEX never took counts as written too until it is given back.
+static uint8_t *given_back;
+static int discards = -1;     // whether the host gives free chunks back: -1 until it says (pinguin_host_jit_can_discard)
+static char discards_why[200];
+static bool discards_told, waiting_told, waiting_untold;
 static size_t nchunks;
 static size_t tramp_chunks[MAX_TRAMP_CHUNKS];
 static size_t ntramp_chunks;
@@ -81,6 +87,7 @@ void pinguin_jit_adopt(const pinguin_jit_region *r) {
         pthread_mutex_unlock(&lock);
         return;
     }
+    given_back = calloc(r->size / CHUNK, 1);  // without it, free chunks keep their pages
     region = *r;
     nchunks = r->size / CHUNK;
     memset(used, 1, THUNK_CHUNKS);  // thunks
@@ -231,6 +238,7 @@ static bool ready(struct pinguin_proc *p) {
             return false;
         }
         nchunks = size / CHUNK;
+        given_back = calloc(nchunks, 1);
     }
     if (!told) {
         told = true;
@@ -278,12 +286,97 @@ static void forget(struct pinguin_proc *p, uint64_t rx, uint64_t size) {
     if (delta()) pinguin_mm_forget_pool(p, (uint64_t)((int64_t)rx + delta()), (uint64_t)((int64_t)rx + delta()) + size);
 }
 
+static uint8_t *rw_at(size_t chunk) { return (uint8_t *)region.rw + chunk * CHUNK; }
+static uint8_t *rx_at(size_t chunk) { return (uint8_t *)region.rx + chunk * CHUNK; }
+
+// Under the lock: the pages of every free chunk go back to the system, before any of them can be taken again (who
+// takes one writes new code there). The host first says whether it can, trying on the highest free chunk; until it
+// knows, nothing is given back.
+static void give_back_free(void) {
+    if (!given_back || !discards) return;
+    if (discards < 0) {
+        size_t probe = nchunks;
+        while (probe-- > 0 && used[probe]) {}
+        if (probe >= nchunks) return;
+        int r = pinguin_host_jit_can_discard(rw_at(probe), rx_at(probe), CHUNK, discards_why, sizeof(discards_why));
+        if (!r) {
+            if (!waiting_told) waiting_told = waiting_untold = true;
+            return;
+        }
+        discards = r > 0;
+        waiting_untold = false;
+        if (!discards) return;
+    }
+    for (size_t i = 0; i < nchunks;) {
+        if (used[i] || given_back[i]) { i++; continue; }
+        size_t start = i;
+        while (i < nchunks && !used[i] && !given_back[i]) i++;
+        if (pinguin_host_jit_discard(rw_at(start), rx_at(start), (i - start) * CHUNK)) {
+            snprintf(discards_why, sizeof(discards_why), "giving back %zu KiB at 0x%llx failed", (i - start) * CHUNK >> 10,
+                     (unsigned long long)(uintptr_t)rx_at(start));
+            discards = 0;
+            discards_told = false;
+            return;
+        }
+        memset(given_back + start, 1, i - start);
+    }
+}
+
+// Under the lock: chunks [at, at + n) are taken. Those given back are made ready to be written again.
+static void take_chunks(size_t at, size_t n) {
+    memset(used + at, 1, n);
+    for (size_t i = at; given_back && i < at + n;) {
+        if (!given_back[i]) { i++; continue; }
+        size_t start = i;
+        while (i < at + n && given_back[i]) i++;
+        pinguin_host_jit_reuse(rw_at(start), rx_at(start), (i - start) * CHUNK);
+        memset(given_back + start, 0, i - start);
+    }
+}
+
+// What the host said about giving free chunks back, outside the lock: the first time it could not tell yet, and its
+// answer (again if giving back stopped).
+static void tell_discards(struct pinguin_proc *p) {
+    char line[sizeof(discards_why)];
+    int on = -1;
+    bool waiting = false;
+    pthread_mutex_lock(&lock);
+    if (discards >= 0 && !discards_told) {
+        discards_told = true;
+        on = discards;
+        memcpy(line, discards_why, sizeof(line));
+    } else if (waiting_untold) {
+        waiting_untold = false;
+        waiting = true;
+        memcpy(line, discards_why, sizeof(line));
+    }
+    pthread_mutex_unlock(&lock);
+    if (on >= 0)
+        pinguin_log(p, "FEX code memory: free chunks %s (%s)", on ? "go back to the system" : "stay written", line);
+    else if (waiting)
+        pinguin_log(p, "FEX code memory: free chunks stay written until the host can tell whether to give them back (%s)",
+                    line);
+}
+
+// Under the lock: bytes of the free chunks still held in written pages (pinguin_host_written_bytes).
+static uint64_t written_while_free(void) {
+    uint64_t bytes = 0;
+    for (size_t i = 0; i < nchunks;) {
+        if (used[i]) { i++; continue; }
+        size_t start = i;
+        while (i < nchunks && !used[i]) i++;
+        bytes += pinguin_host_written_bytes(rx_at(start), (i - start) * CHUNK);
+    }
+    return bytes;
+}
+
 static long allocate(pinguin_ctx *ctx, uint64_t len) {
     struct pinguin_proc *p = ctx->thread->proc;
     if (!len || len > (1ull << 40)) return -PINGUIN_EINVAL;
     size_t want = (size_t)((len + CHUNK - 1) / CHUNK);
     pthread_mutex_lock(&lock);
     if (!ready(p) || nallocs == MAX_ALLOCS) { pthread_mutex_unlock(&lock); return -PINGUIN_ENOMEM; }
+    give_back_free();
     size_t at = 0, run = 0;
     if (want <= 16) {
         // Place small allocations (FEX dispatchers, <= 1 MiB) from the top of the pool so they stay out of the main
@@ -305,12 +398,13 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
                (unsigned long long)(in_use >> 20));
         return -PINGUIN_ENOMEM;
     }
-    memset(used + at, 1, want);
+    take_chunks(at, want);
     uint64_t rx = rx_base() + (uint64_t)at * CHUNK, size = (uint64_t)want * CHUNK;
     allocs[nallocs++] = (struct alloc){p, rx, size};
     in_use += size;
     if (in_use > peak) peak = in_use;
     pthread_mutex_unlock(&lock);
+    tell_discards(p);
     // Code buffers never run translations made from code a former owner of the range wrote.
     if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(rx, rx + size);
     // Nor what the instruction cache still holds of that code: Linux cleans it for new executable memory, and FEX
@@ -338,7 +432,9 @@ static long release(pinguin_ctx *ctx, uint64_t rx) {
     while (i < nallocs && !(allocs[i].p == p && allocs[i].rx == rx)) i++;
     if (i == nallocs) { pthread_mutex_unlock(&lock); return -PINGUIN_EINVAL; }
     struct alloc a = take(i);
+    give_back_free();
     pthread_mutex_unlock(&lock);
+    tell_discards(p);
     forget(p, a.rx, a.size);
     if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(a.rx, a.rx + a.size);
     atomic_fetch_add(&returned, 1);
@@ -367,7 +463,7 @@ static long grow(pinguin_ctx *ctx, uint64_t rx, uint64_t new_len) {
     size_t add_chunks = want - cur;
     uint64_t tail_rx = rx + allocs[i].size;
     uint64_t add_size = (uint64_t)add_chunks * CHUNK;
-    memset(used + start + cur, 1, add_chunks);
+    take_chunks(start + cur, add_chunks);
     allocs[i].size += add_size;
     in_use += add_size;
     if (in_use > peak) peak = in_use;
@@ -520,7 +616,9 @@ void pinguin_jit_release_proc(struct pinguin_proc *p) {
         pthread_mutex_lock(&lock);
         i = 0;
     }
+    give_back_free();
     pthread_mutex_unlock(&lock);
+    tell_discards(p);
 }
 
 // ---- thunks: FEX's code calling FEX's functions ----
@@ -678,10 +776,12 @@ void pinguin_jit_report(char *out, size_t cap) {
     pthread_mutex_lock(&lock);
     if (region.size)
         snprintf(out, cap,
-                 "FEX code memory: %llu MiB in use (peak %llu of %llu), %llu given, %llu returned, %llu refused; "
-                 "%zu thunks; native: %llu calls, %llu resumes (%llu fast, %llu trap), %llu exits, %llu kicks, %llu faults",
+                 "FEX code memory: %llu MiB in use (peak %llu of %llu, %llu MiB written while free), %llu given, %llu "
+                 "returned, %llu refused; %zu thunks; native: %llu calls, %llu resumes (%llu fast, %llu trap), %llu exits, "
+                 "%llu kicks, %llu faults",
                  (unsigned long long)(in_use >> 20), (unsigned long long)(peak >> 20),
-                 (unsigned long long)(region.size >> 20), (unsigned long long)atomic_load(&given),
+                 (unsigned long long)(region.size >> 20), (unsigned long long)(written_while_free() >> 20),
+                 (unsigned long long)atomic_load(&given),
                  (unsigned long long)atomic_load(&returned), (unsigned long long)refused, nthunks,
                  (unsigned long long)pinguin_stats.native_calls, (unsigned long long)pinguin_stats.native_resumes,
                  (unsigned long long)pinguin_stats.native_resumes_fast, (unsigned long long)pinguin_stats.native_resumes_trap,
