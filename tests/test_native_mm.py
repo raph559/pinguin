@@ -355,15 +355,20 @@ class MemoryTests(unittest.TestCase):
                    "PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB": "256", "PINGUIN_NATIVE_PAGE_SIZE": "16384",
                    "PINGUIN_NATIVE_EMULATE_LOW4G": "1"}
             result = run_guest(["/memrecycle", "256"], root=temp.path, host_env=env, timeout=300)
-            # Under the floor from the start, nothing has fallen: what the file gives back comes back in RAM.
-            back = run_guest(["/memrecycle", "768", "back"], root=temp.path,
-                             host_env={**env, "PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB": "768"}, timeout=300)
+            # Under the floor from the start, nothing has fallen: what the file gives back comes back in RAM, while a
+            # quarter of the floor (256 MB) stays left. Pieces under 128 KiB given back stay in the file.
+            back = run_guest(["/memrecycle", "1024", "back"], root=temp.path,
+                             host_env={**env, "PINGUIN_NATIVE_MEMORY_LIMIT_MB": "512",
+                                       "PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB": "1024"}, timeout=300)
+            small = run_guest(["/memrecycle", "1", "small"], root=temp.path,
+                              host_env={**env, "PINGUIN_NATIVE_FILE_MEMORY": "always"}, timeout=300)
         finally:
             temp.cleanup()
         self.assertEqual(result.stdout, b"memrecycle: ok\n", result.stdout + result.stderr[-3000:])
         self.assertIn(b"go to a file while that lasts", result.stderr)
         self.assertIn(b"takes back memory the guest gave back", result.stderr)
         self.assertEqual(back.stdout, b"memrecycle: ok\n", back.stdout + back.stderr[-3000:])
+        self.assertEqual(small.stdout, b"memrecycle: ok\n", small.stdout + small.stderr[-3000:])
 
     def test_large_anonymous_memory_lives_in_a_file(self):
         # Large private anonymous mappings are mapped from a file iOS does not count (core/filemem.c). They must still

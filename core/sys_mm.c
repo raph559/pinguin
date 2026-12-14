@@ -1110,7 +1110,8 @@ static void give_up(struct pinguin_proc *p, struct pinguin_proc *c, uint64_t sta
 // written in RAM, or the size kept in the file. A new mapping may take that much again in RAM instead of passing
 // through the file. Caller holds p->lock.
 static void count_given_back(const struct pinguin_mapping *m, uint64_t s, uint64_t e) {
-    if (e - s < (128u << 10) || m->inherited || m->pool || (m->flags & PINGUIN_MAP_SHARED) ||
+    // A reservation larger than the file's 256 MiB pieces is no buffer: not walked under the lock.
+    if (e - s < (128u << 10) || e - s > (256u << 20) || m->inherited || m->pool || (m->flags & PINGUIN_MAP_SHARED) ||
         !(m->flags & PINGUIN_MAP_ANONYMOUS) || !pinguin_filemem_recycling())
         return;
     if (pinguin_filemem_backs(s, e - s)) {

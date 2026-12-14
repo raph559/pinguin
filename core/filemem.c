@@ -89,6 +89,9 @@ static unsigned changes_logged, bulk_logged, reuse_logged;
 // anonymous memory, [1] memory kept in the file. The falls of available memory seen.
 static uint64_t given_back[2], given_back_ns[2];
 static struct pinguin_memory_falls falls;
+// Under growth_lock: memory the file gave back that was taken in RAM in the last RECYCLE_S, and when: it may not be
+// written yet, so what is left does not show it (as KosmicKrisp counts GPU memory promised and not yet allocated).
+static uint64_t pending, pending_ns;
 static _Atomic bool to_file;  // the last decision of pinguin_filemem_wanted, read without the lock
 static _Atomic uint64_t reused;  // bytes of new mappings kept in RAM for memory given back
 static _Atomic bool disk_short;
@@ -621,9 +624,11 @@ static uint64_t given_back_now(int kind, uint64_t now) {
 }
 
 static bool decide(uint64_t size, bool in_place, bool from_file) {
-    if (size < MIN_SIZE || size > MAX_SIZE || disk_short) return false;
+    // Memory the file holds stays there unless the margins below let it out.
+    bool keep = in_place && from_file;
+    if (size < MIN_SIZE || size > MAX_SIZE || disk_short) return keep;
     pthread_once(&settings_once, read_settings);
-    if (state < 0) return false;
+    if (state < 0) return keep;
     if (always) return true;
     pthread_mutex_lock(&growth_lock);
     uint64_t left = pinguin_host_memory_available();
@@ -645,12 +650,19 @@ static bool decide(uint64_t size, bool in_place, bool from_file) {
     // Memory the file gave back adds to it when taken in RAM: the largest fall the app has shown must stay as well,
     // since a burst of what cannot go to the file (the GPU's) may come again. Memory given back in place is the
     // guest's already; a new mapping must match what was given back.
+    // Above the floor, memory given back in place from the file comes back under the same margin.
     uint64_t quarter = below / 4, margin[2] = {quarter, fall > quarter ? fall : quarter};
+    if (pending && now - pending_ns > (uint64_t)RECYCLE_S * SECOND_NS) pending = 0;
     bool reuse = false;
-    for (int kind = 0; kind < 2 && wanted && !reuse; kind++) {
+    for (int kind = 0; kind < 2 && (wanted || keep) && !reuse; kind++) {
         if (in_place && kind != from_file) continue;
-        reuse = pinguin_filemem_reuse_above(size, in_place ? size : given_back_now(kind, now), left, margin[kind], rate);
+        uint64_t room = kind && left > pending ? left - pending : kind ? 0 : left;
+        reuse = pinguin_filemem_reuse_above(size, in_place ? size : given_back_now(kind, now), room, margin[kind], rate);
         if (reuse && !in_place) given_back[kind] -= size;
+        if (reuse && kind) {
+            pending += size;
+            pending_ns = now;
+        }
     }
     bool say_reuse = reuse && reuse_logged < 8;
     if (say_reuse) reuse_logged++;
@@ -672,6 +684,7 @@ static bool decide(uint64_t size, bool in_place, bool from_file) {
         pinguin_log(NULL, "guest memory: backing %llu KiB early, %llu MB left, %llu MB above the floor",
                     (unsigned long long)(size >> 10), (unsigned long long)(left >> 20),
                     (unsigned long long)((left - below) >> 20));
+    if (keep) return !reuse;
     return (wanted && !reuse) || bulk;
 }
 
