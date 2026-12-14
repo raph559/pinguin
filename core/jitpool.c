@@ -320,16 +320,31 @@ static long query(pinguin_ctx *ctx, uint64_t out) {
     return mode;
 }
 
+// What forks share of FEX's code memory (chunks), how many hold code buffers, and each one's cap (fork_share).
+struct fork_share { size_t forks, budget, cap; };
+
 // Each allocation, growth and return of FEX's code memory, with its owner: a fault outside FEX's known code can then
 // be placed in a buffer given back, grown or another process's. Rare events (a few per process); capped all the same.
-static void note(struct pinguin_proc *p, const char *what, uint64_t rx, uint64_t size) {
+// For a fork, share is what it may hold: the device shows each fork's cap.
+static void note_share(struct pinguin_proc *p, const char *what, uint64_t rx, uint64_t size,
+                       const struct fork_share *share) {
     static atomic_int noted;
     int n = atomic_fetch_add(&noted, 1);
-    if (n < 256)
+    if (n < 256 && share)
+        pinguin_log(p, "FEX code memory: pid %d %s 0x%llx, %llu KiB; a fork: up to %llu MiB, %zu forks sharing "
+                    "%llu MiB",
+                    p ? p->pid : 0, what, (unsigned long long)rx, (unsigned long long)(size >> 10),
+                    (unsigned long long)(share->cap * CHUNK >> 20), share->forks,
+                    (unsigned long long)(share->budget * CHUNK >> 20));
+    else if (n < 256)
         pinguin_log(p, "FEX code memory: pid %d %s 0x%llx, %llu KiB", p ? p->pid : 0, what, (unsigned long long)rx,
                     (unsigned long long)(size >> 10));
     else if (n == 256)
         pinguin_log(p, "FEX code memory: further allocations are not reported");
+}
+
+static void note(struct pinguin_proc *p, const char *what, uint64_t rx, uint64_t size) {
+    note_share(p, what, rx, size, NULL);
 }
 
 static void record(struct pinguin_proc *p, uint64_t rx, uint64_t size) {
@@ -349,11 +364,16 @@ static void forget(struct pinguin_proc *p, uint64_t rx, uint64_t size) {
 
 // ---- who gives way when the pool is short ----
 
-// A process forked without exec (a renderer, a helper) keeps its code buffers to this size while the programs that
-// exec'd need the room: Garry's Mod's Awesomium renderer grew to 128 MiB and the game, unable to double its own buffer,
-// recompiled at 1.5 frames a second. FEX's buffers start at 16 MiB and double up to 192 MiB
-// (code-cache-192.patch).
-enum { CAPPED_CHUNKS = (32u << 20) / CHUNK, FEX_MAX_CHUNKS = (192u << 20) / CHUNK };
+// A process forked without exec (a renderer, a helper) shares with the other such forks what the programs that exec'd
+// leave of the pool: the buffers they hold and the room they may need to double their largest (roots_growth). Each
+// fork may hold its share, by how many forks hold code memory, or else what all their buffers leave less one share
+// kept for a fork to come (FEX holds a buffer it replaces until its next compile), in steps of 4 MiB and never under
+// 4 MiB. Its first buffer is 4 MiB, which FEX then grows in place, and every buffer it takes or grows is held to that
+// again: a fork that grew while the pool was free comes down at its next buffer once others need the room. FEX asks
+// again for half when refused, down to 4 MiB (code-cache-192.patch). On an iPhone, Garry's Mod's game held 128 MiB of
+// 272, a renderer that grew first 64, two idle forks 16 each, and the renderers started later 4 to 12 MiB, which FEX
+// replaced, throwing their code away, every 0.3 to 1 s.
+enum { FORK_STEP_CHUNKS = (4u << 20) / CHUNK, FEX_MAX_CHUNKS = (192u << 20) / CHUNK };
 
 // Under the lock: what the programs that exec'd may still ask to double their largest buffer in place, each up to
 // FEX's largest.
@@ -374,22 +394,71 @@ static size_t roots_growth(void) {
     return sum;
 }
 
-// Under the lock: whether p, forked without exec, may not have a buffer of `size` chunks, `extra` of them new. It may
-// past the cap while what stays free lets every program that exec'd double its largest buffer in place.
-static bool capped(const struct pinguin_proc *p, size_t size, size_t extra) {
-    if (!p->forked_no_exec || size <= CAPPED_CHUNKS) return false;
-    size_t free_chunks = nchunks - in_use / CHUNK;
-    return extra > free_chunks || free_chunks - extra < roots_growth();
+// Under the lock: the share of p, a fork, for a new buffer, or for the one at `grown` to grow in place; and whether it
+// holds no code buffer of its own yet (FEX's dispatchers, up to 1 MiB, are none).
+static struct fork_share fork_share(const struct pinguin_proc *p, uint64_t grown, bool *first) {
+    const struct pinguin_proc *seen[MAX_ALLOCS];
+    size_t n = 0, held = THUNK_CHUNKS, others = 0;
+    bool own = false;
+    for (size_t i = 0; i < nallocs; i++) {
+        const struct pinguin_proc *q = allocs[i].p;
+        size_t size = allocs[i].size / CHUNK;
+        if (!q || !q->forked_no_exec || size <= 16) {
+            held += size;  // the programs that exec'd, and every dispatcher
+            continue;
+        }
+        own |= q == p;
+        if (allocs[i].rx != grown) others += size;  // p's too: FEX keeps a buffer it replaces a while
+        size_t k = 0;
+        while (k < n && seen[k] != q) k++;
+        if (k == n) seen[n++] = q;
+    }
+    if (!own) n++;  // p, about to take its first
+    if (first) *first = !own;
+    size_t reserved = held + roots_growth();
+    struct fork_share share = {n, reserved < nchunks ? nchunks - reserved : 0, 0};
+    size_t fair = share.budget / n, left = share.budget > others + fair ? share.budget - others - fair : 0;
+    share.cap = (fair > left ? fair : left) / FORK_STEP_CHUNKS * FORK_STEP_CHUNKS;
+    if (share.cap < FORK_STEP_CHUNKS) share.cap = FORK_STEP_CHUNKS;
+    return share;
+}
+
+// Under the lock: whether p, forked without exec, may not have a buffer of `size` chunks, new or the one at `grown`
+// grown; *cap, what it may have.
+static bool capped(const struct pinguin_proc *p, size_t size, uint64_t grown, size_t *cap) {
+    if (!p->forked_no_exec) return false;
+    bool first = false;
+    struct fork_share share = fork_share(p, grown, &first);
+    *cap = first ? FORK_STEP_CHUNKS : share.cap;
+    return size > *cap;
+}
+
+// Under the lock: the chunks a buffer of `want` for p may grow to in place where it goes: twice its size, as FEX
+// doubles a buffer that fills, and for a fork its whole share.
+static size_t fork_room(const struct pinguin_proc *p, size_t want) {
+    size_t room = 2 * want;
+    if (p->forked_no_exec) {
+        struct fork_share share = fork_share(p, 0, NULL);
+        if (share.cap > room) room = share.cap;
+    }
+    if (room > FEX_MAX_CHUNKS) room = FEX_MAX_CHUNKS;
+    return room > want ? room : want;
 }
 
 static atomic_ullong kept_to_cap;
 
-static void kept_small(struct pinguin_proc *p, uint64_t len) {
+static void kept_small(struct pinguin_proc *p, uint64_t len, size_t cap) {
     unsigned long long n = atomic_fetch_add(&kept_to_cap, 1);
-    if (n < 16 || (n & (n - 1)) == 0)
-        pinguin_log(p, "FEX code memory: pid %d, forked without exec, kept under %u MiB (asked %llu KiB): the programs "
-                    "that exec'd need the room to grow (%llu refusals so far)", p->pid, (unsigned)(CAPPED_CHUNKS * CHUNK >> 20),
-                    (unsigned long long)(len >> 10), n + 1);
+    if (n < 16 || (n & (n - 1)) == 0) {
+        pthread_mutex_lock(&lock);
+        struct fork_share share = fork_share(p, 0, NULL);
+        pthread_mutex_unlock(&lock);
+        pinguin_log(p, "FEX code memory: pid %d, forked without exec, held to %llu MiB (asked %llu KiB): %zu forks "
+                    "share "
+                    "%llu MiB beside what the programs that exec'd hold and may need to double (%llu refusals so far)",
+                    p->pid, (unsigned long long)(cap * CHUNK >> 20), (unsigned long long)(len >> 10), share.forks,
+                    (unsigned long long)(share.budget * CHUNK >> 20), n + 1);
+    }
 }
 
 // Under the lock: the room the program that exec'd with the largest buffer may need to grow it in place, from that
@@ -418,7 +487,7 @@ static bool main_room(size_t *start, size_t *from, size_t *to, size_t *need) {
 // highest inside, where it could not double anyway); another program that exec'd, the lowest place outside it. The
 // rest goes into the largest free run, at its start, or its middle where it follows a buffer, which keeps half of it.
 // On an iPhone, Garry's Mod's game could not grow past 84 MiB, a buffer having been put right after its own.
-static bool place(const struct pinguin_proc *p, size_t want, size_t *at) {
+static bool place(const struct pinguin_proc *p, size_t want, size_t grow, size_t *at) {
     size_t main_at = 0, from = 0, to = 0, need = 0;
     bool room = main_room(&main_at, &from, &to, &need), mine = false;
     for (size_t i = 0; room && i < nallocs && !mine; i++)
@@ -445,8 +514,8 @@ static bool place(const struct pinguin_proc *p, size_t want, size_t *at) {
             if (b <= a || b - a < want) continue;
             if (!high_ok || b - want > high) { high = b - want; high_ok = true; }
             if (!low_ok || a < low) { low = a; low_ok = true; }
-            // With room above it to double in place, as a buffer at the very top could not.
-            if (b - a >= 2 * want && (!roomy_ok || b - 2 * want > roomy)) { roomy = b - 2 * want; roomy_ok = true; }
+            // With room above it to grow in place (grow chunks in all), as a buffer at the very top could not.
+            if (b - a >= grow && (!roomy_ok || b - grow > roomy)) { roomy = b - grow; roomy_ok = true; }
         }
         size_t a = room ? (i > from ? i : from) : 0, b = room ? (j < to ? j : to) : 0;
         if (room && b > a && b - a >= want && (b - want - from >= need || avail < need) &&
@@ -594,7 +663,7 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
     pthread_mutex_lock(&lock);
     if (!ready(p) || nallocs == MAX_ALLOCS) { pthread_mutex_unlock(&lock); return -PINGUIN_ENOMEM; }
     give_back_free();
-    size_t at = 0, run = 0;
+    size_t at = 0, run = 0, cap = 0;
     if (want <= 16) {
         // Place small allocations (FEX dispatchers, <= 1 MiB) from the top of the pool so they stay out of the main
         // contiguous code-buffer span and never block in-place buffer growth.
@@ -602,11 +671,11 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
             if (used[i]) run = 0;
             else { run++; at = i; }
         }
-    } else if (capped(p, want, want)) {
+    } else if (capped(p, want, 0, &cap)) {
         pthread_mutex_unlock(&lock);
-        kept_small(p, len);
+        kept_small(p, len, cap);
         return -PINGUIN_ENOMEM;
-    } else if (place(p, want, &at)) {
+    } else if (place(p, want, fork_room(p, want), &at)) {
         run = want;
     }
     if (run < want) {
@@ -621,6 +690,8 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
     allocs[nallocs++] = (struct alloc){p, rx, size};
     in_use += size;
     if (in_use > peak) peak = in_use;
+    bool fork = p->forked_no_exec && want > 16;
+    struct fork_share share = fork ? fork_share(p, 0, NULL) : (struct fork_share){0};
     pthread_mutex_unlock(&lock);
     tell_discards(p);
     // Code buffers never run translations made from code a former owner of the range wrote.
@@ -630,7 +701,7 @@ static long allocate(pinguin_ctx *ctx, uint64_t len) {
     else pinguin_host_jit_flush((void *)(uintptr_t)rx, size);
     record(p, rx, size);
     atomic_fetch_add(&given, 1);
-    note(p, "takes", rx, size);
+    note_share(p, "takes", rx, size, fork ? &share : NULL);
     return (long)rx;
 }
 
@@ -700,9 +771,10 @@ static long grow(pinguin_ctx *ctx, uint64_t rx, uint64_t new_len) {
     size_t start = (size_t)((allocs[i].rx - rx_base()) / CHUNK);
     size_t cur = (size_t)(allocs[i].size / CHUNK);
     if (want <= cur) { pthread_mutex_unlock(&lock); return 0; }
-    if (capped(p, want, want - cur)) {
+    size_t cap = 0;
+    if (capped(p, want, rx, &cap)) {
         pthread_mutex_unlock(&lock);
-        kept_small(p, new_len);
+        kept_small(p, new_len, cap);
         return -PINGUIN_ENOMEM;
     }
     bool room = start + want <= nchunks;
@@ -719,11 +791,12 @@ static long grow(pinguin_ctx *ctx, uint64_t rx, uint64_t new_len) {
     allocs[i].size += add_size;
     in_use += add_size;
     if (in_use > peak) peak = in_use;
+    struct fork_share share = p->forked_no_exec ? fork_share(p, rx, NULL) : (struct fork_share){0};
     pthread_mutex_unlock(&lock);
     if (mode != MODE_NATIVE) pinguin_cache_invalidate_range(tail_rx, tail_rx + add_size);
     else pinguin_host_jit_flush((void *)(uintptr_t)tail_rx, add_size);
     record(p, tail_rx, add_size);
-    note(p, "grows", rx, (uint64_t)want * CHUNK);
+    note_share(p, "grows", rx, (uint64_t)want * CHUNK, p->forked_no_exec ? &share : NULL);
     return 0;
 }
 

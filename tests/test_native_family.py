@@ -174,6 +174,21 @@ class FamilyTests(unittest.TestCase):
                 self.assertIn(4242, values, line[0])
                 self.assertLessEqual(set(values), {0, 4242}, line[0])
 
+    def test_late_renderers_get_their_share_of_code_memory(self):
+        # As in Garry's Mod on an iPhone (a pool of 272 MiB): the game holds 64 MiB, two idle forks come, then a renderer
+        # that needs 64 MiB, the game grows to 128, and two renderers come that need 12 MiB each. The first renderer
+        # kept 64 MiB and more, and FEX replaced the late renderers' buffers of 4 to 12 MiB every 0.3 to 1 s. Each fork
+        # now starts at 4 MiB and holds its share, by how many forks there are, again at every buffer it takes; its
+        # lines say so.
+        pool = {"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}
+        for page in page_sizes():
+            with self.subTest(page=page):
+                result = run_guest([install("famrender")], timeout=300,
+                                   host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page, **pool})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+                self.assertIn(b"famrender ok", result.stdout, result.stdout)
+                self.assertRegex(result.stderr, rb"a fork: up to \d+ MiB, \d+ forks sharing \d+ MiB")
+
     def test_code_memory_a_child_still_runs_is_given_to_no_other_process(self):
         # The parent gives back FEX code memory its fork child still runs from its own copy, then starts a program
         # (fork and exec) that takes code memory and runs its own code there while the parent and the child take
@@ -191,9 +206,10 @@ class FamilyTests(unittest.TestCase):
 
     def test_a_forked_child_gives_way_in_a_short_pool_of_code_memory(self):
         # A program and a child it forked without exec share FEX's code memory, as Garry's Mod and its Awesomium
-        # renderers do (a pool of 128 MiB here). The child's buffer leaves the program's room to grow in place; the child
-        # gets a buffer past 32 MiB while the program can still double, not once it cannot, and one up to 32 MiB then.
-        # On an iPhone the renderer took 128 MiB and the game, unable to double its buffer, ran at 1.5 frames a second.
+        # renderers do (a pool of 128 MiB here). The child's first buffer is 4 MiB and leaves the program's room to grow
+        # in place; alone, the child gets a buffer past 32 MiB while the program can still double, not once the program
+        # needs the room, and one of its share then. On an iPhone the renderer took 128 MiB and the game, unable to
+        # double its buffer, ran at 1.5 frames a second.
         pool = {"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "128"}
         for page in page_sizes():
             with self.subTest(page=page):
@@ -201,7 +217,7 @@ class FamilyTests(unittest.TestCase):
                                    host_env={**FAMILY, "PINGUIN_NATIVE_PAGE_SIZE": page, **pool})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(b"fampool ok", result.stdout)
-                self.assertIn(b"forked without exec, kept under 32 MiB", result.stderr)
+                self.assertIn(b"forked without exec, held to 4 MiB", result.stderr)
 
     def test_the_probe_runs_only_when_asked_and_its_failure_keeps_reply_turns(self):
         # Nothing unless asked; asked, it reports at the start of the first program. Required (as Darwin always does)
