@@ -898,10 +898,11 @@ void pinguin_host_jit_reuse(void *rw, void *rx, size_t len) {
 }
 
 int pinguin_host_jit_can_discard(void *rw, void *rx, size_t len, char *why, size_t cap) {
-    // Off unless asked for: a page the system took back may no longer run code once the debugger has gone.
-    const char *on = getenv("PINGUIN_NATIVE_FEX_JIT_GIVEBACK");
-    if (!on || strcmp(on, "1")) {
-        snprintf(why, cap, "off on iOS; PINGUIN_NATIVE_FEX_JIT_GIVEBACK=1 tries it");
+    // Pages the system took back run code again once written (build 328 on an iPad: 245 MiB of them over 690 s);
+    // PINGUIN_NATIVE_FEX_JIT_GIVEBACK=0 keeps them all the same.
+    const char *setting = getenv("PINGUIN_NATIVE_FEX_JIT_GIVEBACK");
+    if (setting && !strcmp(setting, "0")) {
+        snprintf(why, cap, "PINGUIN_NATIVE_FEX_JIT_GIVEBACK=0");
         return -1;
     }
     size_t page = (size_t)getpagesize();
