@@ -13,7 +13,7 @@ import unittest
 import zlib
 from pathlib import Path
 
-from native_helpers import BUILD, NATIVE, ROOT, build
+from native_helpers import BUILD, NATIVE, ROOT, build, rfb_library
 from test_native_x11 import CALLBACK, HEIGHT, WIDTH, pinguin_linux
 
 LIBS = ROOT / "usr/lib/aarch64-linux-gnu"
@@ -526,10 +526,7 @@ class VulkanTests(unittest.TestCase):
     def draw(self, command, host_env=None, drawn=None, until=None):
         """Runs `command` (environment settings, then a program) on an X screen until it has drawn in colour, then calls
         `drawn` and waits until the output holds `until`, when given."""
-        library = BUILD / "librfb-host.so"
-        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)],
-                       check=True)
-        rfb = C.CDLL(str(library))
+        rfb = C.CDLL(str(rfb_library()))
         rfb.pinguin_rfb_new.argtypes, rfb.pinguin_rfb_new.restype = [C.c_int], C.c_void_p
         rfb.pinguin_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
         for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):

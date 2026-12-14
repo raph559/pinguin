@@ -1,10 +1,12 @@
 """Runs guest programs through pinguin-linux under qemu-user for the native layer's integration tests."""
 
+import functools
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import unittest
 
 NATIVE = Path(__file__).resolve().parents[1]
 BUILD = NATIVE / "build/linux"
@@ -15,6 +17,21 @@ QEMU = os.environ.get("PINGUIN_QEMU", str(SYSROOT / "usr/bin/qemu-aarch64-static
 
 def build():
     subprocess.run(["make", "-s", "-C", str(NATIVE), "all"], check=True)
+
+
+# Long tests that guard no bug of their own the others miss (more rounds of what a shorter test checks): run before a
+# release (tests/matrix.py --release), skipped otherwise.
+release_only = unittest.skipUnless(os.environ.get("PINGUIN_TESTS_RELEASE"), "kept for releases: tests/matrix.py --release")
+
+
+@functools.cache
+def rfb_library():
+    """The app's RFB client (ios/Engine/RFB.c) built for this machine, in a folder of this process's: suites that run
+    side by side (tests/matrix.py) would otherwise write the same file while another loads it."""
+    library = Path(tempfile.mkdtemp(prefix="pinguin-rfb-")) / "librfb-host.so"
+    subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)],
+                   check=True)
+    return library
 
 
 def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None, host_env=None, options=()):

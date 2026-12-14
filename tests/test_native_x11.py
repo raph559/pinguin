@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-from native_helpers import BUILD, NATIVE, QEMU, ROOT, SYSROOT, build
+from native_helpers import BUILD, NATIVE, QEMU, ROOT, SYSROOT, build, rfb_library
 
 CALLBACK = C.CFUNCTYPE(None, C.c_void_p, C.c_uint, C.c_uint, C.c_void_p)
 WIDTH, HEIGHT = 854, 480
@@ -53,9 +53,7 @@ class X11Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build()
-        library = BUILD / "librfb-host.so"
-        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)], check=True)
-        cls.rfb = C.CDLL(str(library))
+        cls.rfb = C.CDLL(str(rfb_library()))
         cls.rfb.pinguin_rfb_new.argtypes, cls.rfb.pinguin_rfb_new.restype = [C.c_int], C.c_void_p
         cls.rfb.pinguin_rfb_pointer.argtypes = [C.c_void_p, C.c_uint16, C.c_uint16, C.c_uint8]
         cls.rfb.pinguin_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]

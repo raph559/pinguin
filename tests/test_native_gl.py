@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from native_helpers import BUILD, NATIVE, ROOT, build
+from native_helpers import BUILD, NATIVE, ROOT, build, rfb_library
 from test_native_x11 import CALLBACK, HEIGHT, WIDTH, pinguin_linux
 
 LIBS = ROOT / "usr/lib/aarch64-linux-gnu"
@@ -34,9 +34,7 @@ class GLTests(unittest.TestCase):
         for lib in ("libEGL.so.1", "libGLESv2.so.2"):
             shutil.copy2(BUILD / "gl" / lib, ROOT / "opt/pinguin/gl" / lib)
         shutil.copy2(ES2GEARS, ROOT / "opt/pinguin/es2gears_x11")
-        library = BUILD / "librfb-host.so"
-        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)], check=True)
-        cls.rfb = C.CDLL(str(library))
+        cls.rfb = C.CDLL(str(rfb_library()))
         cls.rfb.pinguin_rfb_new.argtypes, cls.rfb.pinguin_rfb_new.restype = [C.c_int], C.c_void_p
         cls.rfb.pinguin_rfb_run.argtypes = [C.c_void_p, CALLBACK, C.c_void_p, C.c_char_p, C.c_size_t]
         for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
