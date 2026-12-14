@@ -801,6 +801,17 @@ static void thread_calls(struct pinguin_thread *t, char *out, size_t cap) {
         n += (size_t)snprintf(out + n, cap - n, "%s%s %u x, %llu ms", k ? "; " : "",
                               names[best[k]] ? names[best[k]] : "?", t->sys_calls[best[k]],
                               (unsigned long long)(t->sys_ns[best[k]] / 1000000));
+    // Its nice and what the host made of it, and how fast it ran again when another thread woke its futex waits.
+    int nice = pinguin_thread_nice(t);
+    if (n && n + 64 < cap)
+        n += (size_t)snprintf(out + n, cap - n, "; nice %d (%s)", nice, pinguin_host_nice_class(nice));
+    if (n && t->woken && n + 120 < cap)
+        n += (size_t)snprintf(out + n, cap - n, "; woken %u x, running again %llu us after on average, %u%% within "
+                                                "50 us, at most %.1f ms", t->woken,
+                              (unsigned long long)(t->woken_ns / t->woken / 1000), t->woken_fast * 100 / t->woken,
+                              (double)t->woken_max_ns / 1e6);
+    t->woken = t->woken_fast = 0;
+    t->woken_ns = t->woken_max_ns = 0;
     memset(t->sys_calls, 0, sizeof(t->sys_calls));
     memset(t->sys_ns, 0, sizeof(t->sys_ns));
 }
@@ -846,6 +857,8 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
         // Counted from zero again for every thread, listed or not.
         memset(t->sys_calls, 0, sizeof(t->sys_calls));
         memset(t->sys_ns, 0, sizeof(t->sys_ns));
+        t->woken = t->woken_fast = 0;
+        t->woken_ns = t->woken_max_ns = 0;
     }
     if (sampled) p->ipc_reports++;
     // Who mapped and unmapped the most since the last report, then counted from zero.

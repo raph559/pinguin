@@ -1321,6 +1321,10 @@ void pinguin_host_set_thread_nice(int nice) {
     pthread_set_qos_class_self_np(qos, 0);
 }
 
+const char *pinguin_host_nice_class(int nice) {
+    return nice >= 10 ? "background" : nice >= 1 ? "utility" : "user-interactive";
+}
+
 void pinguin_host_thread_init(void) {
     // Guest threads run what the user is looking at (a game's server and render threads): the highest class, which iOS
     // keeps on the performance cores. They used to inherit whatever the thread that started them had.

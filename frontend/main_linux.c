@@ -114,11 +114,14 @@ static void *move_controller(void *unused) {
 
 // SIGUSR2 to pinguin-linux logs every guest thread and its syscall, to find what a hung program waits for. SIGUSR1 kills
 // every guest process, as an embedding app's stop button does.
-// PINGUIN_NATIVE_PROFILE=1: the per-thread CPU and sampling report the app logs every 10 s (pinguin_native_thread_report).
+// PINGUIN_NATIVE_PROFILE=1: the per-thread CPU and sampling report the app logs every 10 s (pinguin_native_thread_report),
+// or every PINGUIN_TEST_REPORT_SECONDS for the tests.
 static void *report_threads(void *unused) {
     (void)unused;
+    const char *every = getenv("PINGUIN_TEST_REPORT_SECONDS");
+    unsigned seconds = every && atoi(every) > 0 ? (unsigned)atoi(every) : 10;
     for (;;) {
-        sleep(10);
+        sleep(seconds);
         pinguin_native_thread_report();
         fprintf(stderr, "PINGUIN report blocks=%llu x18_insns=%llu resets=%llu last_reset_wait_us=%llu\n",
                 (unsigned long long)pinguin_stats.blocks_translated, (unsigned long long)pinguin_stats.x18_insns,

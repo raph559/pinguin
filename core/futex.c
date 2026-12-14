@@ -17,6 +17,7 @@ struct waiter {
     struct pinguin_futex_key key;
     uint32_t bitset;
     bool woken;
+    uint64_t woken_at;          // CLOCK_MONOTONIC ns when a waker woke it
     int index;                  // entry index for waitv_group
     struct waitv_group *group;  // non-NULL for pinguin_futex_waitv, NULL for single pinguin_futex_wait
     pthread_cond_t cv;          // used when group == NULL
@@ -28,6 +29,24 @@ static pthread_once_t once = PTHREAD_ONCE_INIT;
 
 static void init(void) {
     for (int i = 0; i < 256; i++) pthread_mutex_init(&buckets[i].lock, NULL);
+}
+
+static uint64_t mono_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+// A wait another thread woke: how long the woken thread took to run again, for its thread report (core/syscall.c).
+static void count_woken(uint64_t woken_at) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    if (!ctx || !ctx->thread || !woken_at) return;
+    uint64_t now = mono_ns(), took = now > woken_at ? now - woken_at : 0;
+    struct pinguin_thread *t = ctx->thread;
+    t->woken++;
+    t->woken_fast += took <= 50000;
+    t->woken_ns += took;
+    if (took > t->woken_max_ns) t->woken_max_ns = took;
 }
 
 static inline bool key_eq(struct pinguin_futex_key a, struct pinguin_futex_key b) {
@@ -73,7 +92,7 @@ int pinguin_futex_wait(uint64_t addr, struct pinguin_futex_key key, uint32_t exp
         pthread_mutex_unlock(&b->lock);
         return -PINGUIN_EAGAIN;
     }
-    struct waiter w = {key, bitset ? bitset : ~0u, false, 0, NULL, PTHREAD_COND_INITIALIZER, b->head};
+    struct waiter w = {key, bitset ? bitset : ~0u, false, 0, 0, NULL, PTHREAD_COND_INITIALIZER, b->head};
     b->head = &w;
     int result = 0;
     while (!w.woken) {
@@ -97,6 +116,7 @@ int pinguin_futex_wait(uint64_t addr, struct pinguin_futex_key key, uint32_t exp
     if (!w.woken) unlink_waiter(b, &w);
     pthread_mutex_unlock(&b->lock);
     pthread_cond_destroy(&w.cv);
+    if (w.woken) count_woken(w.woken_at);
     return w.woken ? 0 : result;
 }
 
@@ -198,6 +218,7 @@ static int wake_locked(struct bucket *b, struct pinguin_futex_key key, int count
         if (key_eq(w->key, key) && (w->bitset & bitset)) {
             *at = w->next;
             w->woken = true;
+            w->woken_at = mono_ns();
             if (w->group) {
                 pthread_mutex_lock(&w->group->lock);
                 bool first = w->group->woken_index < 0;

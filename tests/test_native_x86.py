@@ -445,6 +445,36 @@ class X86Tests(unittest.TestCase):
         self.assertLess(cpu, wall * 0.6, runs["1"][-3000:])
 
     @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
+    def test_handing_work_to_a_waiting_thread_is_timed(self):
+        # Feral's OpenGL ring: Tomb Raider's main thread posts each command to a semaphore its dispatch thread may
+        # sleep on (a FUTEX_WAKE), and for a call that returns something spins until that thread has run it, 46,000
+        # posts a second on build 332. What each post costs, and how soon the woken thread runs again, are the main
+        # thread's to wait. selftest/semwake32 posts every 200 us to a thread asleep in sem_wait for 11 s and times
+        # both; the thread report (PINGUIN_NATIVE_PROFILE) times each woken futex wait from the wake to the thread's
+        # return (core/futex.c), and gives the thread's nice and what the host made of it.
+        root32(())
+        target = ROOT / "tmp/pinguin-fex"
+        build32("semwake32.c", target / "semwake32")
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/semwake32; echo semwake-exit=$?", b"semwake-exit=",
+                         timeout=300, env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"], host_env={"PINGUIN_NATIVE_PROFILE": "1", "PINGUIN_TEST_REPORT_SECONDS": "3"})
+        self.assertIn("semwake-exit=0", said, said[-3000:])
+        m = re.search(r"semwake32: (\d+) posts in (\d+) us, sem_post (\d+) ns in all, the waiter running again after "
+                      r"(\d+) ns in all, half within (\d+) us", said)
+        self.assertTrue(m, said[-3000:])
+        posts, post_ns, woken_ns, half = int(m[1]), int(m[3]), int(m[4]), int(m[5])
+        reported = re.findall(r"semwaiter \((\d+)\) spent the most in .*; nice (-?\d+) \(([^)]*)\); woken (\d+) x, "
+                              r"running again (\d+) us after on average, (\d+)% within 50 us, at most ([\d.]+) ms", said)
+        print(f"\nsemwake32: {posts} posts, sem_post {post_ns // posts} ns each, the waiter running again after "
+              f"{woken_ns // posts // 1000} us on average (half within {half} us); thread report: {reported}")
+        self.assertGreater(posts, 1000)
+        self.assertTrue(reported, said[-3000:])
+        nice, woken, average = int(reported[-1][1]), int(reported[-1][3]), int(reported[-1][4])
+        self.assertEqual(nice, 0)
+        self.assertGreater(woken, 1000)
+        # The host's time from the wake to the return is part of what the program measures from before its post.
+        self.assertLessEqual(average, woken_ns // posts // 1000 + 50)
+
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
     def test_a_forked_child_reads_its_descriptors_while_fex_reads_its_libraries(self):
         # Chromium's zygote hands a new renderer its channel over a socket right after the fork. On build 321 Tomb
         # Raider's zygote killed the renderer at once ("FileDescriptorSet destroyed with unconsumed descriptors: 0/1")

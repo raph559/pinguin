@@ -333,7 +333,39 @@ SYS(sched_getaffinity) {
 SYS(sched_setaffinity) { UNUSED_ARGS; return 0; }
 SYS(sched_getparam) { UNUSED_ARGS; *(int *)G(a1) = 0; return 0; }
 SYS(sched_getscheduler) { UNUSED_ARGS; return 0; }
-SYS(sched_setscheduler) { UNUSED_ARGS; return 0; }
+
+// What a program asks of the scheduler, logged: the first 64 asks, then one in 256. A thread another one waits on
+// that lowered itself runs at a lower host class and answers later (pinguin_host_nice_class).
+static _Atomic uint64_t sched_asks;
+static bool log_sched_ask(void) {
+    uint64_t n = atomic_fetch_add(&sched_asks, 1) + 1;
+    return n <= 64 || !(n % 256);
+}
+
+static const char *thread_name(pinguin_ctx *ctx, int tid) {
+    if (!tid || tid == ctx->thread->tid) return ctx->thread->name[0] ? ctx->thread->name : "?";
+    return "another thread";
+}
+
+// Every guest thread runs under SCHED_OTHER: a policy or real-time priority asked for is not applied.
+SYS(sched_setscheduler) {
+    UNUSED_ARGS;
+    int priority = a2 ? *(const int *)G(a2) : -1;
+    if (log_sched_ask())
+        pinguin_log(PROC(ctx), "sched: tid %d (%s) asked policy %d, priority %d for tid %d (%s): not applied",
+                    ctx->thread->tid, ctx->thread->name[0] ? ctx->thread->name : "?", (int)a1, priority, (int)a0,
+                    thread_name(ctx, (int)a0));
+    return 0;
+}
+
+SYS(sched_setparam) {
+    UNUSED_ARGS;
+    int priority = a1 ? *(const int *)G(a1) : -1;
+    if (log_sched_ask())
+        pinguin_log(PROC(ctx), "sched: tid %d (%s) asked priority %d for tid %d (%s): not applied", ctx->thread->tid,
+                    ctx->thread->name[0] ? ctx->thread->name : "?", priority, (int)a0, thread_name(ctx, (int)a0));
+    return 0;
+}
 // SCHED_FIFO and SCHED_RR span 1 to 99; the other policies have no priorities.
 SYS(sched_get_priority_max) { UNUSED_ARGS; return a0 == 1 || a0 == 2 ? 99 : 0; }
 SYS(sched_get_priority_min) { UNUSED_ARGS; return a0 == 1 || a0 == 2 ? 1 : 0; }
@@ -440,6 +472,11 @@ SYS(setpriority) {
     int which = (int)a0, who = (int)a1, prio = (int)a2;
     if (prio < -20) prio = -20;
     if (prio > 19) prio = 19;
+    if (log_sched_ask())
+        pinguin_log(self, "sched: tid %d (%s) set nice %d for %s %d (%s): host class %s", ctx->thread->tid,
+                    ctx->thread->name[0] ? ctx->thread->name : "?", prio,
+                    which == 0 ? "thread or process" : which == 1 ? "process group" : "user", who,
+                    which == 0 ? thread_name(ctx, who) : "-", pinguin_host_nice_class(prio));
     if (which == 0) {
         struct pinguin_thread *t = own_thread(ctx, who);
         if (t) {
@@ -562,7 +599,7 @@ void pinguin_sys_init_misc(void) {
     REG(164, setrlimit); REG(113, clock_gettime); REG(114, clock_getres); REG(169, gettimeofday);
     REG(101, nanosleep); REG(115, clock_nanosleep); REG(124, sched_yield); REG(123, sched_getaffinity);
     REG(122, sched_setaffinity); REG(121, sched_getparam); REG(120, sched_getscheduler); REG(275, sched_getattr);
-    REG(119, sched_setscheduler); REG(125, sched_get_priority_max); REG(126, sched_get_priority_min);
+    REG(119, sched_setscheduler); REG(118, sched_setparam); REG(125, sched_get_priority_max); REG(126, sched_get_priority_min);
     REG(141, getpriority); REG(140, setpriority); REG(179, sysinfo);
     REG(167, prctl); REG(153, times); REG(165, getrusage); REG(168, getcpu); REG(272, kcmp);
 }

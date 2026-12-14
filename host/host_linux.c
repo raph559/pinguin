@@ -657,6 +657,11 @@ void pinguin_host_set_thread_nice(int nice) {
     (void)nice;
 }
 
+const char *pinguin_host_nice_class(int nice) {
+    (void)nice;
+    return "unchanged on Linux";
+}
+
 void pinguin_host_thread_init(void) {
     stack_t ss = {0};
     ss.ss_size = 256 * 1024;
