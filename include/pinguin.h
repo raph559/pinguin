@@ -187,6 +187,9 @@ int pinguin_native_x11_window_titles(int fd, char *out, size_t cap);
 // Use a fresh connected X11 fd. 1 with the box, 0 when the windows cover the whole screen or none is shown, -1 if the
 // server does not answer within one second.
 int pinguin_native_x11_shown_area(int fd, int *x, int *y, int *width, int *height);
+// The same, and in `why` what each window counted for: its geometry, its size hints and the part of it shown, as
+// "0x400001 2248x1206+0+0 max 1024x640: 1024x640+0+0; ..." (a frame: the hints of the program's window it holds).
+int pinguin_native_x11_shown_area_why(int fd, int *x, int *y, int *width, int *height, char *why, size_t cap);
 int pinguin_native_x11_key(uint32_t keysym, int pressed);
 int pinguin_native_x11_button(int button, int pressed);
 int pinguin_native_x11_motion(int dx, int dy);

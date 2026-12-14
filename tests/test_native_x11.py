@@ -266,6 +266,8 @@ class ShownAreaTests(unittest.TestCase):
                         str(work / "stub.c"), "-o", str(library)], check=True)
         xinput = C.CDLL(str(library))
         xinput.pinguin_native_x11_shown_area.argtypes = [C.c_int] + [C.POINTER(C.c_int)] * 4
+        xinput.pinguin_native_x11_shown_area_why.argtypes = [C.c_int] + [C.POINTER(C.c_int)] * 4 + [C.c_char_p,
+                                                                                                  C.c_size_t]
         modes = ("own", "follow", "override", "dialog")
         flags = [ROOT / f"tmp/pinguin-launcher-{m}" for m in modes]
         for stale in ["tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"] + [str(f.relative_to(ROOT)) for f in flags]:
@@ -293,9 +295,11 @@ class ShownAreaTests(unittest.TestCase):
             if not exported.is_socket():
                 return None
             box = [C.c_int() for _ in range(4)]
+            why = C.create_string_buffer(1024)
             with socket.socket(socket.AF_UNIX) as s:
                 s.connect(str(exported))
-                found = xinput.pinguin_native_x11_shown_area(s.fileno(), *[C.byref(v) for v in box])
+                found = xinput.pinguin_native_x11_shown_area_why(s.fileno(), *[C.byref(v) for v in box], why, 1024)
+            area.why = why.value.decode()  # what each window counted for, as the app logs it
             return found, tuple(v.value for v in box)
 
         def wait_for(mode, predicate, what):
@@ -320,15 +324,19 @@ class ShownAreaTests(unittest.TestCase):
                     "follow": (lambda a: a[0] == 0, "the whole screen"),
                     "override": (lambda a: a == (1, (0, 0, 400, 300)), "where and as big as it is"),
                     "dialog": (centred, "its frame, centred")}
+        reasons = {}
         try:
             for mode, flag in zip(modes, flags):
                 wait_for(mode, *expected[mode])
+                reasons[mode] = area.why
                 flag.touch()
         finally:
             session.terminate()
             session.wait(timeout=30)
             for flag in flags:
                 flag.unlink(missing_ok=True)
+        self.assertRegex(reasons["own"], r"max 400x300: 400x300\+0\+0", reasons)
+        self.assertRegex(reasons["follow"], r"no (max|hints)", reasons)
 
 
 class ResizeTests(unittest.TestCase):
