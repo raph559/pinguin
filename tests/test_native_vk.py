@@ -78,7 +78,7 @@ class VulkanTests(unittest.TestCase):
         self.assertEqual(output.count("ignored stale vkDestroyImage"), 3, output)
         self.assertIn("device OOM requesting 16384 KiB, tracked 1024 KiB across 1 ", output)
         self.assertIn("device OOM requesting 65536 KiB, tracked 0 KiB across 0 ", output)
-        self.assertEqual(output.count("image requirements 16 KiB (1 total, RGBA/BGRA8 16, BC 0)"), 3, output)
+        self.assertEqual(output.count("image requirements 16 KiB (1 total, RGBA/BGRA8 16, BC 0, ASTC 0)"), 3, output)
         self.assertIn("buffers 4 KiB (1 total), 0 unknown", output)
         self.assertEqual(output.count("buffers 0 KiB (0 total), 0 unknown"), 2, output)
         self.assertIn("oom finished", output)
