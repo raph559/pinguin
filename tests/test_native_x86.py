@@ -327,22 +327,59 @@ class X86Tests(unittest.TestCase):
         # Tomb Raider's FMOD Ex mixer (x87 code only) took a whole core on the phone, all of it in FEX's x87 helpers.
         # fmodmix32 mixes 48 voices, 32 of them in 3D, through reverb, low-pass and echo into a WAV file, with no sound
         # device. The mix's checksum must not change whatever FEX does to compute x87 faster; the share of a core it
-        # took is printed for comparison, not checked (this machine's speed).
+        # took is printed for comparison, not checked (this machine's speed): 88% at 80 bits, 66% in double on the PC.
         root32(("libdl.so.2", "libpthread.so.0", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1", "librt.so.1"))
         target = ROOT / "tmp/pinguin-fex"
         shutil.copy(FMODEX, target / "libfmodex.so")
         build32("fmodmix32.c", target / "fmodmix32")
-        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/fmodmix32 /tmp/pinguin-fex/libfmodex.so "
-                         "/tmp/fmodmix32.wav 4; echo fmod-exit=$?", b"fmod-exit=", timeout=900,
-                         env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"],
+        # With FEX computing it in double (X87ReducedPrecisionLibraries: libfmodex.so moves no 80-bit value) and without.
+        for rule in ("1", "0"):
+            said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/fmodmix32 /tmp/pinguin-fex/libfmodex.so "
+                             "/tmp/fmodmix32.wav 4; echo fmod-exit=$?", b"fmod-exit=", timeout=900,
+                             env=["FEX_ROOTFS=/tmp/pinguin-fex/root32", "FEX_SILENTLOG=0", "FEX_OUTPUTLOG=stderr",
+                                  "FEX_X87REDUCEDPRECISIONLIBRARIES=" + rule],
+                             host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+            line = next((l for l in said.splitlines() if " ms of audio in " in l), "")
+            print("\n" + ("in double: " if rule == "1" else "at 80 bits: ") + line)
+            # The mix ends in floats and 16-bit samples: its bits are the same either way.
+            self.assertRegex(line, r"fmodmix32: 48 voices, 3989 ms of audio in \d+ ms \(\d+% of a core\), 962628 bytes "
+                                   r"written, sum 0x6fdce804$", said[-3000:])
+            self.assertIn("fmod-exit=0", said, said[-3000:])
+            for effect in ("SFX Reverb", "Lowpass", "Echo"):
+                self.assertRegex(said, r"fmodmix32: master effect \d: (FMOD )?" + effect, said[-3000:])
+            if rule == "1":
+                self.assertIn("x87: libfmodex.so computes in double", said, said[-3000:])
+            else:
+                self.assertNotIn("computes in double", said, said[-3000:])
+
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
+    def test_a_library_without_80_bit_values_computes_in_double(self):
+        # FEX computes the x87 of a 32-bit shared library in double when none of its instructions moves an 80-bit value
+        # or the FPU state (X87ReducedPrecisionLibraries): Tomb Raider's FMOD Ex mixer took a whole core at 80 bits. The
+        # same library built with one 80-bit load keeps 80 bits, as the program does. A value crossing in st(0) keeps 80
+        # bits only from 80-bit code into 80-bit code; the rounding control holds in double too; the fild and fistp m64
+        # pair compilers move 64-bit atomics with keeps all 64 bits.
+        root32(())
+        target = ROOT / "tmp/pinguin-fex"
+        linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
+        for name, defines in (("libx87double32.so", []), ("libx87exact32.so", ["-DEIGHTY_BITS"])):
+            subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-shared", "-fPIC", "-O1",
+                            "-Wall", "-Wextra", "-Werror", *defines, "-o", target / name, NATIVE / "selftest/x87lib32.c"],
+                           check=True)
+        build32("x87libs32.c", target / "x87libs32")
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87libs32 /tmp/pinguin-fex/libx87double32.so "
+                         "/tmp/pinguin-fex/libx87exact32.so; echo libs-exit=$?", b"libs-exit=", timeout=300,
+                         env=["FEX_ROOTFS=/tmp/pinguin-fex/root32", "FEX_SILENTLOG=0", "FEX_OUTPUTLOG=stderr"],
                          host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
-        line = next((l for l in said.splitlines() if " ms of audio in " in l), "")
-        print("\n" + "\n".join(l for l in said.splitlines() if l.startswith(("fmodmix32", "f80 fallbacks"))))
-        self.assertRegex(line, r"fmodmix32: 48 voices, 3989 ms of audio in \d+ ms \(\d+% of a core\), 962628 bytes "
-                               r"written, sum 0x6fdce804$", said[-3000:])
-        self.assertIn("fmod-exit=0", said, said[-3000:])
-        for effect in ("SFX Reverb", "Lowpass", "Echo"):
-            self.assertRegex(said, r"fmodmix32: master effect \d: (FMOD )?" + effect, said[-3000:])
+        print("\n" + "\n".join(l for l in said.splitlines() if l.startswith(("x87libs32", "FAIL")) or "x87: " in l))
+        self.assertNotIn("FAIL", said, said[-3000:])
+        self.assertIn("x87libs32: ok", said, said[-3000:])
+        self.assertIn("libs-exit=0", said, said[-3000:])
+        self.assertRegex(said, r"x87: libx87double32\.so computes in double: none of its \d+ instructions", said[-3000:])
+        self.assertRegex(said, r"x87: libx87exact32\.so keeps 80 bits: 1 of its \d+ instructions", said[-3000:])
+        took = re.search(r"the loop took (\d+) ms in double, (\d+) ms at 80 bits", said)
+        self.assertTrue(took, said[-3000:])
+        self.assertLess(int(took[1]), int(took[2]), took[0])
 
     def test_a_32_bit_program_maps_a_large_file_shared(self):
         # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared
