@@ -131,7 +131,7 @@ It starts `Xtigervnc` and the program inside `pinguin-linux`, saves a PNG of the
 | `PINGUIN_NATIVE_STATS` | Prints translation cache, block chaining, reset and memory mapping statistics on exit. |
 | `PINGUIN_NATIVE_LAZY_FORK` | `1` makes fork take copy-on-write snapshots instead of freezing the parent. |
 | `PINGUIN_NATIVE_FEX_JIT` | `native` lets FEX run the AArch64 code it generates directly, in Pinguin's authorized JIT pool (`0x4d46`). |
-| `PINGUIN_NATIVE_FEX_JIT_GIVEBACK` | `1` on iOS gives the pages of free chunks of the FEX JIT pool back to the system (`MADV_FREE_REUSABLE`), after a trial on one page once the debugger has left. Linux always does. |
+| `PINGUIN_NATIVE_FEX_JIT_GIVEBACK` | `0` on iOS keeps the pages of free chunks of the FEX JIT pool instead of giving them back to the system (`MADV_FREE_REUSABLE`, after a trial on one page once the debugger has left). Linux always gives them back. |
 | `PINGUIN_NATIVE_JIT_DUAL` | `1` on Linux uses the dual-mapped RW/RX views of the FEX JIT pool that iOS needs. |
 | `PINGUIN_NATIVE_EMULATE_LOW4G` | `1` on Linux refuses host mappings below 4 GiB, to exercise iOS's virtual `< 4 GiB` aperture. |
 | `PINGUIN_NATIVE_X86_INTERP` | Guest path of the interpreter for `x86-64` and `i386` ELFs (`pinguin_native_set_x86_interp`). |
