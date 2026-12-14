@@ -101,6 +101,12 @@ int pinguin_host_jit_reserve(size_t size, pinguin_jit_region *out) {
     return 0;
 }
 
+// The memory files behind the regions mapped twice. A page leaves memory mapped that way only when it is punched out of
+// the file: madvise(MADV_DONTNEED) drops one view's mapping of it, and qemu-user ignores MADV_REMOVE.
+static struct { char *rw; size_t size; int fd; } jit_files[8];
+static size_t njit_files;
+static pthread_mutex_t jit_files_lock = PTHREAD_MUTEX_INITIALIZER;
+
 int pinguin_host_jit_alias(size_t size, pinguin_jit_region *out) {
     int fd = (int)syscall(SYS_memfd_create, "pinguin-fex-code", 0u);
     if (fd < 0) return -pinguin_host_errno_to_linux(errno);
@@ -110,16 +116,70 @@ int pinguin_host_jit_alias(size_t size, pinguin_jit_region *out) {
         rx = map_jit(size, PROT_READ, MAP_SHARED, fd);
     }
     int e = errno;
-    close(fd);
     if (rw == MAP_FAILED || rx == MAP_FAILED) {
+        close(fd);
         if (rw != MAP_FAILED) munmap(rw, size);
         if (rx != MAP_FAILED) munmap(rx, size);
         return -pinguin_host_errno_to_linux(e);
     }
+    pthread_mutex_lock(&jit_files_lock);
+    if (njit_files < sizeof(jit_files) / sizeof(jit_files[0])) jit_files[njit_files++] = (typeof(jit_files[0])){rw, size, fd};
+    else close(fd);  // its pages then stay written once used (pinguin_host_jit_can_discard says so)
+    pthread_mutex_unlock(&jit_files_lock);
     out->rw = rw;
     out->rx = rx;
     out->size = size;
     return 0;
+}
+
+// The memory file behind rw and the offset of rw in it, or -1 for memory mapped once.
+static int jit_file(void *rw, size_t len, off_t *offset) {
+    int fd = -1;
+    pthread_mutex_lock(&jit_files_lock);
+    for (size_t i = 0; i < njit_files && fd < 0; i++)
+        if ((char *)rw >= jit_files[i].rw && (size_t)((char *)rw - jit_files[i].rw) + len <= jit_files[i].size) {
+            fd = jit_files[i].fd;
+            *offset = (off_t)((char *)rw - jit_files[i].rw);
+        }
+    pthread_mutex_unlock(&jit_files_lock);
+    return fd;
+}
+
+int pinguin_host_jit_can_discard(void *rw, void *rx, size_t len, char *why, size_t cap) {
+    off_t offset;
+    if (rw != rx && jit_file(rw, len, &offset) < 0) {
+        snprintf(why, cap, "no memory file behind its two views");
+        return -1;
+    }
+    snprintf(why, cap, rw != rx ? "punched out of the memory file behind both views" : "dropped with MADV_DONTNEED");
+    return 1;
+}
+
+int pinguin_host_jit_discard(void *rw, void *rx, size_t len) {
+    off_t offset = 0;
+    int fd = rw != rx ? jit_file(rw, len, &offset) : -1;
+    if (fd >= 0) return fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, (off_t)len) ? -1 : 0;
+    return rw == rx && !madvise(rw, len, MADV_DONTNEED) ? 0 : -1;
+}
+
+void pinguin_host_jit_reuse(void *rw, void *rx, size_t len) {
+    (void)rw;
+    (void)rx;
+    (void)len;  // pages punched or dropped come back as zeros when written
+}
+
+// Resident pages, whether a program wrote them or only read them (the PC's tests write what they count).
+uint64_t pinguin_host_written_bytes(const void *addr, size_t len) {
+    uintptr_t page = (uintptr_t)getpagesize(), at = (uintptr_t)addr & ~(page - 1);
+    uintptr_t end = ((uintptr_t)addr + len + page - 1) & ~(page - 1);
+    unsigned char each[4096];
+    uint64_t bytes = 0;
+    for (size_t n; at < end; at += n * page) {
+        n = (end - at) / page < sizeof(each) ? (end - at) / page : sizeof(each);
+        if (mincore((void *)at, n * page, each)) break;
+        for (size_t i = 0; i < n; i++) bytes += (each[i] & 1) ? page : 0;
+    }
+    return bytes;
 }
 
 void pinguin_host_jit_flush(void *rx, size_t len) {

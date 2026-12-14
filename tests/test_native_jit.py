@@ -1,3 +1,4 @@
+import re
 import time
 import unittest
 
@@ -35,6 +36,26 @@ class NativeJitTests(unittest.TestCase):
         result = run_guest(["/opt/pinguin/nativejit", "exit"], host_env={"PINGUIN_NATIVE_FEX_JIT": "native"}, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
         self.assertLess(time.monotonic() - started, 30)
+
+    def test_code_memory_given_back_goes_back_to_the_system(self):
+        # FEX gives its code buffers back when it clears its cache, and on iOS the debugger writes every page of the
+        # region to authorise it: free chunks must not keep their written pages. Both layouts: one view (Linux) and
+        # the same memory mapped twice, written through one view and run from the other (iOS).
+        for layout in ({}, {"PINGUIN_NATIVE_JIT_DUAL": "1"}):
+            with self.subTest(layout=layout):
+                result = run_guest(["/opt/pinguin/nativejit", "giveback"],
+                                   host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_STATS": "1", **layout})
+                output = result.stdout.decode() + result.stderr.decode()
+                self.assertEqual(result.returncode, 0, output)
+                self.assertNotIn("FAIL", output)
+                self.assertEqual(output.count(": ok"), 6, output)
+                self.assertEqual(output.count("FEX code memory: free chunks go back to the system"), 1, output)
+                # Counted by the layer from the host's pages, after the program ended and gave everything back.
+                free = re.search(r"FEX code memory: \d+ MiB in use \(peak (\d+) of \d+, (\d+) MiB written while free\)",
+                                 output)
+                self.assertIsNotNone(free, output)
+                self.assertGreaterEqual(int(free.group(1)), 16, output)
+                self.assertEqual(int(free.group(2)), 0, output)
 
     def test_the_layer_names_a_host_address(self):
         # FEX's fault lines name the host library of a fault outside its own code through 0x4d46(7), in every mode.
