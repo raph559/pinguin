@@ -85,8 +85,10 @@ static uint64_t below = (uint64_t)BELOW_MB << 20;
 static pthread_mutex_t growth_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pinguin_memory_trend growth;
 static unsigned changes_logged, bulk_logged, reuse_logged;
-// Under growth_lock: anonymous memory the guest gave back while new mappings went to the file, and when it last did.
-static uint64_t given_back, given_back_ns;
+// Under growth_lock: memory the guest gave back while new mappings went to the file, and when it last did: [0]
+// anonymous memory, [1] memory kept in the file. The falls of available memory seen.
+static uint64_t given_back[2], given_back_ns[2];
+static struct pinguin_memory_falls falls;
 static _Atomic bool to_file;  // the last decision of pinguin_filemem_wanted, read without the lock
 static _Atomic uint64_t reused;  // bytes of new mappings kept in RAM for memory given back
 static _Atomic bool disk_short;
@@ -587,19 +589,38 @@ bool pinguin_filemem_bulk(uint64_t size, uint64_t left, uint64_t floor) {
            left - floor < floor && size * 16 >= left - floor;
 }
 
-bool pinguin_filemem_reuse(uint64_t size, uint64_t given, uint64_t left, uint64_t floor, uint64_t rate) {
-    uint64_t margin = floor / 4;
+bool pinguin_filemem_reuse_above(uint64_t size, uint64_t given, uint64_t left, uint64_t margin, uint64_t rate) {
     if (size > given || left < margin || left - margin < size) return false;
     return (__uint128_t)rate * FLOOR_AHEAD_S <= left - margin - size;
 }
 
-// The memory given back that still counts, at `now` (caller holds growth_lock).
-static uint64_t given_back_now(uint64_t now) {
-    if (given_back && now - given_back_ns > (uint64_t)RECYCLE_S * SECOND_NS) given_back = 0;
-    return given_back;
+bool pinguin_filemem_reuse(uint64_t size, uint64_t given, uint64_t left, uint64_t floor, uint64_t rate) {
+    return pinguin_filemem_reuse_above(size, given, left, floor / 4, rate);
 }
 
-static bool decide(uint64_t size, bool in_place) {
+uint64_t pinguin_filemem_fall(struct pinguin_memory_falls *f, uint64_t ns, uint64_t left) {
+    const unsigned n = sizeof(f->recent) / sizeof(f->recent[0]);
+    uint64_t second = ns / SECOND_NS, most = left;
+    unsigned slot = (unsigned)(second % n);
+    if (f->recent[slot].second != second || !f->recent[slot].most) {
+        f->recent[slot].second = second;
+        f->recent[slot].most = left;
+    } else if (left > f->recent[slot].most) {
+        f->recent[slot].most = left;
+    }
+    for (unsigned i = 0; i < n; i++)
+        if (second - f->recent[i].second < n && f->recent[i].most > most) most = f->recent[i].most;
+    if (most - left > f->largest) f->largest = most - left;
+    return f->largest;
+}
+
+// The memory given back of a kind that still counts, at `now` (caller holds growth_lock).
+static uint64_t given_back_now(int kind, uint64_t now) {
+    if (given_back[kind] && now - given_back_ns[kind] > (uint64_t)RECYCLE_S * SECOND_NS) given_back[kind] = 0;
+    return given_back[kind];
+}
+
+static bool decide(uint64_t size, bool in_place, bool from_file) {
     if (size < MIN_SIZE || size > MAX_SIZE || disk_short) return false;
     pthread_once(&settings_once, read_settings);
     if (state < 0) return false;
@@ -613,17 +634,24 @@ static bool decide(uint64_t size, bool in_place) {
     uint64_t rate, now = now_ns();
     bool was_using_file = growth.using_file;
     bool wanted = pinguin_filemem_pressure(&growth, now, left, below, &rate);
+    uint64_t fall = pinguin_filemem_fall(&falls, now, left);
     atomic_store_explicit(&to_file, wanted, memory_order_relaxed);
     bool bulk = !wanted && !in_place && pinguin_filemem_bulk(size, left, below);
     bool say_bulk = bulk && bulk_logged < 8;
     if (say_bulk) bulk_logged++;
     bool say = wanted != was_using_file && changes_logged < 16;
     if (say) changes_logged++;
-    // Memory given back in place is already the guest's: only the margin decides. A new mapping must match what was
-    // given back.
-    uint64_t given = in_place ? size : given_back_now(now);
-    bool reuse = wanted && pinguin_filemem_reuse(size, given, left, below, rate);
-    if (reuse && !in_place) given_back -= size;
+    // Anonymous memory given back and taken again leaves the footprint as it was: a quarter of the floor must stay.
+    // Memory the file gave back adds to it when taken in RAM: the largest fall the app has shown must stay as well,
+    // since a burst of what cannot go to the file (the GPU's) may come again. Memory given back in place is the
+    // guest's already; a new mapping must match what was given back.
+    uint64_t quarter = below / 4, margin[2] = {quarter, fall > quarter ? fall : quarter};
+    bool reuse = false;
+    for (int kind = 0; kind < 2 && wanted && !reuse; kind++) {
+        if (in_place && kind != from_file) continue;
+        reuse = pinguin_filemem_reuse_above(size, in_place ? size : given_back_now(kind, now), left, margin[kind], rate);
+        if (reuse && !in_place) given_back[kind] -= size;
+    }
     bool say_reuse = reuse && reuse_logged < 8;
     if (say_reuse) reuse_logged++;
     pthread_mutex_unlock(&growth_lock);
@@ -647,21 +675,21 @@ static bool decide(uint64_t size, bool in_place) {
     return (wanted && !reuse) || bulk;
 }
 
-bool pinguin_filemem_wanted(uint64_t size) { return decide(size, false); }
+bool pinguin_filemem_wanted(uint64_t size) { return decide(size, false, false); }
 
-bool pinguin_filemem_wanted_in_place(uint64_t size) { return decide(size, true); }
+bool pinguin_filemem_wanted_in_place(uint64_t size, bool from_file) { return decide(size, true, from_file); }
 
 bool pinguin_filemem_recycling(void) {
     return state > 0 && !always && atomic_load_explicit(&to_file, memory_order_relaxed);
 }
 
-void pinguin_filemem_recycled(uint64_t bytes) {
+void pinguin_filemem_recycled(uint64_t bytes, bool from_file) {
     if (!bytes || !pinguin_filemem_recycling()) return;
     pthread_mutex_lock(&growth_lock);
     uint64_t now = now_ns();
-    given_back = given_back_now(now) + bytes;
-    if (given_back > below) given_back = below;
-    given_back_ns = now;
+    given_back[from_file] = given_back_now(from_file, now) + bytes;
+    if (given_back[from_file] > below) given_back[from_file] = below;
+    given_back_ns[from_file] = now;
     pthread_mutex_unlock(&growth_lock);
 }
 

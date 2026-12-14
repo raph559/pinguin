@@ -87,3 +87,20 @@ PINGUIN_TEST(memory_given_back_comes_back_in_ram_while_the_margin_holds) {
     PINGUIN_EXPECT(pinguin_filemem_reuse(64 * MIB, 64 * MIB, 2000 * MIB, floor, 140 * MIB));
     PINGUIN_EXPECT(!pinguin_filemem_reuse(64 * MIB, UINT64_MAX, 2000 * MIB, floor, UINT64_MAX));
 }
+
+PINGUIN_TEST(memory_the_file_gave_back_comes_back_in_ram_above_the_largest_fall) {
+    struct pinguin_memory_falls f = {0};
+    // The iPad's GPU burst: 2353 MB left, then 1056 nine seconds later (the window holds ten one-second samples).
+    for (unsigned s = 0; s <= 10; s++) PINGUIN_EXPECT_EQ(pinguin_filemem_fall(&f, s * SECOND, 2353 * MIB), 0);
+    PINGUIN_EXPECT_EQ(pinguin_filemem_fall(&f, 15 * SECOND, 1700 * MIB), 653 * MIB);
+    PINGUIN_EXPECT_EQ(pinguin_filemem_fall(&f, 19 * SECOND, 1056 * MIB), 1297 * MIB);
+    // Kept once the level holds or recovers; a fall spread over more than ten seconds is not one burst.
+    PINGUIN_EXPECT_EQ(pinguin_filemem_fall(&f, 60 * SECOND, 1736 * MIB), 1297 * MIB);
+    struct pinguin_memory_falls slow = {0};
+    for (unsigned s = 0; s <= 60; s++) pinguin_filemem_fall(&slow, s * SECOND, (2400 - 10 * s) * MIB);
+    PINGUIN_EXPECT_EQ(slow.largest, 90 * MIB);
+    // Steady at 1736 MB after that burst: 439 MB may come back in RAM, nothing at 1300 MB.
+    PINGUIN_EXPECT(pinguin_filemem_reuse_above(64 * MIB, 64 * MIB, 1736 * MIB, 1297 * MIB, 0));
+    PINGUIN_EXPECT(!pinguin_filemem_reuse_above(64 * MIB, 64 * MIB, 1300 * MIB, 1297 * MIB, 0));
+    PINGUIN_EXPECT(!pinguin_filemem_reuse_above(64 * MIB, 64 * MIB, 1736 * MIB, 1297 * MIB, 80 * MIB));
+}
