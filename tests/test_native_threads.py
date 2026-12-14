@@ -32,7 +32,8 @@ class ThreadTests(unittest.TestCase):
 
     def test_nice_is_a_threads_own(self):
         # As on Linux, setpriority(PRIO_PROCESS, 0) sets the calling thread's nice only, and a thread starts at its
-        # creator's: lowering a worker left the main thread (on iOS, the whole game) at the low class before.
+        # creator's: lowering a worker left the main thread (on iOS, the whole game) at the low class before. Each ask
+        # is logged with the host class it comes to, and a real-time policy asked for is logged as not applied.
         script = ("import ctypes, threading\n"
                   "l = ctypes.CDLL(None, use_errno=True)\n"
                   "seen = {}\n"
@@ -40,11 +41,16 @@ class ThreadTests(unittest.TestCase):
                   "def worker():\n"
                   "    l.setpriority(0, 0, 10)\n"
                   "    seen['worker'] = l.getpriority(0, 0)\n"
+                  "    l.sched_setscheduler(0, 1, ctypes.byref(ctypes.c_int(10)))\n"
                   "    t = threading.Thread(target=child); t.start(); t.join()\n"
                   "w = threading.Thread(target=worker); w.start(); w.join()\n"
                   "print(l.getpriority(0, 0), seen['worker'], seen['child'])\n")
         result = run_guest(["/usr/bin/python3", "-c", script], timeout=300)
         self.assertEqual(result.stdout, b"0 10 10\n", result.stderr[-2000:])
+        err = result.stderr.decode(errors="replace")
+        self.assertRegex(err, r"sched: tid \d+ \(.*\) set nice 10 for thread or process 0 \(.*\): host class", err[-2000:])
+        self.assertRegex(err, r"sched: tid \d+ \(.*\) asked policy 1, priority 10 for tid 0 \(.*\): not applied",
+                         err[-2000:])
 
     def test_thread_join(self):
         script = 'import threading; t=threading.Thread(target=print,args=("x",)); t.start(); t.join()'

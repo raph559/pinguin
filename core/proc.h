@@ -242,6 +242,11 @@ struct pinguin_thread {
     // Its system calls since the last thread report, by number: how many, and how long they took (core/syscall.c).
     uint32_t sys_calls[512];
     uint64_t sys_ns[512];
+    // Its futex waits another thread woke since the last thread report: how many, how long from the wake until it ran
+    // again in all and at most, and how many within 50 us (core/futex.c). A thread another one hands work to and waits
+    // on (Feral's OpenGL dispatch thread) costs the waiter that long each time.
+    uint32_t woken, woken_fast;
+    uint64_t woken_ns, woken_max_ns;
     bool parked;           // stopped while its process forks
     int in_hostcall;       // host calls it is in (core/hostcall.c): it stops for a fork only when they return
     uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list

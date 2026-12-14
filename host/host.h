@@ -109,6 +109,8 @@ int pinguin_host_page_protection(uint64_t addr);
 void pinguin_host_thread_init(void);
 // Maps a guest process nice value ([-20, 19]) to host scheduling QoS on the calling thread.
 void pinguin_host_set_thread_nice(int nice);
+// What pinguin_host_set_thread_nice makes of a nice value, for logs ("user-interactive", "utility", "background").
+const char *pinguin_host_nice_class(int nice);
 // Processor time a host thread has used, in ns (0 when the host cannot tell).
 uint64_t pinguin_host_thread_cpu_ns(pthread_t thread);
 // Where another host thread is running, for the profiler: its pc, read while it is stopped for a moment (0 when the
