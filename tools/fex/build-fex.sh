@@ -91,7 +91,7 @@
 # (bc2ad8758). A PAUSE whose loop reads memory next waits for that memory to change (an exclusive load and WFE) once
 # its spin has gone on for 20 microseconds, instead of spinning at full speed (318cf0513, SpinPauseWait), and sleeps 50
 # to 100 microseconds at a time once that memory has stayed the same for 200, so that the thread leaves its core
-# (209199217).
+# (209199217). Each thread counts the spins it begins and their time, for the host's report (68ead9b28).
 # A fork child compiles into a code buffer of its own, of the first size, and gives the one it took over from its
 # parent back to the host at its first compile (forkbuffer.patch): the host exchanged that buffer between them at every
 # switch of their memory, and kept it for the child: a fork of Garry's Mod's game kept the game's old 84 MiB.
@@ -102,7 +102,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=209199217cccd77a3156203e62c7ad44ca5dab00
+COMMIT=68ead9b285956fefa686df1de344121961382434
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

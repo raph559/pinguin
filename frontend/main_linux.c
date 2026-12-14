@@ -128,7 +128,7 @@ static void *report_threads(void *unused) {
         fprintf(stderr, "PINGUIN report blocks=%llu x18_insns=%llu resets=%llu last_reset_wait_us=%llu\n",
                 (unsigned long long)pinguin_stats.blocks_translated, (unsigned long long)pinguin_stats.x18_insns,
                 (unsigned long long)pinguin_stats.resets, (unsigned long long)pinguin_stats.reset_wait_us);
-        char jit[400];
+        char jit[600];
         pinguin_jit_report(jit, sizeof(jit));
         if (jit[0]) fprintf(stderr, "PINGUIN %s\n", jit);
         pinguin_jit_compiler_report(jit, sizeof(jit));
@@ -237,7 +237,7 @@ static int run(const char *const *argv) {
         fprintf(stderr, "PINGUIN fast host calls: %llu\n", (unsigned long long)fast);
     }
     if (getenv("PINGUIN_NATIVE_STATS")) {
-        char jit[400];
+        char jit[600];
         pinguin_jit_report(jit, sizeof(jit));
         if (jit[0]) fprintf(stderr, "PINGUIN %s\n", jit);
         pinguin_jit_compiler_report(jit, sizeof(jit));

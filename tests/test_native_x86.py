@@ -422,6 +422,7 @@ class X86Tests(unittest.TestCase):
         # over, a handoff between two threads stays as fast (its byte changes at every turn, so it never sleeps), and
         # a spin whose memory never changes, ended by the clock, still ends. Under qemu WFE returns at once, but the
         # sleep gives the core back there too: the ring's thread used all of its 2 ms waits and now uses well under.
+        # FEX counts the spins it begins and their time for the host's report (JITMemory::Stats version 3).
         root32(())
         target = ROOT / "tmp/pinguin-fex"
         build32("spin32.c", target / "spin32")
@@ -429,7 +430,8 @@ class X86Tests(unittest.TestCase):
         for wait in ("1", "0"):
             said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/spin32; echo spin-exit=$?", b"spin-exit=", timeout=300,
                              env=["FEX_ROOTFS=/tmp/pinguin-fex/root32", "FEX_SPINPAUSEWAIT=" + wait],
-                             host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+                             host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272",
+                                       "PINGUIN_NATIVE_PROFILE": "1", "PINGUIN_TEST_REPORT_SECONDS": "1"})
             print("\n" + ("waits: " if wait == "1" else "spins: ") +
                   " | ".join(l for l in said.splitlines() if l.startswith("spin32")))
             self.assertIn("spin32: ok", said, said[-3000:])
@@ -443,6 +445,9 @@ class X86Tests(unittest.TestCase):
         self.assertLess(timed, 1000000, runs["1"][-3000:])
         wall, cpu = (int(v) for v in re.search(r"wall (\d+) ms, this thread's CPU (\d+) ms", runs["1"]).groups())
         self.assertLess(cpu, wall * 0.6, runs["1"][-3000:])
+        spins = re.findall(r"x86 PAUSE spins (\d+) a second, ([\d.]+) us each on average", runs["1"])
+        print("spins counted:", spins)
+        self.assertTrue(any(int(n) > 0 for n, _ in spins), runs["1"][-3000:])
 
     @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
     def test_handing_work_to_a_waiting_thread_is_timed(self):
