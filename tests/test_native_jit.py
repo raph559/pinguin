@@ -56,7 +56,12 @@ class NativeJitTests(unittest.TestCase):
                 self.assertIsNotNone(free, output)
                 self.assertGreaterEqual(int(free.group(1)), 16, output)
                 self.assertEqual(int(free.group(2)), 0, output)
-                self.assertRegex(output, r"FEX code memory: .* faults; free chunks given back\n", output)
+                # On Linux the pages are punched out at once: the 16 MiB taken again were all taken back by the system.
+                self.assertEqual(output.count("FEX code memory: code is written again in pages the system took back, "
+                                              "first at "), 1, output)
+                self.assertIn(" (16384 KiB)\n", output)
+                self.assertRegex(output, r"FEX code memory: .* faults; free chunks given back, 16384 KiB taken back by "
+                                         r"the system and written again\n", output)
 
     def test_the_layer_names_a_host_address(self):
         # FEX's fault lines name the host library of a fault outside its own code through 0x4d46(7), in every mode.

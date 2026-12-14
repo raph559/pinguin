@@ -43,6 +43,12 @@ static uint8_t *used;         // one byte per CHUNK of the region
 // One byte per CHUNK: free, with its pages given back to the system since it was last used. On iOS the debugger writes
 // every page of the region to authorise it, so a chunk FEX never took counts as written too until it is given back.
 static uint8_t *given_back;
+// One bit per page (pinguin_host_page_size) of each chunk given back: the page held something then. Taken again, such a
+// page that holds nothing was taken back by the system meanwhile, under memory pressure on iOS (at once on Linux, where
+// the pages are punched out). Whether code written there still runs once the debugger has gone shows on the device.
+static uint16_t *held;
+static uint64_t taken_back, taken_first;  // bytes of such pages written again since, and where the first was
+static bool taken_told;
 static int discards = -1;     // whether the host gives free chunks back: -1 until it says (pinguin_host_jit_can_discard)
 static char discards_why[200];
 static bool discards_told, waiting_told, waiting_untold;
@@ -91,6 +97,7 @@ void pinguin_jit_adopt(const pinguin_jit_region *r) {
         return;
     }
     given_back = calloc(r->size / CHUNK, 1);  // without it, free chunks keep their pages
+    held = calloc(r->size / CHUNK, sizeof(*held));  // without it, pages taken back go uncounted
     region = *r;
     nchunks = r->size / CHUNK;
     memset(used, 1, THUNK_CHUNKS);  // thunks
@@ -292,6 +299,7 @@ static bool ready(struct pinguin_proc *p) {
         }
         nchunks = size / CHUNK;
         given_back = calloc(nchunks, 1);
+        held = calloc(nchunks, sizeof(*held));
     }
     if (!told) {
         told = true;
@@ -468,6 +476,20 @@ static bool place(const struct pinguin_proc *p, size_t want, size_t *at) {
 static uint8_t *rw_at(size_t chunk) { return (uint8_t *)region.rw + chunk * CHUNK; }
 static uint8_t *rx_at(size_t chunk) { return (uint8_t *)region.rx + chunk * CHUNK; }
 
+// The pages of chunk i that are in memory or compressed and hold something, one bit each: where FEX wrote code, its
+// first bytes are not all zero. A page out of memory is not read.
+static uint16_t holding(size_t i) {
+    size_t page = pinguin_host_page_size(), n = CHUNK / page;
+    unsigned char present[16];
+    if (n > 16 || pinguin_host_page_presence(rw_at(i), CHUNK, present)) return 0;
+    uint16_t bits = 0;
+    for (size_t k = 0; k < n; k++) {
+        const volatile uint64_t *w = (const volatile uint64_t *)(rw_at(i) + k * page);
+        if (present[k] && (w[0] | w[1])) bits |= (uint16_t)(1u << k);
+    }
+    return bits;
+}
+
 // Under the lock: the pages of every free chunk go back to the system, before any of them can be taken again (who
 // takes one writes new code there). The host first says whether it can, trying on the highest free chunk; until it
 // knows, nothing is given back.
@@ -490,6 +512,7 @@ static void give_back_free(void) {
         if (used[i] || given_back[i]) { i++; continue; }
         size_t start = i;
         while (i < nchunks && !used[i] && !given_back[i]) i++;
+        for (size_t k = start; held && k < i; k++) held[k] = holding(k);
         if (pinguin_host_jit_discard(rw_at(start), rx_at(start), (i - start) * CHUNK)) {
             snprintf(discards_why, sizeof(discards_why), "giving back %zu KiB at 0x%llx failed", (i - start) * CHUNK >> 10,
                      (unsigned long long)(uintptr_t)rx_at(start));
@@ -508,6 +531,12 @@ static void take_chunks(size_t at, size_t n) {
         if (!given_back[i]) { i++; continue; }
         size_t start = i;
         while (i < at + n && given_back[i]) i++;
+        for (size_t k = start; held && k < i; k++) {
+            uint16_t gone = held[k] & (uint16_t)~holding(k);
+            if (gone && !taken_back) taken_first = (uint64_t)(uintptr_t)rx_at(k);
+            taken_back += (uint64_t)__builtin_popcount(gone) * pinguin_host_page_size();
+            held[k] = 0;
+        }
         pinguin_host_jit_reuse(rw_at(start), rx_at(start), (i - start) * CHUNK);
         memset(given_back + start, 0, i - start);
     }
@@ -519,7 +548,13 @@ static void tell_discards(struct pinguin_proc *p) {
     char line[sizeof(discards_why)];
     int on = -1;
     bool waiting = false;
+    uint64_t taken = 0, first = 0;
     pthread_mutex_lock(&lock);
+    if (taken_back && !taken_told) {
+        taken_told = true;
+        taken = taken_back;
+        first = taken_first;
+    }
     if (discards >= 0 && !discards_told) {
         discards_told = true;
         on = discards;
@@ -535,6 +570,9 @@ static void tell_discards(struct pinguin_proc *p) {
     else if (waiting)
         pinguin_log(p, "FEX code memory: free chunks stay written until the host can tell whether to give them back (%s)",
                     line);
+    if (taken)
+        pinguin_log(p, "FEX code memory: code is written again in pages the system took back, first at 0x%llx (%llu KiB)",
+                    (unsigned long long)first, (unsigned long long)(taken >> 10));
 }
 
 // Under the lock: bytes of the free chunks still held in written pages (pinguin_host_written_bytes).
@@ -1022,6 +1060,9 @@ void pinguin_jit_report(char *out, size_t cap) {
     give_back_free();
     const char *state = discards > 0 ? "free chunks given back" : discards == 0 ? "free chunks kept: "
                                                                              : "free chunks kept until the host can tell: ";
+    char taken[64];
+    snprintf(taken, sizeof(taken), ", %llu KiB taken back by the system and written again",
+             (unsigned long long)(taken_back >> 10));
     if (region.size)
         snprintf(out, cap,
                  "FEX code memory: %llu MiB in use (peak %llu of %llu, %llu MiB written while free), %llu given, %llu "
@@ -1036,6 +1077,6 @@ void pinguin_jit_report(char *out, size_t cap) {
                  (unsigned long long)atomic_load(&pinguin_stats.native_exits),
                  (unsigned long long)atomic_load(&pinguin_stats.native_kicks),
                  (unsigned long long)atomic_load(&pinguin_stats.native_faults), state,
-                 discards > 0 ? "" : discards_why[0] ? discards_why : "not asked yet");
+                 discards > 0 ? taken : discards_why[0] ? discards_why : "not asked yet");
     pthread_mutex_unlock(&lock);
 }
