@@ -18,3 +18,11 @@ fix(steam): keep a game running until its session is empty
 
 A wrapper script could end while the program it started went on ...
 ```
+
+## Tests before and after a push
+
+- Before a push: build, run the new or changed tests, and the suites of the area you touched in phone mode, for example
+  `python3 tests/matrix.py phone x86` for FEX and x87, `phone gl vk` for OpenGL and Vulkan, `phone x11` for the screen,
+  `phone devices` for controllers and sound. Do not wait for anyone else's matrix.
+- After a push, run the whole matrix (`python3 tests/matrix.py`) once per batch, in the background, and fix what fails
+  in the next push. Before a release, run it with `--release`, which adds the long tests kept for releases.
