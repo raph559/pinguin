@@ -24,6 +24,8 @@ STEAMRT = CACHE / "downloads/slr4/assembled/usr/lib/i386-linux-gnu"
 SCOUT = CACHE / "steamroot/home/deck/.local/share/Steam/ubuntu12_32/steam-runtime.tar.xz"
 # Tomb Raider's FMOD Ex (libfmodex.so, i386), which the repository cannot hold: the FMOD test runs when this names it.
 FMODEX = Path(os.environ.get("PINGUIN_FMODEX", "/nonexistent"))
+# Tomb Raider's install without its share/data archives (its folder holding TombRaider.sh), for the launcher test.
+TOMBRAIDER = Path(os.environ.get("PINGUIN_TOMBRAIDER", "/nonexistent"))
 
 
 def root32(names):
@@ -35,6 +37,19 @@ def root32(names):
     loader = libs.parent / "ld-linux.so.2"
     if not loader.is_symlink():
         loader.symlink_to("i386-linux-gnu/ld-linux.so.2")
+
+
+def x87_libraries(target):
+    """selftest/x87lib32.c built as libx87double32.so (no 80-bit value moved: computes in double), libx87exact32.so (one
+    80-bit load) and libx87sparse32.so (x87 under 5% of it), as Tomb Raider's FMOD Ex is: not position-independent (the
+    loader writes into their text) and not executable, as Steam leaves the libraries a game bundles."""
+    linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
+    for name, defines in (("libx87double32.so", []), ("libx87exact32.so", ["-DEIGHTY_BITS"]),
+                          ("libx87sparse32.so", ["-DSPARSE_X87"])):
+        subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-shared", "-fno-pic",
+                        "-Wl,-z,notext", "-O1", "-Wall", "-Wextra", "-Werror", *defines, "-o", target / name,
+                        NATIVE / "selftest/x87lib32.c"], check=True)
+        (target / name).chmod(0o644)
 
 
 def build32(source, output, libraries=("libc.so.6",)):
@@ -330,7 +345,9 @@ class X86Tests(unittest.TestCase):
         # took is printed for comparison, not checked (this machine's speed): 88% at 80 bits, 66% in double on the PC.
         root32(("libdl.so.2", "libpthread.so.0", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1", "librt.so.1"))
         target = ROOT / "tmp/pinguin-fex"
-        shutil.copy(FMODEX, target / "libfmodex.so")
+        # Not executable, as Steam leaves the libraries a game bundles: FEX found no file behind such code on build 320.
+        shutil.copyfile(FMODEX, target / "libfmodex.so")
+        (target / "libfmodex.so").chmod(0o644)
         build32("fmodmix32.c", target / "fmodmix32")
         # With FEX computing it in double (X87ReducedPrecisionLibraries: libfmodex.so moves no 80-bit value) and without.
         for rule in ("1", "0"):
@@ -358,28 +375,65 @@ class X86Tests(unittest.TestCase):
         # or the FPU state (X87ReducedPrecisionLibraries): Tomb Raider's FMOD Ex mixer took a whole core at 80 bits. The
         # same library built with one 80-bit load keeps 80 bits, as the program does. A value crossing in st(0) keeps 80
         # bits only from 80-bit code into 80-bit code; the rounding control holds in double too; the fild and fistp m64
-        # pair compilers move 64-bit atomics with keeps all 64 bits.
+        # pair compilers move 64-bit atomics with keeps all 64 bits. The libraries are built as Tomb Raider's FMOD Ex is,
+        # not position-independent (the loader writes into their text) and not executable: FEX found no file behind
+        # such code on build 320, and the rule never applied. Only where x87 is a real share of the code: the same
+        # library padded with integer code, x87 then under 5% of it, keeps 80 bits (on build 321 the rule put some 110
+        # system libraries in double and Tomb Raider's launcher no longer started). A file is read only once code of it
+        # that uses x87 runs: the program's other libraries get no line.
         root32(())
         target = ROOT / "tmp/pinguin-fex"
-        linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
-        for name, defines in (("libx87double32.so", []), ("libx87exact32.so", ["-DEIGHTY_BITS"])):
-            subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-shared", "-fPIC", "-O1",
-                            "-Wall", "-Wextra", "-Werror", *defines, "-o", target / name, NATIVE / "selftest/x87lib32.c"],
-                           check=True)
+        x87_libraries(target)
         build32("x87libs32.c", target / "x87libs32")
+        env = ["FEX_ROOTFS=/tmp/pinguin-fex/root32", "FEX_SILENTLOG=0", "FEX_OUTPUTLOG=stderr"]
+        host_env = {"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}
         said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87libs32 /tmp/pinguin-fex/libx87double32.so "
-                         "/tmp/pinguin-fex/libx87exact32.so; echo libs-exit=$?", b"libs-exit=", timeout=300,
-                         env=["FEX_ROOTFS=/tmp/pinguin-fex/root32", "FEX_SILENTLOG=0", "FEX_OUTPUTLOG=stderr"],
-                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+                         "/tmp/pinguin-fex/libx87exact32.so; echo libs-exit=$?", b"libs-exit=", timeout=300, env=env,
+                         host_env=host_env)
         print("\n" + "\n".join(l for l in said.splitlines() if l.startswith(("x87libs32", "FAIL")) or "x87: " in l))
         self.assertNotIn("FAIL", said, said[-3000:])
         self.assertIn("x87libs32: ok", said, said[-3000:])
         self.assertIn("libs-exit=0", said, said[-3000:])
-        self.assertRegex(said, r"x87: libx87double32\.so computes in double: none of its \d+ instructions", said[-3000:])
-        self.assertRegex(said, r"x87: libx87exact32\.so keeps 80 bits: 1 of its \d+ instructions", said[-3000:])
+        self.assertRegex(said, r"x87: libx87double32\.so computes in double: x87 is [\d.]+% of its \d+ instructions",
+                         said[-3000:])
+        self.assertRegex(said, r"x87: libx87exact32\.so keeps 80 bits: its instruction at file offset 0x[0-9a-f]+ moves",
+                         said[-3000:])
+        # The program's libc and loader run no x87 code: never read.
+        self.assertNotIn("x87: libc.so.6", said, said[-3000:])
         took = re.search(r"the loop took (\d+) ms in double, (\d+) ms at 80 bits", said)
         self.assertTrue(took, said[-3000:])
         self.assertLess(int(took[1]), int(took[2]), took[0])
+        # The padded library passes the checks of the 80-bit one.
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87libs32 /tmp/pinguin-fex/libx87double32.so "
+                         "/tmp/pinguin-fex/libx87sparse32.so; echo libs-exit=$?", b"libs-exit=", timeout=300, env=env,
+                         host_env=host_env)
+        print("\n" + "\n".join(l for l in said.splitlines() if l.startswith(("x87libs32", "FAIL")) or "x87: " in l))
+        self.assertNotIn("FAIL", said, said[-3000:])
+        self.assertIn("libs-exit=0", said, said[-3000:])
+        self.assertRegex(said, r"x87: libx87sparse32\.so keeps 80 bits: x87 is [\d.]+% of its \d+ instructions, under the "
+                               r"5% the rule is for", said[-3000:])
+
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
+    def test_a_forked_child_reads_its_descriptors_while_fex_reads_its_libraries(self):
+        # Chromium's zygote hands a new renderer its channel over a socket right after the fork. On build 321 Tomb
+        # Raider's zygote killed the renderer at once ("FileDescriptorSet destroyed with unconsumed descriptors: 0/1")
+        # while FEX read each library's file to classify it for the x87 rule, inside the process. Here the child
+        # receives three sockets as the parent and the child each run a library's first x87 code: each still reads
+        # what the parent wrote, before and after.
+        root32(())
+        target = ROOT / "tmp/pinguin-fex"
+        x87_libraries(target)
+        build32("forkfd32.c", target / "forkfd32")
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/forkfd32 /tmp/pinguin-fex/libx87double32.so "
+                         "/tmp/pinguin-fex/libx87exact32.so; echo forkfd-exit=$?", b"forkfd-exit=", timeout=300,
+                         env=["FEX_ROOTFS=/tmp/pinguin-fex/root32", "FEX_SILENTLOG=0", "FEX_OUTPUTLOG=stderr"],
+                         host_env={"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"})
+        print("\n" + "\n".join(l for l in said.splitlines() if l.startswith("forkfd32") or "x87: " in l))
+        self.assertIn("forkfd32: ok", said, said[-3000:])
+        self.assertIn("forkfd-exit=0", said, said[-3000:])
+        # Both files were read in that window, the child's and the parent's.
+        self.assertIn("x87: libx87double32.so computes in double", said, said[-3000:])
+        self.assertIn("x87: libx87exact32.so keeps 80 bits", said, said[-3000:])
 
     def test_a_32_bit_program_maps_a_large_file_shared(self):
         # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared
@@ -434,6 +488,120 @@ class X86Tests(unittest.TestCase):
         self.assertIn("nss32: ok", said, said[-3000:])
         for name in ("cert9.db", "key4.db"):
             self.assertGreater((database / name).stat().st_size, 0)
+
+    @unittest.skipUnless((TOMBRAIDER / "bin/TombRaider").is_file() and (STEAMRT / "libc.so.6").is_file() and
+                         SCOUT.is_file() and (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(),
+                         "no PINGUIN_TOMBRAIDER install, Steam runtimes or bundled Mesa")
+    def test_tomb_raiders_launcher_starts_its_renderer_under_the_x87_rule(self):
+        # The zygote's renderer is a fork that never execs and starts threads at once: the engine runs it beside its
+        # parent as the app does (PINGUIN_NATIVE_FAMILY, core/family.c). An engine without that cannot start its I/O
+        # thread ("Check failed: io_thread_.StartWithOptions").
+        if b"PINGUIN_NATIVE_FAMILY" not in (BUILD / "pinguin-linux").read_bytes():
+            self.skipTest("this engine runs a fork without exec in reply turns, where CEF's renderer starts no thread")
+        # Build 321 put some 110 libraries of the system and Steam's runtimes in double (X87ReducedPrecisionLibraries:
+        # they are not executable files, as Steam leaves the libraries a game bundles too) and Tomb Raider's launcher
+        # never started: its zygote killed its renderer right after the fork. The launcher runs here as on the phone:
+        # the game's files with Steam's modes, FEX portable with OpenGL through its thunk to zink (lavapipe on the PC),
+        # Steam Linux Runtime 4 as FEX's root with the old runtime's i386 libraries behind it, and the app's session
+        # environment. A stand-in libsteam_api.so (tests/fixtures/fakesteam.py) answers for the Steam client.
+        from test_native_vk import host_vulkan, install
+        import importlib.util
+        install()
+        work = ROOT / "tmp/pinguin-tr"
+        game = work / "Tomb Raider"
+        work.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["rsync", "-a", "--delete", "--no-perms", "--chmod=D755,F644", f"{TOMBRAIDER}/", f"{game}/"],
+                       check=True)
+        for name in ("TombRaider.sh", "bin/TombRaider", "bin/FeralLinuxMessage", "bin/feral_linux_crash_reporter"):
+            (game / name).chmod(0o755)
+        spec = importlib.util.spec_from_file_location("fakesteam", NATIVE / "tests/fixtures/fakesteam.py")
+        fakesteam = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fakesteam)
+        linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
+        with tempfile.TemporaryDirectory(prefix="pinguin-steam-") as tmp:
+            (Path(tmp) / "fakesteam.c").write_text(fakesteam.source(203160))
+            subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-nostdlib", "-shared", "-fPIC",
+                            "-O1", "-Wno-int-conversion", "-o", game / "lib/i686/libsteam_api.so",
+                            Path(tmp) / "fakesteam.c", STEAMRT / "libc.so.6"], check=True)
+        (game / "lib/i686/libsteam_api.so").chmod(0o644)
+        subprocess.run(["rsync", "-a", "--delete", f"{STEAMRT.parents[2]}/", f"{work / 'rootfs'}/"], check=True)
+        if not (work / "steam-runtime/usr/lib/i386-linux-gnu").is_dir():
+            subprocess.run(["tar", "-xJf", SCOUT, "-C", work, "--wildcards", "steam-runtime/lib/i386-linux-gnu*",
+                            "steam-runtime/usr/lib/i386-linux-gnu*"], check=True)
+        # Portable, as the app runs it: FEX finds ThunksDB.json in ../share/fex-emu from its own folder.
+        fex = ROOT / "tmp/pinguin-fex"
+        (fex / "usr/bin").mkdir(parents=True, exist_ok=True)
+        for name in ("FEX", "FEXServer"):
+            shutil.copy2(fex / name, fex / "usr/bin" / name)
+        (work / "thunks-gl.json").write_bytes(b'{"ThunksDB": {"Vulkan": 1, "GL": 1}}\n')
+        (ROOT / "run/user/1000").mkdir(parents=True, exist_ok=True)
+        for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+            try:
+                (ROOT / stale).unlink()
+            except FileNotFoundError:
+                pass
+        (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
+        # ARM64 libraries for FEX's host thunks and x86 ones for the game: each loader skips the other's files.
+        libs = ":".join(["/opt/pinguin/mesa/lib", "/tmp/pinguin-fex/usr/lib", "/opt/pinguin/vk", "/usr/lib/i386-linux-gnu",
+                         "/tmp/pinguin-tr/steam-runtime/lib/i386-linux-gnu",
+                         "/tmp/pinguin-tr/steam-runtime/usr/lib/i386-linux-gnu"])
+        script = ("while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 1; done; "
+                  "/usr/bin/matchbox-window-manager -use_titlebar no & sleep 3; "
+                  f"cd '/tmp/pinguin-tr/Tomb Raider/bin' && LD_LIBRARY_PATH={libs} /tmp/pinguin-fex/usr/bin/FEX ./TombRaider; "
+                  "echo tr-exit=$?; sleep 600")
+        env = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "TZ=:/etc/localtime",
+               "XDG_RUNTIME_DIR=/run/user/1000", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+               "DISPLAY=:0", "HOME=/home/deck", "USER=deck", "SteamAppId=203160", "SteamGameId=203160",
+               "FEX_PORTABLE=1", "FEX_ROOTFS=/tmp/pinguin-tr/rootfs", "FEX_SILENTLOG=0", "FEX_OUTPUTLOG=stderr",
+               "FEX_VECTORTSOENABLED=1", "FEX_MEMCPYSETTSOENABLED=1", "FEX_MAXINST=100", "FEX_DISABLEL2CACHE=1",
+               "FEX_THUNKCONFIG=/tmp/pinguin-tr/thunks-gl.json",
+               "FEX_THUNKHOSTLIBS=/tmp/pinguin-fex/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks",
+               "FEX_THUNKGUESTLIBS=/tmp/pinguin-fex/usr/share/fex-emu/GuestThunks",
+               "MESA_LOADER_DRIVER_OVERRIDE=zink", "GALLIUM_DRIVER=zink", "LIBGL_KOPPER_DRI2=1",
+               "LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LIBGL_ALWAYS_SOFTWARE=1"]
+        output = []
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+            session = pinguin_linux(
+                [["/opt/pinguin/Xtigervnc", ":0", "-geometry", "1280x720", "-depth", "24", "-fp", "built-ins",
+                  "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+                 ["/tmp/pinguin-fex/usr/bin/FEXServer", "-f", "-p", "20"],
+                 ["/bin/sh", "-c", script]],
+                env=env, host_libs=ROOT,
+                host_env={**host_vulkan(tmp), **PHONE, "LP_NUM_THREADS": "2", "PINGUIN_NATIVE_FEX_JIT": "native",
+                          "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_FAMILY": "1"})
+            reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
+            reader.start()
+            deadline, renderer_at = time.monotonic() + 900, None
+            try:
+                while session.poll() is None and time.monotonic() < deadline:
+                    text = b"".join(output)
+                    if b"tr-exit=" in text:
+                        break
+                    if renderer_at is None and b"Running without renderer sandbox" in text:
+                        renderer_at = time.monotonic()
+                    # On 321 the zygote killed the renderer within 0.1 s; on 320 it went on drawing.
+                    if renderer_at is not None and time.monotonic() - renderer_at > 120:
+                        break
+                    time.sleep(2)
+            finally:
+                session.terminate()
+                session.wait(timeout=30)
+                reader.join(timeout=5)
+                session.stdout.close()
+        said = b"".join(output).decode(errors="replace")
+        print("\n" + "\n".join(l for l in said.splitlines() if "x87: " in l or "renderer" in l or "Check failed" in l))
+        self.assertIn("Running without renderer sandbox", said, said[-3000:])
+        renderer = re.search(r"Failed to adjust OOM score of renderer with pid (\d+)", said)
+        self.assertTrue(renderer, said[-3000:])
+        self.assertNotIn(f"sends signal 9 to {renderer[1]}", said, said[-3000:])
+        self.assertNotRegex(said, rf"pid {renderer[1]} \([^)]*\) ended with", said[-3000:])
+        self.assertNotIn("FileDescriptorSet destroyed", said, said[-3000:])
+        # Chromium's sandbox counted its threads on an open /proc/self/task, which said 1 link (fixed in core/sys_fs.c).
+        self.assertNotIn("Check failed", said, said[-3000:])
+        # The rule reached the game's own 0644 libraries, and none of the system's.
+        self.assertIn("x87: libfmodex.so computes in double", said, said[-3000:])
+        self.assertNotRegex(said, r"x87: lib(c|m|glib|gobject|gio|dbus|systemd|X11|nss3)[-.][^ ]* computes in double",
+                            said[-3000:])
 
 
 if __name__ == "__main__":

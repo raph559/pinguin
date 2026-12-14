@@ -85,8 +85,10 @@
 # not one for each 4 KiB page: freeing a 1 MiB block made 256 calls (d1b630eb5). Comparisons, fist and fistp to m16,
 # and additions of values 64 or more binary orders apart are inline too, with softfloat's bits (ab49e8ca8): they were
 # most of the softfloat calls left in an x87 audio mixer. The code of 32-bit shared libraries none of whose instructions
-# moves an 80-bit value or the FPU state computes x87 in double; everything else keeps 80 bits (b3e631354,
-# X87ReducedPrecisionLibraries, on by default).
+# moves an 80-bit value or the FPU state, and of which x87 is at least 5%, computes x87 in double; everything else keeps
+# 80 bits (b3e631354, X87ReducedPrecisionLibraries, on by default). The file is found whether it is executable or not
+# (cce1ca83b) and read only once a block of it with x87 instructions is compiled, up to its first 80-bit instruction
+# (bc2ad8758).
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -94,7 +96,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=b3e631354002e8a1c87e131d960274cac5ff7c6e
+COMMIT=bc2ad8758589594ebde3cced61b84e865d22c0dd
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

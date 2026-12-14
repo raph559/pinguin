@@ -1,7 +1,8 @@
-// The library x87libs32 loads twice (tests/test_native_x86.py): built as is, none of its instructions moves an 80-bit
-// value, so FEX computes its x87 in double (X87ReducedPrecisionLibraries); built with -DEIGHTY_BITS, one function loads
-// an 80-bit value and the whole library keeps 80 bits. Freestanding: values go through memory and st(0) only. i386,
-// position-independent, no libc.
+// The library x87libs32 loads (tests/test_native_x86.py): built as is, none of its instructions moves an 80-bit value,
+// so FEX computes its x87 in double (X87ReducedPrecisionLibraries); built with -DEIGHTY_BITS, one function loads an
+// 80-bit value and the whole library keeps 80 bits; built with -DSPARSE_X87, integer code leaves x87 under the share
+// of its instructions the rule needs, and it keeps 80 bits too. Freestanding: values go through memory and st(0) only.
+// i386, no libc.
 
 static const double one = 1, tiny_part = 0x1p-60, three = 3;
 
@@ -94,6 +95,19 @@ void work(unsigned count, double *out) {
                      : "=m"(*out), "+r"(count)
                      : "m"(scale), "m"(step));
 }
+
+#ifdef SPARSE_X87
+// Never called: integer code that leaves x87 under 5% of the library's instructions, as in the system libraries a
+// program loads beside an x87 mixer.
+void integers(unsigned *p) {
+    __asm__ volatile(".rept 4000\n\t"
+                     "addl $1, (%0)\n\t"
+                     ".endr\n\t"
+                     :
+                     : "r"(p)
+                     : "memory");
+}
+#endif
 
 #ifdef EIGHTY_BITS
 // Never called: its 80-bit load keeps the library at 80 bits.
