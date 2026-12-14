@@ -1424,9 +1424,35 @@ static void host_blit_image(void *cb, uint64_t src, uint32_t sl, uint64_t dst, u
     blit_image(cb, src, sl, dst, dl, n, r, filter);
 }
 
+// PINGUIN_TEST_VK_ASTC_BLOCKS (below): VK_FORMAT_ASTC_4x4_UNORM_BLOCK and _SRGB_BLOCK, and R32G32B32A32_UINT.
+enum { ASTC_4X4_UNORM = 157, ASTC_4X4_SRGB = 158, BLOCK_TEXELS = 107 };
+static bool astc_4x4(uint32_t format);
+
+// VkBufferImageCopy regions of an image kept as blocks (PINGUIN_TEST_VK_ASTC_BLOCKS): texels become blocks. NULL when
+// the image is not one; else regions to free.
+static void *block_regions(uint64_t image, uint32_t n, const void *r) {
+    pthread_mutex_lock(&pass_lock);
+    struct image_state *e = image_entry(image, 0);
+    bool blocks = e && astc_4x4(e->format);
+    pthread_mutex_unlock(&pass_lock);
+    if (!blocks || !r || !n) return NULL;
+    char *copy = malloc((size_t)n * 56);
+    if (!copy) return NULL;
+    memcpy(copy, r, (size_t)n * 56);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t *u = (uint32_t *)(copy + (size_t)i * 56);
+        u[2] = (u[2] + 3) / 4, u[3] = (u[3] + 3) / 4;    // bufferRowLength, bufferImageHeight (0 stays 0)
+        u[8] = (uint32_t)((int32_t)u[8] / 4), u[9] = (uint32_t)((int32_t)u[9] / 4);  // imageOffset x, y
+        u[11] = (u[11] + 3) / 4, u[12] = (u[12] + 3) / 4;  // imageExtent width, height
+    }
+    return copy;
+}
+
 static void host_copy_image_to_buffer(void *cb, uint64_t src, uint32_t sl, uint64_t dst, uint32_t n, const void *r) {
     image_use(cb, src, USE_READ, T_COPY, dst, 1);
-    copy_image_to_buffer(cb, src, sl, dst, n, r);
+    void *blocks = block_regions(src, n, r);
+    copy_image_to_buffer(cb, src, sl, dst, n, blocks ? blocks : r);
+    free(blocks);
 }
 
 static void host_copy_buffer_to_image(void *cb, uint64_t src, uint64_t dst, uint32_t dl, uint32_t n, const void *r) {
@@ -1447,7 +1473,9 @@ static void host_copy_buffer_to_image(void *cb, uint64_t src, uint64_t dst, uint
     }
     note_between_locked(cb, BETWEEN_COPY);
     pthread_mutex_unlock(&pass_lock);
-    copy_buffer_to_image(cb, src, dst, dl, n, r);
+    void *blocks = block_regions(dst, n, r);
+    copy_buffer_to_image(cb, src, dst, dl, n, blocks ? blocks : r);
+    free(blocks);
 }
 
 static void host_clear_colour_image(void *cb, uint64_t image, uint32_t layout, const void *value, uint32_t n,
@@ -1654,7 +1682,13 @@ static int host_create_image(void *device, const void *info, const void *allocat
     struct image_create copy;
     struct export_metal_create_info export_ci;
     const void *use_info = info;
-    if (!image_texture && export_metal_objects && c && c->type == 1 && c->levels == 1 && c->layers == 1 &&
+    if (c && astc_4x4(c->format)) {  // PINGUIN_TEST_VK_ASTC_BLOCKS: a texel of 16 bytes per block
+        copy = *c;
+        copy.format = BLOCK_TEXELS;
+        copy.width = (c->width + 3) / 4;
+        copy.height = (c->height + 3) / 4;
+        use_info = &copy;
+    } else if (!image_texture && export_metal_objects && c && c->type == 1 && c->levels == 1 && c->layers == 1 &&
         (c->usage & 0x05u) == 0x05u && (c->format == 44 || c->format == 50)) {
         copy = *c;
         export_ci = (struct export_metal_create_info){
@@ -1729,8 +1763,14 @@ static int host_bind_image_memory2_khr(void *device, uint32_t count, const void 
 }
 
 static int host_create_image_view(void *device, const void *info, const void *allocator, uint64_t *out) {
-    int result = create_image_view(device, info, allocator, out);
     const struct view_create *c = info;
+    char copy[80];  // VkImageViewCreateInfo
+    if (c && astc_4x4(c->format)) {
+        memcpy(copy, info, sizeof(copy));
+        ((struct view_create *)copy)->format = BLOCK_TEXELS;
+        info = copy;
+    }
+    int result = create_image_view(device, info, allocator, out);
     if (result || !c || !out) return result;
     if (c->format == 9 && c->alpha == 3 /* VK_COMPONENT_SWIZZLE_R */) r8_alpha_views++;
     pthread_mutex_lock(&pass_lock);
@@ -2343,6 +2383,126 @@ static void trace_submit(void *queue, uint32_t count, const void *infos, int ver
     pthread_mutex_unlock(&pass_lock);
 }
 
+// PINGUIN_TEST_VK_NO_BC=1: the device says it takes no BC texture, as Apple's A16 GPU does, so that the PC's tests run
+// Mesa's path for such a GPU (zink then has no S3TC) on lavapipe. Features, format features and image formats.
+typedef void (*features_function)(void *, void *);
+typedef void (*format_properties_function)(void *, uint32_t, void *);
+typedef int (*image_format_function)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void *);
+typedef int (*image_format2_function)(void *, const void *, void *);
+static features_function get_features, get_features2, get_features2_khr;
+static format_properties_function get_format_properties, get_format_properties2, get_format_properties2_khr;
+static image_format_function get_image_format;
+static image_format2_function get_image_format2, get_image_format2_khr;
+
+static bool hide_bc(void) {
+    static int hide = -1;
+    if (hide < 0) hide = getenv("PINGUIN_TEST_VK_NO_BC") && strcmp(getenv("PINGUIN_TEST_VK_NO_BC"), "0");
+    return hide;
+}
+
+static bool bc_format(uint32_t format) {
+    return format >= 131 && format <= 146;  // VK_FORMAT_BC1_RGB_UNORM_BLOCK to VK_FORMAT_BC7_SRGB_BLOCK
+}
+
+// PINGUIN_TEST_VK_ASTC_BLOCKS=1, for lavapipe, which takes no ASTC: the device says it takes ASTC 4x4 and keeps each
+// such image as one of a 16-byte texel per block (R32G32B32A32_UINT), copies scaled to blocks. Its memory and the
+// bytes copied in and out are those of ASTC; sampling it gives no picture. Images whose levels round to blocks
+// differently (sides that are not powers of 2) are not handled.
+
+static bool astc_blocks(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("PINGUIN_TEST_VK_ASTC_BLOCKS") && strcmp(getenv("PINGUIN_TEST_VK_ASTC_BLOCKS"), "0");
+    return on;
+}
+
+static bool astc_4x4(uint32_t format) {
+    return astc_blocks() && (format == ASTC_4X4_UNORM || format == ASTC_4X4_SRGB);
+}
+
+// What a GPU says of ASTC 4x4: sampled, filtered, a blit source, copied in and out.
+#define ASTC_FEATURES 0xD401u
+
+// textureCompressionETC2, _ASTC_LDR and _BC are 20, 21 and 22 of VkPhysicalDeviceFeatures.
+static void test_features(uint32_t *f) {
+    if (hide_bc()) f[22] = 0;
+    if (astc_blocks()) f[21] = 1;
+}
+
+static void host_get_features(void *physical, void *features) {
+    get_features(physical, features);
+    test_features(features);
+}
+
+// VkPhysicalDeviceFeatures2: sType, pNext, then VkPhysicalDeviceFeatures.
+static void host_get_features2(void *physical, void *features) {
+    get_features2(physical, features);
+    test_features((uint32_t *)((char *)features + 16));
+}
+
+static void host_get_features2_khr(void *physical, void *features) {
+    get_features2_khr(physical, features);
+    test_features((uint32_t *)((char *)features + 16));
+}
+
+static void host_get_format_properties(void *physical, uint32_t format, void *properties) {
+    get_format_properties(physical, format, properties);
+    if (hide_bc() && bc_format(format)) memset(properties, 0, 12);
+    if (astc_4x4(format)) {
+        uint32_t *p = properties;
+        p[0] = 0, p[1] = ASTC_FEATURES, p[2] = 0;  // linear, optimal tiling, buffers
+    }
+}
+
+// VkFormatProperties2 holds VkFormatProperties after sType and pNext; a VkFormatProperties3 in its chain holds three
+// 64-bit feature masks there too.
+static void clear_format_properties2(uint32_t format, void *properties) {
+    bool bc = hide_bc() && bc_format(format), astc = astc_4x4(format);
+    if (!bc && !astc) return;
+    uint32_t *p = (uint32_t *)((char *)properties + 16);
+    p[0] = 0, p[1] = astc ? ASTC_FEATURES : 0, p[2] = 0;
+    for (char *next = *(char **)((char *)properties + 8); next; next = *(char **)(next + 8))
+        if (*(uint32_t *)next == 1000360000) {  // VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3
+            uint64_t *q = (uint64_t *)(next + 16);
+            q[0] = 0, q[1] = astc ? ASTC_FEATURES : 0, q[2] = 0;
+        }
+}
+
+static void host_get_format_properties2(void *physical, uint32_t format, void *properties) {
+    get_format_properties2(physical, format, properties);
+    clear_format_properties2(format, properties);
+}
+
+static void host_get_format_properties2_khr(void *physical, uint32_t format, void *properties) {
+    get_format_properties2_khr(physical, format, properties);
+    clear_format_properties2(format, properties);
+}
+
+static int host_get_image_format(void *physical, uint32_t format, uint32_t type, uint32_t tiling, uint32_t usage,
+                                 uint32_t flags, void *properties) {
+    if (hide_bc() && bc_format(format)) return -11;  // VK_ERROR_FORMAT_NOT_SUPPORTED
+    if (astc_4x4(format)) format = BLOCK_TEXELS;
+    return get_image_format(physical, format, type, tiling, usage, flags, properties);
+}
+
+// VkPhysicalDeviceImageFormatInfo2: sType, pNext, then the format.
+static int image_format2(image_format2_function query, void *physical, const void *info, void *properties) {
+    uint32_t format = *(const uint32_t *)((const char *)info + 16);
+    if (hide_bc() && bc_format(format)) return -11;
+    if (!astc_4x4(format)) return query(physical, info, properties);
+    char copy[48];  // VkPhysicalDeviceImageFormatInfo2 is 40 bytes
+    memcpy(copy, info, 40);
+    *(uint32_t *)(copy + 16) = BLOCK_TEXELS;
+    return query(physical, copy, properties);
+}
+
+static int host_get_image_format2(void *physical, const void *info, void *properties) {
+    return image_format2(get_image_format2, physical, info, properties);
+}
+
+static int host_get_image_format2_khr(void *physical, const void *info, void *properties) {
+    return image_format2(get_image_format2_khr, physical, info, properties);
+}
+
 // `function` itself, or for a queue submission the one that waits at the gate before calling it, or for the start of
 // a dynamic render pass, a barrier, a copy, a clear or an image or view creation the one that follows stores.
 static int host_create_device(void *physical, const void *info, const void *allocator, void **device);
@@ -2392,6 +2552,23 @@ static void *gated(const char *name, void *function) {
     WRAP("vkBindImageMemory2", bind_image_memory2, bind_image2_function, host_bind_image_memory2);
     WRAP("vkBindImageMemory2KHR", bind_image_memory2_khr, bind_image2_function, host_bind_image_memory2_khr);
     WRAP("vkCreateImageView", create_image_view, create_function, host_create_image_view);
+    if (hide_bc() || astc_blocks()) {
+        WRAP("vkGetPhysicalDeviceFeatures", get_features, features_function, host_get_features);
+        WRAP("vkGetPhysicalDeviceFeatures2", get_features2, features_function, host_get_features2);
+        WRAP("vkGetPhysicalDeviceFeatures2KHR", get_features2_khr, features_function, host_get_features2_khr);
+        WRAP("vkGetPhysicalDeviceFormatProperties", get_format_properties, format_properties_function,
+             host_get_format_properties);
+        WRAP("vkGetPhysicalDeviceFormatProperties2", get_format_properties2, format_properties_function,
+             host_get_format_properties2);
+        WRAP("vkGetPhysicalDeviceFormatProperties2KHR", get_format_properties2_khr, format_properties_function,
+             host_get_format_properties2_khr);
+        WRAP("vkGetPhysicalDeviceImageFormatProperties", get_image_format, image_format_function,
+             host_get_image_format);
+        WRAP("vkGetPhysicalDeviceImageFormatProperties2", get_image_format2, image_format2_function,
+             host_get_image_format2);
+        WRAP("vkGetPhysicalDeviceImageFormatProperties2KHR", get_image_format2_khr, image_format2_function,
+             host_get_image_format2_khr);
+    }
 #undef WRAP
     return function;
 }
@@ -2619,13 +2796,23 @@ static void tell_texture_formats(void *physical) {
     uint64_t local = 0;
     for (uint32_t i = 0; i < m.heaps && i < 16; i++)
         if ((m.heap[i].flags & 1) && m.heap[i].size > local) local = m.heap[i].size;  // VK_MEMORY_HEAP_DEVICE_LOCAL_BIT
-    fprintf(stderr, "vulkan: GPU takes BC textures %s, ETC2 %s, ASTC %s; device-local heap %llu MB\n", f[22] ? "yes" : "no",
-            f[20] ? "yes" : "no", f[21] ? "yes" : "no", (unsigned long long)(local >> 20));
+    fprintf(stderr, "vulkan: GPU takes BC textures %s, ETC2 %s, ASTC %s; device-local heap %llu MB\n",
+            f[22] && !hide_bc() ? "yes" : "no", f[20] ? "yes" : "no", f[21] || astc_blocks() ? "yes" : "no",
+            (unsigned long long)(local >> 20));
 }
 
 static int host_create_device(void *physical, const void *info, const void *allocator, void **device) {
     const struct device_create *orig = info;
     struct device_create copy;
+    // PINGUIN_TEST_VK_ASTC_BLOCKS: the driver has no ASTC feature to turn on. Test only: the caller's structures are
+    // changed where they are (VkPhysicalDeviceFeatures, alone or in a VkPhysicalDeviceFeatures2 of the chain).
+    if (astc_blocks() && info) {
+        const char *c = info;
+        uint32_t *features = *(uint32_t **)(c + 64);  // pEnabledFeatures
+        if (features) features[21] = 0;
+        for (char *next = *(char **)(c + 8); next; next = *(char **)(next + 8))
+            if (*(uint32_t *)next == 1000059000) ((uint32_t *)(next + 16))[21] = 0;  // VkPhysicalDeviceFeatures2
+    }
     const char **exts = NULL;
     const void *use_info = info;
     const char *metal_ext = NULL;

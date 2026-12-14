@@ -431,6 +431,54 @@ class VulkanTests(unittest.TestCase):
                 self.assertGreaterEqual(peak, 256 * 1024)
                 self.assertLess(peak, (256 + 2 * 64) * 1024)
 
+    @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
+    def test_dxt_textures_stay_compressed_on_a_gpu_without_bc(self):
+        # Apple's A16 GPU samples ASTC but not BC. Mesa unpacked every DXT texture to RGBA8 there (8 times DXT1's size,
+        # 4 times DXT5's) and Tomb Raider ran out of memory on the iPad with 2.2 GB on the GPU. Patch 0022 keeps them
+        # as ASTC 4x4 instead. PINGUIN_TEST_VK_NO_BC hides BC from lavapipe as KosmicKrisp does on that GPU, and
+        # PINGUIN_TEST_VK_ASTC_BLOCKS gives lavapipe ASTC images that hold the blocks (it cannot sample them): Mesa
+        # decodes its first uploads back from them and says how close they are. The switch off goes through
+        # PINGUIN_NATIVE_FEX_ENV, as a device's engine settings set it.
+        mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
+        a16 = {"PINGUIN_TEST_VK_NO_BC": "1", "PINGUIN_TEST_VK_ASTC_BLOCKS": "1"}
+        runs = {"astc": a16, "unpacked": {**a16, "PINGUIN_NATIVE_FEX_ENV": "MESA_PINGUIN_DXT_AS_ASTC=0"}, "bc": {}}
+        peaks, said = {}, {}
+        for name, host in runs.items():
+            said[name] = self.gldepth(mesa, ["dxt", "memory"], b"gldepth: dxt done",
+                                      {**host, "PINGUIN_TEST_VK_MEMORY": "1", "LP_NUM_THREADS": "2"})
+            samples = re.findall(r"live device memory (\d+) KiB", said[name])
+            self.assertTrue(samples, said[name])
+            peaks[name] = max(map(int, samples)) >> 10
+        checks = re.findall(r"an upload of \d+x\d+ (\S+) decoded back from the texture \(\d+x\d+\): within (\d+) in "
+                            r"colour and (\d+) in alpha, (\d+) and (\d+) in the \d+ blocks", said["astc"])
+        print(f"\npeak device memory, MiB: {peaks}\n" + "\n".join(" ".join(c) for c in checks))
+        # Unpacked (the switch off) and native BC: drawn texel for texel as the blocks say.
+        self.assertIn("gldepth: dxt done: correct", said["unpacked"])
+        self.assertIn("gldepth: dxt done: correct", said["bc"])
+        self.assertIn("the GPU takes no S3TC: DXT textures are kept unpacked to RGBA8", said["unpacked"])
+        self.assertNotIn("takes no S3TC", said["bc"])
+        # As ASTC 4x4: every kind decoded back within rounding, the DXT5 blocks whose colour and alpha both vary
+        # within their 4 alpha levels.
+        self.assertIn("the GPU takes no S3TC: DXT textures are kept as ASTC 4x4", said["astc"])
+        self.assertEqual({c[0] for c in checks},
+                         {"MESA_FORMAT_RGB_DXT1", "MESA_FORMAT_RGBA_DXT1", "MESA_FORMAT_RGBA_DXT3",
+                          "MESA_FORMAT_RGBA_DXT5", "MESA_FORMAT_SRGBA_DXT5"}, said["astc"])
+        for name, colour, alpha, lost_colour, lost_alpha in checks:
+            self.assertLessEqual(int(colour), 4, name)
+            self.assertLessEqual(int(alpha), 4, name)
+            self.assertLessEqual(int(lost_colour), 8, name)
+            self.assertLessEqual(int(lost_alpha), 64, name)
+        totals = re.findall(r"DXT textures without S3TC: ([\d.]+) MiB of DXT1, ([\d.]+) of DXT3, ([\d.]+) of DXT5 "
+                            r"kept as ([\d.]+) MiB of ASTC 4x4 .*DXT5 ([\d.]+)%", said["astc"])
+        self.assertTrue(totals, said["astc"])
+        dxt5, astc, lost = float(totals[-1][2]), float(totals[-1][3]), float(totals[-1][4])
+        self.assertGreaterEqual(dxt5, 16)
+        self.assertGreaterEqual(astc, 16)
+        self.assertGreater(lost, 0)
+        # 16 MiB of DXT5: 64 MiB unpacked, 16 as ASTC 4x4 or as DXT5 itself.
+        self.assertLess(peaks["astc"], peaks["unpacked"] - 40)
+        self.assertLess(peaks["astc"], peaks["bc"] + 8)
+
     def test_occlusion_queries_count_exactly_as_source_reads_them(self):
         # Source's HDR exposure: a query per brightness bucket each frame, reused once its result is read, polled
         # without waiting; counts that change every frame (some 0, two buckets only asking whether anything passed).
@@ -579,7 +627,8 @@ class VulkanTests(unittest.TestCase):
                 session.wait(timeout=30)
                 reader.join(timeout=5)
                 session.stdout.close()
-        return b"".join(line for line in output if b"gldepth:" in line or b"vulkan:" in line).decode()
+        return b"".join(line for line in output
+                        if b"gldepth:" in line or b"vulkan:" in line or b"Pinguin: " in line).decode()
 
     def draw(self, command, host_env=None, drawn=None, until=None):
         """Runs `command` (environment settings, then a program) on an X screen until it has drawn in colour, then calls
