@@ -81,7 +81,8 @@
 # with the bits softfloat gives under every rounding mode (e1553140d): an x87 audio mixer spent most of its time there.
 # So do fadd, fsub and fmul for zeros and normal values, under every precision and rounding control (fda04d6d5), and
 # each inline x87 path in the dispatcher first writes to the CPU state the guest registers a softfloat call would have
-# written there, so a signal taken in it finds them (85f30b9ec).
+# written there, so a signal taken in it finds them (85f30b9ec). The 32-bit allocator unmaps a range in one host call,
+# not one for each 4 KiB page: freeing a 1 MiB block made 256 calls (d1b630eb5).
 # A fork child compiles into a code buffer of its own, of the first size, and gives the one it took over from its
 # parent back to the host at its first compile (forkbuffer.patch): the host exchanged that buffer between them at every
 # switch of their memory, and kept it for the child: a fork of Garry's Mod's game kept the game's old 84 MiB.
@@ -92,7 +93,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=85f30b9ec41de06fa57f718dfd78bc865a54a9df
+COMMIT=d1b630eb5903e1ec63a75a59ce797a7dffe3439b
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
