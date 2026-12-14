@@ -666,6 +666,7 @@ void pinguin_native_delay_pace(unsigned microseconds) {
 }
 
 static void note_present(uint64_t image, uint32_t width, uint32_t height);
+static void part_to_show(uint64_t image, uint32_t *width, uint32_t *height);
 static void trace_submit(void *queue, uint32_t count, const void *infos, int version2);
 extern unsigned pinguin_native_x11_resize_generation(void);
 static unsigned last_resize_gen;
@@ -744,7 +745,10 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     } else if (get_memory_metal_handle && metal_heap_texture) {
         texture = image_heap_texture((uint64_t)image, width, height);
     }
-    if (!texture || !present(texture, width, height, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
+    // The texture is the whole image; the app shows the part its program draws (part_to_show).
+    uint32_t show_w = width, show_h = height;
+    part_to_show((uint64_t)image, &show_w, &show_h);
+    if (!texture || !present(texture, show_w, show_h, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
     uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
     uint32_t ret = hz ? hz : 255;
     uint32_t later = __atomic_exchange_n(&pace_delay_us, 0, __ATOMIC_RELAXED) / 100u;
@@ -846,6 +850,9 @@ struct image_state {
     uint8_t pending;  // 0, or 1 + COLOUR/DEPTH: stored by a pass and not used since
     uint8_t dropped;  // that store was made DONT_CARE by the prediction
     int16_t key;      // the prediction slot of the pass that stored it, or -1
+    uint8_t shown;    // presented before (host_present): what is drawn into it is followed
+    uint8_t drawn;    // drawn_* holds what was drawn into it since it was last shown
+    int32_t drawn_x0, drawn_y0, drawn_x1, drawn_y1;
 };
 static struct image_state images[1u << IMAGE_BITS];
 static uint64_t untracked;  // handles a full table could not take
@@ -1040,6 +1047,154 @@ static void count_blit(const uint8_t *regions, uint32_t n, size_t stride, size_t
     atomic_fetch_add(scaled ? &blits_scaled : &blits_same_size, 1);
 }
 
+// ---- The part of a shown image its program draws (host_present) ----
+// A program that goes on drawing at its size after its window grew is shown at that size, which the app scales and
+// centres: Tomb Raider drew its 2248x1206 picture into the left of a 2616x1206 swapchain when the app made the X screen
+// wider (its Full screen setting), and a dark strip filled the right. What a program draws into an image is told by
+// the viewports set while passes render into it and by the regions blitted, copied or resolved into it; clears do not
+// count. Only images presented before are followed. Under pass_lock.
+static struct drawing {
+    void *cb;
+    uint64_t images[4];  // the shown images the command buffer's pass renders into
+    uint32_t count;
+    int32_t x0, y0, x1, y1;  // the viewports it set last, as one rectangle
+    uint8_t viewport;
+} drawings[256];
+
+// A command buffer's entry; one that shares its slot is forgotten.
+static struct drawing *drawing_of(void *cb) {
+    struct drawing *d = &drawings[slot_of((uint64_t)(uintptr_t)cb, 8)];
+    if (d->cb != cb) *d = (struct drawing){.cb = cb};
+    return d;
+}
+
+static void draw_into(uint64_t handle, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    struct image_state *image = image_entry(handle, 0);
+    if (!image || !image->shown || x1 <= x0 || y1 <= y0) return;
+    if (!image->drawn) {
+        image->drawn = 1;
+        image->drawn_x0 = x0, image->drawn_y0 = y0, image->drawn_x1 = x1, image->drawn_y1 = y1;
+        return;
+    }
+    if (x0 < image->drawn_x0) image->drawn_x0 = x0;
+    if (y0 < image->drawn_y0) image->drawn_y0 = y0;
+    if (x1 > image->drawn_x1) image->drawn_x1 = x1;
+    if (y1 > image->drawn_y1) image->drawn_y1 = y1;
+}
+
+static void drawing_starts(void *cb, const struct rendering_info *info) {
+    struct drawing *d = drawing_of(cb);
+    d->count = 0;
+    for (uint32_t i = 0; info->color && i < info->colors && d->count < 4; i++) {
+        uint64_t views[2] = {info->color[i].view, info->color[i].resolve_mode ? info->color[i].resolve_view : 0};
+        for (int k = 0; k < 2 && d->count < 4; k++) {
+            struct image_state *image = views[k] ? image_entry(image_of_view(views[k]), 0) : NULL;
+            if (image && image->shown) d->images[d->count++] = image->image;
+        }
+    }
+    // Viewports set before the pass hold in it.
+    for (uint32_t i = 0; d->viewport && i < d->count; i++) draw_into(d->images[i], d->x0, d->y0, d->x1, d->y1);
+}
+
+static void drawing_ends(void *cb) {
+    struct drawing *d = &drawings[slot_of((uint64_t)(uintptr_t)cb, 8)];
+    if (d->cb == cb) d->count = 0;
+}
+
+// VkViewport: x, y, width, height, minDepth, maxDepth; a negative height flips it.
+static void viewports_set(void *cb, uint32_t count, const float *v) {
+    if (!count || !v) return;
+    int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
+    for (uint32_t i = 0; i < count; i++, v += 6) {
+        float ax = v[0], bx = v[0] + v[2], ay = v[1], by = v[1] + v[3];
+        if (bx < ax) { float t = ax; ax = bx; bx = t; }
+        if (by < ay) { float t = ay; ay = by; by = t; }
+        if ((int32_t)ax < x0) x0 = (int32_t)ax;
+        if ((int32_t)ay < y0) y0 = (int32_t)ay;
+        if ((int32_t)(bx + 0.999f) > x1) x1 = (int32_t)(bx + 0.999f);
+        if ((int32_t)(by + 0.999f) > y1) y1 = (int32_t)(by + 0.999f);
+    }
+    pthread_mutex_lock(&pass_lock);
+    struct drawing *d = drawing_of(cb);
+    d->x0 = x0, d->y0 = y0, d->x1 = x1, d->y1 = y1, d->viewport = 1;
+    for (uint32_t i = 0; i < d->count; i++) draw_into(d->images[i], x0, y0, x1, y1);
+    pthread_mutex_unlock(&pass_lock);
+}
+
+typedef void (*viewport_function)(void *cb, uint32_t first, uint32_t count, const void *viewports);
+typedef void (*viewport_count_function)(void *cb, uint32_t count, const void *viewports);
+static viewport_function set_viewport;
+static viewport_count_function set_viewport_with_count, set_viewport_with_count_ext;
+
+static void host_set_viewport(void *cb, uint32_t first, uint32_t count, const void *viewports) {
+    viewports_set(cb, count, viewports);
+    set_viewport(cb, first, count, viewports);
+}
+
+static void host_set_viewport_with_count(void *cb, uint32_t count, const void *viewports) {
+    viewports_set(cb, count, viewports);
+    set_viewport_with_count(cb, count, viewports);
+}
+
+static void host_set_viewport_with_count_ext(void *cb, uint32_t count, const void *viewports) {
+    viewports_set(cb, count, viewports);
+    set_viewport_with_count_ext(cb, count, viewports);
+}
+
+// Regions of `n` structures of `stride` bytes written into `dst`: two VkOffset3D at `corners` (a blit), or a
+// VkOffset3D at `corners` and a VkExtent3D after it (a copy or a resolve).
+static void drawn_regions(uint64_t dst, const void *regions, uint32_t n, size_t stride, size_t corners, int blit) {
+    if (!regions) return;
+    pthread_mutex_lock(&pass_lock);
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t v[6];
+        memcpy(v, (const uint8_t *)regions + i * stride + corners, sizeof(v));
+        int32_t x0 = v[0], y0 = v[1], x1 = blit ? v[3] : v[0] + v[3], y1 = blit ? v[4] : v[1] + v[4];
+        if (x1 < x0) { int32_t t = x0; x0 = x1; x1 = t; }
+        if (y1 < y0) { int32_t t = y0; y0 = y1; y1 = t; }
+        draw_into(dst, x0, y0, x1, y1);
+    }
+    pthread_mutex_unlock(&pass_lock);
+}
+
+// The part of a frame of width x height to show: its top-left part that its program alone drew into, once that held for
+// three frames in a row, at least a quarter of each side; the whole frame otherwise, and from each new frame size.
+static struct { uint32_t width, height, want_w, want_h, w, h, seen; } shown_part;
+
+static void part_to_show(uint64_t image, uint32_t *width, uint32_t *height) {
+    pthread_mutex_lock(&pass_lock);
+    if (shown_part.width != *width || shown_part.height != *height) {
+        memset(&shown_part, 0, sizeof(shown_part));
+        shown_part.width = shown_part.w = *width, shown_part.height = shown_part.h = *height;
+    }
+    struct image_state *st = image_entry(image, 0);
+    if (st && st->drawn) {
+        uint32_t w = *width, h = *height;
+        if (st->drawn_x0 <= 0 && st->drawn_y0 <= 0 && st->drawn_x1 > 0 && st->drawn_y1 > 0 &&
+            ((uint32_t)st->drawn_x1 < w || (uint32_t)st->drawn_y1 < h) && (uint32_t)st->drawn_x1 * 4 >= w &&
+            (uint32_t)st->drawn_y1 * 4 >= h) {
+            if ((uint32_t)st->drawn_x1 < w) w = (uint32_t)st->drawn_x1;
+            if ((uint32_t)st->drawn_y1 < h) h = (uint32_t)st->drawn_y1;
+        }
+        if (w == shown_part.want_w && h == shown_part.want_h) {
+            shown_part.seen++;
+        } else {
+            shown_part.want_w = w, shown_part.want_h = h, shown_part.seen = 1;
+        }
+        if (shown_part.seen >= 3 && (w != shown_part.w || h != shown_part.h)) {
+            if (w < *width || h < *height)
+                fprintf(stderr, "vulkan: frames of %ux%u drawn in their top-left %ux%u for 3 frames: shown at that size\n",
+                        *width, *height, w, h);
+            else
+                fprintf(stderr, "vulkan: frames of %ux%u drawn whole again: shown whole\n", *width, *height);
+            shown_part.w = w, shown_part.h = h;
+        }
+    }
+    if (st) st->shown = 1, st->drawn = 0;
+    *width = shown_part.w, *height = shown_part.h;
+    pthread_mutex_unlock(&pass_lock);
+}
+
 static const struct rendering_info *track_rendering(void *command_buffer, const struct rendering_info *info,
                                                     struct rendering_info *copy, struct rendering_attachment *depth,
                                                     struct rendering_attachment *stencil) {
@@ -1087,6 +1242,7 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
         }
     }
     trace_add(T_PASS, (uint64_t)command_buffer, colour0, depth_image, ops, info->width, info->height | info->colors << 16);
+    drawing_starts(command_buffer, info);
     note_pass_start_locked(info, colour0, depth_image, loads);
     dump_note_pass(command_buffer, info);
     pthread_mutex_unlock(&pass_lock);
@@ -1215,12 +1371,14 @@ struct copy_info2 {
 
 static void host_copy_image(void *cb, uint64_t src, uint32_t sl, uint64_t dst, uint32_t dl, uint32_t n, const void *r) {
     image_use(cb, src, USE_READ, T_COPY, dst, 0);
+    drawn_regions(dst, r, n, 68, 44, 0);  // VkImageCopy: dstOffset, then extent
     copy_image(cb, src, sl, dst, dl, n, r);
 }
 
 static void host_resolve_image(void *cb, uint64_t src, uint32_t sl, uint64_t dst, uint32_t dl, uint32_t n,
                                const void *r) {
     image_use(cb, src, USE_READ, T_COPY, dst, 4);
+    drawn_regions(dst, r, n, 68, 44, 0);  // VkImageResolve, as VkImageCopy
     resolve_image(cb, src, sl, dst, dl, n, r);
 }
 
@@ -1228,6 +1386,7 @@ static void host_blit_image(void *cb, uint64_t src, uint32_t sl, uint64_t dst, u
                             uint32_t filter) {
     image_use(cb, src, USE_READ, T_COPY, dst, 3);
     count_blit(r, n, 80, 0);
+    drawn_regions(dst, r, n, 80, 56, 1);  // VkImageBlit: dstOffsets
     blit_image(cb, src, sl, dst, dl, n, r, filter);
 }
 
@@ -1563,6 +1722,10 @@ static void trace_only(enum trace_kind kind, void *cb) {
 
 static int host_begin_command_buffer(void *cb, const void *info) {
     trace_only(T_BEGIN_CB, cb);
+    pthread_mutex_lock(&pass_lock);
+    struct drawing *d = drawing_of(cb);
+    d->count = 0, d->viewport = 0;
+    pthread_mutex_unlock(&pass_lock);
     note_between(cb, BETWEEN_NEW_CB);
     return begin_command_buffer(cb, info);
 }
@@ -2078,6 +2241,9 @@ static void dump_boundary(void) {
 
 static void host_end_rendering(void *cb) {
     trace_only(T_END_PASS, cb);
+    pthread_mutex_lock(&pass_lock);
+    drawing_ends(cb);
+    pthread_mutex_unlock(&pass_lock);
     end_rendering(cb);
     note_pass_end();
     if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) == DUMP_RECORDING) {
@@ -2089,6 +2255,9 @@ static void host_end_rendering(void *cb) {
 
 static void host_end_rendering_khr(void *cb) {
     trace_only(T_END_PASS, cb);
+    pthread_mutex_lock(&pass_lock);
+    drawing_ends(cb);
+    pthread_mutex_unlock(&pass_lock);
     end_rendering_khr(cb);
     note_pass_end();
     if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) == DUMP_RECORDING) {
@@ -2164,6 +2333,10 @@ static void *gated(const char *name, void *function) {
     WRAP("vkCmdCopyImage", copy_image, copy_image_function, host_copy_image);
     WRAP("vkCmdResolveImage", resolve_image, copy_image_function, host_resolve_image);
     WRAP("vkCmdBlitImage", blit_image, blit_function, host_blit_image);
+    WRAP("vkCmdSetViewport", set_viewport, viewport_function, host_set_viewport);
+    WRAP("vkCmdSetViewportWithCount", set_viewport_with_count, viewport_count_function, host_set_viewport_with_count);
+    WRAP("vkCmdSetViewportWithCountEXT", set_viewport_with_count_ext, viewport_count_function,
+         host_set_viewport_with_count_ext);
     WRAP("vkCmdCopyImageToBuffer", copy_image_to_buffer, image_buffer_function, host_copy_image_to_buffer);
     WRAP("vkCmdCopyBufferToImage", copy_buffer_to_image, buffer_image_function, host_copy_buffer_to_image);
     WRAP("vkCmdClearColorImage", clear_colour_image, clear_function, host_clear_colour_image);

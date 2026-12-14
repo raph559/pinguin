@@ -10,6 +10,10 @@
 // With "turn" it forks a child that waits for a byte and
 // draws three frames before it sends it, as a launcher renders before it answers its helper: the context and a first
 // frame come before the fork, so zink's own threads predate it. "turn thread" draws them from a thread started then.
+// With "keeps" it draws in a window as large as the screen at the screen's first size, frame after frame; when the
+// screen grows (xrandr), it makes its window as large as the screen again, as a window manager does with a full-screen
+// window, and goes on drawing at the first size, as a game that keeps its resolution does. "keeps follow" draws at the
+// window's size instead. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames after the window grew.
 // Built without OpenGL or X headers, which the build does not have; the libraries are opened at run time.
 #include <dlfcn.h>
 #include <pthread.h>
@@ -522,6 +526,41 @@ static int turn(void *display, XID window, void *context, int threaded) {
     return !check("after the child");
 }
 
+static int keeps(void *x11, void *display, XID root, XID window, unsigned width, unsigned height, int follow) {
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glClearColor, float, float, float, float);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    LOAD(x11, int, XGetGeometry, void *, XID, XID *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *);
+    LOAD(x11, int, XResizeWindow, void *, XID, unsigned, unsigned);
+    LOAD(x11, int, XSync, void *, int);
+    unsigned w = width, h = height, grown_at = 0;
+    for (unsigned frame = 1; frame < 6000 && (!grown_at || frame < grown_at + 150); frame++) {
+        XID r;
+        int x, y;
+        unsigned rw = 0, rh = 0, border, depth;
+        if (!grown_at && XGetGeometry(display, root, &r, &x, &y, &rw, &rh, &border, &depth) && (rw != w || rh != h)) {
+            XResizeWindow(display, window, rw, rh);
+            XSync(display, 0);
+            w = rw, h = rh, grown_at = frame;
+            printf("gldepth: the screen is now %ux%u, the window too; drawing at %ux%u\n", rw, rh, follow ? rw : width,
+                   follow ? rh : height);
+            fflush(stdout);
+        }
+        glViewport(0, 0, (int)(follow ? w : width), (int)(follow ? h : height));
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_AND_DEPTH_BITS);
+        square(0, 1, 0);
+        glXSwapBuffers(display, window);
+        if (frame == 30) {
+            FILE *made = fopen("/tmp/gldepth-drawing", "w");
+            if (made) fclose(made);
+        }
+    }
+    puts(grown_at ? "gldepth: drew on after the screen grew" : "gldepth: the screen never grew");
+    return !grown_at;
+}
+
 int main(int argc, char **argv) {
     void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_GLOBAL);
     gl = dlopen("libGL.so.1", RTLD_NOW | RTLD_GLOBAL);
@@ -548,7 +587,8 @@ int main(int argc, char **argv) {
     if (!visual) return puts("gldepth: no visual with a depth buffer"), 2;
     XID root = XRootWindow(display, screen);
     XSetWindowAttributes attributes = {.colormap = XCreateColormap(display, root, visual->visual, 0)};
-    int resting = argc > 1 && (!strcmp(argv[1], "rest") || !strcmp(argv[1], "queries") || !strcmp(argv[1], "exposure"));
+    int resting = argc > 1 && (!strcmp(argv[1], "rest") || !strcmp(argv[1], "queries") || !strcmp(argv[1], "exposure") ||
+                               !strcmp(argv[1], "keeps"));
     unsigned width = resting ? (unsigned)XDisplayWidth(display, screen) : SIZE;
     unsigned height = resting ? (unsigned)XDisplayHeight(display, screen) : SIZE;
     XID window = XCreateWindow(display, root, 0, 0, width, height, 0, visual->depth, 1, visual->visual,
@@ -564,6 +604,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
+    if (argc > 1 && !strcmp(argv[1], "keeps"))
+        return keeps(x11, display, root, window, width, height, argc > 2 && !strcmp(argv[2], "follow"));
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);
     int works = check("window");
