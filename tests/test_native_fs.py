@@ -101,6 +101,27 @@ print('ok')
         result = run_guest(["/usr/bin/python3", "-c", script])
         self.assertEqual(result.stdout, b"self listed True\nfd listed True\ntasks True\nis dir True\nnlink True\n", result.stderr)
 
+    def test_an_open_proc_directory_stats_as_its_path_does(self):
+        # Chromium's sandbox counts its threads with fstat on an open /proc/self/task ("Check failed: 3UL <=
+        # task_stat.st_nlink (3 vs. 1)", Tomb Raider's launcher): the descriptor said 1 link where the path said 2 plus
+        # one per thread.
+        script = ("import os, threading\n"
+                  "ev = threading.Event()\n"
+                  "t = threading.Thread(target=ev.wait); t.start()\n"
+                  "threads = len(os.listdir('/proc/self/task'))\n"
+                  "for path in ('/proc/self/task', '/proc/self', '/proc/self/fd'):\n"
+                  "    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)\n"
+                  "    a, b = os.fstat(fd), os.stat(path)\n"
+                  "    os.close(fd)\n"
+                  "    print(path, oct(a.st_mode), a.st_nlink, a.st_mode == b.st_mode and a.st_nlink == b.st_nlink)\n"
+                  "print('threads', threads, os.stat('/proc/self/task').st_nlink == 2 + threads)\n"
+                  "ev.set(); t.join()\n")
+        result = run_guest(["/usr/bin/python3", "-c", script])
+        lines = result.stdout.decode().splitlines()
+        self.assertEqual(len(lines), 4, result.stdout + result.stderr)
+        self.assertTrue(all(line.endswith("True") for line in lines), result.stdout)
+        self.assertTrue(lines[0].startswith("/proc/self/task 0o40555 4 "), result.stdout)
+
     def test_sys_cpu_lists_every_core(self):
         # FEX counts /sys/devices/system/cpu/cpuN to tell x86 programs how many cores there are.
         cores = min(os.cpu_count(), 64)
