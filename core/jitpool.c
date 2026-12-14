@@ -513,10 +513,12 @@ static long grow(pinguin_ctx *ctx, uint64_t rx, uint64_t new_len) {
     return 0;
 }
 
-// ---- what FEX's compiler did: 0x4d46(4, &stats), 64-bit counters FEX only adds to (eight in version 1, ten from 2) ----
+// ---- what FEX's compiler did: 0x4d46(4, &stats), 64-bit counters FEX only adds to (eight in version 1, ten from 2,
+// twelve from 3: x86 PAUSE spins begun, and the time in those that ended) ----
 
 enum { STAT_VERSION, STAT_COMPILED, STAT_COMPILE_NS, STAT_CODE_BYTES, STAT_REUSED, STAT_WRITE_FAULTS, STAT_CLEARS,
-       STAT_LEFT_OLD, STAT_RECOMPILED, STAT_RECOMPILED_SAME, STAT_WORDS_V1 = 8, STAT_WORDS = 10, MAX_COUNTED = 64 };
+       STAT_LEFT_OLD, STAT_RECOMPILED, STAT_RECOMPILED_SAME, STAT_PAUSE_SPINS, STAT_PAUSE_SPIN_NS, STAT_WORDS_V1 = 8,
+       STAT_WORDS_V2 = 10, STAT_WORDS = 12, MAX_COUNTED = 64 };
 static struct counted {
     struct pinguin_proc *p;
     uint64_t addr, words, last[STAT_WORDS];
@@ -579,7 +581,8 @@ void pinguin_jit_sample_compiler(void) {
 static long count_stats(pinguin_ctx *ctx, uint64_t addr) {
     struct pinguin_proc *p = ctx->thread->proc;
     if ((addr & 7) || !pinguin_mm_readable(p, addr, STAT_WORDS_V1 * 8)) return -PINGUIN_EFAULT;
-    uint64_t words = *(const uint64_t *)(uintptr_t)addr >= 2 ? STAT_WORDS : STAT_WORDS_V1;
+    uint64_t version = *(const uint64_t *)(uintptr_t)addr;
+    uint64_t words = version >= 3 ? STAT_WORDS : version >= 2 ? STAT_WORDS_V2 : STAT_WORDS_V1;
     if (!pinguin_mm_readable(p, addr, words * 8)) return -PINGUIN_EFAULT;
     pthread_mutex_lock(&lock);
     size_t i = 0;
@@ -612,7 +615,7 @@ void pinguin_jit_compiler_report(char *out, size_t cap) {
     pthread_mutex_unlock(&lock);
     if (!any || !since) return;
     double seconds = (double)since / 1e9;
-    snprintf(out, cap,
+    int n = snprintf(out, cap,
              "FEX compiler, %.0f s: %llu blocks compiled (%llu KiB of code), %.0f%% of a core compiling; %llu of them at "
              "a RIP compiled before, %llu from the same bytes; %llu dropped blocks used again unchanged; %llu writes to "
              "pages with code; %llu full code buffers thrown away, %llu times every thread sent out of the old ones",
@@ -621,6 +624,12 @@ void pinguin_jit_compiler_report(char *out, size_t cap) {
              (unsigned long long)sum[STAT_RECOMPILED_SAME], (unsigned long long)sum[STAT_REUSED],
              (unsigned long long)sum[STAT_WRITE_FAULTS], (unsigned long long)sum[STAT_CLEARS],
              (unsigned long long)sum[STAT_LEFT_OLD]);
+    // A thread that waits on another in an x86 spin loop (Feral's OpenGL ring for each call that returns something):
+    // how often a spin began, and how long one lasted.
+    if (sum[STAT_PAUSE_SPINS] && n > 0 && (size_t)n + 100 < cap)
+        snprintf(out + n, cap - (size_t)n, "; x86 PAUSE spins %.0f a second, %.1f us each on average",
+                 (double)sum[STAT_PAUSE_SPINS] / seconds,
+                 (double)sum[STAT_PAUSE_SPIN_NS] / 1000.0 / (double)sum[STAT_PAUSE_SPINS]);
 }
 
 uint64_t pinguin_jit_compiled_in_session(int sid) {

@@ -1905,7 +1905,7 @@ static void *dump_guest_threads(void *unused) {
             if (vk[0]) [self emit:@(vk)];
             while (pinguin_vk_pass_trace_line(vk, sizeof(vk))) [self emit:@(vk)];
         }
-        char jit[400];
+        char jit[600];
         pinguin_jit_report(jit, sizeof(jit));
         if (jit[0]) [self emit:@(jit)];
         pinguin_jit_compiler_report(jit, sizeof(jit));

@@ -4,7 +4,7 @@
 //     spin32 ring: Feral's GL ring wait, `pause; mov %edx,%eax; xchg %al,(%esi)` until a worker clears the byte with
 //                  mov and mfence after sleeping: wall and this thread's CPU time
 //     spin32 timed: a spin whose watched memory never changes, ended by the clock: how long 5 ms took
-// then "spin32: ok" or "spin32: FAIL ...". It links to the Steam runtime's i386 libc, without i386 headers.
+// then "spin32: ok" or "spin32: FAIL ...", and stays 2.5 s more. It links to the Steam runtime's i386 libc, without i386 headers.
 struct timespec32 { long sec, nsec; };
 typedef struct { int words[4]; } sem32;
 extern int printf(const char *, ...);
@@ -133,6 +133,9 @@ int main(void) {
     printf("spin32 timed: a 5 ms spin on the clock took %u us\n", took);
 
     printf("spin32: %s\n", failed ? "FAIL" : "ok");
+    // Alive a while longer, for the host's report to read what FEX counted of the spins (once a second in the test).
+    const struct timespec32 linger = {2, 500000000};
+    nanosleep(&linger, 0);
     return failed != 0;
 }
 
