@@ -6,6 +6,9 @@
 // start and falls by nothing: memory the file gave back, mapped again or in place, comes back in RAM, but buffers
 // mapped back to back before any is written take no more than a quarter of the floor leaves. With "small", every
 // mapping is in the file (PINGUIN_NATIVE_FILE_MEMORY=always): pieces under 128 KiB given back stay there.
+// With "family" (PINGUIN_NATIVE_FAMILY=1), a fork child that runs beside its parent takes the app under the floor and
+// unmaps a buffer its parent keeps and gives back in place another: nothing comes back, so a new mapping of that
+// size and the memory given back must still go to the file.
 static long call(long nr, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = nr;
     register long x0 __asm__("x0") = a;
@@ -132,6 +135,48 @@ static __attribute__((noreturn)) void small_pieces(void) {
     for (;;) {}
 }
 
+static __attribute__((noreturn)) void family(long floor) {
+    const long frame = 16 * MB;
+    const long given = 8 * MB;
+    long buffer = allocate(frame), kept = allocate(given);
+    fill(buffer, frame, 1);
+    fill(kept, given, 1);
+    long pid = call(220, 17, 0, 0, 0, 0, 0);  // fork: clone(SIGCHLD)
+    if (pid < 0) fail("fork", pid, 0);
+    if (pid == 0) {
+        long cold = available() - (floor - 48 * MB);
+        if (cold <= 256 * MB) fail("too little left for the cold heap", available(), floor);
+        long heap = allocate(cold);
+        fill(heap, cold, 7);
+        if (available() >= floor) fail("still above the floor", available(), floor);
+        for (int i = 0; i < 8; i++) {
+            long probe = allocate(256 << 10);
+            call(215, probe, 256 << 10, 0, 0, 0, 0);
+            nap(500000000);
+        }
+        // The parent keeps these pages: unmapping them gives nothing back.
+        if (call(215, buffer, frame, 0, 0, 0, 0)) fail("munmap", 0, 0);
+        long fresh = allocate(frame);
+        long cost = cost_of_filling(fresh, frame, 2);
+        if (cost > frame / 4) fail("a mapping took back memory another member keeps", cost, available());
+        if (call(233, kept, given, 4, 0, 0, 0)) fail("madvise", 0, 0);
+        check(kept, given, 0, "given back");
+        cost = cost_of_filling(kept, given, 2);
+        if (cost > given / 4) fail("memory given back in place took back memory another member keeps", cost, available());
+        check(heap, cold, 7, "cold heap");
+        call(94, 0, 0, 0, 0, 0, 0);
+        for (;;) {}
+    }
+    int status = -1;
+    if (call(260, pid, (long)&status, 0, 0, 0, 0) != pid) fail("wait4", pid, 0);
+    if (status != 0) fail("the child failed", status, 0);
+    check(buffer, frame, 1, "the parent's buffer");
+    check(kept, given, 1, "the parent's buffer given back by its child");
+    say("memrecycle: ok\n");
+    call(94, 0, 0, 0, 0, 0, 0);
+    for (;;) {}
+}
+
 __attribute__((used, noreturn)) static void start(long *sp) {
     const long frame = 16 * MB, given = 8 * MB;
     long floor = 0;
@@ -139,6 +184,7 @@ __attribute__((used, noreturn)) static void start(long *sp) {
     floor *= MB;
     if (!floor) fail("no floor given", 0, 0);
     if (sp[0] > 2 && ((const char *)sp[3])[0] == 's') small_pieces();
+    if (sp[0] > 2 && ((const char *)sp[3])[0] == 'f') family(floor);
     if (sp[0] > 2) back_from_the_file();
     // Made while far from the limit: anonymous memory.
     long buffer = allocate(frame), reused = allocate(given);

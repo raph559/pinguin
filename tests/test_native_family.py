@@ -3,7 +3,7 @@ import os
 import subprocess
 import unittest
 
-from native_helpers import BUILD, QEMU, ROOT, SYSROOT, build, run_guest
+from native_helpers import BUILD, QEMU, ROOT, SYSROOT, TempRoot, build, run_guest
 
 FAMILY = {"PINGUIN_NATIVE_FAMILY": "1"}
 
@@ -25,6 +25,25 @@ class FamilyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build()
+
+    def test_a_member_unmapping_memory_another_keeps_gives_nothing_back(self):
+        # Under the floor (core/filemem.c), memory the guest gives back may come back in RAM for a new mapping. A
+        # family member that unmaps a buffer its parent keeps, or gives one back in place, gives nothing back: counting
+        # the pages of the live image there let its next mapping, and the memory given back, stay in RAM past the
+        # limit. Phone mode, in a root of its own.
+        temp = TempRoot()
+        try:
+            target = temp.path / "memrecycle"
+            target.write_bytes((BUILD / "guest/memrecycle").read_bytes())
+            target.chmod(0o755)
+            env = {**FAMILY, "PINGUIN_NATIVE_FILE_MEMORY": "", "PINGUIN_NATIVE_MEMORY_LIMIT_MB": "768",
+                   "PINGUIN_NATIVE_FILE_MEMORY_BELOW_MB": "256", "PINGUIN_NATIVE_PAGE_SIZE": "16384",
+                   "PINGUIN_NATIVE_EMULATE_LOW4G": "1"}
+            result = run_guest(["/memrecycle", "256", "family"], root=temp.path, host_env=env, timeout=300)
+        finally:
+            temp.cleanup()
+        self.assertEqual(result.stdout, b"memrecycle: ok\n", result.stdout + result.stderr[-3000:])
+        self.assertIn(b"go to a file while that lasts", result.stderr)
 
     def test_three_children_and_a_grandchild_answer_in_turn(self):
         # Each keeps its private memory, all see a shared page, timed waits end, a signal reaches a waiting child and

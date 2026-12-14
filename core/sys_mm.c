@@ -1108,7 +1108,8 @@ static void give_up(struct pinguin_proc *p, struct pinguin_proc *c, uint64_t sta
 
 // While new mappings go to the file (core/filemem.c), the private anonymous memory the guest gives back: the bytes
 // written in RAM, or the size kept in the file. A new mapping may take that much again in RAM instead of passing
-// through the file. Caller holds p->lock.
+// through the file. Not for a family member (core/family.c): what it unmaps another member may keep, and the live
+// image there may be another's. Caller holds p->lock.
 static void count_given_back(const struct pinguin_mapping *m, uint64_t s, uint64_t e) {
     // A reservation larger than the file's 256 MiB pieces is no buffer: not walked under the lock.
     if (e - s < (128u << 10) || e - s > (256u << 20) || m->inherited || m->pool || (m->flags & PINGUIN_MAP_SHARED) ||
@@ -1146,7 +1147,7 @@ int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
         if (m->inherited) continue;
         uint64_t s = down(m->start > in_s ? m->start : in_s), e = up(m->end < in_e ? m->end : in_e);
         if (overlaps_inherited(p, s, e)) continue;
-        if (!c) count_given_back(m, s, e);
+        if (!c && !p->family) count_given_back(m, s, e);
         give_up(p, c, s, e);
     }
     bool edge_first = lo != start, edge_last = hi != end && !(edge_first && end - page == start);
@@ -1685,8 +1686,11 @@ SYS(madvise) {
             // would leave too little under the limit (core/filemem.c). The guest uses it again in place, often within
             // frames, and in the file each first touch of a page would be a read through the file system. What the
             // file held is punched out either way.
+            // A family member's memory there may be another member's too (core/family.c), which keeps it: fresh
+            // pages add to the footprint as a new mapping does.
             bool backed = pinguin_filemem_backs(whole, whole_end - whole);
-            bool in_file = pinguin_filemem_wanted_in_place(whole_end - whole, backed) &&
+            bool in_file = (p->family ? backed || pinguin_filemem_wanted(whole_end - whole)
+                                      : pinguin_filemem_wanted_in_place(whole_end - whole, backed)) &&
                            pinguin_filemem_map(whole, whole_end - whole, host_prot(m->prot));
             if (!in_file && backed) pinguin_filemem_forget(whole, whole_end - whole);
             if (!in_file && mmap((void *)(uintptr_t)whole, whole_end - whole, host_prot(m->prot),
