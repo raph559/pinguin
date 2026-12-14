@@ -266,6 +266,19 @@ class X86Tests(unittest.TestCase):
                     self.assertIn("x86threadrounds32: ok", said, said[-3000:])
                     self.assertIn("rounds-exit=0", said, said[-3000:])
 
+    def test_a_32_bit_program_frees_a_large_block_in_one_call(self):
+        # glibc frees a large block with one munmap of its mapping, and FEX's 32-bit allocator made that one host munmap
+        # for each 4 KiB page: Tomb Raider spent 2.2 s of every 10 s in 475,000 of them. On the PC, freeing 256 pages
+        # took 31 times as long as freeing one; with one call (FEX d1b630eb5), twice as long.
+        said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/munmap32; echo munmap-exit=$?", b"munmap-exit=", timeout=120)
+        line = next((l for l in said.splitlines() if l.startswith("munmap32: 256 pages")), "")
+        print("\n" + line)
+        self.assertNotIn("FAIL", said, said[-3000:])
+        self.assertIn("munmap32: ok", said, said[-3000:])
+        times = re.search(r"(\d+) times as long", line)
+        self.assertTrue(times, said[-3000:])
+        self.assertLess(int(times[1]), 16, line)
+
     def test_a_32_bit_program_maps_a_large_file_shared(self):
         # Chromium maps icudtl.dat as base::MemoryMappedFile does: open, fstat64 for the size, then a read-only shared
         # mmap of all of it. Tomb Raider's CEF could not, in "Tomb Raider/bin", and aborted. Each word holds its offset.
