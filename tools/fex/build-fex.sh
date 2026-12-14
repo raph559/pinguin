@@ -88,7 +88,8 @@
 # moves an 80-bit value or the FPU state, and of which x87 is at least 5%, computes x87 in double; everything else keeps
 # 80 bits (b3e631354, X87ReducedPrecisionLibraries, on by default). The file is found whether it is executable or not
 # (cce1ca83b) and read only once a block of it with x87 instructions is compiled, up to its first 80-bit instruction
-# (bc2ad8758).
+# (bc2ad8758). A PAUSE whose loop reads memory next waits for that memory to change (an exclusive load and WFE) once
+# its spin has gone on for 20 microseconds, instead of spinning at full speed (318cf0513, SpinPauseWait).
 # A fork child compiles into a code buffer of its own, of the first size, and gives the one it took over from its
 # parent back to the host at its first compile (forkbuffer.patch): the host exchanged that buffer between them at every
 # switch of their memory, and kept it for the child: a fork of Garry's Mod's game kept the game's old 84 MiB.
@@ -99,7 +100,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=bc2ad8758589594ebde3cced61b84e865d22c0dd
+COMMIT=318cf0513ab1cf32908eb2ddf41bfbd63c82daf2
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
