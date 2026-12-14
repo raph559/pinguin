@@ -1,0 +1,125 @@
+// A game's frame loop under a simulated memory limit (core/filemem.c). Buffers made before the floor, a cold heap that
+// takes the app under it, then frames: a buffer freed and mapped again, another given back in place (madvise) and
+// written again. Both must stay anonymous memory (they cost what sysinfo reports free), while a mapping that adds to
+// the total still goes to the file. argv[1]: the floor in MB.
+static long call(long nr, long a, long b, long c, long d, long e, long f) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a;
+    register long x1 __asm__("x1") = b;
+    register long x2 __asm__("x2") = c;
+    register long x3 __asm__("x3") = d;
+    register long x4 __asm__("x4") = e;
+    register long x5 __asm__("x5") = f;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+    return x0;
+}
+
+#define MB (1l << 20)
+
+static void say(const char *text) {
+    long n = 0;
+    while (text[n]) n++;
+    call(64, 1, (long)text, n, 0, 0, 0);
+}
+
+static void say_number(long v) {
+    char text[24];
+    int n = sizeof(text);
+    text[--n] = 0;
+    text[--n] = ' ';
+    if (v < 0) v = -v;
+    do text[--n] = (char)('0' + v % 10); while ((v /= 10) && n > 1);
+    say(text + n);
+}
+
+static __attribute__((noreturn)) void fail(const char *why, long a, long b) {
+    say("memrecycle: ");
+    say(why);
+    say(": ");
+    say_number(a);
+    say_number(b);
+    say("\n");
+    call(94, 1, 0, 0, 0, 0, 0);
+    for (;;) {}
+}
+
+static long allocate(long bytes) {
+    long at = call(222, 0, bytes, 3, 0x22, -1, 0);  // mmap private anonymous
+    if (at < 0 && at > -4096) fail("mmap", bytes, at);
+    return at;
+}
+
+static long available(void) {
+    long info[32];
+    if (call(179, (long)info, 0, 0, 0, 0, 0)) fail("sysinfo", 0, 0);
+    return info[5];  // freeram: what the simulated limit leaves
+}
+
+static void nap(long ns) {
+    long delay[] = {0, ns};
+    call(101, (long)delay, 0, 0, 0, 0, 0);  // nanosleep
+}
+
+static void fill(long at, long bytes, char value) {
+    for (long i = 0; i < bytes; i += 4096) ((volatile char *)at)[i] = value;
+}
+
+static void check(long at, long bytes, char value, const char *what) {
+    for (long i = 0; i < bytes; i += 4096)
+        if (((volatile char *)at)[i] != value) fail(what, i, ((volatile char *)at)[i]);
+}
+
+__asm__(".global _start\n_start: mov x0, sp\n b start\n");
+
+__attribute__((used, noreturn)) static void start(long *sp) {
+    const long frame = 16 * MB, given = 8 * MB;
+    long floor = 0;
+    for (const char *c = sp[0] > 1 ? (const char *)sp[2] : "0"; *c >= '0' && *c <= '9'; c++) floor = floor * 10 + *c - '0';
+    floor *= MB;
+    if (!floor) fail("no floor given", 0, 0);
+    // Made while far from the limit: anonymous memory.
+    long buffer = allocate(frame), reused = allocate(given);
+    fill(buffer, frame, 1);
+    fill(reused, given, 1);
+    // A cold heap takes the app 48 MB under the floor in one mapping.
+    long cold = available() - (floor - 48 * MB);
+    if (cold <= 256 * MB) fail("too little left for the cold heap", available(), floor);
+    long heap = allocate(cold);
+    fill(heap, cold, 7);
+    if (available() >= floor) fail("still above the floor", available(), floor);
+    // Let the trend see the level hold: small mappings sample it.
+    for (int i = 0; i < 8; i++) {
+        long probe = allocate(256 << 10);
+        call(215, probe, 256 << 10, 0, 0, 0, 0);
+        nap(500000000);
+    }
+    for (char f = 2; f < 10; f++) {
+        // Freed and mapped again: the same memory, so the same cost.
+        if (call(215, buffer, frame, 0, 0, 0, 0)) fail("munmap", f, 0);
+        buffer = allocate(frame);
+        long before = available();
+        fill(buffer, frame, f);
+        long cost = before - available();
+        if (cost < frame * 3 / 4) fail("a buffer mapped again went to the file", f, cost);
+        check(buffer, frame, f, "buffer");
+        // Given back in place and written again.
+        if (call(233, reused, given, 4, 0, 0, 0)) fail("madvise", f, 0);
+        check(reused, given, 0, "given back");
+        before = available();
+        fill(reused, given, f);
+        cost = before - available();
+        if (cost < given * 3 / 4) fail("memory given back in place went to the file", f, cost);
+        nap(100000000);
+    }
+    // A mapping that adds to the total goes to the file: it costs nothing under the limit.
+    long more = allocate(frame);
+    long before = available();
+    fill(more, frame, 3);
+    long cost = before - available();
+    if (cost > frame / 4) fail("new memory stayed in RAM below the floor", cost, before);
+    check(heap, cold, 7, "cold heap");
+    if (available() <= 0) fail("over the limit", available(), 0);
+    say("memrecycle: ok\n");
+    call(94, 0, 0, 0, 0, 0, 0);
+    for (;;) {}
+}
