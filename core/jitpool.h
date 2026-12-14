@@ -62,7 +62,8 @@ bool pinguin_jit_return_site(uint64_t pc);
 long pinguin_jit_syscall(pinguin_ctx *ctx);
 // Gives back everything p was given (it ended, or replaced its image).
 void pinguin_jit_release_proc(struct pinguin_proc *p);
-// One line of counts for the periodic report, empty when the mode is off.
+// One line of counts for the periodic report, empty when the mode is off. It first gives back to the system the pages
+// of free chunks not given back yet (FEX may take and return none for the rest of a session).
 void pinguin_jit_report(char *out, size_t cap);
 // What FEX's compiler did since the last call, from the counters each FEX process registered (0x4d46(4, &stats)).
 void pinguin_jit_compiler_report(char *out, size_t cap);

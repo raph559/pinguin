@@ -19,8 +19,9 @@ int pinguin_host_jit_alias(size_t size, pinguin_jit_region *out);
 void pinguin_host_jit_flush(void *rx, size_t len);
 // Code memory left free gives its pages back to the system (core/jitpool.c). rw and rx are the two views of one range
 // of a region from the calls above (the same address when there is one view), len a multiple of the host's page.
-// pinguin_host_jit_can_discard says whether discards work there: 1 yes, 0 not yet (ask again later), -1 never; it may
-// try them on [rw, rw + len), which must be free, and writes what it found into why.
+// pinguin_host_jit_can_discard says whether to give free code memory back there: 1 yes, 0 not yet (ask again later),
+// -1 never; it may try on [rw, rw + len), which must be free, and writes what it found into why (on iOS, what its one
+// trial can and cannot show: host_darwin.c).
 int pinguin_host_jit_can_discard(void *rw, void *rx, size_t len, char *why, size_t cap);
 // The pages stop counting as the app's memory; what is written there next starts from zeros (on iOS, from zeros or
 // from what was there). 0 when done.

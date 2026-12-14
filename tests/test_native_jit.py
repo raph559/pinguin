@@ -56,6 +56,7 @@ class NativeJitTests(unittest.TestCase):
                 self.assertIsNotNone(free, output)
                 self.assertGreaterEqual(int(free.group(1)), 16, output)
                 self.assertEqual(int(free.group(2)), 0, output)
+                self.assertRegex(output, r"FEX code memory: .* faults; free chunks given back\n", output)
 
     def test_the_layer_names_a_host_address(self):
         # FEX's fault lines name the host library of a fault outside its own code through 0x4d46(7), in every mode.
