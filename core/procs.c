@@ -59,6 +59,28 @@ static int gpu_only, gpu_waiters;
 static pthread_mutex_t pause_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pause_cv = PTHREAD_COND_INITIALIZER;
 static int guest_paused;
+// The app's last pauses of the guest (CLOCK_MONOTONIC ns; end 0 while one lasts), under pause_lock: a stall report
+// leaves that time out (pinguin_paused_ns).
+static struct { uint64_t start, end; } pauses[8];
+static unsigned pause_count;
+
+static uint64_t monotonic_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+uint64_t pinguin_paused_ns(uint64_t since, uint64_t until) {
+    uint64_t total = 0;
+    pthread_mutex_lock(&pause_lock);
+    for (unsigned i = 0; i < 8 && i < pause_count; i++) {
+        uint64_t start = pauses[i].start, end = pauses[i].end ? pauses[i].end : until;
+        uint64_t lo = start > since ? start : since, hi = end < until ? end : until;
+        if (hi > lo) total += hi - lo;
+    }
+    pthread_mutex_unlock(&pause_lock);
+    return total;
+}
 
 int pinguin_native_is_paused(void) { return __atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE); }
 
@@ -125,12 +147,18 @@ void pinguin_native_set_paused(int paused) {
     pinguin_sound_pause(want);
     if (want) {
         pthread_mutex_lock(&pause_lock);
+        if (!__atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE)) {
+            unsigned slot = pause_count++ % 8;
+            pauses[slot].start = monotonic_ns();
+            pauses[slot].end = 0;
+        }
         __atomic_store_n(&guest_paused, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&pause_lock);
         pinguin_procs_for_each(request_exit_for_pause, NULL);
         pinguin_jit_kick_request();
     } else {
         pthread_mutex_lock(&pause_lock);
+        if (__atomic_load_n(&guest_paused, __ATOMIC_ACQUIRE) && pause_count) pauses[(pause_count - 1) % 8].end = monotonic_ns();
         __atomic_store_n(&guest_paused, 0, __ATOMIC_RELEASE);
         pthread_cond_broadcast(&pause_cv);
         pthread_mutex_unlock(&pause_lock);

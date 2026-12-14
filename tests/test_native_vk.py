@@ -210,6 +210,20 @@ class VulkanTests(unittest.TestCase):
                     self.assertIn("vkprobe: passed", output, output[-3000:])
                     self.assertLess(output.index("graphics work resumes"), output.index("filled 16384"))
 
+    def test_a_pause_of_the_app_is_no_frozen_frame(self):
+        # The app pauses the game while its menu is open: the frame waited for meanwhile was reported as a freeze of the
+        # game's (Tomb Raider, 3.5 s). The stall line now says the app paused it, and lists no threads.
+        with tempfile.TemporaryDirectory(prefix="pinguin-pause-") as tmp:
+            go = Path(tmp) / "pause"
+            said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("PINGUIN_VK_WSI", "xcb"), "--width",
+                              "300", "--height", "300"],
+                             host_env={"PINGUIN_TEST_PAUSE": "1500", "PINGUIN_TEST_PAUSE_WHEN": str(go)},
+                             drawn=go.touch, until="while the app paused the game")
+        match = re.search(r"stall: tid \d+ waited (\d+) ms for a frame, (\d+) ms of it while the app paused the game", said)
+        self.assertTrue(match, said[-3000:])
+        self.assertGreaterEqual(int(match[2]), 1200, match[0])
+        self.assertGreaterEqual(int(match[1]), int(match[2]), match[0])
+
     def test_vkcube_draws_in_a_window(self):
         said = self.draw(["/opt/pinguin/vk/vkcube", "--wsi", os.environ.get("PINGUIN_VK_WSI", "xcb"), "--width", "300",
                           "--height", "300"])
@@ -509,8 +523,9 @@ class VulkanTests(unittest.TestCase):
                 session.stdout.close()
         return b"".join(line for line in output if b"gldepth:" in line or b"vulkan:" in line).decode()
 
-    def draw(self, command):
-        """Runs `command` (environment settings, then a program) on an X screen until it has drawn in colour."""
+    def draw(self, command, host_env=None, drawn=None, until=None):
+        """Runs `command` (environment settings, then a program) on an X screen until it has drawn in colour, then calls
+        `drawn` and waits until the output holds `until`, when given."""
         library = BUILD / "librfb-host.so"
         subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-pthread", str(NATIVE / "ios/Engine/RFB.c"), "-o", str(library)],
                        check=True)
@@ -529,7 +544,7 @@ class VulkanTests(unittest.TestCase):
                  ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "PINGUIN_VK_STATS=1", *command]],
                 env=["DISPLAY=:0"],
                 options=["--wait-unix", "/tmp/.X11-unix/X0", "--export-unix", f"/tmp/screen={exported}"],
-                host_libs=ROOT, host_env=host_vulkan(tmp))
+                host_libs=ROOT, host_env={**host_vulkan(tmp), **(host_env or {})})
             reader = threading.Thread(target=lambda: output.extend(session.stdout), daemon=True)
             reader.start()
             try:
@@ -553,6 +568,12 @@ class VulkanTests(unittest.TestCase):
                 while not (latest[0] and colourful_pixels(latest[0]) > 200):
                     self.assertTrue(time.monotonic() < deadline and session.poll() is None,
                                     "nothing drawn: " + b"".join(output).decode(errors="replace")[-3000:])
+                    time.sleep(1)
+                if drawn:
+                    drawn()
+                while until and until.encode() not in b"".join(output):
+                    self.assertTrue(time.monotonic() < deadline and session.poll() is None,
+                                    "no " + until + ": " + b"".join(output).decode(errors="replace")[-3000:])
                     time.sleep(1)
                 if os.environ.get("PINGUIN_VK_FRAME"):
                     Path(os.environ["PINGUIN_VK_FRAME"]).write_bytes(latest[0])

@@ -74,6 +74,9 @@ static uint64_t self_cpu_us(void) {
 static void *test_pause(void *argument) {
     unsigned ms = (unsigned)(intptr_t)argument;
     usleep(100 * 1000);
+    // PINGUIN_TEST_PAUSE_WHEN=path: the pause starts once that file exists (a test makes it when the program draws).
+    const char *when = getenv("PINGUIN_TEST_PAUSE_WHEN");
+    for (int i = 0; when && i < 60000 && access(when, F_OK) != 0; i++) usleep(10 * 1000);
     pinguin_native_set_paused(1);
     usleep(100 * 1000);
     uint64_t c0 = self_cpu_us();
