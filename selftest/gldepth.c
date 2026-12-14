@@ -414,7 +414,7 @@ static int queries(void *display, XID window, unsigned width, unsigned height) {
 // depth in its fragment shader. zink must make the depth written in the pass visible to the shader that reads it, with
 // a barrier on the pass's command buffer: it ends the pass for it and starts it again (vk/host_vk.c,
 // pinguin_vk_split_report). It reads what the second square drew.
-static int splits(void *display, XID window) {
+static int splits(void *display, XID window, int samplers) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glClearColor, float, float, float, float);
     LOAD(gl, void, glClearDepth, double);
@@ -471,7 +471,7 @@ static int splits(void *display, XID window) {
         glDepthMask(0);
         glBindTexture(texture_2d, textures[1]);
         glUseProgram(program);
-        square(-0.5f, 0, 0);  // in front: draws the depth it reads, 0.5, in red
+        for (int k = 0; k < samplers; k++) square(-0.5f, 0, 0);  // in front: draws the depth it reads, 0.5, in red
         glBindTexture(texture_2d, 0);
         glDepthMask(1);
         if (frame == 119) glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
@@ -887,7 +887,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "dxt")) return dxt(argc > 2 && !strcmp(argv[2], "memory"));
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
-    if (argc > 1 && !strcmp(argv[1], "splits")) return splits(display, window);
+    if (argc > 1 && !strcmp(argv[1], "splits")) return splits(display, window, argc > 2 ? atoi(argv[2]) : 1);
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
     if (argc > 1 && !strcmp(argv[1], "keeps"))

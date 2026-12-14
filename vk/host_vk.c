@@ -1057,10 +1057,12 @@ static struct { struct barrier_sig sig; uint64_t count; } split_barriers[16];
 // Colour and depth attachment reads and writes, and non-coherent colour attachment reads.
 #define ATTACHMENT_ACCESS (0x80ull | 0x100 | 0x200 | 0x400 | 0x80000)
 
+static _Atomic uint64_t splits_depth_unwritten, splits_depth_unknown;
 static struct {
     uint64_t colour0, depth, attachments[9];
     uint32_t width, height, between, count;
     int ended, barrier_seen, elsewhere_seen;
+    int depth_known, wrote_depth;  // whether its draws' depth writes were seen, and whether any wrote depth
     void *cb;
     struct barrier_sig barrier;    // the first after the pass ended, on its command buffer
     struct barrier_sig elsewhere;  // the first after the pass ended, on another command buffer
@@ -1112,6 +1114,11 @@ static void note_split_locked(void) {
                                                                     : SPLIT_OTHER;
     atomic_fetch_add(&splits[kind], 1);
     if (last_pass.barrier_seen && b->src_access & WRITE_ACCESS) atomic_fetch_add(&splits_after_write, 1);
+    // A depth written by fragment tests made readable to shaders: was it written since the pass before began?
+    if (last_pass.barrier_seen && b->src_stage & 0x300 && b->dst_access & SHADER_ACCESS) {
+        if (!last_pass.depth_known) atomic_fetch_add(&splits_depth_unknown, 1);
+        else if (!last_pass.wrote_depth) atomic_fetch_add(&splits_depth_unwritten, 1);
+    }
     if (!last_pass.barrier_seen) b = &last_pass.elsewhere;
     if (!last_pass.barrier_seen && !last_pass.elsewhere_seen) return;
     int slot = 0;
@@ -1145,8 +1152,104 @@ static void note_pass_start_locked(void *cb, const struct rendering_info *info, 
     memcpy(last_pass.attachments, images, last_pass.count * sizeof(*images));
 }
 
-static void note_pass_end(void) {
+// ---- Whether a pass wrote depth (pinguin_vk_split_report) ----
+// zink turns depth writes on and off with vkCmdSetDepthWriteEnable (extended dynamic state). A pass whose draws all had
+// them off left the depth as the barrier before it had made it readable: a barrier after it that makes the depth
+// readable to shaders again, ending the pass for it, had nothing new to show them (zink marks the depth written at
+// each pass it starts again, whatever its draws do). Per command buffer, by slot: one that shares its slot is not
+// known. Atomics, as any recording thread draws.
+static struct depth_track { _Atomic(void *) cb; _Atomic int write_on, known, wrote; } depth_track[256];
+
+static struct depth_track *depth_of(void *cb) { return &depth_track[slot_of((uint64_t)(uintptr_t)cb, 8)]; }
+
+static void depth_write_set(void *cb, uint32_t enable) {
+    struct depth_track *d = depth_of(cb);
+    if (atomic_load_explicit(&d->cb, memory_order_relaxed) != cb) {
+        atomic_store_explicit(&d->cb, cb, memory_order_relaxed);
+        atomic_store_explicit(&d->wrote, 0, memory_order_relaxed);
+    }
+    atomic_store_explicit(&d->write_on, enable != 0, memory_order_relaxed);
+    atomic_store_explicit(&d->known, 1, memory_order_relaxed);
+}
+
+static void depth_drawn(void *cb) {
+    struct depth_track *d = depth_of(cb);
+    if (atomic_load_explicit(&d->cb, memory_order_relaxed) == cb && atomic_load_explicit(&d->write_on, memory_order_relaxed))
+        atomic_store_explicit(&d->wrote, 1, memory_order_relaxed);
+}
+
+// At a pass's start: nothing written in it yet. Caller holds pass_lock.
+static void depth_pass_start_locked(void *cb) {
+    struct depth_track *d = depth_of(cb);
+    if (atomic_load_explicit(&d->cb, memory_order_relaxed) == cb) atomic_store_explicit(&d->wrote, 0, memory_order_relaxed);
+}
+
+typedef void (*depth_write_function)(void *, uint32_t);
+static depth_write_function set_depth_write, set_depth_write_ext;
+static void host_set_depth_write(void *cb, uint32_t enable) {
+    depth_write_set(cb, enable);
+    set_depth_write(cb, enable);
+}
+static void host_set_depth_write_ext(void *cb, uint32_t enable) {
+    depth_write_set(cb, enable);
+    set_depth_write_ext(cb, enable);
+}
+
+// The draws zink makes, each noting whether its pass wrote depth.
+typedef void (*draw_function)(void *, uint32_t, uint32_t, uint32_t, uint32_t);
+typedef void (*draw_indexed_function)(void *, uint32_t, uint32_t, uint32_t, int32_t, uint32_t);
+typedef void (*draw_indirect_function)(void *, uint64_t, uint64_t, uint32_t, uint32_t);
+typedef void (*draw_count_function)(void *, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t);
+typedef void (*draw_multi_function)(void *, uint32_t, const void *, uint32_t, uint32_t, uint32_t);
+typedef void (*draw_multi_indexed_function)(void *, uint32_t, const void *, uint32_t, uint32_t, uint32_t, const void *);
+static draw_function draw;
+static draw_indexed_function draw_indexed;
+static draw_indirect_function draw_indirect, draw_indexed_indirect;
+static draw_count_function draw_indirect_count, draw_indexed_indirect_count;
+static draw_multi_function draw_multi;
+static draw_multi_indexed_function draw_multi_indexed;
+static void host_draw(void *cb, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    depth_drawn(cb);
+    draw(cb, a, b, c, d);
+}
+static void host_draw_indexed(void *cb, uint32_t a, uint32_t b, uint32_t c, int32_t d, uint32_t e) {
+    depth_drawn(cb);
+    draw_indexed(cb, a, b, c, d, e);
+}
+static void host_draw_indirect(void *cb, uint64_t buffer, uint64_t offset, uint32_t count, uint32_t stride) {
+    depth_drawn(cb);
+    draw_indirect(cb, buffer, offset, count, stride);
+}
+static void host_draw_indexed_indirect(void *cb, uint64_t buffer, uint64_t offset, uint32_t count, uint32_t stride) {
+    depth_drawn(cb);
+    draw_indexed_indirect(cb, buffer, offset, count, stride);
+}
+static void host_draw_indirect_count(void *cb, uint64_t buffer, uint64_t offset, uint64_t counts, uint64_t at,
+                                     uint32_t most, uint32_t stride) {
+    depth_drawn(cb);
+    draw_indirect_count(cb, buffer, offset, counts, at, most, stride);
+}
+static void host_draw_indexed_indirect_count(void *cb, uint64_t buffer, uint64_t offset, uint64_t counts, uint64_t at,
+                                             uint32_t most, uint32_t stride) {
+    depth_drawn(cb);
+    draw_indexed_indirect_count(cb, buffer, offset, counts, at, most, stride);
+}
+static void host_draw_multi(void *cb, uint32_t n, const void *draws, uint32_t instances, uint32_t first, uint32_t stride) {
+    depth_drawn(cb);
+    draw_multi(cb, n, draws, instances, first, stride);
+}
+static void host_draw_multi_indexed(void *cb, uint32_t n, const void *draws, uint32_t instances, uint32_t first,
+                                    uint32_t stride, const void *offset) {
+    depth_drawn(cb);
+    draw_multi_indexed(cb, n, draws, instances, first, stride, offset);
+}
+
+static void note_pass_end(void *cb) {
     pthread_mutex_lock(&pass_lock);
+    struct depth_track *d = depth_of(cb);
+    bool mine = atomic_load_explicit(&d->cb, memory_order_relaxed) == cb;
+    last_pass.depth_known = mine && atomic_load_explicit(&d->known, memory_order_relaxed);
+    last_pass.wrote_depth = mine && atomic_load_explicit(&d->wrote, memory_order_relaxed);
     last_pass.ended = 1;
     last_pass.between = 0, last_pass.barrier_seen = last_pass.elsewhere_seen = 0;
     pthread_mutex_unlock(&pass_lock);
@@ -1367,6 +1470,7 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
     trace_add(T_PASS, (uint64_t)command_buffer, colour0, depth_image, ops, info->width, info->height | info->colors << 16);
     drawing_starts(command_buffer, info);
     note_pass_start_locked(command_buffer, info, colour0, depth_image, images, count, loads);
+    depth_pass_start_locked(command_buffer);
     dump_note_pass(command_buffer, info);
     pthread_mutex_unlock(&pass_lock);
     return out;
@@ -2438,7 +2542,7 @@ static void host_end_rendering(void *cb) {
     drawing_ends(cb);
     pthread_mutex_unlock(&pass_lock);
     end_rendering(cb);
-    note_pass_end();
+    note_pass_end(cb);
     if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) == DUMP_RECORDING) {
         pthread_mutex_lock(&pass_lock);
         dump_after_pass(cb);
@@ -2452,7 +2556,7 @@ static void host_end_rendering_khr(void *cb) {
     drawing_ends(cb);
     pthread_mutex_unlock(&pass_lock);
     end_rendering_khr(cb);
-    note_pass_end();
+    note_pass_end(cb);
     if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) == DUMP_RECORDING) {
         pthread_mutex_lock(&pass_lock);
         dump_after_pass(cb);
@@ -2647,6 +2751,17 @@ static void *gated(const char *name, void *function) {
     WRAP("vkCmdResolveImage", resolve_image, copy_image_function, host_resolve_image);
     WRAP("vkCmdBlitImage", blit_image, blit_function, host_blit_image);
     WRAP("vkCmdSetViewport", set_viewport, viewport_function, host_set_viewport);
+    WRAP("vkCmdSetDepthWriteEnable", set_depth_write, depth_write_function, host_set_depth_write);
+    WRAP("vkCmdSetDepthWriteEnableEXT", set_depth_write_ext, depth_write_function, host_set_depth_write_ext);
+    WRAP("vkCmdDraw", draw, draw_function, host_draw);
+    WRAP("vkCmdDrawIndexed", draw_indexed, draw_indexed_function, host_draw_indexed);
+    WRAP("vkCmdDrawIndirect", draw_indirect, draw_indirect_function, host_draw_indirect);
+    WRAP("vkCmdDrawIndexedIndirect", draw_indexed_indirect, draw_indirect_function, host_draw_indexed_indirect);
+    WRAP("vkCmdDrawIndirectCount", draw_indirect_count, draw_count_function, host_draw_indirect_count);
+    WRAP("vkCmdDrawIndexedIndirectCount", draw_indexed_indirect_count, draw_count_function,
+         host_draw_indexed_indirect_count);
+    WRAP("vkCmdDrawMultiEXT", draw_multi, draw_multi_function, host_draw_multi);
+    WRAP("vkCmdDrawMultiIndexedEXT", draw_multi_indexed, draw_multi_indexed_function, host_draw_multi_indexed);
     WRAP("vkCmdSetViewportWithCount", set_viewport_with_count, viewport_count_function, host_set_viewport_with_count);
     WRAP("vkCmdSetViewportWithCountEXT", set_viewport_with_count_ext, viewport_count_function,
          host_set_viewport_with_count_ext);
@@ -2873,6 +2988,7 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
 void pinguin_vk_split_report(char *out, size_t cap, double seconds) {
     static const char *const kinds[] = {"memory", "buffer", "image", "own image", "execution"};
     uint64_t by[SPLIT_KINDS], all = 0, counts[4], after_write = atomic_exchange(&splits_after_write, 0);
+    uint64_t unwritten = atomic_exchange(&splits_depth_unwritten, 0), unknown = atomic_exchange(&splits_depth_unknown, 0);
     struct barrier_sig top[4];
     int found = 0;
     for (int k = 0; k < SPLIT_KINDS; k++) all += by[k] = atomic_exchange(&splits[k], 0);
@@ -2895,10 +3011,12 @@ void pinguin_vk_split_report(char *out, size_t cap, double seconds) {
                                           "first barrier on the pass's command buffer after it ended: none %.0f, a "
                                           "layout change %.0f, on an attachment of the pass %.0f, for shaders %.0f, "
                                           "for attachments %.0f, for vertex input %.0f, for a transfer %.0f, other "
-                                          "%.0f; of them after a write %.0f",
+                                          "%.0f; of them after a write %.0f; depth made readable after a pass "
+                                          "that wrote none %.0f (not known %.0f)",
                                 all / s, by[SPLIT_ELSEWHERE] / s, by[SPLIT_LAYOUT] / s, by[SPLIT_OWN] / s,
                                 by[SPLIT_SHADERS] / s, by[SPLIT_ATTACHMENTS] / s, by[SPLIT_VERTEX] / s,
-                                by[SPLIT_TRANSFER] / s, by[SPLIT_OTHER] / s, after_write / s);
+                                by[SPLIT_TRANSFER] / s, by[SPLIT_OTHER] / s, after_write / s, unwritten / s,
+                                unknown / s);
     for (int i = 0; i < found && n + 200 < cap; i++) {  // an entry takes at most 180
         const struct barrier_sig *b = &top[i];
         n += (size_t)snprintf(out + n, cap - n, "%s %s%s 0x%llx/0x%llx>0x%llx/0x%llx",
