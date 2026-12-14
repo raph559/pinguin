@@ -25,7 +25,7 @@ STEAM_TOOLS := $(BUILD)/steam/renice
 .PHONY: all check guests gl vk steam clean
 all: $(BUILD)/pinguin-linux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork \
      $(BUILD)/selftest/famtest $(BUILD)/selftest/chain-zygote $(BUILD)/selftest/famprot $(BUILD)/selftest/famreuse \
-     $(BUILD)/selftest/famcode $(BUILD)/selftest/fampool
+     $(BUILD)/selftest/famcode $(BUILD)/selftest/fampool $(BUILD)/selftest/forkbusy
 
 $(BUILD)/%.o: %.c $(wildcard core/*.h host/*.h include/*.h)
 	@mkdir -p $(dir $@)
@@ -88,6 +88,11 @@ $(BUILD)/selftest/famcode: selftest/famcode.c
 $(BUILD)/selftest/fampool: selftest/fampool.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $<
+
+# Threads busy in their own code while their process forks (tests/test_native_threads.py).
+$(BUILD)/selftest/forkbusy: selftest/forkbusy.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -pthread -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $<
 
 $(BUILD)/selftest/chain-zygote: selftest/chain_zygote.c
 	@mkdir -p $(dir $@)

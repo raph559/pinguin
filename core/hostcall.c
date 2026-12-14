@@ -211,7 +211,9 @@ long pinguin_hostcall(pinguin_ctx *ctx) {
     bool tracked = hooks && index < hooks->count && hooks->tracked[index];
     if (tracked && hooks->before) hooks->before(ctx->thread->proc, index, frame.x);
     uint64_t began = now_ns();
+    __atomic_add_fetch(&ctx->thread->in_hostcall, 1, __ATOMIC_ACQ_REL);
     pinguin_hostcall_invoke(calls[index].fn, &frame, ret);
+    __atomic_sub_fetch(&ctx->thread->in_hostcall, 1, __ATOMIC_ACQ_REL);
     if (tracked && hooks->complete) hooks->complete(ctx->thread->proc, index, ctx->x, ret[0]);
     if (index < TIMED) {
         uint64_t took = now_ns() - began;

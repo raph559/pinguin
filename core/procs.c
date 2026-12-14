@@ -240,10 +240,21 @@ void pinguin_thread_running(int delta) { atomic_fetch_add(&running_threads, delt
 
 static uint64_t now_ns(void);
 
+// PINGUIN_NATIVE_TEST_SLOW_PARK=<ms>: each thread takes that long to stop for a fork, as under heavy load (tests).
+static unsigned slow_park_ms(void) {
+    static int ms = -1;
+    if (ms < 0) {
+        const char *e = getenv("PINGUIN_NATIVE_TEST_SLOW_PARK");
+        ms = e ? atoi(e) : 0;
+    }
+    return (unsigned)ms;
+}
+
 void pinguin_proc_park(pinguin_ctx *ctx) {
     struct pinguin_thread *t = ctx->thread;
     struct pinguin_proc *p = t->proc;
     if (__atomic_load_n(&p->freezing, __ATOMIC_ACQUIRE)) {
+        if (slow_park_ms() && __atomic_load_n(&p->freezer, __ATOMIC_ACQUIRE) != t) usleep(slow_park_ms() * 1000u);
         pthread_mutex_lock(&p->lock);
         // A thread of a process in a fork reply turn runs while the turn lasts, and parks between turns and while a
         // sibling forked in the turn runs on the same pages.
@@ -278,16 +289,44 @@ static bool freeze_others(pinguin_ctx *ctx) {
     __atomic_store_n(&p->freezing, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&p->lock);
     pinguin_request_exits(p);
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += 2;
     pthread_mutex_lock(&p->lock);
-    // A thread in an unsliced host call might never reach a safe point.
-    while (p->parked < p->nthreads - 1 && !p->exiting)
-        if (pthread_cond_timedwait(&p->ended_cv, &p->lock, &until)) break;
+    // Threads stop at their next safe point, one in a host call when the call returns. Under load that took more
+    // than the 2 s the fork waited ("fork: 1 of 6 other threads stopped", and the program's fork failed). It now
+    // waits while threads still stop, or while one not in a host call has yet to reach its safe point. It gives up
+    // after 2 s in which none stopped when every one left is in a host call, as an unsliced one may wait for what
+    // only the fork's child would do, and after 30 s in any case.
+    uint64_t began = now_ns(), moved = began;
+    int seen = p->parked, in_calls = 0;
+    while (p->parked < p->nthreads - 1 && !p->exiting) {
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 200 * 1000000L;
+        if (until.tv_nsec >= 1000000000L) until.tv_sec++, until.tv_nsec -= 1000000000L;
+        pthread_cond_timedwait(&p->ended_cv, &p->lock, &until);
+        uint64_t now = now_ns();
+        if (p->parked != seen) {
+            seen = p->parked;
+            moved = now;
+            continue;
+        }
+        if (now - began > 30000000000ull) break;
+        if (now - moved < 2000000000ull) continue;
+        bool in_guest = false;
+        in_calls = 0;
+        for (struct pinguin_thread *o = p->threads; o; o = o->next) {
+            if (o == ctx->thread || o->parked) continue;
+            if (__atomic_load_n(&o->in_hostcall, __ATOMIC_ACQUIRE)) in_calls++;
+            else in_guest = true;
+        }
+        if (!in_guest) break;
+    }
     bool stopped = p->parked == p->nthreads - 1 && !p->exiting;
+    uint64_t took_ms = (now_ns() - began) / 1000000;
+    if (stopped && took_ms >= 2000)
+        pinguin_log(p, "fork: the %d other threads took %llu ms to stop", p->nthreads - 1, (unsigned long long)took_ms);
     if (!stopped) {
-        pinguin_log(p, "fork: %d of %d other threads stopped", p->parked, p->nthreads - 1);
+        pinguin_log(p, "fork: %d of %d other threads stopped in %llu ms, %d left in host calls", p->parked,
+                    p->nthreads - 1, (unsigned long long)took_ms, in_calls);
         __atomic_store_n(&p->freezing, 0, __ATOMIC_RELEASE);
         p->freezer = NULL;
         pthread_cond_broadcast(&p->ended_cv);

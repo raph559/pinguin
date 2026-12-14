@@ -243,6 +243,7 @@ struct pinguin_thread {
     uint32_t sys_calls[512];
     uint64_t sys_ns[512];
     bool parked;           // stopped while its process forks
+    int in_hostcall;       // host calls it is in (core/hostcall.c): it stops for a fork only when they return
     uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list
     char name[16];          // prctl(PR_SET_NAME): Java names its threads ("Server thread")
     uint64_t cpu_ns_seen;   // its host thread's processor time at the last pinguin_native_thread_report
