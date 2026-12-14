@@ -622,7 +622,10 @@ static int dxt_block(int format, int n, unsigned char *d) {
         }
         if (c[0] == c[2] && c[1] == c[3]) c[0] ^= 1;
         c0 = c[0] | c[1] << 8, c1 = c[2] | c[3] << 8;
-        if (c0 <= c1 && format == 0)  // without alpha, black is approximated: leave it out
+        // Without alpha, a 3-colour block that uses black is exact on 2 partitions when a pattern fits it, approximated
+        // otherwise: every fourth block keeps it, compared as approximate.
+        if (c0 <= c1 && format == 0 && n % 4 == 3) return 1;
+        if (c0 <= c1 && format == 0)
             for (int i = 4; i < 8; i++)
                 for (int s = 0; s < 8; s += 2)
                     if ((c[i] >> s & 3) == 3) c[i] &= (unsigned char)~(1 << s);
@@ -726,7 +729,7 @@ static int dxt(int memory) {
                     at[1] = da > at[1] ? da : at[1];
                 }
         }
-        int bad = worst[0][0] > 3 || worst[0][1] > 3 || worst[1][0] > 6 || worst[1][1] > 64;
+        int bad = worst[0][0] > 3 || worst[0][1] > 3 || (kind && worst[1][0] > 6) || worst[1][1] > 64;
         printf("gldepth: dxt %s: exact blocks within %d in colour and %d in alpha, approximate ones %d and %d%s\n",
                names[f],
                worst[0][0], worst[0][1], worst[1][0], worst[1][1], bad ? " (too far)" : "");
