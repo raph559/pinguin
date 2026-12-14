@@ -14,6 +14,12 @@
 // screen grows (xrandr), it makes its window as large as the screen again, as a window manager does with a full-screen
 // window, and goes on drawing at the first size, as a game that keeps its resolution does. "keeps follow" draws at the
 // window's size instead. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames after the window grew.
+// With "dxt" it uploads DXT1 (with and without alpha), DXT3, DXT5 and sRGB DXT5 textures with their mip levels (the
+// sRGB one drawn into an sRGB framebuffer, so that what is read is the encoded value again), draws each level
+// texel for texel and compares what it reads with its own decoding of the blocks: within 3 of 255 for every block a
+// GPU without BC keeps exactly as ASTC 4x4, and within 6 in colour and 64 in alpha for the DXT5 blocks whose colour
+// and alpha both vary. "dxt memory" then uploads 16 DXT5 textures of 1024x1024 more and waits 11 s, for the host's
+// report of live device memory and Mesa's of what it did with the DXT textures.
 // Built without OpenGL or X headers, which the build does not have; the libraries are opened at run time.
 #include <dlfcn.h>
 #include <pthread.h>
@@ -561,6 +567,202 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
     return !grown_at;
 }
 
+// A DXT block's texels as a decoder gives them: colours 0, 1, 1/3, 2/3 of the way (or 0, 1, 1/2 and black when the
+// first colour is not the greater, for DXT1), alpha from DXT3's 4 bits or DXT5's 8 or 6 levels.
+static void dxt_decode(int format, const unsigned char *d, unsigned char out[16][4]) {
+    const unsigned char *c = format >= 2 ? d + 8 : d;
+    unsigned c0 = c[0] | c[1] << 8, c1 = c[2] | c[3] << 8;
+    int a[3] = {(c0 >> 11) << 3 | c0 >> 13, (c0 >> 5 & 63) << 2 | (c0 >> 9 & 3),
+                (c0 & 31) << 3 | (c0 >> 2 & 7)};
+    int b[3] = {(c1 >> 11) << 3 | c1 >> 13, (c1 >> 5 & 63) << 2 | (c1 >> 9 & 3),
+                (c1 & 31) << 3 | (c1 >> 2 & 7)};
+    int p[4][4];
+    for (int k = 0; k < 3; k++) {
+        p[0][k] = a[k], p[1][k] = b[k];
+        if (format >= 2 || c0 > c1)
+            p[2][k] = (2 * a[k] + b[k]) / 3, p[3][k] = (a[k] + 2 * b[k]) / 3;
+        else
+            p[2][k] = (a[k] + b[k]) / 2, p[3][k] = 0;
+    }
+    p[0][3] = p[1][3] = p[2][3] = p[3][3] = 255;
+    if (format == 1 && c0 <= c1) p[3][3] = 0;
+    unsigned indices = c[4] | c[5] << 8 | c[6] << 16 | (unsigned)c[7] << 24;
+    for (int i = 0; i < 16; i++)
+        for (int k = 0; k < 4; k++) out[i][k] = (unsigned char)p[indices >> (2 * i) & 3][k];
+    if (format == 2)
+        for (int i = 0; i < 16; i++) out[i][3] = (unsigned char)((d[i / 2] >> (4 * (i & 1)) & 15) * 17);
+    if (format == 3) {
+        unsigned a0 = d[0], a1 = d[1], level[8] = {a0, a1};
+        for (unsigned k = 2; k < 8; k++)
+            level[k] = a0 > a1 ? ((8 - k) * a0 + (k - 1) * a1) / 7
+                       : k < 6 ? ((6 - k) * a0 + (k - 1) * a1) / 5 : k == 6 ? 0 : 255;
+        unsigned long long bits = 0;
+        for (int i = 0; i < 6; i++) bits |= (unsigned long long)d[2 + i] << (8 * i);
+        for (int i = 0; i < 16; i++) out[i][3] = (unsigned char)level[bits >> (3 * i) & 7];
+    }
+}
+
+static unsigned dxt_random(void) {
+    static unsigned state = 12345;
+    state = state * 1103515245u + 12345u;
+    return state >> 8;
+}
+
+// Block n of a texture: for DXT1, 4 colours, or 3 without black (with alpha: with transparent texels too); for DXT3
+// and DXT5, one alpha, or one colour (DXT5: 8 alpha levels), and every eighth DXT5 block with both varying.
+static int dxt_block(int format, int n, unsigned char *d) {
+    for (int i = 0; i < 16; i++) d[i] = (unsigned char)dxt_random();
+    unsigned char *c = format >= 2 ? d + 8 : d;
+    unsigned c0 = c[0] | c[1] << 8, c1 = c[2] | c[3] << 8;
+    if (format <= 1) {
+        int four = n % 2 == 0;
+        if (four != (c0 > c1)) {
+            unsigned char t0 = c[0], t1 = c[1];
+            c[0] = c[2], c[1] = c[3], c[2] = t0, c[3] = t1;
+        }
+        if (c[0] == c[2] && c[1] == c[3]) c[0] ^= 1;
+        c0 = c[0] | c[1] << 8, c1 = c[2] | c[3] << 8;
+        if (c0 <= c1 && format == 0)  // without alpha, black is approximated: leave it out
+            for (int i = 4; i < 8; i++)
+                for (int s = 0; s < 8; s += 2)
+                    if ((c[i] >> s & 3) == 3) c[i] &= (unsigned char)~(1 << s);
+        return 0;
+    }
+    int both = format == 3 && n % 8 == 7;
+    if (both) return 1;
+    if (n % 2 == 0) {  // one alpha
+        if (format == 2) { unsigned char v = (unsigned char)(dxt_random() & 15); memset(d, v | v << 4, 8); }
+        else { memset(d + 2, 0, 6); }
+    } else {  // one colour, and for DXT5 8 alpha levels
+        unsigned all = (c[4] & 3) * 0x55555555u;
+        for (int i = 0; i < 4; i++) c[4 + i] = (unsigned char)(all >> (8 * i));
+        if (format == 2) return 1;  // DXT3 alpha on 4 levels: approximate too
+        if (d[0] <= d[1]) { unsigned char t = d[0]; d[0] = d[1], d[1] = t; if (d[0] == d[1]) d[0]++; }
+    }
+    return 0;
+}
+
+static int dxt(int memory) {
+    LOAD(gl, void, glGenTextures, int, unsigned *);
+    LOAD(gl, void, glBindTexture, unsigned, unsigned);
+    LOAD(gl, void, glTexParameteri, unsigned, unsigned, int);
+    LOAD(gl, void, glTexEnvi, unsigned, unsigned, int);
+    LOAD(gl, void, glEnable, unsigned);
+    LOAD(gl, void, glDisable, unsigned);
+    LOAD(gl, void, glCompressedTexImage2D, unsigned, int, unsigned, int, int, int, int, const void *);
+    LOAD(gl, void, glGenFramebuffers, int, unsigned *);
+    LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
+    LOAD(gl, void, glGenRenderbuffers, int, unsigned *);
+    LOAD(gl, void, glBindRenderbuffer, unsigned, unsigned);
+    LOAD(gl, void, glRenderbufferStorage, unsigned, unsigned, int, int);
+    LOAD(gl, void, glFramebufferRenderbuffer, unsigned, unsigned, unsigned, unsigned);
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glBegin, unsigned);
+    LOAD(gl, void, glEnd, void);
+    LOAD(gl, void, glTexCoord2f, float, float);
+    LOAD(gl, void, glVertex2f, float, float);
+    LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
+    LOAD(gl, void, glFinish, void);
+    LOAD(gl, unsigned, glGetError, void);
+    enum { texture = 0x0DE1, nearest = 0x2600, side = 64, levels = 7 };
+    static const unsigned formats[5] = {0x83F0, 0x83F1, 0x83F2, 0x83F3, 0x8C4F};
+    static const char *names[5] = {"DXT1", "DXT1 with alpha", "DXT3", "DXT5", "sRGB DXT5"};
+    unsigned framebuffers[2], colours[2];
+    glGenFramebuffers(2, framebuffers);
+    glGenRenderbuffers(2, colours);
+    for (int i = 0; i < 2; i++) {
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[i]);
+        glBindRenderbuffer(GL_RENDERBUFFER, colours[i]);
+        glRenderbufferStorage(GL_RENDERBUFFER, i ? 0x8C43 /* GL_SRGB8_ALPHA8 */ : GL_RGBA8, side, side);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colours[i]);
+    }
+    glEnable(texture);
+    glDisable(0x0BE2 /* GL_BLEND */);
+    glTexEnvi(0x2300 /* GL_TEXTURE_ENV */, 0x2200 /* MODE */, 0x1E01 /* GL_REPLACE */);
+    int failed = 0;
+    for (int f = 0; f < 5; f++) {
+        int kind = f == 4 ? 3 : f, srgb = f == 4;
+        unsigned name, size = kind <= 1 ? 8 : 16;
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[srgb]);
+        if (srgb) glEnable(0x8DB9 /* GL_FRAMEBUFFER_SRGB */);
+        glGenTextures(1, &name);
+        glBindTexture(texture, name);
+        glTexParameteri(texture, 0x2801, nearest);
+        glTexParameteri(texture, 0x2800, nearest);
+        static unsigned char data[levels][side / 4 * side / 4][16];
+        static unsigned char approximate[levels][side / 4 * side / 4];
+        for (int l = 0; l < levels; l++) {
+            int w = side >> l, blocks = (w + 3) / 4;
+            for (int n = 0; n < blocks * blocks; n++) approximate[l][n] = (unsigned char)dxt_block(kind, n, data[l][n]);
+            unsigned char packed[side / 4 * side / 4 * 16];
+            for (int n = 0; n < blocks * blocks; n++) memcpy(packed + n * size, data[l][n], size);
+            glCompressedTexImage2D(texture, l, formats[f], w, w, 0, blocks * blocks * (int)size, packed);
+        }
+        int worst[2][2] = {{0, 0}, {0, 0}};  // exact blocks, approximate ones: colour, alpha
+        for (int l = 0; l < levels; l++) {
+            int w = side >> l, blocks = (w + 3) / 4;
+            glTexParameteri(texture, 0x813C /* BASE_LEVEL */, l);
+            glTexParameteri(texture, 0x813D /* MAX_LEVEL */, l);
+            glViewport(0, 0, w, w);
+            glBegin(GL_QUADS);
+            glTexCoord2f(0, 0), glVertex2f(-1, -1);
+            glTexCoord2f(1, 0), glVertex2f(1, -1);
+            glTexCoord2f(1, 1), glVertex2f(1, 1);
+            glTexCoord2f(0, 1), glVertex2f(-1, 1);
+            glEnd();
+            static unsigned char pixels[side * side][4];  // w rows of w
+            glReadPixels(0, 0, w, w, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            for (int y = 0; y < w; y++)
+                for (int x = 0; x < w; x++) {
+                    int n = y / 4 * blocks + x / 4;
+                    unsigned char texels[16][4];
+                    dxt_decode(kind, data[l][n], texels);
+                    const unsigned char *e = texels[y % 4 * 4 + x % 4], *g = pixels[y * w + x];
+                    int dc = 0, da = abs(g[3] - e[3]);
+                    if (e[3])  // a transparent texel's colour does not matter
+                        for (int k = 0; k < 3; k++) dc = abs(g[k] - e[k]) > dc ? abs(g[k] - e[k]) : dc;
+                    int *at = worst[approximate[l][n]];
+                    at[0] = dc > at[0] ? dc : at[0];
+                    at[1] = da > at[1] ? da : at[1];
+                }
+        }
+        int bad = worst[0][0] > 3 || worst[0][1] > 3 || worst[1][0] > 6 || worst[1][1] > 64;
+        printf("gldepth: dxt %s: exact blocks within %d in colour and %d in alpha, approximate ones %d and %d%s\n",
+               names[f],
+               worst[0][0], worst[0][1], worst[1][0], worst[1][1], bad ? " (too far)" : "");
+        failed |= bad;
+        if (srgb) glDisable(0x8DB9);
+    }
+    unsigned error = glGetError();
+    if (error) printf("gldepth: dxt error 0x%x\n", error), failed = 1;
+    if (memory) {
+        // 16 MiB of DXT5: 64 MiB unpacked, 16 MiB as ASTC 4x4.
+        enum { big = 1024 };
+        unsigned char *blocks = malloc(big * big);
+        for (int i = 0; i < big * big; i++) blocks[i] = (unsigned char)dxt_random();
+        unsigned names16[16];
+        glGenTextures(16, names16);
+        for (int i = 0; i < 16; i++) {
+            glBindTexture(texture, names16[i]);
+            glCompressedTexImage2D(texture, 0, 0x83F3, big, big, 0, big * big, blocks);
+        }
+        glFinish();
+        free(blocks);
+        puts("gldepth: dxt memory uploaded");
+        fflush(stdout);
+        // The host reports live device memory meanwhile; Mesa reports its totals at the first upload 10 s on.
+        sleep(11);
+        unsigned last;
+        unsigned char one[16] = {0};
+        glGenTextures(1, &last);
+        glBindTexture(texture, last);
+        glCompressedTexImage2D(texture, 0, 0x83F3, 4, 4, 0, 16, one);
+        glFinish();
+    }
+    printf("gldepth: dxt done: %s\n", failed ? "FAILED" : "correct");
+    return failed;
+}
+
 int main(int argc, char **argv) {
     void *x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_GLOBAL);
     gl = dlopen("libGL.so.1", RTLD_NOW | RTLD_GLOBAL);
@@ -600,6 +802,7 @@ int main(int argc, char **argv) {
     void *context = glXCreateContext(display, visual, NULL, 1);
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
     if (argc > 1 && !strcmp(argv[1], "uploads")) return uploads(argc > 2 && !strcmp(argv[2], "compressed"));
+    if (argc > 1 && !strcmp(argv[1], "dxt")) return dxt(argc > 2 && !strcmp(argv[2], "memory"));
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
