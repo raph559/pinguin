@@ -519,6 +519,17 @@ static long stat_path(pinguin_ctx *ctx, int dirfd, uint64_t path, int at_flags, 
             out->st_nlink = 1;
             out->st_uid = out->st_gid = 1000;
             out->st_blksize = 4096;
+            // An open /proc entry stats as its path does: Chromium counts its threads by the link count of an open
+            // /proc/self/task (two plus one per thread) and aborted on the 1 it got here.
+            bool handled = false;
+            if (f->kind == PINGUIN_FILE_PROC && f->guest_path &&
+                (pinguin_vfs_stat_special(p, f->guest_path, out, true, &handled) || !handled)) {
+                memset(out, 0, sizeof(*out));
+                out->st_mode = f->synthetic_dir ? S_IFDIR | 0555 : S_IFREG | 0444;
+                out->st_nlink = f->synthetic_dir ? 2 : 1;
+                out->st_uid = out->st_gid = 1000;
+                out->st_blksize = 4096;
+            }
             out->st_ino = (uint64_t)(uintptr_t)f;
         }
         pinguin_file_unref(f);
