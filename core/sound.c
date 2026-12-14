@@ -346,8 +346,16 @@ struct stream {
     int state;
     unsigned format, channels, rate, frame_bytes;
     uint64_t period_size, buffer_size, boundary, avail_min, start_threshold, stop_threshold;
-    uint8_t *ring;             // buffer_size frames
-    uint64_t hw, appl;         // frames played and written since prepare (not wrapped)
+    uint8_t *ring;             // ring_frames frames: the program's buffer and the cushion
+    uint64_t ring_frames;
+    uint64_t hw, appl;         // frames played, as the program sees it, and written since prepare (not wrapped)
+    // Frames mixed out since prepare. The program sees them played up to `cushion_us` earlier (hw runs ahead of out
+    // by up to that much): the host holds that much more than the program's buffer, so a writer late by less than
+    // its buffer and the cushion does not run dry. The cushion grows each time the stream does run dry and eases
+    // back after 10 s without.
+    uint64_t out;
+    uint32_t cushion_us, r_cushion_max_us;
+    uint64_t last_dry_ns, last_ease_ns;
     uint64_t started_ns, consumed_at_start;
     unsigned pause_generation;
     struct linux_timespec trigger;
@@ -403,6 +411,11 @@ static struct linux_timespec ts_now(void) {
 
 static uint64_t queued(const struct stream *s) { return s->appl - s->hw; }
 static uint64_t room(const struct stream *s) { return s->buffer_size - queued(s); }
+// What is still to be heard: the program's queue and the cushion. ALSA's delay.
+static uint64_t pending(const struct stream *s) { return s->appl - s->out; }
+
+enum { CUSHION_START_US = 20000, CUSHION_STEP_US = 20000, CUSHION_MAX_US = 80000, CUSHION_EASE_US = 5000 };
+static uint64_t cushion_frames(const struct stream *s) { return (uint64_t)s->rate * s->cushion_us / 1000000u; }
 
 // poll() on the guest's file says writable exactly when ALSA could write: the socket behind it is kept full otherwise.
 static void set_ready(struct stream *s) {
@@ -434,7 +447,7 @@ void pinguin_sound_pause(int paused) {
             if (!s) continue;
             pthread_mutex_lock(&s->lock);
             s->pause_generation++;
-            s->hw = s->appl;
+            s->hw = s->out = s->appl;
             s->phase = 1.0;
             s->prev[0] = s->prev[1] = 0;
             if (s->state == STATE_DRAINING) s->state = STATE_SETUP;
@@ -482,7 +495,7 @@ static uint64_t mix_frames(struct stream *s, uint64_t n, float *mix, size_t cap,
     size_t produced = 0;
     uint64_t k = 0;
     for (; k < n; k++) {
-        const uint8_t *frame = s->ring + ((s->hw + k) % s->buffer_size) * s->frame_bytes;
+        const uint8_t *frame = s->ring + ((s->out + k) % s->ring_frames) * s->frame_bytes;
         float cur[2] = {sample_at(s, frame, 0), sample_at(s, frame, 1)};
         bool full = false;
         // Output frames that fall between the previous source frame and this one.
@@ -532,25 +545,37 @@ static void *clock_main(void *unused) {
                 // A stream can start after this tick was sampled, while we wait for its lock.
                 uint64_t elapsed = now > s->started_ns ? now - s->started_ns : 0;
                 uint64_t due = elapsed * s->rate / 1000000000u + s->consumed_at_start;
-                uint64_t want = due > s->hw ? due - s->hw : 0, have = queued(s), n = want < have ? want : have;
+                uint64_t want = due > s->out ? due - s->out : 0, have = pending(s), n = want < have ? want : have;
                 if (n) {
                     size_t produced = 0;
                     uint64_t consumed = mix_frames(s, n, mix, MIX_MAX_FRAMES, &produced);
-                    s->hw += consumed;
+                    s->out += consumed;
                     s->played += consumed;
                     s->r_played += consumed;
                     if (produced > max_produced) max_produced = produced;
                 }
-                if (s->state == STATE_DRAINING && !queued(s)) {
+                // The program sees played what the cushion still holds.
+                uint64_t ahead = s->out + cushion_frames(s);
+                if (ahead > s->appl) ahead = s->appl;
+                if (ahead > s->hw) s->hw = ahead;
+                if (s->state == STATE_DRAINING && !pending(s)) {
                     s->state = STATE_SETUP;
-                } else if (due > s->hw && s->state == STATE_RUNNING && room(s) >= s->stop_threshold) {
+                } else if (due > s->out && s->state == STATE_RUNNING && room(s) >= s->stop_threshold) {
                     s->state = STATE_XRUN;  // ran dry: as a card does, it stops until prepared again
                     s->xruns++;
                     s->r_xruns++;
-                } else if (due > s->hw) {
+                    s->cushion_us = s->cushion_us + CUSHION_STEP_US < CUSHION_MAX_US ? s->cushion_us + CUSHION_STEP_US
+                                                                                        : CUSHION_MAX_US;
+                    if (s->cushion_us > s->r_cushion_max_us) s->r_cushion_max_us = s->cushion_us;
+                    s->last_dry_ns = s->last_ease_ns = now;
+                } else if (due > s->out) {
                     // Behind but not stopped: the clock waits for the program rather than run ahead of it.
                     s->started_ns = now;
-                    s->consumed_at_start = s->hw;
+                    s->consumed_at_start = s->out;
+                }
+                if (s->cushion_us > CUSHION_START_US && now - s->last_ease_ns > 10000000000u) {
+                    s->cushion_us -= CUSHION_EASE_US;
+                    s->last_ease_ns = now;
                 }
                 set_ready(s);
                 pthread_cond_broadcast(&s->changed);
@@ -577,7 +602,7 @@ static void start_locked(struct stream *s) {
     s->starts++;
     s->state = STATE_RUNNING;
     s->started_ns = now_ns();
-    s->consumed_at_start = s->hw;
+    s->consumed_at_start = s->out;
     s->trigger = ts_now();
 }
 
@@ -603,12 +628,12 @@ static void stream_free(void *object) {
     uint64_t closed = atomic_fetch_add(&closes, 1) + 1;
     if (closed <= 32 || !(closed % 64))
         slog(s, "sound: pid %d closed a %u Hz stream (period %llu, buffer %llu frames) after %.2f s, state %d: %llu "
-                "writes, %.1f s played, %llu times dry, %llu writes refused for it, %llu prepares, %llu starts (%llu "
-                "closed so far)", s->pid, s->rate, (unsigned long long)s->period_size,
+                "writes, %.1f s played, %llu times dry, %llu writes refused for it, %llu prepares, %llu starts, "
+                "cushion %u ms (%llu closed so far)", s->pid, s->rate, (unsigned long long)s->period_size,
              (unsigned long long)s->buffer_size, (double)(now_ns() - s->opened_ns) / 1e9, s->state,
              (unsigned long long)s->writes, s->rate ? (double)s->played / s->rate : 0.0, (unsigned long long)s->xruns,
              (unsigned long long)s->epipe, (unsigned long long)s->prepares, (unsigned long long)s->starts,
-             (unsigned long long)closed);
+             s->cushion_us / 1000, (unsigned long long)closed);
     if (s->log_fd >= 0) close(s->log_fd);
     pthread_mutex_lock(&streams_lock);
     int remaining = 0;
@@ -639,7 +664,7 @@ static void fill_status(struct stream *s, struct snd_pcm_status *st) {
     uint64_t wrap = s->boundary ? s->boundary : UINT64_MAX;
     st->appl_ptr = s->appl % wrap;
     st->hw_ptr = s->hw % wrap;
-    st->delay = (int64_t)queued(s);
+    st->delay = (int64_t)pending(s);
     st->avail = room(s);
     st->avail_max = st->avail;
     st->audio_tstamp = st->tstamp;
@@ -684,14 +709,14 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
         uint64_t n = frames - done < space ? frames - done : space;
         s->r_written += n;
         for (uint64_t k = 0; k < n; k++)
-            memcpy(s->ring + ((s->appl + k) % s->buffer_size) * s->frame_bytes, data + (done + k) * s->frame_bytes,
+            memcpy(s->ring + ((s->appl + k) % s->ring_frames) * s->frame_bytes, data + (done + k) * s->frame_bytes,
                    s->frame_bytes);
         s->appl += n;
         done += n;
         if (s->state == STATE_RUNNING && !s->started_ns) {
             // Restart the hardware clock on fresh data, without a synthetic underrun.
             s->started_ns = now_ns();
-            s->consumed_at_start = s->hw;
+            s->consumed_at_start = s->out;
         }
         if (s->state == STATE_PREPARED && queued(s) >= (s->start_threshold ? s->start_threshold : 1)) start_locked(s);
     }
@@ -703,7 +728,7 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
 static long drain(struct stream *s) {
     pthread_mutex_lock(&s->lock);
     if (s->state == STATE_PREPARED && queued(s)) start_locked(s);
-    if (s->state == STATE_RUNNING) s->state = queued(s) ? STATE_DRAINING : STATE_SETUP;
+    if (s->state == STATE_RUNNING) s->state = pending(s) ? STATE_DRAINING : STATE_SETUP;
     while (s->state == STATE_DRAINING) {
         pthread_mutex_unlock(&s->lock);
         int r = pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;
@@ -741,7 +766,8 @@ static long hw_params(struct stream *s, struct snd_pcm_hw_params *p) {
     s->period_size = i_value(&in[PERIOD_SIZE]);
     s->buffer_size = i_value(&in[BUFFER_SIZE]);
     free(s->ring);
-    s->ring = calloc(s->buffer_size, s->frame_bytes);
+    s->ring_frames = s->buffer_size + (uint64_t)s->rate * CUSHION_MAX_US / 1000000u + 1;
+    s->ring = calloc(s->ring_frames, s->frame_bytes);
     s->boundary = s->buffer_size;
     while (s->boundary * 2 <= (uint64_t)INT64_MAX - s->buffer_size) s->boundary *= 2;
     s->avail_min = s->period_size;
@@ -750,7 +776,7 @@ static long hw_params(struct stream *s, struct snd_pcm_hw_params *p) {
     s->step = (double)s->rate / 48000.0;
     s->phase = 1.0;
     s->prev[0] = s->prev[1] = 0;
-    s->hw = s->appl = 0;
+    s->hw = s->appl = s->out = 0;
     s->state = s->ring ? STATE_SETUP : STATE_OPEN;
     set_ready(s);
     pthread_mutex_unlock(&s->lock);
@@ -1004,7 +1030,7 @@ static long pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned l
     case PCM_IOCTL(IOC_R, 0x21, 8): {
         pthread_mutex_lock(&s->lock);
         long r = s->state == STATE_XRUN ? -PINGUIN_EPIPE : 0;
-        *(int64_t *)arg = (int64_t)queued(s);
+        *(int64_t *)arg = (int64_t)pending(s);
         pthread_mutex_unlock(&s->lock);
         return r;
     }
@@ -1032,7 +1058,7 @@ static long pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned l
         s->prepares++;
         if (s->state == STATE_OPEN) { pthread_mutex_unlock(&s->lock); return -PINGUIN_EBADFD; }
         s->state = STATE_PREPARED;
-        s->hw = s->appl = 0;
+        s->hw = s->appl = s->out = 0;
         s->phase = 1.0;
         set_ready(s);
         pthread_mutex_unlock(&s->lock);
@@ -1062,7 +1088,7 @@ static long pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned l
     case PCM_IOCTL(IOC_NONE, 0x43, 0):  // drop
         pthread_mutex_lock(&s->lock);
         if (s->state != STATE_OPEN) s->state = STATE_SETUP;
-        s->hw = s->appl;
+        s->hw = s->out = s->appl;
         set_ready(s);
         pthread_cond_broadcast(&s->changed);
         pthread_mutex_unlock(&s->lock);
@@ -1186,6 +1212,7 @@ int pinguin_sound_open(int device, int flags, struct pinguin_file **out) {
         s->ready_now = true;
         s->opened_ns = now_ns();
         s->log_fd = -1;
+        s->cushion_us = s->r_cushion_max_us = CUSHION_START_US;
         pthread_mutex_lock(&streams_lock);
         int slot = -1;
         for (int i = 0; i < MAX_STREAMS; i++) {
@@ -1241,15 +1268,17 @@ void pinguin_sound_report(void) {
         if (s->r_writes || s->r_prepares || s->r_played || s->r_xruns)
             slog(s, "sound: pid %d, %u Hz stream (period %llu, buffer %llu frames), 10 s: %llu writes of %llu "
                               "frames in all, %.1f s played, %llu times dry, %llu writes refused for it, %llu prepares, "
-                              "%llu starts; now %s with %llu frames queued", s->pid, s->rate,
+                              "%llu starts; now %s with %llu frames queued, cushion %u ms (largest %u)", s->pid,
+                        s->rate,
                         (unsigned long long)s->period_size, (unsigned long long)s->buffer_size,
                         (unsigned long long)s->r_writes, (unsigned long long)s->r_written,
                         s->rate ? (double)s->r_played / s->rate : 0.0, (unsigned long long)s->r_xruns,
                         (unsigned long long)s->r_epipe, (unsigned long long)s->r_prepares,
                         (unsigned long long)s->r_starts,
                         s->state >= 0 && s->state <= STATE_PAUSED ? state_names[s->state] : "?",
-                        (unsigned long long)queued(s));
+                        (unsigned long long)queued(s), s->cushion_us / 1000, s->r_cushion_max_us / 1000);
         s->r_writes = s->r_written = s->r_played = s->r_xruns = s->r_prepares = s->r_starts = s->r_epipe = 0;
+        s->r_cushion_max_us = s->cushion_us;
         pthread_mutex_unlock(&s->lock);
     }
     pthread_mutex_unlock(&streams_lock);
