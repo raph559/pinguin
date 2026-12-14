@@ -54,6 +54,8 @@ static bool guide_down;                // the Home button, as the guide handler 
 static NSString *since(void);          // when a gamepad line came, for the log
 static void refuse_system_gestures(GCController *controller);
 static double home_down_at;            // CACurrentMediaTime of the last Home press, for its length
+static uint32_t phys_logged;           // Back and Start, as their log lines last said
+static double back_down_at, start_down_at;  // CACurrentMediaTime of their last presses
 static void (^guide_handler)(bool pressed);
 static void (^pad_listener)(GCExtendedGamepad *pad, GCControllerElement *element);
 static bool mapping;                   // the controller is the keyboard and mouse now
@@ -546,6 +548,24 @@ static void forward(GCExtendedGamepad *pad) {
                 pad.buttonHome.boundToSystemGesture ? "yes" : "no", since().UTF8String);
         if (!guide && pad.controller) refuse_system_gestures(pad.controller);
     }
+    // Back (Share, View) and Start (Options, Menu) are logged the same way: iOS keeps Share for screenshots and
+    // recordings unless the app asks for it, and holds a press back from the app while it takes it for one. A game
+    // skips its cutscenes on Back (Tomb Raider): a press missing here never reached the app.
+    struct { uint32_t bit; const char *name; GCControllerButtonInput *button; double *at; } logged[] = {
+        {PINGUIN_PAD_BACK, "Back", pad.buttonOptions, &back_down_at}, {PINGUIN_PAD_START, "Start", pad.buttonMenu, &start_down_at}};
+    for (size_t i = 0; i < sizeof(logged) / sizeof(logged[0]); i++) {
+        bool down = (state.buttons & logged[i].bit) != 0;
+        if (!logged[i].button || down == ((phys_logged & logged[i].bit) != 0)) continue;
+        phys_logged ^= logged[i].bit;
+        double now = CACurrentMediaTime();
+        char held[48] = "";
+        if (down) *logged[i].at = now;
+        else if (*logged[i].at) snprintf(held, sizeof(held), ", held %.2f s", now - *logged[i].at);
+        fprintf(stderr, "gamepad: %s (\"%s\") %s%s, system gesture asked %ld, bound to one %s, %s\n", logged[i].name,
+                logged[i].button.localizedName.UTF8String ?: "?", down ? "down" : "up", held,
+                (long)logged[i].button.preferredSystemGestureState, logged[i].button.boundToSystemGesture ? "yes" : "no",
+                since().UTF8String);
+    }
     phys = state;
     feed(pad);
 }
@@ -563,6 +583,7 @@ static void release_on_main(void) {
     phys = released;
     screen_pad = released;  // the app sends its state again at its next change
     phys_home = false;
+    phys_logged = 0;
     rt_down = lt_down = false;
     free_streak = 0;
     pending_cursor_probe = false;
