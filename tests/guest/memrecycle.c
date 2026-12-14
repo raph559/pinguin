@@ -3,7 +3,9 @@
 // written again. Both must stay anonymous memory (they cost what sysinfo reports free), while a mapping that adds to
 // the total still goes to the file, and so does one that takes back what the file gave back: the cold heap made the
 // app fall by more than is left. argv[1]: the floor in MB. With argv[2] "back", the app is under the floor from the
-// start and falls by nothing: memory the file gave back, mapped again or in place, comes back in RAM.
+// start and falls by nothing: memory the file gave back, mapped again or in place, comes back in RAM, but buffers
+// mapped back to back before any is written take no more than a quarter of the floor leaves. With "small", every
+// mapping is in the file (PINGUIN_NATIVE_FILE_MEMORY=always): pieces under 128 KiB given back stay there.
 static long call(long nr, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = nr;
     register long x0 __asm__("x0") = a;
@@ -93,6 +95,38 @@ static __attribute__((noreturn)) void back_from_the_file(void) {
     cost = cost_of_filling(reused, given, 2);
     if (cost < given * 3 / 4) fail("memory the file gave back in place stayed in the file", 0, cost);
     check(buffer, frame, 2, "buffer");
+    // Twenty buffers kept in the file, given back, then mapped again back to back and written only after: what the
+    // file gave back may not all come back in RAM, since none of it shows as used until written.
+    enum { N = 20 };
+    long many[N];
+    for (int i = 0; i < N; i++) {
+        many[i] = allocate(frame);
+        if (cost_of_filling(many[i], frame, 5) > frame / 4) fail("a buffer stayed in RAM", i, 0);
+    }
+    for (int i = 0; i < N; i++)
+        if (call(215, many[i], frame, 0, 0, 0, 0)) fail("munmap", i, 0);
+    for (int i = 0; i < N; i++) many[i] = allocate(frame);
+    long before = available();
+    for (int i = 0; i < N; i++) fill(many[i], frame, 6);
+    cost = before - available();
+    if (cost < 4 * frame) fail("none of them came back in RAM", cost, before);
+    if (cost > before - 256 * MB + frame) fail("more came back in RAM than the margin leaves", cost, before);
+    say("memrecycle: ok\n");
+    call(94, 0, 0, 0, 0, 0, 0);
+    for (;;) {}
+}
+
+static __attribute__((noreturn)) void small_pieces(void) {
+    const long size = 4 * MB, piece = 112 << 10;
+    long at = allocate(size);
+    if (cost_of_filling(at, size, 1) > size / 4) fail("the mapping stayed in RAM", 0, 0);
+    for (long off = 0; off < size; off += 256 << 10)
+        if (call(233, at + off, piece, 4, 0, 0, 0)) fail("madvise", off, 0);
+    long before = available();
+    for (long off = 0; off < size; off += 256 << 10) fill(at + off, piece, 2);
+    long cost = before - available();
+    if (cost > 16 * piece / 4) fail("pieces given back left the file", cost, before);
+    for (long off = 0; off < size; off += 256 << 10) check(at + off, piece, 2, "piece");
     say("memrecycle: ok\n");
     call(94, 0, 0, 0, 0, 0, 0);
     for (;;) {}
@@ -104,6 +138,7 @@ __attribute__((used, noreturn)) static void start(long *sp) {
     for (const char *c = sp[0] > 1 ? (const char *)sp[2] : "0"; *c >= '0' && *c <= '9'; c++) floor = floor * 10 + *c - '0';
     floor *= MB;
     if (!floor) fail("no floor given", 0, 0);
+    if (sp[0] > 2 && ((const char *)sp[3])[0] == 's') small_pieces();
     if (sp[0] > 2) back_from_the_file();
     // Made while far from the limit: anonymous memory.
     long buffer = allocate(frame), reused = allocate(given);
