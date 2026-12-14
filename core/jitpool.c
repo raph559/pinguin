@@ -1013,11 +1013,16 @@ static void *kicker(void *unused) {
 void pinguin_jit_report(char *out, size_t cap) {
     out[0] = 0;
     pthread_mutex_lock(&lock);
+    // FEX stops taking and giving back code memory once a game has loaded: what could not be given back then (the
+    // debugger was still attached) goes back here, every report.
+    give_back_free();
+    const char *state = discards > 0 ? "free chunks given back" : discards == 0 ? "free chunks kept: "
+                                                                             : "free chunks kept until the host can tell: ";
     if (region.size)
         snprintf(out, cap,
                  "FEX code memory: %llu MiB in use (peak %llu of %llu, %llu MiB written while free), %llu given, %llu "
                  "returned, %llu refused; %zu thunks; native: %llu calls, %llu resumes (%llu fast, %llu trap), %llu exits, "
-                 "%llu kicks, %llu faults",
+                 "%llu kicks, %llu faults; %s%s",
                  (unsigned long long)(in_use >> 20), (unsigned long long)(peak >> 20),
                  (unsigned long long)(region.size >> 20), (unsigned long long)(written_while_free() >> 20),
                  (unsigned long long)atomic_load(&given),
@@ -1026,6 +1031,7 @@ void pinguin_jit_report(char *out, size_t cap) {
                  (unsigned long long)pinguin_stats.native_resumes_fast, (unsigned long long)pinguin_stats.native_resumes_trap,
                  (unsigned long long)atomic_load(&pinguin_stats.native_exits),
                  (unsigned long long)atomic_load(&pinguin_stats.native_kicks),
-                 (unsigned long long)atomic_load(&pinguin_stats.native_faults));
+                 (unsigned long long)atomic_load(&pinguin_stats.native_faults), state,
+                 discards > 0 ? "" : discards_why[0] ? discards_why : "not asked yet");
     pthread_mutex_unlock(&lock);
 }

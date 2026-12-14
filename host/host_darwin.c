@@ -866,9 +866,12 @@ static int code_runs(void *rw, void *rx) {
 
 // ---- code memory given back (core/jitpool.c) ----
 // MADV_FREE_REUSABLE takes pages out of the app's footprint at once, as malloc does with memory it frees; the region
-// keeps both its mappings, and with them what the debugger authorised. The kernel skips pages it considers shared, and
-// a page the system reclaims comes back as a new one, which must run code once the debugger has left: compressed code
-// pages already come back that way, but both are tried once on a free page before anything is given back.
+// keeps both its mappings. The pages stay in RAM until the system needs them; one it takes is a new, zero-filled page
+// when written again. Tried once on a free page before anything is given back, after the debugger has left: the page
+// must stop counting as written seen from the other view (the kernel skips pages it considers shared), and code written
+// there afterwards must run. That run is on the page as it was, most likely, not on one the system took and gave anew:
+// whether such a page still runs code once the debugger has gone is not tried here, and shows only on the device, under
+// memory pressure, as a code signing fault in FEX's code memory.
 
 // Modified or compressed pages.
 uint64_t pinguin_host_written_bytes(const void *addr, size_t len) {
@@ -926,7 +929,7 @@ int pinguin_host_jit_can_discard(void *rw, void *rx, size_t len, char *why, size
                  (unsigned long long)(uintptr_t)rx, runs);
         return -1;
     }
-    snprintf(why, cap, "tried at 0x%llx: the page left the footprint, and code written there afterwards ran",
+    snprintf(why, cap, "tried at 0x%llx: the page stopped counting as written, and code written there again ran",
              (unsigned long long)(uintptr_t)rx);
     return 1;
 }
