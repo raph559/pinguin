@@ -200,8 +200,8 @@ class X86Tests(unittest.TestCase):
             self.assertIn("store-exit=0", said, said[-3000:])
 
     def test_x87_arithmetic_rounds_as_softfloat_does(self):
-        # fadd, fsub, fsubr, fmul and faddp of 42932 pairs under the twelve precision and rounding controls: every
-        # exponent difference to 70 with the halfway and sticky cases of each, cancellations, carries, zeros, denormals,
+        # fadd, fsub, fsubr, fmul and faddp of 51432 pairs under the twelve precision and rounding controls: every
+        # exponent difference to 140 with the halfway and sticky cases of each, cancellations, carries, zeros, denormals,
         # unnormals, infinities, NaNs and both ends of the range. FEX computes the common ones in its dispatcher. The
         # 80-bit results must hash as SoftFloat-3e gives them (computed on the host from FEX's copy), the status words
         # as the softfloat-only build left them, and the flags must survive. FEX's code run as it is and translated.
@@ -210,9 +210,39 @@ class X86Tests(unittest.TestCase):
                              timeout=300, host_env=host_env)
             line = next((l for l in said.splitlines() if l.startswith("x87arith32: ")), "")
             print("\n" + line)
-            self.assertRegex(line, r"x87arith32: 42932 pairs in \d+ ms, results 0x134d9535, status 0xd3444245, "
-                                   r"flags kept 515184 of 515184$", said[-3000:])
+            self.assertRegex(line, r"x87arith32: 51432 pairs in \d+ ms, results 0x69f69f89, status 0x09fa0405, "
+                                   r"flags kept 617184 of 617184$", said[-3000:])
             self.assertIn("arith-exit=0", said, said[-3000:])
+
+    def test_x87_comparisons_match_softfloat(self):
+        # fcom, fucom, fcomi, fucomi, ftst and fcompp of 39,204 special pairs and 6,000 neighbours: zeros, denormals,
+        # pseudo-denormals, unnormals, equals, values one ulp apart, infinities and NaNs. A mixer compares each sample
+        # before it clips it, and comparisons were most of what Tomb Raider's FMOD Ex still sent to softfloat. FEX
+        # compares all but NaNs in its dispatcher; the condition codes, the invalid flags and the EFLAGS of fcomi must
+        # hash as the softfloat-only build (b6f6aef25) left them. FEX's code run as it is and translated.
+        for host_env in ({"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}, {}):
+            said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87cmp32; echo cmp-exit=$?", b"cmp-exit=",
+                             timeout=300, host_env=host_env)
+            line = next((l for l in said.splitlines() if l.startswith("x87cmp32: ")), "")
+            print("\n" + line)
+            self.assertRegex(line, r"x87cmp32: 45204 pairs in \d+ ms, status 0x4ffe38f5, flags 0xf67f801d$",
+                             said[-3000:])
+            self.assertIn("cmp-exit=0", said, said[-3000:])
+
+    def test_x87_integer_stores_match_softfloat(self):
+        # fist and fistp to m16, fistp to m32 and fisttp to m16, under the four rounding controls, of integers and
+        # half-integers near zero and the ends of the 16-bit range, mixer samples, tiny values, zeros, denormals,
+        # unnormals, infinities and NaNs. A mixer stores each 16-bit sample with fistp. FEX converts the common ones in
+        # its dispatcher; the integers and the invalid flags must hash as the softfloat-only build (b6f6aef25) gave
+        # them. FEX's code run as it is and translated.
+        for host_env in ({"PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272"}, {}):
+            said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/x87fist32; echo fist-exit=$?", b"fist-exit=",
+                             timeout=300, host_env=host_env)
+            line = next((l for l in said.splitlines() if l.startswith("x87fist32: ")), "")
+            print("\n" + line)
+            self.assertRegex(line, r"x87fist32: 44208 values in \d+ ms, stored 0x1e952f37, status 0xf6dd2c95$",
+                             said[-3000:])
+            self.assertIn("fist-exit=0", said, said[-3000:])
 
     def test_a_signal_in_x87_code_gets_the_registers_it_interrupted(self):
         # SIGALRM every millisecond while an x87 loop mixes audio: each handler checks the stack pointer and the three

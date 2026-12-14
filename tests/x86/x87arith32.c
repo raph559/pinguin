@@ -1,7 +1,7 @@
 // An i386 program (freestanding: raw int 0x80 system calls, no libc) that adds, subtracts and multiplies 80-bit x87
 // values (fadd, fsub, fsubr, fmul from registers, and faddp) under every precision control (24, 53 and 64 bits) and
 // rounding control, and hashes what it gets: the 80-bit results, the status word and the flags set before, which x87
-// arithmetic must leave alone. The pairs cover every exponent difference to 70, the halfway and sticky cases of each,
+// arithmetic must leave alone. The pairs cover every exponent difference to 140, the halfway and sticky cases of each,
 // cancellations, carries into the exponent, zeros of both signs, denormals, unnormals, infinities, NaNs and results
 // near both ends of the range. FEX computes the common ones without its softfloat call; the hashes must match what
 // softfloat gives. Prints "x87arith32: N pairs in T ms, results 0x..., status 0x..., flags kept K of K".
@@ -73,6 +73,21 @@ static void corpus(void (*each)(u64 sa, unsigned short ea, u64 sb, unsigned shor
         u64 sa = next() | 0x8000000000000000ull, sb = next() | 0x8000000000000000ull;
         if (x & 0x100) sb = sa ^ (next() & ((1ull << ((x >> 50) & 63)) - 1));
         each(sa, (unsigned short)(ea | ((x >> 40) & 0x8000)), sb, (unsigned short)(eb | ((x >> 41) & 0x8000)));
+    }
+    // Exponent differences of 71 to 140 and far beyond, where the smaller operand only rounds the larger one: a mixer
+    // adding a tiny value to keep its filters off denormals.
+    for (u32 d = 71; d <= 140; d++)
+        for (u32 i = 0; i < 5; i++)
+            for (u32 j = 0; j < 5; j++)
+                for (u32 s = 0; s < 4; s++)
+                    each(sig_pattern(i), (unsigned short)(0x3FFF | ((s & 1) << 15)), sig_pattern(j),
+                         (unsigned short)((0x3FFF - d) | ((s & 2) << 14)));
+    for (u32 i = 0; i < 1500; i++) {
+        u64 x = next();
+        u32 ea = 0x200 + (u32)x % 0x7C00, d = 64 + (u32)(x >> 20) % 0x180;
+        u64 sa = next() | 0x8000000000000000ull, sb = next() | 0x8000000000000000ull;
+        if (x & 0x100) sa = 0x8000000000000000ull;
+        each(sa, (unsigned short)(ea | ((x >> 40) & 0x8000)), sb, (unsigned short)((ea - d) | ((x >> 41) & 0x8000)));
     }
 }
 
