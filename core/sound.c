@@ -338,6 +338,8 @@ static int refine(struct snd_pcm_hw_params *p) {
 
 // ---- streams ----
 
+enum { MIX_MAX_FRAMES = 2048, MIX_CARRY_FRAMES = MIX_MAX_FRAMES, CARRY_LEAD = 48 };
+
 struct stream {
     pthread_mutex_t lock;
     pthread_cond_t changed;
@@ -362,6 +364,15 @@ struct stream {
     // Conversion to the app's 48 kHz stereo.
     double phase, step;
     float prev[2];
+    // What it converted that the app's clock has not taken yet (clock_main). Each stream's clock and the app's round
+    // to whole frames apart, so a tick's share of two streams could differ by a frame: mixed from the tick's start,
+    // the shorter one left a frame of silence at its end, a click, about 190 a second with two streams playing, and
+    // the longest set the tick's length, so more was handed out than played. `fresh`: its first frames since it
+    // started or ran short, which are led by silence to end where the tick ends, with CARRY_LEAD frames (1 ms) to
+    // spare: enough for a stream converted from any rate to round a few frames apart from the app's clock.
+    float carry[2 * MIX_CARRY_FRAMES][2];
+    unsigned carry_n;
+    bool fresh;
     // For the line its close writes: who opened it, when, the frames it played, and how often it ran dry.
     int pid;
     uint64_t opened_ns, played, xruns;
@@ -373,7 +384,7 @@ struct stream {
     int log_fd;
 };
 
-enum { MAX_STREAMS = 16, MIX_MAX_FRAMES = 2048 };
+enum { MAX_STREAMS = 16 };
 static pthread_mutex_t streams_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct stream *streams[MAX_STREAMS];
 static _Atomic int open_streams;
@@ -450,6 +461,8 @@ void pinguin_sound_pause(int paused) {
             s->hw = s->out = s->appl;
             s->phase = 1.0;
             s->prev[0] = s->prev[1] = 0;
+            s->carry_n = 0;
+            s->fresh = true;
             if (s->state == STATE_DRAINING) s->state = STATE_SETUP;
             if (s->state == STATE_RUNNING) s->started_ns = 0;
             set_ready(s);
@@ -489,7 +502,7 @@ static void sink_send(int sink_fd, const void *data, size_t len) {
     }
 }
 
-// Resamples up to n source frames from s into 48 kHz stereo floats, accumulating into mix[0..cap-1].
+// Resamples up to n source frames from s into 48 kHz stereo floats, written to mix[0..cap-1].
 // Returns the number of source frames consumed; updates *out_frames with output frames written.
 static uint64_t mix_frames(struct stream *s, uint64_t n, float *mix, size_t cap, size_t *out_frames) {
     size_t produced = 0;
@@ -506,7 +519,7 @@ static uint64_t mix_frames(struct stream *s, uint64_t n, float *mix, size_t cap,
             }
             for (int c = 0; c < 2; c++) {
                 float v = s->prev[c] + (cur[c] - s->prev[c]) * (float)s->phase;
-                mix[produced * 2 + (size_t)c] += v;
+                mix[produced * 2 + (size_t)c] = v;
             }
             produced++;
             s->phase += s->step;
@@ -520,7 +533,72 @@ static uint64_t mix_frames(struct stream *s, uint64_t n, float *mix, size_t cap,
     return k;
 }
 
-// Every 5 ms: all running streams mix the frames their clocks say are due into one 48 kHz stereo buffer.
+// The app's 48 kHz clock: it runs while a stream plays, and hands out each tick the frames it says are due, whatever
+// each stream's own clock rounded to.
+static uint64_t master_start_ns, master_out;
+static bool master_running;
+// Since the last 10 s report, and since the mixer last went idle: frames handed out, the largest sample of the sum,
+// the samples of it past full scale (which used to be cut there, a click each), the frames the limiter turned down
+// and its lowest gain.
+static struct mix_counts { uint64_t frames, over, limited; float peak, lowest; } mix_report, mix_session;
+static int capture_fd = -2;  // PINGUIN_TEST_SOUND_CAPTURE: the PC tests' copy of what is handed out
+
+// The limiter: two streams near full scale go past it together. A tick's gain keeps its largest sample at LIMIT: it
+// ramps down from the last tick's gain to that, reaching it by the first frame that would go past, holds it for
+// LIMIT_HOLD ticks (5 ms each), then comes back up by LIMIT_RELEASE a tick while the sum allows. Nothing is cut and the
+// waveform keeps its shape; held, the gain does not pump with a sum whose peaks come and go (two sines beating).
+enum { LIMIT_PERMILLE = 980, LIMIT_RELEASE_PERMILLE = 5, LIMIT_HOLD = 20 };
+static float mix_gain = 1.0f;
+static unsigned mix_hold;
+
+static void count_mix(struct mix_counts *c, size_t frames, size_t over, size_t limited, float peak, float lowest) {
+    if (!c->frames || lowest < c->lowest) c->lowest = lowest;
+    c->frames += frames, c->over += over, c->limited += limited;
+    if (peak > c->peak) c->peak = peak;
+}
+
+static void limit(const float *mix, int16_t *out, size_t frames) {
+    const float most = LIMIT_PERMILLE / 1000.0f;
+    float peak = 0;
+    size_t over = 0, first = frames, limited = 0;
+    for (size_t j = 0; j < frames * 2; j++) {
+        float m = mix[j] < 0 ? -mix[j] : mix[j];
+        if (m > peak) peak = m;
+        over += m > 1.0f;
+        if (first == frames && m * mix_gain > most) first = j / 2;
+    }
+    float target = peak > most ? most / peak : 1.0f;
+    float next = mix_gain;
+    if (target < mix_gain) next = target, mix_hold = LIMIT_HOLD;
+    else if (mix_hold) mix_hold--;
+    else next = mix_gain + LIMIT_RELEASE_PERMILLE / 1000.0f;
+    if (next > target) next = target;
+    if (next > 1.0f) next = 1.0f;
+    // Down: reached by the first frame that would go past. Up, or no change: over the whole tick.
+    size_t ramp = next < mix_gain ? first : frames;
+    float lowest = mix_gain < next ? mix_gain : next;
+    for (size_t i = 0; i < frames; i++) {
+        float g = i < ramp ? mix_gain + (next - mix_gain) * (float)(i + 1) / (float)(ramp + 1) : next;
+        limited += g < 1.0f;
+        for (int c = 0; c < 2; c++) {
+            float v = mix[i * 2 + (size_t)c] * g;
+            v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+            out[i * 2 + (size_t)c] = (int16_t)(v * 32767.0f + (v < 0 ? -0.5f : 0.5f));
+        }
+    }
+    mix_gain = next;
+    count_mix(&mix_report, frames, over, limited, peak, lowest);
+    count_mix(&mix_session, frames, over, limited, peak, lowest);
+}
+
+static void mix_line(char *line, size_t cap, const char *what, const struct mix_counts *c) {
+    snprintf(line, cap, "sound mix, %s: %.1f s handed out, peak of the sum %.3f of full scale, %llu samples past it, "
+                        "%.1f s turned down by the limiter (lowest gain %.2f)", what, (double)c->frames / 48000.0,
+             (double)c->peak, (unsigned long long)c->over, (double)c->limited / 48000.0, (double)c->lowest);
+}
+
+// Every 5 ms: all running streams convert the frames their clocks say are due into their carries, and the app's
+// clock takes the same number of frames from each into one 48 kHz stereo buffer.
 // (The app keeps its own small reserve before it plays, ios/Engine/AudioOut.m: reading ahead here would shorten the
 // buffer the program sees.)
 static void *clock_main(void *unused) {
@@ -532,7 +610,8 @@ static void *clock_main(void *unused) {
         struct timespec t = {0, active ? 5000000 : 20000000};
         nanosleep(&t, NULL);
         active = false;
-        size_t max_produced = 0;
+        bool carrying = false;
+        uint64_t earliest = UINT64_MAX;
         memset(mix, 0, sizeof(mix));
         pthread_mutex_lock(&streams_lock);
         uint64_t now = now_ns();
@@ -542,17 +621,19 @@ static void *clock_main(void *unused) {
             pthread_mutex_lock(&s->lock);
             if ((s->state == STATE_RUNNING && s->started_ns) || s->state == STATE_DRAINING) {
                 active = true;
+                if (s->started_ns && s->started_ns < earliest) earliest = s->started_ns;
                 // A stream can start after this tick was sampled, while we wait for its lock.
                 uint64_t elapsed = now > s->started_ns ? now - s->started_ns : 0;
                 uint64_t due = elapsed * s->rate / 1000000000u + s->consumed_at_start;
                 uint64_t want = due > s->out ? due - s->out : 0, have = pending(s), n = want < have ? want : have;
                 if (n) {
                     size_t produced = 0;
-                    uint64_t consumed = mix_frames(s, n, mix, MIX_MAX_FRAMES, &produced);
+                    uint64_t consumed = mix_frames(s, n, &s->carry[s->carry_n][0],
+                                                   2 * MIX_CARRY_FRAMES - s->carry_n, &produced);
+                    s->carry_n += (unsigned)produced;
                     s->out += consumed;
                     s->played += consumed;
                     s->r_played += consumed;
-                    if (produced > max_produced) max_produced = produced;
                 }
                 // The program sees played what the cushion still holds.
                 uint64_t ahead = s->out + cushion_frames(s);
@@ -580,17 +661,67 @@ static void *clock_main(void *unused) {
                 set_ready(s);
                 pthread_cond_broadcast(&s->changed);
             }
+            carrying |= s->carry_n > 0;
+            pthread_mutex_unlock(&s->lock);
+        }
+        // The app's clock: started where the first stream started, so that its first tick takes what that stream
+        // converted; stopped once nothing plays and nothing is carried, before it hands out anything more (the app
+        // marks its ring ended when the last stream closes, and silence after that would start it again).
+        if (!master_running && active) {
+            master_running = true;
+            master_start_ns = earliest != UINT64_MAX && earliest < now ? earliest : now;
+            master_out = 0;
+        } else if (master_running && !active && !carrying) {
+            master_running = false;
+            if (mix_session.frames) {
+                char line[300];
+                mix_line(line, sizeof(line), "until it went quiet", &mix_session);
+                fprintf(stderr, "PINGUIN %s\n", line);
+            }
+            memset(&mix_session, 0, sizeof(mix_session));
+            mix_gain = 1.0f, mix_hold = 0;
+        }
+        size_t take = 0;
+        if (master_running) {
+            uint64_t due = (now - master_start_ns) * 48000u / 1000000000u;
+            take = due > master_out ? (size_t)(due - master_out) : 0;
+            if (take > MIX_MAX_FRAMES) take = MIX_MAX_FRAMES;
+            master_out += take;
+        }
+        for (int i = 0; take && !sound_paused && i < MAX_STREAMS; i++) {
+            struct stream *s = streams[i];
+            if (!s) continue;
+            pthread_mutex_lock(&s->lock);
+            if (s->fresh && s->carry_n) {
+                // Its first frames end where this tick ends, CARRY_LEAD frames before, led by silence.
+                size_t lead = take + CARRY_LEAD > s->carry_n ? take + CARRY_LEAD - s->carry_n : 0;
+                if (s->carry_n + lead > 2 * MIX_CARRY_FRAMES) lead = 2 * MIX_CARRY_FRAMES - s->carry_n;
+                memmove(&s->carry[lead][0], &s->carry[0][0], s->carry_n * sizeof(s->carry[0]));
+                memset(&s->carry[0][0], 0, lead * sizeof(s->carry[0]));
+                s->carry_n += (unsigned)lead;
+                s->fresh = false;
+            }
+            size_t n = s->carry_n < take ? s->carry_n : take;
+            // Short while it plays (its program was late): a gap now, and its next frames are led again.
+            if (n < take && s->state == STATE_RUNNING) s->fresh = true;
+            for (size_t j = 0; j < n * 2; j++) mix[j] += (&s->carry[0][0])[j];
+            s->carry_n -= (unsigned)n;
+            memmove(&s->carry[0][0], &s->carry[n][0], s->carry_n * sizeof(s->carry[0]));
             pthread_mutex_unlock(&s->lock);
         }
         int sink = shared_sink_fd;
-        if (max_produced && (pcm_sink || sink >= 0)) {
-            for (size_t j = 0; j < max_produced * 2; j++) {
-                float v = mix[j];
-                v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
-                out[j] = (int16_t)(v * 32767.0f + (v < 0 ? -0.5f : 0.5f));
+        if (take) {
+            limit(mix, out, take);
+            if (pcm_sink) pcm_sink(out, take);
+            else sink_send(sink, out, take * 4);
+            if (capture_fd == -2) {
+                const char *path = getenv("PINGUIN_TEST_SOUND_CAPTURE");
+                capture_fd = path ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
             }
-            if (pcm_sink) pcm_sink(out, max_produced);
-            else sink_send(sink, out, max_produced * 4);
+            if (capture_fd >= 0) {
+                ssize_t ignored = write(capture_fd, out, take * 4);
+                (void)ignored;
+            }
         }
         pthread_mutex_unlock(&streams_lock);
     }
@@ -601,6 +732,8 @@ static void start_locked(struct stream *s) {
     s->r_starts++;
     s->starts++;
     s->state = STATE_RUNNING;
+    s->carry_n = 0;
+    s->fresh = true;
     s->started_ns = now_ns();
     s->consumed_at_start = s->out;
     s->trigger = ts_now();
@@ -723,6 +856,7 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
             // Restart the hardware clock on fresh data, without a synthetic underrun.
             s->started_ns = now_ns();
             s->consumed_at_start = s->out;
+            s->fresh = true;
         }
         if (s->state == STATE_PREPARED && queued(s) >= (s->start_threshold ? s->start_threshold : 1)) start_locked(s);
     }
@@ -783,6 +917,7 @@ static long hw_params(struct stream *s, struct snd_pcm_hw_params *p) {
     s->phase = 1.0;
     s->prev[0] = s->prev[1] = 0;
     s->hw = s->appl = s->out = 0;
+    s->carry_n = 0;
     s->state = s->ring ? STATE_SETUP : STATE_OPEN;
     set_ready(s);
     pthread_mutex_unlock(&s->lock);
@@ -1066,6 +1201,7 @@ static long pcm_ioctl(struct pinguin_proc *p, struct pinguin_file *f, unsigned l
         s->state = STATE_PREPARED;
         s->hw = s->appl = s->out = 0;
         s->phase = 1.0;
+        s->carry_n = 0;
         set_ready(s);
         pthread_mutex_unlock(&s->lock);
         return 0;
@@ -1267,6 +1403,16 @@ int pinguin_sound_open(int device, int flags, struct pinguin_file **out) {
 void pinguin_sound_report(void) {
     static const char *const state_names[] = {"open", "set up", "prepared", "running", "dry", "draining", "paused"};
     pthread_mutex_lock(&streams_lock);
+    if (mix_report.frames) {
+        for (int i = 0; i < MAX_STREAMS; i++) {
+            if (!streams[i]) continue;
+            char line[300];
+            mix_line(line, sizeof(line), "10 s", &mix_report);
+            slog(streams[i], "%s", line);
+            break;
+        }
+    }
+    memset(&mix_report, 0, sizeof(mix_report));
     for (int i = 0; i < MAX_STREAMS; i++) {
         struct stream *s = streams[i];
         if (!s) continue;
