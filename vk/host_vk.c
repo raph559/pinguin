@@ -338,46 +338,80 @@ static uint32_t buffer_usage(const struct vk_header *info) {
 
 // Walk the lifetime table on allocation failure or an explicit Linux test snapshot. Requirements include unbound
 // images, and bindings may alias. Their sum is not a footprint or a measure of fragmentation.
-// Never query the driver for a handle another thread may be about to destroy.
-static void report_device_memory(struct owned_device *device, uint64_t requested) {
-    if (requested && device->oom_logged >= 3) return;
-    if (requested) device->oom_logged++;
-    uint64_t allocated = 0, images = 0, buffers = 0, rgba = 0, bc = 0;
-    uint64_t bytes[4] = {0};
-    unsigned counts[4] = {0}, transfer16 = 0;
-    unsigned heaps = 0, small = 0, large = 0, nimages = 0, nbuffers = 0, unknown = 0;
+struct memory_sums {
+    uint64_t allocated, images, buffers, rgba, bc, astc;
+    unsigned heaps, small, large, nimages, nbuffers, unknown;
+};
+
+static void sum_device_memory(const struct owned_device *device, struct memory_sums *s) {
     for (unsigned i = 0; i < CHILD_BUCKETS; i++) {
         for (const struct owned_child *o = device->objects[i]; o; o = o->next) {
             const char *name = lifetimes[o->type].destroy;
             if (!strcmp(name, "vkFreeMemory")) {
-                allocated += o->bytes;
-                heaps++;
-                if (o->bytes == (16u << 20)) small++;
-                if (o->bytes == (64u << 20)) large++;
+                s->allocated += o->bytes;
+                s->heaps++;
+                if (o->bytes == (16u << 20)) s->small++;
+                if (o->bytes == (64u << 20)) s->large++;
             } else if (!strcmp(name, "vkDestroyImage")) {
-                nimages++;
-                images += o->bytes;
-                if (!o->bytes) unknown++;
-                if (o->format >= 37 && o->format <= 50) rgba += o->bytes;  // RGBA8 and BGRA8
-                if (o->format >= 131 && o->format <= 146) bc += o->bytes;  // BC1 through BC7
+                s->nimages++;
+                s->images += o->bytes;
+                if (!o->bytes) s->unknown++;
+                if (o->format >= 37 && o->format <= 50) s->rgba += o->bytes;   // RGBA8 and BGRA8
+                if (o->format >= 131 && o->format <= 146) s->bc += o->bytes;   // BC1 through BC7
+                if (o->format >= 157 && o->format <= 184) s->astc += o->bytes; // ASTC 4x4 through 12x12
             } else if (!strcmp(name, "vkDestroyBuffer")) {
-                nbuffers++;
-                buffers += o->bytes;
-                // SDL requests both transfer bits even for one-way staging buffers.
-                unsigned group = o->buffer_usage <= 3 ? o->buffer_usage : 0;
-                counts[group]++;
-                bytes[group] += o->bytes;
-                if (group && o->bytes == (16u << 20)) transfer16++;
-                if (!o->bytes) unknown++;
+                s->nbuffers++;
+                s->buffers += o->bytes;
+                if (!o->bytes) s->unknown++;
             }
         }
     }
+}
+
+// "vulkan memory: ..." for every device of every process, every report.
+void pinguin_vk_memory_report(char *out, size_t cap) {
+    struct memory_sums s = {0};
+    unsigned devices = 0;
+    pthread_mutex_lock(&lifetime);
+    for (const struct vk_owner *owner = owners; owner; owner = owner->next)
+        for (const struct owned_device *device = owner->devices; device; device = device->next, devices++)
+            sum_device_memory(device, &s);
+    pthread_mutex_unlock(&lifetime);
+    out[0] = 0;
+    if (!devices) return;
+    snprintf(out, cap, "vulkan memory: %llu MiB allocated in %u blocks; images %llu MiB (RGBA/BGRA8 %llu, ASTC %llu, "
+             "BC %llu, other %llu; %u images), buffers %llu MiB (%u); %u of unknown size",
+             (unsigned long long)(s.allocated >> 20), s.heaps, (unsigned long long)(s.images >> 20),
+             (unsigned long long)(s.rgba >> 20), (unsigned long long)(s.astc >> 20), (unsigned long long)(s.bc >> 20),
+             (unsigned long long)((s.images - s.rgba - s.astc - s.bc) >> 20), s.nimages,
+             (unsigned long long)(s.buffers >> 20), s.nbuffers, s.unknown);
+}
+
+// Never query the driver for a handle another thread may be about to destroy.
+static void report_device_memory(struct owned_device *device, uint64_t requested) {
+    if (requested && device->oom_logged >= 3) return;
+    if (requested) device->oom_logged++;
+    struct memory_sums s = {0};
+    sum_device_memory(device, &s);
+    uint64_t bytes[4] = {0};
+    unsigned counts[4] = {0}, transfer16 = 0;
+    for (unsigned i = 0; i < CHILD_BUCKETS; i++)
+        for (const struct owned_child *o = device->objects[i]; o; o = o->next) {
+            if (strcmp(lifetimes[o->type].destroy, "vkDestroyBuffer")) continue;
+            // SDL requests both transfer bits even for one-way staging buffers.
+            unsigned group = o->buffer_usage <= 3 ? o->buffer_usage : 0;
+            counts[group]++;
+            bytes[group] += o->bytes;
+            if (group && o->bytes == (16u << 20)) transfer16++;
+        }
     fprintf(stderr, "vulkan: %s %llu KiB, tracked %llu KiB across %u blocks (16 MiB %u, 64 MiB %u), "
-            "image requirements %llu KiB (%u total, RGBA/BGRA8 %llu, BC %llu), buffers %llu KiB (%u total), %u unknown%s\n",
+            "image requirements %llu KiB (%u total, RGBA/BGRA8 %llu, BC %llu, ASTC %llu), buffers %llu KiB (%u total), "
+            "%u unknown%s\n",
             requested ? "device OOM requesting" : "test idle request",
-            (unsigned long long)(requested >> 10), (unsigned long long)(allocated >> 10), heaps, small, large,
-            (unsigned long long)(images >> 10), nimages, (unsigned long long)(rgba >> 10), (unsigned long long)(bc >> 10),
-            (unsigned long long)(buffers >> 10), nbuffers, unknown, device->incomplete ? ", incomplete tracking" : "");
+            (unsigned long long)(requested >> 10), (unsigned long long)(s.allocated >> 10), s.heaps, s.small, s.large,
+            (unsigned long long)(s.images >> 10), s.nimages, (unsigned long long)(s.rgba >> 10),
+            (unsigned long long)(s.bc >> 10), (unsigned long long)(s.astc >> 10), (unsigned long long)(s.buffers >> 10),
+            s.nbuffers, s.unknown, device->incomplete ? ", incomplete tracking" : "");
     fprintf(stderr, "vulkan: buffer requirements (count/KiB) transfer-only src %u/%llu dst %u/%llu both %u/%llu "
             "(16 MiB %u), other %u/%llu\n", counts[1], (unsigned long long)(bytes[1] >> 10),
             counts[2], (unsigned long long)(bytes[2] >> 10), counts[3], (unsigned long long)(bytes[3] >> 10),
