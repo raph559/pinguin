@@ -85,6 +85,8 @@ void pinguin_thread_running(int delta);
 // Stops the calling guest thread while another thread of its process forks. Called where the thread cannot be
 // changing guest memory: before it enters guest code and in every wait slice.
 void pinguin_proc_park(pinguin_ctx *ctx);
+// How much of [since, until] (CLOCK_MONOTONIC ns) the app had the guest paused (pinguin_native_set_paused).
+uint64_t pinguin_paused_ns(uint64_t since, uint64_t until);
 // Saves and unprotects a page of a forking parent's memory on its first write; false if addr is not such a page.
 bool pinguin_snapshot_fault(uint64_t addr);
 // True while p or one of its ancestors runs in the memory of a parent frozen by fork.

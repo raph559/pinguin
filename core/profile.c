@@ -489,10 +489,20 @@ void pinguin_profile_stall(struct pinguin_proc *p, struct pinguin_thread *caller
     uint64_t now = now_ns(), since = now - waited;
     if (waited < 150000000u || now - atomic_load(&last_ns) < 250000000u) return;  // at most four a second
     atomic_store(&last_ns, now);
+    // Time the app had the game paused (its menu) is no freeze of the game's: said as such, and nothing more when it
+    // is most of the wait.
+    uint64_t paused = pinguin_paused_ns(since, now);
+    if (paused * 2 >= waited) {
+        pinguin_log(p, "stall: tid %d waited %llu ms for a frame, %llu ms of it while the app paused the game",
+                    caller->tid, (unsigned long long)(waited / 1000000), (unsigned long long)(paused / 1000000));
+        return;
+    }
     pthread_mutex_lock(&p->lock);
     char line[640];
-    int n = snprintf(line, sizeof(line), "stall: tid %d waited %llu ms for a frame;", caller->tid,
-                     (unsigned long long)(waited / 1000000));
+    int n = paused ? snprintf(line, sizeof(line), "stall: tid %d waited %llu ms for a frame (%llu ms of it paused by the app);",
+                              caller->tid, (unsigned long long)(waited / 1000000), (unsigned long long)(paused / 1000000))
+                   : snprintf(line, sizeof(line), "stall: tid %d waited %llu ms for a frame;", caller->tid,
+                              (unsigned long long)(waited / 1000000));
     for (struct pinguin_thread *t = p->threads; t && n < (int)sizeof(line) - 120; t = t->next) {
         struct pinguin_profile *prof = t->profile;
         if (!prof) continue;
