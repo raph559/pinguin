@@ -1,13 +1,13 @@
 # The guest test matrix (tests/matrix.py, pc and phone modes) on GitHub's arm64 runners, where pinguin-linux runs
 # without qemu. It never gates a push. FEX and the release Mesa are built on x86 runners by their tools/ scripts, the
 # guest root on arm64 by tools/guest-root; each is kept in the Actions cache until its scripts change. A newer push
-# cancels the test jobs of an older one on the same branch (their concurrency); the builds are only queued, so that a
-# long one still reaches the cache.
+# cancels the test jobs of an older one on the same branch, and a newer dispatch those of an older dispatch (their
+# concurrency); the builds are only queued, so that a long one still reaches the cache.
 name: Matrix
 
 on:
   push:
-    branches: [main, refactor/multiproc, ci/arm-matrix]
+    branches: [main, refactor/multiproc]
   workflow_dispatch:
     inputs:
       release:
@@ -137,7 +137,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     concurrency:
-      group: test-${{ github.ref }}-${{ strategy.job-index }}
+      group: test-${{ github.ref }}-${{ github.event_name }}-${{ strategy.job-index }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
@@ -165,7 +165,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     concurrency:
-      group: test-x86-${{ github.ref }}-${{ strategy.job-index }}
+      group: test-x86-${{ github.ref }}-${{ github.event_name }}-${{ strategy.job-index }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
