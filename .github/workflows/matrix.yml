@@ -60,6 +60,16 @@ jobs:
           path: ~/.cache/pinguin/mesa-pinguin-release.tar
           key: mesa-${{ hashFiles('tools/mesa/**') }}
           lookup-only: true
+      # Ubuntu's archive keeps only current versions: Ubuntu's Mesa patches come from Launchpad's librarian, which
+      # keeps them all. build-mesa.sh checks the file against its SHA-256 and does not download it again.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          version=$(sed -n 's/^version=//p' tools/mesa/build-mesa.sh)
+          ubuntu=$version$(sed -n 's/^ubuntu_version=\$version//p' tools/mesa/build-mesa.sh)
+          mkdir -p ~/.cache/pinguin/mesa-pinguin
+          curl --fail --location --retry 3 --silent --show-error \
+            --output ~/.cache/pinguin/mesa-pinguin/mesa_$ubuntu.debian.tar.xz \
+            "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/mesa/$ubuntu/mesa_$ubuntu.debian.tar.xz"
       - if: steps.cache.outputs.cache-hit != 'true'
         run: JOBS=$(nproc) bash tools/mesa/build-mesa.sh --release
       - if: steps.cache.outputs.cache-hit != 'true'
