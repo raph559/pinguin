@@ -1,8 +1,10 @@
-"""Runs guest programs through pinguin-linux under qemu-user for the native layer's integration tests."""
+"""Runs guest programs through pinguin-linux for the native layer's integration tests: under qemu-user on the PC,
+directly on an AArch64 host."""
 
 import functools
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -11,7 +13,21 @@ NATIVE = Path(__file__).resolve().parents[1]
 BUILD = NATIVE / "build/linux"
 ROOT = Path(os.environ.get("PINGUIN_ROOT", Path.home() / ".cache/pinguin/root"))
 SYSROOT = Path(os.environ.get("PINGUIN_SYSROOT", Path.home() / ".cache/pinguin/sysroot"))
-QEMU = os.environ.get("PINGUIN_QEMU", str(SYSROOT / "usr/bin/qemu-aarch64-static"))
+# An empty PINGUIN_QEMU runs the host's AArch64 programs directly, as an AArch64 host does by default.
+QEMU = os.environ.get("PINGUIN_QEMU",
+                      "" if platform.machine() == "aarch64" else str(SYSROOT / "usr/bin/qemu-aarch64-static"))
+
+
+def host_command(libs=None):
+    """The start of a command line running one of the host's AArch64 programs. `libs`, a root such as the guest's,
+    gives the program its loader and libraries, for host libraries that need their whole distribution (Mesa): qemu's
+    -L, or that root's own loader on an AArch64 host. Without it, the sysroot's under qemu, the host's own otherwise."""
+    if QEMU:
+        return [QEMU, "-L", str(libs or SYSROOT / "usr/aarch64-linux-gnu")]
+    if libs is None:
+        return []
+    lib = Path(libs) / "usr/lib/aarch64-linux-gnu"
+    return [str(lib / "ld-linux-aarch64.so.1"), "--library-path", str(lib)]
 
 
 def build():
@@ -34,8 +50,7 @@ def rfb_library():
 
 def run_guest(argv, root=ROOT, env=(), stdin=b"", timeout=120, cwd=None, host_env=None, options=()):
     """Returns the CompletedProcess of `argv` run inside the guest root."""
-    command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux"), "--root", str(root),
-               *options]
+    command = [*host_command(), str(BUILD / "pinguin-linux"), "--root", str(root), *options]
     for item in env:
         command += ["--env", item]
     if cwd:
