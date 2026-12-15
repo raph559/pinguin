@@ -68,6 +68,8 @@ runs:
       run: bash .github/ci/prepare.sh ${{ inputs.fex-key != '' && 'x86' || '' }}
     - name: Matrix
       shell: bash
+      env:
+        PYTHONUNBUFFERED: "1"  # the tests' own output in order with unittest's
       run: >-
         python3 tests/matrix.py -j 1 ${{ inputs.mode }} ${{ inputs.suites }}
         ${{ inputs.release == 'true' && '--release' || '' }}
