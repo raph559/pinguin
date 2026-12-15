@@ -1,7 +1,7 @@
 import subprocess
 import unittest
 
-from native_helpers import BUILD, NATIVE, QEMU, SYSROOT, build, run_guest, TempRoot
+from native_helpers import BUILD, NATIVE, build, host_command, run_guest, TempRoot
 
 
 class RunTests(unittest.TestCase):
@@ -16,8 +16,8 @@ class RunTests(unittest.TestCase):
             target = root.path / "hello"
             target.write_bytes((BUILD / "guest/hello_static").read_bytes())
             target.chmod(0o755)
-            result = subprocess.run([QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"),
-                                     str(BUILD / "runner-lifetime"), str(root.path)], capture_output=True, timeout=90)
+            result = subprocess.run([*host_command(), str(BUILD / "runner-lifetime"), str(root.path)],
+                                    capture_output=True, timeout=90)
         finally:
             root.cleanup()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -25,8 +25,8 @@ class RunTests(unittest.TestCase):
     def test_signal_session_ends_one_run_and_its_children(self):
         from native_helpers import ROOT
         subprocess.run(["make", "-s", "-C", str(NATIVE), "build/linux/runner-session"], check=True)
-        result = subprocess.run([QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "runner-session"),
-                                 str(ROOT)], capture_output=True, timeout=120)
+        result = subprocess.run([*host_command(), str(BUILD / "runner-session"), str(ROOT)], capture_output=True,
+                                timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace")[-2000:])
 
     def test_hostcall(self):
@@ -390,11 +390,10 @@ class KillAllTests(unittest.TestCase):
 
     def test_kill_all_ends_blocked_processes(self):
         import os, signal, subprocess, time
-        from native_helpers import QEMU, ROOT, SYSROOT
+        from native_helpers import ROOT
         # A shell blocked reading its pipe while a child sleeps and another waits in a FIFO open.
         script = "sleep 600 & mkfifo /tmp/pinguin-kill-fifo 2>/dev/null; cat /tmp/pinguin-kill-fifo & read line; echo never"
-        command = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux"), "--root", str(ROOT),
-                   "--", "/usr/bin/bash", "-c", script]
+        command = [*host_command(), str(BUILD / "pinguin-linux"), "--root", str(ROOT), "--", "/usr/bin/bash", "-c", script]
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             time.sleep(15)

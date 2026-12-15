@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-from native_helpers import BUILD, NATIVE, QEMU, ROOT, SYSROOT, build, rfb_library
+from native_helpers import BUILD, NATIVE, ROOT, build, host_command, rfb_library
 
 CALLBACK = C.CFUNCTYPE(None, C.c_void_p, C.c_uint, C.c_uint, C.c_void_p)
 WIDTH, HEIGHT = 854, 480
@@ -25,7 +25,7 @@ for address in ('\\0/tmp/.X11-unix/X0', '/tmp/.X11-unix/X0'):
 def pinguin_linux(programs, env=(), options=(), host_env=None, host_libs=None):
     """One pinguin-linux process running `programs` concurrently, as an app does. `host_libs` replaces the sysroot as
     pinguin-linux's own library root, for host libraries that need their whole distribution (Mesa)."""
-    command = [QEMU, "-L", str(host_libs or SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux"), "--root", str(ROOT)]
+    command = [*host_command(host_libs), str(BUILD / "pinguin-linux"), "--root", str(ROOT)]
     for item in env:
         command += ["--env", item]
     command += list(options) + ["--"]
