@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      x86: ${{ steps.plan.outputs.x86 }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
@@ -32,6 +33,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     concurrency: fex-${{ github.ref }}
+    outputs:
+      key: ${{ steps.cache.outputs.cache-primary-key }}
     steps:
       - uses: actions/checkout@v7
       - id: cache
@@ -52,6 +55,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     concurrency: mesa-${{ github.ref }}
+    outputs:
+      key: ${{ steps.cache.outputs.cache-primary-key }}
     steps:
       - uses: actions/checkout@v7
       - id: cache
@@ -82,6 +87,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     concurrency: root-${{ github.ref }}
+    outputs:
+      key: ${{ steps.cache.outputs.cache-primary-key }}
     steps:
       - uses: actions/checkout@v7
       - id: cache
@@ -102,6 +109,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency: steam-${{ github.ref }}
+    outputs:
+      key: ${{ steps.cache.outputs.cache-primary-key }}
     steps:
       - uses: actions/checkout@v7
       - id: cache
@@ -123,7 +132,7 @@ jobs:
           key: steam-${{ hashFiles('.github/ci/steam-runtimes.sh') }}
 
   test:
-    needs: [plan, fex, mesa, root, steam]
+    needs: [plan, mesa, root]
     name: ${{ matrix.mode }} ${{ matrix.suites }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
@@ -140,58 +149,40 @@ jobs:
       PINGUIN_LD: /usr/bin/ld.lld
     steps:
       - uses: actions/checkout@v7
-      - name: Host
-        run: |
-          uname -a
-          echo "page size $(getconf PAGESIZE), $(nproc) CPUs"
-          lscpu
-          free -m
-          df -h / /tmp
-      - name: Packages
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends clang lld make rsync zstd curl python3 zlib1g-dev \
-            libegl-dev libgles-dev > /dev/null
-          clang --version | head -n 1
-      - uses: actions/cache/restore@v6
+      - uses: ./.github/actions/matrix
         with:
-          path: ~/.cache/pinguin/downloads
-          key: root-${{ hashFiles('tools/guest-root/**', '.github/ci/guest-root.sh') }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v6
+          mode: ${{ matrix.mode }}
+          name: ${{ matrix.name }}
+          suites: ${{ matrix.suites }}
+          release: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+          root-key: ${{ needs.root.outputs.key }}
+          mesa-key: ${{ needs.mesa.outputs.key }}
+
+  # The x86 suite's groups, which also need FEX and Steam's i386 libraries: the others do not wait for a FEX build.
+  test-x86:
+    needs: [plan, mesa, root, fex, steam]
+    name: ${{ matrix.mode }} ${{ matrix.suites }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    concurrency:
+      group: test-x86-${{ github.ref }}-${{ strategy.job-index }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.x86) }}
+    env:
+      PINGUIN_SYSROOT: /
+      PINGUIN_LD: /usr/bin/ld.lld
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/matrix
         with:
-          path: ~/.cache/pinguin/mesa-pinguin-release.tar
-          key: mesa-${{ hashFiles('tools/mesa/**') }}
-          fail-on-cache-miss: true
-      - if: matrix.x86
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pinguin/fex-pinguin-192
-          key: fex-${{ hashFiles('tools/fex/**') }}
-          fail-on-cache-miss: true
-      - if: matrix.x86
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cache/pinguin/downloads/slr4/assembled
-            ~/.cache/pinguin/steamroot
-          key: steam-${{ hashFiles('.github/ci/steam-runtimes.sh') }}
-          fail-on-cache-miss: true
-      - name: Prepare the cache
-        run: bash .github/ci/prepare.sh ${{ matrix.x86 && 'x86' || '' }}
-      - name: Matrix
-        run: >-
-          python3 tests/matrix.py -j 1 ${{ matrix.mode }} ${{ matrix.suites }}
-          ${{ github.event_name == 'workflow_dispatch' && inputs.release && '--release' || '' }}
-      - name: Skips
-        if: always()
-        run: python3 .github/ci/skips.py ${{ matrix.mode }} ${{ matrix.suites }}
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: matrix-${{ matrix.mode }}-${{ strategy.job-index }}
-          path: |
-            build/matrix/*.log
-            build/matrix/runs.json
-          retention-days: 5
-          if-no-files-found: ignore
+          mode: ${{ matrix.mode }}
+          name: ${{ matrix.name }}
+          suites: ${{ matrix.suites }}
+          release: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+          root-key: ${{ needs.root.outputs.key }}
+          mesa-key: ${{ needs.mesa.outputs.key }}
+          fex-key: ${{ needs.fex.outputs.key }}
+          steam-key: ${{ needs.steam.outputs.key }}
