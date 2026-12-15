@@ -1,0 +1,274 @@
+zink: rename a busy buffer only while the threaded context maps the same storage
+
+Patch 0017 gives a busy buffer new storage for a partial write, from the driver thread. The threaded
+context maps buffers from the program's thread beside it: unsynchronized maps (Direct3D 9's NOOVERWRITE
+locks through ToGL), and, once it gave a busy buffer new storage of its own (glBufferData with no data,
+a DISCARD lock), through that storage's resource. A rename moved the buffer's draws to the new storage
+while those maps went on writing the old one: Garry's Mod's sky and other objects flickered black on
+KosmicKrisp, whole frames at a time.
+
+zink now keeps the threaded context's newest resource for each buffer (the src of replace_buffer_storage)
+and gives it the new storage too, and does not rename a buffer while a map of the program's thread or a
+persistent one is open, nor while one is being made. The threaded context tells the driver when the
+program's thread unmaps a buffer (threaded_context_options::unmapped), when what it wrote is written; at
+the driver's unmap, queued behind later maps, nearly every rename was refused. A CPU device shares the
+system's memory as an integrated GPU does, so lavapipe renames too and the PC's tests run this path.
+
+--- a/src/gallium/auxiliary/util/u_threaded_context.h
++++ b/src/gallium/auxiliary/util/u_threaded_context.h
+@@ -548,6 +548,12 @@
+  * Optional TC parameters/callbacks.
+  */
+ struct threaded_context_options {
++   /* Pinguin: called on the program's thread when it unmaps a buffer the driver mapped (not the threaded context's
++    * staging or CPU storage), before the unmap is queued for the driver thread: what the program wrote through the map
++    * is written by then, and an unsynchronized map is over.
++    */
++   void (*unmapped)(struct pipe_transfer *transfer);
++
+    tc_create_fence_func create_fence;
+    tc_is_resource_busy is_resource_busy;
+    bool driver_calls_flush_notify;
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -3080,6 +3080,9 @@
+       slab_free(&tc->pool_transfers, ttrans);
+    }
+ 
++   if (!was_staging_transfer && tc->options.unmapped)
++      tc->options.unmapped(transfer);
++
+    struct tc_buffer_unmap *p = tc_add_call(tc, TC_CALL_buffer_unmap,
+                                            tc_buffer_unmap);
+    if (was_staging_transfer) {
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1268,6 +1268,12 @@
+       struct {
+          struct util_range valid_buffer_range;
+          struct util_range *real_buffer_range; //only set on tc replace_buffer src
++         /* Pinguin (rename_buffer): the maps the program's thread makes beside the driver thread and those kept
++          * (pinguin_counted_map) against a rename, how many are not unmapped yet, and the threaded context's newest
++          * storage for this buffer (the src of its last replace_buffer_storage), which it maps from then on. */
++         mtx_t pinguin_lock;
++         uint32_t pinguin_maps;
++         struct pipe_resource *pinguin_alias;
+          uint32_t vbo_bind_mask : PIPE_MAX_ATTRIBS;
+          uint8_t ubo_bind_count[2];
+          uint8_t ssbo_bind_count[2];
+@@ -1336,6 +1342,7 @@
+    unsigned offset;
+    unsigned depthPitch;
+    bool unsync_upload;
++   bool pinguin_counted; /* counted in its resource's pinguin_maps */
+ };
+ 
+ 
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -5564,6 +5564,10 @@
+    zink_resource_object_reference(screen, &d->obj, s->obj);
+    d->valid_buffer_range = s->valid_buffer_range;
+    s->real_buffer_range = &d->valid_buffer_range;
++   /* Pinguin: the threaded context maps s for this buffer from now on; a rename of d gives s its new storage too. */
++   mtx_lock(&d->pinguin_lock);
++   pipe_resource_reference(&d->pinguin_alias, src);
++   mtx_unlock(&d->pinguin_lock);
+    zink_resource_copies_reset(d);
+    /* force counter buffer reset */
+    d->so_valid = false;
+@@ -6007,6 +6011,7 @@
+    struct threaded_context *tc = (struct threaded_context*)threaded_context_create(&ctx->base, &screen->transfer_pool,
+                                                      zink_context_replace_buffer_storage,
+                                                      &(struct threaded_context_options){
++                                                        .unmapped = zink_pinguin_unmapped,
+                                                         .create_fence = zink_create_tc_fence_for_tc,
+                                                         .is_resource_busy = zink_context_is_resource_busy,
+                                                         .driver_calls_flush_notify = !screen->driver_workarounds.track_renderpasses,
+--- a/src/gallium/drivers/zink/zink_resource.h
++++ b/src/gallium/drivers/zink/zink_resource.h
+@@ -79,6 +79,9 @@
+ bool
+ zink_resource_object_init_storage(struct zink_context *ctx, struct zink_resource *res);
+ 
++void
++zink_pinguin_unmapped(struct pipe_transfer *ptrans);
++
+ bool
+ zink_pinguin_copy_by_renaming(struct zink_context *ctx, struct zink_resource *dst, struct zink_resource *src,
+                               unsigned dst_offset, unsigned src_offset, unsigned size);
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -257,6 +257,8 @@
+    res->base.b.reference.count = 999;
+    if (pres->target == PIPE_BUFFER) {
+       util_range_destroy(&res->valid_buffer_range);
++      pipe_resource_reference(&res->pinguin_alias, NULL);
++      mtx_destroy(&res->pinguin_lock);
+       util_idalloc_mt_free(&screen->buffer_ids, res->base.buffer_id_unique);
+    }
+ 
+@@ -1621,6 +1623,7 @@
+    res->internal_format = templ->format;
+    if (templ->target == PIPE_BUFFER) {
+       util_range_init(&res->valid_buffer_range);
++      mtx_init(&res->pinguin_lock, mtx_plain);
+       res->base.b.bind |= PIPE_BIND_SHADER_IMAGE;
+       if (!screen->resizable_bar && templ->width0 >= 8196) {
+          /* We don't want to evict buffers from VRAM by mapping them for CPU access,
+@@ -2341,7 +2344,8 @@
+ rename_buffer(struct zink_context *ctx, struct zink_resource *res, unsigned from, unsigned to, uint8_t **fresh)
+ {
+    struct zink_screen *screen = zink_screen(ctx->base.screen);
+-   if (screen->info.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || !res->obj->host_visible ||
++   if ((screen->info.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
++        screen->info.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) || !res->obj->host_visible ||
+        res->base.b.target != PIPE_BUFFER || res->base.is_shared || res->base.is_user_ptr || res->real_buffer_range ||
+        res->so_valid || res->obj->modifier != DRM_FORMAT_MOD_INVALID ||
+        (screen->info.mem_props.memoryTypes[res->obj->bo->base.base.placement].propertyFlags & VK_STAGING_RAM) !=
+@@ -2364,10 +2368,29 @@
+    }
+    if (budget_used + res->base.b.width0 > PINGUIN_RENAME_BATCH)
+       return false;
++   /* The program's thread maps the buffer beside this thread: the threaded context's unsynchronized maps, and once it
++    * gave the buffer new storage of its own, through that storage's resource (pinguin_alias). A map open while the
++    * storage changes would go on writing into the old one, so no rename is made while one is open or being made, and
++    * one that starts now waits for the rename. The alias gets the new storage too.
++    */
++   if (mtx_trylock(&res->pinguin_lock) != thrd_success)
++      return false;
++   struct zink_resource *alias = res->pinguin_alias ? zink_resource(res->pinguin_alias) : NULL;
++   if (alias && mtx_trylock(&alias->pinguin_lock) != thrd_success) {
++      mtx_unlock(&res->pinguin_lock);
++      return false;
++   }
++   if (res->pinguin_maps || (alias && (alias->pinguin_maps || alias->obj != res->obj))) {
++      if (alias)
++         mtx_unlock(&alias->pinguin_lock);
++      mtx_unlock(&res->pinguin_lock);
++      return false;
++   }
++   bool done = false;
+    struct zink_bo *old_bo = res->obj->bo;
+    uint8_t *old = zink_bo_map(screen, old_bo);
+    if (!old)
+-      return false;
++      goto unlock;
+    /* As invalidate_buffer, but the valid range is kept: emptied even briefly, the threaded context could take a written
+     * range for a never written one and map it unsynchronized from the program's thread. The batch keeps the old storage
+     * until its work is done: it stays mapped and readable for the copy.
+@@ -2375,11 +2398,13 @@
+    struct zink_resource_object *new_obj = resource_object_create(screen, &res->base.b, NULL, NULL, NULL, 0, NULL, 0);
+    if (!new_obj) {
+       zink_bo_unmap(screen, old_bo);
+-      return false;
++      goto unlock;
+    }
+    bool needs_bda = !!res->obj->bda;
+    zink_batch_reference_resource_move(ctx, res);
+    res->obj = new_obj;
++   if (alias)
++      zink_resource_object_reference(screen, &alias->obj, new_obj);
+    res->queue = VK_QUEUE_FAMILY_IGNORED;
+    if (needs_bda)
+       zink_resource_get_address(screen, res);
+@@ -2389,7 +2414,7 @@
+    if (!*fresh) {
+       zink_bo_unmap(screen, old_bo);
+       mesa_loge("ZINK: Pinguin could not map a renamed buffer: %u bytes of it are lost", before + after);
+-      return false;
++      goto unlock;
+    }
+    if (before)
+       memcpy(*fresh + start, old + start, before);
+@@ -2405,7 +2430,12 @@
+                 "GPU, which would end the render pass (first: %u bytes kept of %u)", before + after,
+                 res->base.b.width0);
+    }
+-   return true;
++   done = true;
++unlock:
++   if (alias)
++      mtx_unlock(&alias->pinguin_lock);
++   mtx_unlock(&res->pinguin_lock);
++   return done;
+ }
+ 
+ /* Pinguin: a buffer copy that can be a rename (rename_buffer): src's bytes are final (no GPU write pending on src),
+@@ -2435,6 +2465,19 @@
+ }
+ 
+ static void *
++zink_buffer_map_inner(struct pipe_context *pctx, struct pipe_resource *pres, unsigned level, unsigned usage,
++                        const struct pipe_box *box, struct pipe_transfer **transfer);
++
++/* Pinguin: the maps a rename (rename_buffer) must not run beside: those of the program's thread while the driver
++ * thread goes on (the threaded context's unsynchronized maps, glthread's) and those kept (persistent).
++ */
++static bool
++pinguin_counted_map(unsigned usage)
++{
++   return usage & (TC_TRANSFER_MAP_THREADED_UNSYNC | PIPE_MAP_THREAD_SAFE | PIPE_MAP_PERSISTENT);
++}
++
++static void *
+ zink_buffer_map(struct pipe_context *pctx,
+                     struct pipe_resource *pres,
+                     unsigned level,
+@@ -2442,6 +2485,27 @@
+                     const struct pipe_box *box,
+                     struct pipe_transfer **transfer)
+ {
++   struct zink_resource *res = zink_resource(pres);
++   if (!pinguin_counted_map(usage))
++      return zink_buffer_map_inner(pctx, pres, level, usage, box, transfer);
++   mtx_lock(&res->pinguin_lock);
++   void *ptr = zink_buffer_map_inner(pctx, pres, level, usage, box, transfer);
++   if (ptr) {
++      res->pinguin_maps++;
++      ((struct zink_transfer *)*transfer)->pinguin_counted = true;
++   }
++   mtx_unlock(&res->pinguin_lock);
++   return ptr;
++}
++
++static void *
++zink_buffer_map_inner(struct pipe_context *pctx,
++                        struct pipe_resource *pres,
++                        unsigned level,
++                        unsigned usage,
++                        const struct pipe_box *box,
++                        struct pipe_transfer **transfer)
++{
+    MESA_TRACE_FUNC();
+    struct zink_context *ctx = zink_context(pctx);
+    struct zink_screen *screen = zink_screen(pctx->screen);
+@@ -3210,11 +3274,28 @@
+ {
+    struct zink_screen *screen = zink_screen(pctx->screen);
+    struct zink_transfer *trans = (struct zink_transfer *)ptrans;
++   zink_pinguin_unmapped(ptrans);
+    if (trans->base.b.usage & PIPE_MAP_ONCE && !trans->staging_res)
+       do_transfer_unmap(screen, trans);
+    transfer_unmap(pctx, ptrans);
+ }
+ 
++/* Pinguin: a map counted for renames (pinguin_counted_map) ends: when the program's thread unmaps it
++ * (threaded_context_options::unmapped), else at the driver's unmap (glthread's maps).
++ */
++void
++zink_pinguin_unmapped(struct pipe_transfer *ptrans)
++{
++   struct zink_transfer *trans = (struct zink_transfer *)ptrans;
++   struct zink_resource *res = zink_resource(ptrans->resource);
++   mtx_lock(&res->pinguin_lock);
++   if (trans->pinguin_counted) {
++      trans->pinguin_counted = false;
++      res->pinguin_maps--;
++   }
++   mtx_unlock(&res->pinguin_lock);
++}
++
+ static void
+ zink_image_unmap(struct pipe_context *pctx, struct pipe_transfer *ptrans)
+ {
