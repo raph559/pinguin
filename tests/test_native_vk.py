@@ -419,6 +419,17 @@ class VulkanTests(unittest.TestCase):
             self.assertEqual(list(passes.values()), [(1, "-", "-", "0,0,256,256@0-1")] * 3, "\n".join(lines))
 
     @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
+    def test_a_dynamic_vertex_buffer_keeps_every_write(self):
+        # gldepth "dynamic" keeps a vertex buffer as Direct3D 9 games do (Source through ToGL): new storage when its
+        # ring is full, unsynchronized maps, and now and then a write in place; 30 frames of 256 cells, each read back.
+        # On a GPU that shares the system's memory (lavapipe's, Apple's), Mesa (tools/mesa/patches/0017) gives a busy
+        # buffer new storage for a write in place.
+        said = self.gldepth(["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
+                             "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"], ["dynamic"], b"gldepth: dynamic")
+        print("\n".join(line for line in said.splitlines() if "dynamic" in line or "ZINK" in line))
+        self.assertIn("gldepth: dynamic: 0 of 7680 cells wrong in 30 frames, error 0x0", said)
+
+    @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
     def test_core_vertex_offsets_are_not_client_pointers(self):
         said = self.gldepth(["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
                              "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"],

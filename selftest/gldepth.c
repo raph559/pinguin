@@ -7,7 +7,9 @@
 // query's result is there yet asked in the middle of the frame, then a last square; what zink does with the passes
 // shows in the host's Vulkan report (pinguin_vk_call_report). With "splits" it samples the depth of the framebuffer it
 // draws into, as soft particles do, in the pass that wrote it ("splits N screen": in a window as large as the screen,
-// whose frames the app shows from the GPU, as a frame dump needs). With "exposure" it counts pixels with queries
+// whose frames the app shows from the GPU, as a frame dump needs). With "dynamic" it draws from a vertex buffer kept as
+// Direct3D 9 games keep one: new storage when its ring is full, unsynchronized maps, writes in place now and then; each
+// cell drawn is read back. With "exposure" it counts pixels with queries
 // as Source's HDR exposure does (reused queries, polled without waiting, counts that change every frame) and checks
 // every count.
 // With "turn" it forks a child that waits for a byte and
@@ -486,6 +488,88 @@ static int splits(void *display, XID window, int samplers) {
     return pixel[0] >= 120 && pixel[0] <= 136 && pixel[1] > 250 && pixel[2] < 5 && !error ? 0 : 1;
 }
 
+// A vertex buffer as Direct3D 9 games keep one (Source through ToGL): given new storage when its ring is full
+// (glBufferData with no data, a DISCARD lock), filled by unsynchronized maps (NOOVERWRITE locks), and now and then
+// written again in place with glBufferSubData, with the same bytes. Each cell drawn from it is read back.
+static int dynamic(void) {
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glClearColor, float, float, float, float);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glGenTextures, int, unsigned *);
+    LOAD(gl, void, glBindTexture, unsigned, unsigned);
+    LOAD(gl, void, glTexImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    LOAD(gl, void, glGenFramebuffers, int, unsigned *);
+    LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
+    LOAD(gl, void, glFramebufferTexture2D, unsigned, unsigned, unsigned, unsigned, int);
+    LOAD(gl, unsigned, glCheckFramebufferStatus, unsigned);
+    LOAD(gl, void, glGenBuffers, int, unsigned *);
+    LOAD(gl, void, glBindBuffer, unsigned, unsigned);
+    LOAD(gl, void, glBufferData, unsigned, long, const void *, unsigned);
+    LOAD(gl, void, glBufferSubData, unsigned, long, long, const void *);
+    LOAD(gl, void *, glMapBufferRange, unsigned, long, long, unsigned);
+    LOAD(gl, unsigned char, glUnmapBuffer, unsigned);
+    LOAD(gl, void, glEnableClientState, unsigned);
+    LOAD(gl, void, glVertexPointer, int, unsigned, int, const void *);
+    LOAD(gl, void, glColorPointer, int, unsigned, int, const void *);
+    LOAD(gl, void, glDrawArrays, unsigned, int, int);
+    LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
+    LOAD(gl, unsigned, glGetError, void);
+    enum { SIDE = 16, CELLS = SIDE * SIDE, RING = 64, FRAMES = 30, BYTES = 64 << 10, ARRAY = 0x8892 };
+    struct vertex { float x, y; unsigned char rgba[4]; };
+    unsigned texture, framebuffer, buffer;
+    glGenTextures(1, &texture);
+    glBindTexture(0x0DE1, texture);
+    glTexImage2D(0x0DE1, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, 0x0DE1, texture, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        return puts("gldepth: dynamic: framebuffer incomplete"), 2;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(ARRAY, buffer);
+    glBufferData(ARRAY, BYTES, NULL, 0x88E0 /* GL_STREAM_DRAW */);
+    glEnableClientState(0x8074 /* GL_VERTEX_ARRAY */);
+    glEnableClientState(0x8076 /* GL_COLOR_ARRAY */);
+    glVertexPointer(2, 0x1406 /* GL_FLOAT */, sizeof(struct vertex), (void *)0);
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(struct vertex), (void *)8);
+    static unsigned char pixels[256 * 256 * 4];
+    unsigned wrong = 0, first_frame = 0, first_cell = 0, read = 0, wanted = 0;
+    for (unsigned frame = 0; frame < FRAMES; frame++) {
+        glViewport(0, 0, 256, 256);
+        glClearColor(0, 0, 0, 1);
+        glClear(0x4000 /* GL_COLOR_BUFFER_BIT */);
+        for (unsigned cell = 0; cell < CELLS; cell++) {
+            unsigned slot = cell % RING;
+            if (!slot) glBufferData(ARRAY, BYTES, NULL, 0x88E0);  // the ring is full: new storage
+            float x0 = -1 + 2.0f * (cell % SIDE) / SIDE, y0 = -1 + 2.0f * (cell / SIDE) / SIDE, x1 = x0 + 2.0f / SIDE,
+                  y1 = y0 + 2.0f / SIDE;
+            unsigned colour = ((frame * 2654435761u + cell * 40503u) & 0xf0f0f0u) | 0x080808u;
+            struct vertex v[6] = {{x0, y0, {0}}, {x1, y0, {0}}, {x1, y1, {0}}, {x0, y0, {0}}, {x1, y1, {0}}, {x0, y1, {0}}};
+            for (int k = 0; k < 6; k++)
+                v[k].rgba[0] = colour >> 16, v[k].rgba[1] = colour >> 8, v[k].rgba[2] = colour, v[k].rgba[3] = 255;
+            long offset = (long)slot * sizeof(v);
+            void *map = glMapBufferRange(ARRAY, offset, sizeof(v), 0x2 /* WRITE */ | 0x20 /* UNSYNCHRONIZED */);
+            if (!map) return printf("gldepth: dynamic: no map, error 0x%x\n", glGetError()), 2;
+            memcpy(map, v, sizeof(v));
+            glUnmapBuffer(ARRAY);
+            glDrawArrays(0x0004 /* GL_TRIANGLES */, (int)slot * 6, 6);
+            if (slot % 16 == 15) glBufferSubData(ARRAY, offset, sizeof(v), v);  // in place, the same bytes
+        }
+        glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        for (unsigned cell = 0; cell < CELLS; cell++) {
+            unsigned colour = ((frame * 2654435761u + cell * 40503u) & 0xf0f0f0u) | 0x080808u;
+            const unsigned char *p = pixels + (((cell / SIDE) * 16 + 8) * 256 + (cell % SIDE) * 16 + 8) * 4;
+            unsigned got = (unsigned)p[0] << 16 | (unsigned)p[1] << 8 | p[2];
+            if (got != colour && !wrong++) first_frame = frame, first_cell = cell, read = got, wanted = colour;
+        }
+    }
+    printf("gldepth: dynamic: %u of %u cells wrong in %u frames", wrong, CELLS * FRAMES, FRAMES);
+    if (wrong) printf(" (first: frame %u cell %u read %06x, written %06x)", first_frame, first_cell, read, wanted);
+    printf(", error 0x%x\n", glGetError());
+    fflush(stdout);
+    return wrong != 0;
+}
+
 #define GL_ANY_SAMPLES_PASSED 0x8C2F
 #define GL_SCISSOR_TEST 0x0C11
 
@@ -890,6 +974,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "splits")) return splits(display, window, argc > 2 ? atoi(argv[2]) : 1);
+    if (argc > 1 && !strcmp(argv[1], "dynamic")) return dynamic();
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
     if (argc > 1 && !strcmp(argv[1], "keeps"))
