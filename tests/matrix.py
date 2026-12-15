@@ -22,7 +22,8 @@ default). Memory bounds the lanes: a run starts only while what the running ones
 fit in the memory that was available at the start, less a reserve. -j sets the most lanes.
 
 Prints a line per run as it ends and a summary at the end; exits 1 if any run failed. Each run's output is kept in
-build/matrix/<mode>-<suite>.log, its slowest tests at the end; times and peak memory in build/matrix/runs.json.
+build/matrix/<mode>-<suite>.log, each test with its result or the reason it was skipped and the slowest at the end;
+times and peak memory in build/matrix/runs.json.
 """
 import argparse
 import fcntl
@@ -130,7 +131,8 @@ class Run:
             env["PINGUIN_TESTS_RELEASE"] = "1"
         self.out = open(self.log, "wb")
         self.started = time.monotonic()
-        self.process = subprocess.Popen([sys.executable, "-m", "unittest", "--durations", "10", f"test_native_{self.suite}"],
+        self.process = subprocess.Popen([sys.executable, "-m", "unittest", "-v", "--durations", "10",
+                                         f"test_native_{self.suite}"],
                                         cwd=HERE, env=env, stdout=self.out, stderr=subprocess.STDOUT,
                                         start_new_session=True)
         self.root = root
