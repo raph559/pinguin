@@ -2953,7 +2953,7 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
                               depth_clears / 1e6 / seconds, depth_stores / 1e6 / seconds);
     void (*stats)(uint64_t *) = __atomic_load_n(&kk_stats, __ATOMIC_ACQUIRE);
     if (stats && n + 420 < cap) {
-        // The order of enum kk_pinguin_stat (patches 0002, 0008 and 0017).
+        // The order of enum kk_pinguin_stat (patches 0002, 0008, 0017 and 0024).
         uint64_t c[32] = {0};
         stats(c);
         double s = seconds;
@@ -2977,10 +2977,14 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
                                   "mtllib %.0f ms, pso %.0f ms,",
                                   (unsigned long long)c[12], (unsigned long long)c[13], (unsigned long long)c[14],
                                   (unsigned long long)c[18], c[15] / 1e6, c[16] / 1e6, c[17] / 1e6);
-        // Patch 0017: draws skipped while their pipeline compiles, and pipelines still compiling.
+        // Patch 0017: draws skipped while their pipeline compiles, and pipelines still compiling; 0024: since the
+        // device was made, the draws skipped and the time their pipelines took.
         if ((c[19] || c[29]) && n + 80 < cap)
             n += (size_t)snprintf(out + n, cap - n, " draws skipped %llu, pipelines compiling %llu,",
                                   (unsigned long long)c[19], (unsigned long long)c[29]);
+        if (c[30] && n + 120 < cap)
+            n += (size_t)snprintf(out + n, cap - n, " since the start %llu draws skipped while their pipelines took "
+                                                    "%.1f s in all,", (unsigned long long)c[30], c[31] / 1e9);
     }
     if (out[n - 1] == ',') out[n - 1] = 0;
 }
