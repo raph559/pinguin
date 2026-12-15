@@ -6,7 +6,8 @@
 // "queries" it draws frames as games with occlusion queries do: a square, a square counted by a query, whether that
 // query's result is there yet asked in the middle of the frame, then a last square; what zink does with the passes
 // shows in the host's Vulkan report (pinguin_vk_call_report). With "splits" it samples the depth of the framebuffer it
-// draws into, as soft particles do, in the pass that wrote it. With "exposure" it counts pixels with queries
+// draws into, as soft particles do, in the pass that wrote it ("splits N screen": in a window as large as the screen,
+// whose frames the app shows from the GPU, as a frame dump needs). With "exposure" it counts pixels with queries
 // as Source's HDR exposure does (reused queries, polled without waiting, counts that change every frame) and checks
 // every count.
 // With "turn" it forks a child that waits for a byte and
@@ -873,8 +874,9 @@ int main(int argc, char **argv) {
     XSetWindowAttributes attributes = {.colormap = XCreateColormap(display, root, visual->visual, 0)};
     int resting = argc > 1 && (!strcmp(argv[1], "rest") || !strcmp(argv[1], "queries") || !strcmp(argv[1], "exposure") ||
                                !strcmp(argv[1], "keeps"));
-    unsigned width = resting ? (unsigned)XDisplayWidth(display, screen) : SIZE;
-    unsigned height = resting ? (unsigned)XDisplayHeight(display, screen) : SIZE;
+    int full = resting || (argc > 3 && !strcmp(argv[1], "splits") && !strcmp(argv[3], "screen"));
+    unsigned width = full ? (unsigned)XDisplayWidth(display, screen) : SIZE;
+    unsigned height = full ? (unsigned)XDisplayHeight(display, screen) : SIZE;
     XID window = XCreateWindow(display, root, 0, 0, width, height, 0, visual->depth, 1, visual->visual,
                                (1L << 3) | (1L << 13), &attributes);
     XMapWindow(display, window);

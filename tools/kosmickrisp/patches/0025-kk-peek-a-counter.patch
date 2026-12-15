@@ -1,0 +1,35 @@
+diff --git a/src/kosmickrisp/vulkan/kk_pinguin_stats.h b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+index 6c39444..d6d65ec 100644
+--- a/src/kosmickrisp/vulkan/kk_pinguin_stats.h
++++ b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+@@ -55,6 +55,9 @@ extern void *kk_pinguin_mtl_device;
+ /* Copies the counters/gauges into out[KK_STAT_COUNT] and clears delta counters. */
+ void kk_pinguin_stats(uint64_t *out);
+ 
++/* One counter as it stands, without clearing it (exported for Pinguin). */
++uint64_t kk_pinguin_peek(uint32_t stat);
++
+ static inline void
+ kk_pinguin_count(enum kk_pinguin_stat stat, uint64_t n)
+ {
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index c47539b..331bfdd 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -47,6 +47,16 @@ kk_pinguin_stats(uint64_t *out)
+    out[KK_STAT_MEM_MTL_BYTES] = mdev ? mtl_device_current_allocated_size((mtl_device *)mdev) : 0u;
+ }
+ 
++/* One counter as it stands, not cleared: the host reads some at the start and
++ * the end of each pass of a frame dump. */
++__attribute__((visibility("default"))) uint64_t
++kk_pinguin_peek(uint32_t stat)
++{
++   return stat < KK_STAT_COUNT
++             ? __atomic_load_n(&kk_pinguin_counters[stat], __ATOMIC_RELAXED)
++             : 0u;
++}
++
+ static void
+ count_commit(const struct mtl_feedback_data *data)
+ {
