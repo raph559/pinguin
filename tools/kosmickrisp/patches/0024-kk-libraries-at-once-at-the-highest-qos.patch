@@ -1,0 +1,190 @@
+diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
+index 8359ac1..2b27445 100644
+--- a/src/kosmickrisp/bridge/mtl_device.m
++++ b/src/kosmickrisp/bridge/mtl_device.m
+@@ -14,6 +14,7 @@
+ #include <Metal/MTLCaptureManager.h>
+ #include <Metal/MTLDevice.h>
+ #include <TargetConditionals.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ 
+ /* Device creation */
+@@ -34,10 +35,16 @@ mtl_device_create()
+          }
+       }
+       id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+-      if (dev != nil && [dev supportsFamily:MTLGPUFamilyMetal4])
++      if (dev != nil && [dev supportsFamily:MTLGPUFamilyMetal4]) {
++         /* A pipeline compiled in the background has its draws skipped until it is ready (Tomb Raider: fragment
++          * libraries of 6-12 KB of MSL took 600-700 ms, up to 95 draws skipped): how many compiles Metal runs at once
++          * says how many lanes are worth having (shouldMaximizeConcurrentCompilation is macOS only). */
++         fprintf(stderr, "kosmickrisp: Metal runs up to %lu shader compiles at once\n",
++                 (unsigned long)dev.maximumConcurrentCompilationTaskCount);
+          device = (mtl_device *)dev;
+-      else
++      } else {
+          [dev release];
++      }
+ #else
+       NSArray<id<MTLDevice>> *devs = [MTLCopyAllDevices() autorelease];
+       uint32_t device_count = [devs count];
+diff --git a/src/kosmickrisp/vulkan/kk_pinguin_stats.h b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+index c7c8e13..6c39444 100644
+--- a/src/kosmickrisp/vulkan/kk_pinguin_stats.h
++++ b/src/kosmickrisp/vulkan/kk_pinguin_stats.h
+@@ -44,6 +44,8 @@ enum kk_pinguin_stat {
+    KK_STAT_MEM_HEAP_BYTES,       /* dev->heap geometry/tess scratch BO */
+    KK_STAT_ALLOCATORS_LIVE,      /* live MTL4CommandAllocators */
+    KK_STAT_PIPELINES_COMPILING,  /* render pipelines still compiling in the background */
++   KK_STAT_SKIPPED_IN_ALL,       /* draws skipped since the device was made, counted as their pipelines finish */
++   KK_STAT_SKIPPING_NS_IN_ALL,   /* the time those pipelines took, from their start to ready */
+    KK_STAT_COUNT = 32,
+ };
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 6de76ab..b185970 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -1657,6 +1657,10 @@ kk_pinguin_log_compile(const struct kk_pinguin_render_times *t,
+                        uint64_t total_ns, bool background, uint32_t skipped,
+                        const char *qos)
+ {
++   if (background && skipped > 0u) {
++      kk_pinguin_gauge_add(KK_STAT_SKIPPED_IN_ALL, skipped);
++      kk_pinguin_gauge_add(KK_STAT_SKIPPING_NS_IN_ALL, total_ns);
++   }
+    if (total_ns < KK_PINGUIN_LOG_NS && skipped == 0u)
+       return;
+    fprintf(stderr,
+@@ -1666,36 +1670,30 @@ kk_pinguin_log_compile(const struct kk_pinguin_render_times *t,
+            "thread\n",
+            total_ns / 1e6, background ? " in the background" : "",
+            t->vs_ns / 1e6, t->vs_bytes, t->fs_ns / 1e6, t->fs_bytes,
+-           background ? "one after the other" : "both at once", t->pso_ns / 1e6,
+-           skipped, qos);
++           "both at once", t->pso_ns / 1e6, skipped, qos);
+ }
+ 
+-/* The Metal render pipeline of vs. Its two libraries are compiled at once
+- * when libraries_at_once, the fragment one on a global queue: only from a
+- * thread of the program's, never from a GCD worker, which would wait there for
+- * other work on the same pool. */
++/* The Metal render pipeline of vs. Its two libraries are compiled at once,
++ * the fragment one on fragment_queue: a global queue from a thread of the
++ * program's, the fragment queue of its lane from a background pipeline (a
++ * GCD worker waiting on a global queue waits for other work on the same pool;
++ * a lane's fragment queue runs nothing that waits). */
+ static mtl_render_pipeline_state *
+ kk_build_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+                          mesa_shader_stage vs_stage,
+                          struct kk_pinguin_render_times *t,
+-                         bool libraries_at_once)
++                         dispatch_queue_t fragment_queue)
+ {
+    const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
+    const struct msl_compile_data *fs_data = &vs->msl_data[MESA_SHADER_FRAGMENT];
+    struct kk_pinguin_lib_job vj = {.dev = device, .code = vs_data->code};
+    struct kk_pinguin_lib_job fj = {.dev = device, .code = fs_data->code};
+ 
+-   if (libraries_at_once) {
+-      dispatch_group_t libs = dispatch_group_create();
+-      dispatch_group_async_f(libs, kk_pinguin_queue_for_caller(), &fj,
+-                             kk_pinguin_lib_job_run);
+-      kk_pinguin_lib_job_run(&vj);
+-      dispatch_group_wait(libs, DISPATCH_TIME_FOREVER);
+-      dispatch_release(libs);
+-   } else {
+-      kk_pinguin_lib_job_run(&vj);
+-      kk_pinguin_lib_job_run(&fj);
+-   }
++   dispatch_group_t libs = dispatch_group_create();
++   dispatch_group_async_f(libs, fragment_queue, &fj, kk_pinguin_lib_job_run);
++   kk_pinguin_lib_job_run(&vj);
++   dispatch_group_wait(libs, DISPATCH_TIME_FOREVER);
++   dispatch_release(libs);
+ 
+    t->vs_ns = vj.ns;
+    t->fs_ns = fj.ns;
+@@ -1764,6 +1762,7 @@ struct kk_pinguin_pipeline_job {
+    struct kk_shader *vs;
+    uint64_t start;
+    const char *qos;
++   dispatch_queue_t fragment_queue;
+ };
+ 
+ /* Every background compile, so that a device is not destroyed under one. */
+@@ -1790,7 +1789,8 @@ kk_pinguin_pipeline_job_run(void *data)
+    struct kk_pinguin_render_times t = {0};
+ 
+    mtl_render_pipeline_state *render =
+-      kk_build_render_pipeline(job->dev, vs, MESA_SHADER_VERTEX, &t, false);
++      kk_build_render_pipeline(job->dev, vs, MESA_SHADER_VERTEX, &t,
++                               job->fragment_queue);
+    if (render != NULL)
+       __atomic_store_n(&vs->pipeline.gfx.render, render, __ATOMIC_RELEASE);
+    else
+@@ -1814,27 +1814,36 @@ kk_pinguin_pipeline_job_run(void *data)
+  * waited for its fragment library, itself queued on the same pool behind other
+  * jobs; in Tomb Raider 55 jobs held every worker thread GCD would give, none
+  * of those libraries ever ran, and nothing else on a global queue ran again
+- * (the app's 10 s reports stopped, its draws stayed skipped). */
++ * (the app's 10 s reports stopped, its draws stayed skipped). Each lane has a
++ * queue for its pipelines' fragment libraries, compiled while the pipeline's
++ * job compiles the vertex one: nothing on it waits, so it always runs. Their
++ * QoS is the highest: the draws of a pipeline compiling are skipped, and the
++ * compiler runs at the QoS of who asks (at user initiated, beside a game's
++ * threads, fragment libraries took 600-700 ms on an iPhone). */
+ #define KK_PINGUIN_PIPELINE_LANES 3u
+ static dispatch_queue_t kk_pinguin_lanes[KK_PINGUIN_PIPELINE_LANES];
++static dispatch_queue_t kk_pinguin_fragment_lanes[KK_PINGUIN_PIPELINE_LANES];
+ 
+ static void
+ kk_pinguin_lanes_init(void *unused)
+ {
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+-      DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+-   for (unsigned i = 0u; i < KK_PINGUIN_PIPELINE_LANES; ++i)
++      DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
++   for (unsigned i = 0u; i < KK_PINGUIN_PIPELINE_LANES; ++i) {
+       kk_pinguin_lanes[i] = dispatch_queue_create("kosmickrisp.pipelines", attr);
++      kk_pinguin_fragment_lanes[i] =
++         dispatch_queue_create("kosmickrisp.fragment-libraries", attr);
++   }
+ }
+ 
+-static dispatch_queue_t
++static unsigned
+ kk_pinguin_pipeline_lane(void)
+ {
+    static dispatch_once_t once;
+    static unsigned next;
+    dispatch_once_f(&once, NULL, kk_pinguin_lanes_init);
+-   return kk_pinguin_lanes[__atomic_fetch_add(&next, 1u, __ATOMIC_RELAXED) %
+-                           KK_PINGUIN_PIPELINE_LANES];
++   return __atomic_fetch_add(&next, 1u, __ATOMIC_RELAXED) %
++          KK_PINGUIN_PIPELINE_LANES;
+ }
+ 
+ /* Starts the render pipeline of vs in the background. False when it could
+@@ -1859,7 +1868,9 @@ kk_pinguin_start_pipeline(struct kk_device *device, struct kk_shader *vs)
+    vs->pinguin_compile = group;
+    kk_pinguin_gauge_add(KK_STAT_PIPELINES_COMPILING, 1u);
+    dispatch_group_enter(kk_pinguin_all_pipelines);
+-   dispatch_group_async_f(group, kk_pinguin_pipeline_lane(), job,
++   unsigned lane = kk_pinguin_pipeline_lane();
++   job->fragment_queue = kk_pinguin_fragment_lanes[lane];
++   dispatch_group_async_f(group, kk_pinguin_lanes[lane], job,
+                           kk_pinguin_pipeline_job_run);
+    dispatch_group_wait(group,
+                        dispatch_time(DISPATCH_TIME_NOW, KK_PINGUIN_WAIT_NS));
+@@ -1952,7 +1963,8 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+ 
+    struct kk_pinguin_render_times times = {0};
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+-   pipe->gfx.render = kk_build_render_pipeline(device, vs, vs_stage, &times, true);
++   pipe->gfx.render = kk_build_render_pipeline(device, vs, vs_stage, &times,
++                                               kk_pinguin_queue_for_caller());
+    kk_pinguin_log_compile(&times, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start,
+                           false, 0u, kk_pinguin_qos_name(qos_class_self()));
+    if (pipe->gfx.render == NULL)
