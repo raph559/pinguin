@@ -1172,7 +1172,11 @@ static void depth_write_set(void *cb, uint32_t enable) {
     atomic_store_explicit(&d->known, 1, memory_order_relaxed);
 }
 
-static void depth_drawn(void *cb) {
+static void dump_note_draw(void *cb, uint32_t draws);
+
+// A draw command recorded into cb, holding `draws` draws (a multi-draw's count; an indirect draw's most).
+static void depth_drawn(void *cb, uint32_t draws) {
+    dump_note_draw(cb, draws);
     struct depth_track *d = depth_of(cb);
     if (atomic_load_explicit(&d->cb, memory_order_relaxed) == cb && atomic_load_explicit(&d->write_on, memory_order_relaxed))
         atomic_store_explicit(&d->wrote, 1, memory_order_relaxed);
@@ -1209,38 +1213,38 @@ static draw_count_function draw_indirect_count, draw_indexed_indirect_count;
 static draw_multi_function draw_multi;
 static draw_multi_indexed_function draw_multi_indexed;
 static void host_draw(void *cb, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-    depth_drawn(cb);
+    depth_drawn(cb, 1);
     draw(cb, a, b, c, d);
 }
 static void host_draw_indexed(void *cb, uint32_t a, uint32_t b, uint32_t c, int32_t d, uint32_t e) {
-    depth_drawn(cb);
+    depth_drawn(cb, 1);
     draw_indexed(cb, a, b, c, d, e);
 }
 static void host_draw_indirect(void *cb, uint64_t buffer, uint64_t offset, uint32_t count, uint32_t stride) {
-    depth_drawn(cb);
+    depth_drawn(cb, count);
     draw_indirect(cb, buffer, offset, count, stride);
 }
 static void host_draw_indexed_indirect(void *cb, uint64_t buffer, uint64_t offset, uint32_t count, uint32_t stride) {
-    depth_drawn(cb);
+    depth_drawn(cb, count);
     draw_indexed_indirect(cb, buffer, offset, count, stride);
 }
 static void host_draw_indirect_count(void *cb, uint64_t buffer, uint64_t offset, uint64_t counts, uint64_t at,
                                      uint32_t most, uint32_t stride) {
-    depth_drawn(cb);
+    depth_drawn(cb, most);
     draw_indirect_count(cb, buffer, offset, counts, at, most, stride);
 }
 static void host_draw_indexed_indirect_count(void *cb, uint64_t buffer, uint64_t offset, uint64_t counts, uint64_t at,
                                              uint32_t most, uint32_t stride) {
-    depth_drawn(cb);
+    depth_drawn(cb, most);
     draw_indexed_indirect_count(cb, buffer, offset, counts, at, most, stride);
 }
 static void host_draw_multi(void *cb, uint32_t n, const void *draws, uint32_t instances, uint32_t first, uint32_t stride) {
-    depth_drawn(cb);
+    depth_drawn(cb, n);
     draw_multi(cb, n, draws, instances, first, stride);
 }
 static void host_draw_multi_indexed(void *cb, uint32_t n, const void *draws, uint32_t instances, uint32_t first,
                                     uint32_t stride, const void *offset) {
-    depth_drawn(cb);
+    depth_drawn(cb, n);
     draw_multi_indexed(cb, n, draws, instances, first, stride, offset);
 }
 
@@ -1282,6 +1286,7 @@ static struct drawing {
     uint64_t images[4];  // the shown images the command buffer's pass renders into
     uint32_t count;
     int32_t x0, y0, x1, y1;  // the viewports it set last, as one rectangle
+    float near, far;         // and the first one's depth range
     uint8_t viewport;
 } drawings[256];
 
@@ -1328,6 +1333,7 @@ static void drawing_ends(void *cb) {
 // VkViewport: x, y, width, height, minDepth, maxDepth; a negative height flips it.
 static void viewports_set(void *cb, uint32_t count, const float *v) {
     if (!count || !v) return;
+    float near = v[4], far = v[5];
     int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
     for (uint32_t i = 0; i < count; i++, v += 6) {
         float ax = v[0], bx = v[0] + v[2], ay = v[1], by = v[1] + v[3];
@@ -1341,6 +1347,7 @@ static void viewports_set(void *cb, uint32_t count, const float *v) {
     pthread_mutex_lock(&pass_lock);
     struct drawing *d = drawing_of(cb);
     d->x0 = x0, d->y0 = y0, d->x1 = x1, d->y1 = y1, d->viewport = 1;
+    d->near = near, d->far = far;
     for (uint32_t i = 0; i < d->count; i++) draw_into(d->images[i], x0, y0, x1, y1);
     pthread_mutex_unlock(&pass_lock);
 }
@@ -2061,13 +2068,43 @@ static struct dump_sample {
     uint64_t image, offset;
     uint32_t format, width, height, frame, pass, slot, depth, load, store, before;
     int32_t copy;
+    uint32_t draws;           // the draws of its pass (an indirect draw's most)
+    int32_t unrolled, skipped;  // its draw commands KosmicKrisp unrolled with a compute pass or skipped; -1: not known
+    char viewport[48];        // the viewports its command buffer had set at its end, or "-"
 } dump_rows[DUMP_SAMPLES];
 static uint32_t dump_count, dump_passes, dump_sample_count, dump_frame, dump_frames, dump_total;
 static uint64_t dump_bytes;
 // Where the samples go: one buffer on the first device a pass is sampled on.
 static struct { void *device; uint64_t buffer, memory, used, size; uint8_t *mapped; } dump_points;
 // The pass each command buffer is in, as its BeginRendering named it, with what that buffer did since its last pass.
-static struct { void *cb; uint64_t views[8], depth_view; uint32_t colours, loads[9], stores[9], before; } dump_open[32];
+static struct {
+    void *cb;
+    uint64_t views[8], depth_view;
+    uint32_t colours, loads[9], stores[9], before, draws;
+    uint64_t unrolled, skipped;  // KosmicKrisp's counts at the pass's start
+} dump_open[32];
+// KosmicKrisp's counter `stat` as it stands, not cleared (tools/kosmickrisp/patches/0025); NULL elsewhere.
+static uint64_t (*kk_peek)(uint32_t stat);
+
+// The draws KosmicKrisp unrolled with a compute pass so far (enum kk_pinguin_stat: fan, index, robust, restart and
+// flat, 1 to 5), and those it skipped while their pipeline compiled (19).
+static uint64_t kk_unrolled_now(void) {
+    uint64_t (*peek)(uint32_t) = __atomic_load_n(&kk_peek, __ATOMIC_ACQUIRE);
+    uint64_t n = 0;
+    for (uint32_t stat = 1; peek && stat <= 5; stat++) n += peek(stat);
+    return n;
+}
+
+static uint64_t kk_skipped_now(void) {
+    uint64_t (*peek)(uint32_t) = __atomic_load_n(&kk_peek, __ATOMIC_ACQUIRE);
+    return peek ? peek(19) : 0;
+}
+
+// Since the count `then`; the 10 s report clears the counters, so one below it started again from 0.
+static int32_t kk_since(uint64_t now, uint64_t then) {
+    if (!__atomic_load_n(&kk_peek, __ATOMIC_ACQUIRE)) return -1;
+    return (int32_t)(now >= then ? now - then : now);
+}
 static struct { void *cb; uint32_t kinds; } dump_between[32];
 
 int pinguin_native_dump_frames(const char *directory, unsigned frames) {
@@ -2099,6 +2136,18 @@ static void dump_note_between(void *cb, enum between_kind kind) {
     dump_between[slot].kinds |= 1u << kind;
 }
 
+// Draws in the pass cb is in, while frames record: a pass that drew nothing differs from one whose draws were culled.
+static void dump_note_draw(void *cb, uint32_t draws) {
+    if (__atomic_load_n(&dump_state, __ATOMIC_RELAXED) != DUMP_RECORDING) return;
+    pthread_mutex_lock(&pass_lock);
+    for (int i = 0; i < 32; i++)
+        if (dump_open[i].cb == cb) {
+            dump_open[i].draws += draws;
+            break;
+        }
+    pthread_mutex_unlock(&pass_lock);
+}
+
 // Caller holds pass_lock.
 static void dump_note_pass(void *cb, const struct rendering_info *info) {
     if (dump_state != DUMP_RECORDING || !info) return;
@@ -2108,6 +2157,7 @@ static void dump_note_pass(void *cb, const struct rendering_info *info) {
     if (slot < 0) return;
     memset(&dump_open[slot], 0, sizeof(dump_open[slot]));
     dump_open[slot].cb = cb;
+    dump_open[slot].unrolled = kk_unrolled_now(), dump_open[slot].skipped = kk_skipped_now();
     for (int i = 0; i < 32; i++)
         if (dump_between[i].cb == cb) {
             dump_open[slot].before = dump_between[i].kinds;
@@ -2200,6 +2250,12 @@ static void dump_after_pass(void *cb) {
     if (slot < 0) return;
     uint32_t pass = dump_passes++;
     int barriered = 0;
+    int32_t unrolled = kk_since(kk_unrolled_now(), dump_open[slot].unrolled);
+    int32_t skipped = kk_since(kk_skipped_now(), dump_open[slot].skipped);
+    char viewport[48] = "-";
+    struct drawing *d = &drawings[slot_of((uint64_t)(uintptr_t)cb, 8)];
+    if (d->cb == cb && d->viewport)
+        snprintf(viewport, sizeof(viewport), "%d,%d,%d,%d@%.3g-%.3g", d->x0, d->y0, d->x1, d->y1, d->near, d->far);
     void (*barrier)(void *, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint32_t, const void *, uint32_t,
                     const void *) = NULL;
     for (uint32_t k = 0; k <= 8; k++) {
@@ -2245,7 +2301,9 @@ static void dump_after_pass(void *cb) {
         struct dump_sample *s = &dump_rows[dump_sample_count++];
         *s = (struct dump_sample){cb, image->image, dump_points.used, image->format, image->width, image->height,
                                   dump_frame, pass, k, (uint32_t)depth, dump_open[slot].loads[k],
-                                  dump_open[slot].stores[k], dump_open[slot].before, -1};
+                                  dump_open[slot].stores[k], dump_open[slot].before, -1, dump_open[slot].draws,
+                                  unrolled, skipped, {0}};
+        memcpy(s->viewport, viewport, sizeof(viewport));
         dump_points.used += DUMP_POINTS * texel;
         dump_device = device;
         // The whole attachment, while the budget lasts.
@@ -2477,7 +2535,7 @@ static void dump_boundary(void) {
     // upper half's colour samples are black.
     if (index)
         fprintf(index, "frame pass slot image format width height load store before cb file depth-min depth-max top "
-                       "bottom top-black\n");
+                       "bottom top-black draws unrolled skipped viewport\n");
     if (points) fprintf(points, "frame pass slot then %u samples, %u rows of %u from the top left: RRGGBB or depth\n",
                         DUMP_POINTS, DUMP_ROWS, DUMP_COLUMNS);
     for (uint32_t i = 0; i < sampled; i++) {
@@ -2521,10 +2579,14 @@ static void dump_boundary(void) {
             snprintf(dark, sizeof(dark), "%u", black);
         }
         if (s->copy >= 0 && s->depth) low = lows[s->copy], high = highs[s->copy];
-        fprintf(index, "%u %u %s%u 0x%llx %u %u %u %u %u %s %p %s %.9g %.9g %s %s %s\n", s->frame, s->pass,
+        char unrolled[12] = "-", skipped[12] = "-";
+        if (s->unrolled >= 0) snprintf(unrolled, sizeof(unrolled), "%d", s->unrolled);
+        if (s->skipped >= 0) snprintf(skipped, sizeof(skipped), "%d", s->skipped);
+        fprintf(index, "%u %u %s%u 0x%llx %u %u %u %u %u %s %p %s %.9g %.9g %s %s %s %u %s %s %s\n", s->frame, s->pass,
                 s->depth ? "depth" : "colour", s->depth ? 0 : s->slot, (unsigned long long)s->image, s->format, s->width,
                 s->height, s->load, s->store, before, s->cb, s->copy >= 0 ? names[s->copy] : "-",
-                s->depth ? low : 0.0, s->depth ? high : 0.0, top, bottom, dark);
+                s->depth ? low : 0.0, s->depth ? high : 0.0, top, bottom, dark, s->draws, unrolled, skipped,
+                s->viewport);
     }
     if (index) fclose(index);
     if (points) fclose(points);
@@ -3198,6 +3260,7 @@ const pinguin_native_hostcall *pinguin_vk_host_table(void *vulkan, const pinguin
     // the image's heap slice (image_heap_texture) stays as fallback for other Metal-exporting drivers.
     image_texture = (void (*)(void *, void **))dlsym(vulkan, "kk_pinguin_image_texture");
     __atomic_store_n(&kk_stats, (void (*)(uint64_t *))dlsym(vulkan, "kk_pinguin_stats"), __ATOMIC_RELEASE);
+    __atomic_store_n(&kk_peek, (uint64_t (*)(uint32_t))dlsym(vulkan, "kk_pinguin_peek"), __ATOMIC_RELEASE);
     void (*setter)(void (*)(double, double)) = (void (*)(void (*)(double, double)))dlsym(vulkan, "kk_pinguin_set_gpu_hook");
     __atomic_store_n(&kk_set_gpu_hook, setter, __ATOMIC_RELEASE);
     void (*cb)(double, double) = __atomic_load_n(&gpu_span_cb, __ATOMIC_ACQUIRE);
