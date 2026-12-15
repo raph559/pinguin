@@ -639,7 +639,7 @@ static void *clock_main(void *unused) {
                 uint64_t ahead = s->out + cushion_frames(s);
                 if (ahead > s->appl) ahead = s->appl;
                 if (ahead > s->hw) s->hw = ahead;
-                if (s->state == STATE_DRAINING && !pending(s)) {
+                if (s->state == STATE_DRAINING && !pending(s) && !s->carry_n) {
                     s->state = STATE_SETUP;
                 } else if (due > s->out && s->state == STATE_RUNNING && room(s) >= s->stop_threshold) {
                     s->state = STATE_XRUN;  // ran dry: as a card does, it stops until prepared again
@@ -707,6 +707,13 @@ static void *clock_main(void *unused) {
             for (size_t j = 0; j < n * 2; j++) mix[j] += (&s->carry[0][0])[j];
             s->carry_n -= (unsigned)n;
             memmove(&s->carry[0][0], &s->carry[n][0], s->carry_n * sizeof(s->carry[0]));
+            // A drain ends once the carry is handed out too, not when the stream's data reached it: a stream closed
+            // right after its drain lost what its lead had put off (up to CARRY_LEAD frames).
+            if (s->state == STATE_DRAINING && !pending(s) && !s->carry_n) {
+                s->state = STATE_SETUP;
+                set_ready(s);
+                pthread_cond_broadcast(&s->changed);
+            }
             pthread_mutex_unlock(&s->lock);
         }
         int sink = shared_sink_fd;
@@ -868,7 +875,7 @@ static long write_frames(struct stream *s, const uint8_t *data, uint64_t frames,
 static long drain(struct stream *s) {
     pthread_mutex_lock(&s->lock);
     if (s->state == STATE_PREPARED && queued(s)) start_locked(s);
-    if (s->state == STATE_RUNNING) s->state = pending(s) ? STATE_DRAINING : STATE_SETUP;
+    if (s->state == STATE_RUNNING) s->state = pending(s) || s->carry_n ? STATE_DRAINING : STATE_SETUP;
     while (s->state == STATE_DRAINING) {
         pthread_mutex_unlock(&s->lock);
         int r = pinguin_wait_interrupted ? pinguin_wait_interrupted() : 0;

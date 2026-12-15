@@ -142,6 +142,9 @@ __attribute__((used, noreturn)) static void start(long *stack) {
     put(" writes of S16 and ");
     put_number(b->writes);
     put(" of float\n");
+    // The host's mixer says how the mix went at its next tick once nothing plays (5 to 20 ms later): an exit right
+    // away ends the host first (natively, without qemu, it did).
+    sleep_ms(50);
     sys6(94, 0, 0, 0, 0, 0, 0);
     for (;;) {}
 }
