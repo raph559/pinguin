@@ -1,0 +1,86 @@
+name: Matrix run
+description: >-
+  On an arm64 runner: restores the cached guest root, Mesa and, for the x86 suite, FEX and Steam's i386 libraries,
+  lays them out as ~/.cache/pinguin, runs tests/matrix.py for one mode and group of suites, checks the skips and keeps
+  the logs.
+inputs:
+  mode:
+    required: true
+  suites:
+    required: true
+  name:
+    description: the group's name, for its artifact
+    required: true
+  release:
+    default: "false"
+  root-key:
+    required: true
+  mesa-key:
+    required: true
+  fex-key:
+    default: ""
+  steam-key:
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Host
+      shell: bash
+      run: |
+        uname -a
+        echo "page size $(getconf PAGESIZE), $(nproc) CPUs"
+        lscpu
+        free -m
+        df -h / /tmp
+    - name: Packages
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends clang lld make rsync zstd curl python3 zlib1g-dev \
+          libegl-dev libgles-dev > /dev/null
+        clang --version | head -n 1
+    - uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/pinguin/downloads
+        key: ${{ inputs.root-key }}
+        fail-on-cache-miss: true
+    - uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/pinguin/mesa-pinguin-release.tar
+        key: ${{ inputs.mesa-key }}
+        fail-on-cache-miss: true
+    - if: inputs.fex-key != ''
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/pinguin/fex-pinguin-192
+        key: ${{ inputs.fex-key }}
+        fail-on-cache-miss: true
+    - if: inputs.steam-key != ''
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cache/pinguin/downloads/slr4/assembled
+          ~/.cache/pinguin/steamroot
+        key: ${{ inputs.steam-key }}
+        fail-on-cache-miss: true
+    - name: Prepare the cache
+      shell: bash
+      run: bash .github/ci/prepare.sh ${{ inputs.fex-key != '' && 'x86' || '' }}
+    - name: Matrix
+      shell: bash
+      run: >-
+        python3 tests/matrix.py -j 1 ${{ inputs.mode }} ${{ inputs.suites }}
+        ${{ inputs.release == 'true' && '--release' || '' }}
+    - name: Skips
+      if: always()
+      shell: bash
+      run: python3 .github/ci/skips.py ${{ inputs.mode }} ${{ inputs.suites }}
+    - if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: matrix-${{ inputs.mode }}-${{ inputs.name }}
+        path: |
+          build/matrix/*.log
+          build/matrix/runs.json
+        retention-days: 5
+        if-no-files-found: ignore
