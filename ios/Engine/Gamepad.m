@@ -80,6 +80,11 @@ static bool touching;                  // a finger was on the touchpad at the la
 static bool latched[OUTPUTS];          // action buttons held across a layout switch stay off until released once
 static unsigned b1_log_count;          // cap routine B_LEFT edge logs per session
 static atomic_bool probing;
+static void (^cursor_handler)(bool captured, bool cursor_shown);  // pinguin_gamepad_set_cursor_handler
+static int watched_captured;           // the pointer captured (1) or free (0), debounced as the layouts are
+static bool captured_known;            // a probe told watched_captured since the handler was set or X opened
+static int cursor_hidden = -1;         // the cursor's shape all transparent (1), shown (0), not known (-1)
+static int cursor_told = -1;           // what the cursor handler was last told: captured * 2 + shown
 static bool (*touch_down_hook)(void);
 static void (*release_touch_hook)(void);
 
@@ -326,6 +331,48 @@ static bool apply(void) {
     return released_toggle;
 }
 
+static void probe_pointer(bool force, bool cursor_changed, const char *reason);
+
+// Tells the cursor handler the pointer's capture and the cursor's shape, once both are known and when either changed.
+static void tell_cursor(void) {
+    if (!cursor_handler || !captured_known || cursor_hidden < 0) return;
+    int told = (watched_captured ? 2 : 0) | (cursor_hidden ? 0 : 1);
+    if (told == cursor_told) return;
+    cursor_told = told;
+    fprintf(stderr, "gamepad: the pointer is %s, the cursor %s\n", watched_captured ? "captured" : "free",
+            cursor_hidden ? "hidden" : "shown");
+    cursor_handler(watched_captured != 0, !cursor_hidden);
+}
+
+// A probe's answer: a capture is taken at once (not while a mouse button is held), a release once the cursor's shape
+// changed, a menu key went by or two probes in a row said so. While the controller is the keyboard and mouse, it
+// switches the layout; the cursor handler follows the same state either way.
+static void captured_seen(int captured, bool cursor_changed, const char *reason, int mask, bool touch_now, uint64_t t) {
+    int now = mapping ? layout_captured : watched_captured;
+    int next = now;
+    if (captured == 1) {
+        free_streak = 0;
+        if (!now && !mouse_button_held() && !touch_now) next = 1;
+    } else if (captured == 0 && now) {
+        bool menu_key = (t - last_menu_key_ns) < 600000000ull;
+        if (cursor_changed || menu_key || ++free_streak >= 2) {
+            free_streak = 0;
+            next = 0;
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                if ((mapping && layout_captured) || (!mapping && cursor_handler && watched_captured))
+                    probe_pointer(true, false, "confirm");
+            });
+        }
+    }
+    if (mapping && next != now) {
+        switch_layout(next, reason, mask);
+        apply();
+    }
+    watched_captured = mapping ? layout_captured : next;
+    if (captured == 0 || captured == 1) captured_known = true;
+}
+
 // Checks X11 button state (QueryPointer, zero side effects) and pointer capture (atomic GrabPointer+UngrabPointer)
 // off the main thread. Never calls GrabPointer while a mouse button is down in the free layout (X11's implicit
 // active button grab would falsely report AlreadyGrabbed). Also acts as a stuck-button watchdog: if X11 still
@@ -339,8 +386,9 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
         return;
     }
     last_probe_ns = now;
-    bool cur_captured = layout_captured != 0;
+    bool cur_captured = (mapping ? layout_captured : watched_captured) != 0;
     bool local_btn_down = mouse_button_held() || screen_touch_down();
+    bool read_shape = cursor_handler && (cursor_changed || cursor_hidden < 0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int mask = pinguin_native_x11_pointer_buttons();
         int captured = -2;  // skipped
@@ -348,11 +396,25 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
         if (cur_captured || (!local_btn_down && !x11_btn_down)) {
             captured = pinguin_native_x11_pointer_captured();
         }
+        // The shape, only when it changed: all transparent is a program hiding the cursor (mouse look).
+        int hidden = -2;  // not read
+        if (read_shape) {
+            static uint32_t pixels[64 * 64];
+            pinguin_native_cursor c;
+            hidden = -1;
+            if (pinguin_native_x11_cursor(&c, pixels, 64 * 64) == 0) {
+                hidden = c.width && c.height;
+                for (size_t i = 0; hidden == 1 && i < (size_t)c.width * c.height; i++)
+                    if (pixels[i] >> 24) hidden = 0;
+                if (!c.width || !c.height) hidden = 0;  // larger than read: a shape, shown
+            }
+        }
         atomic_store(&probing, false);
         dispatch_async(dispatch_get_main_queue(), ^{
             uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             bool touch_now = screen_touch_down();
-            if (mask >= 0) {
+            if (hidden != -2) cursor_hidden = hidden;
+            if (mask >= 0 && mapping) {
                 if ((mask & 0x0100) && !button_held(1) && !touch_now &&
                     (t - last_b1_edge_ns) > 120000000ull) {
                     fprintf(stderr, "gamepad: WATCHDOG X11 button1 stuck (mask=0x%x layout=%d rt=%u A=%d tp=%d) -> releasing\n",
@@ -370,41 +432,23 @@ static void probe_pointer(bool force, bool cursor_changed, const char *reason) {
                     last_b3_edge_ns = t;
                 }
             }
-            if (mapping) {
-                if (captured == 1) {
-                    free_streak = 0;
-                    if (!layout_captured && !mouse_button_held() && !touch_now) {
-                        switch_layout(1, reason, mask);
-                        apply();
-                    }
-                } else if (captured == 0 && layout_captured) {
-                    bool menu_key = (t - last_menu_key_ns) < 600000000ull;
-                    if (cursor_changed || menu_key || ++free_streak >= 2) {
-                        free_streak = 0;
-                        switch_layout(0, reason, mask);
-                        apply();
-                    } else {
-                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                            if (mapping && layout_captured) probe_pointer(true, false, "confirm");
-                        });
-                    }
-                }
-            }
+            if (mapping || cursor_handler) captured_seen(captured, cursor_changed, reason, mask, touch_now, t);
+            tell_cursor();
             if (pending_cursor_probe) {
                 pending_cursor_probe = false;
-                if (mapping) probe_pointer(true, true, "cursor-deferred");
+                if (mapping || cursor_handler) probe_pointer(true, true, "cursor-deferred");
             }
         });
     });
 }
 
 static void update_watch_timer(void) {
-    bool need = active_pad != nil || screen_on;
+    bool need = active_pad != nil || screen_on || cursor_handler;
     if (need && !watch_timer) {
         watch_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(watch_timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 15 * NSEC_PER_MSEC);
         dispatch_source_set_event_handler(watch_timer, ^{
-            if (!mapping) return;
+            if (!mapping && !cursor_handler) return;
             unsigned changes = pinguin_native_x11_cursor_changes();
             if (changes != seen_cursor_changes) {
                 seen_cursor_changes = changes;
@@ -606,13 +650,15 @@ void pinguin_gamepad_release(void) {
 static void session_opened_on_main(void) {
     release_on_main();
     layout_captured = 0;
+    watched_captured = 0;
+    captured_known = false;
+    cursor_hidden = -1;
+    cursor_told = -1;
     b1_log_count = 0;
     seen_cursor_changes = pinguin_native_x11_cursor_changes();
     last_probe_ns = 0;
-    if (active_pad || screen_on) {
-        refeed();
-        if (mapping) probe_pointer(true, false, "session-open");
-    }
+    if (active_pad || screen_on) refeed();
+    if (mapping || cursor_handler) probe_pointer(true, false, "session-open");
 }
 
 static void on_main(void (^work)(void)) {
@@ -795,6 +841,22 @@ void pinguin_gamepad_set_guide_handler(void (^handler)(bool pressed)) {
         guide_handler = copied;
         guide_down = (merged().buttons & PINGUIN_PAD_GUIDE) != 0;
         refeed();  // a Home button held for the guest is let go there
+    });
+}
+
+void pinguin_gamepad_set_cursor_handler(void (^handler)(bool captured, bool cursor_shown)) {
+    void (^copied)(bool, bool) = [handler copy];
+    on_main(^{
+        cursor_handler = copied;
+        cursor_told = -1;
+        update_watch_timer();
+        if (copied) {
+            if (!mapping) {
+                watched_captured = layout_captured;
+                captured_known = false;
+            }
+            probe_pointer(true, true, "cursor-handler");  // told once its probes answer
+        }
     });
 }
 

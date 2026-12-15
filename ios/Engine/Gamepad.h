@@ -44,6 +44,15 @@ int pinguin_gamepad_onscreen_button(int button, bool down);
 // Gives the Home (PS, Xbox) button to the app: handler runs on the main queue when it is pressed and let go, and the
 // guest no longer gets it (BTN_MODE). NULL gives it back to the guest.
 void pinguin_gamepad_set_guide_handler(void (^handler)(bool pressed));
+// The pointer as the game uses it: captured when an X client holds a grab of it, cursor_shown when the cursor's shape
+// is not all transparent. The grab is any client's: a game's mouse look, but also a launcher's or a toolkit's open
+// drop-down or pop-up menu (Qt and GTK grab the pointer while one is open), a drag, or the window manager moving a
+// window. Watched while a handler is set, whether or not the controller is the keyboard and mouse,
+// with the probes the layouts use (at each cursor change and every 500 ms, no capture probe while a mouse button or a
+// touch is held) and their debouncing (a capture at once, a release after a cursor change, a menu key or two probes in
+// a row). The handler runs on the main queue once both are known and again at each change of either; nothing is told
+// while they cannot be. NULL stops watching; with no handler and no mapping, nothing is probed.
+void pinguin_gamepad_set_cursor_handler(void (^handler)(bool captured, bool cursor_shown));
 // Runs on the main queue after each change of a controller, as its valueChangedHandler would; the engine keeps that
 // handler, which an app must not replace. NULL removes it.
 void pinguin_gamepad_set_listener(void (^listener)(GCExtendedGamepad *pad, GCControllerElement *element));
