@@ -6,8 +6,9 @@
 set -euo pipefail
 cache=$HOME/.cache/pinguin
 
-# The runner's own AArch64 libraries stand in for the cross sysroot (PINGUIN_SYSROOT=/): host-toolchain.sh skips it.
-mkdir -p "$cache/sysroot"
+# The runner's own AArch64 libraries stand in for the cross sysroot (PINGUIN_SYSROOT=/): host-toolchain.sh skips it,
+# and finds no qemu or lld in it for env.sh, which the CI does not read.
+mkdir -p "$cache/sysroot/usr/bin"
 touch "$cache/sysroot/.complete"
 bash tools/host-toolchain.sh
 
