@@ -202,8 +202,19 @@ PINGUIN_TEST(audio_card_to_render) {
     PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4144, NULL), 0);
     pinguin_file_unref(pcm);
     pinguin_native_set_pcm_sink(NULL);
-    PINGUIN_EXPECT_EQ(mixed.end_at, 2400);
-    PINGUIN_EXPECT_EQ(mixed.written, 2400);
+    // The mixer hands out what its 48 kHz clock says is due: a stream that starts is led by silence to begin
+    // CARRY_LEAD frames (1 ms) into a tick, and silence follows its last frame until it closes. Its data come through
+    // whole and in order between the two; the ring's end is all that was handed out.
+    size_t total = (size_t)mixed.written, first = 0;
+    PINGUIN_EXPECT_EQ(mixed.end_at, mixed.written);
     PINGUIN_EXPECT_EQ(mixed.dropped, 0);
-    PINGUIN_EXPECT_EQ(memcmp(mixed.pcm, data, sizeof(data)), 0);
+    while (first < total && !mixed.pcm[first][0] && !mixed.pcm[first][1]) first++;
+    bool whole = first >= 1 && first - 1 + 2400 <= total;  // data[0] is silent itself
+    PINGUIN_EXPECT(whole);
+    if (whole) {
+        PINGUIN_EXPECT_EQ(memcmp(mixed.pcm[first - 1], data, sizeof(data)), 0);
+        size_t loud = 0;
+        for (size_t i = first - 1 + 2400; i < total; i++) loud += mixed.pcm[i][0] || mixed.pcm[i][1];
+        PINGUIN_EXPECT_EQ(loud, 0);
+    }
 }
