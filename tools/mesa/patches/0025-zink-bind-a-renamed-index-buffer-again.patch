@@ -1,0 +1,68 @@
+zink: bind an index buffer again when its storage changes
+
+zink binds the index buffer at a draw only when the draw's resource differs from the last draw's or the batch
+changed. A buffer given new storage under the same resource, by Pinguin's rename of a busy buffer (patches 0017 and
+0023) or by an invalidation, is bound again by zink_resource_rebind wherever it is state, but the index buffer is not
+state: the indexed draws after it in the batch read the old storage, with the indices it held before or none. With
+glthread every glBufferSubData at an offset is a copy from glthread's upload buffer, and a copy into a buffer the GPU
+still reads is a rename, so a dynamic index buffer filled as Direct3D 9 games fill theirs (Garry's Mod through
+Source's ToGL) got new storage at nearly every draw: its sky turned to large black triangles and other objects
+flickered.
+
+The draw also binds the index buffer again when its storage is not the one it had when bound. The first time that
+happens is said once.
+
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1979,6 +1979,8 @@
+    unsigned work_count;
+ 
+    struct pipe_resource *index_buffer; //last index buffer
++   /* Pinguin: the storage index_buffer had when it was bound (zink_draw_vbo) */
++   struct zink_resource_object *pinguin_index_obj;
+    unsigned index_size;
+ 
+    uint32_t num_so_targets;
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -8,6 +8,7 @@
+ #include "zink_resource.h"
+ #include "zink_screen.h"
+ #include "zink_state.h"
++#include "util/log.h"
+ #include "zink_inlines.h"
+ 
+ #include "util/hash_table.h"
+@@ -18,6 +19,9 @@
+ #include "util/u_prim.h"
+ #include "util/u_prim_restart.h"
+ 
++/* Pinguin: an index buffer was bound again for new storage (zink_draw_vbo), said once */
++static bool pinguin_index_said;
++
+ static void
+ zink_emit_xfb_counter_barrier(struct zink_context *ctx)
+ {
+@@ -588,8 +592,21 @@
+             zink_batch_reference_resource_move(ctx, zink_resource(index_buffer));
+          else
+             zink_batch_reference_resource(ctx, zink_resource(index_buffer));
+-      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size) {
++      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size ||
++                 ctx->pinguin_index_obj != zink_resource(dinfo->index.resource)->obj) {
++         /* Pinguin: also when the same resource got new storage since it was bound (a rename of a busy buffer, an
++          * invalidation): the draws after it read the old storage, with the indices it held before or none, until the
++          * next batch. With glthread every glBufferSubData at an offset is a copy, and a copy into a busy buffer a
++          * rename: Garry's Mod's sky turned to large black triangles. */
++         if (!BATCH_CHANGED && ctx->index_buffer == dinfo->index.resource && ctx->index_size == dinfo->index_size) {
++            if (!pinguin_index_said) {
++               pinguin_index_said = true;
++               mesa_logi("ZINK: Pinguin binds an index buffer again: it got new storage since it was bound (%u bytes)",
++                         dinfo->index.resource->width0);
++            }
++         }
+          ctx->index_buffer = index_buffer = dinfo->index.resource;
++         ctx->pinguin_index_obj = zink_resource(index_buffer)->obj;
+          ctx->index_size = dinfo->index_size;
+          zink_batch_resource_usage_set(ctx->bs, zink_resource(index_buffer), false, true);
+       }
