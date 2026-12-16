@@ -818,8 +818,10 @@ static void thread_calls(struct pinguin_thread *t, char *out, size_t cap) {
 
 static void report_proc(struct pinguin_proc *p, void *arg) {
     uint64_t elapsed = *(const uint64_t *)arg;
-    struct cpu_use top[8] = {{0}};
-    char calls[8][200] = {{0}};
+    struct cpu_use top[8] = {{0}}, woken = {0};
+    // Three calls, the nice and the wakes: 200 bytes left the wakes out after three long call names.
+    char calls[8][320] = {{0}}, woken_calls[320] = "";
+    unsigned woken_most = 0;
     uint64_t all = 0, wall = now_ns();
     unsigned sampled = 0;
     pthread_mutex_lock(&p->lock);
@@ -845,6 +847,8 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
         // core or more: Mesa's own threads, which run translated Zink, use 5 to 15% each).
         pinguin_profile_report(p, t);
         t->profile_hot = elapsed && used * 20 >= elapsed;
+        unsigned wakes = t->woken;
+        int at = -1;
         for (int k = 0; k < 8; k++) {
             if (used <= top[k].ns) continue;
             memmove(&top[k + 1], &top[k], (7 - (size_t)k) * sizeof(top[0]));
@@ -852,7 +856,18 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
             top[k] = (struct cpu_use){t->tid, {0}, used};
             memcpy(top[k].name, t->name, sizeof(top[k].name));
             thread_calls(t, calls[k], sizeof(calls[k]));
+            at = k;
             break;
+        }
+        // The thread other threads woke most, 100 times a second or more, is listed whatever its share of a core: on a
+        // fast CPU a thread that takes work at each wake (Feral's GL dispatch thread) stays under the 3 % below, and
+        // how soon it ran again went unsaid (GitHub's arm64 runners).
+        if (elapsed && wakes > woken_most && (uint64_t)wakes * 1000000000ull >= 100ull * elapsed) {
+            woken_most = wakes;
+            woken = (struct cpu_use){t->tid, {0}, used};
+            memcpy(woken.name, t->name, sizeof(woken.name));
+            if (at >= 0) memcpy(woken_calls, calls[at], sizeof(woken_calls));
+            else thread_calls(t, woken_calls, sizeof(woken_calls));
         }
         // Counted from zero again for every thread, listed or not.
         memset(t->sys_calls, 0, sizeof(t->sys_calls));
@@ -890,19 +905,27 @@ static void report_proc(struct pinguin_proc *p, void *arg) {
         pinguin_log(p, "%s", line);
     }
     if (elapsed) pinguin_sleep_report(p);
-    if (!elapsed || all * 100 / elapsed < 5) return;  // first call, or idle
-    char line[512];
-    int n = snprintf(line, sizeof(line), "threads pid %d: %llu%% of a core in all, %zu memory regions;", p->pid,
-                     (unsigned long long)(all * 100 / elapsed), p->nmaps);
-    for (int k = 0; k < 8 && top[k].ns * 100 / elapsed >= 3 && n < (int)sizeof(line) - 48; k++)
-        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s (%d) %llu%%,", top[k].name[0] ? top[k].name : "?",
-                      top[k].tid, (unsigned long long)(top[k].ns * 100 / elapsed));
-    if (line[n - 1] == ',') line[n - 1] = 0;
-    pinguin_log(p, "%s", line);
-    for (int k = 0; k < 8 && top[k].ns * 100 / elapsed >= 3; k++)
-        if (calls[k][0])
-            pinguin_log(p, "threads pid %d: %s (%d) spent the most in %s", p->pid, top[k].name[0] ? top[k].name : "?",
-                        top[k].tid, calls[k]);
+    if (!elapsed) return;  // first call
+    bool woken_told = false;
+    if (all * 100 / elapsed >= 5) {  // else idle: only its most woken thread, if any
+        char line[512];
+        int n = snprintf(line, sizeof(line), "threads pid %d: %llu%% of a core in all, %zu memory regions;", p->pid,
+                         (unsigned long long)(all * 100 / elapsed), p->nmaps);
+        for (int k = 0; k < 8 && top[k].ns * 100 / elapsed >= 3 && n < (int)sizeof(line) - 48; k++)
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s (%d) %llu%%,", top[k].name[0] ? top[k].name : "?",
+                          top[k].tid, (unsigned long long)(top[k].ns * 100 / elapsed));
+        if (line[n - 1] == ',') line[n - 1] = 0;
+        pinguin_log(p, "%s", line);
+        for (int k = 0; k < 8 && top[k].ns * 100 / elapsed >= 3; k++)
+            if (calls[k][0]) {
+                pinguin_log(p, "threads pid %d: %s (%d) spent the most in %s", p->pid,
+                            top[k].name[0] ? top[k].name : "?", top[k].tid, calls[k]);
+                woken_told |= woken_most && top[k].tid == woken.tid;
+            }
+    }
+    if (woken_most && !woken_told && woken_calls[0])
+        pinguin_log(p, "threads pid %d: %s (%d) spent the most in %s", p->pid, woken.name[0] ? woken.name : "?",
+                    woken.tid, woken_calls);
 }
 
 void pinguin_native_thread_report(void) {

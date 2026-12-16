@@ -395,7 +395,7 @@ service = os.fork()
 if not service:
     fd = server.fileno()
     reply = '' if CLOSE else f' && printf %05476d 1 >&{fd} && read -r -N1 <&{fd} && printf ok >&{fd}'
-    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -N12 <&{fd} && sleep 3' + reply])
+    os.execv('/usr/bin/bash', ['bash', '-c', f'read -r -N12 <&{fd} && sleep {PAUSE}' + reply])
 server.close()
 page = mmap.mmap(-1, 1 << 20, flags=mmap.MAP_PRIVATE)
 page[0] = 10
@@ -467,8 +467,8 @@ assert page[262144] == (0 if CLOSE else 15)
 print('chain ok')
 """
 
-    def server_chain(self, sib, close, child="poll", parent="poll"):
-        code = f"SIB, CLOSE, CHILD, PARENT = {sib}, {close}, {child!r}, {parent!r}\n" + self.SERVER_CHAIN
+    def server_chain(self, sib, close, child="poll", parent="poll", pause=3):
+        code = f"SIB, CLOSE, CHILD, PARENT, PAUSE = {sib}, {close}, {child!r}, {parent!r}, {pause}\n" + self.SERVER_CHAIN
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, b"chain ok\n", result.stderr)
@@ -482,12 +482,10 @@ print('chain ok')
 
     def test_polling_worker_waits_for_its_launchers_slow_server(self):
         # Only the launcher can wake the worker, after a round trip longer than the two-second deadlock check. The
-        # worker's timed poll ends the launcher's first turn. Under qemu the worker then waits past its deadline while
-        # the launcher's server is live; on GitHub's arm64 runners (the whole test in 3.2 s) the launcher waited for
-        # that server in its reply turn instead, which no line showed. Either way nothing is taken for a deadlock.
-        result = self.server_chain(sib=False, close=False)
-        self.assertTrue(b"expects a reply from pid" in result.stderr or
-                        b"waits in its reply turn for pid 101 while pid 102 waits for it" in result.stderr, result.stderr)
+        # worker's timed 1.5 s poll comes first, so its untimed wait reaches that deadline 3.5 s after the launcher's
+        # request: with the server's 3 s pause, GitHub's arm64 runners answered before it (the whole test in 3.1 s).
+        result = self.server_chain(sib=False, close=False, pause=5)
+        self.assertIn(b"expects a reply from pid", result.stderr)
 
     def test_polling_worker_waits_while_the_launchers_server_closes(self):
         self.server_chain(sib=True, close=True)
