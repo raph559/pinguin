@@ -153,7 +153,7 @@ vk: $(VK_FILES)
 $(BUILD)/tests/unit/test_audio.o: ios/Engine/AudioRing.h ios/Engine/AudioRaw.h
 
 $(BUILD)/unit: $(UNIT_OBJ) $(LIB_OBJ)
-	$(CC) $(LDFLAGS) -o $@ $^ -lpthread
+	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -lm
 
 $(BUILD)/guest/%: tests/guest/%.c
 	@mkdir -p $(dir $@)

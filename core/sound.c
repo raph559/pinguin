@@ -562,10 +562,14 @@ static int capture_fd = -2;  // PINGUIN_TEST_SOUND_CAPTURE: the PC tests' copy o
 // The limiter: two streams near full scale go past it together. A tick's gain keeps its largest sample at LIMIT: it
 // ramps down from the last tick's gain to that, reaching it by the first frame that would go past, holds it for
 // LIMIT_HOLD ticks (5 ms each), then comes back up by LIMIT_RELEASE a tick while the sum allows. Nothing is cut and the
-// waveform keeps its shape; held, the gain does not pump with a sum whose peaks come and go (two sines beating).
-enum { LIMIT_PERMILLE = 980, LIMIT_RELEASE_PERMILLE = 5, LIMIT_HOLD = 20 };
-static float mix_gain = 1.0f;
-static unsigned mix_hold;
+// waveform keeps its shape; held, the gain does not pump with a sum whose peaks come and go (two sines beating). A tick
+// whose peak one step up would take past the limit holds the gain too: renewed only by a tick that asked for less, the
+// hold of a sum whose peak came back every 33 ms at the same gain ran out, the gain came back up and fell again, in one
+// step when a tick began on a peak (a click, 2 of 17 phone runs of test_two_streams_mix_without_clicks on the CI). A
+// tick that must lower the gain from its first frame lowers it over LIMIT_SOFT frames when the last gain kept its peak
+// within full scale (the limit leaves it 2% of room), not in one step.
+enum { LIMIT_PERMILLE = 980, LIMIT_RELEASE_PERMILLE = 5, LIMIT_HOLD = 20, LIMIT_SOFT = 64 };
+static struct pinguin_limiter mixer_limiter = {1.0f, 0};
 
 static void count_mix(struct mix_counts *c, size_t frames, size_t over, size_t limited, float peak, float lowest) {
     if (!c->frames || lowest < c->lowest) c->lowest = lowest;
@@ -573,28 +577,34 @@ static void count_mix(struct mix_counts *c, size_t frames, size_t over, size_t l
     if (peak > c->peak) c->peak = peak;
 }
 
-static void limit(const float *mix, int16_t *out, size_t frames) {
+// One tick of the limiter on frames of stereo float mix, into out; l carries its gain and hold from tick to tick.
+static void limit_tick(struct pinguin_limiter *l, const float *mix, int16_t *out, size_t frames, size_t *over_out,
+                       size_t *limited_out, float *peak_out, float *lowest_out) {
     const float most = LIMIT_PERMILLE / 1000.0f;
-    float peak = 0;
+    float peak = 0, gain = l->gain;
     size_t over = 0, first = frames, limited = 0;
     for (size_t j = 0; j < frames * 2; j++) {
         float m = mix[j] < 0 ? -mix[j] : mix[j];
         if (m > peak) peak = m;
         over += m > 1.0f;
-        if (first == frames && m * mix_gain > most) first = j / 2;
+        if (first == frames && m * gain > most) first = j / 2;
     }
     float target = peak > most ? most / peak : 1.0f;
-    float next = mix_gain;
-    if (target < mix_gain) next = target, mix_hold = LIMIT_HOLD;
-    else if (mix_hold) mix_hold--;
-    else next = mix_gain + LIMIT_RELEASE_PERMILLE / 1000.0f;
+    const float release = LIMIT_RELEASE_PERMILLE / 1000.0f;
+    float next = gain;
+    if (target < gain) next = target, l->hold = LIMIT_HOLD;
+    else if (target < gain + release) l->hold = LIMIT_HOLD;
+    else if (l->hold) l->hold--;
+    else next = gain + release;
     if (next > target) next = target;
     if (next > 1.0f) next = 1.0f;
-    // Down: reached by the first frame that would go past. Up, or no change: over the whole tick.
-    size_t ramp = next < mix_gain ? first : frames;
-    float lowest = mix_gain < next ? mix_gain : next;
+    // Down: reached by the first frame that would go past, or over LIMIT_SOFT frames where the last gain kept the peak
+    // within full scale. Up, or no change: over the whole tick.
+    size_t ramp = next < gain ? first : frames;
+    if (next < gain && ramp < LIMIT_SOFT && peak * gain <= 1.0f) ramp = frames < LIMIT_SOFT ? frames : LIMIT_SOFT;
+    float lowest = gain < next ? gain : next;
     for (size_t i = 0; i < frames; i++) {
-        float g = i < ramp ? mix_gain + (next - mix_gain) * (float)(i + 1) / (float)(ramp + 1) : next;
+        float g = i < ramp ? gain + (next - gain) * (float)(i + 1) / (float)(ramp + 1) : next;
         limited += g < 1.0f;
         for (int c = 0; c < 2; c++) {
             float v = mix[i * 2 + (size_t)c] * g;
@@ -602,7 +612,20 @@ static void limit(const float *mix, int16_t *out, size_t frames) {
             out[i * 2 + (size_t)c] = (int16_t)(v * 32767.0f + (v < 0 ? -0.5f : 0.5f));
         }
     }
-    mix_gain = next;
+    l->gain = next;
+    *over_out = over, *limited_out = limited, *peak_out = peak, *lowest_out = lowest;
+}
+
+void pinguin_sound_limit(struct pinguin_limiter *l, const float *mix, int16_t *out, size_t frames) {
+    size_t over, limited;
+    float peak, lowest;
+    limit_tick(l, mix, out, frames, &over, &limited, &peak, &lowest);
+}
+
+static void limit(const float *mix, int16_t *out, size_t frames) {
+    size_t over, limited;
+    float peak, lowest;
+    limit_tick(&mixer_limiter, mix, out, frames, &over, &limited, &peak, &lowest);
     count_mix(&mix_report, frames, over, limited, peak, lowest);
     count_mix(&mix_session, frames, over, limited, peak, lowest);
 }
@@ -732,7 +755,7 @@ static void *clock_main(void *unused) {
                 fprintf(stderr, "PINGUIN %s\n", line);
             }
             memset(&mix_session, 0, sizeof(mix_session));
-            mix_gain = 1.0f, mix_hold = 0;
+            mixer_limiter = (struct pinguin_limiter){1.0f, 0};
         }
         size_t take = 0;
         if (master_running) {

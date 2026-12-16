@@ -3,7 +3,9 @@
 #include "pinguin.h"
 #include "sound.h"
 #include "../../ios/Engine/AudioRaw.h"
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -364,3 +366,64 @@ PINGUIN_TEST(audio_tick_late_within_the_apps_lead_is_made_up) {
     pinguin_file_unref(pcm);
     pinguin_native_set_pcm_sink(NULL);
 }
+
+// The sum alsamix "loud" plays: 480 and 750 Hz sines at 0.8 of full scale each, past full scale together by up to 1.6
+// every 1/30 s; cos makes the first frame a peak of the sum.
+static float loud_sum(int i, int cosine) {
+    double a = 2 * M_PI * 480 * i / 48000, b = 2 * M_PI * 750 * i / 48000;
+    return (float)(cosine ? 0.8 * cos(a) + 0.8 * cos(b) : 0.8 * sin(a) + 0.8 * sin(b));
+}
+
+// The limiter held a sum whose peak came back every 33 ms at a gain of 0.98 / 1.6, but a tick with the peak asked for
+// that same gain, not a lower one, and only a lower one renewed the 100 ms hold: the gain came back up after it (0.6125
+// to 0.6245) and fell again when a tick began on a peak, in one step, a click. test_two_streams_mix_without_clicks saw
+// one in 2 of 17 phone runs of the CI on 2026-12-16 (frame 122519 of a PC run: 0.6245 to 0.6146 at a tick's first
+// frame). Ticks here are 249 to 254 frames, as the mixer's clock hands them out: after 0.2 s the gain stays put, and
+// the output changes from frame to frame no more than the sum does.
+PINGUIN_TEST(audio_limiter_holds_a_sum_whose_peaks_come_back) {
+    enum { RATE = 48000, FRAMES = RATE * 3 };
+    static float mix[FRAMES * 2];
+    static int16_t out[FRAMES * 2];
+    for (int i = 0; i < FRAMES; i++) mix[2 * i] = mix[2 * i + 1] = loud_sum(i, 0);
+    double own = 0.8 * 32767 * (pow(2 * M_PI * 480 / RATE, 2) + pow(2 * M_PI * 750 / RATE, 2));
+    int jumps = 0;
+    float lowest = 10, highest = 0;
+    for (uint32_t seed = 1; seed <= 8; seed++) {
+        struct pinguin_limiter l = {1.0f, 0};
+        uint32_t x = seed;
+        for (size_t at = 0; at < FRAMES;) {
+            x = x * 1664525u + 1013904223u;
+            size_t n = 249 + (x >> 16) % 6;
+            if (n > FRAMES - at) n = FRAMES - at;
+            pinguin_sound_limit(&l, mix + at * 2, out + at * 2, n);
+            at += n;
+            if (at > RATE / 5) {
+                if (l.gain < lowest) lowest = l.gain;
+                if (l.gain > highest) highest = l.gain;
+            }
+        }
+        for (int i = RATE / 10; i < FRAMES - 1; i++)
+            jumps += fabs((double)out[2 * (i + 1)] - 2.0 * out[2 * i] + out[2 * (i - 1)]) > own * 2 + 8;
+    }
+    if (highest - lowest >= 0.001f) fprintf(stderr, "limiter gain %.4f to %.4f, %d jumps\n", lowest, highest, jumps);
+    PINGUIN_EXPECT(highest - lowest < 0.001f);
+    PINGUIN_EXPECT_EQ(jumps, 0);
+}
+
+// A tick that must lower the gain from its first frame, by less than the room between the limit (0.98) and full scale,
+// lowers it over its first frames instead of in one step, and nothing goes past full scale.
+PINGUIN_TEST(audio_limiter_lowers_the_gain_from_a_ticks_first_frame_without_a_step) {
+    float mix[256 * 2];
+    int16_t out[256 * 2];
+    for (int i = 0; i < 256; i++) mix[2 * i] = mix[2 * i + 1] = loud_sum(i, 1);
+    struct pinguin_limiter l = {0.6245f, 0};
+    pinguin_sound_limit(&l, mix, out, 256);
+    PINGUIN_EXPECT(fabsf(l.gain - 0.98f / mix[0]) < 0.0005f);
+    float first = (float)out[0] / (mix[0] * 32767.0f);
+    if (fabsf(first - 0.6245f) >= 0.001f) fprintf(stderr, "first frame's gain %.4f\n", first);
+    PINGUIN_EXPECT(fabsf(first - 0.6245f) < 0.001f);
+    int most = 0;
+    for (int i = 0; i < 256 * 2; i++) most = abs(out[i]) > most ? abs(out[i]) : most;
+    PINGUIN_EXPECT(most < 32767);
+}
+
