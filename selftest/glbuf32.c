@@ -11,6 +11,8 @@
 //   i  each quad is 4 vertices drawn through 6 indices appended the same way to a dynamic index buffer;
 //   r  with i, each quad's indices are written at the same place instead, just past the start (glthread copies only
 //      what is written past it), over the ones the draw before read, which the GPU may not have drawn yet;
+//   s  with i, 16-bit indices (Direct3D 9's) in a 4 KiB index buffer drawn from a base vertex, so that the index buffer
+//      is orphaned and starts again within a frame, as Garry's Mod's 64 KiB one does under a menu full of text;
 //   f  a child forked without exec once the context is made (as a game's browser helpers are) works a little every
 //      millisecond while the parent draws, so that the processes of a family take turns.
 // Prints "glbuf32: F frames of N quads, ..., W wrong" and the first wrong cells. It links to the Steam runtime's i386 libc, without i386 headers.
@@ -43,7 +45,7 @@ enum {
     GL_ARRAY_BUFFER = 0x8892, GL_DYNAMIC_DRAW = 0x88E8, GL_TRIANGLES = 4, GL_FLOAT = 0x1406, GL_UNSIGNED_BYTE = 0x1401,
     GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_COLOR_BUFFER_BIT = 0x4000, GL_RGBA = 0x1908,
     GL_PACK_ALIGNMENT = 0x0D05, GL_VERSION = 0x1F02, GL_RENDERER = 0x1F01, GL_ELEMENT_ARRAY_BUFFER = 0x8893,
-    GL_UNSIGNED_INT = 0x1405,
+    GL_UNSIGNED_INT = 0x1405, GL_UNSIGNED_SHORT = 0x1403,
     GLX_RGBA = 4, GLX_DOUBLEBUFFER = 5, GLX_RED_SIZE = 8, GLX_GREEN_SIZE = 9, GLX_BLUE_SIZE = 10,
 };
 enum { WIDTH = 320, HEIGHT = 192, COLUMNS = 10, ROWS = 6, CELLS = COLUMNS * ROWS, CELL = 32 };
@@ -76,6 +78,7 @@ static void (*glVertexPointer)(GLint, GLenum, GLsizei, const void *);
 static void (*glColorPointer)(GLint, GLenum, GLsizei, const void *);
 static void (*glDrawArrays)(GLenum, GLint, GLsizei);
 static void (*glDrawElements)(GLenum, GLsizei, GLenum, const void *);
+static void (*glDrawElementsBaseVertex)(GLenum, GLsizei, GLenum, const void *, GLint);
 static void (*glViewport)(GLint, GLint, GLsizei, GLsizei);
 static void (*glClearColor)(GLfloat, GLfloat, GLfloat, GLfloat);
 static void (*glClear)(GLbitfield);
@@ -168,6 +171,9 @@ int main(int argc, char **argv) {
     printf("glbuf32: %s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
     const char *modes = argc > 4 ? argv[4] : "";
     int append = strchr(modes, 'a') != 0, indexed = strchr(modes, 'i') != 0, rewrite = strchr(modes, 'r') != 0;
+    int shorts = strchr(modes, 's') != 0;
+    if (shorts && !load(gl, "glDrawElementsBaseVertex", &glDrawElementsBaseVertex)) return 1;
+    const int index_bytes = shorts ? 4096 : INDEX_BYTES, quad_bytes = shorts ? 12 : 24;
     int child = 0;
     if (strchr(modes, 'f')) {
         child = fork();
@@ -190,7 +196,7 @@ int main(int argc, char **argv) {
     glBufferData(GL_ARRAY_BUFFER, BUFFER_BYTES, 0, GL_DYNAMIC_DRAW);
     glGenBuffers(1, &indices);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BYTES, 0, GL_DYNAMIC_DRAW);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_bytes, 0, GL_DYNAMIC_DRAW);
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);
     glVertexPointer(2, GL_FLOAT, sizeof(struct vertex), (const void *)0);
@@ -209,7 +215,7 @@ int main(int argc, char **argv) {
         if (!append) {
             // The discard lock at each frame: new storage for the whole buffer.
             glBufferData(GL_ARRAY_BUFFER, BUFFER_BYTES, 0, GL_DYNAMIC_DRAW);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BYTES, 0, GL_DYNAMIC_DRAW);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_bytes, 0, GL_DYNAMIC_DRAW);
             offset = index_offset = 0;
             orphans++;
         }
@@ -220,8 +226,8 @@ int main(int argc, char **argv) {
                 offset = 0;
                 orphans++;
             }
-            if (index_offset + 6 * 4 > INDEX_BYTES) {
-                glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BYTES, 0, GL_DYNAMIC_DRAW);
+            if (index_offset + quad_bytes > index_bytes) {
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_bytes, 0, GL_DYNAMIC_DRAW);
                 index_offset = 0;
             }
             int column = cell % COLUMNS, row = cell / COLUMNS;
@@ -241,7 +247,17 @@ int main(int argc, char **argv) {
             }
             hand_over(GL_ARRAY_BUFFER, offset, lock, staging);
             int first = offset / (int)sizeof(struct vertex);
-            if (indexed) {
+            if (indexed && shorts) {
+                // From a base vertex a multiple of 4096 below the quad's, so that its indices differ from its
+                // neighbours' and a draw reading another quad's indices draws in the wrong cell.
+                int base = first & ~4095, k = first - base;
+                unsigned short quad[6] = {(unsigned short)k,       (unsigned short)(k + 1), (unsigned short)(k + 2),
+                                          (unsigned short)k,       (unsigned short)(k + 2), (unsigned short)(k + 3)};
+                int at = rewrite ? (int)sizeof(quad) : index_offset;
+                hand_over(GL_ELEMENT_ARRAY_BUFFER, at, sizeof(quad), quad);
+                glDrawElementsBaseVertex(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)(long)at, base);
+                if (!rewrite) index_offset += sizeof(quad);
+            } else if (indexed) {
                 unsigned quad[6] = {first, first + 1, first + 2, first, first + 2, first + 3};
                 int at = rewrite ? (int)sizeof(quad) : index_offset;
                 hand_over(GL_ELEMENT_ARRAY_BUFFER, at, sizeof(quad), quad);
