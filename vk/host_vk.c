@@ -575,6 +575,8 @@ static void *reap_owner(void *data) {
     return NULL;
 }
 
+static void follow_program_ended(int pid);
+
 static void observe_ended(const void *key) {
     pthread_mutex_lock(&lifetime);
     struct vk_owner **link = owner_link(key);
@@ -583,6 +585,7 @@ static void observe_ended(const void *key) {
     pthread_mutex_unlock(&lifetime);
     if (!owner) return;
     owner->pid = pinguin_native_hostcall_owner_pid(key);
+    follow_program_ended(owner->pid);
     owner->key = NULL;
     owner->ended_ns = monotonic_ns();
     for (struct owned_instance *instance = owner->instances; instance; instance = instance->next) owner->live_instances++;
@@ -1550,7 +1553,8 @@ static void follow_watch_locked(uint32_t screen_w, uint32_t screen_h);
 
 // Each shown frame (host_present) of process `pid`: measured when its image was shown before, so that passes into it
 // were not taken for its scene. A process that had not shown frames before is a new program: a watch from its first
-// frame, against the screen's size, which its frames have (only windows filling the screen are shown here).
+// frame, against the screen's size, which its frames have (only windows filling the screen are shown here), replacing
+// one not answered; what was measured of the program before it does not count.
 static void follow_frame(int pid, int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height) {
     pthread_mutex_lock(&pass_lock);
     uint32_t w = scene_w, h = scene_h;
@@ -1561,12 +1565,11 @@ static void follow_frame(int pid, int measured, uint32_t drawn_w, uint32_t drawn
     pthread_mutex_lock(&follow.lock);
     if (follow.watcher && pid && pid != follow.pid) {
         follow.pid = pid;
-        if (!follow.watching) {
-            follow_watch_locked(width, height);
-            follow.before_w = follow.before_h = follow.before_sw = follow.before_sh = 0;
-            follow.drawn = 0;
-            follow.launched = follow_now();
-        }
+        follow_watch_locked(width, height);
+        follow.before_w = follow.before_h = follow.before_sw = follow.before_sh = 0;
+        follow.last_w = follow.last_h = follow.image_w = follow.image_h = 0;
+        follow.drawn = 0;
+        follow.launched = follow_now();
     }
     if (follow.watcher && measured) {
         follow.same = w == follow.last_w && h == follow.last_h ? follow.same + 1 : 1;
@@ -1624,6 +1627,19 @@ static void follow_watch_locked(uint32_t screen_w, uint32_t screen_h) {
         follow.thread = 1;
     }
     pthread_cond_signal(&follow.wake);
+}
+
+// The guest process `pid` ended (its Vulkan objects are being reclaimed): if it showed the last frames, nothing it
+// rendered counts any more, and a resize with no program showing frames is answered with the screen's size.
+static void follow_program_ended(int pid) {
+    pthread_mutex_lock(&follow.lock);
+    if (pid && pid == follow.pid) {
+        follow.pid = 0;
+        follow.drawn = 0;
+        follow.last_w = follow.last_h = follow.image_w = follow.image_h = 0;
+        follow.same = 0;
+    }
+    pthread_mutex_unlock(&follow.lock);
 }
 
 // pinguin_native_x11_resize's hook: a watch from now, replacing one not answered.

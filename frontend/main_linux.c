@@ -12,7 +12,7 @@
 // compiler report again and again while the programs run, as the app does, and then says which FEX block counts it saw.
 // PINGUIN_TEST_FOLLOW=WxH: with it, once 60 frames came, the X screen is made WxH as an app makes it
 // (pinguin_native_x11_resize), and what pinguin_native_set_follow_watcher answers is printed; =watch prints the
-// answers alone.
+// answers alone; =WxH,WxH... makes each next size 6 s after the one before.
 #include "pinguin.h"
 #include "dispatch.h"
 #include "host_gl.h"
@@ -181,12 +181,16 @@ static void said_follow(int followed, unsigned width, unsigned height, void *con
             followed ? "follows the screen" : "keeps a size of its own", width, height);
 }
 
-static void *resize_for_follow(void *size) {
-    int width = 0, height = 0;
-    sscanf(size, "%dx%d", &width, &height);
+static void *resize_for_follow(void *sizes) {
     while (__atomic_load_n(&presented, __ATOMIC_RELAXED) < 60) usleep(100000);
-    int failed = pinguin_native_x11_input_open("/tmp/.X11-unix/X0") || pinguin_native_x11_resize(width, height);
-    fprintf(stderr, "pinguin-linux: the X screen made %dx%d%s\n", width, height, failed ? ": failed" : "");
+    int opened = pinguin_native_x11_input_open("/tmp/.X11-unix/X0");
+    for (const char *size = sizes; size; size = strchr(size, ',') ? strchr(size, ',') + 1 : NULL) {
+        if (size != sizes) sleep(6);
+        int width = 0, height = 0;
+        sscanf(size, "%dx%d", &width, &height);
+        int failed = opened || pinguin_native_x11_resize(width, height);
+        fprintf(stderr, "pinguin-linux: the X screen made %dx%d%s\n", width, height, failed ? ": failed" : "");
+    }
     return NULL;
 }
 
