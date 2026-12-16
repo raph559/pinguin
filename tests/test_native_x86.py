@@ -893,10 +893,14 @@ class X86Tests(unittest.TestCase):
         # buffer is, so that the buffer is still read when it is written; "i" draws through a dynamic index buffer, "r"
         # writes each quad's indices over the ones the draw before read, "s" makes them Direct3D 9's 16-bit ones in a
         # 4 KiB buffer that starts again within a frame (Garry's Mod's is 64 KiB, filled fast under a menu full of text);
-        # "f" has a child forked without exec work beside the parent, as a game's browser helpers do.
+        # "b" writes all of a frame's quads before drawing them, as a batch of a menu's elements is drawn, "o" writes each
+        # frame over the last one's; "f" has a child forked without exec work beside the parent, as a game's browser
+        # helpers do. With Mesa 0001-0025, the batches lost whole quads (32 to 85 cells drawn black a run, timing
+        # dependent), as Garry's Mod's menus tore for a frame (iPhone build 348); patch 0026 writes those with the CPU.
         runs = [["120", "72", "8", "-"], ["120", "516", "8", "-"], ["60", "4104", "1", "-"], ["30", "200004", "0", "-"],
                 ["120", "72", "8", "a"], ["120", "516", "8", "a"], ["120", "72", "8", "ai"], ["120", "516", "8", "aif"],
-                ["120", "72", "8", "f"], ["60", "72", "8", "ir"], ["120", "516", "8", "ais"]]
+                ["120", "72", "8", "f"], ["60", "72", "8", "ir"], ["120", "516", "8", "ais"], ["120", "72", "8", "ab"],
+                ["60", "4104", "1", "aib"], ["60", "4104", "1", "oib"]]
         said = self.gl32(runs)
         copies = self.gl32_buffer_copies(said)
         print("\n" + "\n".join(l for l in said.splitlines() if "glbuf32: " in l or "ZINK: Pinguin" in l))

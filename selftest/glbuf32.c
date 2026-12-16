@@ -13,6 +13,11 @@
 //      what is written past it), over the ones the draw before read, which the GPU may not have drawn yet;
 //   s  with i, 16-bit indices (Direct3D 9's) in a 4 KiB index buffer drawn from a base vertex, so that the index buffer
 //      is orphaned and starts again within a frame, as Garry's Mod's 64 KiB one does under a menu full of text;
+//   b  each frame's quads are all written first, then all drawn, as a batch of a menu's elements is: each draw reads
+//      what was written before the copies and renames of the writes after it (the buffers are orphaned between frames
+//      only, so that a frame fits);
+//   o  each frame writes its quads over the last frame's, from the start of the same storage, which the GPU may still
+//      read (a lock without discard nor no-overwrite);
 //   f  a child forked without exec once the context is made (as a game's browser helpers are) works a little every
 //      millisecond while the parent draws, so that the processes of a family take turns.
 // Prints "glbuf32: F frames of N quads, ..., W wrong" and the first wrong cells. It links to the Steam runtime's i386 libc, without i386 headers.
@@ -171,7 +176,8 @@ int main(int argc, char **argv) {
     printf("glbuf32: %s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
     const char *modes = argc > 4 ? argv[4] : "";
     int append = strchr(modes, 'a') != 0, indexed = strchr(modes, 'i') != 0, rewrite = strchr(modes, 'r') != 0;
-    int shorts = strchr(modes, 's') != 0;
+    int shorts = strchr(modes, 's') != 0, batch = strchr(modes, 'b') != 0, over = strchr(modes, 'o') != 0;
+    struct { int first, at, base; } drawn[CELLS];
     if (shorts && !load(gl, "glDrawElementsBaseVertex", &glDrawElementsBaseVertex)) return 1;
     const int index_bytes = shorts ? 4096 : INDEX_BYTES, quad_bytes = shorts ? 12 : 24;
     int child = 0;
@@ -212,12 +218,23 @@ int main(int argc, char **argv) {
     for (int frame = 0; frame < frames; frame++) {
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
-        if (!append) {
+        if (over) {
+            offset = index_offset = 0;
+        } else if (!append) {
             // The discard lock at each frame: new storage for the whole buffer.
             glBufferData(GL_ARRAY_BUFFER, BUFFER_BYTES, 0, GL_DYNAMIC_DRAW);
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_bytes, 0, GL_DYNAMIC_DRAW);
             offset = index_offset = 0;
             orphans++;
+        }
+        if (batch && offset + CELLS * lock > BUFFER_BYTES) {
+            glBufferData(GL_ARRAY_BUFFER, BUFFER_BYTES, 0, GL_DYNAMIC_DRAW);
+            offset = 0;
+            orphans++;
+        }
+        if (batch && index_offset + CELLS * quad_bytes > index_bytes) {
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_bytes, 0, GL_DYNAMIC_DRAW);
+            index_offset = 0;
         }
         for (int cell = 0; cell < CELLS; cell++) {
             if (offset + lock > BUFFER_BYTES) {
@@ -255,19 +272,31 @@ int main(int argc, char **argv) {
                                           (unsigned short)k,       (unsigned short)(k + 2), (unsigned short)(k + 3)};
                 int at = rewrite ? (int)sizeof(quad) : index_offset;
                 hand_over(GL_ELEMENT_ARRAY_BUFFER, at, sizeof(quad), quad);
-                glDrawElementsBaseVertex(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)(long)at, base);
+                drawn[cell].first = first, drawn[cell].at = at, drawn[cell].base = base;
+                if (!batch) glDrawElementsBaseVertex(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)(long)at, base);
                 if (!rewrite) index_offset += sizeof(quad);
             } else if (indexed) {
                 unsigned quad[6] = {first, first + 1, first + 2, first, first + 2, first + 3};
                 int at = rewrite ? (int)sizeof(quad) : index_offset;
                 hand_over(GL_ELEMENT_ARRAY_BUFFER, at, sizeof(quad), quad);
-                glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (const void *)(long)at);
+                drawn[cell].first = first, drawn[cell].at = at, drawn[cell].base = -1;
+                if (!batch) glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (const void *)(long)at);
                 if (!rewrite) index_offset += sizeof(quad);
             } else {
-                glDrawArrays(GL_TRIANGLES, first, 6);
+                drawn[cell].first = first, drawn[cell].at = -1, drawn[cell].base = -1;
+                if (!batch) glDrawArrays(GL_TRIANGLES, first, 6);
             }
             offset += lock;
             if (flush_every > 0 && cell % flush_every == flush_every - 1) glFlush();
+        }
+        for (int cell = 0; batch && cell < CELLS; cell++) {
+            if (drawn[cell].at < 0)
+                glDrawArrays(GL_TRIANGLES, drawn[cell].first, 6);
+            else if (drawn[cell].base >= 0)
+                glDrawElementsBaseVertex(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)(long)drawn[cell].at,
+                                         drawn[cell].base);
+            else
+                glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (const void *)(long)drawn[cell].at);
         }
         glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         for (int cell = 0; cell < CELLS; cell++) {
