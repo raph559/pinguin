@@ -1,7 +1,7 @@
 #!/bin/bash
-# Steam's i386 libraries for the x86 suite, from Valve's public images, where the suite reads them: Steam Linux Runtime
-# 4's lib/i386-linux-gnu as downloads/slr4/assembled/usr/lib/i386-linux-gnu, and the scout runtime archive the Steam
-# client keeps in ubuntu12_32. Pinned versions, each checked against Valve's SHA-256.
+# Steam's runtimes for the x86 suite, from Valve's public images, where the suite reads them: Steam Linux Runtime 4 as a
+# root at downloads/slr4/assembled (FEX's root for the i386 tests, its libraries under usr/lib/i386-linux-gnu), and the
+# scout runtime archive the Steam client keeps in ubuntu12_32. Pinned versions, each checked against Valve's SHA-256.
 set -euo pipefail
 cache=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 slr4=4.0.20261021.265997
@@ -16,10 +16,20 @@ fetch() {  # url sha256 file
 
 fetch "https://repo.steampowered.com/steamrt4/images/$slr4/com.valvesoftware.SteamRuntime.Platform-amd64%2Ci386-steamrt4-runtime.tar.gz" \
     91a2e384b0cc513e677f1b6227e64e27ff8f43fac7ee0624604896fa39c72240 "$work/slr4.tar.gz"
-i386=$cache/downloads/slr4/assembled/usr/lib/i386-linux-gnu
-rm -rf "$i386"
-mkdir -p "$i386"
-tar -xzf "$work/slr4.tar.gz" -C "$i386" --strip-components=3 files/lib/i386-linux-gnu
+# Its files as /usr, its /usr/etc as /etc (ios/Engine/RuntimeRoot.c does the same on the phone), the merged-/usr links,
+# and the i386 loader where i386 programs ask for it (/lib/ld-linux.so.2), which the image leaves out.
+root=$cache/downloads/slr4/assembled
+rm -rf "$root"
+mkdir -p "$root/usr"
+tar -xzf "$work/slr4.tar.gz" -C "$root/usr" --strip-components=1 files
+mv "$root/usr/etc" "$root/etc"
+for dir in bin sbin lib lib32 lib64; do
+    if [ -e "$root/usr/$dir" ]; then ln -s "usr/$dir" "$root/$dir"; fi
+done
+if [ ! -e "$root/usr/lib/ld-linux.so.2" ]; then ln -s i386-linux-gnu/ld-linux.so.2 "$root/usr/lib/ld-linux.so.2"; fi
+test -e "$root/lib/ld-linux.so.2" -a -e "$root/lib64/ld-linux-x86-64.so.2" -a -e "$root/bin/sh" ||
+    { echo "runtime 4 has no loaders or shell where programs look for them" >&2; exit 1; }
+i386=$root/usr/lib/i386-linux-gnu
 
 scout_dir=$cache/steamroot/home/deck/.local/share/Steam/ubuntu12_32
 mkdir -p "$scout_dir"
