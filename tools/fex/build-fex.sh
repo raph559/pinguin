@@ -93,7 +93,8 @@
 # to 100 microseconds at a time once that memory has stayed the same for 200, so that the thread leaves its core
 # (209199217). Each thread counts the spins it begins and their time, for the host's report (68ead9b28). A PAUSE that
 # ends its decoded block, as in a loop entered past it (`jmp 2f; 1: pause; 2: ...`), watches what the block after it
-# reads (33dd09f5b): Tomb Raider's GL ring is laid out so, and its PAUSE had stayed a yield.
+# reads (33dd09f5b): Tomb Raider's GL ring is laid out so, and its PAUSE had stayed a yield. Memory read through a bare
+# register, [reg] (GPRDirect), is watched too (cdc40bcb2): the ring reads its byte with xchg %al,(%esi).
 # A fork child compiles into a code buffer of its own, of the first size, and gives the one it took over from its
 # parent back to the host at its first compile (forkbuffer.patch): the host exchanged that buffer between them at every
 # switch of their memory, and kept it for the child: a fork of Garry's Mod's game kept the game's old 84 MiB.
@@ -104,7 +105,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=33dd09f5be6f9ac611a86a793257bce8cbd171a7
+COMMIT=cdc40bcb28ccccaf5c3b8254a44e54cfc3f63d7a
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

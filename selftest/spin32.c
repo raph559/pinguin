@@ -3,8 +3,11 @@
 //     spin32 handoff: two threads hand a turn back and forth with `pause; cmpl; jne`: N round trips, ns each
 //     spin32 ring: Feral's GL ring wait, `pause; mov %edx,%eax; xchg %al,(%esi)` until a worker clears the byte with
 //                  mov and mfence after sleeping: wall and this thread's CPU time
-//     spin32 ring entered past its pause: the same wait as Tomb Raider's binary lays it out, `jmp 2f; 1: pause; 2: mov
-//                  %edx,%eax; xchg; test; jne 1b`, which FEX decodes with the PAUSE in a block of its own
+//     spin32 ring entered past its pause: the same wait entered past its PAUSE, `jmp 2f; 1: pause; 2: mov %edx,%eax;
+//                  xchg; test; jne 1b`, which FEX decodes with the PAUSE in a block of its own
+//     spin32 ring as Tomb Raider's binary has it: its whole function (TombRaider 0x95cde20-0x95cde8d), the claim, the
+//                  sem_post call, the slot count and the jump over 9 bytes of padding to the spin, instruction for
+//                  instruction, on a structure with its offsets
 //     spin32 timed: a spin whose watched memory never changes, ended by the clock: how long 5 ms took
 // then "spin32: ok" or "spin32: FAIL ...", and stays 2.5 s more. It links to the Steam runtime's i386 libc, without i386 headers.
 struct timespec32 { long sec, nsec; };
@@ -53,20 +56,80 @@ static volatile unsigned char busy;
 static volatile int handed;
 static sem32 go;
 
+// The byte and the semaphore of one ring, for its worker.
+struct ring_of { volatile unsigned char *busy; sem32 *go; };
+
 static void *ring_worker(void *arg) {
-    (void)arg;
+    struct ring_of *ring = arg;
     const struct timespec32 pause_for = {0, RING_SLEEP_US * 1000};
     for (int k = 0; k < RING_WAITS; k++) {
-        sem_wait(&go);
+        sem_wait(ring->go);
         nanosleep(&pause_for, 0);
         handed = k * 7 + 1;
-        __asm__ volatile("movb $0, %0\n\t"
+        __asm__ volatile("movb $0, (%0)\n\t"
                          "mfence\n\t"
-                         : "=m"(busy)
                          :
+                         : "r"(ring->busy)
                          : "memory");
     }
     return 0;
+}
+
+// The structure Tomb Raider's ring function reads, at the offsets of its displacements: the slot count, the semaphore
+// its GL thread waits on, and the byte that thread clears once a call that returns something has run.
+static struct {
+    char before[0x902bfc];
+    int next;                     // 0x902bfc
+    char gap[0x902c1c - 0x902c00];
+    sem32 go;                     // 0x902c1c
+    volatile unsigned char busy;  // 0x902c2c
+} game;
+
+// TombRaider 0x95cde20-0x95cde8d with the ring in eax, as the game calls it: claim the byte, post the semaphore, count
+// the slot, then jump over the padding into the spin, which pauses only between tries. ring_game_pc stands for its
+// __x86.get_pc_thunk.bx.
+__asm__(".text\n"
+        "ring_game_wait:\n"
+        "  push %edi\n"
+        "  mov %eax, %edi\n"
+        "  push %esi\n"
+        "  lea 0x902c2c(%eax), %esi\n"
+        "  push %ebx\n"
+        "  mov 0x902bfc(%eax), %eax\n"
+        "  call ring_game_pc\n"
+        "  add $0xe36a42, %ebx\n"
+        "  shl $0x7, %eax\n"
+        "  mov %esi, 0x4(%edi,%eax,1)\n"
+        "  mov $0x1, %eax\n"
+        "  xchg %al, (%esi)\n"
+        "  lea 0x902c1c(%edi), %eax\n"
+        "  sub $0xc, %esp\n"
+        "  push %eax\n"
+        "  call sem_post\n"
+        "  mov 0x902bfc(%edi), %eax\n"
+        "  add $0x10, %esp\n"
+        "  mov $0x1, %edx\n"
+        "  add $0x1, %eax\n"
+        "  and $0x1fff, %eax\n"
+        "  mov %eax, 0x902bfc(%edi)\n"
+        "  jmp 2f\n"
+        "  .byte 0x89, 0xf6, 0x8d, 0xbc, 0x27, 0x00, 0x00, 0x00, 0x00\n"
+        "1: pause\n"
+        "2: mov %edx, %eax\n"
+        "  xchg %al, (%esi)\n"
+        "  test %al, %al\n"
+        "  jne 1b\n"
+        "  pop %ebx\n"
+        "  pop %esi\n"
+        "  pop %edi\n"
+        "  ret\n"
+        "ring_game_pc:\n"
+        "  mov (%esp), %ebx\n"
+        "  ret\n");
+
+static void ring_game(void) {
+    void *ring = &game;
+    __asm__ volatile("call ring_game_wait" : "+a"(ring) : : "ecx", "edx", "memory", "cc");
 }
 
 static void ring_wait(void) {
@@ -121,21 +184,27 @@ int main(void) {
     printf("spin32 handoff: %d round trips in %u us, %u ns each\n", ROUND_TRIPS, took, took / (ROUND_TRIPS / 1000));
 
     sem_init(&go, 0, 0);
-    for (int entered = 0; entered < 2; entered++) {
-        pthread_create(&thread, 0, ring_worker, 0);
+    sem_init(&game.go, 0, 0);
+    for (int kind = 0; kind < 3; kind++) {
+        struct ring_of ring = {kind == 2 ? &game.busy : &busy, kind == 2 ? &game.go : &go};
+        pthread_create(&thread, 0, ring_worker, &ring);
         unsigned wall = now_us(1), cpu = now_us(3);  // CLOCK_MONOTONIC, CLOCK_THREAD_CPUTIME_ID
         int right = 0;
         for (int k = 0; k < RING_WAITS; k++) {
-            ring_wait();
-            sem_post(&go);
-            if (entered) ring_spin_entered();
-            else ring_spin();
+            if (kind == 2) {
+                ring_game();
+            } else {
+                ring_wait();
+                sem_post(&go);
+                if (kind) ring_spin_entered();
+                else ring_spin();
+            }
             right += handed == k * 7 + 1;
         }
         wall = now_us(1) - wall;
         cpu = now_us(3) - cpu;
         pthread_join(thread, 0);
-        const char *which = entered ? "ring entered past its pause" : "ring";
+        const char *which = kind == 2 ? "ring as Tomb Raider's binary has it" : kind ? "ring entered past its pause" : "ring";
         printf("spin32 %s: %d waits of %d us: wall %u ms, this thread's CPU %u ms, %d handed right\n", which,
                RING_WAITS, RING_SLEEP_US, wall / 1000, cpu / 1000, right);
         if (right != RING_WAITS) failed = printf("spin32: FAIL the %s handed %d of %d right\n", which, right, RING_WAITS);
