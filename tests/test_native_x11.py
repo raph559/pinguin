@@ -478,5 +478,49 @@ int pinguin_native_connect_unix(const char *path) {
             session.wait(timeout=30)
 
 
+
+class IdleTests(unittest.TestCase):
+    """What an idle session costs the host: each guest thread blocked in poll, select or epoll on host fds alone wakes
+    at most every 50 ms (core/sys_fs.c pinguin_poll_slice_ms), not every 2 ms."""
+
+    def test_an_idle_x_session_rarely_wakes_the_host(self):
+        # The X server, the window manager and an idle client: 1390 wakeups a second (three threads in ppoll, each
+        # every 2.2 ms) and 3 % of a core under qemu before, 79 and 0.3 % since. On the phone every one of them is a
+        # core woken, and Steam keeps dozens of threads in such waits.
+        build()
+        for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+            (ROOT / stale).unlink(missing_ok=True)
+        (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
+        session = pinguin_linux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+             ["/usr/bin/matchbox-window-manager", "-use_titlebar", "no"],
+             ["/opt/pinguin/xdemineur"]],
+            env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"])
+        output = []
+        threading.Thread(target=lambda: output.extend(session.stdout), daemon=True).start()
+
+        def switches():
+            total = 0
+            for tid in os.listdir(f"/proc/{session.pid}/task"):
+                try:
+                    status = open(f"/proc/{session.pid}/task/{tid}/status").read()
+                except OSError:
+                    continue
+                total += sum(int(line.split()[1]) for line in status.splitlines() if "ctxt_switches" in line)
+            return total
+
+        try:
+            time.sleep(20)  # started, drawn, then idle
+            self.assertIsNone(session.poll(), b"".join(output).decode(errors="replace")[-3000:])
+            before, start = switches(), time.monotonic()
+            time.sleep(10)
+            rate = (switches() - before) / (time.monotonic() - start)
+        finally:
+            session.terminate()
+            session.wait(timeout=30)
+        self.assertLess(rate, 300, f"{rate:.0f} wakeups a second: " + b"".join(output).decode(errors="replace")[-2000:])
+
+
 if __name__ == "__main__":
     unittest.main()
