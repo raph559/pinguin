@@ -2730,6 +2730,26 @@ static const int WheelTail = 5;
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self endTouches:touches cancelled:YES]; }
 @end
 
+static void (^follow_handler)(bool followed, int width, int height);  // pinguin_screen_set_follow_handler, main queue
+
+// pinguin_native_set_follow_watcher's callback, on an engine thread.
+static void tell_follow(int followed, unsigned width, unsigned height, void *context) {
+    (void)context;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (follow_handler) follow_handler(followed != 0, (int)width, (int)height);
+    });
+}
+
+void pinguin_screen_set_follow_handler(void (^handler)(bool followed, int width, int height)) {
+    void (^copied)(bool, int, int) = [handler copy];
+    void (^set)(void) = ^{
+        follow_handler = copied;
+        pinguin_native_set_follow_watcher(copied ? tell_follow : NULL, NULL);
+    };
+    if ([NSThread isMainThread]) set();
+    else dispatch_async(dispatch_get_main_queue(), set);
+}
+
 void ScreenInstall(Screen *screen) {
     gActiveScreen = screen;
     pinguin_gamepad_set_touch_hooks(screen_is_touch_down, screen_force_release_rfb);

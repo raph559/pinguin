@@ -276,6 +276,32 @@ class VulkanTests(unittest.TestCase):
                 else:
                     self.assertNotIn("X11 readback ready", said)
 
+    def test_the_app_is_told_whether_a_program_follows_the_screen(self):
+        # Made smaller by the app (its render scale), Tomb Raider's swapchain followed the X screen down to 1368x950 while
+        # the game rendered on at 2360x1640 (passes of 2.9 Mpx, iPad build 345): no frame was cheaper. After each resize
+        # the app is told once whether the program follows (pinguin_native_set_follow_watcher) and the size it renders
+        # at: as soon as three frames show it following, else 2 s after. gldepth draws at the window's new size
+        # ("follow"), or on at its first size in the window ("keeps": the top-left of a wider window, past the edges of a
+        # narrower one, which then shows only part of the picture), or into a framebuffer of its own at its first size,
+        # blitted to the whole window ("offscreen", as Tomb Raider does).
+        first = f"{WIDTH}x{HEIGHT}"
+        for wide in (WIDTH + 128, WIDTH - 128):
+            size = f"{wide}x{HEIGHT}"
+            for arguments, answer in ((["keeps", "follow"], f"follows the screen, rendering at {size}"),
+                                      (["keeps"], f"keeps a size of its own, rendering at {first}"),
+                                      (["keeps", "offscreen"], f"keeps a size of its own, rendering at {first}")):
+                with self.subTest(size=size, arguments=arguments):
+                    said = self.screen_made(arguments, size)
+                    self.assertIn(f"pinguin-linux: the X screen made {size}\n", said, said[-3000:])
+                    self.assertIn(f"gldepth: the screen is now {size}", said, said[-3000:])
+                    self.assertIn("pinguin-linux: the program " + answer, said, said[-3000:])
+                    self.assertEqual(said.count("pinguin-linux: the program "), 1, said[-3000:])
+                    if wide < WIDTH and arguments == ["keeps"]:
+                        self.assertIn(f"vulkan: frames of {size} drawn from (0, 0) to ({WIDTH}, {HEIGHT}) for 3 frames: "
+                                      "they hold only part of the program's picture", said, said[-3000:])
+                    else:
+                        self.assertNotIn("they hold only part", said, said[-3000:])
+
     def test_a_program_drawing_at_its_old_size_is_shown_at_that_size(self):
         # The app made the X screen wider under Tomb Raider (its Full screen setting): the window grew with it and zink
         # made a 2616x1206 swapchain, but the game drew on at 2248x1206, in the left, with a dark strip on the right.
@@ -297,6 +323,38 @@ class VulkanTests(unittest.TestCase):
                     self.assertIn(f"vulkan: frames of {wide}x{HEIGHT} drawn in their top-left {WIDTH}x{HEIGHT}", said,
                                   said[-3000:])
                     self.assertEqual(sizes[-1], f"{WIDTH}x{HEIGHT}", said[-3000:])
+
+    def screen_made(self, arguments, size):
+        """What gldepth (with `arguments`) and the frontend say when it makes the X screen `size` as an app does
+        (PINGUIN_TEST_FOLLOW: pinguin_native_x11_resize once 60 frames were shown), up to the follow watch's answer and
+        gldepth's last line."""
+        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
+            for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0", "tmp/gldepth-drawing"):
+                (ROOT / stale).unlink(missing_ok=True)
+            session = pinguin_linux(
+                [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
+                  "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
+                  "tcp"],
+                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MESA_LOADER_DRIVER_OVERRIDE=zink",
+                  "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1", "/opt/pinguin/vk/gldepth", *arguments]],
+                env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
+                host_env={**host_vulkan(tmp), "PINGUIN_TEST_PRESENTER": "1", "PINGUIN_TEST_FOLLOW": size})
+            output = []
+            reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
+            reader.start()
+            try:
+                deadline = time.monotonic() + 300
+                while not (any(b"pinguin-linux: the program " in line for line in output) and
+                           any(b"gldepth: drew on" in line or b"gldepth: the screen never" in line for line in output)):
+                    self.assertTrue(time.monotonic() < deadline and session.poll() is None,
+                                    b"".join(output).decode(errors="replace")[-3000:])
+                    time.sleep(1)
+                time.sleep(3)  # nothing more is told
+            finally:
+                session.terminate()
+                session.wait(timeout=30)
+                reader.join(timeout=5)
+        return b"".join(output).decode(errors="replace")
 
     def widened(self, arguments, wide):
         """What gldepth (with `arguments`) and the presenter say while xrandr widens the screen to `wide`."""

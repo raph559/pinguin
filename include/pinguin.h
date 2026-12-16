@@ -90,6 +90,17 @@ void pinguin_native_set_presenter(pinguin_native_present_fn present, void *conte
 // they were started with (PINGUIN_DISPLAY_HZ): the rate shown changed, or frame generation changing how many frames it
 // makes between two of theirs. 0 brings every program back to its own rate from its next shown frame.
 void pinguin_native_set_pace(unsigned hz);
+// Whether the program shown follows the X screen's size: after each pinguin_native_x11_resize, `watcher` is called
+// once, on an engine thread, with the size the program renders at and whether that follows the screen. A game may
+// size what it renders once, at launch, and keep it while its swapchain follows its window (Tomb Raider rendered at
+// 2360x1640 under a screen made 1368x950). The size is the largest colour pass of a frame into an image never shown,
+// square ones (shadow and reflection maps) left out, or without one the part of the frame the program draws into. It
+// follows when that is the screen's size, or changed in the screen's proportion (a program rendering at a share of its
+// window). Told as soon as three frames in a row show it following, else 2 s after the resize with what the last frame
+// showed: the size from before the resize when no frame came since, the screen's when the program never drew with the
+// GPU. A resize before the answer replaces the one before it, which is not told. NULL stops watching.
+typedef void (*pinguin_native_follow_fn)(int followed, unsigned width, unsigned height, void *context);
+void pinguin_native_set_follow_watcher(pinguin_native_follow_fn watcher, void *context);
 // Dumps the next `frames` frames a Vulkan program shows from the GPU (16 at most): after each of their render passes,
 // every attachment it drew into is sampled on a 12 by 8 grid, and copied whole while 512 MiB last. Once the last frame
 // is shown they are written to `directory` (which must exist): frame.txt lists every pass of every frame in order, with

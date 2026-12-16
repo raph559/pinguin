@@ -40,6 +40,7 @@ static uint8_t xfixes_event;   // its first event number (CursorNotify is the ne
 static uint8_t randr_opcode;   // 0 without RANDR
 static _Atomic unsigned shape_changes;  // counted by the reader as the server reports them
 static _Atomic unsigned resize_gen;     // bumped after each successful pinguin_native_x11_resize
+static void (*_Atomic resize_hook)(int width, int height);  // pinguin_native_x11_set_resize_hook
 static uint8_t min_keycode, keysyms_per_keycode;
 static uint32_t *keymap;     // (max - min + 1) * keysyms_per_keycode keysyms
 static unsigned keymap_count;
@@ -840,6 +841,10 @@ int pinguin_native_x11_cursor(pinguin_native_cursor *cursor, uint32_t *pixels, s
 
 unsigned pinguin_native_x11_resize_generation(void) { return atomic_load_explicit(&resize_gen, memory_order_acquire); }
 
+// Called after each successful pinguin_native_x11_resize with the new size, on the thread that asked for it
+// (vk/host_vk.c's follow watch). NULL removes it.
+void pinguin_native_x11_set_resize_hook(void (*hook)(int width, int height)) { atomic_store(&resize_hook, hook); }
+
 static uint16_t x11_u16(const uint8_t *b) {
     uint16_t v;
     memcpy(&v, b, 2);
@@ -986,5 +991,7 @@ int pinguin_native_x11_resize(int width, int height) {
     put_u32(enable + 28, output);
     if (request_reply_ms(enable, sizeof(enable), head, NULL, NULL, 1000) || head[1] != 0) return -1;
     atomic_fetch_add_explicit(&resize_gen, 1, memory_order_release);
+    void (*hook)(int, int) = atomic_load(&resize_hook);
+    if (hook) hook(width, height);
     return 0;
 }
