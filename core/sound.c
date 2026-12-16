@@ -539,10 +539,15 @@ static uint64_t mix_frames(struct stream *s, uint64_t n, float *mix, size_t cap,
 static uint64_t master_start_ns, master_out;
 static bool master_running;
 // The clock's ticks: every 5 ms while a stream plays (20 ms idle), each a fraction of a millisecond of work. A tick
-// that comes more than CLOCK_LATE_NS after it was due was late on the host's side. Under streams_lock: the late ticks
-// since the last report and what they skipped. clock_hold_ns delays the next tick, for tests.
-enum { CLOCK_TICK_NS = 5000000, CLOCK_IDLE_NS = 20000000, CLOCK_WORK_NS = 1000000, CLOCK_LATE_NS = 15000000 };
-static uint64_t late_ticks, late_ns, late_longest_ns;
+// that comes more than CLOCK_LATE_NS after it was due was late on the host's side. The app's ring keeps CLOCK_LEAD_NS
+// queued before it plays (ios/Engine/AudioRing.h, AUDIO_RESERVE): it plays on through a tick late by less than that.
+// Under streams_lock: the late ticks since the last report, the longest, and the time skipped. clock_hold_ns delays
+// the next tick, for tests.
+enum {
+    CLOCK_TICK_NS = 5000000, CLOCK_IDLE_NS = 20000000, CLOCK_WORK_NS = 1000000, CLOCK_LATE_NS = 15000000,
+    CLOCK_LEAD_NS = 30000000
+};
+static uint64_t late_ticks, late_longest_ns, skipped_ns;
 static int clock_realtime = -2;  // pinguin_host_set_thread_realtime's answer, -2 before the clock starts
 static bool clock_realtime_told;
 static _Atomic uint64_t clock_hold_ns;
@@ -639,19 +644,23 @@ static void *clock_main(void *unused) {
         memset(mix, 0, sizeof(mix));
         pthread_mutex_lock(&streams_lock);
         uint64_t now = now_ns();
-        // A tick that came late is not time the card played: the streams' clocks and the app's skip what is over the
-        // tick asked for. With the whole delay due at once, a program that had kept its buffer full found it run dry
-        // when the clock came back: Tomb Raider's FMOD Ex (a 21 ms buffer) did 113 times in 10 s round a 2.1 s freeze
-        // on iPad build 355, and each time prepared the stream again, which dropped what it held; the app's ring was
-        // also handed more than it holds. The delay now costs one gap, heard once, and not the program's queue.
-        uint64_t skip = last_tick && now - last_tick > asked + CLOCK_LATE_NS ? now - last_tick - asked : 0;
+        // A tick that came late. With the whole delay due at once, a program that had kept its buffer full found it
+        // run dry when the clock came back: Tomb Raider's FMOD Ex (a 21 ms buffer) did 113 times in 10 s round a 2.1 s
+        // freeze on iPad build 355, and each time prepared the stream again, which dropped what it held; the app's
+        // ring was also handed more than it holds. Now a stream that a late tick finds short gives what it holds and
+        // goes on from there (below), and the time past the app's lead, which its ring did not play, is skipped by
+        // the streams' clocks and the app's: the delay costs one gap, heard once. Up to the lead the ring played on,
+        // and is handed all of that time again, which fills it up as before.
+        uint64_t late = last_tick && now - last_tick > asked ? now - last_tick - asked : 0;
+        uint64_t skip = late > CLOCK_LEAD_NS ? late - CLOCK_LEAD_NS : 0;
+        bool came_late = late > CLOCK_LATE_NS;
         last_tick = now;
-        if (skip) {
+        if (came_late) {
             late_ticks++;
-            late_ns += skip;
-            if (skip > late_longest_ns) late_longest_ns = skip;
-            if (master_running) master_start_ns = master_start_ns + skip < now ? master_start_ns + skip : now;
+            skipped_ns += skip;
+            if (late > late_longest_ns) late_longest_ns = late;
         }
+        if (skip && master_running) master_start_ns = master_start_ns + skip < now ? master_start_ns + skip : now;
         for (int i = 0; !sound_paused && i < MAX_STREAMS; i++) {
             struct stream *s = streams[i];
             if (!s) continue;
@@ -684,7 +693,7 @@ static void *clock_main(void *unused) {
                 if (ahead > s->hw) s->hw = ahead;
                 if (s->state == STATE_DRAINING && !pending(s) && !s->carry_n) {
                     s->state = STATE_SETUP;
-                } else if (due > s->out && s->state == STATE_RUNNING && room(s) >= s->stop_threshold) {
+                } else if (due > s->out && s->state == STATE_RUNNING && room(s) >= s->stop_threshold && !came_late) {
                     s->state = STATE_XRUN;  // ran dry: as a card does, it stops until prepared again
                     s->xruns++;
                     s->r_xruns++;
@@ -693,7 +702,8 @@ static void *clock_main(void *unused) {
                     if (s->cushion_us > s->r_cushion_max_us) s->r_cushion_max_us = s->cushion_us;
                     s->last_dry_ns = s->last_ease_ns = now;
                 } else if (due > s->out) {
-                    // Behind but not stopped: the clock waits for the program rather than run ahead of it.
+                    // Behind but not stopped, or behind because the host ran this tick late: the clock waits for the
+                    // program rather than run ahead of it.
                     s->started_ns = now;
                     s->consumed_at_start = s->out;
                 }
@@ -1465,10 +1475,10 @@ void pinguin_sound_report(void) {
             clock_realtime_told = true;
         }
         if (late_ticks)
-            slog(streams[i], "sound clock, 10 s: %llu ticks came late, %llu ms skipped in all (longest %llu ms)",
-                 (unsigned long long)late_ticks, (unsigned long long)(late_ns / 1000000u),
-                 (unsigned long long)(late_longest_ns / 1000000u));
-        late_ticks = late_ns = late_longest_ns = 0;
+            slog(streams[i], "sound clock, 10 s: %llu ticks came late, the longest by %llu ms; %llu ms skipped in all",
+                 (unsigned long long)late_ticks, (unsigned long long)(late_longest_ns / 1000000u),
+                 (unsigned long long)(skipped_ns / 1000000u));
+        late_ticks = late_longest_ns = skipped_ns = 0;
         break;
     }
     for (int i = 0; i < MAX_STREAMS; i++) {
