@@ -669,6 +669,11 @@ class VulkanTests(unittest.TestCase):
         # - "cleared": a depth clear, then a sampling square: the clear is done in its own pass, then the barrier,
         #   then the square, once a frame. zink may record that clear on its reordered command buffer, so the split
         #   is filed under "none" (first barrier elsewhere) rather than "for shaders".
+        # - "stencil": a square that writes depth, then 3 times a square that writes stencil alone (depth writes off)
+        #   and one that samples the depth: splits as "alternate". A stencil write is a write of the depth attachment,
+        #   which zink ends the read-only pass for; the host counted only depth writes, and filed the 2 splits a frame
+        #   that follow a pass that wrote stencil alone as after a pass that wrote none. Tomb Raider on iPhone build
+        #   348 had 669 such splits a second, half of all.
         # No split makes the depth readable after a pass that wrote none (a clear as it loads, or
         # vkCmdClearAttachments, counts as a write). lavapipe runs in order and reads the right depth even without a
         # barrier that the phone's GPU needs (seen with a zink that skipped them), so the counts are what tell.
@@ -678,7 +683,8 @@ class VulkanTests(unittest.TestCase):
         mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
         cases = [("apart", "3", 128, {"all": 1, "shaders": 1, "attachments": 0, "after_write": 1}),
                  ("alternate", "3", 102, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5}),
-                 ("cleared", "1", 255, {"all": 1})]
+                 ("cleared", "1", 255, {"all": 1}),
+                 ("stencil", "3", 128, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5})]
         for order, squares, depth, expected in cases:
             said = self.gldepth(["PINGUIN_VK_STATS=1", "PINGUIN_VK_DRIVER=kosmickrisp", *mesa],
                                 ["splits", squares, order], b"gldepth: splits:", {"PINGUIN_TEST_VK_CALLS": "1"})

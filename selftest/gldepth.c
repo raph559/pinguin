@@ -425,7 +425,9 @@ static int queries(void *display, XID window, unsigned width, unsigned height) {
 // "merged", `samplers` sampling squares with nothing between them, which Mesa merges into one draw after the first;
 // "apart", the same with a uniform set between them, so each is a draw of its own; "alternate", `samplers` times a
 // square that writes depth, nearer each time, then one that samples it; "cleared", a depth clear, to 1 and 0.75 in
-// turn, and `samplers` sampling squares apart, with no square that writes depth.
+// turn, and `samplers` sampling squares apart, with no square that writes depth; "stencil", into a depth and stencil
+// texture, a square that writes depth, then `samplers` times a square that writes stencil alone (depth writes off),
+// then one that samples the depth.
 static int splits(void *display, XID window, int samplers, const char *order) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glClearColor, float, float, float, float);
@@ -448,6 +450,11 @@ static int splits(void *display, XID window, int samplers, const char *order) {
     LOAD(gl, void, glXSwapBuffers, void *, XID);
     LOAD(gl, int, glGetUniformLocation, unsigned, const char *);
     LOAD(gl, void, glUniform1f, int, float);
+    LOAD(gl, void, glDisable, unsigned);
+    LOAD(gl, void, glStencilFunc, unsigned, int, unsigned);
+    LOAD(gl, void, glStencilOp, unsigned, unsigned, unsigned);
+    LOAD(gl, void, glStencilMask, unsigned);
+    LOAD(gl, void, glClearStencil, int);
     const char *reads_depth[] = {
         "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_Vertex.xy * 0.5 + 0.5; gl_Position = gl_Vertex; }",
         "#version 120\nuniform sampler2D d;\nuniform float b;\nvarying vec2 uv;\n"
@@ -455,15 +462,20 @@ static int splits(void *display, XID window, int samplers, const char *order) {
     unsigned program = use_program(reads_depth);
     int blue = glGetUniformLocation(program, "b");
     int apart = strcmp(order, "merged") != 0, alternate = !strcmp(order, "alternate");
-    int cleared = !strcmp(order, "cleared");
+    int cleared = !strcmp(order, "cleared"), stencil = !strcmp(order, "stencil");
+    alternate |= stencil;
     enum { texture_2d = 0x0DE1, nearest = 0x2600, depth_component = 0x1902, unsigned_int = 0x1405 };
+    enum { depth24_stencil8 = 0x88F0, depth_stencil = 0x84F9, unsigned_int_24_8 = 0x84FA, depth_stencil_attachment = 0x821A };
+    enum { stencil_test = 0x0B90, always = 0x0207, keep = 0x1E00, replace = 0x1E01, stencil_bit = 0x0400 };
     unsigned textures[2], framebuffer;
     glGenTextures(2, textures);
     for (int i = 0; i < 2; i++) {
         glBindTexture(texture_2d, textures[i]);
         glTexParameteri(texture_2d, 0x2801 /* MIN_FILTER */, nearest);
         glTexParameteri(texture_2d, 0x2800 /* MAG_FILTER */, nearest);
-        if (i)
+        if (i && stencil)
+            glTexImage2D(texture_2d, 0, depth24_stencil8, 256, 256, 0, depth_stencil, unsigned_int_24_8, NULL);
+        else if (i)
             glTexImage2D(texture_2d, 0, GL_DEPTH_COMPONENT24, 256, 256, 0, depth_component, unsigned_int, NULL);
         else
             glTexImage2D(texture_2d, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -472,7 +484,8 @@ static int splits(void *display, XID window, int samplers, const char *order) {
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_2d, textures[0], 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, texture_2d, textures[1], 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, stencil ? depth_stencil_attachment : GL_DEPTH_ATTACHMENT, texture_2d,
+                           textures[1], 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         return puts("gldepth: splits: framebuffer incomplete"), 2;
     glEnable(GL_DEPTH_TEST);
@@ -483,16 +496,27 @@ static int splits(void *display, XID window, int samplers, const char *order) {
         glViewport(0, 0, 256, 256);
         glClearColor(0, 0, 1, 1);
         glClearDepth(cleared && !(frame & 1) ? 0.75 : 1);
-        glClear(GL_COLOR_AND_DEPTH_BITS);
+        glClearStencil(0);
+        glClear(GL_COLOR_AND_DEPTH_BITS | (stencil ? stencil_bit : 0));
         last = cleared ? (frame & 1 ? 1.0f : 0.75f) : 0.5f;
         for (int k = 0; k < samplers; k++) {
             if (!cleared && (alternate || !k)) {
-                glDepthMask(1);
+                glDepthMask(stencil && k ? 0 : 1);
                 glUseProgram(0);
                 glBindTexture(texture_2d, 0);
-                float z = alternate ? -0.1f * k : 0;  // nearer each time: depth 0.5, 0.45, 0.4...
-                square(z, 1, 0);
-                last = z * 0.5f + 0.5f;
+                float z = alternate && !stencil ? -0.1f * k : 0;  // nearer each time: depth 0.5, 0.45, 0.4...
+                if (stencil && k) {
+                    // Stencil alone: the depth stays as the first square wrote it.
+                    glEnable(stencil_test);
+                    glStencilFunc(always, k, 0xff);
+                    glStencilOp(keep, keep, replace);
+                    glStencilMask(0xff);
+                    square(-0.2f, 1, 0);
+                    glDisable(stencil_test);
+                } else {
+                    square(z, 1, 0);
+                    last = z * 0.5f + 0.5f;
+                }
                 glDepthMask(0);
                 glBindTexture(texture_2d, textures[1]);
                 glUseProgram(program);

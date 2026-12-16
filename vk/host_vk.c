@@ -1163,32 +1163,62 @@ static void note_pass_start_locked(void *cb, const struct rendering_info *info, 
 // them off, that cleared neither its depth nor its stencil as it loaded them and called no vkCmdClearAttachments on
 // them, left the depth as the barrier before it had made it readable: a barrier after it that makes the depth readable
 // to shaders again, ending the pass for it, had nothing new to show them: zink without tools/mesa/patches/0024 marked
-// the depth written at each pass it started again, whatever its draws did. Per command buffer, by slot: one that
-// shares its slot is not known. Atomics, as any recording thread draws.
-static struct depth_track { _Atomic(void *) cb; _Atomic int write_on, known, wrote; } depth_track[256];
+// the depth written at each pass it started again, whatever its draws did. A draw with the stencil test on writes the
+// attachment too where a face's operations are not all VK_STENCIL_OP_KEEP and its write mask is not 0 (zink sets all
+// three as dynamic state, vkCmdSetStencilTestEnable, vkCmdSetStencilOp and vkCmdSetStencilWriteMask): counted as depth
+// writes alone, Tomb Raider's passes that wrote stencil were filed as passes that wrote none, 669 splits a second on
+// iPhone build 348. Per command buffer, by slot: one that shares its slot is not known. Atomics, as any recording
+// thread draws. stencil_ops and stencil_masks: by face, front 1 and back 2.
+static struct depth_track {
+    _Atomic(void *) cb;
+    _Atomic int write_on, known, wrote, stencil_on, stencil_ops, stencil_masks;
+} depth_track[256];
 
 static struct depth_track *depth_of(void *cb) { return &depth_track[slot_of((uint64_t)(uintptr_t)cb, 8)]; }
 
-// A clear of cb's depth or stencil in its pass: written. Takes the slot of a command buffer that set no depth write
-// yet; its draws' depth writes are then not known until it sets one.
-static void depth_cleared(void *cb) {
+// cb's slot, taken from the command buffer that had it: nothing of cb's state known yet, nothing written.
+static struct depth_track *depth_slot(void *cb) {
     struct depth_track *d = depth_of(cb);
     if (atomic_load_explicit(&d->cb, memory_order_relaxed) != cb) {
         atomic_store_explicit(&d->cb, cb, memory_order_relaxed);
         atomic_store_explicit(&d->write_on, 0, memory_order_relaxed);
         atomic_store_explicit(&d->known, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->wrote, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->stencil_on, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->stencil_ops, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->stencil_masks, 0, memory_order_relaxed);
     }
-    atomic_store_explicit(&d->wrote, 1, memory_order_relaxed);
+    return d;
+}
+
+// A clear of cb's depth or stencil in its pass: written. Its draws' depth writes are not known until it sets one.
+static void depth_cleared(void *cb) {
+    atomic_store_explicit(&depth_slot(cb)->wrote, 1, memory_order_relaxed);
 }
 
 static void depth_write_set(void *cb, uint32_t enable) {
-    struct depth_track *d = depth_of(cb);
-    if (atomic_load_explicit(&d->cb, memory_order_relaxed) != cb) {
-        atomic_store_explicit(&d->cb, cb, memory_order_relaxed);
-        atomic_store_explicit(&d->wrote, 0, memory_order_relaxed);
-    }
+    struct depth_track *d = depth_slot(cb);
     atomic_store_explicit(&d->write_on, enable != 0, memory_order_relaxed);
     atomic_store_explicit(&d->known, 1, memory_order_relaxed);
+}
+
+static void stencil_test_set(void *cb, uint32_t enable) {
+    atomic_store_explicit(&depth_slot(cb)->stencil_on, enable != 0, memory_order_relaxed);
+}
+
+// Sets or clears the faces of face_mask (VK_STENCIL_FACE_FRONT_BIT 1, BACK 2) in *bits.
+static void stencil_faces(_Atomic int *bits, uint32_t face_mask, int on) {
+    int faces = (int)(face_mask & 3);
+    int old = atomic_load_explicit(bits, memory_order_relaxed);
+    atomic_store_explicit(bits, on ? old | faces : old & ~faces, memory_order_relaxed);
+}
+
+static void stencil_op_set(void *cb, uint32_t face_mask, uint32_t fail, uint32_t pass, uint32_t depth_fail) {
+    stencil_faces(&depth_slot(cb)->stencil_ops, face_mask, fail || pass || depth_fail);  // 0: VK_STENCIL_OP_KEEP
+}
+
+static void stencil_write_mask_set(void *cb, uint32_t face_mask, uint32_t write_mask) {
+    stencil_faces(&depth_slot(cb)->stencil_masks, face_mask, write_mask != 0);
 }
 
 static void dump_note_draw(void *cb, uint32_t draws);
@@ -1197,7 +1227,11 @@ static void dump_note_draw(void *cb, uint32_t draws);
 static void depth_drawn(void *cb, uint32_t draws) {
     dump_note_draw(cb, draws);
     struct depth_track *d = depth_of(cb);
-    if (atomic_load_explicit(&d->cb, memory_order_relaxed) == cb && atomic_load_explicit(&d->write_on, memory_order_relaxed))
+    if (atomic_load_explicit(&d->cb, memory_order_relaxed) != cb) return;
+    if (atomic_load_explicit(&d->write_on, memory_order_relaxed) ||
+        (atomic_load_explicit(&d->stencil_on, memory_order_relaxed) &&
+         atomic_load_explicit(&d->stencil_ops, memory_order_relaxed) &
+             atomic_load_explicit(&d->stencil_masks, memory_order_relaxed)))
         atomic_store_explicit(&d->wrote, 1, memory_order_relaxed);
 }
 
@@ -1236,6 +1270,36 @@ static void host_set_depth_write(void *cb, uint32_t enable) {
 static void host_set_depth_write_ext(void *cb, uint32_t enable) {
     depth_write_set(cb, enable);
     set_depth_write_ext(cb, enable);
+}
+
+static depth_write_function set_stencil_test, set_stencil_test_ext;
+static void host_set_stencil_test(void *cb, uint32_t enable) {
+    stencil_test_set(cb, enable);
+    set_stencil_test(cb, enable);
+}
+static void host_set_stencil_test_ext(void *cb, uint32_t enable) {
+    stencil_test_set(cb, enable);
+    set_stencil_test_ext(cb, enable);
+}
+
+typedef void (*stencil_op_function)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+static stencil_op_function set_stencil_op, set_stencil_op_ext;
+static void host_set_stencil_op(void *cb, uint32_t faces, uint32_t fail, uint32_t pass, uint32_t depth_fail,
+                                uint32_t compare) {
+    stencil_op_set(cb, faces, fail, pass, depth_fail);
+    set_stencil_op(cb, faces, fail, pass, depth_fail, compare);
+}
+static void host_set_stencil_op_ext(void *cb, uint32_t faces, uint32_t fail, uint32_t pass, uint32_t depth_fail,
+                                    uint32_t compare) {
+    stencil_op_set(cb, faces, fail, pass, depth_fail);
+    set_stencil_op_ext(cb, faces, fail, pass, depth_fail, compare);
+}
+
+typedef void (*stencil_mask_function)(void *, uint32_t, uint32_t);
+static stencil_mask_function set_stencil_write_mask;
+static void host_set_stencil_write_mask(void *cb, uint32_t faces, uint32_t mask) {
+    stencil_write_mask_set(cb, faces, mask);
+    set_stencil_write_mask(cb, faces, mask);
 }
 
 // The draws zink makes, each noting whether its pass wrote depth.
@@ -3047,6 +3111,11 @@ static void *gated(const char *name, void *function) {
     WRAP("vkCmdSetViewport", set_viewport, viewport_function, host_set_viewport);
     WRAP("vkCmdSetDepthWriteEnable", set_depth_write, depth_write_function, host_set_depth_write);
     WRAP("vkCmdSetDepthWriteEnableEXT", set_depth_write_ext, depth_write_function, host_set_depth_write_ext);
+    WRAP("vkCmdSetStencilTestEnable", set_stencil_test, depth_write_function, host_set_stencil_test);
+    WRAP("vkCmdSetStencilTestEnableEXT", set_stencil_test_ext, depth_write_function, host_set_stencil_test_ext);
+    WRAP("vkCmdSetStencilOp", set_stencil_op, stencil_op_function, host_set_stencil_op);
+    WRAP("vkCmdSetStencilOpEXT", set_stencil_op_ext, stencil_op_function, host_set_stencil_op_ext);
+    WRAP("vkCmdSetStencilWriteMask", set_stencil_write_mask, stencil_mask_function, host_set_stencil_write_mask);
     WRAP("vkCmdClearAttachments", clear_attachments, clear_attachments_function, host_clear_attachments);
     WRAP("vkCmdDraw", draw, draw_function, host_draw);
     WRAP("vkCmdDrawIndexed", draw_indexed, draw_indexed_function, host_draw_indexed);
