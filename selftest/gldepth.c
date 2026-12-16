@@ -7,7 +7,9 @@
 // query's result is there yet asked in the middle of the frame, then a last square; what zink does with the passes
 // shows in the host's Vulkan report (pinguin_vk_call_report). With "splits" it samples the depth of the framebuffer it
 // draws into, as soft particles do, in the pass that wrote it ("splits N screen": in a window as large as the screen,
-// whose frames the app shows from the GPU, as a frame dump needs). With "dynamic" it draws from a vertex buffer kept as
+// whose frames the app shows from the GPU, as a frame dump needs; "splits N apart", "alternate" or "cleared", before
+// "screen" or not: the sampling squares each a draw of its own, after one square that writes depth, after one each, or
+// after a clear only). With "dynamic" it draws from a vertex buffer kept as
 // Direct3D 9 games keep one: new storage when its ring is full, unsynchronized maps, writes in place now and then; each
 // cell drawn is read back. With "exposure" it counts pixels with queries
 // as Source's HDR exposure does (reused queries, polled without waiting, counts that change every frame) and checks
@@ -416,8 +418,12 @@ static int queries(void *display, XID window, unsigned width, unsigned height) {
 // first a square that writes depth, then, with depth writes off and the depth still attached, one that samples that
 // depth in its fragment shader. zink must make the depth written in the pass visible to the shader that reads it, with
 // a barrier on the pass's command buffer: it ends the pass for it and starts it again (vk/host_vk.c,
-// pinguin_vk_split_report). It reads what the second square drew.
-static int splits(void *display, XID window, int samplers) {
+// pinguin_vk_split_report). It reads what the last square drew. `order` says how the squares follow each other:
+// "merged", `samplers` sampling squares with nothing between them, which Mesa merges into one draw after the first;
+// "apart", the same with a uniform set between them, so each is a draw of its own; "alternate", `samplers` times a
+// square that writes depth, nearer each time, then one that samples it; "cleared", a depth clear, to 1 and 0.75 in
+// turn, and `samplers` sampling squares apart, with no square that writes depth.
+static int splits(void *display, XID window, int samplers, const char *order) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glClearColor, float, float, float, float);
     LOAD(gl, void, glClearDepth, double);
@@ -437,11 +443,16 @@ static int splits(void *display, XID window, int samplers) {
     LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
     LOAD(gl, unsigned, glGetError, void);
     LOAD(gl, void, glXSwapBuffers, void *, XID);
+    LOAD(gl, int, glGetUniformLocation, unsigned, const char *);
+    LOAD(gl, void, glUniform1f, int, float);
     const char *reads_depth[] = {
         "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_Vertex.xy * 0.5 + 0.5; gl_Position = gl_Vertex; }",
-        "#version 120\nuniform sampler2D d;\nvarying vec2 uv;\n"
-        "void main() { gl_FragColor = vec4(texture2D(d, uv).r, 1.0, 0.0, 1.0); }"};
+        "#version 120\nuniform sampler2D d;\nuniform float b;\nvarying vec2 uv;\n"
+        "void main() { gl_FragColor = vec4(texture2D(d, uv).r, 1.0, b, 1.0); }"};
     unsigned program = use_program(reads_depth);
+    int blue = glGetUniformLocation(program, "b");
+    int apart = strcmp(order, "merged") != 0, alternate = !strcmp(order, "alternate");
+    int cleared = !strcmp(order, "cleared");
     enum { texture_2d = 0x0DE1, nearest = 0x2600, depth_component = 0x1902, unsigned_int = 0x1405 };
     unsigned textures[2], framebuffer;
     glGenTextures(2, textures);
@@ -464,17 +475,33 @@ static int splits(void *display, XID window, int samplers) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     unsigned char pixel[4] = {0};
+    float last = 0.5f;  // the depth the last sampling square reads
     for (int frame = 0; frame < 120; frame++) {
         glViewport(0, 0, 256, 256);
         glClearColor(0, 0, 1, 1);
-        glClearDepth(1);
+        glClearDepth(cleared && !(frame & 1) ? 0.75 : 1);
         glClear(GL_COLOR_AND_DEPTH_BITS);
+        last = cleared ? (frame & 1 ? 1.0f : 0.75f) : 0.5f;
+        for (int k = 0; k < samplers; k++) {
+            if (!cleared && (alternate || !k)) {
+                glDepthMask(1);
+                glUseProgram(0);
+                glBindTexture(texture_2d, 0);
+                float z = alternate ? -0.1f * k : 0;  // nearer each time: depth 0.5, 0.45, 0.4...
+                square(z, 1, 0);
+                last = z * 0.5f + 0.5f;
+                glDepthMask(0);
+                glBindTexture(texture_2d, textures[1]);
+                glUseProgram(program);
+            } else if (!k) {
+                glDepthMask(0);
+                glBindTexture(texture_2d, textures[1]);
+                glUseProgram(program);
+            }
+            if (apart) glUniform1f(blue, 0.001f * k);  // a draw of its own; blue stays under 5/255
+            square(-0.5f, 0, 0);  // in front (depth 0.25): draws the depth it reads in red
+        }
         glUseProgram(0);
-        square(0, 1, 0);  // depth 0.5
-        glDepthMask(0);
-        glBindTexture(texture_2d, textures[1]);
-        glUseProgram(program);
-        for (int k = 0; k < samplers; k++) square(-0.5f, 0, 0);  // in front: draws the depth it reads, 0.5, in red
         glBindTexture(texture_2d, 0);
         glDepthMask(1);
         if (frame == 119) glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
@@ -483,9 +510,10 @@ static int splits(void *display, XID window, int samplers) {
     }
     unsigned error = glGetError();
     sleep(3);  // a report of the host's comes in between
-    printf("gldepth: splits: 120 frames, the depth read back as %u %u %u, error 0x%x\n", pixel[0], pixel[1], pixel[2],
-           error);
-    return pixel[0] >= 120 && pixel[0] <= 136 && pixel[1] > 250 && pixel[2] < 5 && !error ? 0 : 1;
+    int want = (int)(last * 255 + 0.5f);
+    printf("gldepth: splits: 120 frames, the depth read back as %u %u %u, error 0x%x; %s, the depth last written %d\n",
+           pixel[0], pixel[1], pixel[2], error, order, want);
+    return pixel[0] >= want - 8 && pixel[0] <= want + 8 && pixel[1] > 250 && pixel[2] < 5 && !error ? 0 : 1;
 }
 
 // A vertex buffer as Direct3D 9 games keep one (Source through ToGL): given new storage when its ring is full
@@ -958,7 +986,13 @@ int main(int argc, char **argv) {
     XSetWindowAttributes attributes = {.colormap = XCreateColormap(display, root, visual->visual, 0)};
     int resting = argc > 1 && (!strcmp(argv[1], "rest") || !strcmp(argv[1], "queries") || !strcmp(argv[1], "exposure") ||
                                !strcmp(argv[1], "keeps"));
-    int full = resting || (argc > 3 && !strcmp(argv[1], "splits") && !strcmp(argv[3], "screen"));
+    // "splits N [ORDER] [screen]"
+    const char *order = "merged";
+    int full = resting;
+    for (int i = 3; argc > 1 && !strcmp(argv[1], "splits") && i < argc; i++) {
+        if (!strcmp(argv[i], "screen")) full = 1;
+        else order = argv[i];
+    }
     unsigned width = full ? (unsigned)XDisplayWidth(display, screen) : SIZE;
     unsigned height = full ? (unsigned)XDisplayHeight(display, screen) : SIZE;
     XID window = XCreateWindow(display, root, 0, 0, width, height, 0, visual->depth, 1, visual->visual,
@@ -973,7 +1007,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "dxt")) return dxt(argc > 2 && !strcmp(argv[2], "memory"));
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
-    if (argc > 1 && !strcmp(argv[1], "splits")) return splits(display, window, argc > 2 ? atoi(argv[2]) : 1);
+    if (argc > 1 && !strcmp(argv[1], "splits"))
+        return splits(display, window, argc > 2 ? atoi(argv[2]) : 1, order);
     if (argc > 1 && !strcmp(argv[1], "dynamic")) return dynamic();
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
