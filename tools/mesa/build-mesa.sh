@@ -14,7 +14,8 @@ output=$cache/mesa-pinguin.tar
 ubuntu_version=$version-1ubuntu0.3
 ubuntu_sha256=fd7e379e86b8e4bc58b9910006ce4fce102722a9fb711f292c1d20b0301a77ff
 ubuntu_name=mesa_$ubuntu_version.debian.tar.xz
-ubuntu_url=https://archive.ubuntu.com/ubuntu/pool/main/m/mesa/$ubuntu_name
+# Launchpad keeps every upload's files; the archive drops a version once a newer one is published (404 for this one).
+ubuntu_url=https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/mesa/$ubuntu_version/$ubuntu_name
 patches=()
 case "${1:-}" in
     '') ;;
