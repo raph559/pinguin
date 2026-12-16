@@ -12,6 +12,8 @@
 #include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #include <os/proc.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -1349,6 +1351,25 @@ void pinguin_host_set_thread_nice(int nice) {
 
 const char *pinguin_host_nice_class(int nice) {
     return nice >= 10 ? "background" : nice >= 1 ? "utility" : "user-interactive";
+}
+
+// Mach's time-constraint policy, as Core Audio's own threads have: the scheduler runs the thread at each period ahead of
+// every QoS class, and takes the policy back if it works for longer than it said.
+int pinguin_host_set_thread_realtime(uint64_t period_ns, uint64_t computation_ns) {
+    mach_timebase_info_data_t base;
+    if (mach_timebase_info(&base) != KERN_SUCCESS || !base.numer) return -1;
+    uint32_t period = (uint32_t)(period_ns * base.denom / base.numer);
+    thread_time_constraint_policy_data_t policy = {
+        .period = period,
+        .computation = (uint32_t)(computation_ns * base.denom / base.numer),
+        .constraint = period,
+        .preemptible = TRUE,
+    };
+    mach_port_t self = mach_thread_self();
+    kern_return_t r = thread_policy_set(self, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&policy,
+                                        THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    mach_port_deallocate(mach_task_self(), self);
+    return r == KERN_SUCCESS ? 0 : -1;
 }
 
 void pinguin_host_thread_init(void) {

@@ -701,6 +701,13 @@ const char *pinguin_host_nice_class(int nice) {
     return "unchanged on Linux";
 }
 
+// An unprivileged process gets no real-time policy on Linux; the PC has cores to spare anyway.
+int pinguin_host_set_thread_realtime(uint64_t period_ns, uint64_t computation_ns) {
+    (void)period_ns;
+    (void)computation_ns;
+    return -1;
+}
+
 void pinguin_host_thread_init(void) {
     stack_t ss = {0};
     ss.ss_size = 256 * 1024;
