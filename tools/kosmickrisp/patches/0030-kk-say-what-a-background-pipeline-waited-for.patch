@@ -1,0 +1,122 @@
+kk: say what a background render pipeline waited for before its steps
+
+On iPhone build 348, 33 render pipelines asked about 30 ms apart, whose libraries were ready (0 ms) and whose state
+came from the archives (1-2 ms), each took 0.1 to 1 s in the background, and all were done at the moment one slow
+pipeline was (a 589 ms fragment library, a 448 ms state): their draws were skipped meanwhile, whatever lane they
+were on. None of the steps the line times holds that wait. The line of a background pipeline now ends with how long
+it waited for its lane to run it, which lane of the three, and how long its fragment library waited for its queue.
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 15b529e..0ba2ef8 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -1745,6 +1745,7 @@ struct kk_pinguin_lib_job {
+    const char *code;
+    mtl_library *lib;
+    uint64_t ns;
++   uint64_t queued, started; /* when it was put on its queue, and began */
+ };
+ 
+ static void
+@@ -1753,6 +1754,7 @@ kk_pinguin_lib_job_run(void *data)
+    struct kk_pinguin_lib_job *job = data;
+    struct kk_physical_device *pdev = kk_device_physical(job->dev);
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++   job->started = t0;
+    job->lib = mtl_new_library_for(job->dev->mtl_compiler_handle, kk_pinguin_app(job->dev), job->code,
+                                   pdev->info.msl_version, MTL_MATH_MODE_FAST,
+                                   MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+@@ -1762,8 +1764,15 @@ kk_pinguin_lib_job_run(void *data)
+ struct kk_pinguin_render_times {
+    uint64_t vs_ns, fs_ns, pso_ns;
+    size_t vs_bytes, fs_bytes;
++   /* A background pipeline: how long it waited for its lane to run it, and
++    * for its fragment library's queue to begin that library; its lane. */
++   uint64_t lane_wait_ns, fs_wait_ns;
++   unsigned lane;
+ };
+ 
++/* The serial queues background pipelines run on (kk_pinguin_lanes, below). */
++#define KK_PINGUIN_PIPELINE_LANES 3u
++
+ static const char *
+ kk_pinguin_qos_name(qos_class_t qos)
+ {
+@@ -1799,18 +1808,26 @@ kk_pinguin_log_compile(const struct kk_pinguin_render_times *t,
+    }
+    if (total_ns < KK_PINGUIN_LOG_NS && skipped == 0u && stood_in == 0u)
+       return;
++   /* What a background pipeline waited for before its steps: on iPhone build
++    * 348, 33 whose libraries and state were ready in 1-2 ms each took 0.1 to
++    * 1 s, all done when one slow pipeline was, whatever their lane. */
++   char waits[160] = "";
++   if (background)
++      snprintf(waits, sizeof(waits), "; it waited %.0f ms for lane %u of %u to run it, %.0f ms for its fragment "
++               "library's queue", t->lane_wait_ns / 1e6, t->lane + 1u, KK_PINGUIN_PIPELINE_LANES,
++               t->fs_wait_ns / 1e6);
+    fprintf(stderr,
+            "kosmickrisp: render pipeline took %.0f ms%s: vertex library %.0f ms "
+            "(%zu bytes of MSL), fragment library %.0f ms (%zu bytes), %s, "
+            "pipeline state %.0f ms; %u draws skipped meanwhile, %u drawn with "
+            "a ready pipeline of its family (another blend)%s; asked from a %s "
+-           "thread\n",
++           "thread%s\n",
+            total_ns / 1e6, background ? " in the background" : "",
+            t->vs_ns / 1e6, t->vs_bytes, t->fs_ns / 1e6, t->fs_bytes,
+            "both at once", t->pso_ns / 1e6, skipped, stood_in,
+            waited == 2u ? ", a draw waited for its last step"
+            : waited == 1u ? ", a draw waited for its last step in vain" : "",
+-           qos);
++           qos, waits);
+ }
+ 
+ /* The Metal render pipeline of vs. Its two libraries are compiled at once,
+@@ -1830,6 +1847,7 @@ kk_build_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+    struct kk_pinguin_lib_job fj = {.dev = device, .code = fs_data->code};
+ 
+    dispatch_group_t libs = dispatch_group_create();
++   fj.queued = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    dispatch_group_async_f(libs, fragment_queue, &fj, kk_pinguin_lib_job_run);
+    kk_pinguin_lib_job_run(&vj);
+    dispatch_group_wait(libs, DISPATCH_TIME_FOREVER);
+@@ -1837,6 +1855,7 @@ kk_build_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+ 
+    t->vs_ns = vj.ns;
+    t->fs_ns = fj.ns;
++   t->fs_wait_ns = fj.started > fj.queued ? fj.started - fj.queued : 0u;
+    t->vs_bytes = vs_data->code ? strlen(vs_data->code) : 0u;
+    t->fs_bytes = fs_data->code ? strlen(fs_data->code) : 0u;
+ 
+@@ -1904,6 +1923,7 @@ struct kk_pinguin_pipeline_job {
+    uint64_t start;
+    const char *qos;
+    dispatch_queue_t fragment_queue;
++   unsigned lane;
+ };
+ 
+ /* Every background compile, so that a device is not destroyed under one. */
+@@ -1928,6 +1948,8 @@ kk_pinguin_pipeline_job_run(void *data)
+    struct kk_pinguin_pipeline_job *job = data;
+    struct kk_shader *vs = job->vs;
+    struct kk_pinguin_render_times t = {0};
++   t.lane = job->lane;
++   t.lane_wait_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - job->start;
+ 
+    mtl_render_pipeline_state *render =
+       kk_build_render_pipeline(job->dev, vs, MESA_SHADER_VERTEX, &t,
+@@ -1963,7 +1985,6 @@ kk_pinguin_pipeline_job_run(void *data)
+  * QoS is the highest: the draws of a pipeline compiling are skipped, and the
+  * compiler runs at the QoS of who asks (at user initiated, beside a game's
+  * threads, fragment libraries took 600-700 ms on an iPhone). */
+-#define KK_PINGUIN_PIPELINE_LANES 3u
+ static dispatch_queue_t kk_pinguin_lanes[KK_PINGUIN_PIPELINE_LANES];
+ static dispatch_queue_t kk_pinguin_fragment_lanes[KK_PINGUIN_PIPELINE_LANES];
+ 
+@@ -2012,6 +2033,7 @@ kk_pinguin_start_pipeline(struct kk_device *device, struct kk_shader *vs)
+    kk_pinguin_gauge_add(KK_STAT_PIPELINES_COMPILING, 1u);
+    dispatch_group_enter(kk_pinguin_all_pipelines);
+    unsigned lane = kk_pinguin_pipeline_lane();
++   job->lane = lane;
+    job->fragment_queue = kk_pinguin_fragment_lanes[lane];
+    dispatch_group_async_f(group, kk_pinguin_lanes[lane], job,
+                           kk_pinguin_pipeline_job_run);
