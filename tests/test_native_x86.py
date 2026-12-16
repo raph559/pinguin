@@ -803,11 +803,12 @@ class X86Tests(unittest.TestCase):
         # when it is idle, else into new storage (tools/mesa/patches/0017) or through a staging copy on the GPU.
         # Modes (selftest/glbuf32.c): "a" appends across frames and orphans only once full, as a Direct3D 9 dynamic
         # buffer is, so that the buffer is still read when it is written; "i" draws through a dynamic index buffer, "r"
-        # writes each quad's indices over the ones the draw before read; "f" has a child forked without exec work beside
-        # the parent, as a game's browser helpers do.
+        # writes each quad's indices over the ones the draw before read, "s" makes them Direct3D 9's 16-bit ones in a
+        # 4 KiB buffer that starts again within a frame (Garry's Mod's is 64 KiB, filled fast under a menu full of text);
+        # "f" has a child forked without exec work beside the parent, as a game's browser helpers do.
         runs = [["120", "72", "8", "-"], ["120", "516", "8", "-"], ["60", "4104", "1", "-"], ["30", "200004", "0", "-"],
                 ["120", "72", "8", "a"], ["120", "516", "8", "a"], ["120", "72", "8", "ai"], ["120", "516", "8", "aif"],
-                ["120", "72", "8", "f"], ["60", "72", "8", "ir"]]
+                ["120", "72", "8", "f"], ["60", "72", "8", "ir"], ["120", "516", "8", "ais"]]
         said = self.gl32(runs)
         copies = self.gl32_buffer_copies(said)
         print("\n" + "\n".join(l for l in said.splitlines() if "glbuf32: " in l or "ZINK: Pinguin" in l))
