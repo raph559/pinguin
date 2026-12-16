@@ -394,29 +394,35 @@ class VulkanTests(unittest.TestCase):
     def test_a_frame_dump_counts_each_pass_s_draws(self):
         # frame.txt's draws, unrolled, skipped and viewport: what each pass drew with, to tell a pass that drew nothing
         # from one whose draws left no mark. gldepth "splits 3" clears its framebuffer, draws a square, then three
-        # squares that sample its depth: zink ends the pass before the first and the second of them, and gets the
-        # squares after the first sampling one as one draw (with 3 or 5 of them, its passes and draws are 3 a frame in
-        # the Vulkan report). So a frame's passes on that 256 by 256 framebuffer hold a draw each, all in a 256 by 256
-        # viewport with depths 0 to 1. Unrolled and skipped come from KosmicKrisp alone ("-" here). Frames are counted
-        # as the app's presenter takes them (PINGUIN_TEST_PRESENTER), from a window that fills the screen ("screen").
+        # squares that sample its depth: zink ends the pass before the first of them, for the barrier that makes the
+        # depth readable, and gets the squares after the first sampling one as one draw. The pass it starts again
+        # takes the depth read-only (tools/mesa/patches/0024), so the second sampling draw needs no barrier and stays
+        # in it: a pass of one draw, then one of two. "splits 3 alternate" writes the depth before each sampling
+        # square: each sampling square draws in a pass of its own, after the barrier, and each square that writes
+        # after one that sampled in a pass of its own too, after the pass that sampled ends. All in a 256 by 256
+        # viewport with depths 0 to 1. Unrolled and skipped come from KosmicKrisp alone ("-" here). Frames are
+        # counted as the app's presenter takes them (PINGUIN_TEST_PRESENTER), from a window that fills the screen
+        # ("screen").
         bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
         mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
                 "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"] if bundled else []
-        with tempfile.TemporaryDirectory(prefix="pinguin-dump-") as dump:
-            said = self.gldepth(["PINGUIN_VK_STATS=1", "PINGUIN_VK_DRIVER=kosmickrisp", *mesa],
-                                ["splits", "3", "screen"], b"gldepth: splits:",
-                                {"PINGUIN_TEST_PRESENTER": "1", "PINGUIN_TEST_DUMP_FRAME": dump,
-                                 "PINGUIN_TEST_DUMP_FRAMES": "1"})
-            self.assertRegex(said, r"frame dump: \d+ passes in 1 frames", said[-3000:])
-            lines = (Path(dump) / "frame.txt").read_text().splitlines()
-            columns = lines[0].split()
-            rows = [dict(zip(columns, line.split())) for line in lines[1:]]
-            self.assertTrue(all(len(row) == len(columns) for row in rows), "\n".join(lines))
-            passes = {}
-            for row in rows:
-                if row["width"] == "256" and row["height"] == "256":
-                    passes[int(row["pass"])] = (int(row["draws"]), row["unrolled"], row["skipped"], row["viewport"])
-            self.assertEqual(list(passes.values()), [(1, "-", "-", "0,0,256,256@0-1")] * 3, "\n".join(lines))
+        for order, draws in (("merged", [1, 2]), ("alternate", [1] * 6)):
+            with tempfile.TemporaryDirectory(prefix="pinguin-dump-") as dump:
+                said = self.gldepth(["PINGUIN_VK_STATS=1", "PINGUIN_VK_DRIVER=kosmickrisp", *mesa],
+                                    ["splits", "3", order, "screen"], b"gldepth: splits:",
+                                    {"PINGUIN_TEST_PRESENTER": "1", "PINGUIN_TEST_DUMP_FRAME": dump,
+                                     "PINGUIN_TEST_DUMP_FRAMES": "1"})
+                self.assertRegex(said, r"frame dump: \d+ passes in 1 frames", said[-3000:])
+                lines = (Path(dump) / "frame.txt").read_text().splitlines()
+                columns = lines[0].split()
+                rows = [dict(zip(columns, line.split())) for line in lines[1:]]
+                self.assertTrue(all(len(row) == len(columns) for row in rows), "\n".join(lines))
+                passes = {}
+                for row in rows:
+                    if row["width"] == "256" and row["height"] == "256":
+                        passes[int(row["pass"])] = (int(row["draws"]), row["unrolled"], row["skipped"], row["viewport"])
+                self.assertEqual(list(passes.values()), [(n, "-", "-", "0,0,256,256@0-1") for n in draws],
+                                 order + "\n" + "\n".join(lines))
 
     @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
     def test_a_dynamic_vertex_buffer_keeps_every_write(self):
@@ -566,8 +572,10 @@ class VulkanTests(unittest.TestCase):
         # frame, filed under "for shaders" and "after a write", the depth tests' writes before the fragment shader's
         # reads. With the extensions the phone gives zink (PINGUIN_VK_DRIVER=kosmickrisp: no attachment feedback loop
         # layout), and images kept in GENERAL (VK_KHR_unified_image_layouts), that barrier is a memory barrier.
-        # "splits 3" samples it with three squares: zink marks the depth written again in the pass it starts again, so
-        # the second square splits it once more, after a pass that wrote no depth (vkCmdSetDepthWriteEnable off).
+        # "splits 3" samples it with three squares: the pass zink starts again takes the depth read-only
+        # (tools/mesa/patches/0024), so the second sampling draw needs no barrier and splits nothing. Without it, zink
+        # marked the depth written again in that pass, and the second square split it once more, after a pass that
+        # wrote no depth (vkCmdSetDepthWriteEnable off): "depth made readable after a pass that wrote none".
         bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
         mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri",
                 "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"] if bundled else []
@@ -606,12 +614,56 @@ class VulkanTests(unittest.TestCase):
                 src_access, dst_stage, dst_access = (int(top.group(k), 16) for k in (3, 4, 5))
                 self.assertTrue(src_access & 0x400, after)  # VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                 self.assertTrue(dst_stage & 0x80 and dst_access & 0x20, after)  # fragment shader, shader read
-            if samplers == "1":
-                self.assertGreaterEqual(restarted, 100)
-                self.assertLessEqual(unwritten, 4)
-            else:
-                self.assertGreaterEqual(restarted, 200)
-                self.assertGreaterEqual(unwritten, 90)
+            self.assertGreaterEqual(restarted, 100)
+            self.assertLessEqual(restarted, 140)  # once a frame, with 1 or 3 squares
+            self.assertLessEqual(unwritten, 4)
+
+    def test_the_depth_is_made_readable_once_per_write(self):
+        # tools/mesa/patches/0024, counted from the host's split report (pinguin_vk_split_report) under
+        # PINGUIN_VK_DRIVER=kosmickrisp, per frame of gldepth "splits K ORDER", whose sampling squares are each a
+        # draw of their own. After a barrier made the depth readable to fragment shaders, zink starts the pass again
+        # with the depth read-only, and the draws that sample it need no barrier until something writes it:
+        # - "apart": a square that writes depth, then 3 that sample it: one split a frame, for shaders, after a write.
+        # - "alternate": 3 times a square that writes depth, then one that samples it. Each sampling square needs the
+        #   barrier, after a pass that wrote (3 for shaders). Depth writes are dynamic state: a square that writes
+        #   after one that sampled draws in a new pass, after a dependency from the shader's reads to the depth tests
+        #   (2 for attachments). The last square reads the depth the last one wrote (0.4).
+        # - "cleared": a depth clear, then a sampling square: the clear is done in its own pass, then the barrier,
+        #   then the square, once a frame. zink may record that clear on its reordered command buffer, so the split
+        #   is filed under "none" (first barrier elsewhere) rather than "for shaders".
+        # No split makes the depth readable after a pass that wrote none (a clear as it loads, or
+        # vkCmdClearAttachments, counts as a write). lavapipe runs in order and reads the right depth even without a
+        # barrier that the phone's GPU needs (seen with a zink that skipped them), so the counts are what tell.
+        bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
+        if not bundled:
+            self.skipTest("no bundled Mesa")
+        mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
+        cases = [("apart", "3", 128, {"all": 1, "shaders": 1, "attachments": 0, "after_write": 1}),
+                 ("alternate", "3", 102, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5}),
+                 ("cleared", "1", 255, {"all": 1})]
+        for order, squares, depth, expected in cases:
+            said = self.gldepth(["PINGUIN_VK_STATS=1", "PINGUIN_VK_DRIVER=kosmickrisp", *mesa],
+                                ["splits", squares, order], b"gldepth: splits:", {"PINGUIN_TEST_VK_CALLS": "1"})
+            self.assertRegex(said, r"gldepth: splits: 120 frames, the depth read back as (\d+) 25[45] [0-4], error 0x0; "
+                                   rf"{order}, the depth last written {depth}\b", said[-3000:])
+            read = int(re.search(r"the depth read back as (\d+)", said).group(1))
+            self.assertLessEqual(abs(read - depth), 8, said[-3000:])
+            totals = dict.fromkeys(("all", "shaders", "attachments", "after_write", "none", "unknown"), 0)
+            for line in said.splitlines():
+                if "passes started again after barriers only" not in line:
+                    continue
+                m = re.search(r"per second: (\d+); .*for shaders (\d+), for attachments (\d+), .*of them after a write "
+                              r"(\d+); depth made readable after a pass that wrote none (\d+) \(not known (\d+)\)", line)
+                self.assertIsNotNone(m, line)
+                for k, key in enumerate(totals):
+                    totals[key] += int(m.group(k + 1)) * 2  # each line covers 2 s
+            splits = [line for line in said.splitlines() if "passes started again after barriers only" in line]
+            for key, per_frame in expected.items():
+                # 120 frames; each 2 s line rounds its counts to one a second, within a frame in all.
+                self.assertLessEqual(abs(totals[key] / 120 - per_frame), 0.15,
+                                     f"{order} {key}: {totals}\n" + "\n".join(splits))
+            self.assertLessEqual(totals["none"], 4, f"{order}: {totals}\n" + "\n".join(splits))
+            self.assertEqual(totals["unknown"], 0, f"{order}: {totals}\n" + "\n".join(splits))
 
     def test_sdl_gpu_frames_go_to_the_app(self):
         # SDL3's GPU API on Vulkan, as FNA3D draws (Terraria): a window as large as the screen has its frames shown by

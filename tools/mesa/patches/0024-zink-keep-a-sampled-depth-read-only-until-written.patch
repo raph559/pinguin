@@ -1,0 +1,288 @@
+zink: keep a depth that shaders sample read-only until something writes it
+
+On a device that keeps images in GENERAL (VK_KHR_unified_image_layouts) without the attachment feedback loop
+extensions, KosmicKrisp as the guest gives it to zink, a draw that samples the depth attachment it draws into needs
+a barrier from the depth tests' writes to its shaders, and zink ends its render pass for that barrier. The pass it
+starts again marked the depth written whatever its draws did (its pass info is reset to a partial clear), so the next
+draw that sampled the depth needed the barrier again, after a pass that wrote no depth: a split per sampling draw,
+each one a Metal encoder split on KosmicKrisp. Tomb Raider on the iPhone started 1500-2300 passes a second again after
+barriers only, 97% of them that depth barrier. A draw that had the depth bound without sampling it split the pass
+too, and a draw that sampled the depth in the pass that cleared it as it loaded got no barrier at all.
+
+A pass that starts after a barrier made the depth readable to shaders, with nothing written since and no clear to
+start it, now takes it read-only: zink tracks it as read, and the draws that sample it with those stages need no
+barrier until something writes it. A draw that writes it (depth writes with the test on, the stencil test, a fragment
+shader's depth or stencil output) or a clear of it ends such a pass first, with a dependency from the shader stages
+that read it to the depth tests: depth writes are dynamic state. Each draw says which of its shader stages sample the
+depth, as add_implicit_feedback_loop finds them: one that does gets the barrier itself, after a clear waiting to start
+its pass is done; one that does not leaves the depth's barrier to the next draw that does.
+
+gldepth on lavapipe with the guest's KosmicKrisp extensions, splits a frame, before and after: a square that writes
+depth then 3 or 5 sampling squares, each a draw of its own, 3 and 5, now 1; 3 times a square that writes then one
+that samples, 5 (2 after a pass that wrote none), now 5 (3 for the samples, 2 for the writes after them); a clear then
+a sampling square, 0, now 1.
+
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1824,6 +1824,18 @@
+    bool rp_loadop_changed; //renderpass changed, don't restart
+    bool zsbuf_unused;
+    bool zsbuf_readonly;
++   /* Pinguin: the zsbuf as shaders sample it where it is attached, on a device that keeps images in GENERAL. A pass
++    * that starts after a barrier made it readable to shaders, with nothing written since, takes it read-only, so the
++    * draws that sample it in that pass need no barrier again (zink_pinguin_zs_draw).
++    */
++   struct {
++      bool enabled;                       /* GENERAL layouts with synchronization2 */
++      bool read_only;                     /* the pass now recording took the zsbuf read-only */
++      VkPipelineStageFlags sampled;       /* the shader stages that sampled it in the pass now recording */
++      bool draw_known;                    /* in zink_draw, up to its pass: the draw's use of it, below */
++      bool draw_writes;                   /* the draw writes it: depth test and writes, stencil test, fs output */
++      VkPipelineStageFlags draw_samples;  /* the shader stages of the draw that sample it */
++   } zs_sampling;
+ 
+    struct zink_framebuffer_clear fb_clears[PIPE_MAX_COLOR_BUFS + 1];
+    uint16_t clears_enabled;
+--- a/src/gallium/drivers/zink/zink_context.h
++++ b/src/gallium/drivers/zink/zink_context.h
+@@ -227,6 +227,11 @@
+ void
+ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+                      struct pipe_resource *index, struct pipe_resource *indirect, struct pipe_resource *indirect_draw_count);
++/* Pinguin: a draw's use of the attached zsbuf that shaders sample, before its barriers (ctx->zs_sampling) */
++void
++zink_pinguin_zs_draw(struct zink_context *ctx);
++void
++zink_pinguin_zs_end_sampled_pass(struct zink_context *ctx);
+ 
+ 
+ bool
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -2986,6 +2986,22 @@
+    }
+ }
+ 
++/* Pinguin: whether the zsbuf can be attached read-only (prep_fb_attachment): zink's tracking says the last barrier on
++ * it made it readable to shaders and nothing wrote it since, the draw starting the pass does not write it, and no
++ * clear, resolve or storage use writes it in the pass.
++ */
++static bool
++zs_can_start_read_only(const struct zink_context *ctx, const struct zink_resource *res)
++{
++   const struct zink_resource_object *obj = res->obj;
++   return ctx->zs_sampling.enabled && ctx->zs_sampling.draw_known && !ctx->zs_sampling.draw_writes &&
++          !ctx->blitting && !ctx->unordered_blitting && !zink_fb_clear_enabled(ctx, PIPE_MAX_COLOR_BUFS) &&
++          !ctx->fb_state.zsbuf.nr_samples && !(ctx->transient_attachments & BITFIELD_BIT(PIPE_MAX_COLOR_BUFS)) &&
++          !res->image_bind_count[0] && res->layout == VK_IMAGE_LAYOUT_GENERAL && !obj->needs_zs_evaluate &&
++          !zink_resource_access_is_write(obj->access | obj->unordered_access) &&
++          (obj->access & VK_ACCESS_SHADER_READ_BIT) && (obj->access_stage & GFX_SHADER_BITS);
++}
++
+ static bool
+ prep_fb_attachment(struct zink_context *ctx, struct zink_resource *res, unsigned i)
+ {
+@@ -3028,6 +3044,15 @@
+          layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    }
+    struct zink_screen *screen = zink_screen(ctx->base.screen);
++   /* Pinguin: after a barrier that made the zsbuf readable to shaders, with nothing written since and no clear to
++    * start the pass, the pass takes it read-only whatever its pass info says (that marks it written at each pass zink
++    * starts again): zink then tracks it as read, so draws that sample it need no barrier again, in this pass. A draw
++    * that writes it ends the pass first (zink_pinguin_zs_draw).
++    */
++   if (i == ctx->fb_state.nr_cbufs && res == zink_resource(ctx->fb_state.zsbuf.texture) && zs_can_start_read_only(ctx, res)) {
++      access = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
++      ctx->zs_sampling.read_only = true;
++   }
+    if (screen->driver_workarounds.general_layout)
+       layout = VK_IMAGE_LAYOUT_GENERAL;
+    /*
+@@ -3254,6 +3279,9 @@
+       return 0;
+ 
+    zink_batch_no_rp(ctx);
++   /* Pinguin: a new pass; prep_fb_attachment says whether it takes the zsbuf read-only */
++   ctx->zs_sampling.read_only = false;
++   ctx->zs_sampling.sampled = 0;
+    for (int i = 0; i < ctx->fb_state.nr_cbufs; i++) {
+       VkImageView iv = VK_NULL_HANDLE;
+       struct zink_resource *res = zink_resource(ctx->fb_state.cbufs[i].texture);
+@@ -5668,6 +5696,8 @@
+       goto fail;
+ 
+    ctx->flags = flags;
++   ctx->zs_sampling.enabled = screen->driver_workarounds.general_layout &&
++                              (screen->info.have_vulkan13 || screen->info.have_KHR_synchronization2);
+    memset(ctx->pipeline_changed, 1, sizeof(ctx->pipeline_changed));
+    ctx->gfx_pipeline_state.dirty = ctx->gfx_pipeline_state.mesh_dirty = true;
+    ctx->gfx_pipeline_state.dyn_state2.vertices_per_patch = 1;
+@@ -6147,6 +6177,107 @@
+    return true;
+ }
+ 
++/* Pinguin: the shader stages of the draw that sample the zsbuf where it is attached, found as
++ * add_implicit_feedback_loop finds them: the bound shaders' textures that are views of it, of the level and layers
++ * attached.
++ */
++static VkPipelineStageFlags
++zs_sampling_stages(const struct zink_context *ctx, const struct zink_resource *res)
++{
++   VkPipelineStageFlags stages = 0;
++   if (!res->sampler_bind_count[0])
++      return 0;
++   const struct pipe_surface *zs = &ctx->fb_state.zsbuf;
++   for (unsigned i = MESA_SHADER_VERTEX; i <= MESA_SHADER_FRAGMENT; i++) {
++      mesa_shader_stage stage = (mesa_shader_stage)i;
++      if (!ctx->gfx_stages[stage])
++         continue;
++      uint32_t texuse = res->sampler_binds[stage] & ctx->gfx_stages[stage]->info.textures_used[0];
++      u_foreach_bit(slot, texuse) {
++         const struct pipe_sampler_view *sv = ctx->sampler_views[stage][slot];
++         if (sv->u.tex.first_level > zs->level || sv->u.tex.last_level < zs->level ||
++             sv->u.tex.first_layer > zs->last_layer || sv->u.tex.last_layer < zs->first_layer)
++            continue;
++         stages |= zink_pipeline_flags_from_pipe_stage(stage);
++      }
++   }
++   return stages;
++}
++
++/* Pinguin: whether the draw writes the zsbuf, by the rules of zink_tc_parse_dsa and zink_tc_parse_fs: depth writes
++ * with the depth test on, the stencil test, a fragment shader that outputs depth or stencil.
++ */
++static bool
++zs_draw_writes(const struct zink_context *ctx)
++{
++   const struct zink_depth_stencil_alpha_state *dsa = ctx->dsa_state;
++   const struct zink_shader *fs = ctx->gfx_stages[MESA_SHADER_FRAGMENT];
++   return (dsa && ((dsa->hw_state.depth_test && dsa->hw_state.depth_write) || dsa->hw_state.stencil_test)) ||
++          (fs && (fs->info.outputs_written & (BITFIELD64_BIT(FRAG_RESULT_DEPTH) | BITFIELD64_BIT(FRAG_RESULT_STENCIL))));
++}
++
++/* Pinguin: whether update_barriers can leave the zsbuf for the draw now drawing: its shaders do not sample it, and it
++ * is bound only as a sampled texture, in GENERAL.
++ */
++static bool
++zs_unsampled_by_draw(const struct zink_context *ctx, const struct zink_resource *res)
++{
++   return ctx->zs_sampling.draw_known && !ctx->zs_sampling.draw_samples &&
++          res == zink_resource(ctx->fb_state.zsbuf.texture) && res->base.b.target != PIPE_BUFFER &&
++          !res->image_bind_count[0] && !res->bindless[0] && res->layout == VK_IMAGE_LAYOUT_GENERAL &&
++          !res->obj->needs_zs_evaluate &&
++          (res->queue == zink_screen(ctx->base.screen)->gfx_queue || res->queue == VK_QUEUE_FAMILY_IGNORED);
++}
++
++/* Pinguin: ends a pass in which shaders sampled the zsbuf, or that took it read-only, before something writes it: an
++ * execution and memory dependency from the shader stages that read it to the fragment tests. zink's own barrier at the
++ * next pass's start goes from what it tracks, which may already say depth read and written.
++ */
++void
++zink_pinguin_zs_end_sampled_pass(struct zink_context *ctx)
++{
++   struct zink_resource *res = zink_resource(ctx->fb_state.zsbuf.texture);
++   VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
++   VkPipelineStageFlags read = ctx->zs_sampling.sampled | (res ? res->obj->access_stage & GFX_SHADER_BITS : 0);
++   zink_batch_no_rp(ctx);
++   VkMemoryBarrier mb = {
++      VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
++      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
++      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
++   };
++   VKCTX(CmdPipelineBarrier)(ctx->bs->cmdbuf, read | tests, tests, 0, 1, &mb, 0, NULL, 0, NULL);
++   ctx->bs->has_work = true;
++}
++
++/* Pinguin: called by zink_draw before its barriers, with a zsbuf attached and GENERAL layouts. Says what the draw does
++ * with the zsbuf (update_barriers and prep_fb_attachment read it), and:
++ * - a draw that samples it gets it as written before it: a clear that would start its pass is done first, then the
++ *   barrier, which ends a pass that wrote it. update_barriers sees the zsbuf only when a binding or an attachment
++ *   barrier queued it, which happens after this draw's barriers when its pass starts.
++ * - a draw that writes it (depth writes are dynamic state) does not draw in a pass that sampled it or took it
++ *   read-only: that pass ends first, with a dependency from the reads.
++ */
++void
++zink_pinguin_zs_draw(struct zink_context *ctx)
++{
++   struct zink_resource *res = zink_resource(ctx->fb_state.zsbuf.texture);
++   VkPipelineStageFlags samples = zs_sampling_stages(ctx, res);
++   bool writes = zs_draw_writes(ctx);
++   ctx->zs_sampling.draw_known = true;
++   ctx->zs_sampling.draw_samples = samples;
++   ctx->zs_sampling.draw_writes = writes;
++   if (samples) {
++      const struct pipe_surface *zs = &ctx->fb_state.zsbuf;
++      if (!ctx->in_rp)
++         flush_pending_clears(ctx, res, zs->first_layer, zs->last_layer - zs->first_layer + 1);
++      zink_screen(ctx->base.screen)->image_barrier(ctx, res, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, samples);
++      if (!ctx->unordered_blitting)
++         res->obj->unordered_read = false;
++   }
++   if (writes && ctx->in_rp && (ctx->zs_sampling.read_only || ctx->zs_sampling.sampled))
++      zink_pinguin_zs_end_sampled_pass(ctx);
++}
++
+ void
+ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+                      struct pipe_resource *index, struct pipe_resource *indirect, struct pipe_resource *indirect_draw_count)
+@@ -6161,7 +6292,12 @@
+    ASSERTED bool check_rp = ctx->in_rp && ctx->dynamic_fb.tc_info.zsbuf_invalidate;
+    set_foreach(need_barriers, he) {
+       struct zink_resource *res = (struct zink_resource *)he->key;
+-      if (res->bind_count[is_compute]) {
++      if (res->bind_count[is_compute] && !is_compute && zs_unsampled_by_draw(ctx, res)) {
++         /* Pinguin: the draw's shaders do not sample the zsbuf (zink_pinguin_zs_draw), so its barrier, which would end
++          * the pass, waits for a draw that does
++          */
++         _mesa_set_add_pre_hashed(ctx->need_barriers[is_compute], he->hash, res);
++      } else if (res->bind_count[is_compute]) {
+          VkPipelineStageFlagBits pipeline = is_compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : res->gfx_barrier;
+          if (res->base.b.target == PIPE_BUFFER) {
+             zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, res->barrier_access[is_compute], pipeline);
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -622,6 +622,9 @@
+       }
+    }
+ 
++   /* Pinguin: what the draw does with an attached zsbuf that shaders sample (zink_context.c, ctx->zs_sampling) */
++   if (ctx->zs_sampling.enabled && !ctx->blitting && ctx->fb_state.zsbuf.texture)
++      zink_pinguin_zs_draw(ctx);
+    barrier_draw_buffers(ctx, dinfo, dindirect, index_buffer);
+    /* this may re-emit draw buffer barriers, but such synchronization is harmless */
+    if (!ctx->blitting)
+@@ -657,6 +660,11 @@
+ 
+    unsigned rp_state = ctx->gfx_pipeline_state.rp_state;
+    zink_batch_rp(ctx);
++   if (ctx->zs_sampling.draw_known) {
++      /* Pinguin: the draw samples the zsbuf in the pass it draws in */
++      ctx->zs_sampling.sampled |= ctx->zs_sampling.draw_samples;
++      ctx->zs_sampling.draw_known = false;
++   }
+    /* check dead swapchain */
+    if (unlikely(!ctx->in_rp))
+       return;
+@@ -1049,6 +1057,9 @@
+          check_buffer_barrier(ctx, info->indirect_draw_count,
+                               VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+    }
++   /* Pinguin: a mesh draw may write the zsbuf: not in a pass that sampled it or took it read-only */
++   if (ctx->in_rp && (ctx->zs_sampling.read_only || ctx->zs_sampling.sampled))
++      zink_pinguin_zs_end_sampled_pass(ctx);
+    zink_update_barriers(ctx, false, NULL, info->indirect, info->indirect_draw_count);
+ 
+    if (unlikely(zink_debug & ZINK_DEBUG_SYNC)) {
+--- a/src/gallium/drivers/zink/zink_clear.c
++++ b/src/gallium/drivers/zink/zink_clear.c
+@@ -201,6 +201,10 @@
+                                    x, y, w, h, ctx->render_condition_active);
+    }
+ 
++   /* Pinguin: a clear writes the zsbuf: not in a pass that sampled it or took it read-only (ctx->zs_sampling) */
++   if (ctx->in_rp && buffers & PIPE_CLEAR_DEPTHSTENCIL && fb->zsbuf.texture &&
++       (ctx->zs_sampling.read_only || ctx->zs_sampling.sampled))
++      zink_pinguin_zs_end_sampled_pass(ctx);
+    if (ctx->in_rp) {
+       if (buffers & PIPE_CLEAR_DEPTHSTENCIL && (ctx->zsbuf_unused || ctx->zsbuf_readonly)) {
+          /* this will need a layout change */
