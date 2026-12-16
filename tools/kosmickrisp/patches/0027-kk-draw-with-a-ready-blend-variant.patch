@@ -1,0 +1,670 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 678719a..7a780c2 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -160,6 +160,13 @@ struct kk_graphics_state {
+    enum kk_dirty dirty;
+    uint32_t pipeline_sample_count;
+ 
++   /* Pinguin: the render pipeline chosen at the last draw for the VS it
++    * names (the VS's own, or one of its family standing in for it), and the
++    * one bound on the render encoder. */
++   struct kk_shader *pinguin_render_vs;
++   mtl_render_pipeline_state *pinguin_render;
++   mtl_render_pipeline_state *pinguin_bound;
++
+    struct {
+       enum mtl_visibility_result_mode mode;
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 1c5ae7c..058d61d 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1037,6 +1037,29 @@ kk_flush_render_pass(struct kk_cmd_buffer *cmd)
+    }
+ }
+ 
++/* Pinguin: whether a draw with vs can be made, and with which render pipeline
++ * (kk_pinguin_pipeline_wait_or_skip). A change of pipeline marks the VS dirty,
++ * so that kk_flush_pipeline binds it. */
++static inline bool
++kk_pinguin_pipeline_ready(struct kk_cmd_buffer *cmd, struct kk_shader *vs)
++{
++   if (vs == NULL)
++      return true;
++   mtl_render_pipeline_state *render =
++      __atomic_load_n(&vs->pipeline.gfx.render, __ATOMIC_ACQUIRE);
++   if (unlikely(render == NULL)) {
++      render = kk_pinguin_pipeline_wait_or_skip(cmd, vs);
++      if (render == NULL)
++         return false;
++   }
++   struct kk_graphics_state *gfx = &cmd->state.gfx;
++   if (render != gfx->pinguin_bound)
++      cmd->state.dirty_shaders |= BITFIELD_BIT(MESA_SHADER_VERTEX);
++   gfx->pinguin_render_vs = vs;
++   gfx->pinguin_render = render;
++   return true;
++}
++
+ static void
+ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+ {
+@@ -1067,7 +1090,12 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+ 
+    if (IS_SHADER_DIRTY(VERTEX)) {
+       struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+-      mtl_render_set_pipeline_state(enc, vs->pipeline.gfx.render);
++      /* The pipeline chosen at this draw, which may stand in for vs's own */
++      mtl_render_pipeline_state *render = gfx->pinguin_render_vs == vs
++                                             ? gfx->pinguin_render
++                                             : vs->pipeline.gfx.render;
++      mtl_render_set_pipeline_state(enc, render);
++      gfx->pinguin_bound = render;
+       if (gfx->depth_stencil_state)
+          mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
+    }
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 36a688c..0f05eb9 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -356,6 +356,8 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    dev->vk.command_dispatch_table = &dev->vk.dispatch_table;
+    dev->vk.get_timestamp = kk_get_timestamp;
+ 
++   kk_pinguin_families_init(dev);
++
+    /* Create a new Metal pipeline compiler for the device */
+    dev->mtl_compiler_handle = kk_acquire_compiler(dev);
+    if (dev->mtl_compiler_handle == NULL)
+@@ -442,6 +444,8 @@ fail_vab_memory:
+ fail_compiler:
+    kk_release_compiler(dev);
+ fail_init:
++   kk_pinguin_wait_pipelines();
++   kk_pinguin_families_finish(dev);
+    vk_device_finish(&dev->vk);
+ fail_alloc:
+    vk_free(&dev->vk.alloc, dev);
+@@ -465,6 +469,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    /* Pinguin: no render pipeline may still be compiling with this device's
+     * compiler when it is released. */
+    kk_pinguin_wait_pipelines();
++   kk_pinguin_families_finish(dev);
+ 
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index db5f1a9..474db29 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -133,6 +133,16 @@ struct kk_device {
+    struct kk_bo *scratch_bo;
+ 
+    bool gpu_capture_active;
++
++   /* Pinguin: per family, a ready render pipeline that stands in for the
++    * others of the family while they compile (kk_shader.c). */
++   struct {
++      simple_mtx_t lock;
++      struct kk_pinguin_family *slots;
++      uint32_t count;
++      uint32_t generation;
++      bool full_said;
++   } pinguin_families;
+ };
+ 
+ VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 0324533..15b529e 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -28,6 +28,9 @@
+ 
+ #include "nir_builder.h"
+ #include "nir_lower_blend.h"
++#include "nir_serialize.h"
++#include "util/blob.h"
++#include <stdlib.h>
+ 
+ #include "poly/nir/poly_nir.h"
+ 
+@@ -240,6 +243,135 @@ kk_hash_graphics_state(struct vk_physical_device *device,
+    _mesa_blake3_final(&blake3_ctx, blake3_out);
+ }
+ 
++/* Pinguin: families of graphics pipelines. Two pipelines are of one family
++ * when they are made of the same shaders, with the same layouts, vertex input,
++ * formats, samples, topology class, write masks, logic op and every other state
++ * the shaders are compiled with, and differ only in blend factors, operations
++ * or constants. KosmicKrisp lowers blend into the fragment shader, so each
++ * blend state is a pipeline of its own: while one compiles in the background,
++ * a ready one of its family draws in its place instead of the draw being
++ * skipped. Its colours blend wrong for those frames; the vertex shader and
++ * what the draw binds are the same (the vertex MSL is part of the key). */
++static bool
++kk_pinguin_family_start(struct mesa_blake3 *ctx, uint32_t shader_count,
++                        const struct vk_shader_compile_info *infos,
++                        const struct vk_graphics_pipeline_state *state,
++                        enum kk_feature_key features)
++{
++   if (state->ia == NULL || state->vi == NULL || state->rp == NULL)
++      return false;
++
++   _mesa_blake3_init(ctx);
++   for (uint32_t i = 0u; i < shader_count; ++i) {
++      const struct vk_shader_compile_info *info = &infos[i];
++      uint32_t head[5] = {info->stage, info->next_stage_mask,
++                          info->set_layout_count,
++                          info->push_constant_range_count,
++                          info->embedded_sampler_count};
++      _mesa_blake3_update(ctx, head, sizeof(head));
++
++      struct blob blob;
++      blob_init(&blob);
++      nir_serialize(&blob, info->nir, true);
++      bool ok = !blob.out_of_memory;
++      if (ok)
++         _mesa_blake3_update(ctx, blob.data, blob.size);
++      blob_finish(&blob);
++      if (!ok)
++         return false;
++
++      if (info->robustness != NULL) {
++         const struct vk_pipeline_robustness_state *rs = info->robustness;
++         uint32_t r[6] = {rs->storage_buffers, rs->uniform_buffers,
++                          rs->vertex_inputs, rs->images,
++                          rs->null_uniform_buffer_descriptor,
++                          rs->null_storage_buffer_descriptor};
++         _mesa_blake3_update(ctx, r, sizeof(r));
++      }
++      for (uint32_t s = 0u; s < info->set_layout_count; ++s) {
++         static const blake3_hash none = {0};
++         const struct vk_descriptor_set_layout *layout = info->set_layouts[s];
++         _mesa_blake3_update(ctx, layout ? layout->blake3 : none,
++                             sizeof(blake3_hash));
++      }
++      for (uint32_t p = 0u; p < info->push_constant_range_count; ++p) {
++         const VkPushConstantRange *range = &info->push_constant_ranges[p];
++         uint32_t v[3] = {range->stageFlags, range->offset, range->size};
++         _mesa_blake3_update(ctx, v, sizeof(v));
++      }
++   }
++
++   struct kk_vs_key vs_key;
++   kk_populate_vs_key(&vs_key, state);
++   _mesa_blake3_update(ctx, &vs_key, sizeof(vs_key));
++
++   struct kk_fs_key fs_key;
++   kk_populate_fs_key(&fs_key, state);
++   struct vk_color_blend_state *cb = &fs_key.color_blend;
++   memset(cb->blend_constants, 0, sizeof(cb->blend_constants));
++   for (unsigned i = 0u; i < ARRAY_SIZE(cb->attachments); ++i) {
++      uint8_t write_mask = cb->attachments[i].write_mask;
++      memset(&cb->attachments[i], 0, sizeof(cb->attachments[i]));
++      cb->attachments[i].write_mask = write_mask;
++   }
++   _mesa_blake3_update(ctx, &fs_key, sizeof(fs_key));
++
++   uint32_t more[12] = {
++      state->mv ? state->mv->view_mask : 0u,
++      features,
++      state->ia->primitive_topology,
++      state->rs ? state->rs->depth_clamp_enable : 2u,
++      state->rs ? state->rs->depth_clip_enable : 3u,
++      state->ms ? state->ms->alpha_to_coverage_enable : 2u,
++      state->ms ? state->ms->alpha_to_one_enable : 2u,
++      state->cb ? 1u : 0u,
++   };
++   _mesa_blake3_update(ctx, more, sizeof(more));
++   if (state->cal != NULL)
++      _mesa_blake3_update(ctx, state->cal->color_map,
++                          sizeof(state->cal->color_map));
++   return true;
++}
++
++/* The family, once vs is compiled and gathered: what the draw and the Metal
++ * pipeline take from it must be the same in the whole family. */
++static uint64_t
++kk_pinguin_family_finish(struct mesa_blake3 *ctx, const struct kk_shader *vs,
++                         const struct kk_shader *fs)
++{
++   const struct msl_compile_data *msl = &vs->msl_data[MESA_SHADER_VERTEX];
++   if (vs->info.stage != MESA_SHADER_VERTEX || msl->code == NULL ||
++       msl->entrypoint_name == NULL)
++      return 0u;
++   _mesa_blake3_update(ctx, msl->code, strlen(msl->code) + 1u);
++   _mesa_blake3_update(ctx, msl->entrypoint_name,
++                       strlen(msl->entrypoint_name) + 1u);
++
++   const struct kk_shader_info *info = &vs->info;
++   uint32_t v[11] = {
++      info->vs.additional_stages_bits, info->vs.attribs_read,
++      info->vs.sample_count, info->vs.topology, info->vs.d_format,
++      info->vs.s_format, info->vs.view_mask,
++      info->vs.color_attachment_count | (info->vs.has_ms << 8) |
++         (info->vs.has_ds << 9),
++      info->uses_per_draw_data,
++      fs ? (uint32_t)fs->info.stage : 0xffu,
++      (fs && fs->info.stage == MESA_SHADER_FRAGMENT)
++         ? (fs->info.uses_per_draw_data | (fs->info.fs.uses_flat_varyings << 1))
++         : 0u,
++   };
++   _mesa_blake3_update(ctx, v, sizeof(v));
++   _mesa_blake3_update(ctx, &info->outputs_written,
++                       sizeof(info->outputs_written));
++   _mesa_blake3_update(ctx, info->vs.rt_formats, sizeof(info->vs.rt_formats));
++
++   blake3_hash out;
++   _mesa_blake3_final(ctx, out);
++   uint64_t family;
++   memcpy(&family, out, sizeof(family));
++   return family != 0u ? family : 1u;
++}
++
+ static void
+ shared_var_info(const struct glsl_type *type, unsigned *size, unsigned *align)
+ {
+@@ -1604,6 +1736,10 @@ gather_graphics_pipeline_create_info(
+ #define KK_PINGUIN_WAIT_NS (10ull * 1000000ull)
+ #define KK_PINGUIN_LOG_NS (50ull * 1000000ull)
+ 
++static void kk_pinguin_family_add(struct kk_device *dev,
++                                  const struct kk_shader *vs,
++                                  mtl_render_pipeline_state *render);
++
+ struct kk_pinguin_lib_job {
+    struct kk_device *dev;
+    const char *code;
+@@ -1655,22 +1791,26 @@ kk_pinguin_queue_for_caller(void)
+ static void
+ kk_pinguin_log_compile(const struct kk_pinguin_render_times *t,
+                        uint64_t total_ns, bool background, uint32_t skipped,
+-                       const char *qos)
++                       uint32_t stood_in, uint32_t waited, const char *qos)
+ {
+    if (background && skipped > 0u) {
+       kk_pinguin_gauge_add(KK_STAT_SKIPPED_IN_ALL, skipped);
+       kk_pinguin_gauge_add(KK_STAT_SKIPPING_NS_IN_ALL, total_ns);
+    }
+-   if (total_ns < KK_PINGUIN_LOG_NS && skipped == 0u)
++   if (total_ns < KK_PINGUIN_LOG_NS && skipped == 0u && stood_in == 0u)
+       return;
+    fprintf(stderr,
+            "kosmickrisp: render pipeline took %.0f ms%s: vertex library %.0f ms "
+            "(%zu bytes of MSL), fragment library %.0f ms (%zu bytes), %s, "
+-           "pipeline state %.0f ms; %u draws skipped meanwhile; asked from a %s "
++           "pipeline state %.0f ms; %u draws skipped meanwhile, %u drawn with "
++           "a ready pipeline of its family (another blend)%s; asked from a %s "
+            "thread\n",
+            total_ns / 1e6, background ? " in the background" : "",
+            t->vs_ns / 1e6, t->vs_bytes, t->fs_ns / 1e6, t->fs_bytes,
+-           "both at once", t->pso_ns / 1e6, skipped, qos);
++           "both at once", t->pso_ns / 1e6, skipped, stood_in,
++           waited == 2u ? ", a draw waited for its last step"
++           : waited == 1u ? ", a draw waited for its last step in vain" : "",
++           qos);
+ }
+ 
+ /* The Metal render pipeline of vs. Its two libraries are compiled at once,
+@@ -1739,6 +1879,7 @@ kk_build_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+             pipeline_descriptor, vs->info.vs.sample_count);
+       }
+ 
++      __atomic_store_n(&vs->pinguin_stage, 1u, __ATOMIC_RELEASE);
+       uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+       render = mtl_new_render_pipeline(device->mtl_compiler_handle,
+                                        pipeline_descriptor);
+@@ -1791,19 +1932,21 @@ kk_pinguin_pipeline_job_run(void *data)
+    mtl_render_pipeline_state *render =
+       kk_build_render_pipeline(job->dev, vs, MESA_SHADER_VERTEX, &t,
+                                job->fragment_queue);
+-   if (render != NULL)
++   if (render != NULL) {
+       __atomic_store_n(&vs->pipeline.gfx.render, render, __ATOMIC_RELEASE);
+-   else
++      kk_pinguin_family_add(job->dev, vs, render);
++   } else {
+       fprintf(stderr, "kosmickrisp: a render pipeline failed to compile in "
+                       "the background, its draws stay skipped\n");
++   }
+    kk_pinguin_gauge_sub(KK_STAT_PIPELINES_COMPILING, 1u);
+ 
+    /* The shader is not destroyed before this group is done. */
+-   kk_pinguin_log_compile(&t,
+-                          clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - job->start,
+-                          true, __atomic_load_n(&vs->pinguin_skipped,
+-                                                __ATOMIC_RELAXED),
+-                          job->qos);
++   kk_pinguin_log_compile(
++      &t, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - job->start, true,
++      __atomic_load_n(&vs->pinguin_skipped, __ATOMIC_RELAXED),
++      __atomic_load_n(&vs->pinguin_stood_in, __ATOMIC_RELAXED),
++      __atomic_load_n(&vs->pinguin_waited, __ATOMIC_RELAXED), job->qos);
+    free(job);
+    dispatch_group_leave(kk_pinguin_all_pipelines);
+ }
+@@ -1888,19 +2031,207 @@ kk_pinguin_finish_pipeline(struct kk_shader *vs)
+    vs->pinguin_compile = NULL;
+ }
+ 
+-bool
++/* The device's families: per family, the first of its render pipelines that
++ * became ready, retained until the device is destroyed (Metal 4 does not
++ * retain what an encoder uses, and a command buffer may still use it after
++ * the pipeline that made it is destroyed). A fixed table, no pipeline taken
++ * out while the device lives: past KK_PINGUIN_FAMILY_MAX, none is added. */
++struct kk_pinguin_family {
++   uint64_t family;
++   mtl_render_pipeline_state *render;
++};
++
++#define KK_PINGUIN_FAMILY_SLOTS 2048u
++#define KK_PINGUIN_FAMILY_MAX 1536u
++
++static bool
++kk_pinguin_stand_ins_on(void)
++{
++   static int on = -1;
++   int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
++   if (v < 0) {
++      v = getenv("PINGUIN_KK_NO_STAND_IN") == NULL;
++      __atomic_store_n(&on, v, __ATOMIC_RELAXED);
++   }
++   return v != 0;
++}
++
++void
++kk_pinguin_families_init(struct kk_device *dev)
++{
++   simple_mtx_init(&dev->pinguin_families.lock, mtx_plain);
++   dev->pinguin_families.slots =
++      calloc(KK_PINGUIN_FAMILY_SLOTS, sizeof(struct kk_pinguin_family));
++   dev->pinguin_families.count = 0u;
++   dev->pinguin_families.generation = 0u;
++   dev->pinguin_families.full_said = false;
++}
++
++void
++kk_pinguin_families_finish(struct kk_device *dev)
++{
++   struct kk_pinguin_family *slots = dev->pinguin_families.slots;
++   if (slots == NULL)
++      return;
++   simple_mtx_lock(&dev->pinguin_families.lock);
++   dev->pinguin_families.slots = NULL;
++   simple_mtx_unlock(&dev->pinguin_families.lock);
++   for (uint32_t i = 0u; i < KK_PINGUIN_FAMILY_SLOTS; ++i) {
++      if (slots[i].render != NULL)
++         mtl_release(slots[i].render);
++   }
++   free(slots);
++   simple_mtx_destroy(&dev->pinguin_families.lock);
++}
++
++/* Caller holds the lock; slots is not NULL. */
++static struct kk_pinguin_family *
++kk_pinguin_family_slot(struct kk_device *dev, uint64_t family)
++{
++   struct kk_pinguin_family *slots = dev->pinguin_families.slots;
++   for (uint32_t n = 0u, i = (uint32_t)family; n < KK_PINGUIN_FAMILY_SLOTS;
++        ++n, ++i) {
++      struct kk_pinguin_family *slot = &slots[i % KK_PINGUIN_FAMILY_SLOTS];
++      if (slot->render == NULL || slot->family == family)
++         return slot;
++   }
++   return NULL;
++}
++
++/* vs's render pipeline is ready: the first of its family stands in for the
++ * others. Only pipelines made in the background have draws waiting for them,
++ * those with no stage run as compute before the render pipeline. */
++static void
++kk_pinguin_family_add(struct kk_device *dev, const struct kk_shader *vs,
++                      mtl_render_pipeline_state *render)
++{
++   uint64_t family = vs->info.vs.pinguin_family;
++   if (family == 0u || render == NULL || vs->pipeline.gfx.pre_render_count > 0u ||
++       !kk_pinguin_stand_ins_on() || dev->pinguin_families.slots == NULL)
++      return;
++
++   simple_mtx_lock(&dev->pinguin_families.lock);
++   if (dev->pinguin_families.slots != NULL) {
++      if (dev->pinguin_families.count < KK_PINGUIN_FAMILY_MAX) {
++         struct kk_pinguin_family *slot = kk_pinguin_family_slot(dev, family);
++         if (slot != NULL && slot->render == NULL) {
++            slot->family = family;
++            slot->render = mtl_retain(render);
++            dev->pinguin_families.count++;
++            __atomic_add_fetch(&dev->pinguin_families.generation, 1u,
++                               __ATOMIC_RELEASE);
++         }
++      } else if (!dev->pinguin_families.full_said) {
++         dev->pinguin_families.full_said = true;
++         fprintf(stderr, "kosmickrisp: %u pipeline families known, no more "
++                         "are kept to stand in for one another\n",
++                 dev->pinguin_families.count);
++      }
++   }
++   simple_mtx_unlock(&dev->pinguin_families.lock);
++}
++
++/* A ready pipeline of vs's family, or NULL. Searched again only once the
++ * device's families changed. */
++static mtl_render_pipeline_state *
++kk_pinguin_stand_in(struct kk_device *dev, struct kk_shader *vs)
++{
++   mtl_render_pipeline_state *render =
++      __atomic_load_n(&vs->pinguin_stand_in, __ATOMIC_ACQUIRE);
++   uint64_t family = vs->info.vs.pinguin_family;
++   if (render != NULL || family == 0u ||
++       vs->pipeline.gfx.pre_render_count > 0u)
++      return render;
++
++   uint32_t generation =
++      __atomic_load_n(&dev->pinguin_families.generation, __ATOMIC_ACQUIRE);
++   if (__atomic_load_n(&vs->pinguin_searched, __ATOMIC_RELAXED) == generation)
++      return NULL;
++
++   simple_mtx_lock(&dev->pinguin_families.lock);
++   if (dev->pinguin_families.slots != NULL) {
++      struct kk_pinguin_family *slot = kk_pinguin_family_slot(dev, family);
++      if (slot != NULL && slot->family == family)
++         render = slot->render;
++   }
++   simple_mtx_unlock(&dev->pinguin_families.lock);
++
++   __atomic_store_n(&vs->pinguin_searched, generation, __ATOMIC_RELAXED);
++   if (render != NULL)
++      __atomic_store_n(&vs->pinguin_stand_in, render, __ATOMIC_RELEASE);
++   return render;
++}
++
++/* A draw whose pipeline has only its pipeline state left to make (a few ms
++ * when Metal's archives hold it) waits for it, once per pipeline: at most
++ * KK_PINGUIN_FINISH_WAIT_NS, and in all at most KK_PINGUIN_FINISH_BUDGET_NS
++ * per KK_PINGUIN_FINISH_WINDOW_NS, since it waits on the program's render
++ * thread and a game starts dozens of pipelines at once. */
++#define KK_PINGUIN_FINISH_WAIT_NS (3ull * 1000000ull)
++#define KK_PINGUIN_FINISH_BUDGET_NS (6ull * 1000000ull)
++#define KK_PINGUIN_FINISH_WINDOW_NS (100ull * 1000000ull)
++static uint64_t kk_pinguin_finish_window;
++static uint64_t kk_pinguin_finish_used;
++
++static uint64_t
++kk_pinguin_finish_wait_allowed(uint64_t now)
++{
++   uint64_t start = __atomic_load_n(&kk_pinguin_finish_window, __ATOMIC_RELAXED);
++   if (now - start >= KK_PINGUIN_FINISH_WINDOW_NS) {
++      __atomic_store_n(&kk_pinguin_finish_window, now, __ATOMIC_RELAXED);
++      __atomic_store_n(&kk_pinguin_finish_used, 0u, __ATOMIC_RELAXED);
++   }
++   uint64_t used = __atomic_load_n(&kk_pinguin_finish_used, __ATOMIC_RELAXED);
++   if (used >= KK_PINGUIN_FINISH_BUDGET_NS)
++      return 0u;
++   return MIN2(KK_PINGUIN_FINISH_WAIT_NS, KK_PINGUIN_FINISH_BUDGET_NS - used);
++}
++
++mtl_render_pipeline_state *
+ kk_pinguin_pipeline_wait_or_skip(struct kk_cmd_buffer *cmd,
+                                  struct kk_shader *vs)
+ {
+-   if (vs->pinguin_compile != NULL && cmd->pinguin_meta_depth > 0u) {
+-      dispatch_group_wait((dispatch_group_t)vs->pinguin_compile,
+-                          DISPATCH_TIME_FOREVER);
+-      if (__atomic_load_n(&vs->pipeline.gfx.render, __ATOMIC_ACQUIRE) != NULL)
+-         return true;
++   dispatch_group_t group = (dispatch_group_t)vs->pinguin_compile;
++   mtl_render_pipeline_state *render;
++
++   if (group != NULL && cmd->pinguin_meta_depth > 0u) {
++      dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
++      render = __atomic_load_n(&vs->pipeline.gfx.render, __ATOMIC_ACQUIRE);
++      if (render != NULL)
++         return render;
+    }
++
++   if (kk_pinguin_stand_ins_on()) {
++      if (group != NULL &&
++          __atomic_load_n(&vs->pinguin_stage, __ATOMIC_ACQUIRE) != 0u &&
++          __atomic_load_n(&vs->pinguin_waited, __ATOMIC_RELAXED) == 0u &&
++          __atomic_exchange_n(&vs->pinguin_waited, 1u, __ATOMIC_ACQ_REL) == 0u) {
++         uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++         uint64_t allowed = kk_pinguin_finish_wait_allowed(now);
++         if (allowed > 0u) {
++            dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW,
++                                                     (int64_t)allowed));
++            __atomic_fetch_add(&kk_pinguin_finish_used,
++                               clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - now,
++                               __ATOMIC_RELAXED);
++            render = __atomic_load_n(&vs->pipeline.gfx.render, __ATOMIC_ACQUIRE);
++            if (render != NULL) {
++               __atomic_store_n(&vs->pinguin_waited, 2u, __ATOMIC_RELAXED);
++               return render;
++            }
++         }
++      }
++
++      render = kk_pinguin_stand_in(kk_cmd_buffer_device(cmd), vs);
++      if (render != NULL) {
++         __atomic_fetch_add(&vs->pinguin_stood_in, 1u, __ATOMIC_RELAXED);
++         return render;
++      }
++   }
++
+    __atomic_fetch_add(&vs->pinguin_skipped, 1u, __ATOMIC_RELAXED);
+    kk_pinguin_count(KK_STAT_DRAWS_SKIPPED, 1u);
+-   return false;
++   return NULL;
+ }
+ 
+ static VkResult
+@@ -1966,9 +2297,12 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+    pipe->gfx.render = kk_build_render_pipeline(device, vs, vs_stage, &times,
+                                                kk_pinguin_queue_for_caller());
+    kk_pinguin_log_compile(&times, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start,
+-                          false, 0u, kk_pinguin_qos_name(qos_class_self()));
++                          false, 0u, 0u, 0u,
++                          kk_pinguin_qos_name(qos_class_self()));
+    if (pipe->gfx.render == NULL)
+       result = VK_ERROR_INVALID_SHADER_NV;
++   else
++      kk_pinguin_family_add(device, vs, pipe->gfx.render);
+ 
+    return result;
+ }
+@@ -2143,6 +2477,13 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+    bool is_synthetic[shader_count + 2u];
+    memset(is_synthetic, 0, sizeof(is_synthetic));
+ 
++   /* Pinguin: the family of a graphics pipeline, from its shaders as they come
++    * (lowering changes them in place). */
++   struct mesa_blake3 pinguin_family;
++   bool pinguin_has_family =
++      state != NULL && kk_pinguin_family_start(&pinguin_family, shader_count,
++                                               infos, state, features);
++
+    /* Lower shaders, notably lowering IO. This is a prerequisite for intershader
+     * optimization. */
+    const struct vk_pipeline_robustness_state *vertex_robustness = &rs_none;
+@@ -2249,6 +2590,9 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+    } else {
+       gather_graphics_pipeline_create_info(state, shaders, total_shaders,
+                                            synth_gs_needed);
++      if (pinguin_has_family)
++         shaders[0]->info.vs.pinguin_family = kk_pinguin_family_finish(
++            &pinguin_family, shaders[0], shaders[total_shaders - 1u]);
+       result = kk_compile_graphics_pipeline(dev, shaders[0]);
+ 
+       /* Free generated synthetic stages (passthrough GS and/or empty FS). */
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index 81f2637..88a1ec1 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -94,6 +94,11 @@ struct kk_shader_info {
+          bool gs_has_count;
+          bool gs_has_pre;
+          struct poly_gs_info gs_info;
++
++         /* Pinguin: the family of this pipeline (kk_shader.c), 0 for none.
++          * The pipelines of one family differ only in blend factors,
++          * operations and constants. */
++         uint64_t pinguin_family;
+       } vs;
+ 
+       struct {
+@@ -157,9 +162,21 @@ struct kk_shader {
+ 
+    /* Pinguin: a VS whose render pipeline is still compiling in the background
+     * (a dispatch_group_t, NULL when the pipeline was made in place). Until
+-    * pipeline.gfx.render is set, draws with it are skipped. */
++    * pipeline.gfx.render is set, draws with it use a ready pipeline of its
++    * family, or are skipped. */
+    void *pinguin_compile;
+    uint32_t pinguin_skipped;
++   /* Set once both libraries are compiled and only the pipeline state is left
++    * to make. */
++   uint32_t pinguin_stage;
++   /* 1 once a draw waited for that last step, 2 when it got the pipeline. */
++   uint32_t pinguin_waited;
++   /* Draws made meanwhile with a ready pipeline of the same family. */
++   uint32_t pinguin_stood_in;
++   /* That pipeline once found, and the generation of the device's families
++    * last searched. */
++   mtl_render_pipeline_state *pinguin_stand_in;
++   uint32_t pinguin_searched;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
+@@ -168,19 +185,19 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
+ /* Waits for the render pipelines still compiling in the background. */
+ void kk_pinguin_wait_pipelines(void);
+ 
+-/* True when the bound VS's render pipeline can be used. Otherwise the draw is
+- * skipped, or, inside KosmicKrisp's own meta operations, waited for. */
+-bool kk_pinguin_pipeline_wait_or_skip(struct kk_cmd_buffer *cmd,
+-                                      struct kk_shader *vs);
++struct kk_device;
+ 
+-static inline bool
+-kk_pinguin_pipeline_ready(struct kk_cmd_buffer *cmd, struct kk_shader *vs)
+-{
+-   if (vs == NULL ||
+-       __atomic_load_n(&vs->pipeline.gfx.render, __ATOMIC_ACQUIRE) != NULL)
+-      return true;
+-   return kk_pinguin_pipeline_wait_or_skip(cmd, vs);
+-}
++/* The render pipeline a draw with vs uses while vs's own is not ready: its
++ * own, waited for inside KosmicKrisp's meta operations or when only its
++ * pipeline state is left to make; else a ready pipeline of its family; else
++ * NULL, and the draw is skipped. */
++mtl_render_pipeline_state *
++kk_pinguin_pipeline_wait_or_skip(struct kk_cmd_buffer *cmd,
++                                 struct kk_shader *vs);
++
++/* The ready pipeline of each family on a device. */
++void kk_pinguin_families_init(struct kk_device *dev);
++void kk_pinguin_families_finish(struct kk_device *dev);
+ 
+ extern const struct vk_device_shader_ops kk_device_shader_ops;
+ 

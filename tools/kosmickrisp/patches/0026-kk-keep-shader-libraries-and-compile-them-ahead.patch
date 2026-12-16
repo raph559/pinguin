@@ -1,0 +1,836 @@
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.h b/src/kosmickrisp/bridge/mtl_compiler.h
+index d097653..d4d5129 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.h
++++ b/src/kosmickrisp/bridge/mtl_compiler.h
+@@ -28,6 +28,18 @@ mtl_function_descriptor *
+ mtl_new_library_function_descriptor(mtl_library *library,
+                                     const char *entry_point);
+ 
++/* Pinguin: mtl_new_library for the program named app (its VkApplicationInfo name): the MSL is kept between launches
++ * and its first use in this run is noted in app's order. */
++mtl_library *
++mtl_new_library_for(mtl_compiler *compiler, const char *app, const char *src,
++                    enum mtl_language_version msl_version,
++                    enum mtl_math_mode math_mode,
++                    enum mtl_math_floating_point_functions math_fp_fns);
++
++/* Pinguin: the libraries app used in its last runs are compiled ahead in the background, in the order it first used
++ * them. Once per program and run; nothing without a store. */
++void mtl_compiler_prepare_for(mtl_compiler *compiler, const char *app);
++
+ /* Compute pipeline */
+ mtl_compute_pipeline_state *
+ mtl_new_compute_pipeline_state(mtl_compiler *compiler,
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index 8dac85b..7e8df59 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -25,12 +25,36 @@
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <sys/time.h>
++#include <stdatomic.h>
+ #include <time.h>
+ #include <unistd.h>
+ 
+ static char kk_cache_assoc_key;
+ 
+-#define KK_LIB_CACHE_CAP 256
++#define KK_LIB_CACHE_CAP 512
++
++#if __has_include("kk_pinguin_build.h")
++#include "kk_pinguin_build.h"
++#endif
++#ifndef KK_PINGUIN_BUILD
++#define KK_PINGUIN_BUILD "unknown"
++#endif
++
++/* Pinguin: the MSL of each library compiled is kept between launches, one file a library in <archives>/msl named by
++ * its hash, length and compile options. Its first line marks the format and the build of this driver
++ * (KK_PINGUIN_BUILD, written by tools/kosmickrisp/build-kosmickrisp.sh): a file of another format or build, or one
++ * that does not read back whole, is dropped. When a program's next run creates a device (mtl_compiler_prepare_for),
++ * the libraries it used are compiled ahead in the background, in the order it first used them
++ * (order-<program>.txt), so that its pipelines come from the archives at once. The files used last are kept, within
++ * KK_MSL_MAX_FILES and KK_MSL_MAX_BYTES.
++ */
++#define KK_MSL_HEAD "KKMSL1 " KK_PINGUIN_BUILD "\n"
++#define KK_MSL_MAX_FILES 2048u
++#define KK_MSL_MAX_BYTES (64ull << 20)
++#define KK_MSL_ORDER_MAX 1024u
++#define KK_MSL_AHEAD_MAX (KK_LIB_CACHE_CAP - 64u)
++#define KK_MSL_AHEAD_WORKERS 2u
++#define KK_LIB_FLIGHT_CAP 64u
+ 
+ struct kk_lib_cache_entry {
+    uint64_t hash;
+@@ -41,6 +65,18 @@ struct kk_lib_cache_entry {
+    uint64_t stamp;
+    char *src;
+    id<MTLLibrary> lib;
++   bool ahead; /* compiled ahead from the store */
++   bool used;  /* asked for by a program in this run */
++};
++
++/* A library a thread compiles now: one asking for the same waits for it. */
++struct kk_lib_flight {
++   uint64_t hash;
++   size_t len;
++   enum mtl_language_version msl_version;
++   enum mtl_math_mode math_mode;
++   enum mtl_math_floating_point_functions math_fp_fns;
++   bool ahead;
+ };
+ 
+ @interface KKPinguinCompilerCache : NSObject {
+@@ -64,9 +100,22 @@ struct kk_lib_cache_entry {
+    pthread_mutex_t libLock;
+    struct kk_lib_cache_entry libCache[KK_LIB_CACHE_CAP];
+    uint64_t libClock;
++   /* Pinguin: the MSL store (KK_MSL_HEAD); all below under libLock, libCond for the flights ending. */
++   NSString *mslDir;
++   dispatch_queue_t storeQueue;
++   pthread_cond_t libCond;
++   struct kk_lib_flight flights[KK_LIB_FLIGHT_CAP];
++   unsigned flightCount;
++   NSMutableSet<NSString *> *preparedApps;
++   NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *orderRun;
++   NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *orderSeen;
++   NSMutableDictionary<NSString *, NSArray<NSString *> *> *orderPrev;
++   int orderWriteScheduled;
++   uint32_t aheadCompiled, aheadUsed, playCompiled;
+ }
+ - (void)markDirtyAndScheduleFlush;
+ - (void)flushNow;
++- (void)writeOrders;
+ @end
+ 
+ static pthread_mutex_t g_kk_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -82,6 +131,8 @@ kk_atexit_flush(void)
+    pthread_mutex_unlock(&g_kk_cache_lock);
+    if (cache) {
+       [cache flushNow];
++      if (cache->mslDir)
++         [cache writeOrders];
+       [cache release];
+    }
+ }
+@@ -117,6 +168,9 @@ kk_sanitize_component(NSString *inStr)
+       uint32_t compiled = __atomic_exchange_n(&compiledSinceFlush, 0, __ATOMIC_ACQ_REL);
+       uint32_t hits = __atomic_exchange_n(&hitsSinceFlush, 0, __ATOMIC_ACQ_REL);
+       uint64_t lookupNs = __atomic_exchange_n(&missLookupNsSinceFlush, 0, __ATOMIC_ACQ_REL);
++      pthread_mutex_lock(&libLock);
++      uint32_t ahead = aheadCompiled, aheadAsked = aheadUsed, inPlay = playCompiled;
++      pthread_mutex_unlock(&libLock);
+       NSString *chunkPath = [NSString stringWithFormat:@"%@-%u.mtlarc", sessionPrefix, seq];
+       NSString *tmpPath = [chunkPath stringByAppendingString:@".tmp"];
+       NSURL *tmpURL = [NSURL fileURLWithPath:tmpPath];
+@@ -129,9 +183,11 @@ kk_sanitize_component(NSString *inStr)
+          if (stat(tmpPath.fileSystemRepresentation, &st) == 0 && st.st_size > 0) {
+             if (rename(tmpPath.fileSystemRepresentation, chunkPath.fileSystemRepresentation) == 0) {
+                fprintf(stderr, "kosmickrisp: saved pipeline archive #%u (%llu KB): %u pipelines compiled and %u "
+-                       "found in %lu archives since the last one, %.1f ms spent looking in them for the ones compiled\n",
++                       "found in %lu archives since the last one, %.1f ms spent looking in them for the ones compiled; "
++                       "shader libraries in this run: %u compiled ahead from the last runs, %u of them asked for by "
++                       "programs, %u compiled while they waited\n",
+                        seq, (unsigned long long)(st.st_size / 1024), compiled, hits,
+-                       (unsigned long)archives.count, lookupNs / 1e6);
++                       (unsigned long)archives.count, lookupNs / 1e6, ahead, aheadAsked, inPlay);
+             } else {
+                unlink(tmpPath.fileSystemRepresentation);
+             }
+@@ -182,10 +238,47 @@ kk_sanitize_component(NSString *inStr)
+       [self scheduleFlushAfterMs:8000];
+ }
+ 
++/* Writes each program's order (order-<program>.txt): the libraries it first used in this run, in order, then those of
++ * its last runs it has not used yet, KK_MSL_ORDER_MAX at most. */
++- (void)writeOrders
++{
++   @autoreleasepool {
++      NSMutableDictionary<NSString *, NSArray<NSString *> *> *lists = [NSMutableDictionary dictionary];
++      pthread_mutex_lock(&libLock);
++      orderWriteScheduled = 0;
++      for (NSString *app in orderRun) {
++         NSMutableArray<NSString *> *list = [NSMutableArray arrayWithArray:orderRun[app]];
++         NSSet<NSString *> *seen = orderSeen[app];
++         for (NSString *name in orderPrev[app])
++            if (![seen containsObject:name])
++               [list addObject:name];
++         if (list.count > KK_MSL_ORDER_MAX)
++            [list removeObjectsInRange:NSMakeRange(KK_MSL_ORDER_MAX, list.count - KK_MSL_ORDER_MAX)];
++         lists[app] = list;
++      }
++      pthread_mutex_unlock(&libLock);
++      for (NSString *app in lists) {
++         NSString *path = [mslDir stringByAppendingPathComponent:[NSString stringWithFormat:@"order-%@.txt", app]];
++         NSString *text = [[lists[app] componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
++         [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
++      }
++   }
++}
++
+ - (void)dealloc
+ {
+    __atomic_store_n(&closed, 1, __ATOMIC_RELEASE);
+    [self flushNow];
++   if (mslDir)
++      [self writeOrders];
++   if (storeQueue)
++      dispatch_release(storeQueue);
++   [mslDir release];
++   [preparedApps release];
++   [orderRun release];
++   [orderSeen release];
++   [orderPrev release];
++   pthread_cond_destroy(&libCond);
+    if (flushQueue)
+       dispatch_release(flushQueue);
+    [taskOptions release];
+@@ -238,6 +331,134 @@ kk_fnv1a64(const char *data, size_t len)
+    return h;
+ }
+ 
++/* The store's file name of a library. */
++static NSString *
++kk_msl_name(uint64_t hash, size_t len, enum mtl_language_version msl_version, enum mtl_math_mode math_mode,
++            enum mtl_math_floating_point_functions math_fp_fns)
++{
++   return [NSString stringWithFormat:@"%016llx-%zu-%u-%u-%u.msl", (unsigned long long)hash, len,
++                                     (unsigned)msl_version, (unsigned)math_mode, (unsigned)math_fp_fns];
++}
++
++static bool
++kk_msl_parse_name(NSString *name, uint64_t *hash, size_t *len, unsigned *msl_version, unsigned *math_mode,
++                  unsigned *math_fp_fns)
++{
++   const char *s = name.UTF8String;
++   unsigned long long h = 0;
++   size_t l = 0;
++   int end = 0;
++   if (s == NULL ||
++       sscanf(s, "%16llx-%zu-%u-%u-%u.msl%n", &h, &l, msl_version, math_mode, math_fp_fns, &end) != 5 ||
++       end <= 0 || (size_t)end != strlen(s))
++      return false;
++   *hash = h;
++   *len = l;
++   return true;
++}
++
++/* The MSL kept at path, malloced, or NULL when the file is not a whole one of this format and build. */
++static char *
++kk_msl_read(NSString *path, uint64_t hash, size_t len)
++{
++   NSData *data = [NSData dataWithContentsOfFile:path];
++   size_t head = strlen(KK_MSL_HEAD);
++   if (data == nil || data.length != head + len || memcmp(data.bytes, KK_MSL_HEAD, head) != 0)
++      return NULL;
++   char *src = malloc(len + 1);
++   if (src == NULL)
++      return NULL;
++   memcpy(src, (const char *)data.bytes + head, len);
++   src[len] = '\0';
++   if (strlen(src) != len || kk_fnv1a64(src, len) != hash) {
++      free(src);
++      return NULL;
++   }
++   return src;
++}
++
++/* Keeps src under name in the store, unless a file is there already. */
++static void
++kk_msl_keep(KKPinguinCompilerCache *cache, NSString *name, const char *src, size_t len)
++{
++   NSString *path = [[cache->mslDir stringByAppendingPathComponent:name] retain];
++   NSMutableData *data = [[NSMutableData alloc] initWithCapacity:strlen(KK_MSL_HEAD) + len];
++   [data appendBytes:KK_MSL_HEAD length:strlen(KK_MSL_HEAD)];
++   [data appendBytes:src length:len];
++   dispatch_async(cache->storeQueue, ^{
++      struct stat st;
++      if (stat(path.fileSystemRepresentation, &st) != 0)
++         [data writeToFile:path atomically:YES];
++      [data release];
++      [path release];
++   });
++}
++
++/* Drops what the store holds beyond its bounds, the files used longest ago first, and what is not one of its files;
++ * says what it keeps. */
++static void
++kk_msl_prune(NSString *dir)
++{
++   NSFileManager *fm = [NSFileManager defaultManager];
++   NSMutableArray<NSDictionary *> *files = [NSMutableArray array];
++   unsigned removed = 0;
++   for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
++      NSString *full = [dir stringByAppendingPathComponent:name];
++      if (![name hasSuffix:@".msl"]) {
++         if (!([name hasPrefix:@"order-"] && [name hasSuffix:@".txt"])) {
++            [fm removeItemAtPath:full error:nil];
++            removed++;
++         }
++         continue;
++      }
++      struct stat st;
++      if (stat(full.fileSystemRepresentation, &st) != 0)
++         continue;
++      [files addObject:@{@"path": full, @"mtime": @((long long)st.st_mtime), @"size": @((long long)st.st_size)}];
++   }
++   [files sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
++      return [b[@"mtime"] compare:a[@"mtime"]];
++   }];
++   unsigned long long bytes = 0, keptBytes = 0;
++   unsigned kept = 0;
++   for (NSDictionary *f in files) {
++      bytes += [f[@"size"] unsignedLongLongValue];
++      if (kept >= KK_MSL_MAX_FILES || bytes > KK_MSL_MAX_BYTES) {
++         [fm removeItemAtPath:f[@"path"] error:nil];
++         removed++;
++      } else {
++         kept++;
++         keptBytes = bytes;
++      }
++   }
++   fprintf(stderr, "kosmickrisp: shader store: %u libraries kept (%llu KB), %u files dropped beyond %u or %llu MB or "
++           "not its own\n", kept, keptBytes / 1024, removed, KK_MSL_MAX_FILES, KK_MSL_MAX_BYTES >> 20);
++}
++
++/* Notes that app asked for the library named name in this run: its first use, in order. Caller holds libLock. */
++static void
++kk_msl_order_use_locked(KKPinguinCompilerCache *cache, NSString *app, NSString *name)
++{
++   NSMutableSet<NSString *> *seen = cache->orderSeen[app];
++   if (seen == nil) {
++      seen = [NSMutableSet set];
++      cache->orderSeen[app] = seen;
++      cache->orderRun[app] = [NSMutableArray array];
++   }
++   if ([seen containsObject:name])
++      return;
++   [seen addObject:name];
++   [cache->orderRun[app] addObject:name];
++   if (!cache->orderWriteScheduled) {
++      cache->orderWriteScheduled = 1;
++      [cache retain];
++      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), cache->storeQueue, ^{
++         [cache writeOrders];
++         [cache release];
++      });
++   }
++}
++
+ /* Compiler */
+ mtl_compiler *
+ mtl_new_compiler(mtl_device *device)
+@@ -312,6 +533,19 @@ mtl_new_compiler(mtl_device *device)
+                cache = [KKPinguinCompilerCache new];
+                pthread_rwlock_init(&cache->rwlock, NULL);
+                pthread_mutex_init(&cache->libLock, NULL);
++               pthread_cond_init(&cache->libCond, NULL);
++               NSString *mslDir = [dir stringByAppendingPathComponent:@"msl"];
++               if ([fm createDirectoryAtPath:mslDir withIntermediateDirectories:YES attributes:nil error:nil]) {
++                  kk_msl_prune(mslDir);
++                  cache->mslDir = [mslDir retain];
++                  cache->storeQueue = dispatch_queue_create(
++                     "io.pinguin.kk.msl",
++                     dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
++                  cache->preparedApps = [NSMutableSet new];
++                  cache->orderRun = [NSMutableDictionary new];
++                  cache->orderSeen = [NSMutableDictionary new];
++                  cache->orderPrev = [NSMutableDictionary new];
++               }
+                cache->serializer = ser;
+                cache->archives = [[NSArray alloc] initWithArray:loaded];
+                cache->archivePaths = [[NSArray alloc] initWithArray:loadedPaths];
+@@ -358,106 +592,317 @@ mtl_new_compiler(mtl_device *device)
+ }
+ 
+ /* Library */
+-mtl_library *
+-mtl_new_library(mtl_compiler *compiler, const char *src,
+-                enum mtl_language_version msl_version,
+-                enum mtl_math_mode math_mode,
+-                enum mtl_math_floating_point_functions math_fp_fns)
++static bool
++kk_lib_match(const struct kk_lib_cache_entry *e, uint64_t hash, size_t len, const char *src,
++             enum mtl_language_version msl_version, enum mtl_math_mode math_mode,
++             enum mtl_math_floating_point_functions math_fp_fns)
+ {
+-   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+-   @autoreleasepool {
+-      id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
+-      KKPinguinCompilerCache *cache = kk_get_cache(comp);
+-      size_t src_len = src ? strlen(src) : 0;
+-      uint64_t src_hash = (cache && src) ? kk_fnv1a64(src, src_len) : 0;
++   return e->lib && e->hash == hash && e->len == len && e->msl_version == msl_version && e->math_mode == math_mode &&
++          e->math_fp_fns == math_fp_fns && memcmp(e->src, src, len) == 0;
++}
+ 
+-      if (cache && src) {
+-         pthread_mutex_lock(&cache->libLock);
+-         for (unsigned i = 0; i < KK_LIB_CACHE_CAP; i++) {
+-            struct kk_lib_cache_entry *e = &cache->libCache[i];
+-            if (e->lib && e->hash == src_hash && e->len == src_len &&
+-                e->msl_version == msl_version && e->math_mode == math_mode &&
+-                e->math_fp_fns == math_fp_fns &&
+-                memcmp(e->src, src, src_len) == 0) {
+-               e->stamp = ++cache->libClock;
+-               id<MTLLibrary> hit = [e->lib retain];
+-               pthread_mutex_unlock(&cache->libLock);
++/* The slot of the flight for this library, or -1: of any compile when ahead is -1, else of a compile ahead (1) or of
++ * one asked for (0). Caller holds libLock. */
++static int
++kk_lib_flight_locked(KKPinguinCompilerCache *cache, uint64_t hash, size_t len,
++                     enum mtl_language_version msl_version, enum mtl_math_mode math_mode,
++                     enum mtl_math_floating_point_functions math_fp_fns, int ahead)
++{
++   for (unsigned i = 0; i < cache->flightCount; i++) {
++      const struct kk_lib_flight *f = &cache->flights[i];
++      if (f->hash == hash && f->len == len && f->msl_version == msl_version && f->math_mode == math_mode &&
++          f->math_fp_fns == math_fp_fns && (ahead < 0 || f->ahead == (ahead != 0)))
++         return (int)i;
++   }
++   return -1;
++}
++
++/* The library of src, from the cache in memory, or compiled. app names the program that asks for it (its first use is
++ * noted in its order), nil for KosmicKrisp's own; ahead compiles it from the store before anyone asks, and gives nil
++ * when someone compiles it already. A library someone asked for and that is being compiled is waited for rather than
++ * compiled twice. One being compiled ahead is not: that compile runs at utility QoS, and waiting on a condition does
++ * not raise it, so the asker compiles it again at its own QoS (pipelines whose draws are skipped wait for it). */
++static id<MTLLibrary>
++kk_library(id<MTL4Compiler> comp, KKPinguinCompilerCache *cache, NSString *app, const char *src,
++           enum mtl_language_version msl_version, enum mtl_math_mode math_mode,
++           enum mtl_math_floating_point_functions math_fp_fns, bool ahead)
++{
++   uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++   size_t src_len = src ? strlen(src) : 0;
++   uint64_t src_hash = (cache && src) ? kk_fnv1a64(src, src_len) : 0;
++   NSString *name = (cache && src && cache->mslDir) ?
++      kk_msl_name(src_hash, src_len, msl_version, math_mode, math_fp_fns) : nil;
++   bool flying = false;
++
++   if (cache && src) {
++      pthread_mutex_lock(&cache->libLock);
++      for (;;) {
++         struct kk_lib_cache_entry *hit = NULL;
++         for (unsigned i = 0; i < KK_LIB_CACHE_CAP && hit == NULL; i++)
++            if (kk_lib_match(&cache->libCache[i], src_hash, src_len, src, msl_version, math_mode, math_fp_fns))
++               hit = &cache->libCache[i];
++         if (hit != NULL) {
++            hit->stamp = ++cache->libClock;
++            id<MTLLibrary> lib = [hit->lib retain];
++            bool first_use = !ahead && !hit->used;
++            if (first_use) {
++               hit->used = true;
++               if (hit->ahead)
++                  cache->aheadUsed++;
++               if (name && app)
++                  kk_msl_order_use_locked(cache, app, name);
++            }
++            pthread_mutex_unlock(&cache->libLock);
++            if (first_use && name) /* used in this run: kept longer */
++               utimes([cache->mslDir stringByAppendingPathComponent:name].fileSystemRepresentation, NULL);
++            if (!ahead) {
+                kk_pinguin_count(KK_STAT_COMPILE_LIB_HITS, 1u);
+                kk_pinguin_count(KK_STAT_COMPILE_LIB_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+-               return hit;
+             }
++            return lib;
+          }
+-         pthread_mutex_unlock(&cache->libLock);
++         if (kk_lib_flight_locked(cache, src_hash, src_len, msl_version, math_mode, math_fp_fns, ahead ? -1 : 0) < 0)
++            break;
++         if (ahead) {
++            pthread_mutex_unlock(&cache->libLock);
++            return nil;
++         }
++         pthread_cond_wait(&cache->libCond, &cache->libLock);
++      }
++      if (cache->flightCount < KK_LIB_FLIGHT_CAP) {
++         cache->flights[cache->flightCount++] =
++            (struct kk_lib_flight){src_hash, src_len, msl_version, math_mode, math_fp_fns, ahead};
++         flying = true;
+       }
++      pthread_mutex_unlock(&cache->libLock);
++   }
+ 
+-      NSString *ns_src = [NSString stringWithCString:src encoding:NSASCIIStringEncoding];
++   NSString *ns_src = [NSString stringWithCString:src encoding:NSASCIIStringEncoding];
+ 
+-      MTLCompileOptions *opts = [[MTLCompileOptions new] autorelease];
+-      opts.languageVersion = (MTLLanguageVersion)msl_version;
+-      opts.mathMode = (MTLMathMode)math_mode;
+-      opts.mathFloatingPointFunctions = (MTLMathFloatingPointFunctions)math_fp_fns;
+-      /* Positions marked [[invariant]] come out the same in every pipeline
+-       * that computes them the same way; only those outputs are affected. */
+-      opts.preserveInvariance = YES;
++   MTLCompileOptions *opts = [[MTLCompileOptions new] autorelease];
++   opts.languageVersion = (MTLLanguageVersion)msl_version;
++   opts.mathMode = (MTLMathMode)math_mode;
++   opts.mathFloatingPointFunctions = (MTLMathFloatingPointFunctions)math_fp_fns;
++   /* Positions marked [[invariant]] come out the same in every pipeline
++    * that computes them the same way; only those outputs are affected. */
++   opts.preserveInvariance = YES;
+ 
+-      MTL4LibraryDescriptor *desc = [[MTL4LibraryDescriptor new] autorelease];
+-      desc.source = ns_src;
+-      desc.options = opts;
++   MTL4LibraryDescriptor *desc = [[MTL4LibraryDescriptor new] autorelease];
++   desc.source = ns_src;
++   desc.options = opts;
+ 
+-      NSError *error = nil;
+-      id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
++   NSError *error = nil;
++   id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
+ 
++   if (!ahead)
+       kk_pinguin_count(KK_STAT_COMPILE_LIB_NS, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+ 
+-      if (lib == nil) {
+-         fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
+-      } else if (cache && src) {
+-         char *copy = (char *)malloc(src_len + 1);
+-         if (copy) {
+-            memcpy(copy, src, src_len + 1);
+-            pthread_mutex_lock(&cache->libLock);
+-            int slot = -1;
+-            int dup = 0;
+-            uint64_t oldest = UINT64_MAX;
+-            for (unsigned i = 0; i < KK_LIB_CACHE_CAP; i++) {
+-               struct kk_lib_cache_entry *e = &cache->libCache[i];
+-               if (!e->lib) {
+-                  slot = (int)i;
+-                  break;
+-               }
+-               if (e->hash == src_hash && e->len == src_len &&
+-                   e->msl_version == msl_version && e->math_mode == math_mode &&
+-                   e->math_fp_fns == math_fp_fns &&
+-                   memcmp(e->src, src, src_len) == 0) {
+-                  e->stamp = ++cache->libClock;
+-                  dup = 1;
+-                  break;
+-               }
+-               if (e->stamp < oldest) {
+-                  oldest = e->stamp;
+-                  slot = (int)i;
+-               }
++   if (lib == nil)
++      fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
++
++   if (cache && src) {
++      char *copy = lib ? (char *)malloc(src_len + 1) : NULL;
++      if (copy)
++         memcpy(copy, src, src_len + 1);
++      pthread_mutex_lock(&cache->libLock);
++      int dup = 0;
++      if (copy) {
++         int slot = -1;
++         uint64_t oldest = UINT64_MAX;
++         for (unsigned i = 0; i < KK_LIB_CACHE_CAP; i++) {
++            struct kk_lib_cache_entry *e = &cache->libCache[i];
++            if (!e->lib) {
++               slot = (int)i;
++               break;
+             }
+-            if (!dup && slot >= 0) {
+-               struct kk_lib_cache_entry *e = &cache->libCache[slot];
+-               [e->lib release];
+-               free(e->src);
+-               e->hash = src_hash;
+-               e->len = src_len;
+-               e->msl_version = msl_version;
+-               e->math_mode = math_mode;
+-               e->math_fp_fns = math_fp_fns;
++            if (kk_lib_match(e, src_hash, src_len, src, msl_version, math_mode, math_fp_fns)) {
+                e->stamp = ++cache->libClock;
+-               e->src = copy;
+-               e->lib = [lib retain];
+-            } else {
+-               free(copy);
++               dup = 1;
++               break;
+             }
+-            pthread_mutex_unlock(&cache->libLock);
++            if (e->stamp < oldest) {
++               oldest = e->stamp;
++               slot = (int)i;
++            }
++         }
++         if (!dup && slot >= 0) {
++            struct kk_lib_cache_entry *e = &cache->libCache[slot];
++            [e->lib release];
++            free(e->src);
++            e->hash = src_hash;
++            e->len = src_len;
++            e->msl_version = msl_version;
++            e->math_mode = math_mode;
++            e->math_fp_fns = math_fp_fns;
++            e->stamp = ++cache->libClock;
++            e->src = copy;
++            e->lib = [lib retain];
++            e->ahead = ahead;
++            e->used = !ahead;
++         } else {
++            free(copy);
++         }
++      }
++      if (flying) {
++         int f = kk_lib_flight_locked(cache, src_hash, src_len, msl_version, math_mode, math_fp_fns, ahead ? 1 : 0);
++         if (f >= 0)
++            cache->flights[f] = cache->flights[--cache->flightCount];
++         pthread_cond_broadcast(&cache->libCond);
++      }
++      if (lib && ahead && !dup)
++         cache->aheadCompiled++;
++      if (lib && !ahead) {
++         cache->playCompiled++;
++         if (name && app)
++            kk_msl_order_use_locked(cache, app, name);
++      }
++      pthread_mutex_unlock(&cache->libLock);
++      if (lib && name && !ahead)
++         kk_msl_keep(cache, name, src, src_len);
++   }
++
++   return lib;
++}
++
++mtl_library *
++mtl_new_library(mtl_compiler *compiler, const char *src,
++                enum mtl_language_version msl_version,
++                enum mtl_math_mode math_mode,
++                enum mtl_math_floating_point_functions math_fp_fns)
++{
++   @autoreleasepool {
++      id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
++      return kk_library(comp, kk_get_cache(comp), nil, src, msl_version, math_mode, math_fp_fns, false);
++   }
++}
++
++static NSString *
++kk_app_key(const char *app)
++{
++   NSString *name = app ? [NSString stringWithUTF8String:app] : nil;
++   NSString *key = name.length ? kk_sanitize_component(name) : nil;
++   return key.length ? key : nil;
++}
++
++mtl_library *
++mtl_new_library_for(mtl_compiler *compiler, const char *app, const char *src,
++                    enum mtl_language_version msl_version,
++                    enum mtl_math_mode math_mode,
++                    enum mtl_math_floating_point_functions math_fp_fns)
++{
++   @autoreleasepool {
++      id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
++      return kk_library(comp, kk_get_cache(comp), kk_app_key(app), src, msl_version, math_mode, math_fp_fns, false);
++   }
++}
++
++/* Compiling a program's libraries ahead: workers take the names in turn. */
++struct kk_ahead {
++   NSArray<NSString *> *names;
++   id<MTL4Compiler> comp;
++   KKPinguinCompilerCache *cache;
++   NSString *app;
++   _Atomic unsigned next;
++   _Atomic unsigned dropped;
++   uint64_t t0;
++};
++
++static void
++kk_ahead_work(void *data)
++{
++   struct kk_ahead *job = data;
++   for (;;) {
++      unsigned i = atomic_fetch_add(&job->next, 1u);
++      if (i >= job->names.count)
++         break;
++      @autoreleasepool {
++         NSString *name = job->names[i];
++         NSString *path = [job->cache->mslDir stringByAppendingPathComponent:name];
++         uint64_t hash = 0;
++         size_t len = 0;
++         unsigned msl_version = 0, math_mode = 0, math_fp_fns = 0;
++         char *src = kk_msl_parse_name(name, &hash, &len, &msl_version, &math_mode, &math_fp_fns) ?
++            kk_msl_read(path, hash, len) : NULL;
++         if (src == NULL) {
++            unlink(path.fileSystemRepresentation);
++            atomic_fetch_add(&job->dropped, 1u);
++            continue;
+          }
++         id<MTLLibrary> lib = kk_library(job->comp, job->cache, nil, src, (enum mtl_language_version)msl_version,
++                                         (enum mtl_math_mode)math_mode,
++                                         (enum mtl_math_floating_point_functions)math_fp_fns, true);
++         [lib release];
++         free(src);
+       }
++   }
++}
+ 
+-      return lib;
++static void
++kk_ahead_done(void *data)
++{
++   struct kk_ahead *job = data;
++   KKPinguinCompilerCache *cache = job->cache;
++   pthread_mutex_lock(&cache->libLock);
++   uint32_t compiled = cache->aheadCompiled, asked = cache->aheadUsed;
++   pthread_mutex_unlock(&cache->libLock);
++   fprintf(stderr, "kosmickrisp: %s: %lu shader libraries kept from its last runs, %u compiled ahead in %.1f s, %u "
++           "dropped (not whole, from another build or gone), %u asked for by the program so far\n",
++           job->app.UTF8String, (unsigned long)job->names.count, compiled,
++           (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - job->t0) / 1e9, atomic_load(&job->dropped), asked);
++   [job->names release];
++   [job->comp release];
++   [job->cache release];
++   [job->app release];
++   free(job);
++}
++
++void
++mtl_compiler_prepare_for(mtl_compiler *compiler, const char *app_name)
++{
++   @autoreleasepool {
++      id<MTL4Compiler> comp = (id<MTL4Compiler>)compiler;
++      KKPinguinCompilerCache *cache = comp ? kk_get_cache(comp) : nil;
++      NSString *app = kk_app_key(app_name);
++      if (cache == nil || cache->mslDir == nil || app == nil)
++         return;
++      pthread_mutex_lock(&cache->libLock);
++      bool first = ![cache->preparedApps containsObject:app];
++      if (first)
++         [cache->preparedApps addObject:app];
++      pthread_mutex_unlock(&cache->libLock);
++      if (!first)
++         return;
++
++      NSString *orderPath =
++         [cache->mslDir stringByAppendingPathComponent:[NSString stringWithFormat:@"order-%@.txt", app]];
++      NSString *text = [NSString stringWithContentsOfFile:orderPath encoding:NSUTF8StringEncoding error:nil];
++      NSMutableArray<NSString *> *names = [NSMutableArray array];
++      for (NSString *line in [text componentsSeparatedByString:@"\n"])
++         if ([line hasSuffix:@".msl"] && names.count < KK_MSL_ORDER_MAX)
++            [names addObject:line];
++      pthread_mutex_lock(&cache->libLock);
++      cache->orderPrev[app] = names;
++      pthread_mutex_unlock(&cache->libLock);
++      if (names.count == 0) {
++         fprintf(stderr, "kosmickrisp: %s: no shader libraries kept from a last run\n", app.UTF8String);
++         return;
++      }
++
++      struct kk_ahead *job = calloc(1, sizeof(*job));
++      if (job == NULL)
++         return;
++      job->names = [[names subarrayWithRange:NSMakeRange(0, MIN(names.count, KK_MSL_AHEAD_MAX))] retain];
++      job->comp = [comp retain];
++      job->cache = [cache retain];
++      job->app = [app retain];
++      job->t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++      /* Background work: the program's own compiles run at the QoS of who asks, above this. */
++      dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
++      dispatch_group_t group = dispatch_group_create();
++      for (unsigned w = 0; w < KK_MSL_AHEAD_WORKERS; w++)
++         dispatch_group_async_f(group, queue, job, kk_ahead_work);
++      dispatch_group_notify_f(group, queue, job, kk_ahead_done);
++      dispatch_release(group);
+    }
+ }
+ 
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_compiler.c b/src/kosmickrisp/bridge/stubs/mtl_compiler.c
+index 11af4e7..5f2100b 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_compiler.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_compiler.c
+@@ -32,6 +32,20 @@ mtl_new_library_function_descriptor(mtl_library *library,
+    return NULL;
+ }
+ 
++mtl_library *
++mtl_new_library_for(mtl_compiler *compiler, const char *app, const char *src,
++                    enum mtl_language_version msl_version,
++                    enum mtl_math_mode math_mode,
++                    enum mtl_math_floating_point_functions math_fp_fns)
++{
++   return NULL;
++}
++
++void
++mtl_compiler_prepare_for(mtl_compiler *compiler, const char *app)
++{
++}
++
+ /* Compute pipeline */
+ mtl_compute_pipeline_state *
+ mtl_new_compute_pipeline_state(mtl_compiler *compiler,
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 0fb2400..36a688c 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -37,6 +37,13 @@ struct kk_mtl_compiler {
+    uint32_t refcount;
+ };
+ 
++const char *
++kk_pinguin_app(const struct kk_device *dev)
++{
++   const char *name = dev->vk.physical->instance->app_info.app_name;
++   return name && name[0] ? name : "unknown";
++}
++
+ static struct hash_table compilers_ht;
+ static simple_mtx_t compilers_ht_lock;
+ static once_flag compilers_ht_once = ONCE_FLAG_INIT;
+@@ -354,6 +361,9 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (dev->mtl_compiler_handle == NULL)
+       goto fail_init;
+ 
++   /* Pinguin: the shader libraries this program used in its last runs compile ahead in the background. */
++   mtl_compiler_prepare_for(dev->mtl_compiler_handle, kk_pinguin_app(dev));
++
+    /* We need to initialize the device residency set before any bo is created. */
+    simple_mtx_init(&dev->residency_set.mutex, mtx_plain);
+    dev->residency_set.handle = mtl_new_residency_set(dev->mtl_handle);
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index 7a477e6..db5f1a9 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -143,6 +143,9 @@ kk_device_physical(const struct kk_device *dev)
+    return (struct kk_physical_device *)dev->vk.physical;
+ }
+ 
++/* Pinguin: the program dev draws for, as its VkApplicationInfo names it (zink gives its process's name). */
++const char *kk_pinguin_app(const struct kk_device *dev);
++
+ VkResult kk_device_init_meta(struct kk_device *dev);
+ void kk_device_finish_meta(struct kk_device *dev);
+ VkResult kk_device_init_lib(struct kk_device *dev);
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index b185970..0324533 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -1328,8 +1328,8 @@ kk_compile_compute_pipeline(struct kk_device *device,
+ {
+    struct kk_physical_device *pdev = kk_device_physical(device);
+ 
+-   mtl_library *library = mtl_new_library(
+-      device->mtl_compiler_handle, data->code, pdev->info.msl_version,
++   mtl_library *library = mtl_new_library_for(
++      device->mtl_compiler_handle, kk_pinguin_app(device), data->code, pdev->info.msl_version,
+       MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+    if (library == NULL)
+       return VK_ERROR_INVALID_SHADER_NV;
+@@ -1617,9 +1617,9 @@ kk_pinguin_lib_job_run(void *data)
+    struct kk_pinguin_lib_job *job = data;
+    struct kk_physical_device *pdev = kk_device_physical(job->dev);
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+-   job->lib = mtl_new_library(job->dev->mtl_compiler_handle, job->code,
+-                              pdev->info.msl_version, MTL_MATH_MODE_FAST,
+-                              MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++   job->lib = mtl_new_library_for(job->dev->mtl_compiler_handle, kk_pinguin_app(job->dev), job->code,
++                                  pdev->info.msl_version, MTL_MATH_MODE_FAST,
++                                  MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+    job->ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+ }
+ 
