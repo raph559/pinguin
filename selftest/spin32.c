@@ -3,6 +3,8 @@
 //     spin32 handoff: two threads hand a turn back and forth with `pause; cmpl; jne`: N round trips, ns each
 //     spin32 ring: Feral's GL ring wait, `pause; mov %edx,%eax; xchg %al,(%esi)` until a worker clears the byte with
 //                  mov and mfence after sleeping: wall and this thread's CPU time
+//     spin32 ring entered past its pause: the same wait as Tomb Raider's binary lays it out, `jmp 2f; 1: pause; 2: mov
+//                  %edx,%eax; xchg; test; jne 1b`, which FEX decodes with the PAUSE in a block of its own
 //     spin32 timed: a spin whose watched memory never changes, ended by the clock: how long 5 ms took
 // then "spin32: ok" or "spin32: FAIL ...", and stays 2.5 s more. It links to the Steam runtime's i386 libc, without i386 headers.
 struct timespec32 { long sec, nsec; };
@@ -87,6 +89,20 @@ static void ring_spin(void) {
                      : "eax", "edx", "memory", "cc");
 }
 
+// Tomb Raider's binary tries the byte first and pauses only between tries: the loop is entered past its PAUSE.
+static void ring_spin_entered(void) {
+    __asm__ volatile("movl $1, %%edx\n\t"
+                     "jmp 2f\n\t"
+                     "1: pause\n\t"
+                     "2: movl %%edx, %%eax\n\t"
+                     "xchgb %%al, %0\n\t"
+                     "testb %%al, %%al\n\t"
+                     "jne 1b\n\t"
+                     :
+                     : "m"(busy)
+                     : "eax", "edx", "memory", "cc");
+}
+
 // Read right after each PAUSE and never written: the spin ends by the clock alone.
 static volatile int never_written;
 
@@ -105,21 +121,25 @@ int main(void) {
     printf("spin32 handoff: %d round trips in %u us, %u ns each\n", ROUND_TRIPS, took, took / (ROUND_TRIPS / 1000));
 
     sem_init(&go, 0, 0);
-    pthread_create(&thread, 0, ring_worker, 0);
-    unsigned wall = now_us(1), cpu = now_us(3);  // CLOCK_MONOTONIC, CLOCK_THREAD_CPUTIME_ID
-    int right = 0;
-    for (int k = 0; k < RING_WAITS; k++) {
-        ring_wait();
-        sem_post(&go);
-        ring_spin();
-        right += handed == k * 7 + 1;
+    for (int entered = 0; entered < 2; entered++) {
+        pthread_create(&thread, 0, ring_worker, 0);
+        unsigned wall = now_us(1), cpu = now_us(3);  // CLOCK_MONOTONIC, CLOCK_THREAD_CPUTIME_ID
+        int right = 0;
+        for (int k = 0; k < RING_WAITS; k++) {
+            ring_wait();
+            sem_post(&go);
+            if (entered) ring_spin_entered();
+            else ring_spin();
+            right += handed == k * 7 + 1;
+        }
+        wall = now_us(1) - wall;
+        cpu = now_us(3) - cpu;
+        pthread_join(thread, 0);
+        const char *which = entered ? "ring entered past its pause" : "ring";
+        printf("spin32 %s: %d waits of %d us: wall %u ms, this thread's CPU %u ms, %d handed right\n", which,
+               RING_WAITS, RING_SLEEP_US, wall / 1000, cpu / 1000, right);
+        if (right != RING_WAITS) failed = printf("spin32: FAIL the %s handed %d of %d right\n", which, right, RING_WAITS);
     }
-    wall = now_us(1) - wall;
-    cpu = now_us(3) - cpu;
-    pthread_join(thread, 0);
-    printf("spin32 ring: %d waits of %d us: wall %u ms, this thread's CPU %u ms, %d handed right\n", RING_WAITS,
-           RING_SLEEP_US, wall / 1000, cpu / 1000, right);
-    if (right != RING_WAITS) failed = printf("spin32: FAIL the ring handed %d of %d right\n", right, RING_WAITS);
 
     began = now_us(1);
     do {

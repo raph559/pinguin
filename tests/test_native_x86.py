@@ -437,14 +437,21 @@ class X86Tests(unittest.TestCase):
             self.assertIn("spin32: ok", said, said[-3000:])
             self.assertIn("spin-exit=0", said, said[-3000:])
             self.assertRegex(said, r"spin32 ring: 40 waits of 2000 us: .*, 40 handed right", said[-3000:])
+            self.assertRegex(said, r"spin32 ring entered past its pause: 40 waits of 2000 us: .*, 40 handed right",
+                             said[-3000:])
             runs[wait] = said
         handoff = {w: int(re.search(r"round trips in \d+ us, (\d+) ns each", s)[1]) for w, s in runs.items()}
         # The handoff is a young spin, a yield as before: no slower (with room for the PC's timing noise).
         self.assertLessEqual(handoff["1"], handoff["0"] * 1.5 + 2000, handoff)
         timed = int(re.search(r"a 5 ms spin on the clock took (\d+) us", runs["1"])[1])
         self.assertLess(timed, 1000000, runs["1"][-3000:])
-        wall, cpu = (int(v) for v in re.search(r"wall (\d+) ms, this thread's CPU (\d+) ms", runs["1"]).groups())
-        self.assertLess(cpu, wall * 0.6, runs["1"][-3000:])
+        # Tomb Raider's binary enters its ring past the PAUSE (jmp 2f; 1: pause; 2: mov; xchg; test; jne 1b): FEX
+        # decodes the PAUSE as a block of its own, after which the jmp's target starts another, and the PAUSE found
+        # nothing after it to watch. It stayed a yield on iPad build 355, where WinMain kept 93-97% of a core.
+        for which in ("ring", "ring entered past its pause"):
+            wall, cpu = (int(v) for v in re.search(r"spin32 %s: .*wall (\d+) ms, this thread's CPU (\d+) ms" % which,
+                                                   runs["1"]).groups())
+            self.assertLess(cpu, wall * 0.6, (which, runs["1"][-3000:]))
         spins = re.findall(r"x86 PAUSE spins (\d+) a second, ([\d.]+) us each on average", runs["1"])
         print("spins counted:", spins)
         self.assertTrue(any(int(n) > 0 for n, _ in spins), runs["1"][-3000:])
