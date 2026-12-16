@@ -27,6 +27,10 @@ if ! test -d "$src"; then
     for patch in "${patches[@]}"; do
         git -C "$partial" apply --verbose "$patch"
     done
+    # This build's mark on the shader libraries it keeps between launches (bridge/mtl_compiler.m): kept by another
+    # build, they are dropped.
+    printf '#define KK_PINGUIN_BUILD "%s-%s"\n' "${commit:0:12}" "$key" \
+        > "$partial/src/kosmickrisp/bridge/kk_pinguin_build.h"
     mv "$partial" "$src"
 fi
 
