@@ -41,6 +41,8 @@ static uint8_t randr_opcode;   // 0 without RANDR
 static _Atomic unsigned shape_changes;  // counted by the reader as the server reports them
 static _Atomic unsigned resize_gen;     // bumped after each successful pinguin_native_x11_resize
 static void (*_Atomic resize_hook)(int width, int height);  // pinguin_native_x11_set_resize_hook
+// The X screen's size as guest programs are offered it (core/x11_modes.c): absent where this file is built alone.
+__attribute__((weak)) void pinguin_x11_screen_size_is(int width, int height);
 static uint8_t min_keycode, keysyms_per_keycode;
 static uint32_t *keymap;     // (max - min + 1) * keysyms_per_keycode keysyms
 static unsigned keymap_count;
@@ -991,6 +993,7 @@ int pinguin_native_x11_resize(int width, int height) {
     put_u32(enable + 28, output);
     if (request_reply_ms(enable, sizeof(enable), head, NULL, NULL, 1000) || head[1] != 0) return -1;
     atomic_fetch_add_explicit(&resize_gen, 1, memory_order_release);
+    if (pinguin_x11_screen_size_is) pinguin_x11_screen_size_is(width, height);
     void (*hook)(int, int) = atomic_load(&resize_hook);
     if (hook) hook(width, height);
     return 0;

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "ipc_trace.h"
 #include "x11_trace.h"
+#include "x11_modes.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
@@ -62,6 +63,7 @@ struct ipc_stats {
 
 struct pinguin_unix_peer {
     struct ipc_stats *stats;
+    struct x11_modes *modes;  // a guest's connection to the X server (x11_modes.c), under lock
     int refs;
     uint64_t id;
     struct pinguin_unix_peer *next;
@@ -123,6 +125,7 @@ void pinguin_net_peer_release(struct pinguin_unix_peer *peer) {
     }
     pthread_mutex_destroy(&peer->lock);
     free(peer->stats);
+    pinguin_x11_modes_free(peer->modes);
     free(peer);
 }
 
@@ -277,6 +280,14 @@ static long queue_connection_locked(struct pinguin_unix_name *n, int *out, struc
         setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
     }
     struct pinguin_unix_peer *peer = peer_out ? unix_peer_new() : NULL;
+    // A guest's connection to the X server: the RandR modes it reads are those of the screen's size (x11_modes.c).
+    // Set before the listener can accept the socket; the app's own connections never come here.
+    if (peer) {
+        size_t off = n->key[0] == 0;
+        const char path[] = "/tmp/.X11-unix/X0";
+        if (n->key_len == off + sizeof(path) - 1 && !memcmp(n->key + off, path, sizeof(path) - 1))
+            peer->modes = pinguin_x11_modes_new();
+    }
     // Publish the trace identity before the listener can accept the socket.
     if (peer && peer->stats) {
         size_t off = n->key[0] == 0;
@@ -1031,6 +1042,7 @@ SYS(recvfrom) {
     }
     if (pinguin_ipc_trace && f->unix_peer && !(a3 & 2) && a2)
         pinguin_ipc_io(ctx, f, false, r, G(a1));
+    if (r > 0 && f->unix_peer && !(a3 & 2)) pinguin_x11_read(ctx, f, G(a1), r);
     pinguin_file_unref(f);
     return r;
 }
@@ -1204,6 +1216,14 @@ SYS(recvmsg) {
     struct unix_cmsg_batch *batch = NULL;
     if (f->unix_packet) r = packet_message(f, &hm, host_msg_flags(a2), false, &batch);
     else if ((r = recvmsg(f->host_fd, &hm, host_msg_flags(a2))) < 0) r = HOSTERR();
+    if (r > 0 && f->unix_peer && !(a2 & 2)) {
+        long left = r;
+        for (size_t i = 0; i < n && left > 0; i++) {
+            size_t bytes = iov[i].iov_len < (size_t)left ? iov[i].iov_len : (size_t)left;
+            if (bytes) pinguin_x11_read(ctx, f, iov[i].iov_base, (long)bytes);
+            left -= (long)bytes;
+        }
+    }
     if (pinguin_ipc_trace && f->unix_peer && !(a2 & 2)) {
         if (r <= 0 && n && iov[0].iov_len) pinguin_ipc_io(ctx, f, false, r, NULL);
         long left = r;
@@ -1353,6 +1373,21 @@ void pinguin_ipc_io(pinguin_ctx *ctx, struct pinguin_file *f, bool send, long n,
                !atomic_exchange(&s->side[side].fault, true)) {
         pinguin_log(PROC(ctx), "x11 io: pid %d tid %d socket %llu %s %s result %ld", PROC(ctx)->pid,
                     ctx->thread->tid, (unsigned long long)peer->id, side ? "server" : "client", send ? "tx" : "rx", n);
+    }
+}
+
+void pinguin_x11_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, long n) {
+    struct pinguin_unix_peer *peer = f->unix_peer;
+    if (!peer->modes || n <= 0) return;
+    unsigned hidden = 0;
+    pthread_mutex_lock(&peer->lock);
+    if (f->unix_side) pinguin_x11_modes_requests(peer->modes, buf, (size_t)n);
+    else hidden = pinguin_x11_modes_replies(peer->modes, buf, (size_t)n);
+    pthread_mutex_unlock(&peer->lock);
+    if (hidden) {
+        uint32_t size = pinguin_x11_screen_size();
+        pinguin_log(PROC(ctx), "x11: pid %d is offered the X screen's %ux%u alone among RandR's modes (%u others hidden)",
+                    PROC(ctx)->pid, size >> 16, size & 0xffff, hidden);
     }
 }
 

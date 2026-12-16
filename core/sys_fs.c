@@ -341,6 +341,7 @@ static ssize_t file_read_impl(pinguin_ctx *ctx, struct pinguin_file *f, void *bu
 static ssize_t file_read(pinguin_ctx *ctx, struct pinguin_file *f, void *buf, size_t len) {
     ssize_t n = file_read_impl(ctx, f, buf, len);
     if (pinguin_ipc_trace && f->unix_peer && len) pinguin_ipc_io(ctx, f, false, n, buf);
+    if (n > 0 && f->unix_peer) pinguin_x11_read(ctx, f, buf, n);
     return n;
 }
 
