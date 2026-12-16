@@ -85,7 +85,7 @@ struct Gen {
     Setting setting = Quality;
     bool wide = true, hold = true;
     unsigned W = 0, H = 0, cell = 0;
-    Texture frames[2], feat[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], output;
+    Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], output;
     CameraModel camera{}, cameraZero{};
     int latest = 0, count = 0, past = -1, final_ = 0, coarseOut = 0, scratch[2] = {0, 0}, heldIndex = 0;
     bool heldValid = false, featDirty[2] = {false, false};
@@ -106,6 +106,7 @@ struct Gen {
                 w = (w + 1) / 2;
                 h = (h + 1) / 2;
                 feat[slot][level] = Texture(w, h, Format::RGBA8);
+                norm[slot][level] = Texture(w, h, Format::RGBA8);
             }
             held[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
         }
@@ -123,6 +124,8 @@ struct Gen {
         W = width;
         H = height;
     }
+    // The features as built, before the lighting pass (as FrameGenerator's raw:level:).
+    Texture *raw(int slot, int level) { return FG_LIGHT ? &norm[slot][level] : &feat[slot][level]; }
     void encodeFeatures(int slot) {
         Texture *f0 = &feat[slot][0], *fr = &frames[slot];
         grid(f0->w, f0->h, [&](uint2 gid) { featHalf(fr, f0, gid); });
@@ -130,6 +133,15 @@ struct Gen {
             Texture *src = &feat[slot][level - 1], *dst = &feat[slot][level];
             grid(dst->w, dst->h, [&](uint2 gid) { featDown(src, dst, gid); });
         }
+#if FG_LIGHT
+        // Each level set against the mean luminance of the level two coarser, into the other pyramid, which then takes
+        // the first's place.
+        for (int level = 0; level < 5; level++) {
+            Texture *src = &feat[slot][level], *mean = &feat[slot][std::min(level + 2, 4)], *dst = &norm[slot][level];
+            grid(dst->w, dst->h, [&](uint2 gid) { featNorm(src, mean, dst, gid); });
+        }
+        for (int level = 0; level < 5; level++) std::swap(feat[slot][level], norm[slot][level]);
+#endif
         featDirty[slot] = false;
     }
     void addFrame(const Texture &image) {
@@ -227,7 +239,12 @@ struct Gen {
                 p.flat = flat;
                 Texture *dest = wideCell ? &mid : &fields[scratch[sharp ? 0 : i]];
                 Texture *fa = &feat[a][level], *fb = &feat[b][level], *pr = prior;
+#if FG_LIGHT
+                Texture *ra = raw(a, level), *rb = raw(b, level);
+                grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, ra, rb, p, t, camera, gid); });
+#else
                 grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, p, t, camera, gid); });
+#endif
                 prior = dest;
                 priorCell = p.cell;
             }
@@ -243,7 +260,12 @@ struct Gen {
             p.refine = 0.5f;
             p.stats = 1;
             Texture *fa = &feat[a][0], *fb = &feat[b][0], *in = &fields[scratch[0]], *out = &fields[scratch[1]];
+#if FG_LIGHT
+            Texture *ra = raw(a, 0), *rb = raw(b, 0);
+            grid(out->w, out->h, [&](uint2 gid) { refine(fa, fb, in, out, ra, rb, p, t, gid); });
+#else
             grid(out->w, out->h, [&](uint2 gid) { refine(fa, fb, in, out, p, t, gid); });
+#endif
             final_ = scratch[1];
             past = final_;
         }
@@ -251,7 +273,12 @@ struct Gen {
             Select p = {cellf, 0, 0.002f, sharp, 0.75f, !heldValid, 0.004f, HoldFrames, flat, verify};
             Texture *fa = &feat[a][0], *fb = &feat[b][0], *fl = &fields[final_], *hb = &held[heldIndex],
                     *ho = &held[heldIndex ^ 1];
+#if FG_LIGHT
+            Texture *ra = raw(a, 0), *rb = raw(b, 0);
+            grid(selected.w, selected.h, [&](uint2 gid) { choose(fa, fb, fl, &selected, hb, ho, ra, rb, p, gid); });
+#else
             grid(selected.w, selected.h, [&](uint2 gid) { choose(fa, fb, fl, &selected, hb, ho, p, gid); });
+#endif
             if (sharp) {
                 heldIndex ^= 1;
                 heldValid = true;

@@ -336,6 +336,8 @@ typedef NS_ENUM(int, TouchGesture) {
     uint64_t _lastGameFrameAt;
     double _gameInterval;      // the game's recent frame interval in seconds (a running mean), 0 after a break
     unsigned _madeSinceReset;  // made frames since the generator last started over (with no motion from before)
+    id<MTLTexture> _earlier;   // with dumps on: the game frame before the generator's two (dumpFrom:)
+    BOOL _earlierKept;         // _earlier holds the frame before the current pair
     double _lastDumpAt;
     unsigned _madeSinceProbe;
     _Atomic unsigned _dumps[GenerationOff];  // written, for each preset (once the pair is known to have moved)
@@ -1404,6 +1406,8 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         NSString *error = nil;
         _generator = [FrameGenerator generatorWithDevice:_device error:&error];
         if (!_generator) [self note:[@"PINGUIN screen: no frame generation: " stringByAppendingString:error ?: @"?"]];
+        else if (_generator.lightFallback)
+            [self note:[@"PINGUIN screen: frame generation without its lighting pass: " stringByAppendingString:_generator.lightFallback]];
     }
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     atomic_store(&_wideSearch, [defaults boolForKey:FrameGenWideKey]);
@@ -1737,23 +1741,28 @@ static NSUInteger pixel_row_bytes(unsigned width) { return ((NSUInteger)width * 
 // matched no better than the best-matched one kept; once it is known to match worse (and to have moved 3 px or more, not
 // a cut), its files replace that one's, or fill a free slot, and a line in the log gives its numbers. Only frames made
 // with motion carried from earlier ones are taken (WarmFrames since the generator last started over: the first after a
-// start shows what playing rarely does). Encoded in a command buffer of its own after the made frame's.
+// start shows what playing rarely does). Encoded in a command buffer of its own after the made frame's. The game frame
+// before the two (earlier, kept by presentGenerating: while dumps are on and frames are made) is saved with them as
+// <...>-0-earlier.png: 0-earlier and 3-after are then a pair two game frames apart whose real frame between is
+// 1-before, a truth to measure frame generation against on the PC (tools/framegen).
 enum { DumpsEach = 2, DumpsPlaying = 6, WarmFrames = 30 };
 static const double DumpEvery = 0.5;
-- (void)dumpFrom:(FrameGenerator *)generator made:(id<MTLTexture>)made mode:(int)mode factor:(int)factor
-           width:(unsigned)width height:(unsigned)height {
+- (void)dumpFrom:(FrameGenerator *)generator made:(id<MTLTexture>)made earlier:(id<MTLTexture>)earlier mode:(int)mode
+          factor:(int)factor width:(unsigned)width height:(unsigned)height {
     id<MTLTexture> previous = generator.previous, latest = generator.latest;
     NSString *directory = self.dumpDirectory;
     if (!previous || !latest || !directory || mode < 0 || mode >= GenerationOff) return;
     id<MTLCommandBuffer> buffer = [_commands commandBuffer];
-    NSArray<id<MTLBuffer>> *pixels = [self copyOut:@[previous, made, latest] width:width height:height in:buffer];
+    NSArray<id<MTLTexture>> *frames = earlier ? @[earlier, previous, made, latest] : @[previous, made, latest];
+    NSArray<id<MTLBuffer>> *pixels = [self copyOut:frames width:width height:height in:buffer];
     // The made frame's totals, copied before the generator uses their buffer again.
     id<MTLBuffer> totals = [_device newBufferWithLength:FrameGenTotalsBytes options:MTLResourceStorageModeShared];
     id<MTLBlitCommandEncoder> blit = pixels && totals ? [buffer blitCommandEncoder] : nil;
     if (!blit) return;  // the buffer is dropped unsent
     [blit copyFromBuffer:generator.lastTotals sourceOffset:0 toBuffer:totals destinationOffset:0 size:FrameGenTotalsBytes];
     [blit endEncoding];
-    NSArray<NSString *> *parts = @[@"1-before", @"2-shown", @"3-after"];
+    NSArray<NSString *> *parts = earlier ? @[@"0-earlier", @"1-before", @"2-shown", @"3-after"]
+                                         : @[@"1-before", @"2-shown", @"3-after"];
     BOOL cycle = atomic_load(&_generationCycles);
     NSString *name = cycle ? [@"Bench-fg-" stringByAppendingString:GenerationNames[mode]]
                            : [NSString stringWithFormat:@"Play-fg-%@-x%d", GenerationNames[mode], factor];
@@ -1951,6 +1960,28 @@ static double wait_first(double total, int factor, double display) {
     if (on) {
         copy = [_commands commandBuffer];
         copy.label = GPUPartNames[PartCopy];
+        // With dumps on, the frame about to leave the generator is kept for them (the game frame before the pair):
+        // one copy a game frame, and nothing while frame generation is off or the dumps are.
+        id<MTLTexture> leaving = generator.previous;
+        _earlierKept = NO;
+        if (self.dumpDirectory && leaving && leaving.width == width && leaving.height == height) {
+            if (!_earlier || _earlier.width != width || _earlier.height != height) {
+                MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:leaving.pixelFormat
+                                                                                             width:width height:height
+                                                                                         mipmapped:NO];
+                d.storageMode = MTLStorageModePrivate;
+                d.usage = MTLTextureUsageShaderRead;
+                _earlier = [_device newTextureWithDescriptor:d];
+            }
+            id<MTLBlitCommandEncoder> keep = _earlier ? [copy blitCommandEncoder] : nil;
+            if (keep) {
+                [keep copyFromTexture:leaving toTexture:_earlier];
+                [keep endEncoding];
+                _earlierKept = YES;
+            }
+        } else if (!self.dumpDirectory) {
+            _earlier = nil;
+        }
         if ([generator copyFrame:texture width:width height:height in:copy]) {
             latest = generator.latest;
         } else {
@@ -2080,7 +2111,8 @@ static double wait_first(double total, int factor, double display) {
     }
     if (dumped) {
         _lastDumpAt = entered;
-        [self dumpFrom:generator made:dumped mode:mode factor:factor width:width height:height];
+        [self dumpFrom:generator made:dumped earlier:_earlierKept ? _earlier : nil mode:mode factor:factor width:width
+                height:height];
     }
     if (latest == texture) [buffer waitUntilCompleted];  // the guest's own image was read: it may draw into it after
     [copy waitUntilCompleted];
