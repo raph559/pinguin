@@ -3,6 +3,8 @@
 #include "pinguin.h"
 #include "sound.h"
 #include "../../ios/Engine/AudioRaw.h"
+#include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 
 // Simulate the mix clock running for 50 ms without a socket reader. At the old
@@ -308,6 +310,56 @@ PINGUIN_TEST(audio_late_clock_tick_does_not_dry_a_full_buffer) {
     uint64_t status[152 / 8] = {0};
     PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x80984120u, status), 0);
     PINGUIN_EXPECT_EQ((uint32_t)status[0], 3);  // SNDRV_PCM_STATE_RUNNING
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4143, NULL), 0);
+    pinguin_file_unref(pcm);
+    pinguin_native_set_pcm_sink(NULL);
+}
+
+// A tick late by less than the app's lead (the 30 ms its ring keeps queued before it plays, AudioRing.h) made no gap:
+// the ring played what it held meanwhile, and the clock hands it all of that time when it comes back, which fills the
+// ring up again. Skipping that time instead left the ring that much lower after each late tick, until it ran dry.
+PINGUIN_TEST(audio_tick_late_within_the_apps_lead_is_made_up) {
+    struct pinguin_file *pcm = NULL;
+    pinguin_native_set_pcm_sink(receive_mix);
+    PINGUIN_EXPECT_EQ(pinguin_sound_open(PINGUIN_DEVICE_SND_PCM, 2, &pcm), 0);
+    if (!pcm) {
+        pinguin_native_set_pcm_sink(NULL);
+        return;
+    }
+    // 48 kHz stereo S16_LE, 2 periods of 1024 frames: enough queued to cover the late tick.
+    uint32_t hw[608 / 4] = {0}, *intervals = hw + 260 / 4;
+    for (int i = 0; i < 3; i++) hw[1 + i * 8] = UINT32_MAX;
+    for (int i = 0; i < 12; i++) intervals[i * 3 + 1] = UINT32_MAX;
+    intervals[6] = intervals[7] = 2;
+    intervals[9] = intervals[10] = 48000;
+    intervals[15] = intervals[16] = 1024;
+    intervals[21] = intervals[22] = 2;
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0xc2604111u, hw), 0);
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4140, NULL), 0);
+    static int16_t data[2048][2];
+    struct { long result; uintptr_t address; size_t frames; } write = {0, (uintptr_t)data, 2048};
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x40184150u, &write), 0);
+    uint64_t handed = 0, began = 0;
+    for (int k = 0; k < 60; k++) {
+        if (k == 10) {
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            began = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+            handed = mixed.written + mixed.dropped;
+        }
+        if (k == 12) pinguin_sound_hold_clock(25000000);
+        write.frames = 256;
+        PINGUIN_EXPECT(pinguin_sound_pcm_ioctl(NULL, pcm, 0x40184150u, &write) >= 0);
+    }
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t elapsed = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec - began;
+    handed = mixed.written + mixed.dropped - handed;
+    // All of the time went to the app, up to a tick and a half of the clock's own pace (7.5 ms, 360 frames).
+    uint64_t due = elapsed * 48 / 1000000;
+    PINGUIN_EXPECT(handed + 360 >= due);
+    if (handed + 360 < due) fprintf(stderr, "handed %llu frames of %llu due\n", (unsigned long long)handed,
+                                     (unsigned long long)due);
     PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4143, NULL), 0);
     pinguin_file_unref(pcm);
     pinguin_native_set_pcm_sink(NULL);
