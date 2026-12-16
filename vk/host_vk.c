@@ -1154,13 +1154,26 @@ static void note_pass_start_locked(void *cb, const struct rendering_info *info, 
 
 // ---- Whether a pass wrote depth (pinguin_vk_split_report) ----
 // zink turns depth writes on and off with vkCmdSetDepthWriteEnable (extended dynamic state). A pass whose draws all had
-// them off left the depth as the barrier before it had made it readable: a barrier after it that makes the depth
-// readable to shaders again, ending the pass for it, had nothing new to show them (zink marks the depth written at
-// each pass it starts again, whatever its draws do). Per command buffer, by slot: one that shares its slot is not
-// known. Atomics, as any recording thread draws.
+// them off, that cleared neither its depth nor its stencil as it loaded them and called no vkCmdClearAttachments on
+// them, left the depth as the barrier before it had made it readable: a barrier after it that makes the depth readable
+// to shaders again, ending the pass for it, had nothing new to show them: zink without tools/mesa/patches/0024 marked
+// the depth written at each pass it started again, whatever its draws did. Per command buffer, by slot: one that
+// shares its slot is not known. Atomics, as any recording thread draws.
 static struct depth_track { _Atomic(void *) cb; _Atomic int write_on, known, wrote; } depth_track[256];
 
 static struct depth_track *depth_of(void *cb) { return &depth_track[slot_of((uint64_t)(uintptr_t)cb, 8)]; }
+
+// A clear of cb's depth or stencil in its pass: written. Takes the slot of a command buffer that set no depth write
+// yet; its draws' depth writes are then not known until it sets one.
+static void depth_cleared(void *cb) {
+    struct depth_track *d = depth_of(cb);
+    if (atomic_load_explicit(&d->cb, memory_order_relaxed) != cb) {
+        atomic_store_explicit(&d->cb, cb, memory_order_relaxed);
+        atomic_store_explicit(&d->write_on, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->known, 0, memory_order_relaxed);
+    }
+    atomic_store_explicit(&d->wrote, 1, memory_order_relaxed);
+}
 
 static void depth_write_set(void *cb, uint32_t enable) {
     struct depth_track *d = depth_of(cb);
@@ -1182,10 +1195,30 @@ static void depth_drawn(void *cb, uint32_t draws) {
         atomic_store_explicit(&d->wrote, 1, memory_order_relaxed);
 }
 
-// At a pass's start: nothing written in it yet. Caller holds pass_lock.
-static void depth_pass_start_locked(void *cb) {
+// At a pass's start: nothing written in it yet, unless it clears its depth or stencil as it loads them. Caller holds
+// pass_lock.
+static void depth_pass_start_locked(void *cb, const struct rendering_info *info) {
+    int cleared = (info->depth && info->depth->view && info->depth->load == LOAD_OP_CLEAR) ||
+                  (info->stencil && info->stencil->view && info->stencil->load == LOAD_OP_CLEAR);
     struct depth_track *d = depth_of(cb);
-    if (atomic_load_explicit(&d->cb, memory_order_relaxed) == cb) atomic_store_explicit(&d->wrote, 0, memory_order_relaxed);
+    if (cleared) depth_cleared(cb);
+    else if (atomic_load_explicit(&d->cb, memory_order_relaxed) == cb)
+        atomic_store_explicit(&d->wrote, 0, memory_order_relaxed);
+}
+
+// vkCmdClearAttachments in a pass: a clear of its depth or stencil writes them.
+struct clear_attachment { uint32_t aspects, colour; uint32_t value[4]; };
+_Static_assert(sizeof(struct clear_attachment) == 24, "VkClearAttachment");
+typedef void (*clear_attachments_function)(void *, uint32_t, const void *, uint32_t, const void *);
+static clear_attachments_function clear_attachments;
+static void host_clear_attachments(void *cb, uint32_t n, const void *attachments, uint32_t rects, const void *rect) {
+    const struct clear_attachment *a = attachments;
+    for (uint32_t i = 0; a && i < n; i++)
+        if (a[i].aspects & 0x6) {  // VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT
+            depth_cleared(cb);
+            break;
+        }
+    clear_attachments(cb, n, attachments, rects, rect);
 }
 
 typedef void (*depth_write_function)(void *, uint32_t);
@@ -1252,8 +1285,8 @@ static void note_pass_end(void *cb) {
     pthread_mutex_lock(&pass_lock);
     struct depth_track *d = depth_of(cb);
     bool mine = atomic_load_explicit(&d->cb, memory_order_relaxed) == cb;
-    last_pass.depth_known = mine && atomic_load_explicit(&d->known, memory_order_relaxed);
     last_pass.wrote_depth = mine && atomic_load_explicit(&d->wrote, memory_order_relaxed);
+    last_pass.depth_known = last_pass.wrote_depth || (mine && atomic_load_explicit(&d->known, memory_order_relaxed));
     last_pass.ended = 1;
     last_pass.between = 0, last_pass.barrier_seen = last_pass.elsewhere_seen = 0;
     pthread_mutex_unlock(&pass_lock);
@@ -1477,7 +1510,7 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
     trace_add(T_PASS, (uint64_t)command_buffer, colour0, depth_image, ops, info->width, info->height | info->colors << 16);
     drawing_starts(command_buffer, info);
     note_pass_start_locked(command_buffer, info, colour0, depth_image, images, count, loads);
-    depth_pass_start_locked(command_buffer);
+    depth_pass_start_locked(command_buffer, info);
     dump_note_pass(command_buffer, info);
     pthread_mutex_unlock(&pass_lock);
     return out;
@@ -2815,6 +2848,7 @@ static void *gated(const char *name, void *function) {
     WRAP("vkCmdSetViewport", set_viewport, viewport_function, host_set_viewport);
     WRAP("vkCmdSetDepthWriteEnable", set_depth_write, depth_write_function, host_set_depth_write);
     WRAP("vkCmdSetDepthWriteEnableEXT", set_depth_write_ext, depth_write_function, host_set_depth_write_ext);
+    WRAP("vkCmdClearAttachments", clear_attachments, clear_attachments_function, host_clear_attachments);
     WRAP("vkCmdDraw", draw, draw_function, host_draw);
     WRAP("vkCmdDrawIndexed", draw_indexed, draw_indexed_function, host_draw_indexed);
     WRAP("vkCmdDrawIndirect", draw_indirect, draw_indirect_function, host_draw_indirect);
