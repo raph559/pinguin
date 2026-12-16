@@ -10,6 +10,8 @@
 // frames of Vulkan windows that fill the X screen as an app shows them (pinguin_native_set_presenter), and counts them.
 // PINGUIN_TEST_SESSION_ACTIVITY=1 reads the first session's activity (pinguin_native_session_activity) and FEX's
 // compiler report again and again while the programs run, as the app does, and then says which FEX block counts it saw.
+// PINGUIN_TEST_FOLLOW=WxH: with it, once 60 frames came, the X screen is made WxH as an app makes it
+// (pinguin_native_x11_resize), and what pinguin_native_set_follow_watcher answers is printed.
 #include "pinguin.h"
 #include "dispatch.h"
 #include "host_gl.h"
@@ -163,12 +165,28 @@ static void *dump_on_signal(void *arg) {
     return NULL;
 }
 
+static unsigned long presented;  // count_frame's frames
+
 static int count_frame(void *texture, unsigned width, unsigned height, void *context) {
-    static unsigned long frames;
-    unsigned long n = __atomic_add_fetch(&frames, 1, __ATOMIC_RELAXED);
+    unsigned long n = __atomic_add_fetch(&presented, 1, __ATOMIC_RELAXED);
     usleep(2000);  // as long as a GPU copy and its wait might take
     if (n == 1 || n % 50 == 0) fprintf(stderr, "pinguin-linux: the presenter got %lu frames of %ux%u\n", n, width, height);
     return texture != NULL;
+}
+
+static void said_follow(int followed, unsigned width, unsigned height, void *context) {
+    (void)context;
+    fprintf(stderr, "pinguin-linux: the program %s, rendering at %ux%u\n",
+            followed ? "follows the screen" : "keeps a size of its own", width, height);
+}
+
+static void *resize_for_follow(void *size) {
+    int width = 0, height = 0;
+    sscanf(size, "%dx%d", &width, &height);
+    while (__atomic_load_n(&presented, __ATOMIC_RELAXED) < 60) usleep(100000);
+    int failed = pinguin_native_x11_input_open("/tmp/.X11-unix/X0") || pinguin_native_x11_resize(width, height);
+    fprintf(stderr, "pinguin-linux: the X screen made %dx%d%s\n", width, height, failed ? ": failed" : "");
+    return NULL;
 }
 
 static double test_mixed(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, uint32_t f, int64_t g, int8_t h,
@@ -417,6 +435,11 @@ int main(int argc, char **argv) {
     // PINGUIN_TEST_SLOW_HOSTCALLS=1: every call leaves translated code, as before the fast ones.
     if (vk && !getenv("PINGUIN_TEST_SLOW_HOSTCALLS")) pinguin_native_set_fast_hostcalls(pinguin_vk_fast_hostcalls(), gpu_count);
     if (getenv("PINGUIN_TEST_PRESENTER")) pinguin_native_set_presenter(count_frame, NULL);
+    if (getenv("PINGUIN_TEST_PRESENTER") && getenv("PINGUIN_TEST_FOLLOW")) {
+        pinguin_native_set_follow_watcher(said_follow, NULL);
+        pthread_t resizer;
+        if (!pthread_create(&resizer, NULL, resize_for_follow, getenv("PINGUIN_TEST_FOLLOW"))) pthread_detach(resizer);
+    }
     // PINGUIN_TEST_DUMP_FRAME=<directory>: dumps frames shown from the GPU there from the second, as many as
     // PINGUIN_TEST_DUMP_FRAMES says (1 without it; pinguin_native_dump_frames).
     if (getenv("PINGUIN_TEST_DUMP_FRAME"))

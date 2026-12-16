@@ -20,7 +20,9 @@
 // With "keeps" it draws in a window as large as the screen at the screen's first size, frame after frame; when the
 // screen grows (xrandr), it makes its window as large as the screen again, as a window manager does with a full-screen
 // window, and goes on drawing at the first size, as a game that keeps its resolution does. "keeps follow" draws at the
-// window's size instead. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames after the window grew.
+// window's size instead; "keeps offscreen" draws at the first size into a framebuffer of its own and blits that to the
+// whole window, as Tomb Raider does. Smaller screens are followed the same way. It makes /tmp/gldepth-drawing after 30
+// frames and stops 150 frames after the window changed.
 // With "dxt" it uploads DXT1 (with and without alpha), DXT3, DXT5 and sRGB DXT5 textures with their mip levels (the
 // sRGB one drawn into an sRGB framebuffer, so that what is read is the encoded value again), draws each level
 // texel for texel and compares what it reads with its own decoding of the blocks: within 3 of 255 for every block a
@@ -724,14 +726,35 @@ static int turn(void *display, XID window, void *context, int threaded) {
     return !check("after the child");
 }
 
-static int keeps(void *x11, void *display, XID root, XID window, unsigned width, unsigned height, int follow) {
+static int keeps(void *x11, void *display, XID root, XID window, unsigned width, unsigned height, int follow,
+                 int offscreen) {
     LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glGenFramebuffers, int, unsigned *);
+    LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
+    LOAD(gl, void, glGenRenderbuffers, int, unsigned *);
+    LOAD(gl, void, glBindRenderbuffer, unsigned, unsigned);
+    LOAD(gl, void, glRenderbufferStorage, unsigned, unsigned, int, int);
+    LOAD(gl, void, glFramebufferRenderbuffer, unsigned, unsigned, unsigned, unsigned);
+    LOAD(gl, unsigned, glCheckFramebufferStatus, unsigned);
+    LOAD(gl, void, glBlitFramebuffer, int, int, int, int, int, int, int, int, unsigned, unsigned);
     LOAD(gl, void, glClearColor, float, float, float, float);
     LOAD(gl, void, glClear, unsigned);
     LOAD(gl, void, glXSwapBuffers, void *, XID);
     LOAD(x11, int, XGetGeometry, void *, XID, XID *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *);
     LOAD(x11, int, XResizeWindow, void *, XID, unsigned, unsigned);
     LOAD(x11, int, XSync, void *, int);
+    enum { read_framebuffer = 0x8CA8, draw_framebuffer = 0x8CA9, colour_bit = 0x4000, linear = 0x2601 };
+    unsigned framebuffer = 0, colour = 0;
+    if (offscreen) {
+        glGenRenderbuffers(1, &colour);
+        glBindRenderbuffer(GL_RENDERBUFFER, colour);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, (int)width, (int)height);
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colour);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            return puts("gldepth: keeps: framebuffer incomplete"), 2;
+    }
     unsigned w = width, h = height, grown_at = 0;
     for (unsigned frame = 1; frame < 6000 && (!grown_at || frame < grown_at + 150); frame++) {
         XID r;
@@ -741,14 +764,20 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
             XResizeWindow(display, window, rw, rh);
             XSync(display, 0);
             w = rw, h = rh, grown_at = frame;
-            printf("gldepth: the screen is now %ux%u, the window too; drawing at %ux%u\n", rw, rh, follow ? rw : width,
-                   follow ? rh : height);
+            printf("gldepth: the screen is now %ux%u, the window too; drawing at %ux%u%s\n", rw, rh, follow ? rw : width,
+                   follow ? rh : height, offscreen ? " off screen" : "");
             fflush(stdout);
         }
+        if (offscreen) glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         glViewport(0, 0, (int)(follow ? w : width), (int)(follow ? h : height));
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_AND_DEPTH_BITS);
         square(0, 1, 0);
+        if (offscreen) {
+            glBindFramebuffer(read_framebuffer, framebuffer);
+            glBindFramebuffer(draw_framebuffer, 0);
+            glBlitFramebuffer(0, 0, (int)width, (int)height, 0, 0, (int)w, (int)h, colour_bit, linear);
+        }
         glXSwapBuffers(display, window);
         if (frame == 30) {
             FILE *made = fopen("/tmp/gldepth-drawing", "w");
@@ -1013,7 +1042,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
     if (argc > 1 && !strcmp(argv[1], "keeps"))
-        return keeps(x11, display, root, window, width, height, argc > 2 && !strcmp(argv[2], "follow"));
+        return keeps(x11, display, root, window, width, height, argc > 2 && !strcmp(argv[2], "follow"),
+                     argc > 2 && !strcmp(argv[2], "offscreen"));
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);
     int works = check("window");

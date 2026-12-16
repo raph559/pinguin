@@ -12,6 +12,7 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <unistd.h>
 
 #define TABLE_SIZE (PINGUIN_VK_FIRST + PINGUIN_VK_HELPERS + PINGUIN_VK_COUNT)
 
@@ -700,7 +701,8 @@ void pinguin_native_delay_pace(unsigned microseconds) {
 }
 
 static void note_present(uint64_t image, uint32_t width, uint32_t height);
-static void part_to_show(uint64_t image, uint32_t *width, uint32_t *height);
+static int part_to_show(uint64_t image, uint32_t *width, uint32_t *height, uint32_t *drawn_w, uint32_t *drawn_h);
+static void follow_frame(int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height);
 static void trace_submit(void *queue, uint32_t count, const void *infos, int version2);
 extern unsigned pinguin_native_x11_resize_generation(void);
 static unsigned last_resize_gen;
@@ -780,8 +782,9 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
         texture = image_heap_texture((uint64_t)image, width, height);
     }
     // The texture is the whole image; the app shows the part its program draws (part_to_show).
-    uint32_t show_w = width, show_h = height;
-    part_to_show((uint64_t)image, &show_w, &show_h);
+    uint32_t show_w = width, show_h = height, drawn_w, drawn_h;
+    int shown_before = part_to_show((uint64_t)image, &show_w, &show_h, &drawn_w, &drawn_h);
+    follow_frame(shown_before, drawn_w, drawn_h, width, height);
     if (!texture || !present(texture, show_w, show_h, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
     uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
     uint32_t ret = hz ? hz : 255;
@@ -1421,17 +1424,33 @@ static void drawn_regions(uint64_t dst, const void *regions, uint32_t n, size_t 
     pthread_mutex_unlock(&pass_lock);
 }
 
+// The size a frame renders at (follow_frame): its largest colour pass into an image never shown (its scene), square
+// ones left out (shadow and reflection maps); without one, the part of the shown image it draws into (part_to_show).
+// Under pass_lock, taken by each shown frame.
+static uint32_t scene_w, scene_h;
+
+static void scene_pass(uint32_t width, uint32_t height) {
+    if (width != height && (uint64_t)width * height > (uint64_t)scene_w * scene_h) scene_w = width, scene_h = height;
+}
+
 // The part of a frame of width x height to show: its top-left part that its program alone drew into, once that held for
 // three frames in a row, at least a quarter of each side; the whole frame otherwise, and from each new frame size.
-static struct { uint32_t width, height, want_w, want_h, w, h, seen; } shown_part;
+// *drawn_w x *drawn_h: that part in this frame alone, or the whole frame, or the picture drawn when it goes past the
+// frame's edges (said once a frame size, after 3 frames: the frame then holds only part of it). Only for a frame
+// drawn straight into its image: after a scene pass (scene_pass), the viewport it set holds on into the next pass of
+// the command buffer here, which then looks drawn past the edges when a blit or a draw of its own scales the scene
+// down. 1 when the image was shown before.
+static struct { uint32_t width, height, want_w, want_h, w, h, seen, past, past_said; } shown_part;
 
-static void part_to_show(uint64_t image, uint32_t *width, uint32_t *height) {
+static int part_to_show(uint64_t image, uint32_t *width, uint32_t *height, uint32_t *drawn_w, uint32_t *drawn_h) {
+    *drawn_w = *width, *drawn_h = *height;
     pthread_mutex_lock(&pass_lock);
     if (shown_part.width != *width || shown_part.height != *height) {
         memset(&shown_part, 0, sizeof(shown_part));
         shown_part.width = shown_part.w = *width, shown_part.height = shown_part.h = *height;
     }
-    struct image_state *st = image_entry(image, 0);
+    // Taken in when first shown: an image only blitted or copied into has no entry from a pass.
+    struct image_state *st = image_entry(image, 1);
     if (st && st->drawn) {
         uint32_t w = *width, h = *height;
         if (st->drawn_x0 <= 0 && st->drawn_y0 <= 0 && st->drawn_x1 > 0 && st->drawn_y1 > 0 &&
@@ -1439,6 +1458,21 @@ static void part_to_show(uint64_t image, uint32_t *width, uint32_t *height) {
             (uint32_t)st->drawn_y1 * 4 >= h) {
             if ((uint32_t)st->drawn_x1 < w) w = (uint32_t)st->drawn_x1;
             if ((uint32_t)st->drawn_y1 < h) h = (uint32_t)st->drawn_y1;
+        }
+        *drawn_w = w, *drawn_h = h;
+        // A picture bigger than the frame, drawn past its edges: a program that kept its size when its window shrank.
+        int64_t pw = (int64_t)st->drawn_x1 - st->drawn_x0, ph = (int64_t)st->drawn_y1 - st->drawn_y0;
+        int past = !scene_w && (pw > (int64_t)*width + *width / 32 || ph > (int64_t)*height + *height / 32);
+        if (past) {
+            *drawn_w = (uint32_t)(pw > (int64_t)*width ? pw : (int64_t)*width);
+            *drawn_h = (uint32_t)(ph > (int64_t)*height ? ph : (int64_t)*height);
+        }
+        shown_part.past = past ? shown_part.past + 1 : 0;
+        if (shown_part.past == 3 && !shown_part.past_said) {
+            shown_part.past_said = 1;
+            fprintf(stderr, "vulkan: frames of %ux%u drawn from (%d, %d) to (%d, %d) for 3 frames: they hold only part "
+                            "of the program's picture\n", *width, *height, st->drawn_x0, st->drawn_y0, st->drawn_x1,
+                    st->drawn_y1);
         }
         if (w == shown_part.want_w && h == shown_part.want_h) {
             shown_part.seen++;
@@ -1454,9 +1488,137 @@ static void part_to_show(uint64_t image, uint32_t *width, uint32_t *height) {
             shown_part.w = w, shown_part.h = h;
         }
     }
+    int before = st && st->shown;
     if (st) st->shown = 1, st->drawn = 0;
     *width = shown_part.w, *height = shown_part.h;
     pthread_mutex_unlock(&pass_lock);
+    return before;
+}
+
+// ---- Whether the program follows the X screen's size (pinguin_native_set_follow_watcher) ----
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t wake;
+    pinguin_native_follow_fn watcher;
+    void *context;
+    int thread, watching, drawn;  // the deadline thread runs; a resize is not told yet; a frame was measured
+    uint64_t deadline;            // when the watch answers at the latest (CLOCK_MONOTONIC ns)
+    uint32_t screen_w, screen_h;  // the X screen asked
+    uint32_t before_w, before_h, before_sw, before_sh;  // rendered at and shown at before the resize
+    uint32_t last_w, last_h, image_w, image_h;         // the last frame measured: rendered at, its image's size
+    uint32_t same, after;  // frames in a row rendered at last_w x last_h, frames measured since the resize
+} follow = {.lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
+
+struct follow_told {
+    pinguin_native_follow_fn watcher;
+    void *context;
+    int followed;
+    uint32_t width, height;
+};
+
+static uint64_t follow_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+// Under follow.lock: rendering at width x height follows the screen asked, being its size or having changed in its
+// proportion since the resize (to 2 %).
+static int follows_screen(uint32_t width, uint32_t height) {
+    if (width == follow.screen_w && height == follow.screen_h) return 1;
+    if (!follow.before_w || !follow.before_sw || (width == follow.before_w && height == follow.before_h)) return 0;
+    uint64_t a = (uint64_t)width * follow.before_sw, b = (uint64_t)follow.before_w * follow.screen_w;
+    uint64_t c = (uint64_t)height * follow.before_sh, d = (uint64_t)follow.before_h * follow.screen_h;
+    return a * 50 >= b * 49 && a * 50 <= b * 51 && c * 50 >= d * 49 && c * 50 <= d * 51;
+}
+
+// Under follow.lock: ends the watch with its answer, which the caller gives the watcher once unlocked.
+static void follow_answer(struct follow_told *told, int followed, uint32_t width, uint32_t height) {
+    follow.watching = 0;
+    *told = (struct follow_told){follow.watcher, follow.context, followed, width, height};
+    fprintf(stderr, "vulkan: the program renders at %ux%u with the X screen at %ux%u: %s\n", width, height,
+            follow.screen_w, follow.screen_h, followed ? "it follows the screen" : "it keeps a size of its own");
+}
+
+static void follow_tell(const struct follow_told *told) {
+    if (told->watcher) told->watcher(told->followed, told->width, told->height, told->context);
+}
+
+// Each shown frame (host_present): measured when its image was shown before, so that passes into it were not taken
+// for its scene.
+static void follow_frame(int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height) {
+    pthread_mutex_lock(&pass_lock);
+    uint32_t w = scene_w, h = scene_h;
+    scene_w = scene_h = 0;
+    pthread_mutex_unlock(&pass_lock);
+    if (!w) w = drawn_w, h = drawn_h;
+    struct follow_told told = {0};
+    pthread_mutex_lock(&follow.lock);
+    if (follow.watcher && measured) {
+        follow.same = w == follow.last_w && h == follow.last_h ? follow.same + 1 : 1;
+        follow.last_w = w, follow.last_h = h, follow.image_w = width, follow.image_h = height, follow.drawn = 1;
+        if (follow.watching && ++follow.after >= 3 && follow.same >= 3 && follows_screen(w, h))
+            follow_answer(&told, 1, w, h);
+    }
+    pthread_mutex_unlock(&follow.lock);
+    follow_tell(&told);
+}
+
+// A watch that no frame answered ends 2 s after its resize, with what the last frame measured says: the size from
+// before the resize when none came since, the screen's when the program never drew with the GPU.
+static void *follow_deadlines(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&follow.lock);
+    for (;;) {
+        while (!follow.watching) pthread_cond_wait(&follow.wake, &follow.lock);
+        uint64_t now = follow_now();
+        if (now < follow.deadline) {
+            uint64_t wait = (follow.deadline - now) / 1000;
+            pthread_mutex_unlock(&follow.lock);
+            usleep((useconds_t)(wait < 100000 ? wait : 100000));
+            pthread_mutex_lock(&follow.lock);
+            continue;
+        }
+        struct follow_told told;
+        if (follow.drawn)
+            follow_answer(&told, follows_screen(follow.last_w, follow.last_h), follow.last_w, follow.last_h);
+        else
+            follow_answer(&told, 1, follow.screen_w, follow.screen_h);
+        pthread_mutex_unlock(&follow.lock);
+        follow_tell(&told);
+        pthread_mutex_lock(&follow.lock);
+    }
+    return NULL;
+}
+
+extern void pinguin_native_x11_set_resize_hook(void (*hook)(int width, int height));
+
+// pinguin_native_x11_resize's hook: a watch from now, replacing one not answered.
+static void follow_resized(int width, int height) {
+    pthread_mutex_lock(&follow.lock);
+    if (follow.watcher) {
+        follow.watching = 1;
+        follow.screen_w = (uint32_t)width, follow.screen_h = (uint32_t)height;
+        follow.before_w = follow.last_w, follow.before_h = follow.last_h;
+        follow.before_sw = follow.image_w, follow.before_sh = follow.image_h;
+        follow.same = follow.after = 0;
+        follow.deadline = follow_now() + 2000000000ull;
+        pthread_t thread;
+        if (!follow.thread && !pthread_create(&thread, NULL, follow_deadlines, NULL)) {
+            pthread_detach(thread);
+            follow.thread = 1;
+        }
+        pthread_cond_signal(&follow.wake);
+    }
+    pthread_mutex_unlock(&follow.lock);
+}
+
+void pinguin_native_set_follow_watcher(pinguin_native_follow_fn watcher, void *context) {
+    pthread_mutex_lock(&follow.lock);
+    follow.watcher = watcher, follow.context = context;
+    if (!watcher) follow.watching = 0;
+    pthread_mutex_unlock(&follow.lock);
+    pinguin_native_x11_set_resize_hook(watcher ? follow_resized : NULL);
 }
 
 static const struct rendering_info *track_rendering(void *command_buffer, const struct rendering_info *info,
@@ -1472,6 +1634,7 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
         if (!info->color[i].view) continue;
         struct image_state *image = attach(info, &info->color[i], COLOUR);
         if (image && count < 8) images[count++] = image->image;
+        if (image && !image->shown) scene_pass(info->width, info->height);
         if (!colour0) {
             colour0 = image ? image->image : 0;
             ops = op(info->color[i].load) | op(info->color[i].store) << 2;

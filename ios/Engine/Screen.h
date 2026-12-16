@@ -102,3 +102,9 @@ extern NSString *const ScaleNotes[Upscalers];
 
 // Makes screen the engine's Vulkan presenter and the controller's touch hooks. Call once, before any session.
 void ScreenInstall(Screen *screen);
+// Whether the game follows the X screen's size (pinguin_native_set_follow_watcher): after each
+// pinguin_native_x11_resize, handler runs once on the main queue with the size the game renders at, and followed when
+// that is the new screen's size or changed in its proportion; as soon as three frames show it following, else 2 s
+// after the resize. A game can keep the size it started with while its swapchain follows the screen. A resize before
+// the answer replaces the one before it. NULL stops watching.
+void pinguin_screen_set_follow_handler(void (^handler)(bool followed, int width, int height));
