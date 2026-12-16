@@ -53,6 +53,10 @@ enum { FrameGenTotalsBytes = 32 };
 // Hold (YES by default, build 220): a frame whose mean match is worse than the search manages when it follows the
 // motion is the later game frame, as a cut is: a short stop instead of a scrambled picture.
 @property(nonatomic) BOOL hold;
+// Why the lighting pass is off on this device (its shaders did not build; frame generation works as before it), nil
+// when it is on. The pass takes lighting out of what the search compares, so a surface a flickering light (a torch,
+// an explosion) makes brighter or darker between the two frames still matches itself.
+@property(nonatomic, readonly, nullable) NSString *lightFallback;
 // Forgets the frames and motion so far: the next frame starts over (a pause, a size change).
 - (void)reset;
 // Encodes a copy of the game's frame (its top-left width x height) and its luminance at four scales. NO when the

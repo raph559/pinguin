@@ -6,12 +6,15 @@
 //
 // Each frame is built into a five-level RGBA8Unorm pyramid storing (Y, Co, Cg, detail): colour stops wood, grass and
 // sky of matching luminance from swapping, and the propagated detail channel penalises motions that wipe out textured
-// surfaces without extra passes. At a thirty-second and sixteenth of the size, every motion up to 4 level pixels each
-// way is compared over a 5x5 OOB-masked patch from FP16 threadgroup tiles. A GPU 5-parameter perspective camera model
-// is fitted via IRLS on confident moving interior cells and paired with spatial median propagation so repetitive
-// textures and screen-border exits/entries stay coherent instead of tearing. Finer levels (eighth, quarter, half)
-// refine with sparse/3x3 FP16 YCoCgD matching, select sharp flow boundaries per 2x2 pixels (keeping unchanged HUD
-// still), and compose with edge-preserving bilinear/nearest flow sampling and smooth border visibility ramps.
+// surfaces without extra passes. A lighting pass then sets each level against the local mean luminance, so a light that
+// flickers between the two frames (a torch) does not tear what it lights; whether nothing changed (still HUD pixels)
+// and how well the frames matched (cut, hold) are still judged on the features as built. At a thirty-second and
+// sixteenth of the size, every motion up to 4 level pixels each way is compared over a 5x5 OOB-masked patch from FP16
+// threadgroup tiles. A GPU 5-parameter perspective camera model is fitted via IRLS on confident moving interior cells
+// and paired with spatial median propagation so repetitive textures and screen-border exits/entries stay coherent
+// instead of tearing. Finer levels (eighth, quarter, half) refine with sparse/3x3 FP16 YCoCgD matching, select sharp
+// flow boundaries per 2x2 pixels (keeping unchanged HUD still), and compose with edge-preserving bilinear/nearest flow
+// sampling and smooth border visibility ramps.
 #import "FrameGen.h"
 #include <simd/simd.h>
 #include <string.h>
@@ -63,6 +66,52 @@ static NSString *const FrameGenSource =
      "    avg.a = saturate(0.65h * avg.a + (abs(s00.r - s11.r) + abs(s10.r - s01.r)));\n"
      "    dest.write(avg, gid);\n"
      "}\n"
+     "\n"
+     "#if FG_LIGHT\n"
+     "// Lighting taken out of the features: each value set against the local mean luminance (the level two coarser, 3x3\n"
+     "// around it), so a surface a flickering light makes brighter or darker between two frames still matches itself. The\n"
+     "// values are compressed rather than clipped (x / (|x| + mean)), so detail brighter than its surroundings is kept, and\n"
+     "// dark places keep a floor, so their noise is not blown up.\n"
+     "constant float LightFloor = 0.08f;\n"
+     "\n"
+     "kernel void featNorm(texture2d<half, access::read> src [[texture(0)]],\n"
+     "                     texture2d<half, access::sample> mean [[texture(1)]],\n"
+     "                     texture2d<half, access::write> dest [[texture(2)]],\n"
+     "                     uint2 gid [[thread_position_in_grid]]) {\n"
+     "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
+     "    float2 scale = float2(float(mean.get_width()) / float(src.get_width()),\n"
+     "                          float(mean.get_height()) / float(src.get_height()));\n"
+     "    float2 c = (float2(gid) + 0.5f) * scale;\n"
+     "    float m = 0.0f;\n"
+     "    for (int y = -1; y <= 1; y++)\n"
+     "        for (int x = -1; x <= 1; x++)\n"
+     "            m += float(mean.sample(bilinear, c + float2(float(x), float(y))).r);\n"
+     "    float base = m * (1.0f / 9.0f) + LightFloor;\n"
+     "    half4 v = src.read(gid);\n"
+     "    float lum = float(v.r), co = float(v.g) - 0.5f, cg = float(v.b) - 0.5f, det = float(v.a);\n"
+     "    dest.write(half4(half(lum / (lum + base)), half(0.5f + 0.5f * co / (fabs(co) + base)),\n"
+     "                     half(0.5f + 0.5f * cg / (fabs(cg) + base)), half(det / (det + base))), gid);\n"
+     "}\n"
+     "\n"
+     "// The match totals (cut, hold) with the lighting taken out, in the luminance of the features as built: the pass's\n"
+     "// difference turned back at each sample (f = x / (x + base) moves by base / (x + base)^2 = f (1 - f) / x per unit\n"
+     "// of x). A flicker then counts for nothing, as in the search, and a dark place counts as much as before the pass,\n"
+     "// where its compressed differences are larger.\n"
+     "static inline float lightTotals(texture2d<half, access::sample> a, texture2d<half, access::sample> b,\n"
+     "                                texture2d<half, access::sample> rawA, texture2d<half, access::sample> rawB,\n"
+     "                                float2 centre, float2 ds) {\n"
+     "    float sum = 0.0f;\n"
+     "    for (int y = -1; y <= 1; y++)\n"
+     "        for (int x = -1; x <= 1; x++) {\n"
+     "            float2 q = centre + float2(float(x), float(y));\n"
+     "            float fa = float(a.sample(bilinear, q - ds).r), fb = float(b.sample(bilinear, q + ds).r);\n"
+     "            float la = float(rawA.sample(bilinear, q - ds).r), lb = float(rawB.sample(bilinear, q + ds).r);\n"
+     "            float ua = la / max(fa * (1.0f - fa), 0.05f), ub = lb / max(fb * (1.0f - fb), 0.05f);\n"
+     "            sum += fabs(fa - fb) * 0.5f * (ua + ub);\n"
+     "        }\n"
+     "    return sum * (1.0f / 9.0f);\n"
+     "}\n"
+     "#endif\n"
      "\n"
      "struct CameraModel {\n"
      "    float px[5];\n"
@@ -608,6 +657,10 @@ static NSString *const FrameGenSource =
      "                   texture2d<half, access::read> prior [[texture(2)]],\n"
      "                   texture2d<half, access::read> past [[texture(3)]],\n"
      "                   texture2d<half, access::write> dest [[texture(4)]],\n"
+     "#if FG_LIGHT\n"
+     "                   texture2d<half, access::sample> rawA [[texture(5)]],\n"
+     "                   texture2d<half, access::sample> rawB [[texture(6)]],\n"
+     "#endif\n"
      "                   constant Search &s [[buffer(0)]],\n"
      "                   device atomic_uint *totals [[buffer(1)]],\n"
      "                   constant CameraModel &cam [[buffer(2)]],\n"
@@ -660,7 +713,11 @@ static NSString *const FrameGenSource =
      "    dest.write(half4(half2(best.d), 0.0h, 0.0h), gid);\n"
      "    if (s.stats != 0) {\n"
      "        float lumaM = 0.0f;\n"
+     "#if FG_LIGHT\n"
+     "        lumaM = lightTotals(a, b, rawA, rawB, centre, best.d * s.scale);\n"
+     "#else\n"
      "        match3x3Fast(a, b, centre, best.d * s.scale, lumaM);\n"
+     "#endif\n"
      "        addTotals(totals, lumaM, best.d);\n"
      "    }\n"
      "}\n"
@@ -675,6 +732,10 @@ static NSString *const FrameGenSource =
      "                   texture2d<half, access::sample> b [[texture(1)]],\n"
      "                   texture2d<half, access::read> field [[texture(2)]],\n"
      "                   texture2d<half, access::write> dest [[texture(4)]],\n"
+     "#if FG_LIGHT\n"
+     "                   texture2d<half, access::sample> rawA [[texture(5)]],\n"
+     "                   texture2d<half, access::sample> rawB [[texture(6)]],\n"
+     "#endif\n"
      "                   constant Search &s [[buffer(0)]],\n"
      "                   device atomic_uint *totals [[buffer(1)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
@@ -716,7 +777,11 @@ static NSString *const FrameGenSource =
      "    if (fit) d += float2(between(cl, c, cr), between(cu, c, cd)) * stride;\n"
      "    dest.write(half4(half2(d), 0.0h, 0.0h), gid);\n"
      "    if (s.stats != 0) {\n"
+     "#if FG_LIGHT\n"
+     "        lumaM = lightTotals(a, b, rawA, rawB, centre, d * s.scale);\n"
+     "#else\n"
      "        match3x3Fast(a, b, centre, d * s.scale, lumaM);\n"
+     "#endif\n"
      "        addTotals(totals, lumaM, d);\n"
      "    }\n"
      "}\n"
@@ -744,6 +809,10 @@ static NSString *const FrameGenSource =
      "                   texture2d<half, access::write> dest [[texture(3)]],\n"
      "                   texture2d<half, access::read> heldBefore [[texture(4)]],\n"
      "                   texture2d<half, access::write> held [[texture(5)]],\n"
+     "#if FG_LIGHT\n"
+     "                   texture2d<half, access::read> rawA [[texture(6)]],\n"
+     "                   texture2d<half, access::read> rawB [[texture(7)]],\n"
+     "#endif\n"
      "                   constant Select &s [[buffer(0)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
@@ -770,7 +839,12 @@ static NSString *const FrameGenSource =
      "        dest.write(half4(half2(best), 0.0h, 0.0h), gid);\n"
      "        return;\n"
      "    }\n"
+     "#if FG_LIGHT\n"
+     "    // The features as built: after the lighting pass a still pixel changes with what moves around it.\n"
+     "    half3 fa = rawA.read(gid).rgb, fb = rawB.read(gid).rgb;\n"
+     "#else\n"
      "    half3 fa = a.read(gid).rgb, fb = b.read(gid).rgb;\n"
+     "#endif\n"
      "    bool same = (abs(fa.r - fb.r) < half(s.unchanged)) && (abs(fa.g - fb.g) < 0.005h) && (abs(fa.b - fb.b) < 0.005h);\n"
      "    half count = same ? min((s.fresh != 0 ? 0.0h : heldBefore.read(gid).r) + 1.0h, 15.0h) : 0.0h;\n"
      "    held.write(half4(count), gid);\n"
@@ -998,9 +1072,11 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     id<MTLDevice> _device;
     id<MTLComputePipelineState> _featHalf, _featDown, _coarseSearch, _fitCamera, _propagate;
     id<MTLComputePipelineState> _search, _refine, _choose, _compose, _spin, _makeFrame, _measure;
+    id<MTLComputePipelineState> _featNorm;  // the lighting pass (nil without it: lightFallback says why)
     unsigned _width, _height;
     id<MTLTexture> _frames[2];
-    id<MTLTexture> _feat[2][5];    // RGBA8Unorm (Y, Co, Cg, detail) at 1/2, 1/4, 1/8, 1/16, 1/32
+    id<MTLTexture> _feat[2][5];    // RGBA8Unorm (Y, Co, Cg, detail) at 1/2, 1/4, 1/8, 1/16, 1/32, after the lighting pass
+    id<MTLTexture> _norm[2][5];    // with the lighting pass: the features as built, before it (the totals, still pixels)
     id<MTLTexture> _coarse[2];     // RGBA16Float (dx, dy, match, 0) at 1/16, ping-pong for propagate
     id<MTLTexture> _coarse32[2];   // RGBA16Float (dx, dy, match, 0) at 1/32, ping-pong for propagate
     id<MTLTexture> _mid;           // RG16Float at 1/8 (16x16 cells)
@@ -1026,8 +1102,22 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
 }
 
 + (instancetype)generatorWithDevice:(id<MTLDevice>)device error:(NSString **)error {
+    // With the lighting pass (FG_LIGHT), or, if that does not build on this device, the source without it: frame
+    // generation as before, with the reason in lightFallback.
     NSError *failure = nil;
-    id<MTLLibrary> library = device ? [device newLibraryWithSource:FrameGenSource options:nil error:&failure] : nil;
+    NSString *lightFallback = nil;
+    id<MTLLibrary> library = nil;
+    if (device) {
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        options.preprocessorMacros = @{@"FG_LIGHT": @1};
+        library = [device newLibraryWithSource:FrameGenSource options:options error:&failure];
+        if (!library) {
+            lightFallback = failure.localizedDescription ?: @"the source did not compile";
+            failure = nil;
+            options.preprocessorMacros = @{@"FG_LIGHT": @0};
+            library = [device newLibraryWithSource:FrameGenSource options:options error:&failure];
+        }
+    }
     if (!library) {
         if (error) *error = [@"the shaders did not compile: " stringByAppendingString:failure.localizedDescription ?: @"no device"];
         return nil;
@@ -1063,6 +1153,13 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     generator->_spin = states[9];
     generator->_makeFrame = states[10];
     generator->_measure = states[11];
+    if (!lightFallback) {
+        id<MTLFunction> norm = [library newFunctionWithName:@"featNorm"];
+        generator->_featNorm = norm ? [device newComputePipelineStateWithFunction:norm error:&failure] : nil;
+        if (!generator->_featNorm)
+            lightFallback = [@"no pipeline for featNorm: " stringByAppendingString:failure.localizedDescription ?: @"no function"];
+    }
+    generator->_lightFallback = [lightFallback copy];
     for (int i = 0; i < 4; i++) {
         generator->_totals[i] = [device newBufferWithLength:FrameGenTotalsBytes options:MTLResourceStorageModeShared];
         if (!generator->_totals[i]) {
@@ -1107,6 +1204,8 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
             h = (h + 1) / 2;
             _feat[slot][level] = [self texture:MTLPixelFormatRGBA8Unorm width:w height:h usage:rw];
             ok &= _feat[slot][level] != nil;
+            _norm[slot][level] = _featNorm ? [self texture:MTLPixelFormatRGBA8Unorm width:w height:h usage:rw] : nil;
+            ok &= !_featNorm || _norm[slot][level] != nil;
         }
         _held[slot] = [self texture:MTLPixelFormatR16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
         ok &= _held[slot] != nil;
@@ -1172,7 +1271,28 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         [encoder setTexture:_feat[slot][level] atIndex:1];
         dispatch2D(encoder, _featDown, _feat[slot][level].width, _feat[slot][level].height);
     }
+    if (_featNorm) {
+        // Each level set against the mean luminance of the level two coarser, into the other pyramid, which then
+        // takes the first's place: the first keeps the features as built (raw:level:).
+        for (int level = 0; level < 5; level++) {
+            [encoder setTexture:_feat[slot][level] atIndex:0];
+            [encoder setTexture:_feat[slot][MIN(level + 2, 4)] atIndex:1];
+            [encoder setTexture:_norm[slot][level] atIndex:2];
+            dispatch2D(encoder, _featNorm, _norm[slot][level].width, _norm[slot][level].height);
+        }
+        for (int level = 0; level < 5; level++) {
+            id<MTLTexture> built = _feat[slot][level];
+            _feat[slot][level] = _norm[slot][level];
+            _norm[slot][level] = built;
+        }
+    }
     _featDirty[slot] = NO;
+}
+
+// The features as built, before the lighting pass: the match totals (cut and hold) and the pixels that did not change
+// are judged in them, as without the pass.
+- (id<MTLTexture>)raw:(int)slot level:(int)level {
+    return _featNorm ? _norm[slot][level] : _feat[slot][level];
 }
 
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
@@ -1359,6 +1479,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             [encoder setTexture:prior atIndex:2];
             [encoder setTexture:past atIndex:3];
             [encoder setTexture:dest atIndex:4];
+            [encoder setTexture:[self raw:a level:level] atIndex:5];
+            [encoder setTexture:[self raw:b level:level] atIndex:6];
             [encoder setBytes:&p length:sizeof(p) atIndex:0];
             [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
             [encoder setBuffer:_camera offset:0 atIndex:2];
@@ -1382,6 +1504,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:_feat[b][0] atIndex:1];
         [encoder setTexture:_fields[_scratch[0]] atIndex:2];
         [encoder setTexture:_fields[_scratch[1]] atIndex:4];
+        [encoder setTexture:[self raw:a level:0] atIndex:5];
+        [encoder setTexture:[self raw:b level:0] atIndex:6];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
         dispatch2D(encoder, _refine, _fields[_scratch[1]].width, _fields[_scratch[1]].height);
@@ -1397,6 +1521,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:_selected atIndex:3];
         [encoder setTexture:_held[_heldIndex] atIndex:4];
         [encoder setTexture:_held[_heldIndex ^ 1] atIndex:5];
+        [encoder setTexture:[self raw:a level:0] atIndex:6];
+        [encoder setTexture:[self raw:b level:0] atIndex:7];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         dispatch2D(encoder, _choose, _selected.width, _selected.height);
         if (sharp) {
