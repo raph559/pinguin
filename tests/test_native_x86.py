@@ -808,5 +808,86 @@ class X86Tests(unittest.TestCase):
         # The splash, centred on the whole window, was shown whole.
         self.assertIn((0, (0, 0, 0, 0)), seen)
 
+    def gl32(self, runs):
+        """selftest/glbuf32.c (i386), once with each list of arguments in `runs`, as a 32-bit game draws on the phone:
+        FEX portable with OpenGL through its thunk to zink (lavapipe on the PC) given the guest's KosmicKrisp extensions,
+        Steam Linux Runtime 4 as FEX's root, 16 KiB pages and the processes of a family as the app runs them. Returns
+        what it printed."""
+        from test_native_vk import host_vulkan, install
+        install()
+        work = ROOT / "tmp/pinguin-gl32"
+        work.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["rsync", "-a", "--delete", f"{STEAMRT.parents[2]}/", f"{work / 'rootfs'}/"], check=True)
+        fex = ROOT / "tmp/pinguin-fex"
+        (fex / "usr/bin").mkdir(parents=True, exist_ok=True)
+        for name in ("FEX", "FEXServer"):
+            shutil.copy2(fex / name, fex / "usr/bin" / name)
+        build32("glbuf32.c", work / "glbuf32")
+        (work / "thunks-gl.json").write_bytes(b'{"ThunksDB": {"Vulkan": 1, "GL": 1}}\n')
+        for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+            try:
+                (ROOT / stale).unlink()
+            except FileNotFoundError:
+                pass
+        (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
+        libs = ":".join(["/opt/pinguin/mesa/lib", "/tmp/pinguin-fex/usr/lib", "/opt/pinguin/vk", "/usr/lib/i386-linux-gnu"])
+        script = ("while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 1; done; "
+                  + "".join(f"LD_LIBRARY_PATH={libs} /tmp/pinguin-fex/usr/bin/FEX /tmp/pinguin-gl32/glbuf32 "
+                            + " ".join(arguments) + "; " for arguments in runs)
+                  + "echo gl32-exit=$?; sleep 600")
+        env = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "DISPLAY=:0",
+               "HOME=/home/deck", "FEX_PORTABLE=1", "FEX_ROOTFS=/tmp/pinguin-gl32/rootfs", "FEX_SILENTLOG=0",
+               "FEX_OUTPUTLOG=stderr", "FEX_THUNKCONFIG=/tmp/pinguin-gl32/thunks-gl.json",
+               "FEX_THUNKHOSTLIBS=/tmp/pinguin-fex/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks",
+               "FEX_THUNKGUESTLIBS=/tmp/pinguin-fex/usr/share/fex-emu/GuestThunks",
+               "MESA_LOADER_DRIVER_OVERRIDE=zink", "GALLIUM_DRIVER=zink", "LIBGL_KOPPER_DRI2=1",
+               "LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LIBGL_ALWAYS_SOFTWARE=1", "PINGUIN_VK_DRIVER=kosmickrisp",
+               # Mesa's glthread, on by default here as on the phone (Garry's Mod's "gl0" thread): a glBufferSubData at an
+               # offset becomes a copy from glthread's upload buffer, which zink makes a rename of a busy buffer.
+               "mesa_glthread=true"]
+        tmp = tempfile.mkdtemp(prefix="pinguin-vk-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        session = pinguin_linux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", "640x480", "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+             ["/tmp/pinguin-fex/usr/bin/FEXServer", "-f", "-p", "20"],
+             ["/bin/sh", "-c", script]],
+            env=env, host_libs=ROOT,
+            host_env={**host_vulkan(tmp), **PHONE, "LP_NUM_THREADS": "2", "PINGUIN_NATIVE_FEX_JIT": "native",
+                      "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_FAMILY": "1"})
+        output = []
+        reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
+        reader.start()
+        deadline = time.monotonic() + 600
+        try:
+            while session.poll() is None and time.monotonic() < deadline and b"gl32-exit=" not in b"".join(output):
+                time.sleep(2)
+        finally:
+            session.terminate()
+            session.wait(timeout=30)
+            reader.join(timeout=5)
+            session.stdout.close()
+        return b"".join(output).decode(errors="replace")
+
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(),
+                         "no cached Steam runtime or bundled Mesa")
+    def test_dynamic_buffers_filled_as_togl_does_keep_every_quad(self):
+        # Locks up to 320 bytes are queued by Mesa's threaded context, larger ones copied in at once: into the buffer
+        # when it is idle, else into new storage (tools/mesa/patches/0017) or through a staging copy on the GPU.
+        # Modes (selftest/glbuf32.c): "a" appends across frames and orphans only once full, as a Direct3D 9 dynamic
+        # buffer is, so that the buffer is still read when it is written; "i" draws through a dynamic index buffer; "f"
+        # has a child forked without exec work beside the parent, as a game's browser helpers do.
+        runs = [["120", "72", "8", "-"], ["120", "516", "8", "-"], ["60", "4104", "1", "-"], ["30", "200004", "0", "-"],
+                ["120", "72", "8", "a"], ["120", "516", "8", "a"], ["120", "72", "8", "ai"], ["120", "516", "8", "aif"],
+                ["120", "72", "8", "f"]]
+        said = self.gl32(runs)
+        print("\n" + "\n".join(l for l in said.splitlines() if "glbuf32: " in l or "ZINK: Pinguin" in l))
+        # The index buffer got new storage after it was bound, and zink bound it again (tools/mesa/patches/0025): before,
+        # the draws after it in the batch read its old storage and drew nothing here, large wrong triangles on the phone.
+        self.assertIn("ZINK: Pinguin binds an index buffer again", said, said[-3000:])
+        for frames, lock, flush, modes in runs:
+            self.assertRegex(said, rf"glbuf32: {frames} frames of 60 quads, locks of {lock} bytes, a flush every "
+                                   rf"{flush}, modes \"{modes}\", \d+ orphans, 0 wrong, error 0x0", said[-3000:])
+
 if __name__ == "__main__":
     unittest.main()
