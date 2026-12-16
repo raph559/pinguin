@@ -38,6 +38,7 @@ typedef struct {
     double far;     // the share of the coarse cells that moved 128 pixels or more each way between the two frames
                     // (where build 219's search stopped)
     double peak;    // the largest motion found, in pixels
+    double lit;     // how much the lighting pass applied (0 to 1): the light changed between the two frames
 } FrameGenTotals;
 
 // The size of the buffer the totals are added up in (lastTotals).

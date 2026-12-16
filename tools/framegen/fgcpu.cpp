@@ -85,13 +85,15 @@ static Search levelParams(int level, float cell, float priorCell, float pastCell
     return p;
 }
 
-struct Totals { double cost, motion, far, peak; bool cut, held; };
+struct Totals { double cost, motion, far, peak, lit; bool cut, held; };
 
 struct Gen {
     Setting setting = Quality;
     bool wide = true, hold = true;
     unsigned W = 0, H = 0, cell = 0;
-    Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], output;
+    Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], output, change,
+        lit;
+    unsigned pairs = 0, mixed = 0;
     CameraModel camera{}, cameraZero{};
     int latest = 0, count = 0, past = -1, final_ = 0, coarseOut = 0, scratch[2] = {0, 0}, heldIndex = 0;
     bool heldValid = false, featDirty[2] = {false, false};
@@ -122,6 +124,8 @@ struct Gen {
             coarse32[i] = Texture(feat[0][4].w, feat[0][4].h, Format::RGBA16F);
         }
         mid = Texture(cw, ch, Format::RG16F);
+        change = Texture(feat[0][4].w, feat[0][4].h, Format::R16F);
+        lit = Texture(1, 1, Format::RG16F);
         cell = fieldCell(setting);
         for (int i = 0; i < 3; i++) fields[i] = Texture((width + cell - 1) / cell, (height + cell - 1) / cell, Format::RG16F);
         past = -1;
@@ -132,24 +136,31 @@ struct Gen {
     }
     // The features as built, before the lighting pass (as FrameGenerator's raw:level:).
     Texture *raw(int slot, int level) { return FG_LIGHT ? &norm[slot][level] : &feat[slot][level]; }
+    // The features as built, into feat, or with the lighting pass into norm (raw()), which encodeLight mixes into feat.
     void encodeFeatures(int slot) {
-        Texture *f0 = &feat[slot][0], *fr = &frames[slot];
-        grid(f0->w, f0->h, [&](uint2 gid) { featHalf(fr, f0, gid); });
+        Texture *built = FG_LIGHT ? norm[slot] : feat[slot], *fr = &frames[slot];
+        grid(built[0].w, built[0].h, [&](uint2 gid) { featHalf(fr, &built[0], gid); });
         for (int level = 1; level < 5; level++) {
-            Texture *src = &feat[slot][level - 1], *dst = &feat[slot][level];
+            Texture *src = &built[level - 1], *dst = &built[level];
             grid(dst->w, dst->h, [&](uint2 gid) { featDown(src, dst, gid); });
         }
-#if FG_LIGHT
-        // Each level set against the mean luminance of the level two coarser, into the other pyramid, which then takes
-        // the first's place.
-        for (int level = 0; level < 5; level++) {
-            Texture *src = &feat[slot][level], *mean = &feat[slot][std::min(level + 2, 4)], *dst = &norm[slot][level];
-            grid(dst->w, dst->h, [&](uint2 gid) { featNorm(src, mean, dst, gid); });
-        }
-        for (int level = 0; level < 5; level++) std::swap(feat[slot][level], norm[slot][level]);
-#endif
         featDirty[slot] = false;
     }
+#if FG_LIGHT
+    // As FrameGenerator's encodeLightFor:and:with:, once a pair.
+    void encodeLight(int a, int b) {
+        Texture *ra = &norm[a][4], *rb = &norm[b][4], *ch = &change, *share = &lit;
+        grid(ch->w, ch->h, [&](uint2 gid) { lightChange(ra, rb, ch, gid); });
+        uint *words = reinterpret_cast<uint *>(totals[totalsIndex]);
+        groups(1, 1, 32, 1, [&](uint2, uint2, uint2, uint lane) { lightShare(ch, share, words, lane); });
+        for (int slot : {a, b})
+            for (int level = 0; level < 5; level++) {
+                Texture *src = &norm[slot][level], *mean = &norm[slot][std::min(level + 2, 4)], *dst = &feat[slot][level];
+                grid(dst->w, dst->h, [&](uint2 gid) { featNorm(src, mean, dst, share, gid); });
+            }
+        mixed = pairs;
+    }
+#endif
     void addFrame(const Texture &image) {
         if (unsigned(image.w) != W || unsigned(image.h) != H) {
             reset();
@@ -158,6 +169,7 @@ struct Gen {
         int slot = latest ^ 1;
         frames[slot].px = image.px;
         featDirty[slot] = true;
+        pairs++;
         latest = slot;
         count = std::min(count + 1, 2);
         encodeFeatures(latest);
@@ -179,14 +191,19 @@ struct Gen {
         float verify = sharp ? VerifyCost : 0.0f;
         int propPasses32 = 2, propPasses16 = perf ? 1 : 2;
         float cellf = float(cell);
-        if (featDirty[a]) encodeFeatures(a);
-        if (featDirty[b]) encodeFeatures(b);
-        Texture *pastT = past >= 0 ? &fields[past] : &selected;
         if (stages & Coarse) {
             totalsIndex = encodes++ % 4;
             for (int i = 0; i < 8; i++) totals[totalsIndex][i].v.store(0);
             totals[totalsIndex][4].v.store(coarse_[0].w * coarse_[0].h);
             totals[totalsIndex][5].v.store(hold);
+        }
+        if (featDirty[a]) encodeFeatures(a);
+        if (featDirty[b]) encodeFeatures(b);
+#if FG_LIGHT
+        if (mixed != pairs) encodeLight(a, b);
+#endif
+        Texture *pastT = past >= 0 ? &fields[past] : &selected;
+        if (stages & Coarse) {
             int n = 0;
             for (int i = 0; i < 3 && n < 2; i++)
                 if (i != past) scratch[n++] = i;
@@ -246,8 +263,8 @@ struct Gen {
                 Texture *dest = wideCell ? &mid : &fields[scratch[sharp ? 0 : i]];
                 Texture *fa = &feat[a][level], *fb = &feat[b][level], *pr = prior;
 #if FG_LIGHT
-                Texture *ra = raw(a, level), *rb = raw(b, level);
-                grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, ra, rb, p, t, camera, gid); });
+                Texture *ra = raw(a, level), *rb = raw(b, level), *ch = &lit;
+                grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, ra, rb, ch, p, t, camera, gid); });
 #else
                 grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, p, t, camera, gid); });
 #endif
@@ -267,8 +284,8 @@ struct Gen {
             p.stats = 1;
             Texture *fa = &feat[a][0], *fb = &feat[b][0], *in = &fields[scratch[0]], *out = &fields[scratch[1]];
 #if FG_LIGHT
-            Texture *ra = raw(a, 0), *rb = raw(b, 0);
-            grid(out->w, out->h, [&](uint2 gid) { refine(fa, fb, in, out, ra, rb, p, t, gid); });
+            Texture *ra = raw(a, 0), *rb = raw(b, 0), *ch = &lit;
+            grid(out->w, out->h, [&](uint2 gid) { refine(fa, fb, in, out, ra, rb, ch, p, t, gid); });
 #else
             grid(out->w, out->h, [&](uint2 gid) { refine(fa, fb, in, out, p, t, gid); });
 #endif
@@ -310,6 +327,7 @@ struct Gen {
         r.held = !r.cut && v[5] && r.cost > HoldCost;
         r.far = v[4] ? double(v[3]) / v[4] : 0;
         r.peak = v[7] / 16.0;
+        r.lit = v[6] / 1024.0;
         return r;
     }
 };
@@ -498,12 +516,13 @@ struct Score {
     double count[Regions] = {}, pixels = 0;
     // The motion found against the truth, where both frames see the surface and its texture shows the motion.
     double motion = 0, motionFar = 0, motionCount = 0;
+    double light = 0;  // the share of the picture the lighting pass applied to (its mean weight)
     int frames = 0, held = 0, cut = 0;
     void add(const Score &o) {
         for (int r = 0; r < Regions; r++)
             made[r] += o.made[r], again[r] += o.again[r], mixed[r] += o.mixed[r], known[r] += o.known[r],
             count[r] += o.count[r];
-        pixels += o.pixels, motion += o.motion, motionFar += o.motionFar, motionCount += o.motionCount;
+        pixels += o.pixels, motion += o.motion, motionFar += o.motionFar, motionCount += o.motionCount, light += o.light;
         frames += o.frames, held += o.held, cut += o.cut;
     }
 };
@@ -612,8 +631,9 @@ static void printScore(const char *scene, const char *setting, const Score &s, d
         printf("%s %s %.2f (repeat %.2f, blend %.2f, known motion %.2f) %.1f%%", r ? ";" : "", RegionNames[r], s.made[r] / k,
                s.again[r] / k, s.mixed[r] / k, s.known[r] / k, 100.0 * s.count[r] / std::max(s.pixels, 1.0));
     }
-    printf("; motion off by %.2f px where it shows, %.1f%% by 2 px or more; %d frames, %d held, %d cut",
-           s.motion / std::max(s.motionCount, 1.0), 100.0 * s.motionFar / std::max(s.motionCount, 1.0), s.frames, s.held, s.cut);
+    printf("; motion off by %.2f px where it shows, %.1f%% by 2 px or more; %d frames, %d held, %d cut, lighting pass on "
+           "%.0f%%", s.motion / std::max(s.motionCount, 1.0), 100.0 * s.motionFar / std::max(s.motionCount, 1.0), s.frames,
+           s.held, s.cut, 100.0 * s.light / std::max(s.frames, 1));
     if (renderS >= 0) printf("; drawn in %.1f s, made in %.1f s", renderS, generateS);
     printf("\n");
     fflush(stdout);
@@ -660,6 +680,8 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
             Score s = scoreFrame(gen->output, gen->selected, prev, mid, next, truth, in);
             Totals t = gen->lastTotals();
             s.held = t.held, s.cut = t.cut;
+            if (FG_LIGHT) s.light = gen->lit.px[0];
+            if (FG_LIGHT && getenv("FGCPU_LIGHT")) fprintf(stderr, "%s %d: light %.2f, gain %.4f\n", name.c_str(), k, gen->lit.px[0], gen->lit.px[1]);
             total.add(s);
             if (!dump.empty()) {
                 std::string base = dump + "/" + name + "-" + std::to_string(k);
