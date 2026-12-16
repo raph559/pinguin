@@ -4,13 +4,17 @@
 //   fgcpu [--setting quality|balanced|performance|199|201] [--no-wide] [--no-hold] [--at 0.5] [--fields] --out PREFIX
 //         a.ppm b.ppm...
 //   fgcpu --check WxH|picture.ppm
+//   fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold] [--dump DIR]
 //
 // From the second frame on, the frame at `at` between each frame and the one before is made and written to
 // PREFIX-<n>.ppm, with the search's totals on standard output; with --fields, the motion compose used too
-// (PREFIX-<n>.field). --check runs the app's check (FrameGenerator's checkWithQueue, without the timing).
+// (PREFIX-<n>.field). --check runs the app's check (FrameGenerator's checkWithQueue, without the timing). --bench draws
+// scenes.h's scenes (1280x720, 13 frames by default) and measures each frame made between two game frames against the
+// true one, from the K-th made frame on (3), by region; --dump writes the made, true and error pictures as PNGs.
 #include "msl_shim.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -18,12 +22,14 @@
 #include <vector>
 
 #include "framegen.inc"
+#include "scenes.h"
 
 using namespace msl;
 
+// Host threads for a grid and for drawing the bench's scenes: 2, or FGCPU_THREADS (the PC is shared with other work).
 static unsigned workers() {
     const char *v = getenv("FGCPU_THREADS");
-    return v ? std::max(1, atoi(v)) : 4;
+    return v ? std::max(1, atoi(v)) : 2;
 }
 
 // Every thread of a grid, rows split among a few host threads.
@@ -42,7 +48,7 @@ template <class F> static void grid(unsigned w, unsigned h, F f) {
 template <class F> static void groups(unsigned gx, unsigned gy, unsigned tx, unsigned ty, F f) {
     for (unsigned by = 0; by < gy; by++)
         for (unsigned bx = 0; bx < gx; bx++) {
-            std::barrier<> bar(tx * ty);
+            Barrier bar(int(tx * ty));
             Group g;
             g.barrier = &bar;
             g.size = int(tx * ty);
@@ -419,6 +425,294 @@ static void check(Texture &picture) {
     }
 }
 
+// ---- The bench: made-up 3D scenes with their truth (scenes.h) ----
+
+// A PNG of 8-bit RGB rows, uncompressed (stored deflate blocks), to look at.
+static void writePNG(const std::string &path, int w, int h, const std::vector<uint8_t> &rgb) {
+    auto crc = [](const uint8_t *p, size_t n, uint32_t c) {
+        static uint32_t table[256];
+        if (!table[1])
+            for (uint32_t i = 0; i < 256; i++) {
+                uint32_t v = i;
+                for (int k = 0; k < 8; k++) v = v & 1 ? 0xedb88320u ^ (v >> 1) : v >> 1;
+                table[i] = v;
+            }
+        for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xff] ^ (c >> 8);
+        return c;
+    };
+    std::vector<uint8_t> raw;
+    for (int y = 0; y < h; y++) {
+        raw.push_back(0);
+        raw.insert(raw.end(), rgb.begin() + size_t(y) * w * 3, rgb.begin() + size_t(y + 1) * w * 3);
+    }
+    std::vector<uint8_t> z = {0x78, 0x01};
+    uint32_t s1 = 1, s2 = 0;
+    for (uint8_t b : raw) s1 = (s1 + b) % 65521, s2 = (s2 + s1) % 65521;
+    for (size_t at = 0; at < raw.size(); at += 65535) {
+        size_t n = std::min<size_t>(65535, raw.size() - at);
+        z.push_back(at + n == raw.size());
+        z.push_back(uint8_t(n)), z.push_back(uint8_t(n >> 8)), z.push_back(uint8_t(~n)), z.push_back(uint8_t(~n >> 8));
+        z.insert(z.end(), raw.begin() + at, raw.begin() + at + n);
+    }
+    uint32_t adler = (s2 << 16) | s1;
+    for (int k = 3; k >= 0; k--) z.push_back(uint8_t(adler >> (k * 8)));
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) return;
+    auto chunk = [&](const char *type, const std::vector<uint8_t> &data) {
+        uint8_t len[4] = {uint8_t(data.size() >> 24), uint8_t(data.size() >> 16), uint8_t(data.size() >> 8), uint8_t(data.size())};
+        fwrite(len, 1, 4, f);
+        fwrite(type, 1, 4, f);
+        if (!data.empty()) fwrite(data.data(), 1, data.size(), f);
+        uint32_t c = crc(reinterpret_cast<const uint8_t *>(type), 4, 0xffffffffu);
+        c = crc(data.data(), data.size(), c) ^ 0xffffffffu;
+        uint8_t cb[4] = {uint8_t(c >> 24), uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c)};
+        fwrite(cb, 1, 4, f);
+    };
+    fwrite("\x89PNG\r\n\x1a\n", 1, 8, f);
+    std::vector<uint8_t> ihdr = {uint8_t(w >> 24), uint8_t(w >> 16), uint8_t(w >> 8), uint8_t(w), uint8_t(h >> 24),
+                                 uint8_t(h >> 16), uint8_t(h >> 8), uint8_t(h), 8, 2, 0, 0, 0};
+    chunk("IHDR", ihdr);
+    chunk("IDAT", z);
+    chunk("IEND", {});
+    fclose(f);
+}
+
+static Texture textureOf(const bench::Frame &f) {
+    Texture t(f.w, f.h, Format::BGRA8);
+    for (size_t i = 0; i < size_t(f.w) * f.h; i++)
+        for (int c = 0; c < 3; c++) t.px[i * 4 + c] = f.rgb[i * 3 + c] / 255.0f;
+    return t;
+}
+
+// Where the bench measures: each pixel of the true frame in any of these.
+enum Area { RAll, REdges, RUncovered, RFoliage, RFar, RHud, ROverlay, RFlame, Regions };
+// far: moved more than 256 pixels between the two frames (the wide search's reach); hud: drawn over the scene as it is
+// (text, a bar, a crosshair); overlay: over it, but see-through (a map, shadows and outlines).
+static const char *const RegionNames[Regions] = {"all", "edges", "uncovered", "foliage", "far", "hud", "overlay", "flame"};
+
+struct Score {
+    // The made frame's error, and for comparison repeating the later frame, blending the two, and the frame made from
+    // them with the true motion (`known`: what exact motion and visibility can reach; near 0 but for resampling, light
+    // that changes and the flame; taken at each pixel's centre, so an anti-aliased pixel at an edge counts as one surface).
+    double made[Regions] = {}, again[Regions] = {}, mixed[Regions] = {}, known[Regions] = {};
+    double count[Regions] = {}, pixels = 0;
+    // The motion found against the truth, where both frames see the surface and its texture shows the motion.
+    double motion = 0, motionFar = 0, motionCount = 0;
+    int frames = 0, held = 0, cut = 0;
+    void add(const Score &o) {
+        for (int r = 0; r < Regions; r++)
+            made[r] += o.made[r], again[r] += o.again[r], mixed[r] += o.mixed[r], known[r] += o.known[r],
+            count[r] += o.count[r];
+        pixels += o.pixels, motion += o.motion, motionFar += o.motionFar, motionCount += o.motionCount;
+        frames += o.frames, held += o.held, cut += o.cut;
+    }
+};
+
+// The regions each pixel of the true frame `mid` is in (bit r for Region r).
+static std::vector<uint8_t> regionsOf(const bench::Frame &mid, const bench::Truth &t) {
+    int w = mid.w, h = mid.h;
+    std::vector<uint8_t> in(size_t(w) * h, 0);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            size_t i = size_t(y) * w + x;
+            uint8_t fl = mid.flags[i], bits = 1 << RAll;
+            if (fl & (bench::HudOpaque | bench::HudTranslucent)) {
+                in[i] = bits | 1 << (fl & bench::HudOpaque ? RHud : ROverlay);
+                continue;
+            }
+            if (fl & bench::Effect) bits |= 1 << RFlame;
+            if (fl & bench::Foliage) bits |= 1 << RFoliage;
+            if (t.seen[i] != 3) bits |= 1 << RUncovered;
+            if (std::hypot(t.cx[i] - t.ax[i], t.cy[i] - t.ay[i]) > 256.0f) bits |= 1 << RFar;
+            // Within 2 pixels of something else that moves differently (by 1.5 pixels or more between the two frames).
+            float mx = t.cx[i] - t.ax[i], my = t.cy[i] - t.ay[i];
+            for (int dy = -2; dy <= 2 && !(bits & 1 << REdges); dy++)
+                for (int dx = -2; dx <= 2; dx++) {
+                    int qx = x + dx, qy = y + dy;
+                    if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+                    size_t q = size_t(qy) * w + qx;
+                    if (mid.id[q] == mid.id[i] || (mid.flags[q] & (bench::HudOpaque | bench::HudTranslucent))) continue;
+                    if (std::fabs(t.cx[q] - t.ax[q] - mx) + std::fabs(t.cy[q] - t.ay[q] - my) >= 1.5f) {
+                        bits |= 1 << REdges;
+                        break;
+                    }
+                }
+            in[i] = bits;
+        }
+    return in;
+}
+
+// A frame's colour at (sx, sy) in pixel units, filtered bilinearly (clamped to the edge) from the texels that show the
+// surface at depth z: next to what hides it, the texels of what hides it are left out (all four when none shows it).
+static void sampleAt(const bench::Frame &f, float sx, float sy, float z, double out[3]) {
+    float u = sx - 0.5f, v = sy - 0.5f;
+    int x0 = int(std::floor(u)), y0 = int(std::floor(v));
+    float fx = u - float(x0), fy = v - float(y0);
+    double w[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy}, kept = 0;
+    size_t at[4];
+    for (int k = 0; k < 4; k++) {
+        int x = std::clamp(x0 + (k & 1), 0, f.w - 1), y = std::clamp(y0 + (k >> 1), 0, f.h - 1);
+        at[k] = size_t(y) * f.w + x;
+        kept += bench::sameSurface(f, at[k], z) ? w[k] : 0;
+    }
+    for (int c = 0; c < 3; c++) out[c] = 0;
+    for (int k = 0; k < 4; k++) {
+        double weight = kept > 1e-3 ? (bench::sameSurface(f, at[k], z) ? w[k] / kept : 0) : w[k];
+        for (int c = 0; c < 3; c++) out[c] += weight * f.rgb[at[k] * 3 + c];
+    }
+}
+
+static Score scoreFrame(const Texture &made, const Texture &selected, const bench::Frame &a, const bench::Frame &mid,
+                        const bench::Frame &c, const bench::Truth &t, const std::vector<uint8_t> &in) {
+    Score s;
+    s.frames = 1;
+    size_t n = size_t(mid.w) * mid.h;
+    s.pixels = double(n);
+    for (size_t i = 0; i < n; i++) {
+        int x = int(i % size_t(mid.w)), y = int(i / size_t(mid.w));
+        // The frame made from the true motion: both frames' colours where both see the surface, else the one that does.
+        double fromA[3], fromC[3];
+        sampleAt(a, t.ax[i], t.ay[i], t.za[i], fromA);
+        sampleAt(c, t.cx[i], t.cy[i], t.zc[i], fromC);
+        double em = 0, ea = 0, eb = 0, ek = 0;
+        for (int k = 0; k < 3; k++) {
+            double truth = mid.rgb[i * 3 + k], ca = a.rgb[i * 3 + k], cc = c.rgb[i * 3 + k];
+            double known = t.seen[i] == 3 ? 0.5 * (fromA[k] + fromC[k]) : t.seen[i] == 1 ? fromA[k]
+                         : t.seen[i] == 2 ? fromC[k] : 0.5 * (ca + cc);
+            em += std::fabs(made.px[i * 4 + k] * 255.0 - truth);
+            ea += std::fabs(cc - truth);
+            eb += std::fabs(0.5 * (ca + cc) - truth);
+            ek += std::fabs(known - truth);
+        }
+        for (int r = 0; r < Regions; r++)
+            if (in[i] & 1 << r)
+                s.made[r] += em / 3, s.again[r] += ea / 3, s.mixed[r] += eb / 3, s.known[r] += ek / 3, s.count[r] += 1;
+        // Where the texture changes within 2 pixels, a motion 2 pixels wrong shows.
+        bool shows = false;
+        const int around[4][2] = {{-2, 0}, {2, 0}, {0, -2}, {0, 2}};
+        for (auto &o : around) {
+            int qx = std::clamp(x + o[0], 0, mid.w - 1), qy = std::clamp(y + o[1], 0, mid.h - 1);
+            for (int k = 0; k < 3; k++)
+                shows |= std::abs(int(mid.rgb[(size_t(qy) * mid.w + qx) * 3 + k]) - int(mid.rgb[i * 3 + k])) >= 12;
+        }
+        if (shows && t.seen[i] == 3 && !(in[i] & (1 << RHud | 1 << ROverlay | 1 << RFlame))) {
+            const float *d = selected.at(std::min(x / 2, selected.w - 1), std::min(y / 2, selected.h - 1));
+            double ex = 2.0 * d[0] - (t.cx[i] - t.ax[i]), ey = 2.0 * d[1] - (t.cy[i] - t.ay[i]);
+            double e = std::sqrt(ex * ex + ey * ey);
+            s.motion += e, s.motionFar += e >= 2.0, s.motionCount += 1;
+        }
+    }
+    return s;
+}
+
+static void printScore(const char *scene, const char *setting, const Score &s, double renderS, double generateS) {
+    printf("bench %s %s:", scene, setting);
+    for (int r = 0; r < Regions; r++) {
+        double k = std::max(s.count[r], 1.0);
+        printf("%s %s %.2f (repeat %.2f, blend %.2f, known motion %.2f) %.1f%%", r ? ";" : "", RegionNames[r], s.made[r] / k,
+               s.again[r] / k, s.mixed[r] / k, s.known[r] / k, 100.0 * s.count[r] / std::max(s.pixels, 1.0));
+    }
+    printf("; motion off by %.2f px where it shows, %.1f%% by 2 px or more; %d frames, %d held, %d cut",
+           s.motion / std::max(s.motionCount, 1.0), 100.0 * s.motionFar / std::max(s.motionCount, 1.0), s.frames, s.held, s.cut);
+    if (renderS >= 0) printf("; drawn in %.1f s, made in %.1f s", renderS, generateS);
+    printf("\n");
+    fflush(stdout);
+}
+
+static double now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Each scene drawn frame by frame: the generator gets the game's frames (0, 2, 4...), makes each frame halfway, and the
+// made frame is measured against the true one between, from the `warm`-th made frame on (the first are made cold).
+static Score benchScene(const std::string &name, int w, int h, Setting setting, const char *settingName, bool wide,
+                        bool hold, int frames, int warm, const std::string &dump) {
+    bench::Scene scene = bench::makeScene(name);
+    if (scene.name.empty()) {
+        fprintf(stderr, "fgcpu: no scene %s\n", name.c_str());
+        exit(1);
+    }
+    bench::Renderer r(scene, w, h);
+    r.threads = workers();
+    Gen *gen = new Gen;
+    gen->setting = setting;
+    gen->wide = wide;
+    gen->hold = hold;
+    double renderS = 0, generateS = 0, t0 = now();
+    bench::Frame prev = r.render(0);
+    renderS += now() - t0;
+    t0 = now();
+    gen->addFrame(textureOf(prev));
+    generateS += now() - t0;
+    Score total;
+    for (int k = 1; k + 1 < frames; k += 2) {
+        t0 = now();
+        bench::Frame mid = r.render(float(k)), next = r.render(float(k + 1));
+        bench::Truth truth = bench::truthOf(r, mid, prev, next);
+        renderS += now() - t0;
+        t0 = now();
+        gen->addFrame(textureOf(next));
+        gen->encode(All, 0.5f);
+        generateS += now() - t0;
+        int made = (k + 1) / 2;
+        if (made >= warm) {
+            std::vector<uint8_t> in = regionsOf(mid, truth);
+            Score s = scoreFrame(gen->output, gen->selected, prev, mid, next, truth, in);
+            Totals t = gen->lastTotals();
+            s.held = t.held, s.cut = t.cut;
+            total.add(s);
+            if (!dump.empty()) {
+                std::string base = dump + "/" + name + "-" + std::to_string(k);
+                std::vector<uint8_t> rgb(size_t(w) * h * 3), err(rgb.size()), map(rgb.size());
+                for (size_t i = 0; i < size_t(w) * h; i++) {
+                    double e = 0;
+                    for (int c = 0; c < 3; c++) {
+                        rgb[i * 3 + c] = uint8_t(std::lround(std::fmin(std::fmax(gen->output.px[i * 4 + c], 0.0f), 1.0f) * 255.0f));
+                        e += std::fabs(double(rgb[i * 3 + c]) - mid.rgb[i * 3 + c]);
+                    }
+                    uint8_t v = uint8_t(std::min(255.0, e * 2.0));
+                    err[i * 3] = err[i * 3 + 1] = err[i * 3 + 2] = v;
+                    // Regions: edges red, uncovered blue, foliage green, HUD and overlay yellow, flame orange, the rest the true frame
+                    // dimmed.
+                    uint8_t b = in[i];
+                    int col[3] = {mid.rgb[i * 3] / 4, mid.rgb[i * 3 + 1] / 4, mid.rgb[i * 3 + 2] / 4};
+                    if (b & 1 << RFoliage) col[1] = 200;
+                    if (b & 1 << RUncovered) col[2] = 255;
+                    if (b & 1 << REdges) col[0] = 255;
+                    if (b & (1 << RHud | 1 << ROverlay)) col[0] = col[1] = 230, col[2] = 0;
+                    if (b & 1 << RFlame) col[0] = 255, col[1] = 140, col[2] = 0;
+                    for (int c = 0; c < 3; c++) map[i * 3 + c] = uint8_t(col[c]);
+                }
+                // The error of the frame made from the true motion (scoreFrame's `known`).
+                std::vector<uint8_t> known(rgb.size());
+                for (size_t i = 0; i < size_t(w) * h; i++) {
+                    double fa[3], fc[3], e = 0;
+                    sampleAt(prev, truth.ax[i], truth.ay[i], truth.za[i], fa);
+                    sampleAt(next, truth.cx[i], truth.cy[i], truth.zc[i], fc);
+                    for (int c = 0; c < 3; c++) {
+                        double k = truth.seen[i] == 3 ? 0.5 * (fa[c] + fc[c]) : truth.seen[i] == 1 ? fa[c]
+                                 : truth.seen[i] == 2 ? fc[c] : 0.5 * (prev.rgb[i * 3 + c] + next.rgb[i * 3 + c]);
+                        e += std::fabs(k - mid.rgb[i * 3 + c]);
+                    }
+                    uint8_t v = uint8_t(std::min(255.0, e * 2.0));
+                    known[i * 3] = v, known[i * 3 + 1] = truth.seen[i] == 3 ? v : 0, known[i * 3 + 2] = truth.seen[i] == 0 ? 255 : v;
+                }
+                writePNG(base + "-known.png", w, h, known);
+                writePNG(base + "-" + settingName + "-made.png", w, h, rgb);
+                writePNG(base + "-" + settingName + "-error.png", w, h, err);
+                writePNG(base + "-truth.png", w, h, mid.rgb);
+                writePNG(base + "-regions.png", w, h, map);
+                writePNG(base + "-0-earlier.png", w, h, prev.rgb);
+                writePNG(base + "-2-later.png", w, h, next.rgb);
+            }
+        }
+        prev = std::move(next);
+    }
+    delete gen;
+    printScore(name.c_str(), settingName, total, renderS, generateS);
+    return total;
+}
+
 int main(int argc, char **argv) {
     Gen *gen = new Gen;
     float at = 0.5f;
@@ -427,6 +721,42 @@ int main(int argc, char **argv) {
     std::vector<const char *> inputs;
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
+        if (arg == "--bench") {
+            // fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold]
+            //               [--dump DIR]
+            int w = 1280, h = 720, frames = 13, warm = 3;
+            std::string list, dump, settingName = "quality";
+            Setting setting = Quality;
+            bool wide = true, hold = true;
+            for (i++; i < argc; i++) {
+                std::string a = argv[i];
+                if (a == "--size" && i + 1 < argc) sscanf(argv[++i], "%dx%d", &w, &h);
+                else if (a == "--frames" && i + 1 < argc) frames = atoi(argv[++i]);
+                else if (a == "--warm" && i + 1 < argc) warm = atoi(argv[++i]);
+                else if (a == "--scenes" && i + 1 < argc) list = argv[++i];
+                else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
+                else if (a == "--no-wide") wide = false;
+                else if (a == "--no-hold") hold = false;
+                else if (a == "--setting" && i + 1 < argc) {
+                    settingName = argv[++i];
+                    setting = settingName == "balanced" ? Balanced : settingName == "performance" ? Performance
+                            : settingName == "199" ? S199 : settingName == "201" ? S201 : Quality;
+                }
+            }
+            std::vector<std::string> names;
+            if (list.empty()) names.assign(std::begin(bench::SceneNames), std::end(bench::SceneNames));
+            for (size_t at2 = 0; !list.empty() && at2 <= list.size();) {
+                size_t end = list.find(',', at2);
+                if (end == std::string::npos) end = list.size();
+                names.push_back(list.substr(at2, end - at2));
+                at2 = end + 1;
+            }
+            Score all;
+            for (const std::string &name : names)
+                all.add(benchScene(name, w, h, setting, settingName.c_str(), wide, hold, frames, warm, dump));
+            printScore("scenes", settingName.c_str(), all, -1, -1);
+            return 0;
+        }
         if (arg == "--check" && i + 1 < argc) {
             // A picture, or WxH for pictureTexture's made-up blocks (the app's check without a saved frame).
             Texture picture;

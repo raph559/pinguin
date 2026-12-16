@@ -11,6 +11,7 @@ when that does not compile on a device). The source is also compiled both ways b
 iOS target when it is installed (Metal Developer Tools for Windows, used from WSL; PINGUIN_METAL names it elsewhere): the
 app compiles its shaders when it starts, so a mistake would otherwise first show on a device, as frame generation off.
 Run it by hand after changing FrameGen.m (clang++ with C++20); PINGUIN_FRAMEGEN_SOURCE tries another FrameGen.m."""
+import json
 import os
 import re
 import shutil
@@ -101,6 +102,68 @@ class FrameGenCpuTests(unittest.TestCase):
 
     def test_without_the_lighting_pass_as_before(self):
         self.check(0, 0.4)
+
+
+BENCH = re.compile(r"bench (\w+) (\w+): (.*?); motion off by ([\d.]+) px")
+REGION = re.compile(r"(\w+) ([\d.]+) \(repeat ([\d.]+), blend ([\d.]+), known motion [\d.]+\) ([\d.]+)%")
+REFERENCE = HERE / "fixtures/framegen_bench.json"
+
+
+@unittest.skipUnless(CXX, "no clang++")
+class FrameGenBenchTests(unittest.TestCase):
+    """The bench (fgcpu --bench, tools/framegen/scenes.h): made-up 3D scenes drawn with their exact depth and motion,
+    the generator given frames n-1 and n+1 and its frame measured against the true frame n, in the whole picture and
+    where generation goes wrong (edges of what moves, what one frame does not show, foliage, motion past 256 pixels, the
+    HUD, a torch's flame), beside repeating the later frame, blending the two, and the frame made with the true motion.
+    Each scene and region must stay within 5% (+0.1) of what tests/fixtures/framegen_bench.json recorded, so a change
+    that helps one case cannot quietly hurt another; PINGUIN_FRAMEGEN_BENCH_RECORD=1 writes the file again from this run
+    (after a change that improves it). Quality only, with and without the lighting pass: 2 to 3 minutes each."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = Path(tempfile.mkdtemp(prefix="framegen-bench-"))
+        cls.found = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+        if os.environ.get("PINGUIN_FRAMEGEN_BENCH_RECORD") and cls.found:
+            recorded = json.loads(REFERENCE.read_text()) if REFERENCE.exists() else {}
+            recorded.update(cls.found)
+            REFERENCE.write_text(json.dumps(recorded, indent=1, sort_keys=True) + "\n")
+
+    def bench(self, light):
+        fgcpu = build(self.dir, light)
+        said = subprocess.run([str(fgcpu), "--bench", "--setting", "quality"], capture_output=True, text=True,
+                              timeout=1800).stdout
+        scenes = {}
+        for scene, _, regions, _ in BENCH.findall(said):
+            if scene != "scenes":
+                scenes[scene] = {name: (float(made), float(again), float(mixed), float(share))
+                                 for name, made, again, mixed, share in REGION.findall(regions)}
+        self.assertEqual(len(scenes), 7, said)
+        key = f"light {light}"
+        self.found[key] = {scene: {name: v[0] for name, v in regions.items() if v[3] >= 0.2}
+                           for scene, regions in scenes.items()}
+        if os.environ.get("PINGUIN_FRAMEGEN_BENCH_RECORD"):
+            return
+        reference = json.loads(REFERENCE.read_text())[key]
+        for scene, regions in scenes.items():
+            for name, (made, again, mixed, share) in regions.items():
+                if share < 0.2:
+                    continue  # too few pixels to compare
+                with self.subTest(scene=scene, region=name):
+                    self.assertLessEqual(made, reference[scene][name] * 1.05 + 0.1, said)
+            # The whole picture better than repeating or blending the frames.
+            with self.subTest(scene=scene, region="all"):
+                made, again, mixed, _ = regions["all"]
+                self.assertLess(made, min(again, mixed))
+
+    def test_the_scenes_with_the_lighting_pass(self):
+        self.bench(1)
+
+    def test_the_scenes_without_it(self):
+        self.bench(0)
 
 
 if __name__ == "__main__":

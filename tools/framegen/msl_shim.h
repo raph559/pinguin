@@ -4,10 +4,11 @@
 // group that runs at a time, and its barriers and the SIMD-group reductions wait for all of them.
 #pragma once
 #include <atomic>
-#include <barrier>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <type_traits>
 #include <vector>
 
@@ -286,9 +287,34 @@ inline uint atomic_fetch_max_explicit(atomic_uint *a, uint v, memory_order_value
     return old;
 }
 
-// One threadgroup at a time runs as host threads; these wait for all of them.
+// One threadgroup at a time runs as host threads; these wait for all of them. The wait sleeps (std::barrier spins first,
+// and 64 threads spinning at each barrier took every core of the PC).
+struct Barrier {
+    std::mutex lock;
+    std::condition_variable woken;
+    int count, waiting = 0;
+    unsigned round = 0;
+    explicit Barrier(int n) : count(n) {}
+    void arrive_and_wait() {
+        std::unique_lock<std::mutex> l(lock);
+        unsigned mine = round;
+        if (++waiting == count) {
+            waiting = 0, round++;
+            woken.notify_all();
+        } else {
+            woken.wait(l, [&] { return round != mine; });
+        }
+    }
+    void arrive_and_drop() {
+        std::unique_lock<std::mutex> l(lock);
+        if (--count > 0 && waiting == count) {
+            waiting = 0, round++;
+            woken.notify_all();
+        }
+    }
+};
 struct Group {
-    std::barrier<> *barrier = nullptr;
+    Barrier *barrier = nullptr;
     int size = 0;
     float slots[1024];
 };
