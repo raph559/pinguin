@@ -27,7 +27,8 @@ int pinguin_poll_file(struct pinguin_proc *p, int fd, short events, bool *bad);
 bool pinguin_fd_guest_only(struct pinguin_proc *p, int fd);
 long pinguin_wait_readable(struct pinguin_file *f);
 int pinguin_fd_host_pollable(struct pinguin_proc *p, int fd);
-void pinguin_poll_pause(struct pollfd *host, int count, bool *woke);
+void pinguin_poll_pause(struct pollfd *host, int count, bool *woke, int ms);
+int pinguin_poll_slice_ms(pinguin_ctx *ctx, bool host_only, int64_t deadline_ns);
 
 // ---- eventfd: a counter in the layer. The file's host fd is the read end of a notifier pair that holds one byte
 // while the counter is nonzero, so poll, epoll and blocking waits treat it like any host fd. ----
@@ -301,9 +302,10 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
         pinguin_file_unref(f);
         return -PINGUIN_ENOMEM;
     }
+    int64_t deadline = timeout_ms < 0 ? -1 : (int64_t)start.tv_sec * 1000000000 + start.tv_nsec + timeout_ms * 1000000;
     for (;;) {
         int n = 0;
-        bool guest_only = true;
+        bool guest_only = true, host_only = true;
         struct pollfd host[64];
         int nhost = 0;
         pthread_mutex_lock(&e->lock);
@@ -348,6 +350,7 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
             } else if (!n) {
                 if (!(tf->kind == PINGUIN_FILE_PIPE_READ || tf->kind == PINGUIN_FILE_PIPE_WRITE || tf->fifo_end))
                     guest_only = false;
+                if (!(nhost < 64 && tf->kind == PINGUIN_FILE_HOST && tf->host_fd >= 0)) host_only = false;
                 if (nhost < 64 && tf->kind == PINGUIN_FILE_HOST && tf->host_fd >= 0) {
                     short hmask = want;
                     bool skip = false;
@@ -369,7 +372,7 @@ static long epoll_wait_until(pinguin_ctx *ctx, int epfd, struct linux_epoll_even
         int r = pinguin_poll_check(ctx, timeout_ms >= 0, guest_only, &tried, epoll_readers, e);
         if (r > 0) continue;
         if (r) { result = r; break; }
-        pinguin_poll_pause(host, nhost, &woke);
+        pinguin_poll_pause(host, nhost, &woke, pinguin_poll_slice_ms(ctx, host_only && nhost, deadline));
     }
     pinguin_file_unref(f);
     pinguin_family_hold(ctx->thread);

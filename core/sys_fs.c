@@ -1193,19 +1193,38 @@ int pinguin_fd_host_pollable(struct pinguin_proc *p, int fd) {
     return host;
 }
 
-// One pause of a polling wait: up to 2 ms, ended early when one of the host fds becomes ready, so a socket that
-// drains or fills is served at once instead of on the next 2 ms tick (a frame over the X or RFB socket takes
-// dozens of these waits). In-layer pipes and signals are checked again after each pause. After a wake-up that the
-// caller did not count as ready (a hang-up it did not ask for, say), the next pause is a plain sleep, so a host fd
-// stuck in that state cannot turn the wait into a spin.
-void pinguin_poll_pause(struct pollfd *host, int count, bool *woke) {
+// One pause of a polling wait: up to `ms` (pinguin_poll_slice_ms), ended early when one of the host fds becomes ready,
+// so a socket that drains or fills is served at once instead of on the next tick (a frame over the X or RFB socket
+// takes dozens of these waits). In-layer pipes and signals are checked again after each pause. After a wake-up that
+// the caller did not count as ready (a hang-up it did not ask for, say), the next pause is a plain sleep of 2 ms, so a
+// host fd stuck in that state cannot turn the wait into a spin.
+void pinguin_poll_pause(struct pollfd *host, int count, bool *woke, int ms) {
     if (count > 0 && !*woke) {
-        *woke = poll(host, (nfds_t)count, 2) > 0;
+        *woke = poll(host, (nfds_t)count, ms) > 0;
         return;
     }
     *woke = false;
     struct timespec pause = {0, 2 * 1000 * 1000};
     nanosleep(&pause, NULL);
+}
+
+// The longest pause of a polling wait (pinguin_poll_pause). What else than its host fds can end the wait (the layer's
+// own pipes and objects, a fork's turns, a signal, a fork stopping the process's threads) is checked between pauses.
+// Waiting on host fds alone, outside a fork's turns, a pause lasts up to 50 ms, as a futex wait's slices do, so a
+// signal or a fork waits no longer than it can already: a thread blocked in poll then wakes 20 times a second instead
+// of 500 (an idle X session, its server, window manager and client: 1390 wakeups a second). Otherwise 2 ms. Never past
+// the wait's deadline (deadline_ns, CLOCK_MONOTONIC; -1 for none).
+int pinguin_poll_slice_ms(pinguin_ctx *ctx, bool host_only, int64_t deadline_ns) {
+    struct pinguin_thread *t = ctx->thread;
+    if (!host_only || t->in_fork_turn || t->proc->fork_turn || pinguin_proc_borrows_parent(t->proc)) return 2;
+    int ms = 50;
+    if (deadline_ns >= 0) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t left = (deadline_ns - ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec) + 999999) / 1000000;
+        if (left < ms) ms = left < 1 ? 1 : (int)left;
+    }
+    return ms;
 }
 
 struct linux_pollfd { int32_t fd; int16_t events, revents; };
@@ -1267,9 +1286,11 @@ SYS(ppoll) {
     for (uint64_t i = 0; i < a1; i++) if (fds[i].fd >= 0 && !pinguin_fd_guest_only(p, fds[i].fd)) guest_only = false;
     struct pollfd host[64];
     int nhost = 0;
+    bool host_only = a1 <= 64;
     for (uint64_t i = 0; i < a1 && nhost < 64; i++) {
         int h = fds[i].fd >= 0 ? pinguin_fd_host_pollable(p, fds[i].fd) : -1;
         if (h >= 0) host[nhost++] = (struct pollfd){h, (short)(fds[i].events & (POLLIN | POLLOUT | POLLPRI)), 0};
+        else if (fds[i].fd >= 0) host_only = false;
     }
     // The wait works on a copy of the guest's array: its threads give the guest's memory up while they wait.
     struct linux_pollfd few[16], *mine = a1 <= 16 ? few : malloc(a1 * sizeof(*mine));
@@ -1305,7 +1326,7 @@ SYS(ppoll) {
             result = r;
             break;
         }
-        pinguin_poll_pause(host, nhost, &woke);
+        pinguin_poll_pause(host, nhost, &woke, pinguin_poll_slice_ms(ctx, host_only && nhost, deadline));
     }
     pinguin_family_hold(ctx->thread);
     if (result >= 0)
@@ -1345,10 +1366,13 @@ SYS(pselect6) {
     size_t bytes = (size_t)(n < 0 ? 0 : n > 1024 ? 1024 : n + 7) / 8;
     struct pollfd host[64];
     int nhost = 0;
-    for (int i = 0; i < n && i < 1024 && nhost < 64; i++) {
+    bool host_only = true;
+    for (int i = 0; i < n && i < 1024; i++) {
         bool wi = want_in[i / 64] >> (i % 64) & 1, wo = want_out[i / 64] >> (i % 64) & 1;
-        int h = wi || wo ? pinguin_fd_host_pollable(p, i) : -1;
+        if (!wi && !wo) continue;
+        int h = nhost < 64 ? pinguin_fd_host_pollable(p, i) : -1;
         if (h >= 0) host[nhost++] = (struct pollfd){h, (short)((wi ? POLLIN : 0) | (wo ? POLLOUT : 0)), 0};
+        else host_only = false;
     }
     const struct pinguin_linux_timespec *t = G(a4);
     bool woke = false, tried = false, no_wait = t && !t->tv_sec && !t->tv_nsec;
@@ -1374,7 +1398,7 @@ SYS(pselect6) {
         int r = pinguin_poll_check(ctx, a4 != 0, guest_only, &tried, select_readers, want_in);
         if (r > 0) continue;
         if (r) return r;
-        pinguin_poll_pause(host, nhost, &woke);
+        pinguin_poll_pause(host, nhost, &woke, pinguin_poll_slice_ms(ctx, host_only && nhost, deadline));
     }
 }
 
