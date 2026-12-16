@@ -1,0 +1,108 @@
+kk: keep the shader store across builds of the driver
+
+The store of 0026 marked each MSL file with the build of the driver that wrote it (the Mesa commit and the hash of
+all of Pinguin's KosmicKrisp patches), and dropped a file of another build. A change to any patch threw all of it
+away: on iPad build 355, the first run after 0028, TombRaider's 448 libraries were all dropped and 382 compiled
+again while the game waited. A file is named by the hash and length of its MSL and the compile options, so a name
+holds the same MSL whatever build wrote it, and a build that writes other MSL for a shader asks for another name.
+The mark is now the format alone (KKMSL2); a file of the first format is dropped when read ahead and written again,
+even when one of that name is already there, the next time its library is compiled. The line on the libraries
+compiled ahead tells the dropped files from the gone ones.
+
+diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
+index 7e8df59..58f075e 100644
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -33,22 +33,17 @@ static char kk_cache_assoc_key;
+ 
+ #define KK_LIB_CACHE_CAP 512
+ 
+-#if __has_include("kk_pinguin_build.h")
+-#include "kk_pinguin_build.h"
+-#endif
+-#ifndef KK_PINGUIN_BUILD
+-#define KK_PINGUIN_BUILD "unknown"
+-#endif
+-
+ /* Pinguin: the MSL of each library compiled is kept between launches, one file a library in <archives>/msl named by
+- * its hash, length and compile options. Its first line marks the format and the build of this driver
+- * (KK_PINGUIN_BUILD, written by tools/kosmickrisp/build-kosmickrisp.sh): a file of another format or build, or one
+- * that does not read back whole, is dropped. When a program's next run creates a device (mtl_compiler_prepare_for),
++ * its hash, length and compile options. A name holds the same MSL whatever build of this driver wrote it, so the
++ * files outlive the driver's builds: a build that writes other MSL for a shader asks for another name. Their first
++ * line marks the format; a file of another format (the first one also marked the build that wrote it), or one that
++ * does not read back whole, is dropped, and written again when its library is next compiled. When a program's next
++ * run creates a device (mtl_compiler_prepare_for),
+  * the libraries it used are compiled ahead in the background, in the order it first used them
+  * (order-<program>.txt), so that its pipelines come from the archives at once. The files used last are kept, within
+  * KK_MSL_MAX_FILES and KK_MSL_MAX_BYTES.
+  */
+-#define KK_MSL_HEAD "KKMSL1 " KK_PINGUIN_BUILD "\n"
++#define KK_MSL_HEAD "KKMSL2\n"
+ #define KK_MSL_MAX_FILES 2048u
+ #define KK_MSL_MAX_BYTES (64ull << 20)
+ #define KK_MSL_ORDER_MAX 1024u
+@@ -357,7 +352,7 @@ kk_msl_parse_name(NSString *name, uint64_t *hash, size_t *len, unsigned *msl_ver
+    return true;
+ }
+ 
+-/* The MSL kept at path, malloced, or NULL when the file is not a whole one of this format and build. */
++/* The MSL kept at path, malloced, or NULL when the file is not a whole one of this format. */
+ static char *
+ kk_msl_read(NSString *path, uint64_t hash, size_t len)
+ {
+@@ -377,7 +372,8 @@ kk_msl_read(NSString *path, uint64_t hash, size_t len)
+    return src;
+ }
+ 
+-/* Keeps src under name in the store, unless a file is there already. */
++/* Keeps src under name in the store, unless a file of this format is there already: one of another format (its
++ * size tells) is written again. */
+ static void
+ kk_msl_keep(KKPinguinCompilerCache *cache, NSString *name, const char *src, size_t len)
+ {
+@@ -387,7 +383,7 @@ kk_msl_keep(KKPinguinCompilerCache *cache, NSString *name, const char *src, size
+    [data appendBytes:src length:len];
+    dispatch_async(cache->storeQueue, ^{
+       struct stat st;
+-      if (stat(path.fileSystemRepresentation, &st) != 0)
++      if (stat(path.fileSystemRepresentation, &st) != 0 || (uint64_t)st.st_size != data.length)
+          [data writeToFile:path atomically:YES];
+       [data release];
+       [path release];
+@@ -803,7 +799,8 @@ struct kk_ahead {
+    KKPinguinCompilerCache *cache;
+    NSString *app;
+    _Atomic unsigned next;
+-   _Atomic unsigned dropped;
++   _Atomic unsigned dropped; /* of another format, or not whole */
++   _Atomic unsigned gone;
+    uint64_t t0;
+ };
+ 
+@@ -824,8 +821,10 @@ kk_ahead_work(void *data)
+          char *src = kk_msl_parse_name(name, &hash, &len, &msl_version, &math_mode, &math_fp_fns) ?
+             kk_msl_read(path, hash, len) : NULL;
+          if (src == NULL) {
+-            unlink(path.fileSystemRepresentation);
+-            atomic_fetch_add(&job->dropped, 1u);
++            if (unlink(path.fileSystemRepresentation) == 0)
++               atomic_fetch_add(&job->dropped, 1u);
++            else
++               atomic_fetch_add(&job->gone, 1u);
+             continue;
+          }
+          id<MTLLibrary> lib = kk_library(job->comp, job->cache, nil, src, (enum mtl_language_version)msl_version,
+@@ -846,9 +845,10 @@ kk_ahead_done(void *data)
+    uint32_t compiled = cache->aheadCompiled, asked = cache->aheadUsed;
+    pthread_mutex_unlock(&cache->libLock);
+    fprintf(stderr, "kosmickrisp: %s: %lu shader libraries kept from its last runs, %u compiled ahead in %.1f s, %u "
+-           "dropped (not whole, from another build or gone), %u asked for by the program so far\n",
++           "dropped (of another format or not whole), %u gone, %u asked for by the program so far\n",
+            job->app.UTF8String, (unsigned long)job->names.count, compiled,
+-           (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - job->t0) / 1e9, atomic_load(&job->dropped), asked);
++           (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - job->t0) / 1e9, atomic_load(&job->dropped),
++           atomic_load(&job->gone), asked);
+    [job->names release];
+    [job->comp release];
+    [job->cache release];
