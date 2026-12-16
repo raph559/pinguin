@@ -635,9 +635,14 @@ static void *clock_main(void *unused) {
                     s->played += consumed;
                     s->r_played += consumed;
                 }
-                // The program sees played what the cushion still holds.
-                uint64_t ahead = s->out + cushion_frames(s);
-                if (ahead > s->appl) ahead = s->appl;
+                // The program sees played what the cushion still holds, but not its whole queue while the host still
+                // holds frames of it: a period of them, or what is left. An ALSA program that finds its buffer empty
+                // takes it for an underrun and prepares the stream again, which drops all it held. Tomb Raider's FMOD
+                // Ex (a buffer of 1024 frames, 21 ms) did that ~87 times a second once the cushion had grown to 80 ms
+                // under load: 2.5 s played of every 10, and the cut-scene's sound broke up.
+                uint64_t left = pending(s), period = s->period_size ? s->period_size : 1;
+                uint64_t ahead = s->out + cushion_frames(s), keep = left < period ? left : period;
+                if (ahead > s->appl - keep) ahead = s->appl - keep;
                 if (ahead > s->hw) s->hw = ahead;
                 if (s->state == STATE_DRAINING && !pending(s) && !s->carry_n) {
                     s->state = STATE_SETUP;
