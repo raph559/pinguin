@@ -289,6 +289,13 @@ class VulkanTests(unittest.TestCase):
         said = self.screen_made(["keeps", "offscreen", "1280x720"], "watch")
         self.assertEqual(re.findall(r"pinguin-linux: the program (.*)", said),
                          ["keeps a size of its own, rendering at 1280x720"], said[-3000:])
+        # What a program that ended rendered counts no more: made again once gldepth is gone, the screen is told as
+        # followed at its size, no program showing frames. (The first resize comes before the 2 s that gldepth's own
+        # watch waits, keeping a size of its own, and replaces it.)
+        said = self.screen_made(["keeps", "offscreen", "1280x720"], f"{WIDTH + 128}x{HEIGHT},{WIDTH - 128}x{HEIGHT}", 2)
+        self.assertEqual(re.findall(r"pinguin-linux: the program (.*)", said),
+                         ["keeps a size of its own, rendering at 1280x720",
+                          f"follows the screen, rendering at {WIDTH - 128}x{HEIGHT}"], said[-3000:])
         for wide in (WIDTH + 128, WIDTH - 128):
             size = f"{wide}x{HEIGHT}"
             for arguments, answer in ((["keeps", "follow"], f"follows the screen, rendering at {size}"),
@@ -328,10 +335,12 @@ class VulkanTests(unittest.TestCase):
                                   said[-3000:])
                     self.assertEqual(sizes[-1], f"{WIDTH}x{HEIGHT}", said[-3000:])
 
-    def screen_made(self, arguments, size):
+    def screen_made(self, arguments, size, answers=None):
         """What gldepth (with `arguments`) and the frontend say when it makes the X screen `size` as an app does
         (PINGUIN_TEST_FOLLOW: pinguin_native_x11_resize once 60 frames were shown), up to the follow watch's answers (for
-        gldepth's first frames, then the resize) and gldepth's last line; with `size` "watch", up to the first answer."""
+        gldepth's first frames, then the resize) and gldepth's last line; with `size` "watch", up to the first answer.
+        `size` may list sizes made in turn, 6 s apart ("WxH,WxH"); `answers` says how many answers to wait for when a
+        resize replaces a watch not answered yet."""
         with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
             for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0", "tmp/gldepth-drawing"):
                 (ROOT / stale).unlink(missing_ok=True)
@@ -348,7 +357,9 @@ class VulkanTests(unittest.TestCase):
             reader.start()
             try:
                 deadline = time.monotonic() + 300
-                answers, end = (1, ()) if size == "watch" else (2, (b"gldepth: drew on", b"gldepth: the screen never"))
+                expected, end = ((1, ()) if size == "watch" else
+                                 (2 + size.count(","), (b"gldepth: drew on", b"gldepth: the screen never")))
+                answers = answers or expected
                 while not (sum(b"pinguin-linux: the program " in line for line in output) >= answers and
                            (not end or any(e in line for line in output for e in end))):
                     self.assertTrue(time.monotonic() < deadline and session.poll() is None,
