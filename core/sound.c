@@ -14,6 +14,7 @@
 // background clients (e.g. Steam / steamwebhelper) and games can hold audio open simultaneously without EBUSY.
 #include "sound.h"
 #include "devices.h"
+#include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
 #include "pipe.h"
@@ -537,6 +538,16 @@ static uint64_t mix_frames(struct stream *s, uint64_t n, float *mix, size_t cap,
 // each stream's own clock rounded to.
 static uint64_t master_start_ns, master_out;
 static bool master_running;
+// The clock's ticks: every 5 ms while a stream plays (20 ms idle), each a fraction of a millisecond of work. A tick
+// that comes more than CLOCK_LATE_NS after it was due was late on the host's side. Under streams_lock: the late ticks
+// since the last report and what they skipped. clock_hold_ns delays the next tick, for tests.
+enum { CLOCK_TICK_NS = 5000000, CLOCK_IDLE_NS = 20000000, CLOCK_WORK_NS = 1000000, CLOCK_LATE_NS = 15000000 };
+static uint64_t late_ticks, late_ns, late_longest_ns;
+static int clock_realtime = -2;  // pinguin_host_set_thread_realtime's answer, -2 before the clock starts
+static bool clock_realtime_told;
+static _Atomic uint64_t clock_hold_ns;
+
+void pinguin_sound_hold_clock(uint64_t ns) { atomic_store(&clock_hold_ns, ns); }
 // Since the last 10 s report, and since the mixer last went idle: frames handed out, the largest sample of the sum,
 // the samples of it past full scale (which used to be cut there, a click each), the frames the limiter turned down
 // and its lowest gain.
@@ -603,23 +614,50 @@ static void mix_line(char *line, size_t cap, const char *what, const struct mix_
 // buffer the program sees.)
 static void *clock_main(void *unused) {
     (void)unused;
+    // On iOS a burst of work on every core (Metal compiling shaders while a game loads) left this thread waiting up to
+    // 132 ms (iPad build 355): real-time scheduling keeps a sound card's clock on time.
+    int realtime = pinguin_host_set_thread_realtime(CLOCK_TICK_NS, CLOCK_WORK_NS);
+    pthread_mutex_lock(&streams_lock);
+    clock_realtime = realtime;
+    pthread_mutex_unlock(&streams_lock);
     bool active = false;
+    uint64_t last_tick = 0;
     float mix[MIX_MAX_FRAMES * 2];
     int16_t out[MIX_MAX_FRAMES * 2];
     for (;;) {
-        struct timespec t = {0, active ? 5000000 : 20000000};
+        uint64_t asked = active ? CLOCK_TICK_NS : CLOCK_IDLE_NS;
+        struct timespec t = {0, (long)asked};
         nanosleep(&t, NULL);
+        uint64_t hold = atomic_exchange(&clock_hold_ns, 0);
+        if (hold) {
+            struct timespec h = {(time_t)(hold / 1000000000u), (long)(hold % 1000000000u)};
+            nanosleep(&h, NULL);
+        }
         active = false;
         bool carrying = false;
         uint64_t earliest = UINT64_MAX;
         memset(mix, 0, sizeof(mix));
         pthread_mutex_lock(&streams_lock);
         uint64_t now = now_ns();
+        // A tick that came late is not time the card played: the streams' clocks and the app's skip what is over the
+        // tick asked for. With the whole delay due at once, a program that had kept its buffer full found it run dry
+        // when the clock came back: Tomb Raider's FMOD Ex (a 21 ms buffer) did 113 times in 10 s round a 2.1 s freeze
+        // on iPad build 355, and each time prepared the stream again, which dropped what it held; the app's ring was
+        // also handed more than it holds. The delay now costs one gap, heard once, and not the program's queue.
+        uint64_t skip = last_tick && now - last_tick > asked + CLOCK_LATE_NS ? now - last_tick - asked : 0;
+        last_tick = now;
+        if (skip) {
+            late_ticks++;
+            late_ns += skip;
+            if (skip > late_longest_ns) late_longest_ns = skip;
+            if (master_running) master_start_ns = master_start_ns + skip < now ? master_start_ns + skip : now;
+        }
         for (int i = 0; !sound_paused && i < MAX_STREAMS; i++) {
             struct stream *s = streams[i];
             if (!s) continue;
             pthread_mutex_lock(&s->lock);
             if ((s->state == STATE_RUNNING && s->started_ns) || s->state == STATE_DRAINING) {
+                if (skip && s->started_ns) s->started_ns = s->started_ns + skip < now ? s->started_ns + skip : now;
                 active = true;
                 if (s->started_ns && s->started_ns < earliest) earliest = s->started_ns;
                 // A stream can start after this tick was sampled, while we wait for its lock.
@@ -1419,6 +1457,20 @@ void pinguin_sound_report(void) {
         }
     }
     memset(&mix_report, 0, sizeof(mix_report));
+    // Whether the clock got real-time scheduling (once), and its late ticks since the last report.
+    for (int i = 0; i < MAX_STREAMS && (late_ticks || (!clock_realtime_told && clock_realtime != -2)); i++) {
+        if (!streams[i]) continue;
+        if (!clock_realtime_told) {
+            slog(streams[i], "sound clock: real-time scheduling %s", clock_realtime == 0 ? "on" : "not granted");
+            clock_realtime_told = true;
+        }
+        if (late_ticks)
+            slog(streams[i], "sound clock, 10 s: %llu ticks came late, %llu ms skipped in all (longest %llu ms)",
+                 (unsigned long long)late_ticks, (unsigned long long)(late_ns / 1000000u),
+                 (unsigned long long)(late_longest_ns / 1000000u));
+        late_ticks = late_ns = late_longest_ns = 0;
+        break;
+    }
     for (int i = 0; i < MAX_STREAMS; i++) {
         struct stream *s = streams[i];
         if (!s) continue;

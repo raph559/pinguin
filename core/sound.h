@@ -11,3 +11,5 @@ long pinguin_sound_ctl_ioctl(struct pinguin_file *f, unsigned long request, void
 // The 10 s report's lines: each stream used since the last one, what its program did with it and what came of it.
 void pinguin_sound_report(void);
 void pinguin_sound_pause(int paused);
+// For tests: the clock's next tick comes this much later than asked, as when the host gives it no time (a freeze).
+void pinguin_sound_hold_clock(uint64_t ns);

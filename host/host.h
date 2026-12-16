@@ -101,6 +101,10 @@ void pinguin_host_thread_init(void);
 void pinguin_host_set_thread_nice(int nice);
 // What pinguin_host_set_thread_nice makes of a nice value, for logs ("user-interactive", "utility", "background").
 const char *pinguin_host_nice_class(int nice);
+// Real-time scheduling for the calling thread, which wakes every period_ns and works at most computation_ns each time
+// (the sound card's clock): the host then runs it on time even when every core is busy. 0, or -1 where the host has
+// no such policy or refused it.
+int pinguin_host_set_thread_realtime(uint64_t period_ns, uint64_t computation_ns);
 // Processor time a host thread has used, in ns (0 when the host cannot tell).
 uint64_t pinguin_host_thread_cpu_ns(pthread_t thread);
 // Where another host thread is running, for the profiler: its pc, read while it is stopped for a moment (0 when the

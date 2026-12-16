@@ -267,3 +267,48 @@ PINGUIN_TEST(audio_cushion_leaves_a_small_buffer_its_queue) {
     pinguin_file_unref(pcm);
     pinguin_native_set_pcm_sink(NULL);
 }
+
+// A tick of the mixer's clock that comes late is not time the card played. On iPad build 355 the clock waited up to
+// 132 ms while every core compiled shaders, and Tomb Raider's FMOD Ex, whose 21 ms buffer it kept full, found it run
+// dry when the clock came back with the whole delay due: 113 times in 10 s round a 2.1 s freeze, each time preparing
+// the stream again, which dropped what it held. Here a program writes without a break, as FMOD does, while the clock
+// is held 200 ms: its writes wait, and none is refused as an underrun.
+PINGUIN_TEST(audio_late_clock_tick_does_not_dry_a_full_buffer) {
+    struct pinguin_file *pcm = NULL;
+    pinguin_native_set_pcm_sink(receive_mix);
+    PINGUIN_EXPECT_EQ(pinguin_sound_open(PINGUIN_DEVICE_SND_PCM, 2, &pcm), 0);
+    if (!pcm) {
+        pinguin_native_set_pcm_sink(NULL);
+        return;
+    }
+    // 48 kHz stereo S16_LE, 2 periods of 512 frames, as FMOD Ex asks.
+    uint32_t hw[608 / 4] = {0}, *intervals = hw + 260 / 4;
+    for (int i = 0; i < 3; i++) hw[1 + i * 8] = UINT32_MAX;
+    for (int i = 0; i < 12; i++) intervals[i * 3 + 1] = UINT32_MAX;
+    intervals[6] = intervals[7] = 2;
+    intervals[9] = intervals[10] = 48000;
+    intervals[15] = intervals[16] = 512;
+    intervals[21] = intervals[22] = 2;
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0xc2604111u, hw), 0);
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4140, NULL), 0);
+    static int16_t data[1024][2];
+    struct { long result; uintptr_t address; size_t frames; } write = {0, (uintptr_t)data, 1024};
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x40184150u, &write), 0);
+    // 400 ms of writes of 256 frames, each waiting for room; the clock held 200 ms from the second.
+    int refused = 0;
+    for (int k = 0; k < 75; k++) {
+        if (k == 1) pinguin_sound_hold_clock(200000000);
+        write.frames = 256;
+        if (pinguin_sound_pcm_ioctl(NULL, pcm, 0x40184150u, &write) < 0) {
+            refused++;
+            PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4140, NULL), 0);  // prepared again, as FMOD does
+        }
+    }
+    PINGUIN_EXPECT_EQ(refused, 0);
+    uint64_t status[152 / 8] = {0};
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x80984120u, status), 0);
+    PINGUIN_EXPECT_EQ((uint32_t)status[0], 3);  // SNDRV_PCM_STATE_RUNNING
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4143, NULL), 0);
+    pinguin_file_unref(pcm);
+    pinguin_native_set_pcm_sink(NULL);
+}
