@@ -306,12 +306,12 @@ class VulkanTests(unittest.TestCase):
         # The app made the X screen wider under Tomb Raider (its Full screen setting): the window grew with it and zink
         # made a 2616x1206 swapchain, but the game drew on at 2248x1206, in the left, with a dark strip on the right.
         # Frames whose program draws only in their top-left are shown at that size, which the app scales and centres; a
-        # program that draws at its window's new size is shown whole. gldepth draws one way or the other while xrandr
-        # widens the screen.
+        # program that draws at its window's new size is shown whole. gldepth draws one way or the other while the app
+        # widens the screen (guest programs cannot pick another size: RandR offers them the screen's alone).
         wide = WIDTH + 128
         for follow in (False, True):
             with self.subTest(follow=follow):
-                said = self.widened(["keeps", "follow"] if follow else ["keeps"], wide)
+                said = self.screen_made(["keeps", "follow"] if follow else ["keeps"], f"{wide}x{HEIGHT}")
                 self.assertIn("gldepth: drew on after the screen grew", said, said[-3000:])
                 after = said[said.index("gldepth: the screen is now"):]
                 sizes = re.findall(r"the presenter got \d+ frames of (\d+x\d+)", after)
@@ -350,42 +350,6 @@ class VulkanTests(unittest.TestCase):
                                     b"".join(output).decode(errors="replace")[-3000:])
                     time.sleep(1)
                 time.sleep(3)  # nothing more is told
-            finally:
-                session.terminate()
-                session.wait(timeout=30)
-                reader.join(timeout=5)
-        return b"".join(output).decode(errors="replace")
-
-    def widened(self, arguments, wide):
-        """What gldepth (with `arguments`) and the presenter say while xrandr widens the screen to `wide`."""
-        with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
-            for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0", "tmp/gldepth-drawing"):
-                (ROOT / stale).unlink(missing_ok=True)
-            htotal, vtotal = wide + 160, HEIGHT + 20
-            mode = f"{wide}x{HEIGHT}_wide"
-            widen = (f"while [ ! -e /tmp/gldepth-drawing ]; do sleep 0.2; done; "
-                     f"xrandr --newmode {mode} {60 * htotal * vtotal / 1e6:.3f} {wide} {wide + 16} {wide + 48} {htotal} "
-                     f"{HEIGHT} {HEIGHT + 3} {HEIGHT + 8} {vtotal} -hsync +vsync && xrandr --addmode VNC-0 {mode} && "
-                     f"xrandr --output VNC-0 --mode {mode} && echo SCREEN-WIDENED")
-            session = pinguin_linux(
-                [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp",
-                  "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
-                  "tcp"],
-                 ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MESA_LOADER_DRIVER_OVERRIDE=zink",
-                  "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1", "PINGUIN_VK_STATS=1", "/opt/pinguin/vk/gldepth",
-                  *arguments],
-                 ["/bin/sh", "-c", widen]],
-                env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
-                host_env={**host_vulkan(tmp), "PINGUIN_TEST_PRESENTER": "1"})
-            output = []
-            reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
-            reader.start()
-            try:
-                deadline = time.monotonic() + 300
-                while not any(b"gldepth: drew on" in line or b"gldepth: the screen never" in line for line in output):
-                    self.assertTrue(time.monotonic() < deadline and session.poll() is None,
-                                    b"".join(output).decode(errors="replace")[-3000:])
-                    time.sleep(1)
             finally:
                 session.terminate()
                 session.wait(timeout=30)

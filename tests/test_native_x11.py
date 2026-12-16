@@ -1,5 +1,6 @@
 import ctypes as C
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -345,9 +346,12 @@ class ShownAreaTests(unittest.TestCase):
 
 class ResizeTests(unittest.TestCase):
     """pinguin_native_x11_resize (core/xinput.c), which an app calls to change the X screen's shape, keeps the refresh
-    rate of the mode shown: the session selects one at the display's rate, and Xtigervnc's own modes are 60 Hz."""
+    rate of the mode shown: the session selects one at the display's rate, and Xtigervnc's own modes are 60 Hz. Guest
+    programs are offered the screen's size alone."""
 
-    def test_resize_keeps_refresh_rate(self):
+    def app(self):
+        """core/xinput.c built for this machine, as the app calls it, and the host path the guest's X socket is exported
+        at (--export-unix)."""
         build()
         work = Path(tempfile.mkdtemp(prefix="pinguin-resize-"))
         (work / "stub.c").write_text(r"""#include <string.h>
@@ -369,13 +373,16 @@ int pinguin_native_connect_unix(const char *path) {
         xinput = C.CDLL(str(library))
         xinput.pinguin_native_x11_input_open.argtypes = [C.c_char_p]
         xinput.pinguin_native_x11_resize.argtypes = [C.c_int, C.c_int]
-        for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0"):
+        for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0", "tmp/list-modes"):
             try:
                 (ROOT / stale).unlink()
             except FileNotFoundError:
                 pass
         (ROOT / "tmp/.X11-unix").mkdir(parents=True, exist_ok=True)
-        exported = work / "X0"
+        return xinput, work / "X0"
+
+    def test_resize_keeps_refresh_rate(self):
+        xinput, exported = self.app()
         # The session's mode at 120 Hz, as PinguinEngine setScreenRefresh makes it, then the shown mode every second.
         script = ("xrandr --newmode 640x480_120 48.768 640 688 720 800 480 483 488 508 -hsync +vsync && "
                   "xrandr --addmode VNC-0 640x480_120 && xrandr --output VNC-0 --mode 640x480_120 && echo RATE-SET; "
@@ -410,6 +417,62 @@ int pinguin_native_connect_unix(const char *path) {
                 self.assertEqual(xinput.pinguin_native_x11_resize(width, 480), 0, text())
                 wait_for(lambda s: any(line.startswith("MODE ") and line.split()[1:2] == [name] and "*" in line
                                        for line in s[start:].splitlines()), f"{name} shown")
+        finally:
+            session.terminate()
+            session.wait(timeout=30)
+
+
+    def test_programs_are_offered_the_screens_size_alone(self):
+        # Tomb Raider's menu offered 2360x1640, the size the session started at, under a screen the app had made 1368x950
+        # (iPad build 346), and the game rendered at it. Xtigervnc keeps that size and its common ones (up to 1920x1200)
+        # among its output's modes, and the sizes the app made before stay there: RandR lists a guest program the
+        # screen's size alone (core/x11_modes.c), as gamescope does, while the app still finds every mode.
+        xinput, exported = self.app()
+        script = ("while :; do while [ ! -e /tmp/list-modes ]; do sleep 0.2; done; rm /tmp/list-modes; echo LIST; xrandr; "
+                  "echo END; done")
+        session = pinguin_linux(
+            [["/opt/pinguin/Xtigervnc", ":0", "-geometry", f"{WIDTH}x{HEIGHT}", "-depth", "24", "-fp", "built-ins",
+              "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten", "tcp"],
+             ["/bin/sh", "-c", "while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 1; done; " + script]],
+            env=["DISPLAY=:0"],
+            options=["--export-unix", f"/tmp/.X11-unix/X0={exported}"])
+        output = []
+        threading.Thread(target=lambda: output.extend(session.stdout), daemon=True).start()
+
+        def text():
+            return b"".join(output).decode(errors="replace")
+
+        def offered():
+            """The sizes of the output's modes in a new listing by xrandr, a guest program."""
+            start = len(text())
+            (ROOT / "tmp/list-modes").write_text("")
+            deadline = time.monotonic() + 120
+            while "END" not in text()[start:]:
+                self.assertTrue(time.monotonic() < deadline and session.poll() is None, text()[-3000:])
+                time.sleep(0.2)
+            sizes, listing = [], False
+            for line in text()[start:].splitlines():
+                if line.startswith("VNC-0 "):
+                    listing = True
+                elif listing and re.match(r"   \d+x\d+", line):
+                    sizes.append(re.match(r"   (\d+x\d+)", line)[1])
+                else:
+                    listing = False
+            return sizes
+
+        try:
+            deadline = time.monotonic() + 120
+            while not (ROOT / "tmp/.X11-unix/X0").exists():
+                self.assertTrue(time.monotonic() < deadline and session.poll() is None, text()[-3000:])
+                time.sleep(0.5)
+            self.assertEqual(set(offered()), {f"{WIDTH}x{HEIGHT}"}, text()[-3000:])
+            self.assertEqual(xinput.pinguin_native_x11_input_open(str(exported).encode()), 0, text())
+            # Smaller than the session's start, one of Xtigervnc's own sizes, then the start again: the app finds them.
+            for width, height in ((640, 480), (1024, 768), (WIDTH, HEIGHT)):
+                self.assertEqual(xinput.pinguin_native_x11_resize(width, height), 0, text()[-3000:])
+                self.assertEqual(set(offered()), {f"{width}x{height}"}, text()[-3000:])
+            self.assertRegex(text(), r"x11: pid \d+ is offered the X screen's \d+x\d+ alone among RandR's modes "
+                                     r"\(\d+ others hidden\)")
         finally:
             session.terminate()
             session.wait(timeout=30)
