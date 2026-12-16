@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "family.h"
 #include "ipc_trace.h"
 #include "mm.h"
 #include "translate.h"
@@ -340,10 +341,18 @@ long pinguin_syscall(pinguin_ctx *ctx) {
             for (int k = 0; k < 6; k++)
                 if (mask & (1u << k)) args[k] = pinguin_mm_low_to_host(p, args[k]);
         }
+        if (__builtin_expect(p->family != NULL, 0) && !pinguin_family_held(ctx->thread)) {
+            static int told;
+            if (told++ < 20)
+                pinguin_log(p, "family: pid %d tid %d entered syscall %u without holding its memory", p->pid,
+                            ctx->thread->tid, nr);
+        }
         uint64_t began = now_ns();
         ctx->thread->syscall_began_ns = began;
+        if (began - ctx->thread->wait_ended_ns > 1000000u) ctx->thread->wait_since_ns = began;
         ctx->thread->in_syscall = (int)nr + 1;
         long r = handlers[nr](ctx, args[0], args[1], args[2], args[3], args[4], args[5]);
+        pinguin_family_hold(ctx->thread);  // a wait released the memory: back before guest code runs
         uint64_t took = now_ns() - began;
         atomic_fetch_add_explicit(&timing[nr].calls, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&timing[nr].ns, took, memory_order_relaxed);
@@ -369,6 +378,7 @@ long pinguin_syscall(pinguin_ctx *ctx) {
         // The handler has read the path unless it answered EFAULT.
         if (path_call(nr) && args[1] && r != -PINGUIN_EFAULT && *(const char *)(uintptr_t)args[1])
             pinguin_syscall_note_path((const char *)(uintptr_t)args[1], r);
+        ctx->thread->wait_ended_ns = pinguin_thread_in_wait(ctx->thread) ? now_ns() : 0;
         ctx->thread->in_syscall = 0;
         ctx->thread->turn_wake_ns = 0;
         ctx->thread->syscall_interrupted = r == -PINGUIN_EINTR && nr != 139 && nr != 133;
@@ -514,6 +524,15 @@ void pinguin_thread_wait_where(struct pinguin_proc *p, struct pinguin_thread *t,
     }
 }
 
+// [addr, addr + len) of p's memory into out, wherever it is now (core/family.c): the threads a dump looks at may have
+// left their memory to another member of their family by the time it reads it.
+static bool dump_copy(struct pinguin_proc *p, uint64_t addr, void *out, uint64_t len) {
+    if (!pinguin_mm_readable(p, addr, len)) return false;
+    int r = pinguin_family_copy(p, addr, out, len, PINGUIN_FAMILY_WAIT | PINGUIN_FAMILY_CHECK);
+    if (r == -2) memcpy(out, (const void *)(uintptr_t)addr, (size_t)len);
+    return r != 0;
+}
+
 static void dump_proc(struct pinguin_proc *p, void *arg) {
     (void)arg;
     // A stuck thread must not stop the dump: that thread is what it should show.
@@ -541,6 +560,16 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
                (unsigned long long)t->ctx.x[1], (unsigned long long)t->ctx.x[2], (unsigned long long)t->ctx.pc, where,
                t->waiting ? " (untimed wait)" : "", (unsigned long long)t->faults_delivered,
                (unsigned long long)t->fault_addr);
+        if (nr == 98 && p->family) {
+            // A futex wait in a family: the word as the process has it, wherever its memory is now, against the value
+            // the wait expects (a wake lost, or a store that went to another member's memory).
+            uint64_t host = pinguin_mm_low_to_host(p, t->ctx.x[0]);
+            uint32_t word;
+            if (host && pinguin_family_copy(p, host, &word, 4, PINGUIN_FAMILY_WAIT | PINGUIN_FAMILY_CHECK) == 1)
+                pinguin_log(p, "dump   tid %d: its futex word holds 0x%x in its own memory (at 0x%llx), the wait expects "
+                            "0x%llx", t->tid, word, (unsigned long long)pinguin_family_address_in(p, host),
+                            (unsigned long long)t->ctx.x[2]);
+        }
         if (nr < 0) {
             // Asked to step out of guest code, so that the next dump shows where it now runs, with its code. FEX's code
             // run as it is never looks at the request: the kick below moves a thread found there.
@@ -559,8 +588,8 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
     pthread_mutex_unlock(&p->lock);
     if (nrunning) pinguin_jit_kick_request();
     for (unsigned i = 0; i < nrunning; i++) {
-        if (!pinguin_mm_readable(p, running[i].pc, 64)) continue;
-        const uint32_t *w = (const uint32_t *)(uintptr_t)running[i].pc;
+        uint32_t w[16];
+        if (!dump_copy(p, running[i].pc, w, sizeof(w))) continue;
         pinguin_log(p, "dump   tid %d code %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
                running[i].tid, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13],
                w[14], w[15]);
@@ -571,8 +600,11 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
             uint64_t start = (running[i].pc & ~(try - 1)) - (try > 0x1000 ? try / 2 : 0);
             if (pinguin_mm_readable(p, start, try * 2 > 0x2000 ? try * 2 : try)) lo = start, span = try * 2 > 0x2000 ? try * 2 : try;
         }
-        if (!span) continue;
-        const uint32_t *area = (const uint32_t *)(uintptr_t)lo;
+        uint32_t *area = span ? malloc(span) : NULL;
+        if (!area || !dump_copy(p, lo, area, span)) {
+            free(area);
+            continue;
+        }
         unsigned shown = 0, total = 0;
         for (size_t k = 0; k + 2 < span / 4; k++) {
             if (((uint64_t)area[k + 1] | (uint64_t)area[k + 2] << 32) != follow) continue;
@@ -583,6 +615,7 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
         }
         pinguin_log(p, "dump   tid %d: %u stubs alike in 0x%llx+0x%llx", running[i].tid, total, (unsigned long long)lo,
                (unsigned long long)span);
+        free(area);
     }
 }
 

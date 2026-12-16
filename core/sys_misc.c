@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "fdtable.h"
+#include "family.h"
 #include "host.h"
 #include "linux_abi.h"
 #include "mm.h"
@@ -206,6 +207,8 @@ static long sleep_until(int64_t deadline_ns, bool absolute_realtime, struct ping
         int64_t left = deadline_ns - ((int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
         if (left <= 0) return 0;
         if (pinguin_signal_interrupt_check()) {
+            pinguin_ctx *ctx = pinguin_current_ctx();
+            if (ctx) pinguin_family_hold(ctx->thread);
             if (remaining) { remaining->tv_sec = left / 1000000000; remaining->tv_nsec = left % 1000000000; }
             return -PINGUIN_EINTR;
         }

@@ -1,0 +1,53 @@
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.cpp b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+index 0d60dfd21..c20a2099f 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.cpp
++++ b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+@@ -490,6 +490,10 @@ namespace CPU {
+     return Latest;
+   }
+ 
++  fextl::shared_ptr<CodeBuffer> CodeBufferManager::StartFreshCodeBuffer() {
++    return AllocateNew(FEXCore::Config::Get_ENABLECODECACHINGWIP() ? MAX_CODE_SIZE : INITIAL_CODE_SIZE);
++  }
++
+   fextl::shared_ptr<CodeBuffer> CodeBufferManager::StartLargerCodeBuffer() {
+     if (!Latest) {
+       // Allocate initial CodeBuffer and return it
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+index c232be034..f8d09904d 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -88,6 +88,10 @@ namespace CPU {
+     // Subsequent calls to GetLatest will point to the returned buffer.
+     fextl::shared_ptr<CodeBuffer> StartLargerCodeBuffer();
+ 
++    // Allocate a new CodeBuffer of the first size, which GetLatest then returns: a fork child's own
++    // (ContextImpl::UnlockAfterFork). Caller holds CodeBufferWriteMutex.
++    fextl::shared_ptr<CodeBuffer> StartFreshCodeBuffer();
++
+     // Write offset into the latest CodeBuffer
+     std::size_t LatestOffset {};
+ 
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 2cdba5923..76b24b9f2 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -512,6 +512,18 @@ void ContextImpl::UnlockAfterFork(FEXCore::Core::InternalThreadState* LiveThread
+     if (Config.StrictInProcessSplitLocks) {
+       StrictSplitLockMutex = 0;
+     }
++
++    // The child compiles into a code buffer of its own. The one it took over sits at the same addresses as its
++    // parent's: the host exchanges it between them at every switch of their memory (14 to 37 MiB a switch in
++    // Garry's Mod) and keeps it for the child while the child may run code from it, such as a game's 84 MiB for a
++    // fork of the game. At its next compile the child drops every block and lets the old buffer go back, as after
++    // ClearCodeCache; until then it runs the code it has, which its old buffer still holds. No compile runs during a
++    // fork (ForkCompileMutex), so the buffer's lock is free.
++    if (JITMemory::HostAllocates()) {
++      std::unique_lock lk {CodeBufferWriteMutex};
++      StartFreshCodeBuffer();
++      LiveThread->LeaveOldCodeBuffers = true;
++    }
+   } else {
+     ForceTSOMutex.unlock();
+     CodeInvalidationMutex.unlock();

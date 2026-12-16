@@ -2,6 +2,7 @@
 // a host thread then stops each of them for a moment about 250 times a second to read where it runs, and the next
 // report gives, per hot thread, how its samples split between kinds of code and the places it was found most.
 #include "profile.h"
+#include "family.h"
 #include "host.h"
 #include "jitpool.h"
 #include "mm.h"
@@ -95,6 +96,18 @@ static bool host_readable(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     return a >= 0 && b >= 0 && (a & PROT_READ) && (b & PROT_READ);
 }
 
+// [addr, addr + len) of p's memory into out where the host may read it, wherever a family member's memory is now: in
+// its views aside while another member's is in place (core/family.c), as for a thread sampled just before it gave the
+// memory up. Caller holds p->lock.
+static bool copy_from(struct pinguin_proc *p, uint64_t addr, void *out, uint64_t len) {
+    if (!pinguin_mm_readable_locked(p, addr, len)) return false;
+    int r = pinguin_family_copy(p, addr, out, len, PINGUIN_FAMILY_WAIT | PINGUIN_FAMILY_CHECK);
+    if (r != -2) return r == 1;
+    if (!host_readable(p, addr, len)) return false;
+    memcpy(out, (const void *)(uintptr_t)addr, (size_t)len);
+    return true;
+}
+
 static void note_x86(struct pinguin_profile *prof, uint64_t rip) {
     uint64_t chunk = (rip >> 21) + 1;
     size_t i = (size_t)(chunk * 0x9e3779b97f4a7c15ull >> 58) & (X86_CHUNKS - 1);
@@ -115,8 +128,8 @@ struct fex_tail { uint64_t size, rip, guest_size; uint32_t entries, entries_at; 
 static bool in_pool(uint64_t addr, uint64_t len) { return pinguin_jit_native(addr) && pinguin_jit_native(addr + len - 1); }
 
 static bool fex_block_rip(struct pinguin_proc *p, uint64_t pc, uint64_t x28, uint64_t *rip) {
-    if (!x28 || !host_readable(p, x28, 8)) return false;
-    uint64_t begin = *(const uint64_t *)(uintptr_t)x28;
+    uint64_t begin;
+    if (!x28 || !copy_from(p, x28, &begin, 8)) return false;
     if (!in_pool(begin, 4)) return false;
     uint64_t at = begin + *(const uint32_t *)(uintptr_t)begin;
     if (!in_pool(at, sizeof(struct fex_tail))) return false;
@@ -192,8 +205,8 @@ static void sample_proc(struct pinguin_proc *p, void *arg) {
                 t->profile->x86_exact++;
                 note_x86(t->profile, rip);
                 note_x86_spot(t->profile, rip);
-            } else if (x28 && host_readable(p, x28 + FEX_STATE_RIP, 8)) {
-                note_x86(t->profile, *(const uint64_t *)(uintptr_t)(x28 + FEX_STATE_RIP));
+            } else if (x28 && copy_from(p, x28 + FEX_STATE_RIP, &rip, 8)) {
+                note_x86(t->profile, rip);
             } else {
                 t->profile->x86_unread++;
             }
@@ -294,15 +307,15 @@ static int classify(uint64_t key, char *where, size_t cap) {
 }
 
 void pinguin_profile_describe_x86(struct pinguin_proc *p, uint64_t x28, char *out, size_t cap) {
-    if (!x28 || !host_readable(p, x28 + FEX_STATE_RIP, 8)) {
+    uint64_t rip;
+    if (!x28 || !copy_from(p, x28 + FEX_STATE_RIP, &rip, 8)) {
         snprintf(out, cap, "x86 state at 0x%llx, unreadable", (unsigned long long)x28);
         return;
     }
-    uint64_t rip = *(const uint64_t *)(uintptr_t)(x28 + FEX_STATE_RIP);
     uint64_t host_rip = pinguin_mm_low_to_host(p, rip);
     int n = snprintf(out, cap, "x86 rip 0x%llx", (unsigned long long)rip);
-    if (host_readable(p, host_rip, 16)) {
-        const uint8_t *b = (const uint8_t *)(uintptr_t)host_rip;
+    uint8_t b[16];
+    if (copy_from(p, host_rip, b, sizeof(b))) {
         n += snprintf(out + n, cap - (size_t)n, ", bytes");
         for (int k = 0; k < 16 && n > 0 && (size_t)n < cap - 4; k++) n += snprintf(out + n, cap - (size_t)n, " %02x", b[k]);
     } else {

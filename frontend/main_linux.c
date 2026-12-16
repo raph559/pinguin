@@ -8,6 +8,8 @@
 // stick of the virtual controller, again and again, and appends what guests play to FILE. PINGUIN_TEST_GPU_PAUSE=SECONDS
 // starts with guest graphics submissions paused and resumes them after that long. PINGUIN_TEST_PRESENTER=1 takes the
 // frames of Vulkan windows that fill the X screen as an app shows them (pinguin_native_set_presenter), and counts them.
+// PINGUIN_TEST_SESSION_ACTIVITY=1 reads the first session's activity (pinguin_native_session_activity) and FEX's
+// compiler report again and again while the programs run, as the app does, and then says which FEX block counts it saw.
 // PINGUIN_TEST_FOLLOW=WxH: with it, once 60 frames came, the X screen is made WxH as an app makes it
 // (pinguin_native_x11_resize), and what pinguin_native_set_follow_watcher answers is printed; =watch prints the
 // answers alone; =WxH,WxH... makes each next size 6 s after the one before.
@@ -209,12 +211,48 @@ static const char *env[256];
 // Calls pinguin_fast_hostcall made from translated code, per index: {calls, counter ticks} (core/hostcall.c).
 extern uint64_t pinguin_fast_hostcall_stats[4096][2];
 
+// PINGUIN_TEST_SESSION_ACTIVITY: the counts of FEX blocks read, each distinct value with how often it came.
+static struct { uint64_t value, times; } seen_blocks[8];
+static uint64_t activity_reads;
+static volatile bool activity_stop;
+static int activity_sid;  // the first process's pid, which names its session
+
+static void *read_activity(void *unused) {
+    (void)unused;
+    while (!activity_stop) {
+        pinguin_session_activity activity;
+        pinguin_native_session_activity(__atomic_load_n(&activity_sid, __ATOMIC_ACQUIRE), &activity);
+        char report[400];
+        pinguin_jit_compiler_report(report, sizeof(report));
+        activity_reads++;
+        for (int i = 0; i < 8; i++) {
+            if (seen_blocks[i].times && seen_blocks[i].value != activity.fex_blocks) continue;
+            seen_blocks[i].value = activity.fex_blocks;
+            seen_blocks[i].times++;
+            break;
+        }
+        usleep(50);
+    }
+    return NULL;
+}
+
 static int run(const char *const *argv) {
     pinguin_native_config cfg = {
         .root = root, .argv = argv, .envp = env, .cwd = cwd, .stdio = {0, 1, 2}, .log_fd = 2, .jit_bytes = 0,
         .x18_raw = getenv("PINGUIN_NATIVE_X18") && !strcmp(getenv("PINGUIN_NATIVE_X18"), "raw"),
     };
+    pthread_t reader;
+    bool reading = getenv("PINGUIN_TEST_SESSION_ACTIVITY") && !pthread_create(&reader, NULL, read_activity, NULL);
+    if (reading) cfg.pid = &activity_sid;
     int status = pinguin_native_run(&cfg);
+    if (reading) {
+        activity_stop = true;
+        pthread_join(reader, NULL);
+        fprintf(stderr, "PINGUIN test: session activity read %llu times; FEX blocks", (unsigned long long)activity_reads);
+        for (int i = 0; i < 8 && seen_blocks[i].times; i++)
+            fprintf(stderr, " %llu x %llu", (unsigned long long)seen_blocks[i].value, (unsigned long long)seen_blocks[i].times);
+        fprintf(stderr, "\n");
+    }
     // For tests: how many host calls were made without leaving translated code.
     if (getenv("PINGUIN_TEST_HOSTCALLS") || getenv("PINGUIN_TEST_VK")) {
         uint64_t fast = 0;
@@ -325,6 +363,7 @@ int main(int argc, char **argv) {
             *host++ = '\0';
             if (pinguin_native_serve_unix(spec, serve, host)) { perror("pinguin-linux: --serve-unix"); return 2; }
         }
+        else if (!strcmp(argv[i], "--family-probe")) return pinguin_native_family_probe(2);
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else break;
     }

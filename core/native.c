@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "pinguin.h"
+#include "family.h"
 #include "codewatch.h"
 #include "dispatch.h"
 #include "loader.h"
@@ -144,6 +145,7 @@ static void after_exit(pinguin_ctx *ctx) {
         ctx->thread->applied_nice = nice;
     }
     pinguin_proc_park(ctx);
+    pinguin_family_yield_point(ctx->thread);
     if (__atomic_load_n(&p->exiting, __ATOMIC_ACQUIRE)) { ctx->terminate = 1; return; }
     if (ctx->thread->pending || p->pending) pinguin_signal_deliver_pending(ctx);
 }
@@ -217,6 +219,7 @@ struct pinguin_proc *pinguin_proc_new(int log_fd) {
     pthread_mutexattr_destroy(&attr);
     pthread_cond_init(&p->ended_cv, NULL);
     p->pid = p->pgid = p->sid = pinguin_next_pid();
+    p->mm_id = p->pid;
     p->umask = 022;
     p->log_fd = log_fd < 0 ? -1 : fcntl(log_fd, F_DUPFD_CLOEXEC, 0);
     if (log_fd >= 0 && p->log_fd < 0) { pinguin_proc_unref(p); return NULL; }
@@ -300,6 +303,16 @@ static void *serial_preempter(void *arg) {
     return NULL;
 }
 
+// Before a wait of the layer that knows nothing of threads (core/pipe.c) touches guest memory again.
+static void hold_current(void) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    if (ctx) pinguin_family_hold(ctx->thread);
+}
+static bool held_current(void) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    return !ctx || pinguin_family_held(ctx->thread);
+}
+
 static size_t init_jit_bytes;
 static int init_status;
 
@@ -315,6 +328,8 @@ static void initialize_once(void) {
     if (init_status) return;
     pinguin_fault_handler = fault;
     pinguin_wait_interrupted = pinguin_wait_check;
+    pinguin_memory_hold = hold_current;
+    pinguin_memory_held = held_current;
     pinguin_after_exit = after_exit;
     pinguin_watch_init();
     pinguin_on_translated_page = pinguin_watch_page;
@@ -348,6 +363,11 @@ static int initialize(size_t jit_bytes) {
 }
 
 int pinguin_native_prepare(size_t jit_bytes) { return initialize(jit_bytes); }
+
+int pinguin_native_family_probe(int log_fd) {
+    struct pinguin_proc logger = {.log_fd = log_fd};
+    return pinguin_family_probe(log_fd >= 0 ? &logger : NULL) ? 0 : 1;
+}
 
 // PINGUIN_NATIVE_FEX_ENV="KEY=VALUE;KEY=VALUE": entries for the first program's environment, which replace the same keys
 // there and which its children inherit. The app passes the host's PINGUIN_NATIVE_ variables only, so this is how a
@@ -396,6 +416,7 @@ int pinguin_native_run(const pinguin_native_config *cfg) {
         static atomic_bool announced;
         if (!atomic_exchange(&announced, true)) pinguin_log(p, "ipc trace: enabled");
     }
+    pinguin_family_startup(p);  // nothing unless PINGUIN_NATIVE_FAMILY_PROBE or a family on Darwin asks for it
     p->ppid = 1;
     p->root_fd = open(cfg->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (!realpath(cfg->root, p->root_path)) snprintf(p->root_path, sizeof(p->root_path), "%s", cfg->root);

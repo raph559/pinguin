@@ -472,6 +472,30 @@ void pinguin_host_raise_limits(char *out, size_t cap) {
 // mincore says only what is resident: a swapped page would read as empty. The PC runs the tests, without that pressure.
 // As on iOS, it answers once for every page of pinguin_host_page_size() the range touches, which for a range beginning
 // inside a page is one more than len / page.
+#ifndef MREMAP_DONTUNMAP
+#define MREMAP_DONTUNMAP 4
+#endif
+
+uint64_t pinguin_host_footprint(void) {
+    unsigned long long size = 0, resident = 0;
+    FILE *statm = fopen("/proc/self/statm", "r");
+    if (!statm) return 0;
+    int n = fscanf(statm, "%llu %llu", &size, &resident);
+    fclose(statm);
+    return n == 2 ? (uint64_t)resident * (uint64_t)sysconf(_SC_PAGESIZE) : 0;
+}
+
+bool pinguin_host_move_pages(uint64_t from, uint64_t to, uint64_t len) {
+    return mremap((void *)(uintptr_t)from, len, len, MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP,
+                  (void *)(uintptr_t)to) != MAP_FAILED;
+}
+
+uint64_t pinguin_host_copy_pages(uint64_t from, uint64_t len) {
+    (void)from;
+    (void)len;
+    return 0;  // no copy-on-write duplicate of a range: the family keeps a file of its memory instead
+}
+
 int pinguin_host_page_presence(const void *addr, size_t len, unsigned char *present) {
     uintptr_t page = pinguin_host_page_size(), real = (uintptr_t)getpagesize(), step = page / real;
     uintptr_t at = (uintptr_t)addr & ~(page - 1), end = ((uintptr_t)addr + len + page - 1) & ~(page - 1);

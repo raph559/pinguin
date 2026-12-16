@@ -1,4 +1,5 @@
 #include "pinguin_signal.h"
+#include "family.h"
 #include "linux_abi.h"
 #include "procs.h"
 #include "mm.h"
@@ -74,6 +75,8 @@ static uint64_t deliverable(pinguin_ctx *ctx) {
 int pinguin_signal_interrupt_check(void) {
     pinguin_ctx *ctx = current_ctx;
     if (!ctx) return 0;
+    // Every wait of the layer comes here: the thread touches no guest memory until it holds it again.
+    pinguin_family_release(ctx->thread);
     pinguin_proc_park(ctx);
     if (__atomic_load_n(&ctx->thread->proc->exiting, __ATOMIC_ACQUIRE)) return -PINGUIN_EINTR;
     uint64_t pending = deliverable(ctx);
@@ -369,7 +372,8 @@ bool pinguin_signal_deliver_pending(pinguin_ctx *ctx) {
                 pinguin_mm_describe_page(p, t->fault_addr, holds, sizeof(holds))) {
                 pinguin_watch_describe(t->fault_addr, watch, sizeof(watch));
                 pinguin_log(p, "pid %d tid %d: refused in writable memory: host protection %d, %s; its host page holds%s",
-                       p->pid, t->tid, pinguin_host_page_protection(t->fault_addr), watch, holds);
+                       p->pid, t->tid, pinguin_host_page_protection(pinguin_mm_low_to_host(p, t->fault_addr)), watch,
+                       holds);
                 pinguin_prot_describe(t->fault_addr, holds, sizeof(holds));
                 pinguin_log(p, "pid %d tid %d: access taken away there:%s", p->pid, t->tid, holds);
             }

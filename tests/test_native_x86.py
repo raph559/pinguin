@@ -519,6 +519,94 @@ class X86Tests(unittest.TestCase):
                          " true", (b"filemap32: ok", b"filemap32: done", b"filemap32: no"))
         self.assertIn("filemap32: ok", said, said[-3000:])
 
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file(), "no cached Steam runtime")
+    def test_a_family_member_exec_leaves_what_the_others_share(self):
+        # Family mode (core/family.c): a launcher whose GOT, data and .bss share one 16 KiB host page forks a worker
+        # that stays and a helper that execs. The helper gives back its own memory there; the GOT, one mapping for the
+        # whole family, must stay readable for the launcher (the app's relay-gl launch check faulted reading
+        # glGetError's entry).
+        target = ROOT / "tmp/pinguin-fex"
+        libs = target / "root32/lib/i386-linux-gnu"
+        libs.mkdir(parents=True, exist_ok=True)
+        for name in ("ld-linux.so.2", "libc.so.6"):
+            shutil.copy(STEAMRT / name, libs / name)
+        program = target / "relayfork32"
+        linker = os.environ.get("PINGUIN_LD", SYSROOT / "usr/lib/llvm-18/bin/ld.lld")
+        subprocess.run(["clang", "--target=i386-linux-gnu", f"--ld-path={linker}", "-O2", "-nostdlib", "-no-pie",
+                        "-Wl,-z,relro,-z,now", "-Wl,--dynamic-linker=/lib/i386-linux-gnu/ld-linux.so.2", "-o", program,
+                        NATIVE / "tests/fixtures/relayfork32.c", libs / "libc.so.6"], check=True)
+        sections = {}
+        for line in subprocess.check_output(["readelf", "-SW", program], text=True).splitlines():
+            fields = line.replace("[ ", "[").split()
+            if len(fields) > 4 and fields[1] in (".got.plt", ".data", ".bss"):
+                sections[fields[1]] = (int(fields[3], 16), int(fields[5], 16))
+        got, data, bss = sections[".got.plt"][0], sections[".data"][0], sections[".bss"]
+        self.assertTrue(got >> 14 == data >> 14 and data & 0x3fff and (bss[0] + bss[1]) >> 12 > data >> 12,
+                        f"layout moved: {sections}")
+        # Also with FEX's code memory from the layer laid out as on iOS: run from a view never writable, written
+        # through another. A switch exchanges it where it is written (an iPad faulted writing where it runs).
+        layouts = {"FEX's own code memory": {}, "the layer's, as on iOS": {
+            "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_JIT_DUAL": "1"}}
+        for layout, extra in layouts.items():
+            with self.subTest(layout=layout):
+                said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/relayfork32; echo relayfork32-exit=$?",
+                                 (b"relayfork32-exit=",), env=["FEX_ROOTFS=/tmp/pinguin-fex/root32"],
+                                 host_env={"PINGUIN_NATIVE_FAMILY": "1", **extra})
+                self.assertIn("relayfork32: ok", said, said[-3000:])
+                self.assertIn("relayfork32-exit=0", said, said[-3000:])
+
+    def test_a_fork_child_compiles_into_a_code_buffer_of_its_own(self):
+        # A 32-bit program compiles thousands of functions, forks, and it and its child compile and run thousands more
+        # while they take turns with the memory, FEX's code memory coming from the layer (forkbuffer.patch). The child
+        # gives back the buffer it took over and compiles into its own: sharing it, the two wrote different code at the
+        # same addresses, which every switch exchanged (114 MiB here; 14 to 37 MiB a switch in Garry's Mod).
+        layouts = {"one view": {}, "two views, as on iOS": {"PINGUIN_NATIVE_JIT_DUAL": "1"}}
+        for layout, extra in layouts.items():
+            with self.subTest(layout=layout):
+                said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/codefork32 1 3000 3; echo codefork32-exit=$?",
+                                 (b"codefork32-exit=",), timeout=900,
+                                 host_env={"PINGUIN_NATIVE_FAMILY": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384",
+                                           "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", **extra})
+                self.assertIn("codefork32: ok", said, said[-3000:])
+                self.assertIn("codefork32-exit=0", said, said[-3000:])
+                self.assertIn("gives back its copy of", said, said[-3000:])
+                copied = re.search(r"([0-9]+) KiB of FEX code copied", said)
+                self.assertIsNotNone(copied, said[-3000:])
+                self.assertLess(int(copied.group(1)), 8192, said[-3000:])
+
+    def test_family_members_keep_their_bytes_in_host_pages_they_share(self):
+        # A parent and two fork children map, fill, check, protect and unmap memory and move their break while they
+        # take turns, at 16 KiB host pages where FEX packs their mappings 4 KiB apart. Members lost bytes there: a host
+        # page unplaced whole by an unmap of part of it, a region giving one member everyone's bytes, a hole given back
+        # under a new mapping at the family's end. Garry's Mod's Awesomium zygote then crashed in FEX's own records.
+        layouts = {"FEX's own code memory": {}, "the layer's, as on iOS": {
+            "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_JIT_DUAL": "1"}}
+        for layout, extra in layouts.items():
+            with self.subTest(layout=layout):
+                said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/mmapfamily32; echo mmapfamily32-exit=$?",
+                                 (b"mmapfamily32-exit=",), timeout=900,
+                                 host_env={"PINGUIN_NATIVE_FAMILY": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384", **extra})
+                for k in range(3):
+                    self.assertIn(f"process {k} kept all its memory", said, said[-3000:])
+                self.assertIn("mmapfamily32: ok", said, said[-3000:])
+                self.assertIn("mmapfamily32-exit=0", said, said[-3000:])
+
+    def test_family_children_run_the_code_they_rewrite_beside_their_data(self):
+        # Two fork children rewrite x86 code in a page and run it while they take turns with the memory, a data page
+        # beside it in the same 16 KiB host page. A switch made that host page writable again, so FEX saw no
+        # rewrite and ran old code (Garry's Mod's Awesomium renderers on an iPad), in both layouts of FEX's code memory.
+        layouts = {"FEX's own code memory": {}, "the layer's, as on iOS": {
+            "PINGUIN_NATIVE_FEX_JIT": "native", "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_JIT_DUAL": "1"}}
+        for layout, extra in layouts.items():
+            with self.subTest(layout=layout):
+                said = under_fex("/tmp/pinguin-fex/FEX /tmp/pinguin-fex/smcfamily32; echo smcfamily32-exit=$?",
+                                 (b"smcfamily32-exit=",), timeout=300,
+                                 host_env={"PINGUIN_NATIVE_FAMILY": "1", "PINGUIN_NATIVE_PAGE_SIZE": "16384", **extra})
+                self.assertIn("child 0 ran what it wrote every time", said, said[-3000:])
+                self.assertIn("child 1 ran what it wrote every time", said, said[-3000:])
+                self.assertIn("smcfamily32: ok", said, said[-3000:])
+                self.assertIn("smcfamily32-exit=0", said, said[-3000:])
+
     @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and SCOUT.is_file(), "no cached Steam runtimes")
     def test_a_32_bit_program_can_load_nss(self):
         # A small root with the real i386 loader and libc from runtime 4, and NSS from Steam's scout archive.

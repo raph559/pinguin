@@ -54,6 +54,7 @@ SUITES = [
     "mm",          # mmap, brk, the aperture, file-backed memory: .NET, Mono, Java heaps
     "fs",          # paths, links, fd behaviour: every game's loads
     "bash",        # fork, pipes, the frozen-parent deadlock: launch scripts, crash handlers, dbus
+    "family",      # processes forked without exec side by side (PINGUIN_NATIVE_FAMILY): zygotes, renderers
     "signals",     # faults, altstacks, sigreturn: Mono/Unity GC stop-the-world, .NET
     "threads",     # clone, futex, per-thread nice
     "ipc",         # SysV and POSIX IPC: Source, Unity
@@ -125,7 +126,7 @@ class Run:
                 self.expected_s = float(ran[-1].split(" in ")[-1][:-1])
 
     def start(self, root, release):
-        env = {**os.environ, **MODES[self.mode], "PINGUIN_ROOT": str(root)}
+        env = {**os.environ, **MODES[self.mode], "PINGUIN_MATRIX_MODE": self.mode, "PINGUIN_ROOT": str(root)}
         if release:
             env["PINGUIN_TESTS_RELEASE"] = "1"
         self.out = open(self.log, "wb")

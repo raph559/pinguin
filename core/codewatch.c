@@ -178,6 +178,31 @@ bool pinguin_watch_write_fault(uint64_t addr) {
     return true;
 }
 
+// No translation may outlive the code it came from, and no page may stay write-protected in an image that no watch
+// answers for: the watch follows addresses, not the image that holds them.
+uint64_t pinguin_watch_forget_range(uint64_t start, uint64_t end) {
+    uint64_t pagesz = pinguin_mm_page();
+    start &= ~(pagesz - 1);
+    end = (end + pagesz - 1) & ~(pagesz - 1);
+    uint64_t retired = pinguin_cache_invalidate_range(start, end);
+    for (uint64_t page = start; page < end; page += pagesz) {
+        if (!region_watched(page)) {
+            uint64_t next = ((page >> REGION_SHIFT) + 1) << REGION_SHIFT;
+            if (next <= page) break;
+            page = next - pagesz;
+            continue;
+        }
+        pthread_mutex_lock(&lock);
+        struct watched **at = find(page), *w = *at;
+        if (w) *at = w->next;
+        if (w && w->guest_writable && !w->open && !w->checked)
+            pinguin_mprotect((void *)(uintptr_t)page, pagesz, PROT_READ | PROT_WRITE);
+        pthread_mutex_unlock(&lock);
+        free(w);
+    }
+    return retired;
+}
+
 void pinguin_watch_range_changed(uint64_t start, uint64_t end, bool removed, int new_prot) {
     pinguin_ctx *ctx = pinguin_current_ctx();
     pinguin_watch_range_changed_in(ctx ? ctx->thread->proc : NULL, start, end, removed, new_prot);

@@ -214,6 +214,26 @@ print(os.sched_get_priority_max(os.SCHED_FIFO), os.sched_get_priority_min(os.SCH
 
 
 class ForkWithThreadsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build()
+
+    def test_a_fork_waits_for_threads_slow_to_stop(self):
+        # Four threads spin in their own code while the main thread forks three times, each thread taking 2.5 s to stop
+        # for a fork (PINGUIN_NATIVE_TEST_SLOW_PARK), as under heavy load. The fork waited 2 s at most and failed: an
+        # OpenGL test under the matrix's load saw "fork: 1 of 6 other threads stopped". With the family and without.
+        target = ROOT / "opt/pinguin/forkbusy"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "selftest/forkbusy").read_bytes())
+        target.chmod(0o755)
+        for family in ("0", "1"):
+            with self.subTest(family=family):
+                result = run_guest(["/opt/pinguin/forkbusy"], timeout=300,
+                                   host_env={"PINGUIN_NATIVE_FAMILY": family, "PINGUIN_NATIVE_TEST_SLOW_PARK": "2500"})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+                self.assertIn(b"forkbusy ok", result.stdout)
+                self.assertIn(b"other threads took", result.stderr)
+
     def test_fork_while_other_threads_run(self):
         # Model B runs the child in the parent's memory: the parent's other threads must not run meanwhile.
         result = run_guest(["/usr/bin/python3", "-c", FORK_WITH_THREADS], timeout=300)

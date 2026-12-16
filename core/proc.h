@@ -13,8 +13,24 @@ enum { PINGUIN_PROC_RUNNING = 0, PINGUIN_PROC_FROZEN = 1, PINGUIN_PROC_ZOMBIE = 
 
 struct pinguin_snapshot;
 struct pinguin_timer;
+struct pinguin_family;
+struct pinguin_dormant;
+
+// A range of a frozen parent's memory held as two copy-on-write views of one file, the parent's and its fork child's:
+// whichever runs has its view at start, the other's waits at its own address (procs.c, PINGUIN_NATIVE_FORK_VIEWS).
+struct pinguin_fork_view { uint64_t start, len, parent_at, child_at; };
+struct pinguin_fork_views {
+    struct pinguin_fork_view *v;
+    size_t n, cap;
+    int fd;           // the file holding the parent's memory as it was at fork, when open
+    bool open;
+    bool child_live;  // the child's views are in place
+    uint64_t size;    // of the file
+    uint64_t copied;  // bytes written into it at fork
+};
 
 struct pinguin_fork_image {
+    struct pinguin_fork_views views;
     struct pinguin_snapshot *snapshot;           // the parent's writable memory while it is frozen
     size_t nsnapshot, snapshot_cap;
     struct pinguin_untouched *untouched;         // anonymous ranges of which only the pages holding something were saved
@@ -31,6 +47,7 @@ struct pinguin_mapping {
     bool pool;       // FEX's code memory from the layer (core/jitpool.c): never unmapped, re-protected or replaced
     uint16_t sysv;   // shmid + 1 for a SysV attachment, zero for ordinary mappings
     uint64_t shm_dev, shm_ino, shm_off;  // non-zero shm_ino for file-backed MAP_SHARED (cross-process futex key)
+    bool viewed;     // held as a fork view once (procs.c): a private mapping of a file, whose absent pages are not zero
 };
 
 struct pinguin_range { uint64_t start, end; };
@@ -123,7 +140,17 @@ struct pinguin_proc {
     struct pinguin_fork_image saved;
     bool turn_reply_ready;  // a turn thread made a reply readable for the child: the turn may end
     uint64_t turn_seq;      // counts the turns given back, so a turn thread's note belongs to the turn it saw
+    // What the image exchanges of this fork cost: exchanges, bytes compared and moved, time (ns) (procs.c).
+    uint64_t swap_count, swap_compared, swap_moved, swap_ns, swap_view_moves, swap_retired;
     bool turn_paused;       // a sibling forked in the turn runs: the turn's threads stay parked meanwhile
+    // What the parent waits for while its fork child borrows its memory, noted as each reply turn ends: streams another
+    // process can answer, by open file identity, and when a sleep or timed wait of its ends (CLOCK_MONOTONIC). Any wait
+    // of the child lends the parent a turn once one is due (procs.c).
+    struct {
+        int count, rescans;
+        struct { int fd; uint64_t serial; } streams[8];
+        uint64_t wake_ns;
+    } turn_note;
     // Host ranges this process unmapped during a reply turn while its fork child still ran on them (sys_mm.c): they
     // go once the child stops borrowing. Under lock.
     struct pinguin_range *turn_dropped;
@@ -133,6 +160,16 @@ struct pinguin_proc {
     struct pinguin_range *turn_lent;
     size_t nturn_lent, turn_lent_cap;
     bool runner_owned;  // pinguin_native_run reads the process after it ends and frees it itself
+    // Forked and not exec'd since: a renderer or helper of the program that started it, whose share of FEX's code
+    // memory gives way to that program's (core/jitpool.c).
+    bool forked_no_exec;
+    // The processes it shares memory with after fork without exec, and its place among them (core/family.c).
+    struct pinguin_family *family;
+    int family_slot;
+    // The views it kept when its last family ended, with the files behind them, for its next fork (core/family.c).
+    struct pinguin_dormant *family_dormant;
+    // Its memory, for private futex keys: its pid, or for a child sharing its parent's memory (vfork) the parent's.
+    int mm_id;
     struct pinguin_timer *real_timer;  // setitimer(ITIMER_REAL)
     struct pinguin_serial *serial;     // PINGUIN_NATIVE_SERIAL: which of its threads runs translated code (native.c)
 };
@@ -193,6 +230,9 @@ struct pinguin_thread {
     uint32_t recent_calls_at;
     // When the system call it is in began, and the start of the last long wait the thread report named (core/syscall.c).
     uint64_t syscall_began_ns, long_wait_told;
+    // When the thread's current run of waits began and when its last wait ended (CLOCK_MONOTONIC ns): one wait going
+    // straight into another, as Python waiting for its GIL in 5 ms steps, counts from the first (procs.c).
+    uint64_t wait_since_ns, wait_ended_ns;
     struct pinguin_ppoll_trace ppoll_trace;  // host copy while fork switches the guest's pages
     uint64_t born_ns;       // when pinguin_thread_new made it, for the line its end writes
     // A nice value of its own (setpriority on this thread: who 0, or its tid), which its process's does not change, as
@@ -208,6 +248,7 @@ struct pinguin_thread {
     uint32_t woken, woken_fast;
     uint64_t woken_ns, woken_max_ns;
     bool parked;           // stopped while its process forks
+    int in_hostcall;       // host calls it is in (core/hostcall.c): it stops for a fork only when they return
     uint64_t robust_head, robust_len;  // set_robust_list, read back by get_robust_list
     char name[16];          // prctl(PR_SET_NAME): Java names its threads ("Server thread")
     uint64_t cpu_ns_seen;   // its host thread's processor time at the last pinguin_native_thread_report
@@ -216,6 +257,8 @@ struct pinguin_thread {
     struct pinguin_profile *profile;
     int resume_slot;        // per-thread JIT trampoline slot in core/jitpool.c (-1 when unassigned)
     int applied_nice;       // last pinguin_proc.nice applied via pinguin_host_set_thread_nice on this host thread
+    // The family whose memory this thread holds in place (core/family.c); held while it equals proc->family.
+    struct pinguin_family *family_held;
 };
 
 static inline struct pinguin_thread *pinguin_current(pinguin_ctx *ctx) { return ctx->thread; }

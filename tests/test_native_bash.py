@@ -7,11 +7,27 @@ import unittest
 
 from native_helpers import BUILD, ROOT, TempRoot, bash, build, run_guest
 
+# PINGUIN_NATIVE_FAMILY=1 (core/family.c): processes forked without exec run side by side instead of in reply turns.
+FAMILY = os.environ.get("PINGUIN_NATIVE_FAMILY") == "1"
+
 
 class BashTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build()
+
+    def assert_turns(self, result, *logs):
+        """What the reply-turn model logs: a parent frozen while its fork child borrows its memory. A family has no
+        turns; its members run side by side, so the family's own guarantees are checked instead: no deadlock reported,
+        every system call made holding the process's memory, and the family ended once the others had gone."""
+        if not FAMILY:
+            for log in logs:
+                self.assertIn(log, result.stderr)
+            return
+        self.assertNotIn(b"deadlock", result.stderr)
+        self.assertNotIn(b"without holding its memory", result.stderr)
+        self.assertIn(b"PINGUIN family: pid", result.stderr)
+        self.assertIn(b"alone again after", result.stderr)
 
     def check(self, script, expected, returncode=0, timeout=300):
         result = bash(script, timeout=timeout)
@@ -117,16 +133,42 @@ class BashTests(unittest.TestCase):
         self.assertEqual(done.stdout, b"got " + line, done.stderr)
 
     def test_fork_deadlock_reported(self):
-        # The background group is a forked bash that never execs, so its parent stays frozen and cannot write.
+        # The background group is a forked bash that never execs, so its parent stays frozen and cannot write. In a
+        # family the parent writes while the group reads, as on Linux.
         started = time.monotonic()
         script = 'rm -f /tmp/g; mkfifo /tmp/g; { read line < /tmp/g; echo "$line"; } & echo hi > /tmp/g; wait; rm -f /tmp/g'
         result = bash(script, timeout=60)
         self.assertLess(time.monotonic() - started, 30)
+        if FAMILY:
+            self.assertEqual((result.returncode, result.stdout), (0, b"hi\n"), result.stderr)
+            self.assert_turns(result)
+            return
         self.assertIn(b"PINGUIN fork deadlock", result.stderr)
 
     def test_fork_pipe_deadlock_fails_fast(self):
         # Crash handlers (such as .NET createdump) fork and read a sync byte from a pipe whose only writer is the
-        # frozen parent; Pinguin fails the read with EDEADLK immediately instead of stalling 2 seconds.
+        # frozen parent; Pinguin fails the read with EDEADLK immediately instead of stalling 2 seconds. In a family the
+        # parent is not frozen: it writes the byte a moment later, as a crash handler's parent does, and reaps the
+        # child.
+        if FAMILY:
+            code = (
+                "import os, time\n"
+                "r, w = os.pipe()\n"
+                "t0 = time.monotonic()\n"
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    os.close(w)\n"
+                "    os._exit(0 if os.read(r, 1) == b'x' else 99)\n"
+                "os.close(r)\n"
+                "time.sleep(0.3)\n"
+                "os.write(w, b'x')\n"
+                "_, st = os.waitpid(pid, 0)\n"
+                "print(os.waitstatus_to_exitcode(st), time.monotonic() - t0 < 5)\n"
+            )
+            result = bash(f"python3 -c \"{code}\"", timeout=60)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, b"0 True"), result.stderr)
+            self.assert_turns(result)
+            return
         code = (
             "import errno, os, time\n"
             "r, w = os.pipe()\n"
@@ -153,7 +195,31 @@ class BashTests(unittest.TestCase):
     def test_fork_child_polling_a_host_socket_is_told_of_the_deadlock(self):
         # A fork child that waits, without a timeout, on a descriptor of the host's (here a listening TCP socket) while
         # its parent is frozen: Garry's Mod's child sat in ppoll for good and the game with it. The wait fails with
-        # EDEADLK after 2 s, as a wait on a pipe does, and the parent goes on once the child has gone.
+        # EDEADLK after 2 s, as a wait on a pipe does, and the parent goes on once the child has gone. In a family the
+        # child's wait is a wait like any (nothing may ever connect, as on Linux): a stop from its parent ends it, and
+        # the parent reaps it.
+        if FAMILY:
+            code = (
+                "import os, select, signal, socket, time\n"
+                "s = socket.socket()\n"
+                "s.bind(('127.0.0.1', 0))\n"
+                "s.listen()\n"
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    watch = select.poll()\n"
+                "    watch.register(s, select.POLLIN)\n"
+                "    watch.poll()\n"
+                "    os._exit(99)\n"
+                "time.sleep(0.5)\n"
+                "t0 = time.monotonic()\n"
+                "os.kill(pid, signal.SIGTERM)\n"
+                "_, st = os.waitpid(pid, 0)\n"
+                "print(os.waitstatus_to_exitcode(st), time.monotonic() - t0 < 5)\n"
+            )
+            result = bash(f"python3 -c \"{code}\"", timeout=60)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, b"-15 True"), result.stderr)
+            self.assert_turns(result)
+            return
         code = (
             "import errno, os, select, socket, time\n"
             "s = socket.socket()\n"
@@ -175,7 +241,7 @@ class BashTests(unittest.TestCase):
         result = bash(f"python3 -c \"{code}\"", timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), b"42 True", result.stderr)
-        self.assertIn(b"PINGUIN fork deadlock", result.stderr)
+        self.assert_turns(result, b"PINGUIN fork deadlock")
 
     def test_chromium_style_launcher_handshakes_before_exec(self):
         # Chromium and CEF (Garry's Mod's Awesomium menu), and launchers like them: the child of a fork talks to its
@@ -204,6 +270,22 @@ class BashTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), b"ready\n0", result.stderr)
 
     def test_socketpair_read_when_the_parent_only_waits(self):
+        if FAMILY:  # a wait like any (as on Linux): its parent's stop ends it, and the parent reaps the child
+            code = (
+                "import os, signal, socket, time\n"
+                "parent, child = socket.socketpair()\n"
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    parent.close()\n"
+                "    child.recv(1)\n"
+                "    os._exit(98)\n"
+                "child.close()\n"
+                "time.sleep(0.5)\n"
+                "os.kill(pid, signal.SIGTERM)\n"
+                "print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))\n"
+            )
+            self.assert_turns(self.check(f"python3 -c \"{code}\"", b"-15\n", timeout=30))
+            return
         code = (
             "import errno, os, socket\n"
             "parent, child = socket.socketpair()\n"
@@ -344,7 +426,7 @@ assert os.waitpid(service, 0) == (service, 0)
 """
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"run for a reply", result.stderr)
+        self.assert_turns(result, b"run for a reply")
         self.assertNotIn(b"fork deadlock", result.stderr)
 
     def test_signal_releases_a_worker_while_its_parent_polls_a_server(self):
@@ -472,20 +554,20 @@ print('chain ok')
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, b"chain ok\n", result.stderr)
-        self.assertIn(b"run for a reply", result.stderr)
+        self.assert_turns(result, b"run for a reply")
         self.assertNotIn(b"fork deadlock", result.stderr)
         return result
 
     def test_polling_worker_waits_while_its_launcher_opens_a_server_connection(self):
         result = self.server_chain(sib=True, close=False)
-        self.assertIn(b"can receive from pid", result.stderr)
+        self.assert_turns(result, b"can receive from pid")
 
     def test_polling_worker_waits_for_its_launchers_slow_server(self):
         # Only the launcher can wake the worker, after a round trip longer than the two-second deadlock check. The
         # worker's timed 1.5 s poll comes first, so its untimed wait reaches that deadline 3.5 s after the launcher's
         # request: with the server's 3 s pause, GitHub's arm64 runners answered before it (the whole test in 3.1 s).
         result = self.server_chain(sib=False, close=False, pause=5)
-        self.assertIn(b"expects a reply from pid", result.stderr)
+        self.assert_turns(result, b"expects a reply from pid")
 
     def test_polling_worker_waits_while_the_launchers_server_closes(self):
         self.server_chain(sib=True, close=True)
@@ -594,7 +676,7 @@ print('ok')
 """
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
         self.assertEqual(result.stdout, b"ok\n", result.stderr)
-        self.assertIn(b"waits for child before mapping over memory it uses", result.stderr)
+        self.assert_turns(result, b"waits for child before mapping over memory it uses")
 
     # A launcher starts a thread during its worker's reply turn (OP), with or without a thread it already had at fork
     # (PRE), then activates the sibling that wakes the worker; or it sleeps first.
@@ -993,7 +1075,7 @@ assert page[0] == 14 and page[49152] == 0
 print('ok')
 """
         result = self.check(f'python3 -c "{code}"', b"ok\n", timeout=60)
-        self.assertIn(b"before replying", result.stderr)
+        self.assert_turns(result, b"before replying")
 
     def test_epoll_on_a_shared_stream_after_the_startup_pipe(self):
         # The launcher has to tell a third process that its child is ready.
@@ -1075,7 +1157,7 @@ assert data[0] == 47 and data[65536] == 0
 """
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=45)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"reply turn, parked threads 1", result.stderr)
+        self.assert_turns(result, b"reply turn, parked threads 1")
         self.assertNotIn(b"fork deadlock", result.stderr)
 
     def test_renderer_waits_for_a_live_browser_after_the_launcher_reply(self):
@@ -1136,8 +1218,7 @@ assert writer.recv(1) == b''
 """
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"reply turn, parked threads 1", result.stderr)
-        self.assertIn(b"can receive from pid", result.stderr)
+        self.assert_turns(result, b"reply turn, parked threads 1", b"can receive from pid")
         self.assertNotIn(b"fork deadlock", result.stderr)
 
     def test_only_the_frozen_parent_can_answer_after_startup(self):
@@ -1169,9 +1250,25 @@ assert os.waitpid(pid, 0) == (pid, 0)
 writer.sendall(b'y')
 assert os.waitpid(other, 0) == (other, 0)
 """
+        if FAMILY:
+            # Side by side, the child's epoll wait is a wait like any: its parent's stop ends it, the parent reaps it,
+            # then wakes the exec'd reader and reaps it too.
+            code = code.replace("""        try:
+            ep.poll()
+        except OSError as exc:
+            os._exit(0 if exc.errno == errno.EDEADLK else 2)
+        os._exit(3)""", """        ep.poll()
+        os._exit(3)""").replace("""os.write(w, b'x')
+assert os.waitpid(pid, 0) == (pid, 0)""", """os.write(w, b'x')
+import signal, time
+time.sleep(0.5)
+os.kill(pid, signal.SIGTERM)
+assert os.waitpid(pid, 0) == (pid, signal.SIGTERM)""")
+            self.assertIn("os.kill(pid, signal.SIGTERM)", code)
+            self.assertNotIn("EDEADLK else 2", code)
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=45)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"fork deadlock", result.stderr)
+        self.assert_turns(result, b"fork deadlock")
         self.assertNotIn(b"can receive from pid", result.stderr)
 
     def test_sibling_fork_reuses_unchanged_private_pages(self):
@@ -1207,7 +1304,8 @@ assert heap[0] == heap[1 << 20] == 17 and heap[65536] == 19 and heap[-4096] == 1
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=60,
                            host_env={"PINGUIN_NATIVE_MEMORY_MB": "176", "PINGUIN_NATIVE_FILE_MEMORY": "0"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(b"reuses", result.stderr)
+        self.assert_turns(result, b"reuses")
+        self.assertNotIn(b"fork refused", result.stderr)
 
     def test_refused_sibling_fork_preserves_the_pending_reply(self):
         # The first snapshot is sparse. Dirtying the rest puts the second one over budget.
@@ -1325,9 +1423,22 @@ print('ok')
             "page.close()\n"
             "print(os.waitpid(pid, 0)[1], page.closed)\n"
         )
+        if FAMILY:
+            # Side by side there is no frozen parent to break the child's wait: the parent unmaps its page, then writes
+            # the byte. The child's page is its own all along.
+            code = code.replace(
+                "    try: os.read(r, 1)\n"
+                "    except OSError as exc:\n"
+                "        os._exit(0 if exc.errno == errno.EDEADLK and page[0] == 23 else 98)\n",
+                "    os._exit(0 if os.read(r, 1) == b'x' and page[0] == 23 else 98)\n").replace(
+                "page.close()\n", "page.close()\nos.write(w, b'x')\n")
+            self.assertIn("os.write(w, b'x')", code)
+            self.assertNotIn("EDEADLK and", code)
         # The unmap no longer ends the turn: the pages stay the child's until it is gone.
         result = self.check(f"python3 -c \"{code}\"", b"0 True\n", timeout=30)
         self.assertNotIn(b"waits for child before syscall 215", result.stderr)
+        if FAMILY:
+            self.assert_turns(result)
 
 
 if __name__ == "__main__":

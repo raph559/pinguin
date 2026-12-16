@@ -94,6 +94,9 @@
 # (209199217). Each thread counts the spins it begins and their time, for the host's report (68ead9b28). A PAUSE that
 # ends its decoded block, as in a loop entered past it (`jmp 2f; 1: pause; 2: ...`), watches what the block after it
 # reads (33dd09f5b): Tomb Raider's GL ring is laid out so, and its PAUSE had stayed a yield.
+# A fork child compiles into a code buffer of its own, of the first size, and gives the one it took over from its
+# parent back to the host at its first compile (forkbuffer.patch): the host exchanged that buffer between them at every
+# switch of their memory, and kept it for the child: a fork of Garry's Mod's game kept the game's old 84 MiB.
 # Cross-builds in Docker with the toolchain Steam's build was made with (Debian trixie, clang 19). The programs land in
 # $PINGUIN_NATIVE_CACHE/fex-pinguin-192 (default ~/.cache/pinguin), the thunks in its usr/ as FEX lays them out, where
 # ios/tools/package.py takes them from.
@@ -114,23 +117,29 @@ git -C "$SRC" submodule update -q --init --recursive
 backend=FEXCore/Source/Interface/Core/CPUBackend.cpp
 allocator=Source/Tools/LinuxEmulation/LinuxSyscalls/LinuxAllocator.cpp
 pools=FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+backend_h=FEXCore/Source/Interface/Core/CPUBackend.h
+core=FEXCore/Source/Interface/Core/Core.cpp
+syscalls=Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
 patched=$(mktemp -d)
 trap 'rm -rf "$patched"' EXIT
 # Keep the checkout clean: patch copies of the files, mounted over them. Embed the revision and patch digest in each
 # patched translation unit so an older binary with the same COMMIT is detectable.
-for file in "$backend" "$allocator" "$pools"; do
+for file in "$backend" "$allocator" "$pools" "$backend_h" "$core" "$syscalls"; do
     mkdir -p "$patched/$(dirname "$file")"
     cp "$SRC/$file" "$patched/$file"
 done
-for name in code-cache-192.patch sysv32.patch guard4k.patch; do
+for name in code-cache-192.patch sysv32.patch guard4k.patch forkbuffer.patch; do
     patch --silent --fuzz=0 -d "$patched" -p1 -i "$HERE/$name"
 done
 python3 "$HERE/verify-build.py" --emit code-cache-192.patch >> "$patched/$backend"
 python3 "$HERE/verify-build.py" --emit sysv32.patch >> "$patched/$allocator"
 python3 "$HERE/verify-build.py" --emit guard4k.patch >> "$patched/$backend"
+python3 "$HERE/verify-build.py" --emit forkbuffer.patch >> "$patched/$syscalls"
 docker build -q -t pinguin-fexbuild "$HERE" > /dev/null
 docker run --rm --user "$(id -u):$(id -g)" -e JOBS -v "$SRC:/src" -v "$patched/$backend:/src/$backend:ro" \
-    -v "$patched/$allocator:/src/$allocator:ro" -v "$patched/$pools:/src/$pools:ro" -v "$HERE:/tc:ro" -w /src \
+    -v "$patched/$allocator:/src/$allocator:ro" -v "$patched/$pools:/src/$pools:ro" \
+    -v "$patched/$backend_h:/src/$backend_h:ro" -v "$patched/$core:/src/$core:ro" \
+    -v "$patched/$syscalls:/src/$syscalls:ro" -v "$HERE:/tc:ro" -w /src \
     pinguin-fexbuild bash -c '
 set -e
 if [ ! -f build-thunkgen/build.ninja ]; then
