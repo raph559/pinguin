@@ -582,7 +582,7 @@ static void dump_proc(struct pinguin_proc *p, void *arg) {
     for (unsigned i = 0; i < nrunning; i++) {
         if (!pinguin_jit_native(running[i].pc)) continue;
         char x86[400];
-        pinguin_profile_describe_x86(p, running[i].x28, x86, sizeof(x86));
+        pinguin_profile_describe_x86(p, running[i].x28, running[i].pc, x86, sizeof(x86));
         pinguin_log(p, "dump   tid %d in FEX's code with %s", running[i].tid, x86);
     }
     pthread_mutex_unlock(&p->lock);
