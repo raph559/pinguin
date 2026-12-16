@@ -3,6 +3,8 @@
 #include "linux_abi.h"
 #include "pinguin.h"
 #include "proc.h"
+#include "pinguin_signal.h"
+#include "syscall.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,6 +92,11 @@ void pinguin_native_set_hostcall_lifecycle(const pinguin_native_hostcall_lifecyc
 
 int pinguin_native_hostcall_owner_pid(const void *owner) {
     return ((const struct pinguin_proc *)owner)->pid;
+}
+
+int pinguin_native_hostcall_caller_pid(void) {
+    pinguin_ctx *ctx = pinguin_current_ctx();
+    return ctx && ctx->thread && ctx->thread->proc ? PROC(ctx)->pid : 0;
 }
 
 void pinguin_hostcall_release_owner(const void *owner) {

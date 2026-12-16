@@ -702,7 +702,7 @@ void pinguin_native_delay_pace(unsigned microseconds) {
 
 static void note_present(uint64_t image, uint32_t width, uint32_t height);
 static int part_to_show(uint64_t image, uint32_t *width, uint32_t *height, uint32_t *drawn_w, uint32_t *drawn_h);
-static void follow_frame(int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height);
+static void follow_frame(int pid, int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height);
 static void trace_submit(void *queue, uint32_t count, const void *infos, int version2);
 extern unsigned pinguin_native_x11_resize_generation(void);
 static unsigned last_resize_gen;
@@ -784,7 +784,7 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     // The texture is the whole image; the app shows the part its program draws (part_to_show).
     uint32_t show_w = width, show_h = height, drawn_w, drawn_h;
     int shown_before = part_to_show((uint64_t)image, &show_w, &show_h, &drawn_w, &drawn_h);
-    follow_frame(shown_before, drawn_w, drawn_h, width, height);
+    follow_frame(pinguin_native_hostcall_caller_pid(), shown_before, drawn_w, drawn_h, width, height);
     if (!texture || !present(texture, show_w, show_h, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
     uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
     uint32_t ret = hz ? hz : 255;
@@ -1501,7 +1501,9 @@ static struct {
     pthread_cond_t wake;
     pinguin_native_follow_fn watcher;
     void *context;
-    int thread, watching, drawn;  // the deadline thread runs; a resize is not told yet; a frame was measured
+    int thread, watching, drawn;  // the deadline thread runs; a resize or a new program is not told yet; a frame was measured
+    int pid;                      // the process that showed the last frame
+    uint64_t launched;            // when a new program's watch began (CLOCK_MONOTONIC ns), 0 for a resize's
     uint64_t deadline;            // when the watch answers at the latest (CLOCK_MONOTONIC ns)
     uint32_t screen_w, screen_h;  // the X screen asked
     uint32_t before_w, before_h, before_sw, before_sh;  // rendered at and shown at before the resize
@@ -1544,9 +1546,12 @@ static void follow_tell(const struct follow_told *told) {
     if (told->watcher) told->watcher(told->followed, told->width, told->height, told->context);
 }
 
-// Each shown frame (host_present): measured when its image was shown before, so that passes into it were not taken
-// for its scene.
-static void follow_frame(int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height) {
+static void follow_watch_locked(uint32_t screen_w, uint32_t screen_h);
+
+// Each shown frame (host_present) of process `pid`: measured when its image was shown before, so that passes into it
+// were not taken for its scene. A process that had not shown frames before is a new program: a watch from its first
+// frame, against the screen's size, which its frames have (only windows filling the screen are shown here).
+static void follow_frame(int pid, int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height) {
     pthread_mutex_lock(&pass_lock);
     uint32_t w = scene_w, h = scene_h;
     scene_w = scene_h = 0;
@@ -1554,6 +1559,15 @@ static void follow_frame(int measured, uint32_t drawn_w, uint32_t drawn_h, uint3
     if (!w) w = drawn_w, h = drawn_h;
     struct follow_told told = {0};
     pthread_mutex_lock(&follow.lock);
+    if (follow.watcher && pid && pid != follow.pid) {
+        follow.pid = pid;
+        if (!follow.watching) {
+            follow_watch_locked(width, height);
+            follow.before_w = follow.before_h = follow.before_sw = follow.before_sh = 0;
+            follow.drawn = 0;
+            follow.launched = follow_now();
+        }
+    }
     if (follow.watcher && measured) {
         follow.same = w == follow.last_w && h == follow.last_h ? follow.same + 1 : 1;
         follow.last_w = w, follow.last_h = h, follow.image_w = width, follow.image_h = height, follow.drawn = 1;
@@ -1565,13 +1579,16 @@ static void follow_frame(int measured, uint32_t drawn_w, uint32_t drawn_h, uint3
 }
 
 // A watch that no frame answered ends 2 s after its resize, with what the last frame measured says: the size from
-// before the resize when none came since, the screen's when the program never drew with the GPU.
+// before the resize when none came since, the screen's when the program never drew with the GPU. A new program's waits
+// for its first frame measured (its swapchain's images are each shown once first), 10 s at most.
 static void *follow_deadlines(void *unused) {
     (void)unused;
     pthread_mutex_lock(&follow.lock);
     for (;;) {
         while (!follow.watching) pthread_cond_wait(&follow.wake, &follow.lock);
         uint64_t now = follow_now();
+        if (follow.launched && !follow.after && now >= follow.deadline && now < follow.launched + 10000000000ull)
+            follow.deadline = now + 100000000ull;
         if (now < follow.deadline) {
             uint64_t wait = (follow.deadline - now) / 1000;
             pthread_mutex_unlock(&follow.lock);
@@ -1593,23 +1610,26 @@ static void *follow_deadlines(void *unused) {
 
 extern void pinguin_native_x11_set_resize_hook(void (*hook)(int width, int height));
 
+// Under follow.lock: a watch from now against a screen of screen_w x screen_h, replacing one not answered.
+static void follow_watch_locked(uint32_t screen_w, uint32_t screen_h) {
+    follow.watching = 1, follow.launched = 0;
+    follow.screen_w = screen_w, follow.screen_h = screen_h;
+    follow.before_w = follow.last_w, follow.before_h = follow.last_h;
+    follow.before_sw = follow.image_w, follow.before_sh = follow.image_h;
+    follow.same = follow.after = 0;
+    follow.deadline = follow_now() + 2000000000ull;
+    pthread_t thread;
+    if (!follow.thread && !pthread_create(&thread, NULL, follow_deadlines, NULL)) {
+        pthread_detach(thread);
+        follow.thread = 1;
+    }
+    pthread_cond_signal(&follow.wake);
+}
+
 // pinguin_native_x11_resize's hook: a watch from now, replacing one not answered.
 static void follow_resized(int width, int height) {
     pthread_mutex_lock(&follow.lock);
-    if (follow.watcher) {
-        follow.watching = 1;
-        follow.screen_w = (uint32_t)width, follow.screen_h = (uint32_t)height;
-        follow.before_w = follow.last_w, follow.before_h = follow.last_h;
-        follow.before_sw = follow.image_w, follow.before_sh = follow.image_h;
-        follow.same = follow.after = 0;
-        follow.deadline = follow_now() + 2000000000ull;
-        pthread_t thread;
-        if (!follow.thread && !pthread_create(&thread, NULL, follow_deadlines, NULL)) {
-            pthread_detach(thread);
-            follow.thread = 1;
-        }
-        pthread_cond_signal(&follow.wake);
-    }
+    if (follow.watcher) follow_watch_locked((uint32_t)width, (uint32_t)height);
     pthread_mutex_unlock(&follow.lock);
 }
 
