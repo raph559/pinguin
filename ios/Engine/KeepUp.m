@@ -46,7 +46,7 @@ static id<MTLCommandQueue> keep_queue;
 static id<MTLBuffer> keep_out;
 static dispatch_semaphore_t keep_wake;
 static void (*keep_totals)(uint64_t *, uint64_t *);
-static int keep_mode = ModeOn;
+static int keep_mode = ModeOff;  // no GPU work of its own unless a test asks (KeepUp.h)
 static bool metal4_hooked;
 static atomic_bool keep_started;
 static os_unfair_lock log_lock = OS_UNFAIR_LOCK_INIT;
@@ -477,7 +477,9 @@ static void tick(uint64_t now) {
     // Under the pace over the last 2 s and over the last second (the second shows a recovery sooner).
     bool missing = pace > 0 && fps2 < pace - 1.0 && fps1 < pace - 0.5;
     NSProcessInfoThermalState heat = NSProcessInfo.processInfo.thermalState;
-    bool critical = heat >= NSProcessInfoThermalStateCritical;
+    // From "serious" on, no GPU work of its own: what it adds then only heats the device further (Tomb Raider on the
+    // iPhone, build 348: pushing went on at "serious", about a tenth of the GPU's work).
+    bool hot = heat >= NSProcessInfoThermalStateSerious;
     double clock = clock_now(now);
     int level = level_at(clock, clock != last_clock);
     last_clock = clock;
@@ -490,8 +492,8 @@ static void tick(uint64_t now) {
                               : @"no Metal 4 hook, so the game's gaps cannot be found");
     }
     // Probes: each second while a game runs, each tick while armed; sent at the first moment nothing is in flight. None
-    // when turned off, so "off" puts nothing on the GPU.
-    if (keep_mode != ModeOff && (running || armed) && !probe_waiting && now >= probe_due) {
+    // when turned off, so "off" puts nothing on the GPU, nor from serious heat on.
+    if (keep_mode != ModeOff && !hot && (running || armed) && !probe_waiting && now >= probe_due) {
         probe_waiting = true;
         probe_deadline = now + ProbeWaitNs;
     }
@@ -499,13 +501,13 @@ static void tick(uint64_t now) {
     note_level(level, armed ? (now - span.start.t) / 1e9 : 0, busy1, real1, fps1, heat);
     bool counted = armed;  // the time since the last tick goes in the span (not on the tick that starts it)
     if (!armed) {
-        // It starts when the game misses its pace with the GPU at least 80 % busy, whatever the heat and the clock; the
-        // report says what it waits for.
+        // It starts when the game misses its pace with the GPU at least 80 % busy, below serious heat, whatever the
+        // clock; the report says what it waits for.
         NSString *wait = broken                 ? (uncounted ? @"the game's commits are not counted" : @"a fill piece failed")
                        : keep_mode == ModeOff   ? @"turned off"
                        : !frames                ? @"no game frames"
                        : !running               ? @"the game is not paced"
-                       : critical               ? @"critical heat"
+                       : hot                    ? [NSString stringWithFormat:@"%@ heat", heat_name(heat)]
                        : forced                 ? nil
                        : !missing               ? @"the game keeps its pace"
                        : clock <= 0             ? @"no clock probe yet"
@@ -541,7 +543,7 @@ static void tick(uint64_t now) {
     light_ticks = real1 < 0.5 && !(doing == DoPush && stage == StageAlongside) ? light_ticks + 1 : 0;
     NSString *why = broken                ? @"it cannot fill"
                   : stop_ticks >= 8       ? @"the game's frames stopped"
-                  : critical              ? @"critical heat"
+                  : hot                   ? [NSString stringWithFormat:@"%@ heat", heat_name(heat)]
                   : forced                ? nil
                   : keep_mode == ModeOff  ? @"turned off"
                   : light_ticks >= 20     ? @"the game and app kept the GPU under 50 % busy for 5 s"
@@ -724,9 +726,13 @@ void KeepUpInstall(id<MTLDevice> device, void (^log)(NSString *line), void (*tot
     os_unfair_lock_unlock(&log_lock);
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // Only the tests' switches ("ab", "force") put work on the GPU; "on", which did, is not one any more.
         NSString *mode = [NSUserDefaults.standardUserDefaults stringForKey:@"keepGPUUp"];
         for (int i = 0; i < Modes; i++)
-            if ([mode isEqualToString:ModeNames[i]]) keep_mode = i;
+            if ([mode isEqualToString:ModeNames[i]] && i != ModeOn) keep_mode = i;
+        say(keep_mode == ModeOff ? @"no GPU work of its own: its fill and its clock probes are off (setting %@)"
+                                 : @"filling the GPU for a test (setting %@)",
+            mode ?: @"none");
         keep_totals = totals;
         keep_wake = dispatch_semaphore_create(0);
         keep_queue = [device newCommandQueue];
