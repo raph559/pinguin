@@ -46,7 +46,8 @@ if ((${#patches[@]})); then
     fetch_source "$ubuntu_url" "$ubuntu_sha256" "$ubuntu_archive"
 fi
 
-key=$(sha256sum "$here"/{Dockerfile,aarch64.ini,build-mesa.sh,pinguin-async-present.patch} "${patches[@]}" |
+# The same files give the same key in any checkout: their names are hashed relative to the recipe.
+key=$(cd "$here" && sha256sum Dockerfile aarch64.ini build-mesa.sh pinguin-async-present.patch "${patches[@]#"$here"/}" |
       sha256sum | cut -c1-16)
 work=$source_cache/$key
 mkdir -p "$work"
