@@ -623,7 +623,22 @@ int pinguin_host_removexattr(const char *path, int fd, const char *name) {
     return path ? lremovexattr(path, name) : fremovexattr(fd, name);
 }
 
-uint64_t pinguin_host_va_top(void) { return 1ull << 47; }
+// The top of the process's address space: the power of two above its stack, which Linux places at the top (and mmap
+// its own choices just below). 47 bits on x86-64 and under qemu, but 48 on an arm64 kernel built for 48-bit addresses
+// (GitHub's arm64 runners), where the stack and mmap's choices sit above 2^47: taken for 47 bits, a free hint up there
+// counted as out of range and the top page FEX probes as missing (ENOMEM). 47 bits at least, as before. The stack is
+// the process's first one (AT_RANDOM points into it), not the caller's, which may be a thread stack mapped anywhere.
+uint64_t pinguin_host_va_top(void) {
+    static uint64_t top;
+    uint64_t t = __atomic_load_n(&top, __ATOMIC_RELAXED);
+    if (t) return t;
+    volatile char here = 0;
+    uint64_t stack = getauxval(AT_RANDOM);
+    if (!stack) stack = (uint64_t)(uintptr_t)&here;
+    for (t = 1ull << 47; t <= stack && t < (1ull << 56); t <<= 1) {}
+    __atomic_store_n(&top, t, __ATOMIC_RELAXED);
+    return t;
+}
 void pinguin_host_va_free(uint64_t *total, uint64_t *largest) { *total = *largest = 0; }
 uint64_t pinguin_host_va_bottom(void) {
     static int emu = -1;
