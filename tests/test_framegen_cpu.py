@@ -11,6 +11,8 @@ when that does not compile on a device). The source is also compiled both ways b
 iOS target when it is installed (Metal Developer Tools for Windows, used from WSL; PINGUIN_METAL names it elsewhere): the
 app compiles its shaders when it starts, so a mistake would otherwise first show on a device, as frame generation off.
 Run it by hand after changing FrameGen.m (clang++ with C++20); PINGUIN_FRAMEGEN_SOURCE tries another FrameGen.m."""
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -39,18 +41,34 @@ class MetalCompileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="framegen-metal-") as directory:
             subprocess.run([sys.executable, str(TOOL / "prep.py"), "--metal", str(SOURCE),
                             str(Path(directory) / "framegen.metal")], check=True)
-            for light in (1, 0):
-                with self.subTest(FG_LIGHT=light):
-                    result = subprocess.run([METAL, "-target", "air64-apple-ios15.0", f"-DFG_LIGHT={light}", "-c",
-                                             "framegen.metal", "-o", "framegen.air"],
+            # The variants the app tries in turn (FrameGenerator's generatorWithDevice:error:).
+            for light, depth in ((1, 1), (1, 0), (0, 0)):
+                with self.subTest(FG_LIGHT=light, FG_DEPTH=depth):
+                    result = subprocess.run([METAL, "-target", "air64-apple-ios15.0", f"-DFG_LIGHT={light}",
+                                             f"-DFG_DEPTH={depth}", "-c", "framegen.metal", "-o", "framegen.air"],
                                             cwd=directory, capture_output=True, text=True, timeout=300)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertNotIn("error:", result.stderr)
 
 
+@contextlib.contextmanager
+def one_at_a_time():
+    # fgcpu uses 2 threads (FGCPU_THREADS): one run at a time on the machine, even from test processes started side by
+    # side, keeps these tests to 2 cores.
+    with open(os.path.join(tempfile.gettempdir(), "pinguin-fgcpu.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def run_fgcpu(arguments, timeout=1800):
+    with one_at_a_time():
+        return subprocess.run(arguments, capture_output=True, text=True, timeout=timeout).stdout
+
+
 def build(directory, light):
+    # With the lighting pass and depth (what the app compiles first), or without either (its last fallback).
     name = f"fgcpu-{light}"
-    subprocess.run([sys.executable, str(TOOL / "prep.py"), *([] if light else ["--no-light"]), str(SOURCE),
+    subprocess.run([sys.executable, str(TOOL / "prep.py"), *([] if light else ["--no-light", "--no-depth"]), str(SOURCE),
                     str(directory / "framegen.inc")], check=True)
     subprocess.run([CXX, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unknown-attributes",
                     "-Wno-gnu-anonymous-struct", "-Wno-nested-anon-types", "-I", str(directory), "-I", str(TOOL),
@@ -73,8 +91,7 @@ class FrameGenCpuTests(unittest.TestCase):
         # (out of 255); with it, 0.33 to 0.71: the lighting pass costs a little precision on these random high-contrast
         # blocks moved as a whole, and wins it back on real pictures (tools/framegen's scenes).
         fgcpu = build(self.dir, light)
-        said = subprocess.run([str(fgcpu), "--check", "1310x602"], capture_output=True, text=True,
-                              timeout=1800).stdout
+        said = run_fgcpu([str(fgcpu), "--check", "1310x602"])
         motion = re.findall(r"(\w+) motion (-?\d+),(-?\d+)( without the wide search)?( \(cut\)| \(held\))?: error "
                             r"([\d.]+) \(repeat ([\d.]+), blend ([\d.]+)\), still bar and cross ([\d.]+)", said)
         patch = re.findall(r"(\w+) patch [-\d,]+ over [-\d,]+( \(cut\)| \(held\))?: edges ([\d.]+) \(repeat ([\d.]+), "
@@ -117,7 +134,8 @@ class FrameGenBenchTests(unittest.TestCase):
     HUD, a torch's flame), beside repeating the later frame, blending the two, and the frame made with the true motion.
     Each scene and region must stay within 5% (+0.1) of what tests/fixtures/framegen_bench.json recorded, so a change
     that helps one case cannot quietly hurt another; PINGUIN_FRAMEGEN_BENCH_RECORD=1 writes the file again from this run
-    (after a change that improves it). Quality only, with and without the lighting pass: 2 to 3 minutes each."""
+    (after a change that improves it). Quality only: with the lighting pass and the depth buffers, with the lighting pass
+    alone (the app before a game's depth is found), and without either. 2 to 3 minutes each, on 2 cores."""
 
     @classmethod
     def setUpClass(cls):
@@ -132,17 +150,16 @@ class FrameGenBenchTests(unittest.TestCase):
             recorded.update(cls.found)
             REFERENCE.write_text(json.dumps(recorded, indent=1, sort_keys=True) + "\n")
 
-    def bench(self, light):
+    def bench(self, light, depth=True):
         fgcpu = build(self.dir, light)
-        said = subprocess.run([str(fgcpu), "--bench", "--setting", "quality"], capture_output=True, text=True,
-                              timeout=1800).stdout
+        said = run_fgcpu([str(fgcpu), "--bench", "--setting", "quality", *([] if depth else ["--no-depth"])])
         scenes = {}
         for scene, _, regions, _ in BENCH.findall(said):
             if scene != "scenes":
                 scenes[scene] = {name: (float(made), float(again), float(mixed), float(share))
                                  for name, made, again, mixed, share in REGION.findall(regions)}
         self.assertEqual(len(scenes), 7, said)
-        key = f"light {light}"
+        key = f"light {light}" + ("" if depth or not light else " no depth")
         self.found[key] = {scene: {name: v[0] for name, v in regions.items() if v[3] >= 0.2}
                            for scene, regions in scenes.items()}
         if os.environ.get("PINGUIN_FRAMEGEN_BENCH_RECORD"):
@@ -159,8 +176,11 @@ class FrameGenBenchTests(unittest.TestCase):
                 made, again, mixed, _ = regions["all"]
                 self.assertLess(made, min(again, mixed))
 
-    def test_the_scenes_with_the_lighting_pass(self):
+    def test_the_scenes_with_the_lighting_pass_and_depth(self):
         self.bench(1)
+
+    def test_the_scenes_with_the_lighting_pass_alone(self):
+        self.bench(1, depth=False)
 
     def test_the_scenes_without_it(self):
         self.bench(0)

@@ -15,6 +15,12 @@
 // instead of tearing. Finer levels (eighth, quarter, half) refine with sparse/3x3 FP16 YCoCgD matching, select sharp
 // flow boundaries per 2x2 pixels (keeping unchanged HUD still), and compose with edge-preserving bilinear/nearest flow
 // sampling and smooth border visibility ramps.
+//
+// The lighting pass applies only to pairs whose light changed (a torch): it costs precision everywhere else. With the
+// game's depth buffers (copyFrame:...depth:), the camera's turn, step and focal length are fitted on points matched
+// around the motions found, and select takes the camera's motion wherever it matches as well: everything that stands
+// still then moves exactly, where the search slips on a texture's period, guesses on a flat surface or misses the
+// screen's corners. tools/framegen's bench measures each against scenes whose truth is known.
 #import "FrameGen.h"
 #include <simd/simd.h>
 #include <string.h>
@@ -875,7 +881,303 @@ static NSString *const FrameGenSource =
      "    float cell; int window; float still; int sharp; float spread; int fresh; float unchanged; float hold;\n"
      "    float flat;\n"
      "    float verify;\n"
+     "    int depth;        // both frames' depths are bound (FG_DEPTH)\n"
      "};\n"
+     "\n"
+     "#if FG_DEPTH\n"
+     "// Each frame's depth as ln of the camera's depth over the near plane (depthPrep). Read at the nearest pixel, in the\n"
+     "// frame's pixels.\n"
+     "static inline float depthAt(texture2d<half, access::read> depth, float2 p) {\n"
+     "    int2 last = int2(depth.get_width() - 1, depth.get_height() - 1);\n"
+     "    return float(depth.read(uint2(clamp(int2(floor(p)), int2(0), last))).r);\n"
+     "}\n"
+     "\n"
+     "// A depth buffer (src, covering the frame: s.scale and s.offset take a frame pixel to it) as depthAt reads it. Depth\n"
+     "// buffers keep about near / depth (reversed) or 1 - near / depth, with the far plane far away; the near plane drops out\n"
+     "// of the ratios depthAt's values are compared by.\n"
+     "struct DepthPrep { float2 scale; float2 offset; int reversed; };\n"
+     "\n"
+     "kernel void depthPrep(texture2d<float, access::read> src [[texture(0)]],\n"
+     "                      texture2d<half, access::write> dest [[texture(1)]],\n"
+     "                      constant DepthPrep &s [[buffer(0)]],\n"
+     "                      uint2 gid [[thread_position_in_grid]]) {\n"
+     "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
+     "    int2 last = int2(src.get_width() - 1, src.get_height() - 1);\n"
+     "    float2 p = (float2(gid) + 0.5f) * s.scale + s.offset;\n"
+     "    float d = src.read(uint2(clamp(int2(floor(p)), int2(0), last))).r;\n"
+     "    float nearOverDepth = s.reversed != 0 ? d : 1.0f - d;\n"
+     "    dest.write(half4(half(-log(clamp(nearOverDepth, 1e-6f, 1.0f)))), gid);\n"
+     "}\n"
+     "\n"
+     "// The camera's motion between the two frames, from the motion found and the earlier frame's depth. A point that does not\n"
+     "// move by itself, at a in the earlier frame with rho = near / depth there, is at H a + rho e in the later one (both\n"
+     "// homogeneous; pixels from the centre, in half heights). H holds the camera's turn and its focal length, e its step,\n"
+     "// so with the depth the motion of everything that stands still is known to a fraction of a pixel, wherever the search\n"
+     "// could not tell: flat surfaces, repeating textures, the screen's corners. The game's projection is not needed.\n"
+     "struct DepthCamera { float h[8]; float e[3]; float conf; float rot[3]; float step[3]; float focal; float pad; };\n"
+     "\n"
+     "static inline float2 cameraMoves(constant DepthCamera &m, float2 a, float rho) {\n"
+     "    float3 q = float3(m.h[0] * a.x + m.h[1] * a.y + m.h[2] + rho * m.e[0],\n"
+     "                      m.h[3] * a.x + m.h[4] * a.y + m.h[5] + rho * m.e[1],\n"
+     "                      m.h[6] * a.x + m.h[7] * a.y + 1.0f + rho * m.e[2]);\n"
+     "    return float2(q.x, q.y) / q.z;\n"
+     "}\n"
+     "\n"
+     "// Half the camera's motion at frame pixel p of the frame made (as the search's motions), from a first guess d: where\n"
+     "// the earlier frame's point lands halfway is moved onto p, three times.\n"
+     "static inline float2 depthCameraFlow(constant DepthCamera &m, texture2d<half, access::read> depthA, float2 p, float2 d) {\n"
+     "    float2 c = float2(depthA.get_width(), depthA.get_height()) * 0.5f;\n"
+     "    float s = c.y;\n"
+     "    float2 pa = p - d, pb = p + d;\n"
+     "    for (int i = 0; i < 4; i++) {\n"
+     "        pb = cameraMoves(m, (pa - c) / s, exp(-depthAt(depthA, pa))) * s + c;\n"
+     "        if (i < 3) pa += p - 0.5f * (pa + pb);\n"
+     "    }\n"
+     "    return 0.5f * (pb - pa);\n"
+     "}\n"
+     "\n"
+     "\n"
+     "// Points the camera's motion is fitted on: one a cell of a 32 x 24 grid, at the cell's centre, matched exhaustively at\n"
+     "// half the size (3x3 patches) within 16 frame pixels each way of the search's motion there, to a fraction of a pixel\n"
+     "// (a parabola through the best and its neighbours). A point is kept only where its best match is clearly better than\n"
+     "// any other not next to it: a texture's period, or a flat surface, matches as well elsewhere, and the search can be a\n"
+     "// period off over a whole wall, which no reweighting would then drop. Weight: the detail over the cost, 0 if not clear.\n"
+     "struct CameraPoint { float2 a; float2 b; float weight; float pad; };\n"
+     "constant constexpr int PointRange = 8;  // half-size pixels each way\n"
+     "\n"
+     "static inline float pointCost(texture2d<half, access::sample> a, texture2d<half, access::sample> b, float2 p, float2 d) {\n"
+     "    float cost = 0.0f;\n"
+     "    for (int y = -1; y <= 1; y++)\n"
+     "        for (int x = -1; x <= 1; x++) {\n"
+     "            float2 q = p + float2(float(x), float(y));\n"
+     "            cost += float(dot(abs(a.sample(bilinear, q - d) - b.sample(bilinear, q + d)), FeatW));\n"
+     "        }\n"
+     "    return cost * (1.0f / 9.0f);\n"
+     "}\n"
+     "\n"
+     "kernel void cameraPoints(texture2d<half, access::read> field [[texture(0)]],\n"
+     "                         texture2d<half, access::sample> a [[texture(1)]],\n"
+     "                         texture2d<half, access::sample> b [[texture(2)]],\n"
+     "                         device CameraPoint *points [[buffer(0)]],\n"
+     "                         constant float &cell [[buffer(1)]],\n"
+     "                         uint2 gid [[thread_position_in_grid]]) {\n"
+     "    if (gid.x >= 32u || gid.y >= 24u) return;\n"
+     "    int fw = int(field.get_width()), fh = int(field.get_height());\n"
+     "    int2 at = int2(int((float(gid.x) + 0.5f) * float(fw) / 32.0f), int((float(gid.y) + 0.5f) * float(fh) / 24.0f));\n"
+     "    float2 p = (float2(at) + 0.5f) * cell * 0.5f, d = float2(field.read(uint2(at)).xy) * 0.5f;  // at half the size\n"
+     "    float2 size = float2(a.get_width(), a.get_height());\n"
+     "    float best = 1e30f, second = 1e30f;\n"
+     "    int2 bo = int2(0);\n"
+     "    for (int y = -PointRange; y <= PointRange; y++)\n"
+     "        for (int x = -PointRange; x <= PointRange; x++) {\n"
+     "            float2 o = d + float2(float(x), float(y)) * 0.5f;\n"
+     "            if (any(p - o < 2.0f) || any(p - o > size - 2.0f) || any(p + o < 2.0f) || any(p + o > size - 2.0f)) continue;\n"
+     "            float cost = pointCost(a, b, p, o);\n"
+     "            if (cost < best) {\n"
+     "                if (abs(x - bo.x) > 1 || abs(y - bo.y) > 1) second = min(second, best);\n"
+     "                best = cost;\n"
+     "                bo = int2(x, y);\n"
+     "            } else if ((abs(x - bo.x) > 1 || abs(y - bo.y) > 1) && cost < second) {\n"
+     "                second = cost;\n"
+     "            }\n"
+     "        }\n"
+     "    CameraPoint out = {float2(0.0f), float2(0.0f), 0.0f, 0.0f};\n"
+     "    if (best < 1e29f) {\n"
+     "        float2 o = d + float2(bo) * 0.5f;\n"
+     "        float cl = pointCost(a, b, p, o - float2(0.5f, 0.0f)), cr = pointCost(a, b, p, o + float2(0.5f, 0.0f));\n"
+     "        float cu = pointCost(a, b, p, o - float2(0.0f, 0.5f)), cd = pointCost(a, b, p, o + float2(0.0f, 0.5f));\n"
+     "        o += float2(between(cl, best, cr), between(cu, best, cd)) * 0.5f;\n"
+     "        float detail = 0.0f;\n"
+     "        for (int y = -1; y <= 1; y++)\n"
+     "            for (int x = -1; x <= 1; x++) {\n"
+     "                float2 q = p + float2(float(x), float(y));\n"
+     "                detail += float(min(a.sample(bilinear, q - o).a, b.sample(bilinear, q + o).a));\n"
+     "            }\n"
+     "        float clear = 1.0f - smoothstep(0.5f, 0.8f, best / max(second, 1e-6f));\n"
+     "        out.a = (p - o) * 2.0f;\n"
+     "        out.b = (p + o) * 2.0f;\n"
+     "        out.weight = clear * (detail * (1.0f / 9.0f) + 0.01f) / (best + 0.01f);\n"
+     "    }\n"
+     "    points[gid.y * 32u + gid.x] = out;\n"
+     "}\n"
+     "\n"
+     "// The camera's turn (a rotation vector), its step (in near planes) and its focal length (in half heights), fitted on\n"
+     "// those points. A free homography, with its 8 terms, let a step sideways pass for a shear where the ground's depth\n"
+     "// follows the height. Up to half the points can be a texture's period off together (a whole wall), which a least-squares\n"
+     "// fit from a still camera follows: each of the 32 lanes first fits its own camera on 16 points spread over the screen\n"
+     "// (lane 0 starting from the last pair's), the one most points agree with (within 3 pixels) is kept, and it is refined\n"
+     "// on all of them by Gauss-Newton, each point reweighted by how far it lands from where it was matched (Cauchy, 4 then 2\n"
+     "// pixels): what moves by itself does not fit and drops out. One SIMD group. conf: from the share of the weight within 3\n"
+     "// pixels (the points are matched to about that; the camera then lands within half a pixel on the bench).\n"
+     "constant constexpr int CameraSamples = 24;  // a lane's\n"
+     "\n"
+     "static inline float3 rotateBy(float3 w, float3 v) {\n"
+     "    float angle = length(w);\n"
+     "    if (angle < 1e-7f) return v + cross(w, v);\n"
+     "    float3 k = w / angle;\n"
+     "    float c = cos(angle), sn = sin(angle);\n"
+     "    return v * c + cross(k, v) * sn + k * (dot(k, v) * (1.0f - c));\n"
+     "}\n"
+     "\n"
+     "// Where the camera x (turn, step, focal) sees a point at a (from the centre, in half heights) with rho = near / depth.\n"
+     "static inline float2 cameraSees(thread const float *x, float2 a, float rho) {\n"
+     "    float f = x[6];\n"
+     "    float3 v = rotateBy(float3(x[0], x[1], x[2]), float3(a.x / f, a.y / f, 1.0f)) + rho * float3(x[3], x[4], x[5]);\n"
+     "    return f * float2(v.x, v.y) / v.z;\n"
+     "}\n"
+     "\n"
+     "constant float CameraStep[7] = {1e-4f, 1e-4f, 1e-4f, 1e-3f, 1e-3f, 1e-3f, 1e-3f};  // for the derivatives\n"
+     "\n"
+     "// Adds a point's equations (weight w, landing `off` pixels from where it was matched) to the normal equations n (upper\n"
+     "// triangle) and r.\n"
+     "static inline void cameraNormal(thread const float *x, float2 a, float2 b, float rho, float s, float w,\n"
+     "                                thread float *n, thread float *r) {\n"
+     "    float2 off = (cameraSees(x, a, rho) - b) * s;\n"
+     "    w /= 1.0f;\n"
+     "    float2 J[7];\n"
+     "    for (int j = 0; j < 7; j++) {\n"
+     "        float moved[7];\n"
+     "        for (int i = 0; i < 7; i++) moved[i] = x[i];\n"
+     "        moved[j] += CameraStep[j];\n"
+     "        J[j] = ((cameraSees(moved, a, rho) - b) * s - off) / CameraStep[j];\n"
+     "    }\n"
+     "    int idx = 0;\n"
+     "    for (int i = 0; i < 7; i++) {\n"
+     "        for (int j = i; j < 7; j++) n[idx++] += w * dot(J[i], J[j]);\n"
+     "        r[i] += w * dot(J[i], off);\n"
+     "    }\n"
+     "}\n"
+     "\n"
+     "static inline void solve7(thread float A[7][7], thread float b[7], thread float x[7]) {\n"
+     "    for (int col = 0; col < 7; col++) {\n"
+     "        int piv = col;\n"
+     "        for (int r = col + 1; r < 7; r++) if (fabs(A[r][col]) > fabs(A[piv][col])) piv = r;\n"
+     "        if (piv != col) {\n"
+     "            for (int k = 0; k < 7; k++) { float t = A[col][k]; A[col][k] = A[piv][k]; A[piv][k] = t; }\n"
+     "            float t = b[col]; b[col] = b[piv]; b[piv] = t;\n"
+     "        }\n"
+     "        if (fabs(A[col][col]) < 1e-12f) continue;\n"
+     "        for (int r = col + 1; r < 7; r++) {\n"
+     "            float f = A[r][col] / A[col][col];\n"
+     "            for (int k = col; k < 7; k++) A[r][k] -= f * A[col][k];\n"
+     "            b[r] -= f * b[col];\n"
+     "        }\n"
+     "    }\n"
+     "    for (int r = 6; r >= 0; r--) {\n"
+     "        float v = b[r];\n"
+     "        for (int k = r + 1; k < 7; k++) v -= A[r][k] * x[k];\n"
+     "        x[r] = fabs(A[r][r]) > 1e-12f ? v / A[r][r] : 0.0f;\n"
+     "    }\n"
+     "}\n"
+     "\n"
+     "kernel void fitDepthCamera(device const CameraPoint *points [[buffer(2)]],\n"
+     "                           texture2d<half, access::read> depthA [[texture(1)]],\n"
+     "                           device DepthCamera &out [[buffer(0)]],\n"
+     "                           constant int &fresh [[buffer(1)]],\n"
+     "                           uint tid [[thread_index_in_threadgroup]]) {\n"
+     "    float2 size = float2(depthA.get_width(), depthA.get_height()), c = size * 0.5f;\n"
+     "    float s = c.y;\n"
+     "    float2 A[CameraSamples], B[CameraSamples];\n"
+     "    float rho[CameraSamples], use[CameraSamples];\n"
+     "    for (int k = 0; k < CameraSamples; k++) {\n"
+     "        CameraPoint q = points[int(tid) + 32 * k];\n"
+     "        use[k] = q.weight;\n"
+     "        A[k] = (q.a - c) / s;\n"
+     "        B[k] = (q.b - c) / s;\n"
+     "        rho[k] = exp(-depthAt(depthA, q.a));\n"
+     "    }\n"
+     "    bool last = fresh == 0 && out.conf > 0.5f;\n"
+     "    float focal = fresh == 0 && out.focal > 0.3f && out.focal < 6.0f ? out.focal : 1.6f;\n"
+     "    // This lane's camera, on 16 points spread over the screen.\n"
+     "    float x[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, focal};\n"
+     "    if (tid == 0 && last)\n"
+     "        for (int k = 0; k < 3; k++) x[k] = out.rot[k], x[3 + k] = out.step[k];\n"
+     "    const float reach[6] = {32.0f, 16.0f, 8.0f, 4.0f, 3.0f, 2.0f};\n"
+     "    for (int it = 0; it < 6; it++) {\n"
+     "        float n[28], r[7], delta[7];\n"
+     "        for (int k = 0; k < 28; k++) n[k] = 0.0f;\n"
+     "        for (int k = 0; k < 7; k++) r[k] = 0.0f, delta[k] = 0.0f;\n"
+     "        for (int j = 0; j < 16; j++) {\n"
+     "            CameraPoint q = points[(int(tid) * 151 + j * 293) % (32 * CameraSamples)];\n"
+     "            if (q.weight <= 0.0f) continue;\n"
+     "            float2 a = (q.a - c) / s, b = (q.b - c) / s;\n"
+     "            float rh = exp(-depthAt(depthA, q.a)), off2 = length_squared((cameraSees(x, a, rh) - b) * s);\n"
+     "            cameraNormal(x, a, b, rh, s, q.weight / (1.0f + off2 / (reach[it] * reach[it])), n, r);\n"
+     "        }\n"
+     "        float M[7][7];\n"
+     "        int idx = 0;\n"
+     "        for (int i = 0; i < 7; i++)\n"
+     "            for (int j = i; j < 7; j++) { M[i][j] = n[idx]; M[j][i] = n[idx]; idx++; }\n"
+     "        for (int i = 0; i < 7; i++) M[i][i] = M[i][i] * 1.01f + 1e-4f;\n"
+     "        solve7(M, r, delta);\n"
+     "        for (int k = 0; k < 7; k++) x[k] -= delta[k];\n"
+     "        x[6] = clamp(x[6], 0.3f, 6.0f);\n"
+     "    }\n"
+     "    // How many of all the points agree with it; the best lane's camera for all.\n"
+     "    float agree = 0.0f;\n"
+     "    for (int i = 0; i < 32 * CameraSamples; i++) {\n"
+     "        CameraPoint q = points[i];\n"
+     "        if (q.weight <= 0.0f) continue;\n"
+     "        float2 off = (cameraSees(x, (q.a - c) / s, exp(-depthAt(depthA, q.a))) - (q.b - c) / s) * s;\n"
+     "        if (dot(off, off) < 9.0f) agree += q.weight;\n"
+     "    }\n"
+     "    float most = simd_max(agree);\n"
+     "    uint winner = simd_min(agree == most ? tid : 32u);\n"
+     "    for (int k = 0; k < 7; k++) x[k] = simd_broadcast(x[k], ushort(min(winner, 31u)));\n"
+     "    // Refined on all the points.\n"
+     "    const float close[4] = {4.0f, 3.0f, 2.0f, 2.0f};\n"
+     "    for (int it = 0; it < 4; it++) {\n"
+     "        float n[28], r[7];\n"
+     "        for (int k = 0; k < 28; k++) n[k] = 0.0f;\n"
+     "        for (int k = 0; k < 7; k++) r[k] = 0.0f;\n"
+     "        for (int k = 0; k < CameraSamples; k++) {\n"
+     "            if (use[k] <= 0.0f) continue;\n"
+     "            float off2 = length_squared((cameraSees(x, A[k], rho[k]) - B[k]) * s);\n"
+     "            cameraNormal(x, A[k], B[k], rho[k], s, use[k] / (1.0f + off2 / (close[it] * close[it])), n, r);\n"
+     "        }\n"
+     "        for (int k = 0; k < 28; k++) n[k] = simd_sum(n[k]);\n"
+     "        for (int k = 0; k < 7; k++) r[k] = simd_sum(r[k]);\n"
+     "        float delta[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};\n"
+     "        if (tid == 0) {\n"
+     "            float M[7][7];\n"
+     "            int idx = 0;\n"
+     "            for (int i = 0; i < 7; i++)\n"
+     "                for (int j = i; j < 7; j++) { M[i][j] = n[idx]; M[j][i] = n[idx]; idx++; }\n"
+     "            for (int i = 0; i < 7; i++) M[i][i] = M[i][i] * 1.001f + 1e-6f;\n"
+     "            solve7(M, r, delta);\n"
+     "        }\n"
+     "        for (int k = 0; k < 7; k++) x[k] -= simd_broadcast(delta[k], ushort(0));\n"
+     "        x[6] = clamp(x[6], 0.3f, 6.0f);\n"
+     "    }\n"
+     "    float best[7];\n"
+     "    for (int k = 0; k < 7; k++) best[k] = x[k];\n"
+     "\n"     "    float fit = 0.0f, valid = 0.0f;\n"
+     "    for (int k = 0; k < CameraSamples; k++) {\n"
+     "        if (use[k] <= 0.0f) continue;\n"
+     "        float2 off = (cameraSees(best, A[k], rho[k]) - B[k]) * s;\n"
+     "        valid += use[k];\n"
+     "        if (dot(off, off) < 9.0f) fit += use[k];\n"
+     "    }\n"
+     "    fit = simd_sum(fit);\n"
+     "    valid = simd_sum(valid);\n"
+     "    if (tid == 0) {\n"
+     "        // As cameraMoves takes it: H = K R K^-1 and e = K step, both over H's last term (K = diag(f, f, 1)).\n"
+     "        float f = best[6];\n"
+     "        float3 w = float3(best[0], best[1], best[2]);\n"
+     "        float3 r0 = rotateBy(w, float3(1.0f, 0.0f, 0.0f)), r1 = rotateBy(w, float3(0.0f, 1.0f, 0.0f));\n"
+     "        float3 r2 = rotateBy(w, float3(0.0f, 0.0f, 1.0f));  // R's columns\n"
+     "        float last22 = r2.z;\n"
+     "        float H[8] = {r0.x, r1.x, f * r2.x, r0.y, r1.y, f * r2.y, r0.z / f, r1.z / f};\n"
+     "        for (int k = 0; k < 8; k++) out.h[k] = H[k] / last22;\n"
+     "        out.e[0] = f * best[3] / last22;\n"
+     "        out.e[1] = f * best[4] / last22;\n"
+     "        out.e[2] = best[5] / last22;\n"
+     "        out.conf = clamp((fit / max(valid, 1e-6f) - 0.25f) / 0.25f, 0.0f, 1.0f);\n"
+     "        for (int k = 0; k < 3; k++) out.rot[k] = best[k], out.step[k] = best[3 + k];\n"
+     "        out.focal = f;\n"
+     "    }\n"
+     "}\n"
+     "#endif\n"
      "\n"
      "kernel void choose(texture2d<half, access::sample> a [[texture(0)]],\n"
      "                   texture2d<half, access::sample> b [[texture(1)]],\n"
@@ -886,6 +1188,10 @@ static NSString *const FrameGenSource =
      "#if FG_LIGHT\n"
      "                   texture2d<half, access::read> rawA [[texture(6)]],\n"
      "                   texture2d<half, access::read> rawB [[texture(7)]],\n"
+     "#endif\n"
+     "#if FG_DEPTH\n"
+     "                   texture2d<half, access::read> depthA [[texture(8)]],\n"
+     "                   constant DepthCamera &camera [[buffer(1)]],\n"
      "#endif\n"
      "                   constant Select &s [[buffer(0)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
@@ -926,6 +1232,26 @@ static NSString *const FrameGenSource =
      "        dest.write(half4(0.0h), gid);\n"
      "        return;\n"
      "    }\n"
+     "#if FG_DEPTH\n"
+     "    // The camera's motion where it matches at least as well: right on everything that stands still, where the search\n"
+     "    // can be a texture's period or a flat surface's guess off (a bonus for it changed nothing on the bench). Not next to\n"
+     "    // what stayed the same in the last pair (the HUD and see-through overlays: compose would draw their edges from where\n"
+     "    // the camera moved).\n"
+     "    bool besideStill = false;\n"
+     "    if (s.fresh == 0) {\n"
+     "        int2 end = int2(heldBefore.get_width() - 1, heldBefore.get_height() - 1);\n"
+     "        for (int y = -1; y <= 1 && !besideStill; y++)\n"
+     "            for (int x = -1; x <= 1; x++)\n"
+     "                if (float(heldBefore.read(uint2(clamp(int2(gid) + int2(x, y), int2(0), end))).r) >= s.hold) {\n"
+     "                    besideStill = true;\n"
+     "                    break;\n"
+     "                }\n"
+     "    }\n"
+     "    if (s.depth != 0 && camera.conf > 0.5f && !besideStill) {\n"
+     "        float2 moved = depthCameraFlow(camera, depthA, centre * 2.0f, mixed);\n"
+     "        if (matchCross(a, b, centre, moved * 0.5f) <= matchCross(a, b, centre, mixed * 0.5f)) mixed = moved;\n"
+     "    }\n"
+     "#endif\n"
      "    float2 dsM = mixed * 0.5f;\n"
      "    bool interior = all(centre - dsM >= 1.0f) && all(centre - dsM <= size - 1.0f) &&\n"
      "                    all(centre + dsM >= 1.0f) && all(centre + dsM <= size - 1.0f);\n"
@@ -1127,12 +1453,15 @@ typedef struct {
     int fresh;
     float unchanged, hold;
     float flat, verify;
+    int depth;
 } SelectParams;
 typedef struct {
     float cut;
     int sharp;
     float hold, at;
 } ComposeParams;
+typedef struct { float h[8], e[3], conf, rot[3], step[3], focal, pad; } DepthCameraParams;
+typedef struct { simd_float2 scale, offset; int reversed; } DepthPrepParams;
 typedef struct { float px[5], py[5], conf, valid, pad[4]; } CameraModelParams;
 typedef struct { simd_int2 offset, barOrigin, barSize, barSource, centre, patchOrigin, patchSize, patchSource, patchOffset; } TestParams;
 typedef struct { simd_int2 lo, hi, barOrigin, barSize, centre, patchOrigin, patchSize; int band; } RegionParams;
@@ -1145,6 +1474,8 @@ static const float HoldCost = 0.026f;
 static const float FarCost = 0.010f;
 // Select verify threshold for protecting static held items without overwriting moving textures.
 static const float VerifyCost = 0.035f;
+// The points the camera's motion is fitted on (cameraPoints: a 32 x 24 grid).
+enum { CameraPointCount = 32 * 24 };
 static const NSUInteger CoarseTile = 8;
 static const uint32_t ProbeSteps = 32768;
 static const float HoldFrames = 3;
@@ -1169,12 +1500,18 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     id<MTLComputePipelineState> _search, _refine, _choose, _compose, _spin, _makeFrame, _measure, _stillCount;
     id<MTLComputePipelineState> _featNorm;  // the lighting pass (nil without it: lightFallback says why)
     id<MTLComputePipelineState> _lightChange, _lightShare;
+    id<MTLComputePipelineState> _depthPrep, _cameraPoints, _fitDepthCamera;  // depth (nil without it: depthFallback)
+    id<MTLBuffer> _depthCamera, _points;  // DepthCamera, fitted each pair on CameraPoints
+    BOOL _cameraFresh;                    // no camera fitted since the last reset: the fit starts from a still one
     unsigned _width, _height;
     id<MTLTexture> _frames[2];
     id<MTLTexture> _feat[2][5];    // RGBA8Unorm (Y, Co, Cg, detail) at 1/2, 1/4, 1/8, 1/16, 1/32, after the lighting pass
     id<MTLTexture> _norm[2][5];    // with the lighting pass: the features as built, before it (the totals, still pixels)
     id<MTLTexture> _change;        // R16Float at 1/32: how much the light changed between the pair (lightChange)
     id<MTLTexture> _lit;           // RG16Float 1x1: how much the lighting pass applies to the pair, and the mean gain
+    id<MTLTexture> _depth[2];      // R16Float: each frame's depth, as ln of the camera's depth (depthPrep)
+    BOOL _hasDepth[2];             // the frame came with its depth
+    id<MTLTexture> _noDepth;       // R16Float 1x1, bound in its place
     unsigned _pairs, _mixed;       // frames copied, and the count at which _feat was last mixed for its pair
     id<MTLTexture> _coarse[2];     // RGBA16Float (dx, dy, match, 0) at 1/16, ping-pong for propagate
     id<MTLTexture> _coarse32[2];   // RGBA16Float (dx, dy, match, 0) at 1/32, ping-pong for propagate
@@ -1201,38 +1538,50 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     unsigned _totalsIndex, _encodes;
 }
 
+// A pipeline for each name in `library`, nil (with the reason) when one does not build.
+static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<MTLLibrary> library,
+                                                       NSArray<NSString *> *names, NSString **why) {
+    NSMutableArray<id<MTLComputePipelineState>> *states = [NSMutableArray array];
+    for (NSString *name in names) {
+        NSError *failure = nil;
+        id<MTLFunction> function = [library newFunctionWithName:name];
+        id<MTLComputePipelineState> state = function ? [device newComputePipelineStateWithFunction:function error:&failure] : nil;
+        if (!state) {
+            *why = [NSString stringWithFormat:@"no pipeline for %@: %@", name, failure.localizedDescription ?: @"no function"];
+            return nil;
+        }
+        [states addObject:state];
+    }
+    return states;
+}
+
 + (instancetype)generatorWithDevice:(id<MTLDevice>)device error:(NSString **)error {
-    // With the lighting pass (FG_LIGHT), or, if that does not build on this device, the source without it: frame
-    // generation as before, with the reason in lightFallback.
+    // With the lighting pass (FG_LIGHT) and depth (FG_DEPTH); if that does not build on this device, without depth,
+    // then without either: frame generation as before, with the reasons in depthFallback and lightFallback.
     NSError *failure = nil;
-    NSString *lightFallback = nil;
+    NSString *lightFallback = nil, *depthFallback = nil;
     id<MTLLibrary> library = nil;
-    id<MTLComputePipelineState> featNorm = nil, lightChange = nil, lightShare = nil;
+    NSArray<id<MTLComputePipelineState>> *light = nil, *depth = nil;
     if (device) {
         MTLCompileOptions *options = [MTLCompileOptions new];
-        options.preprocessorMacros = @{@"FG_LIGHT": @1};
-        library = [device newLibraryWithSource:FrameGenSource options:options error:&failure];
-        if (library) {
-            id<MTLFunction> norm = [library newFunctionWithName:@"featNorm"];
-            id<MTLFunction> change = [library newFunctionWithName:@"lightChange"];
-            id<MTLFunction> share = [library newFunctionWithName:@"lightShare"];
-            featNorm = norm ? [device newComputePipelineStateWithFunction:norm error:&failure] : nil;
-            lightChange = change && featNorm ? [device newComputePipelineStateWithFunction:change error:&failure] : nil;
-            lightShare = share && lightChange ? [device newComputePipelineStateWithFunction:share error:&failure] : nil;
-            if (lightShare && lightShare.maxTotalThreadsPerThreadgroup < 32) lightShare = nil;
-            if (!lightShare) {
-                lightFallback = [@"no pipeline for the lighting pass: "
-                                    stringByAppendingString:failure.localizedDescription ?: @"no function"];
-                library = nil;
-                featNorm = lightChange = nil;
-            }
-        } else {
-            lightFallback = failure.localizedDescription ?: @"the source did not compile";
-        }
-        if (!library) {
+        const int variants[3][2] = {{1, 1}, {1, 0}, {0, 0}};
+        for (int v = 0; v < 3 && !library; v++) {
+            options.preprocessorMacros = @{@"FG_LIGHT": @(variants[v][0]), @"FG_DEPTH": @(variants[v][1])};
             failure = nil;
-            options.preprocessorMacros = @{@"FG_LIGHT": @0};
             library = [device newLibraryWithSource:FrameGenSource options:options error:&failure];
+            NSString *why = library ? nil : failure.localizedDescription ?: @"the source did not compile";
+            if (library && variants[v][0]) {
+                light = pipelines(device, library, @[@"featNorm", @"lightChange", @"lightShare"], &why);
+                if (light && light[2].maxTotalThreadsPerThreadgroup < 32) light = nil, why = @"lightShare: no SIMD group";
+            }
+            if (library && !why && variants[v][1])
+                depth = pipelines(device, library, @[@"depthPrep", @"fitDepthCamera", @"cameraPoints"], &why);
+            if (depth && depth[1].maxTotalThreadsPerThreadgroup < 32) depth = nil, why = @"fitDepthCamera: no SIMD group";
+            if (why) {
+                library = nil, light = depth = nil;
+                if (variants[v][1]) depthFallback = why;
+                else lightFallback = why;
+            }
         }
     }
     if (!library) {
@@ -1272,10 +1621,14 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     generator->_makeFrame = states[10];
     generator->_measure = states[11];
     generator->_stillCount = states[12];
-    generator->_featNorm = featNorm;
-    generator->_lightChange = lightChange;
-    generator->_lightShare = lightShare;
+    generator->_featNorm = light[0];
+    generator->_lightChange = light[1];
+    generator->_lightShare = light[2];
+    generator->_depthPrep = depth[0];
+    generator->_fitDepthCamera = depth[1];
+    generator->_cameraPoints = depth[2];
     generator->_lightFallback = [lightFallback copy];
+    generator->_depthFallback = [depthFallback copy];
     for (int i = 0; i < 4; i++) {
         generator->_totals[i] = [device newBufferWithLength:FrameGenTotalsBytes options:MTLResourceStorageModeShared];
         if (!generator->_totals[i]) {
@@ -1287,7 +1640,10 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     generator->_camera = [device newBufferWithLength:sizeof(CameraModelParams) options:MTLResourceStorageModePrivate];
     generator->_cameraZero = [device newBufferWithLength:sizeof(CameraModelParams) options:MTLResourceStorageModeShared];
     generator->_probeOut = [device newBufferWithLength:32 * sizeof(float) options:MTLResourceStorageModePrivate];
-    if (!generator->_camera || !generator->_cameraZero || !generator->_probeOut) {
+    generator->_depthCamera = [device newBufferWithLength:sizeof(DepthCameraParams) options:MTLResourceStorageModePrivate];
+    generator->_points = [device newBufferWithLength:CameraPointCount * 6 * sizeof(float) options:MTLResourceStorageModePrivate];
+    if (!generator->_camera || !generator->_cameraZero || !generator->_probeOut || !generator->_depthCamera ||
+        !generator->_points) {
         if (error) *error = @"no memory for generator buffers";
         return nil;
     }
@@ -1336,6 +1692,13 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     _mid = [self texture:MTLPixelFormatRG16Float width:cw height:ch usage:rw];
     _change = _featNorm ? [self texture:MTLPixelFormatR16Float width:_feat[0][4].width height:_feat[0][4].height usage:rw] : nil;
     _lit = _featNorm ? [self texture:MTLPixelFormatRG16Float width:1 height:1 usage:rw] : nil;
+    for (int slot = 0; slot < 2; slot++) {
+        _depth[slot] = _depthPrep ? [self texture:MTLPixelFormatR16Float width:width height:height usage:rw] : nil;
+        _hasDepth[slot] = NO;
+        ok &= !_depthPrep || _depth[slot] != nil;
+    }
+    _noDepth = _depthPrep ? [self texture:MTLPixelFormatR16Float width:1 height:1 usage:rw] : nil;
+    ok &= !_depthPrep || _noDepth != nil;
     ok &= !_featNorm || (_change && _lit);
     ok &= [self allocateFieldsWidth:width height:height];
     _selected = [self texture:MTLPixelFormatRG16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
@@ -1372,6 +1735,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
 
 - (void)reset {
     _count = 0;
+    _cameraFresh = YES;
     _past = -1;
     _heldValid = NO;
     _featDirty[0] = _featDirty[1] = NO;
@@ -1430,6 +1794,11 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
 }
 
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
+    return [self copyFrame:texture width:width height:height depth:nil reversed:NO in:buffer];
+}
+
+- (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height depth:(id<MTLTexture>)depth
+         reversed:(BOOL)reversed in:(id<MTLCommandBuffer>)buffer {
     if (width != _width || height != _height) {
         [self reset];
         if (![self allocateWidth:width height:height]) return NO;
@@ -1441,6 +1810,18 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
                sourceSize:MTLSizeMake(width, height, 1) toTexture:_frames[slot] destinationSlice:0
          destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
+    _hasDepth[slot] = NO;
+    id<MTLComputeCommandEncoder> encoder = depth && _depthPrep ? [buffer computeCommandEncoder] : nil;
+    if (encoder) {
+        // The depth buffer covers the frame: each frame pixel takes the depth pixel at the same place.
+        DepthPrepParams p = {{(float)depth.width / width, (float)depth.height / height}, {0, 0}, reversed};
+        [encoder setTexture:depth atIndex:0];
+        [encoder setTexture:_depth[slot] atIndex:1];
+        [encoder setBytes:&p length:sizeof(p) atIndex:0];
+        dispatch2D(encoder, _depthPrep, width, height);
+        [encoder endEncoding];
+        _hasDepth[slot] = YES;
+    }
     _featDirty[slot] = YES;
     _pairs++;
     _latest = slot;
@@ -1449,7 +1830,12 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
 }
 
 - (BOOL)addFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
-    if (![self copyFrame:texture width:width height:height in:buffer]) return NO;
+    return [self addFrame:texture width:width height:height depth:nil in:buffer];
+}
+
+- (BOOL)addFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height depth:(id<MTLTexture>)depth
+              in:(id<MTLCommandBuffer>)buffer {
+    if (![self copyFrame:texture width:width height:height depth:depth reversed:NO in:buffer]) return NO;
     id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
     if (!encoder) {
         [self reset];
@@ -1653,8 +2039,27 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         _past = _final;
     }
 
+    BOOL depth = _depthPrep && _hasDepth[a] && _hasDepth[b];
     if (stages & FrameGenSelect) {
-        SelectParams p = {cell, 0, 0.002f, sharp, 0.75f, !_heldValid, 0.004f, HoldFrames, flat, verify};
+        if (depth) {
+            // The camera's motion, from points matched around the final motions and the earlier frame's depth.
+            float cellSize = cell;
+            [encoder setTexture:_fields[_final] atIndex:0];
+            [encoder setTexture:_feat[a][0] atIndex:1];
+            [encoder setTexture:_feat[b][0] atIndex:2];
+            [encoder setBuffer:_points offset:0 atIndex:0];
+            [encoder setBytes:&cellSize length:sizeof(cellSize) atIndex:1];
+            dispatch2D(encoder, _cameraPoints, 32, 24);
+            int fresh = _cameraFresh;
+            [encoder setBuffer:_points offset:0 atIndex:2];
+            [encoder setTexture:_depth[a] atIndex:1];
+            [encoder setBuffer:_depthCamera offset:0 atIndex:0];
+            [encoder setBytes:&fresh length:sizeof(fresh) atIndex:1];
+            [encoder setComputePipelineState:_fitDepthCamera];
+            [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+            _cameraFresh = NO;
+        }
+        SelectParams p = {cell, 0, 0.002f, sharp, 0.75f, !_heldValid, 0.004f, HoldFrames, flat, verify, depth};
         [encoder setTexture:_feat[a][0] atIndex:0];
         [encoder setTexture:_feat[b][0] atIndex:1];
         [encoder setTexture:_fields[_final] atIndex:2];
@@ -1663,6 +2068,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:_held[_heldIndex ^ 1] atIndex:5];
         [encoder setTexture:[self raw:a level:0] atIndex:6];
         [encoder setTexture:[self raw:b level:0] atIndex:7];
+        [encoder setTexture:depth ? _depth[a] : _noDepth atIndex:8];
+        [encoder setBuffer:_depthCamera offset:0 atIndex:1];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         dispatch2D(encoder, _choose, _selected.width, _selected.height);
         if (sharp) {
@@ -1771,6 +2178,20 @@ static NSString *stageList(const double ms[6]) {
     const MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     id<MTLTexture> source = [self pictureTexture:picture width:width height:height];
     id<MTLTexture> frames[4], truth = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:rw];
+    // A depth buffer for every test frame when depth is on: a flat wall 50 near planes away, so the stages' times include
+    // depth's (the camera fitted on a picture moved as a whole).
+    id<MTLTexture> depth = nil;
+    if (_depthPrep) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+                                                                                     width:width height:height mipmapped:NO];
+        d.storageMode = MTLStorageModeShared;
+        d.usage = MTLTextureUsageShaderRead;
+        depth = [_device newTextureWithDescriptor:d];
+        NSMutableData *wall = [NSMutableData dataWithLength:(size_t)width * height * sizeof(float)];
+        float *values = wall.mutableBytes;
+        for (size_t i = 0; i < (size_t)width * height; i++) values[i] = 0.98f;
+        [depth replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:values bytesPerRow:width * sizeof(float)];
+    }
     BOOL made = source && truth;
     for (int t = 0; t < 4; t++) made &= (frames[t] = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:rw]) != nil;
     id<MTLBuffer> sums = [_device newBufferWithLength:48 options:MTLResourceStorageModeShared];
@@ -1822,16 +2243,16 @@ static NSString *stageList(const double ms[6]) {
                 for (int pass = timed ? 0 : 11; pass < 12; pass++) {
                     [self reset];
                     id<MTLCommandBuffer> warm = [queue commandBuffer];
-                    BOOL ok = [self addFrame:frames[0] width:width height:height in:warm] &&
-                              [self addFrame:frames[1] width:width height:height in:warm] &&
+                    BOOL ok = [self addFrame:frames[0] width:width height:height depth:depth in:warm] &&
+                              [self addFrame:frames[1] width:width height:height depth:depth in:warm] &&
                               [self encode:FrameGenAll in:warm] &&
-                              [self addFrame:frames[2] width:width height:height in:warm] &&
+                              [self addFrame:frames[2] width:width height:height depth:depth in:warm] &&
                               [self encode:FrameGenAll in:warm];
                     if (!ok || run(warm) < 0) return @"frame generation check: the GPU failed on the first frames";
                     if (round == 1) usleep(15000);
                     double ms[6] = {0};
                     id<MTLCommandBuffer> last = [queue commandBuffer];
-                    if (![self addFrame:frames[3] width:width height:height in:last] || (ms[0] = run(last)) < 0)
+                    if (![self addFrame:frames[3] width:width height:height depth:depth in:last] || (ms[0] = run(last)) < 0)
                         return @"frame generation check: the GPU failed on the last frame";
                     for (int s = 0; s < 5; s++) {
                         if (stages[s] == FrameGenRefine && settings[setting] == FrameGenSetting199) continue;

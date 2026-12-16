@@ -4,7 +4,8 @@
 //   fgcpu [--setting quality|balanced|performance|199|201] [--no-wide] [--no-hold] [--at 0.5] [--fields] --out PREFIX
 //         a.ppm b.ppm...
 //   fgcpu --check WxH|picture.ppm
-//   fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold] [--dump DIR]
+//   fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold] [--no-depth]
+//                 [--reversed-depth] [--depth-size WxH] [--dump DIR]
 //
 // From the second frame on, the frame at `at` between each frame and the one before is made and written to
 // PREFIX-<n>.ppm, with the search's totals on standard output; with --fields, the motion compose used too
@@ -25,6 +26,18 @@
 #include "scenes.h"
 
 using namespace msl;
+
+// The kernels' arguments that come with FG_LIGHT (the features as built, the lighting pass) and FG_DEPTH (depths).
+#if FG_LIGHT
+#define LIGHT(...) __VA_ARGS__,
+#else
+#define LIGHT(...)
+#endif
+#if FG_DEPTH
+#define DEPTH(...) __VA_ARGS__,
+#else
+#define DEPTH(...)
+#endif
 
 // Host threads for a grid and for drawing the bench's scenes: 2, or FGCPU_THREADS (the PC is shared with other work).
 static unsigned workers() {
@@ -94,6 +107,13 @@ struct Gen {
     Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], still[2], output,
         change, lit;
     unsigned pairs = 0, mixed = 0;
+    Texture depth[2], noDepth;  // each frame's depth (depthPrep), and what is bound without it
+#if FG_DEPTH
+    DepthCamera depthCamera{};
+    CameraPoint points[32 * 24];
+    int cameraFresh = 1;
+#endif
+    bool hasDepth[2] = {false, false};
     CameraModel camera{}, cameraZero{};
     int latest = 0, count = 0, past = -1, final_ = 0, coarseOut = 0, scratch[2] = {0, 0}, heldIndex = 0;
     bool heldValid = false, featDirty[2] = {false, false};
@@ -102,6 +122,9 @@ struct Gen {
 
     void reset() {
         count = 0;
+#if FG_DEPTH
+        cameraFresh = 1;
+#endif
         past = -1;
         heldValid = false;
         featDirty[0] = featDirty[1] = false;
@@ -127,6 +150,8 @@ struct Gen {
         mid = Texture(cw, ch, Format::RG16F);
         change = Texture(feat[0][4].w, feat[0][4].h, Format::R16F);
         lit = Texture(1, 1, Format::RG16F);
+        for (int slot = 0; slot < 2; slot++) depth[slot] = Texture(width, height, Format::R16F), hasDepth[slot] = false;
+        noDepth = Texture(1, 1, Format::R16F);
         cell = fieldCell(setting);
         for (int i = 0; i < 3; i++) fields[i] = Texture((width + cell - 1) / cell, (height + cell - 1) / cell, Format::RG16F);
         past = -1;
@@ -162,13 +187,28 @@ struct Gen {
         mixed = pairs;
     }
 #endif
-    void addFrame(const Texture &image) {
+    // A frame, and its depth buffer (R32Float, covering it at any size) when given, as copyFrame:...depth: takes them.
+    void addFrame(const Texture &image, Texture *depthBuffer = nullptr, bool reversed = false) {
         if (unsigned(image.w) != W || unsigned(image.h) != H) {
             reset();
             allocate(image.w, image.h);
         }
         int slot = latest ^ 1;
         frames[slot].px = image.px;
+        hasDepth[slot] = false;
+#if FG_DEPTH
+        if (depthBuffer) {
+            DepthPrep p;
+            p.scale = float2(float(depthBuffer->w) / float(W), float(depthBuffer->h) / float(H));
+            p.offset = float2(0.0f, 0.0f);
+            p.reversed = reversed;
+            Texture *dst = &depth[slot];
+            grid(W, H, [&](uint2 gid) { depthPrep(depthBuffer, dst, p, gid); });
+            hasDepth[slot] = true;
+        }
+#else
+        (void)depthBuffer, (void)reversed;
+#endif
         featDirty[slot] = true;
         pairs++;
         latest = slot;
@@ -190,6 +230,8 @@ struct Gen {
         bool sharp = setting != S199, perf = setting == Performance;
         float flat = setting == Quality ? 0.22f : (setting == Balanced ? 0.18f : (perf ? 0.14f : 0.0f));
         float verify = sharp ? VerifyCost : 0.0f;
+        bool useDepth = FG_DEPTH && hasDepth[a] && hasDepth[b];
+        auto depthOf = [&](int slot) { return useDepth ? &depth[slot] : &noDepth; };
         int propPasses32 = 2, propPasses16 = perf ? 1 : 2;
         float cellf = float(cell);
         if (stages & Coarse) {
@@ -263,12 +305,8 @@ struct Gen {
                 p.flat = flat;
                 Texture *dest = wideCell ? &mid : &fields[scratch[sharp ? 0 : i]];
                 Texture *fa = &feat[a][level], *fb = &feat[b][level], *pr = prior;
-#if FG_LIGHT
-                Texture *ra = raw(a, level), *rb = raw(b, level), *ch = &lit;
-                grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, ra, rb, ch, p, t, camera, gid); });
-#else
-                grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, p, t, camera, gid); });
-#endif
+                [[maybe_unused]] Texture *ra = raw(a, level), *rb = raw(b, level), *ch = &lit;
+                grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, LIGHT(ra, rb, ch) p, t, camera, gid); });
                 prior = dest;
                 priorCell = p.cell;
             }
@@ -284,25 +322,30 @@ struct Gen {
             p.refine = 0.5f;
             p.stats = 1;
             Texture *fa = &feat[a][0], *fb = &feat[b][0], *in = &fields[scratch[0]], *out = &fields[scratch[1]];
-#if FG_LIGHT
-            Texture *ra = raw(a, 0), *rb = raw(b, 0), *ch = &lit;
-            grid(out->w, out->h, [&](uint2 gid) { refine(fa, fb, in, out, ra, rb, ch, p, t, gid); });
-#else
-            grid(out->w, out->h, [&](uint2 gid) { refine(fa, fb, in, out, p, t, gid); });
-#endif
+            [[maybe_unused]] Texture *ra = raw(a, 0), *rb = raw(b, 0), *ch = &lit;
+            grid(out->w, out->h, [&](uint2 gid) { refine(fa, fb, in, out, LIGHT(ra, rb, ch) p, t, gid); });
             final_ = scratch[1];
             past = final_;
         }
         if (stages & SelectStage) {
-            Select p = {cellf, 0, 0.002f, sharp, 0.75f, !heldValid, 0.004f, HoldFrames, flat, verify};
+#if FG_DEPTH
+            if (useDepth) {
+                Texture *fl = &fields[final_], *da = &depth[a], *fa = &feat[a][0], *fb = &feat[b][0];
+                float cellSize = cellf;
+                grid(32, 24, [&](uint2 gid) { cameraPoints(fl, fa, fb, points, cellSize, gid); });
+                groups(1, 1, 32, 1, [&](uint2, uint2, uint2, uint lane) {
+                    fitDepthCamera(points, da, depthCamera, cameraFresh, lane);
+                });
+                cameraFresh = 0;
+            }
+#endif
+            Select p = {cellf, 0, 0.002f, sharp, 0.75f, !heldValid, 0.004f, HoldFrames, flat, verify, useDepth};
             Texture *fa = &feat[a][0], *fb = &feat[b][0], *fl = &fields[final_], *hb = &held[heldIndex],
                     *ho = &held[heldIndex ^ 1];
-#if FG_LIGHT
-            Texture *ra = raw(a, 0), *rb = raw(b, 0);
-            grid(selected.w, selected.h, [&](uint2 gid) { choose(fa, fb, fl, &selected, hb, ho, ra, rb, p, gid); });
-#else
-            grid(selected.w, selected.h, [&](uint2 gid) { choose(fa, fb, fl, &selected, hb, ho, p, gid); });
-#endif
+            [[maybe_unused]] Texture *ra = raw(a, 0), *rb = raw(b, 0), *da = depthOf(a);
+            grid(selected.w, selected.h, [&](uint2 gid) {
+                choose(fa, fb, fl, &selected, hb, ho, LIGHT(ra, rb) DEPTH(da, depthCamera) p, gid);
+            });
             if (sharp) {
                 int fresh = !heldValid;
                 Texture *fa2 = &frames[a], *fb2 = &frames[b], *sb = &still[heldIndex], *so = &still[heldIndex ^ 1];
@@ -408,12 +451,15 @@ static void check(Texture &picture) {
                 Texture *dest = t == 4 ? &truth : &frames[t];
                 grid(w, h, [&](uint2 gid) { makeFrame(&picture, dest, p, gid); });
             }
-            gen->addFrame(frames[0]);
-            gen->addFrame(frames[1]);
+            // As the app's check: a flat wall 50 near planes away for each frame, when depth is on.
+            Texture wall(w, h, Format::RGBA32F);
+            for (size_t i = 0; i < wall.px.size(); i += 4) wall.px[i] = 0.98f;
+            gen->addFrame(frames[0], &wall);
+            gen->addFrame(frames[1], &wall);
             gen->encode(All, 0.5f);
-            gen->addFrame(frames[2]);
+            gen->addFrame(frames[2], &wall);
             gen->encode(All, 0.5f);
-            gen->addFrame(frames[3]);
+            gen->addFrame(frames[3], &wall);
             gen->encode(All, 0.5f);
             atomic_uint sums[12];
             for (auto &v : sums) v.v.store(0);
@@ -520,13 +566,16 @@ struct Score {
     double count[Regions] = {}, pixels = 0;
     // The motion found against the truth, where both frames see the surface and its texture shows the motion.
     double motion = 0, motionFar = 0, motionCount = 0;
-    double light = 0;  // the share of the picture the lighting pass applied to (its mean weight)
+    double light = 0;   // the share of the picture the lighting pass applied to (its mean weight)
+    double camera = 0;  // frames whose camera motion was found from depth (DepthCamera conf above 0.5)
+    double cameraOff = 0, cameraCount = 0;  // the camera's motion from depth against the truth, on what stands still
     int frames = 0, held = 0, cut = 0;
     void add(const Score &o) {
         for (int r = 0; r < Regions; r++)
             made[r] += o.made[r], again[r] += o.again[r], mixed[r] += o.mixed[r], known[r] += o.known[r],
             count[r] += o.count[r];
-        pixels += o.pixels, motion += o.motion, motionFar += o.motionFar, motionCount += o.motionCount, light += o.light;
+        pixels += o.pixels, motion += o.motion, motionFar += o.motionFar, motionCount += o.motionCount, light += o.light,
+        camera += o.camera, cameraOff += o.cameraOff, cameraCount += o.cameraCount;
         frames += o.frames, held += o.held, cut += o.cut;
     }
 };
@@ -638,6 +687,8 @@ static void printScore(const char *scene, const char *setting, const Score &s, d
     printf("; motion off by %.2f px where it shows, %.1f%% by 2 px or more; %d frames, %d held, %d cut, lighting pass on "
            "%.0f%%", s.motion / std::max(s.motionCount, 1.0), 100.0 * s.motionFar / std::max(s.motionCount, 1.0), s.frames,
            s.held, s.cut, 100.0 * s.light / std::max(s.frames, 1));
+    printf(", camera from depth on %.0f%%, off by %.2f px on what stands still", 100.0 * s.camera / std::max(s.frames, 1),
+           s.cameraOff / std::max(s.cameraCount, 1.0));
     if (renderS >= 0) printf("; drawn in %.1f s, made in %.1f s", renderS, generateS);
     printf("\n");
     fflush(stdout);
@@ -647,10 +698,29 @@ static double now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// How the bench gives the generator each frame's depth buffer: not at all, reversed (1 near, 0 far), and at another size
+// than the frame (as a game that draws its scene at one size and shows it at another), by the nearest pixel.
+struct DepthGiven {
+    bool given = true, reversed = false;
+    int w = 0, h = 0;  // 0: the frame's size
+};
+
+static Texture depthOf(const bench::Frame &f, const DepthGiven &how) {
+    int w = how.w ? how.w : f.w, h = how.h ? how.h : f.h;
+    Texture t(w, h, Format::RGBA32F);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int sx = std::min(int((x + 0.5f) * f.w / w), f.w - 1), sy = std::min(int((y + 0.5f) * f.h / h), f.h - 1);
+            float d = f.depth[size_t(sy) * f.w + sx], v[4] = {how.reversed ? 1.0f - d : d, 0, 0, 1};
+            t.store(x, y, v);
+        }
+    return t;
+}
+
 // Each scene drawn frame by frame: the generator gets the game's frames (0, 2, 4...), makes each frame halfway, and the
 // made frame is measured against the true one between, from the `warm`-th made frame on (the first are made cold).
 static Score benchScene(const std::string &name, int w, int h, Setting setting, const char *settingName, bool wide,
-                        bool hold, int frames, int warm, const std::string &dump) {
+                        bool hold, int frames, int warm, const std::string &dump, const DepthGiven &depthGiven) {
     bench::Scene scene = bench::makeScene(name);
     if (scene.name.empty()) {
         fprintf(stderr, "fgcpu: no scene %s\n", name.c_str());
@@ -666,7 +736,11 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
     bench::Frame prev = r.render(0);
     renderS += now() - t0;
     t0 = now();
-    gen->addFrame(textureOf(prev));
+    auto add = [&](const bench::Frame &f) {
+        Texture d = depthOf(f, depthGiven);
+        gen->addFrame(textureOf(f), depthGiven.given ? &d : nullptr, depthGiven.reversed);
+    };
+    add(prev);
     generateS += now() - t0;
     Score total;
     for (int k = 1; k + 1 < frames; k += 2) {
@@ -675,7 +749,7 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         bench::Truth truth = bench::truthOf(r, mid, prev, next);
         renderS += now() - t0;
         t0 = now();
-        gen->addFrame(textureOf(next));
+        add(next);
         gen->encode(All, 0.5f);
         generateS += now() - t0;
         int made = (k + 1) / 2;
@@ -685,6 +759,31 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
             Totals t = gen->lastTotals();
             s.held = t.held, s.cut = t.cut;
             if (FG_LIGHT) s.light = gen->lit.px[0];
+#if FG_DEPTH
+            DepthCamera &m = gen->depthCamera;
+            s.camera = gen->hasDepth[0] && gen->hasDepth[1] && m.conf > 0.5f;
+            if (gen->hasDepth[0] && gen->hasDepth[1]) {
+                // The model's motion at every 4th pixel of what stands still and both frames see, started from the truth.
+                int a = gen->latest ^ 1;
+                for (int y = 2; y < h; y += 4)
+                    for (int x = 2; x < w; x += 4) {
+                        size_t i = size_t(y) * w + x;
+                        if (truth.seen[i] != 3 || (mid.flags[i] & (bench::Moving | bench::HudOpaque | bench::HudTranslucent))) continue;
+                        float2 p(float(x) + 0.5f, float(y) + 0.5f), d(0.5f * (truth.cx[i] - truth.ax[i]), 0.5f * (truth.cy[i] - truth.ay[i]));
+                        float2 got = depthCameraFlow(m, &gen->depth[a], p, d);
+                        s.cameraOff += std::hypot(2.0f * got.x - (truth.cx[i] - truth.ax[i]), 2.0f * got.y - (truth.cy[i] - truth.ay[i]));
+                        s.cameraCount += 1;
+                    }
+            }
+            if (getenv("FGCPU_CAMERA")) {
+                int kept = 0;
+                double weight = 0;
+                for (const CameraPoint &q : gen->points) kept += q.weight > 0.05f, weight += q.weight;
+                fprintf(stderr, "%s %d: camera conf %.2f, %d points kept (weight %.1f), turn %.4f %.4f %.4f step %.4f %.4f %.4f "
+                        "focal %.3f\n", name.c_str(), k, m.conf, kept, weight, m.rot[0], m.rot[1], m.rot[2], m.step[0], m.step[1],
+                        m.step[2], m.focal);
+            }
+#endif
             if (FG_LIGHT && getenv("FGCPU_LIGHT")) fprintf(stderr, "%s %d: light %.2f, gain %.4f\n", name.c_str(), k, gen->lit.px[0], gen->lit.px[1]);
             total.add(s);
             if (!dump.empty()) {
@@ -749,11 +848,12 @@ int main(int argc, char **argv) {
         std::string arg = argv[i];
         if (arg == "--bench") {
             // fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold]
-            //               [--dump DIR]
+            //               [--no-depth] [--reversed-depth] [--depth-size WxH] [--dump DIR]
             int w = 1280, h = 720, frames = 13, warm = 3;
             std::string list, dump, settingName = "quality";
             Setting setting = Quality;
             bool wide = true, hold = true;
+            DepthGiven depthGiven;
             for (i++; i < argc; i++) {
                 std::string a = argv[i];
                 if (a == "--size" && i + 1 < argc) sscanf(argv[++i], "%dx%d", &w, &h);
@@ -763,6 +863,9 @@ int main(int argc, char **argv) {
                 else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
                 else if (a == "--no-wide") wide = false;
                 else if (a == "--no-hold") hold = false;
+                else if (a == "--no-depth") depthGiven.given = false;
+                else if (a == "--reversed-depth") depthGiven.reversed = true;
+                else if (a == "--depth-size" && i + 1 < argc) sscanf(argv[++i], "%dx%d", &depthGiven.w, &depthGiven.h);
                 else if (a == "--setting" && i + 1 < argc) {
                     settingName = argv[++i];
                     setting = settingName == "balanced" ? Balanced : settingName == "performance" ? Performance
@@ -779,7 +882,7 @@ int main(int argc, char **argv) {
             }
             Score all;
             for (const std::string &name : names)
-                all.add(benchScene(name, w, h, setting, settingName.c_str(), wide, hold, frames, warm, dump));
+                all.add(benchScene(name, w, h, setting, settingName.c_str(), wide, hold, frames, warm, dump, depthGiven));
             printScore("scenes", settingName.c_str(), all, -1, -1);
             return 0;
         }

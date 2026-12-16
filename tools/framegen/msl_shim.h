@@ -206,6 +206,14 @@ template <class T, int N> T dot(const vec<T, N> &a, const vec<T, N> &b) {
     return s;
 }
 template <class T, int N> T length(const vec<T, N> &v) { return T(std::sqrt(float(dot(v, v)))); }
+template <class T, int N> T length_squared(const vec<T, N> &v) { return dot(v, v); }
+template <class T> vec<T, 3> cross(const vec<T, 3> &a, const vec<T, 3> &b) {
+    return vec<T, 3>(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+inline float sin(float v) { return std::sin(v); }
+inline float cos(float v) { return std::cos(v); }
+inline float exp(float v) { return std::exp(v); }
+inline float log(float v) { return std::log(v); }
 
 // Textures: logical RGBA floats, rounded at each write to what the format keeps.
 namespace access { enum mode { read, write, sample, read_write }; }

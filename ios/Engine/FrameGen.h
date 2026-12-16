@@ -58,6 +58,9 @@ enum { FrameGenTotalsBytes = 32 };
 // when it is on. The pass takes lighting out of what the search compares, so a surface a flickering light (a torch,
 // an explosion) makes brighter or darker between the two frames still matches itself.
 @property(nonatomic, readonly, nullable) NSString *lightFallback;
+// Why depth is not used on this device (its shaders did not build), nil when it can be: frames copied with their depth
+// (copyFrame:...depth:) then guide which frame shows what, where one thing hides another.
+@property(nonatomic, readonly, nullable) NSString *depthFallback;
 // Forgets the frames and motion so far: the next frame starts over (a pause, a size change).
 - (void)reset;
 // Encodes a copy of the game's frame (its top-left width x height) and its luminance at four scales. NO when the
@@ -66,6 +69,11 @@ enum { FrameGenTotalsBytes = 32 };
 // Encodes only the blit copy of the game's frame; feature pyramids are built lazily at the start of encode:at:in:
 // so a caller waiting for the guest texture copy does not stall on compute dispatches.
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer;
+// The same with the frame's depth buffer (R32Float, covering the frame at any size; reversed: 1 near, 0 far), nil when
+// there is none. Where both frames of a pair came with their depth, what one of them shows in front of something the
+// motion follows is left out of the frame made, rather than blended into it.
+- (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height
+            depth:(nullable id<MTLTexture>)depth reversed:(BOOL)reversed in:(id<MTLCommandBuffer>)buffer;
 @property(nonatomic, readonly) BOOL ready;  // two frames of the same size are held
 @property(nonatomic, readonly, nullable) id<MTLTexture> latest, previous, output;
 // Encodes stages of the frame halfway between previous and latest into output: all of them, or each in turn in its
