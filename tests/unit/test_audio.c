@@ -218,3 +218,52 @@ PINGUIN_TEST(audio_card_to_render) {
         PINGUIN_EXPECT_EQ(loud, 0);
     }
 }
+
+// A stream with a small buffer, once its cushion grew to the most it takes, still shows its program what it has queued
+// while the host holds frames of it. Tomb Raider's FMOD Ex (1024 frames, 21 ms) found its buffer empty as soon as the
+// cushion (80 ms after a few underruns under load) held all it had written, took that for an underrun and prepared
+// the stream again ~87 times a second, which dropped what was queued: 2.5 s played of every 10.
+PINGUIN_TEST(audio_cushion_leaves_a_small_buffer_its_queue) {
+    struct pinguin_file *pcm = NULL;
+    pinguin_native_set_pcm_sink(receive_mix);
+    PINGUIN_EXPECT_EQ(pinguin_sound_open(PINGUIN_DEVICE_SND_PCM, 2, &pcm), 0);
+    if (!pcm) {
+        pinguin_native_set_pcm_sink(NULL);
+        return;
+    }
+    // 48 kHz stereo S16_LE, 2 periods of 512 frames.
+    uint32_t hw[608 / 4] = {0}, *intervals = hw + 260 / 4;
+    for (int i = 0; i < 3; i++) hw[1 + i * 8] = UINT32_MAX;
+    for (int i = 0; i < 12; i++) intervals[i * 3 + 1] = UINT32_MAX;
+    intervals[6] = intervals[7] = 2;
+    intervals[9] = intervals[10] = 48000;
+    intervals[15] = intervals[16] = 512;
+    intervals[21] = intervals[22] = 2;
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0xc2604111u, hw), 0);
+    static int16_t data[1024][2];
+    struct { long result; uintptr_t address; size_t frames; } write = {0, (uintptr_t)data, 512};
+    // Three underruns: each grows the cushion by 20 ms, from 20 to 80.
+    for (int dry = 0; dry < 3; dry++) {
+        PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4140, NULL), 0);
+        write.frames = 512;
+        PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x40184150u, &write), 0);
+        usleep(60000);
+    }
+    // The buffer full, 10 ms into playing it: frames are still queued, and the program sees some.
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4140, NULL), 0);
+    write.frames = 1024;
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x40184150u, &write), 0);
+    PINGUIN_EXPECT_EQ(write.result, 1024);
+    // Two of the mixer's 5 ms ticks: about half of the 21 ms is left.
+    usleep(10000);
+    // struct snd_pcm_status: state, then at 64 bytes the frames the program may write (avail), at 56 its delay.
+    uint64_t status[152 / 8] = {0};
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x80984120u, status), 0);
+    int64_t delay = (int64_t)status[56 / 8];
+    uint64_t avail = status[64 / 8];
+    PINGUIN_EXPECT(delay > 0);
+    PINGUIN_EXPECT(avail < 1024);
+    PINGUIN_EXPECT_EQ(pinguin_sound_pcm_ioctl(NULL, pcm, 0x4143, NULL), 0);
+    pinguin_file_unref(pcm);
+    pinguin_native_set_pcm_sink(NULL);
+}
