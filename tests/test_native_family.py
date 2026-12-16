@@ -4,7 +4,7 @@ import re
 import subprocess
 import unittest
 
-from native_helpers import BUILD, QEMU, ROOT, SYSROOT, TempRoot, build, run_guest
+from native_helpers import BUILD, ROOT, TempRoot, build, host_command, run_guest
 
 FAMILY = {"PINGUIN_NATIVE_FAMILY": "1"}
 
@@ -120,7 +120,7 @@ class FamilyTests(unittest.TestCase):
         # pinguin-linux --family-probe: the host primitives a family needs, on pages of the probe's own.
         for page in page_sizes():
             with self.subTest(page=page):
-                engine = [QEMU, "-L", str(SYSROOT / "usr/aarch64-linux-gnu"), str(BUILD / "pinguin-linux")]
+                engine = [*host_command(), str(BUILD / "pinguin-linux")]
                 result = subprocess.run([*engine, "--family-probe"], capture_output=True, timeout=300,
                                         env={**os.environ, "PINGUIN_NATIVE_PAGE_SIZE": page})
                 self.assertEqual(result.returncode, 0, result.stderr)
