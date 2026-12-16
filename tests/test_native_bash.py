@@ -5,7 +5,7 @@ import threading
 import time
 import unittest
 
-from native_helpers import ROOT, bash, build, run_guest
+from native_helpers import BUILD, ROOT, TempRoot, bash, build, run_guest
 
 # PINGUIN_NATIVE_FAMILY=1 (core/family.c): processes forked without exec run side by side instead of in reply turns.
 FAMILY = os.environ.get("PINGUIN_NATIVE_FAMILY") == "1"
@@ -72,6 +72,21 @@ class BashTests(unittest.TestCase):
 
     def test_fifo_between_processes(self):
         self.check("rm -f /tmp/f; mkfifo /tmp/f; (cat /tmp/f) & echo hi > /tmp/f; wait; rm /tmp/f", b"hi\n")
+
+    def test_a_fifo_reader_sees_a_writer_that_already_closed(self):
+        # A reader blocked in open() looked for a writer every 5 ms. On GitHub's arm64 runners, `echo hi > fifo` opened,
+        # wrote and closed in between, and cat waited until the deadlock check failed its open. A writer thread that
+        # does the same in a few microseconds missed it at every round under qemu.
+        root = TempRoot()
+        try:
+            target = root.path / "fifoopen"
+            target.write_bytes((BUILD / "guest/fifoopen").read_bytes())
+            target.chmod(0o755)
+            result = run_guest(["/fifoopen"], root=root.path, timeout=120)
+        finally:
+            root.cleanup()
+        self.assertEqual(result.stdout, b"fifoopen: 5 rounds\n", result.stderr[-2000:])
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
     def test_fifo_written_from_the_host(self):
         # An app hands the running Steam client a URL by writing to the FIFO the client made in the root. The
@@ -548,9 +563,17 @@ print('chain ok')
         self.assert_turns(result, b"can receive from pid")
 
     def test_polling_worker_waits_for_its_launchers_slow_server(self):
-        # Only the launcher can wake the worker, after a round trip longer than the two-second deadlock check.
+        # Only the launcher can wake the worker, after a round trip longer than the two-second deadlock check. The
+        # worker's timed poll ends the launcher's first turn. Under qemu the worker then waits past its deadline while
+        # the launcher's server is live; on GitHub's arm64 runners (the whole test in 3.2 s) the launcher waited for
+        # that server in its reply turn instead, which no line showed. Either way nothing is taken for a deadlock.
         result = self.server_chain(sib=False, close=False)
-        self.assert_turns(result, b"expects a reply from pid")
+        if FAMILY:
+            self.assert_turns(result)
+        else:
+            self.assertTrue(b"expects a reply from pid" in result.stderr or
+                            b"waits in its reply turn for pid 101 while pid 102 waits for it" in result.stderr,
+                            result.stderr)
 
     def test_polling_worker_waits_while_the_launchers_server_closes(self):
         self.server_chain(sib=True, close=True)

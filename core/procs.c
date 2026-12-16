@@ -227,7 +227,9 @@ static int deadlock_check(pinguin_ctx *ctx, pinguin_poll_readers readers, void *
         pinguin_log(p, "fork deadlock: pid %d waits while pid %d is frozen (tid %d, syscall %d, "
                     "%d threads, exchanged %d)%s", p->pid, frozen->pid, t->tid, t->in_syscall - 1, threads,
                     p->gave_turn, yielded);
-    } else pinguin_log(p, "deadlock: pid %d waits and no guest thread can run", p->pid);
+    } else
+        pinguin_log(p, "deadlock: pid %d waits and no guest thread can run (tid %d, syscall %d)", p->pid, t->tid,
+                    t->in_syscall - 1);
     t->blocked_since = 0;
     return -PINGUIN_EDEADLK;
 }
@@ -1357,11 +1359,16 @@ static bool waiting_for_server(struct pinguin_thread *t, const struct pinguin_fo
     if (t->blocked_since && now - t->blocked_since < FORK_WAIT_MS) return true;
     if (!pinguin_fork_has_writer(t->proc, r->file)) return false;
     struct pinguin_fork_reader *list = readers(t->proc, arg, false);
-    bool live = list && !list->next && list->file->unix_peer && list->file->unix_peer != r->file->unix_peer &&
-                independent_writer(r->waiter->proc, list);
+    int pid = list && !list->next && list->file->unix_peer && list->file->unix_peer != r->file->unix_peer ?
+              independent_writer(r->waiter->proc, list) : 0;
     free_readers(list);
-    if (live) t->blocked_since = now;
-    return live;
+    if (pid) t->blocked_since = now;
+    if (pid && !t->reported_turn_server) {
+        pinguin_log(t->proc, "fork: pid %d tid %d waits in its reply turn for pid %d while pid %d waits for it",
+                    t->proc->pid, t->tid, pid, r->waiter->proc->pid);
+        t->reported_turn_server = true;
+    }
+    return pid != 0;
 }
 
 void pinguin_fork_wait_begin(struct pinguin_fork_wait *w, pinguin_ctx *ctx, struct pinguin_file *reader) {
