@@ -280,11 +280,15 @@ class VulkanTests(unittest.TestCase):
         # Made smaller by the app (its render scale), Tomb Raider's swapchain followed the X screen down to 1368x950 while
         # the game rendered on at 2360x1640 (passes of 2.9 Mpx, iPad build 345): no frame was cheaper. After each resize
         # the app is told once whether the program follows (pinguin_native_set_follow_watcher) and the size it renders
-        # at: as soon as three frames show it following, else 2 s after. gldepth draws at the window's new size
-        # ("follow"), or on at its first size in the window ("keeps": the top-left of a wider window, past the edges of a
-        # narrower one, which then shows only part of the picture), or into a framebuffer of its own at its first size,
-        # blitted to the whole window ("offscreen", as Tomb Raider does).
+        # at: as soon as three frames show it following, else 2 s after; so is it once a program's first frames are
+        # known. gldepth draws at the window's new size ("follow"), or on at its first size in the window ("keeps": the
+        # top-left of a wider window, past the edges of a narrower one, which then shows only part of the picture), or
+        # into a framebuffer of its own at its first size, blitted to the whole window ("offscreen", as Tomb Raider
+        # does), or at 1280x720 from the start (a game whose settings ask for a size bigger than the screen).
         first = f"{WIDTH}x{HEIGHT}"
+        said = self.screen_made(["keeps", "offscreen", "1280x720"], "watch")
+        self.assertEqual(re.findall(r"pinguin-linux: the program (.*)", said),
+                         ["keeps a size of its own, rendering at 1280x720"], said[-3000:])
         for wide in (WIDTH + 128, WIDTH - 128):
             size = f"{wide}x{HEIGHT}"
             for arguments, answer in ((["keeps", "follow"], f"follows the screen, rendering at {size}"),
@@ -294,8 +298,8 @@ class VulkanTests(unittest.TestCase):
                     said = self.screen_made(arguments, size)
                     self.assertIn(f"pinguin-linux: the X screen made {size}\n", said, said[-3000:])
                     self.assertIn(f"gldepth: the screen is now {size}", said, said[-3000:])
-                    self.assertIn("pinguin-linux: the program " + answer, said, said[-3000:])
-                    self.assertEqual(said.count("pinguin-linux: the program "), 1, said[-3000:])
+                    self.assertEqual(re.findall(r"pinguin-linux: the program (.*)", said),
+                                     [f"follows the screen, rendering at {first}", answer], said[-3000:])
                     if wide < WIDTH and arguments == ["keeps"]:
                         self.assertIn(f"vulkan: frames of {size} drawn from (0, 0) to ({WIDTH}, {HEIGHT}) for 3 frames: "
                                       "they hold only part of the program's picture", said, said[-3000:])
@@ -326,8 +330,8 @@ class VulkanTests(unittest.TestCase):
 
     def screen_made(self, arguments, size):
         """What gldepth (with `arguments`) and the frontend say when it makes the X screen `size` as an app does
-        (PINGUIN_TEST_FOLLOW: pinguin_native_x11_resize once 60 frames were shown), up to the follow watch's answer and
-        gldepth's last line."""
+        (PINGUIN_TEST_FOLLOW: pinguin_native_x11_resize once 60 frames were shown), up to the follow watch's answers (for
+        gldepth's first frames, then the resize) and gldepth's last line; with `size` "watch", up to the first answer."""
         with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
             for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0", "tmp/gldepth-drawing"):
                 (ROOT / stale).unlink(missing_ok=True)
@@ -344,8 +348,9 @@ class VulkanTests(unittest.TestCase):
             reader.start()
             try:
                 deadline = time.monotonic() + 300
-                while not (any(b"pinguin-linux: the program " in line for line in output) and
-                           any(b"gldepth: drew on" in line or b"gldepth: the screen never" in line for line in output)):
+                answers, end = (1, ()) if size == "watch" else (2, (b"gldepth: drew on", b"gldepth: the screen never"))
+                while not (sum(b"pinguin-linux: the program " in line for line in output) >= answers and
+                           (not end or any(e in line for line in output for e in end))):
                     self.assertTrue(time.monotonic() < deadline and session.poll() is None,
                                     b"".join(output).decode(errors="replace")[-3000:])
                     time.sleep(1)

@@ -21,8 +21,9 @@
 // screen grows (xrandr), it makes its window as large as the screen again, as a window manager does with a full-screen
 // window, and goes on drawing at the first size, as a game that keeps its resolution does. "keeps follow" draws at the
 // window's size instead; "keeps offscreen" draws at the first size into a framebuffer of its own and blits that to the
-// whole window, as Tomb Raider does. Smaller screens are followed the same way. It makes /tmp/gldepth-drawing after 30
-// frames and stops 150 frames after the window changed.
+// whole window, as Tomb Raider does, and "keeps offscreen WxH" at WxH from the start, as a game whose settings ask for
+// it. Smaller screens are followed the same way. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames
+// after the window changed.
 // With "dxt" it uploads DXT1 (with and without alpha), DXT3, DXT5 and sRGB DXT5 textures with their mip levels (the
 // sRGB one drawn into an sRGB framebuffer, so that what is read is the encoded value again), draws each level
 // texel for texel and compares what it reads with its own decoding of the blocks: within 3 of 255 for every block a
@@ -727,7 +728,7 @@ static int turn(void *display, XID window, void *context, int threaded) {
 }
 
 static int keeps(void *x11, void *display, XID root, XID window, unsigned width, unsigned height, int follow,
-                 int offscreen) {
+                 int offscreen, unsigned own_w, unsigned own_h) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glGenFramebuffers, int, unsigned *);
     LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
@@ -748,7 +749,7 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
     if (offscreen) {
         glGenRenderbuffers(1, &colour);
         glBindRenderbuffer(GL_RENDERBUFFER, colour);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, (int)width, (int)height);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, (int)own_w, (int)own_h);
         glGenFramebuffers(1, &framebuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colour);
@@ -764,19 +765,19 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
             XResizeWindow(display, window, rw, rh);
             XSync(display, 0);
             w = rw, h = rh, grown_at = frame;
-            printf("gldepth: the screen is now %ux%u, the window too; drawing at %ux%u%s\n", rw, rh, follow ? rw : width,
-                   follow ? rh : height, offscreen ? " off screen" : "");
+            printf("gldepth: the screen is now %ux%u, the window too; drawing at %ux%u%s\n", rw, rh, follow ? rw : own_w,
+                   follow ? rh : own_h, offscreen ? " off screen" : "");
             fflush(stdout);
         }
         if (offscreen) glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-        glViewport(0, 0, (int)(follow ? w : width), (int)(follow ? h : height));
+        glViewport(0, 0, (int)(follow ? w : own_w), (int)(follow ? h : own_h));
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_AND_DEPTH_BITS);
         square(0, 1, 0);
         if (offscreen) {
             glBindFramebuffer(read_framebuffer, framebuffer);
             glBindFramebuffer(draw_framebuffer, 0);
-            glBlitFramebuffer(0, 0, (int)width, (int)height, 0, 0, (int)w, (int)h, colour_bit, linear);
+            glBlitFramebuffer(0, 0, (int)own_w, (int)own_h, 0, 0, (int)w, (int)h, colour_bit, linear);
         }
         glXSwapBuffers(display, window);
         if (frame == 30) {
@@ -1041,9 +1042,12 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "dynamic")) return dynamic();
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
-    if (argc > 1 && !strcmp(argv[1], "keeps"))
+    if (argc > 1 && !strcmp(argv[1], "keeps")) {
+        unsigned own_w = width, own_h = height;
+        if (argc > 3 && sscanf(argv[3], "%ux%u", &own_w, &own_h) != 2) own_w = width, own_h = height;
         return keeps(x11, display, root, window, width, height, argc > 2 && !strcmp(argv[2], "follow"),
-                     argc > 2 && !strcmp(argv[2], "offscreen"));
+                     argc > 2 && !strcmp(argv[2], "offscreen"), own_w, own_h);
+    }
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);
     int works = check("window");

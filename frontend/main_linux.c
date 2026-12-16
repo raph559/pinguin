@@ -9,7 +9,8 @@
 // starts with guest graphics submissions paused and resumes them after that long. PINGUIN_TEST_PRESENTER=1 takes the
 // frames of Vulkan windows that fill the X screen as an app shows them (pinguin_native_set_presenter), and counts them.
 // PINGUIN_TEST_FOLLOW=WxH: with it, once 60 frames came, the X screen is made WxH as an app makes it
-// (pinguin_native_x11_resize), and what pinguin_native_set_follow_watcher answers is printed.
+// (pinguin_native_x11_resize), and what pinguin_native_set_follow_watcher answers is printed; =watch prints the
+// answers alone.
 #include "pinguin.h"
 #include "dispatch.h"
 #include "host_gl.h"
@@ -399,7 +400,9 @@ int main(int argc, char **argv) {
     if (getenv("PINGUIN_TEST_PRESENTER") && getenv("PINGUIN_TEST_FOLLOW")) {
         pinguin_native_set_follow_watcher(said_follow, NULL);
         pthread_t resizer;
-        if (!pthread_create(&resizer, NULL, resize_for_follow, getenv("PINGUIN_TEST_FOLLOW"))) pthread_detach(resizer);
+        if (strcmp(getenv("PINGUIN_TEST_FOLLOW"), "watch") &&
+            !pthread_create(&resizer, NULL, resize_for_follow, getenv("PINGUIN_TEST_FOLLOW")))
+            pthread_detach(resizer);
     }
     // PINGUIN_TEST_DUMP_FRAME=<directory>: dumps frames shown from the GPU there from the second, as many as
     // PINGUIN_TEST_DUMP_FRAMES says (1 without it; pinguin_native_dump_frames).
