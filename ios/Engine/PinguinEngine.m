@@ -1822,10 +1822,21 @@ static void *dump_guest_threads(void *unused) {
         }
         // Lookups are indirect branches and returns that missed the 4096-entry table and left translated code.
         uint64_t lookups = pinguin_stats.lookup_exits;
+        // The app's wakeups as iOS counts them for energy (Xcode's energy gauge): each a processor woken, which an idle
+        // session should seldom do (guest threads blocked in poll on host fds wake every 50 ms at most).
+        static uint64_t last_wakeups, last_idle_wakeups;
+        struct task_power_info power;
+        mach_msg_type_number_t power_count = TASK_POWER_INFO_COUNT;
+        uint64_t wakeups = last_wakeups, idle_wakeups = last_idle_wakeups;
+        if (task_info(mach_task_self(), TASK_POWER_INFO, (task_info_t)&power, &power_count) == KERN_SUCCESS)
+            wakeups = power.task_interrupt_wakeups, idle_wakeups = power.task_platform_idle_wakeups;
         [self emit:[NSString stringWithFormat:@"cpu: %llu%% of a core, translating %llu%% of a core; "
-                                              @"%llu dispatcher lookups/s",
+                                              @"%llu dispatcher lookups/s; %llu wakeups/s, %llu of them from idle",
                                               (cpu - last_cpu) / 100000000u, (translate - last_translate) / 100000000u,
-                                              (lookups - last_lookups) / 10]];
+                                              (lookups - last_lookups) / 10,
+                                              last_wakeups ? (wakeups - last_wakeups) / 10 : 0,
+                                              last_idle_wakeups ? (idle_wakeups - last_idle_wakeups) / 10 : 0]];
+        last_wakeups = wakeups, last_idle_wakeups = idle_wakeups;
         // The translation cache: how full it is, the chains made through records because their target was out of a
         // direct branch's reach, and how long reserving it took (the debugger prepares its pages then).
         // Of the blocks translated, those whose loop check borrows a register they overwrite (cheaper), and the
