@@ -1,0 +1,31 @@
+kk: wait for compute dispatches too before a draw reads indices or vertex data
+
+A draw that KosmicKrisp unrolls (triangle fans, primitive restart, robustness, 8-bit indices) or whose vertex
+stage it runs as compute has its indices and vertex data read by a compute dispatch before the draw. A Vulkan
+barrier from a copy to those reads (TRANSFER -> VERTEX_INPUT, INDEX_INPUT, VERTEX_ATTRIBUTE_INPUT or VERTEX_SHADER)
+became a Metal barrier before the vertex stage alone, on the grounds that the unrolling makes its own; those wait
+for earlier dispatches only (kk_heap's queue barrier after DISPATCH and VERTEX, the intra-encoder ones after
+DISPATCH), never for the copy's BLIT stage. In the copy's own compute encoder nothing ordered the copy before the
+dispatch, and a producer barrier before VERTEX alone did not hold a dispatch in a later encoder: it could read
+what the copy had not written yet. Those stages now also wait for DISPATCH.
+
+--- a/src/kosmickrisp/bridge/vk_to_mtl_map.c
++++ b/src/kosmickrisp/bridge/vk_to_mtl_map.c
+@@ -342,9 +342,14 @@
+           stage == VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT ||
+           stage == VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT ||
+           stage == VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT) {
+-         /* We can ignore unrolling here because that does the required barrier
+-          * itself. */
+-         result |= MTL_STAGE_VERTEX;
++         /* Pinguin: and DISPATCH. A draw that is unrolled (fans, primitive
++          * restart, robustness, 8-bit indices) or runs its vertex stage as
++          * compute has its indices and vertex data read by a compute dispatch
++          * before the draw. That work's own barriers wait for earlier dispatches
++          * only (kk_heap, the intra-encoder ones), not for a copy (BLIT) that
++          * wrote the data in the same compute encoder or in one before: the
++          * dispatch could read what the copy had not written yet. */
++         result |= MTL_STAGE_VERTEX | MTL_STAGE_DISPATCH;
+       } else if (stage == VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT ||
+                  stage == VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT ||
+                  stage == VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT ||
