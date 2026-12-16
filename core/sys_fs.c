@@ -37,7 +37,7 @@ static int root_fd(pinguin_ctx *ctx) { return PROC(ctx)->root_fd; }
 
 // ---- FIFOs: a blocking open waits for the other end, counted across guest processes ----
 
-struct fifo_count { uint64_t dev, ino; int readers, writers; struct fifo_count *next; };
+struct fifo_count { uint64_t dev, ino; int readers, writers; unsigned writer_opens; struct fifo_count *next; };
 static struct fifo_count *fifos;
 static pthread_mutex_t fifo_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -62,7 +62,10 @@ void pinguin_fifo_release(uint64_t dev, uint64_t ino, int end) {
 
 // Waits until the other end of the FIFO is open, then counts this end. A reader holds its host fd before it
 // is counted, and a writer opens its host fd before it is counted, so a released peer always finds the host
-// end it needs. Returns the end (1 read, 2 write, 3 both) or -errno.
+// end it needs. A reader goes on once a writer has opened since it came, even one that has closed again: Linux wakes
+// it at the writer's open, and `echo hi > fifo` on a fast machine opened, wrote and closed between two of the
+// reader's looks, which then waited for good. What that writer wrote waits in the reader's host fd. Returns the end
+// (1 read, 2 write, 3 both) or -errno.
 static long fifo_open(pinguin_ctx *ctx, const struct stat *st, int flags, int (*open_host)(void *), void *arg) {
     int access = flags & PINGUIN_O_ACCMODE;
     int end = access == 0 ? 1 : access == 1 ? 2 : 3;
@@ -70,8 +73,10 @@ static long fifo_open(pinguin_ctx *ctx, const struct stat *st, int flags, int (*
     struct fifo_count *f = fifo_get_locked(st->st_dev, st->st_ino);
     if (!f) { pthread_mutex_unlock(&fifo_lock); return -PINGUIN_ENOMEM; }
     if (end == 1) f->readers++;
+    unsigned writer_opens = f->writer_opens;
     for (;;) {
-        bool ready = end == 3 || (flags & PINGUIN_O_NONBLOCK && end == 1) || (end == 1 ? f->writers > 0 : f->readers > 0);
+        bool ready = end == 3 || (flags & PINGUIN_O_NONBLOCK && end == 1) ||
+                     (end == 1 ? f->writers > 0 || f->writer_opens != writer_opens : f->readers > 0);
         if (ready) break;
         if (end == 2 && (flags & PINGUIN_O_NONBLOCK)) { pthread_mutex_unlock(&fifo_lock); return -PINGUIN_ENXIO; }
         pthread_mutex_unlock(&fifo_lock);
@@ -91,6 +96,7 @@ static long fifo_open(pinguin_ctx *ctx, const struct stat *st, int flags, int (*
         if (r < 0) { pthread_mutex_unlock(&fifo_lock); return r; }
         if (end & 1) f->readers++;
         f->writers++;
+        f->writer_opens++;
     }
     pthread_mutex_unlock(&fifo_lock);
     return end;

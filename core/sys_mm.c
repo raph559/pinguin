@@ -1376,9 +1376,10 @@ SYS(mmap) {
             char host[256], limits[256];
             pinguin_host_address_space(host, sizeof(host));
             pinguin_host_raise_limits(limits, sizeof(limits));
-            pinguin_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s failed with %lld; %lld MiB mapped; %s; %s",
-                   p->pid, (unsigned long long)(a1 >> 20), (int)a2, flags, caller, (long long)r,
-                   (long long)(mapped >> 20), host, limits);
+            pinguin_log(p, "pid %d: mmap of %llu MiB (prot %d, flags 0x%x) from %s failed with %lld; hint 0x%llx, %llu KiB; "
+                        "%lld MiB mapped; %s; %s", p->pid, (unsigned long long)(a1 >> 20), (int)a2, flags, caller,
+                        (long long)r, (unsigned long long)a0, (unsigned long long)(a1 >> 10), (long long)(mapped >> 20),
+                        host, limits);
             static atomic_int mapped_once;
             if (!atomic_exchange(&mapped_once, 1)) {
                 char map[768];
