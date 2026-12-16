@@ -9,6 +9,8 @@
 // threaded context; a larger one is copied in when it is made). The modes are letters:
 //   a  the buffer is appended to across frames and orphaned only once full, as a Direct3D 9 dynamic buffer is;
 //   i  each quad is 4 vertices drawn through 6 indices appended the same way to a dynamic index buffer;
+//   r  with i, each quad's indices are written at the same place instead, just past the start (glthread copies only
+//      what is written past it), over the ones the draw before read, which the GPU may not have drawn yet;
 //   f  a child forked without exec once the context is made (as a game's browser helpers are) works a little every
 //      millisecond while the parent draws, so that the processes of a family take turns.
 // Prints "glbuf32: F frames of N quads, ..., W wrong" and the first wrong cells. It links to the Steam runtime's i386 libc, without i386 headers.
@@ -165,7 +167,7 @@ int main(int argc, char **argv) {
     if (!ok) return 1;
     printf("glbuf32: %s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
     const char *modes = argc > 4 ? argv[4] : "";
-    int append = strchr(modes, 'a') != 0, indexed = strchr(modes, 'i') != 0;
+    int append = strchr(modes, 'a') != 0, indexed = strchr(modes, 'i') != 0, rewrite = strchr(modes, 'r') != 0;
     int child = 0;
     if (strchr(modes, 'f')) {
         child = fork();
@@ -241,9 +243,10 @@ int main(int argc, char **argv) {
             int first = offset / (int)sizeof(struct vertex);
             if (indexed) {
                 unsigned quad[6] = {first, first + 1, first + 2, first, first + 2, first + 3};
-                hand_over(GL_ELEMENT_ARRAY_BUFFER, index_offset, sizeof(quad), quad);
-                glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (const void *)(long)index_offset);
-                index_offset += sizeof(quad);
+                int at = rewrite ? (int)sizeof(quad) : index_offset;
+                hand_over(GL_ELEMENT_ARRAY_BUFFER, at, sizeof(quad), quad);
+                glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, (const void *)(long)at);
+                if (!rewrite) index_offset += sizeof(quad);
             } else {
                 glDrawArrays(GL_TRIANGLES, first, 6);
             }

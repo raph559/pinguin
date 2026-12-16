@@ -1,0 +1,73 @@
+zink: write a buffer copy into a range never written with the CPU
+
+With glthread every glBufferSubData at an offset is a buffer copy from glthread's upload buffer. A Direct3D 9 game's
+dynamic buffer is appended to until full (Source's ToGL in Garry's Mod), so nearly each of those copies lands in a
+range never written of a buffer the GPU still reads: it took a copy on the GPU, or a rename (patch 0017) whose CPU
+copied up to 256 KiB of what the buffer held. Garry's Mod made 5000 to 8500 buffer copies a second.
+
+On an integrated GPU with cached, coherent memory, a copy whose source has no GPU write pending, into a range of the
+destination never written or into a destination the GPU does not use, is written by the CPU into the destination's
+storage as it is: no draw can read those bytes, and nothing is recorded on the GPU. Not while a GPU write to the
+destination is pending. The first such write is said once.
+
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2438,8 +2438,46 @@
+    return done;
+ }
+ 
++/* Pinguin: a buffer copy into a range of dst that was never written, or into a dst the GPU does not use at all: the
++ * CPU writes it into dst's storage as it is, and nothing is recorded on the GPU. No draw can read those bytes: a
++ * never written range holds nothing a draw recorded before could want, and an idle buffer is read by none. With
++ * glthread every glBufferSubData at an offset is such a copy, from glthread's upload buffer: a Direct3D 9 game's
++ * dynamic buffer, appended to until full (Source's ToGL), took a copy on the GPU or a rename for each one (Garry's Mod:
++ * 5000 to 8500 buffer copies a second). Not while a GPU write to dst is pending: what it holds then is not known.
++ */
++static bool
++copy_by_writing(struct zink_screen *screen, struct zink_resource *dst, unsigned dst_offset, const uint8_t *from,
++                unsigned size)
++{
++   if ((screen->info.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
++        screen->info.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) || !dst->obj->host_visible ||
++       dst->base.b.target != PIPE_BUFFER || dst->base.is_shared || dst->base.is_user_ptr || dst->real_buffer_range ||
++       dst->so_valid || dst->obj->modifier != DRM_FORMAT_MOD_INVALID ||
++       (screen->info.mem_props.memoryTypes[dst->obj->bo->base.base.placement].propertyFlags & VK_STAGING_RAM) !=
++          VK_STAGING_RAM ||
++       !zink_resource_usage_check_completion(screen, dst, ZINK_RESOURCE_ACCESS_WRITE))
++      return false;
++   if (!zink_resource_usage_check_completion(screen, dst, ZINK_RESOURCE_ACCESS_RW) &&
++       util_ranges_intersect(&dst->valid_buffer_range, dst_offset, dst_offset + size))
++      return false;
++   uint8_t *to = zink_bo_map(screen, dst->obj->bo);
++   if (!to)
++      return false;
++   memcpy(to + dst_offset, from, size);
++   zink_bo_unmap(screen, dst->obj->bo);
++   util_range_add(&dst->base.b, &dst->valid_buffer_range, dst_offset, dst_offset + size);
++   static bool said;
++   if (!said) {
++      said = true;
++      mesa_logi("ZINK: Pinguin writes a buffer copy with the CPU into a range never written or an idle buffer, "
++                "instead of copying on the GPU (first: %u bytes)", size);
++   }
++   return true;
++}
++
+ /* Pinguin: a buffer copy that can be a rename (rename_buffer): src's bytes are final (no GPU write pending on src),
+- * and they are written by the CPU into dst's new storage. True when done: nothing is recorded on the GPU.
++ * and they are written by the CPU into dst's new storage. True when done: nothing is recorded on the GPU. A copy into
++ * a range never written or an idle buffer is written into dst's storage as it is (copy_by_writing).
+  */
+ bool
+ zink_pinguin_copy_by_renaming(struct zink_context *ctx, struct zink_resource *dst, struct zink_resource *src,
+@@ -2454,6 +2492,10 @@
+    uint8_t *from = zink_bo_map(screen, src->obj->bo);
+    if (!from)
+       return false;
++   if (copy_by_writing(screen, dst, dst_offset, from + src_offset, size)) {
++      zink_bo_unmap(screen, src->obj->bo);
++      return true;
++   }
+    uint8_t *fresh;
+    bool done = rename_buffer(ctx, dst, dst_offset, dst_offset + size, &fresh);
+    if (done) {

@@ -844,7 +844,7 @@ class X86Tests(unittest.TestCase):
                "LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LIBGL_ALWAYS_SOFTWARE=1", "PINGUIN_VK_DRIVER=kosmickrisp",
                # Mesa's glthread, on by default here as on the phone (Garry's Mod's "gl0" thread): a glBufferSubData at an
                # offset becomes a copy from glthread's upload buffer, which zink makes a rename of a busy buffer.
-               "mesa_glthread=true"]
+               "mesa_glthread=true", "PINGUIN_VK_STATS=1"]
         tmp = tempfile.mkdtemp(prefix="pinguin-vk-")
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         session = pinguin_linux(
@@ -854,7 +854,8 @@ class X86Tests(unittest.TestCase):
              ["/bin/sh", "-c", script]],
             env=env, host_libs=ROOT,
             host_env={**host_vulkan(tmp), **PHONE, "LP_NUM_THREADS": "2", "PINGUIN_NATIVE_FEX_JIT": "native",
-                      "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_FAMILY": "1"})
+                      "PINGUIN_NATIVE_FEX_JIT_MB": "272", "PINGUIN_NATIVE_FAMILY": "1",
+                      "PINGUIN_TEST_VK_CALLS": "1"})  # the Vulkan report every 2 s
         output = []
         reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
         reader.start()
@@ -869,22 +870,47 @@ class X86Tests(unittest.TestCase):
             session.stdout.close()
         return b"".join(output).decode(errors="replace")
 
+    @staticmethod
+    def gl32_buffer_copies(said):
+        """The GPU's buffer copies during each glbuf32 run in `said`, from the Vulkan report's lines (each 2 s) since
+        the run before ended. glbuf32's own lines come at its exit (its output is a pipe), after the report's."""
+        runs, copies = [], 0
+        for line in said.splitlines():
+            if "vulkan per second" in line:
+                found = re.search(r"copies \d+ \(buffer (\d+)", line)
+                copies += int(found[1]) * 2 if found else 0
+            elif "frames of 60 quads" in line:
+                runs.append(copies)
+                copies = 0
+        return runs
+
     @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(),
                          "no cached Steam runtime or bundled Mesa")
     def test_dynamic_buffers_filled_as_togl_does_keep_every_quad(self):
         # Locks up to 320 bytes are queued by Mesa's threaded context, larger ones copied in at once: into the buffer
         # when it is idle, else into new storage (tools/mesa/patches/0017) or through a staging copy on the GPU.
         # Modes (selftest/glbuf32.c): "a" appends across frames and orphans only once full, as a Direct3D 9 dynamic
-        # buffer is, so that the buffer is still read when it is written; "i" draws through a dynamic index buffer; "f"
-        # has a child forked without exec work beside the parent, as a game's browser helpers do.
+        # buffer is, so that the buffer is still read when it is written; "i" draws through a dynamic index buffer, "r"
+        # writes each quad's indices over the ones the draw before read; "f" has a child forked without exec work beside
+        # the parent, as a game's browser helpers do.
         runs = [["120", "72", "8", "-"], ["120", "516", "8", "-"], ["60", "4104", "1", "-"], ["30", "200004", "0", "-"],
                 ["120", "72", "8", "a"], ["120", "516", "8", "a"], ["120", "72", "8", "ai"], ["120", "516", "8", "aif"],
-                ["120", "72", "8", "f"]]
+                ["120", "72", "8", "f"], ["60", "72", "8", "ir"]]
         said = self.gl32(runs)
+        copies = self.gl32_buffer_copies(said)
         print("\n" + "\n".join(l for l in said.splitlines() if "glbuf32: " in l or "ZINK: Pinguin" in l))
-        # The index buffer got new storage after it was bound, and zink bound it again (tools/mesa/patches/0025): before,
-        # the draws after it in the batch read its old storage and drew nothing here, large wrong triangles on the phone.
+        print("buffer copies on the GPU in each run:", copies)
+        # The index buffer got new storage after it was bound ("r"), and zink bound it again (tools/mesa/patches/0025):
+        # before, the draws after it in the batch read its old storage and drew nothing here, large wrong triangles on
+        # the phone.
         self.assertIn("ZINK: Pinguin binds an index buffer again", said, said[-3000:])
+        # Appended to ("a"), nearly every quad goes into a range never written of a buffer the GPU still reads: the CPU
+        # writes it there (tools/mesa/patches/0026). Before, each was a copy on the GPU or a rename: 7400 to 17000 buffer
+        # copies for the 7200 quads of each of those runs, 0 to 204 since.
+        self.assertIn("ZINK: Pinguin writes a buffer copy with the CPU", said, said[-3000:])
+        for run, made in zip(runs, copies):
+            if "a" in run[3]:
+                self.assertLess(made, 720, f"{run}: {copies}")
         for frames, lock, flush, modes in runs:
             self.assertRegex(said, rf"glbuf32: {frames} frames of 60 quads, locks of {lock} bytes, a flush every "
                                    rf"{flush}, modes \"{modes}\", \d+ orphans, 0 wrong, error 0x0", said[-3000:])
