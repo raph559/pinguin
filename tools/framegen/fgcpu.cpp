@@ -387,7 +387,7 @@ struct Gen {
             Compose p = {hold ? HoldCost : CutCost, sharp && heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
             Texture *fa = &frames[a], *fb = &frames[b], *hl = &around[heldIndex], *sl = &still[heldIndex];
             const uint *words = reinterpret_cast<const uint *>(t);
-            grid(W, H, [&](uint2 gid) { compose(fa, fb, &selected, &output, hl, sl, p, words, gid); });
+            grid(W, H, [&](uint2 gid) { compose(fa, fb, &selected, &output, hl, sl, p, words, camera, gid); });
         }
     }
     Totals lastTotals() {
