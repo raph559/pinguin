@@ -686,12 +686,59 @@ static void emit_fast_hostcall(emitter *e, uint64_t pc) {
     stub_ref(e, PINGUIN_EXIT_SYSCALL, pc + 4);
 }
 
+// The lookup of an indirect branch's guest target (x17, also in the context's pc; x16 the context), in its block's cold
+// code, as pinguin_lookup_br does it but with a br of its own: the host predicts each such branch apart, as it does
+// native code's. One routine for every br and every blr that missed its inline cache had a single indirect branch for
+// all their targets, mispredicted most of the time, and its cost showed on the first words of the blocks it reached
+// ("prologues" in the profile: 55-70% of the translator's added words in FEX's own code, which compiles x86 at a
+// game's loads). A miss, an entry a code run as it is, or a requested exit goes on to pinguin_lookup_br. 19
+// instructions and two literals; the hit's br is the 16th word.
+static void emit_site_lookup(emitter *e) {
+    uint32_t miss_at[4];
+    put(e, 0xa9000600u);  // stp x0, x1, [x16]
+    uint32_t table_at = e->n;
+    put(e, 0x58000000u);  // ldr x0, =pinguin_lookup_table (patched)
+    put(e, 0xca400000u | (17u << 16) | (20u << 10) | (17u << 5) | 1u);  // eor x1, x17, x17, lsr #20
+    put(e, 0xd3400000u | (2u << 16) | ((2u + LOOKUP_BITS - 1u) << 10) | (1u << 5) | 1u);  // ubfx x1, x1, #2, #20
+    put(e, 0x8b000000u | (1u << 16) | (4u << 10));  // add x0, x0, x1, lsl #4
+    put(e, 0xa9400001u);  // ldp x1, x0, [x0]
+    put(e, 0xca000000u | (17u << 16) | (1u << 5) | 1u);  // eor x1, x1, x17
+    miss_at[0] = e->n;
+    put(e, 0xb5000001u);  // cbnz x1, miss
+    miss_at[1] = e->n;
+    put(e, 0xb4000000u);  // cbz x0, miss
+    put(e, 0xca000000u | (17u << 16) | 1u);  // eor x1, x0, x17
+    miss_at[2] = e->n;
+    put(e, 0xb4000001u);  // cbz x1, miss
+    put(e, 0xb9400000u | ((CTX_EXIT_REQUEST / 4u) << 10) | (16u << 5) | 1u);  // ldr w1, [x16, #exit_request]
+    miss_at[3] = e->n;
+    put(e, 0x35000001u);  // cbnz w1, miss
+    put(e, 0xaa0003f1u);  // mov x17, x0
+    put(e, 0xa9400600u);  // ldp x0, x1, [x16]
+    put(e, 0xd61f0220u);  // br x17
+    uint32_t miss = e->n;
+    put(e, 0xa9400600u);  // ldp x0, x1, [x16]
+    uint32_t br_at = e->n;
+    put(e, 0x58000011u);  // ldr x17, =pinguin_lookup_br (patched)
+    put(e, 0xd61f0220u);  // br x17
+    if (e->n & 1) put(e, 0xd503201fu);
+    uint32_t lit = e->n;
+    *(uint64_t *)rw_of(here(e)) = (uint64_t)(uintptr_t)pinguin_lookup_table;
+    *(uint64_t *)rw_of(here(e) + 8) = (uint64_t)(uintptr_t)pinguin_lookup_br;
+    e->n += 4;
+    uint32_t *w = (uint32_t *)rw_of(e->start_rx);
+    w[table_at] |= ((lit - table_at) & 0x7ffffu) << 5;
+    w[br_at] |= ((lit + 2u - br_at) & 0x7ffffu) << 5;
+    for (unsigned k = 0; k < 4; k++) w[miss_at[k]] |= ((miss - miss_at[k]) & 0x7ffffu) << 5;
+}
+
 // Indirect branch: standard RET (x30, unauthenticated) jumps directly to the shared JIT-resident ret trampoline
 // without spilling x16/x17 (dead across RET per AAPCS64). Unauthenticated BLR xN (rn < 30, not emulated x18) probes a
 // per-site 1-target inline cache using dead x30 before x30 receives pc + 4: on a hit it branches straight to the
 // callee's body with zero register spills, zero TPIDR read, zero NZCV touch and no prologue; on a miss it branches to
-// the cold slab, spills x16/x17, binds the IC on first run, and falls back to pinguin_lookup_br on polymorphic sites.
-// BR and other indirect branches spill x16/x17 and go through pinguin_lookup_br / pinguin_lookup_ret.
+// the cold slab, spills x16/x17, binds the IC on first run, and looks its polymorphic targets up there with a branch
+// of its own (emit_site_lookup). BR and the other blrs spill x16/x17 and look up likewise in their block's cold code;
+// the other rets go through pinguin_lookup_ret.
 static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     if (i->kind == A64_RET && i->rn == 30 && !i->auth) {
         uint64_t tramp = ret_trampoline_rx();
@@ -735,8 +782,13 @@ static void emit_indirect(emitter *e, const a64_insn *i, uint64_t pc) {
     put(e, str_x_imm(17, 16, CTX_PC));
     // A br, or a blr (FEX's code calls its dispatcher's routines so, x86 registers still in x16/x17), must reach FEX's
     // code run as it is exactly. A ret need not: x16/x17 hold nothing across a return.
-    e->lookup_kind[e->nlookups] = (i->kind == A64_BR || i->kind == A64_BLR) ? LOOKUP_BR : LOOKUP_RET_SLOW;
+    bool br = i->kind == A64_BR || i->kind == A64_BLR;
+    e->lookup_kind[e->nlookups] = br ? LOOKUP_BR : LOOKUP_RET_SLOW;
     e->lookup_literals[e->nlookups++] = e->n;
+    if (br) {
+        put(e, 0x14000000u);  // b to this site's own lookup (emit_site_lookup, placed and patched in finish_block)
+        return;
+    }
     put(e, 0x10000011u);  // adr x17, literal (patched)
     put(e, 0xf9400231u);  // ldr x17, [x17]
     put(e, 0xd61f0220u);  // br x17
@@ -867,8 +919,13 @@ static void finish_block(emitter *e) {
         e->n += 6;
         for (unsigned k = 0; k < e->nlookups; k++) {
             uint64_t at = e->hot_rx + (uint64_t)e->lookup_literals[k] * 4;
-            int64_t off = (int64_t)(lit + (uint64_t)e->lookup_kind[k] * 8 - at);
             uint32_t *w = (uint32_t *)rw_of(e->hot_rx) + e->lookup_literals[k];
+            if (e->lookup_kind[k] == LOOKUP_BR) {  // the site's b to its own lookup, here in the cold code
+                *w = b_to(at, here(e));
+                emit_site_lookup(e);
+                continue;
+            }
+            int64_t off = (int64_t)(lit + (uint64_t)e->lookup_kind[k] * 8 - at);
             *w = 0x10000011u | (uint32_t)((off & 3) << 29) | (uint32_t)(((off >> 2) & 0x7ffff) << 5);
         }
     }
@@ -888,11 +945,7 @@ static void finish_block(emitter *e) {
         uint64_t guard_rx = here(e);
         uint32_t guard_at = e->n;
         put(e, 0x14000000u);  // b bind_stub (patched to nop once bound)
-        uint64_t adr_rx = here(e);
-        uint32_t adr_at = e->n;
-        put(e, 0x10000011u);  // adr x17, lit_lookup_br (patched below)
-        put(e, 0xf9400231u);  // ldr x17, [x17]
-        put(e, 0xd61f0220u);  // br x17
+        emit_site_lookup(e);  // the polymorphic misses, once bound
         if (e->n & 1) put(e, 0xd503201fu);  // keep the 8-byte record aligned after 4 exit words
         uint64_t bind_stub_rx = here(e);
         *((uint32_t *)rw_of(e->cold_rx) + guard_at) = b_to(guard_rx, bind_stub_rx);
@@ -909,14 +962,10 @@ static void finish_block(emitter *e) {
         rec[4] = e->guest_pc;
         rec[5] = 1ull;        // .Lcold_ic_pc: unbound sentinel (odd address)
         rec[6] = guard_rx;
-        rec[7] = (uint64_t)(uintptr_t)pinguin_lookup_br;
-        e->n += (REC_SIZE + 24) / 4;
+        e->n += (REC_SIZE + 16) / 4;
         uint64_t ldr_rx = e->hot_rx + (uint64_t)e->blr_ldr_at * 4;
         int64_t ldr_off = (int64_t)(rec_rx + REC_SIZE - ldr_rx) >> 2;
         *((uint32_t *)rw_of(e->hot_rx) + e->blr_ldr_at) = 0x5800001eu | (((uint32_t)ldr_off & 0x7ffffu) << 5);
-        int64_t adr_off = (int64_t)(rec_rx + REC_SIZE + 16 - adr_rx);
-        *((uint32_t *)rw_of(e->cold_rx) + adr_at) =
-            0x10000011u | (uint32_t)((adr_off & 3) << 29) | (uint32_t)(((adr_off >> 2) & 0x7ffff) << 5);
     }
 }
 
@@ -1358,7 +1407,7 @@ bool pinguin_chain(uint64_t rec_rx, uint64_t guest_target, uint64_t gen) {
     uint64_t site = rec[3];
     if (rec[2] == ~0ull && site) {
         // BLR inline-cache bind record: disarm the one-shot bind guard so future polymorphic misses go straight to
-        // pinguin_lookup_br, and bind the hot direct branch when the target is a reachable translated block.
+        // the site's own lookup, and bind the hot direct branch when the target is a reachable translated block.
         uint64_t ic_pc_rx = rec_rx + REC_SIZE, guard_rx = rec[6];
         if (*(const uint64_t *)rw_of(ic_pc_rx) == 1ull && *(const uint32_t *)rw_of(guard_rx) != 0xd503201fu) {
             __atomic_store_n((uint32_t *)rw_of(guard_rx), 0xd503201fu, __ATOMIC_RELEASE);

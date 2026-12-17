@@ -759,3 +759,57 @@ PINGUIN_TEST(blr_inline_cache_and_invalidation) {
     PINGUIN_EXPECT_EQ(last_x0, 328);
     free(code);
 }
+
+// A br looks its target up in its own block's code, with a br of its own: one routine shared by every br had a
+// single indirect branch for all their targets, which the host mispredicted most of the time. Both br sites here
+// alternate between two targets, with guest x17 live across them.
+PINGUIN_TEST(each_br_looks_up_with_a_branch_of_its_own) {
+    setup();
+    static const uint32_t words[] = {
+        0xd2800000,  //  0: mov x0, #0
+        0x10000123,  //  1: adr x3, t1  (+36 -> words[10])
+        0x10000164,  //  2: adr x4, t2  (+44 -> words[13])
+        0xd2800102,  //  3: mov x2, #8
+        0x36000062,  //  4: L: tbz w2, #0, even
+        0xaa0303e5,  //  5: mov x5, x3
+        0x14000002,  //  6: b go
+        0xaa0403e5,  //  7: even: mov x5, x4
+        0xd2800291,  //  8: go: mov x17, #20
+        0xd61f00a0,  //  9: br x5
+        0x8b110000,  // 10: t1: add x0, x0, x17
+        0x100000a6,  // 11: adr x6, back  (+20 -> words[16])
+        0xd61f00c0,  // 12: br x6
+        0x91001c00,  // 13: t2: add x0, x0, #7
+        0x10000046,  // 14: adr x6, back  (+8 -> words[16])
+        0xd61f00c0,  // 15: br x6
+        0xf1000442,  // 16: back: subs x2, x2, #1
+        0x54fffe61,  // 17: b.ne L  (-13 words -> words[4])
+        0xd2800ba8,  // 18: mov x8, #93
+        0xd4000001,  // 19: svc #0
+    };
+    pinguin_cache_invalidate_all();
+    uint32_t *code = guest_code(words, 20);
+    run(code);
+    // 4 odd turns through t1 (+20), 4 even ones through t2 (+7).
+    PINGUIN_EXPECT_EQ(last_x0, 108);
+    uint64_t exits = pinguin_stats.lookup_exits;
+    run(code);
+    PINGUIN_EXPECT_EQ(last_x0, 108);
+    PINGUIN_EXPECT_EQ(pinguin_stats.lookup_exits - exits, 0);
+    // t1's and t2's blocks end in br x6: each one's site branches to a lookup of its own, whose hit leaves by its own
+    // br x17 (the lookup's 16th word).
+    const uint32_t *lookup[2] = {NULL, NULL};
+    for (int k = 0; k < 2; k++) {
+        const uint32_t *w = pinguin_cache_lookup((uint64_t)(uintptr_t)&code[k ? 13 : 10]);
+        PINGUIN_EXPECT(w != NULL);
+        if (!w) break;
+        for (unsigned i = 3; i < 64 && !lookup[k]; i++)  // past the prologue and the retiring word
+            if ((w[i] & 0xfc000000u) == 0x14000000u) lookup[k] = w + i + ((int32_t)(w[i] << 6) >> 6);
+        PINGUIN_EXPECT(lookup[k] != NULL);
+        if (!lookup[k]) break;
+        PINGUIN_EXPECT_EQ(lookup[k][0], 0xa9000600u);   // stp x0, x1, [x16]
+        PINGUIN_EXPECT_EQ(lookup[k][15], 0xd61f0220u);  // br x17
+    }
+    PINGUIN_EXPECT(lookup[0] != lookup[1]);
+    free(code);
+}
