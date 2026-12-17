@@ -15,6 +15,8 @@ ubuntu_version=$version-1ubuntu0.3
 ubuntu_sha256=fd7e379e86b8e4bc58b9910006ce4fce102722a9fb711f292c1d20b0301a77ff
 ubuntu_name=mesa_$ubuntu_version.debian.tar.xz
 # Launchpad keeps every upload's files; the archive drops a version once a newer one is published (404 for this one).
+# A copy lies beside this script, as downloaded from there: Launchpad's librarian is down at times (502 and 503 for
+# hours on 2026-12-17), and nothing else serves this version.
 ubuntu_url=https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/mesa/$ubuntu_version/$ubuntu_name
 patches=()
 case "${1:-}" in
@@ -44,6 +46,11 @@ fetch_source() {
 fetch_source "$source_url" "$sha256" "$archive"
 if ((${#patches[@]})); then
     ubuntu_archive=$source_cache/$ubuntu_name
+    # The copy in the repository first, once its SHA-256 matches; Launchpad only without it.
+    if ! test -f "$ubuntu_archive" && test -f "$here/$ubuntu_name"; then
+        printf '%s  %s\n' "$ubuntu_sha256" "$here/$ubuntu_name" | sha256sum -c -
+        cp "$here/$ubuntu_name" "$ubuntu_archive"
+    fi
     fetch_source "$ubuntu_url" "$ubuntu_sha256" "$ubuntu_archive"
 fi
 

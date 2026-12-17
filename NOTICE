@@ -1,2 +1,9 @@
 Pinguin
 Copyright 2026 Pinguin contributors
+
+tools/mesa/mesa_26.0.8-1ubuntu0.3.debian.tar.xz is Ubuntu's packaging of Mesa 26.0.8 (version 26.0.8-1ubuntu0.3),
+unmodified, as published at
+https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/mesa/26.0.8-1ubuntu0.3/mesa_26.0.8-1ubuntu0.3.debian.tar.xz
+(SHA-256 fd7e379e86b8e4bc58b9910006ce4fce102722a9fb711f292c1d20b0301a77ff). tools/mesa/build-mesa.sh applies its
+patches to Mesa. Its debian/copyright gives the terms: debian/* under the GPL (Copyright 2006 Thierry Reding), Mesa's
+own files under the MIT license and the others it lists.
