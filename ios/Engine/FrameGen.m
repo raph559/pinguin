@@ -22,7 +22,9 @@
 // still then moves exactly, where the search slips on a texture's period, guesses on a flat surface or misses the
 // screen's corners. tools/framegen's bench measures each against scenes whose truth is known.
 #import "FrameGen.h"
+#import <QuartzCore/QuartzCore.h>
 #include <simd/simd.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -1572,6 +1574,19 @@ static unsigned fieldCell(FrameGenSetting setting) {
     return setting == FrameGenSettingBalanced || setting == FrameGenSettingPerformance ? 16 : 8;
 }
 
+// The stages timed one by one (timeStages): each its own pass, with a timestamp at its start and end.
+enum { StageCopy, StageFeatures, StageLight, StageCoarse, StageFine, StageRefine, StageCamera, StageChoose, StageStill,
+       StageCompose, Stages };
+static NSString *const StageNames[Stages] = {@"copy", @"features", @"light", @"coarse", @"fine", @"refine", @"camera",
+                                             @"choose", @"still", @"compose"};
+enum { StageSampleCount = 2048 };  // timestamps in flight: two a stage, about 10 stages a frame
+typedef struct {
+    BOOL on;  // timed (timeStages when the encode started)
+    int count;
+    uint8_t stage[2 * Stages];
+    uint16_t sample[2 * Stages];  // each pass's first timestamp (its last is the next)
+} StagePasses;
+
 static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipelineState> pipeline, NSUInteger width,
                        NSUInteger height) {
     NSUInteger sx = 8, sy = 8;
@@ -1632,6 +1647,17 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     BOOL _featDirty[2];
     id<MTLBuffer> _totals[4];
     unsigned _totalsIndex, _encodes;
+    // Stage timing (timeStages): the timestamps, the next free pair, and each stage's GPU ticks and passes added up as
+    // their command buffers complete (any thread), with the searches they came from; ticks are turned into time with
+    // the host's and the GPU's clocks sampled at least half a second apart.
+    id<MTLCounterSampleBuffer> _stageSamples;
+    NSString *_stageUnavailable;
+    BOOL _stageUnavailableSaid;
+    NSUInteger _stageNext;
+    _Atomic uint64_t _stageTicks[Stages], _stagePasses[Stages], _stageSearches, _stageRefused;
+    _Atomic BOOL _timeStages;
+    double _stageHost, _stageSecondsPerTick;
+    MTLTimestamp _stageTick;
 }
 
 // A pipeline for each name in `library`, nil (with the reason) when one does not build.
@@ -1845,6 +1871,122 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
 }
 
 - (BOOL)ready { return _count >= 2; }
+
+- (BOOL)timeStages { return atomic_load(&_timeStages); }
+
+- (void)setTimeStages:(BOOL)on {
+    if (on && !_stageSamples && !_stageUnavailable) {
+        @try {
+            if (![_device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
+                _stageUnavailable = @"this GPU samples no timestamps at stage boundaries";
+            } else {
+                id<MTLCounterSet> set = nil;
+                for (id<MTLCounterSet> each in _device.counterSets)
+                    if ([each.name isEqualToString:MTLCommonCounterSetTimestamp]) set = each;
+                MTLCounterSampleBufferDescriptor *d = [MTLCounterSampleBufferDescriptor new];
+                d.counterSet = set;
+                d.storageMode = MTLStorageModeShared;
+                d.sampleCount = StageSampleCount;
+                d.label = @"frame generation stages";
+                NSError *error = nil;
+                _stageSamples = set ? [_device newCounterSampleBufferWithDescriptor:d error:&error] : nil;
+                if (!_stageSamples)
+                    _stageUnavailable = set ? [@"no sample buffer: " stringByAppendingString:error.localizedDescription ?: @"?"]
+                                            : @"this GPU has no timestamp counters";
+            }
+        } @catch (NSException *exception) {
+            _stageSamples = nil;
+            _stageUnavailable = [@"the sample buffer failed: " stringByAppendingString:exception.reason ?: exception.name];
+        }
+        if (_stageSamples) [self calibrateStages];
+    }
+    atomic_store(&_timeStages, on && _stageSamples != nil);
+}
+
+// A pair of the host's and the GPU's clocks, at least half a second after the last: the GPU's ticks a second.
+- (void)calibrateStages {
+    MTLTimestamp cpu = 0, gpu = 0;
+    double host = CACurrentMediaTime();
+    [_device sampleTimestamps:&cpu gpuTimestamp:&gpu];
+    if (_stageTick && gpu > _stageTick && host > _stageHost + 0.5)
+        _stageSecondsPerTick = (host - _stageHost) / (double)(gpu - _stageTick);
+    if (!_stageTick || host > _stageHost + 0.5) _stageHost = host, _stageTick = gpu;
+}
+
+// The compute pass for `stage`: when timed, a pass of its own with a timestamp at its start and end (noted in
+// `passes`), else the one pass all the stages share (`current`, or a new one).
+- (id<MTLComputeCommandEncoder>)passFor:(int)stage after:(id<MTLComputeCommandEncoder>)current
+                                     in:(id<MTLCommandBuffer>)buffer passes:(StagePasses *)passes {
+    if (!passes->on || passes->count >= 2 * Stages) return current ?: [buffer computeCommandEncoder];
+    [current endEncoding];
+    NSUInteger first = _stageNext;
+    _stageNext = (_stageNext + 2) % StageSampleCount;
+    MTLComputePassDescriptor *d = [MTLComputePassDescriptor computePassDescriptor];
+    d.sampleBufferAttachments[0].sampleBuffer = _stageSamples;
+    d.sampleBufferAttachments[0].startOfEncoderSampleIndex = first;
+    d.sampleBufferAttachments[0].endOfEncoderSampleIndex = first + 1;
+    id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoderWithDescriptor:d];
+    if (!encoder) return [buffer computeCommandEncoder];
+    passes->stage[passes->count] = (uint8_t)stage;
+    passes->sample[passes->count] = (uint16_t)first;
+    passes->count++;
+    return encoder;
+}
+
+// The timed passes' GPU ticks, added up once `buffer` has completed (`search`: it searched a pair). A pass whose
+// timestamps are missing, reversed or longer than its command buffer is left out (and counted).
+- (void)settlePasses:(StagePasses)passes search:(BOOL)search in:(id<MTLCommandBuffer>)buffer {
+    if (!passes.count) return;
+    id<MTLCounterSampleBuffer> samples = _stageSamples;
+    __weak FrameGenerator *weak = self;
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        FrameGenerator *me = weak;
+        if (!me || done.status != MTLCommandBufferStatusCompleted) return;
+        double spt = me->_stageSecondsPerTick, span = done.GPUEndTime - done.GPUStartTime;
+        for (int i = 0; i < passes.count; i++) {
+            NSData *data = [samples resolveCounterRange:NSMakeRange(passes.sample[i], 2)];
+            const MTLCounterResultTimestamp *r = data.bytes;
+            BOOL good = data.length >= 2 * sizeof(MTLCounterResultTimestamp) && r[0].timestamp && r[1].timestamp &&
+                        r[0].timestamp != MTLCounterErrorValue && r[1].timestamp != MTLCounterErrorValue &&
+                        r[1].timestamp >= r[0].timestamp &&
+                        (spt <= 0 || (r[1].timestamp - r[0].timestamp) * spt <= span + 0.002);
+            if (!good) {
+                atomic_fetch_add(&me->_stageRefused, 1);
+                continue;
+            }
+            atomic_fetch_add(&me->_stageTicks[passes.stage[i]], r[1].timestamp - r[0].timestamp);
+            atomic_fetch_add(&me->_stagePasses[passes.stage[i]], 1);
+        }
+        if (search) atomic_fetch_add(&me->_stageSearches, 1);
+    }];
+}
+
+- (nullable NSString *)takeStageTimes {
+    if (_stageUnavailable) {
+        if (_stageUnavailableSaid) return nil;
+        _stageUnavailableSaid = YES;
+        return [@"frame generation's stages not timed: " stringByAppendingString:_stageUnavailable];
+    }
+    if (!_stageSamples) return nil;
+    [self calibrateStages];
+    uint64_t searches = atomic_exchange(&_stageSearches, 0), refused = atomic_exchange(&_stageRefused, 0);
+    uint64_t ticks[Stages], passes[Stages];
+    for (int i = 0; i < Stages; i++) ticks[i] = atomic_exchange(&_stageTicks[i], 0), passes[i] = atomic_exchange(&_stagePasses[i], 0);
+    if (!searches || _stageSecondsPerTick <= 0) return nil;
+    NSMutableString *line = [NSMutableString stringWithString:@"frame generation's GPU time by stage, ms a pair searched:"];
+    double sum = 0;
+    for (int i = 0; i < Stages; i++) {
+        if (!passes[i]) continue;
+        double ms = (double)ticks[i] * _stageSecondsPerTick * 1e3 / (double)searches;
+        sum += ms;
+        [line appendFormat:@" %@ %.3f", StageNames[i], ms];
+        if (i == StageCompose) [line appendFormat:@" (%.1f a pair)", (double)passes[i] / (double)searches];
+        [line appendString:@","];
+    }
+    [line appendFormat:@" in all %.2f (%llu pairs timed%@)", sum, searches,
+                       refused ? [NSString stringWithFormat:@", %llu passes left out", refused] : @""];
+    return line;
+}
 - (id<MTLTexture>)latest { return _count ? _frames[_latest] : nil; }
 - (id<MTLTexture>)previous { return _count >= 2 ? _frames[_latest ^ 1] : nil; }
 - (id<MTLTexture>)output { return _output; }
@@ -1907,14 +2049,28 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
         if (![self allocateWidth:width height:height]) return NO;
     }
     int slot = _latest ^ 1;
-    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+    StagePasses passes = {atomic_load(&_timeStages) && _stageSamples != nil};
+    id<MTLBlitCommandEncoder> blit = nil;
+    if (passes.on) {
+        NSUInteger first = _stageNext;
+        MTLBlitPassDescriptor *d = [MTLBlitPassDescriptor blitPassDescriptor];
+        d.sampleBufferAttachments[0].sampleBuffer = _stageSamples;
+        d.sampleBufferAttachments[0].startOfEncoderSampleIndex = first;
+        d.sampleBufferAttachments[0].endOfEncoderSampleIndex = first + 1;
+        blit = [buffer blitCommandEncoderWithDescriptor:d];
+        if (blit) {
+            _stageNext = (_stageNext + 2) % StageSampleCount;
+            passes.stage[0] = StageCopy, passes.sample[0] = (uint16_t)first, passes.count = 1;
+        }
+    }
+    if (!blit) blit = [buffer blitCommandEncoder];
     if (!blit) return NO;
     [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
                sourceSize:MTLSizeMake(width, height, 1) toTexture:_frames[slot] destinationSlice:0
          destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
     _hasDepth[slot] = NO;
-    id<MTLComputeCommandEncoder> encoder = depth && _depthPrep ? [buffer computeCommandEncoder] : nil;
+    id<MTLComputeCommandEncoder> encoder = depth && _depthPrep ? [self passFor:StageCopy after:nil in:buffer passes:&passes] : nil;
     if (encoder) {
         // The depth buffer covers the frame: each frame pixel takes the depth pixel at the same place, upside down
         // when the depth goes the other way up: as the host said until the depth itself tells (depthVote, depthWay),
@@ -1942,6 +2098,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
         [encoder endEncoding];
         _hasDepth[slot] = !flat;
     }
+    [self settlePasses:passes search:NO in:buffer];
     _featDirty[slot] = YES;
     _pairs++;
     _latest = slot;
@@ -2064,8 +2221,10 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     int propPasses32 = 2;
     int propPasses16 = perf ? 1 : 2;
     float cell = (float)_cell;
-    id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
-    if (!encoder) return nil;
+    // One pass for all the stages, or with stage timing one each (passFor:).
+    StagePasses passes = {atomic_load(&_timeStages) && _stageSamples != nil};
+    id<MTLComputeCommandEncoder> encoder = passes.on ? nil : [buffer computeCommandEncoder];
+    if (!passes.on && !encoder) return nil;
     if (stages & FrameGenCoarse) {
         _totalsIndex = _encodes++ % 4;
         uint32_t *t = _totals[_totalsIndex].contents;
@@ -2073,12 +2232,17 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         t[4] = (uint32_t)(_coarse[0].width * _coarse[0].height);
         t[5] = _hold;
     }
+    if (_featDirty[a] || _featDirty[b]) encoder = [self passFor:StageFeatures after:encoder in:buffer passes:&passes];
     if (_featDirty[a]) [self encodeFeaturesForSlot:a with:encoder];
     if (_featDirty[b]) [self encodeFeaturesForSlot:b with:encoder];
-    if (_featNorm && _mixed != _pairs) [self encodeLightFor:a and:b with:encoder];
+    if (_featNorm && _mixed != _pairs) {
+        encoder = [self passFor:StageLight after:encoder in:buffer passes:&passes];
+        [self encodeLightFor:a and:b with:encoder];
+    }
     id<MTLTexture> past = _past >= 0 ? _fields[_past] : _selected;
 
     if (stages & FrameGenCoarse) {
+        encoder = [self passFor:StageCoarse after:encoder in:buffer passes:&passes];
         int n = 0;
         for (int i = 0; i < 3 && n < 2; i++)
             if (i != _past) _scratch[n++] = i;
@@ -2174,6 +2338,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     }
 
     if (stages & FrameGenFine) {
+        encoder = [self passFor:StageFine after:encoder in:buffer passes:&passes];
         id<MTLTexture> prior = _coarse[_coarseOut];
         float priorCell = 16;
         for (int i = 0; i < 2; i++) {
@@ -2205,6 +2370,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     }
 
     if ((stages & FrameGenRefine) && sharp) {
+        encoder = [self passFor:StageRefine after:encoder in:buffer passes:&passes];
         SearchParams p = {0};
         p.scale = 0.5f;
         p.cell = cell;
@@ -2230,6 +2396,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     if (stages & FrameGenSelect) {
         if (depth) {
             // The camera's motion, from points matched around the final motions and the earlier frame's depth.
+            encoder = [self passFor:StageCamera after:encoder in:buffer passes:&passes];
             float cellSize = cell;
             [encoder setTexture:_fields[_final] atIndex:0];
             [encoder setTexture:_feat[a][0] atIndex:1];
@@ -2247,6 +2414,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
             _cameraFresh = NO;
         }
+        encoder = [self passFor:StageChoose after:encoder in:buffer passes:&passes];
         SelectParams p = {cell, 0, 0.002f, sharp, 0.75f, !_heldValid, 0.004f, HoldFrames, flat, verify, depth};
         [encoder setTexture:_feat[a][0] atIndex:0];
         [encoder setTexture:_feat[b][0] atIndex:1];
@@ -2262,6 +2430,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         dispatch2D(encoder, _choose, _selected.width, _selected.height);
         if (sharp) {
+            encoder = [self passFor:StageStill after:encoder in:buffer passes:&passes];
             int fresh = !_heldValid;
             [encoder setTexture:_frames[a] atIndex:0];
             [encoder setTexture:_frames[b] atIndex:1];
@@ -2279,6 +2448,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     }
 
     if (stages & FrameGenCompose) {
+        encoder = [self passFor:StageCompose after:encoder in:buffer passes:&passes];
         ComposeParams p = {_hold ? HoldCost : CutCost, sharp && _heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
         [encoder setTexture:_frames[a] atIndex:0];
         [encoder setTexture:_frames[b] atIndex:1];
@@ -2291,6 +2461,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         dispatch2D(encoder, _compose, _width, _height);
     }
     [encoder endEncoding];
+    [self settlePasses:passes search:(stages & FrameGenCoarse) != 0 in:buffer];
     return _output;
 }
 
