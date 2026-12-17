@@ -764,6 +764,8 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
     LOAD(gl, void, glBlitFramebuffer, int, int, int, int, int, int, int, int, unsigned, unsigned);
     LOAD(gl, void, glClearColor, float, float, float, float);
     LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glEnable, unsigned);
+    LOAD(gl, void, glDepthFunc, unsigned);
     LOAD(gl, void, glXSwapBuffers, void *, XID);
     LOAD(x11, int, XGetGeometry, void *, XID, XID *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *);
     LOAD(x11, int, XResizeWindow, void *, XID, unsigned, unsigned);
@@ -780,6 +782,10 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             return puts("gldepth: keeps: framebuffer incomplete"), 2;
     }
+    // With the depth test, so the square writes depth (0.5, at z 0) as a game's scene does: the depth frame generation
+    // takes with each frame (tests/test_native_vk.py).
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
     unsigned w = width, h = height, grown_at = 0;
     for (unsigned frame = 1; frame < 6000 && (!grown_at || frame < grown_at + 150); frame++) {
         XID r;

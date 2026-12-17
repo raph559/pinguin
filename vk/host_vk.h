@@ -22,6 +22,10 @@ void pinguin_vk_split_report(char *out, size_t cap, double seconds);
 // N MiB (N); N of unknown size": what every process's devices hold now, by the memory requirements of each image and
 // buffer (bindings may alias). Empty without a device.
 void pinguin_vk_memory_report(char *out, size_t cap);
+// "vulkan targets drawn into most, per second over N s: WxH FORMAT, N passes, N draws; ...": the attachments passes drew
+// into most since the last call, by size and format (a game's own motion vectors would show as a two-channel float
+// target the size of its scene). Its own counts, read and reset at each call.
+void pinguin_vk_targets_report(char *out, size_t cap, double seconds);
 // "stores, Mpx/s, by next use: ..." over the last `seconds`: what each stored attachment was used for next (loaded by a
 // pass, read, shown, or overwritten unused), and what the depth store prediction removed.
 void pinguin_vk_store_report(char *out, size_t cap, double seconds);

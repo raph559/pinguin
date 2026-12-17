@@ -91,6 +91,13 @@ void pinguin_native_set_paused(int paused);
 // swapchain then puts its frames into the X window, as without a presenter. NULL removes it.
 typedef int (*pinguin_native_present_fn)(void *texture, unsigned width, unsigned height, void *context);
 void pinguin_native_set_presenter(pinguin_native_present_fn present, void *context);
+// Frame generation's depth: whether the presenter wants the depth of the frames it is given (off by default: nothing is
+// copied). When it does, the guest copies the depth image each frame drew most into, after the frame on its queue, and
+// inside `present` pinguin_native_present_depth gives that copy (an unretained id<MTLTexture> of a depth format as the
+// game drew it, covering the frame's drawn part) and flags (1: reversed, 1 near and 0 far), 1; 0 when the frame came
+// without (a menu, a 2D game, or no depth wanted).
+void pinguin_native_want_depth(int want);
+int pinguin_native_present_depth(void **texture, unsigned *flags);
 // The frames a second those programs are paced to from their next shown frame on (10 to 240), in place of the rate
 // they were started with (PINGUIN_DISPLAY_HZ): the rate shown changed, or frame generation changing how many frames it
 // makes between two of theirs. 0 brings every program back to its own rate from its next shown frame.

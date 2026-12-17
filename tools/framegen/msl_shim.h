@@ -281,6 +281,12 @@ template <class T, access::mode A = access::sample> struct texture2d {
     }
 };
 
+// A depth texture: its read gives the depth alone.
+template <class T, access::mode A = access::read> struct depth2d : texture2d<T, A> {
+    using texture2d<T, A>::texture2d;
+    T read(uint2 p, uint lod = 0) const { return texture2d<T, A>::read(p, lod).x; }
+};
+
 // Atomics on a device buffer of 32-bit words.
 struct atomic_uint {
     std::atomic<uint32_t> v;

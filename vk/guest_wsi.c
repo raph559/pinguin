@@ -146,6 +146,15 @@ static struct surface *surface_of(VkSurfaceKHR handle) { return (struct surface 
 // and 31 carry more (note_pace).
 uint32_t hostcall_vk_present(VkImage image, uint32_t width, uint32_t height);
 
+// For the app's frame generation (vk/host_vk.c): the depth image a frame of width x height drew most into, 1 and *out,
+// or 0 (no depth wanted, or none drawn into); and the copy of it that goes with the next frame shown, or none.
+struct frame_depth {
+    uint64_t image;
+    uint32_t format, width, height, layout, flags;
+};
+uint32_t hostcall_vk_frame_depth(struct frame_depth *out, uint32_t width, uint32_t height);
+uint32_t hostcall_vk_present_depth(VkImage image, uint32_t flags);
+
 // Whether the window is as large as its screen: then the host app shows its frames itself.
 static int fills_screen(const struct surface *s, uint32_t width, uint32_t height) {
     xcb_geometry *g = X.get_geometry_reply(s->connection, X.get_geometry(s->connection, s->window), NULL);
@@ -302,6 +311,16 @@ struct image {
     uint32_t family;
     int acquired;
     VkFence rendered;  // signalled once the queue is past a present's semaphores (frames shown from the GPU)
+    // The frame's depth, copied after it on the queue (depth_copy): the copy, the commands that make it, from what, and
+    // the flags host_present_depth passes on, 0 when this frame has none. With PINGUIN_TEST_DEPTH, the copy is read
+    // back too (`depth_read`) and the shower says what it holds.
+    VkImage depth;
+    VkDeviceMemory depth_memory, depth_read_memory;
+    VkBuffer depth_read;
+    VkCommandBuffer depth_commands;
+    VkCommandPool depth_pool;
+    struct frame_depth depth_from;
+    uint32_t depth_family, depth_flags;
     // PINGUIN_VK_STATS, nanoseconds: when it was acquired, when its present was called, and when the presenting thread had
     // last left its pacing wait before that (the program reads input for its next frame from there when it presents
     // on its own thread, zink's flushsync).
@@ -405,6 +424,19 @@ static VkResult make_image(struct swapchain *s, const VkSwapchainCreateInfoKHR *
     return vkBindImageMemory(s->device, out->image, out->memory, 0);
 }
 
+static void destroy_depth(VkDevice device, struct image *image) {
+    if (image->depth_commands) vkFreeCommandBuffers(device, image->depth_pool, 1, &image->depth_commands);
+    if (image->depth) vkDestroyImage(device, image->depth, NULL);
+    if (image->depth_memory) vkFreeMemory(device, image->depth_memory, NULL);
+    if (image->depth_read) vkDestroyBuffer(device, image->depth_read, NULL);
+    if (image->depth_read_memory) vkFreeMemory(device, image->depth_read_memory, NULL);
+    image->depth_commands = VK_NULL_HANDLE;
+    image->depth = VK_NULL_HANDLE;
+    image->depth_memory = image->depth_read_memory = VK_NULL_HANDLE;
+    image->depth_read = VK_NULL_HANDLE;
+    image->depth_flags = 0;
+}
+
 static void destroy_readback(VkDevice device, struct image *image) {
     if (image->pixels) vkUnmapMemory(device, image->copy_memory);
     if (image->copy) vkDestroyBuffer(device, image->copy, NULL);
@@ -465,6 +497,7 @@ void vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR handle, const VkAlloc
     for (uint32_t i = 0; i < s->count; i++) {
         struct image *image = &s->images[i];
         vkDestroyFence(device, image->rendered, NULL);
+        destroy_depth(device, image);
         destroy_readback(device, image);
         vkDestroyImage(device, image->image, NULL);
         vkFreeMemory(device, image->memory, NULL);
@@ -723,6 +756,137 @@ static VkResult record(struct swapchain *s, struct image *image, uint32_t family
     return VK_SUCCESS;
 }
 
+enum { DEPTH_SHOWN = 0x100 };  // with host_frame_depth's flags: this frame has a depth copy
+
+static int has_stencil(uint32_t format) { return format >= VK_FORMAT_D16_UNORM_S8_UINT && format <= VK_FORMAT_D32_SFLOAT_S8_UINT; }
+
+// The commands that copy the depth image the frame drew most into (host_frame_depth), for the app's frame generation,
+// into a copy of the same format kept with the swapchain's image: they go in the present's own submission, after the
+// frame on its queue, where the game cannot yet have started drawing its next frame into it. VK_NULL_HANDLE when there
+// is no depth to copy, or it could not be. Recorded again when the image copied changes.
+static VkCommandBuffer depth_copy(struct swapchain *s, struct image *image, uint32_t family) {
+    struct frame_depth from;
+    image->depth_flags = 0;
+    if (!hostcall_vk_frame_depth(&from, s->width, s->height)) return VK_NULL_HANDLE;
+    if (image->depth_commands && image->depth_family == family && !memcmp(&from, &image->depth_from, sizeof(from))) {
+        image->depth_flags = from.flags | DEPTH_SHOWN;
+        return image->depth_commands;
+    }
+    destroy_depth(s->device, image);
+    int test = getenv("PINGUIN_TEST_DEPTH") != NULL;
+    VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                              .format = from.format, .extent = {from.width, from.height, 1}, .mipLevels = 1,
+                              .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                              .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                       (test ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0)};
+    VkMemoryRequirements needs;
+    VkResult r = vkCreateImage(s->device, &info, NULL, &image->depth);
+    if (!r) {
+        vkGetImageMemoryRequirements(s->device, image->depth, &needs);
+        r = allocate(s->device, s->physical, &needs, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &image->depth_memory);
+    }
+    if (!r) r = vkBindImageMemory(s->device, image->depth, image->depth_memory, 0);
+    if (!r && test) {
+        VkBufferCreateInfo buffer = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                     .size = (VkDeviceSize)from.width * from.height * 4,
+                                     .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        r = vkCreateBuffer(s->device, &buffer, NULL, &image->depth_read);
+        if (!r) {
+            vkGetBufferMemoryRequirements(s->device, image->depth_read, &needs);
+            r = allocate(s->device, s->physical, &needs,
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0,
+                         &image->depth_read_memory);
+        }
+        if (!r) r = vkBindBufferMemory(s->device, image->depth_read, image->depth_read_memory, 0);
+    }
+    VkCommandPool pool = VK_NULL_HANDLE;
+    if (!r) r = pool_for(s, family, &pool);
+    if (!r) {
+        VkCommandBufferAllocateInfo allocation = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                                  .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                                  .commandBufferCount = 1};
+        r = vkAllocateCommandBuffers(s->device, &allocation, &image->depth_commands);
+        image->depth_pool = pool;
+    }
+    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    if (!r) r = vkBeginCommandBuffer(image->depth_commands, &begin);
+    if (r) {
+        destroy_depth(s->device, image);
+        return VK_NULL_HANDLE;
+    }
+    VkImageAspectFlags aspects = VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil(from.format) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+    VkImageMemoryBarrier before[2] = {
+        {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+         .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+         .oldLayout = from.layout, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+         .image = (VkImage)from.image, .subresourceRange = {aspects, 0, 1, 0, 1}},
+        {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0,
+         .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+         .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = image->depth,
+         .subresourceRange = {aspects, 0, 1, 0, 1}}};
+    vkCmdPipelineBarrier(image->depth_commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                         NULL, 0, NULL, 2, before);
+    VkImageCopy region = {.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                          .dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                          .extent = {from.width, from.height, 1}};
+    vkCmdCopyImage(image->depth_commands, (VkImage)from.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image->depth,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    VkImageMemoryBarrier after[2] = {before[0], before[1]};
+    after[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    after[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    after[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    after[0].newLayout = from.layout;
+    after[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    after[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    after[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    after[1].newLayout = image->depth_read ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                           : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier(image->depth_commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+                         0, NULL, 0, NULL, 2, after);
+    if (image->depth_read) {
+        VkBufferImageCopy read = {.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                                  .imageExtent = {from.width, from.height, 1}};
+        vkCmdCopyImageToBuffer(image->depth_commands, image->depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               image->depth_read, 1, &read);
+    }
+    if (vkEndCommandBuffer(image->depth_commands)) {
+        destroy_depth(s->device, image);
+        return VK_NULL_HANDLE;
+    }
+    image->depth_from = from;
+    image->depth_family = family;
+    image->depth_flags = from.flags | DEPTH_SHOWN;
+    if (stats_on() || test)
+        fprintf(stderr, "vulkan: frame depth from image %llx, %ux%u, format %u, layout %u%s\n",
+                (unsigned long long)from.image, from.width, from.height, from.format, from.layout,
+                from.flags & 1 ? ", reversed" : "");
+    return image->depth_commands;
+}
+
+// Names the frame's depth copy to the host before it is shown, and with PINGUIN_TEST_DEPTH says what it holds at the
+// centre and at a corner (the frame and its copy are done: the shower waited for them).
+static void present_depth(struct swapchain *s, struct image *image) {
+    hostcall_vk_present_depth(image->depth_flags ? image->depth : VK_NULL_HANDLE, image->depth_flags & 0xff);
+    if (!image->depth_flags || !image->depth_read) return;
+    void *mapped;
+    if (vkMapMemory(s->device, image->depth_read_memory, 0, VK_WHOLE_SIZE, 0, &mapped)) return;
+    uint32_t w = image->depth_from.width, h = image->depth_from.height, format = image->depth_from.format;
+    float at[2];
+    for (int k = 0; k < 2; k++) {
+        size_t i = k ? 0 : (size_t)(h / 2) * w + w / 2;
+        if (format == VK_FORMAT_D16_UNORM || format == VK_FORMAT_D16_UNORM_S8_UINT)
+            at[k] = ((const uint16_t *)mapped)[i] / 65535.0f;
+        else if (format == VK_FORMAT_X8_D24_UNORM_PACK32 || format == VK_FORMAT_D24_UNORM_S8_UINT)
+            at[k] = (((const uint32_t *)mapped)[i] & 0xffffff) / 16777215.0f;
+        else
+            at[k] = ((const float *)mapped)[i];
+    }
+    fprintf(stderr, "vulkan: frame depth %ux%u: centre %.3f, corner %.3f\n", w, h, at[0], at[1]);
+    vkUnmapMemory(s->device, image->depth_read_memory);
+}
+
 // A request larger than the server's limit would close the connection: rows go in strips.
 static void put(struct swapchain *s, const uint8_t *pixels) {
     xcb_connection_t *c = s->surface->connection;
@@ -927,6 +1091,7 @@ static void *show_frames(void *argument) {
         uint64_t began = now_ns();
         VkResult result = wait_present_fence(s, image->rendered);
         uint64_t rendered = stats_on() ? now_ns() : 0;
+        if (!result) present_depth(s, image);
         if (!result) note_pace(s, hostcall_vk_present(image->image, s->width, s->height));
         uint64_t done = now_ns();
         __atomic_fetch_add(&s->presenting, done - began, __ATOMIC_RELAXED);
@@ -964,10 +1129,13 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
     uint64_t began = now_ns();
     int semaphores_consumed = 0;
     if (n == 1 && first->direct && first->shower_running) {
-        // Rendered once the queue gets past the waits; the shower then has the app copy it on the GPU.
+        // Rendered once the queue gets past the waits; the shower then has the app copy it on the GPU. The frame's
+        // depth is copied in the same submission, after it.
         struct image *image = &first->images[info->pImageIndices[0]];
+        VkCommandBuffer depth = depth_copy(first, image, q.family);
         VkSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
-                             .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages};
+                             .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages,
+                             .commandBufferCount = depth ? 1 : 0, .pCommandBuffers = &depth};
         VkResult r = vkQueueSubmit(queue, 1, &wait, image->rendered);
         if (r) return r;
         image->queued_at = began;
@@ -985,8 +1153,10 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         // The first frame, on this thread: rendered once the queue gets past the waits, the app then copies the image
         // on the GPU. Shown, the next ones go to the shower.
         struct image *image = &first->images[info->pImageIndices[0]];
+        VkCommandBuffer depth = depth_copy(first, image, q.family);
         VkSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waits,
-                             .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages};
+                             .pWaitSemaphores = info->pWaitSemaphores, .pWaitDstStageMask = stages,
+                             .commandBufferCount = depth ? 1 : 0, .pCommandBuffers = &depth};
         int report = stats_on() && !first->first_presented;
         first->first_presented = 1;
         if (report)
@@ -1000,6 +1170,7 @@ VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
         uint64_t rendered = now_ns();
         if (report)
             fprintf(stderr, "vulkan: rendered after %.1f ms, handed to the app\n", (double)(rendered - began) / 1e6);
+        present_depth(first, image);
         uint32_t shown = hostcall_vk_present(image->image, first->width, first->height);
         if (report)
             fprintf(stderr, "vulkan: the app %s it after %.1f ms\n", shown ? "showed" : "refused",

@@ -69,8 +69,8 @@ enum { FrameGenTotalsBytes = 32 };
 // Encodes only the blit copy of the game's frame; feature pyramids are built lazily at the start of encode:at:in:
 // so a caller waiting for the guest texture copy does not stall on compute dispatches.
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer;
-// The same with the frame's depth buffer (R32Float, covering the frame at any size; reversed: 1 near, 0 far), nil when
-// there is none. Where both frames of a pair came with their depth, what one of them shows in front of something the
+// The same with the frame's depth buffer (a depth texture as the game drew it, covering the frame at any size; reversed: 1
+// near, 0 far), nil when there is none. Where both frames of a pair came with their depth, what one of them shows in front of something the
 // motion follows is left out of the frame made, rather than blended into it.
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height
             depth:(nullable id<MTLTexture>)depth reversed:(BOOL)reversed in:(id<MTLCommandBuffer>)buffer;

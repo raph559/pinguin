@@ -892,19 +892,19 @@ static NSString *const FrameGenSource =
      "    return float(depth.read(uint2(clamp(int2(floor(p)), int2(0), last))).r);\n"
      "}\n"
      "\n"
-     "// A depth buffer (src, covering the frame: s.scale and s.offset take a frame pixel to it) as depthAt reads it. Depth\n"
-     "// buffers keep about near / depth (reversed) or 1 - near / depth, with the far plane far away; the near plane drops out\n"
-     "// of the ratios depthAt's values are compared by.\n"
+     "// A depth buffer (src, a depth texture covering the frame: s.scale and s.offset take a frame pixel to it) as depthAt\n"
+     "// reads it. Depth buffers keep about near / depth (reversed) or 1 - near / depth, with the far plane far away; the near\n"
+     "// plane drops out of the ratios depthAt's values are compared by.\n"
      "struct DepthPrep { float2 scale; float2 offset; int reversed; };\n"
      "\n"
-     "kernel void depthPrep(texture2d<float, access::read> src [[texture(0)]],\n"
+     "kernel void depthPrep(depth2d<float, access::read> src [[texture(0)]],\n"
      "                      texture2d<half, access::write> dest [[texture(1)]],\n"
      "                      constant DepthPrep &s [[buffer(0)]],\n"
      "                      uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
      "    int2 last = int2(src.get_width() - 1, src.get_height() - 1);\n"
      "    float2 p = (float2(gid) + 0.5f) * s.scale + s.offset;\n"
-     "    float d = src.read(uint2(clamp(int2(floor(p)), int2(0), last))).r;\n"
+     "    float d = src.read(uint2(clamp(int2(floor(p)), int2(0), last)));\n"
      "    float nearOverDepth = s.reversed != 0 ? d : 1.0f - d;\n"
      "    dest.write(half4(half(-log(clamp(nearOverDepth, 1e-6f, 1.0f)))), gid);\n"
      "}\n"
@@ -2178,19 +2178,24 @@ static NSString *stageList(const double ms[6]) {
     const MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     id<MTLTexture> source = [self pictureTexture:picture width:width height:height];
     id<MTLTexture> frames[4], truth = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:rw];
-    // A depth buffer for every test frame when depth is on: a flat wall 50 near planes away, so the stages' times include
-    // depth's (the camera fitted on a picture moved as a whole).
+    // A depth buffer for every test frame when depth is on, as a game's: a flat wall 50 near planes away, so the stages'
+    // times include depth's (the camera fitted on a picture moved as a whole).
     id<MTLTexture> depth = nil;
     if (_depthPrep) {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
                                                                                      width:width height:height mipmapped:NO];
-        d.storageMode = MTLStorageModeShared;
-        d.usage = MTLTextureUsageShaderRead;
+        d.storageMode = MTLStorageModePrivate;
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         depth = [_device newTextureWithDescriptor:d];
-        NSMutableData *wall = [NSMutableData dataWithLength:(size_t)width * height * sizeof(float)];
-        float *values = wall.mutableBytes;
-        for (size_t i = 0; i < (size_t)width * height; i++) values[i] = 0.98f;
-        [depth replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:values bytesPerRow:width * sizeof(float)];
+        MTLRenderPassDescriptor *wall = [MTLRenderPassDescriptor renderPassDescriptor];
+        wall.depthAttachment.texture = depth;
+        wall.depthAttachment.loadAction = MTLLoadActionClear;
+        wall.depthAttachment.clearDepth = 0.98;
+        wall.depthAttachment.storeAction = MTLStoreActionStore;
+        id<MTLCommandBuffer> clear = depth ? [queue commandBuffer] : nil;
+        id<MTLRenderCommandEncoder> pass = [clear renderCommandEncoderWithDescriptor:wall];
+        [pass endEncoding];
+        if (!pass || run(clear) < 0) depth = nil;
     }
     BOOL made = source && truth;
     for (int t = 0; t < 4; t++) made &= (frames[t] = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:rw]) != nil;
@@ -2319,6 +2324,25 @@ static NSString *stageList(const double ms[6]) {
         }
     _checkProbeUs = isfinite(probe[0]) ? probe[0] : 0;
     [report appendFormat:@" clock probe %.0f us back to back, %.0f us paced;", probe[0], probe[1]];
+    // What copying a game's depth after each frame costs (vk/guest_wsi.c's vkCmdCopyImage, with depth on): a
+    // Depth32Float_Stencil8 image of the check's size copied as a whole, fastest of 5.
+    if (_depthPrep) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                                                                     width:width height:height mipmapped:NO];
+        d.storageMode = MTLStorageModePrivate;
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        id<MTLTexture> from = [_device newTextureWithDescriptor:d], to = [_device newTextureWithDescriptor:d];
+        double copied = INFINITY;
+        for (int i = 0; from && to && i < 5; i++) {
+            id<MTLCommandBuffer> buffer = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+            [blit copyFromTexture:from toTexture:to];
+            [blit endEncoding];
+            double ms = run(buffer);
+            if (ms > 0) copied = MIN(copied, ms);
+        }
+        [report appendFormat:@" a %ux%u depth copied in %.2f ms;", width, height, isfinite(copied) ? copied : 0.0];
+    }
     [self reset];
     self.setting = FrameGenSettingQuality;
     self.wide = YES;

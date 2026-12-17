@@ -754,6 +754,13 @@ static void *image_heap_texture(uint64_t image, uint32_t width, uint32_t height)
 // Bit 31 (0x80000000) notifies guest_wsi that pinguin_native_x11_resize ran, so it checks window geometry right away.
 static void dump_boundary(void);
 
+// The copy of the next shown frame's depth (an image of the guest WSI's, 0 for none), named by the thread that shows it
+// just before host_present (host_present_depth), and its texture while host_present's presenter runs.
+static __thread uint64_t next_depth;
+static __thread uint32_t next_depth_flags;
+static __thread void *shown_depth;
+static __thread uint32_t shown_depth_flags;
+
 static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     dump_boundary();
     pinguin_native_present_fn present = __atomic_load_n(&presenter, __ATOMIC_ACQUIRE);
@@ -788,7 +795,20 @@ static uint32_t host_present(void *image, uint32_t width, uint32_t height) {
     uint32_t show_w = width, show_h = height, drawn_w, drawn_h;
     int shown_before = part_to_show((uint64_t)image, &show_w, &show_h, &drawn_w, &drawn_h);
     follow_frame(pinguin_native_hostcall_caller_pid(), shown_before, drawn_w, drawn_h, width, height);
-    if (!texture || !present(texture, show_w, show_h, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE))) return 0;
+    // The frame's depth copy (host_present_depth): its texture, as the frame's.
+    void *depth_texture = NULL;
+    if (next_depth) {
+        if (image_texture) image_texture((void *)(uintptr_t)next_depth, &depth_texture);
+#ifndef __APPLE__
+        else depth_texture = (void *)(uintptr_t)next_depth;  // the PC's tests: the image itself
+#endif
+    }
+    shown_depth = depth_texture;
+    shown_depth_flags = next_depth_flags;
+    next_depth = 0;
+    int shown = texture && present(texture, show_w, show_h, __atomic_load_n(&presenter_context, __ATOMIC_ACQUIRE));
+    shown_depth = NULL;
+    if (!shown) return 0;
     uint32_t hz = __atomic_load_n(&pace_hz, __ATOMIC_RELAXED);
     uint32_t ret = hz ? hz : 255;
     uint32_t later = __atomic_exchange_n(&pace_delay_us, 0, __ATOMIC_RELAXED) / 100u;
@@ -893,6 +913,11 @@ struct image_state {
     uint8_t shown;    // presented before (host_present): what is drawn into it is followed
     uint8_t drawn;    // drawn_* holds what was drawn into it since it was last shown
     int32_t drawn_x0, drawn_y0, drawn_x1, drawn_y1;
+    // A depth image (scene_depth): draws into it since the last present (atomic), the layout its last pass used, and
+    // whether that pass cleared it to 0 (reversed: 1 near, 0 far).
+    uint32_t depth_draws, depth_layout;
+    uint8_t depth_reversed;
+    uint32_t target_passes, target_draws;  // passes drawing into it and their draws, since the last targets report
 };
 static struct image_state images[1u << IMAGE_BITS];
 static uint64_t untracked;  // handles a full table could not take
@@ -1241,9 +1266,12 @@ static void stencil_write_mask_set(void *cb, uint32_t face_mask, uint32_t write_
 
 static void dump_note_draw(void *cb, uint32_t draws);
 
+static void scene_depth_drawn(void *cb, uint32_t draws);
+
 // A draw command recorded into cb, holding `draws` draws (a multi-draw's count; an indirect draw's most).
 static void depth_drawn(void *cb, uint32_t draws) {
     dump_note_draw(cb, draws);
+    scene_depth_drawn(cb, draws);
     struct depth_track *d = depth_of(cb);
     if (atomic_load_explicit(&d->cb, memory_order_relaxed) != cb) return;
     int bits = atomic_load_explicit(&d->write_on, memory_order_relaxed) ? WROTE_DEPTH : 0;
@@ -1743,6 +1771,173 @@ void pinguin_native_set_follow_watcher(pinguin_native_follow_fn watcher, void *c
     pinguin_native_x11_set_resize_hook(watcher ? follow_resized : NULL);
 }
 
+// ---- The scene's depth, for frame generation (pinguin_native_want_depth) ----
+// The app makes frames between a game's frames better when it knows their depth. At each present the guest's WSI asks
+// which depth image the frame drew most into (host_frame_depth), copies it in the present's own submission, after the
+// frame on its queue, and names the copy before the frame is shown (host_present_depth); host_present then gives that
+// copy's texture to the presenter (pinguin_native_present_depth). Reading the game's own depth image when the frame is
+// shown would be too late: the guest's shower thread shows a frame while the game already draws the next into it.
+// Draws are counted on the depth image of their pass as command buffers are recorded. Images made with a depth format
+// to be drawn into can also be copied from (host_create_image): games rarely ask for that.
+static int want_depth;
+enum { DEPTH_IMAGES = 64 };
+static struct { uint64_t handle; struct image_state *state; } depth_images[DEPTH_IMAGES];  // under pass_lock
+static struct {
+    _Atomic(void *) cb;
+    _Atomic(struct image_state *) depth, colour;  // the pass's depth and first colour attachment
+} scene_passes[256];  // by cb's slot
+
+void pinguin_native_want_depth(int want) { __atomic_store_n(&want_depth, want != 0, __ATOMIC_RELAXED); }
+
+// VK_FORMAT_D16_UNORM, X8_D24_UNORM_PACK32, D32_SFLOAT, D16_UNORM_S8_UINT, D24_UNORM_S8_UINT, D32_SFLOAT_S8_UINT.
+static int is_depth_format(uint32_t format) { return format >= 124 && format <= 130 && format != 127; }
+
+// A depth image made to be drawn into, noted for host_frame_depth. Caller holds pass_lock.
+static void note_depth_image_locked(struct image_state *image) {
+    int free_slot = -1;
+    for (int i = 0; i < DEPTH_IMAGES; i++) {
+        struct image_state *e = depth_images[i].state;
+        int stale = !e || e->image != depth_images[i].handle || !e->device;  // destroyed, or its slot taken again
+        if (e == image && !stale) return;
+        if (stale && free_slot < 0) free_slot = i;
+    }
+    if (free_slot >= 0) depth_images[free_slot].handle = image->image, depth_images[free_slot].state = image;
+}
+
+// The pass starting on cb draws into `depth` and `colour` (NULL: none). Caller holds pass_lock.
+static void scene_pass_locked(void *cb, struct image_state *depth, struct image_state *colour,
+                              const struct rendering_attachment *a) {
+    uint32_t slot = slot_of((uint64_t)(uintptr_t)cb, 8);
+    atomic_store_explicit(&scene_passes[slot].cb, cb, memory_order_relaxed);
+    atomic_store_explicit(&scene_passes[slot].depth, depth, memory_order_relaxed);
+    atomic_store_explicit(&scene_passes[slot].colour, colour, memory_order_relaxed);
+    if (depth && a) {
+        depth->depth_layout = a->layout;
+        if (a->load == LOAD_OP_CLEAR) {
+            float clear;
+            memcpy(&clear, &a->clear[0], sizeof(clear));
+            depth->depth_reversed = clear == 0.0f;
+        }
+    }
+}
+
+static void scene_depth_drawn(void *cb, uint32_t draws) {
+    uint32_t slot = slot_of((uint64_t)(uintptr_t)cb, 8);
+    if (atomic_load_explicit(&scene_passes[slot].cb, memory_order_relaxed) != cb) return;
+    struct image_state *depth = atomic_load_explicit(&scene_passes[slot].depth, memory_order_relaxed);
+    struct image_state *colour = atomic_load_explicit(&scene_passes[slot].colour, memory_order_relaxed);
+    if (depth) __atomic_fetch_add(&depth->depth_draws, draws, __ATOMIC_RELAXED);
+    if (depth) __atomic_fetch_add(&depth->target_draws, draws, __ATOMIC_RELAXED);
+    if (colour) __atomic_fetch_add(&colour->target_draws, draws, __ATOMIC_RELAXED);
+}
+
+// ---- The images frames draw into (pinguin_vk_targets_report) ----
+// Which attachments the passes draw into, by size and format: a game's own motion vectors would show as a two-channel
+// float target the size of its scene (RG16F), drawn into with the scene or by a pass of its own.
+static const char *format_name(uint32_t format) {
+    switch (format) {
+    case 37: return "RGBA8";
+    case 43: return "RGBA8 sRGB";
+    case 44: return "BGRA8";
+    case 50: return "BGRA8 sRGB";
+    case 64: return "A2B10G10R10";
+    case 76: return "R16F";
+    case 83: return "RG16F";
+    case 97: return "RGBA16F";
+    case 100: return "R32F";
+    case 103: return "RG32F";
+    case 109: return "RGBA32F";
+    case 122: return "B10G11R11F";
+    case 124: return "D16";
+    case 126: return "D32F";
+    case 129: return "D24S8";
+    case 130: return "D32FS8";
+    default: return NULL;
+    }
+}
+
+void pinguin_vk_targets_report(char *out, size_t cap, double seconds) {
+    if (!cap) return;
+    out[0] = 0;
+    enum { MOST = 12 };
+    struct { struct image_state *image; uint32_t passes, draws; } most[MOST];
+    int n = 0;
+    pthread_mutex_lock(&pass_lock);
+    for (uint32_t i = 0; i < (1u << IMAGE_BITS); i++) {
+        struct image_state *e = &images[i];
+        uint32_t passes = e->target_passes, draws = __atomic_exchange_n(&e->target_draws, 0, __ATOMIC_RELAXED);
+        e->target_passes = 0;
+        if (!e->image || !passes) continue;
+        int at;
+        if (n < MOST) at = n++;
+        else if (most[MOST - 1].passes < passes) at = MOST - 1;
+        else continue;
+        most[at].image = e, most[at].passes = passes, most[at].draws = draws;
+        for (; at > 0 && most[at].passes > most[at - 1].passes; at--) {
+            __typeof__(most[0]) t = most[at];
+            most[at] = most[at - 1];
+            most[at - 1] = t;
+        }
+    }
+    size_t used = (size_t)snprintf(out, cap, "vulkan targets drawn into most, per second over %.0f s:", seconds);
+    for (int i = 0; i < n && used < cap; i++) {
+        struct image_state *e = most[i].image;
+        const char *name = format_name(e->format);
+        char format[16];
+        if (!name) snprintf(format, sizeof(format), "format %u", e->format), name = format;
+        used += (size_t)snprintf(out + used, cap - used, "%s %ux%u %s%s, %.1f passes, %.0f draws", i ? ";" : "",
+                                 e->width, e->height, name, e->samples > 1 ? " MSAA" : "", most[i].passes / seconds,
+                                 most[i].draws / seconds);
+    }
+    pthread_mutex_unlock(&pass_lock);
+    if (!n) out[0] = 0;
+}
+
+// host_frame_depth's answer, in guest memory (vk/guest_wsi.c's struct frame_depth).
+struct frame_depth {
+    uint64_t image;
+    uint32_t format, width, height, layout, flags;  // flags: FRAME_DEPTH_REVERSED
+};
+enum { FRAME_DEPTH_REVERSED = 1 };
+_Static_assert(sizeof(struct frame_depth) == 32, "struct frame_depth");
+
+// The depth image a frame of width x height drew most into since the last call, at least a quarter of its area: 1 and
+// *out, or 0 when the app does not want depth or the frame drew into none (a menu, a 2D game).
+static uint32_t host_frame_depth(void *out, uint32_t width, uint32_t height) {
+    struct frame_depth *answer = out;
+    if (!answer) return 0;
+    int want = __atomic_load_n(&want_depth, __ATOMIC_RELAXED);
+    struct image_state *best = NULL;
+    uint32_t most = 0;
+    pthread_mutex_lock(&pass_lock);
+    for (int i = 0; i < DEPTH_IMAGES; i++) {
+        struct image_state *e = depth_images[i].state;
+        if (!e || e->image != depth_images[i].handle || !e->device) continue;
+        uint32_t draws = __atomic_exchange_n(&e->depth_draws, 0, __ATOMIC_RELAXED);
+        if (draws > most && (uint64_t)e->width * e->height * 4 >= (uint64_t)width * height && e->samples <= 1)
+            best = e, most = draws;
+    }
+    if (best && want)
+        *answer = (struct frame_depth){.image = best->image, .format = best->format, .width = best->width,
+                                       .height = best->height,
+                                       .layout = best->depth_layout ? best->depth_layout : 3 /* attachment optimal */,
+                                       .flags = best->depth_reversed ? FRAME_DEPTH_REVERSED : 0};
+    pthread_mutex_unlock(&pass_lock);
+    return best && want;
+}
+
+static uint32_t host_present_depth(void *image, uint32_t flags) {
+    next_depth = (uint64_t)(uintptr_t)image;
+    next_depth_flags = flags;
+    return 1;
+}
+
+int pinguin_native_present_depth(void **texture, unsigned *flags) {
+    if (texture) *texture = shown_depth;
+    if (flags) *flags = shown_depth_flags;
+    return shown_depth != NULL;
+}
+
 static const struct rendering_info *track_rendering(void *command_buffer, const struct rendering_info *info,
                                                     struct rendering_info *copy, struct rendering_attachment *depth,
                                                     struct rendering_attachment *stencil) {
@@ -1764,8 +1959,10 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
         }
     }
     const struct rendering_info *out = info;
+    struct image_state *scene_depth = NULL;
     if (info->depth && info->depth->view) {
         struct image_state *image = attach(info, info->depth, DEPTH);
+        scene_depth = image && is_depth_format(image->format) ? image : NULL;
         ops |= (op(info->depth->load) | op(info->depth->store) << 2) << 4;
         loads |= info->depth->load == LOAD_OP_LOAD;
         if (image) {
@@ -1793,6 +1990,11 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
         }
     }
     trace_add(T_PASS, (uint64_t)command_buffer, colour0, depth_image, ops, info->width, info->height | info->colors << 16);
+    for (uint32_t i = 0; i < count; i++) {
+        struct image_state *target = image_entry(images[i], 0);
+        if (target) target->target_passes++;
+    }
+    scene_pass_locked(command_buffer, scene_depth, image_entry(colour0, 0), scene_depth ? info->depth : NULL);
     drawing_starts(command_buffer, info);
     note_pass_start_locked(command_buffer, info, colour0, depth_image, images, count, loads);
     depth_pass_start_locked(command_buffer, info);
@@ -2236,6 +2438,11 @@ static int host_create_image(void *device, const void *info, const void *allocat
         copy.width = (c->width + 3) / 4;
         copy.height = (c->height + 3) / 4;
         use_info = &copy;
+    } else if (c && is_depth_format(c->format) && (c->usage & 0x20u) && !(c->usage & 0x01u)) {
+        // VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, + TRANSFER_SRC_BIT: frame generation copies the scene's depth.
+        copy = *c;
+        copy.usage |= 0x01u;
+        use_info = &copy;
     } else if (!image_texture && export_metal_objects && c && c->type == 1 && c->levels == 1 && c->layers == 1 &&
         (c->usage & 0x05u) == 0x05u && (c->format == 44 || c->format == 50)) {
         copy = *c;
@@ -2255,6 +2462,7 @@ static int host_create_image(void *device, const void *info, const void *allocat
         *image = (struct image_state){.image = *out, .device = device, .flags = c->flags, .usage = c->usage,
                                       .format = c->format, .width = c->width, .height = c->height,
                                       .samples = c->samples, .key = -1};
+        if (is_depth_format(c->format) && (c->usage & 0x20u)) note_depth_image_locked(image);
     }
     pthread_mutex_unlock(&pass_lock);
     return result;
@@ -3585,6 +3793,8 @@ const pinguin_native_hostcall *pinguin_vk_host_table(void *vulkan, const pinguin
     table[PINGUIN_VK_FIRST] = (pinguin_native_hostcall){(const void *)host_has, "uu"};
     table[PINGUIN_VK_FIRST + 1] = (pinguin_native_hostcall){(const void *)host_device_has, "upu"};
     table[PINGUIN_VK_FIRST + 2] = (pinguin_native_hostcall){(const void *)host_present, "upuu"};
+    table[PINGUIN_VK_FIRST + 3] = (pinguin_native_hostcall){(const void *)host_frame_depth, "upuu"};
+    table[PINGUIN_VK_FIRST + 4] = (pinguin_native_hostcall){(const void *)host_present_depth, "upu"};
     int (*negotiate)(uint32_t *) = (int (*)(uint32_t *))dlsym(vulkan, "vk_icdNegotiateLoaderICDInterfaceVersion");
     if (negotiate) {
         uint32_t ver = 5;

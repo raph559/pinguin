@@ -6284,6 +6284,18 @@ hostcall_vk_device_has:
 hostcall_vk_present:
     mov x16, #2050
     b .Lhostcall
+    .globl hostcall_vk_frame_depth
+    .hidden hostcall_vk_frame_depth
+    .type hostcall_vk_frame_depth, %function
+hostcall_vk_frame_depth:
+    mov x16, #2051
+    b .Lhostcall
+    .globl hostcall_vk_present_depth
+    .hidden hostcall_vk_present_depth
+    .type hostcall_vk_present_depth, %function
+hostcall_vk_present_depth:
+    mov x16, #2052
+    b .Lhostcall
     .section .data.rel.ro, "aw"
     .p2align 3
     .globl hostcall_vk_entries

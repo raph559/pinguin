@@ -7,7 +7,8 @@
 // PINGUIN_TEST_VK=FILE the guest libvulkan from that Vulkan library. PINGUIN_TEST_DEVICES=FILE presses A and moves the left
 // stick of the virtual controller, again and again, and appends what guests play to FILE. PINGUIN_TEST_GPU_PAUSE=SECONDS
 // starts with guest graphics submissions paused and resumes them after that long. PINGUIN_TEST_PRESENTER=1 takes the
-// frames of Vulkan windows that fill the X screen as an app shows them (pinguin_native_set_presenter), and counts them.
+// frames of Vulkan windows that fill the X screen as an app shows them (pinguin_native_set_presenter), and counts them;
+// with PINGUIN_TEST_DEPTH=1 it also asks for their depth, as frame generation does, and says whether it came.
 // PINGUIN_TEST_SESSION_ACTIVITY=1 reads the first session's activity (pinguin_native_session_activity) and FEX's
 // compiler report again and again while the programs run, as the app does, and then says which FEX block counts it saw.
 // PINGUIN_TEST_FOLLOW=WxH: with it, once 60 frames came, the X screen is made WxH as an app makes it
@@ -173,6 +174,13 @@ static int count_frame(void *texture, unsigned width, unsigned height, void *con
     unsigned long n = __atomic_add_fetch(&presented, 1, __ATOMIC_RELAXED);
     usleep(2000);  // as long as a GPU copy and its wait might take
     if (n == 1 || n % 50 == 0) fprintf(stderr, "pinguin-linux: the presenter got %lu frames of %ux%u\n", n, width, height);
+    // PINGUIN_TEST_DEPTH: the depth that came with the frame (pinguin_native_present_depth), as frame generation asks.
+    void *depth = NULL;
+    unsigned flags = 0;
+    if (getenv("PINGUIN_TEST_DEPTH") && (n == 1 || n % 50 == 0))
+        fprintf(stderr, "pinguin-linux: frame %lu %s\n", n,
+                pinguin_native_present_depth(&depth, &flags) ? (flags & 1 ? "came with its depth, reversed" : "came with its depth")
+                                                             : "came without depth");
     return texture != NULL;
 }
 
@@ -444,6 +452,7 @@ int main(int argc, char **argv) {
     // PINGUIN_TEST_SLOW_HOSTCALLS=1: every call leaves translated code, as before the fast ones.
     if (vk && !getenv("PINGUIN_TEST_SLOW_HOSTCALLS")) pinguin_native_set_fast_hostcalls(pinguin_vk_fast_hostcalls(), gpu_count);
     if (getenv("PINGUIN_TEST_PRESENTER")) pinguin_native_set_presenter(count_frame, NULL);
+    if (getenv("PINGUIN_TEST_PRESENTER") && getenv("PINGUIN_TEST_DEPTH")) pinguin_native_want_depth(1);
     if (getenv("PINGUIN_TEST_PRESENTER") && getenv("PINGUIN_TEST_FOLLOW")) {
         pinguin_native_set_follow_watcher(said_follow, NULL);
         pthread_t resizer;

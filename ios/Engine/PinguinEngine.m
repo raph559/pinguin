@@ -1916,6 +1916,12 @@ static void *dump_guest_threads(void *unused) {
             if (vk[0]) [self emit:@(vk)];
             while (pinguin_vk_pass_trace_line(vk, sizeof(vk))) [self emit:@(vk)];
         }
+        // Once a minute, which targets the frames draw into: a game's own motion vectors would show there.
+        static unsigned vkReports;
+        if (calls[0] && ++vkReports % 6 == 0) {
+            pinguin_vk_targets_report(vk, sizeof(vk), 60);
+            if (vk[0]) [self emit:@(vk)];
+        }
         char jit[600];
         pinguin_jit_report(jit, sizeof(jit));
         if (jit[0]) [self emit:@(jit)];

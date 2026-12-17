@@ -332,6 +332,7 @@ typedef NS_ENUM(int, TouchGesture) {
     double _autoWait;  // seconds after adding frames before trying fewer, doubled after each try that failed
     unsigned _generationReports;
     int _generatorWasMode;
+    uint64_t _depthNoted;  // the game's depth last noted: width, height, format and flags (noteDepth:), 0 for none
     BOOL _pacedOff;  // presenter thread: the game is paced for made frames off in the HUD menu (pace:gap:mode:)
     uint64_t _lastGameFrameAt;
     double _gameInterval;      // the game's recent frame interval in seconds (a running mean), 0 after a break
@@ -1409,7 +1410,13 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         if (!_generator) [self note:[@"PINGUIN screen: no frame generation: " stringByAppendingString:error ?: @"?"]];
         else if (_generator.lightFallback)
             [self note:[@"PINGUIN screen: frame generation without its lighting pass: " stringByAppendingString:_generator.lightFallback]];
+        if (_generator.depthFallback)
+            [self note:[@"PINGUIN screen: frame generation without the game's depth: " stringByAppendingString:_generator.depthFallback]];
+        // What MetalFX offers on this device, once: whether its interpolation or temporal scaler could take over.
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ [self note:[self metalFXCapabilities]]; });
     }
+    if (!generate || !_generator) pinguin_native_want_depth(0);
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     atomic_store(&_wideSearch, [defaults boolForKey:FrameGenWideKey]);
     atomic_store(&_hold, [defaults boolForKey:FrameGenHoldKey]);
@@ -1452,6 +1459,19 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
 }
 
 - (BOOL)generating { return atomic_load(&_generate); }
+
+// Says when the game's depth starts coming with its frames, changes, or stops (presenter thread).
+- (void)noteDepth:(id<MTLTexture>)depth flags:(unsigned)flags {
+    uint64_t now = depth ? (uint64_t)depth.width | (uint64_t)depth.height << 16 | (uint64_t)depth.pixelFormat << 32 |
+                               (uint64_t)(flags & 1) << 48
+                         : 0;
+    if (now == _depthNoted) return;
+    _depthNoted = now;
+    [self note:depth ? [NSString stringWithFormat:@"PINGUIN screen: frame generation with the game's depth, %lux%lu, Metal "
+                                                  @"format %lu%@", (unsigned long)depth.width, (unsigned long)depth.height,
+                                                  (unsigned long)depth.pixelFormat, flags & 1 ? @", reversed" : @""]
+                     : @"PINGUIN screen: frame generation without the game's depth from now (none drawn into, or a menu)"];
+}
 - (int)multiplier { return atomic_load(&_multiplier); }
 - (int)factor { return atomic_load(&_factor); }
 
@@ -1925,6 +1945,8 @@ static double wait_first(double total, int factor, double display) {
     FrameGenerator *generator = _generator;
     int mode = atomic_load(&_generationMode);
     BOOL on = generator && mode != GenerationOff;
+    // The game's depth only while frames are made (the guest copies it after each frame: nothing otherwise).
+    pinguin_native_want_depth(on && !generator.depthFallback);
     BOOL cycle = atomic_load(&_generationCycles);
     // Refreshes are counted at the rate the screen really refreshes while playing: asked for 90, iOS may keep 120.
     double display = (double)MAX(atomic_load(cycle ? &_frameRate : &_refreshRate), 1);
@@ -1983,7 +2005,12 @@ static double wait_first(double total, int factor, double display) {
         } else if (!self.dumpDirectory) {
             _earlier = nil;
         }
-        if ([generator copyFrame:texture width:width height:height in:copy]) {
+        void *depthTexture = NULL;
+        unsigned depthFlags = 0;
+        id<MTLTexture> depth =
+            pinguin_native_present_depth(&depthTexture, &depthFlags) ? (__bridge id<MTLTexture>)depthTexture : nil;
+        [self noteDepth:depth flags:depthFlags];
+        if ([generator copyFrame:texture width:width height:height depth:depth reversed:(depthFlags & 1) != 0 in:copy]) {
             latest = generator.latest;
         } else {
             [generator reset];

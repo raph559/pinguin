@@ -12,8 +12,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "generated"
-# Hostcall indexes: PINGUIN_VK_FIRST + 0, + 1 and + 2 are the layer's "has", "device has" and "present" helpers
-# (vk/host_vk.c), functions start at + 16. GL's are all below (gl/gen.py).
+# Hostcall indexes: PINGUIN_VK_FIRST + 0 to + 4 are the layer's "has", "device has", "present", "frame depth" and
+# "present depth" helpers (vk/host_vk.c), functions start at + 16. GL's are all below (gl/gen.py).
 FIRST = 2048
 HELPERS = 16
 # Functions the guest library wraps (vk/guest_vulkan.c).
@@ -153,7 +153,8 @@ def main():
         if allocator is not None:
             stubs.append(f"    mov x{allocator}, #0")
         stubs += [f"    mov x16, #{FIRST + HELPERS + i}", "    b .Lhostcall"]
-    for i, helper in enumerate(("hostcall_vk_has", "hostcall_vk_device_has", "hostcall_vk_present")):
+    for i, helper in enumerate(("hostcall_vk_has", "hostcall_vk_device_has", "hostcall_vk_present",
+                                "hostcall_vk_frame_depth", "hostcall_vk_present_depth")):
         stubs += [f"    .globl {helper}", f"    .hidden {helper}", f"    .type {helper}, %function", f"{helper}:",
                   f"    mov x16, #{FIRST + i}", "    b .Lhostcall"]
     # Entry point addresses by position, for the GetProcAddr functions.
