@@ -137,9 +137,13 @@ python3 "$HERE/verify-build.py" --emit sysv32.patch >> "$patched/$allocator"
 python3 "$HERE/verify-build.py" --emit guard4k.patch >> "$patched/$backend"
 python3 "$HERE/verify-build.py" --emit forkbuffer.patch >> "$patched/$syscalls"
 docker build -q -t pinguin-fexbuild "$HERE" > /dev/null
-docker run --rm --user "$(id -u):$(id -g)" -e JOBS -v "$SRC:/src" -v "$patched/$backend:/src/$backend:ro" \
-    -v "$patched/$allocator:/src/$allocator:ro" -v "$patched/$pools:/src/$pools:ro" \
-    -v "$patched/$backend_h:/src/$backend_h:ro" -v "$patched/$core:/src/$core:ro" \
+# FEX's uname version holds __DATE__ and __TIME__: built at the commit's time, two builds of COMMIT are the same bytes
+# (sources at /src and the recipe at /tc on every machine).
+SOURCE_DATE_EPOCH=$(git -C "$SRC" log -1 --format=%ct "$COMMIT")
+export SOURCE_DATE_EPOCH
+docker run --rm --user "$(id -u):$(id -g)" -e JOBS -e SOURCE_DATE_EPOCH -v "$SRC:/src" \
+    -v "$patched/$backend:/src/$backend:ro" -v "$patched/$allocator:/src/$allocator:ro" \
+    -v "$patched/$pools:/src/$pools:ro" -v "$patched/$backend_h:/src/$backend_h:ro" -v "$patched/$core:/src/$core:ro" \
     -v "$patched/$syscalls:/src/$syscalls:ro" -v "$HERE:/tc:ro" -w /src \
     pinguin-fexbuild bash -c '
 set -e
