@@ -1,6 +1,7 @@
 #!/bin/bash
-# lab/run.sh OUT: a HUD's see-through layer kept still in frame generation (choose's hud count and hudCells): the whole bench
-# with and without depth, against the references (research/image-quality 904da45d); HudEdge 0.05 and HudFrames 3 beside.
+# lab/run.sh OUT: a HUD's see-through layer kept still, second round: edges counted only where the scene moves with the camera
+# by HudMotion pixels or more, cells of 8x8 pixels. The whole bench with and without depth against the references; HudFrames
+# 3 and HudMotion 8 beside.
 set -e
 OUT=$(realpath "$1")
 build() {  # build NAME VARIANT
@@ -12,19 +13,19 @@ build() {  # build NAME VARIANT
 import sys
 path, variant = sys.argv[1], sys.argv[2]
 t = open(path).read()
-line = "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f;"
+line = "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f, HudMotion = 4.0f;"
 assert t.count(line) == 1
-if variant == "edge05":
-    t = t.replace(line, line.replace("HudEdge = 0.08f", "HudEdge = 0.05f"))
 if variant == "frames3":
     t = t.replace(line, line.replace("HudFrames = 2.0f", "HudFrames = 3.0f"))
+if variant == "motion8":
+    t = t.replace(line, line.replace("HudMotion = 4.0f", "HudMotion = 8.0f"))
 open(path, "w").write(t)
 PY
   clang++ -std=c++20 -O2 -Wno-unknown-attributes -I "$dir" -o "$OUT/fg-$name" "$dir/fgcpu.cpp" -lpthread
 }
 build new new
-build edge05 edge05
 build frames3 frames3
+build motion8 motion8
 summary() {
   python3 - "$1" "$2" <<'PY'
 import json, re, sys
@@ -49,6 +50,6 @@ run() {  # run TAG REFKEY BINARY ARGS...
 }
 run new "light 1" "$OUT/fg-new" --bench
 run new-nodepth "light 1 no depth" "$OUT/fg-new" --bench --no-depth
-run edge05 "light 1" "$OUT/fg-edge05" --bench
 run frames3 "light 1" "$OUT/fg-frames3" --bench
+run motion8 "light 1" "$OUT/fg-motion8" --bench
 rm -f "$OUT"/fg-*

@@ -165,7 +165,7 @@ struct Gen {
         for (int i = 0; i < 3; i++) fields[i] = Texture((width + cell - 1) / cell, (height + cell - 1) / cell, Format::RG16F);
         past = -1;
         selected = Texture((width + 1) / 2, (height + 1) / 2, Format::RG16F);
-        hudCell = Texture(((width + 1) / 2 + 7) / 8, ((height + 1) / 2 + 7) / 8, Format::R16F);
+        hudCell = Texture(((width + 1) / 2 + 3) / 4, ((height + 1) / 2 + 3) / 4, Format::R16F);
         output = Texture(width, height, Format::BGRA8);
         W = width;
         H = height;
@@ -375,7 +375,7 @@ struct Gen {
             Texture *hdb = &hud[heldIndex], *hdo = &hud[heldIndex ^ 1], *hc = &hudCell;
             grid(selected.w, selected.h, [&](uint2 gid) {
                 choose(fa, fb, fl, &selected, hb, ho, LIGHT(ra, rb) DEPTH(da, ab, depthCamera, totals[totalsIndex]) hdb, hdo,
-                       hc, p, gid);
+                       hc, camera, p, gid);
             });
             if (sharp) {
                 int fresh = !heldValid;
