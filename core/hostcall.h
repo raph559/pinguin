@@ -11,6 +11,10 @@ struct pinguin_ctx;
 // A guest's frame came late: x0 is how long it waited (ns), ending now. The profiler says what the process's threads
 // did meanwhile (core/profile.c, pinguin_profile_stall).
 #define PINGUIN_SYS_STALL 0x4d45
+// A guest read zeros where it expected data: x0 the address, x1 the length, x2 what it was (for a texture upload,
+// width | height << 16 | level << 32). The layer says whether memory was given back there lately, and what holds it
+// now (core/sys_mm.c, pinguin_mm_zeros_asked). 0x4d46 is FEX's code memory (core/jitpool.h).
+#define PINGUIN_SYS_ZEROS 0x4d47
 
 struct pinguin_call_frame {
     uint64_t x[8];

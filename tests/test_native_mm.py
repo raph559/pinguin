@@ -38,6 +38,29 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count(b": yes"), 2, result.stdout)
 
+    def test_pages_given_back_beside_live_ones_leave_them_whole(self):
+        # Tomb Raider uploaded DXT1 textures all zero on the iPhone (build 372), where a 16 KiB host page holds four
+        # 4 KiB guest pages. selftest/pagekeep gives back pages inside host pages others still use (munmap,
+        # MADV_DONTNEED, a fixed mapping, mremap, mprotect), in memory kept anonymous and kept in a file, and checks
+        # every page left, again once the layer punched out what was given back. It then asks the layer
+        # (PINGUIN_SYS_ZEROS) about a page it gave back with MADV_DONTNEED: the layer names that give-back.
+        target = ROOT / "opt/pinguin/pagekeep"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((BUILD / "selftest/pagekeep").read_bytes())
+        target.chmod(0o755)
+        for memory in ("0", "always"):
+            with self.subTest(file_memory=memory):
+                result = run_guest(["/opt/pinguin/pagekeep"], timeout=600,
+                                   host_env={"PINGUIN_NATIVE_PAGE_SIZE": "16384", "PINGUIN_NATIVE_FILE_MEMORY": memory})
+                said = (result.stdout + result.stderr).decode(errors="replace")
+                print("\n" + "\n".join(line for line in said.splitlines()
+                                        if "pagekeep" in line or "read zeros" in line))
+                self.assertEqual(result.returncode, 0, said[-3000:])
+                self.assertEqual(result.stdout.count(b": yes"), 5, said[-3000:])
+                self.assertIn("pagekeep: done: correct", said, said[-3000:])
+                self.assertRegex(said, r"read zeros at 0x[0-9a-f]+ .*4096 bytes, for a 64x64 level 0 upload, in a "
+                                       r"private anonymous mapping .*given back there: .*madvise of ", said[-3000:])
+
     def test_a_shared_read_mapping_at_a_small_page_offset(self):
         # Java maps the end of a .jar shared and read-only at a 4 KiB offset; iOS has 16 KiB pages.
         code = ("import mmap; data = bytes(i % 251 for i in range(100000)); open('/tmp/pinguin-map', 'wb').write(data); "

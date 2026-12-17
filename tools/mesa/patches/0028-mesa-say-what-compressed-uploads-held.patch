@@ -18,9 +18,26 @@ buffer is read for those 3 only. Formats kept otherwise than given
 (st_compressed_format_fallback: DXT as ASTC or unpacked on a GPU without
 BC) are not read back, their texture holding other blocks.
 
+An upload whose blocks from the program's memory are all zero is told
+with its size, level and address, the first 64 times, and Pinguin's
+private system call 0x4d47 (PINGUIN_SYS_ZEROS) then says whether memory
+was given back there lately and what holds it now: Tomb Raider's black
+walls on the iPhone came with 52 of 11656 DXT1 uploads all zero (build
+372), which a black texture of the game's or a page given back under
+live memory would give alike.
+
 --- a/src/mesa/state_tracker/st_cb_texture.c
 +++ b/src/mesa/state_tracker/st_cb_texture.c
-@@ -2622,12 +2622,12 @@
+@@ -86,6 +86,8 @@
+ #include "util/u_memory.h"
+ #include "util/os_time.h"
+ #include "util/simple_mtx.h"
++#include <unistd.h>
++#include <sys/syscall.h>
+ 
+ static void s3tc_copies_freed(int64_t bytes);
+ #include "cso_cache/cso_context.h"
+@@ -2622,12 +2624,12 @@
     return try_pbo_upload_common(ctx, surface_templ, &addr, surface_templ->format);
  }
  
@@ -39,7 +56,7 @@ BC) are not read back, their texture holding other blocks.
  {
     struct st_context *st = st_context(ctx);
     struct gl_texture_image *stImage = texImage;
-@@ -2777,6 +2777,168 @@
+@@ -2777,6 +2779,189 @@
  }
  
  
@@ -130,6 +147,25 @@ BC) are not read back, their texture holding other blocks.
 +             pbo ? "a pixel buffer" : "memory", differ, columns * rows, zero);
 +}
 +
++/* Blocks all zero from the program's memory: where they lay, the first 64 times, and for the layer under Mesa
++ * (Pinguin's private system call 0x4d47) whether memory was given back there lately. A DXT1 block of zeros is opaque
++ * black: a texture whose memory was given back under it, or a black texture of the game's own.
++ */
++static void
++compressed_upload_zeros(const struct gl_texture_image *texImage, GLsizei w, GLsizei h, const void *data, size_t size)
++{
++   static int told;
++   if (p_atomic_inc_return(&told) > 64)
++      return;
++   mesa_logi("Pinguin: compressed uploads: %dx%d of level %u (%ux%u) of %s from memory came all zero, %zu bytes at %p",
++             w, h, texImage->Level, texImage->Width, texImage->Height, short_format_name(texImage->TexFormat), size,
++             data);
++#ifdef __linux__
++   syscall(0x4d47, (long)(uintptr_t)data, (long)size,
++           (long)((uint64_t)(w & 0xffff) | (uint64_t)(h & 0xffff) << 16 | (uint64_t)texImage->Level << 32));
++#endif
++}
++
 +void
 +st_CompressedTexSubImage(struct gl_context *ctx, GLuint dims,
 +                         struct gl_texture_image *texImage,
@@ -186,6 +222,8 @@ BC) are not read back, their texture holding other blocks.
 +      }
 +   }
 +   const bool zero = src && blocks_all_zero(src, imageSize);
++   if (zero && !pbo)
++      compressed_upload_zeros(texImage, w, h, data, imageSize);
 +
 +   compressed_upload(ctx, dims, texImage, x, y, z, w, h, d, format, imageSize, data);
 +

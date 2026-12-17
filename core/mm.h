@@ -24,6 +24,12 @@ static inline bool pinguin_mm_in_low(const struct pinguin_proc *p, uint64_t host
     return p && p->low_base && host_addr >= p->low_base && host_addr - p->low_base < (1ull << 32);
 }
 
+// Where memory was given back lately (PINGUIN_SYS_ZEROS): host range [start, end) by process pid (0: the layer), as
+// a munmap (0), a MADV_DONTNEED or MADV_FREE (1), a fixed mapping over it (2), or its file blocks punched out (3).
+void pinguin_mm_note_given(int pid, uint64_t start, uint64_t end, int kind);
+// PINGUIN_SYS_ZEROS for ctx's thread: logs what was given back at the range it read zeros from, and what holds it.
+long pinguin_mm_zeros_asked(struct pinguin_ctx *ctx);
+
 // Maps guest memory and records it in the process map. Returns the address or -errno.
 int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int prot, int flags, int host_fd, uint64_t offset);
 int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len);

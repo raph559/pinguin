@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "filemem.h"
 #include "host.h"
+#include "mm.h"
 #include "proc.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -529,6 +530,7 @@ static void forget_locked(uint64_t at, uint64_t size) {
         bool whole = s == x->start && e == x->end;
         bool closing = whole && file->live_extents == 1 && (file != active || file->next_off >= FILE_CAP / 2);
         bool inv = discard_resident(s, len);
+        pinguin_mm_note_given(0, s, e, 3);
         atomic_fetch_add(&punched, len);
         atomic_fetch_sub(&mapped, len);
         if (closing) atomic_fetch_add(&punch_skipped, len);

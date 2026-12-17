@@ -23,7 +23,8 @@ VK_FILES := $(BUILD)/vk/libvulkan.so.1 $(BUILD)/vk/vkprobe $(BUILD)/vk/gldepth $
 STEAM_TOOLS := $(BUILD)/steam/renice
 
 .PHONY: all check guests gl vk steam clean
-all: $(BUILD)/pinguin-linux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork \
+all: $(BUILD)/pinguin-linux $(BUILD)/unit guests gl vk steam $(BUILD)/selftest/subpage $(BUILD)/selftest/pagekeep \
+     $(BUILD)/selftest/borrowed $(BUILD)/selftest/jitfork \
      $(BUILD)/selftest/famtest $(BUILD)/selftest/chain-zygote $(BUILD)/selftest/famprot $(BUILD)/selftest/famreuse \
      $(BUILD)/selftest/famcode $(BUILD)/selftest/fampool $(BUILD)/selftest/forkbusy $(BUILD)/selftest/famstats \
      $(BUILD)/selftest/famrender
@@ -114,6 +115,10 @@ $(BUILD)/selftest/borrowed: selftest/borrowed.c
 $(BUILD)/selftest/subpage: selftest/subpage.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-fuse-ld-path -o $@ $<
+
+$(BUILD)/selftest/pagekeep: selftest/pagekeep.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) -fPIE -pie -O1 -Wall -Wextra -Werror -Wno-fuse-ld-path -o $@ $<
 
 # Says whether OpenGL's depth test works, by reading back what it drew.
 $(BUILD)/vk/gldepth: selftest/gldepth.c

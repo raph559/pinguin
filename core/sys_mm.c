@@ -152,6 +152,7 @@ void pinguin_mm_release_low(uint64_t low_base, bool inherited) {
 // False when the range holds another family member's memory now (core/family.c): then nothing of it is p's to touch,
 // its code watch included.
 void pinguin_mm_release_host(struct pinguin_proc *p, uint64_t start, uint64_t len) {
+    pinguin_mm_note_given(p ? p->pid : 0, start, start + len, 0);
     pinguin_filemem_forget(start, len);
     // The room after the program image is held the same way, for the break and the guest's own mappings there.
     bool in_room = p->brk_room && start >= p->brk_start && start - p->brk_start < pinguin_brk_room() &&
@@ -994,6 +995,7 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
         pinguin_family_claim(p, start, end);
         family_owned(p, start, end);
     }
+    if (fixed && any_overlap(p, lo, hi)) pinguin_mm_note_given(p->pid, lo, hi, 2);
     bool keep_first = fixed && lo != start && page_keeps_other(p, start, start + page, lo, hi);
     bool keep_last = fixed && hi != end && page_keeps_other(p, end - page, end, lo, hi);
     if (keep_first || keep_last) {
@@ -1749,6 +1751,7 @@ SYS(madvise) {
         if (!discardable(m)) continue;
         uint64_t s = m->start > start ? m->start : start, e = m->end < end ? m->end : end;
         uint64_t whole = up(s), whole_end = down(e);
+        pinguin_mm_note_given(p->pid, s, e, 1);
         if (whole < whole_end) pinguin_family_covers(p, whole, whole_end);  // a fork now copies those views whole
         if (whole < whole_end) {
             // Memory given back reads as zero: fresh anonymous memory, or fresh file pages while keeping it in RAM
@@ -1788,6 +1791,78 @@ SYS(madvise) {
     pthread_mutex_unlock(&p->lock);
     // The contents changed: translations of them are stale, and their write protection is gone.
     if (hi) pinguin_watch_range_changed(lo, hi, true, 0);
+    return 0;
+}
+
+// ---- Where memory was given back lately (PINGUIN_SYS_ZEROS) ----
+// A page given back while a program still uses it reads zeros afterwards: a munmap, MADV_DONTNEED or fixed mapping
+// rounded to a 16 KiB host page over a neighbour's live 4 KiB, or file blocks punched out under live memory
+// (core/filemem.c). Mesa asks when a texture upload's blocks came all zero (tools/mesa/patches/0028): Tomb Raider
+// showed black walls on the iPhone, and 52 of its 11656 DXT1 uploads came all zero (build 372). The last GIVEN_RING
+// give-backs are kept, host ranges and when.
+#define GIVEN_RING 2048
+struct given_back { uint64_t start, end, ns; int pid, kind; };
+static struct given_back given[GIVEN_RING];
+static uint64_t given_count;
+static pthread_mutex_t given_lock = PTHREAD_MUTEX_INITIALIZER;
+static const char *const given_names[] = {"munmap", "madvise", "a fixed mapping over it",
+                                          "its file blocks punched out"};
+
+static uint64_t given_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+void pinguin_mm_note_given(int pid, uint64_t start, uint64_t end, int kind) {
+    if (start >= end) return;
+    uint64_t ns = given_now();
+    pthread_mutex_lock(&given_lock);
+    given[given_count++ % GIVEN_RING] = (struct given_back){start, end, ns, pid, kind};
+    pthread_mutex_unlock(&given_lock);
+}
+
+long pinguin_mm_zeros_asked(pinguin_ctx *ctx) {
+    static _Atomic uint64_t asked;
+    uint64_t n = atomic_fetch_add_explicit(&asked, 1, memory_order_relaxed);
+    if (n >= 64 && (n + 1) % 256) return 0;  // the first 64, then one in 256
+    struct pinguin_proc *p = PROC(ctx);
+    uint64_t guest = ctx->x[0], len = ctx->x[1], what = ctx->x[2];
+    uint64_t lo = pinguin_mm_low_to_host(p, guest), hi = lo + len, now = given_now();
+    char seen[640] = "";
+    size_t at = 0;
+    unsigned found = 0;
+    pthread_mutex_lock(&given_lock);
+    uint64_t kept = given_count < GIVEN_RING ? given_count : GIVEN_RING;
+    double span = kept ? (double)(now - given[(given_count - kept) % GIVEN_RING].ns) / 1e9 : 0;
+    for (uint64_t k = 0; k < kept && found < 4; k++) {
+        const struct given_back *g = &given[(given_count - 1 - k) % GIVEN_RING];
+        if (g->end <= lo || g->start >= hi) continue;
+        found++;
+        at += (size_t)snprintf(seen + at, sizeof(seen) - at, "%s%s of 0x%llx-0x%llx by pid %d %.3f s ago",
+                               found > 1 ? ", " : "", given_names[g->kind], (unsigned long long)g->start,
+                               (unsigned long long)g->end, g->pid, (double)(now - g->ns) / 1e9);
+        if (at >= sizeof(seen)) break;
+    }
+    pthread_mutex_unlock(&given_lock);
+    char held[160] = "nothing of the process's";
+    pthread_mutex_lock(&p->lock);
+    size_t i = first_after(p, lo);
+    if (i < p->nmaps && p->maps[i].start < hi) {
+        const struct pinguin_mapping *m = &p->maps[i];
+        snprintf(held, sizeof(held), "%s %s mapping 0x%llx-0x%llx%s%s",
+                 m->flags & PINGUIN_MAP_SHARED ? "a shared" : "a private",
+                 m->flags & PINGUIN_MAP_ANONYMOUS ? "anonymous" : "file", (unsigned long long)m->start,
+                 (unsigned long long)m->end, m->inherited ? " (a frozen parent's)" : "",
+                 p->family ? " (in a family)" : "");
+    }
+    pthread_mutex_unlock(&p->lock);
+    pinguin_log(p, "guest memory: pid %d read zeros at 0x%llx (0x%llx here), %llu bytes, for a %llux%llu level %llu "
+                "upload, in %s%s; %s%s (the last %llu give-backs, %.1f s)", p->pid, (unsigned long long)guest,
+                (unsigned long long)lo, (unsigned long long)len, (unsigned long long)(what & 0xffff),
+                (unsigned long long)((what >> 16) & 0xffff), (unsigned long long)(what >> 32), held,
+                pinguin_filemem_backs(lo, len) ? ", kept in the file" : "", found ? "given back there: " : "",
+                found ? seen : "nothing given back there", (unsigned long long)kept, span);
     return 0;
 }
 

@@ -320,6 +320,7 @@ long pinguin_syscall(pinguin_ctx *ctx) {
     else if (__builtin_expect(ctx->thread->turn_thread, 0)) turn_thread_call(ctx, nr);
     if (nr == PINGUIN_SYS_HOSTCALL) return pinguin_hostcall(ctx);
     if (nr == PINGUIN_SYS_JIT) return pinguin_jit_syscall(ctx);
+    if (nr == PINGUIN_SYS_ZEROS) return pinguin_mm_zeros_asked(ctx);
     if (nr == PINGUIN_SYS_STALL) {
         pinguin_profile_stall(ctx->thread->proc, ctx->thread, ctx->x[0]);
         return 0;
