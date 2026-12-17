@@ -476,7 +476,7 @@ struct Gen {
                 grid(32, 24, [&](uint2 gid) { cameraPoints(fl, fa, fb, points, cellSize, gid); });
                 uint *words = reinterpret_cast<uint *>(totals[totalsIndex]);
                 groups(1, 1, 32, 1, [&](uint2, uint2, uint2, uint lane) {
-                    fitDepthCamera(points, da, depthCamera, cameraFresh, words, camera, lane);
+                    fitDepthCamera(points, da, depthCamera, cameraFresh, words, lane);
                 });
                 cameraFresh = 0;
             }

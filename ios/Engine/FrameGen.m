@@ -919,6 +919,8 @@ static NSString *const FrameGenSource =
      "    return float(cost) * (1.0f / 6.0f);\n"
      "}\n"
      "\n"
+     "constant float EdgeStill = 0.02f;  // choose: the match without motion that keeps a pixel at the edge still\n"
+     "\n"
      "struct Select {\n"
      "    float cell; int window; float still; int sharp; float spread; int fresh; float unchanged; float hold;\n"
      "    float flat;\n"
@@ -1190,7 +1192,7 @@ static NSString *const FrameGenSource =
      "                           device DepthCamera &out [[buffer(0)]],\n"
      "                           constant int &fresh [[buffer(1)]],\n"
      "                           device uint *totals [[buffer(3)]],\n"
-     "                           constant CameraModel &flat [[buffer(4)]],\n"
+
      "                           uint tid [[thread_index_in_threadgroup]]) {\n"
      "    float2 size = float2(depthA.get_width(), depthA.get_height()), c = size * 0.5f;\n"
      "    float s = c.y;\n"
@@ -1207,14 +1209,7 @@ static NSString *const FrameGenSource =
      "    float focal = fresh == 0 && out.focal > 0.3f && out.focal < 6.0f ? out.focal : 1.6f;\n"
      "    // This lane's camera, on 16 points spread over the screen.\n"
      "    float x[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, focal};\n"
-     "    // A fast turn is too far from a still camera for the fit to find: the odd lanes start from the turn of the picture's\n"
-     "    // model (its shift at the centre over the focal length it was fitted with; the frame's half height as unit).\n"
-     "    if ((tid & 1u) != 0u && flat.conf > 0.5f && flat.ky > 0.1f) {\n"
-     "        float fp = c.y / flat.ky;  // the focal length in frame pixels\n"
-     "        x[0] = -2.0f * atan(flat.py[0] / fp);\n"
-     "        x[1] = 2.0f * atan(flat.px[0] / fp);\n"
-     "        x[6] = clamp(1.0f / flat.ky, 0.3f, 6.0f);\n"
-     "    }\n"
+
      "    if (tid == 0 && last)\n"
      "        for (int k = 0; k < 3; k++) x[k] = out.rot[k], x[3 + k] = out.step[k];\n"
      "    const float reach[6] = {32.0f, 16.0f, 8.0f, 4.0f, 3.0f, 2.0f};\n"
@@ -1386,7 +1381,10 @@ static NSString *const FrameGenSource =
      "    bool interior = all(centre - dsM >= 1.0f) && all(centre - dsM <= size - 1.0f) &&\n"
      "                    all(centre + dsM >= 1.0f) && all(centre + dsM <= size - 1.0f);\n"
      "    if (!interior) {\n"
-     "        dest.write(half4(half2(mixed), 0.0h, 0.0h), gid);\n"
+     "        // One of its samples outside the frame: no motion where that matches well, as a HUD's overlay at the edge\n"
+     "        // (what comes into view does not match where it was).\n"
+     "        bool stays = EdgeStill > 0.0f && matchCross(a, b, centre, float2(0.0f)) < EdgeStill;\n"
+     "        dest.write(half4(half2(stays ? float2(0.0f) : mixed), 0.0h, 0.0h), gid);\n"
      "        return;\n"
      "    }\n"
      "    float2 lo = min(min(d00, d10), min(d01, d11)), hi = max(max(d00, d10), max(d01, d11));\n"
@@ -2472,7 +2470,6 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             [encoder setBuffer:_depthCamera offset:0 atIndex:0];
             [encoder setBytes:&fresh length:sizeof(fresh) atIndex:1];
             [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:3];
-            [encoder setBuffer:_camera offset:0 atIndex:4];
             [encoder setComputePipelineState:_fitDepthCamera];
             [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
             _cameraFresh = NO;
