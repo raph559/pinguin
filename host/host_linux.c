@@ -685,17 +685,48 @@ static bool bottom_up(void) {
     return persona != -1 && (persona & ADDR_COMPAT_LAYOUT);
 }
 
+// The command line the process was started with, whole: run through the dynamic loader (ld.so --library-path DIR
+// pinguin-linux ...), main's argv has lost the loader's own arguments, and /proc/self/exe is the loader. NULL when it
+// cannot be read. One allocation, the strings after the pointers.
+static char **started_with(void) {
+    int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    size_t cap = 1 << 16, len = 0;
+    char *text = malloc(cap);
+    ssize_t r;
+    while (text && (r = read(fd, text + len, cap - len)) > 0) {
+        len += (size_t)r;
+        if (len == cap) text = realloc(text, cap *= 2);
+    }
+    close(fd);
+    if (!text || !len) { free(text); return NULL; }
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++) n += !text[i];
+    char **args = malloc((n + 1) * sizeof(char *) + len);
+    if (!args) { free(text); return NULL; }
+    char *strings = (char *)(args + n + 1);
+    memcpy(strings, text, len);
+    free(text);
+    size_t k = 0;
+    for (size_t i = 0; i < len && k < n; i += strlen(strings + i) + 1) args[k++] = strings + i;
+    args[k] = NULL;
+    return args;
+}
+
 void pinguin_host_start(char **argv) {
+    (void)argv;
     // An arm64 kernel built for 48-bit addresses places mappings just below its stack, above 2^47: started again with
     // the layout that places them bottom up, from 2^46, they are made below 2^47 with free space above each, as on
     // x86-64 below its stack (Mono asks for its code near its first mappings).
     if (main_stack() > (1ull << 47) && !bottom_up() && !getenv("PINGUIN_BOTTOM_UP")) {
         int persona = personality(0xffffffff);
-        if (persona != -1 && personality((unsigned long)persona | ADDR_COMPAT_LAYOUT) != -1) {
+        char **args = started_with();
+        if (args && persona != -1 && personality((unsigned long)persona | ADDR_COMPAT_LAYOUT) != -1) {
             setenv("PINGUIN_BOTTOM_UP", "1", 1);
-            execv("/proc/self/exe", argv);
+            execv("/proc/self/exe", args);
             personality((unsigned long)persona);  // not started again: the space above 2^47 is held instead
         }
+        free(args);
     }
     unsetenv("PINGUIN_BOTTOM_UP");
     pinguin_host_va_top();
