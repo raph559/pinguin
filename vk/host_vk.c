@@ -974,6 +974,12 @@ static uint64_t image_of_view(uint64_t view) {
 static struct { uint64_t depth, colour; uint32_t load; int32_t overwritten; } keys[KEY_SLOTS];
 // predict_depth: the bench's on and off by turns; predict_active: on, unless PINGUIN_VK_KEEP_DEPTH_STORES is set.
 static int predict_depth, predict_active = 1;
+// PINGUIN_VK_KEEP_DEPTH_STORES: every depth store kept, the prediction off (read once).
+static int keep_depth_stores(void) {
+    static int keep = -1;
+    if (keep < 0) keep = getenv("PINGUIN_VK_KEEP_DEPTH_STORES") != NULL;
+    return keep;
+}
 static _Atomic uint64_t depth_stores;  // depth stores made pending so far (attach): reads to settle since
 static int sampling_unknown;           // a depth sampled where descriptors are not followed: no prediction
 
@@ -2059,7 +2065,8 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
                 depth->store = STORE_OP_STORE;
                 copy->depth = depth;
                 out = copy;
-            } else if (predict_active && !sampling_unknown && key >= 0 && image->pending && shared_stencil &&
+            } else if (predict_active && !keep_depth_stores() && !sampling_unknown && key >= 0 && image->pending &&
+                       shared_stencil &&
                        keys[key].overwritten >= PREDICT_AFTER &&
                        !((image->usage & 0x01u) && __atomic_load_n(&want_depth, __ATOMIC_RELAXED))) {
                 *copy = *info;
@@ -3881,7 +3888,7 @@ void pinguin_vk_set_pass_options(int trace_passes, int predict_depth_stores) {
     trace_recording = 0;
     trace_used = trace_shown = trace_reports = 0;
     predict_depth = predict_depth_stores;
-    predict_active = !getenv("PINGUIN_VK_KEEP_DEPTH_STORES");
+    predict_active = 1;
     memset(keys, 0, sizeof(keys));
     memset(&store_uses, 0, sizeof(store_uses));
     pthread_mutex_unlock(&pass_lock);
@@ -3894,7 +3901,7 @@ void pinguin_vk_store_report(char *out, size_t cap, double seconds) {
     typeof(store_uses) u = store_uses;
     memset(&store_uses, 0, sizeof(store_uses));
     trace_reports++;
-    int predicted = predict_active, unknown = sampling_unknown;
+    int predicted = predict_active && !keep_depth_stores(), unknown = sampling_unknown;
     if (predict_depth) predict_active = trace_reports % 2;
     if (trace_armed && (trace_reports == 7 || trace_reports == 11) && !trace_recording && trace_shown >= trace_used)
         trace_used = trace_shown = 0, trace_recording = 1;
