@@ -809,6 +809,39 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         gen->encode(All, 0.5f);
         generateS += now() - t0;
         int made = (k + 1) / 2;
+        if (getenv("FGCPU_HUD")) {
+            // Lab: the blocks choose counted as a HUD's layer for 2 pairs or more, in the HUD (true) and elsewhere (false),
+            // with where the false ones are and the camera's motion there; and the blocks left without motion.
+            const Texture &hm = gen->hud[gen->heldIndex];
+            int overlay = 0, tp = 0, fp = 0, zeroIn = 0, zeroOut = 0;
+            double fpModel = 0, fpX = 0, fpY = 0, fpMixed = 0;
+            for (int y = 0; y < hm.h; y++)
+                for (int x = 0; x < hm.w; x++) {
+                    bool in = false;
+                    for (int j = 0; j < 2; j++)
+                        for (int i = 0; i < 2; i++) {
+                            int fx = std::min(2 * x + i, w - 1), fy = std::min(2 * y + j, h - 1);
+                            in |= (mid.flags[size_t(fy) * w + fx] & (bench::HudOpaque | bench::HudTranslucent)) != 0;
+                        }
+                    overlay += in;
+                    float count = hm.at(x, y)[0];
+                    const float *d = gen->selected.at(x, y);
+                    bool zero = std::fabs(d[0]) + std::fabs(d[1]) < 0.01f;
+                    (in ? zeroIn : zeroOut) += zero;
+                    if (count < 2.0f) continue;
+                    if (in) {
+                        tp++;
+                    } else {
+                        fp++;
+                        float2 g = evalCamera(gen->camera, float2((float(x) + 0.5f) / hm.w * 2.0f - 1.0f, (float(y) + 0.5f) / hm.h * 2.0f - 1.0f));
+                        fpModel += std::hypot(g.x, g.y), fpX += x, fpY += y;
+                    }
+                }
+            (void)fpMixed;
+            printf("hud %s %d: %d of %d HUD blocks counted, %d elsewhere (camera %.1f px there, at %.0f,%.0f of %dx%d); "
+                   "blocks without motion: %d in the HUD, %d elsewhere\n", name.c_str(), k, tp, overlay, fp,
+                   fp ? fpModel / fp : 0.0, fp ? fpX / fp : 0.0, fp ? fpY / fp : 0.0, hm.w, hm.h, zeroIn, zeroOut);
+        }
         if (made >= warm) {
             std::vector<uint16_t> in = regionsOf(mid, truth);
             Score s = scoreFrame(gen->output, gen->selected, prev, mid, next, truth, in);

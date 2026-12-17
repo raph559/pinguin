@@ -1,7 +1,5 @@
 #!/bin/bash
-# lab/run.sh OUT: a HUD's see-through layer kept still, second round: edges counted only where the scene moves with the camera
-# by HudMotion pixels or more, cells of 8x8 pixels. The whole bench with and without depth against the references; HudFrames
-# 3 and HudMotion 8 beside.
+# lab/run.sh OUT: a HUD's see-through layer, third round: which blocks choose counts as one, in the HUD and elsewhere.
 set -e
 OUT=$(realpath "$1")
 build() {  # build NAME VARIANT
@@ -15,17 +13,11 @@ path, variant = sys.argv[1], sys.argv[2]
 t = open(path).read()
 line = "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f, HudMotion = 4.0f;"
 assert t.count(line) == 1
-if variant == "frames3":
-    t = t.replace(line, line.replace("HudFrames = 2.0f", "HudFrames = 3.0f"))
-if variant == "motion8":
-    t = t.replace(line, line.replace("HudMotion = 4.0f", "HudMotion = 8.0f"))
 open(path, "w").write(t)
 PY
   clang++ -std=c++20 -O2 -Wno-unknown-attributes -I "$dir" -o "$OUT/fg-$name" "$dir/fgcpu.cpp" -lpthread
 }
 build new new
-build frames3 frames3
-build motion8 motion8
 summary() {
   python3 - "$1" "$2" <<'PY'
 import json, re, sys
@@ -48,8 +40,6 @@ run() {  # run TAG REFKEY BINARY ARGS...
   "$@" > "$OUT/bench-$tag.txt" 2> "$OUT/err-$tag.txt" || { cat "$OUT/err-$tag.txt"; exit 1; }
   summary "$OUT/bench-$tag.txt" "$key"
 }
-run new "light 1" "$OUT/fg-new" --bench
-run new-nodepth "light 1 no depth" "$OUT/fg-new" --bench --no-depth
-run frames3 "light 1" "$OUT/fg-frames3" --bench
-run motion8 "light 1" "$OUT/fg-motion8" --bench
+run new "light 1" env FGCPU_HUD=1 "$OUT/fg-new" --bench --scenes fastturn,pan,strafe,walk,sparks
+grep "^hud" "$OUT/bench-new.txt"
 rm -f "$OUT"/fg-*
