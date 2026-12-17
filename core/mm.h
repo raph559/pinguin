@@ -48,6 +48,9 @@ uint64_t pinguin_mm_write_fault_address(struct pinguin_proc *p, uint64_t addr);
 bool pinguin_mm_neighbour_write(struct pinguin_proc *p, uint64_t addr, uint64_t len, const void *data, bool release);
 // Releases an old map table after it has been detached from p, leaving inherited mappings alone.
 void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count);
+// The same for a program image's table, and the room after the image (from room_start, when room): each host page once.
+void pinguin_mm_release_image(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count, uint64_t room_start,
+                              bool room);
 // Whether a host page holding m stays unwritable for p whatever else it holds: code FEX protects to see it written,
 // beside writable data whose writes are then made for it (core/sys_mm.c, page_holds).
 struct pinguin_mapping;

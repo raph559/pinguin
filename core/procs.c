@@ -1948,8 +1948,7 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
         p->low_inherited = old_low_inherited;
         memcpy(p->exe, old_exe, sizeof(p->exe));
         pthread_mutex_unlock(&p->lock);
-        if (new_room) munmap((void *)(uintptr_t)new_brk, pinguin_brk_room());
-        pinguin_mm_release_mappings(p, new_maps, loaded);
+        pinguin_mm_release_image(p, new_maps, loaded, new_brk, new_room);
     } else {
         // A helper can exec the same program as its launcher. Only log
         // recognized roles, never the command line or arbitrary arguments.
@@ -1972,9 +1971,8 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
             pinguin_timers_release(p, true);
             pinguin_hostcall_release_owner(p);
         }
-        if (old_room) munmap((void *)(uintptr_t)old_brk, pinguin_brk_room());
         pinguin_jit_settle_proc(p);  // FEX's counters are in the old image
-        pinguin_mm_release_mappings(p, old, nold);
+        pinguin_mm_release_image(p, old, nold, old_brk, old_room);
         p->low_base = 0;
         p->low_inherited = false;
         pinguin_mm_release_low(old_low, old_low_inherited);

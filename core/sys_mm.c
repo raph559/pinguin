@@ -362,8 +362,10 @@ static bool page_kept_for_others(const struct pinguin_mapping *maps, size_t coun
 // the host placed there in between went with it. Under qemu on GitHub's runners that was a new thread's stack, whose
 // thread faulted at its first store to its TLS, the top 16 KiB of its stack gone (a launch test's dash forking as the
 // X server started, 3 runs in 1152). A host page that also holds another's range (a frozen parent's, FEX's code
-// memory) stays. maps is sorted, as p->maps.
-void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count) {
+// memory) stays. Host pages in [room_lo, room_hi), the room after the program image, go back with the room
+// (pinguin_mm_release_image). maps is sorted, as p->maps.
+static void release_ranges(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count, uint64_t room_lo,
+                           uint64_t room_hi) {
     uint64_t page = pinguin_mm_page(), released_to = 0;
     for (size_t i = 0; i < count; i++) {
         const struct pinguin_mapping *map = &maps[i];
@@ -380,13 +382,38 @@ void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping 
         if (s < e && page_kept_for_others(maps, count, i, s)) s += page;
         if (s < e && page_kept_for_others(maps, count, i, e - page)) e -= page;
         if (s < e) {
-            unmap_host_range(p, s, e - s);
+            if (s < room_lo) unmap_host_range(p, s, (e < room_lo ? e : room_lo) - s);
+            if (e > room_hi) unmap_host_range(p, s > room_hi ? s : room_hi, e - (s > room_hi ? s : room_hi));
             released_to = e;
         }
         forget_code(map->start, map->end);
         pinguin_watch_range_changed_in(p, map->start, map->end, true, 0);
     }
     free(maps);
+}
+
+void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count) {
+    release_ranges(p, maps, count, 0, 0);
+}
+
+// The room after a program image (map_image in core/loader.c), held since the image was loaded: given back whole, once.
+static void give_back_room(uint64_t start) {
+    uint64_t len = pinguin_brk_room();
+    pinguin_filemem_forget(start, len);
+    munmap((void *)(uintptr_t)start, len);
+    if (pinguin_mm_released_hook) pinguin_mm_released_hook(start, len);
+}
+
+// A program image's ranges and the room after it, each host page given back once. The room holds the break and the
+// guest's own mappings placed there: their host pages go with it. An exec gave the whole room back first and then each
+// range in it again, while another process could already have mapped something there: on GitHub's runners an X server's
+// library lost its first page as ld.so read its program headers, while a launch script's shell exec'd the next program.
+void pinguin_mm_release_image(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count, uint64_t room_start,
+                              bool room) {
+    // A family member's ranges may be other members' views, given back by the family (core/family.c).
+    bool apart = room && !p->family;
+    release_ranges(p, maps, count, apart ? room_start : 0, apart ? room_start + pinguin_brk_room() : 0);
+    if (room) give_back_room(room_start);
 }
 
 void pinguin_mm_release_own(struct pinguin_proc *p) {
@@ -398,16 +425,12 @@ void pinguin_mm_release_own(struct pinguin_proc *p) {
     p->maps = NULL;
     p->nmaps = 0;
     pthread_mutex_unlock(&p->lock);
-    pinguin_mm_release_mappings(p, maps, n);
     // Ranges there may hold other members' memory: they go with the family.
     if (p->family) {
         p->brk_room = false;
         low_inherited = true;
     }
-    if (p->brk_room) {
-        pinguin_filemem_forget(p->brk_start, pinguin_brk_room());
-        munmap((void *)(uintptr_t)p->brk_start, pinguin_brk_room());
-    }
+    pinguin_mm_release_image(p, maps, n, p->brk_start, p->brk_room);
     p->brk_room = false;
     p->low_base = 0;
     p->low_inherited = false;

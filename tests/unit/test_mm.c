@@ -5,6 +5,7 @@
 #include "mm.h"
 #include "proc.h"
 #include <stdbool.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 
 // A fixed mapping past the top of the address space is refused with ENOMEM, as on Linux past TASK_SIZE, whatever room
@@ -69,6 +70,53 @@ PINGUIN_TEST(a_host_page_two_ranges_share_is_given_back_once) {
         PINGUIN_EXPECT(host_mapped(base));
         PINGUIN_EXPECT(!host_mapped(base + page));
         munmap((void *)(uintptr_t)base, 4096);
+    }
+    pinguin_mm_released_hook = NULL;
+    pinguin_proc_unref(p);
+}
+
+// The room after a program image goes back once with the break's range in it, at an exec as at the end. An exec gave
+// the whole room back and then the break's pages again: what another process had mapped there in between went.
+PINGUIN_TEST(an_images_room_and_its_break_are_given_back_once) {
+    uint64_t page = pinguin_mm_page(), room = pinguin_brk_room();
+    struct pinguin_proc *p = pinguin_proc_new(-1);
+    PINGUIN_EXPECT(p != NULL);
+    if (!p) return;
+    int rw = PINGUIN_PROT_READ | PINGUIN_PROT_WRITE;
+    int fixed = PINGUIN_MAP_PRIVATE | PINGUIN_MAP_ANONYMOUS | PINGUIN_MAP_FIXED;
+    pinguin_mm_released_hook = place_sentinel;
+    for (int ending = 0; ending < 2; ending++) {
+        // The room as map_image holds it, the break's first two pages mapped in it.
+        void *held = mmap(NULL, room + page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        PINGUIN_EXPECT(held != MAP_FAILED);
+        if (held == MAP_FAILED) break;
+        uint64_t raw = (uint64_t)(uintptr_t)held, start = (raw + page - 1) & ~(page - 1);
+        if (start > raw) munmap(held, start - raw);
+        if (raw + page > start) munmap((void *)(uintptr_t)(start + room), raw + page - start);
+        p->brk_start = p->brk_cur = p->brk_end = start;
+        p->brk_room = true;
+        PINGUIN_EXPECT_EQ(pinguin_mm_map(p, start, 2 * page, rw, fixed, -1, 0), start);
+        sentinel_at = start, sentinel_placed = false;
+        if (ending) {
+            pinguin_mm_release_own(p);
+        } else {
+            // As an exec leaves the old image: its table detached for a new one, the new image's break in place.
+            struct pinguin_mapping *table = calloc(PINGUIN_MAX_MAPS, sizeof(*table));
+            PINGUIN_EXPECT(table != NULL);
+            if (!table) break;
+            pthread_mutex_lock(&p->lock);
+            struct pinguin_mapping *maps = p->maps;
+            size_t n = p->nmaps;
+            p->maps = table;
+            p->nmaps = 0;
+            p->brk_room = false;
+            pthread_mutex_unlock(&p->lock);
+            pinguin_mm_release_image(p, maps, n, start, true);
+        }
+        PINGUIN_EXPECT(sentinel_placed);
+        PINGUIN_EXPECT(host_mapped(start));
+        PINGUIN_EXPECT(!host_mapped(start + page));
+        munmap((void *)(uintptr_t)start, 4096);
     }
     pinguin_mm_released_hook = NULL;
     pinguin_proc_unref(p);
