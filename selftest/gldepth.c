@@ -12,7 +12,8 @@
 // after a clear only). With "dynamic" it draws from a vertex buffer kept as
 // Direct3D 9 games keep one: new storage when its ring is full, unsynchronized maps, writes in place now and then; each
 // cell drawn is read back. With "lights" it lights terrain through stencil marks from the depth it samples, as a deferred
-// renderer does ("lights cleared": each mark cleared by a masked stencil clear), and reads the lit pixels back. With
+// renderer does ("lights cleared": each mark cleared by a masked stencil clear; "lights shadowed": a shadow map drawn
+// before each light; "lights fragdepth": the lights' shader outputs depth), and reads the lit pixels back. With
 // "exposure" it counts pixels with queries
 // as Source's HDR exposure does (reused queries, polled without waiting, counts that change every frame) and checks
 // every count.
@@ -565,9 +566,13 @@ static void rect(float x0, float y0, float x1, float y1, float z) {
 // volume lies in front of the scene (stencil alone), and a draw that lights what it marked of the terrain from the
 // depth it samples, additively, and clears its mark. Each light adds a quarter of the terrain's depth (0.5) in red where
 // it covers terrain; the object and the empty top half stay dark. A light that tested a stale stencil, or read a stale
-// depth, leaves terrain unlit or lights the wrong pixels. `cleared`: each light's mark is cleared by a masked stencil
-// clear after its light instead of by the light's own stencil writes.
-static int lights(void *display, XID window, int cleared) {
+// depth, leaves terrain unlit or lights the wrong pixels. `variant` "cleared": each light's mark is cleared by a masked
+// stencil clear after its light instead of by the light's own stencil writes; "shadowed": before each light, a square
+// is drawn into another framebuffer's depth, as a shadowed light's shadow map is; "fragdepth": the lights' shader
+// outputs depth (gl_FragDepth) with the depth test off, which writes none.
+static int lights(void *display, XID window, const char *variant) {
+    int cleared = !strcmp(variant, "cleared"), shadowed = !strcmp(variant, "shadowed");
+    int fragdepth = !strcmp(variant, "fragdepth");
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glClearColor, float, float, float, float);
     LOAD(gl, void, glClearDepth, double);
@@ -596,8 +601,11 @@ static int lights(void *display, XID window, int cleared) {
     LOAD(gl, void, glXSwapBuffers, void *, XID);
     const char *light_source[] = {
         "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_Vertex.xy * 0.5 + 0.5; gl_Position = gl_Vertex; }",
-        "#version 120\nuniform sampler2D d;\nvarying vec2 uv;\n"
-        "void main() { gl_FragColor = vec4(texture2D(d, uv).r * 0.25, 0.0, 0.0, 1.0); }"};
+        fragdepth ? "#version 120\nuniform sampler2D d;\nvarying vec2 uv;\n"
+                    "void main() { float z = texture2D(d, uv).r; gl_FragColor = vec4(z * 0.25, 0.0, 0.0, 1.0); "
+                    "gl_FragDepth = z; }"
+                  : "#version 120\nuniform sampler2D d;\nvarying vec2 uv;\n"
+                    "void main() { gl_FragColor = vec4(texture2D(d, uv).r * 0.25, 0.0, 0.0, 1.0); }"};
     unsigned program = use_program(light_source);
     enum { texture_2d = 0x0DE1, nearest = 0x2600, blend = 0x0BE2, one = 1, zero = 0 };
     enum { depth24_stencil8 = 0x88F0, depth_stencil = 0x84F9, unsigned_int_24_8 = 0x84FA, depth_stencil_attachment = 0x821A };
@@ -620,6 +628,28 @@ static int lights(void *display, XID window, int cleared) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, depth_stencil_attachment, texture_2d, textures[1], 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         return puts("gldepth: lights: framebuffer incomplete"), 2;
+    unsigned shadow_textures[2], shadow = 0;  // "shadowed": a framebuffer of its own, colour and depth
+    if (shadowed) {
+        glGenTextures(2, shadow_textures);
+        for (int i = 0; i < 2; i++) {
+            glBindTexture(texture_2d, shadow_textures[i]);
+            glTexParameteri(texture_2d, 0x2801 /* MIN_FILTER */, nearest);
+            glTexParameteri(texture_2d, 0x2800 /* MAG_FILTER */, nearest);
+            if (i)
+                glTexImage2D(texture_2d, 0, GL_DEPTH_COMPONENT24, 128, 128, 0, 0x1902 /* DEPTH_COMPONENT */,
+                             0x1405 /* UNSIGNED_INT */, NULL);
+            else
+                glTexImage2D(texture_2d, 0, GL_RGBA8, 128, 128, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        }
+        glBindTexture(texture_2d, 0);
+        glGenFramebuffers(1, &shadow);
+        glBindFramebuffer(GL_FRAMEBUFFER, shadow);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_2d, shadow_textures[0], 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, texture_2d, shadow_textures[1], 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            return puts("gldepth: lights: shadow framebuffer incomplete"), 2;
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    }
     // The lights' rectangles (x0, y0, x1, y1), and the pixels read back with how many lights reach terrain there.
     static const float light[3][4] = {{-1, -1, 0, 0}, {-0.5f, -1, 0.5f, 0}, {0, -1, 1, 1}};
     static const struct { float x, y; int lit; } probe[] = {
@@ -649,9 +679,24 @@ static int lights(void *display, XID window, int cleared) {
         rect(-1, -1, -0.5f, -0.5f, -0.5f);  // an object in front of it: depth 0.25, stencil 2
         glDepthMask(0);
         for (int k = 0; k < 3; k++) {
-            // Where the light's volume (depth 0.4) lies in front of the scene: bit 0x80.
             glUseProgram(0);
             glBindTexture(texture_2d, 0);
+            if (shadowed) {
+                // The light's shadow map: depth written into another framebuffer's depth.
+                glBindFramebuffer(GL_FRAMEBUFFER, shadow);
+                glViewport(0, 0, 128, 128);
+                glDisable(stencil_test);
+                glColorMask(0, 0, 0, 0);
+                glEnable(GL_DEPTH_TEST);
+                glDepthMask(1);
+                glClear(0x0100 /* DEPTH_BUFFER_BIT */);
+                rect(-1, -1, 1, 1, 0.1f * (float)k);
+                glDepthMask(0);
+                glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                glViewport(0, 0, 256, 256);
+                glEnable(stencil_test);
+            }
+            // Where the light's volume (depth 0.4) lies in front of the scene: bit 0x80.
             glColorMask(0, 0, 0, 0);
             glDisable(blend);
             glEnable(GL_DEPTH_TEST);
@@ -700,8 +745,8 @@ static int lights(void *display, XID window, int cleared) {
         snprintf(said + strlen(said), sizeof(said) - strlen(said), "%s%u", i ? " " : "", red[i]);
         snprintf(wanted + strlen(wanted), sizeof(wanted) - strlen(wanted), "%s%d", i ? " " : "", want);
     }
-    printf("gldepth: lights%s: 120 frames, red read %s, wanted %s, error 0x%x\n", cleared ? " cleared" : "", said, wanted,
-           error);
+    printf("gldepth: lights%s%s: 120 frames, red read %s, wanted %s, error 0x%x\n", *variant ? " " : "", variant, said,
+           wanted, error);
     return ok ? 0 : 1;
 }
 
@@ -1262,7 +1307,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "splits"))
         return splits(display, window, argc > 2 ? atoi(argv[2]) : 1, order);
-    if (argc > 1 && !strcmp(argv[1], "lights")) return lights(display, window, argc > 2 && !strcmp(argv[2], "cleared"));
+    if (argc > 1 && !strcmp(argv[1], "lights")) return lights(display, window, argc > 2 ? argv[2] : "");
     if (argc > 1 && !strcmp(argv[1], "dynamic")) return dynamic();
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
