@@ -652,7 +652,7 @@ static int stores(void *display, XID window) {
     static const struct { int framebuffer; float z, r, g, b; } scenes[3] = {
         {0, 0.2f, 0, 0, 0}, {1, -0.4f, 0, 1, 0}, {2, 0, 0, 0, 1}};
     static const int sampled[3] = {0, 2, 3};
-    unsigned char thirds[3][4] = {{0}};
+    unsigned char thirds[3][4] = {{0}}, drawn[2][4] = {{0}};  // drawn: the two scenes' colour, read from them
     for (int frame = 0; frame < 300; frame++) {
         glUseProgram(0);
         glBindTexture(texture_2d, 0);
@@ -679,20 +679,27 @@ static int stores(void *display, XID window) {
         }
         glUseProgram(0);
         glBindTexture(texture_2d, 0);
-        if (frame == 299)
+        if (frame == 299) {
             for (int k = 0; k < 3; k++)
                 glReadPixels(side * (2 * k + 1) / 6, side / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, thirds[k]);
+            for (int k = 0; k < 2; k++) {
+                glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[1 + k]);
+                glReadPixels(side / 2, side / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, drawn[k]);
+            }
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glXSwapBuffers(display, window);
         usleep(16000);
     }
     unsigned error = glGetError();
     sleep(3);  // a report of the host's comes in between
-    // Depth 0.6 and 0.3 as read (153 and 77 of 255, within 2), the blue scene's colour.
+    // Depth 0.6 and 0.3 as read (153 and 77 of 255, within 2), the blue scene's colour, sampled and in it.
     int ok = !error && abs(thirds[0][0] - 153) <= 2 && abs(thirds[1][0] - 77) <= 2 && thirds[2][2] == 255 &&
-             thirds[2][0] == 0;
-    printf("gldepth: stores: 300 frames, shadow map read %u, scene depth %u, other scene blue %u red %u, "
-           "error 0x%x%s\n", thirds[0][0], thirds[1][0], thirds[2][2], thirds[2][0], error, ok ? "" : " (wrong)");
+             thirds[2][0] == 0 && drawn[1][2] == 255 && drawn[0][1] == 255;
+    printf("gldepth: stores: 300 frames, shadow map read %u, scene depth %u, other scene sampled %u,%u,%u,%u, the "
+           "scenes drawn %u,%u,%u,%u and %u,%u,%u,%u, error 0x%x%s\n", thirds[0][0], thirds[1][0], thirds[2][0],
+           thirds[2][1], thirds[2][2], thirds[2][3], drawn[0][0], drawn[0][1], drawn[0][2], drawn[0][3], drawn[1][0],
+           drawn[1][1], drawn[1][2], drawn[1][3], error, ok ? "" : " (wrong)");
     return ok ? 0 : 1;
 }
 

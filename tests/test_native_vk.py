@@ -715,18 +715,28 @@ class VulkanTests(unittest.TestCase):
         # are read and never left out, the third is, and no prediction is wrong. lavapipe keeps an attachment whatever
         # its store op: the pixels read back check the passes and the sampling, the report what a tiled GPU is told.
         mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
-        said = self.gldepth(["PINGUIN_VK_DRIVER=kosmickrisp", *mesa], ["stores"], b"gldepth: stores:",
-                            {"PINGUIN_TEST_VK_CALLS": "1"})
-        self.assertRegex(said, r"gldepth: stores: 300 frames, .*error 0x0\n", said[-3000:])
-        self.assertNotIn("(wrong)", said)
-        reports = re.findall(r"stores, Mpx/s, by next use: .*?; depth loaded [\d.]+, read ([\d.]+), overwritten "
-                             r"([\d.]+); prediction ([^,]+), predicted away ([\d.]+), (\d+) wrong", said)
-        print("\n" + "\n".join(line for line in said.splitlines() if "by next use" in line))
-        self.assertGreaterEqual(len(reports), 2, said[-3000:])
-        self.assertEqual({r[2] for r in reports}, {"on"}, reports)
-        self.assertGreater(sum(float(r[0]) for r in reports), 0, reports)  # the shadow map and the scene's depth
-        self.assertGreater(sum(float(r[3]) for r in reports), 0, reports)  # the depth no one reads
-        self.assertEqual(sum(int(r[4]) for r in reports), 0, reports)
+        # The same with every store kept (PINGUIN_VK_KEEP_DEPTH_STORES): the picture must not differ.
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                said = self.gldepth(["PINGUIN_VK_DRIVER=kosmickrisp", *mesa], ["stores"], b"gldepth: stores:",
+                                    {"PINGUIN_TEST_VK_CALLS": "1",
+                                     **({"PINGUIN_VK_KEEP_DEPTH_STORES": "1"} if keep else {})})
+                print("\n" + "\n".join(line for line in said.splitlines()
+                                        if "by next use" in line or "gldepth: stores:" in line))
+                self.assertRegex(said, r"gldepth: stores: 300 frames, .*error 0x0\n", said[-3000:])
+                self.assertNotIn("(wrong)", said)
+                reports = re.findall(r"stores, Mpx/s, by next use: .*?; depth loaded [\d.]+, read ([\d.]+), "
+                                     r"overwritten ([\d.]+); prediction ([^,]+), predicted away ([\d.]+), (\d+) wrong",
+                                     said)
+                self.assertGreaterEqual(len(reports), 2, said[-3000:])
+                self.assertEqual({r[2] for r in reports}, {"off" if keep else "on"}, reports)
+                self.assertGreater(sum(float(r[0]) for r in reports), 0, reports)  # the shadow map, the scene's depth
+                away = sum(float(r[3]) for r in reports)  # the depth no one reads
+                if keep:
+                    self.assertEqual(away, 0, reports)
+                else:
+                    self.assertGreater(away, 0, reports)
+                self.assertEqual(sum(int(r[4]) for r in reports), 0, reports)
 
     def test_occlusion_queries_count_exactly_as_source_reads_them(self):
         # Source's HDR exposure: a query per brightness bucket each frame, reused once its result is read, polled
