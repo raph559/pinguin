@@ -25,7 +25,8 @@ static inline bool pinguin_mm_in_low(const struct pinguin_proc *p, uint64_t host
 }
 
 // Where memory was given back lately (PINGUIN_SYS_ZEROS): host range [start, end) by process pid (0: the layer), as
-// a munmap (0), a MADV_DONTNEED or MADV_FREE (1), a fixed mapping over it (2), or its file blocks punched out (3).
+// a munmap (0), a MADV_DONTNEED or MADV_FREE (1), a fixed mapping over it (2), or its file blocks punched out (3); and
+// where a guest mmap placed a mapping (4), before which what was given back there was another mapping's.
 void pinguin_mm_note_given(int pid, uint64_t start, uint64_t end, int kind);
 // PINGUIN_SYS_ZEROS for ctx's thread: logs what was given back at the range it read zeros from, and what holds it.
 long pinguin_mm_zeros_asked(struct pinguin_ctx *ctx);

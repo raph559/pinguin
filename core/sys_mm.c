@@ -1498,6 +1498,10 @@ SYS(mmap) {
     }
     if (a5 & 4095) { if (f) pinguin_file_unref(f); return -PINGUIN_EINVAL; }
     int64_t r = pinguin_mm_map(p, a0, a1, (int)a2, flags, host_fd, a5);
+    if (r >= 0) {
+        uint64_t at = pinguin_mm_low_to_host(p, (uint64_t)r);
+        pinguin_mm_note_given(p->pid, at, at + ((a1 + 4095) & ~4095ull), 4);
+    }
     if (pinguin_ipc_trace && f && r != -PINGUIN_EEXIST && a0 < LOW_APERTURE_SIZE && a1 >= (128u << 10) &&
         (flags & PINGUIN_MAP_FIXED_NOREPLACE) && (flags & PINGUIN_MAP_SHARED) &&
         __atomic_fetch_add(&p->ipc_shared, 1, __ATOMIC_RELAXED) < 16)
@@ -1799,14 +1803,15 @@ SYS(madvise) {
 // rounded to a 16 KiB host page over a neighbour's live 4 KiB, or file blocks punched out under live memory
 // (core/filemem.c). Mesa asks when a texture upload's blocks came all zero (tools/mesa/patches/0028): Tomb Raider
 // showed black walls on the iPhone, and 52 of its 11656 DXT1 uploads came all zero (build 372). The last GIVEN_RING
-// give-backs are kept, host ranges and when.
-#define GIVEN_RING 2048
+// give-backs are kept, host ranges and when, and the guest's mmaps: what was given back before the mapping that holds
+// the range now was placed belonged to an earlier mapping (a program's startup unmapping at the same address).
+#define GIVEN_RING 4096
 struct given_back { uint64_t start, end, ns; int pid, kind; };
 static struct given_back given[GIVEN_RING];
 static uint64_t given_count;
 static pthread_mutex_t given_lock = PTHREAD_MUTEX_INITIALIZER;
 static const char *const given_names[] = {"munmap", "madvise", "a fixed mapping over it",
-                                          "its file blocks punched out"};
+                                          "its file blocks punched out", "mapped"};
 
 static uint64_t given_now(void) {
     struct timespec t;
@@ -1835,15 +1840,22 @@ long pinguin_mm_zeros_asked(pinguin_ctx *ctx) {
     pthread_mutex_lock(&given_lock);
     uint64_t kept = given_count < GIVEN_RING ? given_count : GIVEN_RING;
     double span = kept ? (double)(now - given[(given_count - kept) % GIVEN_RING].ns) / 1e9 : 0;
+    double mapped = -1;  // when the mapping there now was placed, as far as the ring goes
     for (uint64_t k = 0; k < kept && found < 4; k++) {
         const struct given_back *g = &given[(given_count - 1 - k) % GIVEN_RING];
         if (g->end <= lo || g->start >= hi) continue;
+        if (g->kind == 4) {
+            mapped = (double)(now - g->ns) / 1e9;
+            break;
+        }
         found++;
         at += (size_t)snprintf(seen + at, sizeof(seen) - at, "%s%s of 0x%llx-0x%llx by pid %d %.3f s ago",
                                found > 1 ? ", " : "", given_names[g->kind], (unsigned long long)g->start,
                                (unsigned long long)g->end, g->pid, (double)(now - g->ns) / 1e9);
         if (at >= sizeof(seen)) break;
     }
+    char since[64] = "";
+    if (mapped >= 0) snprintf(since, sizeof(since), ", since it was mapped %.3f s ago", mapped);
     pthread_mutex_unlock(&given_lock);
     char held[160] = "nothing of the process's";
     pthread_mutex_lock(&p->lock);
@@ -1858,11 +1870,12 @@ long pinguin_mm_zeros_asked(pinguin_ctx *ctx) {
     }
     pthread_mutex_unlock(&p->lock);
     pinguin_log(p, "guest memory: pid %d read zeros at 0x%llx (0x%llx here), %llu bytes, for a %llux%llu level %llu "
-                "upload, in %s%s; %s%s (the last %llu give-backs, %.1f s)", p->pid, (unsigned long long)guest,
+                "upload, in %s%s; %s%s%s (the last %llu give-backs and mappings, %.1f s)",
+                p->pid, (unsigned long long)guest,
                 (unsigned long long)lo, (unsigned long long)len, (unsigned long long)(what & 0xffff),
                 (unsigned long long)((what >> 16) & 0xffff), (unsigned long long)(what >> 32), held,
                 pinguin_filemem_backs(lo, len) ? ", kept in the file" : "", found ? "given back there: " : "",
-                found ? seen : "nothing given back there", (unsigned long long)kept, span);
+                found ? seen : "nothing given back there", since, (unsigned long long)kept, span);
     return 0;
 }
 

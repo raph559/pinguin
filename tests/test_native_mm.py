@@ -59,7 +59,8 @@ class MemoryTests(unittest.TestCase):
                 self.assertEqual(result.stdout.count(b": yes"), 5, said[-3000:])
                 self.assertIn("pagekeep: done: correct", said, said[-3000:])
                 self.assertRegex(said, r"read zeros at 0x[0-9a-f]+ .*4096 bytes, for a 64x64 level 0 upload, in a "
-                                       r"private anonymous mapping .*given back there: .*madvise of ", said[-3000:])
+                                       r"private anonymous mapping .*given back there: .*madvise of .*, since it was "
+                                       r"mapped [\d.]+ s ago", said[-3000:])
 
     def test_a_shared_read_mapping_at_a_small_page_offset(self):
         # Java maps the end of a .jar shared and read-only at a 4 KiB offset; iOS has 16 KiB pages.
