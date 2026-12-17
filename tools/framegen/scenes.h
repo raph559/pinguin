@@ -1018,10 +1018,12 @@ inline Scene makeScene(const std::string &name) {
         b.object(Builder::still({}), {Builder::quad(v3(-8, 0, -2), v3(0, 0, 12), v3(16, 0, 0), paving),
                                       Builder::box(v3(-8, 0, 7), v3(8, 6, 8), brick)});
         struct Ball { V3 at, velocity; float radius; int material; };
+        // The second crosses the see-through map at the top right (frames 4 to 12), the last the crosshair at frame 5,
+        // a frame made: what is found moving must not take the HUD's place.
         const Ball balls[] = {{v3(-2.4f, 1.2f, 4.0f), v3(0.40f, 0.0f, 0.0f), 0.20f, red},
-                              {v3(-2.0f, 2.6f, 4.0f), v3(0.20f, -0.02f, 0.0f), 0.10f, white},
+                              {v3(2.6f, 3.6f, 4.0f), v3(0.20f, 0.0f, 0.0f), 0.10f, white},
                               {v3(-1.8f, 2.0f, 4.0f), v3(0.12f, 0.01f, 0.0f), 0.06f, white},
-                              {v3(-1.5f, 1.6f, 3.5f), v3(0.09f, -0.02f, 0.0f), 0.03f, blue}};
+                              {v3(-0.45f, 1.6f, 3.5f), v3(0.09f, 0.0f, 0.0f), 0.03f, blue}};
         for (const Ball &ball : balls) {
             Motion m = Builder::still(ball.at);
             m.velocity = ball.velocity;

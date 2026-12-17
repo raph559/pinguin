@@ -300,6 +300,15 @@ inline uint atomic_fetch_max_explicit(atomic_uint *a, uint v, memory_order_value
     while (old < v && !a->v.compare_exchange_weak(old, v, std::memory_order_relaxed)) {}
     return old;
 }
+inline uint atomic_fetch_min_explicit(atomic_uint *a, uint v, memory_order_value) {
+    uint old = a->v.load(std::memory_order_relaxed);
+    while (old > v && !a->v.compare_exchange_weak(old, v, std::memory_order_relaxed)) {}
+    return old;
+}
+inline uint atomic_fetch_or_explicit(atomic_uint *a, uint v, memory_order_value) {
+    return a->v.fetch_or(v, std::memory_order_relaxed);
+}
+inline uint atomic_load_explicit(const atomic_uint *a, memory_order_value) { return a->v.load(std::memory_order_relaxed); }
 
 // One threadgroup at a time runs as host threads; these wait for all of them. The wait sleeps (std::barrier spins first,
 // and 64 threads spinning at each barrier took every core of the PC).

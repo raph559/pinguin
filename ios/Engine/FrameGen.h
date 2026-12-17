@@ -41,10 +41,11 @@ typedef struct {
     double lit;     // how much the lighting pass applied (0 to 1): the light changed between the two frames
     double camera;  // with the game's depth: how sure the camera's motion fitted from it is (0 to 1; used from 0.5)
     double cameraShare;  // and the share of the picture that took it
+    double forward;      // the share of the picture's blocks searched forward (forwardFind: changed, unexplained)
 } FrameGenTotals;
 
 // The size of the buffer the totals are added up in (lastTotals).
-enum { FrameGenTotalsBytes = 48 };
+enum { FrameGenTotalsBytes = 80 };
 
 @interface FrameGenerator : NSObject
 // Compiles the generator's shaders; nil with the reason when they do not build on this device.
@@ -63,6 +64,9 @@ enum { FrameGenTotalsBytes = 48 };
 // Why depth is not used on this device (its shaders did not build), nil when it can be: frames copied with their depth
 // (copyFrame:...depth:) then guide which frame shows what, where one thing hides another.
 @property(nonatomic, readonly, nullable) NSString *depthFallback;
+// Why the forward search is not used on this device (its shaders did not build), nil when it is: small things that
+// move further than their size over what stays the same (a ball, a projectile) are searched from what changed.
+@property(nonatomic, readonly, nullable) NSString *forwardFallback;
 // What the votes on which way up the game's depth goes have decided since last asked, as a line for the log (the
 // presenter thread, after copyFrame); nil when nothing new.
 - (nullable NSString *)takeDepthWayNote;

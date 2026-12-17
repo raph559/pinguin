@@ -42,10 +42,11 @@ class MetalCompileTests(unittest.TestCase):
             subprocess.run([sys.executable, str(TOOL / "prep.py"), "--metal", str(SOURCE),
                             str(Path(directory) / "framegen.metal")], check=True)
             # The variants the app tries in turn (FrameGenerator's generatorWithDevice:error:).
-            for light, depth in ((1, 1), (1, 0), (0, 0)):
-                with self.subTest(FG_LIGHT=light, FG_DEPTH=depth):
+            for light, depth, forward in ((1, 1, 1), (1, 1, 0), (1, 0, 0), (0, 0, 0)):
+                with self.subTest(FG_LIGHT=light, FG_DEPTH=depth, FG_FORWARD=forward):
                     result = subprocess.run([METAL, "-target", "air64-apple-ios15.0", f"-DFG_LIGHT={light}",
-                                             f"-DFG_DEPTH={depth}", "-c", "framegen.metal", "-o", "framegen.air"],
+                                             f"-DFG_DEPTH={depth}", f"-DFG_FORWARD={forward}", "-c", "framegen.metal",
+                                             "-o", "framegen.air"],
                                             cwd=directory, capture_output=True, text=True, timeout=300)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertNotIn("error:", result.stderr)
@@ -66,9 +67,10 @@ def run_fgcpu(arguments, timeout=1800):
 
 
 def build(directory, light):
-    # With the lighting pass and depth (what the app compiles first), or without either (its last fallback).
+    # With the lighting pass, depth and the forward search (what the app compiles first), or without any (its last
+    # fallback).
     name = f"fgcpu-{light}"
-    subprocess.run([sys.executable, str(TOOL / "prep.py"), *([] if light else ["--no-light", "--no-depth"]), str(SOURCE),
+    subprocess.run([sys.executable, str(TOOL / "prep.py"), *([] if light else ["--no-light", "--no-depth", "--no-forward"]), str(SOURCE),
                     str(directory / "framegen.inc")], check=True)
     subprocess.run([CXX, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unknown-attributes",
                     "-Wno-gnu-anonymous-struct", "-Wno-nested-anon-types", "-I", str(directory), "-I", str(TOOL),

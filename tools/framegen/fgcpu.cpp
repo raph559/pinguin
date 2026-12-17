@@ -39,6 +39,11 @@ using namespace msl;
 #else
 #define DEPTH(...)
 #endif
+#if FG_FORWARD
+#define FORWARD(...) __VA_ARGS__,
+#else
+#define FORWARD(...)
+#endif
 
 // Host threads for a grid and for drawing the bench's scenes: 2, or FGCPU_THREADS (the PC is shared with other work).
 static unsigned workers() {
@@ -82,6 +87,9 @@ template <class F> static void groups(unsigned gx, unsigned gy, unsigned tx, uns
 enum Setting { Quality = 0, S199 = 1, S201 = 2, Balanced = 3, Performance = 4 };
 enum Stage { Coarse = 1, Fine = 2, Refine = 4, SelectStage = 8, ComposeStage = 16, All = 31 };
 static const float CutCost = 0.12f, HoldCost = 0.026f, FarCost = 0.010f, VerifyCost = 0.035f, HoldFrames = 3;
+// As the app's (FrameGen.m): the forward search's match, keep, reach and blocks a pair.
+[[maybe_unused]] static const float ForwardMatch = 0.04f, ForwardKeep = 0.03f, ForwardRatio = 0.5f;
+[[maybe_unused]] static const int ForwardRadius = 64, ForwardCap = 256;
 static unsigned fieldCell(Setting s) { return s == Balanced || s == Performance ? 16 : 8; }
 
 static Search levelParams(int level, float cell, float priorCell, float pastCell) {
@@ -99,7 +107,7 @@ static Search levelParams(int level, float cell, float priorCell, float pastCell
     return p;
 }
 
-struct Totals { double cost, motion, far, peak, lit, camera, cameraShare; bool cut, held; };
+struct Totals { double cost, motion, far, peak, lit, camera, cameraShare, forward; bool cut, held; };
 
 struct Gen {
     Setting setting = Quality;
@@ -109,6 +117,9 @@ struct Gen {
         change, lit;
     unsigned pairs = 0, mixed = 0;
     Texture depth[2], noDepth;  // each frame's depth (depthPrep), and what is bound without it
+    Texture changed;                            // changedBlocks: a block of 4 x 4 feature pixels
+    std::vector<atomic_uint> found, sides;      // forwardFind: a word a feature pixel
+    std::vector<uint> kept;                     // forwardFind: a word a block, for forwardSpread
 #if FG_DEPTH
     DepthCamera depthCamera{};
     CameraPoint points[32 * 24];
@@ -122,7 +133,7 @@ struct Gen {
     CameraModel camera{}, cameraZero{};
     int latest = 0, count = 0, past = -1, final_ = 0, coarseOut = 0, scratch[2] = {0, 0}, heldIndex = 0;
     bool heldValid = false, featDirty[2] = {false, false};
-    atomic_uint totals[4][12];
+    atomic_uint totals[4][20];
     unsigned totalsIndex = 0, encodes = 0;
 
     void reset() {
@@ -157,10 +168,17 @@ struct Gen {
         lit = Texture(1, 1, Format::RG16F);
         for (int slot = 0; slot < 2; slot++) depth[slot] = Texture(width, height, Format::R16F), hasDepth[slot] = false;
         noDepth = Texture(1, 1, Format::R16F);
+        {
+            int fw = feat[0][0].w, fh = feat[0][0].h;
+            changed = Texture((fw + 3) / 4, (fh + 3) / 4, Format::R16F);
+            found = std::vector<atomic_uint>(size_t(fw) * fh);
+            sides = std::vector<atomic_uint>(size_t(fw) * fh);
+            kept = std::vector<uint>(size_t(changed.w) * changed.h);
+        }
         cell = fieldCell(setting);
         for (int i = 0; i < 3; i++) fields[i] = Texture((width + cell - 1) / cell, (height + cell - 1) / cell, Format::RG16F);
         past = -1;
-        selected = Texture((width + 1) / 2, (height + 1) / 2, Format::RG16F);
+        selected = Texture((width + 1) / 2, (height + 1) / 2, Format::RGBA16F);
         output = Texture(width, height, Format::BGRA8);
         W = width;
         H = height;
@@ -253,9 +271,10 @@ struct Gen {
         float cellf = float(cell);
         if (stages & Coarse) {
             totalsIndex = encodes++ % 4;
-            for (int i = 0; i < 12; i++) totals[totalsIndex][i].v.store(0);
+            for (int i = 0; i < 20; i++) totals[totalsIndex][i].v.store(0);
             totals[totalsIndex][4].v.store(coarse_[0].w * coarse_[0].h);
             totals[totalsIndex][5].v.store(hold);
+            totals[totalsIndex][12].v.store(uint(changed.w * changed.h));
         }
         if (featDirty[a]) encodeFeatures(a);
         if (featDirty[b]) encodeFeatures(b);
@@ -357,12 +376,33 @@ struct Gen {
                 cameraFresh = 0;
             }
 #endif
-            Select p = {cellf, 0, 0.002f, sharp, 0.75f, !heldValid, 0.004f, HoldFrames, flat, verify, useDepth};
+#if FG_FORWARD
+            if (sharp) {
+                // FGCPU_FORWARD_MATCH and FGCPU_FORWARD_RATIO try other thresholds than the app's.
+                Forward f{getenv("FGCPU_FORWARD_MATCH") ? float(atof(getenv("FGCPU_FORWARD_MATCH"))) : ForwardMatch, ForwardRadius,
+                          ForwardCap, 0, getenv("FGCPU_FORWARD_SIDES") ? atoi(getenv("FGCPU_FORWARD_SIDES")) : 1, cellf,
+                          getenv("FGCPU_FORWARD_RATIO") ? float(atof(getenv("FGCPU_FORWARD_RATIO"))) : ForwardRatio};
+                Texture *ra = raw(a, 0), *rb = raw(b, 0), *ch = &changed, *fa = &feat[a][0], *fb = &feat[b][0],
+                        *fl = &fields[final_];
+                uint *fo = reinterpret_cast<uint *>(found.data()), *si = reinterpret_cast<uint *>(sides.data());
+                atomic_uint *tt = totals[totalsIndex];
+                grid(ch->w, ch->h, [&](uint2 gid) { changedBlocks(ra, rb, ch, fl, fo, si, f, tt, gid); });
+                uint *kp = kept.data();
+                grid(ch->w, ch->h, [&](uint2 gid) {
+                    forwardFind(fa, fb, ch, ra, rb, found.data(), sides.data(), totals[totalsIndex], f, kp, fl, gid);
+                });
+                grid(ch->w, ch->h, [&](uint2 gid) { forwardSpread(fa, fb, ch, ra, rb, found.data(), sides.data(), kp, f, gid); });
+            }
+#endif
+            Select p = {cellf, 0, 0.002f, sharp, 0.75f, !heldValid, 0.004f, HoldFrames, flat, verify, useDepth, ForwardKeep};
+            [[maybe_unused]] const uint *fo = reinterpret_cast<const uint *>(found.data()),
+                                       *si = reinterpret_cast<const uint *>(sides.data());
             Texture *fa = &feat[a][0], *fb = &feat[b][0], *fl = &fields[final_], *hb = &held[heldIndex],
                     *ho = &held[heldIndex ^ 1];
             [[maybe_unused]] Texture *ra = raw(a, 0), *rb = raw(b, 0), *da = depthOf(a);
             grid(selected.w, selected.h, [&](uint2 gid) {
-                choose(fa, fb, fl, &selected, hb, ho, LIGHT(ra, rb) DEPTH(da, depthCamera, totals[totalsIndex]) p, gid);
+                choose(fa, fb, fl, &selected, hb, ho, LIGHT(ra, rb) DEPTH(da, depthCamera, totals[totalsIndex]) FORWARD(fo, si) p,
+                       gid);
             });
             if (sharp) {
                 int fresh = !heldValid;
@@ -382,8 +422,8 @@ struct Gen {
         }
     }
     Totals lastTotals() {
-        uint v[12];
-        for (int i = 0; i < 12; i++) v[i] = totals[totalsIndex][i].v.load();
+        uint v[20];
+        for (int i = 0; i < 20; i++) v[i] = totals[totalsIndex][i].v.load();
         Totals r{};
         if (!v[2]) return r;
         r.cost = v[0] / 1024.0 / v[2];
@@ -395,6 +435,7 @@ struct Gen {
         r.lit = v[6] / 1024.0;
         r.camera = v[8] / 1024.0;
         r.cameraShare = v[10] ? double(v[9]) / v[10] : 0;
+        r.forward = v[12] ? double(v[11]) / v[12] : 0;
         return r;
     }
 };
@@ -593,6 +634,7 @@ struct Score {
     double cameraOff = 0, cameraCount = 0;  // the camera's motion from depth against the truth, on what stands still
     double cameraShare = 0;  // the share of the picture that took the camera's motion (FrameGenTotals cameraShare)
     int way[3] = {0, 0, 0};  // scenes whose depth was read with no answer (as said), as given, turned over (depthWay)
+    double forward = 0;      // the share of the blocks searched forward (forwardFind), summed over the frames made
     int frames = 0, held = 0, cut = 0;
     void add(const Score &o) {
         for (int r = 0; r < Regions; r++)
@@ -601,6 +643,7 @@ struct Score {
         pixels += o.pixels, motion += o.motion, motionFar += o.motionFar, motionCount += o.motionCount, light += o.light,
         camera += o.camera, cameraOff += o.cameraOff, cameraCount += o.cameraCount, cameraShare += o.cameraShare;
         for (int i = 0; i < 3; i++) way[i] += o.way[i];
+        forward += o.forward;
         frames += o.frames, held += o.held, cut += o.cut;
     }
 };
@@ -717,6 +760,7 @@ static void printScore(const char *scene, const char *setting, const Score &s, d
     printf(", camera from depth on %.0f%% (its motion on %.0f%% of the picture), off by %.2f px on what stands still",
            100.0 * s.camera / std::max(s.frames, 1), 100.0 * s.cameraShare / std::max(s.frames, 1),
            s.cameraOff / std::max(s.cameraCount, 1.0));
+    printf(", %.1f%% of the blocks searched forward", 100.0 * s.forward / std::max(s.frames, 1));
     if (s.way[0] + s.way[1] + s.way[2])
         printf(", depth read as given in %d, turned over in %d, as said for want of an answer in %d", s.way[1], s.way[2],
                s.way[0]);
@@ -764,6 +808,7 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
     if (depthGiven.far > scene.nearZ) scene.farZ = depthGiven.far;
     bench::Renderer r(scene, w, h);
     r.threads = workers();
+    const int trueMoving = getenv("FGCPU_TRUE_MOVING") ? atoi(getenv("FGCPU_TRUE_MOVING")) : 0;
     Gen *gen = new Gen;
     gen->setting = setting;
     gen->wide = wide;
@@ -787,14 +832,45 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         renderS += now() - t0;
         t0 = now();
         add(next);
-        gen->encode(All, 0.5f);
+        if (trueMoving) {
+            // FGCPU_TRUE_MOVING: what moves by itself gets its true motion in the field compose takes (1), flagged as
+            // found forward too (2): what a forward search could give at best.
+            gen->encode(All & ~ComposeStage, 0.5f);
+            Texture &sel = gen->selected;
+            for (int y = 0; y < sel.h; y++)
+                for (int x = 0; x < sel.w; x++) {
+                    size_t i = size_t(std::min(2 * y + 1, h - 1)) * w + size_t(std::min(2 * x + 1, w - 1)), c = (size_t(y) * sel.w + x) * 4;
+                    if (!(mid.flags[i] & bench::Moving) || truth.seen[i] != 3) continue;
+                    sel.px[c] = 0.5f * (truth.cx[i] - truth.ax[i]);
+                    sel.px[c + 1] = 0.5f * (truth.cy[i] - truth.ay[i]);
+                    sel.px[c + 2] = trueMoving == 2 ? 1.0f : 0.0f;
+                }
+            gen->encode(ComposeStage, 0.5f);
+        } else {
+            gen->encode(All, 0.5f);
+        }
         generateS += now() - t0;
         int made = (k + 1) / 2;
         if (made >= warm) {
             std::vector<uint16_t> in = regionsOf(mid, truth);
             Score s = scoreFrame(gen->output, gen->selected, prev, mid, next, truth, in);
             Totals t = gen->lastTotals();
-            s.held = t.held, s.cut = t.cut;
+            s.held = t.held, s.cut = t.cut, s.forward = t.forward;
+            if (getenv("FGCPU_FORWARD_DEBUG")) {
+                // The forward search on this pair: blocks searched and kept, cells where its motion landed, cells
+                // choose took it in (field z 1), and those it marked left (2) or arrived (3).
+                int landed = 0, taken = 0, left = 0, arrived = 0;
+                for (auto &v : gen->found) landed += v.v.load() != 0xffffffffu;
+                const Texture &sel = gen->selected;
+                for (size_t c = 0; c < size_t(sel.w) * sel.h; c++) {
+                    int code = int(sel.px[c * 4 + 2] + 0.5f);
+                    taken += code == 1, left += code == 2, arrived += code == 3;
+                }
+                fprintf(stderr, "%s %d: forward searched %u, kept %u (not: match %u, ratio %u), landed on %d cells, taken on %d, "
+                        "left %d, arrived %d\n", name.c_str(), k, gen->totals[gen->totalsIndex][11].v.load(),
+                        gen->totals[gen->totalsIndex][13].v.load(), gen->totals[gen->totalsIndex][14].v.load(),
+                        gen->totals[gen->totalsIndex][15].v.load(), landed, taken, left, arrived);
+            }
             if (FG_LIGHT) s.light = gen->lit.px[0];
 #if FG_DEPTH
             DepthCamera &m = gen->depthCamera;

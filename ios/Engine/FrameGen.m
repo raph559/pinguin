@@ -882,6 +882,7 @@ static NSString *const FrameGenSource =
      "    float flat;\n"
      "    float verify;\n"
      "    int depth;        // both frames' depths are bound (FG_DEPTH)\n"
+     "    float forward;    // the match a motion found forward must keep where it lands (FG_FORWARD)\n"
      "};\n"
      "\n"
      "#if FG_DEPTH\n"
@@ -1246,6 +1247,199 @@ static NSString *const FrameGenSource =
      "}\n"
      "#endif\n"
      "\n"
+     "#if FG_FORWARD\n"
+     "// Small things that move further than their size over what stays the same (a ball, a projectile, a cursor): halfway,\n"
+     "// both frames show the background where they should be, and the search, centred on the frame made, takes the\n"
+     "// background (d = 0 matches it perfectly) and never finds them. So what changed where it is and the motion found does\n"
+     "// not explain is searched forward, from the earlier frame into the later, and each changed pixel's motion is set down\n"
+     "// halfway (forwardFind) for choose to take.\n"
+     "struct Forward { float match; int radius; int cap; int force; int sides; float cell; float ratio; };\n"
+     "\n"
+     "// The colour moved at a pixel: its luminance or colour by more than 0.03 (noise and dither stay below).\n"
+     "static inline bool movedAt(half4 fa, half4 fb) {\n"
+     "    return abs(fa.r - fb.r) > 0.03h || abs(fa.g - fb.g) > 0.03h || abs(fa.b - fb.b) > 0.03h;\n"
+     "}\n"
+     "\n"
+     "// A pixel's match, at most 0.15: the edge of a thing, half the background around it, matches nothing where it lands.\n"
+     "static inline float pixelCost(half4 x, half4 y) { return min(float(dot(abs(x - y), FeatW)), 0.15f); }\n"
+     "\n"
+     "// Each block of 4 x 4 pixels of the features (8 x 8 of the frame): how many changed where they are (48 when forced).\n"
+     "// Clears the block's found and sides.\n"
+     "kernel void changedBlocks(texture2d<half, access::read> rawA [[texture(0)]],\n"
+     "                          texture2d<half, access::read> rawB [[texture(1)]],\n"
+     "                          texture2d<half, access::write> changed [[texture(2)]],\n"
+     "                          texture2d<half, access::read> field [[texture(3)]],\n"
+     "                          device uint *found [[buffer(0)]],\n"
+     "                          device uint *sides [[buffer(1)]],\n"
+     "                          constant Forward &s [[buffer(2)]],\n"
+     "                          device atomic_uint *totals [[buffer(3)]],\n"
+     "                          uint2 gid [[thread_position_in_grid]]) {\n"
+     "    if (gid.x >= changed.get_width() || gid.y >= changed.get_height()) return;\n"
+     "    uint w = rawA.get_width(), h = rawA.get_height();\n"
+     "    int n = 0;\n"
+     "    for (uint i = 0; i < 16u; i++) {\n"
+     "        uint2 p = gid * 4u + uint2(i & 3u, i >> 2);\n"
+     "        if (p.x >= w || p.y >= h) continue;\n"
+     "        found[p.y * w + p.x] = 0xffffffffu;\n"
+     "        sides[p.y * w + p.x] = 0u;\n"
+     "        n += movedAt(rawA.read(p), rawB.read(p)) ? 1 : 0;\n"
+     "    }\n"
+     "    changed.write(half4(half(s.force != 0 ? 48 : n)), gid);\n"
+     "    // The blocks the motion found moves (2 px or more): the camera moves when they are many (forwardFind).\n"
+     "    uint2 f = min(uint2((float2(gid * 4u) + 2.0f) * 2.0f / s.cell), uint2(field.get_width() - 1, field.get_height() - 1));\n"
+     "    if (length(float2(field.read(f).xy)) >= 2.0f) atomic_fetch_add_explicit(&totals[16], 1u, memory_order_relaxed);\n"
+     "}\n"
+     "\n"
+     "// A block's changed pixels moved by v, cost a pixel: each one's motion set down halfway (found: the best match wins),\n"
+     "// where it was marked left (sides 1: the frame made shows the later frame there), where it lands arrived (sides 2).\n"
+     "static inline void forwardSplat(device atomic_uint *found, device atomic_uint *sides, constant Forward &s, int2 base,\n"
+     "                                int2 size, thread const bool *moved, int2 v, float cost) {\n"
+     "    uint packed = uint(min(cost * 4096.0f, 4095.0f)) << 20 | uint(v.x + 512) << 10 | uint(v.y + 512);\n"
+     "    for (int i = 0; i < 16; i++) {\n"
+     "        if (!moved[i]) continue;\n"
+     "        int2 p = base + int2(i & 3, i >> 2), mid = p + int2(floor(float2(v) * 0.5f + 0.5f)), to = p + v;\n"
+     "        if (all(mid >= 0) && all(mid < size)) atomic_fetch_min_explicit(&found[mid.y * size.x + mid.x], packed, memory_order_relaxed);\n"
+     "        if (s.sides == 0) continue;\n"
+     "        if (all(p < size)) atomic_fetch_or_explicit(&sides[p.y * size.x + p.x], 1u, memory_order_relaxed);\n"
+     "        if (all(to >= 0) && all(to < size)) atomic_fetch_or_explicit(&sides[to.y * size.x + to.x], 2u, memory_order_relaxed);\n"
+     "    }\n"
+     "}\n"
+     "\n"
+     "// Each block that changed (3 of its pixels or more) where the scene around stands still is matched forward, at most\n"
+     "// s.cap a pair: its changed pixels, as the earlier frame shows them,\n"
+     "// against the later frame moved by v, every second v within s.radius whose destination changed too, then the best one's\n"
+     "// neighbours. Kept when it matches well (s.match a pixel), far better than staying (half the cost) and clearly better\n"
+     "// than the best v not next to it (half of it), a repeating texture's other places:\n"
+     "// each changed pixel's motion is set down halfway (found, the best match winning), what was there in the earlier frame\n"
+     "// is marked left (sides 1: the frame made shows the later frame there) and where it lands arrived (sides 2: the\n"
+     "// earlier). totals[11] counts the blocks searched.\n"
+     "kernel void forwardFind(texture2d<half, access::read> a [[texture(0)]],\n"
+     "                        texture2d<half, access::read> b [[texture(1)]],\n"
+     "                        texture2d<half, access::read> changed [[texture(2)]],\n"
+     "                        texture2d<half, access::read> rawA [[texture(3)]],\n"
+     "                        texture2d<half, access::read> rawB [[texture(4)]],\n"
+     "                        device atomic_uint *found [[buffer(0)]],\n"
+     "                        device atomic_uint *sides [[buffer(1)]],\n"
+     "                        device atomic_uint *totals [[buffer(2)]],\n"
+     "                        constant Forward &s [[buffer(3)]],\n"
+     "                        device uint *kept_ [[buffer(4)]],\n"
+     "                        texture2d<half, access::read> field [[texture(5)]],\n"
+     "                        uint2 gid [[thread_position_in_grid]]) {\n"
+     "    int2 blocks = int2(changed.get_width(), changed.get_height());\n"
+     "    if (int(gid.x) >= blocks.x || int(gid.y) >= blocks.y) return;\n"
+     "    kept_[gid.y * uint(blocks.x) + gid.x] = 0xffffffffu;  // not searched\n"
+     "    // Only while the camera stands still (the motion found moves under a quarter of the blocks): what moves under a\n"
+     "    // HUD with the scene looks still to every test here, and would be drawn over it.\n"
+     "    if (s.force == 0 && 4u * atomic_load_explicit(&totals[16], memory_order_relaxed) >\n"
+     "                            atomic_load_explicit(&totals[12], memory_order_relaxed)) return;\n"
+     "    if (float(changed.read(gid).r) < 3.0f) return;\n"
+     "    // Around it the scene stands still: the motion found is under 2 px in most of the 7 x 7 blocks around (a camera\n"
+     "    // that moves, and the scene under a HUD, are left to the search).\n"
+     "    int moving = 0;\n"
+     "    uint2 fieldLast = uint2(field.get_width() - 1, field.get_height() - 1);\n"
+     "    for (int y = -3; y <= 3; y++)\n"
+     "        for (int x = -3; x <= 3; x++) {\n"
+     "            int2 q = clamp(int2(gid) + int2(x, y), int2(0), blocks - 1);\n"
+     "            uint2 f = min(uint2((float2(q * 4) + 2.0f) * 2.0f / s.cell), fieldLast);\n"
+     "            moving += length(float2(field.read(f).xy)) >= 2.0f ? 1 : 0;\n"
+     "        }\n"
+     "    if (s.force == 0 && moving > 24) return;\n"
+     "    if (atomic_fetch_add_explicit(&totals[11], 1u, memory_order_relaxed) >= uint(s.cap)) return;\n"
+     "    kept_[gid.y * uint(blocks.x) + gid.x] = 0xfffffffeu;  // searched, nothing kept (yet)\n"
+     "    int2 size = int2(a.get_width(), a.get_height()), base = int2(gid) * 4;\n"
+     "    half4 pa[16];\n"
+     "    bool moved[16];\n"
+     "    int n = 0;\n"
+     "    float stay = 0.0f;\n"
+     "    for (int i = 0; i < 16; i++) {\n"
+     "        int2 p = min(base + int2(i & 3, i >> 2), size - 1);\n"
+     "        pa[i] = a.read(uint2(p));\n"
+     "        moved[i] = s.force != 0 || movedAt(rawA.read(uint2(p)), rawB.read(uint2(p)));\n"
+     "        if (moved[i]) n++, stay += pixelCost(pa[i], b.read(uint2(p)));\n"
+     "    }\n"
+     "    if (n < 3) {\n"
+     "        kept_[gid.y * uint(blocks.x) + gid.x] = 0xffffffffu;\n"
+     "        return;\n"
+     "    }\n"
+     "    float best = 1e30f, other = 1e30f;  // the best v, and the best not next to it\n"
+     "    int2 bestV = int2(0);\n"
+     "    for (int pass = 0; pass < 2; pass++) {\n"
+     "        if (pass == 1 && best >= 1e29f) break;  // nothing to refine\n"
+     "        int step = pass == 0 ? 2 : 1, reach = pass == 0 ? s.radius : 1;\n"
+     "        int2 around = pass == 0 ? int2(0) : bestV;\n"
+     "        for (int vy = -reach; vy <= reach; vy += step)\n"
+     "            for (int vx = -reach; vx <= reach; vx += step) {\n"
+     "                int2 v = around + int2(vx, vy);\n"
+     "                if ((v.x == 0 && v.y == 0) || (pass == 1 && vx == 0 && vy == 0)) continue;\n"
+     "                int2 to = (base + 2 + v) / 4;\n"
+     "                if (any(base + v < 0) || any(base + 3 + v >= size) || any(to >= blocks)) continue;\n"
+     "                if (pass == 0 && float(changed.read(uint2(to)).r) < 3.0f) continue;\n"
+     "                float cost = 0.0f;\n"
+     "                for (int i = 0; i < 16 && cost < max(best, other); i++)\n"
+     "                    if (moved[i]) cost += pixelCost(pa[i], b.read(uint2(base + int2(i & 3, i >> 2) + v)));\n"
+     "                if (cost < best) {\n"
+     "                    if (pass == 0 && any(abs(v - bestV) > 2)) other = best;\n"
+     "                    best = cost, bestV = v;\n"
+     "                } else if (pass == 0 && cost < other && any(abs(v - bestV) > 2)) {\n"
+     "                    other = cost;\n"
+     "                }\n"
+     "            }\n"
+     "    }\n"
+     "    bool kept = best <= s.match * float(n) && best <= 0.5f * stay && best <= s.ratio * other;\n"
+     "    // Why not (totals 14: the match, 15: a place as good not next to it).\n"
+     "    if (best > s.match * float(n)) atomic_fetch_add_explicit(&totals[14], 1u, memory_order_relaxed);\n"
+     "    else if (best > s.ratio * other) atomic_fetch_add_explicit(&totals[15], 1u, memory_order_relaxed);\n"
+     "    kept_[gid.y * uint(blocks.x) + gid.x] = kept ? uint(bestV.x + 512) << 10 | uint(bestV.y + 512) : 0xfffffffeu;\n"
+     "    if (!kept) return;\n"
+     "    atomic_fetch_add_explicit(&totals[13], 1u, memory_order_relaxed);\n"
+     "    forwardSplat(found, sides, s, base, size, moved, bestV, best / float(n));\n"
+     "}\n"
+     "\n"
+     "// A block forwardFind searched but could not tell (a flat colour matches many places: the inside of a ball) takes the\n"
+     "// motion a block up to 2 blocks away kept, when it matches well and far better than staying.\n"
+     "kernel void forwardSpread(texture2d<half, access::read> a [[texture(0)]],\n"
+     "                          texture2d<half, access::read> b [[texture(1)]],\n"
+     "                          texture2d<half, access::read> changed [[texture(2)]],\n"
+     "                          texture2d<half, access::read> rawA [[texture(3)]],\n"
+     "                          texture2d<half, access::read> rawB [[texture(4)]],\n"
+     "                          device atomic_uint *found [[buffer(0)]],\n"
+     "                          device atomic_uint *sides [[buffer(1)]],\n"
+     "                          device const uint *kept_ [[buffer(4)]],\n"
+     "                          constant Forward &s [[buffer(3)]],\n"
+     "                          uint2 gid [[thread_position_in_grid]]) {\n"
+     "    int2 blocks = int2(changed.get_width(), changed.get_height());\n"
+     "    if (int(gid.x) >= blocks.x || int(gid.y) >= blocks.y) return;\n"
+     "    if (kept_[gid.y * uint(blocks.x) + gid.x] != 0xfffffffeu) return;  // searched and not kept\n"
+     "    int2 size = int2(a.get_width(), a.get_height()), base = int2(gid) * 4;\n"
+     "    half4 pa[16];\n"
+     "    bool moved[16];\n"
+     "    int n = 0;\n"
+     "    float stay = 0.0f;\n"
+     "    for (int i = 0; i < 16; i++) {\n"
+     "        int2 p = min(base + int2(i & 3, i >> 2), size - 1);\n"
+     "        pa[i] = a.read(uint2(p));\n"
+     "        moved[i] = movedAt(rawA.read(uint2(p)), rawB.read(uint2(p)));\n"
+     "        if (moved[i]) n++, stay += pixelCost(pa[i], b.read(uint2(p)));\n"
+     "    }\n"
+     "    float best = 1e30f;\n"
+     "    int2 bestV = int2(0);\n"
+     "    for (int k = 0; k < 25; k++) {\n"
+     "        int2 q = int2(gid) + int2(k % 5 - 2, k / 5 - 2);\n"
+     "        if (k == 12 || any(q < 0) || any(q >= blocks)) continue;\n"
+     "        uint v = kept_[q.y * blocks.x + q.x];\n"
+     "        if (v >= 0xfffffffeu) continue;\n"
+     "        int2 m = int2(int((v >> 10) & 1023u) - 512, int(v & 1023u) - 512);\n"
+     "        if (any(base + m < 0) || any(base + 3 + m >= size)) continue;\n"
+     "        float cost = 0.0f;\n"
+     "        for (int i = 0; i < 16; i++)\n"
+     "            if (moved[i]) cost += pixelCost(pa[i], b.read(uint2(base + int2(i & 3, i >> 2) + m)));\n"
+     "        if (cost < best) best = cost, bestV = m;\n"
+     "    }\n"
+     "    if (n < 3 || best > s.match * float(n) || best > 0.5f * stay) return;\n"
+     "    forwardSplat(found, sides, s, base, size, moved, bestV, best / float(n));\n"
+     "}\n"
+     "#endif\n"
+     "\n"
      "kernel void choose(texture2d<half, access::sample> a [[texture(0)]],\n"
      "                   texture2d<half, access::sample> b [[texture(1)]],\n"
      "                   texture2d<half, access::read> field [[texture(2)]],\n"
@@ -1260,6 +1454,10 @@ static NSString *const FrameGenSource =
      "                   texture2d<half, access::read> depthA [[texture(8)]],\n"
      "                   constant DepthCamera &camera [[buffer(1)]],\n"
      "                   device atomic_uint *totals [[buffer(2)]],\n"
+     "#endif\n"
+     "#if FG_FORWARD\n"
+     "                   device const uint *found [[buffer(3)]],\n"
+     "                   device const uint *sides [[buffer(4)]],\n"
      "#endif\n"
      "                   constant Select &s [[buffer(0)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
@@ -1296,10 +1494,50 @@ static NSString *const FrameGenSource =
      "    bool same = (abs(fa.r - fb.r) < half(s.unchanged)) && (abs(fa.g - fb.g) < 0.005h) && (abs(fa.b - fb.b) < 0.005h);\n"
      "    half count = same ? min((s.fresh != 0 ? 0.0h : heldBefore.read(gid).r) + 1.0h, 15.0h) : 0.0h;\n"
      "    held.write(half4(count), gid);\n"
+     "#if FG_FORWARD\n"
+     "    // What was found forward lands here: taken where it matches as found, before the held map (the background it\n"
+     "    // crosses stays the same) and over the motion found. Compose sees it by z 1 and keeps its own shortcuts off.\n"
+     "    uint cellIndex = gid.y * uint(size.x) + gid.x, landed = found[cellIndex], side = sides[cellIndex];\n"
+     "    if (landed != 0xffffffffu) {\n"
+     "        float2 dF = float2(float(int((landed >> 10) & 1023u) - 512), float(int(landed & 1023u) - 512));\n"
+     "        float cF = matchCross(a, b, centre, dF * 0.5f);\n"
+     "        // Over what stayed the same (a wall behind a ball) compose's shortcuts for what stays the same are off there\n"
+     "        // (z 1). Over what changed, where it matches better than the motion found, with the shortcuts on: a pixel of the\n"
+     "        // HUD in a block something moves under stays held.\n"
+     "        // Where all around stayed the same too (a still scene; the forward search runs only while the camera stands\n"
+     "        // still): not a HUD's edge over what moves.\n"
+     "        bool calm = true;\n"
+     "        int2 last2 = int2(size) - 1;\n"
+     "        for (int k = 0; k < 9 && calm && same; k++) {\n"
+     "            if (k == 4) continue;\n"
+     "            uint2 q = uint2(clamp(int2(gid) + int2(k % 3 - 1, k / 3 - 1), int2(0), last2));\n"
+     "#if FG_LIGHT\n"
+     "            half3 qa = rawA.read(q).rgb, qb = rawB.read(q).rgb;\n"
+     "#else\n"
+     "            half3 qa = a.read(q).rgb, qb = b.read(q).rgb;\n"
+     "#endif\n"
+     "            calm = all(abs(qa - qb) < half3(half(s.unchanged), 0.005h, 0.005h));\n"
+     "        }\n"
+     "        if (cF < s.forward && same && calm) {\n"
+     "            dest.write(half4(half2(dF), 1.0h, 0.0h), gid);\n"
+     "            return;\n"
+     "        }\n"
+     "        if (cF < s.forward && !same && cF < matchCross(a, b, centre, mixed * 0.5f)) {\n"
+     "            dest.write(half4(half2(dF), 0.0h, 0.0h), gid);\n"
+     "            return;\n"
+     "        }\n"
+     "    }\n"
+     "    // Where something found forward was in the earlier frame only (sides 1) the frame made shows the later frame, where\n"
+     "    // it lands in the later only (2) the earlier: z 2 and 3 for compose.\n"
+     "    half code = side == 1u ? 2.0h : (side == 2u ? 3.0h : 0.0h);\n"
+     "#else\n"
+     "    half code = 0.0h;\n"
+     "#endif\n"
      "    if (float(count) >= s.hold) {\n"
-     "        dest.write(half4(0.0h), gid);\n"
+     "        dest.write(half4(0.0h, 0.0h, code, 0.0h), gid);\n"
      "        return;\n"
      "    }\n"
+
      "#if FG_DEPTH\n"
      "    // The camera's motion where it matches at least as well: right on everything that stands still, where the search\n"
      "    // can be a texture's period or a flat surface's guess off (a bonus for it changed nothing on the bench). Not next to\n"
@@ -1335,7 +1573,7 @@ static NSString *const FrameGenSource =
      "    bool interior = all(centre - dsM >= 1.0f) && all(centre - dsM <= size - 1.0f) &&\n"
      "                    all(centre + dsM >= 1.0f) && all(centre + dsM <= size - 1.0f);\n"
      "    if (!interior) {\n"
-     "        dest.write(half4(half2(mixed), 0.0h, 0.0h), gid);\n"
+     "        dest.write(half4(half2(mixed), code, 0.0h), gid);\n"
      "        return;\n"
      "    }\n"
      "    float2 lo = min(min(d00, d10), min(d01, d11)), hi = max(max(d00, d10), max(d01, d11));\n"
@@ -1356,7 +1594,7 @@ static NSString *const FrameGenSource =
      "        float c0 = matchCross(a, b, centre, float2(0.0f));\n"
      "        if (c0 < 0.006f && c0 < bestCost - 0.012f) best = float2(0.0f);\n"
      "    }\n"
-     "    dest.write(half4(half2(best), 0.0h, 0.0h), gid);\n"
+     "    dest.write(half4(half2(best), code, 0.0h), gid);\n"
      "}\n"
      "\n"
      "// Pixels that did not change: how many pairs running each pixel has been the same in both frames (to 15). Compose\n"
@@ -1402,11 +1640,16 @@ static NSString *const FrameGenSource =
      "    }\n"
      "    // Full 3x3 held check keeps diagonal tips of thin HUD elements (crosshair, bar corners) rock-steady.\n"
      "    // Probe the quarter-area R16Float held map first so moving scene pixels skip the two full-res reads.\n"
-     "    if (s.sharp != 0 && float(still.read(gid).r) >= 2.0f) {\n"
+     "    // Not where the motion was found forward, from what changed (field z 1): something crosses there between the\n"
+     "    // two frames, over a background both show the same.\n"
+     "    uint2 fieldEnd = uint2(field.get_width() - 1, field.get_height() - 1);\n"
+     "    int code = int(float(field.read(min(gid / 2u, fieldEnd)).z) + 0.5f);\n"
+     "    bool forward = code == 1;\n"
+     "    if (s.sharp != 0 && !forward && float(still.read(gid).r) >= 2.0f) {\n"
      "        dest.write(half4(a.read(gid).rgb, 1.0h), gid);\n"
      "        return;\n"
      "    }\n"
-     "    if (s.sharp != 0) {\n"
+     "    if (s.sharp != 0 && !forward) {\n"
      "        int2 h = int2(gid / 2u), end = int2(held.get_width() - 1, held.get_height() - 1);\n"
      "        bool nearHeld = float(held.read(uint2(clamp(h, int2(0), end))).r) >= s.hold;\n"
      "        for (int oy = -1; oy <= 1 && !nearHeld; oy++)\n"
@@ -1434,7 +1677,8 @@ static NSString *const FrameGenSource =
      "        float2 from = p - d, to = p + d;\n"
      "        half3 ca = a.sample(bilinear, from).rgb;\n"
      "        half3 cb = b.sample(bilinear, to).rgb;\n"
-     "        dest.write(half4(mix(ca, cb, borderWeightB(0.5f, from, to, size)), 1.0h), gid);\n"
+     "        float wb = code == 2 ? 1.0f : (code == 3 ? 0.0f : float(borderWeightB(0.5f, from, to, size)));\n"
+     "        dest.write(half4(mix(ca, cb, half(wb)), 1.0h), gid);\n"
      "        return;\n"
      "    }\n"
      "    float2 halfway = p + (1.0f - 2.0f * s.at) * d;\n"
@@ -1444,7 +1688,8 @@ static NSString *const FrameGenSource =
      "    float2 from = p - 2.0f * s.at * d, to = p + 2.0f * (1.0f - s.at) * d;\n"
      "    half3 ca = a.sample(bilinear, from).rgb;\n"
      "    half3 cb = b.sample(bilinear, to).rgb;\n"
-     "    dest.write(half4(mix(ca, cb, borderWeightB(s.at, from, to, size)), 1.0h), gid);\n"
+     "    float wb = code == 2 ? 1.0f : (code == 3 ? 0.0f : float(borderWeightB(s.at, from, to, size)));\n"
+     "    dest.write(half4(mix(ca, cb, half(wb)), 1.0h), gid);\n"
      "}\n"
      "\n"
      "// A fixed chain of dependent arithmetic: its time follows the GPU's clock.\n"
@@ -1533,6 +1778,7 @@ typedef struct {
     float unchanged, hold;
     float flat, verify;
     int depth;
+    float forward;
 } SelectParams;
 typedef struct {
     float cut;
@@ -1541,6 +1787,7 @@ typedef struct {
 } ComposeParams;
 typedef struct { float h[8], e[3], conf, rot[3], step[3], focal, pad; } DepthCameraParams;
 typedef struct { simd_float2 scale; int reversed, upsideDown; } DepthPrepParams;
+typedef struct { float match; int radius, cap, force, sides; float cell, ratio; } ForwardParams;
 typedef struct { uint32_t choice, streak, last, decisions, points, given, turned, checks; } DepthWayState;
 typedef struct { float px[5], py[5], conf, valid, pad[4]; } CameraModelParams;
 typedef struct { simd_int2 offset, barOrigin, barSize, barSource, centre, patchOrigin, patchSize, patchSource, patchOffset; } TestParams;
@@ -1554,6 +1801,11 @@ static const float HoldCost = 0.026f;
 static const float FarCost = 0.010f;
 // Select verify threshold for protecting static held items without overwriting moving textures.
 static const float VerifyCost = 0.035f;
+// The forward search (forwardFind): the match a changed pixel must keep (a pixel's features, FeatW), how far it looks
+// (feature pixels, 2 frame pixels each: 128 frame pixels between two game frames), the blocks it searches at most a pair
+// (8 x 8 frame pixels each), and the match what it found must keep where it lands (choose).
+static const float ForwardMatch = 0.04f, ForwardKeep = 0.03f, ForwardRatio = 0.5f;
+static const int ForwardRadius = 64, ForwardCap = 256;
 // The points the camera's motion is fitted on (cameraPoints: a 32 x 24 grid).
 enum { CameraPointCount = 32 * 24 };
 static const NSUInteger CoarseTile = 8;
@@ -1582,6 +1834,10 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     id<MTLComputePipelineState> _lightChange, _lightShare;
     id<MTLComputePipelineState> _depthPrep, _cameraPoints, _fitDepthCamera;  // depth (nil without it: depthFallback)
     id<MTLComputePipelineState> _depthVote, _depthWay;
+    id<MTLComputePipelineState> _changedBlocks, _forwardFind, _forwardSpread;  // the forward search (nil: forwardFallback)
+    id<MTLTexture> _changed;      // R16Float a block of 4 x 4 feature pixels: changed there, + 32 unexplained
+    id<MTLBuffer> _found, _sides; // a uint a feature pixel: the motion found forward landing there, and what left or came
+    id<MTLBuffer> _kept;          // a uint a block: the motion forwardFind kept, for forwardSpread
     id<MTLBuffer> _vote, _way;    // depthVote's sums, and DepthWayState: which way up the depth goes with its frame
     uint64_t _wayKey;             // the depth voted on: size, format, reversed, what the host said (0: none yet; a
                                   // reset keeps it)
@@ -1605,7 +1861,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     id<MTLTexture> _mid;           // RG16Float at 1/8 (16x16 cells)
     id<MTLTexture> _fields[3];     // RG16Float at _cell size; one holds previous frame's motion
     unsigned _cell;
-    id<MTLTexture> _selected;      // RG16Float per 2x2 pixels
+    id<MTLTexture> _selected;      // RGBA16Float per 2x2 pixels: the motion, and in z what choose found
     id<MTLTexture> _held[2];       // R16Float per 2x2 pixels, frames unchanged
     id<MTLTexture> _still[2];      // R16Float per pixel, frames unchanged (stillCount)
     id<MTLTexture> _output;
@@ -1643,17 +1899,19 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
 }
 
 + (instancetype)generatorWithDevice:(id<MTLDevice>)device error:(NSString **)error {
-    // With the lighting pass (FG_LIGHT) and depth (FG_DEPTH); if that does not build on this device, without depth,
-    // then without either: frame generation as before, with the reasons in depthFallback and lightFallback.
+    // With the lighting pass (FG_LIGHT), depth (FG_DEPTH) and the forward search (FG_FORWARD); if that does not build
+    // on this device, without the forward search, then without depth, then without either: frame generation as before,
+    // with the reasons in forwardFallback, depthFallback and lightFallback.
     NSError *failure = nil;
-    NSString *lightFallback = nil, *depthFallback = nil;
+    NSString *lightFallback = nil, *depthFallback = nil, *forwardFallback = nil;
     id<MTLLibrary> library = nil;
-    NSArray<id<MTLComputePipelineState>> *light = nil, *depth = nil;
+    NSArray<id<MTLComputePipelineState>> *light = nil, *depth = nil, *forward = nil;
     if (device) {
         MTLCompileOptions *options = [MTLCompileOptions new];
-        const int variants[3][2] = {{1, 1}, {1, 0}, {0, 0}};
-        for (int v = 0; v < 3 && !library; v++) {
-            options.preprocessorMacros = @{@"FG_LIGHT": @(variants[v][0]), @"FG_DEPTH": @(variants[v][1])};
+        const int variants[4][3] = {{1, 1, 1}, {1, 1, 0}, {1, 0, 0}, {0, 0, 0}};
+        for (int v = 0; v < 4 && !library; v++) {
+            options.preprocessorMacros = @{@"FG_LIGHT": @(variants[v][0]), @"FG_DEPTH": @(variants[v][1]),
+                                           @"FG_FORWARD": @(variants[v][2])};
             failure = nil;
             library = [device newLibraryWithSource:FrameGenSource options:options error:&failure];
             NSString *why = library ? nil : failure.localizedDescription ?: @"the source did not compile";
@@ -1664,9 +1922,11 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
             if (library && !why && variants[v][1])
                 depth = pipelines(device, library, @[@"depthPrep", @"fitDepthCamera", @"cameraPoints", @"depthVote", @"depthWay"], &why);
             if (depth && depth[1].maxTotalThreadsPerThreadgroup < 32) depth = nil, why = @"fitDepthCamera: no SIMD group";
+            if (library && !why && variants[v][2]) forward = pipelines(device, library, @[@"changedBlocks", @"forwardFind", @"forwardSpread"], &why);
             if (why) {
-                library = nil, light = depth = nil;
-                if (variants[v][1]) depthFallback = why;
+                library = nil, light = depth = forward = nil;
+                if (variants[v][2]) forwardFallback = why;
+                else if (variants[v][1]) depthFallback = why;
                 else lightFallback = why;
             }
         }
@@ -1718,6 +1978,10 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     generator->_depthWay = depth[4];
     generator->_lightFallback = [lightFallback copy];
     generator->_depthFallback = [depthFallback copy];
+    generator->_forwardFallback = [forwardFallback copy];
+    generator->_changedBlocks = forward[0];
+    generator->_forwardFind = forward[1];
+    generator->_forwardSpread = forward[2];
     for (int i = 0; i < 4; i++) {
         generator->_totals[i] = [device newBufferWithLength:FrameGenTotalsBytes options:MTLResourceStorageModeShared];
         if (!generator->_totals[i]) {
@@ -1792,9 +2056,20 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     }
     _noDepth = _depthPrep ? [self texture:MTLPixelFormatR16Float width:1 height:1 usage:rw] : nil;
     ok &= !_depthPrep || _noDepth != nil;
+    if (_forwardFind) {
+        NSUInteger fw = _feat[0][0].width, fh = _feat[0][0].height;
+        _changed = [self texture:MTLPixelFormatR16Float width:(fw + 3) / 4 height:(fh + 3) / 4 usage:rw];
+        _found = [_device newBufferWithLength:fw * fh * sizeof(uint32_t) options:MTLResourceStorageModePrivate];
+        _sides = [_device newBufferWithLength:fw * fh * sizeof(uint32_t) options:MTLResourceStorageModePrivate];
+        _kept = [_device newBufferWithLength:_changed.width * _changed.height * sizeof(uint32_t)
+                                     options:MTLResourceStorageModePrivate];
+        ok &= _changed && _found && _sides && _kept;
+    }
     ok &= !_featNorm || (_change && _lit);
     ok &= [self allocateFieldsWidth:width height:height];
-    _selected = [self texture:MTLPixelFormatRG16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
+    // The motion compose takes a 2x2 block, and in z what choose found there (FG_FORWARD: 1 found forward, 2 left, 3
+    // arrived).
+    _selected = [self texture:MTLPixelFormatRGBA16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
     _output = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:rw];
     ok &= _mid && _selected && _output;
     if (ok) {
@@ -1950,6 +2225,34 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
 }
 
+// The forward search between slots a and b (changedBlocks, then forwardFind), into _found and _sides for choose. force:
+// every block searched, up to ForwardCap (the check's worst case).
+- (void)encodeForwardFrom:(int)a to:(int)b force:(BOOL)force with:(id<MTLComputeCommandEncoder>)encoder {
+    ForwardParams f = {ForwardMatch, ForwardRadius, ForwardCap, force, 1, (float)_cell, ForwardRatio};
+    [encoder setTexture:[self raw:a level:0] atIndex:0];
+    [encoder setTexture:[self raw:b level:0] atIndex:1];
+    [encoder setTexture:_changed atIndex:2];
+    [encoder setTexture:_fields[_final] atIndex:3];
+    [encoder setBuffer:_found offset:0 atIndex:0];
+    [encoder setBuffer:_sides offset:0 atIndex:1];
+    [encoder setBytes:&f length:sizeof(f) atIndex:2];
+    [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:3];
+    dispatch2D(encoder, _changedBlocks, _changed.width, _changed.height);
+    [encoder setTexture:_feat[a][0] atIndex:0];
+    [encoder setTexture:_feat[b][0] atIndex:1];
+    [encoder setTexture:_changed atIndex:2];
+    [encoder setTexture:[self raw:a level:0] atIndex:3];
+    [encoder setTexture:[self raw:b level:0] atIndex:4];
+    [encoder setBuffer:_found offset:0 atIndex:0];
+    [encoder setBuffer:_sides offset:0 atIndex:1];
+    [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:2];
+    [encoder setBytes:&f length:sizeof(f) atIndex:3];
+    [encoder setBuffer:_kept offset:0 atIndex:4];
+    [encoder setTexture:_fields[_final] atIndex:5];
+    dispatch2D(encoder, _forwardFind, _changed.width, _changed.height);
+    dispatch2D(encoder, _forwardSpread, _changed.width, _changed.height);
+}
+
 - (NSString *)takeDepthWayNote {
     if (!_depthPrep || !_wayKey) return nil;
     DepthWayState w = *(const DepthWayState *)_way.contents;  // as the last finished frame left it
@@ -2030,6 +2333,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         memset(t, 0, FrameGenTotalsBytes);
         t[4] = (uint32_t)(_coarse[0].width * _coarse[0].height);
         t[5] = _hold;
+        t[12] = _changed ? (uint32_t)(_changed.width * _changed.height) : 0;  // blocks forwardFind may search
     }
     if (_featDirty[a]) [self encodeFeaturesForSlot:a with:encoder];
     if (_featDirty[b]) [self encodeFeaturesForSlot:b with:encoder];
@@ -2205,7 +2509,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
             _cameraFresh = NO;
         }
-        SelectParams p = {cell, 0, 0.002f, sharp, 0.75f, !_heldValid, 0.004f, HoldFrames, flat, verify, depth};
+        if (sharp && _forwardFind) [self encodeForwardFrom:a to:b force:NO with:encoder];
+        SelectParams p = {cell, 0, 0.002f, sharp, 0.75f, !_heldValid, 0.004f, HoldFrames, flat, verify, depth, ForwardKeep};
         [encoder setTexture:_feat[a][0] atIndex:0];
         [encoder setTexture:_feat[b][0] atIndex:1];
         [encoder setTexture:_fields[_final] atIndex:2];
@@ -2217,6 +2522,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:depth ? _depth[a] : _noDepth atIndex:8];
         [encoder setBuffer:_depthCamera offset:0 atIndex:1];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:2];
+        [encoder setBuffer:_found offset:0 atIndex:3];
+        [encoder setBuffer:_sides offset:0 atIndex:4];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         dispatch2D(encoder, _choose, _selected.width, _selected.height);
         if (sharp) {
@@ -2265,6 +2572,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     totals.lit = t[6] / 1024.0;
     totals.camera = t[8] / 1024.0;
     totals.cameraShare = t[10] ? (double)t[9] / t[10] : 0;
+    totals.forward = t[12] ? (double)t[11] / t[12] : 0;
     return totals;
 }
 
@@ -2510,6 +2818,20 @@ static NSString *stageList(const double ms[6]) {
             if (ms > 0) voted = MIN(voted, ms);
         }
         [report appendFormat:@" its way up voted in %.2f ms;", isfinite(voted) ? voted : 0.0];
+    }
+    // The forward search at its worst: every block taken as changed and searched, as many as a pair may (ForwardCap),
+    // on the last test frames, fastest of 5. A game pays the share of its blocks searched (the 5 s report) of that.
+    if (_forwardFind && _count >= 2) {
+        double searched = INFINITY;
+        for (int i = 0; i < 5; i++) {
+            id<MTLCommandBuffer> buffer = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
+            [self encodeForwardFrom:_latest ^ 1 to:_latest force:YES with:encoder];
+            [encoder endEncoding];
+            double ms = run(buffer);
+            if (ms > 0) searched = MIN(searched, ms);
+        }
+        [report appendFormat:@" %d blocks searched forward in %.2f ms;", ForwardCap, isfinite(searched) ? searched : 0.0];
     }
     [self reset];
     self.setting = FrameGenSettingQuality;
