@@ -790,6 +790,34 @@ class VulkanTests(unittest.TestCase):
             self.assertLessEqual(totals["written_none"], 4, f"{order}: {totals}\n" + "\n".join(splits))
             self.assertEqual(totals["written_unknown"], 0, f"{order}: {totals}\n" + "\n".join(splits))
 
+    def test_lights_through_stencil_marks_light_the_terrain(self):
+        # gldepth "lights": each light marks in the stencil where its volume lies in front of the scene (stencil alone,
+        # depth writes off), then lights the terrain it marked from the depth it samples, additively, as Tomb Raider's
+        # deferred lights do; the read pixels must hold what each light adds. On the iPhone (build 369) parts of the
+        # ground stayed black in game frames, as terrain no light reached. Under PINGUIN_VK_DRIVER=kosmickrisp zink takes
+        # the paths of tools/mesa/patches/0024 and 0027 (the pass kept for stencil writes, no barrier again for a depth
+        # its shaders see), without it zink's own; "cleared" clears each mark with a masked stencil clear instead.
+        # lavapipe runs in order: what it shows wrong is a wrong command (a lost stencil write, a stale load), not a
+        # barrier the phone's GPU needs.
+        bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
+        if not bundled:
+            self.skipTest("no bundled Mesa")
+        mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
+        for driver in (["PINGUIN_VK_DRIVER=kosmickrisp"], []):
+            for variant in ([], ["cleared"]):
+                with self.subTest(driver=driver, variant=variant):
+                    said = self.gldepth(["PINGUIN_VK_STATS=1", *driver, *mesa], ["lights", *variant], b"gldepth: lights",
+                                        {"PINGUIN_TEST_VK_CALLS": "1"})
+                    m = re.search(r"gldepth: lights[a-z ]*: 120 frames, red read ([\d ]+), wanted ([\d ]+), error 0x(\w+)",
+                                  said)
+                    self.assertIsNotNone(m, said[-3000:])
+                    read = [int(v) for v in m.group(1).split()]
+                    wanted = [int(v) for v in m.group(2).split()]
+                    self.assertEqual(m.group(3), "0", said[-3000:])
+                    for got, want in zip(read, wanted):
+                        self.assertLessEqual(abs(got - want), 4, m.group(0))
+                    print("\n".join(line for line in said.splitlines() if "passes started again after barriers only" in line))
+
     def test_sdl_gpu_frames_go_to_the_app(self):
         # SDL3's GPU API on Vulkan, as FNA3D draws (Terraria): a window as large as the screen has its frames shown by
         # the app from the GPU. The session's bus address (the app's base environment) keeps libdbus from launching a

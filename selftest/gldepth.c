@@ -11,7 +11,9 @@
 // "screen" or not: the sampling squares each a draw of its own, after one square that writes depth, after one each, or
 // after a clear only). With "dynamic" it draws from a vertex buffer kept as
 // Direct3D 9 games keep one: new storage when its ring is full, unsynchronized maps, writes in place now and then; each
-// cell drawn is read back. With "exposure" it counts pixels with queries
+// cell drawn is read back. With "lights" it lights terrain through stencil marks from the depth it samples, as a deferred
+// renderer does ("lights cleared": each mark cleared by a masked stencil clear), and reads the lit pixels back. With
+// "exposure" it counts pixels with queries
 // as Source's HDR exposure does (reused queries, polled without waiting, counts that change every frame) and checks
 // every count.
 // With "turn" it forks a child that waits for a byte and
@@ -544,6 +546,163 @@ static int splits(void *display, XID window, int samplers, const char *order) {
     printf("gldepth: splits: 120 frames, the depth read back as %u %u %u, error 0x%x; %s, the depth last written %d\n",
            pixel[0], pixel[1], pixel[2], error, order, want);
     return pixel[0] >= want - 8 && pixel[0] <= want + 8 && pixel[1] > 250 && pixel[2] < 5 && !error ? 0 : 1;
+}
+
+static void rect(float x0, float y0, float x1, float y1, float z) {
+    LOAD(gl, void, glBegin, unsigned);
+    LOAD(gl, void, glEnd, void);
+    LOAD(gl, void, glVertex3f, float, float, float);
+    glBegin(GL_QUADS);
+    glVertex3f(x0, y0, z);
+    glVertex3f(x1, y0, z);
+    glVertex3f(x1, y1, z);
+    glVertex3f(x0, y1, z);
+    glEnd();
+}
+
+// Lights as a deferred renderer draws them, Tomb Raider's way: the scene's depth and stencil first (terrain marked 1,
+// an object in front of part of it marked 2), then for each light a draw that marks in the stencil where the light's
+// volume lies in front of the scene (stencil alone), and a draw that lights what it marked of the terrain from the
+// depth it samples, additively, and clears its mark. Each light adds a quarter of the terrain's depth (0.5) in red where
+// it covers terrain; the object and the empty top half stay dark. A light that tested a stale stencil, or read a stale
+// depth, leaves terrain unlit or lights the wrong pixels. `cleared`: each light's mark is cleared by a masked stencil
+// clear after its light instead of by the light's own stencil writes.
+static int lights(void *display, XID window, int cleared) {
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glClearColor, float, float, float, float);
+    LOAD(gl, void, glClearDepth, double);
+    LOAD(gl, void, glClearStencil, int);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glEnable, unsigned);
+    LOAD(gl, void, glDisable, unsigned);
+    LOAD(gl, void, glDepthFunc, unsigned);
+    LOAD(gl, void, glDepthMask, unsigned char);
+    LOAD(gl, void, glColorMask, unsigned char, unsigned char, unsigned char, unsigned char);
+    LOAD(gl, void, glBlendFunc, unsigned, unsigned);
+    LOAD(gl, void, glStencilFunc, unsigned, int, unsigned);
+    LOAD(gl, void, glStencilOp, unsigned, unsigned, unsigned);
+    LOAD(gl, void, glStencilMask, unsigned);
+    LOAD(gl, void, glGenTextures, int, unsigned *);
+    LOAD(gl, void, glBindTexture, unsigned, unsigned);
+    LOAD(gl, void, glTexParameteri, unsigned, unsigned, int);
+    LOAD(gl, void, glTexImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    LOAD(gl, void, glGenFramebuffers, int, unsigned *);
+    LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
+    LOAD(gl, void, glFramebufferTexture2D, unsigned, unsigned, unsigned, unsigned, int);
+    LOAD(gl, unsigned, glCheckFramebufferStatus, unsigned);
+    LOAD(gl, void, glUseProgram, unsigned);
+    LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
+    LOAD(gl, unsigned, glGetError, void);
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    const char *light_source[] = {
+        "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_Vertex.xy * 0.5 + 0.5; gl_Position = gl_Vertex; }",
+        "#version 120\nuniform sampler2D d;\nvarying vec2 uv;\n"
+        "void main() { gl_FragColor = vec4(texture2D(d, uv).r * 0.25, 0.0, 0.0, 1.0); }"};
+    unsigned program = use_program(light_source);
+    enum { texture_2d = 0x0DE1, nearest = 0x2600, blend = 0x0BE2, one = 1, zero = 0 };
+    enum { depth24_stencil8 = 0x88F0, depth_stencil = 0x84F9, unsigned_int_24_8 = 0x84FA, depth_stencil_attachment = 0x821A };
+    enum { stencil_test = 0x0B90, always = 0x0207, equal = 0x0202, keep = 0x1E00, replace = 0x1E01, stencil_bit = 0x0400 };
+    unsigned textures[2], framebuffer;
+    glGenTextures(2, textures);
+    for (int i = 0; i < 2; i++) {
+        glBindTexture(texture_2d, textures[i]);
+        glTexParameteri(texture_2d, 0x2801 /* MIN_FILTER */, nearest);
+        glTexParameteri(texture_2d, 0x2800 /* MAG_FILTER */, nearest);
+        if (i)
+            glTexImage2D(texture_2d, 0, depth24_stencil8, 256, 256, 0, depth_stencil, unsigned_int_24_8, NULL);
+        else
+            glTexImage2D(texture_2d, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    glBindTexture(texture_2d, 0);
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_2d, textures[0], 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, depth_stencil_attachment, texture_2d, textures[1], 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        return puts("gldepth: lights: framebuffer incomplete"), 2;
+    // The lights' rectangles (x0, y0, x1, y1), and the pixels read back with how many lights reach terrain there.
+    static const float light[3][4] = {{-1, -1, 0, 0}, {-0.5f, -1, 0.5f, 0}, {0, -1, 1, 1}};
+    static const struct { float x, y; int lit; } probe[] = {
+        {-0.75f, -0.25f, 1}, {-0.25f, -0.25f, 2}, {0.25f, -0.25f, 2}, {0.75f, -0.25f, 1},
+        {-0.75f, -0.75f, 0} /* the object */, {0.75f, 0.5f, 0} /* no terrain */};
+    enum { PROBES = sizeof(probe) / sizeof(probe[0]) };
+    unsigned char red[PROBES] = {0};
+    for (int frame = 0; frame < 120; frame++) {
+        glViewport(0, 0, 256, 256);
+        glClearColor(0, 0, 0, 0);
+        glClearDepth(1);
+        glClearStencil(0);
+        glStencilMask(0xff);
+        glClear(GL_COLOR_AND_DEPTH_BITS | stencil_bit);
+        glUseProgram(0);
+        glBindTexture(texture_2d, 0);
+        glDisable(blend);
+        glColorMask(0, 0, 0, 0);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(1);
+        glEnable(stencil_test);
+        glStencilOp(keep, keep, replace);
+        glStencilFunc(always, 1, 0xff);
+        rect(-1, -1, 1, 0, 0);  // the terrain: depth 0.5, stencil 1
+        glStencilFunc(always, 2, 0xff);
+        rect(-1, -1, -0.5f, -0.5f, -0.5f);  // an object in front of it: depth 0.25, stencil 2
+        glDepthMask(0);
+        for (int k = 0; k < 3; k++) {
+            // Where the light's volume (depth 0.4) lies in front of the scene: bit 0x80.
+            glUseProgram(0);
+            glBindTexture(texture_2d, 0);
+            glColorMask(0, 0, 0, 0);
+            glDisable(blend);
+            glEnable(GL_DEPTH_TEST);
+            glStencilMask(0x80);
+            glStencilFunc(always, 0x80, 0x80);
+            glStencilOp(keep, keep, replace);
+            rect(light[k][0], light[k][1], light[k][2], light[k][3], -0.2f);
+            // The terrain it marked, lit from the depth sampled there; the mark cleared as it goes.
+            glDisable(GL_DEPTH_TEST);
+            glColorMask(1, 1, 1, 1);
+            glEnable(blend);
+            glBlendFunc(one, one);
+            glStencilFunc(equal, 0x81, 0x83);
+            if (cleared) glStencilOp(keep, keep, keep);
+            else glStencilOp(zero, zero, zero);
+            glBindTexture(texture_2d, textures[1]);
+            glUseProgram(program);
+            rect(light[k][0], light[k][1], light[k][2], light[k][3], 0);
+            if (cleared) glClear(stencil_bit);  // the write mask (0x80) keeps the terrain's and the object's marks
+        }
+        glUseProgram(0);
+        glBindTexture(texture_2d, 0);
+        glDisable(stencil_test);
+        glDisable(blend);
+        glColorMask(1, 1, 1, 1);
+        glStencilMask(0xff);
+        glDepthMask(1);
+        glEnable(GL_DEPTH_TEST);
+        if (frame == 119)
+            for (int i = 0; i < PROBES; i++) {
+                unsigned char pixel[4] = {0};
+                glReadPixels((int)((probe[i].x + 1) * 128), (int)((probe[i].y + 1) * 128), 1, 1, GL_RGBA,
+                             GL_UNSIGNED_BYTE, pixel);
+                red[i] = pixel[0];
+            }
+        glXSwapBuffers(display, window);
+        usleep(16000);
+    }
+    unsigned error = glGetError();
+    sleep(3);  // a report of the host's comes in between
+    int ok = !error;
+    char said[160] = "", wanted[160] = "";
+    for (int i = 0; i < PROBES; i++) {
+        int want = probe[i].lit * 32;  // a quarter of 0.5 each, 31.9 of 255
+        ok &= red[i] >= want - 4 && red[i] <= want + 4;
+        snprintf(said + strlen(said), sizeof(said) - strlen(said), "%s%u", i ? " " : "", red[i]);
+        snprintf(wanted + strlen(wanted), sizeof(wanted) - strlen(wanted), "%s%d", i ? " " : "", want);
+    }
+    printf("gldepth: lights%s: 120 frames, red read %s, wanted %s, error 0x%x\n", cleared ? " cleared" : "", said, wanted,
+           error);
+    return ok ? 0 : 1;
 }
 
 // A vertex buffer as Direct3D 9 games keep one (Source through ToGL): given new storage when its ring is full
@@ -1103,6 +1262,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "splits"))
         return splits(display, window, argc > 2 ? atoi(argv[2]) : 1, order);
+    if (argc > 1 && !strcmp(argv[1], "lights")) return lights(display, window, argc > 2 && !strcmp(argv[2], "cleared"));
     if (argc > 1 && !strcmp(argv[1], "dynamic")) return dynamic();
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
