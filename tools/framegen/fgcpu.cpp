@@ -106,8 +106,8 @@ struct Gen {
     Setting setting = Quality;
     bool wide = true, hold = true;
     unsigned W = 0, H = 0, cell = 0;
-    Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], still[2], output,
-        change, lit;
+    Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], around[2],
+        still[2], output, change, lit;
     unsigned pairs = 0, mixed = 0;
     Texture depth[2], noDepth;  // each frame's depth (depthPrep), and what is bound without it
 #if FG_DEPTH
@@ -147,6 +147,7 @@ struct Gen {
                 norm[slot][level] = Texture(w, h, Format::RGBA8);
             }
             held[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
+            around[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
             still[slot] = Texture(width, height, Format::R16F);
         }
         unsigned cw = (width + 15) / 16, ch = (height + 15) / 16;
@@ -367,14 +368,15 @@ struct Gen {
             Select p = {cellf, 0, 0.002f, sharp, 0.75f, !heldValid, 0.004f, HoldFrames, flat, verify, useDepth};
             Texture *fa = &feat[a][0], *fb = &feat[b][0], *fl = &fields[final_], *hb = &held[heldIndex],
                     *ho = &held[heldIndex ^ 1];
-            [[maybe_unused]] Texture *ra = raw(a, 0), *rb = raw(b, 0), *da = depthOf(a);
+            [[maybe_unused]] Texture *ra = raw(a, 0), *rb = raw(b, 0), *da = depthOf(a), *ab = &around[heldIndex];
             grid(selected.w, selected.h, [&](uint2 gid) {
-                choose(fa, fb, fl, &selected, hb, ho, LIGHT(ra, rb) DEPTH(da, depthCamera, totals[totalsIndex]) p, gid);
+                choose(fa, fb, fl, &selected, hb, ho, LIGHT(ra, rb) DEPTH(da, ab, depthCamera, totals[totalsIndex]) p, gid);
             });
             if (sharp) {
                 int fresh = !heldValid;
                 Texture *fa2 = &frames[a], *fb2 = &frames[b], *sb = &still[heldIndex], *so = &still[heldIndex ^ 1];
-                grid(W, H, [&](uint2 gid) { stillCount(fa2, fb2, sb, so, fresh, gid); });
+                Texture *hn = &held[heldIndex ^ 1], *an = &around[heldIndex ^ 1];
+                grid(hn->w, hn->h, [&](uint2 gid) { stillCount(fa2, fb2, sb, so, hn, an, fresh, gid); });
                 heldIndex ^= 1;
                 heldValid = true;
             } else {
@@ -383,7 +385,7 @@ struct Gen {
         }
         if (stages & ComposeStage) {
             Compose p = {hold ? HoldCost : CutCost, sharp && heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
-            Texture *fa = &frames[a], *fb = &frames[b], *hl = &held[heldIndex], *sl = &still[heldIndex];
+            Texture *fa = &frames[a], *fb = &frames[b], *hl = &around[heldIndex], *sl = &still[heldIndex];
             const uint *words = reinterpret_cast<const uint *>(t);
             grid(W, H, [&](uint2 gid) { compose(fa, fb, &selected, &output, hl, sl, p, words, gid); });
         }
