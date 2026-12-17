@@ -1405,24 +1405,35 @@ static bool shares_channel(const struct pinguin_fork_reader *list, const struct 
 // The parent gives the turn back while it waits on fds of its own (a launcher opening an X11 connection, say).
 // Note those another process can still answer, in the child's wait, so the child lends the parent a turn once
 // one is readable; the child itself keeps running and serves its own fds and signals meanwhile. True when one of
-// them became readable during the scan: the parent's wait should look again (twice at most) instead. Only streams
-// found empty are noted, so a wait that does not see data the host reports (EPOLLET) cannot bounce the turn back
-// and forth.
+// them became readable during the scan: the parent's wait should look again (twice a turn at most) instead. Past
+// that, a stream readable during the scan is noted too, and the child lends the turn back at once: skipped, it was
+// never looked at again, and a child waiting for a process that itself waited for the parent kept the parent
+// frozen with the reply in hand (a launch test's relay cases on GitHub's runners: the parent in ppoll with an X
+// server's 2596 bytes ready, its worker waiting for a relay that waited for the parent). A stream of an EPOLLET
+// interest is not: its wait may not see what is already there, and the turn would go back and forth.
 static bool note_parent_waits(struct pinguin_proc *p, struct pinguin_fork_reader *mine) {
     const struct pinguin_fork_reader *r = p->fork_readers;
     struct pinguin_proc *child = pinguin_fork_turn_child(p);
     if (!child) return false;
+    static int scan_us = -1;  // PINGUIN_TEST_TURN_SCAN_US: a slower scan, which a reply always comes during (tests)
+    if (scan_us < 0) {
+        const char *v = getenv("PINGUIN_TEST_TURN_SCAN_US");
+        scan_us = v ? atoi(v) : 0;
+    }
+    if (scan_us > 0) usleep((useconds_t)scan_us);
     p->turn_note.count = 0;
     bool ready = false;
     for (struct pinguin_fork_reader *m = mine; m; m = m->next) {
         if (m->fd < 0 || shares_channel(r, m->file)) continue;
-        if (reader_ready(m->file)) {
-            ready = p->turn_note.rescans < 2;
+        bool readable = reader_ready(m->file);
+        if (readable && p->turn_note.rescans < 2) {
+            ready = true;
             continue;
         }
+        if (readable && m->edge) continue;
         struct pinguin_fork_reader one = {.file = m->file};
         int capacity = (int)(sizeof(p->turn_note.streams) / sizeof(p->turn_note.streams[0]));
-        if (p->turn_note.count < capacity && independent_writer(child, &one)) {
+        if (p->turn_note.count < capacity && (readable || independent_writer(child, &one))) {
             p->turn_note.streams[p->turn_note.count].fd = m->fd;
             p->turn_note.streams[p->turn_note.count++].serial = m->file->serial;
         }

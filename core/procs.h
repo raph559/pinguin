@@ -33,6 +33,7 @@ struct pinguin_fork_reader {
     struct pinguin_fork_reader *next;
     struct pinguin_thread *waiter;  // direct blocking read, never a timed poll
     int fd;
+    bool edge;  // from an epoll interest with EPOLLET: its wait may not see again what is already there
 };
 // The one fork child that borrows p's memory, when p's thread running its reply turn may change p's mappings while
 // keeping them apart from what the child uses (sys_mm.c); NULL otherwise.

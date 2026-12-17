@@ -886,6 +886,62 @@ print('thread turn ok')
             with self.subTest(op=op, pre=pre):
                 self.thread_turn(self.THREAD_TURN, op, pre)
 
+    def test_a_launcher_answered_by_its_server_in_a_turn_gets_the_turn_back(self):
+        # A launch test's relay cases on GitHub's runners: in its worker's reply turn, a program opens a second X11
+        # connection (round trips with the X server) while the worker waits on a socket a relay can write, and the
+        # relay waits for the program. When a reply came while the parent noted the streams it waits on, it looked
+        # again, twice a turn at most; past that, the readable stream was skipped, never looked at again, and the
+        # parent stayed frozen with the reply in hand while the worker waited for the relay (the parent in ppoll with
+        # the server's 2596 bytes ready). PINGUIN_TEST_TURN_SCAN_US slows the scan so that each reply comes during it:
+        # the third round trip hung before.
+        code = """
+import os, select, socket
+ROUNDS = 5
+mine, theirs = socket.socketpair()
+server = os.fork()
+if not server:
+    mine.close()
+    os.dup2(theirs.fileno(), 0)
+    os.dup2(theirs.fileno(), 1)
+    os.execv('/bin/bash', ['bash', '-c', 'while read -r -N1 c; do printf "%2596s" ""; done'])
+theirs.close()
+def round_trip():
+    mine.send(b'q')
+    got = 0
+    while got < 2596:
+        select.select([mine], [], [])
+        got += len(mine.recv(4096))
+round_trip()  # the server is up before the turns
+packet = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+worker = os.fork()
+if not worker:
+    packet[0].close()
+    waiting = select.poll()
+    waiting.register(packet[1], select.POLLIN)
+    waiting.poll()
+    os._exit(0 if packet[1].recv(1) == b'y' else 2)
+packet[1].close()
+command = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+relay = os.fork()
+if not relay:
+    command[0].close()
+    os.dup2(command[1].fileno(), 0)
+    os.dup2(packet[0].fileno(), 1)
+    os.execv('/bin/bash', ['bash', '-c', 'read -r -n1 c && test "$c" = x && printf y'])
+command[1].close()
+for k in range(ROUNDS):
+    round_trip()
+command[0].send(b'x')
+assert os.waitpid(worker, 0) == (worker, 0)
+assert os.waitpid(relay, 0) == (relay, 0)
+mine.close()
+assert os.waitpid(server, 0) == (server, 0)
+print('turn relay ok', ROUNDS)
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code], timeout=120,
+                           host_env={"PINGUIN_TEST_TURN_SCAN_US": "300000"})
+        self.assertEqual(result.stdout, b"turn relay ok 5\n", result.stderr[-3000:])
+
     def test_a_thread_from_before_the_fork_works_for_the_turn(self):
         # A thread the launcher had before the fork does work it needs before it can answer, as a GL driver's submit
         # thread does: the parent's threads run in its turns.

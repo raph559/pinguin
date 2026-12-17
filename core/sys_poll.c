@@ -277,8 +277,12 @@ static struct pinguin_fork_reader *epoll_readers(struct pinguin_proc *p, void *a
     struct pinguin_fork_reader *list = NULL;
     pthread_mutex_lock(&e->lock);
     drop_closed(p, e);
-    for (size_t i = 0; i < e->n; i++)
-        if (e->items[i].events & POLLIN) pinguin_fork_watch(p, e->items[i].fd, parent_only, &list);
+    for (size_t i = 0; i < e->n; i++) {
+        if (!(e->items[i].events & POLLIN)) continue;
+        struct pinguin_fork_reader *before = list;
+        pinguin_fork_watch(p, e->items[i].fd, parent_only, &list);
+        if (list != before) list->edge = (e->items[i].events & 0x80000000u) != 0;  // EPOLLET
+    }
     pthread_mutex_unlock(&e->lock);
     return list;
 }
