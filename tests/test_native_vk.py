@@ -409,13 +409,20 @@ class VulkanTests(unittest.TestCase):
         # most into, after the frame, in the present's own submission (the shower shows a frame while the program draws
         # the next into the same depth), and the presenter gets the copy with the frame. gldepth "keeps" clears its
         # depth to 1 and covers the screen with a square at z 0 each frame: the copy holds 0.5 everywhere, and would
-        # hold 1 had it been made after the next frame's clear. "keeps offscreen" draws into a framebuffer of its own
-        # without depth, then blits it to the window: its frames come without.
+        # hold 1 had it been made after the next frame's clear.
         said = self.depth_frames(["keeps"])
-        self.assertIn("pinguin-linux: frame 1 came with its depth", said, said[-3000:])
-        self.assertIn("pinguin-linux: frame 100 came with its depth", said, said[-3000:])
-        self.assertRegex(said, rf"vulkan: frame depth {WIDTH}x{HEIGHT}: centre 0\.500, corner 0\.500")
-        self.assertNotRegex(said, r"vulkan: frame depth \d+x\d+: centre 1\.000")
+        self.assertIn("pinguin-linux: frame 1 came with its depth\n", said, said[-3000:])
+        self.assertIn("pinguin-linux: frame 100 came with its depth\n", said, said[-3000:])
+        self.assertRegex(said, rf"vulkan: frame depth {WIDTH}x{HEIGHT}: top 0\.500, bottom 0\.500")
+        self.assertNotRegex(said, r"vulkan: frame depth \d+x\d+: top 1\.000")
+        # Drawn into a framebuffer of its own, then blitted to the window, as Tomb Raider does: "keeps offscreen depth"
+        # gives it a depth buffer and draws the top half alone. Through zink a GL framebuffer of the program's own is
+        # stored the other way up from its window (zink flips the window's viewport; the blit turns it back): the copy
+        # has its near half at the bottom, and comes said to be upside down.
+        said = self.depth_frames(["keeps", "offscreen", "depth"])
+        self.assertIn("pinguin-linux: frame 100 came with its depth, upside down", said, said[-3000:])
+        self.assertRegex(said, rf"vulkan: frame depth {WIDTH}x{HEIGHT}: top 1\.000, bottom 0\.500")
+        # Without a depth buffer of its own, its frames come without.
         said = self.depth_frames(["keeps", "offscreen"])
         self.assertIn("pinguin-linux: frame 100 came without depth", said, said[-3000:])
         self.assertNotIn("vulkan: frame depth", said)

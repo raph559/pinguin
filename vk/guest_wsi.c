@@ -152,7 +152,7 @@ struct frame_depth {
     uint64_t image;
     uint32_t format, width, height, layout, flags;
 };
-uint32_t hostcall_vk_frame_depth(struct frame_depth *out, uint32_t width, uint32_t height);
+uint32_t hostcall_vk_frame_depth(struct frame_depth *out, VkImage shown, uint32_t width, uint32_t height);
 uint32_t hostcall_vk_present_depth(VkImage image, uint32_t flags);
 
 // Whether the window is as large as its screen: then the host app shows its frames itself.
@@ -767,7 +767,7 @@ static int has_stencil(uint32_t format) { return format >= VK_FORMAT_D16_UNORM_S
 static VkCommandBuffer depth_copy(struct swapchain *s, struct image *image, uint32_t family) {
     struct frame_depth from;
     image->depth_flags = 0;
-    if (!hostcall_vk_frame_depth(&from, s->width, s->height)) return VK_NULL_HANDLE;
+    if (!hostcall_vk_frame_depth(&from, image->image, s->width, s->height)) return VK_NULL_HANDLE;
     if (image->depth_commands && image->depth_family == family && !memcmp(&from, &image->depth_from, sizeof(from))) {
         image->depth_flags = from.flags | DEPTH_SHOWN;
         return image->depth_commands;
@@ -859,14 +859,14 @@ static VkCommandBuffer depth_copy(struct swapchain *s, struct image *image, uint
     image->depth_family = family;
     image->depth_flags = from.flags | DEPTH_SHOWN;
     if (stats_on() || test)
-        fprintf(stderr, "vulkan: frame depth from image %llx, %ux%u, format %u, layout %u%s\n",
+        fprintf(stderr, "vulkan: frame depth from image %llx, %ux%u, format %u, layout %u%s%s\n",
                 (unsigned long long)from.image, from.width, from.height, from.format, from.layout,
-                from.flags & 1 ? ", reversed" : "");
+                from.flags & 1 ? ", reversed" : "", from.flags & 2 ? ", upside down" : "");
     return image->depth_commands;
 }
 
-// Names the frame's depth copy to the host before it is shown, and with PINGUIN_TEST_DEPTH says what it holds at the
-// centre and at a corner (the frame and its copy are done: the shower waited for them).
+// Names the frame's depth copy to the host before it is shown, and with PINGUIN_TEST_DEPTH says what it holds a quarter of
+// the way down and a quarter of the way up (the frame and its copy are done: the shower waited for them).
 static void present_depth(struct swapchain *s, struct image *image) {
     hostcall_vk_present_depth(image->depth_flags ? image->depth : VK_NULL_HANDLE, image->depth_flags & 0xff);
     if (!image->depth_flags || !image->depth_read) return;
@@ -875,7 +875,7 @@ static void present_depth(struct swapchain *s, struct image *image) {
     uint32_t w = image->depth_from.width, h = image->depth_from.height, format = image->depth_from.format;
     float at[2];
     for (int k = 0; k < 2; k++) {
-        size_t i = k ? 0 : (size_t)(h / 2) * w + w / 2;
+        size_t i = (size_t)(k ? h * 3 / 4 : h / 4) * w + w / 2;
         if (format == VK_FORMAT_D16_UNORM || format == VK_FORMAT_D16_UNORM_S8_UINT)
             at[k] = ((const uint16_t *)mapped)[i] / 65535.0f;
         else if (format == VK_FORMAT_X8_D24_UNORM_PACK32 || format == VK_FORMAT_D24_UNORM_S8_UINT)
@@ -883,7 +883,7 @@ static void present_depth(struct swapchain *s, struct image *image) {
         else
             at[k] = ((const float *)mapped)[i];
     }
-    fprintf(stderr, "vulkan: frame depth %ux%u: centre %.3f, corner %.3f\n", w, h, at[0], at[1]);
+    fprintf(stderr, "vulkan: frame depth %ux%u: top %.3f, bottom %.3f\n", w, h, at[0], at[1]);
     vkUnmapMemory(s->device, image->depth_read_memory);
 }
 

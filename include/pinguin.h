@@ -94,8 +94,9 @@ void pinguin_native_set_presenter(pinguin_native_present_fn present, void *conte
 // Frame generation's depth: whether the presenter wants the depth of the frames it is given (off by default: nothing is
 // copied). When it does, the guest copies the depth image each frame drew most into, after the frame on its queue, and
 // inside `present` pinguin_native_present_depth gives that copy (an unretained id<MTLTexture> of a depth format as the
-// game drew it, covering the frame's drawn part) and flags (1: reversed, 1 near and 0 far), 1; 0 when the frame came
-// without (a menu, a 2D game, or no depth wanted).
+// game drew it, covering the frame's drawn part) and flags (1: reversed, 1 near and 0 far; 2: upside down from the
+// frame, as a GL program's own framebuffer through zink), 1; 0 when the frame came without (a menu, a 2D game, or no
+// depth wanted).
 void pinguin_native_want_depth(int want);
 int pinguin_native_present_depth(void **texture, unsigned *flags);
 // The frames a second those programs are paced to from their next shown frame on (10 to 240), in place of the rate

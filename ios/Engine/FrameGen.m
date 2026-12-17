@@ -1794,11 +1794,11 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
 }
 
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
-    return [self copyFrame:texture width:width height:height depth:nil reversed:NO in:buffer];
+    return [self copyFrame:texture width:width height:height depth:nil reversed:NO upsideDown:NO in:buffer];
 }
 
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height depth:(id<MTLTexture>)depth
-         reversed:(BOOL)reversed in:(id<MTLCommandBuffer>)buffer {
+         reversed:(BOOL)reversed upsideDown:(BOOL)upsideDown in:(id<MTLCommandBuffer>)buffer {
     if (width != _width || height != _height) {
         [self reset];
         if (![self allocateWidth:width height:height]) return NO;
@@ -1813,8 +1813,11 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     _hasDepth[slot] = NO;
     id<MTLComputeCommandEncoder> encoder = depth && _depthPrep ? [buffer computeCommandEncoder] : nil;
     if (encoder) {
-        // The depth buffer covers the frame: each frame pixel takes the depth pixel at the same place.
-        DepthPrepParams p = {{(float)depth.width / width, (float)depth.height / height}, {0, 0}, reversed};
+        // The depth buffer covers the frame: each frame pixel takes the depth pixel at the same place, upside down
+        // when the depth was drawn the other way up.
+        float down = (float)depth.height / height;
+        DepthPrepParams p = {{(float)depth.width / width, upsideDown ? -down : down}, {0, upsideDown ? (float)depth.height : 0},
+                             reversed};
         [encoder setTexture:depth atIndex:0];
         [encoder setTexture:_depth[slot] atIndex:1];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
@@ -1835,7 +1838,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
 
 - (BOOL)addFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height depth:(id<MTLTexture>)depth
               in:(id<MTLCommandBuffer>)buffer {
-    if (![self copyFrame:texture width:width height:height depth:depth reversed:NO in:buffer]) return NO;
+    if (![self copyFrame:texture width:width height:height depth:depth reversed:NO upsideDown:NO in:buffer]) return NO;
     id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
     if (!encoder) {
         [self reset];

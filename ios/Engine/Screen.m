@@ -332,7 +332,8 @@ typedef NS_ENUM(int, TouchGesture) {
     double _autoWait;  // seconds after adding frames before trying fewer, doubled after each try that failed
     unsigned _generationReports;
     int _generatorWasMode;
-    uint64_t _depthNoted;  // the game's depth last noted: width, height, format and flags (noteDepth:), 0 for none
+    uint64_t _depthNoted;  // the game's depth last noted: width, height, format and flags (noteDepth:), 0 for none,
+                           // UINT64_MAX before the first frame made since frame generation was set up
     BOOL _pacedOff;  // presenter thread: the game is paced for made frames off in the HUD menu (pace:gap:mode:)
     uint64_t _lastGameFrameAt;
     double _gameInterval;      // the game's recent frame interval in seconds (a running mean), 0 after a break
@@ -1417,6 +1418,7 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         dispatch_once(&once, ^{ [self note:[self metalFXCapabilities]]; });
     }
     if (!generate || !_generator) pinguin_native_want_depth(0);
+    _depthNoted = UINT64_MAX;  // the first frame says whether the game's depth came
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     atomic_store(&_wideSearch, [defaults boolForKey:FrameGenWideKey]);
     atomic_store(&_hold, [defaults boolForKey:FrameGenHoldKey]);
@@ -1463,13 +1465,14 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
 // Says when the game's depth starts coming with its frames, changes, or stops (presenter thread).
 - (void)noteDepth:(id<MTLTexture>)depth flags:(unsigned)flags {
     uint64_t now = depth ? (uint64_t)depth.width | (uint64_t)depth.height << 16 | (uint64_t)depth.pixelFormat << 32 |
-                               (uint64_t)(flags & 1) << 48
+                               (uint64_t)(flags & 3) << 48
                          : 0;
     if (now == _depthNoted) return;
     _depthNoted = now;
     [self note:depth ? [NSString stringWithFormat:@"PINGUIN screen: frame generation with the game's depth, %lux%lu, Metal "
-                                                  @"format %lu%@", (unsigned long)depth.width, (unsigned long)depth.height,
-                                                  (unsigned long)depth.pixelFormat, flags & 1 ? @", reversed" : @""]
+                                                  @"format %lu%@%@", (unsigned long)depth.width, (unsigned long)depth.height,
+                                                  (unsigned long)depth.pixelFormat, flags & 1 ? @", reversed" : @"",
+                                                  flags & 2 ? @", upside down" : @""]
                      : @"PINGUIN screen: frame generation without the game's depth from now (none drawn into, or a menu)"];
 }
 - (int)multiplier { return atomic_load(&_multiplier); }
@@ -2010,7 +2013,8 @@ static double wait_first(double total, int factor, double display) {
         id<MTLTexture> depth =
             pinguin_native_present_depth(&depthTexture, &depthFlags) ? (__bridge id<MTLTexture>)depthTexture : nil;
         [self noteDepth:depth flags:depthFlags];
-        if ([generator copyFrame:texture width:width height:height depth:depth reversed:(depthFlags & 1) != 0 in:copy]) {
+        if ([generator copyFrame:texture width:width height:height depth:depth reversed:(depthFlags & 1) != 0
+                      upsideDown:(depthFlags & 2) != 0 in:copy]) {
             latest = generator.latest;
         } else {
             [generator reset];

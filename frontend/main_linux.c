@@ -178,9 +178,9 @@ static int count_frame(void *texture, unsigned width, unsigned height, void *con
     void *depth = NULL;
     unsigned flags = 0;
     if (getenv("PINGUIN_TEST_DEPTH") && (n == 1 || n % 50 == 0))
-        fprintf(stderr, "pinguin-linux: frame %lu %s\n", n,
-                pinguin_native_present_depth(&depth, &flags) ? (flags & 1 ? "came with its depth, reversed" : "came with its depth")
-                                                             : "came without depth");
+        fprintf(stderr, "pinguin-linux: frame %lu %s%s%s\n", n,
+                pinguin_native_present_depth(&depth, &flags) ? "came with its depth" : "came without depth",
+                depth && (flags & 1) ? ", reversed" : "", depth && (flags & 2) ? ", upside down" : "");
     return texture != NULL;
 }
 

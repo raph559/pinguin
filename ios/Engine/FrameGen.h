@@ -70,10 +70,12 @@ enum { FrameGenTotalsBytes = 32 };
 // so a caller waiting for the guest texture copy does not stall on compute dispatches.
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer;
 // The same with the frame's depth buffer (a depth texture as the game drew it, covering the frame at any size; reversed: 1
-// near, 0 far), nil when there is none. Where both frames of a pair came with their depth, what one of them shows in front of something the
-// motion follows is left out of the frame made, rather than blended into it.
+// near, 0 far; upsideDown: its first row is the frame's last), nil when there is none. Where both frames of a pair came
+// with their depth, the camera's motion is fitted from it, and what stands still takes that motion where it matches as
+// well as the one found.
 - (BOOL)copyFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height
-            depth:(nullable id<MTLTexture>)depth reversed:(BOOL)reversed in:(id<MTLCommandBuffer>)buffer;
+            depth:(nullable id<MTLTexture>)depth reversed:(BOOL)reversed upsideDown:(BOOL)upsideDown
+               in:(id<MTLCommandBuffer>)buffer;
 @property(nonatomic, readonly) BOOL ready;  // two frames of the same size are held
 @property(nonatomic, readonly, nullable) id<MTLTexture> latest, previous, output;
 // Encodes stages of the frame halfway between previous and latest into output: all of them, or each in turn in its

@@ -22,7 +22,8 @@
 // window, and goes on drawing at the first size, as a game that keeps its resolution does. "keeps follow" draws at the
 // window's size instead; "keeps offscreen" draws at the first size into a framebuffer of its own and blits that to the
 // whole window, as Tomb Raider does, and "keeps offscreen WxH" at WxH from the start, as a game whose settings ask for
-// it. Smaller screens are followed the same way. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames
+// it; "keeps offscreen depth" gives that framebuffer a depth buffer and draws only the picture's top half, at z 0, so
+// the depth a frame shows with (tests/test_native_vk.py) says which way up it is. Smaller screens are followed the same way. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames
 // after the window changed.
 // With "dxt" it uploads DXT1 (with and without alpha), DXT3, DXT5 and sRGB DXT5 textures with their mip levels (the
 // sRGB one drawn into an sRGB framebuffer, so that what is read is the encoded value again), draws each level
@@ -751,8 +752,23 @@ static int turn(void *display, XID window, void *context, int threaded) {
     return !check("after the child");
 }
 
+// The top half of the picture at z 0: the near half of a depth "keeps offscreen depth" draws.
+static void top_half(void) {
+    LOAD(gl, void, glBegin, unsigned);
+    LOAD(gl, void, glEnd, void);
+    LOAD(gl, void, glColor3f, float, float, float);
+    LOAD(gl, void, glVertex3f, float, float, float);
+    glColor3f(0, 1, 0);
+    glBegin(GL_QUADS);
+    glVertex3f(-1, 0, 0);
+    glVertex3f(1, 0, 0);
+    glVertex3f(1, 1, 0);
+    glVertex3f(-1, 1, 0);
+    glEnd();
+}
+
 static int keeps(void *x11, void *display, XID root, XID window, unsigned width, unsigned height, int follow,
-                 int offscreen, unsigned own_w, unsigned own_h) {
+                 int offscreen, unsigned own_w, unsigned own_h, int with_depth) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glGenFramebuffers, int, unsigned *);
     LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
@@ -771,7 +787,7 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
     LOAD(x11, int, XResizeWindow, void *, XID, unsigned, unsigned);
     LOAD(x11, int, XSync, void *, int);
     enum { read_framebuffer = 0x8CA8, draw_framebuffer = 0x8CA9, colour_bit = 0x4000, linear = 0x2601 };
-    unsigned framebuffer = 0, colour = 0;
+    unsigned framebuffer = 0, colour = 0, depth_buffer = 0;
     if (offscreen) {
         glGenRenderbuffers(1, &colour);
         glBindRenderbuffer(GL_RENDERBUFFER, colour);
@@ -779,6 +795,12 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
         glGenFramebuffers(1, &framebuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colour);
+        if (with_depth) {
+            glGenRenderbuffers(1, &depth_buffer);
+            glBindRenderbuffer(GL_RENDERBUFFER, depth_buffer);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, (int)own_w, (int)own_h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_buffer);
+        }
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             return puts("gldepth: keeps: framebuffer incomplete"), 2;
     }
@@ -803,7 +825,8 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
         glViewport(0, 0, (int)(follow ? w : own_w), (int)(follow ? h : own_h));
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_AND_DEPTH_BITS);
-        square(0, 1, 0);
+        if (with_depth) top_half();
+        else square(0, 1, 0);
         if (offscreen) {
             glBindFramebuffer(read_framebuffer, framebuffer);
             glBindFramebuffer(draw_framebuffer, 0);
@@ -1074,9 +1097,10 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));
     if (argc > 1 && !strcmp(argv[1], "keeps")) {
         unsigned own_w = width, own_h = height;
-        if (argc > 3 && sscanf(argv[3], "%ux%u", &own_w, &own_h) != 2) own_w = width, own_h = height;
+        int with_depth = argc > 3 && !strcmp(argv[3], "depth");
+        if (argc > 3 && !with_depth && sscanf(argv[3], "%ux%u", &own_w, &own_h) != 2) own_w = width, own_h = height;
         return keeps(x11, display, root, window, width, height, argc > 2 && !strcmp(argv[2], "follow"),
-                     argc > 2 && !strcmp(argv[2], "offscreen"), own_w, own_h);
+                     argc > 2 && !strcmp(argv[2], "offscreen"), own_w, own_h, with_depth);
     }
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);

@@ -184,7 +184,10 @@ static struct owned_child **child_link(struct owned_device *device, unsigned typ
     return link;
 }
 
+static void forget_gl_device(void *device);
+
 static void discard_device(struct owned_device *device) {
+    forget_gl_device(device->handle);  // destroyed, or its process gone: a later device may take its address
     for (unsigned i = 0; i < CHILD_BUCKETS; i++) {
         for (struct owned_child *object = device->objects[i], *next; object; object = next) {
             next = object->next;
@@ -918,6 +921,8 @@ struct image_state {
     uint32_t depth_draws, depth_layout;
     uint8_t depth_reversed;
     uint32_t target_passes, target_draws;  // passes drawing into it and their draws, since the last targets report
+    // A depth image: the sign of the height of the viewport its last pass drew with, 0 when not known (gl_device).
+    int8_t view_sign;
 };
 static struct image_state images[1u << IMAGE_BITS];
 static uint64_t untracked;  // handles a full table could not take
@@ -1440,6 +1445,7 @@ static struct drawing {
     uint32_t count;
     int32_t x0, y0, x1, y1;  // the viewports it set last, as one rectangle
     float near, far;         // and the first one's depth range
+    int8_t sign;             // and the sign of the first one's height
     uint8_t viewport;
 } drawings[256];
 
@@ -1484,9 +1490,11 @@ static void drawing_ends(void *cb) {
 }
 
 // VkViewport: x, y, width, height, minDepth, maxDepth; a negative height flips it.
+static void drawn_way_up_locked(void *cb, int8_t sign);
+
 static void viewports_set(void *cb, uint32_t count, const float *v) {
     if (!count || !v) return;
-    float near = v[4], far = v[5];
+    float near = v[4], far = v[5], height = v[3];
     int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
     for (uint32_t i = 0; i < count; i++, v += 6) {
         float ax = v[0], bx = v[0] + v[2], ay = v[1], by = v[1] + v[3];
@@ -1497,11 +1505,13 @@ static void viewports_set(void *cb, uint32_t count, const float *v) {
         if ((int32_t)(bx + 0.999f) > x1) x1 = (int32_t)(bx + 0.999f);
         if ((int32_t)(by + 0.999f) > y1) y1 = (int32_t)(by + 0.999f);
     }
+    int8_t sign = height < 0 ? -1 : 1;
     pthread_mutex_lock(&pass_lock);
     struct drawing *d = drawing_of(cb);
     d->x0 = x0, d->y0 = y0, d->x1 = x1, d->y1 = y1, d->viewport = 1;
-    d->near = near, d->far = far;
+    d->near = near, d->far = far, d->sign = sign;
     for (uint32_t i = 0; i < d->count; i++) draw_into(d->images[i], x0, y0, x1, y1);
+    drawn_way_up_locked(cb, sign);
     pthread_mutex_unlock(&pass_lock);
 }
 
@@ -1896,32 +1906,74 @@ void pinguin_vk_targets_report(char *out, size_t cap, double seconds) {
 // host_frame_depth's answer, in guest memory (vk/guest_wsi.c's struct frame_depth).
 struct frame_depth {
     uint64_t image;
-    uint32_t format, width, height, layout, flags;  // flags: FRAME_DEPTH_REVERSED
+    uint32_t format, width, height, layout, flags;  // flags: FRAME_DEPTH_REVERSED, FRAME_DEPTH_UPSIDE_DOWN
 };
-enum { FRAME_DEPTH_REVERSED = 1 };
+enum { FRAME_DEPTH_REVERSED = 1, FRAME_DEPTH_UPSIDE_DOWN = 2 };
+
+// The pass cb draws into set a viewport whose height has `sign`: its depth was drawn that way up. Caller holds
+// pass_lock.
+static void drawn_way_up_locked(void *cb, int8_t sign) {
+    uint32_t slot = slot_of((uint64_t)(uintptr_t)cb, 8);
+    if (atomic_load_explicit(&scene_passes[slot].cb, memory_order_relaxed) != cb) return;
+    struct image_state *depth = atomic_load_explicit(&scene_passes[slot].depth, memory_order_relaxed);
+    if (depth) depth->view_sign = sign;
+}
+
+// Devices of Mesa's zink, GL over Vulkan (its instance's engine is "mesa zink"), the last 8 made. GL keeps a picture
+// with its first row at the bottom; Mesa turns a window's pictures over as they are drawn, with a viewport of negative
+// height, but not those of a framebuffer of the program's own, which the program then shows turned over (a blit, or a
+// quad drawn into the window). So the depth of a GL program drawn with a positive viewport is upside down from the
+// frames shown, however it reaches the window. D3D through DXVK or vkd3d, and Vulkan, keep their first row at the top:
+// the sign of their viewports says which way their projection goes, not which way up the picture is kept.
+static void *_Atomic gl_devices[8];
+static atomic_uint gl_devices_made;
+static __thread int instance_is_gl;  // the instance this thread made last is zink's (a device follows on that thread)
+
+static int gl_device(void *device) {
+    for (int i = 0; device && i < 8; i++)
+        if (atomic_load_explicit(&gl_devices[i], memory_order_relaxed) == device) return 1;
+    return 0;
+}
+
+static void forget_gl_device(void *device) {
+    for (int i = 0; device && i < 8; i++) {
+        void *expected = device;
+        atomic_compare_exchange_strong(&gl_devices[i], &expected, NULL);
+    }
+}
+
+// Whether `depth` is upside down from the frames shown: a GL program's own framebuffer's.
+static int upside_down_locked(const struct image_state *depth) {
+    return depth->view_sign > 0 && gl_device(depth->device);
+}
 _Static_assert(sizeof(struct frame_depth) == 32, "struct frame_depth");
 
-// The depth image a frame of width x height drew most into since the last call, at least a quarter of its area: 1 and
-// *out, or 0 when the app does not want depth or the frame drew into none (a menu, a 2D game).
-static uint32_t host_frame_depth(void *out, uint32_t width, uint32_t height) {
+// The depth image a frame of width x height, about to show `shown`, drew most into since the last call, on the same device
+// and at least a quarter of its area: 1 and *out, or 0 when the app does not want depth or the frame drew into none (a
+// menu, a 2D game).
+static uint32_t host_frame_depth(void *out, void *shown, uint32_t width, uint32_t height) {
     struct frame_depth *answer = out;
     if (!answer) return 0;
     int want = __atomic_load_n(&want_depth, __ATOMIC_RELAXED);
     struct image_state *best = NULL;
     uint32_t most = 0;
     pthread_mutex_lock(&pass_lock);
+    struct image_state *frame = image_entry((uint64_t)(uintptr_t)shown, 0);
+    void *device = frame ? frame->device : NULL;
     for (int i = 0; i < DEPTH_IMAGES; i++) {
         struct image_state *e = depth_images[i].state;
         if (!e || e->image != depth_images[i].handle || !e->device) continue;
         uint32_t draws = __atomic_exchange_n(&e->depth_draws, 0, __ATOMIC_RELAXED);
-        if (draws > most && (uint64_t)e->width * e->height * 4 >= (uint64_t)width * height && e->samples <= 1)
+        if (draws > most && (uint64_t)e->width * e->height * 4 >= (uint64_t)width * height && e->samples <= 1 &&
+            (!device || e->device == device))
             best = e, most = draws;
     }
     if (best && want)
         *answer = (struct frame_depth){.image = best->image, .format = best->format, .width = best->width,
                                        .height = best->height,
                                        .layout = best->depth_layout ? best->depth_layout : 3 /* attachment optimal */,
-                                       .flags = best->depth_reversed ? FRAME_DEPTH_REVERSED : 0};
+                                       .flags = (best->depth_reversed ? FRAME_DEPTH_REVERSED : 0) |
+                                                (upside_down_locked(best) ? FRAME_DEPTH_UPSIDE_DOWN : 0)};
     pthread_mutex_unlock(&pass_lock);
     return best && want;
 }
@@ -1971,8 +2023,16 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
             int key = key_of(image->image, colour0, info->depth->load);
             image->key = (int16_t)key;
             int shared_stencil = !info->stencil || !info->stencil->view || info->stencil->view == info->depth->view;
-            if (predict_active && key >= 0 && image->pending && shared_stencil &&
-                keys[key].overwritten >= PREDICT_AFTER) {
+            if (scene_depth && info->depth->store != STORE_OP_STORE && __atomic_load_n(&want_depth, __ATOMIC_RELAXED)) {
+                // Frame generation copies the scene's depth after the frame: a depth stored DONT_CARE holds nothing
+                // then on a tiled GPU (Apple's), whatever lavapipe keeps. While it is wanted, every depth is stored.
+                *copy = *info;
+                *depth = *info->depth;
+                depth->store = STORE_OP_STORE;
+                copy->depth = depth;
+                out = copy;
+            } else if (predict_active && key >= 0 && image->pending && shared_stencil &&
+                       keys[key].overwritten >= PREDICT_AFTER) {
                 *copy = *info;
                 *depth = *info->depth;
                 depth->store = STORE_OP_DONT_CARE;
@@ -1996,6 +2056,8 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
     }
     scene_pass_locked(command_buffer, scene_depth, image_entry(colour0, 0), scene_depth ? info->depth : NULL);
     drawing_starts(command_buffer, info);
+    struct drawing *starting = &drawings[slot_of((uint64_t)(uintptr_t)command_buffer, 8)];
+    if (starting->cb == command_buffer && starting->viewport) drawn_way_up_locked(command_buffer, starting->sign);
     note_pass_start_locked(command_buffer, info, colour0, depth_image, images, count, loads);
     depth_pass_start_locked(command_buffer, info);
     dump_note_pass(command_buffer, info);
@@ -3726,6 +3788,8 @@ static int host_create_device(void *physical, const void *info, const void *allo
     }
     int result = create_device(physical, use_info, allocator, device);
     if (!result) dump_physical = physical;
+    if (!result && device && *device && instance_is_gl)
+        atomic_store_explicit(&gl_devices[atomic_fetch_add(&gl_devices_made, 1) % 8], *device, memory_order_relaxed);
     free(exts);
     if (!result) tell_texture_formats(physical);
     if (!result && device && *device && device_proc) {
@@ -3749,6 +3813,10 @@ static int host_create_device(void *physical, const void *info, const void *allo
 // there is an instance. A Vulkan ICD (KosmicKrisp) exports only vk_icdGetInstanceProcAddr. MoltenVK, linked directly,
 // exports what it implements.
 static int host_create_instance(const void *info, const void *allocator, void **instance) {
+    // VkInstanceCreateInfo: pApplicationInfo at 24; VkApplicationInfo: pEngineName at 32.
+    const uint8_t *app = info ? *(const uint8_t *const *)((const uint8_t *)info + 24) : NULL;
+    const char *engine = app ? *(const char *const *)(app + 32) : NULL;
+    instance_is_gl = engine && !strcmp(engine, "mesa zink");
     int result = create_instance(info, allocator, instance);
     if (!result && instance && *instance) last_instance = *instance;
     if (!result && instance && *instance && instance_proc) {
@@ -3781,6 +3849,7 @@ const pinguin_native_hostcall *pinguin_vk_host_table(void *vulkan, const pinguin
     memset(fast, 0, sizeof(fast));
     image_texture = NULL;
     last_instance = NULL;
+    for (int i = 0; i < 8; i++) atomic_store_explicit(&gl_devices[i], NULL, memory_order_relaxed);
     instance_proc = NULL;
     device_proc = NULL;
     create_instance = NULL;
@@ -3793,7 +3862,7 @@ const pinguin_native_hostcall *pinguin_vk_host_table(void *vulkan, const pinguin
     table[PINGUIN_VK_FIRST] = (pinguin_native_hostcall){(const void *)host_has, "uu"};
     table[PINGUIN_VK_FIRST + 1] = (pinguin_native_hostcall){(const void *)host_device_has, "upu"};
     table[PINGUIN_VK_FIRST + 2] = (pinguin_native_hostcall){(const void *)host_present, "upuu"};
-    table[PINGUIN_VK_FIRST + 3] = (pinguin_native_hostcall){(const void *)host_frame_depth, "upuu"};
+    table[PINGUIN_VK_FIRST + 3] = (pinguin_native_hostcall){(const void *)host_frame_depth, "uppuu"};
     table[PINGUIN_VK_FIRST + 4] = (pinguin_native_hostcall){(const void *)host_present_depth, "upu"};
     int (*negotiate)(uint32_t *) = (int (*)(uint32_t *))dlsym(vulkan, "vk_icdNegotiateLoaderICDInterfaceVersion");
     if (negotiate) {
