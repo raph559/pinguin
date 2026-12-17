@@ -422,6 +422,14 @@ class VulkanTests(unittest.TestCase):
         said = self.depth_frames(["keeps", "offscreen", "depth"])
         self.assertIn("pinguin-linux: frame 100 came with its depth, upside down", said, said[-3000:])
         self.assertRegex(said, rf"vulkan: frame depth {WIDTH}x{HEIGHT}: top 1\.000, bottom 0\.500")
+        # A D3D game drawn through GL (wined3d, Valve's ToGL) keeps its own framebuffers the other way, its first row
+        # at the top, so that D3D's shaders sample them right: "turned" draws its picture turned over and blits it back.
+        # The host goes by GL's convention and says that depth is upside down while it is not: the app's frame
+        # generation does not take its word for it, and reads which way up from the depth and the frame themselves
+        # (depthVote, tools/framegen's --depth-said-flipped).
+        said = self.depth_frames(["keeps", "offscreen", "depth", "turned"])
+        self.assertIn("pinguin-linux: frame 100 came with its depth, upside down", said, said[-3000:])
+        self.assertRegex(said, rf"vulkan: frame depth {WIDTH}x{HEIGHT}: top 0\.500, bottom 1\.000")
         # Without a depth buffer of its own, its frames come without.
         said = self.depth_frames(["keeps", "offscreen"])
         self.assertIn("pinguin-linux: frame 100 came without depth", said, said[-3000:])

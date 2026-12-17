@@ -2017,6 +2017,8 @@ static double wait_first(double total, int factor, double display) {
         if ([generator copyFrame:texture width:width height:height depth:depth reversed:(depthFlags & 1) != 0
                       upsideDown:(depthFlags & 2) != 0 in:copy]) {
             latest = generator.latest;
+            NSString *way = depth ? [generator takeDepthWayNote] : nil;  // which way up its depth was read, and why
+            if (way) [self note:way];
         } else {
             [generator reset];
             _madeSinceReset = 0;

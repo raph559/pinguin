@@ -5,7 +5,8 @@
 //         a.ppm b.ppm...
 //   fgcpu --check WxH|picture.ppm
 //   fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold] [--no-depth]
-//                 [--reversed-depth] [--depth-size WxH] [--far F] [--flipped-depth[-unsaid]] [--dump DIR]
+//                 [--reversed-depth] [--depth-size WxH] [--far F] [--flipped-depth[-unsaid]] [--depth-said-flipped]
+//                 [--dump DIR]
 //
 // From the second frame on, the frame at `at` between each frame and the one before is made and written to
 // PREFIX-<n>.ppm, with the search's totals on standard output; with --fields, the motion compose used too
@@ -112,6 +113,10 @@ struct Gen {
     DepthCamera depthCamera{};
     CameraPoint points[32 * 24];
     int cameraFresh = 1;
+    atomic_uint vote[4];  // depthVote's sums
+    DepthWay way{};       // which way up the depth goes with its frame (depthWay)
+    uint64_t wayKey = 0;  // the depth voted on (size, reversed, what was said), 0 for none yet
+    unsigned wayFrames = 0;
 #endif
     bool hasDepth[2] = {false, false};
     CameraModel camera{}, cameraZero{};
@@ -124,6 +129,7 @@ struct Gen {
         count = 0;
 #if FG_DEPTH
         cameraFresh = 1;
+        wayKey = 0;
 #endif
         past = -1;
         heldValid = false;
@@ -198,13 +204,24 @@ struct Gen {
         hasDepth[slot] = false;
 #if FG_DEPTH
         if (depthBuffer) {
+            // As the app: upside down as said until the depth itself tells (depthVote and depthWay, on the first 4
+            // frames of a depth, then every 120th).
             DepthPrep p;
-            float down = float(depthBuffer->h) / float(H);
-            p.scale = float2(float(depthBuffer->w) / float(W), upsideDown ? -down : down);
-            p.offset = float2(0.0f, upsideDown ? float(depthBuffer->h) : 0.0f);
+            p.scale = float2(float(depthBuffer->w) / float(W), float(depthBuffer->h) / float(H));
             p.reversed = reversed;
+            p.upsideDown = upsideDown;
+            uint64_t key = uint64_t(depthBuffer->w) | uint64_t(depthBuffer->h) << 16 | uint64_t(reversed) << 48 |
+                           uint64_t(upsideDown) << 49 | 1ull << 50;
+            int fresh = key != wayKey;
+            if (fresh) wayKey = key, wayFrames = 0;
+            if (wayFrames < 4 || wayFrames % 120 == 0) {
+                Texture *frame = &frames[slot];
+                grid((W + 3) / 4, (H + 3) / 4, [&](uint2 gid) { depthVote(depthBuffer, frame, p, vote, gid); });
+                depthWay(reinterpret_cast<uint *>(vote), way, fresh, 0);
+            }
+            wayFrames++;
             Texture *dst = &depth[slot];
-            grid(W, H, [&](uint2 gid) { depthPrep(depthBuffer, dst, p, gid); });
+            grid(W, H, [&](uint2 gid) { depthPrep(depthBuffer, dst, p, way, gid); });
             hasDepth[slot] = true;
         }
 #else
@@ -574,6 +591,7 @@ struct Score {
     double camera = 0;  // frames whose camera motion was found from depth (DepthCamera conf above 0.5)
     double cameraOff = 0, cameraCount = 0;  // the camera's motion from depth against the truth, on what stands still
     double cameraShare = 0;  // the share of the picture that took the camera's motion (FrameGenTotals cameraShare)
+    int way[3] = {0, 0, 0};  // scenes whose depth was read with no answer (as said), as given, turned over (depthWay)
     int frames = 0, held = 0, cut = 0;
     void add(const Score &o) {
         for (int r = 0; r < Regions; r++)
@@ -581,6 +599,7 @@ struct Score {
             count[r] += o.count[r];
         pixels += o.pixels, motion += o.motion, motionFar += o.motionFar, motionCount += o.motionCount, light += o.light,
         camera += o.camera, cameraOff += o.cameraOff, cameraCount += o.cameraCount, cameraShare += o.cameraShare;
+        for (int i = 0; i < 3; i++) way[i] += o.way[i];
         frames += o.frames, held += o.held, cut += o.cut;
     }
 };
@@ -695,6 +714,9 @@ static void printScore(const char *scene, const char *setting, const Score &s, d
     printf(", camera from depth on %.0f%% (its motion on %.0f%% of the picture), off by %.2f px on what stands still",
            100.0 * s.camera / std::max(s.frames, 1), 100.0 * s.cameraShare / std::max(s.frames, 1),
            s.cameraOff / std::max(s.cameraCount, 1.0));
+    if (s.way[0] + s.way[1] + s.way[2])
+        printf(", depth read as given in %d, turned over in %d, as said for want of an answer in %d", s.way[1], s.way[2],
+               s.way[0]);
     if (renderS >= 0) printf("; drawn in %.1f s, made in %.1f s", renderS, generateS);
     printf("\n");
     fflush(stdout);
@@ -708,7 +730,8 @@ static double now() {
 // than the frame (as a game that draws its scene at one size and shows it at another), by the nearest pixel.
 struct DepthGiven {
     bool given = true, reversed = false;
-    int flipped = 0;  // 1: given upside down, and said so (as zink's framebuffers come); 2: upside down, unsaid
+    bool flipped = false;  // given upside down (as a GL program's own framebuffer)
+    int said = -1;         // what the host says: 1 upside down, 0 the right way up, -1 the truth
     int w = 0, h = 0;  // 0: the frame's size
     float far = 0;     // the depth buffer's far plane, when not the scene's own (a game with a near one)
 };
@@ -748,7 +771,8 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
     t0 = now();
     auto add = [&](const bench::Frame &f) {
         Texture d = depthOf(f, depthGiven);
-        gen->addFrame(textureOf(f), depthGiven.given ? &d : nullptr, depthGiven.reversed, depthGiven.flipped == 1);
+        gen->addFrame(textureOf(f), depthGiven.given ? &d : nullptr, depthGiven.reversed,
+                     depthGiven.said < 0 ? depthGiven.flipped : depthGiven.said == 1);
     };
     add(prev);
     generateS += now() - t0;
@@ -844,6 +868,14 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         }
         prev = std::move(next);
     }
+#if FG_DEPTH
+    if (depthGiven.given) {
+        total.way[std::min(gen->way.choice, 2u)]++;
+        if (getenv("FGCPU_WAY"))
+            fprintf(stderr, "%s: depth way %u after %u votes, last %u points, %u as given, %u turned over\n", name.c_str(),
+                    gen->way.choice, gen->way.checks, gen->way.points, gen->way.given, gen->way.turned);
+    }
+#endif
     delete gen;
     printScore(name.c_str(), settingName, total, renderS, generateS);
     return total;
@@ -860,6 +892,7 @@ int main(int argc, char **argv) {
         if (arg == "--bench") {
             // fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold]
             //               [--no-depth] [--reversed-depth] [--depth-size WxH] [--far F] [--flipped-depth[-unsaid]]
+            //               [--depth-said-flipped]
             //               [--dump DIR]
             int w = 1280, h = 720, frames = 13, warm = 3;
             std::string list, dump, settingName = "quality";
@@ -879,8 +912,9 @@ int main(int argc, char **argv) {
                 else if (a == "--reversed-depth") depthGiven.reversed = true;
                 else if (a == "--depth-size" && i + 1 < argc) sscanf(argv[++i], "%dx%d", &depthGiven.w, &depthGiven.h);
                 else if (a == "--far" && i + 1 < argc) depthGiven.far = float(atof(argv[++i]));
-                else if (a == "--flipped-depth") depthGiven.flipped = 1;
-                else if (a == "--flipped-depth-unsaid") depthGiven.flipped = 2;
+                else if (a == "--flipped-depth") depthGiven.flipped = true;
+                else if (a == "--flipped-depth-unsaid") depthGiven.flipped = true, depthGiven.said = 0;
+                else if (a == "--depth-said-flipped") depthGiven.said = 1;
                 else if (a == "--setting" && i + 1 < argc) {
                     settingName = argv[++i];
                     setting = settingName == "balanced" ? Balanced : settingName == "performance" ? Performance

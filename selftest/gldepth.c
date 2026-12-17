@@ -23,8 +23,10 @@
 // window's size instead; "keeps offscreen" draws at the first size into a framebuffer of its own and blits that to the
 // whole window, as Tomb Raider does, and "keeps offscreen WxH" at WxH from the start, as a game whose settings ask for
 // it; "keeps offscreen depth" gives that framebuffer a depth buffer and draws only the picture's top half, at z 0, so
-// the depth a frame shows with (tests/test_native_vk.py) says which way up it is. Smaller screens are followed the same way. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames
-// after the window changed.
+// the depth a frame shows with (tests/test_native_vk.py) says which way up it is; "keeps offscreen depth turned" draws
+// that picture turned over and blits it turned back, its first row at the top, as a D3D game drawn through GL keeps its
+// own framebuffers so that D3D's shaders sample them right (wined3d, Valve's ToGL). Smaller screens are followed the same
+// way. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames after the window changed.
 // With "dxt" it uploads DXT1 (with and without alpha), DXT3, DXT5 and sRGB DXT5 textures with their mip levels (the
 // sRGB one drawn into an sRGB framebuffer, so that what is read is the encoded value again), draws each level
 // texel for texel and compares what it reads with its own decoding of the blocks: within 3 of 255 for every block a
@@ -768,8 +770,11 @@ static void top_half(void) {
 }
 
 static int keeps(void *x11, void *display, XID root, XID window, unsigned width, unsigned height, int follow,
-                 int offscreen, unsigned own_w, unsigned own_h, int with_depth) {
+                 int offscreen, unsigned own_w, unsigned own_h, int with_depth, int turned) {
     LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glMatrixMode, unsigned);
+    LOAD(gl, void, glLoadIdentity, void);
+    LOAD(gl, void, glScalef, float, float, float);
     LOAD(gl, void, glGenFramebuffers, int, unsigned *);
     LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
     LOAD(gl, void, glGenRenderbuffers, int, unsigned *);
@@ -808,6 +813,11 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
     // takes with each frame (tests/test_native_vk.py).
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
+    if (turned) {  // the picture turned over in its framebuffer: its top half in the framebuffer's first rows
+        glMatrixMode(0x1701 /* GL_PROJECTION */);
+        glLoadIdentity();
+        glScalef(1, -1, 1);
+    }
     unsigned w = width, h = height, grown_at = 0;
     for (unsigned frame = 1; frame < 6000 && (!grown_at || frame < grown_at + 150); frame++) {
         XID r;
@@ -830,7 +840,8 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
         if (offscreen) {
             glBindFramebuffer(read_framebuffer, framebuffer);
             glBindFramebuffer(draw_framebuffer, 0);
-            glBlitFramebuffer(0, 0, (int)own_w, (int)own_h, 0, 0, (int)w, (int)h, colour_bit, linear);
+            if (turned) glBlitFramebuffer(0, 0, (int)own_w, (int)own_h, 0, (int)h, (int)w, 0, colour_bit, linear);
+            else glBlitFramebuffer(0, 0, (int)own_w, (int)own_h, 0, 0, (int)w, (int)h, colour_bit, linear);
         }
         glXSwapBuffers(display, window);
         if (frame == 30) {
@@ -1100,7 +1111,8 @@ int main(int argc, char **argv) {
         int with_depth = argc > 3 && !strcmp(argv[3], "depth");
         if (argc > 3 && !with_depth && sscanf(argv[3], "%ux%u", &own_w, &own_h) != 2) own_w = width, own_h = height;
         return keeps(x11, display, root, window, width, height, argc > 2 && !strcmp(argv[2], "follow"),
-                     argc > 2 && !strcmp(argv[2], "offscreen"), own_w, own_h, with_depth);
+                     argc > 2 && !strcmp(argv[2], "offscreen"), own_w, own_h, with_depth,
+                     with_depth && argc > 4 && !strcmp(argv[4], "turned"));
     }
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);

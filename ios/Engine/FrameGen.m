@@ -892,21 +892,86 @@ static NSString *const FrameGenSource =
      "    return float(depth.read(uint2(clamp(int2(floor(p)), int2(0), last))).r);\n"
      "}\n"
      "\n"
-     "// A depth buffer (src, a depth texture covering the frame: s.scale and s.offset take a frame pixel to it) as depthAt\n"
-     "// reads it. Depth buffers keep about near / depth (reversed) or 1 - near / depth, with the far plane far away; the near\n"
-     "// plane drops out of the ratios depthAt's values are compared by.\n"
-     "struct DepthPrep { float2 scale; float2 offset; int reversed; };\n"
+     "// A depth buffer (src, a depth texture covering the frame: s.scale takes a frame pixel to it) as depthAt reads it.\n"
+     "// Depth buffers keep about near / depth (reversed) or 1 - near / depth, with the far plane far away; the near plane drops\n"
+     "// out of the ratios depthAt's values are compared by. s.upsideDown: the host said its first row is the frame's last.\n"
+     "struct DepthPrep { float2 scale; int reversed; int upsideDown; };\n"
+     "\n"
+     "// Which way up the depth goes with the frame, whatever the host said (depthVote, depthWay): choice 0 while the depth has\n"
+     "// not told (the host's word holds), 1 as given, 2 turned over. GL keeps a picture's first row at the bottom, and a D3D\n"
+     "// game drawn through GL may keep its own the other way: the host can only guess from GL's convention.\n"
+     "struct DepthWay { uint choice; uint streak; uint last; uint decisions; uint points; uint given; uint turned; uint checks; };\n"
+     "\n"
+     "static inline float lnDepth(depth2d<float, access::read> src, int2 p, int reversed) {\n"
+     "    int2 last = int2(src.get_width() - 1, src.get_height() - 1);\n"
+     "    float d = src.read(uint2(clamp(p, int2(0), last)));\n"
+     "    float nearOverDepth = reversed != 0 ? d : 1.0f - d;\n"
+     "    return -log(clamp(nearOverDepth, 1e-6f, 1.0f));\n"
+     "}\n"
      "\n"
      "kernel void depthPrep(depth2d<float, access::read> src [[texture(0)]],\n"
      "                      texture2d<half, access::write> dest [[texture(1)]],\n"
      "                      constant DepthPrep &s [[buffer(0)]],\n"
+     "                      device const DepthWay &way [[buffer(1)]],\n"
      "                      uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
-     "    int2 last = int2(src.get_width() - 1, src.get_height() - 1);\n"
-     "    float2 p = (float2(gid) + 0.5f) * s.scale + s.offset;\n"
-     "    float d = src.read(uint2(clamp(int2(floor(p)), int2(0), last)));\n"
-     "    float nearOverDepth = s.reversed != 0 ? d : 1.0f - d;\n"
-     "    dest.write(half4(half(-log(clamp(nearOverDepth, 1e-6f, 1.0f)))), gid);\n"
+     "    bool down = way.choice == 0u ? s.upsideDown != 0 : way.choice == 2u;\n"
+     "    float2 p = (float2(gid) + 0.5f) * s.scale;\n"
+     "    if (down) p.y = float(src.get_height()) - p.y;\n"
+     "    dest.write(half4(half(lnDepth(src, int2(floor(p)), s.reversed))), gid);\n"
+     "}\n"
+     "\n"
+     "// The picture's edge at p: the largest step of luminance between the pixels on either side.\n"
+     "static inline float edgeAt(texture2d<half, access::read> frame, int2 p) {\n"
+     "    int2 last = int2(frame.get_width() - 1, frame.get_height() - 1);\n"
+     "    const float3 w = float3(0.25f, 0.5f, 0.25f);\n"
+     "    float l = dot(float3(frame.read(uint2(clamp(p - int2(1, 0), int2(0), last))).rgb), w);\n"
+     "    float r = dot(float3(frame.read(uint2(clamp(p + int2(1, 0), int2(0), last))).rgb), w);\n"
+     "    float u = dot(float3(frame.read(uint2(clamp(p - int2(0, 1), int2(0), last))).rgb), w);\n"
+     "    float d = dot(float3(frame.read(uint2(clamp(p + int2(0, 1), int2(0), last))).rgb), w);\n"
+     "    return max(abs(r - l), abs(d - u));\n"
+     "}\n"
+     "\n"
+     "// Where the depth as given steps (by over a fifth of its value between the pixels on either side: an outline), the\n"
+     "// picture has an edge too, if the depth lies the way it is read. One thread a 4 x 4 block of the frame: vote[0] counts\n"
+     "// the steps, vote[1] adds the picture's edge where each lands as given, vote[2] where it lands turned over.\n"
+     "kernel void depthVote(depth2d<float, access::read> src [[texture(0)]],\n"
+     "                      texture2d<half, access::read> frame [[texture(1)]],\n"
+     "                      constant DepthPrep &s [[buffer(0)]],\n"
+     "                      device atomic_uint *vote [[buffer(1)]],\n"
+     "                      uint2 gid [[thread_position_in_grid]]) {\n"
+     "    int2 size = int2(frame.get_width(), frame.get_height());\n"
+     "    int2 p = int2(gid) * 4 + 2;\n"
+     "    if (p.x >= size.x - 1 || p.y >= size.y - 1) return;\n"
+     "    int2 d = int2(floor((float2(p) + 0.5f) * s.scale));\n"
+     "    float across = abs(lnDepth(src, d + int2(1, 0), s.reversed) - lnDepth(src, d - int2(1, 0), s.reversed));\n"
+     "    float down = abs(lnDepth(src, d + int2(0, 1), s.reversed) - lnDepth(src, d - int2(0, 1), s.reversed));\n"
+     "    if (max(across, down) < 0.2f) return;\n"
+     "    atomic_fetch_add_explicit(&vote[0], 1u, memory_order_relaxed);\n"
+     "    atomic_fetch_add_explicit(&vote[1], uint(edgeAt(frame, p) * 1024.0f), memory_order_relaxed);\n"
+     "    atomic_fetch_add_explicit(&vote[2], uint(edgeAt(frame, int2(p.x, size.y - 1 - p.y)) * 1024.0f), memory_order_relaxed);\n"
+     "}\n"
+     "\n"
+     "// The vote's verdict (one thread): as given, or turned over, when the outlines fall on edges 1.3 times as strong that\n"
+     "// way as the other, from 64 steps on; else none. The choice follows two verdicts running that agree; a vote with no\n"
+     "// verdict leaves it. fresh: a new depth (its size, format or what the host said changed), the choice starts again.\n"
+     "kernel void depthWay(device uint *vote [[buffer(0)]],\n"
+     "                     device DepthWay &way [[buffer(1)]],\n"
+     "                     constant int &fresh [[buffer(2)]],\n"
+     "                     uint tid [[thread_position_in_grid]]) {\n"
+     "    if (tid != 0u) return;\n"
+     "    if (fresh != 0) way.choice = 0u, way.streak = 0u, way.last = 0u, way.checks = 0u;\n"
+     "    uint points = vote[0], given = vote[1], turned = vote[2];\n"
+     "    vote[0] = 0u, vote[1] = 0u, vote[2] = 0u;\n"
+     "    uint verdict = 0u;\n"
+     "    if (points >= 64u) {\n"
+     "        if (float(turned) > 1.3f * float(given)) verdict = 2u;\n"
+     "        else if (float(given) > 1.3f * float(turned)) verdict = 1u;\n"
+     "    }\n"
+     "    way.streak = verdict == 0u ? 0u : (verdict == way.last ? way.streak + 1u : 1u);\n"
+     "    way.last = verdict;\n"
+     "    way.points = points, way.given = given, way.turned = turned, way.checks++;\n"
+     "    if (way.streak >= 2u && verdict != way.choice) way.choice = verdict, way.decisions++;\n"
      "}\n"
      "\n"
      "// The camera's motion between the two frames, from the motion found and the earlier frame's depth. A point that does not\n"
@@ -1475,7 +1540,8 @@ typedef struct {
     float hold, at;
 } ComposeParams;
 typedef struct { float h[8], e[3], conf, rot[3], step[3], focal, pad; } DepthCameraParams;
-typedef struct { simd_float2 scale, offset; int reversed; } DepthPrepParams;
+typedef struct { simd_float2 scale; int reversed, upsideDown; } DepthPrepParams;
+typedef struct { uint32_t choice, streak, last, decisions, points, given, turned, checks; } DepthWayState;
 typedef struct { float px[5], py[5], conf, valid, pad[4]; } CameraModelParams;
 typedef struct { simd_int2 offset, barOrigin, barSize, barSource, centre, patchOrigin, patchSize, patchSource, patchOffset; } TestParams;
 typedef struct { simd_int2 lo, hi, barOrigin, barSize, centre, patchOrigin, patchSize; int band; } RegionParams;
@@ -1515,6 +1581,12 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     id<MTLComputePipelineState> _featNorm;  // the lighting pass (nil without it: lightFallback says why)
     id<MTLComputePipelineState> _lightChange, _lightShare;
     id<MTLComputePipelineState> _depthPrep, _cameraPoints, _fitDepthCamera;  // depth (nil without it: depthFallback)
+    id<MTLComputePipelineState> _depthVote, _depthWay;
+    id<MTLBuffer> _vote, _way;    // depthVote's sums, and DepthWayState: which way up the depth goes with its frame
+    uint64_t _wayKey;             // the depth voted on: size, format, reversed, what the host said (0: none yet)
+    unsigned _wayFrames;          // frames since it changed
+    uint32_t _wayDecisions;       // DepthWayState decisions said (takeDepthWayNote)
+    BOOL _waySaid;                // takeDepthWayNote said what came of the first votes on this depth
     id<MTLBuffer> _depthCamera, _points;  // DepthCamera, fitted each pair on CameraPoints
     BOOL _cameraFresh;                    // no camera fitted since the last reset: the fit starts from a still one
     unsigned _width, _height;
@@ -1589,7 +1661,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
                 if (light && light[2].maxTotalThreadsPerThreadgroup < 32) light = nil, why = @"lightShare: no SIMD group";
             }
             if (library && !why && variants[v][1])
-                depth = pipelines(device, library, @[@"depthPrep", @"fitDepthCamera", @"cameraPoints"], &why);
+                depth = pipelines(device, library, @[@"depthPrep", @"fitDepthCamera", @"cameraPoints", @"depthVote", @"depthWay"], &why);
             if (depth && depth[1].maxTotalThreadsPerThreadgroup < 32) depth = nil, why = @"fitDepthCamera: no SIMD group";
             if (why) {
                 library = nil, light = depth = nil;
@@ -1641,6 +1713,8 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     generator->_depthPrep = depth[0];
     generator->_fitDepthCamera = depth[1];
     generator->_cameraPoints = depth[2];
+    generator->_depthVote = depth[3];
+    generator->_depthWay = depth[4];
     generator->_lightFallback = [lightFallback copy];
     generator->_depthFallback = [depthFallback copy];
     for (int i = 0; i < 4; i++) {
@@ -1656,12 +1730,16 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     generator->_probeOut = [device newBufferWithLength:32 * sizeof(float) options:MTLResourceStorageModePrivate];
     generator->_depthCamera = [device newBufferWithLength:sizeof(DepthCameraParams) options:MTLResourceStorageModePrivate];
     generator->_points = [device newBufferWithLength:CameraPointCount * 6 * sizeof(float) options:MTLResourceStorageModePrivate];
+    generator->_vote = [device newBufferWithLength:4 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    generator->_way = [device newBufferWithLength:sizeof(DepthWayState) options:MTLResourceStorageModeShared];
     if (!generator->_camera || !generator->_cameraZero || !generator->_probeOut || !generator->_depthCamera ||
-        !generator->_points) {
+        !generator->_points || !generator->_vote || !generator->_way) {
         if (error) *error = @"no memory for generator buffers";
         return nil;
     }
     memset(generator->_cameraZero.contents, 0, sizeof(CameraModelParams));
+    memset(generator->_vote.contents, 0, 4 * sizeof(uint32_t));
+    memset(generator->_way.contents, 0, sizeof(DepthWayState));
     generator->_wide = YES;
     generator->_hold = YES;
     generator->_past = -1;
@@ -1748,6 +1826,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
 }
 
 - (void)reset {
+    _wayKey = 0;
     _count = 0;
     _cameraFresh = YES;
     _past = -1;
@@ -1828,13 +1907,19 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     id<MTLComputeCommandEncoder> encoder = depth && _depthPrep ? [buffer computeCommandEncoder] : nil;
     if (encoder) {
         // The depth buffer covers the frame: each frame pixel takes the depth pixel at the same place, upside down
-        // when the depth was drawn the other way up.
-        float down = (float)depth.height / height;
-        DepthPrepParams p = {{(float)depth.width / width, upsideDown ? -down : down}, {0, upsideDown ? (float)depth.height : 0},
-                             reversed};
+        // when the depth goes the other way up: as the host said until the depth itself tells (depthVote, depthWay),
+        // on the first 4 frames of a depth, then every 120th.
+        DepthPrepParams p = {{(float)depth.width / width, (float)depth.height / height}, reversed, upsideDown};
+        uint64_t key = (uint64_t)depth.width | (uint64_t)depth.height << 16 | (uint64_t)depth.pixelFormat << 32 |
+                       (uint64_t)(reversed ? 1 : 0) << 48 | (uint64_t)(upsideDown ? 1 : 0) << 49 | 1ull << 50;
+        BOOL fresh = key != _wayKey;
+        if (fresh) _wayKey = key, _wayFrames = 0, _waySaid = NO;
+        if (_wayFrames < 4 || _wayFrames % 120 == 0) [self encodeDepthWay:depth slot:slot params:&p fresh:fresh with:encoder];
+        _wayFrames++;
         [encoder setTexture:depth atIndex:0];
         [encoder setTexture:_depth[slot] atIndex:1];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
+        [encoder setBuffer:_way offset:0 atIndex:1];
         dispatch2D(encoder, _depthPrep, width, height);
         [encoder endEncoding];
         _hasDepth[slot] = YES;
@@ -1844,6 +1929,46 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     _latest = slot;
     _count = MIN(_count + 1, 2);
     return YES;
+}
+
+// The vote on which way up `depth` goes with the frame in `slot`, and its verdict (depthWay).
+- (void)encodeDepthWay:(id<MTLTexture>)depth slot:(int)slot params:(const DepthPrepParams *)p fresh:(BOOL)fresh
+                  with:(id<MTLComputeCommandEncoder>)encoder {
+    int f = fresh;
+    [encoder setTexture:depth atIndex:0];
+    [encoder setTexture:_frames[slot] atIndex:1];
+    [encoder setBytes:p length:sizeof(*p) atIndex:0];
+    [encoder setBuffer:_vote offset:0 atIndex:1];
+    dispatch2D(encoder, _depthVote, (_width + 3) / 4, (_height + 3) / 4);
+    [encoder setBuffer:_vote offset:0 atIndex:0];
+    [encoder setBuffer:_way offset:0 atIndex:1];
+    [encoder setBytes:&f length:sizeof(f) atIndex:2];
+    [encoder setComputePipelineState:_depthWay];
+    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+}
+
+- (NSString *)takeDepthWayNote {
+    if (!_depthPrep || !_wayKey) return nil;
+    DepthWayState w = *(const DepthWayState *)_way.contents;  // as the last finished frame left it
+    BOOL said = (_wayKey >> 49 & 1) != 0;
+    NSString *const ways[2] = {@"the right way up", @"upside down"};
+    if (w.decisions != _wayDecisions && w.choice) {
+        _wayDecisions = w.decisions;
+        _waySaid = YES;
+        BOOL down = w.choice == 2;
+        return [NSString stringWithFormat:@"PINGUIN screen: the game's depth read %@%@: its outlines fall on the picture's "
+                                          @"edges %.1f times as strongly that way as the other (%u outline points)",
+                                          ways[down], down == said ? @", as the host said" : @", not as the host said",
+                                          (down ? w.turned : w.given) / MAX(1.0, (double)(down ? w.given : w.turned)),
+                                          w.points];
+    }
+    if (!_waySaid && _wayFrames >= 8 && w.checks >= 4 && !w.choice) {
+        _waySaid = YES;
+        return [NSString stringWithFormat:@"PINGUIN screen: the game's depth read %@ as the host said: its outlines do not "
+                                          @"tell which way up (%.2f, %u outline points)", ways[said],
+                                          w.turned / MAX(1.0, (double)w.given), w.points];
+    }
+    return nil;
 }
 
 - (BOOL)addFrame:(id<MTLTexture>)texture width:(unsigned)width height:(unsigned)height in:(id<MTLCommandBuffer>)buffer {
@@ -2367,6 +2492,21 @@ static NSString *stageList(const double ms[6]) {
             if (ms > 0) copied = MIN(copied, ms);
         }
         [report appendFormat:@" a %ux%u depth copied in %.2f ms;", width, height, isfinite(copied) ? copied : 0.0];
+    }
+    // And one vote on which way up a depth goes with its frame (depthVote, depthWay; the first 4 frames of a depth, then
+    // every 120th), on the flat test depth: no outline, so its reads without the sums, fastest of 5.
+    if (_depthPrep && wall && _count) {
+        DepthPrepParams p = {{(float)wall.width / _width, (float)wall.height / _height}, 0, 0};
+        double voted = INFINITY;
+        for (int i = 0; i < 5; i++) {
+            id<MTLCommandBuffer> buffer = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
+            [self encodeDepthWay:wall slot:_latest params:&p fresh:YES with:encoder];
+            [encoder endEncoding];
+            double ms = run(buffer);
+            if (ms > 0) voted = MIN(voted, ms);
+        }
+        [report appendFormat:@" its way up voted in %.2f ms;", isfinite(voted) ? voted : 0.0];
     }
     [self reset];
     self.setting = FrameGenSettingQuality;

@@ -185,6 +185,30 @@ class FrameGenBenchTests(unittest.TestCase):
     def test_the_scenes_without_it(self):
         self.bench(0)
 
+    def test_the_depth_is_read_the_right_way_up_whatever_the_host_said(self):
+        # The host goes by GL's convention: a GL program's own framebuffer is upside down. A D3D game drawn through GL
+        # (wined3d, Valve's ToGL) keeps its own the other way, and a depth may come turned over without a word. The
+        # vote on the depth's outlines against the picture's edges (depthVote, depthWay) must read it the right way up
+        # in every scene here, and the frames made must be those made with the depth flagged right.
+        if os.environ.get("PINGUIN_FRAMEGEN_BENCH_RECORD"):
+            self.skipTest("recording")
+        fgcpu = build(self.dir, 1)
+        reference = json.loads(REFERENCE.read_text())["light 1"]
+        scenes = ["pan", "strafe", "crossing", "torch"]
+        for case, way in (("--flipped-depth-unsaid", "turned over"), ("--depth-said-flipped", "as given")):
+            said = run_fgcpu([str(fgcpu), "--bench", "--setting", "quality", "--scenes", ",".join(scenes), case])
+            read = re.findall(r"depth read as given in (\d+), turned over in (\d+), as said for want of an answer in (\d+)",
+                              said)
+            with self.subTest(case=case):
+                self.assertTrue(read, said)
+                given, turned, unanswered = map(int, read[-1])  # the scenes' line, last
+                self.assertEqual((given, turned, unanswered), (0, 4, 0) if way == "turned over" else (4, 0, 0), said)
+                for scene, _, regions, _ in BENCH.findall(said):
+                    if scene == "scenes":
+                        continue
+                    made = dict((name, float(v)) for name, v, *_ in REGION.findall(regions))["all"]
+                    self.assertLessEqual(made, reference[scene]["all"] * 1.05 + 0.1, f"{case} {scene}: {said}")
+
 
 if __name__ == "__main__":
     unittest.main()

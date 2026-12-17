@@ -63,6 +63,9 @@ enum { FrameGenTotalsBytes = 48 };
 // Why depth is not used on this device (its shaders did not build), nil when it can be: frames copied with their depth
 // (copyFrame:...depth:) then guide which frame shows what, where one thing hides another.
 @property(nonatomic, readonly, nullable) NSString *depthFallback;
+// What the votes on which way up the game's depth goes have decided since last asked, as a line for the log (the
+// presenter thread, after copyFrame); nil when nothing new.
+- (nullable NSString *)takeDepthWayNote;
 // Forgets the frames and motion so far: the next frame starts over (a pause, a size change).
 - (void)reset;
 // Encodes a copy of the game's frame (its top-left width x height) and its luminance at four scales. NO when the
