@@ -637,9 +637,11 @@ class VulkanTests(unittest.TestCase):
                     self.assertLessEqual(int(m.group(1)), 1, line)
                     continue
                 total = re.search(r"per second: (\d+); .*for shaders (\d+), .*; of them after a write (\d+); depth made "
-                                  r"readable after a pass that wrote none (\d+) \(not known (\d+)\)", after)
+                                  r"readable after a pass that wrote depth (\d+), stencil alone \d+, both \d+, none (\d+) "
+                                  r"\(not known (\d+)\)", after)
                 self.assertIsNotNone(total, after)
-                all_, shaders, after_write, none, unknown = (int(total.group(k)) for k in range(1, 6))
+                all_, shaders, after_write, depth, none, unknown = (int(total.group(k)) for k in range(1, 7))
+                self.assertLessEqual(abs(depth - all_), 1, after)  # the square before it wrote depth
                 self.assertLessEqual(abs(all_ - int(m.group(1))), 1, line + "\n" + after)
                 self.assertLessEqual(abs(shaders - all_), 1, after)
                 self.assertLessEqual(abs(after_write - all_), 1, after)
@@ -675,16 +677,26 @@ class VulkanTests(unittest.TestCase):
         #   that follow a pass that wrote stencil alone as after a pass that wrote none. Tomb Raider on iPhone build
         #   348 had 669 such splits a second, half of all.
         # No split makes the depth readable after a pass that wrote none (a clear as it loads, or
-        # vkCmdClearAttachments, counts as a write). lavapipe runs in order and reads the right depth even without a
-        # barrier that the phone's GPU needs (seen with a zink that skipped them), so the counts are what tell.
+        # vkCmdClearAttachments, counts as a write). The line says what the pass before such a split wrote (depth,
+        # stencil alone, both) and, for a split from a sampling square to one that writes, what the pass started again
+        # wrote: in "stencil", the first sampling square follows the pass that cleared depth and stencil and wrote
+        # depth (both), the others a pass that wrote stencil alone, which is all the passes started again after a read
+        # wrote. Stencil written alone leaves the depth as it was, so such a split could be spared. lavapipe runs in
+        # order and reads the right depth even without a barrier that the phone's GPU needs (seen with a zink that
+        # skipped them), so the counts are what tell.
         bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
         if not bundled:
             self.skipTest("no bundled Mesa")
         mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
-        cases = [("apart", "3", 128, {"all": 1, "shaders": 1, "attachments": 0, "after_write": 1}),
-                 ("alternate", "3", 102, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5}),
+        none = {"read_depth": 0, "read_stencil": 0, "read_both": 0, "written_depth": 0, "written_stencil": 0,
+                "written_both": 0}
+        cases = [("apart", "3", 128, {"all": 1, "shaders": 1, "attachments": 0, "after_write": 1,
+                                      **none, "read_depth": 1}),
+                 ("alternate", "3", 102, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5,
+                                          **none, "read_depth": 3, "written_depth": 2}),
                  ("cleared", "1", 255, {"all": 1}),
-                 ("stencil", "3", 128, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5})]
+                 ("stencil", "3", 128, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5,
+                                        **none, "read_both": 1, "read_stencil": 2, "written_stencil": 2})]
         for order, squares, depth, expected in cases:
             said = self.gldepth(["PINGUIN_VK_STATS=1", "PINGUIN_VK_DRIVER=kosmickrisp", *mesa],
                                 ["splits", squares, order], b"gldepth: splits:", {"PINGUIN_TEST_VK_CALLS": "1"})
@@ -692,12 +704,16 @@ class VulkanTests(unittest.TestCase):
                                    rf"{order}, the depth last written {depth}\b", said[-3000:])
             read = int(re.search(r"the depth read back as (\d+)", said).group(1))
             self.assertLessEqual(abs(read - depth), 8, said[-3000:])
-            totals = dict.fromkeys(("all", "shaders", "attachments", "after_write", "none", "unknown"), 0)
+            totals = dict.fromkeys(("all", "shaders", "attachments", "after_write", "read_depth", "read_stencil",
+                                    "read_both", "none", "unknown", "written_depth", "written_stencil", "written_both",
+                                    "written_none", "written_unknown"), 0)
             for line in said.splitlines():
                 if "passes started again after barriers only" not in line:
                     continue
                 m = re.search(r"per second: (\d+); .*for shaders (\d+), for attachments (\d+), .*of them after a write "
-                              r"(\d+); depth made readable after a pass that wrote none (\d+) \(not known (\d+)\)", line)
+                              r"(\d+); depth made readable after a pass that wrote depth (\d+), stencil alone (\d+), both "
+                              r"(\d+), none (\d+) \(not known (\d+)\); depth written after a read, the pass then writing "
+                              r"depth (\d+), stencil alone (\d+), both (\d+), none (\d+) \(not known (\d+)\)", line)
                 self.assertIsNotNone(m, line)
                 for k, key in enumerate(totals):
                     totals[key] += int(m.group(k + 1)) * 2  # each line covers 2 s
@@ -708,6 +724,8 @@ class VulkanTests(unittest.TestCase):
                                      f"{order} {key}: {totals}\n" + "\n".join(splits))
             self.assertLessEqual(totals["none"], 4, f"{order}: {totals}\n" + "\n".join(splits))
             self.assertEqual(totals["unknown"], 0, f"{order}: {totals}\n" + "\n".join(splits))
+            self.assertLessEqual(totals["written_none"], 4, f"{order}: {totals}\n" + "\n".join(splits))
+            self.assertEqual(totals["written_unknown"], 0, f"{order}: {totals}\n" + "\n".join(splits))
 
     def test_sdl_gpu_frames_go_to_the_app(self):
         # SDL3's GPU API on Vulkan, as FNA3D draws (Terraria): a window as large as the screen has its frames shown by

@@ -1063,12 +1063,17 @@ static struct { struct barrier_sig sig; uint64_t count; } split_barriers[16];
 // Colour and depth attachment reads and writes, and non-coherent colour attachment reads.
 #define ATTACHMENT_ACCESS (0x80ull | 0x100 | 0x200 | 0x400 | 0x80000)
 
-static _Atomic uint64_t splits_depth_unwritten, splits_depth_unknown;
+// Of those starts again, the ones that made the depth readable to shaders, by what the pass before wrote of its depth
+// attachment, and the ones from a shader's read of it to the depth tests, by what the pass started again then wrote:
+// by depth_track's bits (none, depth, stencil alone, both), [4] not known. Stencil written alone leaves the depth
+// as it was: a pass need not end to read it.
+static _Atomic uint64_t splits_read_after[5], splits_written_after[5];
 static struct {
     uint64_t colour0, depth, attachments[9];
     uint32_t width, height, between, count;
     int ended, barrier_seen, elsewhere_seen;
-    int depth_known, wrote_depth;  // whether its draws' depth writes were seen, and whether any wrote depth
+    int depth_known, wrote;  // whether its draws' depth writes were seen, and what it wrote (depth_track's bits)
+    int after_read;          // started again for a shader's read of the depth before the depth tests
     void *cb;
     struct barrier_sig barrier;    // the first after the pass ended, on its command buffer
     struct barrier_sig elsewhere;  // the first after the pass ended, on another command buffer
@@ -1107,8 +1112,10 @@ static void note_barrier_locked(void *cb, enum barrier_kind kind, uint64_t image
     *(here ? &last_pass.barrier_seen : &last_pass.elsewhere_seen) = 1;
 }
 
-// A pass started again after barriers only: counted by the first barrier after the last one ended.
-static void note_split_locked(void) {
+// A pass started again after barriers only: counted by the first barrier after the last one ended. Returns whether that
+// barrier waited for a shader's read of the depth before the depth tests write it (what the pass started again writes
+// is counted when it ends).
+static int note_split_locked(void) {
     const struct barrier_sig *b = &last_pass.barrier;
     enum split_kind kind = !last_pass.barrier_seen                  ? SPLIT_ELSEWHERE
                            : b->old_layout != b->new_layout         ? SPLIT_LAYOUT
@@ -1120,39 +1127,42 @@ static void note_split_locked(void) {
                                                                     : SPLIT_OTHER;
     atomic_fetch_add(&splits[kind], 1);
     if (last_pass.barrier_seen && b->src_access & WRITE_ACCESS) atomic_fetch_add(&splits_after_write, 1);
-    // A depth written by fragment tests made readable to shaders: was it written since the pass before began?
-    if (last_pass.barrier_seen && b->src_stage & 0x300 && b->dst_access & SHADER_ACCESS) {
-        if (!last_pass.depth_known) atomic_fetch_add(&splits_depth_unknown, 1);
-        else if (!last_pass.wrote_depth) atomic_fetch_add(&splits_depth_unwritten, 1);
-    }
+    // A depth written by fragment tests made readable to shaders: what of it was written since the pass before began?
+    if (last_pass.barrier_seen && b->src_stage & 0x300 && b->dst_access & SHADER_ACCESS)
+        atomic_fetch_add(&splits_read_after[last_pass.depth_known ? last_pass.wrote & 3 : 4], 1);
+    int after_read = last_pass.barrier_seen && b->src_access & SHADER_ACCESS && b->dst_stage & 0x300 &&
+                     b->dst_access & 0x400;  // VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
     if (!last_pass.barrier_seen) b = &last_pass.elsewhere;
-    if (!last_pass.barrier_seen && !last_pass.elsewhere_seen) return;
+    if (!last_pass.barrier_seen && !last_pass.elsewhere_seen) return after_read;
     int slot = 0;
     for (int i = 0; i < 16; i++) {
         if (split_barriers[i].count && !memcmp(&split_barriers[i].sig, b, sizeof(*b))) {
             split_barriers[i].count++;
-            return;
+            return after_read;
         }
         if (split_barriers[i].count < split_barriers[slot].count) slot = i;
     }
     memcpy(&split_barriers[slot].sig, b, sizeof(*b));
     split_barriers[slot].count++;
+    return after_read;
 }
 
 // After the attachments of a starting pass on cb are known (`images`, its colour ones and depth): whether it starts
 // again on what the last pass stored.
 static void note_pass_start_locked(void *cb, const struct rendering_info *info, uint64_t colour0, uint64_t depth,
                                    const uint64_t *images, uint32_t count, int loads) {
+    int after_read = 0;
     if (last_pass.ended && loads && (colour0 || depth) && colour0 == last_pass.colour0 && depth == last_pass.depth &&
         info->width == last_pass.width && info->height == last_pass.height) {
         int kind = 0;
         while (kind < BETWEEN_KINDS && !(last_pass.between >> kind & 1)) kind++;
         atomic_fetch_add(&restarts[kind], 1);
-        if (kind == BETWEEN_BARRIER) note_split_locked();
+        if (kind == BETWEEN_BARRIER) after_read = note_split_locked();
     }
     last_pass.colour0 = colour0, last_pass.depth = depth;
     last_pass.width = info->width, last_pass.height = info->height;
     last_pass.between = 0, last_pass.ended = 0, last_pass.barrier_seen = last_pass.elsewhere_seen = 0;
+    last_pass.after_read = after_read;
     last_pass.cb = cb;
     last_pass.count = count < 9 ? count : 9;
     memcpy(last_pass.attachments, images, last_pass.count * sizeof(*images));
@@ -1168,7 +1178,8 @@ static void note_pass_start_locked(void *cb, const struct rendering_info *info, 
 // three as dynamic state, vkCmdSetStencilTestEnable, vkCmdSetStencilOp and vkCmdSetStencilWriteMask): counted as depth
 // writes alone, Tomb Raider's passes that wrote stencil were filed as passes that wrote none, 669 splits a second on
 // iPhone build 348. Per command buffer, by slot: one that shares its slot is not known. Atomics, as any recording
-// thread draws. stencil_ops and stencil_masks: by face, front 1 and back 2.
+// thread draws. stencil_ops and stencil_masks: by face, front 1 and back 2. wrote: WROTE_DEPTH and WROTE_STENCIL, apart.
+enum { WROTE_DEPTH = 1, WROTE_STENCIL = 2 };
 static struct depth_track {
     _Atomic(void *) cb;
     _Atomic int write_on, known, wrote, stencil_on, stencil_ops, stencil_masks;
@@ -1191,9 +1202,16 @@ static struct depth_track *depth_slot(void *cb) {
     return d;
 }
 
-// A clear of cb's depth or stencil in its pass: written. Its draws' depth writes are not known until it sets one.
-static void depth_cleared(void *cb) {
-    atomic_store_explicit(&depth_slot(cb)->wrote, 1, memory_order_relaxed);
+// What cb's pass wrote (WROTE_ bits) gains `bits`. Only the thread recording cb writes its slot.
+static void depth_wrote(struct depth_track *d, int bits) {
+    int old = atomic_load_explicit(&d->wrote, memory_order_relaxed);
+    if ((old | bits) != old) atomic_store_explicit(&d->wrote, old | bits, memory_order_relaxed);
+}
+
+// A clear of cb's depth or stencil (WROTE_ bits) in its pass: written. Its draws' depth writes are not known until it
+// sets one.
+static void depth_cleared(void *cb, int bits) {
+    depth_wrote(depth_slot(cb), bits);
 }
 
 static void depth_write_set(void *cb, uint32_t enable) {
@@ -1228,22 +1246,23 @@ static void depth_drawn(void *cb, uint32_t draws) {
     dump_note_draw(cb, draws);
     struct depth_track *d = depth_of(cb);
     if (atomic_load_explicit(&d->cb, memory_order_relaxed) != cb) return;
-    if (atomic_load_explicit(&d->write_on, memory_order_relaxed) ||
-        (atomic_load_explicit(&d->stencil_on, memory_order_relaxed) &&
-         atomic_load_explicit(&d->stencil_ops, memory_order_relaxed) &
-             atomic_load_explicit(&d->stencil_masks, memory_order_relaxed)))
-        atomic_store_explicit(&d->wrote, 1, memory_order_relaxed);
+    int bits = atomic_load_explicit(&d->write_on, memory_order_relaxed) ? WROTE_DEPTH : 0;
+    if (atomic_load_explicit(&d->stencil_on, memory_order_relaxed) &&
+        atomic_load_explicit(&d->stencil_ops, memory_order_relaxed) &
+            atomic_load_explicit(&d->stencil_masks, memory_order_relaxed))
+        bits |= WROTE_STENCIL;
+    if (bits) depth_wrote(d, bits);
 }
 
 // At a pass's start: nothing written in it yet, unless it clears its depth or stencil as it loads them. Caller holds
 // pass_lock.
 static void depth_pass_start_locked(void *cb, const struct rendering_info *info) {
-    int cleared = (info->depth && info->depth->view && info->depth->load == LOAD_OP_CLEAR) ||
-                  (info->stencil && info->stencil->view && info->stencil->load == LOAD_OP_CLEAR);
+    int cleared = (info->depth && info->depth->view && info->depth->load == LOAD_OP_CLEAR ? WROTE_DEPTH : 0) |
+                  (info->stencil && info->stencil->view && info->stencil->load == LOAD_OP_CLEAR ? WROTE_STENCIL : 0);
     struct depth_track *d = depth_of(cb);
-    if (cleared) depth_cleared(cb);
-    else if (atomic_load_explicit(&d->cb, memory_order_relaxed) == cb)
+    if (atomic_load_explicit(&d->cb, memory_order_relaxed) == cb)
         atomic_store_explicit(&d->wrote, 0, memory_order_relaxed);
+    if (cleared) depth_cleared(cb, cleared);
 }
 
 // vkCmdClearAttachments in a pass: a clear of its depth or stencil writes them.
@@ -1253,11 +1272,10 @@ typedef void (*clear_attachments_function)(void *, uint32_t, const void *, uint3
 static clear_attachments_function clear_attachments;
 static void host_clear_attachments(void *cb, uint32_t n, const void *attachments, uint32_t rects, const void *rect) {
     const struct clear_attachment *a = attachments;
-    for (uint32_t i = 0; a && i < n; i++)
-        if (a[i].aspects & 0x6) {  // VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT
-            depth_cleared(cb);
-            break;
-        }
+    int cleared = 0;
+    for (uint32_t i = 0; a && i < n; i++)  // VK_IMAGE_ASPECT_DEPTH_BIT 2, VK_IMAGE_ASPECT_STENCIL_BIT 4
+        cleared |= (a[i].aspects & 0x2 ? WROTE_DEPTH : 0) | (a[i].aspects & 0x4 ? WROTE_STENCIL : 0);
+    if (cleared) depth_cleared(cb, cleared);
     clear_attachments(cb, n, attachments, rects, rect);
 }
 
@@ -1355,8 +1373,12 @@ static void note_pass_end(void *cb) {
     pthread_mutex_lock(&pass_lock);
     struct depth_track *d = depth_of(cb);
     bool mine = atomic_load_explicit(&d->cb, memory_order_relaxed) == cb;
-    last_pass.wrote_depth = mine && atomic_load_explicit(&d->wrote, memory_order_relaxed);
-    last_pass.depth_known = last_pass.wrote_depth || (mine && atomic_load_explicit(&d->known, memory_order_relaxed));
+    last_pass.wrote = mine ? atomic_load_explicit(&d->wrote, memory_order_relaxed) & 3 : 0;
+    last_pass.depth_known = last_pass.wrote || (mine && atomic_load_explicit(&d->known, memory_order_relaxed));
+    if (last_pass.after_read && cb == last_pass.cb) {  // the pass the flag was set for
+        atomic_fetch_add(&splits_written_after[last_pass.depth_known ? last_pass.wrote : 4], 1);
+        last_pass.after_read = 0;
+    }
     last_pass.ended = 1;
     last_pass.between = 0, last_pass.barrier_seen = last_pass.elsewhere_seen = 0;
     pthread_mutex_unlock(&pass_lock);
@@ -3356,7 +3378,11 @@ void pinguin_vk_call_report(char *out, size_t cap, double seconds) {
 void pinguin_vk_split_report(char *out, size_t cap, double seconds) {
     static const char *const kinds[] = {"memory", "buffer", "image", "own image", "execution"};
     uint64_t by[SPLIT_KINDS], all = 0, counts[4], after_write = atomic_exchange(&splits_after_write, 0);
-    uint64_t unwritten = atomic_exchange(&splits_depth_unwritten, 0), unknown = atomic_exchange(&splits_depth_unknown, 0);
+    uint64_t read_after[5], written_after[5];  // by WROTE_ bits (none, depth, stencil alone, both), [4] not known
+    for (int k = 0; k < 5; k++) {
+        read_after[k] = atomic_exchange(&splits_read_after[k], 0);
+        written_after[k] = atomic_exchange(&splits_written_after[k], 0);
+    }
     struct barrier_sig top[4];
     int found = 0;
     for (int k = 0; k < SPLIT_KINDS; k++) all += by[k] = atomic_exchange(&splits[k], 0);
@@ -3380,11 +3406,17 @@ void pinguin_vk_split_report(char *out, size_t cap, double seconds) {
                                           "layout change %.0f, on an attachment of the pass %.0f, for shaders %.0f, "
                                           "for attachments %.0f, for vertex input %.0f, for a transfer %.0f, other "
                                           "%.0f; of them after a write %.0f; depth made readable after a pass "
-                                          "that wrote none %.0f (not known %.0f)",
+                                          "that wrote depth %.0f, stencil alone %.0f, both %.0f, none %.0f (not "
+                                          "known %.0f); depth written after a read, the pass then writing depth "
+                                          "%.0f, stencil alone %.0f, both %.0f, none %.0f (not known %.0f)",
                                 all / s, by[SPLIT_ELSEWHERE] / s, by[SPLIT_LAYOUT] / s, by[SPLIT_OWN] / s,
                                 by[SPLIT_SHADERS] / s, by[SPLIT_ATTACHMENTS] / s, by[SPLIT_VERTEX] / s,
-                                by[SPLIT_TRANSFER] / s, by[SPLIT_OTHER] / s, after_write / s, unwritten / s,
-                                unknown / s);
+                                by[SPLIT_TRANSFER] / s, by[SPLIT_OTHER] / s, after_write / s,
+                                read_after[WROTE_DEPTH] / s, read_after[WROTE_STENCIL] / s,
+                                read_after[WROTE_DEPTH | WROTE_STENCIL] / s, read_after[0] / s, read_after[4] / s,
+                                written_after[WROTE_DEPTH] / s, written_after[WROTE_STENCIL] / s,
+                                written_after[WROTE_DEPTH | WROTE_STENCIL] / s, written_after[0] / s,
+                                written_after[4] / s);
     for (int i = 0; i < found && n + 200 < cap; i++) {  // an entry takes at most 180
         const struct barrier_sig *b = &top[i];
         n += (size_t)snprintf(out + n, cap - n, "%s %s%s 0x%llx/0x%llx>0x%llx/0x%llx",
