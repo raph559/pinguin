@@ -208,8 +208,9 @@ static NSString *const FrameGenSource =
      "    float py[5];\n"
      "    float conf;\n"
      "    float valid;\n"
-     "    float kx, ky;  // the tangents of half the field of view across and along\n"
-     "    float pad[2];\n"
+     "    float kx, ky;  // the tangents of half the field of view across and along, as fitted with\n"
+     "    float fov;     // kx as the turns seen so far tell it, for the next fit (0: none yet)\n"
+     "    float pad;\n"
      "};\n"
      "\n"
      "static inline float2 evalCamera(constant CameraModel &cm, float2 normUV) {\n"
@@ -586,8 +587,11 @@ static NSString *const FrameGenSource =
      "    float2 bestS = winLane < 32u ? float2(sD[winLane * 2u]) : float2(0.0f);\n"
      "    float px[5] = {bestS.x, 0.0f, 0.0f, 0.0f, 0.0f};\n"
      "    float py[5] = {bestS.y, 0.0f, 0.0f, 0.0f, 0.0f};\n"
-     "    // The field of view: 60 degrees along (Unity's default; 90 across at 16:9 is Unreal's), across from the aspect.\n"
-     "    const float ky = TurnTanY, kx = ky * float(W) / float(H), kxy = kx * ky;\n"
+     "    // The field of view: as the turns so far told it, else 60 degrees along (Unity's default; 90 across at 16:9 is\n"
+     "    // Unreal's), across from the aspect.\n"
+     "    float told = outModel.fov;\n"
+     "    const float kx = told > 0.3f && told < 2.0f ? told : TurnTanY * float(W) / float(H);\n"
+     "    const float ky = kx * float(H) / float(W), kxy = kx * ky;\n"
      "\n"
      "    // Pass 2: 3 joint 2D IRLS iterations in registers with SIMD reductions (2 samples per lane).\n"
      "    const float deltas[3] = {26.0f, 14.0f, 9.0f};\n"
@@ -674,6 +678,10 @@ static NSString *const FrameGenSource =
      "        outModel.valid = 1.0f;\n"
      "        outModel.kx = kx;\n"
      "        outModel.ky = ky;\n"
+     "        // A clear turn tells the field of view: what curvature across the turn did not explain is px[0] (k^2 - kx^2).\n"
+     "        float k2 = kx * kx;\n"
+     "        if (outModel.conf > 0.6f && fabs(px[0]) > 24.0f) k2 = clamp(k2 + 0.5f * px[3] / px[0], 0.22f, 3.0f);\n"
+     "        outModel.fov = sqrt(k2);\n"
      "    }\n"
      "}\n"
      "\n"
@@ -1182,6 +1190,7 @@ static NSString *const FrameGenSource =
      "                           device DepthCamera &out [[buffer(0)]],\n"
      "                           constant int &fresh [[buffer(1)]],\n"
      "                           device uint *totals [[buffer(3)]],\n"
+     "                           constant CameraModel &flat [[buffer(4)]],\n"
      "                           uint tid [[thread_index_in_threadgroup]]) {\n"
      "    float2 size = float2(depthA.get_width(), depthA.get_height()), c = size * 0.5f;\n"
      "    float s = c.y;\n"
@@ -1198,6 +1207,14 @@ static NSString *const FrameGenSource =
      "    float focal = fresh == 0 && out.focal > 0.3f && out.focal < 6.0f ? out.focal : 1.6f;\n"
      "    // This lane's camera, on 16 points spread over the screen.\n"
      "    float x[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, focal};\n"
+     "    // A fast turn is too far from a still camera for the fit to find: the odd lanes start from the turn of the picture's\n"
+     "    // model (its shift at the centre over the focal length it was fitted with; the frame's half height as unit).\n"
+     "    if ((tid & 1u) != 0u && flat.conf > 0.5f && flat.ky > 0.1f) {\n"
+     "        float fp = c.y / flat.ky;  // the focal length in frame pixels\n"
+     "        x[0] = -2.0f * atan(flat.py[0] / fp);\n"
+     "        x[1] = 2.0f * atan(flat.px[0] / fp);\n"
+     "        x[6] = clamp(1.0f / flat.ky, 0.3f, 6.0f);\n"
+     "    }\n"
      "    if (tid == 0 && last)\n"
      "        for (int k = 0; k < 3; k++) x[k] = out.rot[k], x[3 + k] = out.step[k];\n"
      "    const float reach[6] = {32.0f, 16.0f, 8.0f, 4.0f, 3.0f, 2.0f};\n"
@@ -1474,7 +1491,11 @@ static NSString *const FrameGenSource =
      "    // The motions are of pairs centred where they were searched; a point on a turn's curved path is not halfway\n"
      "    // between its pair (s.at of the way along it: 4 at (1 - at) of the bend at the middle).\n"
      "    float2 p = float2(gid) + 0.5f;\n"
-     "    if (cam.conf > BendConf) p += cameraBend(cam, p, size) * (4.0f * s.at * (1.0f - s.at));\n"
+     "    if (cam.conf > BendConf) {\n"
+     "        float2 here = float2(field.sample(bilinear, p * 0.5f).xy), model = evalCamera(cam, p / size * 2.0f - 1.0f);\n"
+     "        if (length(here - model) < 0.25f * length(model) + 2.0f)\n"
+     "            p += cameraBend(cam, p, size) * (4.0f * s.at * (1.0f - s.at));\n"
+     "    }\n"
      "    float2 dNear = float2(field.read(uint2(clamp(int2(floor(p * 0.5f)), int2(0), int2(end)))).xy);\n"
      "    float2 dBil = float2(field.sample(bilinear, p * 0.5f).xy);\n"
      "    float2 d = (fabs(dBil.x - dNear.x) + fabs(dBil.y - dNear.y) < 3.0f) ? dBil : dNear;\n"
@@ -1590,7 +1611,7 @@ typedef struct {
 typedef struct { float h[8], e[3], conf, rot[3], step[3], focal, pad; } DepthCameraParams;
 typedef struct { simd_float2 scale; int reversed, upsideDown; } DepthPrepParams;
 typedef struct { uint32_t choice, streak, last, decisions, points, given, turned, checks, lo, hi; } DepthWayState;
-typedef struct { float px[5], py[5], conf, valid, kx, ky, pad[2]; } CameraModelParams;
+typedef struct { float px[5], py[5], conf, valid, kx, ky, fov, pad; } CameraModelParams;
 typedef struct { simd_int2 offset, barOrigin, barSize, barSource, centre, patchOrigin, patchSize, patchSource, patchOffset; } TestParams;
 typedef struct { simd_int2 lo, hi, barOrigin, barSize, centre, patchOrigin, patchSize; int band; } RegionParams;
 
@@ -1800,7 +1821,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
         }
         memset(generator->_totals[i].contents, 0, FrameGenTotalsBytes);
     }
-    generator->_camera = [device newBufferWithLength:sizeof(CameraModelParams) options:MTLResourceStorageModePrivate];
+    generator->_camera = [device newBufferWithLength:sizeof(CameraModelParams) options:MTLResourceStorageModeShared];
     generator->_cameraZero = [device newBufferWithLength:sizeof(CameraModelParams) options:MTLResourceStorageModeShared];
     generator->_probeOut = [device newBufferWithLength:32 * sizeof(float) options:MTLResourceStorageModePrivate];
     generator->_depthCamera = [device newBufferWithLength:sizeof(DepthCameraParams) options:MTLResourceStorageModePrivate];
@@ -1813,6 +1834,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
         return nil;
     }
     memset(generator->_cameraZero.contents, 0, sizeof(CameraModelParams));
+    memset(generator->_camera.contents, 0, sizeof(CameraModelParams));
     memset(generator->_vote.contents, 0, 8 * sizeof(uint32_t));
     ((uint32_t *)generator->_vote.contents)[3] = 0xffffffffu;  // the least depth seen: none yet
     memset(generator->_way.contents, 0, sizeof(DepthWayState));
@@ -2450,6 +2472,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             [encoder setBuffer:_depthCamera offset:0 atIndex:0];
             [encoder setBytes:&fresh length:sizeof(fresh) atIndex:1];
             [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:3];
+            [encoder setBuffer:_camera offset:0 atIndex:4];
             [encoder setComputePipelineState:_fitDepthCamera];
             [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
             _cameraFresh = NO;

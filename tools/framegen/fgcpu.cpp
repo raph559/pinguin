@@ -476,7 +476,7 @@ struct Gen {
                 grid(32, 24, [&](uint2 gid) { cameraPoints(fl, fa, fb, points, cellSize, gid); });
                 uint *words = reinterpret_cast<uint *>(totals[totalsIndex]);
                 groups(1, 1, 32, 1, [&](uint2, uint2, uint2, uint lane) {
-                    fitDepthCamera(points, da, depthCamera, cameraFresh, words, lane);
+                    fitDepthCamera(points, da, depthCamera, cameraFresh, words, camera, lane);
                 });
                 cameraFresh = 0;
             }
@@ -935,8 +935,9 @@ static void labReport(const std::string &name, int k, Gen *gen, const bench::Fra
     printf("lab %s %d: true half motion %.1f (max %.1f);%s\n", name.c_str(), k, trueSum / std::max(trueN, 1.0), trueMax,
            line.c_str());
     auto coef = [](const char *label, const CameraModel &m) {
-        printf(" %s px %.1f %.1f %.1f %.1f %.1f py %.1f %.1f %.1f %.1f %.1f kx %.2f ky %.2f conf %.2f;", label, m.px[0],
-               m.px[1], m.px[2], m.px[3], m.px[4], m.py[0], m.py[1], m.py[2], m.py[3], m.py[4], m.kx, m.ky, m.conf);
+        printf(" %s px %.1f %.1f %.1f %.1f %.1f py %.1f %.1f %.1f %.1f %.1f kx %.2f ky %.2f fov %.2f conf %.2f;", label,
+               m.px[0], m.px[1], m.px[2], m.px[3], m.px[4], m.py[0], m.py[1], m.py[2], m.py[3], m.py[4], m.kx, m.ky, m.fov,
+               m.conf);
     };
     printf("lab %s %d: models", name.c_str(), k);
     coef("cam32", gen->labCam32);

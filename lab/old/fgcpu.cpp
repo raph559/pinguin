@@ -774,6 +774,7 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         exit(1);
     }
     if (depthGiven.far > scene.nearZ) scene.farZ = depthGiven.far;
+    if (getenv("FGCPU_FOVY")) scene.fovY = float(atof(getenv("FGCPU_FOVY")));
     bench::Renderer r(scene, w, h);
     r.threads = workers();
     Gen *gen = new Gen;
