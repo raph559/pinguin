@@ -1973,6 +1973,7 @@ long pinguin_proc_execve(pinguin_ctx *ctx, const char *path, char *const argv[],
             pinguin_hostcall_release_owner(p);
         }
         if (old_room) munmap((void *)(uintptr_t)old_brk, pinguin_brk_room());
+        pinguin_jit_settle_proc(p);  // FEX's counters are in the old image
         pinguin_mm_release_mappings(p, old, nold);
         p->low_base = 0;
         p->low_inherited = false;
@@ -2029,6 +2030,7 @@ void pinguin_proc_on_ended(struct pinguin_proc *p) {
     pinguin_hostcall_release_owner(p);
     release_parent(p);
     pinguin_fdtable_close_all(p->fds);
+    pinguin_jit_settle_proc(p);  // before its memory goes, with FEX's counters
     pinguin_mm_release_own(p);
     pinguin_family_leave(p);  // after: what p shared was unmapped as the family's, not as p's
     pinguin_family_drop_dormant(p);

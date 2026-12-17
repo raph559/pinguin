@@ -815,6 +815,10 @@ static struct counted {
 static size_t ncounted;
 static uint64_t last_report_ns;
 static atomic_bool trace_compiler;
+// What processes that ended or exec'd counted since the last report (pinguin_jit_settle_proc): a program shorter than a
+// report's interval had its x86 PAUSE spins in none.
+static uint64_t carried[STAT_WORDS];
+static bool carrying;
 
 // Under p->lock: the counters FEX keeps at addr, words of them, as p has them wherever its memory is now (a family
 // member's may be in its view aside while another member's is in place, core/family.c). With PINGUIN_FAMILY_WAIT it
@@ -885,6 +889,7 @@ static long count_stats(pinguin_ctx *ctx, uint64_t addr) {
     uint64_t words = version >= 3 ? STAT_WORDS : version >= 2 ? STAT_WORDS_V2 : STAT_WORDS_V1;
     if (!pinguin_mm_readable(p, addr, words * 8)) return -PINGUIN_EFAULT;
     pthread_mutex_lock(&lock);
+    if (!last_report_ns) last_report_ns = monotonic_ns();  // the first report counts from here
     size_t i = 0;
     while (i < ncounted && counted[i].p != p) i++;
     if (i == ncounted && ncounted < MAX_COUNTED) ncounted++;
@@ -924,6 +929,31 @@ static void done_reading(struct reading *r, size_t n) {
     for (size_t i = 0; i < n; i++) pinguin_proc_unref(r[i].p);
 }
 
+void pinguin_jit_settle_proc(struct pinguin_proc *p) {
+    struct reading r[MAX_COUNTED];
+    size_t n = 0;
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < ncounted; i++)
+        if (counted[i].p == p)
+            r[n++] = (struct reading){.p = pinguin_proc_ref(p), .addr = counted[i].addr, .words = counted[i].words};
+    pthread_mutex_unlock(&lock);
+    if (!n) return;
+    read_them(r, n);
+    pthread_mutex_lock(&lock);
+    for (size_t i = 0; i < n; i++) {
+        struct counted *c = counted_for(&r[i]);
+        if (!c || !r[i].ok) continue;
+        for (uint64_t k = 1; k < c->words; k++) {
+            if (r[i].v[k] < c->last[k]) continue;
+            carried[k] += r[i].v[k] - c->last[k];
+            c->last[k] = r[i].v[k];
+        }
+        carrying = true;
+    }
+    pthread_mutex_unlock(&lock);
+    done_reading(r, n);
+}
+
 void pinguin_jit_compiler_report(char *out, size_t cap) {
     out[0] = 0;
     struct reading r[MAX_COUNTED];
@@ -933,6 +963,9 @@ void pinguin_jit_compiler_report(char *out, size_t cap) {
     read_them(r, n);
     uint64_t now = monotonic_ns(), sum[STAT_WORDS] = {0};
     pthread_mutex_lock(&lock);
+    for (uint64_t k = 1; k < STAT_WORDS; k++) sum[k] = carried[k], carried[k] = 0;
+    bool carried_any = carrying;
+    carrying = false;
     for (size_t i = 0; i < n; i++) {
         struct counted *c = counted_for(&r[i]);
         if (!c || !r[i].ok) continue;  // counted at its next report
@@ -945,7 +978,7 @@ void pinguin_jit_compiler_report(char *out, size_t cap) {
     }
     uint64_t since = last_report_ns ? now - last_report_ns : 0;
     last_report_ns = now;
-    bool any = ncounted != 0;
+    bool any = ncounted != 0 || carried_any;
     pthread_mutex_unlock(&lock);
     done_reading(r, n);
     if (!any || !since) return;

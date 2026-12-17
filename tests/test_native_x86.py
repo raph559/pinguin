@@ -454,6 +454,8 @@ class X86Tests(unittest.TestCase):
             wall, cpu = (int(v) for v in re.search(r"spin32 %s: .*wall (\d+) ms, this thread's CPU (\d+) ms" % which,
                                                    runs["1"]).groups())
             self.assertLess(cpu, wall * 0.6, (which, runs["1"][-3000:]))
+        # On GitHub's arm64 runners spin32 can end within a second, before any periodic report: what an ended process
+        # counted goes into the next report, and pinguin-linux makes a last one as it ends (it once failed at random).
         spins = re.findall(r"x86 PAUSE spins (\d+) a second, ([\d.]+) us each on average", runs["1"])
         print("spins counted:", spins)
         self.assertTrue(any(int(n) > 0 for n, _ in spins), runs["1"][-3000:])

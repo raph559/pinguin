@@ -260,7 +260,9 @@ static int run(const char *const *argv) {
         for (int i = 0; i < 4096; i++) fast += __atomic_load_n(&pinguin_fast_hostcall_stats[i][0], __ATOMIC_RELAXED);
         fprintf(stderr, "PINGUIN fast host calls: %llu\n", (unsigned long long)fast);
     }
-    if (getenv("PINGUIN_NATIVE_STATS")) {
+    // With the periodic report too (PINGUIN_NATIVE_PROFILE): a last one covers what ran since the one before, a program
+    // shorter than an interval included.
+    if (getenv("PINGUIN_NATIVE_STATS") || getenv("PINGUIN_NATIVE_PROFILE")) {
         char jit[600];
         pinguin_jit_report(jit, sizeof(jit));
         if (jit[0]) fprintf(stderr, "PINGUIN %s\n", jit);
