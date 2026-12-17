@@ -38,7 +38,10 @@
 // texel for texel and compares what it reads with its own decoding of the blocks: within 3 of 255 for every block a
 // GPU without BC keeps exactly as ASTC 4x4, and within 6 in colour and 64 in alpha for the DXT5 blocks whose colour
 // and alpha both vary. "dxt memory" then uploads 16 DXT5 textures of 1024x1024 more and waits 11 s, for the host's
-// report of live device memory and Mesa's of what it did with the DXT textures.
+// report of live device memory and Mesa's of what it did with the DXT textures. "dxt pbo" uploads each level from a
+// pixel buffer instead (DXT1 and DXT3 by glCompressedTexImage2D, DXT5 by glCompressedTexSubImage2D into levels made
+// empty first), then waits 11 s and uploads an 8x8 DXT1 texture of zeros from memory, for Mesa's totals of the
+// compressed uploads.
 // Built without OpenGL or X headers, which the build does not have; the libraries are opened at run time.
 #include <dlfcn.h>
 #include <pthread.h>
@@ -1195,7 +1198,8 @@ static int dxt_block(int format, int n, unsigned char *d) {
     return 0;
 }
 
-static int dxt(int memory) {
+static int dxt(const char *mode) {
+    int memory = !strcmp(mode, "memory"), pbo = !strcmp(mode, "pbo");
     LOAD(gl, void, glGenTextures, int, unsigned *);
     LOAD(gl, void, glBindTexture, unsigned, unsigned);
     LOAD(gl, void, glTexParameteri, unsigned, unsigned, int);
@@ -1203,6 +1207,10 @@ static int dxt(int memory) {
     LOAD(gl, void, glEnable, unsigned);
     LOAD(gl, void, glDisable, unsigned);
     LOAD(gl, void, glCompressedTexImage2D, unsigned, int, unsigned, int, int, int, int, const void *);
+    LOAD(gl, void, glCompressedTexSubImage2D, unsigned, int, int, int, int, int, unsigned, int, const void *);
+    LOAD(gl, void, glGenBuffers, int, unsigned *);
+    LOAD(gl, void, glBindBuffer, unsigned, unsigned);
+    LOAD(gl, void, glBufferData, unsigned, long, const void *, unsigned);
     LOAD(gl, void, glGenFramebuffers, int, unsigned *);
     LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
     LOAD(gl, void, glGenRenderbuffers, int, unsigned *);
@@ -1217,7 +1225,7 @@ static int dxt(int memory) {
     LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
     LOAD(gl, void, glFinish, void);
     LOAD(gl, unsigned, glGetError, void);
-    enum { texture = 0x0DE1, nearest = 0x2600, side = 64, levels = 7 };
+    enum { texture = 0x0DE1, nearest = 0x2600, side = 64, levels = 7, unpack = 0x88EC /* GL_PIXEL_UNPACK_BUFFER */ };
     static const unsigned formats[5] = {0x83F0, 0x83F1, 0x83F2, 0x83F3, 0x8C4F};
     static const char *names[5] = {"DXT1", "DXT1 with alpha", "DXT3", "DXT5", "sRGB DXT5"};
     unsigned framebuffers[2], colours[2];
@@ -1249,7 +1257,24 @@ static int dxt(int memory) {
             for (int n = 0; n < blocks * blocks; n++) approximate[l][n] = (unsigned char)dxt_block(kind, n, data[l][n]);
             unsigned char packed[side / 4 * side / 4 * 16];
             for (int n = 0; n < blocks * blocks; n++) memcpy(packed + n * size, data[l][n], size);
-            glCompressedTexImage2D(texture, l, formats[f], w, w, 0, blocks * blocks * (int)size, packed);
+            int bytes = blocks * blocks * (int)size;
+            if (!pbo) {
+                glCompressedTexImage2D(texture, l, formats[f], w, w, 0, bytes, packed);
+                continue;
+            }
+            unsigned buffer;
+            glGenBuffers(1, &buffer);
+            glBindBuffer(unpack, buffer);
+            glBufferData(unpack, bytes, packed, 0x88E4 /* GL_STATIC_DRAW */);
+            if (kind < 3) {
+                glCompressedTexImage2D(texture, l, formats[f], w, w, 0, bytes, 0);
+            } else {
+                glBindBuffer(unpack, 0);
+                glCompressedTexImage2D(texture, l, formats[f], w, w, 0, bytes, 0);
+                glBindBuffer(unpack, buffer);
+                glCompressedTexSubImage2D(texture, l, 0, 0, w, w, formats[f], bytes, 0);
+            }
+            glBindBuffer(unpack, 0);
         }
         int worst[2][2] = {{0, 0}, {0, 0}};  // exact blocks, approximate ones: colour, alpha
         for (int l = 0; l < levels; l++) {
@@ -1288,6 +1313,16 @@ static int dxt(int memory) {
     }
     unsigned error = glGetError();
     if (error) printf("gldepth: dxt error 0x%x\n", error), failed = 1;
+    if (pbo) {
+        // Mesa says its totals of the compressed uploads at the first upload 10 s on: one of zeros, from memory.
+        sleep(11);
+        unsigned last;
+        static unsigned char zeros[32];
+        glGenTextures(1, &last);
+        glBindTexture(texture, last);
+        glCompressedTexImage2D(texture, 0, 0x83F0, 8, 8, 0, sizeof(zeros), zeros);
+        glFinish();
+    }
     if (memory) {
         // 16 MiB of DXT5: 64 MiB unpacked, 16 MiB as ASTC 4x4.
         enum { big = 1024 };
@@ -1362,7 +1397,7 @@ int main(int argc, char **argv) {
     void *context = glXCreateContext(display, visual, NULL, 1);
     if (!context || !glXMakeCurrent(display, window, context)) return puts("gldepth: no context"), 2;
     if (argc > 1 && !strcmp(argv[1], "uploads")) return uploads(argc > 2 && !strcmp(argv[2], "compressed"));
-    if (argc > 1 && !strcmp(argv[1], "dxt")) return dxt(argc > 2 && !strcmp(argv[2], "memory"));
+    if (argc > 1 && !strcmp(argv[1], "dxt")) return dxt(argc > 2 ? argv[2] : "");
     if (argc > 1 && !strcmp(argv[1], "ask-too-much")) return ask_too_much(display, screen);
     if (argc > 1 && !strcmp(argv[1], "queries")) return queries(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "splits"))

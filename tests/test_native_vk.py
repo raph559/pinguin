@@ -643,6 +643,51 @@ class VulkanTests(unittest.TestCase):
         self.assertLess(peaks["astc"], peaks["unpacked"] - 40)
         self.assertLess(peaks["astc"], peaks["bc"] + 8)
 
+    @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
+    def test_dxt_textures_from_a_pixel_buffer_are_drawn_as_given(self):
+        # Tomb Raider on the iPhone, which samples BC, showed some surfaces plain black, as a DXT1 texture of zeros is.
+        # gldepth "dxt pbo" uploads DXT1, DXT3 and DXT5 textures and their levels down to 1x1 from pixel buffers
+        # (glCompressedTexImage2D, and glCompressedTexSubImage2D into empty levels), draws each level texel for texel
+        # and compares it with its own decoding. With BC, as KosmicKrisp has on the iPhone, Mesa draws the blocks into
+        # a view of the texture with a texel a block (st_try_pbo_compressed_texsubimage); without, as on the iPad
+        # (here unpacked), it reads the buffer on the CPU. Patch 0028 says what the uploads held, by format and source:
+        # how many, the levels under 4x4, those all zero; and reads the first 3 of each back from the texture.
+        mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
+        runs = {"bc": {}, "unpacked": {"PINGUIN_TEST_VK_NO_BC": "1",
+                                       "PINGUIN_NATIVE_FEX_ENV": "MESA_PINGUIN_DXT_AS_ASTC=0"}}
+        kind = re.compile(r"(\w+) from (a pixel buffer|memory) (\d+) "
+                          r"\([\d.]+ MiB, (\d+) under 4x4, (\d+) of (\d+) zero\)")
+        back = re.compile(r"compressed uploads: (\d+)x\d+ of level \d+ \(\d+x\d+\) of (\w+) "
+                          r"from (a pixel buffer|memory) read back from the texture: "
+                          r"(\d+) of (\d+) blocks differ, (\d+) zero")
+        dxt = ("RGB_DXT1", "RGBA_DXT1", "RGBA_DXT3", "RGBA_DXT5", "SRGBA_DXT5")
+        for name, host in runs.items():
+            with self.subTest(run=name):
+                said = self.gldepth(mesa, ["dxt", "pbo"], b"gldepth: dxt done", {**host, "LP_NUM_THREADS": "2"})
+                self.assertIn("gldepth: dxt done: correct", said, said[-3000:])
+                totals = [line for line in said.splitlines() if "Pinguin: compressed uploads: " in line and
+                          "read back" not in line]
+                self.assertTrue(totals, said[-3000:])
+                print(f"\n{name}: {totals[-1]}")
+                seen = {(k[0], k[1]): tuple(map(int, k[2:])) for k in kind.findall(totals[-1])}
+                read = back.findall(said)
+                # Each level from a pixel buffer, 2x2 and 1x1 under 4x4; the storage made empty before
+                # glCompressedTexSubImage2D is no upload. The pixel buffers read for the uploads read back only.
+                for format in dxt:
+                    checked = 3 if name == "bc" else 0
+                    self.assertEqual(seen.get((format, "a pixel buffer")), (7, 2, 0, checked), totals[-1])
+                # The texture of zeros, from memory: counted, and read back as zeros.
+                self.assertEqual(seen.get(("RGB_DXT1", "memory")), (1, 0, 1, 1), totals[-1])
+                if name == "bc":
+                    # The first 3 levels of each, 64x64 to 16x16, and the texture of zeros: as given.
+                    self.assertEqual(sorted((r[1], int(r[0])) for r in read if r[2] == "a pixel buffer"),
+                                     sorted((f, s) for f in dxt for s in (64, 32, 16)), "\n".join(map(str, read)))
+                    for r in read:
+                        self.assertEqual(r[3], "0", r)
+                    self.assertIn(("8", "RGB_DXT1", "memory", "0", "4", "4"), read)
+                else:  # kept unpacked: the texture holds other blocks, nothing is read back
+                    self.assertFalse(read, read)
+
     def test_occlusion_queries_count_exactly_as_source_reads_them(self):
         # Source's HDR exposure: a query per brightness bucket each frame, reused once its result is read, polled
         # without waiting; counts that change every frame (some 0, two buckets only asking whether anything passed).

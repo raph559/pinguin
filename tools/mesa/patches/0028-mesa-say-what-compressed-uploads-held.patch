@@ -1,0 +1,210 @@
+mesa: say what compressed uploads held and read the first ones back
+
+Tomb Raider on the iPhone (BC sampled natively, build 371) shows some
+surfaces in plain black: the metal walls of a shack and part of the
+ground, while the wood and plants beside them are right. A DXT1 block of
+zeros decodes to opaque black, so a texture filled with zeros, or one
+whose blocks did not reach the GPU as given, looks like this. Nothing in
+the log told which.
+
+st_CompressedTexSubImage now counts compressed uploads by format and by
+where their blocks came from (the program's memory or a pixel buffer):
+how many, their size, the levels under 4x4, and those whose blocks were
+all zero. It says them every 10 s while uploads go on, so nothing once
+loading is over. The first 3 uploads of each, from 4x4 on, are read back
+from the texture and compared block for block with what the program
+gave: how many differ, how many the texture holds as zero. A pixel
+buffer is read for those 3 only. Formats kept otherwise than given
+(st_compressed_format_fallback: DXT as ASTC or unpacked on a GPU without
+BC) are not read back, their texture holding other blocks.
+
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -2622,12 +2622,12 @@
+    return try_pbo_upload_common(ctx, surface_templ, &addr, surface_templ->format);
+ }
+ 
+-void
+-st_CompressedTexSubImage(struct gl_context *ctx, GLuint dims,
+-                         struct gl_texture_image *texImage,
+-                         GLint x, GLint y, GLint z,
+-                         GLsizei w, GLsizei h, GLsizei d,
+-                         GLenum format, size_t imageSize, const void *data)
++static void
++compressed_upload(struct gl_context *ctx, GLuint dims,
++                  struct gl_texture_image *texImage,
++                  GLint x, GLint y, GLint z,
++                  GLsizei w, GLsizei h, GLsizei d,
++                  GLenum format, size_t imageSize, const void *data)
+ {
+    struct st_context *st = st_context(ctx);
+    struct gl_texture_image *stImage = texImage;
+@@ -2777,6 +2777,168 @@
+ }
+ 
+ 
++/* Pinguin: compressed uploads by format and by where their blocks came from (the program's memory or a pixel buffer):
++ * how many, their size, the levels under 4x4, and those whose blocks were all zero (a DXT1 block of zeros is opaque
++ * black), told every 10 s while uploads go on. The first 3 of each from 4x4 on are read back from the texture and
++ * compared with the program's blocks; a pixel buffer is read for those 3 only.
++ */
++struct compressed_upload_kind {
++   mesa_format format;
++   bool pbo;
++   unsigned checks;
++   uint64_t uploads, bytes, small, scanned, zero;
++};
++
++static struct {
++   simple_mtx_t lock;
++   unsigned count;
++   struct compressed_upload_kind kinds[16];
++   int64_t told_ns;
++} compressed_uploads = {.lock = SIMPLE_MTX_INITIALIZER};
++
++static bool
++blocks_all_zero(const uint8_t *data, size_t size)
++{
++   while (size && !*data)
++      data++, size--;
++   return !size;
++}
++
++static const char *
++short_format_name(mesa_format format)
++{
++   const char *name = _mesa_get_format_name(format);
++   return strncmp(name, "MESA_FORMAT_", 12) ? name : name + 12;
++}
++
++static void
++compressed_uploads_report_locked(int64_t now)
++{
++   if (compressed_uploads.told_ns && now - compressed_uploads.told_ns < 10000000000ll)
++      return;
++   compressed_uploads.told_ns = now;
++   char line[1536];
++   size_t at = 0;
++   for (unsigned i = 0; i < compressed_uploads.count && at + 200 < sizeof(line); i++) {
++      const struct compressed_upload_kind *k = &compressed_uploads.kinds[i];
++      at += snprintf(line + at, sizeof(line) - at,
++                     "%s%s from %s %" PRIu64 " (%.1f MiB, %" PRIu64 " under 4x4, %" PRIu64 " of %" PRIu64 " zero)",
++                     i ? "; " : "", short_format_name(k->format), k->pbo ? "a pixel buffer" : "memory", k->uploads,
++                     k->bytes / 1048576.0, k->small, k->zero, k->scanned);
++   }
++   mesa_logi("Pinguin: compressed uploads: %s", line);
++}
++
++/* The blocks of the box just uploaded, read back from the texture and compared with the program's (src, its rows
++ * store->TotalBytesPerRow apart): how many differ, and how many the texture holds as zero. */
++static void
++compressed_upload_read_back(struct gl_context *ctx, struct gl_texture_image *texImage, GLint x, GLint y, GLint z,
++                            GLsizei w, GLsizei h, const uint8_t *src, const struct compressed_pixelstore *store,
++                            bool pbo)
++{
++   const mesa_format format = texImage->TexFormat;
++   GLuint bw, bh;
++   _mesa_get_format_block_size(format, &bw, &bh);
++   const unsigned size = _mesa_get_format_bytes(format);
++   const unsigned columns = DIV_ROUND_UP(w, bw), rows = DIV_ROUND_UP(h, bh);
++   GLubyte *map = NULL;
++   GLint stride = 0;
++   st_MapTextureImage(ctx, texImage, z, x, y, w, h, GL_MAP_READ_BIT, &map, &stride);
++   if (!map) {
++      mesa_logi("Pinguin: compressed uploads: %dx%d of level %u of %s could not be read back", w, h,
++                texImage->Level, short_format_name(format));
++      return;
++   }
++   uint64_t differ = 0, zero = 0;
++   for (unsigned r = 0; r < rows; r++) {
++      const uint8_t *want = src + (size_t)r * store->TotalBytesPerRow, *got = map + (size_t)r * stride;
++      for (unsigned c = 0; c < columns; c++) {
++         differ += memcmp(want + c * size, got + c * size, size) != 0;
++         zero += blocks_all_zero(got + c * size, size);
++      }
++   }
++   st_UnmapTextureImage(ctx, texImage, z);
++   mesa_logi("Pinguin: compressed uploads: %dx%d of level %u (%ux%u) of %s from %s read back from the texture: "
++             "%" PRIu64 " of %u blocks differ, %" PRIu64 " zero",
++             w, h, texImage->Level, texImage->Width, texImage->Height, short_format_name(format),
++             pbo ? "a pixel buffer" : "memory", differ, columns * rows, zero);
++}
++
++void
++st_CompressedTexSubImage(struct gl_context *ctx, GLuint dims,
++                         struct gl_texture_image *texImage,
++                         GLint x, GLint y, GLint z,
++                         GLsizei w, GLsizei h, GLsizei d,
++                         GLenum format, size_t imageSize, const void *data)
++{
++   struct st_context *st = st_context(ctx);
++   const mesa_format tex_format = texImage->TexFormat;
++   const bool pbo = ctx->Unpack.BufferObj != NULL;
++   struct compressed_upload_kind *kind = NULL;
++   bool check = false;
++
++   if (!data && !pbo) {
++      /* Storage made without blocks: nothing uploaded. */
++      compressed_upload(ctx, dims, texImage, x, y, z, w, h, d, format, imageSize, data);
++      return;
++   }
++
++   simple_mtx_lock(&compressed_uploads.lock);
++   for (unsigned i = 0; i < compressed_uploads.count && !kind; i++) {
++      if (compressed_uploads.kinds[i].format == tex_format && compressed_uploads.kinds[i].pbo == pbo)
++         kind = &compressed_uploads.kinds[i];
++   }
++   if (!kind && compressed_uploads.count < ARRAY_SIZE(compressed_uploads.kinds)) {
++      kind = &compressed_uploads.kinds[compressed_uploads.count++];
++      kind->format = tex_format;
++      kind->pbo = pbo;
++   }
++   if (kind) {
++      kind->uploads++;
++      kind->bytes += imageSize;
++      kind->small += texImage->Width < 4 || texImage->Height < 4;
++      /* Not the formats kept otherwise than given (st_compressed_format_fallback): their texture holds other blocks. */
++      check = w >= 4 && h >= 4 && d == 1 && kind->checks < 3 &&
++              !st_compressed_format_fallback(st, tex_format);
++      kind->checks += check;
++   }
++   simple_mtx_unlock(&compressed_uploads.lock);
++
++   /* The program's blocks: in its memory, or for an upload read back, copied from its pixel buffer. */
++   const uint8_t *src = NULL;
++   uint8_t *copy = NULL;
++   if (!pbo || check) {
++      const uint8_t *mapped = _mesa_map_pbo_source(ctx, &ctx->Unpack, data);
++      if (mapped && pbo) {
++         copy = malloc(imageSize);
++         if (copy)
++            memcpy(copy, mapped, imageSize);
++         _mesa_unmap_pbo_source(ctx, &ctx->Unpack);
++         src = copy;
++      } else {
++         src = mapped;
++      }
++   }
++   const bool zero = src && blocks_all_zero(src, imageSize);
++
++   compressed_upload(ctx, dims, texImage, x, y, z, w, h, d, format, imageSize, data);
++
++   if (check && src) {
++      struct compressed_pixelstore store;
++      _mesa_compute_compressed_pixelstore(dims, tex_format, w, h, d, &ctx->Unpack, &store);
++      compressed_upload_read_back(ctx, texImage, x, y, z, w, h, src + store.SkipBytes, &store, pbo);
++   }
++   free(copy);
++
++   simple_mtx_lock(&compressed_uploads.lock);
++   if (kind && src) {
++      kind->scanned++;
++      kind->zero += zero;
++   }
++   compressed_uploads_report_locked(os_time_get_nano());
++   simple_mtx_unlock(&compressed_uploads.lock);
++}
++
+ void
+ st_CompressedTexImage(struct gl_context *ctx, GLuint dims,
+                       struct gl_texture_image *texImage,
