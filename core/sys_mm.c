@@ -750,7 +750,8 @@ static uint64_t wall_lead(const struct pinguin_proc *p, uint64_t addr, uint64_t 
 // turn: on an iPad whose LiveContainer iOS gave a top of 0x7180000000, ENOMEM for the 39-bit one made it settle on 36
 // bits, below which iOS's shared cache and guard fill almost everything. It then looked for room for its stack and
 // its vDSO under 64 GiB one 4 KiB page at a time (14 million tries each, 18 and 20 s), and kept Java's memory there
-// until none was left. Between the host's top and this one, as below it, a fixed mapping finds the place taken.
+// until none was left. Between the host's top and this one, as below it, a fixed mapping finds the place taken; past
+// this one there is no place at all (ENOMEM), even where the host could map.
 static uint64_t linux_va_top(void) {
     uint64_t top = pinguin_host_va_top(), size = 1ull << 32;
     while (size < top && size < (1ull << 48)) size <<= 1;
@@ -772,6 +773,11 @@ int64_t pinguin_mm_map(struct pinguin_proc *p, uint64_t addr, uint64_t len, int 
     uint64_t page = pinguin_mm_page();
     bool fixed = flags & (PINGUIN_MAP_FIXED | PINGUIN_MAP_FIXED_NOREPLACE);
     if (fixed && (addr & 4095)) return -PINGUIN_EINVAL;
+    // Past the top of the address space, ENOMEM, as on Linux past TASK_SIZE, whatever room the host has there. Under
+    // qemu on an x86-64 host with 5-level paging, the host maps up to 2^48 while the stack, and so the top, is below
+    // 2^47: FEX's probe of the top page of 48 bits was given its page, FEX set its 64-bit allocator up in [2^47, 2^48),
+    // was refused the room for it, and libc faulted at 0x800004001000 in memory that allocator handed out.
+    if (fixed && (len > linux_va_top() || addr > linux_va_top() - len)) return -PINGUIN_ENOMEM;
     bool in_low = false;
     bool want_low32 = !fixed && (flags & PINGUIN_MAP_32BIT) && pinguin_mm_low_emulated();
     bool want_low_fixed = fixed && addr < LOW_APERTURE_SIZE && pinguin_mm_low_emulated();
