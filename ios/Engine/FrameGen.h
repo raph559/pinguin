@@ -93,6 +93,13 @@ enum { FrameGenTotalsBytes = 48 };
 // between the same two: all stages for the first, then FrameGenCompose alone for each other, from the motion found
 // once; output is written again each time, so the frame made before must have been used by work committed earlier.
 - (nullable id<MTLTexture>)encode:(FrameGenStage)stages at:(float)at in:(id<MTLCommandBuffer>)buffer;
+// Times each stage on the GPU (NO by default): copy (with the depth's), features, lighting pass, coarse, fine, refine,
+// camera, choose, still and compose, each in its own compute pass with a timestamp at its start and end (Apple GPUs'
+// stage boundaries) instead of one pass for all. From the next frame copied or made; any thread.
+@property(nonatomic) BOOL timeStages;
+// The stages' GPU times since the last call, as a line for the log: ms a pair searched (compose: every frame made from
+// the pair), or why they cannot be timed; nil when nothing was timed. The thread that sets timeStages.
+- (nullable NSString *)takeStageTimes;
 // The buffer the last search added its totals up in: read it with totalsIn: once that command buffer has completed
 // (four searches later it is used again).
 @property(nonatomic, readonly) id<MTLBuffer> lastTotals;

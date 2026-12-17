@@ -2360,6 +2360,15 @@ static double wait_first(double total, int factor, double display) {
         // The game's GPU time by pass (GPUPasses.h), timed every other window; on the bench only when its plan asks.
         NSString *passes = GPUPassesReport(seconds, frames, (!self.benchFrameRate || self.benchPasses) && !mode);
         if (passes && self.log) self.log([@"PINGUIN screen: " stringByAppendingString:passes]);
+        // Frame generation's time by stage (FrameGen.h timeStages): every other window too, so the windows between show
+        // what timing them costs; on the bench as the passes.
+        FrameGenerator *generator = _generator;
+        if (generator) {
+            NSString *stages = [generator takeStageTimes];
+            if (stages && self.log) self.log([@"PINGUIN screen: " stringByAppendingString:stages]);
+            generator.timeStages = atomic_load(&_generate) && (!self.benchFrameRate || self.benchPasses) && !mode &&
+                                   !generator.timeStages;
+        }
     }
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - atomic_load(&_directAt) < 1000000000u) return;
     [_rateLink invalidate];
