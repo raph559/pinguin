@@ -735,18 +735,18 @@ class VulkanTests(unittest.TestCase):
         #   then the square, once a frame. zink may record that clear on its reordered command buffer, so the split
         #   is filed under "none" (first barrier elsewhere) rather than "for shaders".
         # - "stencil": a square that writes depth, then 3 times a square that writes stencil alone (depth writes off)
-        #   and one that samples the depth: splits as "alternate". A stencil write is a write of the depth attachment,
-        #   which zink ends the read-only pass for; the host counted only depth writes, and filed the 2 splits a frame
-        #   that follow a pass that wrote stencil alone as after a pass that wrote none. Tomb Raider on iPhone build
-        #   348 had 669 such splits a second, half of all.
+        #   and one that samples the depth: one split a frame, for the first sampling square, after the pass that
+        #   cleared depth and stencil and wrote depth (both). Stencil written alone leaves the depth the shaders read
+        #   as it was (tools/mesa/patches/0027): the stencil squares draw in the pass that sampled the depth, and the
+        #   other sampling squares read a depth they already see. Before, each stencil square ended the pass and each
+        #   sampling square after one needed the barrier again: 5 splits a frame, 2 of them after a pass that wrote
+        #   stencil alone and 2 for stencil writes after a read. Tomb Raider on iPhone build 369 had 323-362 a second
+        #   in play, all of them for stencil written alone.
         # No split makes the depth readable after a pass that wrote none (a clear as it loads, or
         # vkCmdClearAttachments, counts as a write). The line says what the pass before such a split wrote (depth,
         # stencil alone, both) and, for a split from a sampling square to one that writes, what the pass started again
-        # wrote: in "stencil", the first sampling square follows the pass that cleared depth and stencil and wrote
-        # depth (both), the others a pass that wrote stencil alone, which is all the passes started again after a read
-        # wrote. Stencil written alone leaves the depth as it was, so such a split could be spared. lavapipe runs in
-        # order and reads the right depth even without a barrier that the phone's GPU needs (seen with a zink that
-        # skipped them), so the counts are what tell.
+        # wrote. lavapipe runs in order and reads the right depth even without a barrier that the phone's GPU needs
+        # (seen with a zink that skipped them), so the counts are what tell.
         bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
         if not bundled:
             self.skipTest("no bundled Mesa")
@@ -758,8 +758,8 @@ class VulkanTests(unittest.TestCase):
                  ("alternate", "3", 102, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5,
                                           **none, "read_depth": 3, "written_depth": 2}),
                  ("cleared", "1", 255, {"all": 1}),
-                 ("stencil", "3", 128, {"all": 5, "shaders": 3, "attachments": 2, "after_write": 5,
-                                        **none, "read_both": 1, "read_stencil": 2, "written_stencil": 2})]
+                 ("stencil", "3", 128, {"all": 1, "shaders": 1, "attachments": 0, "after_write": 1,
+                                        **none, "read_both": 1})]
         for order, squares, depth, expected in cases:
             said = self.gldepth(["PINGUIN_VK_STATS=1", "PINGUIN_VK_DRIVER=kosmickrisp", *mesa],
                                 ["splits", squares, order], b"gldepth: splits:", {"PINGUIN_TEST_VK_CALLS": "1"})
