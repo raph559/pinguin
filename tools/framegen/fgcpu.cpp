@@ -129,7 +129,6 @@ struct Gen {
         count = 0;
 #if FG_DEPTH
         cameraFresh = 1;
-        wayKey = 0;
 #endif
         past = -1;
         heldValid = false;
@@ -205,7 +204,7 @@ struct Gen {
 #if FG_DEPTH
         if (depthBuffer) {
             // As the app: upside down as said until the depth itself tells (depthVote and depthWay, on the first 4
-            // frames of a depth, then every 120th).
+            // frames of a depth, then every 15th while it has not told, every 120th once it has).
             DepthPrep p;
             p.scale = float2(float(depthBuffer->w) / float(W), float(depthBuffer->h) / float(H));
             p.reversed = reversed;
@@ -214,7 +213,7 @@ struct Gen {
                            uint64_t(upsideDown) << 49 | 1ull << 50;
             int fresh = key != wayKey;
             if (fresh) wayKey = key, wayFrames = 0;
-            if (wayFrames < 4 || wayFrames % 120 == 0) {
+            if (wayFrames < 4 || wayFrames % (way.choice != 0 ? 120 : 15) == 0) {
                 Texture *frame = &frames[slot];
                 grid((W + 3) / 4, (H + 3) / 4, [&](uint2 gid) { depthVote(depthBuffer, frame, p, vote, gid); });
                 depthWay(reinterpret_cast<uint *>(vote), way, fresh, 0);

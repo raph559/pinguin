@@ -1583,7 +1583,8 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     id<MTLComputePipelineState> _depthPrep, _cameraPoints, _fitDepthCamera;  // depth (nil without it: depthFallback)
     id<MTLComputePipelineState> _depthVote, _depthWay;
     id<MTLBuffer> _vote, _way;    // depthVote's sums, and DepthWayState: which way up the depth goes with its frame
-    uint64_t _wayKey;             // the depth voted on: size, format, reversed, what the host said (0: none yet)
+    uint64_t _wayKey;             // the depth voted on: size, format, reversed, what the host said (0: none yet; a
+                                  // reset keeps it)
     unsigned _wayFrames;          // frames since it changed
     uint32_t _wayDecisions;       // DepthWayState decisions said (takeDepthWayNote)
     BOOL _waySaid;                // takeDepthWayNote said what came of the first votes on this depth
@@ -1826,7 +1827,6 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
 }
 
 - (void)reset {
-    _wayKey = 0;
     _count = 0;
     _cameraFresh = YES;
     _past = -1;
@@ -1908,13 +1908,16 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     if (encoder) {
         // The depth buffer covers the frame: each frame pixel takes the depth pixel at the same place, upside down
         // when the depth goes the other way up: as the host said until the depth itself tells (depthVote, depthWay),
-        // on the first 4 frames of a depth, then every 120th.
+        // on the first 4 frames of a depth, then every 15th while it has not told (a menu, a load, a corridor), every
+        // 120th once it has. A reset keeps what it told: the same depth comes back the same way up.
         DepthPrepParams p = {{(float)depth.width / width, (float)depth.height / height}, reversed, upsideDown};
         uint64_t key = (uint64_t)depth.width | (uint64_t)depth.height << 16 | (uint64_t)depth.pixelFormat << 32 |
                        (uint64_t)(reversed ? 1 : 0) << 48 | (uint64_t)(upsideDown ? 1 : 0) << 49 | 1ull << 50;
         BOOL fresh = key != _wayKey;
         if (fresh) _wayKey = key, _wayFrames = 0, _waySaid = NO;
-        if (_wayFrames < 4 || _wayFrames % 120 == 0) [self encodeDepthWay:depth slot:slot params:&p fresh:fresh with:encoder];
+        BOOL told = ((const DepthWayState *)_way.contents)->choice != 0;  // as the last finished frame left it
+        if (_wayFrames < 4 || _wayFrames % (told ? 120 : 15) == 0)
+            [self encodeDepthWay:depth slot:slot params:&p fresh:fresh with:encoder];
         _wayFrames++;
         [encoder setTexture:depth atIndex:0];
         [encoder setTexture:_depth[slot] atIndex:1];
