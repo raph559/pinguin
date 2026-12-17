@@ -9,40 +9,40 @@
    "uncovered": 15.17
   },
   "crossing": {
-   "all": 0.81,
-   "edges": 11.43,
-   "foliage": 10.99,
+   "all": 0.8,
+   "edges": 11.41,
+   "foliage": 10.91,
    "hud": 0.0,
-   "moving": 9.83,
-   "overlay": 1.41,
-   "uncovered": 7.27
+   "moving": 9.78,
+   "overlay": 1.42,
+   "uncovered": 7.25
   },
   "fastturn": {
-   "all": 11.43,
-   "edges": 34.77,
-   "far": 15.74,
-   "foliage": 42.89,
+   "all": 6.62,
+   "edges": 27.09,
+   "far": 10.38,
+   "foliage": 29.09,
    "hud": 0.0,
-   "moving": 42.89,
-   "overlay": 7.7,
-   "uncovered": 14.93
+   "moving": 29.09,
+   "overlay": 13.2,
+   "uncovered": 11.12
   },
   "foliage": {
-   "all": 3.05,
-   "edges": 9.15,
-   "foliage": 10.5,
+   "all": 2.74,
+   "edges": 8.16,
+   "foliage": 9.79,
    "hud": 0.0,
-   "moving": 10.5,
-   "overlay": 1.34,
-   "uncovered": 5.96
+   "moving": 9.79,
+   "overlay": 1.05,
+   "uncovered": 5.54
   },
   "pan": {
-   "all": 3.7,
-   "foliage": 21.87,
+   "all": 2.84,
+   "foliage": 16.53,
    "hud": 0.0,
-   "moving": 21.87,
-   "overlay": 11.17,
-   "uncovered": 11.3
+   "moving": 16.53,
+   "overlay": 12.02,
+   "uncovered": 9.21
   },
   "sparks": {
    "all": 0.27,
@@ -54,25 +54,25 @@
   },
   "strafe": {
    "all": 1.17,
-   "edges": 7.87,
-   "foliage": 9.49,
-   "moving": 9.49,
-   "uncovered": 4.91
+   "edges": 7.72,
+   "foliage": 9.44,
+   "moving": 9.44,
+   "uncovered": 5.06
   },
   "torch": {
-   "all": 2.4,
-   "edges": 3.33,
-   "flame": 10.88,
+   "all": 2.33,
+   "edges": 3.15,
+   "flame": 10.78,
    "hud": 0.0,
-   "overlay": 2.57,
-   "uncovered": 4.84
+   "overlay": 2.47,
+   "uncovered": 4.67
   },
   "walk": {
-   "all": 1.57,
-   "edges": 1.98,
+   "all": 1.54,
+   "edges": 1.91,
    "hud": 0.0,
-   "overlay": 5.13,
-   "uncovered": 4.9
+   "overlay": 5.25,
+   "uncovered": 4.59
   }
  },
  "light 1": {
@@ -85,40 +85,40 @@
    "uncovered": 15.16
   },
   "crossing": {
-   "all": 0.83,
-   "edges": 11.64,
-   "foliage": 11.61,
+   "all": 0.82,
+   "edges": 11.54,
+   "foliage": 11.39,
    "hud": 0.0,
-   "moving": 10.34,
-   "overlay": 1.41,
-   "uncovered": 7.58
+   "moving": 10.16,
+   "overlay": 1.42,
+   "uncovered": 7.51
   },
   "fastturn": {
-   "all": 11.29,
-   "edges": 34.53,
-   "far": 15.18,
-   "foliage": 45.19,
+   "all": 6.79,
+   "edges": 27.24,
+   "far": 10.33,
+   "foliage": 32.93,
    "hud": 0.0,
-   "moving": 45.19,
-   "overlay": 7.63,
-   "uncovered": 14.24
+   "moving": 32.93,
+   "overlay": 14.11,
+   "uncovered": 10.98
   },
   "foliage": {
-   "all": 2.73,
-   "edges": 8.66,
-   "foliage": 9.94,
+   "all": 2.56,
+   "edges": 7.81,
+   "foliage": 9.34,
    "hud": 0.0,
-   "moving": 9.94,
-   "overlay": 1.42,
-   "uncovered": 5.19
+   "moving": 9.34,
+   "overlay": 1.11,
+   "uncovered": 5.3
   },
   "pan": {
-   "all": 3.12,
-   "foliage": 20.64,
+   "all": 2.59,
+   "foliage": 14.94,
    "hud": 0.0,
-   "moving": 20.64,
-   "overlay": 12.0,
-   "uncovered": 8.32
+   "moving": 14.94,
+   "overlay": 12.72,
+   "uncovered": 8.2
   },
   "sparks": {
    "all": 0.27,
@@ -129,26 +129,26 @@
    "uncovered": 11.53
   },
   "strafe": {
-   "all": 1.0,
-   "edges": 7.65,
-   "foliage": 9.26,
-   "moving": 9.26,
-   "uncovered": 4.75
+   "all": 0.99,
+   "edges": 7.49,
+   "foliage": 9.16,
+   "moving": 9.16,
+   "uncovered": 4.89
   },
   "torch": {
-   "all": 1.24,
-   "edges": 2.42,
-   "flame": 8.13,
+   "all": 1.08,
+   "edges": 2.45,
+   "flame": 8.14,
    "hud": 0.0,
-   "overlay": 3.12,
-   "uncovered": 4.3
+   "overlay": 2.73,
+   "uncovered": 3.77
   },
   "walk": {
-   "all": 1.39,
-   "edges": 1.96,
+   "all": 1.42,
+   "edges": 1.91,
    "hud": 0.0,
-   "overlay": 5.41,
-   "uncovered": 3.81
+   "overlay": 5.49,
+   "uncovered": 4.1
   }
  },
  "light 1 no depth": {
@@ -161,40 +161,40 @@
    "uncovered": 15.17
   },
   "crossing": {
-   "all": 0.81,
-   "edges": 11.43,
-   "foliage": 10.99,
+   "all": 0.8,
+   "edges": 11.41,
+   "foliage": 10.91,
    "hud": 0.0,
-   "moving": 9.83,
-   "overlay": 1.41,
-   "uncovered": 7.27
+   "moving": 9.78,
+   "overlay": 1.42,
+   "uncovered": 7.25
   },
   "fastturn": {
-   "all": 11.43,
-   "edges": 34.77,
-   "far": 15.74,
-   "foliage": 42.89,
+   "all": 6.62,
+   "edges": 27.09,
+   "far": 10.38,
+   "foliage": 29.09,
    "hud": 0.0,
-   "moving": 42.89,
-   "overlay": 7.7,
-   "uncovered": 14.93
+   "moving": 29.09,
+   "overlay": 13.2,
+   "uncovered": 11.12
   },
   "foliage": {
-   "all": 3.05,
-   "edges": 9.15,
-   "foliage": 10.5,
+   "all": 2.74,
+   "edges": 8.16,
+   "foliage": 9.79,
    "hud": 0.0,
-   "moving": 10.5,
-   "overlay": 1.34,
-   "uncovered": 5.96
+   "moving": 9.79,
+   "overlay": 1.05,
+   "uncovered": 5.54
   },
   "pan": {
-   "all": 3.7,
-   "foliage": 21.87,
+   "all": 2.84,
+   "foliage": 16.53,
    "hud": 0.0,
-   "moving": 21.87,
-   "overlay": 11.17,
-   "uncovered": 11.3
+   "moving": 16.53,
+   "overlay": 12.02,
+   "uncovered": 9.21
   },
   "sparks": {
    "all": 0.27,
@@ -206,25 +206,25 @@
   },
   "strafe": {
    "all": 1.17,
-   "edges": 7.87,
-   "foliage": 9.49,
-   "moving": 9.49,
-   "uncovered": 4.91
+   "edges": 7.72,
+   "foliage": 9.44,
+   "moving": 9.44,
+   "uncovered": 5.06
   },
   "torch": {
-   "all": 1.28,
-   "edges": 2.45,
-   "flame": 8.16,
+   "all": 1.09,
+   "edges": 2.49,
+   "flame": 8.17,
    "hud": 0.0,
-   "overlay": 2.99,
-   "uncovered": 4.63
+   "overlay": 2.6,
+   "uncovered": 3.82
   },
   "walk": {
-   "all": 1.57,
-   "edges": 1.98,
+   "all": 1.54,
+   "edges": 1.91,
    "hud": 0.0,
-   "overlay": 5.13,
-   "uncovered": 4.9
+   "overlay": 5.25,
+   "uncovered": 4.59
   }
  }
 }
