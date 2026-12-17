@@ -24,8 +24,37 @@
 #include <thread>
 #include <vector>
 
+// Lab: the camera model replaced by the true motion (FGCPU_ORACLE), read through labOracleFlow (lab/run.sh patches
+// evalCamera to call it).
+namespace msl {
+bool labOracle = false;
+float2 labOracleFlow(float2 uv);
+}  // namespace msl
+
 #include "framegen.inc"
 #include "scenes.h"
+
+static const bench::Truth *labTruth = nullptr;
+static int labMode = 0;  // FGCPU_ORACLE: 1 symmetric where both see it, one-sided exact elsewhere
+
+// The true motion at a point (normalised -1..1), as a symmetric motion where both frames see the surface, else the
+// one frame's exact offset.
+static msl::float2 labTrueAt(int x, int y) {
+    const bench::Truth &t = *labTruth;
+    x = std::clamp(x, 0, t.w - 1), y = std::clamp(y, 0, t.h - 1);
+    size_t i = size_t(y) * t.w + x;
+    float px = float(x) + 0.5f, py = float(y) + 0.5f;
+    if (t.seen[i] == 1) return msl::float2(px - t.ax[i], py - t.ay[i]);
+    if (t.seen[i] == 2) return msl::float2(t.cx[i] - px, t.cy[i] - py);
+    return msl::float2(0.5f * (t.cx[i] - t.ax[i]), 0.5f * (t.cy[i] - t.ay[i]));
+}
+
+namespace msl {
+float2 labOracleFlow(float2 uv) {
+    const bench::Truth &t = *labTruth;
+    return labTrueAt(int((uv.x + 1.0f) * 0.5f * float(t.w)), int((uv.y + 1.0f) * 0.5f * float(t.h)));
+}
+}  // namespace msl
 
 using namespace msl;
 
@@ -126,6 +155,14 @@ struct Gen {
     bool heldValid = false, featDirty[2] = {false, false};
     atomic_uint totals[4][12];
     unsigned totalsIndex = 0, encodes = 0;
+    // Lab snapshots: each level's motion as it left it, and the camera model after each fit.
+    Texture labC32, labC16raw, labC16, labMid, labL1;
+    CameraModel labCam32{}, labCam16{};
+    void labForce() {
+        if (!labMode) return;
+        camera.conf = 1.0f, camera.valid = 1.0f;
+        cameraZero.conf = 1.0f, cameraZero.valid = 1.0f;
+    }
 
     void reset() {
         count = 0;
@@ -275,12 +312,15 @@ struct Gen {
             for (int i = 0; i < 3 && n < 2; i++)
                 if (i != past) scratch[n++] = i;
             int c32 = 0;
+            labForce();
             if (wide) {
                 Search w = levelParams(4, 32, 32, cellf);
                 w.temporal = past >= 0;
                 w.flat = flat;
                 coarseOn(&feat[a][4], &feat[b][4], &coarse_[0], pastT, &coarse32[0], w, cameraZero);
                 fit(&coarse32[0], &feat[a][4]);
+                labCam32 = camera;
+                labForce();
                 Search pw = levelParams(4, 32, 32, cellf);
                 pw.window = 1;
                 pw.smooth = 0.0018f;
@@ -298,9 +338,13 @@ struct Gen {
             p.flat = flat;
             p.stats = 1;
             p.wideCell = wide ? 32 : 0;
-            p.farCost = FarCost;
+            p.farCost = getenv("FGCPU_FARCOST") ? float(atof(getenv("FGCPU_FARCOST"))) : FarCost;
+            labC32 = coarse32[c32];
             coarseOn(&feat[a][3], &feat[b][3], &coarse32[c32], pastT, &coarse_[0], p, wide ? camera : cameraZero);
+            labC16raw = coarse_[0];
             fit(&coarse_[0], &feat[a][3]);
+            labCam16 = camera;
+            labForce();
             int c16 = 0;
             Search p16 = levelParams(3, 16, 16, cellf);
             p16.window = 0;
@@ -314,6 +358,7 @@ struct Gen {
                 c16 = dst;
             }
             coarseOut = c16;
+            labC16 = coarse_[c16];
         }
         atomic_uint *t = totals[totalsIndex];
         if (stages & Fine) {
@@ -333,6 +378,7 @@ struct Gen {
                 grid(dest->w, dest->h, [&](uint2 gid) { search(fa, fb, pr, pastT, dest, LIGHT(ra, rb, ch) p, t, camera, gid); });
                 prior = dest;
                 priorCell = p.cell;
+                (i == 0 ? labMid : labL1) = *dest;
             }
             final_ = sharp ? scratch[0] : scratch[1];
             if (!sharp) past = final_;
@@ -764,6 +810,56 @@ static Texture depthOf(const bench::Frame &f, const DepthGiven &how) {
 
 // Each scene drawn frame by frame: the generator gets the game's frames (0, 2, 4...), makes each frame halfway, and the
 // made frame is measured against the true one between, from the `warm`-th made frame on (the first are made cold).
+// Lab (FGCPU_LAB): each level's motion against the truth. On what stands still and both frames see, the full motion's
+// error |2d - (c - a)| at every 4th pixel, in the centre (|u| < 0.4) and the sides, and the share off by 8 px or more;
+// on what one frame sees, the error of that frame's sample.
+static void labReport(const std::string &name, int k, Gen *gen, const bench::Frame &mid, const bench::Truth &t) {
+    struct F { const char *label; const Texture *tex; int cell; const CameraModel *cam; };
+    const F fs[] = {{"c32", &gen->labC32, 32, nullptr}, {"cam32", nullptr, 0, &gen->labCam32},
+                    {"c16raw", &gen->labC16raw, 16, nullptr}, {"cam16", nullptr, 0, &gen->labCam16},
+                    {"c16", &gen->labC16, 16, nullptr}, {"l2", &gen->labMid, 16, nullptr}, {"l1", &gen->labL1, 8, nullptr},
+                    {"final", &gen->fields[gen->final_], 8, nullptr}, {"sel", &gen->selected, 2, nullptr}};
+    double trueSum = 0, trueMax = 0, trueN = 0;
+    std::string line;
+    char buf[256];
+    for (const F &f : fs) {
+        double eC = 0, nC = 0, eS = 0, nS = 0, far = 0, eO = 0, nO = 0;
+        for (int y = 2; y < t.h; y += 4)
+            for (int x = 2; x < t.w; x += 4) {
+                size_t i = size_t(y) * t.w + x;
+                if (mid.flags[i] & (bench::Moving | bench::HudOpaque | bench::HudTranslucent) || !t.seen[i]) continue;
+                float u = (float(x) + 0.5f) / float(t.w) * 2.0f - 1.0f, v = (float(y) + 0.5f) / float(t.h) * 2.0f - 1.0f;
+                float dx, dy;
+                if (f.tex) {
+                    const float *d = f.tex->at(std::min(x / f.cell, f.tex->w - 1), std::min(y / f.cell, f.tex->h - 1));
+                    dx = d[0], dy = d[1];
+                } else {
+                    CameraModel cm = *f.cam;
+                    float2 g = evalCamera(cm, float2(u, v));
+                    dx = g.x, dy = g.y;
+                }
+                float px = float(x) + 0.5f, py = float(y) + 0.5f;
+                if (t.seen[i] == 3) {
+                    double tx = t.cx[i] - t.ax[i], ty = t.cy[i] - t.ay[i];
+                    double e = std::hypot(2.0 * dx - tx, 2.0 * dy - ty);
+                    if (f.tex == &gen->labC32) trueSum += 0.5 * std::hypot(tx, ty), trueMax = std::max(trueMax, 0.5 * std::hypot(tx, ty)), trueN += 1;
+                    (std::fabs(u) < 0.4f ? eC : eS) += e, (std::fabs(u) < 0.4f ? nC : nS) += 1, far += e >= 8.0;
+                } else {
+                    double e = t.seen[i] == 1 ? std::hypot(px - dx - t.ax[i], py - dy - t.ay[i])
+                                              : std::hypot(px + dx - t.cx[i], py + dy - t.cy[i]);
+                    eO += e, nO += 1;
+                }
+            }
+        snprintf(buf, sizeof buf, " %s %.1f/%.1f (%.0f%%) one %.1f%s;", f.label, eC / std::max(nC, 1.0), eS / std::max(nS, 1.0),
+                 100.0 * far / std::max(nC + nS, 1.0), eO / std::max(nO, 1.0),
+                 f.cam ? (std::string(" conf ") + std::to_string(f.cam->conf).substr(0, 4)).c_str() : "");
+        line += buf;
+    }
+    printf("lab %s %d: true half motion %.1f (max %.1f);%s\n", name.c_str(), k, trueSum / std::max(trueN, 1.0), trueMax,
+           line.c_str());
+    fflush(stdout);
+}
+
 static Score benchScene(const std::string &name, int w, int h, Setting setting, const char *settingName, bool wide,
                         bool hold, int frames, int warm, const std::string &dump, const DepthGiven &depthGiven) {
     bench::Scene scene = bench::makeScene(name);
@@ -796,10 +892,30 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         bench::Truth truth = bench::truthOf(r, mid, prev, next);
         renderS += now() - t0;
         t0 = now();
+        labTruth = &truth;
+        labMode = getenv("FGCPU_ORACLE") ? atoi(getenv("FGCPU_ORACLE")) : 0;
+        msl::labOracle = labMode != 0;
         add(next);
-        gen->encode(All, 0.5f);
+        if (getenv("FGCPU_TRUE_ALL")) {
+            // The true motion in the field compose takes, everywhere a frame sees the surface: what the field could
+            // give at best through this compose.
+            gen->encode(All & ~ComposeStage, 0.5f);
+            Texture &sel = gen->selected;
+            for (int y = 0; y < sel.h; y++)
+                for (int x = 0; x < sel.w; x++) {
+                    int fx = std::min(2 * x + 1, w - 1), fy = std::min(2 * y + 1, h - 1);
+                    size_t i = size_t(fy) * w + size_t(fx), c = (size_t(y) * sel.w + x) * 4;
+                    if (!truth.seen[i] || (mid.flags[i] & (bench::HudOpaque | bench::HudTranslucent))) continue;
+                    float2 d = labTrueAt(fx, fy);
+                    sel.px[c] = d.x, sel.px[c + 1] = d.y;
+                }
+            gen->encode(ComposeStage, 0.5f);
+        } else {
+            gen->encode(All, 0.5f);
+        }
         generateS += now() - t0;
         int made = (k + 1) / 2;
+        if (made >= warm && getenv("FGCPU_LAB")) labReport(name, k, gen, mid, truth);
         if (made >= warm) {
             std::vector<uint16_t> in = regionsOf(mid, truth);
             Score s = scoreFrame(gen->output, gen->selected, prev, mid, next, truth, in);
