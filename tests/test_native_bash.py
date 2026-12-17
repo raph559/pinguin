@@ -887,13 +887,12 @@ print('thread turn ok')
                 self.thread_turn(self.THREAD_TURN, op, pre)
 
     def test_a_launcher_answered_by_its_server_in_a_turn_gets_the_turn_back(self):
-        # A launch test's relay cases on GitHub's runners: in its worker's reply turn, a program opens a second X11
-        # connection (round trips with the X server) while the worker waits on a socket a relay can write, and the
-        # relay waits for the program. When a reply came while the parent noted the streams it waits on, it looked
-        # again, twice a turn at most; past that, the readable stream was skipped, never looked at again, and the
-        # parent stayed frozen with the reply in hand while the worker waited for the relay (the parent in ppoll with
-        # the server's 2596 bytes ready). PINGUIN_TEST_TURN_SCAN_US slows the scan so that each reply comes during it:
-        # the third round trip hung before.
+        # A relay as in a launch test's cases: in its worker's reply turn, a program makes round trips with a server
+        # while the worker waits on a socket a relay can write, and the relay waits for the program. When a reply came
+        # while the parent noted the streams it waits on, it looked again, twice a turn at most; past that, the
+        # readable stream was skipped, never looked at again, and the parent stayed frozen with the reply in hand while
+        # the worker waited for the relay. PINGUIN_TEST_TURN_SCAN_US slows the scan so that each reply comes during
+        # it: the third round trip hung before.
         code = """
 import os, select, socket
 ROUNDS = 5
@@ -941,6 +940,79 @@ print('turn relay ok', ROUNDS)
         result = run_guest(["/usr/bin/python3", "-c", code], timeout=120,
                            host_env={"PINGUIN_TEST_TURN_SCAN_US": "300000"})
         self.assertEqual(result.stdout, b"turn relay ok 5\n", result.stderr[-3000:])
+
+    def test_a_launcher_whose_server_has_not_accepted_yet_gets_its_turn_back(self):
+        # A launch test's 64-bit relay cases on GitHub's runners, 1 in 20: in its worker's reply turn, a program
+        # connects to the X server, sends its 12-byte setup request and waits for the reply, while the worker waits on
+        # a socket a relay can write (and an eventfd) and the relay waits for the program. When the program gave its
+        # turn back before the X server had accepted the connection, no process held the other end: the stream was not
+        # watched, and the program stayed frozen with the server's 2596 bytes ready. The server here accepts a
+        # connection a second after it comes, so the program always waits before it is accepted.
+        server = r"""
+use Socket;
+my $path = shift;
+socket(my $l, PF_UNIX, SOCK_STREAM, 0) or die "socket: $!";
+unlink $path;
+bind($l, pack_sockaddr_un($path)) or die "bind: $!";
+listen($l, 5) or die "listen: $!";
+syswrite(STDOUT, "listening\n");
+my $waiting = '';
+vec($waiting, fileno($l), 1) = 1;
+select(my $ready = $waiting, undef, undef, undef);
+select(undef, undef, undef, 1);
+accept(my $c, $l) or die "accept: $!";
+my $got = '';
+while (length($got) < 12) { sysread($c, $got, 12 - length($got), length($got)) or die "short request" }
+syswrite($c, ' ' x 2596) == 2596 or die "reply: $!";
+while (sysread($c, my $rest, 4096)) {}
+"""
+        code = """
+import os, select, socket, sys
+path = '/tmp/late-accept-%d' % os.getpid()
+ready = os.pipe()
+server = os.fork()
+if not server:
+    os.close(ready[0])
+    os.dup2(ready[1], 1)
+    os.execv('/usr/bin/perl', ['perl', '-e', sys.argv[1], path])
+os.close(ready[1])
+assert os.read(ready[0], 64) == b'listening\\n'
+packet = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+worker = os.fork()
+if not worker:
+    packet[0].close()
+    wake = os.eventfd(0)
+    waiting = select.poll()
+    waiting.register(packet[1], select.POLLIN)
+    waiting.register(wake, select.POLLIN)
+    waiting.poll()
+    os._exit(0 if packet[1].recv(1) == b'y' else 2)
+packet[1].close()
+command = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+relay = os.fork()
+if not relay:
+    command[0].close()
+    os.dup2(command[1].fileno(), 0)
+    os.dup2(packet[0].fileno(), 1)
+    os.execv('/bin/bash', ['bash', '-c', 'read -r -n1 c && test "$c" = x && printf y'])
+command[1].close()
+x = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+x.connect(path)
+x.send(b'l' + bytes(11))
+got = 0
+while got < 2596:
+    select.select([x], [], [])
+    got += len(x.recv(4096))
+command[0].send(b'x')
+assert os.waitpid(worker, 0) == (worker, 0)
+assert os.waitpid(relay, 0) == (relay, 0)
+x.close()
+assert os.waitpid(server, 0) == (server, 0)
+os.unlink(path)
+print('late accept ok', got)
+"""
+        result = run_guest(["/usr/bin/python3", "-c", code, server], timeout=120)
+        self.assertEqual(result.stdout, b"late accept ok 2596\n", result.stderr[-3000:])
 
     def test_a_thread_from_before_the_fork_works_for_the_turn(self):
         # A thread the launcher had before the fork does work it needs before it can answer, as a GL driver's submit

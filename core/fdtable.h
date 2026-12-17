@@ -47,6 +47,9 @@ struct pinguin_file {
 
 // Keep sender metadata aligned with packet boundaries even across plain read and write.
 long pinguin_unix_packet_io(struct pinguin_file *f, int pid, void *data, size_t len, bool send, int flags);
+// For a connected socket whose server has not accepted it yet: the name it connected to, whose listening socket's
+// holder answers it (until the accepting process's file holds the other end). NULL otherwise. Only compared.
+const struct pinguin_unix_name *pinguin_net_pending_at(const struct pinguin_file *f);
 
 struct pinguin_fdtable {
     pthread_mutex_t lock;

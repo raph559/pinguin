@@ -71,6 +71,9 @@ struct pinguin_unix_peer {
     bool packet;
     atomic_bool passcred[2];
     struct unix_cmsg_batch *head[2], *tail[2];
+    // Under names_lock: the name whose accept queue holds side 1, from connect until the accepting process's file
+    // holds it. Meanwhile no file anywhere has that end (pinguin_net_pending_at).
+    struct pinguin_unix_name *queued_at;
 };
 
 // SCM_RIGHTS can send a socket through itself. Keep only a weak ID in queued messages so
@@ -242,6 +245,8 @@ void pinguin_net_release(struct pinguin_unix_name *n) {
     pthread_mutex_lock(&names_lock);
     for (struct pinguin_unix_name **link = &names; *link; link = &(*link)->next)
         if (*link == n) { *link = n->next; break; }
+    for (size_t i = 0; i < n->count; i++)
+        if (n->queue[i].peer) n->queue[i].peer->queued_at = NULL;
     pthread_mutex_unlock(&names_lock);
     if (n->notify >= 0) close(n->notify);
     if (n->dgram >= 0) close(n->dgram);
@@ -251,6 +256,15 @@ void pinguin_net_release(struct pinguin_unix_name *n) {
     }
     free(n->queue);
     free(n);
+}
+
+const struct pinguin_unix_name *pinguin_net_pending_at(const struct pinguin_file *f) {
+    struct pinguin_unix_peer *peer = f->unix_peer;
+    if (!peer || f->unix_side != 0) return NULL;
+    pthread_mutex_lock(&names_lock);
+    const struct pinguin_unix_name *n = peer->queued_at;
+    pthread_mutex_unlock(&names_lock);
+    return n;
 }
 
 void pinguin_net_unlinked(const char *abs) {
@@ -310,6 +324,7 @@ static long queue_connection_locked(struct pinguin_unix_name *n, int *out, struc
     }
     socket_host_flags(pair[1], false);
     n->queue[n->count++] = (struct unix_queued){pair[1], peer};
+    if (peer) peer->queued_at = n;
     *out = pair[0];
     if (peer_out) *peer_out = peer;
     return 0;
@@ -435,17 +450,20 @@ static long unix_accept(pinguin_ctx *ctx, struct pinguin_file *f, uint64_t addr,
     pthread_mutex_unlock(&names_lock);
     if (qc.fd < 0) return -PINGUIN_EAGAIN;
     long r = install_socket(ctx, qc.fd, flags);
-    if (r < 0) { pinguin_net_peer_release(qc.peer); return r; }
-    struct pinguin_file *accepted = pinguin_fd_get(PROC(ctx), (int)r);
+    struct pinguin_file *accepted = r < 0 ? NULL : pinguin_fd_get(PROC(ctx), (int)r);
     if (accepted) {
         memcpy(accepted->sockname, n->name, n->name_len);
         accepted->sockname_len = n->name_len;
         accepted->unix_peer = qc.peer;
         accepted->unix_side = 1;
         pinguin_file_unref(accepted);
-    } else {
-        pinguin_net_peer_release(qc.peer);
     }
+    // A file of this process holds the end now (or none will): the connection is no longer pending at the name.
+    pthread_mutex_lock(&names_lock);
+    if (qc.peer) qc.peer->queued_at = NULL;
+    pthread_mutex_unlock(&names_lock);
+    if (!accepted) pinguin_net_peer_release(qc.peer);
+    if (r < 0) return r;
     if (addr && lenp) {
         uint32_t *plen = G(lenp);
         if (*plen >= 2) *(uint16_t *)G(addr) = L_AF_UNIX;

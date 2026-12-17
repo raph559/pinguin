@@ -1166,6 +1166,12 @@ static void exchange_images(struct pinguin_proc *p) {
 
 bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *reader) {
     if (!p) return false;
+    // A connection its server has not accepted yet: no file holds the other end, and the holder of the listening
+    // socket will. Read before the files, so a connection accepted meanwhile is found in one place or the other.
+    // Taken for nobody's, a launcher's X11 connection made just before it gave its turn back was never watched, and
+    // the X server's reply stayed unread (a launch test's 64-bit relay cases on GitHub's runners, 1 in 20).
+    const struct pinguin_unix_name *pending =
+        reader->kind == PINGUIN_FILE_PIPE_READ ? NULL : pinguin_net_pending_at(reader);
     bool found = false;
     pthread_mutex_lock(&p->fds->lock);
     for (int i = 0; i < PINGUIN_MAX_FDS && !found; i++) {
@@ -1174,7 +1180,8 @@ bool pinguin_fork_has_writer(struct pinguin_proc *p, const struct pinguin_file *
         if (reader->kind == PINGUIN_FILE_PIPE_READ)
             found = f->kind == PINGUIN_FILE_PIPE_WRITE && f->pipe == reader->pipe;
         else
-            found = reader->unix_peer && f->unix_peer == reader->unix_peer && f->unix_side != reader->unix_side;
+            found = reader->unix_peer && ((f->unix_peer == reader->unix_peer && f->unix_side != reader->unix_side) ||
+                                          (pending && f->unix_name == pending));
     }
     pthread_mutex_unlock(&p->fds->lock);
     return found;
