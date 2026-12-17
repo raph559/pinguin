@@ -503,7 +503,7 @@ struct Gen {
             Compose p = {hold ? HoldCost : CutCost, sharp && heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
             Texture *fa = &frames[a], *fb = &frames[b], *hl = &around[heldIndex], *sl = &still[heldIndex];
             const uint *words = reinterpret_cast<const uint *>(t);
-            grid(W, H, [&](uint2 gid) { compose(fa, fb, &selected, &output, hl, sl, p, words, gid); });
+            grid(W, H, [&](uint2 gid) { compose(fa, fb, &selected, &output, hl, sl, p, words, camera, gid); });
         }
     }
     Totals lastTotals() {
@@ -900,10 +900,15 @@ static void labReport(const std::string &name, int k, Gen *gen, const bench::Fra
             for (int x = 2; x < t.w; x += 4) {
                 size_t i = size_t(y) * t.w + x;
                 if (mid.flags[i] & (bench::Moving | bench::HudOpaque | bench::HudTranslucent) || !t.seen[i]) continue;
-                float u = (float(x) + 0.5f) / float(t.w) * 2.0f - 1.0f, v = (float(y) + 0.5f) / float(t.h) * 2.0f - 1.0f;
+                // Where both frames see the surface, the motion is scored at its pair's middle (a + c) / 2, where the
+                // search finds it, against half the way from a to c; elsewhere at the pixel.
+                float qx = float(x) + 0.5f, qy = float(y) + 0.5f;
+                if (t.seen[i] == 3) qx = 0.5f * (t.ax[i] + t.cx[i]), qy = 0.5f * (t.ay[i] + t.cy[i]);
+                if (qx < 0 || qy < 0 || qx >= float(t.w) || qy >= float(t.h)) continue;
+                float u = qx / float(t.w) * 2.0f - 1.0f, v = qy / float(t.h) * 2.0f - 1.0f;
                 float dx, dy;
                 if (f.tex) {
-                    const float *d = f.tex->at(std::min(x / f.cell, f.tex->w - 1), std::min(y / f.cell, f.tex->h - 1));
+                    const float *d = f.tex->at(std::min(int(qx) / f.cell, f.tex->w - 1), std::min(int(qy) / f.cell, f.tex->h - 1));
                     dx = d[0], dy = d[1];
                 } else {
                     CameraModel cm = *f.cam;
@@ -930,8 +935,8 @@ static void labReport(const std::string &name, int k, Gen *gen, const bench::Fra
     printf("lab %s %d: true half motion %.1f (max %.1f);%s\n", name.c_str(), k, trueSum / std::max(trueN, 1.0), trueMax,
            line.c_str());
     auto coef = [](const char *label, const CameraModel &m) {
-        printf(" %s px %.1f %.1f %.1f %.1f %.1f py %.1f %.1f %.1f %.1f %.1f conf %.2f;", label, m.px[0], m.px[1], m.px[2],
-               m.px[3], m.px[4], m.py[0], m.py[1], m.py[2], m.py[3], m.py[4], m.conf);
+        printf(" %s px %.1f %.1f %.1f %.1f %.1f py %.1f %.1f %.1f %.1f %.1f kx %.2f ky %.2f conf %.2f;", label, m.px[0],
+               m.px[1], m.px[2], m.px[3], m.px[4], m.py[0], m.py[1], m.py[2], m.py[3], m.py[4], m.kx, m.ky, m.conf);
     };
     printf("lab %s %d: models", name.c_str(), k);
     coef("cam32", gen->labCam32);
@@ -949,6 +954,7 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         exit(1);
     }
     if (depthGiven.far > scene.nearZ) scene.farZ = depthGiven.far;
+    if (getenv("FGCPU_FOVY")) scene.fovY = float(atof(getenv("FGCPU_FOVY")));
     bench::Renderer r(scene, w, h);
     r.threads = workers();
     Gen *gen = new Gen;

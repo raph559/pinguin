@@ -1,44 +1,40 @@
 #!/bin/bash
-# lab/run.sh OUT: the fast turn, second round. Whether the quadratic camera model's form or its fit is the limit (FGCPU_ORACLE=2:
-# the model fitted to the motion the search can find), what compose can reach with each pixel's true pair (FGCPU_COMPOSE=3)
-# and with the motion found read at p + delta, delta = (a + c) / 2 - p (FGCPU_COMPOSE=4), the true motion where both frames
-# see the surface only (FGCPU_TRUE_ALL=2); fast-turn runs with and without depth.
+# lab/run.sh OUT: the fast turn, third round, in the real kernels: the camera model's turn curvature tied to its shift by the
+# field of view (60 degrees along by default), and compose reading each pixel's pair where the model's curved path puts it.
+# The whole bench with and without depth; each alone (nobend: the fit alone; oldfit: the bend alone); other fields of view
+# than the default, against the code before (lab/old, research/image-quality 895751bb).
 set -e
 OUT=$(realpath "$1")
-WORK=$(mktemp -d)
-cp tools/framegen/fgcpu.cpp tools/framegen/scenes.h tools/framegen/msl_shim.h "$WORK"
-python3 tools/framegen/prep.py ios/Engine/FrameGen.m "$WORK/framegen.inc"
-python3 - "$WORK/framegen.inc" <<'PY'
+build() {  # build NAME FRAMEGEN FGCPU VARIANT
+  local name=$1 src=$2 cpp=$3 variant=$4
+  local dir=$(mktemp -d)
+  cp "$cpp" "$dir/fgcpu.cpp"
+  cp tools/framegen/scenes.h tools/framegen/msl_shim.h "$dir"
+  python3 tools/framegen/prep.py "$src" "$dir/framegen.inc"
+  python3 - "$dir/framegen.inc" "$variant" <<'PY'
 import sys
-path = sys.argv[1]
+path, variant = sys.argv[1], sys.argv[2]
 t = open(path).read()
-head = "static inline float2 evalCamera(constant CameraModel &cm, float2 normUV) {\n"
-assert t.count(head) == 1
-t = t.replace(head, head + "    if (labOracle) return labOracleFlow(normUV);\n")
-at = "    uint2 end = uint2(field.get_width() - 1, field.get_height() - 1);\n    float2 p = float2(gid) + 0.5f;\n"
-assert t.count(at) == 1
-hook = """    if (labCompose != 0) {
-        float2 lp = float2(gid) + 0.5f, lsize = float2(a.get_width(), a.get_height());
-        float2 lfrom = float2(0.0f), lto = float2(0.0f);
-        float lwb = -1.0f;
-        int lgot = labPair(gid, lfrom, lto, lwb);
-        if (lgot == 2) {
-            float2 lm = lp + lfrom;
-            float2 ld = float2(field.sample(bilinear, lm * 0.5f).xy());
-            lfrom = lm - ld, lto = lm + ld, lwb = -1.0f;
-        }
-        if (lgot != 0) {
-            half3 lca = a.sample(bilinear, lfrom).rgb(), lcb = b.sample(bilinear, lto).rgb();
-            half lw = lwb < 0.0f ? borderWeightB(0.5f, lfrom, lto, lsize) : half(lwb);
-            dest.write(half4(mix(lca, lcb, lw), half(1.0)), gid);
-            return;
-        }
-    }
-"""
-t = t.replace(at, hook + at)
+def rep(a, b):
+    global t
+    assert t.count(a) == 1, a
+    t = t.replace(a, b)
+if variant != "old":
+    head = "static inline float2 evalCamera(constant CameraModel &cm, float2 normUV) {\n"
+    rep(head, head + "    if (labOracle) return labOracleFlow(normUV);\n")
+if variant == "nobend":
+    rep("    if (cam.conf > BendConf) p += cameraBend(cam, p, size) * (4.0f * s.at * (1.0f - s.at));\n", "")
+if variant == "oldfit":
+    rep("    const float ky = TurnTanY, kx = ky * float(W) / float(H), kxy = kx * ky;\n",
+        "    const float ky = 0.0f, kx = 0.0f, kxy = 0.0f;\n")
 open(path, "w").write(t)
 PY
-clang++ -std=c++20 -O2 -Wno-unknown-attributes -I "$WORK" -o "$WORK/fg" "$WORK/fgcpu.cpp" -lpthread
+  clang++ -std=c++20 -O2 -Wno-unknown-attributes -I "$dir" -o "$OUT/fg-$name" "$dir/fgcpu.cpp" -lpthread
+}
+build new ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp new
+build nobend ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp nobend
+build oldfit ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp oldfit
+build old lab/old/FrameGen.m lab/old/fgcpu.cpp old
 summary() {
   python3 - "$1" <<'PY'
 import re, sys
@@ -46,28 +42,23 @@ for line in open(sys.argv[1]):
     m = re.match(r"bench (\w+) \w+: (.*?); motion off by ([\d.]+) px where it shows, ([\d.]+)%", line)
     if m and m.group(1) != "scenes":
         r = dict((n, v) for n, v in re.findall(r"(\w+) ([\d.]+) \(repeat", m.group(2)))
-        print(f"  {m.group(1):9} " + " ".join(f"{k} {r[k]:>6}" for k in ("all", "hud", "edges", "uncovered", "far", "moving"))
-              + f"  off {m.group(3)} px ({m.group(4)}%)")
+        print(f"  {m.group(1):9} " + " ".join(f"{k} {r[k]:>6}" for k in ("all", "hud", "overlay", "edges", "uncovered", "far", "moving"))
+              + f"  off {m.group(3)} px")
 PY
 }
-run() {  # run TAG DETAIL ENV... -- ARGS...
-  local tag=$1 detail=$2; shift 2
+run() {  # run TAG ENV... BINARY ARGS...
+  local tag=$1; shift
   echo "== $tag"
   env "$@" > "$OUT/bench-$tag.txt" 2> "$OUT/err-$tag.txt" || { cat "$OUT/err-$tag.txt"; exit 1; }
   summary "$OUT/bench-$tag.txt"
-  if [ "$detail" = yes ]; then grep "^lab fastturn" "$OUT/bench-$tag.txt" | tr ';' '\n' | grep -v "^ *$"; grep "^fastturn" "$OUT/err-$tag.txt" || true; fi
+  grep "^lab fastturn" "$OUT/bench-$tag.txt" | tr ';' '\n' | grep -v "^ *$" || true
 }
-F="$WORK/fg --bench"
-run base yes FGCPU_LAB=1 FGCPU_CAMERA=1 $F --scenes fastturn,pan,strafe,walk
-run base-nodepth yes FGCPU_LAB=1 $F --scenes fastturn --no-depth
-run quad yes FGCPU_LAB=1 FGCPU_ORACLE=2 $F --scenes fastturn,pan,strafe,walk
-run quad-nodepth yes FGCPU_LAB=1 FGCPU_ORACLE=2 $F --scenes fastturn --no-depth
-run oracle-nodepth no FGCPU_ORACLE=1 $F --scenes fastturn --no-depth
-run exact no FGCPU_COMPOSE=3 $F --scenes fastturn,pan
-run shift no FGCPU_COMPOSE=4 $F --scenes fastturn,pan,strafe,walk
-run shift-nodepth no FGCPU_COMPOSE=4 $F --scenes fastturn --no-depth
-run shift-oracle no FGCPU_COMPOSE=4 FGCPU_ORACLE=1 $F --scenes fastturn
-run shift-oracle-nodepth no FGCPU_COMPOSE=4 FGCPU_ORACLE=1 $F --scenes fastturn --no-depth
-run shift-quad no FGCPU_COMPOSE=4 FGCPU_ORACLE=2 $F --scenes fastturn
-run shift-quad-nodepth no FGCPU_COMPOSE=4 FGCPU_ORACLE=2 $F --scenes fastturn --no-depth
-run trueboth no FGCPU_TRUE_ALL=2 $F --scenes fastturn,pan,strafe,walk
+run new FGCPU_LAB=1 "$OUT/fg-new" --bench
+run new-nodepth FGCPU_LAB=1 "$OUT/fg-new" --bench --no-depth
+run nobend X=1 "$OUT/fg-nobend" --bench
+run oldfit X=1 "$OUT/fg-oldfit" --bench
+for fov in 0.8 1.4; do
+  run old-fov$fov FGCPU_FOVY=$fov "$OUT/fg-old" --bench --scenes fastturn,pan,strafe,walk
+  run new-fov$fov FGCPU_FOVY=$fov "$OUT/fg-new" --bench --scenes fastturn,pan,strafe,walk
+done
+rm -f "$OUT"/fg-*
