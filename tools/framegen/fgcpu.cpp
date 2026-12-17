@@ -29,13 +29,20 @@
 namespace msl {
 bool labOracle = false;
 float2 labOracleFlow(float2 uv);
+// Lab (FGCPU_COMPOSE): compose takes its two samples from here (lab/run.sh patches compose to call labPair). 3: where
+// the truth has them; 4: the motion found, read at p + delta, delta = (a + c) / 2 - p from the truth.
+int labCompose = 0;
+int labPair(uint2 gid, float2 &from, float2 &to, float &wb);
 }  // namespace msl
 
 #include "framegen.inc"
 #include "scenes.h"
 
 static const bench::Truth *labTruth = nullptr;
-static int labMode = 0;  // FGCPU_ORACLE: 1 symmetric where both see it, one-sided exact elsewhere
+// FGCPU_ORACLE: 1 the camera model replaced by the true motion (symmetric where both see it, one-sided exact elsewhere);
+// 2 the camera model the least-squares quadratic of the motion the search can find (labQuad).
+static int labMode = 0;
+static msl::CameraModel labQuad{};
 
 // The true motion at a point (normalised -1..1), as a symmetric motion where both frames see the surface, else the
 // one frame's exact offset.
@@ -50,6 +57,68 @@ static msl::float2 labTrueAt(int x, int y) {
 }
 
 namespace msl {
+int labPair(uint2 gid, float2 &from, float2 &to, float &wb) {
+    const bench::Truth &t = *labTruth;
+    if (int(gid.x) >= t.w || int(gid.y) >= t.h) return 0;
+    size_t i = size_t(gid.y) * t.w + gid.x;
+    if (!t.seen[i]) return 0;
+    float px = float(gid.x) + 0.5f, py = float(gid.y) + 0.5f;
+    if (labCompose == 4) {
+        from = float2(0.5f * (t.ax[i] + t.cx[i]) - px, 0.5f * (t.ay[i] + t.cy[i]) - py);
+        return 2;
+    }
+    from = float2(t.ax[i], t.ay[i]), to = float2(t.cx[i], t.cy[i]);
+    wb = t.seen[i] == 3 ? 0.5f : t.seen[i] == 2 ? 1.0f : 0.0f;
+    if (t.seen[i] == 1) to = from;
+    if (t.seen[i] == 2) from = to;
+    return 1;
+}
+
+// The least-squares quadratic (evalCamera's form) of the motion the search can find: at each pair's middle
+// (a + c) / 2, half the way from a to c, on what stands still and both frames see.
+static CameraModel labFitQuad(const bench::Frame &mid) {
+    const bench::Truth &t = *labTruth;
+    double Ax[5][5] = {}, Ay[5][5] = {}, bx[5] = {}, by[5] = {};
+    for (int y = 2; y < t.h; y += 4)
+        for (int x = 2; x < t.w; x += 4) {
+            size_t i = size_t(y) * t.w + x;
+            if (t.seen[i] != 3 || (mid.flags[i] & (bench::Moving | bench::HudOpaque | bench::HudTranslucent))) continue;
+            double mx = 0.5 * (t.ax[i] + t.cx[i]), my = 0.5 * (t.ay[i] + t.cy[i]);
+            double u = mx / t.w * 2 - 1, v = my / t.h * 2 - 1, dx = 0.5 * (t.cx[i] - t.ax[i]), dy = 0.5 * (t.cy[i] - t.ay[i]);
+            double fx[5] = {1, u, v, u * u, u * v}, fy[5] = {1, u, v, u * v, v * v};
+            for (int r = 0; r < 5; r++) {
+                for (int c = 0; c < 5; c++) Ax[r][c] += fx[r] * fx[c], Ay[r][c] += fy[r] * fy[c];
+                bx[r] += fx[r] * dx, by[r] += fy[r] * dy;
+            }
+        }
+    auto solve = [](double A[5][5], double b[5], float out[5]) {
+        for (int c = 0; c < 5; c++) {
+            int piv = c;
+            for (int r = c + 1; r < 5; r++) if (std::fabs(A[r][c]) > std::fabs(A[piv][c])) piv = r;
+            for (int k = 0; k < 5; k++) std::swap(A[c][k], A[piv][k]);
+            std::swap(b[c], b[piv]);
+            if (std::fabs(A[c][c]) < 1e-12) continue;
+            for (int r = c + 1; r < 5; r++) {
+                double f = A[r][c] / A[c][c];
+                for (int k = c; k < 5; k++) A[r][k] -= f * A[c][k];
+                b[r] -= f * b[c];
+            }
+        }
+        double x[5] = {};
+        for (int r = 4; r >= 0; r--) {
+            double s = b[r];
+            for (int k = r + 1; k < 5; k++) s -= A[r][k] * x[k];
+            x[r] = std::fabs(A[r][r]) > 1e-12 ? s / A[r][r] : 0;
+        }
+        for (int k = 0; k < 5; k++) out[k] = float(x[k]);
+    };
+    CameraModel m{};
+    solve(Ax, bx, m.px);
+    solve(Ay, by, m.py);
+    m.conf = 1.0f, m.valid = 1.0f;
+    return m;
+}
+
 float2 labOracleFlow(float2 uv) {
     const bench::Truth &t = *labTruth;
     return labTrueAt(int((uv.x + 1.0f) * 0.5f * float(t.w)), int((uv.y + 1.0f) * 0.5f * float(t.h)));
@@ -159,6 +228,7 @@ struct Gen {
     Texture labC32, labC16raw, labC16, labMid, labL1;
     CameraModel labCam32{}, labCam16{};
     void labForce() {
+        if (labMode == 2) camera = labQuad, cameraZero = labQuad;
         if (!labMode) return;
         camera.conf = 1.0f, camera.valid = 1.0f;
         cameraZero.conf = 1.0f, cameraZero.valid = 1.0f;
@@ -859,6 +929,15 @@ static void labReport(const std::string &name, int k, Gen *gen, const bench::Fra
     }
     printf("lab %s %d: true half motion %.1f (max %.1f);%s\n", name.c_str(), k, trueSum / std::max(trueN, 1.0), trueMax,
            line.c_str());
+    auto coef = [](const char *label, const CameraModel &m) {
+        printf(" %s px %.1f %.1f %.1f %.1f %.1f py %.1f %.1f %.1f %.1f %.1f conf %.2f;", label, m.px[0], m.px[1], m.px[2],
+               m.px[3], m.px[4], m.py[0], m.py[1], m.py[2], m.py[3], m.py[4], m.conf);
+    };
+    printf("lab %s %d: models", name.c_str(), k);
+    coef("cam32", gen->labCam32);
+    coef("cam16", gen->labCam16);
+    if (labMode == 2) coef("quad", labQuad);
+    printf("\n");
     fflush(stdout);
 }
 
@@ -896,9 +975,13 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         t0 = now();
         labTruth = &truth;
         labMode = getenv("FGCPU_ORACLE") ? atoi(getenv("FGCPU_ORACLE")) : 0;
-        msl::labOracle = labMode != 0;
+        msl::labOracle = labMode == 1;
+        msl::labCompose = getenv("FGCPU_COMPOSE") ? atoi(getenv("FGCPU_COMPOSE")) : 0;
+        if (labMode == 2) labQuad = msl::labFitQuad(mid);
         add(next);
         if (getenv("FGCPU_TRUE_ALL")) {
+            // 2: only where both frames see the surface.
+            int trueAll = atoi(getenv("FGCPU_TRUE_ALL"));
             // The true motion in the field compose takes, everywhere a frame sees the surface: what the field could
             // give at best through this compose.
             gen->encode(All & ~ComposeStage, 0.5f);
@@ -907,7 +990,9 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
                 for (int x = 0; x < sel.w; x++) {
                     int fx = std::min(2 * x + 1, w - 1), fy = std::min(2 * y + 1, h - 1);
                     size_t i = size_t(fy) * w + size_t(fx), c = (size_t(y) * sel.w + x) * 4;
-                    if (!truth.seen[i] || (mid.flags[i] & (bench::HudOpaque | bench::HudTranslucent))) continue;
+                    if (!truth.seen[i] || (trueAll == 2 && truth.seen[i] != 3) ||
+                        (mid.flags[i] & (bench::HudOpaque | bench::HudTranslucent)))
+                        continue;
                     float2 d = labTrueAt(fx, fy);
                     sel.px[c] = d.x, sel.px[c + 1] = d.y;
                 }
