@@ -932,5 +932,21 @@ class X86Tests(unittest.TestCase):
             self.assertRegex(said, rf"glbuf32: {frames} frames of 60 quads, locks of {lock} bytes, a flush every "
                                    rf"{flush}, modes \"{modes}\", \d+ orphans, 0 wrong, error 0x0", said[-3000:])
 
+    @unittest.skipUnless((STEAMRT / "libc.so.6").is_file() and (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(),
+                         "no cached Steam runtime or bundled Mesa")
+    def test_indices_rewritten_before_a_flush_are_drawn(self):
+        # glbuf32 "ir" writes each quad's indices at the same place of an index buffer the GPU still reads, then draws
+        # it, a flush every 8 quads, as Source's ToGL fills Garry's Mod's. On GitHub's arm64 runners one cell came out
+        # black in about one run in ten, always the last quad before a flush (cells 7, 23, 31, 47, 55): just after the
+        # flush, zink took the batch for done before its flush thread had given it its id, and wrote the next quad's
+        # indices in place under the draw not yet run (Mesa patch 0029). 16 runs, every cell of every frame checked.
+        said = self.gl32([["60", "72", "8", "ir"]] * 16)
+        runs = re.findall(r'glbuf32: 60 frames of 60 quads, locks of 72 bytes, a flush every 8, modes "ir", \d+ '
+                          r'orphans, (\d+) wrong, error 0x0', said)
+        cells = re.findall(r"glbuf32: frame \d+ cell \d+ is \w+, not \w+", said)
+        print(f"\nglbuf32 \"ir\": wrong cells by run {runs}; {cells}")
+        self.assertEqual(len(runs), 16, said[-3000:])
+        self.assertEqual(runs, ["0"] * 16, cells)
+
 if __name__ == "__main__":
     unittest.main()

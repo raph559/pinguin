@@ -1,0 +1,171 @@
+zink: take a batch for done only once it has its id
+
+zink_screen_usage_check_completion asks whether the batch that last read or wrote a buffer is done: unflushed, it is
+not; flushed, it waits for the timeline semaphore to reach the batch's id, with no timeout. submit_queue, on the flush
+thread, gives the batch its id and then clears its unflushed flag, with plain stores, and the thread recording reads
+them without order: it could see the batch flushed with its id still 0, and waiting for the semaphore to reach 0
+succeeds at once. A batch just flushed was then taken for done and a buffer it still reads for idle.
+zink_check_batch_completion already says "not submitted yet" for 0; this one did not.
+
+Patch 0026 writes a buffer copy in place when the buffer is idle, and patch 0017 renames only a busy one, both through
+that check: glbuf32 "ir" (each quad's indices written at the same place of an index buffer, then drawn, a flush every 8
+quads, as Source's ToGL fills Garry's Mod's) drew one cell black in about one run in ten on GitHub's arm64 runners,
+always the last quad before a flush: zink wrote the next quad's indices in place under the draw not yet run. Any
+check of a buffer or image right after a flush could take it for idle the same way (a map without waiting).
+
+The flag is now cleared with release order and read with acquire order, the id read after it, and a flushed batch whose
+id is still 0 counts as in flight.
+
+zink_bo.h now reads a bo's read and write batch pointers once per check. Resetting a batch clears them
+(zink_bo_usage_unset) while another thread may be checking the bo, and zink_bo_has_usage read each one twice: for
+zink_batch_usage_exists, then for its submit_count. With plain loads the compiler kept the first value; the acquire load
+between the two made it read the pointer again, and that second read could be NULL (a SIGSEGV at address 4 in the
+driver thread, glbuf32 on the arm64 runners).
+
+--- a/src/gallium/drivers/zink/zink_batch.h
++++ b/src/gallium/drivers/zink/zink_batch.h
+@@ -83,10 +83,20 @@
+ void
+ debug_describe_zink_batch_state(char *buf, const struct zink_batch_state *ptr);
+ 
++/* Pinguin: the flag with acquire order, paired with submit_queue's release: a batch seen flushed has its id
++ * (zink_batch_usage_id). Read without order, another thread could see it flushed with its id still 0. */
+ static ALWAYS_INLINE bool
+ zink_batch_usage_is_unflushed(const struct zink_batch_usage *u)
+ {
+-   return u && u->unflushed;
++   return u && __atomic_load_n(&u->unflushed, __ATOMIC_ACQUIRE);
++}
++
++/* Pinguin: a flushed batch's id, read after its flag (zink_batch_usage_is_unflushed); 0 while submit_queue has not
++ * given it one. */
++static ALWAYS_INLINE uint32_t
++zink_batch_usage_id(const struct zink_batch_usage *u)
++{
++   return __atomic_load_n(&u->usage, __ATOMIC_RELAXED);
+ }
+ 
+ static ALWAYS_INLINE void
+@@ -110,7 +120,8 @@
+ static ALWAYS_INLINE bool
+ zink_batch_usage_exists(const struct zink_batch_usage *u)
+ {
+-   return u && (u->usage || u->unflushed);
++   /* Pinguin: the flag first, then the id it publishes */
++   return u && (zink_batch_usage_is_unflushed(u) || zink_batch_usage_id(u));
+ }
+ 
+ static ALWAYS_INLINE void
+--- a/src/gallium/drivers/zink/zink_bo.h
++++ b/src/gallium/drivers/zink/zink_bo.h
+@@ -142,29 +142,56 @@
+ bool
+ zink_bo_commit(struct zink_context *ctx, struct zink_resource *res, unsigned level, struct pipe_box *box, bool commit, VkSemaphore *sem);
+ 
++/* Pinguin: a bo's read or write batch, read once. Resetting a batch clears it (zink_bo_usage_unset) while another
++ * thread may be checking the bo; read again after zink_batch_usage_is_unflushed's acquire load, the pointer just
++ * found set could be NULL. */
++static ALWAYS_INLINE const struct zink_batch_usage *
++zink_bo_usage_batch(const struct zink_bo_usage *bu)
++{
++   return __atomic_load_n(&bu->u, __ATOMIC_RELAXED);
++}
++
+ static ALWAYS_INLINE bool
+-zink_bo_has_unflushed_usage(const struct zink_bo *bo)
++zink_bo_usage_is_unflushed(const struct zink_bo_usage *bu)
+ {
++   const struct zink_batch_usage *u = zink_bo_usage_batch(bu);
+    /* submit_count always matches for unflushed usage */
+-   return (bo->reads.u && bo->reads.submit_count == bo->reads.u->submit_count && zink_batch_usage_is_unflushed(bo->reads.u)) ||
+-          (bo->writes.u && bo->writes.submit_count == bo->writes.u->submit_count && zink_batch_usage_is_unflushed(bo->writes.u));
++   return u && bu->submit_count == u->submit_count && zink_batch_usage_is_unflushed(u);
++}
++
++static ALWAYS_INLINE bool
++zink_bo_usage_is_current(const struct zink_bo_usage *bu)
++{
++   const struct zink_batch_usage *u = zink_bo_usage_batch(bu);
++   /* submit_count increments on batch submit and reset, so diff<=1 means same batch submission */
++   return zink_batch_usage_exists(u) && u->submit_count - bu->submit_count <= 1;
++}
++
++static ALWAYS_INLINE bool
++zink_bo_usage_is_current_in(const struct zink_bo_usage *bu, const struct zink_batch_state *bs)
++{
++   const struct zink_batch_usage *u = zink_bo_usage_batch(bu);
++   /* submit_count increments on batch submit and reset, so diff<=1 means same batch submission */
++   return zink_batch_usage_matches(u, bs) && u->submit_count - bu->submit_count <= 1;
++}
++
++static ALWAYS_INLINE bool
++zink_bo_has_unflushed_usage(const struct zink_bo *bo)
++{
++   return zink_bo_usage_is_unflushed(&bo->reads) || zink_bo_usage_is_unflushed(&bo->writes);
+ }
+ 
+ static ALWAYS_INLINE bool
+ zink_bo_has_usage(const struct zink_bo *bo)
+ {
+    return zink_bo_has_unflushed_usage(bo) ||
+-          /* submit_count increments on batch submit and reset, so diff<=1 means same batch submission */
+-          (zink_batch_usage_exists(bo->reads.u) && bo->reads.u->submit_count - bo->reads.submit_count <= 1) ||
+-          (zink_batch_usage_exists(bo->writes.u) && bo->writes.u->submit_count - bo->writes.submit_count <= 1);
++          zink_bo_usage_is_current(&bo->reads) || zink_bo_usage_is_current(&bo->writes);
+ }
+ 
+ static ALWAYS_INLINE bool
+ zink_bo_usage_matches(const struct zink_bo *bo, const struct zink_batch_state *bs)
+ {
+-   /* submit_count increments on batch submit and reset, so diff<=1 means same batch submission */
+-   return (zink_batch_usage_matches(bo->reads.u, bs) && bo->reads.u->submit_count - bo->reads.submit_count <= 1) ||
+-          (zink_batch_usage_matches(bo->writes.u, bs) && bo->writes.u->submit_count - bo->writes.submit_count <= 1);
++   return zink_bo_usage_is_current_in(&bo->reads, bs) || zink_bo_usage_is_current_in(&bo->writes, bs);
+ }
+ 
+ static ALWAYS_INLINE bool
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -654,7 +654,8 @@
+       bs->fence.batch_id = (uint32_t)p_atomic_inc_return(&screen->curr_batch);
+    bs->usage.usage = bs->fence.batch_id;
+    assert(bs->usage.usage);
+-   bs->usage.unflushed = false;
++   /* Pinguin: the id before the flag, for the threads that read them (zink_batch_usage_is_unflushed) */
++   __atomic_store_n(&bs->usage.unflushed, false, __ATOMIC_RELEASE);
+ 
+    uint64_t batch_id = bs->fence.batch_id;
+    /* first submit is just for acquire waits since they have a separate array */
+@@ -1166,7 +1167,13 @@
+    if (zink_batch_usage_is_unflushed(u))
+       return false;
+ 
+-   return zink_screen_timeline_wait(screen, u->usage, 0);
++   /* Pinguin: a batch without its id yet is in flight. Waiting for the timeline semaphore to reach 0 succeeds at
++    * once: it took a batch just flushed for done, and a buffer that batch still reads for idle, which zink then wrote
++    * into in place (glbuf32 "ir": the draw before each flush drew the next quad's indices). As
++    * zink_check_batch_completion already does.
++    */
++   uint32_t id = zink_batch_usage_id(u);
++   return id && zink_screen_timeline_wait(screen, id, 0);
+ }
+ 
+ /* an even faster check that doesn't ioctl */
+@@ -1178,7 +1185,7 @@
+    if (zink_batch_usage_is_unflushed(u))
+       return false;
+ 
+-   return zink_screen_check_last_finished(screen, u->usage);
++   return zink_screen_check_last_finished(screen, zink_batch_usage_id(u));
+ }
+ 
+ bool
+@@ -1188,7 +1195,7 @@
+       return true;
+    if (zink_batch_usage_is_unflushed(u))
+       return false;
+-   return zink_check_batch_completion(ctx, u->usage);
++   return zink_check_batch_completion(ctx, zink_batch_usage_id(u));
+ }
+ 
+ bool
