@@ -954,6 +954,22 @@ static NSString *const FrameGenSource =
      "    dest.write(half4(half2(best), 0.0h, 0.0h), gid);\n"
      "}\n"
      "\n"
+     "// Pixels that did not change: how many pairs running each pixel has been the same in both frames (to 15). Compose\n"
+     "// draws one that was the same in the last two pairs as it is. The held map (choose) takes a whole 2x2 block, which a\n"
+     "// line of the HUD one pixel wide, or the edge of a letter, always shares with what moves behind it: those were drawn\n"
+     "// from where the scene moved. A pixel that stays the same has no reason to be different in between, HUD or not.\n"
+     "kernel void stillCount(texture2d<half, access::read> a [[texture(0)]],\n"
+     "                       texture2d<half, access::read> b [[texture(1)]],\n"
+     "                       texture2d<half, access::read> before [[texture(2)]],\n"
+     "                       texture2d<half, access::write> after [[texture(3)]],\n"
+     "                       constant int &fresh [[buffer(0)]],\n"
+     "                       uint2 gid [[thread_position_in_grid]]) {\n"
+     "    if (gid.x >= after.get_width() || gid.y >= after.get_height()) return;\n"
+     "    bool same = all(a.read(gid).rgb == b.read(gid).rgb);\n"
+     "    half count = same ? min((fresh != 0 ? 0.0h : before.read(gid).r) + 1.0h, 15.0h) : 0.0h;\n"
+     "    after.write(half4(count), gid);\n"
+     "}\n"
+     "\n"
      "struct Compose { float cut; int sharp; float hold; float at; };\n"
      "\n"
      "static inline half borderWeightB(float at, float2 from, float2 to, float2 size) {\n"
@@ -970,6 +986,7 @@ static NSString *const FrameGenSource =
      "                    texture2d<half, access::sample> field [[texture(2)]],\n"
      "                    texture2d<half, access::write> dest [[texture(3)]],\n"
      "                    texture2d<half, access::read> held [[texture(4)]],\n"
+     "                    texture2d<half, access::read> still [[texture(5)]],\n"
      "                    constant Compose &s [[buffer(0)]],\n"
      "                    device const uint *totals [[buffer(1)]],\n"
      "                    uint2 gid [[thread_position_in_grid]]) {\n"
@@ -980,6 +997,10 @@ static NSString *const FrameGenSource =
      "    }\n"
      "    // Full 3x3 held check keeps diagonal tips of thin HUD elements (crosshair, bar corners) rock-steady.\n"
      "    // Probe the quarter-area R16Float held map first so moving scene pixels skip the two full-res reads.\n"
+     "    if (s.sharp != 0 && float(still.read(gid).r) >= 2.0f) {\n"
+     "        dest.write(half4(a.read(gid).rgb, 1.0h), gid);\n"
+     "        return;\n"
+     "    }\n"
      "    if (s.sharp != 0) {\n"
      "        int2 h = int2(gid / 2u), end = int2(held.get_width() - 1, held.get_height() - 1);\n"
      "        bool nearHeld = float(held.read(uint2(clamp(h, int2(0), end))).r) >= s.hold;\n"
@@ -1145,7 +1166,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
 @implementation FrameGenerator {
     id<MTLDevice> _device;
     id<MTLComputePipelineState> _featHalf, _featDown, _coarseSearch, _fitCamera, _propagate;
-    id<MTLComputePipelineState> _search, _refine, _choose, _compose, _spin, _makeFrame, _measure;
+    id<MTLComputePipelineState> _search, _refine, _choose, _compose, _spin, _makeFrame, _measure, _stillCount;
     id<MTLComputePipelineState> _featNorm;  // the lighting pass (nil without it: lightFallback says why)
     id<MTLComputePipelineState> _lightChange, _lightShare;
     unsigned _width, _height;
@@ -1162,6 +1183,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     unsigned _cell;
     id<MTLTexture> _selected;      // RG16Float per 2x2 pixels
     id<MTLTexture> _held[2];       // R16Float per 2x2 pixels, frames unchanged
+    id<MTLTexture> _still[2];      // R16Float per pixel, frames unchanged (stillCount)
     id<MTLTexture> _output;
     id<MTLBuffer> _camera;         // fitted 5-param perspective CameraModel
     id<MTLBuffer> _cameraZero;     // zeroed CameraModel (conf = 0)
@@ -1218,7 +1240,8 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
         return nil;
     }
     NSArray<NSString *> *names = @[@"featHalf", @"featDown", @"coarse", @"fitCamera", @"propagate",
-                                   @"search", @"refine", @"choose", @"compose", @"spin", @"makeFrame", @"measure"];
+                                   @"search", @"refine", @"choose", @"compose", @"spin", @"makeFrame", @"measure",
+                                   @"stillCount"];
     NSMutableArray<id<MTLComputePipelineState>> *states = [NSMutableArray array];
     for (NSString *name in names) {
         id<MTLFunction> function = [library newFunctionWithName:name];
@@ -1248,6 +1271,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     generator->_spin = states[9];
     generator->_makeFrame = states[10];
     generator->_measure = states[11];
+    generator->_stillCount = states[12];
     generator->_featNorm = featNorm;
     generator->_lightChange = lightChange;
     generator->_lightShare = lightShare;
@@ -1300,7 +1324,8 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
             ok &= !_featNorm || _norm[slot][level] != nil;
         }
         _held[slot] = [self texture:MTLPixelFormatR16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
-        ok &= _held[slot] != nil;
+        _still[slot] = [self texture:MTLPixelFormatR16Float width:width height:height usage:rw];
+        ok &= _held[slot] != nil && _still[slot] != nil;
     }
     NSUInteger cw = (width + 15) / 16, ch = (height + 15) / 16;
     for (int i = 0; i < 2; i++) {
@@ -1641,6 +1666,15 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         dispatch2D(encoder, _choose, _selected.width, _selected.height);
         if (sharp) {
+            int fresh = !_heldValid;
+            [encoder setTexture:_frames[a] atIndex:0];
+            [encoder setTexture:_frames[b] atIndex:1];
+            [encoder setTexture:_still[_heldIndex] atIndex:2];
+            [encoder setTexture:_still[_heldIndex ^ 1] atIndex:3];
+            [encoder setBytes:&fresh length:sizeof(fresh) atIndex:0];
+            dispatch2D(encoder, _stillCount, _width, _height);
+        }
+        if (sharp) {
             _heldIndex ^= 1;
             _heldValid = YES;
         } else {
@@ -1655,6 +1689,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:_selected atIndex:2];
         [encoder setTexture:_output atIndex:3];
         [encoder setTexture:_held[_heldIndex] atIndex:4];
+        [encoder setTexture:_still[_heldIndex] atIndex:5];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
         dispatch2D(encoder, _compose, _width, _height);

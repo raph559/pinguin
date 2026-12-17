@@ -91,8 +91,8 @@ struct Gen {
     Setting setting = Quality;
     bool wide = true, hold = true;
     unsigned W = 0, H = 0, cell = 0;
-    Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], output, change,
-        lit;
+    Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], still[2], output,
+        change, lit;
     unsigned pairs = 0, mixed = 0;
     CameraModel camera{}, cameraZero{};
     int latest = 0, count = 0, past = -1, final_ = 0, coarseOut = 0, scratch[2] = {0, 0}, heldIndex = 0;
@@ -117,6 +117,7 @@ struct Gen {
                 norm[slot][level] = Texture(w, h, Format::RGBA8);
             }
             held[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
+            still[slot] = Texture(width, height, Format::R16F);
         }
         unsigned cw = (width + 15) / 16, ch = (height + 15) / 16;
         for (int i = 0; i < 2; i++) {
@@ -303,6 +304,9 @@ struct Gen {
             grid(selected.w, selected.h, [&](uint2 gid) { choose(fa, fb, fl, &selected, hb, ho, p, gid); });
 #endif
             if (sharp) {
+                int fresh = !heldValid;
+                Texture *fa2 = &frames[a], *fb2 = &frames[b], *sb = &still[heldIndex], *so = &still[heldIndex ^ 1];
+                grid(W, H, [&](uint2 gid) { stillCount(fa2, fb2, sb, so, fresh, gid); });
                 heldIndex ^= 1;
                 heldValid = true;
             } else {
@@ -311,9 +315,9 @@ struct Gen {
         }
         if (stages & ComposeStage) {
             Compose p = {hold ? HoldCost : CutCost, sharp && heldValid, HoldFrames, at > 0.0f && at < 1.0f ? at : 0.5f};
-            Texture *fa = &frames[a], *fb = &frames[b], *hl = &held[heldIndex];
+            Texture *fa = &frames[a], *fb = &frames[b], *hl = &held[heldIndex], *sl = &still[heldIndex];
             const uint *words = reinterpret_cast<const uint *>(t);
-            grid(W, H, [&](uint2 gid) { compose(fa, fb, &selected, &output, hl, p, words, gid); });
+            grid(W, H, [&](uint2 gid) { compose(fa, fb, &selected, &output, hl, sl, p, words, gid); });
         }
     }
     Totals lastTotals() {
