@@ -708,17 +708,19 @@ class VulkanTests(unittest.TestCase):
         # pinguin_vk_store_report (PINGUIN_TEST_VK_CALLS): what each stored depth was used for next, and the depth
         # store prediction, which leaves out the store of a pass whose depth was overwritten unread 16 times running.
         # With the extensions the phone gives zink (PINGUIN_VK_DRIVER=kosmickrisp: images in GENERAL, no feedback loop
-        # layout, no descriptor buffers), zink makes a depth readable to shaders with a memory barrier that names no
-        # image: Tomb Raider's sampled depths (shadow maps) were counted as overwritten on iPhone build 371. A depth is
-        # read where the descriptor sets bound for a draw name it. gldepth "stores" samples a shadow map and a scene's
-        # depth in the next pass each frame, and leaves a third depth unread until the next frame clears it: the two
-        # are read and never left out, the third is, and no prediction is wrong. lavapipe keeps an attachment whatever
-        # its store op: the pixels read back check the passes and the sampling, the report what a tiled GPU is told.
+        # layout; PINGUIN_VK_NO_DESCRIPTOR_BUFFER: sets filled with templates), zink makes a depth readable to shaders
+        # with a memory barrier that names no image: Tomb Raider's sampled depths (shadow maps) were counted as
+        # overwritten on iPhone build 371. A depth is read where the descriptor sets bound for a draw name it. gldepth
+        # "stores" samples a shadow map and a scene's depth in the next pass each frame, and leaves a third depth
+        # unread until the next frame clears it: the two are read and never left out, the third is, and no prediction
+        # is wrong. lavapipe keeps an attachment whatever its store op: the pixels read back check the passes and the
+        # sampling, the report what a tiled GPU is told.
         mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
         # The same with every store kept (PINGUIN_VK_KEEP_DEPTH_STORES): the picture must not differ.
         for keep in (False, True):
             with self.subTest(keep=keep):
-                said = self.gldepth(["PINGUIN_VK_DRIVER=kosmickrisp", *mesa], ["stores"], b"gldepth: stores:",
+                said = self.gldepth(["PINGUIN_VK_DRIVER=kosmickrisp", "PINGUIN_VK_NO_DESCRIPTOR_BUFFER=1", *mesa],
+                                    ["stores"], b"gldepth: stores:",
                                     {"PINGUIN_TEST_VK_CALLS": "1",
                                      **({"PINGUIN_VK_KEEP_DEPTH_STORES": "1"} if keep else {})})
                 print("\n" + "\n".join(line for line in said.splitlines()

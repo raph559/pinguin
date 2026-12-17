@@ -118,12 +118,16 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
         const VkExtensionProperties *one = i < total ? &all[i] : &guest_extensions[i - total];
         if (i < total && (hidden_extension(one->extensionName) || guest_extension(one->extensionName))) continue;
         if (device && zink && !strcmp(one->extensionName, "VK_EXT_host_image_copy")) continue;
-        // KosmicKrisp has no descriptor buffers: zink fills descriptor sets with templates there, as the host's
-        // depth store prediction follows them (PINGUIN_VK_DRIVER=kosmickrisp, as the phone gives zink).
         if (device && zink && is_kosmickrisp() &&
             (!strcmp(one->extensionName, "VK_EXT_attachment_feedback_loop_layout") ||
-             !strcmp(one->extensionName, "VK_EXT_attachment_feedback_loop_dynamic_state") ||
-             !strcmp(one->extensionName, "VK_EXT_descriptor_buffer")))
+             !strcmp(one->extensionName, "VK_EXT_attachment_feedback_loop_dynamic_state")))
+            continue;
+        // KosmicKrisp has no descriptor buffers: zink fills descriptor sets with templates there, which the host's
+        // depth store prediction follows. PINGUIN_VK_NO_DESCRIPTOR_BUFFER=1 hides them from zink as the phone does;
+        // not yet the default here: glbuf32 "ir" then draws one cell wrong in pc mode (Matrix 50062561071 and
+        // 50065677020).
+        if (device && zink && getenv("PINGUIN_VK_NO_DESCRIPTOR_BUFFER") &&
+            !strcmp(one->extensionName, "VK_EXT_descriptor_buffer"))
             continue;
         if (device && zink_descriptor_pools && !strcmp(one->extensionName, "VK_KHR_push_descriptor")) continue;
         if (out && written < *count) out[written++] = *one;

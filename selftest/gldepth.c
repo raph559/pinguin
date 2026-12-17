@@ -573,10 +573,13 @@ static void rect(float x0, float y0, float x1, float y1, float z) {
 
 // Depths stored for what comes next, as a renderer keeps them: "stores" draws a shadow map (a depth-only framebuffer),
 // a scene whose depth the next pass samples (colour and depth textures), and a scene whose colour alone is sampled (its
-// depth a renderbuffer no one reads); each cleared at the start of each frame. A last pass samples the shadow map's
-// depth, the scene's depth and the other scene's colour into thirds of a framebuffer, read back at the last frame. The
-// host's store report (tests/test_native_vk.py) counts the two depths sampled as read, and the third, overwritten by
-// the next frame's clear unread, as predicted away once its pass has done so 16 times running.
+// depth a renderbuffer no one reads); each cleared at the start of each frame, the scenes to their colour, then a
+// square that writes depth alone. (Drawn in colour, as GL_QUADS of the current colour, the scenes came out black on
+// lavapipe with PINGUIN_VK_DRIVER=kosmickrisp, which leaves zink its quads geometry shader; KosmicKrisp's zink converts
+// quads on the CPU, tools/mesa/patches/0006.) A last pass samples the shadow map's depth, the scene's depth and the
+// other scene's colour into thirds of a framebuffer, read back at the last frame. The host's store report
+// (tests/test_native_vk.py) counts the two depths sampled as read, and the third, overwritten by the next frame's clear
+// unread, as predicted away once its pass has done so 16 times running.
 static int stores(void *display, XID window) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glClearColor, float, float, float, float);
@@ -586,7 +589,7 @@ static int stores(void *display, XID window) {
     LOAD(gl, void, glDisable, unsigned);
     LOAD(gl, void, glDepthFunc, unsigned);
     LOAD(gl, void, glDepthMask, unsigned char);
-    LOAD(gl, void, glColor3f, float, float, float);
+    LOAD(gl, void, glColorMask, unsigned char, unsigned char, unsigned char, unsigned char);
     LOAD(gl, void, glDrawBuffer, unsigned);
     LOAD(gl, void, glReadBuffer, unsigned);
     LOAD(gl, void, glGenTextures, int, unsigned *);
@@ -665,10 +668,14 @@ static int stores(void *display, XID window) {
         glDepthMask(1);
         for (int k = 0; k < 3; k++) {
             glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[scenes[k].framebuffer]);
+            glColorMask(1, 1, 1, 1);
+            glClearColor(scenes[k].r, scenes[k].g, scenes[k].b, 1);
             glClear(k ? GL_COLOR_AND_DEPTH_BITS : depth_bit);
-            glColor3f(scenes[k].r, scenes[k].g, scenes[k].b);
+            glColorMask(0, 0, 0, 0);
             rect(-1, -1, 1, 1, scenes[k].z);
         }
+        glColorMask(1, 1, 1, 1);
+        glClearColor(0, 0, 0, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[3]);
         glDisable(GL_DEPTH_TEST);
         glClear(0x4000 /* COLOR_BUFFER_BIT */);
