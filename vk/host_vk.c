@@ -1965,7 +1965,7 @@ static uint32_t host_frame_depth(void *out, void *shown, uint32_t width, uint32_
         if (!e || e->image != depth_images[i].handle || !e->device) continue;
         uint32_t draws = __atomic_exchange_n(&e->depth_draws, 0, __ATOMIC_RELAXED);
         if (draws > most && (uint64_t)e->width * e->height * 4 >= (uint64_t)width * height && e->samples <= 1 &&
-            (!device || e->device == device))
+            (e->usage & 0x01u) /* TRANSFER_SRC: copyable */ && (!device || e->device == device))
             best = e, most = draws;
     }
     if (best && want)
@@ -2023,9 +2023,11 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
             int key = key_of(image->image, colour0, info->depth->load);
             image->key = (int16_t)key;
             int shared_stencil = !info->stencil || !info->stencil->view || info->stencil->view == info->depth->view;
-            if (scene_depth && info->depth->store != STORE_OP_STORE && __atomic_load_n(&want_depth, __ATOMIC_RELAXED)) {
+            if (scene_depth && (scene_depth->usage & 0x01u) && info->depth->store != STORE_OP_STORE &&
+                __atomic_load_n(&want_depth, __ATOMIC_RELAXED)) {
                 // Frame generation copies the scene's depth after the frame: a depth stored DONT_CARE holds nothing
-                // then on a tiled GPU (Apple's), whatever lavapipe keeps. While it is wanted, every depth is stored.
+                // then on a tiled GPU (Apple's), whatever lavapipe keeps. While it is wanted, every depth it could
+                // copy is stored (the depth images made while it wanted depth: TRANSFER_SRC).
                 *copy = *info;
                 *depth = *info->depth;
                 depth->store = STORE_OP_STORE;
@@ -2500,8 +2502,11 @@ static int host_create_image(void *device, const void *info, const void *allocat
         copy.width = (c->width + 3) / 4;
         copy.height = (c->height + 3) / 4;
         use_info = &copy;
-    } else if (c && is_depth_format(c->format) && (c->usage & 0x20u) && !(c->usage & 0x01u)) {
+    } else if (c && is_depth_format(c->format) && (c->usage & 0x20u) && !(c->usage & 0x01u) &&
+               __atomic_load_n(&want_depth, __ATOMIC_RELAXED)) {
         // VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, + TRANSFER_SRC_BIT: frame generation copies the scene's depth.
+        // Only while it wants depth (pinguin_native_want_depth, from when it starts): images made otherwise are left
+        // as the game made them, and not offered (host_frame_depth).
         copy = *c;
         copy.usage |= 0x01u;
         use_info = &copy;
@@ -2521,7 +2526,8 @@ static int host_create_image(void *device, const void *info, const void *allocat
     struct image_state *image = image_entry(*out, 1);
     if (image) {
         release_cached_texture(image);
-        *image = (struct image_state){.image = *out, .device = device, .flags = c->flags, .usage = c->usage,
+        *image = (struct image_state){.image = *out, .device = device, .flags = c->flags,
+                                      .usage = ((const struct image_create *)use_info)->usage,
                                       .format = c->format, .width = c->width, .height = c->height,
                                       .samples = c->samples, .key = -1};
         if (is_depth_format(c->format) && (c->usage & 0x20u)) note_depth_image_locked(image);

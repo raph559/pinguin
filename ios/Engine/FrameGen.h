@@ -66,6 +66,9 @@ enum { FrameGenTotalsBytes = 48 };
 // What the votes on which way up the game's depth goes have decided since last asked, as a line for the log (the
 // presenter thread, after copyFrame); nil when nothing new.
 - (nullable NSString *)takeDepthWayNote;
+// Whether the votes since last asked found the game's depth all one value: no scene in it (an empty copy, or one
+// cleared after the scene was drawn). It is left out of the frames made; the screen stops asking for it a while.
+- (BOOL)takeDepthFlat;
 // Forgets the frames and motion so far: the next frame starts over (a pause, a size change).
 - (void)reset;
 // Encodes a copy of the game's frame (its top-left width x height) and its luminance at four scales. NO when the

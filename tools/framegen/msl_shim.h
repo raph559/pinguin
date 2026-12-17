@@ -287,6 +287,14 @@ template <class T, access::mode A = access::read> struct depth2d : texture2d<T, 
     T read(uint2 p, uint lod = 0) const { return texture2d<T, A>::read(p, lod).x; }
 };
 
+// A value's bits as another type of the same size (Metal's as_type).
+template <class T, class U> inline T as_type(U v) {
+    static_assert(sizeof(T) == sizeof(U), "as_type");
+    T out;
+    std::memcpy(&out, &v, sizeof(out));
+    return out;
+}
+
 // Atomics on a device buffer of 32-bit words.
 struct atomic_uint {
     std::atomic<uint32_t> v;
@@ -298,6 +306,11 @@ inline uint atomic_fetch_add_explicit(atomic_uint *a, uint v, memory_order_value
 inline uint atomic_fetch_max_explicit(atomic_uint *a, uint v, memory_order_value) {
     uint old = a->v.load(std::memory_order_relaxed);
     while (old < v && !a->v.compare_exchange_weak(old, v, std::memory_order_relaxed)) {}
+    return old;
+}
+inline uint atomic_fetch_min_explicit(atomic_uint *a, uint v, memory_order_value) {
+    uint old = a->v.load(std::memory_order_relaxed);
+    while (old > v && !a->v.compare_exchange_weak(old, v, std::memory_order_relaxed)) {}
     return old;
 }
 

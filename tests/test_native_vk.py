@@ -372,11 +372,12 @@ class VulkanTests(unittest.TestCase):
                 reader.join(timeout=5)
         return b"".join(output).decode(errors="replace")
 
-    def depth_frames(self, arguments):
+    def depth_frames(self, arguments, want=True, until=b"pinguin-linux: frame 100 "):
         """What gldepth (with `arguments`, drawing in a window as large as the screen) and the frontend say over its first
         100 frames shown, with the frontend's presenter asking for each frame's depth as frame generation does
         (PINGUIN_TEST_DEPTH: pinguin_native_want_depth, then pinguin_native_present_depth with each frame) and the guest
-        WSI reading back each depth copy it makes."""
+        WSI reading back each depth copy it makes; with want=False, as without frame generation, until `until`."""
+        depth = ["PINGUIN_TEST_DEPTH=1"] if want else []
         with tempfile.TemporaryDirectory(prefix="pinguin-vk-") as tmp:
             for stale in ("tmp/screen", "tmp/.X0-lock", "tmp/.X11-unix/X0", "tmp/gldepth-drawing"):
                 (ROOT / stale).unlink(missing_ok=True)
@@ -385,16 +386,16 @@ class VulkanTests(unittest.TestCase):
                   "built-ins", "-SecurityTypes", "None", "-rfbport", "-1", "-rfbunixpath", "/tmp/screen", "-nolisten",
                   "tcp"],
                  ["/usr/bin/env", "LD_LIBRARY_PATH=/opt/pinguin/vk", "MESA_LOADER_DRIVER_OVERRIDE=zink",
-                  "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1", "PINGUIN_TEST_DEPTH=1", "/opt/pinguin/vk/gldepth",
-                  *arguments]],
+                  "GALLIUM_DRIVER=zink", "LIBGL_ALWAYS_SOFTWARE=1", *depth, "/opt/pinguin/vk/gldepth", *arguments]],
                 env=["DISPLAY=:0"], options=["--wait-unix", "/tmp/.X11-unix/X0"], host_libs=ROOT,
-                host_env={**host_vulkan(tmp), "PINGUIN_TEST_PRESENTER": "1", "PINGUIN_TEST_DEPTH": "1"})
+                host_env={**host_vulkan(tmp), "PINGUIN_TEST_PRESENTER": "1",
+                          **({"PINGUIN_TEST_DEPTH": "1"} if want else {})})
             output = []
             reader = threading.Thread(target=lambda: output.extend(iter(session.stdout.readline, b"")), daemon=True)
             reader.start()
             try:
                 deadline = time.monotonic() + 300
-                while not any(b"pinguin-linux: frame 100 " in line for line in output):
+                while not any(until in line for line in output):
                     self.assertTrue(time.monotonic() < deadline and session.poll() is None,
                                     b"".join(output).decode(errors="replace")[-3000:])
                     time.sleep(1)
@@ -430,6 +431,22 @@ class VulkanTests(unittest.TestCase):
         said = self.depth_frames(["keeps", "offscreen", "depth", "turned"])
         self.assertIn("pinguin-linux: frame 100 came with its depth, upside down", said, said[-3000:])
         self.assertRegex(said, rf"vulkan: frame depth {WIDTH}x{HEIGHT}: top 0\.500, bottom 1\.000")
+        # The program's own frames are the same whether frame generation takes their depth or not. "stencil" draws as a
+        # deferred renderer does (Tomb Raider): a D32F_S8 framebuffer, the top half marked in the stencil, a new pass,
+        # red where the stencil is set; it reads back its own framebuffer at frame 100. Taking the depth (TRANSFER_SRC,
+        # the depth stored, the copy and its barriers after each frame) must change none of it. lavapipe keeps
+        # attachments whatever their store op, unlike a tiled GPU: this checks the program's passes and ops, not the
+        # GPU's memory.
+        red = re.compile(r"gldepth: frame 100 red: top (\d+) of (\d+), bottom (\d+) of (\d+)")
+        with_depth = self.depth_frames(["keeps", "offscreen", "depth", "stencil"], until=b"gldepth: frame 100 red")
+        without = self.depth_frames(["keeps", "offscreen", "depth", "stencil"], want=False, until=b"gldepth: frame 100 red")
+        self.assertIn("came with its depth", with_depth, with_depth[-3000:])
+        for said in (with_depth, without):
+            found = red.search(said)
+            self.assertTrue(found, said[-3000:])
+            top, top_all, bottom, _ = map(int, found.groups())
+            self.assertEqual((top, bottom), (top_all, 0), said[-3000:])
+        self.assertEqual(red.search(with_depth).groups(), red.search(without).groups())
         # Without a depth buffer of its own, its frames come without.
         said = self.depth_frames(["keeps", "offscreen"])
         self.assertIn("pinguin-linux: frame 100 came without depth", said, said[-3000:])
