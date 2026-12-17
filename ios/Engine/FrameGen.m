@@ -919,7 +919,7 @@ static NSString *const FrameGenSource =
      "    return float(cost) * (1.0f / 6.0f);\n"
      "}\n"
      "\n"
-     "constant float EdgeStill = 0.02f;  // choose: the match without motion that keeps a pixel at the edge still\n"
+     "constant float EdgeStill = 0.04f;  // choose: the match without motion that keeps a pixel at the edge still\n"
      "\n"
      "struct Select {\n"
      "    float cell; int window; float still; int sharp; float spread; int fresh; float unchanged; float hold;\n"

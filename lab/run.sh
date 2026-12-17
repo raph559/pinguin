@@ -1,8 +1,7 @@
 #!/bin/bash
-# lab/run.sh OUT: the fast turn, fifth round: a HUD's translucent overlay at the screen's edge, which the frame's turn now
-# sweeps along with what comes into view. choose keeps a pixel whose motion's samples fall outside the frame still where
-# no motion matches well (EdgeStill 0.02; edge0: off, as round four; edge04: 0.04); oobstill: the coarse levels' and the
-# search's own tests for what stays still at the edge made looser too. The whole bench.
+# lab/run.sh OUT: the fast turn, sixth round: EdgeStill 0.04, and choose's check against no motion (a pixel matched badly
+# along the motion found takes none where none matches clearly better) with a looser bound on how well none must match
+# (0.006 now; verify15: 0.015; verify25: 0.025), for a HUD's overlay the camera's model now draws along with the scene.
 set -e
 OUT=$(realpath "$1")
 build() {  # build NAME FRAMEGEN FGCPU VARIANT
@@ -22,24 +21,17 @@ def rep(a, b):
 if variant != "old":
     head = "static inline float2 evalCamera(constant CameraModel &cm, float2 normUV) {\n"
     rep(head, head + "    if (labOracle) return labOracleFlow(normUV);\n")
-if variant == "edge0":
-    rep("constant float EdgeStill = 0.02f;", "constant float EdgeStill = 0.0f;")
-if variant == "edge04":
-    rep("constant float EdgeStill = 0.02f;", "constant float EdgeStill = 0.04f;")
-if variant == "oobstill":
-    rep("        bool staticFG = ((fabs(best.d.x) + fabs(best.d.y)) < 10.0f) && (best.match < 0.015f);\n",
-        "        bool staticFG = ((fabs(best.d.x) + fabs(best.d.y)) < 10.0f) && (best.match < 0.03f);\n")
-    rep("        bool staticFG = ((fabs(cur.x) + fabs(cur.y)) < 10.0f) && (curM < 0.015f);\n",
-        "        bool staticFG = ((fabs(cur.x) + fabs(cur.y)) < 10.0f) && (curM < 0.03f);\n")
-    rep("    if ((gInA != gInB) && (p0.match > 0.010f)) {\n", "    if ((gInA != gInB) && (p0.match > 0.02f)) {\n")
+for name, value in (("verify15", "0.015f"), ("verify25", "0.025f")):
+    if variant == name:
+        rep("        if (c0 < 0.006f && c0 < bestCost - 0.012f) best = float2(0.0f);\n",
+            "        if (c0 < " + value + " && c0 < bestCost - 0.012f) best = float2(0.0f);\n")
 open(path, "w").write(t)
 PY
   clang++ -std=c++20 -O2 -Wno-unknown-attributes -I "$dir" -o "$OUT/fg-$name" "$dir/fgcpu.cpp" -lpthread
 }
 build new ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp new
-build edge0 ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp edge0
-build edge04 ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp edge04
-build oobstill ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp oobstill
+build verify15 ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp verify15
+build verify25 ios/Engine/FrameGen.m tools/framegen/fgcpu.cpp verify25
 summary() {
   python3 - "$1" <<'PY2'
 import re, sys
@@ -61,9 +53,8 @@ run() {  # run TAG ENV... BINARY ARGS...
   grep "^fastturn" "$OUT/err-$tag.txt" || true
 }
 run new X=1 "$OUT/fg-new" --bench
-run new-nodepth X=1 "$OUT/fg-new" --bench --no-depth
-run edge0 X=1 "$OUT/fg-edge0" --bench
-run edge04 X=1 "$OUT/fg-edge04" --bench
-run oobstill X=1 "$OUT/fg-oobstill" --bench
-run oobstill-nodepth X=1 "$OUT/fg-oobstill" --bench --no-depth
+run verify15 X=1 "$OUT/fg-verify15" --bench
+run verify25 X=1 "$OUT/fg-verify25" --bench
+run verify15-nodepth X=1 "$OUT/fg-verify15" --bench --no-depth
+run verify25-nodepth X=1 "$OUT/fg-verify25" --bench --no-depth
 rm -f "$OUT"/fg-*
