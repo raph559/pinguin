@@ -900,7 +900,8 @@ static NSString *const FrameGenSource =
      "// Which way up the depth goes with the frame, whatever the host said (depthVote, depthWay): choice 0 while the depth has\n"
      "// not told (the host's word holds), 1 as given, 2 turned over. GL keeps a picture's first row at the bottom, and a D3D\n"
      "// game drawn through GL may keep its own the other way: the host can only guess from GL's convention.\n"
-     "struct DepthWay { uint choice; uint streak; uint last; uint decisions; uint points; uint given; uint turned; uint checks; };\n"
+     "struct DepthWay { uint choice; uint streak; uint last; uint decisions; uint points; uint given; uint turned; uint checks;\n"
+     "                  uint lo; uint hi; };  // lo, hi: the depth values the last vote saw, as float bits (lo > hi: none)\n"
      "\n"
      "static inline float lnDepth(depth2d<float, access::read> src, int2 p, int reversed) {\n"
      "    int2 last = int2(src.get_width() - 1, src.get_height() - 1);\n"
@@ -934,7 +935,8 @@ static NSString *const FrameGenSource =
      "\n"
      "// Where the depth as given steps (by over a fifth of its value between the pixels on either side: an outline), the\n"
      "// picture has an edge too, if the depth lies the way it is read. One thread a 4 x 4 block of the frame: vote[0] counts\n"
-     "// the steps, vote[1] adds the picture's edge where each lands as given, vote[2] where it lands turned over.\n"
+     "// the steps, vote[1] adds the picture's edge where each lands as given, vote[2] where it lands turned over; vote[3] and\n"
+     "// vote[4] keep the least and greatest depth seen (a depth all one value holds no scene: an empty or cleared copy).\n"
      "kernel void depthVote(depth2d<float, access::read> src [[texture(0)]],\n"
      "                      texture2d<half, access::read> frame [[texture(1)]],\n"
      "                      constant DepthPrep &s [[buffer(0)]],\n"
@@ -944,6 +946,11 @@ static NSString *const FrameGenSource =
      "    int2 p = int2(gid) * 4 + 2;\n"
      "    if (p.x >= size.x - 1 || p.y >= size.y - 1) return;\n"
      "    int2 d = int2(floor((float2(p) + 0.5f) * s.scale));\n"
+     "    float raw = src.read(uint2(clamp(d, int2(0), int2(src.get_width() - 1, src.get_height() - 1))));\n"
+     "    if (raw >= 0.0f && raw <= 1.0f) {\n"
+     "        atomic_fetch_min_explicit(&vote[3], as_type<uint>(raw), memory_order_relaxed);\n"
+     "        atomic_fetch_max_explicit(&vote[4], as_type<uint>(raw), memory_order_relaxed);\n"
+     "    }\n"
      "    float across = abs(lnDepth(src, d + int2(1, 0), s.reversed) - lnDepth(src, d - int2(1, 0), s.reversed));\n"
      "    float down = abs(lnDepth(src, d + int2(0, 1), s.reversed) - lnDepth(src, d - int2(0, 1), s.reversed));\n"
      "    if (max(across, down) < 0.2f) return;\n"
@@ -962,7 +969,8 @@ static NSString *const FrameGenSource =
      "    if (tid != 0u) return;\n"
      "    if (fresh != 0) way.choice = 0u, way.streak = 0u, way.last = 0u, way.checks = 0u;\n"
      "    uint points = vote[0], given = vote[1], turned = vote[2];\n"
-     "    vote[0] = 0u, vote[1] = 0u, vote[2] = 0u;\n"
+     "    way.lo = vote[3], way.hi = vote[4];\n"
+     "    vote[0] = 0u, vote[1] = 0u, vote[2] = 0u, vote[3] = 0xffffffffu, vote[4] = 0u;\n"
      "    uint verdict = 0u;\n"
      "    if (points >= 64u) {\n"
      "        if (float(turned) > 1.3f * float(given)) verdict = 2u;\n"
@@ -1541,7 +1549,7 @@ typedef struct {
 } ComposeParams;
 typedef struct { float h[8], e[3], conf, rot[3], step[3], focal, pad; } DepthCameraParams;
 typedef struct { simd_float2 scale; int reversed, upsideDown; } DepthPrepParams;
-typedef struct { uint32_t choice, streak, last, decisions, points, given, turned, checks; } DepthWayState;
+typedef struct { uint32_t choice, streak, last, decisions, points, given, turned, checks, lo, hi; } DepthWayState;
 typedef struct { float px[5], py[5], conf, valid, pad[4]; } CameraModelParams;
 typedef struct { simd_int2 offset, barOrigin, barSize, barSource, centre, patchOrigin, patchSize, patchSource, patchOffset; } TestParams;
 typedef struct { simd_int2 lo, hi, barOrigin, barSize, centre, patchOrigin, patchSize; int band; } RegionParams;
@@ -1587,6 +1595,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
                                   // reset keeps it)
     unsigned _wayFrames;          // frames since it changed
     uint32_t _wayDecisions;       // DepthWayState decisions said (takeDepthWayNote)
+    uint32_t _flatChecks;         // DepthWayState checks when a flat depth was last said (takeDepthFlat)
     BOOL _waySaid;                // takeDepthWayNote said what came of the first votes on this depth
     id<MTLBuffer> _depthCamera, _points;  // DepthCamera, fitted each pair on CameraPoints
     BOOL _cameraFresh;                    // no camera fitted since the last reset: the fit starts from a still one
@@ -1731,7 +1740,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     generator->_probeOut = [device newBufferWithLength:32 * sizeof(float) options:MTLResourceStorageModePrivate];
     generator->_depthCamera = [device newBufferWithLength:sizeof(DepthCameraParams) options:MTLResourceStorageModePrivate];
     generator->_points = [device newBufferWithLength:CameraPointCount * 6 * sizeof(float) options:MTLResourceStorageModePrivate];
-    generator->_vote = [device newBufferWithLength:4 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    generator->_vote = [device newBufferWithLength:8 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
     generator->_way = [device newBufferWithLength:sizeof(DepthWayState) options:MTLResourceStorageModeShared];
     if (!generator->_camera || !generator->_cameraZero || !generator->_probeOut || !generator->_depthCamera ||
         !generator->_points || !generator->_vote || !generator->_way) {
@@ -1739,7 +1748,8 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
         return nil;
     }
     memset(generator->_cameraZero.contents, 0, sizeof(CameraModelParams));
-    memset(generator->_vote.contents, 0, 4 * sizeof(uint32_t));
+    memset(generator->_vote.contents, 0, 8 * sizeof(uint32_t));
+    ((uint32_t *)generator->_vote.contents)[3] = 0xffffffffu;  // the least depth seen: none yet
     memset(generator->_way.contents, 0, sizeof(DepthWayState));
     generator->_wide = YES;
     generator->_hold = YES;
@@ -1919,13 +1929,18 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
         if (_wayFrames < 4 || _wayFrames % (told ? 120 : 15) == 0)
             [self encodeDepthWay:depth slot:slot params:&p fresh:fresh with:encoder];
         _wayFrames++;
-        [encoder setTexture:depth atIndex:0];
-        [encoder setTexture:_depth[slot] atIndex:1];
-        [encoder setBytes:&p length:sizeof(p) atIndex:0];
-        [encoder setBuffer:_way offset:0 atIndex:1];
-        dispatch2D(encoder, _depthPrep, width, height);
+        // A depth all one value holds no scene (an empty copy, or one cleared after the scene): left out, as the last
+        // vote saw it (one frame late), until a vote sees one that is not.
+        BOOL flat = depthIsFlat(*(const DepthWayState *)_way.contents);
+        if (!flat) {
+            [encoder setTexture:depth atIndex:0];
+            [encoder setTexture:_depth[slot] atIndex:1];
+            [encoder setBytes:&p length:sizeof(p) atIndex:0];
+            [encoder setBuffer:_way offset:0 atIndex:1];
+            dispatch2D(encoder, _depthPrep, width, height);
+        }
         [encoder endEncoding];
-        _hasDepth[slot] = YES;
+        _hasDepth[slot] = !flat;
     }
     _featDirty[slot] = YES;
     _pairs++;
@@ -1950,6 +1965,33 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
 }
 
+// The depth values the last vote saw: "depth from 0.1234 to 0.9876", or none.
+static NSString *depthRange(DepthWayState w) {
+    if (w.lo > w.hi) return @"no depth value between 0 and 1";
+    float lo, hi;
+    memcpy(&lo, &w.lo, sizeof(lo));
+    memcpy(&hi, &w.hi, sizeof(hi));
+    return [NSString stringWithFormat:@"depth from %.4f to %.4f", lo, hi];
+}
+
+// Whether the depth the last vote saw is all one value (or none in range): no scene in it, an empty copy or one
+// cleared after the scene was drawn.
+static BOOL depthIsFlat(DepthWayState w) {
+    if (w.lo > w.hi) return w.checks > 0;
+    float lo, hi;
+    memcpy(&lo, &w.lo, sizeof(lo));
+    memcpy(&hi, &w.hi, sizeof(hi));
+    return hi - lo < 1e-5f;
+}
+
+- (BOOL)takeDepthFlat {
+    if (!_depthPrep || !_wayKey) return NO;
+    DepthWayState w = *(const DepthWayState *)_way.contents;
+    if (w.checks == _flatChecks || !depthIsFlat(w)) return NO;
+    _flatChecks = w.checks;
+    return YES;
+}
+
 - (NSString *)takeDepthWayNote {
     if (!_depthPrep || !_wayKey) return nil;
     DepthWayState w = *(const DepthWayState *)_way.contents;  // as the last finished frame left it
@@ -1960,16 +2002,16 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
         _waySaid = YES;
         BOOL down = w.choice == 2;
         return [NSString stringWithFormat:@"PINGUIN screen: the game's depth read %@%@: its outlines fall on the picture's "
-                                          @"edges %.1f times as strongly that way as the other (%u outline points)",
+                                          @"edges %.1f times as strongly that way as the other (%u outline points, %@)",
                                           ways[down], down == said ? @", as the host said" : @", not as the host said",
                                           (down ? w.turned : w.given) / MAX(1.0, (double)(down ? w.given : w.turned)),
-                                          w.points];
+                                          w.points, depthRange(w)];
     }
     if (!_waySaid && _wayFrames >= 8 && w.checks >= 4 && !w.choice) {
         _waySaid = YES;
         return [NSString stringWithFormat:@"PINGUIN screen: the game's depth read %@ as the host said: its outlines do not "
-                                          @"tell which way up (%.2f, %u outline points)", ways[said],
-                                          w.turned / MAX(1.0, (double)w.given), w.points];
+                                          @"tell which way up (%.2f, %u outline points, %@)", ways[said],
+                                          w.turned / MAX(1.0, (double)w.given), w.points, depthRange(w)];
     }
     return nil;
 }

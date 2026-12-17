@@ -6,6 +6,7 @@
 //   fgcpu --check WxH|picture.ppm
 //   fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold] [--no-depth]
 //                 [--reversed-depth] [--depth-size WxH] [--far F] [--flipped-depth[-unsaid]] [--depth-said-flipped]
+//                 [--depth-flat V|nan]
 //                 [--dump DIR]
 //
 // From the second frame on, the frame at `at` between each frame and the one before is made and written to
@@ -113,9 +114,10 @@ struct Gen {
     DepthCamera depthCamera{};
     CameraPoint points[32 * 24];
     int cameraFresh = 1;
-    atomic_uint vote[4];  // depthVote's sums
+    atomic_uint vote[8];  // depthVote's sums, [3] and [4] the least and greatest depth seen (float bits)
     DepthWay way{};       // which way up the depth goes with its frame (depthWay)
     uint64_t wayKey = 0;  // the depth voted on (size, reversed, what was said), 0 for none yet
+    Gen() { vote[3].v.store(0xffffffffu); }
     unsigned wayFrames = 0;
 #endif
     bool hasDepth[2] = {false, false};
@@ -219,9 +221,14 @@ struct Gen {
                 depthWay(reinterpret_cast<uint *>(vote), way, fresh, 0);
             }
             wayFrames++;
+            // As the app: a depth all one value (as the last vote saw it) is left out.
+            float lo, hi;
+            memcpy(&lo, &way.lo, sizeof(lo));
+            memcpy(&hi, &way.hi, sizeof(hi));
+            bool flat = way.lo > way.hi ? way.checks > 0 : hi - lo < 1e-5f;
             Texture *dst = &depth[slot];
-            grid(W, H, [&](uint2 gid) { depthPrep(depthBuffer, dst, p, way, gid); });
-            hasDepth[slot] = true;
+            if (!flat) grid(W, H, [&](uint2 gid) { depthPrep(depthBuffer, dst, p, way, gid); });
+            hasDepth[slot] = !flat;
         }
 #else
         (void)depthBuffer, (void)reversed, (void)upsideDown;
@@ -737,6 +744,8 @@ struct DepthGiven {
     int said = -1;         // what the host says: 1 upside down, 0 the right way up, -1 the truth
     int w = 0, h = 0;  // 0: the frame's size
     float far = 0;     // the depth buffer's far plane, when not the scene's own (a game with a near one)
+    bool flat = false;  // every depth pixel `level`, NaN included: an empty copy, or one cleared after the scene
+    float level = 0;
 };
 
 static Texture depthOf(const bench::Frame &f, const DepthGiven &how) {
@@ -747,6 +756,7 @@ static Texture depthOf(const bench::Frame &f, const DepthGiven &how) {
             int sx = std::min(int((x + 0.5f) * f.w / w), f.w - 1), sy = std::min(int((y + 0.5f) * f.h / h), f.h - 1);
             if (how.flipped) sy = f.h - 1 - sy;
             float d = f.depth[size_t(sy) * f.w + sx], v[4] = {how.reversed ? 1.0f - d : d, 0, 0, 1};
+            if (how.flat) v[0] = how.level;
             t.store(x, y, v);
         }
     return t;
@@ -895,7 +905,7 @@ int main(int argc, char **argv) {
         if (arg == "--bench") {
             // fgcpu --bench [--size WxH] [--frames N] [--warm K] [--scenes a,b] [--setting S] [--no-wide] [--no-hold]
             //               [--no-depth] [--reversed-depth] [--depth-size WxH] [--far F] [--flipped-depth[-unsaid]]
-            //               [--depth-said-flipped]
+            //               [--depth-said-flipped] [--depth-flat V|nan]
             //               [--dump DIR]
             int w = 1280, h = 720, frames = 13, warm = 3;
             std::string list, dump, settingName = "quality";
@@ -918,6 +928,8 @@ int main(int argc, char **argv) {
                 else if (a == "--flipped-depth") depthGiven.flipped = true;
                 else if (a == "--flipped-depth-unsaid") depthGiven.flipped = true, depthGiven.said = 0;
                 else if (a == "--depth-said-flipped") depthGiven.said = 1;
+                else if (a == "--depth-flat" && i + 1 < argc)
+                    depthGiven.flat = true, depthGiven.level = std::string(argv[++i]) == "nan" ? NAN : float(atof(argv[i]));
                 else if (a == "--setting" && i + 1 < argc) {
                     settingName = argv[++i];
                     setting = settingName == "balanced" ? Balanced : settingName == "performance" ? Performance

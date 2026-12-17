@@ -186,6 +186,23 @@ class FrameGenBenchTests(unittest.TestCase):
     def test_the_scenes_without_it(self):
         self.bench(0)
 
+    def test_a_depth_all_one_value_is_left_out(self):
+        # An empty depth copy, or one the game cleared after drawing its scene (Tomb Raider on the iPhone: no outline
+        # at all): the camera must not be fitted on it, and the frames made are those made without depth.
+        if os.environ.get("PINGUIN_FRAMEGEN_BENCH_RECORD"):
+            self.skipTest("recording")
+        fgcpu = build(self.dir, 1)
+        reference = json.loads(REFERENCE.read_text())["light 1 no depth"]
+        for level in ("0", "1", "nan"):
+            said = run_fgcpu([str(fgcpu), "--bench", "--setting", "quality", "--scenes", "strafe,walk", "--depth-flat", level])
+            with self.subTest(level=level):
+                self.assertRegex(said, r"bench scenes \w+: .*camera from depth on 0%", said)
+                for scene, _, regions, _ in BENCH.findall(said):
+                    if scene == "scenes":
+                        continue
+                    made = dict((name, float(v)) for name, v, *_ in REGION.findall(regions))["all"]
+                    self.assertLessEqual(made, reference[scene]["all"] * 1.05 + 0.1, f"{level} {scene}: {said}")
+
     def test_the_depth_is_read_the_right_way_up_whatever_the_host_said(self):
         # The host goes by GL's convention: a GL program's own framebuffer is upside down. A D3D game drawn through GL
         # (wined3d, Valve's ToGL) keeps its own the other way, and a depth may come turned over without a word. The

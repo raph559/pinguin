@@ -28,8 +28,11 @@
 // it; "keeps offscreen depth" gives that framebuffer a depth buffer and draws only the picture's top half, at z 0, so
 // the depth a frame shows with (tests/test_native_vk.py) says which way up it is; "keeps offscreen depth turned" draws
 // that picture turned over and blits it turned back, its first row at the top, as a D3D game drawn through GL keeps its
-// own framebuffers so that D3D's shaders sample them right (wined3d, Valve's ToGL). Smaller screens are followed the same
-// way. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames after the window changed.
+// own framebuffers so that D3D's shaders sample them right (wined3d, Valve's ToGL); "keeps offscreen depth stencil" gives
+// it a D32F_S8 depth and stencil, as Tomb Raider's, marks the top half in the stencil, ends the pass (glFlush: the
+// stencil must be stored and loaded again), then draws red where the stencil is set, as a deferred renderer lights the
+// parts its stencil chose, and at frame 100 says how much of each half it reads back red. Smaller screens are followed
+// the same way. It makes /tmp/gldepth-drawing after 30 frames and stops 150 frames after the window changed.
 // With "dxt" it uploads DXT1 (with and without alpha), DXT3, DXT5 and sRGB DXT5 textures with their mip levels (the
 // sRGB one drawn into an sRGB framebuffer, so that what is read is the encoded value again), draws each level
 // texel for texel and compares what it reads with its own decoding of the blocks: within 3 of 255 for every block a
@@ -82,6 +85,10 @@ typedef struct {
 #define GL_DEPTH_ATTACHMENT 0x8D00
 #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
 #define GL_COLOR_AND_DEPTH_BITS 0x4100
+#define GL_STENCIL_BUFFER_BIT 0x0400
+#define GL_STENCIL_TEST 0x0B90
+#define GL_DEPTH32F_STENCIL8 0x8CAD
+#define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
 
 #define SIZE 64
 
@@ -974,11 +981,20 @@ static void top_half(void) {
 }
 
 static int keeps(void *x11, void *display, XID root, XID window, unsigned width, unsigned height, int follow,
-                 int offscreen, unsigned own_w, unsigned own_h, int with_depth, int turned) {
+                 int offscreen, unsigned own_w, unsigned own_h, int with_depth, int turned, int stencil) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glMatrixMode, unsigned);
     LOAD(gl, void, glLoadIdentity, void);
     LOAD(gl, void, glScalef, float, float, float);
+    LOAD(gl, void, glStencilFunc, unsigned, int, unsigned);
+    LOAD(gl, void, glStencilOp, unsigned, unsigned, unsigned);
+    LOAD(gl, void, glDisable, unsigned);
+    LOAD(gl, void, glFlush, void);
+    LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
+    LOAD(gl, void, glBegin, unsigned);
+    LOAD(gl, void, glEnd, void);
+    LOAD(gl, void, glColor3f, float, float, float);
+    LOAD(gl, void, glVertex3f, float, float, float);
     LOAD(gl, void, glGenFramebuffers, int, unsigned *);
     LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
     LOAD(gl, void, glGenRenderbuffers, int, unsigned *);
@@ -1007,8 +1023,10 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
         if (with_depth) {
             glGenRenderbuffers(1, &depth_buffer);
             glBindRenderbuffer(GL_RENDERBUFFER, depth_buffer);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, (int)own_w, (int)own_h);
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_buffer);
+            glRenderbufferStorage(GL_RENDERBUFFER, stencil ? GL_DEPTH32F_STENCIL8 : GL_DEPTH_COMPONENT24, (int)own_w,
+                                  (int)own_h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+                                      GL_RENDERBUFFER, depth_buffer);
         }
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             return puts("gldepth: keeps: framebuffer incomplete"), 2;
@@ -1038,9 +1056,51 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
         if (offscreen) glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         glViewport(0, 0, (int)(follow ? w : own_w), (int)(follow ? h : own_h));
         glClearColor(0, 0, 0, 1);
-        glClear(GL_COLOR_AND_DEPTH_BITS);
+        glClear(GL_COLOR_AND_DEPTH_BITS | (stencil ? GL_STENCIL_BUFFER_BIT : 0));
+        if (stencil) {  // the top half marked 1 in the stencil as it is drawn
+            glEnable(GL_STENCIL_TEST);
+            glStencilFunc(0x0207 /* GL_ALWAYS */, 1, 0xff);
+            glStencilOp(0x1E00 /* GL_KEEP */, 0x1E00, 0x1E01 /* GL_REPLACE */);
+        }
         if (with_depth) top_half();
         else square(0, 1, 0);
+        if (stencil) {
+            // A new pass, then red wherever the stencil says 1, over all the picture: the top half when the stencil
+            // was stored and loaded again whole.
+            glFlush();
+            glStencilFunc(0x0202 /* GL_EQUAL */, 1, 0xff);
+            glStencilOp(0x1E00, 0x1E00, 0x1E00);
+            glDisable(GL_DEPTH_TEST);
+            glColor3f(1, 0, 0);
+            glBegin(GL_QUADS);
+            glVertex3f(-1, -1, 0);
+            glVertex3f(1, -1, 0);
+            glVertex3f(1, 1, 0);
+            glVertex3f(-1, 1, 0);
+            glEnd();
+            glEnable(GL_DEPTH_TEST);
+            glDisable(GL_STENCIL_TEST);
+            if (frame == 100) {
+                // What the program reads back from its own framebuffer: red pixels in its top and bottom halves (GL's
+                // rows from the bottom).
+                unsigned char *pixels = malloc((size_t)own_w * own_h * 4);
+                if (pixels) {
+                    glReadPixels(0, 0, (int)own_w, (int)own_h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                    unsigned long top = 0, bottom = 0;
+                    for (unsigned yy = 0; yy < own_h; yy++)
+                        for (unsigned xx = 0; xx < own_w; xx++) {
+                            const unsigned char *px = pixels + ((size_t)yy * own_w + xx) * 4;
+                            int red = px[0] > 200 && px[1] < 50 && px[2] < 50;
+                            if (yy >= own_h / 2) top += red;
+                            else bottom += red;
+                        }
+                    printf("gldepth: frame 100 red: top %lu of %lu, bottom %lu of %lu\n", top,
+                           (unsigned long)own_w * (own_h - own_h / 2), bottom, (unsigned long)own_w * (own_h / 2));
+                    fflush(stdout);
+                    free(pixels);
+                }
+            }
+        }
         if (offscreen) {
             glBindFramebuffer(read_framebuffer, framebuffer);
             glBindFramebuffer(draw_framebuffer, 0);
@@ -1317,7 +1377,7 @@ int main(int argc, char **argv) {
         if (argc > 3 && !with_depth && sscanf(argv[3], "%ux%u", &own_w, &own_h) != 2) own_w = width, own_h = height;
         return keeps(x11, display, root, window, width, height, argc > 2 && !strcmp(argv[2], "follow"),
                      argc > 2 && !strcmp(argv[2], "offscreen"), own_w, own_h, with_depth,
-                     with_depth && argc > 4 && !strcmp(argv[4], "turned"));
+                     with_depth && argc > 4 && !strcmp(argv[4], "turned"), with_depth && argc > 4 && !strcmp(argv[4], "stencil"));
     }
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);

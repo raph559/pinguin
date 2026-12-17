@@ -348,6 +348,8 @@ typedef NS_ENUM(int, TouchGesture) {
     _Atomic uint64_t _heldFrames, _farMicro, _peakMilli;  // frames held, the far share's sum, the largest motion
     _Atomic uint64_t _litMilli;                           // the lighting pass's weights, summed (FrameGenTotals lit)
     _Atomic uint64_t _cameraFrames, _cameraShareMilli;    // made with the camera's motion from depth, and its share
+    double _depthOffUntil;                                // the game's depth not asked for until then (it came flat)
+    int _depthFlatRun;                                    // flat verdicts running: each one waits twice as long
     _Atomic uint64_t _lastCostMicro;                       // the last made frame's match
     _Atomic uint64_t _dumpFloorMicro;                      // the best match among the dumps saved, 0 with a slot free
     atomic_bool _wideSearch, _hold;                        // useWideSearch:hold:
@@ -1418,8 +1420,12 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         static dispatch_once_t once;
         dispatch_once(&once, ^{ [self note:[self metalFXCapabilities]]; });
     }
-    if (!generate || !_generator) pinguin_native_want_depth(0);
+    // The game's depth is wanted from now on while frames are made: the host makes the depth images a game creates
+    // from then on copyable (TRANSFER_SRC), not before, and not while generation is off.
+    pinguin_native_want_depth(generate && _generator && !_generator.depthFallback);
     _depthNoted = UINT64_MAX;  // the first frame says whether the game's depth came
+    _depthOffUntil = 0;
+    _depthFlatRun = 0;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     atomic_store(&_wideSearch, [defaults boolForKey:FrameGenWideKey]);
     atomic_store(&_hold, [defaults boolForKey:FrameGenHoldKey]);
@@ -1949,8 +1955,9 @@ static double wait_first(double total, int factor, double display) {
     FrameGenerator *generator = _generator;
     int mode = atomic_load(&_generationMode);
     BOOL on = generator && mode != GenerationOff;
-    // The game's depth only while frames are made (the guest copies it after each frame: nothing otherwise).
-    pinguin_native_want_depth(on && !generator.depthFallback);
+    // The game's depth only while frames are made (the guest copies it after each frame: nothing otherwise), and not
+    // for a minute after it came all one value (no scene in it: an empty copy, or one cleared after the scene).
+    pinguin_native_want_depth(on && !generator.depthFallback && CACurrentMediaTime() >= _depthOffUntil);
     BOOL cycle = atomic_load(&_generationCycles);
     // Refreshes are counted at the rate the screen really refreshes while playing: asked for 90, iOS may keep 120.
     double display = (double)MAX(atomic_load(cycle ? &_frameRate : &_refreshRate), 1);
@@ -2018,7 +2025,21 @@ static double wait_first(double total, int factor, double display) {
                       upsideDown:(depthFlags & 2) != 0 in:copy]) {
             latest = generator.latest;
             NSString *way = depth ? [generator takeDepthWayNote] : nil;  // which way up its depth was read, and why
-            if (way) [self note:way];
+            if (way) {
+                [self note:way];
+                _depthFlatRun = 0;  // it told something: a depth with a scene in it
+            }
+            if (depth && [generator takeDepthFlat]) {
+                // No scene in it: the guest stops copying it and the host stops storing it, 60 s, then twice as long
+                // each time it comes flat again, up to 10 minutes.
+                double wait = MIN(60.0 * (double)(1 << MIN(_depthFlatRun, 4)), 600.0);
+                _depthFlatRun++;
+                _depthOffUntil = CACurrentMediaTime() + wait;
+                pinguin_native_want_depth(0);
+                [self note:[NSString stringWithFormat:@"PINGUIN screen: the game's depth came all one value, no scene in "
+                                                      @"it (an empty copy, or one cleared after the scene was drawn): not "
+                                                      @"asked for again for %.0f s", wait]];
+            }
         } else {
             [generator reset];
             _madeSinceReset = 0;
