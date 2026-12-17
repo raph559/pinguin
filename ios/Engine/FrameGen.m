@@ -1074,6 +1074,7 @@ static NSString *const FrameGenSource =
      "                           texture2d<half, access::read> depthA [[texture(1)]],\n"
      "                           device DepthCamera &out [[buffer(0)]],\n"
      "                           constant int &fresh [[buffer(1)]],\n"
+     "                           device uint *totals [[buffer(3)]],\n"
      "                           uint tid [[thread_index_in_threadgroup]]) {\n"
      "    float2 size = float2(depthA.get_width(), depthA.get_height()), c = size * 0.5f;\n"
      "    float s = c.y;\n"
@@ -1173,6 +1174,7 @@ static NSString *const FrameGenSource =
      "        out.e[1] = f * best[4] / last22;\n"
      "        out.e[2] = best[5] / last22;\n"
      "        out.conf = clamp((fit / max(valid, 1e-6f) - 0.25f) / 0.25f, 0.0f, 1.0f);\n"
+     "        totals[8] = uint(out.conf * 1024.0f);\n"
      "        for (int k = 0; k < 3; k++) out.rot[k] = best[k], out.step[k] = best[3 + k];\n"
      "        out.focal = f;\n"
      "    }\n"
@@ -1192,6 +1194,7 @@ static NSString *const FrameGenSource =
      "#if FG_DEPTH\n"
      "                   texture2d<half, access::read> depthA [[texture(8)]],\n"
      "                   constant DepthCamera &camera [[buffer(1)]],\n"
+     "                   device atomic_uint *totals [[buffer(2)]],\n"
      "#endif\n"
      "                   constant Select &s [[buffer(0)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
@@ -1247,10 +1250,21 @@ static NSString *const FrameGenSource =
      "                    break;\n"
      "                }\n"
      "    }\n"
+     "    float mixedCost = -1.0f;  // matchCross of `mixed`, when known\n"
      "    if (s.depth != 0 && camera.conf > 0.5f && !besideStill) {\n"
      "        float2 moved = depthCameraFlow(camera, depthA, centre * 2.0f, mixed);\n"
-     "        if (matchCross(a, b, centre, moved * 0.5f) <= matchCross(a, b, centre, mixed * 0.5f)) mixed = moved;\n"
+     "        float cost = matchCross(a, b, centre, moved * 0.5f);\n"
+     "        mixedCost = matchCross(a, b, centre, mixed * 0.5f);\n"
+     "        bool taken = cost <= mixedCost;\n"
+     "        if (taken) mixed = moved, mixedCost = cost;\n"
+     "        // The share of the picture that takes it, from one block in 64 (totals[9] of totals[10]).\n"
+     "        if ((gid.x & 7u) == 0u && (gid.y & 7u) == 0u) {\n"
+     "            atomic_fetch_add_explicit(&totals[10], 1u, memory_order_relaxed);\n"
+     "            if (taken) atomic_fetch_add_explicit(&totals[9], 1u, memory_order_relaxed);\n"
+     "        }\n"
      "    }\n"
+     "#else\n"
+     "    float mixedCost = -1.0f;\n"
      "#endif\n"
      "    float2 dsM = mixed * 0.5f;\n"
      "    bool interior = all(centre - dsM >= 1.0f) && all(centre - dsM <= size - 1.0f) &&\n"
@@ -1263,14 +1277,14 @@ static NSString *const FrameGenSource =
      "    float2 best = mixed;\n"
      "    float bestCost = 0.0f;\n"
      "    if (any(hi - lo > s.spread)) {\n"
-     "        bestCost = matchCross(a, b, centre, mixed * 0.5f);\n"
+     "        bestCost = mixedCost >= 0.0f ? mixedCost : matchCross(a, b, centre, mixed * 0.5f);\n"
      "        float2 tries[4] = {d00, d10, d01, d11};\n"
      "        for (int i = 0; i < 4; i++) {\n"
      "            float c = matchCross(a, b, centre, tries[i] * 0.5f);\n"
      "            if (c < bestCost - 0.002f) { bestCost = c; best = tries[i]; }\n"
      "        }\n"
      "    } else if (s.verify > 0.0f) {\n"
-     "        bestCost = matchCross(a, b, centre, mixed * 0.5f);\n"
+     "        bestCost = mixedCost >= 0.0f ? mixedCost : matchCross(a, b, centre, mixed * 0.5f);\n"
      "    }\n"
      "    // Static held-item / HUD edge protection without overwriting moving textured objects.\n"
      "    if (s.verify > 0.0f && bestCost > s.verify) {\n"
@@ -2058,6 +2072,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             [encoder setTexture:_depth[a] atIndex:1];
             [encoder setBuffer:_depthCamera offset:0 atIndex:0];
             [encoder setBytes:&fresh length:sizeof(fresh) atIndex:1];
+            [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:3];
             [encoder setComputePipelineState:_fitDepthCamera];
             [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
             _cameraFresh = NO;
@@ -2073,6 +2088,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:[self raw:b level:0] atIndex:7];
         [encoder setTexture:depth ? _depth[a] : _noDepth atIndex:8];
         [encoder setBuffer:_depthCamera offset:0 atIndex:1];
+        [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:2];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         dispatch2D(encoder, _choose, _selected.width, _selected.height);
         if (sharp) {
@@ -2119,6 +2135,8 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
     totals.far = t[4] ? (double)t[3] / t[4] : 0;
     totals.peak = t[7] / 16.0;
     totals.lit = t[6] / 1024.0;
+    totals.camera = t[8] / 1024.0;
+    totals.cameraShare = t[10] ? (double)t[9] / t[10] : 0;
     return totals;
 }
 
@@ -2218,14 +2236,18 @@ static NSString *stageList(const double ms[6]) {
     simd_int2 patchSource = {(int)(width * 0.46), (int)(height * 0.45)};
     const int band = 24;
     NSMutableString *report = [NSMutableString stringWithFormat:@"frame generation check at %ux%u:", width, height];
-    enum { Settings = 4 };
+    // "nodepth": quality without the depth buffers, to compare their cost with in the same line.
+    enum { Settings = 5 };
     const FrameGenSetting settings[Settings] = {FrameGenSettingQuality, FrameGenSettingBalanced,
-                                                FrameGenSettingPerformance, FrameGenSetting201};
-    NSString *const names[Settings] = {@"quality", @"balanced", @"performance", @"201"};
+                                                FrameGenSettingPerformance, FrameGenSetting201, FrameGenSettingQuality};
+    NSString *const names[Settings] = {@"quality", @"balanced", @"performance", @"201", @"nodepth"};
     double hotTotal[Settings] = {0};
-    BOOL good[Settings] = {YES, YES, YES, YES};
+    BOOL good[Settings] = {YES, YES, YES, YES, YES};
     const FrameGenStage stages[5] = {FrameGenCoarse, FrameGenFine, FrameGenRefine, FrameGenSelect, FrameGenCompose};
+    id<MTLTexture> wall = depth;
     for (int setting = 0; setting < Settings; setting++) {
+        if (setting == 4 && !wall) break;
+        depth = setting == 4 ? nil : wall;
         self.setting = settings[setting];
         NSString *name = names[setting];
         double hotMs[6] = {0}, pacedMs[6] = {0};

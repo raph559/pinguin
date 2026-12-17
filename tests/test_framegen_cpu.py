@@ -158,7 +158,7 @@ class FrameGenBenchTests(unittest.TestCase):
             if scene != "scenes":
                 scenes[scene] = {name: (float(made), float(again), float(mixed), float(share))
                                  for name, made, again, mixed, share in REGION.findall(regions)}
-        self.assertEqual(len(scenes), 7, said)
+        self.assertEqual(len(scenes), 8, said)
         key = f"light {light}" + ("" if depth or not light else " no depth")
         self.found[key] = {scene: {name: v[0] for name, v in regions.items() if v[3] >= 0.2}
                            for scene, regions in scenes.items()}

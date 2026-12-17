@@ -90,7 +90,7 @@ struct Prim {
     int material;
 };
 
-enum Tex { Paving, Brick, Rock, Grass, Plaster, Wood, Cloth, Leaves, Blades, Metal, Skin, DarkWood };
+enum Tex { Paving, Brick, Rock, Grass, Plaster, Wood, Cloth, Leaves, Blades, Metal, Skin, DarkWood, Glow };
 struct Material {
     Tex tex;
     V3 tint{1, 1, 1};
@@ -275,6 +275,9 @@ inline Surface texture(const Material &m, float u, float v, float s, float q, fl
     }
     case Skin:
         out.albedo = v3(0.78f, 0.56f, 0.45f) * (0.9f + 0.2f * fbm(u, v, 0.05f, 2, footprint, 53));
+        break;
+    case Glow:  // shines by itself (shade)
+        out.albedo = v3(1.0f, 0.7f, 0.3f);
         break;
     }
     out.albedo = out.albedo * m.tint;
@@ -587,7 +590,7 @@ struct Renderer {
                 if (m.foliage) lam = std::fabs(lam);
                 if (lam > 0) light = light + l.colour * (lightScale(l, time) * lam / (1.0f + dl * dl / (l.range * l.range)));
             }
-            colour = s.albedo * light;
+            colour = m.tex == Glow ? s.albedo * 2.5f : s.albedo * light;
             float fog = 1.0f - std::exp(-sc.fogDensity * dist);
             colour = mixv(colour, sc.fogColour, fog);
         }
@@ -989,12 +992,29 @@ inline Scene makeScene(const std::string &name) {
         s.camera.velocity = v3(0, 0, 0.04f);
         s.camera.yaw = -0.25f, s.camera.yawRate = 0.025f;
         s.camera.swing = v3(0, 0.02f, 0), s.camera.swingRate = 0.35f;
+    } else if (name == "sparks") {
+        // Sparks crossing a still wall in the dark, the camera still: small bright things that move far between two
+        // frames over a background that stays the same (sparks, rain, tracers).
+        int rock = b.material(Rock, v3(0.6f, 0.6f, 0.65f)), glow = b.material(Glow);
+        b.object(Builder::still({}), {Builder::quad(v3(-8, 0, -2), v3(0, 0, 12), v3(16, 0, 0), rock),
+                                      Builder::box(v3(-8, 0, 7), v3(8, 6, 8), rock)});
+        for (int k = 0; k < 24; k++) {
+            Motion m = Builder::still(v3(-2.5f + 4.0f * rnd(k, 1, 9), 1.0f + 2.2f * rnd(k, 2, 9), 3.0f + 2.5f * rnd(k, 3, 9)));
+            m.velocity = v3(0.08f + 0.06f * rnd(k, 4, 9), -0.10f - 0.06f * rnd(k, 5, 9), 0);
+            b.object(m, {Builder::sphere(v3(0, 0, 0), 0.035f, glow)}, true);
+        }
+        s.sky = false;
+        s.ambient = v3(0.08f, 0.08f, 0.09f);
+        s.sunColour = v3(0, 0, 0);
+        s.lights.push_back(Light{v3(0, 3, 2), v3(1.2f, 1.1f, 1.0f), 5, 0, false});
+        s.fogColour = v3(0.02f, 0.02f, 0.025f), s.fogDensity = 0.02f;
+        s.camera.at = v3(0, 1.6f, -1);
     } else {
         s.name.clear();
     }
     return s;
 }
 
-inline const char *const SceneNames[] = {"pan", "fastturn", "strafe", "walk", "crossing", "foliage", "torch"};
+inline const char *const SceneNames[] = {"pan", "fastturn", "strafe", "walk", "crossing", "foliage", "torch", "sparks"};
 
 }  // namespace bench

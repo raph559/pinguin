@@ -32,6 +32,13 @@
    "overlay": 11.17,
    "uncovered": 11.3
   },
+  "sparks": {
+   "all": 0.27,
+   "edges": 59.09,
+   "hud": 0.0,
+   "overlay": 0.0,
+   "uncovered": 11.53
+  },
   "strafe": {
    "all": 1.17,
    "edges": 7.87,
@@ -87,6 +94,13 @@
    "overlay": 12.0,
    "uncovered": 8.32
   },
+  "sparks": {
+   "all": 0.27,
+   "edges": 59.09,
+   "hud": 0.0,
+   "overlay": 0.0,
+   "uncovered": 11.53
+  },
   "strafe": {
    "all": 1.0,
    "edges": 7.65,
@@ -141,6 +155,13 @@
    "hud": 0.0,
    "overlay": 11.17,
    "uncovered": 11.3
+  },
+  "sparks": {
+   "all": 0.27,
+   "edges": 59.09,
+   "hud": 0.0,
+   "overlay": 0.0,
+   "uncovered": 11.53
   },
   "strafe": {
    "all": 1.17,

@@ -347,6 +347,7 @@ typedef NS_ENUM(int, TouchGesture) {
     _Atomic uint64_t _generatedFrames, _measuredFrames, _motionMilli, _costMicro, _cutFrames, _presenterNs;
     _Atomic uint64_t _heldFrames, _farMicro, _peakMilli;  // frames held, the far share's sum, the largest motion
     _Atomic uint64_t _litMilli;                           // the lighting pass's weights, summed (FrameGenTotals lit)
+    _Atomic uint64_t _cameraFrames, _cameraShareMilli;    // made with the camera's motion from depth, and its share
     _Atomic uint64_t _lastCostMicro;                       // the last made frame's match
     _Atomic uint64_t _dumpFloorMicro;                      // the best match among the dumps saved, 0 with a slot free
     atomic_bool _wideSearch, _hold;                        // useWideSearch:hold:
@@ -2059,6 +2060,8 @@ static double wait_first(double total, int factor, double display) {
                 if (t.cut) atomic_fetch_add(&self->_cutFrames, 1);
                 if (t.held) atomic_fetch_add(&self->_heldFrames, 1);
                 atomic_fetch_add(&self->_litMilli, (uint64_t)(t.lit * 1e3));
+                if (t.camera >= 0.5) atomic_fetch_add(&self->_cameraFrames, 1);
+                atomic_fetch_add(&self->_cameraShareMilli, (uint64_t)(t.cameraShare * 1e3));
                 atomic_fetch_add(&self->_farMicro, (uint64_t)(t.far * 1e6));
                 uint64_t peak = (uint64_t)(t.peak * 1e3), seen = atomic_load(&self->_peakMilli);
                 while (peak > seen && !atomic_compare_exchange_weak(&self->_peakMilli, &seen, peak)) {}
@@ -2162,6 +2165,7 @@ static double wait_first(double total, int factor, double display) {
     uint64_t cost = atomic_exchange(&_costMicro, 0), cuts = atomic_exchange(&_cutFrames, 0);
     uint64_t held = atomic_exchange(&_heldFrames, 0), far = atomic_exchange(&_farMicro, 0);
     uint64_t peak = atomic_exchange(&_peakMilli, 0), lit = atomic_exchange(&_litMilli, 0);
+    uint64_t camera = atomic_exchange(&_cameraFrames, 0), cameraShare = atomic_exchange(&_cameraShareMilli, 0);
     uint64_t presenter = atomic_exchange(&_presenterNs, 0), idle = atomic_exchange(&_presenterIdleNs, 0);
     uint64_t shared = atomic_exchange(&_sharedMilli, 0);
     double span[2];  // ms a game frame: the copy, and the made frames' work (search once, then each composed)
@@ -2183,7 +2187,8 @@ static double wait_first(double total, int factor, double display) {
     os_unfair_lock_unlock(&_cadenceLock);
     return [NSString stringWithFormat:
         @"; frame generation %@: %.1f made/s, their GPU %.2f ms each from start to end (copy %.2f), motion %.1f px, "
-        @"match %.3f, %llu cuts, %llu held (wide search %@, hold %@), lighting pass on %.0f%%, largest motion %.0f px, "
+        @"match %.3f, %llu cuts, %llu held (wide search %@, hold %@), lighting pass on %.0f%%, camera from the game's "
+        @"depth on %.0f%% (its motion on %.0f%% of the picture), largest motion %.0f px, "
         @"%.2f%% of the coarse "
         @"cells 128 px or more; GPU busy by part %.2f game, %.2f copy, %.2f made, %.2f made shown, %.2f game shown, "
         @"%.2f probe, %.2f keep ms a game frame; clock probe %.0f us fastest, %.0f us mean (check %.0f us); "
@@ -2195,7 +2200,8 @@ static double wait_first(double total, int factor, double display) {
         GenerationNames[mode], made / seconds, span[1], span[0],
         measured ? motion / 1e3 / measured : 0.0, measured ? cost / 1e6 / measured : 0.0, cuts, held,
         atomic_load(&_wideSearch) ? @"on" : @"off", atomic_load(&_hold) ? @"on" : @"off",
-        measured ? lit / 10.0 / measured : 0.0, peak / 1e3,
+        measured ? lit / 10.0 / measured : 0.0, measured ? 100.0 * camera / measured : 0.0,
+        measured ? cameraShare / 10.0 / measured : 0.0, peak / 1e3,
         measured ? far / 1e4 / measured : 0.0,
         part[0], part[1 + PartCopy], part[1 + PartMade], part[1 + PartMadeShown], part[1 + PartGameShown],
         part[1 + PartProbe], part[1 + PartKeep],

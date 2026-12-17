@@ -39,10 +39,12 @@ typedef struct {
                     // (where build 219's search stopped)
     double peak;    // the largest motion found, in pixels
     double lit;     // how much the lighting pass applied (0 to 1): the light changed between the two frames
+    double camera;  // with the game's depth: how sure the camera's motion fitted from it is (0 to 1; used from 0.5)
+    double cameraShare;  // and the share of the picture that took it
 } FrameGenTotals;
 
 // The size of the buffer the totals are added up in (lastTotals).
-enum { FrameGenTotalsBytes = 32 };
+enum { FrameGenTotalsBytes = 48 };
 
 @interface FrameGenerator : NSObject
 // Compiles the generator's shaders; nil with the reason when they do not build on this device.
