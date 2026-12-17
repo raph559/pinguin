@@ -984,7 +984,8 @@ static void top_half(void) {
 }
 
 static int keeps(void *x11, void *display, XID root, XID window, unsigned width, unsigned height, int follow,
-                 int offscreen, unsigned own_w, unsigned own_h, int with_depth, int turned, int stencil) {
+                 int offscreen, unsigned own_w, unsigned own_h, int with_depth, int turned, int stencil,
+                 unsigned settle) {
     LOAD(gl, void, glViewport, int, int, int, int);
     LOAD(gl, void, glMatrixMode, unsigned);
     LOAD(gl, void, glLoadIdentity, void);
@@ -1044,7 +1045,19 @@ static int keeps(void *x11, void *display, XID root, XID window, unsigned width,
         glScalef(1, -1, 1);
     }
     unsigned w = width, h = height, grown_at = 0;
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
     for (unsigned frame = 1; frame < 6000 && (!grown_at || frame < grown_at + 150); frame++) {
+        if (settle) {  // "settles N": N s at its own size off screen, then at the window's in it, as a game's menu
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (now.tv_sec - start.tv_sec >= (time_t)settle) {
+                settle = 0, offscreen = 0, follow = 1;
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                printf("gldepth: now drawing at the window's %ux%u\n", w, h);
+                fflush(stdout);
+            }
+        }
         XID r;
         int x, y;
         unsigned rw = 0, rh = 0, border, depth;
@@ -1410,9 +1423,12 @@ int main(int argc, char **argv) {
         unsigned own_w = width, own_h = height;
         int with_depth = argc > 3 && !strcmp(argv[3], "depth");
         if (argc > 3 && !with_depth && sscanf(argv[3], "%ux%u", &own_w, &own_h) != 2) own_w = width, own_h = height;
+        unsigned settle = argc > 5 && !strcmp(argv[4], "settles") ? (unsigned)atoi(argv[5]) : 0;
         return keeps(x11, display, root, window, width, height, argc > 2 && !strcmp(argv[2], "follow"),
                      argc > 2 && !strcmp(argv[2], "offscreen"), own_w, own_h, with_depth,
-                     with_depth && argc > 4 && !strcmp(argv[4], "turned"), with_depth && argc > 4 && !strcmp(argv[4], "stencil"));
+                     with_depth && argc > 4 && !strcmp(argv[4], "turned"),
+                     with_depth && argc > 4 && !strcmp(argv[4], "stencil"),
+                     settle);
     }
     if (resting && argc > 2 && !strcmp(argv[2], "twice") && rest(x11, display, window, width, height, 1)) return 1;
     if (resting) return rest(x11, display, window, width, height, 0);

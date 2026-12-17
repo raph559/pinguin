@@ -289,6 +289,21 @@ class VulkanTests(unittest.TestCase):
         said = self.screen_made(["keeps", "offscreen", "1280x720"], "watch")
         self.assertEqual(re.findall(r"pinguin-linux: the program (.*)", said),
                          ["keeps a size of its own, rendering at 1280x720"], said[-3000:])
+        # A new program is told to keep a size of its own once frames held it 5 s: Tomb Raider's logos and videos came
+        # at 1920x1080 before the game rendered at the screen's size (iPhone builds 370 and 371), and the app told the
+        # user to pick that size in its settings. "settles N" renders N s at 1280x720 off screen, then at the window's
+        # size in it. Settled within 5 s, it is told to follow the screen alone; later, it is told to keep its size,
+        # then to follow the screen once three frames show it.
+        said = self.screen_made(["keeps", "offscreen", "1280x720", "settles", "3"], "watch")
+        self.assertIn("gldepth: now drawing at the window's", said, said[-3000:])
+        self.assertEqual(re.findall(r"pinguin-linux: the program (.*)", said),
+                         [f"follows the screen, rendering at {first}"], said[-3000:])
+        said = self.screen_made(["keeps", "offscreen", "1280x720", "settles", "8"], "watch", 2)
+        self.assertEqual(re.findall(r"pinguin-linux: the program (.*)", said),
+                         ["keeps a size of its own, rendering at 1280x720",
+                          f"follows the screen, rendering at {first}"], said[-3000:])
+        self.assertIn(f"vulkan: the program now renders at {first} with the X screen at {first}: it follows the screen",
+                      said, said[-3000:])
         # What a program that ended rendered counts no more: made again once gldepth is gone, the screen is told as
         # followed at its size, no program showing frames. (The first resize comes before the 2 s that gldepth's own
         # watch waits, keeping a size of its own, and replaces it.)

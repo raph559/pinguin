@@ -1636,6 +1636,8 @@ static struct {
     uint32_t before_w, before_h, before_sw, before_sh;  // rendered at and shown at before the resize
     uint32_t last_w, last_h, image_w, image_h;         // the last frame measured: rendered at, its image's size
     uint32_t same, after;  // frames in a row rendered at last_w x last_h, frames measured since the resize
+    uint64_t held_since;   // when frames began to be rendered at last_w x last_h (CLOCK_MONOTONIC ns)
+    int told_keep;         // the last answer said it keeps a size of its own: told again once it follows
 } follow = {.lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
 
 struct follow_told {
@@ -1661,12 +1663,15 @@ static int follows_screen(uint32_t width, uint32_t height) {
     return a * 50 >= b * 49 && a * 50 <= b * 51 && c * 50 >= d * 49 && c * 50 <= d * 51;
 }
 
-// Under follow.lock: ends the watch with its answer, which the caller gives the watcher once unlocked.
-static void follow_answer(struct follow_told *told, int followed, uint32_t width, uint32_t height) {
+// Under follow.lock: ends the watch with its answer, which the caller gives the watcher once unlocked; `again` when
+// it corrects an answer that it keeps a size of its own.
+static void follow_answer(struct follow_told *told, int followed, uint32_t width, uint32_t height, int again) {
     follow.watching = 0;
+    follow.told_keep = !followed;
     *told = (struct follow_told){follow.watcher, follow.context, followed, width, height};
-    fprintf(stderr, "vulkan: the program renders at %ux%u with the X screen at %ux%u: %s\n", width, height,
-            follow.screen_w, follow.screen_h, followed ? "it follows the screen" : "it keeps a size of its own");
+    fprintf(stderr, "vulkan: the program %srenders at %ux%u with the X screen at %ux%u: %s\n", again ? "now " : "",
+            width, height, follow.screen_w, follow.screen_h,
+            followed ? "it follows the screen" : "it keeps a size of its own");
 }
 
 static void follow_tell(const struct follow_told *told) {
@@ -1678,7 +1683,9 @@ static void follow_watch_locked(uint32_t screen_w, uint32_t screen_h);
 // Each shown frame (host_present) of process `pid`: measured when its image was shown before, so that passes into it
 // were not taken for its scene. A process that had not shown frames before is a new program: a watch from its first
 // frame, against the screen's size, which its frames have (only windows filling the screen are shown here), replacing
-// one not answered; what was measured of the program before it does not count.
+// one not answered; what was measured of the program before it does not count. A program told to keep a size of its
+// own is told again, once, when three frames in a row show it following the screen after all: Tomb Raider's first
+// frames came at 1920x1080 (its logos and videos, iPhone builds 370 and 371), then the game at the screen's size.
 static void follow_frame(int pid, int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height) {
     pthread_mutex_lock(&pass_lock);
     uint32_t w = scene_w, h = scene_h;
@@ -1696,10 +1703,14 @@ static void follow_frame(int pid, int measured, uint32_t drawn_w, uint32_t drawn
         follow.launched = follow_now();
     }
     if (follow.watcher && measured) {
-        follow.same = w == follow.last_w && h == follow.last_h ? follow.same + 1 : 1;
+        int same = w == follow.last_w && h == follow.last_h;
+        follow.same = same ? follow.same + 1 : 1;
+        if (!same) follow.held_since = follow_now();
         follow.last_w = w, follow.last_h = h, follow.image_w = width, follow.image_h = height, follow.drawn = 1;
         if (follow.watching && ++follow.after >= 3 && follow.same >= 3 && follows_screen(w, h))
-            follow_answer(&told, 1, w, h);
+            follow_answer(&told, 1, w, h, 0);
+        else if (!follow.watching && follow.told_keep && follow.same >= 3 && follows_screen(w, h))
+            follow_answer(&told, 1, w, h, 1);
     }
     pthread_mutex_unlock(&follow.lock);
     follow_tell(&told);
@@ -1707,7 +1718,9 @@ static void follow_frame(int pid, int measured, uint32_t drawn_w, uint32_t drawn
 
 // A watch that no frame answered ends 2 s after its resize, with what the last frame measured says: the size from
 // before the resize when none came since, the screen's when the program never drew with the GPU. A new program's waits
-// for its first frame measured (its swapchain's images are each shown once first), 10 s at most.
+// for its first frame measured (its swapchain's images are each shown once first), 10 s at most, and says it keeps a
+// size of its own once frames held that size 5 s (a game's logos, videos and menus come at sizes of their own before
+// it renders at the screen's), 60 s after its first frame at most.
 static void *follow_deadlines(void *unused) {
     (void)unused;
     pthread_mutex_lock(&follow.lock);
@@ -1716,6 +1729,11 @@ static void *follow_deadlines(void *unused) {
         uint64_t now = follow_now();
         if (follow.launched && !follow.after && now >= follow.deadline && now < follow.launched + 10000000000ull)
             follow.deadline = now + 100000000ull;
+        if (follow.launched && follow.after && follow.drawn && now >= follow.deadline &&
+            !follows_screen(follow.last_w, follow.last_h)) {
+            uint64_t held = follow.held_since + 5000000000ull, latest = follow.launched + 60000000000ull;
+            if (now < held && now < latest) follow.deadline = held < latest ? held : latest;
+        }
         if (now < follow.deadline) {
             uint64_t wait = (follow.deadline - now) / 1000;
             pthread_mutex_unlock(&follow.lock);
@@ -1725,9 +1743,9 @@ static void *follow_deadlines(void *unused) {
         }
         struct follow_told told;
         if (follow.drawn)
-            follow_answer(&told, follows_screen(follow.last_w, follow.last_h), follow.last_w, follow.last_h);
+            follow_answer(&told, follows_screen(follow.last_w, follow.last_h), follow.last_w, follow.last_h, 0);
         else
-            follow_answer(&told, 1, follow.screen_w, follow.screen_h);
+            follow_answer(&told, 1, follow.screen_w, follow.screen_h, 0);
         pthread_mutex_unlock(&follow.lock);
         follow_tell(&told);
         pthread_mutex_lock(&follow.lock);
@@ -1739,7 +1757,7 @@ extern void pinguin_native_x11_set_resize_hook(void (*hook)(int width, int heigh
 
 // Under follow.lock: a watch from now against a screen of screen_w x screen_h, replacing one not answered.
 static void follow_watch_locked(uint32_t screen_w, uint32_t screen_h) {
-    follow.watching = 1, follow.launched = 0;
+    follow.watching = 1, follow.launched = 0, follow.told_keep = 0;
     follow.screen_w = screen_w, follow.screen_h = screen_h;
     follow.before_w = follow.last_w, follow.before_h = follow.last_h;
     follow.before_sw = follow.image_w, follow.before_sh = follow.image_h;
@@ -1759,7 +1777,7 @@ static void follow_program_ended(int pid) {
     pthread_mutex_lock(&follow.lock);
     if (pid && pid == follow.pid) {
         follow.pid = 0;
-        follow.drawn = 0;
+        follow.drawn = 0, follow.told_keep = 0;
         follow.last_w = follow.last_h = follow.image_w = follow.image_h = 0;
         follow.same = 0;
     }
