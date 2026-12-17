@@ -246,8 +246,9 @@ struct Gen {
             coarse(a, b, wider, pastT, dest, s, t, cam, gid, tid, group);
         });
     }
-    void fit(Texture *flow, Texture *f) {
-        groups(1, 1, 32, 1, [&](uint2, uint2, uint2, uint lane) { fitCamera(flow, f, camera, lane); });
+    // readings: 1 a turn only (the thirty-second), 2 a turn or a free quadratic (the sixteenth).
+    void fit(Texture *flow, Texture *f, int readings) {
+        groups(1, 1, 32, 1, [&](uint2, uint2, uint2, uint lane) { fitCamera(flow, f, camera, readings, lane); });
     }
     void encode(unsigned stages, float at) {
         if (count < 2) return;
@@ -281,7 +282,7 @@ struct Gen {
                 w.temporal = past >= 0;
                 w.flat = flat;
                 coarseOn(&feat[a][4], &feat[b][4], &coarse_[0], pastT, &coarse32[0], w, cameraZero);
-                fit(&coarse32[0], &feat[a][4]);
+                fit(&coarse32[0], &feat[a][4], 2);
                 Search pw = levelParams(4, 32, 32, cellf);
                 pw.window = 1;
                 pw.smooth = 0.0018f;
@@ -301,7 +302,7 @@ struct Gen {
             p.wideCell = wide ? 32 : 0;
             p.farCost = FarCost;
             coarseOn(&feat[a][3], &feat[b][3], &coarse32[c32], pastT, &coarse_[0], p, wide ? camera : cameraZero);
-            fit(&coarse_[0], &feat[a][3]);
+            fit(&coarse_[0], &feat[a][3], 2);
             int c16 = 0;
             Search p16 = levelParams(3, 16, 16, cellf);
             p16.window = 0;
