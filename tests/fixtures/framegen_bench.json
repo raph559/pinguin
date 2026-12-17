@@ -2,47 +2,47 @@
  "light 0": {
   "crossing": {
    "all": 0.81,
-   "edges": 11.42,
-   "foliage": 10.95,
-   "hud": 0.02,
-   "overlay": 1.43,
+   "edges": 11.43,
+   "foliage": 10.99,
+   "hud": 0.0,
+   "overlay": 1.41,
    "uncovered": 7.27
   },
   "fastturn": {
    "all": 11.43,
    "edges": 34.77,
-   "far": 15.77,
+   "far": 15.74,
    "foliage": 42.89,
-   "hud": 0.43,
+   "hud": 0.0,
    "overlay": 7.7,
-   "uncovered": 14.96
+   "uncovered": 14.93
   },
   "foliage": {
    "all": 3.05,
    "edges": 9.15,
-   "foliage": 10.46,
-   "hud": 0.27,
+   "foliage": 10.5,
+   "hud": 0.0,
    "overlay": 1.34,
    "uncovered": 5.96
   },
   "pan": {
-   "all": 3.69,
-   "foliage": 21.69,
-   "hud": 0.17,
-   "overlay": 11.19,
+   "all": 3.7,
+   "foliage": 21.87,
+   "hud": 0.0,
+   "overlay": 11.17,
    "uncovered": 11.3
   },
   "strafe": {
    "all": 1.17,
-   "edges": 7.7,
-   "foliage": 9.18,
+   "edges": 7.87,
+   "foliage": 9.49,
    "uncovered": 4.91
   },
   "torch": {
    "all": 2.4,
    "edges": 3.33,
    "flame": 10.88,
-   "hud": 0.06,
+   "hud": 0.0,
    "overlay": 2.57,
    "uncovered": 4.84
   },
@@ -50,63 +50,63 @@
    "all": 1.57,
    "edges": 1.98,
    "hud": 0.0,
-   "overlay": 5.14,
-   "uncovered": 4.91
+   "overlay": 5.13,
+   "uncovered": 4.9
   }
  },
  "light 1": {
   "crossing": {
    "all": 0.81,
-   "edges": 11.42,
-   "foliage": 10.95,
-   "hud": 0.02,
-   "overlay": 1.43,
+   "edges": 11.43,
+   "foliage": 10.99,
+   "hud": 0.0,
+   "overlay": 1.41,
    "uncovered": 7.27
   },
   "fastturn": {
    "all": 11.43,
    "edges": 34.77,
-   "far": 15.77,
+   "far": 15.74,
    "foliage": 42.89,
-   "hud": 0.43,
+   "hud": 0.0,
    "overlay": 7.7,
-   "uncovered": 14.96
+   "uncovered": 14.93
   },
   "foliage": {
    "all": 3.05,
    "edges": 9.15,
-   "foliage": 10.46,
-   "hud": 0.27,
+   "foliage": 10.5,
+   "hud": 0.0,
    "overlay": 1.34,
    "uncovered": 5.96
   },
   "pan": {
-   "all": 3.69,
-   "foliage": 21.69,
-   "hud": 0.17,
-   "overlay": 11.19,
+   "all": 3.7,
+   "foliage": 21.87,
+   "hud": 0.0,
+   "overlay": 11.17,
    "uncovered": 11.3
   },
   "strafe": {
    "all": 1.17,
-   "edges": 7.7,
-   "foliage": 9.18,
+   "edges": 7.87,
+   "foliage": 9.49,
    "uncovered": 4.91
   },
   "torch": {
    "all": 1.28,
    "edges": 2.45,
    "flame": 8.16,
-   "hud": 0.05,
-   "overlay": 3.0,
+   "hud": 0.0,
+   "overlay": 2.99,
    "uncovered": 4.63
   },
   "walk": {
    "all": 1.57,
    "edges": 1.98,
    "hud": 0.0,
-   "overlay": 5.14,
-   "uncovered": 4.91
+   "overlay": 5.13,
+   "uncovered": 4.9
   }
  }
 }
