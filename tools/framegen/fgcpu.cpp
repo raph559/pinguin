@@ -107,7 +107,7 @@ struct Gen {
     bool wide = true, hold = true;
     unsigned W = 0, H = 0, cell = 0;
     Texture frames[2], feat[2][5], norm[2][5], coarse_[2], coarse32[2], mid, fields[3], selected, held[2], around[2],
-        still[2], output, change, lit;
+        still[2], output, change, lit, hud[2], hudCell;
     unsigned pairs = 0, mixed = 0;
     Texture depth[2], noDepth;  // each frame's depth (depthPrep), and what is bound without it
 #if FG_DEPTH
@@ -148,6 +148,7 @@ struct Gen {
             }
             held[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
             around[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
+            hud[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
             still[slot] = Texture(width, height, Format::R16F);
         }
         unsigned cw = (width + 15) / 16, ch = (height + 15) / 16;
@@ -164,6 +165,7 @@ struct Gen {
         for (int i = 0; i < 3; i++) fields[i] = Texture((width + cell - 1) / cell, (height + cell - 1) / cell, Format::RG16F);
         past = -1;
         selected = Texture((width + 1) / 2, (height + 1) / 2, Format::RG16F);
+        hudCell = Texture(((width + 1) / 2 + 7) / 8, ((height + 1) / 2 + 7) / 8, Format::R16F);
         output = Texture(width, height, Format::BGRA8);
         W = width;
         H = height;
@@ -369,14 +371,18 @@ struct Gen {
             Texture *fa = &feat[a][0], *fb = &feat[b][0], *fl = &fields[final_], *hb = &held[heldIndex],
                     *ho = &held[heldIndex ^ 1];
             [[maybe_unused]] Texture *ra = raw(a, 0), *rb = raw(b, 0), *da = depthOf(a), *ab = &around[heldIndex];
+            Texture *hdb = &hud[heldIndex], *hdo = &hud[heldIndex ^ 1], *hc = &hudCell;
             grid(selected.w, selected.h, [&](uint2 gid) {
-                choose(fa, fb, fl, &selected, hb, ho, LIGHT(ra, rb) DEPTH(da, ab, depthCamera, totals[totalsIndex]) p, gid);
+                choose(fa, fb, fl, &selected, hb, ho, LIGHT(ra, rb) DEPTH(da, ab, depthCamera, totals[totalsIndex]) hdb, hdo,
+                       hc, p, gid);
             });
             if (sharp) {
                 int fresh = !heldValid;
                 Texture *fa2 = &frames[a], *fb2 = &frames[b], *sb = &still[heldIndex], *so = &still[heldIndex ^ 1];
                 Texture *hn = &held[heldIndex ^ 1], *an = &around[heldIndex ^ 1];
                 grid(hn->w, hn->h, [&](uint2 gid) { stillCount(fa2, fb2, sb, so, hn, an, fresh, gid); });
+                Texture *hdn = &hud[heldIndex ^ 1], *hc = &hudCell;
+                grid(hc->w, hc->h, [&](uint2 gid) { hudCells(hdn, hc, gid); });
                 heldIndex ^= 1;
                 heldValid = true;
             } else {
