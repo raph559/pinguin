@@ -5,12 +5,18 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <ucontext.h>
+#include <unistd.h>
 
 // Through /proc/self/mem, which writes past the page protection; the guest's mapping keeps it all along.
 int pinguin_host_write_through(uint64_t addr, const void *data, size_t len) {
@@ -623,21 +629,78 @@ int pinguin_host_removexattr(const char *path, int fd, const char *name) {
     return path ? lremovexattr(path, name) : fremovexattr(fd, name);
 }
 
-// The top of the process's address space: the power of two above its stack, which Linux places at the top (and mmap
-// its own choices just below). 47 bits on x86-64 and under qemu, but 48 on an arm64 kernel built for 48-bit addresses
-// (GitHub's arm64 runners), where the stack and mmap's choices sit above 2^47: taken for 47 bits, a free hint up there
-// counted as out of range and the top page FEX probes as missing (ENOMEM). 47 bits at least, as before. The stack is
-// the process's first one (AT_RANDOM points into it), not the caller's, which may be a thread stack mapped anywhere.
-uint64_t pinguin_host_va_top(void) {
-    static uint64_t top;
-    uint64_t t = __atomic_load_n(&top, __ATOMIC_RELAXED);
-    if (t) return t;
+size_t pinguin_host_free_ranges(const char *maps, uint64_t from, uint64_t to, uint64_t keep, uint64_t (*out)[2],
+                                size_t max) {
+    size_t n = 0;
+    uint64_t at = from;
+    for (const char *line = maps; line && *line && at < to;) {
+        const char *next = strchr(line, '\n');
+        size_t len = next ? (size_t)(next - line) : strlen(line);
+        char *end;
+        uint64_t s = strtoull(line, &end, 16), e = *end == '-' ? strtoull(end + 1, &end, 16) : 0;
+        if (e > s) {
+            if (memmem(line, len, "[stack]", 7)) s = s > keep ? s - keep : 0;  // room for the main stack to grow
+            if (s > at) {
+                if (n < max) out[n][0] = at, out[n][1] = s < to ? s : to, n++;
+            }
+            if (e > at) at = e;
+        }
+        line = next ? next + 1 : NULL;
+    }
+    if (at < to && n < max) out[n][0] = at, out[n][1] = to, n++;
+    return n;
+}
+
+// Holds the free ranges of [from, to) (no access, nothing reserved), so that the host's later mappings, and the
+// programs' with them, are made below from. False when the host's map could not be read whole.
+static bool hold_above(uint64_t from, uint64_t to) {
+    static char maps[1 << 17];
+    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    size_t len = 0;
+    ssize_t r;
+    while (len < sizeof(maps) - 1 && (r = read(fd, maps + len, sizeof(maps) - 1 - len)) > 0) len += (size_t)r;
+    close(fd);
+    maps[len] = 0;
+    if (len == sizeof(maps) - 1) return false;
+    // The main stack's limit, at most 1 GiB, and the kernel's guard gap below it (256 pages).
+    uint64_t keep = 8ull << 20;
+    struct rlimit stack;
+    if (!getrlimit(RLIMIT_STACK, &stack) && stack.rlim_cur != RLIM_INFINITY && stack.rlim_cur > keep) keep = stack.rlim_cur;
+    if (keep > (1ull << 30)) keep = 1ull << 30;
+    keep += 256 * (uint64_t)getpagesize();
+    static uint64_t ranges[512][2];
+    size_t n = pinguin_host_free_ranges(maps, from, to, keep, ranges, 512);
+    for (size_t i = 0; i < n; i++)
+        mmap((void *)(uintptr_t)ranges[i][0], ranges[i][1] - ranges[i][0], PROT_NONE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    return true;
+}
+
+// The top of the address space the programs see: the power of two above the process's stack, which Linux places at the
+// top (and mmap its own choices just below), 47 bits at least. 47 bits on x86-64 and under qemu. Above that (an arm64
+// kernel built for 48-bit addresses, GitHub's arm64 runners), the space above 2^47 is held at the start and the programs
+// see 47 bits, as on x86-64: FEX, seeing 48, set its own allocator up above 2^47, where pinguin-linux's binary, its
+// libraries and its first mappings are, shared by every program; it reserved the gaps its own map showed, failed on
+// those that were not free (assertions are off in its release builds) and handed out memory it never held, and the
+// x86-64 program faulted there (an alternate signal stack test, at every run of the matrix). The stack is the process's
+// first one (AT_RANDOM points into it), not the caller's, which may be a thread stack mapped anywhere. Its first call
+// should come first in the process, before anything is mapped above 2^47.
+static uint64_t va_top;
+
+static void find_va_top(void) {
     volatile char here = 0;
-    uint64_t stack = getauxval(AT_RANDOM);
+    uint64_t stack = getauxval(AT_RANDOM), t;
     if (!stack) stack = (uint64_t)(uintptr_t)&here;
     for (t = 1ull << 47; t <= stack && t < (1ull << 56); t <<= 1) {}
-    __atomic_store_n(&top, t, __ATOMIC_RELAXED);
-    return t;
+    if (t > (1ull << 47) && hold_above(1ull << 47, t)) t = 1ull << 47;
+    va_top = t;
+}
+
+uint64_t pinguin_host_va_top(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, find_va_top);
+    return va_top;
 }
 void pinguin_host_va_free(uint64_t *total, uint64_t *largest) { *total = *largest = 0; }
 uint64_t pinguin_host_va_bottom(void) {

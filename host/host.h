@@ -80,6 +80,10 @@ void pinguin_host_regions(void (*fn)(uint64_t start, uint64_t size, uint64_t dir
                      void *arg);
 // One past the highest address host mappings may use, and the lowest one: iOS reserves the low 4 GiB.
 uint64_t pinguin_host_va_top(void);
+// Linux: the ranges of [from, to) that no line of a /proc/self/maps text covers, in order, into out (at most max). One
+// that reaches the main thread's stack ([stack]) ends `keep` bytes below it, so the stack can still grow. How many.
+size_t pinguin_host_free_ranges(const char *maps, uint64_t from, uint64_t to, uint64_t keep, uint64_t (*out)[2],
+                                size_t max);
 uint64_t pinguin_host_va_bottom(void);
 // The free address space between those two: in all, and the largest range. Both 0 where the host cannot tell.
 void pinguin_host_va_free(uint64_t *total, uint64_t *largest);

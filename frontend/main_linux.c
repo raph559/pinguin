@@ -15,6 +15,7 @@
 // answers alone; =WxH,WxH... makes each next size 6 s after the one before.
 #include "pinguin.h"
 #include "dispatch.h"
+#include "host.h"
 #include "host_gl.h"
 #include "host_vk.h"
 #include "jitpool.h"
@@ -348,6 +349,7 @@ static void serve(int fd, void *arg) {
 }
 
 int main(int argc, char **argv) {
+    pinguin_host_va_top();  // first: above 47 bits, the host's space is held before anything is mapped there
     const char *wait_unix = NULL;
     char *exports[16];
     int envc = 0, nexports = 0, i = 1;
