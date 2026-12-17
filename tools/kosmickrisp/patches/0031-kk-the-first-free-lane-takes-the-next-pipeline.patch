@@ -1,0 +1,152 @@
+kk: the first free lane takes the next background pipeline
+
+0030's line showed where the background pipelines' time went: on iPhone build 360, Tomb Raider's 133 timed
+pipelines took 148 s in all, 92 s of it waiting for their lane, against 57 s compiling. Pipelines whose libraries
+and state were ready at once (0-2 ms) each waited 840-950 ms on lane 2 behind one that took 1015 ms (a 785 ms
+fragment library, a 230 ms state), the other lanes free: the lanes were given in turn. 2406 of the 3309 draws
+skipped meanwhile were skipped while their pipeline waited so.
+
+The pipelines now wait in one queue, and each lane, once free, takes the next until none is left: at most three
+compile at once as before, none of them holding a thread while it waits, and a pipeline waits only while all
+three lanes are busy. The line keeps its words: the wait is for the lane that ran it.
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 0ba2ef8..11006cd 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -18,6 +18,7 @@
+ #include "kk_pinguin_stats.h"
+ #include <time.h>
+ #include <dispatch/dispatch.h>
++#include <pthread.h>
+ #include <pthread/qos.h>
+ #include "kk_sampler.h"
+ 
+@@ -1924,6 +1925,8 @@ struct kk_pinguin_pipeline_job {
+    const char *qos;
+    dispatch_queue_t fragment_queue;
+    unsigned lane;
++   dispatch_group_t group; /* the shader's (pinguin_compile), held until the job is done */
++   struct kk_pinguin_pipeline_job *next; /* in the queue the lanes drain */
+ };
+ 
+ /* Every background compile, so that a device is not destroyed under one. */
+@@ -1973,20 +1976,30 @@ kk_pinguin_pipeline_job_run(void *data)
+    dispatch_group_leave(kk_pinguin_all_pipelines);
+ }
+ 
+-/* Background pipelines run on a few serial queues of their own, taken in
+- * turn, not on a global queue: a pipeline waiting there does not hold a
+- * thread, and at most this many compile at once. On a global queue each job
+- * waited for its fragment library, itself queued on the same pool behind other
+- * jobs; in Tomb Raider 55 jobs held every worker thread GCD would give, none
+- * of those libraries ever ran, and nothing else on a global queue ran again
+- * (the app's 10 s reports stopped, its draws stayed skipped). Each lane has a
+- * queue for its pipelines' fragment libraries, compiled while the pipeline's
+- * job compiles the vertex one: nothing on it waits, so it always runs. Their
+- * QoS is the highest: the draws of a pipeline compiling are skipped, and the
+- * compiler runs at the QoS of who asks (at user initiated, beside a game's
+- * threads, fragment libraries took 600-700 ms on an iPhone). */
++/* Background pipelines run on a few serial queues of their own, not on a global
++ * queue: a pipeline waiting there does not hold a thread, and at most this many
++ * compile at once. On a global queue each job waited for its fragment library,
++ * itself queued on the same pool behind other jobs; in Tomb Raider 55 jobs held
++ * every worker thread GCD would give, none of those libraries ever ran, and
++ * nothing else on a global queue ran again (the app's 10 s reports stopped, its
++ * draws stayed skipped). Each lane has a queue for its pipelines' fragment
++ * libraries, compiled while the pipeline's job compiles the vertex one: nothing
++ * on it waits, so it always runs. Their QoS is the highest: the draws of a
++ * pipeline compiling are skipped, and the compiler runs at the QoS of who asks
++ * (at user initiated, beside a game's threads, fragment libraries took 600-700
++ * ms on an iPhone).
++ *
++ * The pipelines wait in one queue, and a free lane takes the next: given to the
++ * lanes in turn, a pipeline whose libraries were ready at once waited behind a
++ * slow one on its lane while the others were free. On iPhone build 360, Tomb
++ * Raider's background pipelines spent 92 of their 148 s waiting for their lane
++ * (840-950 ms each behind one of 1015 ms), and 2406 of their 3309 skipped draws
++ * were skipped then. */
+ static dispatch_queue_t kk_pinguin_lanes[KK_PINGUIN_PIPELINE_LANES];
+ static dispatch_queue_t kk_pinguin_fragment_lanes[KK_PINGUIN_PIPELINE_LANES];
++static pthread_mutex_t kk_pinguin_waiting_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct kk_pinguin_pipeline_job *kk_pinguin_waiting, **kk_pinguin_waiting_end = &kk_pinguin_waiting;
++static bool kk_pinguin_lane_busy[KK_PINGUIN_PIPELINE_LANES];
+ 
+ static void
+ kk_pinguin_lanes_init(void *unused)
+@@ -2000,14 +2013,54 @@ kk_pinguin_lanes_init(void *unused)
+    }
+ }
+ 
+-static unsigned
+-kk_pinguin_pipeline_lane(void)
++/* On lane (an index), the pipelines waiting, one after the other, until none
++ * is left: then the lane is free again, said under the lock a new pipeline is
++ * queued under, so none is left waiting with every lane free. */
++static void
++kk_pinguin_lane_drain(void *lane_index)
++{
++   unsigned lane = (unsigned)(uintptr_t)lane_index;
++   for (;;) {
++      pthread_mutex_lock(&kk_pinguin_waiting_lock);
++      struct kk_pinguin_pipeline_job *job = kk_pinguin_waiting;
++      if (job == NULL) {
++         kk_pinguin_lane_busy[lane] = false;
++         pthread_mutex_unlock(&kk_pinguin_waiting_lock);
++         return;
++      }
++      kk_pinguin_waiting = job->next;
++      if (kk_pinguin_waiting == NULL)
++         kk_pinguin_waiting_end = &kk_pinguin_waiting;
++      pthread_mutex_unlock(&kk_pinguin_waiting_lock);
++      dispatch_group_t group = job->group;
++      job->lane = lane;
++      job->fragment_queue = kk_pinguin_fragment_lanes[lane];
++      kk_pinguin_pipeline_job_run(job); /* frees job */
++      dispatch_group_leave(group);
++      dispatch_release(group);
++   }
++}
++
++/* Queues job for the first free lane, and starts that lane if it was idle. */
++static void
++kk_pinguin_queue_pipeline(struct kk_pinguin_pipeline_job *job)
+ {
+    static dispatch_once_t once;
+-   static unsigned next;
+    dispatch_once_f(&once, NULL, kk_pinguin_lanes_init);
+-   return __atomic_fetch_add(&next, 1u, __ATOMIC_RELAXED) %
+-          KK_PINGUIN_PIPELINE_LANES;
++   pthread_mutex_lock(&kk_pinguin_waiting_lock);
++   job->next = NULL;
++   *kk_pinguin_waiting_end = job;
++   kk_pinguin_waiting_end = &job->next;
++   int idle = -1;
++   for (unsigned i = 0u; i < KK_PINGUIN_PIPELINE_LANES && idle < 0; ++i)
++      if (!kk_pinguin_lane_busy[i])
++         idle = (int)i;
++   if (idle >= 0)
++      kk_pinguin_lane_busy[idle] = true;
++   pthread_mutex_unlock(&kk_pinguin_waiting_lock);
++   if (idle >= 0)
++      dispatch_async_f(kk_pinguin_lanes[idle], (void *)(uintptr_t)idle,
++                       kk_pinguin_lane_drain);
+ }
+ 
+ /* Starts the render pipeline of vs in the background. False when it could
+@@ -2032,11 +2085,10 @@ kk_pinguin_start_pipeline(struct kk_device *device, struct kk_shader *vs)
+    vs->pinguin_compile = group;
+    kk_pinguin_gauge_add(KK_STAT_PIPELINES_COMPILING, 1u);
+    dispatch_group_enter(kk_pinguin_all_pipelines);
+-   unsigned lane = kk_pinguin_pipeline_lane();
+-   job->lane = lane;
+-   job->fragment_queue = kk_pinguin_fragment_lanes[lane];
+-   dispatch_group_async_f(group, kk_pinguin_lanes[lane], job,
+-                          kk_pinguin_pipeline_job_run);
++   dispatch_retain(group);
++   dispatch_group_enter(group);
++   job->group = group;
++   kk_pinguin_queue_pipeline(job);
+    dispatch_group_wait(group,
+                        dispatch_time(DISPATCH_TIME_NOW, KK_PINGUIN_WAIT_NS));
+    return true;
