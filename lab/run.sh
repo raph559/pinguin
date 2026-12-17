@@ -1,6 +1,7 @@
 #!/bin/bash
 # lab/run.sh OUT: a HUD's see-through layer as a mask (choose's hud): compose leaves it still and takes no sample from it
-# for the scene. The whole bench with and without depth against the references; HudMotion 8 and HudFrames 3 beside.
+# for the scene, nor around it within HudSpread blocks (2; spread1: 1; side: only where a pixel's motion takes it
+# from one frame). The whole bench with and without depth against the references.
 set -e
 OUT=$(realpath "$1")
 build() {  # build NAME VARIANT
@@ -14,17 +15,20 @@ path, variant = sys.argv[1], sys.argv[2]
 t = open(path).read()
 line = "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f, HudMotion = 4.0f;"
 assert t.count(line) == 1
-if variant == "motion8":
-    t = t.replace(line, line.replace("HudMotion = 4.0f", "HudMotion = 8.0f"))
-if variant == "frames3":
-    t = t.replace(line, line.replace("HudFrames = 2.0f", "HudFrames = 3.0f"))
+if variant in ("spread1", "spread1side"):
+    assert t.count("constant constexpr int HudSpread = 2;") == 1
+    t = t.replace("constant constexpr int HudSpread = 2;", "constant constexpr int HudSpread = 1;")
+if variant in ("spread2side", "spread1side"):
+    assert t.count("constant constexpr bool HudSpreadOneSided = false;") == 1
+    t = t.replace("constant constexpr bool HudSpreadOneSided = false;", "constant constexpr bool HudSpreadOneSided = true;")
 open(path, "w").write(t)
 PY
   clang++ -std=c++20 -O2 -Wno-unknown-attributes -I "$dir" -o "$OUT/fg-$name" "$dir/fgcpu.cpp" -lpthread
 }
 build new new
-build motion8 motion8
-build frames3 frames3
+build spread1 spread1
+build spread2side spread2side
+build spread1side spread1side
 summary() {
   python3 - "$1" "$2" <<'PY'
 import json, re, sys
@@ -49,6 +53,7 @@ run() {  # run TAG REFKEY BINARY ARGS...
 }
 run new "light 1" "$OUT/fg-new" --bench
 run new-nodepth "light 1 no depth" "$OUT/fg-new" --bench --no-depth
-run motion8 "light 1" "$OUT/fg-motion8" --bench
-run frames3 "light 1" "$OUT/fg-frames3" --bench
+run spread1 "light 1" "$OUT/fg-spread1" --bench
+run spread2side "light 1" "$OUT/fg-spread2side" --bench
+run spread1side "light 1" "$OUT/fg-spread1side" --bench
 rm -f "$OUT"/fg-*

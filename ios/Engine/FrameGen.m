@@ -942,6 +942,10 @@ static NSString *const FrameGenSource =
      "// in the same place in both frames (within HudSame of it) while the camera moves the scene by HudMotion pixels or more,\n"
      "// matched better without motion than along the camera's motion (by HudMargin), for HudFrames pairs running.\n"
      "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f, HudMotion = 4.0f;\n"
+     "// The layer's own blocks and those within HudSpread of them (stillCount): what lies between its lines and inside its\n"
+     "// boxes is kept still too (where a pixel's motion takes it from one frame only, with HudSpreadOneSided).\n"
+     "constant constexpr int HudSpread = 2;\n"
+     "constant constexpr bool HudSpreadOneSided = false;\n"
      "\n"
      "template <typename T> static inline float2 lumaSlope(T t, int2 p) {\n"
      "    int2 end = int2(t.get_width() - 1, t.get_height() - 1);\n"
@@ -1472,6 +1476,7 @@ static NSString *const FrameGenSource =
      "                       texture2d<half, access::write> after [[texture(3)]],\n"
      "                       texture2d<half, access::read> held [[texture(4)]],\n"
      "                       texture2d<half, access::write> around [[texture(5)]],\n"
+     "                       texture2d<half, access::read> hud [[texture(6)]],\n"
      "                       constant int &fresh [[buffer(0)]],\n"
      "                       uint2 gid [[thread_position_in_grid]]) {\n"
      "    // A thread for each 2x2 pixels (the held map's blocks).\n"
@@ -1490,7 +1495,11 @@ static NSString *const FrameGenSource =
      "    for (int y = -1; y <= 1; y++)\n"
      "        for (int x = -1; x <= 1; x++)\n"
      "            most = max(most, held.read(uint2(clamp(h + int2(x, y), int2(0), end))).r);\n"
-     "    around.write(half4(most), gid);\n"
+     "    half layer = 0.0h;\n"
+     "    for (int y = -HudSpread; y <= HudSpread; y++)\n"
+     "        for (int x = -HudSpread; x <= HudSpread; x++)\n"
+     "            layer = max(layer, hud.read(uint2(clamp(h + int2(x, y), int2(0), end))).r);\n"
+     "    around.write(half4(most, layer, 0.0h, 0.0h), gid);\n"
      "}\n"
      "\n"
      "struct Compose { float cut; int sharp; float hold; float at; };\n"
@@ -1554,7 +1563,12 @@ static NSString *const FrameGenSource =
      "    uint2 end = uint2(field.get_width() - 1, field.get_height() - 1);\n"
      "    float2 size = float2(a.get_width(), a.get_height());\n"
      "    // A HUD's see-through layer (choose's hud): left still, both frames blended as they are.\n"
-     "    if (s.sharp != 0 && onHud(hud, float2(gid) + 0.5f)) {\n"
+     "    bool nearLayer = false;\n"
+     "    if (s.sharp != 0) {\n"
+     "        int2 h = int2(gid / 2u), hend = int2(heldAround.get_width() - 1, heldAround.get_height() - 1);\n"
+     "        nearLayer = float(heldAround.read(uint2(clamp(h, int2(0), hend))).g) >= HudFrames;\n"
+     "    }\n"
+     "    if (s.sharp != 0 && (onHud(hud, float2(gid) + 0.5f) || (nearLayer && !HudSpreadOneSided))) {\n"
      "        dest.write(half4(mix(a.read(gid).rgb, b.read(gid).rgb, half(s.at)), 1.0h), gid);\n"
      "        return;\n"
      "    }\n"
@@ -1569,6 +1583,13 @@ static NSString *const FrameGenSource =
      "    float2 dNear = float2(field.read(uint2(clamp(int2(floor(p * 0.5f)), int2(0), int2(end)))).xy);\n"
      "    float2 dBil = float2(field.sample(bilinear, p * 0.5f).xy);\n"
      "    float2 d = (fabs(dBil.x - dNear.x) + fabs(dBil.y - dNear.y) < 3.0f) ? dBil : dNear;\n"
+     "    if (nearLayer && HudSpreadOneSided) {\n"
+     "        float2 f = p - 2.0f * s.at * d, e = p + 2.0f * (1.0f - s.at) * d;\n"
+     "        if (any(f < 0.0f) || any(f > size) || any(e < 0.0f) || any(e > size)) {\n"
+     "            dest.write(half4(mix(a.read(gid).rgb, b.read(gid).rgb, half(s.at)), 1.0h), gid);\n"
+     "            return;\n"
+     "        }\n"
+     "    }\n"
      "    if (s.at == 0.5f) {\n"
      "        float2 from = p - d, to = p + d;\n"
      "        half3 ca = a.sample(bilinear, from).rgb;\n"
@@ -1941,7 +1962,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
             ok &= !_featNorm || _norm[slot][level] != nil;
         }
         _held[slot] = [self texture:MTLPixelFormatR16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
-        _around[slot] = [self texture:MTLPixelFormatR16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
+        _around[slot] = [self texture:MTLPixelFormatRG16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
         _hud[slot] = [self texture:MTLPixelFormatR16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
         ok &= _hud[slot] != nil;
         _still[slot] = [self texture:MTLPixelFormatR16Float width:width height:height usage:rw];
@@ -2581,6 +2602,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             [encoder setTexture:_still[_heldIndex ^ 1] atIndex:3];
             [encoder setTexture:_held[_heldIndex ^ 1] atIndex:4];
             [encoder setTexture:_around[_heldIndex ^ 1] atIndex:5];
+            [encoder setTexture:_hud[_heldIndex ^ 1] atIndex:6];
             [encoder setBytes:&fresh length:sizeof(fresh) atIndex:0];
             dispatch2D(encoder, _stillCount, _held[0].width, _held[0].height);
         }

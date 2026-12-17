@@ -147,7 +147,7 @@ struct Gen {
                 norm[slot][level] = Texture(w, h, Format::RGBA8);
             }
             held[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
-            around[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
+            around[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::RG16F);
             hud[slot] = Texture((width + 1) / 2, (height + 1) / 2, Format::R16F);
             still[slot] = Texture(width, height, Format::R16F);
         }
@@ -380,7 +380,8 @@ struct Gen {
                 int fresh = !heldValid;
                 Texture *fa2 = &frames[a], *fb2 = &frames[b], *sb = &still[heldIndex], *so = &still[heldIndex ^ 1];
                 Texture *hn = &held[heldIndex ^ 1], *an = &around[heldIndex ^ 1];
-                grid(hn->w, hn->h, [&](uint2 gid) { stillCount(fa2, fb2, sb, so, hn, an, fresh, gid); });
+                Texture *hdn = &hud[heldIndex ^ 1];
+                grid(hn->w, hn->h, [&](uint2 gid) { stillCount(fa2, fb2, sb, so, hn, an, hdn, fresh, gid); });
                 heldIndex ^= 1;
                 heldValid = true;
             } else {
