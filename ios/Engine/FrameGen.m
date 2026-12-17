@@ -154,6 +154,15 @@ static NSString *const FrameGenSource =
      "                     texture2d<half, access::sample> change [[texture(3)]],\n"
      "                     uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
+     "    float2 at = (float2(gid) + 0.5f) * float2(float(change.get_width()) / float(dest.get_width()),\n"
+     "                                             float(change.get_height()) / float(dest.get_height()));\n"
+     "    half weight = change.sample(bilinear, at).r;\n"
+     "    half4 v = src.read(gid);\n"
+     "    // Most pairs: the light did not change, the features stay as built (mix's x + (y - x) * 0), without the mean.\n"
+     "    if (weight == 0.0h) {\n"
+     "        dest.write(v, gid);\n"
+     "        return;\n"
+     "    }\n"
      "    float2 scale = float2(float(mean.get_width()) / float(src.get_width()),\n"
      "                          float(mean.get_height()) / float(src.get_height()));\n"
      "    float2 c = (float2(gid) + 0.5f) * scale;\n"
@@ -162,13 +171,10 @@ static NSString *const FrameGenSource =
      "        for (int x = -1; x <= 1; x++)\n"
      "            m += float(mean.sample(bilinear, c + float2(float(x), float(y))).r);\n"
      "    float base = m * (1.0f / 9.0f) + LightFloor;\n"
-     "    half4 v = src.read(gid);\n"
      "    float lum = float(v.r), co = float(v.g) - 0.5f, cg = float(v.b) - 0.5f, det = float(v.a);\n"
      "    half4 lit = half4(half(lum / (lum + base)), half(0.5f + 0.5f * co / (fabs(co) + base)),\n"
      "                      half(0.5f + 0.5f * cg / (fabs(cg) + base)), half(det / (det + base)));\n"
-     "    float2 at = (float2(gid) + 0.5f) * float2(float(change.get_width()) / float(dest.get_width()),\n"
-     "                                             float(change.get_height()) / float(dest.get_height()));\n"
-     "    dest.write(mix(v, lit, half4(change.sample(bilinear, at).r)), gid);\n"
+     "    dest.write(mix(v, lit, half4(weight)), gid);\n"
      "}\n"
      "\n"
      "// The match totals (cut, hold) with the lighting taken out where the pass applies, in the luminance of the features as\n"
@@ -1268,6 +1274,7 @@ static NSString *const FrameGenSource =
      "#endif\n"
      "#if FG_DEPTH\n"
      "                   texture2d<half, access::read> depthA [[texture(8)]],\n"
+     "                   texture2d<half, access::read> aroundBefore [[texture(9)]],\n"
      "                   constant DepthCamera &camera [[buffer(1)]],\n"
      "                   device atomic_uint *totals [[buffer(2)]],\n"
      "#endif\n"
@@ -1315,16 +1322,7 @@ static NSString *const FrameGenSource =
      "    // can be a texture's period or a flat surface's guess off (a bonus for it changed nothing on the bench). Not next to\n"
      "    // what stayed the same in the last pair (the HUD and see-through overlays: compose would draw their edges from where\n"
      "    // the camera moved).\n"
-     "    bool besideStill = false;\n"
-     "    if (s.fresh == 0) {\n"
-     "        int2 end = int2(heldBefore.get_width() - 1, heldBefore.get_height() - 1);\n"
-     "        for (int y = -1; y <= 1 && !besideStill; y++)\n"
-     "            for (int x = -1; x <= 1; x++)\n"
-     "                if (float(heldBefore.read(uint2(clamp(int2(gid) + int2(x, y), int2(0), end))).r) >= s.hold) {\n"
-     "                    besideStill = true;\n"
-     "                    break;\n"
-     "                }\n"
-     "    }\n"
+     "    bool besideStill = s.fresh == 0 && float(aroundBefore.read(gid).r) >= s.hold;\n"
      "    float mixedCost = -1.0f;  // matchCross of `mixed`, when known\n"
      "    if (s.depth != 0 && camera.conf > 0.5f && !besideStill) {\n"
      "        float2 moved = depthCameraFlow(camera, depthA, centre * 2.0f, mixed);\n"
@@ -1354,7 +1352,8 @@ static NSString *const FrameGenSource =
      "    if (any(hi - lo > s.spread)) {\n"
      "        bestCost = mixedCost >= 0.0f ? mixedCost : matchCross(a, b, centre, mixed * 0.5f);\n"
      "        float2 tries[4] = {d00, d10, d01, d11};\n"
-     "        for (int i = 0; i < 4; i++) {\n"
+     "        // A cost is never below 0: once the best is within 0.002 of it, no other can take its place.\n"
+     "        for (int i = 0; i < 4 && bestCost > 0.002f; i++) {\n"
      "            float c = matchCross(a, b, centre, tries[i] * 0.5f);\n"
      "            if (c < bestCost - 0.002f) { bestCost = c; best = tries[i]; }\n"
      "        }\n"
@@ -1377,12 +1376,27 @@ static NSString *const FrameGenSource =
      "                       texture2d<half, access::read> b [[texture(1)]],\n"
      "                       texture2d<half, access::read> before [[texture(2)]],\n"
      "                       texture2d<half, access::write> after [[texture(3)]],\n"
+     "                       texture2d<half, access::read> held [[texture(4)]],\n"
+     "                       texture2d<half, access::write> around [[texture(5)]],\n"
      "                       constant int &fresh [[buffer(0)]],\n"
      "                       uint2 gid [[thread_position_in_grid]]) {\n"
-     "    if (gid.x >= after.get_width() || gid.y >= after.get_height()) return;\n"
-     "    bool same = all(a.read(gid).rgb == b.read(gid).rgb);\n"
-     "    half count = same ? min((fresh != 0 ? 0.0h : before.read(gid).r) + 1.0h, 15.0h) : 0.0h;\n"
-     "    after.write(half4(count), gid);\n"
+     "    // A thread for each 2x2 pixels (the held map's blocks).\n"
+     "    if (gid.x >= held.get_width() || gid.y >= held.get_height()) return;\n"
+     "    for (uint k = 0; k < 4u; k++) {\n"
+     "        uint2 p = gid * 2u + uint2(k & 1u, k >> 1);\n"
+     "        if (p.x >= after.get_width() || p.y >= after.get_height()) continue;\n"
+     "        bool same = all(a.read(p).rgb == b.read(p).rgb);\n"
+     "        half count = same ? min((fresh != 0 ? 0.0h : before.read(p).r) + 1.0h, 15.0h) : 0.0h;\n"
+     "        after.write(half4(count), p);\n"
+     "    }\n"
+     "    // And the held map choose just wrote, spread over the blocks around: the most pairs any of them was held, which\n"
+     "    // compose and the next pair's choose read once instead of the 9 blocks each.\n"
+     "    int2 h = int2(gid), end = int2(held.get_width() - 1, held.get_height() - 1);\n"
+     "    half most = 0.0h;\n"
+     "    for (int y = -1; y <= 1; y++)\n"
+     "        for (int x = -1; x <= 1; x++)\n"
+     "            most = max(most, held.read(uint2(clamp(h + int2(x, y), int2(0), end))).r);\n"
+     "    around.write(half4(most), gid);\n"
      "}\n"
      "\n"
      "struct Compose { float cut; int sharp; float hold; float at; };\n"
@@ -1400,7 +1414,7 @@ static NSString *const FrameGenSource =
      "                    texture2d<half, access::sample> b [[texture(1)]],\n"
      "                    texture2d<half, access::sample> field [[texture(2)]],\n"
      "                    texture2d<half, access::write> dest [[texture(3)]],\n"
-     "                    texture2d<half, access::read> held [[texture(4)]],\n"
+     "                    texture2d<half, access::read> heldAround [[texture(4)]],\n"
      "                    texture2d<half, access::read> still [[texture(5)]],\n"
      "                    constant Compose &s [[buffer(0)]],\n"
      "                    device const uint *totals [[buffer(1)]],\n"
@@ -1410,23 +1424,16 @@ static NSString *const FrameGenSource =
      "        dest.write(b.read(gid), gid);\n"
      "        return;\n"
      "    }\n"
-     "    // Full 3x3 held check keeps diagonal tips of thin HUD elements (crosshair, bar corners) rock-steady.\n"
-     "    // Probe the quarter-area R16Float held map first so moving scene pixels skip the two full-res reads.\n"
+     "    // What stayed the same in the last pairs is drawn as it is (still); so is a pixel the same in both frames whose\n"
+     "    // 2x2 block or one around it was held (heldAround, the held map spread over its neighbours): the diagonal tips of\n"
+     "    // thin HUD elements, a crosshair's or a bar's corners, stay steady.\n"
      "    if (s.sharp != 0 && float(still.read(gid).r) >= 2.0f) {\n"
      "        dest.write(half4(a.read(gid).rgb, 1.0h), gid);\n"
      "        return;\n"
      "    }\n"
      "    if (s.sharp != 0) {\n"
-     "        int2 h = int2(gid / 2u), end = int2(held.get_width() - 1, held.get_height() - 1);\n"
-     "        bool nearHeld = float(held.read(uint2(clamp(h, int2(0), end))).r) >= s.hold;\n"
-     "        for (int oy = -1; oy <= 1 && !nearHeld; oy++)\n"
-     "            for (int ox = -1; ox <= 1; ox++)\n"
-     "                if ((ox != 0 || oy != 0) &&\n"
-     "                    float(held.read(uint2(clamp(h + int2(ox, oy), int2(0), end))).r) >= s.hold) {\n"
-     "                    nearHeld = true;\n"
-     "                    break;\n"
-     "                }\n"
-     "        if (nearHeld) {\n"
+     "        int2 h = int2(gid / 2u), end = int2(heldAround.get_width() - 1, heldAround.get_height() - 1);\n"
+     "        if (float(heldAround.read(uint2(clamp(h, int2(0), end))).r) >= s.hold) {\n"
      "            half4 pa = a.read(gid), pb = b.read(gid);\n"
      "            if (all(pa.rgb == pb.rgb)) {\n"
      "                dest.write(half4(pa.rgb, 1.0h), gid);\n"
@@ -1631,6 +1638,7 @@ static void dispatch2D(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipeli
     unsigned _cell;
     id<MTLTexture> _selected;      // RG16Float per 2x2 pixels
     id<MTLTexture> _held[2];       // R16Float per 2x2 pixels, frames unchanged
+    id<MTLTexture> _around[2];     // R16Float per 2x2 pixels: _held spread over the blocks around (stillCount)
     id<MTLTexture> _still[2];      // R16Float per pixel, frames unchanged (stillCount)
     id<MTLTexture> _output;
     id<MTLBuffer> _camera;         // fitted 5-param perspective CameraModel
@@ -1809,8 +1817,9 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
             ok &= !_featNorm || _norm[slot][level] != nil;
         }
         _held[slot] = [self texture:MTLPixelFormatR16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
+        _around[slot] = [self texture:MTLPixelFormatR16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
         _still[slot] = [self texture:MTLPixelFormatR16Float width:width height:height usage:rw];
-        ok &= _held[slot] != nil && _still[slot] != nil;
+        ok &= _held[slot] != nil && _around[slot] != nil && _still[slot] != nil;
     }
     NSUInteger cw = (width + 15) / 16, ch = (height + 15) / 16;
     for (int i = 0; i < 2; i++) {
@@ -2425,6 +2434,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:[self raw:a level:0] atIndex:6];
         [encoder setTexture:[self raw:b level:0] atIndex:7];
         [encoder setTexture:depth ? _depth[a] : _noDepth atIndex:8];
+        [encoder setTexture:_around[_heldIndex] atIndex:9];
         [encoder setBuffer:_depthCamera offset:0 atIndex:1];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:2];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
@@ -2436,8 +2446,10 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
             [encoder setTexture:_frames[b] atIndex:1];
             [encoder setTexture:_still[_heldIndex] atIndex:2];
             [encoder setTexture:_still[_heldIndex ^ 1] atIndex:3];
+            [encoder setTexture:_held[_heldIndex ^ 1] atIndex:4];
+            [encoder setTexture:_around[_heldIndex ^ 1] atIndex:5];
             [encoder setBytes:&fresh length:sizeof(fresh) atIndex:0];
-            dispatch2D(encoder, _stillCount, _width, _height);
+            dispatch2D(encoder, _stillCount, _held[0].width, _held[0].height);
         }
         if (sharp) {
             _heldIndex ^= 1;
@@ -2454,7 +2466,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:_frames[b] atIndex:1];
         [encoder setTexture:_selected atIndex:2];
         [encoder setTexture:_output atIndex:3];
-        [encoder setTexture:_held[_heldIndex] atIndex:4];
+        [encoder setTexture:_around[_heldIndex] atIndex:4];
         [encoder setTexture:_still[_heldIndex] atIndex:5];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:1];
