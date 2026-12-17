@@ -118,9 +118,12 @@ static VkResult list_extensions(VkPhysicalDevice device, const char *layer, uint
         const VkExtensionProperties *one = i < total ? &all[i] : &guest_extensions[i - total];
         if (i < total && (hidden_extension(one->extensionName) || guest_extension(one->extensionName))) continue;
         if (device && zink && !strcmp(one->extensionName, "VK_EXT_host_image_copy")) continue;
+        // KosmicKrisp has no descriptor buffers: zink fills descriptor sets with templates there, as the host's
+        // depth store prediction follows them (PINGUIN_VK_DRIVER=kosmickrisp, as the phone gives zink).
         if (device && zink && is_kosmickrisp() &&
             (!strcmp(one->extensionName, "VK_EXT_attachment_feedback_loop_layout") ||
-             !strcmp(one->extensionName, "VK_EXT_attachment_feedback_loop_dynamic_state")))
+             !strcmp(one->extensionName, "VK_EXT_attachment_feedback_loop_dynamic_state") ||
+             !strcmp(one->extensionName, "VK_EXT_descriptor_buffer")))
             continue;
         if (device && zink_descriptor_pools && !strcmp(one->extensionName, "VK_KHR_push_descriptor")) continue;
         if (out && written < *count) out[written++] = *one;

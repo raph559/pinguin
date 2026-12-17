@@ -571,6 +571,131 @@ static void rect(float x0, float y0, float x1, float y1, float z) {
     glEnd();
 }
 
+// Depths stored for what comes next, as a renderer keeps them: "stores" draws a shadow map (a depth-only framebuffer),
+// a scene whose depth the next pass samples (colour and depth textures), and a scene whose colour alone is sampled (its
+// depth a renderbuffer no one reads); each cleared at the start of each frame. A last pass samples the shadow map's
+// depth, the scene's depth and the other scene's colour into thirds of a framebuffer, read back at the last frame. The
+// host's store report (tests/test_native_vk.py) counts the two depths sampled as read, and the third, overwritten by
+// the next frame's clear unread, as predicted away once its pass has done so 16 times running.
+static int stores(void *display, XID window) {
+    LOAD(gl, void, glViewport, int, int, int, int);
+    LOAD(gl, void, glClearColor, float, float, float, float);
+    LOAD(gl, void, glClearDepth, double);
+    LOAD(gl, void, glClear, unsigned);
+    LOAD(gl, void, glEnable, unsigned);
+    LOAD(gl, void, glDisable, unsigned);
+    LOAD(gl, void, glDepthFunc, unsigned);
+    LOAD(gl, void, glDepthMask, unsigned char);
+    LOAD(gl, void, glColor3f, float, float, float);
+    LOAD(gl, void, glDrawBuffer, unsigned);
+    LOAD(gl, void, glReadBuffer, unsigned);
+    LOAD(gl, void, glGenTextures, int, unsigned *);
+    LOAD(gl, void, glBindTexture, unsigned, unsigned);
+    LOAD(gl, void, glTexParameteri, unsigned, unsigned, int);
+    LOAD(gl, void, glTexImage2D, unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    LOAD(gl, void, glGenFramebuffers, int, unsigned *);
+    LOAD(gl, void, glBindFramebuffer, unsigned, unsigned);
+    LOAD(gl, void, glFramebufferTexture2D, unsigned, unsigned, unsigned, unsigned, int);
+    LOAD(gl, void, glGenRenderbuffers, int, unsigned *);
+    LOAD(gl, void, glBindRenderbuffer, unsigned, unsigned);
+    LOAD(gl, void, glRenderbufferStorage, unsigned, unsigned, int, int);
+    LOAD(gl, void, glFramebufferRenderbuffer, unsigned, unsigned, unsigned, unsigned);
+    LOAD(gl, unsigned, glCheckFramebufferStatus, unsigned);
+    LOAD(gl, void, glUseProgram, unsigned);
+    LOAD(gl, void, glReadPixels, int, int, int, int, unsigned, unsigned, void *);
+    LOAD(gl, unsigned, glGetError, void);
+    LOAD(gl, void, glXSwapBuffers, void *, XID);
+    const char *sample_source[] = {
+        "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_Vertex.xy * 0.5 + 0.5; gl_Position = gl_Vertex; }",
+        "#version 120\nuniform sampler2D d;\nvarying vec2 uv;\n"
+        "void main() { gl_FragColor = vec4(texture2D(d, uv).rgb, 1.0); }"};
+    unsigned program = use_program(sample_source);
+    enum { texture_2d = 0x0DE1, nearest = 0x2600, side = 256, depth_bit = 0x0100 };
+    // textures: the shadow map's depth, the scene's colour and depth, the other scene's colour; framebuffers: the
+    // shadow map, the scene, the other scene and the output.
+    unsigned textures[5], framebuffers[4], other_depth;
+    glGenTextures(5, textures);
+    for (int i = 0; i < 5; i++) {
+        int depth = i == 0 || i == 2;
+        glBindTexture(texture_2d, textures[i]);
+        glTexParameteri(texture_2d, 0x2801 /* MIN_FILTER */, nearest);
+        glTexParameteri(texture_2d, 0x2800 /* MAG_FILTER */, nearest);
+        if (depth)
+            glTexImage2D(texture_2d, 0, GL_DEPTH_COMPONENT24, side, side, 0, 0x1902 /* DEPTH_COMPONENT */,
+                         0x1405 /* UNSIGNED_INT */, NULL);
+        else
+            glTexImage2D(texture_2d, 0, GL_RGBA8, side, side, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    glBindTexture(texture_2d, 0);
+    glGenFramebuffers(4, framebuffers);
+    glGenRenderbuffers(1, &other_depth);
+    glBindRenderbuffer(GL_RENDERBUFFER, other_depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, side, side);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[0]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, texture_2d, textures[0], 0);
+    glDrawBuffer(0);
+    glReadBuffer(0);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[1]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_2d, textures[1], 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, texture_2d, textures[2], 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[2]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_2d, textures[3], 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, other_depth);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[3]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture_2d, textures[4], 0);
+    for (int i = 0; i < 4; i++) {
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[i]);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            return printf("gldepth: stores: framebuffer %d incomplete\n", i), 2;
+    }
+    // What each third reads: the shadow map's depth 0.6, the scene's 0.3, the other scene's blue.
+    static const struct { int framebuffer; float z, r, g, b; } scenes[3] = {
+        {0, 0.2f, 0, 0, 0}, {1, -0.4f, 0, 1, 0}, {2, 0, 0, 0, 1}};
+    static const int sampled[3] = {0, 2, 3};
+    unsigned char thirds[3][4] = {{0}};
+    for (int frame = 0; frame < 300; frame++) {
+        glUseProgram(0);
+        glBindTexture(texture_2d, 0);
+        glDisable(texture_2d);
+        glViewport(0, 0, side, side);
+        glClearColor(0, 0, 0, 0);
+        glClearDepth(1);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(1);
+        for (int k = 0; k < 3; k++) {
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[scenes[k].framebuffer]);
+            glClear(k ? GL_COLOR_AND_DEPTH_BITS : depth_bit);
+            glColor3f(scenes[k].r, scenes[k].g, scenes[k].b);
+            rect(-1, -1, 1, 1, scenes[k].z);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[3]);
+        glDisable(GL_DEPTH_TEST);
+        glClear(0x4000 /* COLOR_BUFFER_BIT */);
+        glUseProgram(program);
+        for (int k = 0; k < 3; k++) {
+            glBindTexture(texture_2d, textures[sampled[k]]);
+            rect(-1 + k * 2.0f / 3, -1, -1 + (k + 1) * 2.0f / 3, 1, 0);
+        }
+        glUseProgram(0);
+        glBindTexture(texture_2d, 0);
+        if (frame == 299)
+            for (int k = 0; k < 3; k++)
+                glReadPixels(side * (2 * k + 1) / 6, side / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, thirds[k]);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glXSwapBuffers(display, window);
+        usleep(16000);
+    }
+    unsigned error = glGetError();
+    sleep(3);  // a report of the host's comes in between
+    // Depth 0.6 and 0.3 as read (153 and 77 of 255, within 2), the blue scene's colour.
+    int ok = !error && abs(thirds[0][0] - 153) <= 2 && abs(thirds[1][0] - 77) <= 2 && thirds[2][2] == 255 &&
+             thirds[2][0] == 0;
+    printf("gldepth: stores: 300 frames, shadow map read %u, scene depth %u, other scene blue %u red %u, "
+           "error 0x%x%s\n", thirds[0][0], thirds[1][0], thirds[2][2], thirds[2][0], error, ok ? "" : " (wrong)");
+    return ok ? 0 : 1;
+}
+
 // Lights as a deferred renderer draws them, Tomb Raider's way: the scene's depth and stencil first (terrain marked 1,
 // an object in front of part of it marked 2), then for each light a draw that marks in the stencil where the light's
 // volume lies in front of the scene (stencil alone), and a draw that lights what it marked of the terrain from the
@@ -1416,6 +1541,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "splits"))
         return splits(display, window, argc > 2 ? atoi(argv[2]) : 1, order);
     if (argc > 1 && !strcmp(argv[1], "lights")) return lights(display, window, argc > 2 ? argv[2] : "");
+    if (argc > 1 && !strcmp(argv[1], "stores")) return stores(display, window);
     if (argc > 1 && !strcmp(argv[1], "dynamic")) return dynamic();
     if (argc > 1 && !strcmp(argv[1], "exposure")) return exposure(display, window, width, height);
     if (argc > 1 && !strcmp(argv[1], "turn")) return turn(display, window, context, argc > 2 && !strcmp(argv[2], "thread"));

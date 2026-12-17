@@ -703,6 +703,31 @@ class VulkanTests(unittest.TestCase):
                 else:  # kept unpacked: the texture holds other blocks, nothing is read back
                     self.assertFalse(read, read)
 
+    @unittest.skipUnless((ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists(), "no bundled Mesa")
+    def test_depth_stores_are_left_out_only_where_nothing_reads_them(self):
+        # pinguin_vk_store_report (PINGUIN_TEST_VK_CALLS): what each stored depth was used for next, and the depth
+        # store prediction, which leaves out the store of a pass whose depth was overwritten unread 16 times running.
+        # With the extensions the phone gives zink (PINGUIN_VK_DRIVER=kosmickrisp: images in GENERAL, no feedback loop
+        # layout, no descriptor buffers), zink makes a depth readable to shaders with a memory barrier that names no
+        # image: Tomb Raider's sampled depths (shadow maps) were counted as overwritten on iPhone build 371. A depth is
+        # read where the descriptor sets bound for a draw name it. gldepth "stores" samples a shadow map and a scene's
+        # depth in the next pass each frame, and leaves a third depth unread until the next frame clears it: the two
+        # are read and never left out, the third is, and no prediction is wrong. lavapipe keeps an attachment whatever
+        # its store op: the pixels read back check the passes and the sampling, the report what a tiled GPU is told.
+        mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
+        said = self.gldepth(["PINGUIN_VK_DRIVER=kosmickrisp", *mesa], ["stores"], b"gldepth: stores:",
+                            {"PINGUIN_TEST_VK_CALLS": "1"})
+        self.assertRegex(said, r"gldepth: stores: 300 frames, .*error 0x0\n", said[-3000:])
+        self.assertNotIn("(wrong)", said)
+        reports = re.findall(r"stores, Mpx/s, by next use: .*?; depth loaded [\d.]+, read ([\d.]+), overwritten "
+                             r"([\d.]+); prediction ([^,]+), predicted away ([\d.]+), (\d+) wrong", said)
+        print("\n" + "\n".join(line for line in said.splitlines() if "by next use" in line))
+        self.assertGreaterEqual(len(reports), 2, said[-3000:])
+        self.assertEqual({r[2] for r in reports}, {"on"}, reports)
+        self.assertGreater(sum(float(r[0]) for r in reports), 0, reports)  # the shadow map and the scene's depth
+        self.assertGreater(sum(float(r[3]) for r in reports), 0, reports)  # the depth no one reads
+        self.assertEqual(sum(int(r[4]) for r in reports), 0, reports)
+
     def test_occlusion_queries_count_exactly_as_source_reads_them(self):
         # Source's HDR exposure: a query per brightness bucket each frame, reused once its result is read, polled
         # without waiting; counts that change every frame (some 0, two buckets only asking whether anything passed).

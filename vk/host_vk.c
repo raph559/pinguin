@@ -962,16 +962,20 @@ static uint64_t image_of_view(uint64_t view) {
     return 0;
 }
 
-// The depth store prediction (a bench option, pinguin_vk_set_pass_options): a pass, known by its depth image, its depth
-// load and its first colour image, whose stored depth has been overwritten unused PREDICT_AFTER times running stores
-// it no more. The first time its depth is used after all, the pass never predicts again; the frame drawn then had a
-// wrong depth buffer. It only measures what dropping the stores would save: it is on every other 10 s store report
-// window (predict_active), so one session compares the GPU's time with and without, heat alike.
+// The depth store prediction: a pass, known by its depth image, its depth load and its first colour image, whose stored
+// depth has been overwritten unused PREDICT_AFTER times running stores it no more. Loaded, sampled (the descriptor sets
+// of a draw, below), copied or shown counts as used: the first time a depth predicted away is used after all, the pass
+// never predicts again, and the frame drawn then had a wrong depth buffer. On by default; the bench's option
+// (pinguin_vk_set_pass_options) turns it on and off by turns of 10 s report windows, so that one session compares the
+// GPU's time with and without, heat alike.
 #define KEY_SLOTS 256
 #define PREDICT_AFTER 16
 #define BANNED (-1)
 static struct { uint64_t depth, colour; uint32_t load; int32_t overwritten; } keys[KEY_SLOTS];
-static int predict_depth, predict_active;
+// predict_depth: the bench's on and off by turns; predict_active: on, unless PINGUIN_VK_KEEP_DEPTH_STORES is set.
+static int predict_depth, predict_active = 1;
+static _Atomic uint64_t depth_stores;  // depth stores made pending so far (attach): reads to settle since
+static int sampling_unknown;           // a depth sampled where descriptors are not followed: no prediction
 
 static int key_of(uint64_t depth, uint64_t colour, uint32_t load) {
     uint32_t i = slot_of(depth ^ (colour * 31) ^ load, 8);
@@ -1045,6 +1049,7 @@ static struct image_state *attach(const struct rendering_info *info, const struc
     if (a->store == STORE_OP_STORE) {
         image->pending = 1 + kind;
         image->area = (uint64_t)info->width * info->height;
+        if (kind == DEPTH) atomic_fetch_add_explicit(&depth_stores, 1, memory_order_relaxed);
     }
     return image;
 }
@@ -1274,7 +1279,10 @@ static void dump_note_draw(void *cb, uint32_t draws);
 static void scene_depth_drawn(void *cb, uint32_t draws);
 
 // A draw command recorded into cb, holding `draws` draws (a multi-draw's count; an indirect draw's most).
+static void sampled_by(void *cb, int point);
+
 static void depth_drawn(void *cb, uint32_t draws) {
+    sampled_by(cb, 0);
     dump_note_draw(cb, draws);
     scene_depth_drawn(cb, draws);
     struct depth_track *d = depth_of(cb);
@@ -2051,8 +2059,9 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
                 depth->store = STORE_OP_STORE;
                 copy->depth = depth;
                 out = copy;
-            } else if (predict_active && key >= 0 && image->pending && shared_stencil &&
-                       keys[key].overwritten >= PREDICT_AFTER) {
+            } else if (predict_active && !sampling_unknown && key >= 0 && image->pending && shared_stencil &&
+                       keys[key].overwritten >= PREDICT_AFTER &&
+                       !((image->usage & 0x01u) && __atomic_load_n(&want_depth, __ATOMIC_RELAXED))) {
                 *copy = *info;
                 *depth = *info->depth;
                 depth->store = STORE_OP_DONT_CARE;
@@ -2160,6 +2169,363 @@ static uint64_t field_at(const void *base, size_t offset, size_t size) {
     uint64_t value = 0;
     memcpy(&value, (const uint8_t *)base + offset, size);
     return value;
+}
+
+// ---- Depth images that shaders sample: a stored depth's "read" (pinguin_vk_store_report) ----
+// zink makes a depth readable to its shaders with a barrier. On the phone it is a memory barrier, which names no image
+// (KosmicKrisp keeps images in GENERAL and offers no feedback loop layout): a depth sampled after its store was counted
+// as overwritten when the next frame cleared it, Tomb Raider's shadow maps on iPhone build 371 among them. A draw or a
+// dispatch reads what the descriptor sets bound for it name instead. zink fills its sets with update templates, which
+// keep where their image descriptors lie (templates); sets keep the depth images they name (sets); each command buffer
+// keeps the sets bound at each index, and the depth images they name together (set_binds), which its draws settle as
+// read. What cannot be followed (a template or set beyond its table, a push descriptor or descriptor buffer, an index
+// past BIND_SETS) stops the depth store prediction for the session (sampling_unknown). Under pass_lock, apart from the
+// draws' first look.
+static int image_descriptor(uint32_t type) { return type == 1 || type == 2 || type == 3 || type == 10; }
+
+#define TEMPLATE_BITS 10
+#define TEMPLATE_SLOTS (1u << TEMPLATE_BITS)
+#define TEMPLATE_ENTRIES 16
+static struct {
+    uint64_t handle;
+    uint32_t entries;
+    struct { uint32_t count, offset, stride; } at[TEMPLATE_ENTRIES];  // image descriptors (VkDescriptorImageInfo)
+} templates[TEMPLATE_SLOTS];
+
+#define SET_BITS 13
+#define SET_DEPTHS 8
+struct set_names { uint64_t set, depth[SET_DEPTHS]; uint32_t count; };
+static struct set_names sets[1u << SET_BITS];
+
+#define BIND_SLOTS 256
+#define BIND_SETS 8
+static struct set_binds {
+    _Atomic(void *) cb;
+    uint64_t bound[2][BIND_SETS];   // graphics, compute
+    uint64_t depth[2][SET_DEPTHS];  // the depth images they name together
+    _Atomic uint32_t count[2];
+    _Atomic uint64_t settled;       // depth_stores when its draws last settled them
+} set_binds[BIND_SLOTS];
+
+static int template_slot(uint64_t handle, int add) {
+    uint32_t i = slot_of(handle, TEMPLATE_BITS);
+    for (int n = 0; handle && n < 64; n++, i = (i + 1) & (TEMPLATE_SLOTS - 1)) {
+        if (templates[i].handle == handle) return (int)i;
+        if (!templates[i].handle) {
+            if (!add) return -1;
+            templates[i].handle = handle, templates[i].entries = 0;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static struct set_names *set_entry(uint64_t set, int add) {
+    uint32_t mask = (1u << SET_BITS) - 1, i = slot_of(set, SET_BITS);
+    for (int n = 0; set && n < 64; n++, i = (i + 1) & mask) {
+        if (sets[i].set == set) return &sets[i];
+        if (!sets[i].set) {
+            if (!add) return NULL;
+            sets[i].set = set, sets[i].count = 0;
+            return &sets[i];
+        }
+    }
+    return NULL;
+}
+
+static void add_depth(uint64_t *list, uint32_t *count, uint64_t image) {
+    for (uint32_t i = 0; i < *count; i++)
+        if (list[i] == image) return;
+    if (*count < SET_DEPTHS) list[(*count)++] = image;
+    else sampling_unknown = 1;
+}
+
+// The depth image a VkDescriptorImageInfo names (its view at 8), added to list.
+static void add_named_depth(const uint8_t *image_info, uint64_t *list, uint32_t *count) {
+    struct image_state *image = image_entry(image_of_view(field_at(image_info, 8, 8)), 0);
+    if (image && is_depth_format(image->format)) add_depth(list, count, image->image);
+}
+
+// What `set` names is now `list` (replace), or adds `list` (a partial update).
+static void set_names_locked(uint64_t set, const uint64_t *list, uint32_t count, int replace) {
+    struct set_names *s = set_entry(set, count != 0);
+    if (!s) {
+        if (count) sampling_unknown = 1;
+        return;
+    }
+    if (replace) s->count = 0;
+    for (uint32_t i = 0; i < count; i++) add_depth(s->depth, &s->count, list[i]);
+}
+
+// The depth images a template's image descriptors in `data` name.
+static void template_names_locked(uint64_t handle, const uint8_t *data, uint64_t *list, uint32_t *count) {
+    int t = template_slot(handle, 0);
+    for (uint32_t e = 0; t >= 0 && data && e < templates[t].entries; e++)
+        for (uint32_t k = 0; k < templates[t].at[e].count; k++)
+            add_named_depth(data + templates[t].at[e].offset + (size_t)k * templates[t].at[e].stride, list, count);
+}
+
+// The depth images the image descriptors of VkWriteDescriptorSet `w` name.
+static void write_names_locked(const uint8_t *w, uint64_t *list, uint32_t *count) {
+    if (!image_descriptor((uint32_t)field_at(w, 36, 4))) return;
+    const uint8_t *infos = (const uint8_t *)(uintptr_t)field_at(w, 40, 8);
+    for (uint32_t k = 0; infos && k < (uint32_t)field_at(w, 32, 4); k++) add_named_depth(infos + k * 24, list, count);
+}
+
+static struct set_binds *binds_of(void *cb, int add) {
+    uint32_t i = slot_of((uint64_t)(uintptr_t)cb, 8);
+    for (int n = 0; cb && n < BIND_SLOTS; n++, i = (i + 1) & (BIND_SLOTS - 1)) {
+        void *at = atomic_load_explicit(&set_binds[i].cb, memory_order_acquire);
+        if (at == cb) return &set_binds[i];
+        if (!at) {
+            if (!add) return NULL;
+            memset(set_binds[i].bound, 0, sizeof(set_binds[i].bound));
+            atomic_store_explicit(&set_binds[i].count[0], 0, memory_order_relaxed);
+            atomic_store_explicit(&set_binds[i].count[1], 0, memory_order_relaxed);
+            atomic_store_explicit(&set_binds[i].settled, 0, memory_order_relaxed);
+            atomic_store_explicit(&set_binds[i].cb, cb, memory_order_release);
+            return &set_binds[i];
+        }
+    }
+    return NULL;
+}
+
+static void unbind_sets_locked(void *cb) {
+    struct set_binds *b = binds_of(cb, 0);
+    if (!b) return;
+    memset(b->bound, 0, sizeof(b->bound));
+    atomic_store_explicit(&b->count[0], 0, memory_order_relaxed);
+    atomic_store_explicit(&b->count[1], 0, memory_order_relaxed);
+}
+
+// Sets bound at `first` on (graphics 0, compute 1): what the sets bound there now name together.
+static void bind_sets(void *cb, int point, uint32_t first, uint32_t count, const uint64_t *handles) {
+    pthread_mutex_lock(&pass_lock);
+    struct set_binds *b = binds_of(cb, 1);
+    if (!b) sampling_unknown = 1;
+    for (uint32_t i = 0; b && handles && i < count; i++) {
+        if (first + i < BIND_SETS) b->bound[point][first + i] = handles[i];
+        else if (set_entry(handles[i], 0)) sampling_unknown = 1;
+    }
+    if (b) {
+        uint64_t list[SET_DEPTHS];
+        uint32_t named = 0;
+        for (uint32_t i = 0; i < BIND_SETS; i++) {
+            const struct set_names *s = set_entry(b->bound[point][i], 0);
+            for (uint32_t k = 0; s && k < s->count; k++) add_depth(list, &named, s->depth[k]);
+        }
+        memcpy(b->depth[point], list, named * sizeof(*list));
+        atomic_store_explicit(&b->count[point], named, memory_order_release);
+        atomic_store_explicit(&b->settled, 0, memory_order_relaxed);
+    }
+    pthread_mutex_unlock(&pass_lock);
+}
+
+// A draw (point 0) or dispatch (1) on cb: the depth images its sets name are read, if stored since it last looked.
+static void sampled_by(void *cb, int point) {
+    struct set_binds *b = binds_of(cb, 0);
+    if (!b || !atomic_load_explicit(&b->count[point], memory_order_acquire)) return;
+    uint64_t stores = atomic_load_explicit(&depth_stores, memory_order_relaxed);
+    if (atomic_load_explicit(&b->settled, memory_order_relaxed) == stores) return;
+    pthread_mutex_lock(&pass_lock);
+    for (uint32_t i = 0; i < atomic_load_explicit(&b->count[point], memory_order_relaxed); i++)
+        settle(image_entry(b->depth[point][i], 0), USE_READ);
+    atomic_store_explicit(&b->settled, stores, memory_order_relaxed);
+    pthread_mutex_unlock(&pass_lock);
+}
+
+typedef int (*template_function)(void *, const void *, const void *, uint64_t *);
+typedef void (*update_template_function)(void *, uint64_t, uint64_t, const void *);
+typedef void (*update_sets_function)(void *, uint32_t, const void *, uint32_t, const void *);
+typedef void (*bind_sets_function)(void *, uint32_t, uint64_t, uint32_t, uint32_t, const uint64_t *, uint32_t,
+                                   const uint32_t *);
+typedef void (*bind_sets2_function)(void *, const void *);
+typedef void (*push_set_function)(void *, uint32_t, uint64_t, uint32_t, uint32_t, const void *);
+typedef void (*push_template_function)(void *, uint64_t, uint64_t, uint32_t, const void *);
+typedef void (*push_info_function)(void *, const void *);
+typedef void (*bind_buffers_function)(void *, uint32_t, const void *);
+static template_function create_template, create_template_khr;
+static update_template_function update_with_template, update_with_template_khr;
+static update_sets_function update_sets;
+static bind_sets_function bind_descriptor_sets;
+static bind_sets2_function bind_descriptor_sets2, bind_descriptor_sets2_khr;
+static push_set_function push_set, push_set_khr;
+static push_template_function push_template, push_template_khr;
+static push_info_function push_set2, push_set2_khr, push_template2, push_template2_khr;
+static bind_buffers_function bind_descriptor_buffers;
+
+// VkDescriptorUpdateTemplateCreateInfo: its entries' count at 20 and array at 24; VkDescriptorUpdateTemplateEntry
+// (32 bytes): descriptorCount at 8, descriptorType at 12, offset at 16, stride at 24.
+static int created_template(int result, const void *info, uint64_t *out) {
+    if (result || !info || !out) return result;
+    const uint8_t *entries = (const uint8_t *)(uintptr_t)field_at(info, 24, 8);
+    uint32_t count = entries ? (uint32_t)field_at(info, 20, 4) : 0, images = 0;
+    for (uint32_t e = 0; e < count; e++) images += image_descriptor((uint32_t)field_at(entries + e * 32, 12, 4));
+    pthread_mutex_lock(&pass_lock);
+    // Kept only with image descriptors; a handle made again forgets what it was.
+    int t = template_slot(*out, images != 0);
+    if (t >= 0) templates[t].entries = 0;
+    else if (images) sampling_unknown = 1;
+    for (uint32_t e = 0; t >= 0 && e < count; e++) {
+        const uint8_t *entry = entries + e * 32;
+        if (!image_descriptor((uint32_t)field_at(entry, 12, 4))) continue;
+        uint64_t offset = field_at(entry, 16, 8), stride = field_at(entry, 24, 8);
+        if (templates[t].entries == TEMPLATE_ENTRIES || offset > UINT32_MAX || stride > UINT32_MAX) {
+            sampling_unknown = 1;
+            break;
+        }
+        templates[t].at[templates[t].entries].count = (uint32_t)field_at(entry, 8, 4);
+        templates[t].at[templates[t].entries].offset = (uint32_t)offset;
+        templates[t].at[templates[t].entries++].stride = (uint32_t)stride;
+    }
+    pthread_mutex_unlock(&pass_lock);
+    return result;
+}
+
+static int host_create_template(void *device, const void *info, const void *allocator, uint64_t *out) {
+    return created_template(create_template(device, info, allocator, out), info, out);
+}
+
+static int host_create_template_khr(void *device, const void *info, const void *allocator, uint64_t *out) {
+    return created_template(create_template_khr(device, info, allocator, out), info, out);
+}
+
+static void updated_with_template(uint64_t set, uint64_t handle, const void *data) {
+    pthread_mutex_lock(&pass_lock);
+    uint64_t list[SET_DEPTHS];
+    uint32_t count = 0;
+    template_names_locked(handle, data, list, &count);
+    set_names_locked(set, list, count, 1);
+    pthread_mutex_unlock(&pass_lock);
+}
+
+static void host_update_with_template(void *device, uint64_t set, uint64_t handle, const void *data) {
+    updated_with_template(set, handle, data);
+    update_with_template(device, set, handle, data);
+}
+
+static void host_update_with_template_khr(void *device, uint64_t set, uint64_t handle, const void *data) {
+    updated_with_template(set, handle, data);
+    update_with_template_khr(device, set, handle, data);
+}
+
+// VkWriteDescriptorSet (64 bytes): dstSet at 16; VkCopyDescriptorSet (56 bytes): srcSet at 16, dstSet at 32.
+static void host_update_sets(void *device, uint32_t write_count, const void *writes, uint32_t copy_count,
+                             const void *copies) {
+    pthread_mutex_lock(&pass_lock);
+    for (uint32_t i = 0; writes && i < write_count; i++) {
+        const uint8_t *w = (const uint8_t *)writes + i * 64;
+        uint64_t list[SET_DEPTHS];
+        uint32_t count = 0;
+        write_names_locked(w, list, &count);
+        set_names_locked(field_at(w, 16, 8), list, count, 0);
+    }
+    for (uint32_t i = 0; copies && i < copy_count; i++) {
+        const uint8_t *c = (const uint8_t *)copies + i * 56;
+        const struct set_names *from = set_entry(field_at(c, 16, 8), 0);
+        if (from) set_names_locked(field_at(c, 32, 8), from->depth, from->count, 0);
+    }
+    pthread_mutex_unlock(&pass_lock);
+    update_sets(device, write_count, writes, copy_count, copies);
+}
+
+static void host_bind_descriptor_sets(void *cb, uint32_t point, uint64_t layout, uint32_t first, uint32_t count,
+                                      const uint64_t *handles, uint32_t dynamic_count, const uint32_t *dynamic) {
+    if (point <= 1) bind_sets(cb, (int)point, first, count, handles);
+    bind_descriptor_sets(cb, point, layout, first, count, handles, dynamic_count, dynamic);
+}
+
+// VkBindDescriptorSetsInfo: stageFlags at 16, firstSet at 32, descriptorSetCount at 36, pDescriptorSets at 40.
+static void bound_sets2(void *cb, const void *info) {
+    if (!info) return;
+    uint32_t stages = (uint32_t)field_at(info, 16, 4), first = (uint32_t)field_at(info, 32, 4);
+    uint32_t count = (uint32_t)field_at(info, 36, 4);
+    const uint64_t *handles = (const uint64_t *)(uintptr_t)field_at(info, 40, 8);
+    if (stages & 0x1Fu) bind_sets(cb, 0, first, count, handles);  // vertex to fragment stages
+    if (stages & 0x20u) bind_sets(cb, 1, first, count, handles);  // compute
+}
+
+static void host_bind_descriptor_sets2(void *cb, const void *info) {
+    bound_sets2(cb, info);
+    bind_descriptor_sets2(cb, info);
+}
+
+static void host_bind_descriptor_sets2_khr(void *cb, const void *info) {
+    bound_sets2(cb, info);
+    bind_descriptor_sets2_khr(cb, info);
+}
+
+// Push descriptors stay bound like a set: one that names a depth image is not followed.
+static void pushed(int names_depth) {
+    if (!names_depth) return;
+    pthread_mutex_lock(&pass_lock);
+    sampling_unknown = 1;
+    pthread_mutex_unlock(&pass_lock);
+}
+
+static int writes_name_depth(uint32_t count, const void *writes) {
+    pthread_mutex_lock(&pass_lock);
+    uint64_t list[SET_DEPTHS];
+    uint32_t named = 0;
+    for (uint32_t i = 0; writes && i < count; i++) write_names_locked((const uint8_t *)writes + i * 64, list, &named);
+    pthread_mutex_unlock(&pass_lock);
+    return named != 0;
+}
+
+static int template_names_depth(uint64_t handle, const void *data) {
+    pthread_mutex_lock(&pass_lock);
+    uint64_t list[SET_DEPTHS];
+    uint32_t named = 0;
+    template_names_locked(handle, data, list, &named);
+    pthread_mutex_unlock(&pass_lock);
+    return named != 0;
+}
+
+static void host_push_set(void *cb, uint32_t point, uint64_t layout, uint32_t set, uint32_t count, const void *writes) {
+    pushed(writes_name_depth(count, writes));
+    push_set(cb, point, layout, set, count, writes);
+}
+
+static void host_push_set_khr(void *cb, uint32_t point, uint64_t layout, uint32_t set, uint32_t count,
+                              const void *writes) {
+    pushed(writes_name_depth(count, writes));
+    push_set_khr(cb, point, layout, set, count, writes);
+}
+
+static void host_push_template(void *cb, uint64_t handle, uint64_t layout, uint32_t set, const void *data) {
+    pushed(template_names_depth(handle, data));
+    push_template(cb, handle, layout, set, data);
+}
+
+static void host_push_template_khr(void *cb, uint64_t handle, uint64_t layout, uint32_t set, const void *data) {
+    pushed(template_names_depth(handle, data));
+    push_template_khr(cb, handle, layout, set, data);
+}
+
+// The VkPushDescriptorSetInfo and VkPushDescriptorSetWithTemplateInfo forms, and descriptor buffers: not followed.
+static void host_push_set2(void *cb, const void *info) {
+    pushed(1);
+    push_set2(cb, info);
+}
+
+static void host_push_set2_khr(void *cb, const void *info) {
+    pushed(1);
+    push_set2_khr(cb, info);
+}
+
+static void host_push_template2(void *cb, const void *info) {
+    pushed(1);
+    push_template2(cb, info);
+}
+
+static void host_push_template2_khr(void *cb, const void *info) {
+    pushed(1);
+    push_template2_khr(cb, info);
+}
+
+static void host_bind_descriptor_buffers(void *cb, uint32_t count, const void *infos) {
+    pushed(1);
+    bind_descriptor_buffers(cb, count, infos);
 }
 
 static void host_pipeline_barrier(void *cb, uint32_t src, uint32_t dst, uint32_t flags, uint32_t memory_count,
@@ -2376,11 +2742,13 @@ static void host_reset_query_pool(void *cb, uint64_t pool, uint32_t first, uint3
 }
 
 static void host_dispatch(void *cb, uint32_t x, uint32_t y, uint32_t z) {
+    sampled_by(cb, 1);
     note_between(cb, BETWEEN_COMPUTE);
     dispatch(cb, x, y, z);
 }
 
 static void host_dispatch_indirect(void *cb, uint64_t buffer, uint64_t offset) {
+    sampled_by(cb, 1);
     note_between(cb, BETWEEN_COMPUTE);
     dispatch_indirect(cb, buffer, offset);
 }
@@ -2641,6 +3009,7 @@ static int host_begin_command_buffer(void *cb, const void *info) {
     pthread_mutex_lock(&pass_lock);
     struct drawing *d = drawing_of(cb);
     d->count = 0, d->viewport = 0;
+    unbind_sets_locked(cb);
     pthread_mutex_unlock(&pass_lock);
     note_between(cb, BETWEEN_NEW_CB);
     return begin_command_buffer(cb, info);
@@ -3466,6 +3835,25 @@ static void *gated(const char *name, void *function) {
     WRAP("vkBindImageMemory2", bind_image_memory2, bind_image2_function, host_bind_image_memory2);
     WRAP("vkBindImageMemory2KHR", bind_image_memory2_khr, bind_image2_function, host_bind_image_memory2_khr);
     WRAP("vkCreateImageView", create_image_view, create_function, host_create_image_view);
+    WRAP("vkCreateDescriptorUpdateTemplate", create_template, template_function, host_create_template);
+    WRAP("vkCreateDescriptorUpdateTemplateKHR", create_template_khr, template_function, host_create_template_khr);
+    WRAP("vkUpdateDescriptorSetWithTemplate", update_with_template, update_template_function,
+         host_update_with_template);
+    WRAP("vkUpdateDescriptorSetWithTemplateKHR", update_with_template_khr, update_template_function,
+         host_update_with_template_khr);
+    WRAP("vkUpdateDescriptorSets", update_sets, update_sets_function, host_update_sets);
+    WRAP("vkCmdBindDescriptorSets", bind_descriptor_sets, bind_sets_function, host_bind_descriptor_sets);
+    WRAP("vkCmdBindDescriptorSets2", bind_descriptor_sets2, bind_sets2_function, host_bind_descriptor_sets2);
+    WRAP("vkCmdBindDescriptorSets2KHR", bind_descriptor_sets2_khr, bind_sets2_function, host_bind_descriptor_sets2_khr);
+    WRAP("vkCmdPushDescriptorSet", push_set, push_set_function, host_push_set);
+    WRAP("vkCmdPushDescriptorSetKHR", push_set_khr, push_set_function, host_push_set_khr);
+    WRAP("vkCmdPushDescriptorSetWithTemplate", push_template, push_template_function, host_push_template);
+    WRAP("vkCmdPushDescriptorSetWithTemplateKHR", push_template_khr, push_template_function, host_push_template_khr);
+    WRAP("vkCmdPushDescriptorSet2", push_set2, push_info_function, host_push_set2);
+    WRAP("vkCmdPushDescriptorSet2KHR", push_set2_khr, push_info_function, host_push_set2_khr);
+    WRAP("vkCmdPushDescriptorSetWithTemplate2", push_template2, push_info_function, host_push_template2);
+    WRAP("vkCmdPushDescriptorSetWithTemplate2KHR", push_template2_khr, push_info_function, host_push_template2_khr);
+    WRAP("vkCmdBindDescriptorBuffersEXT", bind_descriptor_buffers, bind_buffers_function, host_bind_descriptor_buffers);
     if (hide_bc() || astc_blocks()) {
         WRAP("vkGetPhysicalDeviceFeatures", get_features, features_function, host_get_features);
         WRAP("vkGetPhysicalDeviceFeatures2", get_features2, features_function, host_get_features2);
@@ -3493,7 +3881,7 @@ void pinguin_vk_set_pass_options(int trace_passes, int predict_depth_stores) {
     trace_recording = 0;
     trace_used = trace_shown = trace_reports = 0;
     predict_depth = predict_depth_stores;
-    predict_active = 0;
+    predict_active = !getenv("PINGUIN_VK_KEEP_DEPTH_STORES");
     memset(keys, 0, sizeof(keys));
     memset(&store_uses, 0, sizeof(store_uses));
     pthread_mutex_unlock(&pass_lock);
@@ -3506,7 +3894,7 @@ void pinguin_vk_store_report(char *out, size_t cap, double seconds) {
     typeof(store_uses) u = store_uses;
     memset(&store_uses, 0, sizeof(store_uses));
     trace_reports++;
-    int predicted = predict_active;
+    int predicted = predict_active, unknown = sampling_unknown;
     if (predict_depth) predict_active = trace_reports % 2;
     if (trace_armed && (trace_reports == 7 || trace_reports == 11) && !trace_recording && trace_shown >= trace_used)
         trace_used = trace_shown = 0, trace_recording = 1;
@@ -3518,7 +3906,8 @@ void pinguin_vk_store_report(char *out, size_t cap, double seconds) {
              u.area[COLOUR][USE_LOAD] / s, u.area[COLOUR][USE_READ] / s, u.area[COLOUR][USE_PRESENT] / s,
              u.area[COLOUR][USE_OVERWRITE] / s, u.area[DEPTH][USE_LOAD] / s,
              (u.area[DEPTH][USE_READ] + u.area[DEPTH][USE_PRESENT]) / s, u.area[DEPTH][USE_OVERWRITE] / s,
-             !predict_depth ? "unused" : predicted ? "on" : "off", u.dropped / s, (unsigned long long)u.wrong,
+             unknown ? "stopped (descriptors not followed)" : predicted ? "on" : "off", u.dropped / s,
+             (unsigned long long)u.wrong,
              (unsigned long long)untracked);
 }
 

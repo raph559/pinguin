@@ -142,7 +142,8 @@ static void *report_threads(void *unused) {
     return NULL;
 }
 
-// PINGUIN_TEST_VK_CALLS=1: the app's per-second Vulkan report (pinguin_vk_call_report) every 2 s, for the tests.
+// PINGUIN_TEST_VK_CALLS=1: the app's per-second Vulkan report (pinguin_vk_call_report), the split report and the
+// store report every 2 s, for the tests.
 static void *report_vk_calls(void *unused) {
     (void)unused;
     for (;;) {
@@ -152,6 +153,8 @@ static void *report_vk_calls(void *unused) {
         pinguin_vk_call_report(line, sizeof(line), 2);
         if (line[0]) fprintf(stderr, "PINGUIN vulkan: %s\n", line);
         pinguin_vk_split_report(line, sizeof(line), 2);
+        if (line[0]) fprintf(stderr, "PINGUIN vulkan: %s\n", line);
+        pinguin_vk_store_report(line, sizeof(line), 2);
         if (line[0]) fprintf(stderr, "PINGUIN vulkan: %s\n", line);
         pinguin_vk_memory_report(line, sizeof(line));
         if (line[0] && getenv("PINGUIN_VK_STATS")) fprintf(stderr, "PINGUIN %s\n", line);
