@@ -1,10 +1,19 @@
 {
  "light 0": {
+  "ball": {
+   "all": 0.23,
+   "edges": 22.0,
+   "hud": 0.0,
+   "moving": 48.28,
+   "overlay": 0.0,
+   "uncovered": 15.17
+  },
   "crossing": {
    "all": 0.81,
    "edges": 11.43,
    "foliage": 10.99,
    "hud": 0.0,
+   "moving": 9.83,
    "overlay": 1.41,
    "uncovered": 7.27
   },
@@ -14,6 +23,7 @@
    "far": 15.74,
    "foliage": 42.89,
    "hud": 0.0,
+   "moving": 42.89,
    "overlay": 7.7,
    "uncovered": 14.93
   },
@@ -22,6 +32,7 @@
    "edges": 9.15,
    "foliage": 10.5,
    "hud": 0.0,
+   "moving": 10.5,
    "overlay": 1.34,
    "uncovered": 5.96
   },
@@ -29,6 +40,7 @@
    "all": 3.7,
    "foliage": 21.87,
    "hud": 0.0,
+   "moving": 21.87,
    "overlay": 11.17,
    "uncovered": 11.3
   },
@@ -36,6 +48,7 @@
    "all": 0.27,
    "edges": 59.09,
    "hud": 0.0,
+   "moving": 138.78,
    "overlay": 0.0,
    "uncovered": 11.53
   },
@@ -43,6 +56,7 @@
    "all": 1.17,
    "edges": 7.87,
    "foliage": 9.49,
+   "moving": 9.49,
    "uncovered": 4.91
   },
   "torch": {
@@ -62,11 +76,20 @@
   }
  },
  "light 1": {
+  "ball": {
+   "all": 0.23,
+   "edges": 22.0,
+   "hud": 0.0,
+   "moving": 48.28,
+   "overlay": 0.0,
+   "uncovered": 15.16
+  },
   "crossing": {
    "all": 0.83,
    "edges": 11.64,
    "foliage": 11.61,
    "hud": 0.0,
+   "moving": 10.34,
    "overlay": 1.41,
    "uncovered": 7.58
   },
@@ -76,6 +99,7 @@
    "far": 15.18,
    "foliage": 45.19,
    "hud": 0.0,
+   "moving": 45.19,
    "overlay": 7.63,
    "uncovered": 14.24
   },
@@ -84,6 +108,7 @@
    "edges": 8.66,
    "foliage": 9.94,
    "hud": 0.0,
+   "moving": 9.94,
    "overlay": 1.42,
    "uncovered": 5.19
   },
@@ -91,6 +116,7 @@
    "all": 3.12,
    "foliage": 20.64,
    "hud": 0.0,
+   "moving": 20.64,
    "overlay": 12.0,
    "uncovered": 8.32
   },
@@ -98,6 +124,7 @@
    "all": 0.27,
    "edges": 59.09,
    "hud": 0.0,
+   "moving": 138.78,
    "overlay": 0.0,
    "uncovered": 11.53
   },
@@ -105,6 +132,7 @@
    "all": 1.0,
    "edges": 7.65,
    "foliage": 9.26,
+   "moving": 9.26,
    "uncovered": 4.75
   },
   "torch": {
@@ -124,11 +152,20 @@
   }
  },
  "light 1 no depth": {
+  "ball": {
+   "all": 0.23,
+   "edges": 22.0,
+   "hud": 0.0,
+   "moving": 48.28,
+   "overlay": 0.0,
+   "uncovered": 15.17
+  },
   "crossing": {
    "all": 0.81,
    "edges": 11.43,
    "foliage": 10.99,
    "hud": 0.0,
+   "moving": 9.83,
    "overlay": 1.41,
    "uncovered": 7.27
   },
@@ -138,6 +175,7 @@
    "far": 15.74,
    "foliage": 42.89,
    "hud": 0.0,
+   "moving": 42.89,
    "overlay": 7.7,
    "uncovered": 14.93
   },
@@ -146,6 +184,7 @@
    "edges": 9.15,
    "foliage": 10.5,
    "hud": 0.0,
+   "moving": 10.5,
    "overlay": 1.34,
    "uncovered": 5.96
   },
@@ -153,6 +192,7 @@
    "all": 3.7,
    "foliage": 21.87,
    "hud": 0.0,
+   "moving": 21.87,
    "overlay": 11.17,
    "uncovered": 11.3
   },
@@ -160,6 +200,7 @@
    "all": 0.27,
    "edges": 59.09,
    "hud": 0.0,
+   "moving": 138.78,
    "overlay": 0.0,
    "uncovered": 11.53
   },
@@ -167,6 +208,7 @@
    "all": 1.17,
    "edges": 7.87,
    "foliage": 9.49,
+   "moving": 9.49,
    "uncovered": 4.91
   },
   "torch": {

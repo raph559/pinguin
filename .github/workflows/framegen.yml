@@ -1,0 +1,53 @@
+# The frame generation bench and its tests (tests/test_framegen_cpu.py: tools/framegen's fgcpu against
+# tests/fixtures/framegen_bench.json) on a GitHub runner, never on a developer's PC. On a push to a research branch that
+# touches frame generation, or by hand. A lab branch (never merged) may hold lab/run.sh, run in place of the tests: its
+# output is kept with theirs.
+name: Frame generation
+
+on:
+  push:
+    branches: ['research/**']
+    paths:
+      - 'ios/Engine/FrameGen.m'
+      - 'tools/framegen/**'
+      - 'tests/test_framegen_cpu.py'
+      - 'tests/fixtures/framegen_bench.json'
+      - 'lab/**'
+      - '.github/workflows/framegen.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: bench and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      FGCPU_THREADS: 4
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
+
+      - name: test_framegen_cpu
+        if: hashFiles('lab/run.sh') == ''
+        run: |
+          set -o pipefail
+          mkdir -p out
+          python3 tests/test_framegen_cpu.py -v 2>&1 | tee out/framegen-tests.log
+
+      - name: Lab runs
+        if: hashFiles('lab/run.sh') != ''
+        run: |
+          set -o pipefail
+          mkdir -p out
+          bash lab/run.sh out 2>&1 | tee out/lab.log
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: framegen
+          path: out/

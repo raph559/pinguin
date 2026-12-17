@@ -574,10 +574,12 @@ static Texture textureOf(const bench::Frame &f) {
 }
 
 // Where the bench measures: each pixel of the true frame in any of these.
-enum Area { RAll, REdges, RUncovered, RFoliage, RFar, RHud, ROverlay, RFlame, Regions };
+enum Area { RAll, REdges, RUncovered, RFoliage, RFar, RHud, ROverlay, RFlame, RMoving, Regions };
 // far: moved more than 256 pixels between the two frames (the wide search's reach); hud: drawn over the scene as it is
-// (text, a bar, a crosshair); overlay: over it, but see-through (a map, shadows and outlines).
-static const char *const RegionNames[Regions] = {"all", "edges", "uncovered", "foliage", "far", "hud", "overlay", "flame"};
+// (text, a bar, a crosshair); overlay: over it, but see-through (a map, shadows and outlines); moving: what moves by
+// itself (someone crossing, a ball, sparks), which a made frame can leave out.
+static const char *const RegionNames[Regions] = {"all",     "edges", "uncovered", "foliage", "far",
+                                                 "hud",     "overlay", "flame",   "moving"};
 
 struct Score {
     // The made frame's error, and for comparison repeating the later frame, blending the two, and the frame made from
@@ -605,19 +607,21 @@ struct Score {
 };
 
 // The regions each pixel of the true frame `mid` is in (bit r for Region r).
-static std::vector<uint8_t> regionsOf(const bench::Frame &mid, const bench::Truth &t) {
+static std::vector<uint16_t> regionsOf(const bench::Frame &mid, const bench::Truth &t) {
     int w = mid.w, h = mid.h;
-    std::vector<uint8_t> in(size_t(w) * h, 0);
+    std::vector<uint16_t> in(size_t(w) * h, 0);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             size_t i = size_t(y) * w + x;
-            uint8_t fl = mid.flags[i], bits = 1 << RAll;
+            uint8_t fl = mid.flags[i];
+            uint16_t bits = 1 << RAll;
             if (fl & (bench::HudOpaque | bench::HudTranslucent)) {
                 in[i] = bits | 1 << (fl & bench::HudOpaque ? RHud : ROverlay);
                 continue;
             }
             if (fl & bench::Effect) bits |= 1 << RFlame;
             if (fl & bench::Foliage) bits |= 1 << RFoliage;
+            if (fl & bench::Moving) bits |= 1 << RMoving;
             if (t.seen[i] != 3) bits |= 1 << RUncovered;
             if (std::hypot(t.cx[i] - t.ax[i], t.cy[i] - t.ay[i]) > 256.0f) bits |= 1 << RFar;
             // Within 2 pixels of something else that moves differently (by 1.5 pixels or more between the two frames).
@@ -659,7 +663,7 @@ static void sampleAt(const bench::Frame &f, float sx, float sy, float z, double 
 }
 
 static Score scoreFrame(const Texture &made, const Texture &selected, const bench::Frame &a, const bench::Frame &mid,
-                        const bench::Frame &c, const bench::Truth &t, const std::vector<uint8_t> &in) {
+                        const bench::Frame &c, const bench::Truth &t, const std::vector<uint16_t> &in) {
     Score s;
     s.frames = 1;
     size_t n = size_t(mid.w) * mid.h;
@@ -788,7 +792,7 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
         generateS += now() - t0;
         int made = (k + 1) / 2;
         if (made >= warm) {
-            std::vector<uint8_t> in = regionsOf(mid, truth);
+            std::vector<uint16_t> in = regionsOf(mid, truth);
             Score s = scoreFrame(gen->output, gen->selected, prev, mid, next, truth, in);
             Totals t = gen->lastTotals();
             s.held = t.held, s.cut = t.cut;
@@ -834,7 +838,7 @@ static Score benchScene(const std::string &name, int w, int h, Setting setting, 
                     err[i * 3] = err[i * 3 + 1] = err[i * 3 + 2] = v;
                     // Regions: edges red, uncovered blue, foliage green, HUD and overlay yellow, flame orange, the rest the true frame
                     // dimmed.
-                    uint8_t b = in[i];
+                    uint16_t b = in[i];
                     int col[3] = {mid.rgb[i * 3] / 4, mid.rgb[i * 3 + 1] / 4, mid.rgb[i * 3 + 2] / 4};
                     if (b & 1 << RFoliage) col[1] = 200;
                     if (b & 1 << RUncovered) col[2] = 255;

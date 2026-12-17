@@ -131,11 +131,12 @@ class FrameGenBenchTests(unittest.TestCase):
     """The bench (fgcpu --bench, tools/framegen/scenes.h): made-up 3D scenes drawn with their exact depth and motion,
     the generator given frames n-1 and n+1 and its frame measured against the true frame n, in the whole picture and
     where generation goes wrong (edges of what moves, what one frame does not show, foliage, motion past 256 pixels, the
-    HUD, a torch's flame), beside repeating the later frame, blending the two, and the frame made with the true motion.
+    HUD, a torch's flame, what moves by itself), beside repeating the later frame, blending the two, and the frame made with the true motion.
     Each scene and region must stay within 5% (+0.1) of what tests/fixtures/framegen_bench.json recorded, so a change
     that helps one case cannot quietly hurt another; PINGUIN_FRAMEGEN_BENCH_RECORD=1 writes the file again from this run
     (after a change that improves it). Quality only: with the lighting pass and the depth buffers, with the lighting pass
-    alone (the app before a game's depth is found), and without either. 2 to 3 minutes each, on 2 cores."""
+    alone (the app before a game's depth is found), and without either. 2 to 3 minutes each, on 2 cores: on GitHub
+    (.github/workflows/framegen.yml), not on a developer's PC."""
 
     @classmethod
     def setUpClass(cls):
@@ -158,7 +159,7 @@ class FrameGenBenchTests(unittest.TestCase):
             if scene != "scenes":
                 scenes[scene] = {name: (float(made), float(again), float(mixed), float(share))
                                  for name, made, again, mixed, share in REGION.findall(regions)}
-        self.assertEqual(len(scenes), 8, said)
+        self.assertEqual(len(scenes), 9, said)
         key = f"light {light}" + ("" if depth or not light else " no depth")
         self.found[key] = {scene: {name: v[0] for name, v in regions.items() if v[3] >= 0.2}
                            for scene, regions in scenes.items()}

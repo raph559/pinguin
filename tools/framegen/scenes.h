@@ -1009,12 +1009,32 @@ inline Scene makeScene(const std::string &name) {
         s.lights.push_back(Light{v3(0, 3, 2), v3(1.2f, 1.1f, 1.0f), 5, 0, false});
         s.fogColour = v3(0.02f, 0.02f, 0.025f), s.fogDensity = 0.02f;
         s.camera.at = v3(0, 1.6f, -1);
+    } else if (name == "ball") {
+        // Balls thrown across a still wall, the camera still: each moves its own size or more a frame (about 50 px a
+        // frame for 50 px across, 25 for 25, 15 for 15, 12 for 8), so halfway between two frames it is where both show
+        // the wall.
+        int brick = b.material(Brick), paving = b.material(Paving), red = b.material(Plaster, v3(0.9f, 0.15f, 0.1f)),
+            white = b.material(Plaster, v3(0.95f, 0.95f, 0.9f)), blue = b.material(Metal, v3(0.2f, 0.4f, 0.9f));
+        b.object(Builder::still({}), {Builder::quad(v3(-8, 0, -2), v3(0, 0, 12), v3(16, 0, 0), paving),
+                                      Builder::box(v3(-8, 0, 7), v3(8, 6, 8), brick)});
+        struct Ball { V3 at, velocity; float radius; int material; };
+        const Ball balls[] = {{v3(-2.4f, 1.2f, 4.0f), v3(0.40f, 0.0f, 0.0f), 0.20f, red},
+                              {v3(-2.0f, 2.6f, 4.0f), v3(0.20f, -0.02f, 0.0f), 0.10f, white},
+                              {v3(-1.8f, 2.0f, 4.0f), v3(0.12f, 0.01f, 0.0f), 0.06f, white},
+                              {v3(-1.5f, 1.6f, 3.5f), v3(0.09f, -0.02f, 0.0f), 0.03f, blue}};
+        for (const Ball &ball : balls) {
+            Motion m = Builder::still(ball.at);
+            m.velocity = ball.velocity;
+            b.object(m, {Builder::sphere(v3(0, 0, 0), ball.radius, ball.material)}, true);
+        }
+        s.camera.at = v3(0, 1.6f, -1);
     } else {
         s.name.clear();
     }
     return s;
 }
 
-inline const char *const SceneNames[] = {"pan", "fastturn", "strafe", "walk", "crossing", "foliage", "torch", "sparks"};
+inline const char *const SceneNames[] = {"pan", "fastturn", "strafe", "walk", "crossing", "foliage", "torch", "sparks",
+                                         "ball"};
 
 }  // namespace bench
