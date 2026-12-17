@@ -939,9 +939,11 @@ static NSString *const FrameGenSource =
      "\n"
      "constant float EdgeStill = 0.04f;  // choose: the match without motion that keeps a pixel at the edge still\n"
      "// choose: a HUD's see-through layer. An edge (a luminance slope of HudEdge or more, as a 2x2 block's) in the same place\n"
-     "// in both frames (within HudSame of it), matched better without motion than with the motion found (by HudMargin), for\n"
-     "// HudFrames pairs running, makes the 16x16 cells around it keep still.\n"
-     "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f;\n"
+     "// in both frames (within HudSame of it), where the scene moves with the camera by HudMotion pixels or more, matched\n"
+     "// better without motion than with the motion found (by HudMargin), for HudFrames pairs running, makes the cells of\n"
+     "// HudCell blocks (8x8 pixels) around it keep still.\n"
+     "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f, HudMotion = 4.0f;\n"
+     "constant constexpr int HudCell = 4;\n"
      "\n"
      "template <typename T> static inline float2 lumaSlope(T t, int2 p) {\n"
      "    int2 end = int2(t.get_width() - 1, t.get_height() - 1);\n"
@@ -1348,6 +1350,7 @@ static NSString *const FrameGenSource =
      "                   texture2d<half, access::read> hudBefore [[texture(10)]],\n"
      "                   texture2d<half, access::write> hud [[texture(11)]],\n"
      "                   texture2d<half, access::read> hudCells [[texture(12)]],\n"
+     "                   constant CameraModel &flat [[buffer(3)]],\n"
      "                   constant Select &s [[buffer(0)]],\n"
      "                   uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= dest.get_width() || gid.y >= dest.get_height()) return;\n"
@@ -1402,15 +1405,23 @@ static NSString *const FrameGenSource =
      "    float na = length(ga), nb = length(gb);\n"
      "    half hudBeforeHere = s.fresh != 0 ? 0.0h : hudBefore.read(gid).r, hudNow = max(hudBeforeHere - 1.0h, 0.0h);\n"
      "    if (min(na, nb) > HudEdge && length(ga - gb) < HudSame * max(na, nb)) {\n"
-     "        float c0 = matchCross(a, b, centre, float2(0.0f));\n"
-     "        knownMixed = matchCross(a, b, centre, mixed * 0.5f);\n"
-     "        // Better without motion: one pair more; as good (the camera stands still): as it was; worse: none.\n"
-     "        hudNow = c0 < knownMixed - HudMargin ? min(hudBeforeHere + 1.0h, 15.0h)\n"
-     "               : c0 <= knownMixed + HudMargin ? hudBeforeHere : 0.0h;\n"
+     "        // Only where the scene moves with the camera, and enough to tell: elsewhere (the camera still, what moves by\n"
+     "        // itself, the far parts of a step sideways) an edge that stays tells nothing, and the count stays.\n"
+     "        float2 model = flat.conf > 0.5f ? evalCamera(flat, centre / size * 2.0f - 1.0f) : float2(0.0f);\n"
+     "        bool moves = length(mixed) >= HudMotion && length(model) >= HudMotion &&\n"
+     "                     length(mixed - model) < 0.25f * length(model) + 2.0f;\n"
+     "        hudNow = hudBeforeHere;\n"
+     "        if (moves) {\n"
+     "            float c0 = matchCross(a, b, centre, float2(0.0f));\n"
+     "            knownMixed = matchCross(a, b, centre, mixed * 0.5f);\n"
+     "            // Better without motion: one pair more; as good: as it was; worse: none.\n"
+     "            hudNow = c0 < knownMixed - HudMargin ? min(hudBeforeHere + 1.0h, 15.0h)\n"
+     "                   : c0 <= knownMixed + HudMargin ? hudBeforeHere : 0.0h;\n"
+     "        }\n"
      "    }\n"
      "    hud.write(half4(hudNow), gid);\n"
      "    if (s.fresh == 0) {\n"
-     "        int2 cell = int2(gid) / 8, cend = int2(hudCells.get_width() - 1, hudCells.get_height() - 1);\n"
+     "        int2 cell = int2(gid) / HudCell, cend = int2(hudCells.get_width() - 1, hudCells.get_height() - 1);\n"
      "        half most = 0.0h;\n"
      "        for (int y = -1; y <= 1; y++)\n"
      "            for (int x = -1; x <= 1; x++)\n"
@@ -1506,17 +1517,17 @@ static NSString *const FrameGenSource =
      "    around.write(half4(most), gid);\n"
      "}\n"
      "\n"
-     "// The HUD's layer by 16x16 pixels (choose's hud, 8x8 of its blocks): the most pairs running any of them held an edge\n"
-     "// of one, for the next pair's choose.\n"
+     "// The HUD's layer by cells of HudCell x HudCell of choose's blocks: the most pairs running any of them held an edge of\n"
+     "// one, for the next pair's choose.\n"
      "kernel void hudCells(texture2d<half, access::read> hud [[texture(0)]],\n"
      "                     texture2d<half, access::write> cells [[texture(1)]],\n"
      "                     uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= cells.get_width() || gid.y >= cells.get_height()) return;\n"
      "    int2 end = int2(hud.get_width() - 1, hud.get_height() - 1);\n"
      "    half most = 0.0h;\n"
-     "    for (int y = 0; y < 8; y++)\n"
-     "        for (int x = 0; x < 8; x++)\n"
-     "            most = max(most, hud.read(uint2(min(int2(gid) * 8 + int2(x, y), end))).r);\n"
+     "    for (int y = 0; y < HudCell; y++)\n"
+     "        for (int x = 0; x < HudCell; x++)\n"
+     "            most = max(most, hud.read(uint2(min(int2(gid) * HudCell + int2(x, y), end))).r);\n"
      "    cells.write(half4(most), gid);\n"
      "}\n"
      "\n"
@@ -1976,7 +1987,7 @@ static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device, id<
     ok &= !_featNorm || (_change && _lit);
     ok &= [self allocateFieldsWidth:width height:height];
     _selected = [self texture:MTLPixelFormatRG16Float width:(width + 1) / 2 height:(height + 1) / 2 usage:rw];
-    _hudCell = [self texture:MTLPixelFormatR16Float width:((width + 1) / 2 + 7) / 8 height:((height + 1) / 2 + 7) / 8 usage:rw];
+    _hudCell = [self texture:MTLPixelFormatR16Float width:((width + 1) / 2 + 3) / 4 height:((height + 1) / 2 + 3) / 4 usage:rw];
     ok &= _hudCell != nil;
     _output = [self texture:MTLPixelFormatBGRA8Unorm width:width height:height usage:rw];
     ok &= _mid && _selected && _output;
@@ -2580,6 +2591,7 @@ static SearchParams levelParams(int level, float cell, float priorCell, float pa
         [encoder setTexture:_hud[_heldIndex] atIndex:10];
         [encoder setTexture:_hud[_heldIndex ^ 1] atIndex:11];
         [encoder setTexture:_hudCell atIndex:12];
+        [encoder setBuffer:_camera offset:0 atIndex:3];
         [encoder setBuffer:_depthCamera offset:0 atIndex:1];
         [encoder setBuffer:_totals[_totalsIndex] offset:0 atIndex:2];
         [encoder setBytes:&p length:sizeof(p) atIndex:0];
