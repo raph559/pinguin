@@ -5,18 +5,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
-#include <pthread.h>
 #include <signal.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/auxv.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
 #include <time.h>
 #include <ucontext.h>
-#include <unistd.h>
 
 // Through /proc/self/mem, which writes past the page protection; the guest's mapping keeps it all along.
 int pinguin_host_write_through(uint64_t addr, const void *data, size_t len) {
@@ -60,6 +54,7 @@ uint64_t pinguin_host_thread_cpu_ns(pthread_t thread) {
 }
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/personality.h>
 #include <sys/resource.h>
 #include <sys/sysinfo.h>
 #include <sys/sysmacros.h>
@@ -677,23 +672,50 @@ static bool hold_above(uint64_t from, uint64_t to) {
     return true;
 }
 
+// The process's first stack (AT_RANDOM points into it), not the caller's, which may be a thread stack mapped anywhere.
+static uint64_t main_stack(void) {
+    uint64_t stack = getauxval(AT_RANDOM);
+    return stack ? stack : (uint64_t)(uintptr_t)__builtin_frame_address(0);
+}
+
+// Whether mmap places mappings bottom up from a quarter of the address space (ADDR_COMPAT_LAYOUT), not down from below
+// the stack.
+static bool bottom_up(void) {
+    int persona = personality(0xffffffff);
+    return persona != -1 && (persona & ADDR_COMPAT_LAYOUT);
+}
+
+void pinguin_host_start(char **argv) {
+    // An arm64 kernel built for 48-bit addresses places mappings just below its stack, above 2^47: started again with
+    // the layout that places them bottom up, from 2^46, they are made below 2^47 with free space above each, as on
+    // x86-64 below its stack (Mono asks for its code near its first mappings).
+    if (main_stack() > (1ull << 47) && !bottom_up() && !getenv("PINGUIN_BOTTOM_UP")) {
+        int persona = personality(0xffffffff);
+        if (persona != -1 && personality((unsigned long)persona | ADDR_COMPAT_LAYOUT) != -1) {
+            setenv("PINGUIN_BOTTOM_UP", "1", 1);
+            execv("/proc/self/exe", argv);
+            personality((unsigned long)persona);  // not started again: the space above 2^47 is held instead
+        }
+    }
+    unsetenv("PINGUIN_BOTTOM_UP");
+    pinguin_host_va_top();
+}
+
 // The top of the address space the programs see: the power of two above the process's stack, which Linux places at the
-// top (and mmap its own choices just below), 47 bits at least. 47 bits on x86-64 and under qemu. Above that (an arm64
-// kernel built for 48-bit addresses, GitHub's arm64 runners), the space above 2^47 is held at the start and the programs
-// see 47 bits, as on x86-64: FEX, seeing 48, set its own allocator up above 2^47, where pinguin-linux's binary, its
-// libraries and its first mappings are, shared by every program; it reserved the gaps its own map showed, failed on
-// those that were not free (assertions are off in its release builds) and handed out memory it never held, and the
-// x86-64 program faulted there (an alternate signal stack test, at every run of the matrix). The stack is the process's
-// first one (AT_RANDOM points into it), not the caller's, which may be a thread stack mapped anywhere. Its first call
-// should come first in the process, before anything is mapped above 2^47.
+// top, 47 bits at least. 47 bits on x86-64 and under qemu. Above that (an arm64 kernel built for 48-bit addresses,
+// GitHub's arm64 runners), the programs see 47 bits, as on x86-64, and mappings are made below 2^47: bottom up
+// (pinguin_host_start), or else with the space above 2^47 held. FEX, seeing 48, set its own allocator up above 2^47,
+// where pinguin-linux's binary, its libraries and its first mappings were, shared by every program; it reserved the gaps
+// its own map showed, failed on those that were not free (assertions are off in its release builds) and handed out
+// memory it never held, and the x86-64 program faulted there (an alternate signal stack test, at every run of the
+// matrix). The space was held at first: then mappings were made down from 2^47, and an address asked for above a
+// program's first mapping fell in what was held.
 static uint64_t va_top;
 
 static void find_va_top(void) {
-    volatile char here = 0;
-    uint64_t stack = getauxval(AT_RANDOM), t;
-    if (!stack) stack = (uint64_t)(uintptr_t)&here;
+    uint64_t stack = main_stack(), t;
     for (t = 1ull << 47; t <= stack && t < (1ull << 56); t <<= 1) {}
-    if (t > (1ull << 47) && hold_above(1ull << 47, t)) t = 1ull << 47;
+    if (t > (1ull << 47) && (bottom_up() || hold_above(1ull << 47, t))) t = 1ull << 47;
     va_top = t;
 }
 

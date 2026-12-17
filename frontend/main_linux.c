@@ -349,7 +349,7 @@ static void serve(int fd, void *arg) {
 }
 
 int main(int argc, char **argv) {
-    pinguin_host_va_top();  // first: above 47 bits, the host's space is held before anything is mapped there
+    pinguin_host_start(argv);  // first: above 47 bits of address space, it may start pinguin-linux again
     const char *wait_unix = NULL;
     char *exports[16];
     int envc = 0, nexports = 0, i = 1;
