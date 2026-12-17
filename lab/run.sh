@@ -1,7 +1,6 @@
 #!/bin/bash
-# lab/run.sh OUT: a HUD's see-through layer as a mask (choose's hud): compose leaves it still and takes no sample from it
-# for the scene, nor around it within HudSpread blocks (2; spread1: 1; side: only where a pixel's motion takes it
-# from one frame). The whole bench with and without depth against the references.
+# lab/run.sh OUT: a HUD's see-through layer as a mask spread by one block, with choose's still pixels at the frame's edge
+# (EdgeStill 0.04; edge06, edge08, edge12 beside). The whole bench against the references.
 set -e
 OUT=$(realpath "$1")
 build() {  # build NAME VARIANT
@@ -15,20 +14,18 @@ path, variant = sys.argv[1], sys.argv[2]
 t = open(path).read()
 line = "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f, HudMotion = 4.0f;"
 assert t.count(line) == 1
-if variant in ("spread1", "spread1side"):
-    assert t.count("constant constexpr int HudSpread = 2;") == 1
-    t = t.replace("constant constexpr int HudSpread = 2;", "constant constexpr int HudSpread = 1;")
-if variant in ("spread2side", "spread1side"):
-    assert t.count("constant constexpr bool HudSpreadOneSided = false;") == 1
-    t = t.replace("constant constexpr bool HudSpreadOneSided = false;", "constant constexpr bool HudSpreadOneSided = true;")
+for name, value in (("edge06", "0.06f"), ("edge08", "0.08f"), ("edge12", "0.12f")):
+    if variant == name:
+        assert t.count("constant float EdgeStill = 0.04f;") == 1
+        t = t.replace("constant float EdgeStill = 0.04f;", "constant float EdgeStill = " + value + ";")
 open(path, "w").write(t)
 PY
   clang++ -std=c++20 -O2 -Wno-unknown-attributes -I "$dir" -o "$OUT/fg-$name" "$dir/fgcpu.cpp" -lpthread
 }
 build new new
-build spread1 spread1
-build spread2side spread2side
-build spread1side spread1side
+build edge06 edge06
+build edge08 edge08
+build edge12 edge12
 summary() {
   python3 - "$1" "$2" <<'PY'
 import json, re, sys
@@ -53,7 +50,8 @@ run() {  # run TAG REFKEY BINARY ARGS...
 }
 run new "light 1" "$OUT/fg-new" --bench
 run new-nodepth "light 1 no depth" "$OUT/fg-new" --bench --no-depth
-run spread1 "light 1" "$OUT/fg-spread1" --bench
-run spread2side "light 1" "$OUT/fg-spread2side" --bench
-run spread1side "light 1" "$OUT/fg-spread1side" --bench
+run edge06 "light 1" "$OUT/fg-edge06" --bench
+run edge08 "light 1" "$OUT/fg-edge08" --bench
+run edge12 "light 1" "$OUT/fg-edge12" --bench
+run edge08-nodepth "light 1 no depth" "$OUT/fg-edge08" --bench --no-depth
 rm -f "$OUT"/fg-*

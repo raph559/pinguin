@@ -944,7 +944,7 @@ static NSString *const FrameGenSource =
      "constant float HudEdge = 0.08f, HudSame = 0.3f, HudMargin = 0.01f, HudFrames = 2.0f, HudMotion = 4.0f;\n"
      "// The layer's own blocks and those within HudSpread of them (stillCount): what lies between its lines and inside its\n"
      "// boxes is kept still too (where a pixel's motion takes it from one frame only, with HudSpreadOneSided).\n"
-     "constant constexpr int HudSpread = 2;\n"
+     "constant constexpr int HudSpread = 1;\n"
      "constant constexpr bool HudSpreadOneSided = false;\n"
      "\n"
      "template <typename T> static inline float2 lumaSlope(T t, int2 p) {\n"
