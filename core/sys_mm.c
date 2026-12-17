@@ -164,8 +164,11 @@ void pinguin_mm_release_host(struct pinguin_proc *p, uint64_t start, uint64_t le
         mmap((void *)(uintptr_t)start, len, PROT_NONE, flags, -1, 0);
     } else {
         munmap((void *)(uintptr_t)start, len);
+        if (pinguin_mm_released_hook) pinguin_mm_released_hook(start, len);
     }
 }
+
+void (*pinguin_mm_released_hook)(uint64_t start, uint64_t len);
 
 static bool unmap_host_range(struct pinguin_proc *p, uint64_t start, uint64_t len) {
     if (!len) return true;
@@ -343,13 +346,45 @@ static void release_range(struct pinguin_proc *p, uint64_t start, uint64_t end) 
     pinguin_watch_range_changed_in(p, start, end, true, 0);
 }
 
+// Whether a range of maps other than i, inherited (a frozen parent's) or FEX's code memory, lies in host page pg.
+// maps is sorted and its ranges apart: only i's neighbours can.
+static bool page_kept_for_others(const struct pinguin_mapping *maps, size_t count, size_t i, uint64_t pg) {
+    uint64_t page = pinguin_mm_page();
+    for (size_t j = i; j-- > 0 && maps[j].end > pg;)
+        if ((maps[j].inherited || maps[j].pool) && maps[j].start < pg + page) return true;
+    for (size_t j = i + 1; j < count && maps[j].start < pg + page; j++)
+        if ((maps[j].inherited || maps[j].pool) && maps[j].end > pg) return true;
+    return false;
+}
+
+// The host pages of a process's own ranges go back once each. Two ranges in one host page (4 KiB guest pages on
+// 16 KiB host pages: a library's code and its data) were given back one after the other, the page unmapped twice: what
+// the host placed there in between went with it. Under qemu on GitHub's runners that was a new thread's stack, whose
+// thread faulted at its first store to its TLS, the top 16 KiB of its stack gone (a launch test's dash forking as the
+// X server started, 3 runs in 1152). A host page that also holds another's range (a frozen parent's, FEX's code
+// memory) stays. maps is sorted, as p->maps.
 void pinguin_mm_release_mappings(struct pinguin_proc *p, struct pinguin_mapping *maps, size_t count) {
+    uint64_t page = pinguin_mm_page(), released_to = 0;
     for (size_t i = 0; i < count; i++) {
         const struct pinguin_mapping *map = &maps[i];
         if (map->sysv) pinguin_shm_unref(map->sysv, p->pid);
         if (map->inherited) continue;
         account(-(int64_t)(map->end - map->start));
-        if (!map->pool) release_range(p, map->start, map->end);
+        if (map->pool) continue;
+        if (p->family) {  // a family member's ranges may be other members' views (core/family.c)
+            release_range(p, map->start, map->end);
+            continue;
+        }
+        uint64_t s = down(map->start), e = up(map->end);
+        if (s < released_to) s = released_to;
+        if (s < e && page_kept_for_others(maps, count, i, s)) s += page;
+        if (s < e && page_kept_for_others(maps, count, i, e - page)) e -= page;
+        if (s < e) {
+            unmap_host_range(p, s, e - s);
+            released_to = e;
+        }
+        forget_code(map->start, map->end);
+        pinguin_watch_range_changed_in(p, map->start, map->end, true, 0);
     }
     free(maps);
 }
@@ -1147,14 +1182,18 @@ int pinguin_mm_unmap(struct pinguin_proc *p, uint64_t addr, uint64_t len) {
     atomic_fetch_add_explicit(&pinguin_stats.munmap_bytes, hi - lo, memory_order_relaxed);
     // Host pages wholly inside the range lose every guest range: release the ones the guest owns. The rest of the
     // address space belongs to the layer, and inherited ranges belong to a frozen parent.
-    uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page;
+    // Each host page once: two ranges can share one, and the host may place something there as soon as it is given
+    // back (pinguin_mm_release_mappings).
+    uint64_t in_s = lo == start ? start : start + page, in_e = hi == end ? end : end - page, given_to = 0;
     for (size_t i = in_s < in_e ? first_after(p, in_s) : p->nmaps; i < p->nmaps && p->maps[i].start < in_e; i++) {
         const struct pinguin_mapping *m = &p->maps[i];
         if (m->inherited) continue;
         uint64_t s = down(m->start > in_s ? m->start : in_s), e = up(m->end < in_e ? m->end : in_e);
-        if (overlaps_inherited(p, s, e)) continue;
+        if (s < given_to) s = given_to;
+        if (s >= e || overlaps_inherited(p, s, e)) continue;
         if (!c && !p->family) count_given_back(m, s, e);
         give_up(p, c, s, e);
+        given_to = e;
     }
     bool edge_first = lo != start, edge_last = hi != end && !(edge_first && end - page == start);
     bool first_owned = edge_first && !overlaps_inherited(p, start, start + page);

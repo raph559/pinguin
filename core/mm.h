@@ -55,6 +55,8 @@ bool pinguin_mm_keeps_unwritable(const struct pinguin_proc *p, const struct ping
 // Gives back host pages [start, start + len) of p's that nothing else uses: inside its low 4 GiB aperture or its
 // break's room they become inaccessible and stay reserved, elsewhere they are unmapped.
 void pinguin_mm_release_host(struct pinguin_proc *p, uint64_t start, uint64_t len);
+// Tests: told after each host range pinguin_mm_release_host unmapped, as the host may place something there at once.
+extern void (*pinguin_mm_released_hook)(uint64_t start, uint64_t len);
 // Unmaps everything the process owns (not memory borrowed from a frozen parent) and empties its map.
 void pinguin_mm_release_own(struct pinguin_proc *p);
 // Frees the host ranges p dropped during reply turns, once its fork child no longer borrows them.
