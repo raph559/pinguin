@@ -1,0 +1,251 @@
+zink: keep sampled depths seen across passes and bindings
+
+0027 lets a draw sample the depth it draws with and need no barrier (a barrier there ends the pass, a Metal encoder
+split on KosmicKrisp) once a barrier made that depth readable to its shader stages and nothing but its stencil was
+written since. Tomb Raider keeps a full and a half size depth (1368x950 and 684x475 D32_S8 on iPad build 377) and
+lights both, and still started 110-350 passes a second again after barriers only, the depth made readable after a pass
+that wrote the stencil alone. gldepth "lights twodepths" (a second scene at half size, its own depth and stencil, lit
+after each light of the first) split 6 times a frame where one a frame for each depth is needed. Two causes:
+
+- 0027 kept one depth seen: a barrier for another depth took its place, and the first one's next sampling draw needed
+  the barrier again ("another depth seen", up to 28 draws a second in Tomb Raider). Four are kept per context now, each
+  with its shader stages; a draw writing a depth, a clear, a blit or another write of it makes that one unseen. A new
+  depth takes a free or unseen entry, else the next in turn; "pushed out by other depths" counts the draws whose depth
+  lost its entry so.
+- With images in GENERAL, binding a texture made it readable to shaders at once (zink_set_sampler_views). The depth of
+  the pass, bound again after another depth had been bound (after the light's stencil mark), got its barrier there,
+  inside the pass, whatever the draw would need: the draws that sampled it then found it seen, and the line counted
+  none needing a barrier while the passes still split. The zsbuf's barrier now waits for the draw (zink_pinguin_zs_draw,
+  update_barriers), which leaves it out for a depth seen, as for one bound before the pass.
+
+PINGUIN_ZINK_TELL_SECONDS sets the interval of the 10 s line, for tests whose programs run a few seconds. On lavapipe
+with the guest's KosmicKrisp extensions, twodepths split 6 times a frame with 0027 and with the first change alone (720
+in 120 frames, both measured on GitHub); the test wants one a frame for each depth.
+
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1838,12 +1838,19 @@
+       bool draw_samples_stencil;          /* the draw samples its stencil (a view of the stencil aspect) */
+       bool draw_seen;                     /* the draw samples a depth its shaders already see (depth_seen) */
+       bool sampled_stencil;               /* shaders sampled its stencil in the pass now recording */
+-      /* The zsbuf whose depth the last barrier made readable to the shader stages depth_seen_stages, while nothing but
+-       * its stencil was written since (zink_pinguin_zs_barrier): those stages sample it with no barrier again.
++      /* Depths a barrier made readable to the shader stages `stages`, while nothing but their stencil was written
++       * since (zink_pinguin_zs_barrier): those stages sample them with no barrier again. Several, as a renderer keeps a
++       * full and a half size depth: with one, Tomb Raider's lights needed the barrier again each time the other depth
++       * had been sampled. An entry made unseen keeps its depth, with `stages` 0 and why in unseen_by (1 a draw writing
++       * it, 2 a clear, 3 a blit, 4 another write).
+        */
+-      const struct zink_resource_object *depth_seen;
+-      VkPipelineStageFlags depth_seen_stages;
+-      uint8_t unseen_by;                  /* what last made depth_seen NULL: a ZS_UNSEEN_ reason, 0 none yet */
++      struct {
++         const struct zink_resource_object *obj;
++         VkPipelineStageFlags stages;
++         uint8_t unseen_by;
++      } depth_seen[4];
++      uint8_t depth_seen_next;            /* the entry a new depth takes when none is free */
++      const struct zink_resource_object *depth_pushed_out;  /* the last seen depth a new one took the entry of */
+       uint32_t seen_draws;                /* draws that sampled a depth they saw, with no barrier (told every 10 s) */
+       uint32_t again[10];                 /* draws that needed the barrier, by why: zs_again_names */
+       int64_t told_ns;
+--- a/src/gallium/drivers/zink/zink_context.h
++++ b/src/gallium/drivers/zink/zink_context.h
+@@ -236,6 +236,11 @@
+ void
+ zink_pinguin_zs_barrier(struct zink_context *ctx, const struct zink_resource *res, VkAccessFlags flags,
+                         VkPipelineStageFlags pipeline);
++/* Pinguin: a write of obj's depth (why: 1 a draw, 2 a clear, 3 a blit, 4 another write) makes it unseen by shaders
++ * (ctx->zs_sampling.depth_seen)
++ */
++void
++zink_pinguin_zs_unsee(struct zink_context *ctx, const struct zink_resource_object *obj, uint8_t why);
+ 
+ 
+ bool
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -2418,7 +2418,16 @@
+                }
+ 
+                if (general_layout) {
+-                  if (!ctx->blitting)
++                  /* Pinguin: the zsbuf bound for shaders (KosmicKrisp): its barrier waits for the draw that samples
++                   * it (zink_pinguin_zs_draw, update_barriers), which leaves it out where the shaders see that depth
++                   * already and only its stencil was written since. Made here, it ended the pass the depth was bound
++                   * in, after the light's stencil mark, each time another depth had been bound in between (gldepth
++                   * lights twodepths: 6 splits a frame for 2).
++                   */
++                  if (ctx->zs_sampling.enabled && shader_type != MESA_SHADER_COMPUTE &&
++                      res == zink_resource(ctx->fb_state.zsbuf.texture))
++                     _mesa_set_add(ctx->need_barriers[0], res);
++                  else if (!ctx->blitting)
+                      zink_screen(ctx->base.screen)->image_barrier(ctx, res, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, res->gfx_barrier);
+                   if (!ctx->unordered_blitting)
+                      /* no deferred barrier: unset unordered usage immediately */
+@@ -6268,7 +6277,28 @@
+  */
+ static const char *const zs_again_names[] = {
+    "it samples the stencil", "multisampled", "never seen", "unseen by a draw writing it", "unseen by a clear",
+-   "unseen by a blit", "unseen by another write", "another depth seen", "other shader stages", "written otherwise"};
++   "unseen by a blit", "unseen by another write", "pushed out by other depths", "other shader stages",
++   "written otherwise"};
++
++/* Pinguin: the entry of ctx->zs_sampling.depth_seen that holds obj's depth, or -1 */
++static int
++zs_seen_entry(const struct zink_context *ctx, const struct zink_resource_object *obj)
++{
++   for (unsigned i = 0; obj && i < ARRAY_SIZE(ctx->zs_sampling.depth_seen); i++)
++      if (ctx->zs_sampling.depth_seen[i].obj == obj)
++         return i;
++   return -1;
++}
++
++void
++zink_pinguin_zs_unsee(struct zink_context *ctx, const struct zink_resource_object *obj, uint8_t why)
++{
++   int i = zs_seen_entry(ctx, obj);
++   if (i >= 0 && ctx->zs_sampling.depth_seen[i].stages) {
++      ctx->zs_sampling.depth_seen[i].stages = 0;
++      ctx->zs_sampling.depth_seen[i].unseen_by = why;
++   }
++}
+ 
+ static void
+ zs_count_again(struct zink_context *ctx, const struct zink_resource *res, VkPipelineStageFlags samples,
+@@ -6282,14 +6312,17 @@
+          why = 0;
+       else if (ctx->fb_state.zsbuf.nr_samples)
+          why = 1;
+-      else if (!ctx->zs_sampling.depth_seen)
+-         why = ctx->zs_sampling.unseen_by ? 2 + ctx->zs_sampling.unseen_by : 2;
+-      else if (ctx->zs_sampling.depth_seen != res->obj)
+-         why = 7;
+-      else if ((ctx->zs_sampling.depth_seen_stages & samples) != samples)
+-         why = 8;
+-      else
+-         why = 9;
++      else {
++         int i = zs_seen_entry(ctx, res->obj);
++         if (i < 0)
++            why = res->obj == ctx->zs_sampling.depth_pushed_out ? 7 : 2;
++         else if (!ctx->zs_sampling.depth_seen[i].stages)
++            why = 2 + ctx->zs_sampling.depth_seen[i].unseen_by;
++         else if ((ctx->zs_sampling.depth_seen[i].stages & samples) != samples)
++            why = 8;
++         else
++            why = 9;
++      }
+       ctx->zs_sampling.again[why]++;
+    }
+    int64_t now = os_time_get_nano();
+@@ -6297,7 +6330,14 @@
+       ctx->zs_sampling.told_ns = now;
+       return;
+    }
+-   if (now - ctx->zs_sampling.told_ns < 10000000000ll)
++   /* every 10 s; PINGUIN_ZINK_TELL_SECONDS sets another interval (tests, whose programs run a few seconds) */
++   static int64_t interval_ns;
++   if (!interval_ns) {
++      const char *tell = getenv("PINGUIN_ZINK_TELL_SECONDS");
++      int seconds = tell ? atoi(tell) : 0;
++      interval_ns = (seconds > 0 ? seconds : 10) * 1000000000ll;
++   }
++   if (now - ctx->zs_sampling.told_ns < interval_ns)
+       return;
+    char line[512];
+    size_t at = 0;
+@@ -6327,9 +6367,9 @@
+    /* A depth whose last barrier made it readable to these shader stages, with only its stencil written since: they
+     * sample it as it is, with no barrier, which would end the pass (zink_pinguin_zs_barrier).
+     */
+-   bool seen = samples && !samples_stencil && !ctx->fb_state.zsbuf.nr_samples &&
+-               ctx->zs_sampling.depth_seen == res->obj &&
+-               (ctx->zs_sampling.depth_seen_stages & samples) == samples &&
++   int entry = zs_seen_entry(ctx, res->obj);
++   bool seen = samples && !samples_stencil && !ctx->fb_state.zsbuf.nr_samples && entry >= 0 &&
++               (ctx->zs_sampling.depth_seen[entry].stages & samples) == samples &&
+                !zink_resource_access_is_write(res->obj->last_write & ~VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    if (samples)
+       zs_count_again(ctx, res, samples, samples_stencil, seen);
+@@ -6364,10 +6404,8 @@
+       }
+    }
+    /* only the depth it writes: a shadow map drawn between two lights leaves the scene's depth seen */
+-   if (writes_depth && ctx->zs_sampling.depth_seen == res->obj) {
+-      ctx->zs_sampling.depth_seen = NULL;
+-      ctx->zs_sampling.unseen_by = 1;
+-   }
++   if (writes_depth)
++      zink_pinguin_zs_unsee(ctx, res->obj, 1);
+ }
+ 
+ /* Pinguin: an image barrier on a device that keeps images in GENERAL, before it is recorded. One that makes the zsbuf
+@@ -6381,18 +6419,26 @@
+ {
+    if (!ctx->zs_sampling.enabled || res->base.b.target == PIPE_BUFFER || !(res->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
+       return;
+-   if (res->obj == ctx->zs_sampling.depth_seen &&
+-       zink_resource_access_is_write(flags & ~VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) {
+-      ctx->zs_sampling.depth_seen = NULL;
+-      ctx->zs_sampling.unseen_by = 4;
+-   }
++   if (zink_resource_access_is_write(flags & ~VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT))
++      zink_pinguin_zs_unsee(ctx, res->obj, 4);
+    if ((flags & VK_ACCESS_SHADER_READ_BIT) && !zink_resource_access_is_write(flags) && (pipeline & GFX_SHADER_BITS) &&
+        res == zink_resource(ctx->fb_state.zsbuf.texture)) {
+-      if (ctx->zs_sampling.depth_seen != res->obj) {
+-         ctx->zs_sampling.depth_seen = res->obj;
+-         ctx->zs_sampling.depth_seen_stages = 0;
++      int i = zs_seen_entry(ctx, res->obj);
++      if (i < 0) {
++         /* a free or unseen entry, else the next in turn */
++         for (unsigned k = 0; k < ARRAY_SIZE(ctx->zs_sampling.depth_seen) && i < 0; k++)
++            if (!ctx->zs_sampling.depth_seen[k].obj || !ctx->zs_sampling.depth_seen[k].stages)
++               i = k;
++         if (i < 0) {
++            i = ctx->zs_sampling.depth_seen_next;
++            ctx->zs_sampling.depth_seen_next = (i + 1) % ARRAY_SIZE(ctx->zs_sampling.depth_seen);
++            ctx->zs_sampling.depth_pushed_out = ctx->zs_sampling.depth_seen[i].obj;
++         }
++         ctx->zs_sampling.depth_seen[i].obj = res->obj;
++         ctx->zs_sampling.depth_seen[i].stages = 0;
++         ctx->zs_sampling.depth_seen[i].unseen_by = 0;
+       }
+-      ctx->zs_sampling.depth_seen_stages |= pipeline & GFX_SHADER_BITS;
++      ctx->zs_sampling.depth_seen[i].stages |= pipeline & GFX_SHADER_BITS;
+    }
+ }
+ 
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -642,11 +642,8 @@
+    /* Pinguin: what the draw does with an attached zsbuf that shaders sample (zink_context.c, ctx->zs_sampling) */
+    if (ctx->zs_sampling.enabled && !ctx->blitting && ctx->fb_state.zsbuf.texture)
+       zink_pinguin_zs_draw(ctx);
+-   else if (ctx->zs_sampling.enabled && ctx->blitting && ctx->fb_state.zsbuf.texture &&
+-            zink_resource(ctx->fb_state.zsbuf.texture)->obj == ctx->zs_sampling.depth_seen) {
+-      ctx->zs_sampling.depth_seen = NULL;  /* a blit may write the depth it draws into */
+-      ctx->zs_sampling.unseen_by = 3;
+-   }
++   else if (ctx->zs_sampling.enabled && ctx->blitting && ctx->fb_state.zsbuf.texture)
++      zink_pinguin_zs_unsee(ctx, zink_resource(ctx->fb_state.zsbuf.texture)->obj, 3);  /* a blit may write it */
+    barrier_draw_buffers(ctx, dinfo, dindirect, index_buffer);
+    /* this may re-emit draw buffer barriers, but such synchronization is harmless */
+    if (!ctx->blitting)
+--- a/src/gallium/drivers/zink/zink_clear.c
++++ b/src/gallium/drivers/zink/zink_clear.c
+@@ -202,11 +202,8 @@
+    }
+ 
+    /* Pinguin: a depth clear changes what shaders would see of it (ctx->zs_sampling.depth_seen) */
+-   if ((buffers & PIPE_CLEAR_DEPTH) && fb->zsbuf.texture &&
+-       zink_resource(fb->zsbuf.texture)->obj == ctx->zs_sampling.depth_seen) {
+-      ctx->zs_sampling.depth_seen = NULL;
+-      ctx->zs_sampling.unseen_by = 2;
+-   }
++   if ((buffers & PIPE_CLEAR_DEPTH) && fb->zsbuf.texture)
++      zink_pinguin_zs_unsee(ctx, zink_resource(fb->zsbuf.texture)->obj, 2);
+    /* Pinguin: a clear writes the zsbuf: not in a pass that sampled it or took it read-only (ctx->zs_sampling) */
+    if (ctx->in_rp && buffers & PIPE_CLEAR_DEPTHSTENCIL && fb->zsbuf.texture &&
+        (ctx->zs_sampling.read_only || ctx->zs_sampling.sampled))

@@ -941,21 +941,30 @@ class VulkanTests(unittest.TestCase):
         # ground stayed black in game frames, as terrain no light reached. Under PINGUIN_VK_DRIVER=kosmickrisp zink takes
         # the paths of tools/mesa/patches/0024 and 0027 (the pass kept for stencil writes, no barrier again for a depth
         # its shaders see), without it zink's own; "cleared" clears each mark with a masked stencil clear instead;
-        # "shadowed" draws into another framebuffer's depth before each light, as a shadowed light's shadow map;
-        # "fragdepth" gives the lights a shader that outputs depth, with the depth test off. lavapipe runs in order: what
-        # it shows wrong is a wrong command (a lost stencil write, a stale load), not a barrier the phone's GPU needs.
-        # Under the KosmicKrisp path the scene's depth is made readable once a frame, for the first light: the others
-        # read a depth their shaders already see. Tomb Raider on iPhone build 371 still split about once per light (0027
-        # made the depth unseen at a depth write into any framebuffer, and at a draw whose shader output depth).
+        # "shadowed" draws into another framebuffer's depth before each light, as a shadowed light's shadow map, and
+        # "sampledshadow" has the light sample that shadow map too, bound after its stencil mark;
+        # "fragdepth" gives the lights a shader that outputs depth, with the depth test off; "twodepths" lights a second
+        # scene at half size, its own depth and stencil, after each light of the first, as Tomb Raider keeps a full and
+        # a half size depth; "invalidated" invalidates depth and stencil after the lights. lavapipe runs in order and
+        # keeps what a pass stores DONT_CARE: what it shows wrong is a wrong command (a lost stencil write, a stale
+        # load), not a barrier or a store the phone's GPU needs. The host counts the passes that load what the pass
+        # before stored DONT_CARE ("loaded after a DONT_CARE store"), which a tiled GPU (Apple's) does not keep: none
+        # may. Under the KosmicKrisp path each scene's depth is made readable once a frame, for its first light: the
+        # others read a depth their shaders already see. Tomb Raider on iPhone build 371 still split about once per
+        # light (0027 made the depth unseen at a depth write into any framebuffer, and at a draw whose shader output
+        # depth); on iPad build 377 the depth was made readable again after the other one had been sampled (0027 kept
+        # one depth seen; tools/mesa/patches/0030 keeps several).
         bundled = (ROOT / "opt/pinguin/mesa/lib/dri/zink_dri.so").exists()
         if not bundled:
             self.skipTest("no bundled Mesa")
         mesa = ["LIBGL_DRIVERS_PATH=/opt/pinguin/mesa/lib/dri", "LD_LIBRARY_PATH=/opt/pinguin/mesa/lib:/opt/pinguin/vk"]
         for driver in (["PINGUIN_VK_DRIVER=kosmickrisp"], []):
-            for variant in ([], ["cleared"], ["shadowed"], ["fragdepth"]):
+            for variant in ([], ["cleared"], ["shadowed"], ["sampledshadow"], ["fragdepth"], ["twodepths"],
+                            ["invalidated"]):
                 with self.subTest(driver=driver, variant=variant):
-                    said = self.gldepth(["PINGUIN_VK_STATS=1", *driver, *mesa], ["lights", *variant], b"gldepth: lights",
-                                        {"PINGUIN_TEST_VK_CALLS": "1"})
+                    said = self.gldepth(["PINGUIN_VK_STATS=1", "PINGUIN_ZINK_TELL_SECONDS=1", *driver, *mesa],
+                                        ["lights", *variant], b"gldepth: lights", {"PINGUIN_TEST_VK_CALLS": "1"})
+                    print("\n".join(line for line in said.splitlines() if "zink draws sampling" in line))
                     m = re.search(r"gldepth: lights[a-z ]*: 120 frames, red read ([\d ]+), wanted ([\d ]+), error 0x(\w+)",
                                   said)
                     self.assertIsNotNone(m, said[-3000:])
@@ -966,11 +975,18 @@ class VulkanTests(unittest.TestCase):
                         self.assertLessEqual(abs(got - want), 4, m.group(0))
                     splits = [line for line in said.splitlines() if "passes started again after barriers only" in line]
                     print("\n".join(splits))
+                    lost = re.findall(r"loaded after a DONT_CARE store: colour ([\d.]+), depth ([\d.]+), "
+                                      r"stencil ([\d.]+)", said)
+                    self.assertTrue(lost, said[-3000:])
+                    print(f"{driver} {variant}: loaded after a DONT_CARE store, colour/depth/stencil Mpx/s: {lost}")
+                    self.assertEqual([v for v in lost if v != ("0", "0", "0")], [], f"{variant}: {lost}")
                     if not driver:
                         continue
                     # Each 2 s line counts a second's passes started again; 120 frames in all.
                     total = sum(int(re.search(r"per second: (\d+);", line).group(1)) * 2 for line in splits)
-                    self.assertLessEqual(total / 120, 1.15, f"{variant}: {total} in 120 frames\n" + "\n".join(splits))
+                    depths = 2 if variant == ["twodepths"] else 1  # one split a frame for each scene's depth
+                    self.assertLessEqual(total / 120, depths + 0.15,
+                                         f"{variant}: {total} in 120 frames\n" + "\n".join(splits))
 
     def test_sdl_gpu_frames_go_to_the_app(self):
         # SDL3's GPU API on Vulkan, as FNA3D draws (Terraria): a window as large as the screen has its frames shown by
