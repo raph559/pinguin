@@ -172,18 +172,26 @@ static void *dump_on_signal(void *arg) {
 }
 
 static unsigned long presented;  // count_frame's frames
+static unsigned long depth_seen, depth_missed;  // frames that came with depth, and without it after one did
 
 static int count_frame(void *texture, unsigned width, unsigned height, void *context) {
     unsigned long n = __atomic_add_fetch(&presented, 1, __ATOMIC_RELAXED);
     usleep(2000);  // as long as a GPU copy and its wait might take
     if (n == 1 || n % 50 == 0) fprintf(stderr, "pinguin-linux: the presenter got %lu frames of %ux%u\n", n, width, height);
-    // PINGUIN_TEST_DEPTH: the depth that came with the frame (pinguin_native_present_depth), as frame generation asks.
+    // PINGUIN_TEST_DEPTH: the depth that came with each frame (pinguin_native_present_depth), as frame generation asks,
+    // and how many frames came without it once one had come with it.
+    if (!getenv("PINGUIN_TEST_DEPTH")) return texture != NULL;
     void *depth = NULL;
     unsigned flags = 0;
-    if (getenv("PINGUIN_TEST_DEPTH") && (n == 1 || n % 50 == 0))
-        fprintf(stderr, "pinguin-linux: frame %lu %s%s%s\n", n,
-                pinguin_native_present_depth(&depth, &flags) ? "came with its depth" : "came without depth",
+    int with = pinguin_native_present_depth(&depth, &flags);
+    if (with) __atomic_add_fetch(&depth_seen, 1, __ATOMIC_RELAXED);
+    else if (__atomic_load_n(&depth_seen, __ATOMIC_RELAXED)) __atomic_add_fetch(&depth_missed, 1, __ATOMIC_RELAXED);
+    if (n == 1 || n % 50 == 0) {
+        fprintf(stderr, "pinguin-linux: by frame %lu, %lu frames came without depth after one came with it\n", n,
+                __atomic_load_n(&depth_missed, __ATOMIC_RELAXED));
+        fprintf(stderr, "pinguin-linux: frame %lu %s%s%s\n", n, with ? "came with its depth" : "came without depth",
                 depth && (flags & 1) ? ", reversed" : "", depth && (flags & 2) ? ", upside down" : "");
+    }
     return texture != NULL;
 }
 
