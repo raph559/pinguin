@@ -524,6 +524,36 @@ class VulkanTests(unittest.TestCase):
             # Opaque: a viewer lays a picture with the game's alpha over white, which washed the last pass out.
             self.assertTrue(all(raw[y * row + 1:(y + 1) * row][3::4] == b"\xff" * width for y in range(height)))
 
+    def test_a_frame_dump_samples_depth_and_stencil(self):
+        # gldepth "keeps offscreen depth stencil" draws into a framebuffer of its own with a D32F_S8 depth and stencil
+        # renderbuffer, as Tomb Raider does, and marks the picture's top half 1 in the stencil. The dump samples both
+        # aspects apart ("depth0", "stencil0": one half 1, the other 0), writes each whole copy's texels raw beside its
+        # PNG when the PNG cannot hold them as they are (depth, stencil), and leaves no attachment out. On iPad build
+        # 377 Tomb Raider's dump sampled none of 203 passes' attachments, without saying why; the last line now says.
+        with tempfile.TemporaryDirectory(prefix="pinguin-dump-") as dump:
+            said = self.gldepth(["PINGUIN_VK_STATS=1"], ["keeps", "offscreen", "depth", "stencil"], b"frame dump:",
+                                {"PINGUIN_TEST_PRESENTER": "1", "PINGUIN_TEST_DUMP_FRAME": dump,
+                                 "PINGUIN_TEST_DUMP_FRAMES": "1"})
+            m = re.search(r"frame dump: \d+ passes in 1 frames, [1-9]\d* of [1-9]\d* attachments written, [1-9]\d* "
+                          r"sampled; not sampled: image not known (\d+), no device (\d+), no size (\d+), multisampled "
+                          r"(\d+), transient (\d+), format (\d+)", said)
+            self.assertIsNotNone(m, said[-3000:])
+            self.assertEqual(m.groups(), ("0",) * 6, m.group(0))
+            lines = (Path(dump) / "frame.txt").read_text().splitlines()
+            columns = lines[0].split()
+            rows = [dict(zip(columns, line.split())) for line in lines[1:]]
+            stencils = [row for row in rows if row["slot"] == "stencil0"]
+            self.assertTrue(stencils, "\n".join(lines))
+            self.assertTrue(any(row["slot"] == "depth0" for row in rows), "\n".join(lines))
+            halves = {(row["top"], row["bottom"]) for row in stencils}
+            self.assertTrue(halves & {("010101", "000000"), ("000000", "010101")}, "\n".join(lines))
+            for row in rows:
+                if row["file"] == "-" or row["slot"].startswith("colour"):
+                    continue
+                raw = Path(dump) / (row["file"] + ".raw")
+                bytes_per_texel = 1 if row["slot"].startswith("stencil") else 4
+                self.assertEqual(raw.stat().st_size, int(row["width"]) * int(row["height"]) * bytes_per_texel, row)
+
     def test_a_frame_dump_counts_each_pass_s_draws(self):
         # frame.txt's draws, unrolled, skipped and viewport: what each pass drew with, to tell a pass that drew nothing
         # from one whose draws left no mark. gldepth "splits 3" clears its framebuffer, draws a square, then three

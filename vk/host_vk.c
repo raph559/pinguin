@@ -902,7 +902,7 @@ enum attachment_kind { COLOUR, DEPTH };
 static pthread_mutex_t pass_lock = PTHREAD_MUTEX_INITIALIZER;
 
 #define VIEW_BITS 15
-static struct { uint64_t view, image; } views[1u << VIEW_BITS];
+static struct { uint64_t view, image; void *device; } views[1u << VIEW_BITS];
 #define IMAGE_BITS 14
 struct image_state {
     uint64_t image, area;
@@ -945,15 +945,23 @@ static struct image_state *image_entry(uint64_t image, int add) {
     return NULL;
 }
 
-static void remember_view(uint64_t view, uint64_t image) {
+static void remember_view(uint64_t view, uint64_t image, void *device) {
     uint32_t mask = (1u << VIEW_BITS) - 1, i = slot_of(view, VIEW_BITS);
     for (int n = 0; n < 64; n++, i = (i + 1) & mask) {
         if (views[i].view == view || !views[i].view) {
-            views[i].view = view, views[i].image = image;
+            views[i].view = view, views[i].image = image, views[i].device = device;
             return;
         }
     }
     untracked++;
+}
+
+// The device a view was made on: the frame dump's, where its image's entry no longer names one.
+static void *device_of_view(uint64_t view) {
+    uint32_t mask = (1u << VIEW_BITS) - 1, i = slot_of(view, VIEW_BITS);
+    for (int n = 0; view && n < 64 && views[i].view; n++, i = (i + 1) & mask)
+        if (views[i].view == view) return views[i].device;
+    return NULL;
 }
 
 static uint64_t image_of_view(uint64_t view) {
@@ -3022,7 +3030,7 @@ static int host_create_image_view(void *device, const void *info, const void *al
     if (result || !c || !out) return result;
     if (c->format == 9 && c->alpha == 3 /* VK_COMPONENT_SWIZZLE_R */) r8_alpha_views++;
     pthread_mutex_lock(&pass_lock);
-    remember_view(*out, c->image);
+    remember_view(*out, c->image, device);
     pthread_mutex_unlock(&pass_lock);
     return result;
 }
@@ -3062,13 +3070,16 @@ static void *last_instance;
 
 // ---- A dump of consecutive frames' passes (pinguin_native_dump_frames) ----
 // Asked for, the frames after the next present record, after each pass, a sample of every attachment it drew into
-// (level 0, layer 0): DUMP_POINTS texels on a grid, and while the budget lasts, the whole attachment, copied to memory
-// the host reads. At the present that ends the last of them, once the GPU is idle, frame.txt gives every pass of every
-// frame in the order recorded (its attachments, formats, sizes, load and store operations, what its command buffer did
-// since its last pass, and what the samples show), samples.txt the samples, and each whole copy a PNG. Rendering wrong
-// where no Mac can capture it (Rocket League's car paint on KosmicKrisp) shows which pass draws it wrong; something
-// that comes and goes from frame to frame (Garry's Mod's sky) shows in which frames and from which pass. Floating-point
-// formats are shown through x / (1 + x); depth stretched from its least to its greatest value.
+// (level 0, layer 0; a depth and stencil attachment's two aspects apart): DUMP_POINTS texels on a grid, and while the
+// budget lasts, the whole attachment, copied to memory the host reads. An attachment left out is counted by why in the
+// last line (an image not known, no device, no size, multisampled, transient, a compressed format, too large, no room);
+// a whole copy that a PNG cannot hold as it is (depth, stencil, floating point, 16 bits, signed) is also written raw,
+// as ".png.raw" beside its PNG. At the present that ends the last of them, once the GPU is idle, frame.txt gives every
+// pass of every frame in the order recorded (its attachments, formats, sizes, load and store operations, what its
+// command buffer did since its last pass, and what the samples show), samples.txt the samples, and each whole copy a
+// PNG. Rendering wrong where no Mac can capture it (Rocket League's car paint on KosmicKrisp) shows which pass draws it
+// wrong; something that comes and goes from frame to frame (Garry's Mod's sky) shows in which frames and from which
+// pass. Floating-point formats are shown through x / (1 + x); depth stretched from its least to its greatest value.
 enum { DUMP_IDLE, DUMP_ARMED, DUMP_RECORDING, DUMP_FULL, DUMP_WRITING };
 enum { DUMP_MAX = 192, DUMP_PASSES = 1024, DUMP_FRAMES_MAX = 16, DUMP_SAMPLES = 8192, DUMP_COLUMNS = 12, DUMP_ROWS = 8,
        DUMP_POINTS = DUMP_COLUMNS * DUMP_ROWS };
@@ -3098,8 +3109,8 @@ static struct { void *device; uint64_t buffer, memory, used, size; uint8_t *mapp
 // The pass each command buffer is in, as its BeginRendering named it, with what that buffer did since its last pass.
 static struct {
     void *cb;
-    uint64_t views[8], depth_view;
-    uint32_t colours, loads[9], stores[9], before, draws;
+    uint64_t views[8], depth_view, stencil_view;
+    uint32_t colours, loads[10], stores[10], before, draws, width, height;  // [8] depth, [9] stencil
     uint64_t unrolled, skipped;  // KosmicKrisp's counts at the pass's start
 } dump_open[32];
 // KosmicKrisp's counter `stat` as it stands, not cleared (tools/kosmickrisp/patches/0025); NULL elsewhere.
@@ -3193,18 +3204,52 @@ static void dump_note_pass(void *cb, const struct rendering_info *info) {
         dump_open[slot].loads[8] = info->depth->load;
         dump_open[slot].stores[8] = info->depth->store;
     }
+    if (info->stencil && info->stencil->view) {
+        dump_open[slot].stencil_view = info->stencil->view;
+        dump_open[slot].loads[9] = info->stencil->load;
+        dump_open[slot].stores[9] = info->stencil->store;
+    }
+    dump_open[slot].width = info->width, dump_open[slot].height = info->height;
 }
 
-static uint32_t dump_texel_bytes(uint32_t format, int depth) {
-    if (depth) return format == 124 ? 2 : 4;  // D16, else D32, D32S8 or D24 read as 32 bits
-    switch (format) {
-    case 9: return 1;                                            // R8_UNORM
-    case 16: case 76: return 2;                                  // R8G8, R16_SFLOAT
-    case 37: case 43: case 44: case 50: case 51: case 57: case 58: case 64: case 83: case 100: case 122: return 4;
-    case 91: case 97: return 8;                                  // RGBA16 UNORM, SFLOAT
-    case 109: return 16;                                         // RGBA32_SFLOAT
-    default: return 0;
+// The bytes of one texel of `format` as a copy to a buffer gives them, for the aspect: 0 colour, 1 depth, 2 stencil; 0
+// for a compressed format, or an aspect the format lacks.
+static uint32_t dump_texel_bytes(uint32_t format, int aspect) {
+    if (aspect == 1) {
+        switch (format) {
+        case 124: case 128: return 2;            // D16, D16_S8
+        case 125: case 126: case 129: case 130: return 4;  // X8_D24, D32, D24_S8, D32_S8 (depth as 32 bits)
+        default: return 0;
+        }
     }
+    if (aspect == 2) return format >= 127 && format <= 130 ? 1 : 0;  // S8, and the stencil of D16/D24/D32_S8
+    if (format >= 1 && format <= 8) return format == 1 ? 1 : 2;  // R4G4, then 16-bit packed
+    if (format <= 15) return 1;                                  // R8
+    if (format <= 22) return 2;                                  // R8G8
+    if (format <= 36) return 3;                                  // R8G8B8, B8G8R8
+    if (format <= 69) return 4;                                  // RGBA8, BGRA8, A8B8G8R8, A2R10G10B10, A2B10G10R10
+    if (format <= 76) return 2;                                  // R16
+    if (format <= 83) return 4;                                  // R16G16
+    if (format <= 90) return 6;                                  // R16G16B16
+    if (format <= 97) return 8;                                  // R16G16B16A16
+    if (format <= 100) return 4;                                 // R32
+    if (format <= 103) return 8;                                 // R32G32
+    if (format <= 106) return 12;                                // R32G32B32
+    if (format <= 109) return 16;                                // R32G32B32A32
+    if (format <= 121) return 8 * ((format - 110) / 3 + 1);      // R64 to R64G64B64A64
+    if (format <= 123) return 4;                                 // B10G11R11_UFLOAT, E5B9G9R9
+    return 0;
+}
+
+// Why an attachment of a recorded pass was not sampled, counted for the dump's last line.
+enum { DUMP_SKIP_NOT_KNOWN, DUMP_SKIP_NO_DEVICE, DUMP_SKIP_NO_SIZE, DUMP_SKIP_MULTISAMPLED, DUMP_SKIP_TRANSIENT,
+       DUMP_SKIP_FORMAT, DUMP_SKIP_TOO_LARGE, DUMP_SKIP_ROOM, DUMP_SKIPS };
+static uint32_t dump_skips[DUMP_SKIPS], dump_skip_formats[8];
+static void dump_skip(int why, uint32_t format) {
+    dump_skips[why]++;
+    if (why != DUMP_SKIP_FORMAT) return;
+    for (int i = 0; i < 8; i++)
+        if (dump_skip_formats[i] == format || !dump_skip_formats[i]) { dump_skip_formats[i] = format; return; }
 }
 
 struct vk_memory_requirements { uint64_t size, alignment; uint32_t types; };
@@ -3277,21 +3322,29 @@ static void dump_after_pass(void *cb) {
         snprintf(viewport, sizeof(viewport), "%d,%d,%d,%d@%.3g-%.3g", d->x0, d->y0, d->x1, d->y1, d->near, d->far);
     void (*barrier)(void *, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint32_t, const void *, uint32_t,
                     const void *) = NULL;
-    for (uint32_t k = 0; k <= 8; k++) {
-        uint64_t view = k < 8 ? (k < dump_open[slot].colours ? dump_open[slot].views[k] : 0) : dump_open[slot].depth_view;
-        if (!view || dump_sample_count >= DUMP_SAMPLES) continue;
+    for (uint32_t k = 0; k <= 9; k++) {
+        uint64_t view = k < 8 ? (k < dump_open[slot].colours ? dump_open[slot].views[k] : 0)
+                      : k == 8 ? dump_open[slot].depth_view : dump_open[slot].stencil_view;
+        if (!view) continue;
+        // depth: the aspect, 0 colour, 1 depth, 2 stencil (k 9, the same image as the depth's or one of its own)
+        int depth = k < 8 ? 0 : k == 8 ? 1 : 2;
         struct image_state *image = image_entry(image_of_view(view), 0);
+        if (!image) { dump_skip(DUMP_SKIP_NOT_KNOWN, 0); continue; }
+        if (depth && !dump_texel_bytes(image->format, depth)) continue;  // a depth without stencil, or the reverse
+        if (dump_sample_count >= DUMP_SAMPLES) { dump_skip(DUMP_SKIP_ROOM, 0); continue; }
+        // The device the image was made on, else its view's; its size, else the pass's.
+        void *device = image->device ? image->device : device_of_view(view);
+        uint32_t width = image->width ? image->width : dump_open[slot].width;
+        uint32_t height = image->height ? image->height : dump_open[slot].height;
+        if (!device) { dump_skip(DUMP_SKIP_NO_DEVICE, 0); continue; }
+        if (!width || !height) { dump_skip(DUMP_SKIP_NO_SIZE, 0); continue; }
         // Neither a multisampled image (no copy to a buffer) nor a transient one (memoryless on Metal: nothing to copy).
-        if (!image || !image->device || !image->width || !image->height || image->samples > 1 || (image->usage & 0x40))
-            continue;
-        int depth = k == 8;
+        if (image->samples > 1) { dump_skip(DUMP_SKIP_MULTISAMPLED, 0); continue; }
+        if (image->usage & 0x40) { dump_skip(DUMP_SKIP_TRANSIENT, 0); continue; }
         uint32_t texel = dump_texel_bytes(image->format, depth);
-        if (!texel || image->width > 8192 || image->height > 8192) {
-            if (!texel) fprintf(stderr, "vulkan: frame dump: pass %u attachment %u in format %u not copied\n", pass, k,
-                                image->format);
-            continue;
-        }
-        void *device = image->device;
+        if (!texel) { dump_skip(DUMP_SKIP_FORMAT, image->format); continue; }
+        if (width > 8192 || height > 8192) { dump_skip(DUMP_SKIP_TOO_LARGE, 0); continue; }
+        uint32_t aspect_bit = depth == 1 ? 0x2u : depth == 2 ? 0x4u : 0x1u;
         barrier = device_proc(device, "vkCmdPipelineBarrier");
         void (*copy)(void *, uint64_t, uint32_t, uint64_t, uint32_t, const void *) =
             device_proc(device, "vkCmdCopyImageToBuffer");
@@ -3302,7 +3355,10 @@ static void dump_after_pass(void *cb) {
             if (dump_host_buffer(device, size, &dump_points.buffer, &dump_points.memory, &mapped)) continue;
             dump_points.device = device, dump_points.mapped = mapped, dump_points.size = size, dump_points.used = 0;
         }
-        if (device != dump_points.device || dump_points.used + DUMP_POINTS * texel > dump_points.size) continue;
+        if (device != dump_points.device || dump_points.used + DUMP_POINTS * texel > dump_points.size) {
+            dump_skip(DUMP_SKIP_ROOM, 0);
+            continue;
+        }
         if (!barriered) {
             // The pass's writes before the copies (layouts: KosmicKrisp keeps none).
             struct { uint32_t sType; const void *next; uint32_t src, dst; } before = {46, NULL, 0x10000, 0x800};
@@ -3312,13 +3368,13 @@ static void dump_after_pass(void *cb) {
         struct dump_region points[DUMP_POINTS];
         for (uint32_t p = 0; p < DUMP_POINTS; p++) {
             uint32_t column = p % DUMP_COLUMNS, row = p / DUMP_COLUMNS;
-            points[p] = (struct dump_region){dump_points.used + (uint64_t)p * texel, 0, 0, depth ? 0x2u : 0x1u, 0, 0, 1,
-                                             (int32_t)((2 * column + 1) * image->width / (2 * DUMP_COLUMNS)),
-                                             (int32_t)((2 * row + 1) * image->height / (2 * DUMP_ROWS)), 0, 1, 1, 1};
+            points[p] = (struct dump_region){dump_points.used + (uint64_t)p * texel, 0, 0, aspect_bit, 0, 0, 1,
+                                             (int32_t)((2 * column + 1) * width / (2 * DUMP_COLUMNS)),
+                                             (int32_t)((2 * row + 1) * height / (2 * DUMP_ROWS)), 0, 1, 1, 1};
         }
         copy(cb, image->image, 1 /* GENERAL */, dump_points.buffer, DUMP_POINTS, points);
         struct dump_sample *s = &dump_rows[dump_sample_count++];
-        *s = (struct dump_sample){cb, image->image, dump_points.used, image->format, image->width, image->height,
+        *s = (struct dump_sample){cb, image->image, dump_points.used, image->format, width, height,
                                   dump_frame, pass, k, (uint32_t)depth, dump_open[slot].loads[k],
                                   dump_open[slot].stores[k], dump_open[slot].before, -1, dump_open[slot].draws,
                                   unrolled, skipped, {0}};
@@ -3326,16 +3382,16 @@ static void dump_after_pass(void *cb) {
         dump_points.used += DUMP_POINTS * texel;
         dump_device = device;
         // The whole attachment, while the budget lasts.
-        uint64_t bytes = (uint64_t)image->width * image->height * texel;
+        uint64_t bytes = (uint64_t)width * height * texel;
         if (dump_count >= DUMP_MAX || dump_bytes + bytes > (512ull << 20)) continue;
         uint64_t buffer = 0, memory = 0;
         void *mapped = NULL;
         if (dump_host_buffer(device, bytes, &buffer, &memory, &mapped)) continue;
-        struct dump_region whole = {0, 0, 0, depth ? 0x2u : 0x1u, 0, 0, 1, 0, 0, 0, image->width, image->height, 1};
+        struct dump_region whole = {0, 0, 0, aspect_bit, 0, 0, 1, 0, 0, 0, width, height, 1};
         copy(cb, image->image, 1 /* GENERAL */, buffer, 1, &whole);
         s->copy = (int32_t)dump_count;
         dumps[dump_count++] = (struct dump_copy){device, image->image, buffer, memory, bytes, mapped, image->format,
-                                                 image->width, image->height, dump_frame, pass, k, (uint32_t)depth,
+                                                 width, height, dump_frame, pass, k, (uint32_t)depth,
                                                  dump_open[slot].loads[k], dump_open[slot].stores[k]};
         dump_bytes += bytes;
     }
@@ -3427,9 +3483,14 @@ static uint8_t unit(float v) { v = v < 0 ? 0 : v > 1 ? 1 : v; return (uint8_t)(v
 
 // One texel as RGBA8: colour as shown, depth (format 124, 125, 129 or a float) as its value in *value.
 static void dump_texel(uint32_t format, int depth, const uint8_t *in, uint8_t *o, float *value) {
+    if (depth == 2) {  // stencil: its value, shown as grey
+        if (value) *value = in[0];
+        if (o) o[0] = o[1] = o[2] = in[0], o[3] = 255;
+        return;
+    }
     if (depth) {
         float v;
-        if (format == 124) { uint16_t u; memcpy(&u, in, 2); v = u / 65535.0f; }
+        if (format == 124 || format == 128) { uint16_t u; memcpy(&u, in, 2); v = u / 65535.0f; }
         else if (format == 129 || format == 125) { uint32_t u; memcpy(&u, in, 4); v = (u & 0xffffff) / 16777215.0f; }
         else memcpy(&v, in, 4);
         *value = v;
@@ -3456,7 +3517,12 @@ static void dump_texel(uint32_t format, int depth, const uint8_t *in, uint8_t *o
     case 91: { uint16_t u[4]; memcpy(u, in, 8); for (int c = 0; c < 3; c++) o[c] = (uint8_t)(u[c] >> 8); break; }
     case 97: { uint16_t u[4]; memcpy(u, in, 8); for (int c = 0; c < 3; c++) o[c] = tone(half_to_float(u[c])); break; }
     case 109: { float v[4]; memcpy(v, in, 16); for (int c = 0; c < 3; c++) o[c] = tone(v[c]); break; }
-    default: o[0] = o[1] = o[2] = 0;
+    case 38: for (int c = 0; c < 3; c++) o[c] = (uint8_t)((int8_t)in[c] + 128); break;  // R8G8B8A8_SNORM: -1 dark
+    case 77: o[0] = in[1], o[1] = in[3], o[2] = 0; break;                              // R16G16_UNORM: high bytes
+    default: {  // the first bytes as they are; the .raw file has the texels
+        uint32_t n = dump_texel_bytes(format, 0);
+        for (uint32_t c = 0; c < 3; c++) o[c] = c < n ? in[c] : 0;
+    }
     }
     o[3] = 255;  // alpha is often not coverage (here a blend factor); viewers would lay the picture over white
 }
@@ -3467,7 +3533,7 @@ static void dump_convert(const struct dump_copy *d, uint8_t *out, float *low, fl
     size_t n = (size_t)d->width * d->height;
     uint32_t texel = dump_texel_bytes(d->format, (int)d->depth);
     const uint8_t *in = d->mapped;
-    if (d->depth) {
+    if (d->depth == 1) {
         float lo = 1e30f, hi = -1e30f, v;
         for (size_t i = 0; i < n; i++) {
             dump_texel(d->format, 1, in + i * texel, NULL, &v);
@@ -3482,7 +3548,16 @@ static void dump_convert(const struct dump_copy *d, uint8_t *out, float *low, fl
         *low = lo, *high = hi;
         return;
     }
-    for (size_t i = 0; i < n; i++) dump_texel(d->format, 0, in + i * texel, out + i * 4, NULL);
+    for (size_t i = 0; i < n; i++) dump_texel(d->format, (int)d->depth, in + i * texel, out + i * 4, NULL);
+}
+
+// Whether a PNG holds a copy of this format as it is: 8-bit RGBA, BGRA or R; anything else is also written raw.
+static int dump_png_exact(const struct dump_copy *d) {
+    if (d->depth) return 0;
+    switch (d->format) {
+    case 9: case 37: case 43: case 44: case 50: case 51: case 57: return 1;
+    default: return 0;
+    }
 }
 
 // The letters of what a command buffer did before a pass: n(ew command buffer), q(uery results copied), r(eset of
@@ -3506,6 +3581,8 @@ static void dump_boundary(void) {
         memset(dump_open, 0, sizeof(dump_open));
         memset(dump_between, 0, sizeof(dump_between));
         memset(&dump_points, 0, sizeof(dump_points));
+        memset(dump_skips, 0, sizeof(dump_skips));
+        memset(dump_skip_formats, 0, sizeof(dump_skip_formats));
         dump_device = NULL;
         pthread_mutex_unlock(&pass_lock);
         return;
@@ -3534,13 +3611,22 @@ static void dump_boundary(void) {
         struct dump_copy *d = &dumps[i];
         uint8_t *rgba = malloc((size_t)d->width * d->height * 4);
         lows[i] = highs[i] = 0;
-        snprintf(names[i], sizeof(names[i]), "f%u-pass%03u-%s%u.png", d->frame, d->pass, d->depth ? "depth" : "colour",
-                 d->depth ? 0 : d->slot);
+        snprintf(names[i], sizeof(names[i]), "f%u-pass%03u-%s%u.png", d->frame, d->pass,
+                 d->depth == 1 ? "depth" : d->depth == 2 ? "stencil" : "colour", d->depth ? 0 : d->slot);
         snprintf(path, sizeof(path), "%s/%s", dump_dir, names[i]);
         if (rgba) {
             dump_convert(d, rgba, &lows[i], &highs[i]);
             if (!png_write(path, rgba, d->width, d->height)) written++;
             free(rgba);
+        }
+        if (!dump_png_exact(d)) {
+            // The texels as the GPU holds them, beside the PNG ("....png.raw"): format, width and height in frame.txt.
+            snprintf(path, sizeof(path), "%s/%s.raw", dump_dir, names[i]);
+            FILE *raw = fopen(path, "wb");
+            if (raw) {
+                fwrite(d->mapped, 1, (size_t)d->bytes, raw);
+                fclose(raw);
+            }
         }
         dump_free_buffer(d->device, d->buffer, d->memory);
     }
@@ -3564,13 +3650,15 @@ static void dump_boundary(void) {
         double sum[2][3] = {{0}}, depth_sum[2] = {0};
         float low = 1e30f, high = -1e30f;
         uint32_t black = 0;
-        if (points) fprintf(points, "%u %u %s%u", s->frame, s->pass, s->depth ? "depth" : "colour", s->depth ? 0 : s->slot);
+        if (points)
+            fprintf(points, "%u %u %s%u", s->frame, s->pass,
+                    s->depth == 1 ? "depth" : s->depth == 2 ? "stencil" : "colour", s->depth ? 0 : s->slot);
         for (uint32_t p = 0; p < DUMP_POINTS; p++) {
             uint8_t o[4] = {0, 0, 0, 255};
             float v = 0;
             int lower = p / DUMP_COLUMNS >= DUMP_ROWS / 2;
             dump_texel(s->format, (int)s->depth, in + (size_t)p * texel, o, &v);
-            if (s->depth) {
+            if (s->depth == 1) {
                 depth_sum[lower] += v;
                 if (v < low) low = v;
                 if (v > high) high = v;
@@ -3586,7 +3674,7 @@ static void dump_boundary(void) {
         const double half = DUMP_POINTS / 2;
         char before[BETWEEN_KINDS + 1], top[16], bottom[16], dark[16];
         dump_before(s->before, before);
-        if (s->depth) {
+        if (s->depth == 1) {
             snprintf(top, sizeof(top), "%.4f", depth_sum[0] / half);
             snprintf(bottom, sizeof(bottom), "%.4f", depth_sum[1] / half);
             snprintf(dark, sizeof(dark), "-");
@@ -3597,21 +3685,31 @@ static void dump_boundary(void) {
                      (unsigned)(sum[1][1] / half + 0.5), (unsigned)(sum[1][2] / half + 0.5));
             snprintf(dark, sizeof(dark), "%u", black);
         }
-        if (s->copy >= 0 && s->depth) low = lows[s->copy], high = highs[s->copy];
+        if (s->copy >= 0 && s->depth == 1) low = lows[s->copy], high = highs[s->copy];
         char unrolled[12] = "-", skipped[12] = "-";
         if (s->unrolled >= 0) snprintf(unrolled, sizeof(unrolled), "%d", s->unrolled);
         if (s->skipped >= 0) snprintf(skipped, sizeof(skipped), "%d", s->skipped);
         fprintf(index, "%u %u %s%u 0x%llx %u %u %u %u %u %s %p %s %.9g %.9g %s %s %s %u %s %s %s\n", s->frame, s->pass,
-                s->depth ? "depth" : "colour", s->depth ? 0 : s->slot, (unsigned long long)s->image, s->format, s->width,
-                s->height, s->load, s->store, before, s->cb, s->copy >= 0 ? names[s->copy] : "-",
-                s->depth ? low : 0.0, s->depth ? high : 0.0, top, bottom, dark, s->draws, unrolled, skipped,
+                s->depth == 1 ? "depth" : s->depth == 2 ? "stencil" : "colour", s->depth ? 0 : s->slot,
+                (unsigned long long)s->image, s->format, s->width, s->height, s->load, s->store, before, s->cb,
+                s->copy >= 0 ? names[s->copy] : "-", s->depth == 1 ? low : 0.0, s->depth == 1 ? high : 0.0, top,
+                bottom, dark, s->draws, unrolled, skipped,
                 s->viewport);
     }
     if (index) fclose(index);
     if (points) fclose(points);
     if (dump_points.device) dump_free_buffer(dump_points.device, dump_points.buffer, dump_points.memory);
-    fprintf(stderr, "vulkan: frame dump: %u passes in %u frames, %u of %u attachments written, %u sampled, to %s\n",
-            passes_seen, frames, written, count, sampled, dump_dir);
+    char formats[64] = "";
+    for (int i = 0, n = 0; i < 8 && dump_skip_formats[i]; i++)
+        n += snprintf(formats + n, sizeof(formats) - (size_t)n, "%s%u", i ? " " : "", dump_skip_formats[i]);
+    fprintf(stderr,
+            "vulkan: frame dump: %u passes in %u frames, %u of %u attachments written, %u sampled; not sampled: image "
+            "not known %u, no device %u, no size %u, multisampled %u, transient %u, format %u%s%s%s, too large %u, no "
+            "room %u; to %s\n",
+            passes_seen, frames, written, count, sampled, dump_skips[DUMP_SKIP_NOT_KNOWN],
+            dump_skips[DUMP_SKIP_NO_DEVICE], dump_skips[DUMP_SKIP_NO_SIZE], dump_skips[DUMP_SKIP_MULTISAMPLED],
+            dump_skips[DUMP_SKIP_TRANSIENT], dump_skips[DUMP_SKIP_FORMAT], formats[0] ? " (" : "", formats,
+            formats[0] ? ")" : "", dump_skips[DUMP_SKIP_TOO_LARGE], dump_skips[DUMP_SKIP_ROOM], dump_dir);
     pthread_mutex_lock(&pass_lock);
     dump_state = DUMP_IDLE;
     pthread_mutex_unlock(&pass_lock);
