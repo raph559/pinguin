@@ -710,6 +710,7 @@ static void note_present(uint64_t image, uint32_t width, uint32_t height);
 static int part_to_show(uint64_t image, uint32_t *width, uint32_t *height, uint32_t *drawn_w, uint32_t *drawn_h);
 static void follow_frame(int pid, int measured, uint32_t drawn_w, uint32_t drawn_h, uint32_t width, uint32_t height);
 static void trace_submit(void *queue, uint32_t count, const void *infos, int version2);
+static void scene_submitted(uint32_t count, const void *infos, int version2);
 extern unsigned pinguin_native_x11_resize_generation(void);
 static unsigned last_resize_gen;
 
@@ -829,18 +830,21 @@ static submit_function submit, submit2, submit2_khr;
 
 static int host_submit(void *queue, uint32_t count, const void *infos, uint64_t fence) {
     if (!pinguin_gpu_wait()) return -4;  // VK_ERROR_DEVICE_LOST on exit
+    scene_submitted(count, infos, 0);
     trace_submit(queue, count, infos, 0);
     return submit(queue, count, infos, fence);
 }
 
 static int host_submit2(void *queue, uint32_t count, const void *infos, uint64_t fence) {
     if (!pinguin_gpu_wait()) return -4;  // VK_ERROR_DEVICE_LOST on exit
+    scene_submitted(count, infos, 1);
     trace_submit(queue, count, infos, 1);
     return submit2(queue, count, infos, fence);
 }
 
 static int host_submit2_khr(void *queue, uint32_t count, const void *infos, uint64_t fence) {
     if (!pinguin_gpu_wait()) return -4;  // VK_ERROR_DEVICE_LOST on exit
+    scene_submitted(count, infos, 1);
     trace_submit(queue, count, infos, 1);
     return submit2_khr(queue, count, infos, fence);
 }
@@ -1845,15 +1849,95 @@ void pinguin_native_set_follow_watcher(pinguin_native_follow_fn watcher, void *c
 // frame on its queue, and names the copy before the frame is shown (host_present_depth); host_present then gives that
 // copy's texture to the presenter (pinguin_native_present_depth). Reading the game's own depth image when the frame is
 // shown would be too late: the guest's shower thread shows a frame while the game already draws the next into it.
-// Draws are counted on the depth image of their pass as command buffers are recorded. Images made with a depth format
-// to be drawn into can also be copied from (host_create_image): games rarely ask for that.
+// Draws are counted by command buffer as they are recorded, and on the depth images of their passes as the command
+// buffer is submitted (scene_submitted). Images made with a depth format to be drawn into can also be copied from
+// (host_create_image): games rarely ask for that.
 static int want_depth;
 enum { DEPTH_IMAGES = 64 };
 static struct { uint64_t handle; struct image_state *state; } depth_images[DEPTH_IMAGES];  // under pass_lock
 static struct {
     _Atomic(void *) cb;
     _Atomic(struct image_state *) depth, colour;  // the pass's depth and first colour attachment
+    _Atomic(atomic_uint *) counted;               // where its draws into depth are counted; NULL: on depth itself
 } scene_passes[256];  // by cb's slot
+
+// The draws each command buffer recorded into depth images since it began, by image, counted on them each time it is
+// submitted: zink and DXVK record a frame on one thread while another submits and presents the one before, and draws
+// counted as recorded went to the frame before (host_frame_depth found none for the next, which came without depth).
+// Submitted again, a command buffer counts again. An entry is taken under pass_lock: a free one near the command
+// buffer's slot, else one submitted already, else the slot's own, whose draws are then counted at once.
+enum { SCENE_CB_BITS = 10, SCENE_CBS = 1 << SCENE_CB_BITS, SCENE_PROBES = 16, SCENE_DEPTHS = 4 };
+static struct scene_cb {
+    _Atomic(void *) cb;
+    atomic_bool submitted;  // since it last began
+    struct {
+        _Atomic(struct image_state *) image;
+        _Atomic uint64_t handle;  // image's then: the image is still that one when it is counted
+        atomic_uint draws;
+    } depth[SCENE_DEPTHS];
+} scene_cbs[SCENE_CBS];
+
+static struct scene_cb *scene_cb_of(void *cb) {
+    uint32_t home = slot_of((uint64_t)(uintptr_t)cb, SCENE_CB_BITS);
+    for (uint32_t i = 0; i < SCENE_PROBES; i++) {
+        struct scene_cb *s = &scene_cbs[(home + i) % SCENE_CBS];
+        if (atomic_load_explicit(&s->cb, memory_order_relaxed) == cb) return s;
+    }
+    return NULL;
+}
+
+// Adds the entry's draws to its depth images.
+static void scene_cb_count(struct scene_cb *s) {
+    for (int i = 0; i < SCENE_DEPTHS; i++) {
+        struct image_state *e = atomic_load_explicit(&s->depth[i].image, memory_order_relaxed);
+        uint32_t draws = atomic_load_explicit(&s->depth[i].draws, memory_order_relaxed);
+        if (e && draws && e->image == atomic_load_explicit(&s->depth[i].handle, memory_order_relaxed) && e->device)
+            __atomic_fetch_add(&e->depth_draws, draws, __ATOMIC_RELAXED);
+    }
+}
+
+static void scene_cb_clear(struct scene_cb *s) {
+    for (int i = 0; i < SCENE_DEPTHS; i++) {
+        atomic_store_explicit(&s->depth[i].image, NULL, memory_order_relaxed);
+        atomic_store_explicit(&s->depth[i].draws, 0, memory_order_relaxed);
+    }
+    atomic_store_explicit(&s->submitted, false, memory_order_relaxed);
+}
+
+// cb's entry, taken for it when it has none. Caller holds pass_lock.
+static struct scene_cb *scene_cb_locked(void *cb) {
+    struct scene_cb *s = scene_cb_of(cb);
+    if (s) return s;
+    uint32_t home = slot_of((uint64_t)(uintptr_t)cb, SCENE_CB_BITS);
+    struct scene_cb *free_entry = NULL, *done = NULL;
+    for (uint32_t i = 0; i < SCENE_PROBES && !free_entry; i++) {
+        struct scene_cb *e = &scene_cbs[(home + i) % SCENE_CBS];
+        if (!atomic_load_explicit(&e->cb, memory_order_relaxed)) free_entry = e;
+        else if (!done && atomic_load_explicit(&e->submitted, memory_order_relaxed)) done = e;
+    }
+    s = free_entry ? free_entry : done ? done : &scene_cbs[home];
+    if (!free_entry && !done) scene_cb_count(s);  // not submitted yet: its draws counted now rather than lost
+    scene_cb_clear(s);
+    atomic_store_explicit(&s->cb, cb, memory_order_relaxed);
+    return s;
+}
+
+// cb begins: what it recorded before will not be submitted. Caller holds pass_lock.
+static void scene_begin_locked(void *cb) { scene_cb_clear(scene_cb_locked(cb)); }
+
+// Where cb counts its draws into depth until it is submitted; NULL when its entry has no room for another depth image
+// (its draws are then counted on the image as recorded). Caller holds pass_lock.
+static atomic_uint *scene_counter_locked(void *cb, struct image_state *depth) {
+    struct scene_cb *s = scene_cb_locked(cb);
+    for (int i = 0; i < SCENE_DEPTHS; i++) {
+        struct image_state *e = atomic_load_explicit(&s->depth[i].image, memory_order_relaxed);
+        if (e && e != depth) continue;
+        atomic_store_explicit(&s->depth[i].handle, depth->image, memory_order_relaxed);
+        if (!e) atomic_store_explicit(&s->depth[i].image, depth, memory_order_relaxed);
+        return &s->depth[i].draws;
+    }
+    return NULL;
+}
 
 void pinguin_native_want_depth(int want) { __atomic_store_n(&want_depth, want != 0, __ATOMIC_RELAXED); }
 
@@ -1879,6 +1963,8 @@ static void scene_pass_locked(void *cb, struct image_state *depth, struct image_
     atomic_store_explicit(&scene_passes[slot].cb, cb, memory_order_relaxed);
     atomic_store_explicit(&scene_passes[slot].depth, depth, memory_order_relaxed);
     atomic_store_explicit(&scene_passes[slot].colour, colour, memory_order_relaxed);
+    atomic_store_explicit(&scene_passes[slot].counted, depth ? scene_counter_locked(cb, depth) : NULL,
+                          memory_order_relaxed);
     if (depth && a) {
         depth->depth_layout = a->layout;
         if (a->load == LOAD_OP_CLEAR) {
@@ -1894,7 +1980,9 @@ static void scene_depth_drawn(void *cb, uint32_t draws) {
     if (atomic_load_explicit(&scene_passes[slot].cb, memory_order_relaxed) != cb) return;
     struct image_state *depth = atomic_load_explicit(&scene_passes[slot].depth, memory_order_relaxed);
     struct image_state *colour = atomic_load_explicit(&scene_passes[slot].colour, memory_order_relaxed);
-    if (depth) __atomic_fetch_add(&depth->depth_draws, draws, __ATOMIC_RELAXED);
+    atomic_uint *counted = atomic_load_explicit(&scene_passes[slot].counted, memory_order_relaxed);
+    if (counted) atomic_fetch_add_explicit(counted, draws, memory_order_relaxed);
+    else if (depth) __atomic_fetch_add(&depth->depth_draws, draws, __ATOMIC_RELAXED);
     if (depth) __atomic_fetch_add(&depth->target_draws, draws, __ATOMIC_RELAXED);
     if (colour) __atomic_fetch_add(&colour->target_draws, draws, __ATOMIC_RELAXED);
 }
@@ -3056,6 +3144,7 @@ static int host_begin_command_buffer(void *cb, const void *info) {
     struct drawing *d = drawing_of(cb);
     d->count = 0, d->viewport = 0;
     unbind_sets_locked(cb);
+    scene_begin_locked(cb);
     pthread_mutex_unlock(&pass_lock);
     note_between(cb, BETWEEN_NEW_CB);
     return begin_command_buffer(cb, info);
@@ -3783,6 +3872,25 @@ static void trace_submit(void *queue, uint32_t count, const void *infos, int ver
     pthread_mutex_lock(&pass_lock);
     trace_add(T_SUBMIT, (uint64_t)queue, first, last, buffers, count, 0);
     pthread_mutex_unlock(&pass_lock);
+}
+
+// The command buffers submitted count their draws on the depth images they drew into (scene_cbs), in the order their
+// frames are presented after: host_frame_depth then finds the frame's own. No lock: a command buffer is not recorded
+// while it is submitted.
+static void scene_submitted(uint32_t count, const void *infos, int version2) {
+    if (!infos) return;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t n = version2 ? ((const struct submit_info2 *)infos)[i].count
+                              : ((const struct submit_info *)infos)[i].count;
+        for (uint32_t j = 0; j < n; j++) {
+            void *cb = version2 ? ((const struct submit_info2 *)infos)[i].command_buffers[j].command_buffer
+                                : ((const struct submit_info *)infos)[i].command_buffers[j];
+            struct scene_cb *s = scene_cb_of(cb);
+            if (!s) continue;
+            scene_cb_count(s);
+            atomic_store_explicit(&s->submitted, true, memory_order_relaxed);
+        }
+    }
 }
 
 // PINGUIN_TEST_VK_NO_BC=1: the device says it takes no BC texture, as Apple's A16 GPU does, so that the PC's tests run
