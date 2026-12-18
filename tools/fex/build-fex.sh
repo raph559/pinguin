@@ -94,7 +94,11 @@
 # (209199217). Each thread counts the spins it begins and their time, for the host's report (68ead9b28). A PAUSE that
 # ends its decoded block, as in a loop entered past it (`jmp 2f; 1: pause; 2: ...`), watches what the block after it
 # reads (33dd09f5b): Tomb Raider's GL ring is laid out so, and its PAUSE had stayed a yield. Memory read through a bare
-# register, [reg] (GPRDirect), is watched too (cdc40bcb2): the ring reads its byte with xchg %al,(%esi).
+# register, [reg] (GPRDirect), is watched too (cdc40bcb2): the ring reads its byte with xchg %al,(%esi). A block
+# computing x87 in double converts the x87 values it reads from and writes back to the 80-bit state in the block
+# itself (dda358c84), not through dispatcher handlers that first wrote the static registers to the CPU state: a
+# third of the samples of Tomb Raider's FMOD mixer thread were those calls. The dispatcher logs where each
+# fallback handler starts in its code.
 # A fork child compiles into a code buffer of its own, of the first size, and gives the one it took over from its
 # parent back to the host at its first compile (forkbuffer.patch): the host exchanged that buffer between them at every
 # switch of their memory, and kept it for the child: a fork of Garry's Mod's game kept the game's old 84 MiB.
@@ -105,7 +109,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=cdc40bcb28ccccaf5c3b8254a44e54cfc3f63d7a
+COMMIT=dda358c8439d7e1aa04d43d5dd7281582cfe3659
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
