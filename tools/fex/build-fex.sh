@@ -101,7 +101,8 @@
 # fallback handler starts in its code. A 32-bit program's GL buffer shadows (below 4 GiB, in its heap) go back to
 # the heap when their buffer is unmapped without glUnmapBuffer, deleted or given new data store, which kept them for
 # good (e9b5c597e): Tomb Raider's 32-bit heap ran out after 5 to 34 minutes. The 32-bit allocator says when a
-# mapping finds no room below 4 GiB, with the largest free run.
+# mapping finds no room below 4 GiB, with the largest free run. A thread's PAUSE spin counts go to the host's
+# counters before it sleeps in a spin too, not only every 16 spins (7c7df35cf): a short program reported none.
 # A fork child compiles into a code buffer of its own, of the first size, and gives the one it took over from its
 # parent back to the host at its first compile (forkbuffer.patch): the host exchanged that buffer between them at every
 # switch of their memory, and kept it for the child: a fork of Garry's Mod's game kept the game's old 84 MiB.
@@ -112,7 +113,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=e9b5c597e5dcd5d0a6f245c535188830130ca52f
+COMMIT=7c7df35cf78c663413d260004c6e392c2b4ece75
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then
