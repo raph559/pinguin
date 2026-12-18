@@ -912,6 +912,7 @@ struct image_state {
     uint32_t flags, usage, format, width, height, samples;
     uint8_t pending;  // 0, or 1 + COLOUR/DEPTH: stored by a pass and not used since
     uint8_t dropped;  // that store was made DONT_CARE by the prediction
+    uint8_t discarded;  // the DISCARDED_ aspects its last pass stored DONT_CARE (load_after_discard)
     int16_t key;      // the prediction slot of the pass that stored it, or -1
     uint8_t shown;    // presented before (host_present): what is drawn into it is followed
     uint8_t drawn;    // drawn_* holds what was drawn into it since it was last shown
@@ -995,7 +996,24 @@ static int key_of(uint64_t depth, uint64_t colour, uint32_t load) {
     return -1;
 }
 
-static struct { uint64_t area[2][USE_KINDS], dropped, wrong; } store_uses;
+static struct { uint64_t area[2][USE_KINDS], dropped, wrong, lost[3]; } store_uses;
+
+// A pass that loads an aspect its image's last pass stored DONT_CARE: on a tiled GPU (Apple's) it finds what memory held
+// before that pass, not what the pass drew, which lavapipe keeps. A stencil a pass marked, then lost so, leaves the
+// pass after it testing marks that are not there: nothing drawn where the marks were. Counted by aspect (store_uses.lost,
+// Mpx/s in the stores line); a clear, a copy into the image or a discarding barrier forgets the aspects.
+enum { DISCARDED_COLOUR = 1, DISCARDED_DEPTH = 2, DISCARDED_STENCIL = 4 };
+static void load_after_discard(struct image_state *image, uint8_t aspect, const struct rendering_attachment *a,
+                               const struct rendering_info *info) {
+    if (image && a->load == LOAD_OP_LOAD && (image->discarded & aspect))
+        store_uses.lost[aspect == DISCARDED_COLOUR ? 0 : aspect == DISCARDED_DEPTH ? 1 : 2] +=
+            (uint64_t)info->width * info->height;
+}
+
+// What a pass's store of an aspect leaves: discarded or not.
+static void stored(struct image_state *image, uint8_t aspect, const struct rendering_attachment *a) {
+    if (image) image->discarded = (uint8_t)((image->discarded & ~aspect) | (a->store == STORE_OP_DONT_CARE ? aspect : 0));
+}
 
 // The use that follows a store of `image`, if one is pending.
 static void settle(struct image_state *image, enum use_kind use) {
@@ -2034,6 +2052,8 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
     for (uint32_t i = 0; info->color && i < info->colors; i++) {
         if (!info->color[i].view) continue;
         struct image_state *image = attach(info, &info->color[i], COLOUR);
+        load_after_discard(image, DISCARDED_COLOUR, &info->color[i], info);
+        stored(image, DISCARDED_COLOUR, &info->color[i]);
         if (image && count < 8) images[count++] = image->image;
         if (image && !image->shown) scene_pass(info->width, info->height);
         if (!colour0) {
@@ -2043,9 +2063,11 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
         }
     }
     const struct rendering_info *out = info;
-    struct image_state *scene_depth = NULL;
+    struct image_state *scene_depth = NULL, *depth_entry = NULL, *stencil_entry = NULL;
     if (info->depth && info->depth->view) {
         struct image_state *image = attach(info, info->depth, DEPTH);
+        depth_entry = image;
+        load_after_discard(image, DISCARDED_DEPTH, info->depth, info);
         scene_depth = image && is_depth_format(image->format) ? image : NULL;
         ops |= (op(info->depth->load) | op(info->depth->store) << 2) << 4;
         loads |= info->depth->load == LOAD_OP_LOAD;
@@ -2085,6 +2107,12 @@ static const struct rendering_info *track_rendering(void *command_buffer, const 
             }
         }
     }
+    if (info->stencil && info->stencil->view) {
+        stencil_entry = image_entry(image_of_view(info->stencil->view), 1);
+        load_after_discard(stencil_entry, DISCARDED_STENCIL, info->stencil, info);
+    }
+    if (depth_entry) stored(depth_entry, DISCARDED_DEPTH, out->depth);  // the stores the pass makes, ours included
+    if (stencil_entry) stored(stencil_entry, DISCARDED_STENCIL, out->stencil);
     trace_add(T_PASS, (uint64_t)command_buffer, colour0, depth_image, ops, info->width, info->height | info->colors << 16);
     for (uint32_t i = 0; i < count; i++) {
         struct image_state *target = image_entry(images[i], 0);
@@ -2117,7 +2145,9 @@ static void host_begin_rendering_khr(void *command_buffer, const struct renderin
 static void image_use(void *command_buffer, uint64_t image, enum use_kind use, enum trace_kind kind, uint64_t other,
                       uint32_t detail) {
     pthread_mutex_lock(&pass_lock);
-    settle(image_entry(image, 0), use);
+    struct image_state *entry = image_entry(image, 0);
+    settle(entry, use);
+    if (entry && use == USE_OVERWRITE) entry->discarded = 0;
     trace_add(kind, (uint64_t)command_buffer, image, other, detail, 0, 0);
     note_between_locked(command_buffer, kind == T_CLEAR ? BETWEEN_CLEAR : detail == 3 ? BETWEEN_BLIT : BETWEEN_COPY);
     pthread_mutex_unlock(&pass_lock);
@@ -2162,6 +2192,7 @@ static void barrier_use(void *command_buffer, uint64_t image, uint32_t old_layou
         if (old_layout == 0) settle(entry, USE_OVERWRITE);  // from VK_IMAGE_LAYOUT_UNDEFINED: contents discarded
         else if (dst_access & READ_ACCESS) settle(entry, USE_READ);
     }
+    if (entry && old_layout == 0) entry->discarded = 0;  // the program discards it itself
     if (entry) trace_add(T_BARRIER, (uint64_t)command_buffer, image, dst_access, old_layout, new_layout, 0);
     pthread_mutex_unlock(&pass_lock);
 }
@@ -3909,12 +3940,13 @@ void pinguin_vk_store_report(char *out, size_t cap, double seconds) {
     double s = seconds * 1e6;
     snprintf(out, cap,
              "stores, Mpx/s, by next use: colour loaded %.0f, read %.0f, shown %.0f, overwritten %.0f; depth loaded "
-             "%.0f, read %.0f, overwritten %.0f; prediction %s, predicted away %.0f, %llu wrong; %llu untracked",
+             "%.0f, read %.0f, overwritten %.0f; prediction %s, predicted away %.0f, %llu wrong; loaded after a "
+             "DONT_CARE store: colour %.0f, depth %.0f, stencil %.0f; %llu untracked",
              u.area[COLOUR][USE_LOAD] / s, u.area[COLOUR][USE_READ] / s, u.area[COLOUR][USE_PRESENT] / s,
              u.area[COLOUR][USE_OVERWRITE] / s, u.area[DEPTH][USE_LOAD] / s,
              (u.area[DEPTH][USE_READ] + u.area[DEPTH][USE_PRESENT]) / s, u.area[DEPTH][USE_OVERWRITE] / s,
              unknown ? "stopped (descriptors not followed)" : predicted ? "on" : "off", u.dropped / s,
-             (unsigned long long)u.wrong,
+             (unsigned long long)u.wrong, u.lost[0] / s, u.lost[1] / s, u.lost[2] / s,
              (unsigned long long)untracked);
 }
 
