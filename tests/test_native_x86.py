@@ -948,5 +948,18 @@ class X86Tests(unittest.TestCase):
         self.assertEqual(len(runs), 16, said[-3000:])
         self.assertEqual(runs, ["0"] * 16, cells)
 
+    def test_buffers_left_mapped_give_their_32_bit_shadows_back(self):
+        # FEX's 32-bit OpenGL thunk gives glMapBuffer a shadow of the mapping in the program's own heap, below 4 GiB,
+        # which glUnmapBuffer gives back. A buffer deleted while mapped, or given new data store (glBufferData), is
+        # unmapped without it, and its shadow stayed: Tomb Raider (32-bit) stopped after 5 to 34 minutes on "Out of
+        # memory, size = 1". glbuf32 "m" maps 2000 buffers of 64 KiB and leaves them so (125 MiB in all); its heap
+        # grew by all of it.
+        said = self.gl32([["1", "72", "8", "m"]])
+        m = re.search(r"glbuf32: maps: 2000 buffers left mapped, the heap grew (-?\d+) KiB of (\d+) KiB mapped, error "
+                      r"0x0", said)
+        self.assertIsNotNone(m, said[-3000:])
+        print(f"\n{m.group(0)}")
+        self.assertLess(int(m.group(1)), 4096, m.group(0))
+
 if __name__ == "__main__":
     unittest.main()

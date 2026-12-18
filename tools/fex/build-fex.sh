@@ -98,7 +98,10 @@
 # computing x87 in double converts the x87 values it reads from and writes back to the 80-bit state in the block
 # itself (dda358c84), not through dispatcher handlers that first wrote the static registers to the CPU state: a
 # third of the samples of Tomb Raider's FMOD mixer thread were those calls. The dispatcher logs where each
-# fallback handler starts in its code.
+# fallback handler starts in its code. A 32-bit program's GL buffer shadows (below 4 GiB, in its heap) go back to
+# the heap when their buffer is unmapped without glUnmapBuffer, deleted or given new data store, which kept them for
+# good (e9b5c597e): Tomb Raider's 32-bit heap ran out after 5 to 34 minutes. The 32-bit allocator says when a
+# mapping finds no room below 4 GiB, with the largest free run.
 # A fork child compiles into a code buffer of its own, of the first size, and gives the one it took over from its
 # parent back to the host at its first compile (forkbuffer.patch): the host exchanged that buffer between them at every
 # switch of their memory, and kept it for the child: a fork of Garry's Mod's game kept the game's old 84 MiB.
@@ -109,7 +112,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${PINGUIN_NATIVE_CACHE:-$HOME/.cache/pinguin}
 SRC=${FEX_SOURCE:-$CACHE/fex-src}
-COMMIT=dda358c8439d7e1aa04d43d5dd7281582cfe3659
+COMMIT=e9b5c597e5dcd5d0a6f245c535188830130ca52f
 OUT=$CACHE/fex-pinguin-192
 
 if [ ! -d "$SRC/.git" ]; then

@@ -19,7 +19,8 @@
 //   o  each frame writes its quads over the last frame's, from the start of the same storage, which the GPU may still
 //      read (a lock without discard nor no-overwrite);
 //   f  a child forked without exec once the context is made (as a game's browser helpers are) works a little every
-//      millisecond while the parent draws, so that the processes of a family take turns.
+//      millisecond while the parent draws, so that the processes of a family take turns;
+//   m  alone: buffers left mapped (see left_mapped) instead of frames.
 // Prints "glbuf32: F frames of N quads, ..., W wrong" and the first wrong cells. It links to the Steam runtime's i386 libc, without i386 headers.
 typedef __SIZE_TYPE__ size_t;
 typedef unsigned int GLuint;
@@ -44,13 +45,16 @@ extern int waitpid(int, int *, int);
 extern int nanosleep(const struct timespec32 *, struct timespec32 *);
 extern void _exit(int);
 extern char *strchr(const char *, int);
+// struct mallinfo on i386: ten ints, the bytes in use by small blocks 8th, those of mmapped blocks 5th.
+struct mallinfo32 { int arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost; };
+extern struct mallinfo32 mallinfo(void);
 
 enum { RTLD_NOW = 2, RTLD_GLOBAL = 0x100 };
 enum {
     GL_ARRAY_BUFFER = 0x8892, GL_DYNAMIC_DRAW = 0x88E8, GL_TRIANGLES = 4, GL_FLOAT = 0x1406, GL_UNSIGNED_BYTE = 0x1401,
     GL_VERTEX_ARRAY = 0x8074, GL_COLOR_ARRAY = 0x8076, GL_COLOR_BUFFER_BIT = 0x4000, GL_RGBA = 0x1908,
     GL_PACK_ALIGNMENT = 0x0D05, GL_VERSION = 0x1F02, GL_RENDERER = 0x1F01, GL_ELEMENT_ARRAY_BUFFER = 0x8893,
-    GL_UNSIGNED_INT = 0x1405, GL_UNSIGNED_SHORT = 0x1403,
+    GL_UNSIGNED_INT = 0x1405, GL_UNSIGNED_SHORT = 0x1403, GL_MAP_WRITE_BIT = 0x0002,
     GLX_RGBA = 4, GLX_DOUBLEBUFFER = 5, GLX_RED_SIZE = 8, GLX_GREEN_SIZE = 9, GLX_BLUE_SIZE = 10,
 };
 enum { WIDTH = 320, HEIGHT = 192, COLUMNS = 10, ROWS = 6, CELLS = COLUMNS * ROWS, CELL = 32 };
@@ -91,6 +95,8 @@ static void (*glFlush)(void);
 static void (*glPixelStorei)(GLenum, GLint);
 static void (*glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
 static GLenum (*glGetError)(void);
+static void *(*glMapBufferRange)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
+static void (*glDeleteBuffers)(GLsizei, const GLuint *);
 
 struct vertex { float x, y; unsigned char r, g, b, a; };
 
@@ -115,6 +121,36 @@ static int load(void *lib, const char *name, void *slot) {
     if (!f) printf("glbuf32: no %s\n", name);
     *(void **)slot = f;
     return f != 0;
+}
+
+// "m": buffers left mapped, as a program may leave them: 2000 buffers of 64 KiB mapped for writing and written, then
+// every other one given new data store while mapped (glBufferData unmaps it) and all deleted while mapped. Through
+// FEX's 32-bit OpenGL thunk a mapping is a shadow in the program's own heap, below 4 GiB, which glUnmapBuffer gives
+// back: the heap must not keep what was mapped (Tomb Raider's ran out after 5 to 34 minutes). Prints
+// "glbuf32: maps: 2000 buffers left mapped, the heap grew K KiB of M KiB mapped, error 0x..".
+static int left_mapped(void *gl) {
+    if (!load(gl, "glMapBufferRange", &glMapBufferRange) || !load(gl, "glDeleteBuffers", &glDeleteBuffers)) return 1;
+    enum { BUFFERS = 2000, BYTES = 65536 };
+    struct mallinfo32 before = mallinfo();
+    for (int i = 0; i < BUFFERS; i++) {
+        GLuint buffer;
+        glGenBuffers(1, &buffer);
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        glBufferData(GL_ARRAY_BUFFER, BYTES, 0, GL_DYNAMIC_DRAW);
+        void *mapped = glMapBufferRange(GL_ARRAY_BUFFER, 0, BYTES, GL_MAP_WRITE_BIT);
+        if (!mapped) {
+            printf("glbuf32: maps: buffer %d not mapped, error 0x%x\n", i, glGetError());
+            return 1;
+        }
+        memset(mapped, i & 0xff, BYTES);
+        if (i & 1) glBufferData(GL_ARRAY_BUFFER, BYTES, 0, GL_DYNAMIC_DRAW);
+        glDeleteBuffers(1, &buffer);
+    }
+    struct mallinfo32 after = mallinfo();
+    int grew = (after.uordblks + after.hblkhd) - (before.uordblks + before.hblkhd);
+    printf("glbuf32: maps: %d buffers left mapped, the heap grew %d KiB of %d KiB mapped, error 0x%x\n", BUFFERS,
+           grew / 1024, BUFFERS * (BYTES / 1024), glGetError());
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -175,6 +211,7 @@ int main(int argc, char **argv) {
     if (!ok) return 1;
     printf("glbuf32: %s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
     const char *modes = argc > 4 ? argv[4] : "";
+    if (strchr(modes, 'm')) return left_mapped(gl);
     int append = strchr(modes, 'a') != 0, indexed = strchr(modes, 'i') != 0, rewrite = strchr(modes, 'r') != 0;
     int shorts = strchr(modes, 's') != 0, batch = strchr(modes, 'b') != 0, over = strchr(modes, 'o') != 0;
     struct { int first, at, base; } drawn[CELLS];
