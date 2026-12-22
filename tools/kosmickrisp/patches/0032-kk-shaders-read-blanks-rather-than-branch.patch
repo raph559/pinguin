@@ -1,0 +1,691 @@
+kk: shaders read blanks rather than branch, merge triangles, keep NaN
+
+Four of KosmicKrisp's choices for the Vulkan CTS cost the programs zink runs code in nearly every shader. Compiled
+offline for the A16 and the A18 Pro, hand-written shaders in nir_to_msl's style lost 40 to 56% of their per-pixel code
+and a skinned vertex 38 and 31% (G-buffer 1042 -> 626 bytes on the A18 Pro, 9-tap blur 1416 -> 700, deferred light
+1178 -> 712, 4 bones 2318 -> 1432): sizes of code, not times measured on a device. Each choice comes back with a
+switch, set to 1, and a line says at the first device which are on.
+
+- Null textures (PINGUIN_KK_KEEP_NULL_BRANCHES): kk_nir_lower_null_images put each texture read in an if (resource id
+  != 0) as soon as nullDescriptor was on, which zink asks for. A read now loads its handle from the address of a
+  blank texture of its type when the descriptor is null: 1x1, each texel 0, one per dimension and kind (float, int,
+  uint, depth), made with the device, zeroed and resident. The choice is uniform; the read is unconditional. A fetch
+  of a null one reads texel 0 of level 0. Queries, images, multisampled and buffer textures, and fetches with an
+  offset keep the branch. The sampler heap's first entry, index 0, is now a default sampler held by the device, so
+  that a descriptor never written names a sampler that exists.
+- Uniform buffers (PINGUIN_KK_KEEP_UBO_CHECKS): with robustBufferAccess, which zink enables, each uniform read was
+  offset < size ? read : 0. It now reads from an address chosen: a null descriptor (base 0, size 0) reads zeros, and
+  a read past the end reads offset 0 of its buffer, which robustBufferAccess allows (a value from the buffer bound),
+  so a varying offset (a bone index) needs no 64-bit select a lane. With robustBufferAccess2 a read past the end
+  reads zeros, as before. Storage buffers are as they were. robustBufferAccess stays on: OpenGL 4.3 and up needs
+  ARB_robust_buffer_access_behavior, and zink leaves its empty uniform buffer slots null.
+- Triangle merging (PINGUIN_KK_KEEP_QUAD_EDGES): msl_disable_triangle_merge ran for every fragment shader with
+  implicit derivatives, any texture(), for the CTS's edge derivatives (Vulkan-Portability issue 54): it reads the
+  barycentrics and selects the first colour, 78 to 112 bytes a pixel, and the GPU no longer shares quads between
+  neighbouring triangles. Native Metal programs keep the merging.
+- Math (PINGUIN_KK_KEEP_FAST_MATH): libraries were compiled with MTL_MATH_MODE_FAST, which assumes there is no NaN or
+  infinity: min, max and clamp had no defined result on NaN, where desktop GPUs give the other operand. They are
+  compiled with MTL_MATH_MODE_RELAXED, which keeps both, at the same size in the shaders above.
+
+The blank memory is one allocation the root descriptor table points to: 256 zero bytes, then the blank textures'
+resource ids. A device that cannot make it keeps the branches. All of this changes the MSL, so the shader store
+compiles each program's libraries again once.
+
+diff --git a/src/kosmickrisp/bridge/mtl_texture.h b/src/kosmickrisp/bridge/mtl_texture.h
+index 2b1dce3..ca4d723 100644
+--- a/src/kosmickrisp/bridge/mtl_texture.h
++++ b/src/kosmickrisp/bridge/mtl_texture.h
+@@ -31,4 +31,13 @@ void mtl_texture_get_bytes(mtl_texture *texture, void *host_ptr,
+ void mtl_texture_replace_region(mtl_texture *texture, const void *host_ptr,
+                                 struct mtl_texture_memory_copy *data);
+ 
++/* Pinguin: a texture of type (enum mtl_texture_type), 1x1 (6 faces for cubes), one level, private, read by shaders in
++ * place of a null descriptor: kind 0 RGBA8 unorm, 1 RGBA8 sint, 2 RGBA8 uint, 3 depth 32 float. */
++mtl_texture *mtl_new_blank_texture(mtl_device *device, uint32_t type, unsigned kind);
++
++/* Pinguin: zeroes the texels of the textures given (NULL ones skipped) from zeros, a buffer of at least 16 zero bytes,
++ * on a queue of its own, and waits. */
++bool mtl_zero_blank_textures(mtl_device *device, mtl_buffer *zeros, mtl_texture *const *textures,
++                             unsigned count);
++
+ #endif /* MTL_TEXTURE_H */
+diff --git a/src/kosmickrisp/bridge/mtl_texture.m b/src/kosmickrisp/bridge/mtl_texture.m
+index d19adf0..4b05174 100644
+--- a/src/kosmickrisp/bridge/mtl_texture.m
++++ b/src/kosmickrisp/bridge/mtl_texture.m
+@@ -12,6 +12,10 @@
+ /* TODO_LUNARG Remove */
+ #include "vulkan/vulkan.h"
+ 
++#include <Metal/MTLBlitCommandEncoder.h>
++#include <Metal/MTLCommandBuffer.h>
++#include <Metal/MTLCommandQueue.h>
++#include <Metal/MTLDevice.h>
+ #include <Metal/MTLTexture.h>
+ 
+ uint64_t
+@@ -23,6 +27,64 @@ mtl_texture_get_gpu_resource_id(mtl_texture *texture)
+    }
+ }
+ 
++mtl_texture *
++mtl_new_blank_texture(mtl_device *device, uint32_t type, unsigned kind)
++{
++   @autoreleasepool {
++      static const MTLPixelFormat formats[] = {MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA8Sint,
++                                               MTLPixelFormatRGBA8Uint, MTLPixelFormatDepth32Float};
++      if (kind >= sizeof(formats) / sizeof(formats[0]))
++         return NULL;
++      MTLTextureDescriptor *desc = [[MTLTextureDescriptor new] autorelease];
++      desc.textureType = (MTLTextureType)type;
++      desc.pixelFormat = formats[kind];
++      desc.width = 1;
++      desc.height = 1;
++      desc.depth = 1;
++      desc.arrayLength = 1;
++      desc.mipmapLevelCount = 1;
++      desc.sampleCount = 1;
++      desc.storageMode = MTLStorageModePrivate;
++      desc.usage = MTLTextureUsageShaderRead;
++      return [(id<MTLDevice>)device newTextureWithDescriptor:desc];
++   }
++}
++
++bool
++mtl_zero_blank_textures(mtl_device *device, mtl_buffer *zeros, mtl_texture *const *textures, unsigned count)
++{
++   @autoreleasepool {
++      id<MTLCommandQueue> queue = [(id<MTLDevice>)device newCommandQueue];
++      if (queue == nil)
++         return false;
++      id<MTLCommandBuffer> cmd = [queue commandBuffer];
++      id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
++      for (unsigned i = 0; i < count; i++) {
++         id<MTLTexture> tex = (id<MTLTexture>)textures[i];
++         if (tex == nil)
++            continue;
++         MTLTextureType type = tex.textureType;
++         NSUInteger slices = type == MTLTextureTypeCube || type == MTLTextureTypeCubeArray ? 6 : tex.arrayLength;
++         for (NSUInteger s = 0; s < slices; s++)
++            [blit copyFromBuffer:(id<MTLBuffer>)zeros
++                       sourceOffset:0
++                  sourceBytesPerRow:4
++                sourceBytesPerImage:type == MTLTextureType3D ? 4 : 0
++                         sourceSize:MTLSizeMake(1, 1, 1)
++                          toTexture:tex
++                   destinationSlice:s
++                   destinationLevel:0
++                  destinationOrigin:MTLOriginMake(0, 0, 0)];
++      }
++      [blit endEncoding];
++      [cmd commit];
++      [cmd waitUntilCompleted];
++      bool ok = cmd.status == MTLCommandBufferStatusCompleted;
++      [queue release];
++      return ok;
++   }
++}
++
+ uint32_t
+ mtl_texture_first_mipmap_in_tail(mtl_texture *texture)
+ {
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index c409005..d2ab6fa 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -1026,6 +1026,8 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
+       return 0u;
+ 
+    root->addr = root_ptr.gpu;
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   root->blanks = dev->blanks ? dev->blanks->gpu : 0u;
+ 
+    memcpy(root_ptr.cpu, root, sizeof(*root));
+    desc->root_dirty = false;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 7a780c2..70de5c5 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -30,6 +30,9 @@ struct kk_query_pool;
+ struct kk_root_descriptor_table {
+    uint64_t addr;
+ 
++   /* Pinguin: the device's blank memory (kk_device's blanks): zeros, then blank textures' resource ids */
++   uint64_t blanks;
++
+    union {
+       struct {
+          /* Vertex input state */
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 0f05eb9..0cb6dde 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -179,6 +179,33 @@ kk_ds_cache_insert(struct kk_device *dev, const struct kk_ds_key *key,
+    simple_mtx_unlock(&dev->ds_cache.lock);
+ }
+ 
++static bool
++kk_pinguin_switch(const char *name)
++{
++   const char *v = getenv(name);
++   return v != NULL && v[0] != '\0' && strcmp(v, "0") != 0;
++}
++
++/* Set when a device could not make its blank memory and textures: shaders compiled then keep their branches. */
++static bool kk_pinguin_no_blanks;
++
++unsigned
++kk_pinguin_keep(void)
++{
++   static int keep = -1;
++   int v = __atomic_load_n(&keep, __ATOMIC_RELAXED);
++   if (v < 0) {
++      v = (kk_pinguin_switch("PINGUIN_KK_KEEP_NULL_BRANCHES") ? KK_PINGUIN_KEEP_NULL_BRANCHES : 0) |
++          (kk_pinguin_switch("PINGUIN_KK_KEEP_QUAD_EDGES") ? KK_PINGUIN_KEEP_QUAD_EDGES : 0) |
++          (kk_pinguin_switch("PINGUIN_KK_KEEP_FAST_MATH") ? KK_PINGUIN_KEEP_FAST_MATH : 0) |
++          (kk_pinguin_switch("PINGUIN_KK_KEEP_UBO_CHECKS") ? KK_PINGUIN_KEEP_UBO_CHECKS : 0);
++      __atomic_store_n(&keep, v, __ATOMIC_RELAXED);
++   }
++   return (unsigned)v | (__atomic_load_n(&kk_pinguin_no_blanks, __ATOMIC_RELAXED)
++                            ? KK_PINGUIN_KEEP_NULL_BRANCHES | KK_PINGUIN_KEEP_UBO_CHECKS
++                            : 0u);
++}
++
+ static VkResult
+ kk_init_sampler_heap(struct kk_device *dev, struct kk_sampler_heap *h)
+ {
+@@ -314,6 +341,88 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
+    return VK_SUCCESS;
+ }
+ 
++static void
++kk_pinguin_finish_blanks(struct kk_device *dev)
++{
++   for (unsigned i = 0; i < KK_NULL_TEXTURES; i++) {
++      if (dev->null_textures[i] == NULL)
++         continue;
++      kk_device_remove_heap_from_residency_set(dev, dev->null_textures[i]);
++      mtl_release(dev->null_textures[i]);
++      dev->null_textures[i] = NULL;
++   }
++   if (dev->blanks)
++      kk_destroy_bo(dev, dev->blanks);
++   dev->blanks = NULL;
++}
++
++/* Pinguin: the blank memory and textures, the textures zeroed and resident (a texture is an allocation as a heap is).
++ * False, with none, when one could not be made: shaders then keep their branches. */
++static bool
++kk_pinguin_init_blanks(struct kk_device *dev)
++{
++   static const enum mtl_texture_type types[KK_NULL_DIMS] = {
++      [KK_NULL_1D] = MTL_TEXTURE_TYPE_1D,
++      [KK_NULL_1D_ARRAY] = MTL_TEXTURE_TYPE_1D_ARRAY,
++      [KK_NULL_2D] = MTL_TEXTURE_TYPE_2D,
++      [KK_NULL_2D_ARRAY] = MTL_TEXTURE_TYPE_2D_ARRAY,
++      [KK_NULL_3D] = MTL_TEXTURE_TYPE_3D,
++      [KK_NULL_CUBE] = MTL_TEXTURE_TYPE_CUBE,
++      [KK_NULL_CUBE_ARRAY] = MTL_TEXTURE_TYPE_CUBE_ARRAY,
++   };
++   bool ok = kk_alloc_bo(dev, &dev->vk.base, KK_BLANK_ZEROS + KK_NULL_TEXTURES * sizeof(uint64_t), 256,
++                         &dev->blanks) == VK_SUCCESS;
++   for (unsigned kind = 0; ok && kind < KK_NULL_KINDS; kind++) {
++      for (unsigned dim = 0; ok && dim < KK_NULL_DIMS; dim++) {
++         /* MSL has depth textures of 2D and cube, arrays or not */
++         if (kind == KK_NULL_DEPTH && dim != KK_NULL_2D && dim != KK_NULL_2D_ARRAY && dim != KK_NULL_CUBE &&
++             dim != KK_NULL_CUBE_ARRAY)
++            continue;
++         mtl_texture *t = mtl_new_blank_texture(dev->mtl_handle, types[dim], kind);
++         dev->null_textures[kind * KK_NULL_DIMS + dim] = t;
++         ok = t != NULL;
++      }
++   }
++   ok = ok && mtl_zero_blank_textures(dev->mtl_handle, dev->zero_bo->map, dev->null_textures, KK_NULL_TEXTURES);
++   if (!ok) {
++      kk_pinguin_finish_blanks(dev);
++      __atomic_store_n(&kk_pinguin_no_blanks, true, __ATOMIC_RELAXED);
++      return false;
++   }
++   memset(dev->blanks->cpu, 0, KK_BLANK_ZEROS);
++   uint64_t *ids = (uint64_t *)((char *)dev->blanks->cpu + KK_BLANK_ZEROS);
++   for (unsigned i = 0; i < KK_NULL_TEXTURES; i++) {
++      ids[i] = dev->null_textures[i] ? mtl_texture_get_gpu_resource_id(dev->null_textures[i]) : 0u;
++      if (dev->null_textures[i])
++         kk_device_add_heap_to_residency_set(dev, dev->null_textures[i]);
++   }
++   return true;
++}
++
++/* Pinguin: which of KosmicKrisp's choices for the CTS shaders keep (kk_pinguin_keep), once a process. */
++static void
++kk_pinguin_tell_shader_choices(bool blanks)
++{
++   static bool told;
++   if (__atomic_exchange_n(&told, true, __ATOMIC_RELAXED))
++      return;
++   unsigned keep = kk_pinguin_keep();
++   fprintf(stderr, "kosmickrisp: shaders %s; %s; %s; %s\n",
++           !(keep & KK_PINGUIN_KEEP_NULL_BRANCHES)
++              ? "read a blank texture for a null one, without a branch"
++              : blanks ? "keep a branch around each texture read (PINGUIN_KK_KEEP_NULL_BRANCHES)"
++                       : "keep a branch around each texture read (no blank textures)",
++           !(keep & KK_PINGUIN_KEEP_UBO_CHECKS)
++              ? "read uniform buffers from a chosen address, zeros for a null one"
++              : blanks ? "keep each uniform buffer read conditional (PINGUIN_KK_KEEP_UBO_CHECKS)"
++                       : "keep each uniform buffer read conditional (no blank memory)",
++           keep & KK_PINGUIN_KEEP_QUAD_EDGES
++              ? "keep triangles out of each other's quads (PINGUIN_KK_KEEP_QUAD_EDGES)"
++              : "let Metal merge triangles into shared quads",
++           keep & KK_PINGUIN_KEEP_FAST_MATH ? "fast math, no NaN or infinity (PINGUIN_KK_KEEP_FAST_MATH)"
++                                            : "relaxed math, with NaN and infinity");
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+                 const VkDeviceCreateInfo *pCreateInfo,
+@@ -393,6 +502,16 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (result != VK_SUCCESS)
+       goto fail_query_table;
+ 
++   /* Pinguin: the heap's first sampler, index 0, which a sampled image descriptor never written names: a shader that
++    * reads a blank texture in place of a null descriptor (kk_nir_lower_null_images) samples it with a sampler that
++    * exists. Held for the device's life. */
++   struct kk_rc_sampler *pinguin_default_sampler;
++   result = kk_sampler_heap_add(
++      dev, (struct mtl_sampler_packed){.max_anisotropy = 1u, .normalized_coordinates = true},
++      &pinguin_default_sampler);
++   if (result != VK_SUCCESS)
++      goto fail_sampler_heap;
++
+    result = kk_init_ds_cache(&dev->ds_cache);
+    if (result != VK_SUCCESS)
+       goto fail_sampler_heap;
+@@ -411,6 +530,9 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+       goto fail_zero_bo;
+    memset(dev->scratch_bo->cpu, 0, 4096);
+ 
++   bool pinguin_blanks = kk_pinguin_init_blanks(dev);
++   kk_pinguin_tell_shader_choices(pinguin_blanks);
++
+    if (pdev->settings.gpu_capture_immediately) {
+       mtl_start_gpu_capture(dev->mtl_handle, pdev->settings.gpu_capture_dir);
+       dev->gpu_capture_active = true;
+@@ -478,6 +600,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    kk_destroy_ds_cache(&dev->ds_cache);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+ 
++   kk_pinguin_finish_blanks(dev);
+    if (dev->scratch_bo)
+       kk_destroy_bo(dev, dev->scratch_bo);
+    if (dev->zero_bo)
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index 474db29..d1cfd63 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -54,6 +54,35 @@ struct mtl_sampler_packed {
+    bool normalized_coordinates;
+ };
+ 
++/* Pinguin: blank textures, 1x1 with each texel 0, that a shader reads in place of a null descriptor without a branch
++ * around the read (kk_nir_lower_null_images): one for each dimension and kind a shader may declare a texture of.
++ * Multisampled and buffer textures have none and keep their branch. */
++enum kk_null_texture_dim {
++   KK_NULL_1D,
++   KK_NULL_1D_ARRAY,
++   KK_NULL_2D,
++   KK_NULL_2D_ARRAY,
++   KK_NULL_3D,
++   KK_NULL_CUBE,
++   KK_NULL_CUBE_ARRAY,
++   KK_NULL_DIMS
++};
++enum kk_null_texture_kind { KK_NULL_FLOAT, KK_NULL_INT, KK_NULL_UINT, KK_NULL_DEPTH, KK_NULL_KINDS };
++#define KK_NULL_TEXTURES (KK_NULL_DIMS * KK_NULL_KINDS)
++/* Pinguin: the device's blank memory (kk_device's blanks) starts with this many zero bytes, which a uniform buffer read
++ * past its end reads (kk_nir_pinguin_choose_ubo_addresses), then holds the blank textures' resource ids. */
++#define KK_BLANK_ZEROS 256u
++
++/* Pinguin: what KosmicKrisp does for the Vulkan CTS where Pinguin does otherwise for programs, brought back by a
++ * switch (=1) each, told once when a device is made. */
++enum kk_pinguin_keep {
++   KK_PINGUIN_KEEP_NULL_BRANCHES = 1u << 0, /* PINGUIN_KK_KEEP_NULL_BRANCHES: a branch around each texture read */
++   KK_PINGUIN_KEEP_QUAD_EDGES = 1u << 1,    /* PINGUIN_KK_KEEP_QUAD_EDGES: no triangle merging with derivatives */
++   KK_PINGUIN_KEEP_FAST_MATH = 1u << 2,     /* PINGUIN_KK_KEEP_FAST_MATH: math that assumes no NaN or infinity */
++   KK_PINGUIN_KEEP_UBO_CHECKS = 1u << 3,    /* PINGUIN_KK_KEEP_UBO_CHECKS: each uniform buffer read conditional */
++};
++unsigned kk_pinguin_keep(void);
++
+ struct kk_rc_sampler {
+    struct mtl_sampler_packed key;
+ 
+@@ -132,6 +161,12 @@ struct kk_device {
+    struct kk_bo *zero_bo;
+    struct kk_bo *scratch_bo;
+ 
++   /* Pinguin: the blank textures (NULL where there is none of that dimension and kind), and the blank memory the
++    * root descriptor table points to: KK_BLANK_ZEROS zero bytes, then the textures' resource ids by slot
++    * (kind * KK_NULL_DIMS + dimension) */
++   mtl_texture *null_textures[KK_NULL_TEXTURES];
++   struct kk_bo *blanks;
++
+    bool gpu_capture_active;
+ 
+    /* Pinguin: per family, a ready render pipeline that stands in for the
+diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
+index 81071ec..4589b08 100644
+--- a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
++++ b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
+@@ -8,8 +8,12 @@
+  */
+ #include "kk_shader.h"
+ 
++#include "kk_cmd_buffer.h"
++#include "kk_device.h"
++
+ #include "compiler/nir/nir.h"
+ #include "compiler/nir/nir_builder.h"
++#include "util/hash_table.h"
+ 
+ static nir_def *
+ tex_handle_to_resource_id(nir_builder *b, nir_def *handle)
+@@ -61,9 +65,137 @@ get_is_null(nir_builder *b, nir_instr *instr, nir_def **def)
+    return nir_ieq_imm(b, resource_id, 0);
+ }
+ 
++/* Pinguin: the device's blank memory, which the root descriptor table points to (kk_device's blanks) */
++static nir_def *
++load_blanks(nir_builder *b)
++{
++   nir_def *root = nir_load_buffer_ptr_kk(b, 1, 64, .binding = 0);
++   return nir_build_load_global_constant(
++      b, 1, 64, nir_iadd_imm(b, root, offsetof(struct kk_root_descriptor_table, blanks)), .align_mul = 8,
++      .access = ACCESS_CAN_SPECULATE);
++}
++
++/* Pinguin: the slot of the blank texture (kk_device's null_textures) that a read through this texture handle reads in
++ * place of a null descriptor, or -1 when there is none of its dimension and kind. */
++static int
++null_texture_slot(const nir_intrinsic_instr *handle)
++{
++   bool depth = handle->intrinsic == nir_intrinsic_load_depth_texture_kk;
++   if (!depth && handle->intrinsic != nir_intrinsic_load_texture_handle_kk)
++      return -1;
++   bool array = nir_intrinsic_image_array(handle);
++   int dim;
++   switch (nir_intrinsic_image_dim(handle)) {
++   case GLSL_SAMPLER_DIM_1D:
++      dim = array ? KK_NULL_1D_ARRAY : KK_NULL_1D;
++      break;
++   case GLSL_SAMPLER_DIM_2D:
++      dim = array ? KK_NULL_2D_ARRAY : KK_NULL_2D;
++      break;
++   case GLSL_SAMPLER_DIM_3D:
++      dim = array ? -1 : KK_NULL_3D;
++      break;
++   case GLSL_SAMPLER_DIM_CUBE:
++      dim = array ? KK_NULL_CUBE_ARRAY : KK_NULL_CUBE;
++      break;
++   default:
++      return -1;
++   }
++   if (dim < 0)
++      return -1;
++   int kind;
++   if (depth) {
++      if (dim != KK_NULL_2D && dim != KK_NULL_2D_ARRAY && dim != KK_NULL_CUBE && dim != KK_NULL_CUBE_ARRAY)
++         return -1;
++      kind = KK_NULL_DEPTH;
++   } else {
++      switch (nir_alu_type_get_base_type(nir_intrinsic_dest_type(handle))) {
++      case nir_type_float:
++         kind = KK_NULL_FLOAT;
++         break;
++      case nir_type_int:
++         kind = KK_NULL_INT;
++         break;
++      case nir_type_uint:
++         kind = KK_NULL_UINT;
++         break;
++      default:
++         return -1;
++      }
++   }
++   return kind * KK_NULL_DIMS + dim;
++}
++
++/* Pinguin: a read of a texture always reads, from the blank texture of its type when the descriptor is null: the
++ * handle is loaded from the blank one's slot in the device's blank memory rather than from the descriptor. Choosing
++ * the address is uniform, where a branch around a sample stayed in the shader (28 to 60 bytes of code a sample). A
++ * fetch reads texel 0 of level 0 then. Queries, multisampled and buffer textures, fetches with an offset, and images
++ * keep their branch. True when done. */
++static bool
++read_blank_for_null(nir_builder *b, nir_tex_instr *tex, struct hash_table *is_null_of)
++{
++   switch (tex->op) {
++   case nir_texop_tex:
++   case nir_texop_txb:
++   case nir_texop_txl:
++   case nir_texop_txd:
++   case nir_texop_tg4:
++      break;
++   case nir_texop_txf:
++      if (nir_tex_instr_src_index(tex, nir_tex_src_offset) >= 0)
++         return false;
++      break;
++   default:
++      return false;
++   }
++   nir_def *handle = nir_get_tex_src(tex, nir_tex_src_texture_handle);
++   if (handle == NULL || nir_def_instr(handle)->type != nir_instr_type_intrinsic)
++      return false;
++   nir_intrinsic_instr *load = nir_instr_as_intrinsic(nir_def_instr(handle));
++   int slot = null_texture_slot(load);
++   if (slot < 0)
++      return false;
++
++   /* The handle's load is rewritten once, for all the reads that share it. */
++   struct hash_entry *seen = _mesa_hash_table_search(is_null_of, load);
++   nir_def *is_null;
++   if (seen != NULL) {
++      is_null = seen->data;
++   } else {
++      b->cursor = nir_before_instr(&load->instr);
++      nir_def *addr = load->src[0].ssa;
++      is_null = nir_ieq_imm(b, nir_load_global_constant(b, 1, 64, addr), 0);
++      nir_def *blank = nir_iadd_imm(b, load_blanks(b), KK_BLANK_ZEROS + slot * sizeof(uint64_t));
++      nir_src_rewrite(&load->src[0], nir_bcsel(b, is_null, blank, addr));
++      _mesa_hash_table_insert(is_null_of, load, is_null);
++   }
++
++   if (tex->op == nir_texop_txf) {
++      b->cursor = nir_before_instr(&tex->instr);
++      for (unsigned i = 0; i < tex->num_srcs; i++) {
++         if (tex->src[i].src_type != nir_tex_src_coord && tex->src[i].src_type != nir_tex_src_lod)
++            continue;
++         nir_def *v = tex->src[i].src.ssa;
++         nir_src_rewrite(&tex->src[i].src,
++                         nir_bcsel(b, is_null, nir_imm_zero(b, v->num_components, v->bit_size), v));
++      }
++   }
++   return true;
++}
++
++struct lower_state {
++   bool blanks;
++   struct hash_table *is_null_of;
++};
++
+ static bool
+-lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
++lower(nir_builder *b, nir_instr *instr, void *data)
+ {
++   struct lower_state *state = data;
++   if (state->blanks && instr->type == nir_instr_type_tex &&
++       read_blank_for_null(b, nir_instr_as_tex(instr), state->is_null_of))
++      return true;
++
+    b->cursor = nir_before_instr(instr);
+ 
+    nir_def *def;
+@@ -101,7 +233,55 @@ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
+ }
+ 
+ bool
+-kk_nir_lower_null_images(nir_shader *shader)
++kk_nir_lower_null_images(nir_shader *shader, bool blanks)
++{
++   struct lower_state state = {
++      .blanks = blanks,
++      .is_null_of = _mesa_pointer_hash_table_create(NULL),
++   };
++   bool progress = nir_shader_instructions_pass(shader, lower, nir_metadata_none, &state);
++   _mesa_hash_table_destroy(state.is_null_of, NULL);
++   return progress;
++}
++
++/* Pinguin: a uniform buffer read from a bounded address always reads, from an address chosen rather than behind a
++ * condition (offset < size ? read : 0, which stayed a branch or a guarded load): a null descriptor (base 0, size 0)
++ * reads the device's zeros. With robustBufferAccess, a read past the end reads offset 0 of the buffer, which the
++ * Vulkan spec allows (a value from the buffer bound), so that a varying offset (a bone index) needs no 64-bit select
++ * a lane; with robustBufferAccess2 it reads zeros, as before. */
++static bool
++choose_ubo_address(nir_builder *b, nir_intrinsic_instr *load, void *data)
++{
++   if (load->intrinsic != nir_intrinsic_load_global_constant_bounded)
++      return false;
++   bool zeros_past_end = *(const bool *)data;
++   b->cursor = nir_before_instr(&load->instr);
++   nir_def *base = load->src[0].ssa;
++   nir_def *offset = load->src[1].ssa;
++   nir_def *size = load->src[2].ssa;
++   nir_def *zeros = load_blanks(b);
++   nir_def *in = nir_ult(b, offset, size);
++   nir_def *value;
++   if (zeros_past_end) {
++      nir_def *addr = nir_bcsel(b, in, nir_iadd(b, base, nir_u2u64(b, offset)), zeros);
++      value = nir_build_load_global_constant(b, load->def.num_components, load->def.bit_size, addr,
++                                             .align_mul = nir_intrinsic_align_mul(load),
++                                             .align_offset = nir_intrinsic_align_offset(load),
++                                             .access = nir_intrinsic_access(load));
++   } else {
++      nir_def *from = nir_bcsel(b, nir_ine_imm(b, size, 0), base, zeros);
++      value = nir_load_global_constant_offset(b, load->def.num_components, load->def.bit_size, from,
++                                              nir_bcsel(b, in, offset, nir_imm_int(b, 0)),
++                                              .align_mul = nir_intrinsic_align_mul(load),
++                                              .align_offset = nir_intrinsic_align_offset(load),
++                                              .access = nir_intrinsic_access(load));
++   }
++   nir_def_replace(&load->def, value);
++   return true;
++}
++
++bool
++kk_nir_pinguin_choose_ubo_addresses(nir_shader *shader, bool zeros_past_end)
+ {
+-   return nir_shader_instructions_pass(shader, lower, nir_metadata_none, NULL);
++   return nir_shader_intrinsics_pass(shader, choose_ubo_address, nir_metadata_control_flow, &zeros_past_end);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 11006cd..8aa997f 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -193,8 +193,20 @@ enum kk_feature_key {
+    KK_FEAT_CUSTOM_BORDER = BITFIELD_BIT(0),
+    KK_FEAT_NULL_DESCRIPTOR = BITFIELD_BIT(1),
+    KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED = BITFIELD_BIT(2),
++   /* Pinguin: KosmicKrisp's own way kept (kk_pinguin_keep), part of the key */
++   KK_FEAT_PINGUIN_NULL_BRANCHES = BITFIELD_BIT(3),
++   KK_FEAT_PINGUIN_QUAD_EDGES = BITFIELD_BIT(4),
++   KK_FEAT_PINGUIN_UBO_CHECKS = BITFIELD_BIT(5),
+ };
+ 
++/* Pinguin: the math mode libraries are compiled with: relaxed keeps NaN and infinity, which fast assumes away (min,
++ * max and clamp then have no defined result on NaN, where desktop GPUs give the other operand). */
++static enum mtl_math_mode
++kk_pinguin_math_mode(void)
++{
++   return kk_pinguin_keep() & KK_PINGUIN_KEEP_FAST_MATH ? MTL_MATH_MODE_FAST : MTL_MATH_MODE_RELAXED;
++}
++
+ static enum kk_feature_key
+ kk_make_feature_key(const struct vk_features *feats,
+                     const struct kk_physical_device *pdev)
+@@ -204,6 +216,12 @@ kk_make_feature_key(const struct vk_features *feats,
+       key |= KK_FEAT_CUSTOM_BORDER;
+    if (feats->nullDescriptor)
+       key |= KK_FEAT_NULL_DESCRIPTOR;
++   if (kk_pinguin_keep() & KK_PINGUIN_KEEP_NULL_BRANCHES)
++      key |= KK_FEAT_PINGUIN_NULL_BRANCHES;
++   if (kk_pinguin_keep() & KK_PINGUIN_KEEP_QUAD_EDGES)
++      key |= KK_FEAT_PINGUIN_QUAD_EDGES;
++   if (kk_pinguin_keep() & KK_PINGUIN_KEEP_UBO_CHECKS)
++      key |= KK_FEAT_PINGUIN_UBO_CHECKS;
+    /* Emulated in shader on M5 and below */
+    if (feats->minLod && pdev->info.gpu_apple_family < 11)
+       key |= KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED;
+@@ -739,7 +757,10 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
+                             (pdev->info.gpu_apple_family == 7 ||
+                              pdev->info.gpu_apple_family == 8) &&
+                             state->ms && state->ms->rasterization_samples > 1;
+-      if (!ms_bug_present)
++      /* Pinguin: only with PINGUIN_KK_KEEP_QUAD_EDGES. The merging is Metal's own, which native Metal programs
++       * have: the select on the first colour costs 78 to 112 bytes of code a pixel, and the GPU shares no quad
++       * between neighbouring triangles. */
++      if (!ms_bug_present && (kk_pinguin_keep() & KK_PINGUIN_KEEP_QUAD_EDGES))
+          NIR_PASS(_, nir, msl_disable_triangle_merge);
+    }
+ 
+@@ -957,6 +978,12 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+     * generate a nir_intrinsic_load_blend_const_color_rgba which gets lowered by
+     * the lower descriptor pass
+     */
++   /* Pinguin: before kk_nir_lower_descriptors, the bounded loads are those of uniform buffers alone */
++   if (rs->uniform_buffers != VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED &&
++       !(features & KK_FEAT_PINGUIN_UBO_CHECKS))
++      NIR_PASS(_, nir, kk_nir_pinguin_choose_ubo_addresses,
++               rs->uniform_buffers == VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2);
++
+    NIR_PASS(_, nir, kk_nir_lower_descriptors, rs, set_layout_count,
+             set_layouts);
+ 
+@@ -974,7 +1001,7 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+    NIR_PASS(_, nir, kk_nir_lower_textures);
+ 
+    if (features & KK_FEAT_NULL_DESCRIPTOR)
+-      NIR_PASS(_, nir, kk_nir_lower_null_images);
++      NIR_PASS(_, nir, kk_nir_lower_null_images, !(features & KK_FEAT_PINGUIN_NULL_BRANCHES));
+ 
+    NIR_PASS(_, nir, nir_lower_global_vars_to_local);
+ }
+@@ -1463,7 +1490,7 @@ kk_compile_compute_pipeline(struct kk_device *device,
+ 
+    mtl_library *library = mtl_new_library_for(
+       device->mtl_compiler_handle, kk_pinguin_app(device), data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++      kk_pinguin_math_mode(), MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+    if (library == NULL)
+       return VK_ERROR_INVALID_SHADER_NV;
+ 
+@@ -1757,7 +1784,7 @@ kk_pinguin_lib_job_run(void *data)
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    job->started = t0;
+    job->lib = mtl_new_library_for(job->dev->mtl_compiler_handle, kk_pinguin_app(job->dev), job->code,
+-                                  pdev->info.msl_version, MTL_MATH_MODE_FAST,
++                                  pdev->info.msl_version, kk_pinguin_math_mode(),
+                                   MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+    job->ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index 88a1ec1..f871a5e 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -225,7 +225,8 @@ kk_nir_lower_descriptors(nir_shader *nir,
+ bool kk_nir_add_device_barrier_workaround(nir_shader *nir);
+ 
+ bool kk_nir_lower_poly(struct nir_shader *nir);
+-bool kk_nir_lower_null_images(nir_shader *nir);
++bool kk_nir_lower_null_images(nir_shader *nir, bool blanks);
++bool kk_nir_pinguin_choose_ubo_addresses(nir_shader *nir, bool zeros_past_end);
+ 
+ bool kk_nir_lower_textures(nir_shader *nir);
+ 
