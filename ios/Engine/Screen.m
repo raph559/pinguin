@@ -1175,8 +1175,9 @@ static void write_png(id<MTLBuffer> pixels, unsigned width, unsigned height, NSU
         if (mode) [self failBenchScale:@"the swapchain texture is incompatible with the direct presenter"];
         return NO;
     }
-    if (texture.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB &&
-        (texture.usage & MTLTextureUsagePixelFormatView)) {
+    // An sRGB swapchain's texture is shown through a UNORM view of it. Metal views across that pair without
+    // MTLTextureUsagePixelFormatView, which KosmicKrisp leaves out of it to keep its lossless compression.
+    if (texture.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB) {
         texture = [texture newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
     }
     if (!texture || texture.pixelFormat != MTLPixelFormatBGRA8Unorm) {

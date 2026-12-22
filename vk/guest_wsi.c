@@ -397,8 +397,23 @@ static VkResult make_image(struct swapchain *s, const VkSwapchainCreateInfoKHR *
     if ((info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) ||
         info->imageFormat == VK_FORMAT_B8G8R8A8_SRGB)
         create_flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    // The formats the images are viewed as: a mutable swapchain's own list, else an sRGB one's and its UNORM twin. A
+    // driver that keeps lossless compression for an image viewed across that pair alone (KosmicKrisp, which gives any
+    // other mutable image MTLTextureUsagePixelFormatView, turning it off) keeps it for the frames.
+    static const VkFormat srgb_twins[] = {VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM};
+    VkImageFormatListCreateInfo list = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+    const VkImageFormatListCreateInfo *given = NULL;
+    for (const VkBaseInStructure *at = info->pNext; at; at = at->pNext)
+        if (at->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO)
+            given = (const VkImageFormatListCreateInfo *)at;
+    if (info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR) {
+        if (given) list.viewFormatCount = given->viewFormatCount, list.pViewFormats = given->pViewFormats;
+    } else if (info->imageFormat == VK_FORMAT_B8G8R8A8_SRGB) {
+        list.viewFormatCount = 2, list.pViewFormats = srgb_twins;
+    }
     VkImageCreateInfo image = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = create_flags,
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = list.viewFormatCount ? &list : NULL,
+        .flags = create_flags,
         .imageType = VK_IMAGE_TYPE_2D, .format = info->imageFormat,
         .extent = {s->width, s->height, 1}, .mipLevels = 1, .arrayLayers = info->imageArrayLayers,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,

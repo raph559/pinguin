@@ -1,0 +1,161 @@
+kk: keep lossless compression for images mutable for their sRGB twin
+
+vk_image_usage_flags_to_mtl_texture_usage gave every image created with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
+MTLTextureUsagePixelFormatView, and Metal does not apply lossless compression to a texture with it. zink makes every
+image of a format with an sRGB twin mutable, with a format list of the two (zink_resource.c), so Garry's Mod's colour
+targets (RGBA8) and most RGBA8 textures of OpenGL programs lost it: about 10.8 GB/s of colour loads and stores on
+iPhone build 348, in Garry's Mod. Apple's documentation says not to set the option for views that only convert
+between linear and sRGB, which Metal makes without it.
+
+An image whose format list holds only its own format and its sRGB or linear twin no longer gets the option. Its
+layout is sized without it, as a compressed texture may need. Without a list, or with another format in it, an image
+keeps it; Z32_FLOAT_S8X24 keeps it in every case, as before, since its depth is viewed alone.
+PINGUIN_KK_KEEP_FORMAT_VIEWS=1 gives every mutable image the option again, and the line at the first device says
+which way images go.
+
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 0cb6dde..88b8eda 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -198,7 +198,8 @@ kk_pinguin_keep(void)
+       v = (kk_pinguin_switch("PINGUIN_KK_KEEP_NULL_BRANCHES") ? KK_PINGUIN_KEEP_NULL_BRANCHES : 0) |
+           (kk_pinguin_switch("PINGUIN_KK_KEEP_QUAD_EDGES") ? KK_PINGUIN_KEEP_QUAD_EDGES : 0) |
+           (kk_pinguin_switch("PINGUIN_KK_KEEP_FAST_MATH") ? KK_PINGUIN_KEEP_FAST_MATH : 0) |
+-          (kk_pinguin_switch("PINGUIN_KK_KEEP_UBO_CHECKS") ? KK_PINGUIN_KEEP_UBO_CHECKS : 0);
++          (kk_pinguin_switch("PINGUIN_KK_KEEP_UBO_CHECKS") ? KK_PINGUIN_KEEP_UBO_CHECKS : 0) |
++          (kk_pinguin_switch("PINGUIN_KK_KEEP_FORMAT_VIEWS") ? KK_PINGUIN_KEEP_FORMAT_VIEWS : 0);
+       __atomic_store_n(&keep, v, __ATOMIC_RELAXED);
+    }
+    return (unsigned)v | (__atomic_load_n(&kk_pinguin_no_blanks, __ATOMIC_RELAXED)
+@@ -399,7 +400,7 @@ kk_pinguin_init_blanks(struct kk_device *dev)
+    return true;
+ }
+ 
+-/* Pinguin: which of KosmicKrisp's choices for the CTS shaders keep (kk_pinguin_keep), once a process. */
++/* Pinguin: which of KosmicKrisp's choices for the CTS shaders and images keep (kk_pinguin_keep), once a process. */
+ static void
+ kk_pinguin_tell_shader_choices(bool blanks)
+ {
+@@ -407,7 +408,7 @@ kk_pinguin_tell_shader_choices(bool blanks)
+    if (__atomic_exchange_n(&told, true, __ATOMIC_RELAXED))
+       return;
+    unsigned keep = kk_pinguin_keep();
+-   fprintf(stderr, "kosmickrisp: shaders %s; %s; %s; %s\n",
++   fprintf(stderr, "kosmickrisp: shaders %s; %s; %s; %s; images %s\n",
+            !(keep & KK_PINGUIN_KEEP_NULL_BRANCHES)
+               ? "read a blank texture for a null one, without a branch"
+               : blanks ? "keep a branch around each texture read (PINGUIN_KK_KEEP_NULL_BRANCHES)"
+@@ -420,7 +421,10 @@ kk_pinguin_tell_shader_choices(bool blanks)
+               ? "keep triangles out of each other's quads (PINGUIN_KK_KEEP_QUAD_EDGES)"
+               : "let Metal merge triangles into shared quads",
+            keep & KK_PINGUIN_KEEP_FAST_MATH ? "fast math, no NaN or infinity (PINGUIN_KK_KEEP_FAST_MATH)"
+-                                            : "relaxed math, with NaN and infinity");
++                                            : "relaxed math, with NaN and infinity",
++           keep & KK_PINGUIN_KEEP_FORMAT_VIEWS
++              ? "mutable for their sRGB twin lose lossless compression (PINGUIN_KK_KEEP_FORMAT_VIEWS)"
++              : "mutable for their sRGB twin alone keep lossless compression");
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index d1cfd63..f846b83 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -80,6 +80,7 @@ enum kk_pinguin_keep {
+    KK_PINGUIN_KEEP_QUAD_EDGES = 1u << 1,    /* PINGUIN_KK_KEEP_QUAD_EDGES: no triangle merging with derivatives */
+    KK_PINGUIN_KEEP_FAST_MATH = 1u << 2,     /* PINGUIN_KK_KEEP_FAST_MATH: math that assumes no NaN or infinity */
+    KK_PINGUIN_KEEP_UBO_CHECKS = 1u << 3,    /* PINGUIN_KK_KEEP_UBO_CHECKS: each uniform buffer read conditional */
++   KK_PINGUIN_KEEP_FORMAT_VIEWS = 1u << 4,  /* PINGUIN_KK_KEEP_FORMAT_VIEWS: PixelFormatView for any mutable image */
+ };
+ unsigned kk_pinguin_keep(void);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index 2dd9af8..40ecf6d 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -20,6 +20,7 @@
+ #include "vk_enum_defines.h"
+ #include "vk_enum_to_str.h"
+ #include "vk_format.h"
++#include "util/format/u_format.h"
+ #include "wsi_common_private.h"
+ 
+ static bool
+@@ -573,6 +574,26 @@ kk_GetPhysicalDeviceSparseImageFormatProperties2(
+    return;
+ }
+ 
++/* Pinguin: the image is mutable only to be viewed as its own format or its sRGB or linear twin, by its format list
++ * (VkImageFormatListCreateInfo): an image of zink's with a format that has an sRGB twin is so. */
++static bool
++kk_pinguin_twin_views_only(const VkImageCreateInfo *info)
++{
++   if (!(info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ||
++       (info->flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT))
++      return false;
++   const VkImageFormatListCreateInfo *list =
++      vk_find_struct_const(info->pNext, IMAGE_FORMAT_LIST_CREATE_INFO);
++   if (list == NULL || list->viewFormatCount == 0)
++      return false;
++   enum pipe_format own = util_format_linear(vk_format_to_pipe_format(info->format));
++   for (uint32_t i = 0; i < list->viewFormatCount; i++) {
++      if (util_format_linear(vk_format_to_pipe_format(list->pViewFormats[i])) != own)
++         return false;
++   }
++   return true;
++}
++
+ static VkResult
+ kk_image_init(struct kk_device *dev, struct kk_image *image,
+               const VkImageCreateInfo *pCreateInfo)
+@@ -623,6 +644,7 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+       }
+       kk_image_layout_init(dev, &image->vk, p_format,
+                            width_scale, height_scale,
++                           kk_pinguin_twin_views_only(pCreateInfo),
+                            &image->planes[plane].layout);
+    }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
+index e31bd92..d1a2d2e 100644
+--- a/src/kosmickrisp/vulkan/kk_image_layout.c
++++ b/src/kosmickrisp/vulkan/kk_image_layout.c
+@@ -260,7 +260,8 @@ kk_image_layout_calc_offsets(const struct kk_device *dev,
+ void
+ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
+                      enum pipe_format format, const uint8_t width_scale,
+-                     const uint8_t height_scale, struct kk_image_layout *layout)
++                     const uint8_t height_scale, bool twin_views_only,
++                     struct kk_image_layout *layout)
+ {
+    const struct kk_physical_device *pdev = kk_device_physical(dev);
+    const struct kk_va_format *supported_format = kk_get_va_format(format);
+@@ -276,6 +277,11 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
+       pdev, usage, image->tiling, image->create_flags, format);
+    layout->usage = vk_image_usage_flags_to_mtl_texture_usage(
+       usage, image->create_flags, supported_format->atomic);
++   /* Pinguin: an image made mutable only to be viewed as its sRGB or linear twin keeps Apple's lossless compression,
++    * which MTLTextureUsagePixelFormatView turns off: Metal views across that pair without it. zink gives every image of
++    * a format with an sRGB twin such a format list. Before the layout is sized, which a compressed texture changes. */
++   if (twin_views_only && !(kk_pinguin_keep() & KK_PINGUIN_KEEP_FORMAT_VIEWS))
++      layout->usage &= ~MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
+    layout->create_flags = image->create_flags;
+    layout->format.pipe = format;
+    layout->format.mtl = supported_format->mtl_pixel_format;
+diff --git a/src/kosmickrisp/vulkan/kk_image_layout.h b/src/kosmickrisp/vulkan/kk_image_layout.h
+index d997f97..6060f2c 100644
+--- a/src/kosmickrisp/vulkan/kk_image_layout.h
++++ b/src/kosmickrisp/vulkan/kk_image_layout.h
+@@ -216,9 +216,11 @@ bool kk_image_layout_can_optimize(const struct kk_physical_device *pdev,
+                                   VkImageCreateFlags flags,
+                                   enum pipe_format format);
+ 
++/* Pinguin: twin_views_only, the image is mutable only to be viewed as its own format or its sRGB or linear twin
++ * (kk_image_init reads its format list). */
+ void kk_image_layout_init(const struct kk_device *dev,
+                           const struct vk_image *image, enum pipe_format format,
+                           const uint8_t width_scale, const uint8_t height_scale,
+-                          struct kk_image_layout *layout);
++                          bool twin_views_only, struct kk_image_layout *layout);
+ 
+ #endif /* KK_IMAGE_LAYOUT_H */
