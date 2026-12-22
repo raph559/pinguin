@@ -4,7 +4,8 @@ Four of KosmicKrisp's choices for the Vulkan CTS cost the programs zink runs cod
 offline for the A16 and the A18 Pro, hand-written shaders in nir_to_msl's style lost 40 to 56% of their per-pixel code
 and a skinned vertex 38 and 31% (G-buffer 1042 -> 626 bytes on the A18 Pro, 9-tap blur 1416 -> 700, deferred light
 1178 -> 712, 4 bones 2318 -> 1432): sizes of code, not times measured on a device. Each choice comes back with a
-switch, set to 1, and a line says at the first device which are on.
+switch, set to 1, and a line says at the first device which are on; another, after the first 64 shaders, how many
+uniform buffer reads took each form and how many texture reads read without a branch.
 
 - Null textures (PINGUIN_KK_KEEP_NULL_BRANCHES): kk_nir_lower_null_images put each texture read in an if (resource id
   != 0) as soon as nullDescriptor was on, which zink asks for. A read now loads its handle from the address of a
@@ -373,10 +374,10 @@ index 474db29..d1cfd63 100644
  
     /* Pinguin: per family, a ready render pipeline that stands in for the
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
-index 81071ec..9903255 100644
+index 81071ec..4574c7c 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
-@@ -8,8 +8,12 @@
+@@ -8,8 +8,37 @@
   */
  #include "kk_shader.h"
  
@@ -386,10 +387,35 @@ index 81071ec..9903255 100644
  #include "compiler/nir/nir.h"
  #include "compiler/nir/nir_builder.h"
 +#include "util/hash_table.h"
++
++#include <stdio.h>
++
++/* Pinguin: what the passes below gave, counted until the line that tells it (kk_pinguin_tell_forms) */
++static uint32_t kk_pinguin_ubo_const, kk_pinguin_ubo_varying, kk_pinguin_tex_blank, kk_pinguin_tex_branch;
++static uint32_t kk_pinguin_shaders;
++#define KK_PINGUIN_TELL_AFTER 64u
++
++/* Pinguin: once a process, after the first KK_PINGUIN_TELL_AFTER shaders with null descriptors, how their uniform
++ * buffer and texture reads came out: a pass that changed nothing would otherwise go unseen. */
++static void
++kk_pinguin_tell_forms(void)
++{
++   if (__atomic_add_fetch(&kk_pinguin_shaders, 1, __ATOMIC_RELAXED) != KK_PINGUIN_TELL_AFTER)
++      return;
++   uint32_t constant = __atomic_load_n(&kk_pinguin_ubo_const, __ATOMIC_RELAXED);
++   uint32_t varying = __atomic_load_n(&kk_pinguin_ubo_varying, __ATOMIC_RELAXED);
++   fprintf(stderr,
++           "kosmickrisp: the first %u shaders read %u uniform buffer values from a chosen address, %u at a "
++           "constant offset (zeros past the end) and %u at a varying one, and %u textures without a branch, %u "
++           "reads keeping theirs\n",
++           KK_PINGUIN_TELL_AFTER, constant + varying, constant, varying,
++           __atomic_load_n(&kk_pinguin_tex_blank, __ATOMIC_RELAXED),
++           __atomic_load_n(&kk_pinguin_tex_branch, __ATOMIC_RELAXED));
++}
  
  static nir_def *
  tex_handle_to_resource_id(nir_builder *b, nir_def *handle)
-@@ -61,9 +65,137 @@ get_is_null(nir_builder *b, nir_instr *instr, nir_def **def)
+@@ -61,9 +90,138 @@ get_is_null(nir_builder *b, nir_instr *instr, nir_def **def)
     return nir_ieq_imm(b, resource_id, 0);
  }
  
@@ -459,9 +485,10 @@ index 81071ec..9903255 100644
 + * the address is uniform, where a branch around a sample stayed in the shader (28 to 60 bytes of code a sample). A
 + * fetch reads texel 0 of level 0 then. Queries, multisampled and buffer textures, fetches with an offset, and images
 + * keep their branch. True when done. */
-+static bool
+ static bool
+-lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
 +read_blank_for_null(nir_builder *b, nir_tex_instr *tex, struct hash_table *is_null_of)
-+{
+ {
 +   switch (tex->op) {
 +   case nir_texop_tex:
 +   case nir_texop_txb:
@@ -497,6 +524,7 @@ index 81071ec..9903255 100644
 +      nir_src_rewrite(&load->src[0], nir_bcsel(b, is_null, blank, addr));
 +      _mesa_hash_table_insert(is_null_of, load, is_null);
 +   }
++   __atomic_add_fetch(&kk_pinguin_tex_blank, 1, __ATOMIC_RELAXED);
 +
 +   if (tex->op == nir_texop_txf) {
 +      b->cursor = nir_before_instr(&tex->instr);
@@ -516,10 +544,9 @@ index 81071ec..9903255 100644
 +   struct hash_table *is_null_of;
 +};
 +
- static bool
--lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
++static bool
 +lower(nir_builder *b, nir_instr *instr, void *data)
- {
++{
 +   struct lower_state *state = data;
 +   if (state->blanks && instr->type == nir_instr_type_tex &&
 +       read_blank_for_null(b, nir_instr_as_tex(instr), state->is_null_of))
@@ -528,7 +555,15 @@ index 81071ec..9903255 100644
     b->cursor = nir_before_instr(instr);
  
     nir_def *def;
-@@ -101,7 +233,57 @@ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
+@@ -71,6 +229,7 @@ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
+ 
+    if (!is_null)
+       return false;
++   __atomic_add_fetch(&kk_pinguin_tex_branch, 1, __ATOMIC_RELAXED);
+ 
+    nir_def *zero = NULL;
+    nir_if *nif = nir_push_if(b, nir_inot(b, is_null));
+@@ -101,7 +260,75 @@ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
  }
  
  bool
@@ -541,7 +576,23 @@ index 81071ec..9903255 100644
 +   };
 +   bool progress = nir_shader_instructions_pass(shader, lower, nir_metadata_none, &state);
 +   _mesa_hash_table_destroy(state.is_null_of, NULL);
++   kk_pinguin_tell_forms();
 +   return progress;
++}
++
++/* Pinguin: the offset is a constant. Before kk_nir_lower_descriptors, the address's base is still a
++ * load_vulkan_descriptor, whose .w (the offset) becomes 0 there for every uniform buffer descriptor: an offset is
++ * constant when it is that .w plus constants (nir_build_addr_iadd adds a member's offset to it). */
++static bool
++ubo_offset_is_const(nir_scalar s)
++{
++   s = nir_scalar_chase_movs(s);
++   if (nir_scalar_is_const(s))
++      return true;
++   if (nir_scalar_is_intrinsic(s))
++      return nir_scalar_intrinsic_op(s) == nir_intrinsic_load_vulkan_descriptor && s.comp == 3;
++   return nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_iadd &&
++          ubo_offset_is_const(nir_scalar_chase_alu_src(s, 0)) && ubo_offset_is_const(nir_scalar_chase_alu_src(s, 1));
 +}
 +
 +/* Pinguin: a uniform buffer read from a bounded address always reads, from an address chosen rather than behind a
@@ -564,7 +615,9 @@ index 81071ec..9903255 100644
 +   nir_def *zeros = load_blanks(b);
 +   nir_def *in = nir_ult(b, offset, size);
 +   nir_def *value;
-+   if (zeros_past_end || nir_src_is_const(load->src[1])) {
++   bool constant = ubo_offset_is_const(nir_get_scalar(offset, 0));
++   __atomic_add_fetch(constant ? &kk_pinguin_ubo_const : &kk_pinguin_ubo_varying, 1, __ATOMIC_RELAXED);
++   if (zeros_past_end || constant) {
 +      nir_def *addr = nir_bcsel(b, in, nir_iadd(b, base, nir_u2u64(b, offset)), zeros);
 +      value = nir_build_load_global_constant(b, load->def.num_components, load->def.bit_size, addr,
 +                                             .align_mul = nir_intrinsic_align_mul(load),
