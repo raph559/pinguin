@@ -14,10 +14,11 @@ switch, set to 1, and a line says at the first device which are on.
   offset keep the branch. The sampler heap's first entry, index 0, is now a default sampler held by the device, so
   that a descriptor never written names a sampler that exists.
 - Uniform buffers (PINGUIN_KK_KEEP_UBO_CHECKS): with robustBufferAccess, which zink enables, each uniform read was
-  offset < size ? read : 0. It now reads from an address chosen: a null descriptor (base 0, size 0) reads zeros, and
-  a read past the end reads offset 0 of its buffer, which robustBufferAccess allows (a value from the buffer bound),
-  so a varying offset (a bone index) needs no 64-bit select a lane. With robustBufferAccess2 a read past the end
-  reads zeros, as before. Storage buffers are as they were. robustBufferAccess stays on: OpenGL 4.3 and up needs
+  offset < size ? read : 0. It now reads from an address chosen: a null descriptor (base 0, size 0) reads zeros, as
+  does a read past the end at a constant offset (D3D11 gives 0 for a constant buffer bound shorter than declared, and
+  its ports keep that), and one at a varying offset (a bone index) reads offset 0 of its buffer, which
+  robustBufferAccess allows (a value from the buffer bound), so it needs no 64-bit select a lane. With
+  robustBufferAccess2 a read past the end reads zeros, as before. Storage buffers are as they were. robustBufferAccess stays on: OpenGL 4.3 and up needs
   ARB_robust_buffer_access_behavior, and zink leaves its empty uniform buffer slots null.
 - Triangle merging (PINGUIN_KK_KEEP_QUAD_EDGES): msl_disable_triangle_merge ran for every fragment shader with
   implicit derivatives, any texture(), for the CTS's edge derivatives (Vulkan-Portability issue 54): it reads the
@@ -372,7 +373,7 @@ index 474db29..d1cfd63 100644
  
     /* Pinguin: per family, a ready render pipeline that stands in for the
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
-index 81071ec..4589b08 100644
+index 81071ec..9903255 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
 @@ -8,8 +8,12 @@
@@ -527,7 +528,7 @@ index 81071ec..4589b08 100644
     b->cursor = nir_before_instr(instr);
  
     nir_def *def;
-@@ -101,7 +233,55 @@ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
+@@ -101,7 +233,57 @@ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
  }
  
  bool
@@ -545,9 +546,11 @@ index 81071ec..4589b08 100644
 +
 +/* Pinguin: a uniform buffer read from a bounded address always reads, from an address chosen rather than behind a
 + * condition (offset < size ? read : 0, which stayed a branch or a guarded load): a null descriptor (base 0, size 0)
-+ * reads the device's zeros. With robustBufferAccess, a read past the end reads offset 0 of the buffer, which the
-+ * Vulkan spec allows (a value from the buffer bound), so that a varying offset (a bone index) needs no 64-bit select
-+ * a lane; with robustBufferAccess2 it reads zeros, as before. */
++ * reads the device's zeros, and so does a read past the end at a constant offset: D3D11 gives 0 for a constant
++ * buffer bound shorter than the shader declares it, a legal case its ports keep, and the choice stays uniform. With
++ * robustBufferAccess, a read past the end at a varying offset (a bone index) reads offset 0 of the buffer, which the
++ * Vulkan spec allows (a value from the buffer bound), so that it needs no 64-bit select a lane; with
++ * robustBufferAccess2 it reads zeros, as before. */
 +static bool
 +choose_ubo_address(nir_builder *b, nir_intrinsic_instr *load, void *data)
 +{
@@ -561,7 +564,7 @@ index 81071ec..4589b08 100644
 +   nir_def *zeros = load_blanks(b);
 +   nir_def *in = nir_ult(b, offset, size);
 +   nir_def *value;
-+   if (zeros_past_end) {
++   if (zeros_past_end || nir_src_is_const(load->src[1])) {
 +      nir_def *addr = nir_bcsel(b, in, nir_iadd(b, base, nir_u2u64(b, offset)), zeros);
 +      value = nir_build_load_global_constant(b, load->def.num_components, load->def.bit_size, addr,
 +                                             .align_mul = nir_intrinsic_align_mul(load),
