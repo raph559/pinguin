@@ -91,14 +91,18 @@ endian = 'little'
 EOF
 docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
     -v "$src:/src:ro" -v "$root:/root-cache" -v "$toolchain:$toolchain:ro" -v "$bundle:$bundle:ro" \
-    -e PATH="/root-cache/tools-${commit:0:12}/bin:/usr/bin:/bin" -e OPTIONS="$options" \
+    -e PATH="/root-cache/tools-${commit:0:12}/bin:/usr/bin:/bin" -e OPTIONS="$options" -e SRC="${src##*/}" \
     -w /root-cache pinguin-kosmickrisp-tools bash -euc '
     build=/root-cache/ios-build
-    if ! test -f $build/build.ninja || ! cmp -s /root-cache/ios-arm64.ini $build/ios-arm64.ini.used; then
+    # Every source tree is mounted at /src and ninja goes by dates: back on an older tree, its files are older than the
+    # objects of the last one, which would be kept. The build is made again when the tree changes.
+    if ! test -f $build/build.ninja || ! cmp -s /root-cache/ios-arm64.ini $build/ios-arm64.ini.used ||
+        test "$(cat $build/src.used 2>/dev/null)" != "$SRC"; then
         rm -rf $build
         meson setup $build /src --cross-file /root-cache/ios-arm64.ini $OPTIONS
     fi
     cp /root-cache/ios-arm64.ini $build/ios-arm64.ini.used
+    printf "%s\n" "$SRC" > $build/src.used
     ninja -C $build -j '"${JOBS:-6}"' src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib'
 
 dylib=$root/ios-build/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib
